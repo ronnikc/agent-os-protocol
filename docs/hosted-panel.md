@@ -117,6 +117,8 @@ Open **Load workspace evidence** in the task details to inspect the exit status 
 
 The task details show the workspace profile, region, and cleanup state from the existing hosted run. For a repository task that opens a work-session PR, the CI section identifies the task's recorded commit and retrieves checks for that commit. The PR link opens GitHub when you need to review its current head.
 
+In **Launch a workspace**, the selected profile shows its isolation and outbound network settings. Select required settings when a task depends on those controls. The Lobby checks the requirements before reserving or provisioning a workspace and checks them again after recovery. Provider keys stay in the control plane. The Lobby applies the tighter of the profile runtime and the Lobby deadline.
+
 For opt-in deployment conformance, use a disposable repository with a known commit and a provider account approved for the test. Verify the connection in Apps, launch a workspace task, compare its profile with the provider console, and check the logs and patch against the pinned commit. Confirm outbound traffic is denied using a deployment-controlled test endpoint. Run a second task and cancel it, then confirm cleanup in Apps and verify the allocation is gone in the provider console. Check the final bill separately if the account exposes per-workspace charges. Record the provider, profile, region, pinned commit, outcome, and cleanup confirmation.
 
 ## The working repository (GitHub App)

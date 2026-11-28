@@ -34,6 +34,8 @@ export interface WorkspaceAttempt {
   sourceIntegrationId?: string;
   profileId: string;
   region: string;
+  requiredEgress?: WorkspaceProfile['egress'];
+  requiredIsolation?: WorkspaceProfile['isolation'];
   deadline: number;
 }
 

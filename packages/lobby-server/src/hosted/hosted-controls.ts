@@ -251,6 +251,12 @@ export class HostedControls {
 
   async requestWorkspace(lobbyId: string, actor: string, input: Record<string, unknown>) {
     const { taskId, attemptId, connectionId, sourceRevision, profileId, region } = input;
+    const requiredEgress = input.requiredEgress === '' ? undefined : input.requiredEgress;
+    const requiredIsolation = input.requiredIsolation === '' ? undefined : input.requiredIsolation;
+    if ((requiredEgress !== undefined && requiredEgress !== 'none' && requiredEgress !== 'allowlist' && requiredEgress !== 'unrestricted') ||
+        (requiredIsolation !== undefined && requiredIsolation !== 'container' && requiredIsolation !== 'microvm' && requiredIsolation !== 'vm')) {
+      throw new HostedControlError('Select supported network and isolation requirements.', 400);
+    }
     if (typeof taskId !== 'string' || typeof attemptId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(attemptId) ||
         typeof connectionId !== 'string' || typeof sourceRevision !== 'string' || !/^[a-f0-9]{40}$/i.test(sourceRevision) ||
         typeof profileId !== 'string' || typeof region !== 'string') {
@@ -265,7 +271,8 @@ export class HostedControls {
       const duplicate = state.runs.find(r => r.taskId === taskId && r.attempt?.attemptId === attemptId);
       if (duplicate) {
         const a = duplicate.attempt!;
-        if (a.connectionId !== connectionId || a.sourceRevision !== sourceRevision || a.profileId !== profileId || a.region !== region) {
+        if (a.connectionId !== connectionId || a.sourceRevision !== sourceRevision || a.profileId !== profileId || a.region !== region ||
+            a.requiredEgress !== requiredEgress || a.requiredIsolation !== requiredIsolation) {
           throw new HostedControlError('This task attempt already has a different workspace request.');
         }
         return { run: duplicate, created: false };
@@ -291,11 +298,15 @@ export class HostedControls {
       }
       const profile = adapter.capabilities.profiles.find(p => p.id === profileId && p.regions.includes(region));
       if (!profile) throw new HostedControlError('Select an approved resource profile and region.', 400);
+      if ((requiredEgress && profile.egress !== requiredEgress) || (requiredIsolation && profile.isolation !== requiredIsolation)) {
+        throw new HostedControlError('The selected workspace profile does not meet the network or isolation requirement.');
+      }
       const started = Date.now();
       const deadline = started + Math.min(policy.deadlineMs, profile.maxRuntimeMs);
       if (this.readSource && !sourceRepository) throw new HostedControlError('Select a GitHub repository in this lobby before launching a workspace.');
       const attempt: WorkspaceAttempt = { lobbyId, taskId, assignedAgentId: task.assigned_to, attemptId,
-        connectionId, sourceRevision, sourceRepository, sourceIntegrationId: sourceIntegration?.id, profileId, region, deadline };
+        connectionId, sourceRevision, sourceRepository, sourceIntegrationId: sourceIntegration?.id,
+        profileId, region, requiredEgress, requiredIsolation, deadline };
       const run: HostedRun = { id: randomUUID(), kind: 'workspace', taskId, attempt, state: 'requested', cleanup: 'pending', started, deadline, usage: [] };
       this.admit(state, run);
       this.reserve(state, run, adapter.estimate(attempt));
@@ -452,6 +463,11 @@ export class HostedControls {
     });
     if (!terminal(run)) {
       try {
+        const profile = adapter.capabilities.profiles.find(p => p.id === attempt.profileId && p.regions.includes(attempt.region));
+        if (!profile || (attempt.requiredEgress && profile.egress !== attempt.requiredEgress) ||
+            (attempt.requiredIsolation && profile.isolation !== attempt.requiredIsolation)) {
+          throw new HostedControlError('The workspace profile no longer meets the requirements for this attempt.');
+        }
         if (run.state === 'requested' || run.state === 'provisioning') {
           advance('provisioning');
           let sourceAccessDenied = false;
