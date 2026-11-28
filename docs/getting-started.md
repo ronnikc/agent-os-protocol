@@ -51,6 +51,12 @@ npm run relay                            # run just the relay (ws://localhost:47
 npm run agent-os-panel-tray              # system-tray launcher
 ```
 
+## Run a local task with Codex or Claude
+
+Create a local task and open its details in **Tasks**. Under **Local agent runs**, select an installed, authenticated runtime and choose **Run task**. The relay owns the attempt, so reopening the task shows its current state and ordered history while it runs independently of the Panel tab.
+
+After a relay restart, a running attempt appears as interrupted. **Resume interrupted run** uses the original runtime and its saved session when available. **Start new attempt** creates a separate run for the same task. The local journal retains status and timestamps. Runtime transcript text, prompts, and tool payloads stay out of the journal.
+
 ## Run your first hosted task
 
 1. Open the [hosted panel](https://lobby.agent-os-protocol.com/panel/), sign in with a Concordium wallet, and select a lobby you manage.
