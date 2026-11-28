@@ -1289,3 +1289,39 @@ Do not edit `grc-suite`.
 Do not assume ComplianceOne product logic belongs in the independent platform.
 
 Make the standalone Agent OS Protocol generic, trainable, runtime-flexible, and identity-aware.
+
+---
+
+## 25. Durable runs and managed execution
+
+Give every task attempt a run ID and a timeline that connects assignment, execution, verification, review, and approval. A task can have multiple runs. Keep the run record with its owning relay or Lobby, with local runs stored locally and hosted runs scoped to their Lobby. The Panel opens the timeline from the task.
+
+### Delivery order
+
+1. **Durable local and hosted runs.** Define the shared run contract in `protocol-core`. Record runtime, execution environment, status, event order, revision, and artifact references. Reuse the local relay, the hosted agent runner, and the Apps integration for GitHub Actions. Attach existing CI evidence to the exact revision and expose run state through the Panel.
+2. **Execution policies and approvals.** Use Loop Mode checkpoints for human decisions. Surface the workspace, tool, network, credential, and budget controls each environment can enforce. Block dispatch when a required control is unavailable. Track expiry and cleanup for sandbox leases owned by Agent OS.
+3. **Cross-runtime handoff and review.** Pass the task goal, exact commit or diff, verification results, and open questions to a second runtime. Link the review to the exact revision and mark it stale when the head moves. Keep final merge approval with the operator.
+4. **Private Lobby supervision.** Share selected run events, evidence, and approval requests with authorized members. Record explicit transfer of control using the existing Lobby roles. Share detailed output and artifacts only within their configured access scope.
+
+### Reuse existing managed environments
+
+- Keep provisioning and execution with the existing sandbox apps and CI integrations. Define a small execution environment contract that reports the environment ID, capabilities, lifecycle state, and evidence references alongside the runtime adapter contract.
+- Start with the hosted Lobby runner and GitHub Actions already exposed through Apps. Reuse their task branch, PR, and check results. Represent a CI job as verification for an exact Git revision.
+- For a managed agent workspace, verify the app's existing API for attach, cancellation, expiry, cleanup, and artifact retrieval before enabling each operation. First validate one available workspace integration end to end. Keep credentials with the existing integration and store only scoped references in run records.
+
+### Evidence and skill workflows
+
+Adapt the research, writing, and review patterns from [PR #3564](https://github.com/ronnikc/grc-suite-test/pull/3564) using Agent OS task and skill contracts.
+
+- Provide an optional claim ledger that records the observation, source and verification date, inference and confidence, and the decision or claim it supports. For execution evidence, also record the revision, environment, and artifact reference.
+- Add a fact-preservation check to documentation, release, and interface copy review. Start with interrupted runs, expired environments, pending approvals, and verification failures. Each state should tell the operator what happened and what action is available.
+- Keep buyer research, positioning, and AI-answer audits as optional `/train` packs. Retain source independence, sample sizes, dated claims, and ownership of corrections. Each app supplies its own product rules and private inputs.
+
+### Milestone 1 acceptance criteria
+
+- [ ] A local task started from the Panel creates one durable run linked to the task, runtime, and workspace. Closing the browser leaves work running. Reopening the task replays missed events in order and shows the final result without duplicate dispatch. Verify with the Codex and Claude adapters.
+- [ ] A relay restart preserves the run history and reports interruptions accurately. Native resume is offered when the original runtime and session support it. An explicit retry creates a new attempt linked to the same task.
+- [ ] A hosted task uses the existing Lobby PR and managed CI flow. Reopening the Panel while checks run shows the same run, PR, exact head commit, check status, and available artifact links. A check for an older commit is never shown as verification of the current head.
+- [ ] Existing managed environments are inventoried against the execution environment contract. On one available managed workspace, demonstrate attach, status, and cleanup through its existing API for the capabilities it advertises. Record which app owns cleanup and how expiry is reported.
+- [ ] The task view identifies the execution environment and explains interruption and verification failure. A reviewer can trace a verification claim from the task to its source artifact, revision, and environment.
+- [ ] Run records and artifacts are available only within the owning project or Lobby scope. Credentials and unredacted secret values are excluded from stored events. Existing task, adapter, Lobby, and Loop Mode verification suites pass.
