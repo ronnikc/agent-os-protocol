@@ -36,6 +36,8 @@ interface Session {
   model?: string;
   queue: string[];
   aborted: boolean;
+  headless?: boolean;
+  controller: AbortController;
 }
 
 export class ClaudeCliAdapter implements AgentRuntimeAdapter {
@@ -73,13 +75,18 @@ export class ClaudeCliAdapter implements AgentRuntimeAdapter {
       model: config.model,
       queue: [],
       aborted: false,
+      headless: config.headless,
+      controller: new AbortController(),
     });
     return { id, runtime: this.id };
   }
 
   async stopAgent(handle: AgentProcessHandle): Promise<void> {
     const s = this.sessions.get(handle.id);
-    if (s) s.aborted = true;
+    if (s) {
+      s.aborted = true;
+      s.controller.abort();
+    }
     this.sessions.delete(handle.id);
   }
 
@@ -105,7 +112,8 @@ export class ClaudeCliAdapter implements AgentRuntimeAdapter {
       prompt,
       options: {
         pathToClaudeCodeExecutable: resolveClaudePath(),
-        permissionMode: 'bypassPermissions',
+        permissionMode: s.headless ? 'acceptEdits' : 'bypassPermissions',
+        abortController: s.controller,
         cwd: s.cwd,
         ...(s.model ? { model: s.model } : {}),
         ...(s.resumeSessionId ? { resume: s.resumeSessionId } : {}),
@@ -122,6 +130,9 @@ export class ClaudeCliAdapter implements AgentRuntimeAdapter {
         yield { type: 'status', content: '', data: { session_id: capturedSessionId } };
       }
       const m = message as { type?: string; message?: { content?: Array<Record<string, unknown>> } };
+      if (message.type === 'result' && message.is_error) {
+        yield { type: 'error', content: 'Claude did not complete the turn.' };
+      }
       if (m.type === 'assistant') {
         for (const block of m.message?.content ?? []) {
           if (block.type === 'text' && typeof block.text === 'string') {

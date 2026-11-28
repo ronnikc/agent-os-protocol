@@ -104,6 +104,21 @@ function showTaskDetail(taskId) {
       <label>Description</label>
       <div style="font-size:13px;white-space:pre-wrap">${escapeHtml(t.description || '(none)')}</div>
     </div>
+    ${lobbyMode === 'local' ? `
+    <fieldset class="form-group" data-local-task-runs>
+      <legend>Local agent runs</legend>
+      <div data-local-run-history></div>
+      <p role="status" data-local-run-status>Loading runs…</p>
+      <label>Runtime
+        <select data-local-run-runtime>
+          <option value="codex-cli">Codex</option>
+          <option value="claude-cli">Claude</option>
+        </select>
+      </label>
+      <button type="button" class="btn btn-secondary btn-sm" data-local-run-start hidden>Run task</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-local-run-retry hidden>Start new attempt</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-local-run-resume hidden>Resume interrupted run</button>
+    </fieldset>` : ''}
     ${t.workspace_run ? `<p>Workspace run <code>${escapeHtml(t.workspace_run.id)}</code> · ${escapeHtml(t.workspace_run.state)}
       · Source <code>${escapeHtml(t.workspace_run.sourceRevision)}</code></p>
       ${t.workspace_run.profileId ? `<p>Profile ${escapeHtml(t.workspace_run.profileId)} · Region ${escapeHtml(t.workspace_run.region)}
@@ -153,6 +168,8 @@ function showTaskDetail(taskId) {
 
   const ciRef = t.result_ci_revision || t.result_branch;
   if (ciRef) loadTaskCiStatus(ciRef);
+  const localRuns = document.querySelector('[data-local-task-runs]');
+  if (localRuns) showLocalTaskRuns(localRuns, t.task_id);
   const evidence = document.querySelector('[data-workspace-evidence]');
   evidence?.addEventListener('click', async () => {
     const status = document.querySelector('[data-workspace-status]');
@@ -207,6 +224,62 @@ function showTaskDetail(taskId) {
     closeModal();
     await refresh();
   });
+}
+
+function showLocalTaskRuns(panel, taskId) {
+  const url = '/api/tasks/' + encodeURIComponent(taskId) + '/runs';
+  const history = panel.querySelector('[data-local-run-history]');
+  const status = panel.querySelector('[data-local-run-status]');
+  const runtime = panel.querySelector('[data-local-run-runtime]');
+  const start = panel.querySelector('[data-local-run-start]');
+  const retry = panel.querySelector('[data-local-run-retry]');
+  const resume = panel.querySelector('[data-local-run-resume]');
+  const labels = {
+    started: 'Run started', 'session-ready': 'Runtime session available', 'output-received': 'Runtime output received',
+    completed: 'Run completed', failed: 'Runtime failed', interrupted: 'Relay restarted during this run',
+    resumed: 'Run resumed',
+  };
+  let latest;
+  let pending = false;
+  let previousHistory;
+  const isOpen = () => panel.isConnected && document.getElementById('modal-overlay').style.display !== 'none';
+  const render = (runs) => {
+    latest = runs.at(-1);
+    const snapshot = JSON.stringify(runs);
+    if (snapshot !== previousHistory) history.innerHTML = runs.map(run => `<details ${run === latest ? 'open' : ''}>
+      <summary>${escapeHtml(run.runtime)} · ${escapeHtml(run.state)} · <code>${escapeHtml(run.id)}</code></summary>
+      <p>Workspace <code>${escapeHtml(run.workspace)}</code></p>
+      <ol>${run.events.map(event => `<li value="${Number(event.sequence)}">${escapeHtml(labels[event.type] || event.type)}
+        <time datetime="${escapeHtml(event.at)}">${escapeHtml(new Date(event.at).toLocaleString())}</time></li>`).join('')}</ol>
+    </details>`).join('');
+    previousHistory = snapshot;
+    start.hidden = Boolean(latest);
+    retry.hidden = !latest || latest.state === 'running';
+    resume.hidden = !latest?.canResume;
+    status.textContent = latest?.state === 'running' ? 'The local relay is running this task.' : '';
+  };
+  const read = async (action) => {
+    if (pending || !isOpen()) return;
+    pending = true;
+    [start, retry, resume].forEach(button => { button.disabled = true; });
+    const data = action
+      ? await postJson(url, { action, runtime: runtime.value, expectedRunId: latest?.id })
+      : await fetchJson(url);
+    pending = false;
+    if (!isOpen()) return;
+    [start, retry, resume].forEach(button => { button.disabled = false; });
+    if (Array.isArray(data?.runs)) render(data.runs);
+    else status.textContent = data?.error || 'Unable to read local runs.';
+  };
+  start.addEventListener('click', () => read('start'));
+  retry.addEventListener('click', () => read('retry'));
+  resume.addEventListener('click', () => read('resume'));
+  const poll = async () => {
+    if (!isOpen()) return;
+    await read();
+    if (isOpen()) setTimeout(poll, 2000);
+  };
+  void poll();
 }
 
 async function showCreateModal() {

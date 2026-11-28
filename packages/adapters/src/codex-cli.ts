@@ -186,6 +186,7 @@ interface Session {
   /** Captured from `thread.started`; subsequent turns `resume` it for multi-turn continuity. */
   threadId?: string;
   aborted: boolean;
+  child?: ChildLike;
 }
 
 export class CodexCliAdapter implements AgentRuntimeAdapter {
@@ -232,7 +233,10 @@ export class CodexCliAdapter implements AgentRuntimeAdapter {
 
   async stopAgent(handle: AgentProcessHandle): Promise<void> {
     const s = this.sessions.get(handle.id);
-    if (s) s.aborted = true;
+    if (s) {
+      s.aborted = true;
+      if (s.child?.exitCode === null) s.child.kill('SIGTERM');
+    }
     this.sessions.delete(handle.id);
   }
 
@@ -278,6 +282,7 @@ export class CodexCliAdapter implements AgentRuntimeAdapter {
       env: { ...process.env, ...s.env },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    s.child = child;
 
     // Codex `exec` reads the prompt from stdin when no positional prompt is given.
     child.stdin?.write(prompt);
@@ -294,7 +299,6 @@ export class CodexCliAdapter implements AgentRuntimeAdapter {
       try {
         for await (const line of rl) {
           if (s.aborted) {
-            child.kill('SIGTERM');
             yield { type: 'error', content: 'aborted' };
             return;
           }
@@ -319,6 +323,7 @@ export class CodexCliAdapter implements AgentRuntimeAdapter {
     }
 
     const code = await waitForExit(child);
+    s.child = undefined;
     if (code !== 0 && !sawError) {
       yield { type: 'error', content: stderr.trim() || `codex exec exited with code ${code}` };
     }

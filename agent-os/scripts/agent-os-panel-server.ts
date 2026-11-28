@@ -13,6 +13,7 @@
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import {
   readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync,
   appendFileSync, statSync, watch,
@@ -61,6 +62,8 @@ const PANEL_DIR = join(REPO_ROOT, 'agent-os-panel');
 const SHARED_MEM_DIR = join(REPO_ROOT, 'agent-os/shared-memory');
 const OBS_FILE = join(REPO_ROOT, 'agent-os/observations/current-session.jsonl');
 const TASKS_FILE = join(REPO_ROOT, 'agent-os/shared-memory/tasks.jsonl');
+const LOCAL_TASK_TOKEN = randomUUID();
+const LOCAL_TASK_RUNS_FILE = join(SHARED_MEM_DIR, 'state', `local-task-runs-${PORT}.json`);
 const BUS_FILE = join(REPO_ROOT, 'agent-os/shared-memory/bus.jsonl');
 const LOGS_DIR = join(REPO_ROOT, 'agent-os/logs');
 const PROCESS_STATE = join(SHARED_MEM_DIR, 'state/panel-processes.json');
@@ -2774,6 +2777,33 @@ const server = createServer(async (req, res) => {
   }
 
   // ── Tasks API — staging-first with local fallback ──
+  const localTaskRunRoute = matchRoute('/api/tasks/:id/runs', path);
+  if (localTaskRunRoute && (method === 'GET' || method === 'POST')) {
+    const host = req.headers.host;
+    if (!host || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)
+      || (req.headers.origin && req.headers.origin !== `http://${host}`)
+      || (method === 'POST' && req.headers.origin !== `http://${host}`)) {
+      return sendJson(res, { error: 'Local task runs require the same-origin local Panel.' }, 403);
+    }
+    if (activeLobbyUrl || NO_RELAY) return sendJson(res, { error: 'Start the Panel with its local relay to run local tasks.' }, 503);
+    if (!/^[A-Za-z0-9_-]+$/.test(localTaskRunRoute.id)) return sendJson(res, { error: 'Invalid task ID.' }, 400);
+    const task = readJsonlFiltered(TASKS_FILE, { task_id: localTaskRunRoute.id }, 1)[0] as
+      { title?: string; description?: string } | undefined;
+    if (!task) return sendJson(res, { error: 'Local task not found.' }, 404);
+    const body = method === 'POST' ? await parseBody(req) : undefined;
+    const prompt = `Task ${localTaskRunRoute.id}: ${String(task.title ?? '')}\n\n${String(task.description ?? '')}`;
+    try {
+      const response = await fetch(`http://127.0.0.1:${RELAY_PORT}/internal/local-task-runs/${localTaskRunRoute.id}`, {
+        method,
+        headers: { Authorization: `Bearer ${LOCAL_TASK_TOKEN}`, 'Content-Type': 'application/json' },
+        body: body ? JSON.stringify({ action: body.action, runtime: body.runtime, expectedRunId: body.expectedRunId, prompt }) : undefined,
+        signal: AbortSignal.timeout(5000),
+      });
+      return sendJson(res, await response.json(), response.status);
+    } catch {
+      return sendJson(res, { error: 'The local relay is unavailable. Reopen this task when the relay is running.' }, 503);
+    }
+  }
   if (path === '/api/tasks' && method === 'GET') {
     const limit = parseInt(url.searchParams.get('limit') ?? '100');
 
@@ -3039,8 +3069,7 @@ const server = createServer(async (req, res) => {
   }
 
   if (path === '/api/relay/restart' && method === 'POST') {
-    stopRelay();
-    setTimeout(() => startRelay(), 500);
+    await restartRelay();
     sendJson(res, { ok: true });
     return;
   }
@@ -3726,6 +3755,12 @@ watchFile(TASKS_FILE, 'tasks');
 // ── Auto-start Relay Server ──
 let relayProcess: ChildProcess | null = null;
 let relayStatus: 'stopped' | 'starting' | 'running' | 'failed' = 'stopped';
+let relayRestart: Promise<void> | undefined;
+
+function restartRelay() {
+  relayRestart ??= stopRelay().then(startRelay).finally(() => { relayRestart = undefined; });
+  return relayRestart;
+}
 
 function startRelay(): void {
   const relayPath = join(REPO_ROOT, 'packages/relay/src/relay-server.ts');
@@ -3744,11 +3779,13 @@ function startRelay(): void {
   const logFile = join(LOGS_DIR, 'relay.log');
 
   try {
-    relayProcess = spawnTsx(relayArgs, {
+    const child = spawn(process.execPath, ['--import', 'tsx', ...relayArgs], {
       cwd: REPO_ROOT,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: false,
+      env: { ...process.env, AGENT_OS_LOCAL_TASK_TOKEN: LOCAL_TASK_TOKEN, AGENT_OS_LOCAL_TASK_FILE: LOCAL_TASK_RUNS_FILE },
     });
+    relayProcess = child;
 
     const logLines: string[] = [];
     const appendLog = (data: Buffer) => {
@@ -3759,28 +3796,29 @@ function startRelay(): void {
       try { writeFileSync(logFile, logLines.join('\n')); } catch { /* ignore */ }
 
       // Detect successful start
-      if (text.includes('listening') || text.includes('Relay server')) {
+      if (relayProcess === child && (text.includes('listening') || text.includes('Relay server'))) {
         relayStatus = 'running';
         console.log(`Relay: running on port ${RELAY_PORT}`);
         broadcastWs('relay-status', { status: 'running', port: RELAY_PORT });
       }
     };
 
-    relayProcess.stdout?.on('data', appendLog);
-    relayProcess.stderr?.on('data', appendLog);
+    child.stdout?.on('data', appendLog);
+    child.stderr?.on('data', appendLog);
 
-    relayProcess.on('exit', (code) => {
+    child.on('exit', (code) => {
+      if (relayProcess !== child) return;
       relayStatus = 'stopped';
       relayProcess = null;
       console.log(`Relay: exited with code ${code}`);
       broadcastWs('relay-status', { status: 'stopped' });
     });
 
-    console.log(`Relay: starting on port ${RELAY_PORT} (PID: ${relayProcess.pid})`);
+    console.log(`Relay: starting on port ${RELAY_PORT} (PID: ${child.pid})`);
 
     // Mark as running after 3s if no log output detected it
     setTimeout(() => {
-      if (relayStatus === 'starting') {
+      if (relayProcess === child && relayStatus === 'starting') {
         relayStatus = 'running';
         broadcastWs('relay-status', { status: 'running', port: RELAY_PORT });
       }
@@ -3792,15 +3830,18 @@ function startRelay(): void {
   }
 }
 
-function stopRelay(): void {
-  if (relayProcess) {
-    relayProcess.kill('SIGTERM');
-    setTimeout(() => {
-      if (relayProcess?.exitCode === null) relayProcess?.kill('SIGKILL');
-    }, 5000);
-    relayProcess = null;
-    relayStatus = 'stopped';
-  }
+async function stopRelay(): Promise<void> {
+  const child = relayProcess;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise<void>(resolveExit => {
+    const force = setTimeout(() => child.kill('SIGKILL'), 5000);
+    force.unref();
+    child.once('exit', () => {
+      clearTimeout(force);
+      resolveExit();
+    });
+    child.kill('SIGTERM');
+  });
 }
 
 // ── Built-in Scheduler ──

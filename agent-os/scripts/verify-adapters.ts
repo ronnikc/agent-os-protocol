@@ -21,7 +21,12 @@
 import assert from 'node:assert/strict';
 import { Readable, Writable } from 'node:stream';
 import { EventEmitter } from 'node:events';
-import type { RuntimeEvent } from '@agent-os/protocol-core';
+import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { AgentRuntimeAdapter, RuntimeEvent, StartAgentConfig } from '@agent-os/protocol-core';
+import { LocalTaskRunConflict, LocalTaskRuns } from '../../packages/relay/src/local-task-runs.js';
 import {
   runtimeRegistry,
   CodexCliAdapter,
@@ -75,6 +80,71 @@ async function drain(it: AsyncIterable<RuntimeEvent>): Promise<RuntimeEvent[]> {
 
 async function main(): Promise<void> {
   console.log('verify-adapters — runtime adapter layer\n');
+
+  for (const runtime of ['codex-cli', 'claude-cli'] as const) {
+    await check(`local task runs reconnect, restart, and resume with ${runtime}`, async () => {
+      const workspace = await mkdtemp(join(tmpdir(), 'agent-os-local-runs-'));
+      const file = join(workspace, 'runs.json');
+      const recoveredFile = join(workspace, 'recovered.json');
+      const starts: StartAgentConfig[] = [];
+      let release!: () => void;
+      const hold = new Promise<void>(resolve => { release = resolve; });
+      const fixture: AgentRuntimeAdapter = {
+        id: runtime, label: runtime, supportsHeadlessMode: true, supportsInteractiveMode: false, supportsSessionResume: true,
+        async detect() { return { installed: true }; },
+        async startAgent(config) {
+          starts.push(config);
+          return { id: String(starts.length), runtime };
+        },
+        async stopAgent() {},
+        async sendInput() {},
+        async *readOutput(handle) {
+          yield { type: 'status', data: { [runtime === 'codex-cli' ? 'thread_id' : 'session_id']: 'native-session' } };
+          yield { type: 'output', content: 'fixture-secret-value' };
+          if (handle.id === '1') await hold;
+          yield { type: 'done' };
+        },
+      };
+      const forRuntime = (id: string) => id === runtime ? fixture : undefined;
+      const waitFor = async (predicate: () => boolean) => {
+        for (let i = 0; i < 50; i++) {
+          if (predicate()) return;
+          await delay(10);
+        }
+        assert.fail('Local run did not reach the expected state.');
+      };
+      const original = new LocalTaskRuns(file, workspace, forRuntime);
+      try {
+        const [first] = original.launch('task', 'fixture-private-prompt', runtime, 'start');
+        await waitFor(() => original.list('task')[0].events.length === 3);
+        assert.equal(original.launch('task', 'duplicate', runtime, 'start')[0].id, first.id);
+        assert.equal(starts.length, 1);
+        assert.deepEqual(original.list('other-task'), []);
+        assert.ok(!(await readFile(file, 'utf8')).includes('fixture-secret-value'));
+        assert.ok(!(await readFile(file, 'utf8')).includes('fixture-private-prompt'));
+        assert.ok(!JSON.stringify(original.list('task')).includes('native-session'));
+
+        await copyFile(file, recoveredFile);
+        const recovered = new LocalTaskRuns(recoveredFile, workspace, forRuntime);
+        assert.equal(recovered.list('task')[0].state, 'interrupted');
+        assert.equal(recovered.list('task')[0].canResume, true);
+        recovered.launch('task', 'continue', runtime, 'resume', first.id);
+        assert.throws(() => recovered.launch('task', 'duplicate', runtime, 'resume', first.id), LocalTaskRunConflict);
+        await waitFor(() => recovered.list('task')[0].state === 'completed');
+        assert.equal(starts[1].resumeSessionId, 'native-session');
+        assert.deepEqual(recovered.list('task')[0].events.map(event => event.sequence), [1, 2, 3, 4, 5, 6, 7]);
+        const retry = recovered.launch('task', 'retry', runtime, 'retry', first.id).at(-1)!;
+        assert.notEqual(retry.id, first.id);
+        assert.throws(() => recovered.launch('task', 'duplicate', runtime, 'retry', first.id), LocalTaskRunConflict);
+        await waitFor(() => recovered.list('task').at(-1)?.state === 'completed');
+        assert.equal(starts[2].resumeSessionId, undefined);
+      } finally {
+        release();
+        await waitFor(() => original.list('task')[0]?.state !== 'running');
+        await rm(workspace, { recursive: true, force: true });
+      }
+    });
+  }
 
   // 1 ── Registry + capabilities ─────────────────────────────────────────────
   await check('registry registers claude-cli and codex-cli', () => {

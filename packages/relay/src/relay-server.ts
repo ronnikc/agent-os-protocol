@@ -21,7 +21,7 @@
  * The relay auto-discovers the active lobby via GET /api/v1/agent-lobby/discover (public, no auth)
  */
 
-import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
+import { createServer as createHttpServer, type IncomingMessage, type ServerResponse, type Server as HttpServer } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { execSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
@@ -31,6 +31,7 @@ import { query, type Options, type SDKAssistantMessage } from '@anthropic-ai/cla
 import { loadEnv, type LobbyToAgentMessage, type HandRaiseCategory, type RuntimeId } from '@agent-os/protocol-core';
 import { runtimeRegistry } from '@agent-os/adapters';
 import { localTrainingContext } from './local-training.js';
+import { LocalTaskRunConflict, LocalTaskRuns } from './local-task-runs.js';
 import {
   type UiAssistContext as AgentContext,
   type UiAssistClientMessage as BrowserToRelayMessage,
@@ -40,6 +41,10 @@ import {
 // Populate process.env from a repo-root `.env` (real env wins) so AGENT_OS_RELAY_PORT /
 // AGENT_OS_LOBBY_URL and any runtime/provider credentials apply when the relay runs standalone.
 loadEnv(pathResolve(import.meta.dirname, '../../..'));
+const localTaskToken = process.env.AGENT_OS_LOCAL_TASK_TOKEN;
+const localTaskFile = process.env.AGENT_OS_LOCAL_TASK_FILE;
+delete process.env.AGENT_OS_LOCAL_TASK_TOKEN;
+delete process.env.AGENT_OS_LOCAL_TASK_FILE;
 
 // ── Constants ──
 
@@ -502,9 +507,57 @@ async function handleBrowserMessage(socket: WebSocket, raw: string): Promise<voi
   }
 }
 
+async function handleLocalTaskRun(
+  req: IncomingMessage, res: ServerResponse, store: LocalTaskRuns, taskId: string,
+) {
+  const send = (status: number, data: unknown) => {
+    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(data));
+  };
+  if (req.headers.authorization !== `Bearer ${localTaskToken}`) {
+    send(403, { error: 'Local task access requires the Panel relay credential.' });
+    return;
+  }
+  if (req.method === 'GET') {
+    send(200, { runs: store.list(taskId) });
+    return;
+  }
+  if (req.method !== 'POST') {
+    send(405, { error: 'Method not supported.' });
+    return;
+  }
+  let raw = '';
+  try {
+    for await (const chunk of req) {
+      raw += String(chunk);
+      if (raw.length > MAX_CONTENT_LENGTH) {
+        send(413, { error: 'Task exceeds the relay input limit.' });
+        return;
+      }
+    }
+    const body = JSON.parse(raw);
+    if (!body || !['start', 'retry', 'resume'].includes(body.action)
+      || !['codex-cli', 'claude-cli'].includes(body.runtime) || typeof body.prompt !== 'string') {
+      send(400, { error: 'Invalid local run request.' });
+      return;
+    }
+    send(200, { runs: store.launch(taskId, body.prompt, body.runtime, body.action, body.expectedRunId) });
+  } catch (error) {
+    if (error instanceof LocalTaskRunConflict) send(409, { error: error.message });
+    else if (error instanceof SyntaxError) send(400, { error: 'Invalid local run request.' });
+    else send(500, { error: 'Unable to save the local task run.' });
+  }
+}
+
 function startRelayServer(port: number): void {
+  let localRuns: LocalTaskRuns | undefined;
   const httpServer: HttpServer = createHttpServer((req, res) => {
     const url = new URL(req.url ?? '', `http://localhost:${port}`);
+    const runRoute = /^\/internal\/local-task-runs\/([A-Za-z0-9_-]+)$/.exec(url.pathname);
+    if (localRuns && runRoute) {
+      void handleLocalTaskRun(req, res, localRuns, runRoute[1]);
+      return;
+    }
 
     // CORS headers for browser access
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -582,6 +635,9 @@ function startRelayServer(port: number): void {
   });
 
   httpServer.listen(port, '127.0.0.1', () => {
+    if (localTaskToken && localTaskFile) {
+      localRuns = new LocalTaskRuns(localTaskFile, relayCwd, id => runtimeRegistry.get(id));
+    }
     log('info', '═══════════════════════════════════════════════════');
     log('info', '  UI Assist Relay Server');
     log('info', `  WebSocket: ws://localhost:${port}`);
@@ -594,6 +650,9 @@ function startRelayServer(port: number): void {
 
   // Graceful shutdown
   const shutdown = () => {
+    const runs = localRuns;
+    localRuns = undefined;
+    void runs?.interrupt();
     log('info', 'Shutting down…');
     clearInterval(heartbeatInterval);
 
@@ -744,9 +803,10 @@ log('info', `Checking ${activeAdapter.label} availability…`);
 const runtimeDetect = await activeAdapter.detect();
 if (!runtimeDetect.installed) {
   log('error', runtimeDetect.message ?? `${activeAdapter.label} not found.`);
-  process.exit(1);
+  if (!localTaskToken || !localTaskFile) process.exit(1);
+} else {
+  log('info', `${activeAdapter.label} found${runtimeDetect.version ? ` (${runtimeDetect.version})` : ''}`);
 }
-log('info', `${activeAdapter.label} found${runtimeDetect.version ? ` (${runtimeDetect.version})` : ''}`);
 
 startRelayServer(port);
 
