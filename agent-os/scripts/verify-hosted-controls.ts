@@ -966,7 +966,7 @@ export async function verifyHostedControls() {
     const supervisedId = 'supervised-fixture';
     store.mutateHostedState('a', state => {
       const prior = state.runs.find(entry => entry.attempt?.attemptId === 'first')!;
-      state.runs.push({ ...prior, id: supervisedId, state: 'succeeded', cleanup: 'confirmed', usage: [],
+      state.runs.push({ ...prior, id: supervisedId, state: 'succeeded', cleanup: 'confirmed', usage: [{ reserved: 0, actual: 0 }],
         attempt: { ...prior.attempt!, attemptId: 'supervised-fixture' },
         artifacts: { exitCode: 0, tests: 'fixture checks passed', logs: 'workspace log should remain private' } });
     });
@@ -1009,6 +1009,7 @@ export async function verifyHostedControls() {
     assert.equal((await call('a', activeSupervision, 'POST', { action: 'cancel' })).status, 403);
     assert.equal((await call('a', '/tasks/task-a', 'PATCH', { status: 'cancelled' })).status, 403);
     const stopped = await call('a', activeSupervision, 'POST', { action: 'cancel' }, 'run-controller');
+    assert.equal(stopped.status, 200, stopped.body.error);
     assert.equal(stopped.body.run.state, 'cancelled');
     assert.ok(new InMemoryLobbyStore(file).readHostedState('a').audit.some(event =>
       event.action === 'workspace_supervision_transfer' && event.subject === supervisedId && event.target === 'run-controller'));
