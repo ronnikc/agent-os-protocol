@@ -45,6 +45,18 @@ checklists, patterns), then **activate on purpose**:
 node agent-os/scripts/train.mjs domain-specialist --activate my-domain
 ```
 
+## Optional research packs
+
+Use an app's own evidence and review guidance as the source for these opt-in packs. Each app controls who can access its private source documents and which agents can activate the reviewed draft.
+
+| Pack | Include in the training source |
+|---|---|
+| Buyer evidence | Interview or deal sources grouped by segment, independent observations, the sample size behind each count, and a confidence judgment. Record open questions and assign an owner to investigate them. |
+| Product positioning | Approved audience, alternatives, supported benefits, current limitations, and dated evidence for every externally used claim. Name the owner who approves a change. |
+| AI-answer audit | The engine, prompt, date, locale, claim, and supporting source for each observed answer. Summarize results with their sample size and assign corrections to owners of source material. |
+
+Use the [Claim Evidence skill](../agent-os/sub-agents/skills/claim-evidence/SKILL.md) to preserve verified facts and distinguish observations from inferences. Store customer-specific material in its owning app.
+
 ## Command reference
 
 ```bash

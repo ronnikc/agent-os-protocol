@@ -817,6 +817,27 @@ async function main(): Promise<void> {
     ]);
   });
 
+  await check('independent review reads immutable revisions and rejects incomplete patch evidence', async () => {
+    const base = 'a'.repeat(40);
+    const head = 'b'.repeat(40);
+    const paths: string[] = [];
+    let omitPatch = false;
+    const fetchFn = (async (url: string) => {
+      paths.push(new URL(url).pathname);
+      if (url.endsWith('/pulls/42')) return Response.json({ base: { sha: base }, head: { sha: head } });
+      return Response.json({ files: [{ filename: 'report.md', status: 'modified', additions: 1,
+        ...(omitPatch ? {} : { patch: '@@ -1 +1 @@\n-old\n+new' }) }] });
+    }) as typeof fetch;
+    const client = new GitHubRepoClient('owner', 'repo', 'token', fetchFn);
+    assert.deepEqual(await client.getReviewRevisions(42), { base, head });
+    await assert.rejects(client.readReviewPatch(base, 'main'), /immutable Git revisions/);
+    assert.match(await client.readReviewPatch(base, head), /modified report\.md[\s\S]*\+new/);
+    omitPatch = true;
+    await assert.rejects(client.readReviewPatch(base, head), /omitted part/);
+    assert.deepEqual(paths, ['/repos/owner/repo/pulls/42', `/repos/owner/repo/compare/${base}...${head}`,
+      `/repos/owner/repo/compare/${base}...${head}`]);
+  });
+
   await check('retired training disappears from provider context on an existing hosted session', async () => {
     const requests: Array<{ messages: Array<{ role: string; content: string }> }> = [];
     let approved = '';

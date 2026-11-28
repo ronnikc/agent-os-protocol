@@ -390,6 +390,8 @@ export interface LobbyTask {
   result_ci_status?: 'passing' | 'failing' | 'pending' | 'none';
   /** Exact Git revision for the recorded check status. Older task records can omit it. */
   result_ci_revision?: string;
+  /** A read-only independent review bound to an immutable source revision and its PR base. */
+  review?: { taskId: string; repository: string; prNumber: number; base: string; revision: string };
   /** Set once the self-learning pass has recorded a memory for this task's merged PR (idempotency). */
   result_memory_written?: boolean;
   /** Files that were changed. */

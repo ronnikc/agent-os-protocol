@@ -2352,12 +2352,20 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  if (path === '/api/lobby/remote/tasks' && method === 'GET') {
+  if (path === '/api/lobby/remote/tasks' && (method === 'GET' || method === 'POST')) {
     const lobbyId = await resolveLobbyId(req);
     if (!lobbyId) { sendJson(res, { tasks: [], error: 'No active lobby' }); return; }
-    const data = await proxyToStaging(DEFAULT_LOBBY_URL, `/api/v1/agent-lobby/lobbies/${lobbyId}/tasks`, 'GET', undefined, reqHeaders(req));
+    const body = method === 'POST' ? JSON.stringify(await parseBody(req)) : undefined;
+    const data = await proxyToStaging(DEFAULT_LOBBY_URL, `/api/v1/agent-lobby/lobbies/${lobbyId}/tasks`, method, body, reqHeaders(req));
     sendJson(res, data);
     return;
+  }
+
+  if (path === '/api/lobby/remote/repo/checks' && method === 'GET') {
+    const lobbyId = await resolveLobbyId(req);
+    if (!lobbyId) return sendJson(res, { error: 'No active lobby' }, 400);
+    const data = await proxyToStaging(DEFAULT_LOBBY_URL, `/api/v1/agent-lobby/lobbies/${lobbyId}/repo/checks${url.search}`, 'GET', undefined, reqHeaders(req));
+    return sendJson(res, data);
   }
 
   if (path === '/api/lobby/remote/requests' && method === 'GET') {
