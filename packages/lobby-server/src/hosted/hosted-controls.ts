@@ -81,10 +81,20 @@ export class HostedControls {
   }
 
   latestWorkspaceByTask(lobbyId: string) {
-    const latest = new Map<string, { id: string; state: HostedRun['state']; sourceRevision: string }>();
+    const latest = new Map<string, {
+      id: string;
+      state: HostedRun['state'];
+      cleanup: HostedRun['cleanup'];
+      sourceRevision: string;
+      profileId: string;
+      region: string;
+    }>();
     for (const run of this.store.readHostedState(lobbyId).runs) {
       if (run.kind === 'workspace' && run.attempt) {
-        latest.set(run.attempt.taskId, { id: run.id, state: run.state, sourceRevision: run.attempt.sourceRevision });
+        latest.set(run.attempt.taskId, {
+          id: run.id, state: run.state, cleanup: run.cleanup, sourceRevision: run.attempt.sourceRevision,
+          profileId: run.attempt.profileId, region: run.attempt.region,
+        });
       }
     }
     return latest;

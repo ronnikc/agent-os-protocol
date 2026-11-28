@@ -746,7 +746,8 @@ export async function verifyHostedControls() {
     assert.deepEqual(evidence.workspaceTaskEvidence('b', 'task-a', 'fake'), { status: 'unavailable' });
     const review = await call('a', '/tasks');
     assert.deepEqual(review.body.coordination_tasks[0].workspace_run, {
-      id: run.id, state: 'failed', sourceRevision: 'a'.repeat(40),
+      id: run.id, state: 'failed', cleanup: 'pending', sourceRevision: 'a'.repeat(40),
+      profileId: request.profileId, region: request.region,
     });
     const other = await call('b', '/tasks');
     assert.equal(other.body.coordination_tasks[0].workspace_run, undefined);

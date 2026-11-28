@@ -828,12 +828,29 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         // updates the PR), bounded to a couple of iterations. Turns "I can't run tests" into an
         // actionable fix. Entirely best-effort — it never prevents the task from finishing.
         let ciStatus: 'passing' | 'failing' | 'pending' | 'none' = 'none';
+        let ciRevision: string | undefined;
+        const persistPrEvidence = async () => {
+          const storedTask = await store.getTask(conn.lobbyId, taskId).catch(() => null);
+          if (!storedTask || !prUrl) return;
+          const samePr = storedTask.result_pr_url === prUrl;
+          await store.upsertTask({
+            ...storedTask, result_pr_url: prUrl, result_branch: sessionBranch,
+            result_ci_revision: ciRevision, result_ci_status: ciStatus,
+            result_pr_state: samePr ? storedTask.result_pr_state : undefined,
+            result_memory_written: samePr ? storedTask.result_memory_written : undefined,
+          });
+        };
         if (prUrl && prMode && entry.repoClient && sessionBranch !== workingBranch) {
           const rc = entry.repoClient;
           const waitForChecks = async (): Promise<{ done: boolean; conclusion: string | null; none: boolean }> => {
+            const revision = commits.at(-1);
+            if (!revision) return { done: false, conclusion: null, none: true };
+            ciRevision = revision;
+            ciStatus = 'pending';
+            await persistPrEvidence();
             for (let i = 0; i < 6; i++) {
               entry.runner.signal?.throwIfAborted();
-              const s = await rc.getCheckRunsForRef(sessionBranch).catch(() => ({ status: 'none', conclusion: null, total: 0 }));
+              const s = await rc.getCheckRunsForRef(revision).catch(() => ({ status: 'none', conclusion: null, total: 0 }));
               if (s.total === 0) { if (i >= 2) return { done: false, conclusion: null, none: true }; }
               else if (s.status === 'completed') return { done: true, conclusion: s.conclusion, none: false };
               await new Promise(r => setTimeout(r, Math.min(15_000, 6_000 * (i + 1))));
@@ -843,9 +860,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           try {
             let check = await waitForChecks();
             let fixes = 0;
-            while (check.conclusion === 'failure' && fixes < 2) {
+            while (ciRevision && check.conclusion === 'failure' && fixes < 2) {
               fixes++;
-              const logs = await rc.getFailingCheckLogs(sessionBranch).catch(() => '');
+              const logs = await rc.getFailingCheckLogs(ciRevision).catch(() => '');
               await entry.taskRepository!.run({ branch: sessionBranch, commits }, () => respond(
                   `[CI FAILED] The Pull Request for this work session failed its checks on GitHub. Fix the cause and write the corrected files with write_file — they commit to the same session branch and update the PR. Do NOT open a new PR. Failing checks:\n\n${logs || '(no log summary captured — inspect the workflow)'}\n\nReport exactly what you changed.`,
               )).catch(() => {});
@@ -859,22 +876,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           }
         }
 
-        const ciNote = ciStatus === 'passing' ? '\n\n✅ CI passed on the PR.'
-          : ciStatus === 'failing' ? '\n\n❌ CI is still failing after fixes — needs a human.'
-          : ciStatus === 'pending' ? '\n\n⏳ CI was still running when the task finished.'
+        const revisionLabel = ciRevision ? ` for commit \`${ciRevision.slice(0, 12)}\`` : '';
+        const ciNote = ciStatus === 'passing' ? `\n\n✅ CI passed${revisionLabel}.`
+          : ciStatus === 'failing' ? `\n\n❌ CI failed${revisionLabel} and needs review.`
+          : ciStatus === 'pending' ? `\n\n⏳ CI is pending${revisionLabel}.`
           : '';
         entry.runner.signal?.throwIfAborted();
         const resultWithPr = (prUrl ? `${result}\n\n🔀 Changes are in the work-session Pull Request: ${prUrl}` : result) + ciNote;
-        // Persist the PR URL + session branch + CI status so the panel can link the PR and show CI state.
-        const storedTask = await store.getTask(conn.lobbyId, taskId).catch(() => null);
-        if (storedTask && prUrl) {
-          const samePr = storedTask.result_pr_url === prUrl;
-          await store.upsertTask({
-            ...storedTask, result_pr_url: prUrl, result_branch: sessionBranch, result_ci_status: ciStatus,
-            result_pr_state: samePr ? storedTask.result_pr_state : undefined,
-            result_memory_written: samePr ? storedTask.result_memory_written : undefined,
-          });
-        }
+        await persistPrEvidence();
         await upd(failed ? 'failed' : 'completed', resultWithPr || 'no result produced').catch(() => {});
 
         // Report back to whoever assigned it; an unconnected assigner (e.g. WebUser) still sees the

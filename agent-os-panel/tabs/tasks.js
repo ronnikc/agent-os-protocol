@@ -40,7 +40,7 @@ function renderKanban() {
             <div class="meta">
               ${t.assigned_to ? `<span class="badge badge-info">${escapeHtml(agentName(t.assigned_to))}</span>` : ''}
               ${t.result_pr_url ? `<a href="${escapeHtml(t.result_pr_url)}" target="_blank" class="badge badge-success" title="Pull Request opened for review" onclick="event.stopPropagation()">🔀 PR</a>` : ''}
-              ${t.result_ci_status && t.result_ci_status !== 'none' ? `<span class="badge ${t.result_ci_status === 'passing' ? 'badge-success' : t.result_ci_status === 'failing' ? 'badge-danger' : 'badge-warning'}" title="CI ${escapeHtml(t.result_ci_status)}">${t.result_ci_status === 'passing' ? '✓ CI' : t.result_ci_status === 'failing' ? '✗ CI' : '● CI'}</span>` : ''}
+              ${t.result_ci_revision && t.result_ci_status && t.result_ci_status !== 'none' ? `<span class="badge ${t.result_ci_status === 'passing' ? 'badge-success' : t.result_ci_status === 'failing' ? 'badge-danger' : 'badge-warning'}" title="CI ${escapeHtml(t.result_ci_status)} for task commit ${escapeHtml(t.result_ci_revision)}">${t.result_ci_status === 'passing' ? '✓ CI' : t.result_ci_status === 'failing' ? '✗ CI' : '● CI'}</span>` : ''}
               ${t.priority && t.priority !== 'normal' ? `<span class="badge ${t.priority === 'critical' ? 'badge-danger' : t.priority === 'high' ? 'badge-warning' : 'badge-muted'}">${t.priority}</span>` : ''}
               ${t.category ? `<span style="color:var(--text-muted);font-size:10px">${escapeHtml(t.category)}</span>` : ''}
             </div>
@@ -57,10 +57,10 @@ function renderKanban() {
   }).join('');
 }
 
-async function loadTaskCiStatus(branch) {
+async function loadTaskCiStatus(ref) {
   const el = document.getElementById('task-ci-status');
   if (!el) return;
-  const data = await fetchJson(`/api/lobby/remote/repo/checks?ref=${encodeURIComponent(branch)}`);
+  const data = await fetchJson(`/api/lobby/remote/repo/checks?ref=${encodeURIComponent(ref)}`);
   if (!el.isConnected) return; // modal closed while loading
   if (!data || data.error) {
     const err = String(data?.error || '');
@@ -74,7 +74,7 @@ async function loadTaskCiStatus(branch) {
     return;
   }
   if (data.status === 'none' || data.total === 0) {
-    el.innerHTML = `<span style="color:var(--text-muted);">No CI runs for this branch yet. Set up CI in the Lobby tab, then agents' PRs get built &amp; tested here.</span>`;
+    el.innerHTML = `<span style="color:var(--text-muted);">No CI runs are available for this reference yet.</span>`;
     return;
   }
   const badge = data.conclusion === 'success'
@@ -106,6 +106,8 @@ function showTaskDetail(taskId) {
     </div>
     ${t.workspace_run ? `<p>Workspace run <code>${escapeHtml(t.workspace_run.id)}</code> · ${escapeHtml(t.workspace_run.state)}
       · Source <code>${escapeHtml(t.workspace_run.sourceRevision)}</code></p>
+      ${t.workspace_run.profileId ? `<p>Profile ${escapeHtml(t.workspace_run.profileId)} · Region ${escapeHtml(t.workspace_run.region)}
+        · Cleanup ${escapeHtml(t.workspace_run.cleanup)}</p>` : ''}
       <button type="button" class="btn btn-secondary btn-sm" data-workspace-evidence>Load workspace evidence</button>
       <p role="status" data-workspace-status></p><div data-workspace-artifacts></div>` : ''}
     ${t.result_pr_url ? `
@@ -113,9 +115,12 @@ function showTaskDetail(taskId) {
       <label>Pull Request</label>
       <a href="${escapeHtml(t.result_pr_url)}" target="_blank" class="btn btn-primary btn-sm" style="text-decoration:none;">🔀 Review this task's changes on GitHub ↗</a>
     </div>` : ''}
-    ${t.result_branch ? `
+    ${t.result_ci_revision || t.result_branch ? `
     <div class="form-group">
       <label>CI (build &amp; test)</label>
+      ${t.result_ci_revision
+        ? `<p>Checks for task commit <code>${escapeHtml(t.result_ci_revision)}</code></p>`
+        : `<p>Current branch checks for <code>${escapeHtml(t.result_branch)}</code>. This task predates commit-specific evidence.</p>`}
       <div id="task-ci-status" style="font-size:12px;color:var(--text-muted);">Checking…</div>
     </div>` : ''}
     ${t.result ? `
@@ -146,8 +151,8 @@ function showTaskDetail(taskId) {
     </div>
   `);
 
-  // Load CI check status for the task's PR branch (build/test run on GitHub's runners).
-  if (t.result_branch) loadTaskCiStatus(t.result_branch);
+  const ciRef = t.result_ci_revision || t.result_branch;
+  if (ciRef) loadTaskCiStatus(ciRef);
   const evidence = document.querySelector('[data-workspace-evidence]');
   evidence?.addEventListener('click', async () => {
     const status = document.querySelector('[data-workspace-status]');

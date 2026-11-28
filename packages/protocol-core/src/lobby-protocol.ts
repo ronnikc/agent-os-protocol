@@ -388,6 +388,8 @@ export interface LobbyTask {
   result_branch?: string;
   /** Outcome of the PR's CI checks after the build/test feedback loop. */
   result_ci_status?: 'passing' | 'failing' | 'pending' | 'none';
+  /** Exact Git revision for the recorded check status. Older task records can omit it. */
+  result_ci_revision?: string;
   /** Set once the self-learning pass has recorded a memory for this task's merged PR (idempotency). */
   result_memory_written?: boolean;
   /** Files that were changed. */
