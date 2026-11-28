@@ -315,6 +315,34 @@ export class GitHubRepoClient {
     };
   }
 
+  async getReviewRevisions(number: number): Promise<{ base: string; head: string }> {
+    const pr = await this.request(`/pulls/${number}`);
+    const base = pr.base?.sha;
+    const head = pr.head?.sha;
+    if (!/^[a-f0-9]{40}$/i.test(base) || !/^[a-f0-9]{40}$/i.test(head)) {
+      throw new Error('GitHub did not return full review revisions.');
+    }
+    return { base, head };
+  }
+
+  async readReviewPatch(base: string, revision: string): Promise<string> {
+    if (!/^[a-f0-9]{40}$/i.test(base) || !/^[a-f0-9]{40}$/i.test(revision)) {
+      throw new Error('Review requires immutable Git revisions.');
+    }
+    const data = await this.request(`/compare/${base}...${revision}?per_page=1`);
+    if (!Array.isArray(data.files) || data.files.length === 0 || data.files.length >= 300) {
+      throw new Error('GitHub did not return a complete review file list.');
+    }
+    const patch = data.files.map((file: { filename: string; status: string; patch?: string; additions?: number; deletions?: number }) => {
+      if (!file.patch && ((file.additions ?? 0) + (file.deletions ?? 0) > 0)) {
+        throw new Error('GitHub omitted part of the textual review patch.');
+      }
+      return `${file.status} ${file.filename}\n${file.patch ?? '[no textual diff available]'}`;
+    }).join('\n\n');
+    if (Buffer.byteLength(patch) > 64_000) throw new Error('The review patch exceeds the hosted review limit.');
+    return patch;
+  }
+
   /** Append `addition` to a text file (create it if absent), committing to `branch`/activeBranch. */
   async appendToFile(path: string, addition: string, message: string, branch?: string): Promise<string> {
     let existing = '';

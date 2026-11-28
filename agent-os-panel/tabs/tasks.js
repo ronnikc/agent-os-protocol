@@ -57,11 +57,22 @@ function renderKanban() {
   }).join('');
 }
 
-async function loadTaskCiStatus(ref) {
+async function loadTaskCiStatus(ref, review) {
   const el = document.getElementById('task-ci-status');
   if (!el) return;
-  const data = await fetchJson(`/api/lobby/remote/repo/checks?ref=${encodeURIComponent(ref)}`);
+  const params = new URLSearchParams({ ref });
+  if (review) {
+    params.set('reviewPr', review.prNumber);
+    params.set('reviewRepo', review.repository);
+  }
+  const data = await fetchJson(`/api/lobby/remote/repo/checks?${params}`);
   if (!el.isConnected) return; // modal closed while loading
+  const freshness = document.querySelector('[data-review-freshness]');
+  if (review && freshness) {
+    freshness.textContent = data?.reviewHead
+      ? data.reviewHead === review.revision ? 'Review matches the current PR head.' : 'The PR head moved. This review applies only to the recorded commit.'
+      : 'Current PR head could not be verified.';
+  }
   if (!data || data.error) {
     const err = String(data?.error || '');
     // 403 "Resource not accessible by integration" = the GitHub App lacks the Checks/Actions read
@@ -129,12 +140,15 @@ function showTaskDetail(taskId) {
     <div class="form-group">
       <label>Pull Request</label>
       <a href="${escapeHtml(t.result_pr_url)}" target="_blank" class="btn btn-primary btn-sm" style="text-decoration:none;">🔀 Review this task's changes on GitHub ↗</a>
+      ${t.result_ci_revision && rawStatus === 'completed' && lobbyMode === 'swarm' ? '<button type="button" class="btn btn-secondary btn-sm" data-request-review>Request independent review</button>' : ''}
     </div>` : ''}
-    ${t.result_ci_revision || t.result_branch ? `
+    ${t.review ? `<p>Review of task <code>${escapeHtml(t.review.taskId)}</code> for
+      <code>${escapeHtml(t.review.revision)}</code></p><p role="status" data-review-freshness>Verifying PR head…</p>` : ''}
+    ${t.review || t.result_ci_revision || t.result_branch ? `
     <div class="form-group">
       <label>CI (build &amp; test)</label>
-      ${t.result_ci_revision
-        ? `<p>Checks for task commit <code>${escapeHtml(t.result_ci_revision)}</code></p>`
+      ${t.review || t.result_ci_revision
+        ? `<p>Checks for commit <code>${escapeHtml(t.review?.revision || t.result_ci_revision)}</code></p>`
         : `<p>Current branch checks for <code>${escapeHtml(t.result_branch)}</code>. This task predates commit-specific evidence.</p>`}
       <div id="task-ci-status" style="font-size:12px;color:var(--text-muted);">Checking…</div>
     </div>` : ''}
@@ -166,8 +180,9 @@ function showTaskDetail(taskId) {
     </div>
   `);
 
-  const ciRef = t.result_ci_revision || t.result_branch;
-  if (ciRef) loadTaskCiStatus(ciRef);
+  const ciRef = t.review?.revision || t.result_ci_revision || t.result_branch;
+  if (ciRef) loadTaskCiStatus(ciRef, t.review);
+  document.querySelector('[data-request-review]')?.addEventListener('click', () => showCreateModal(t));
   const localRuns = document.querySelector('[data-local-task-runs]');
   if (localRuns) showLocalTaskRuns(localRuns, t.task_id);
   const evidence = document.querySelector('[data-workspace-evidence]');
@@ -282,7 +297,7 @@ function showLocalTaskRuns(panel, taskId) {
   void poll();
 }
 
-async function showCreateModal() {
+async function showCreateModal(reviewSource) {
   // Assignees are the LIVE roster (who can actually receive the task), not the agent-definition
   // catalog — a task assigned to a definition slug goes nowhere. Default to the Boss. Fall back to
   // local agent definitions only in Local Mode where the roster proxy may be empty.
@@ -290,21 +305,22 @@ async function showCreateModal() {
   try {
     const rosterData = await fetchJson('/api/lobby/remote/agents');
     const roster = (rosterData?.agents || []).filter(a =>
-      a.status !== 'disconnected' && a.participant_type !== 'human' && a.agent_role !== 'panel');
+      a.status !== 'disconnected' && a.participant_type !== 'human' && a.agent_role !== 'panel' &&
+      (!reviewSource || (a.agent_id !== reviewSource.assigned_to && a.runtime === 'api')));
     if (roster.length) {
       agentOptions = roster.map(a =>
         `<option value="${escapeHtml(a.agent_id)}" ${a.is_boss ? 'selected' : ''}>${escapeHtml(a.display_name || a.agent_id)}${a.is_boss ? ' ★ Boss' : ''}</option>`
       ).join('');
     }
   } catch { /* fall through to local definitions */ }
-  if (!agentOptions) {
+  if (!agentOptions && !reviewSource) {
     agentOptions = state.agents.map(a => `<option value="${a.slug}">${a.name}</option>`).join('');
   }
   showModal(`
-    <h2>Create Task</h2>
+    <h2>${reviewSource ? 'Request independent review' : 'Create Task'}</h2>
     <div class="form-group">
       <label for="new-task-title">Title</label>
-      <input type="text" id="new-task-title" placeholder="Task title" />
+      <input type="text" id="new-task-title" placeholder="Task title" value="${reviewSource ? escapeHtml('Review ' + reviewSource.title) : ''}" />
     </div>
     <div class="form-group">
       <label for="new-task-desc">Description</label>
@@ -314,7 +330,7 @@ async function showCreateModal() {
       <label for="new-task-agent">Assign To</label>
       <select id="new-task-agent"><option value="">Unassigned</option>${agentOptions}</select>
     </div>
-    ${window.AGENT_OS_HOSTED ? '<div class="form-group"><label><input type="checkbox" id="new-task-workspace"> Run in a cloud workspace from Apps</label></div>' : ''}
+    ${window.AGENT_OS_HOSTED && !reviewSource ? '<div class="form-group"><label><input type="checkbox" id="new-task-workspace"> Run in a cloud workspace from Apps</label></div>' : ''}
     <div class="form-group">
       <label for="new-task-priority">Priority</label>
       <select id="new-task-priority">
@@ -350,6 +366,15 @@ async function showCreateModal() {
       priority: document.getElementById('new-task-priority')?.value || 'normal',
       category: document.getElementById('new-task-category')?.value || 'general',
     };
+    if (reviewSource) {
+      if (!payload.assigned_to) {
+        showAlert('Select a reviewer', 'Choose a running hosted reviewer with a different runtime or model.');
+        return;
+      }
+      payload.review_of = reviewSource.task_id;
+      payload.output_mode = 'text';
+      payload.category = 'review';
+    }
     if (document.getElementById('new-task-workspace')?.checked) {
       if (!payload.assigned_to) {
         showAlert('Assign a Task Agent', 'Select an agent before creating a workspace task.');
@@ -416,7 +441,7 @@ function init() {
   refresh();
 
   // Create button
-  document.getElementById('create-task-trigger')?.addEventListener('click', showCreateModal);
+  document.getElementById('create-task-trigger')?.addEventListener('click', () => showCreateModal());
 
   // Kanban event delegation. Clicking anywhere on a card (not just the small Detail button)
   // opens the detail modal — reading what happened is the most common action.
