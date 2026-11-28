@@ -1984,6 +1984,67 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
     }
 
+    const supervisionMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/hosted-runs\/([^/]+)\/supervision$/);
+    if (supervisionMatch && (req.method === 'GET' || req.method === 'POST')) {
+      const [, lobbyId, runId] = supervisionMatch;
+      const actor = sessionIdentity(lobbyId);
+      if (scopedLobby?.visibility !== 'private') return json({ error: 'Private workspace run not found.' }, 404);
+      if (!actor) return json({ error: 'authentication required' }, 401);
+      const manager = await isLobbyManager(store, lobbyId, actor);
+      const actorMember = manager ? undefined : await store.getMember(lobbyId, actor);
+      const actorMayControl = manager || (actorMember !== undefined && actorMember.status === 'active' &&
+        ['boss', 'contributor'].includes(actorMember.role) &&
+        (!actorMember.expires_at || Date.parse(actorMember.expires_at) > Date.now()));
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        if (req.method === 'POST') {
+          if (!actorMayControl) return json({ error: 'This member can view runs but cannot control them.' }, 403);
+          const { action, target, requestId } = await readBody(req);
+          const current = hosted.supervision(lobbyId, runId, actor, manager);
+          if (action === 'cancel') {
+            if (!current.canCancel) return json({ error: 'Only the current controller can cancel an active run.' }, 403);
+            hosted.cancel(lobbyId, runId, actor);
+          } else if (action === 'enable') {
+            hosted.updateSupervision(lobbyId, runId, actor, manager, action);
+          } else if (action === 'share-tests' || action === 'hide-tests' || action === 'request-review' ||
+              action === 'approve' || action === 'reject') {
+            hosted.updateSupervisionEvidence(lobbyId, runId, actor, action, typeof requestId === 'string' ? requestId : undefined);
+          } else if (action === 'grant' || action === 'revoke' || action === 'transfer') {
+            if (!current.canControl || typeof target !== 'string' || target === actor) {
+              return json({ error: 'Only the current controller can select another member.' }, 403);
+            }
+            if (action !== 'revoke' && !(await hasPrivateMembership(scopedLobby, target)) &&
+                !(await isLobbyManager(store, lobbyId, target))) {
+              return json({ error: 'Select an active member of this private lobby.' }, 403);
+            }
+            if (action === 'transfer' && !(await isLobbyManager(store, lobbyId, target))) {
+              const member = await store.getMember(lobbyId, target);
+              if (!member || !['boss', 'contributor'].includes(member.role)) {
+                return json({ error: 'This member can view runs but cannot control them.' }, 403);
+              }
+            }
+            hosted.updateSupervision(lobbyId, runId, actor, manager, action, target);
+          } else {
+            return json({ error: 'Unknown supervision action.' }, 400);
+          }
+        }
+        const summary = hosted.supervision(lobbyId, runId, actor, manager);
+        const run = actorMayControl ? summary : { ...summary, canControl: false, canCancel: false, canRequestReview: false, viewers: undefined };
+        const candidates = run.canControl ? (await store.listMembers(lobbyId))
+          .filter(member => member.identity_ref !== actor && member.status === 'active' &&
+            (!member.expires_at || Date.parse(member.expires_at) > Date.now()))
+          .map(member => ({ id: member.identity_ref, role: member.role })) : [];
+        const previousOwner = lobbyOwnerRef(scopedLobby);
+        if (run.canControl && previousOwner && previousOwner !== actor && !candidates.some(member => member.id === previousOwner)) {
+          candidates.push({ id: previousOwner, role: 'owner' });
+        }
+        return json({ run, candidates });
+      } catch (error) {
+        if (error instanceof HostedControlError) return json({ error: error.message }, error.status);
+        return json({ error: 'Unable to read or update run supervision.' }, 503);
+      }
+    }
+
     const hostedControl = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/(hosted-controls|hosted-runs|integrations\/cloud-workspaces)(?:\/([^/]+))?$/);
     if (hostedControl) {
       const [, lobbyId, resource, item] = hostedControl;
@@ -2023,7 +2084,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               }
               return json(hosted.auditHistory(lobbyId, offset, limit, snapshot));
             }
-            return json(hosted.history(lobbyId, offset, limit));
+            return json(hosted.history(lobbyId, offset, limit, actor));
           }
           if (req.method === 'POST' && !item) {
             const body = await readBody(req);
@@ -2040,6 +2101,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             return json({ accepted: true }, 202);
           }
           if (req.method === 'DELETE' && item) {
+            hosted.checkRunController(lobbyId, item, actor);
             hosted.cancel(lobbyId, item, actor);
             return json({ accepted: true }, 202);
           }
@@ -3887,10 +3949,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const actor = sessionIdentity(lobbyId);
         const canReview = actor && await isLobbyManager(store, lobbyId, actor);
         const workspaces = canReview ? hosted.latestWorkspaceByTask(lobbyId) : undefined;
+        const supervision = actor && scopedLobby?.visibility === 'private' ? hosted.supervisedWorkspaces(lobbyId, actor) : undefined;
         const hidden = privateMarketplaceTasks(lobbyId, actor, Boolean(canReview));
         const coordination_tasks = (await store.listTasks(lobbyId)).filter(task => !hidden.has(task.task_id)).map(task => {
           const workspace = workspaces?.get(task.task_id);
-          return workspace ? { ...task, workspace_run: workspace } : task;
+          const sharedRun = supervision?.get(task.task_id);
+          return {
+            ...task,
+            ...(workspace ? { workspace_run: workspace, workspace_supervision_available: scopedLobby?.visibility === 'private' } : {}),
+            ...(sharedRun ? { shared_workspace_run: sharedRun } : {}),
+          };
         });
         return json({ tasks, coordination_tasks });
       }
@@ -3914,7 +3982,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           return json({ error: 'lobby manager required to update tasks' }, 403);
         }
         const STATUSES = new Set(['pending', 'assigned', 'accepted', 'in_progress', 'completed', 'failed', 'cancelled']);
-        if (body.status === 'cancelled') hosted.cancelTaskWorkspaces(lobbyId, taskId, patchIdentity);
+        if (body.status === 'cancelled') {
+          try { hosted.cancelTaskWorkspaces(lobbyId, taskId, patchIdentity); }
+          catch (error) {
+            if (error instanceof HostedControlError) return json({ error: error.message }, error.status);
+            throw error;
+          }
+        }
         const updatedTask = {
           ...coordTask,
           ...(STATUSES.has(body.status) ? { status: body.status } : {}),

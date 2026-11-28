@@ -2368,6 +2368,16 @@ const server = createServer(async (req, res) => {
     return sendJson(res, data);
   }
 
+  const remoteSupervision = matchRoute('/api/lobby/remote/hosted-runs/:id/supervision', path);
+  if (remoteSupervision && (method === 'GET' || method === 'POST')) {
+    const lobbyId = await resolveLobbyId(req);
+    if (!lobbyId || !/^[a-z0-9-]+$/i.test(remoteSupervision.id)) return sendJson(res, { error: 'Workspace run not found.' }, 404);
+    const body = method === 'POST' ? JSON.stringify(await parseBody(req)) : undefined;
+    const data = await proxyToStaging(DEFAULT_LOBBY_URL,
+      `/api/v1/agent-lobby/lobbies/${lobbyId}/hosted-runs/${remoteSupervision.id}/supervision`, method, body, reqHeaders(req));
+    return sendJson(res, data);
+  }
+
   if (path === '/api/lobby/remote/requests' && method === 'GET') {
     const lobbyId = await resolveLobbyId(req);
     if (!lobbyId) { sendJson(res, { requests: [], error: 'No active lobby' }); return; }

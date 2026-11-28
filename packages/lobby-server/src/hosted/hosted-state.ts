@@ -41,6 +41,13 @@ export interface HostedRun {
   usage: Usage[];
   artifacts?: WorkspaceArtifacts;
   failure?: string;
+  parentWorkspaceId?: string;
+  supervision?: {
+    controller: string;
+    viewers: string[];
+    shareTests?: boolean;
+    evidenceReview?: { id: string; status: 'pending' | 'approved' | 'rejected'; requestedBy: string; decidedBy?: string };
+  };
 }
 
 export interface HostedState {
@@ -49,7 +56,7 @@ export interface HostedState {
   policy?: HostedPolicy;
   runs: HostedRun[];
   connections: HostedConnection[];
-  audit: { at: number; actor: string; action: string; subject?: string; lessonIds?: string[] }[];
+  audit: { at: number; actor: string; action: string; subject?: string; target?: string; lessonIds?: string[] }[];
 }
 
 export function emptyHostedState(): HostedState {

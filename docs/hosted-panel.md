@@ -121,6 +121,12 @@ From a completed repository task, choose **Request independent review** and sele
 
 In **Launch a workspace**, the selected profile shows its isolation and outbound network settings. Select required settings when a task depends on those controls. The Lobby checks the requirements before reserving or provisioning a workspace and checks them again after recovery. Provider keys stay in the control plane. The Lobby applies the tighter of the profile runtime and the Lobby deadline.
 
+### Supervise a private workspace run
+
+In the task details, open **Private run supervision** and enable it as a Lobby manager. The controller can grant active members access to the run’s status and audit events, optionally share test results, and transfer control to an eligible member. Shared members can close and reopen the task to read the current state and recent events. Detailed workspace logs and patches stay in the existing reviewer view.
+
+The current controller can cancel active execution or request an evidence review for a successful run. Transfer control before the next operator records the evidence decision. The audit trail records the controller, transfers, and decisions. Evidence approval records the review outcome. Any Git merge still happens through the repository’s normal human review workflow.
+
 For opt-in deployment conformance, use a disposable repository with a known commit and a provider account approved for the test. Verify the connection in Apps, launch a workspace task, compare its profile with the provider console, and check the logs and patch against the pinned commit. Confirm outbound traffic is denied using a deployment-controlled test endpoint. Run a second task and cancel it, then confirm cleanup in Apps and verify the allocation is gone in the provider console. Check the final bill separately if the account exposes per-workspace charges. Record the provider, profile, region, pinned commit, outcome, and cleanup confirmation.
 
 ## The working repository (GitHub App)

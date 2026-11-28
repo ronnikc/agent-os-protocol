@@ -340,7 +340,7 @@ export async function mountHostedControls(root) {
         ${['logs', 'tests', 'patch'].filter(key => run.artifacts?.[key]).map(key =>
           `<details><summary>${key === 'logs' ? 'Workspace logs' : key === 'tests' ? 'Test results' : 'Patch'}</summary><pre>${escapeHtml(run.artifacts[key])}</pre></details>`).join('')}
         ${run.failure ? `<p>${escapeHtml(run.failure)}</p>` : ''}
-        ${['succeeded', 'failed', 'cancelled'].includes(run.state) ? '' :
+        ${run.canCancel === false || ['succeeded', 'failed', 'cancelled'].includes(run.state) ? '' :
           `<button class="btn btn-secondary btn-sm" data-cancel="${escapeHtml(run.id)}" type="button">Cancel run</button>`}
       </article>`;
     }).join('');
