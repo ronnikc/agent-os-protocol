@@ -701,7 +701,10 @@ export async function verifyHostedControls() {
     assert.equal(denied.status, 422);
     assert.ok(!JSON.stringify(denied.body).includes(invalid));
     const request = { taskId: 'task-a', attemptId: 'first', connectionId: connect.body.connections[0].id,
-      sourceRevision: 'a'.repeat(40), profileId: 'small', region: 'fake-region' };
+      sourceRevision: 'a'.repeat(40), profileId: 'small', region: 'fake-region', requiredEgress: 'none' };
+    assert.equal((await call('a', '/hosted-runs', 'POST', { ...request, requiredEgress: 'unrestricted' })).status, 409);
+    assert.equal((await call('a', '/hosted-runs', 'POST', { ...request, requiredIsolation: 'invalid' })).status, 400);
+    assert.equal(store.readHostedState('a').runs.length, 0);
     assert.equal((await call('b', '/hosted-runs', 'POST', { ...request, taskId: 'task-b' })).status, 404);
     assert.equal((await call('a', '/hosted-runs', 'POST', { ...request, taskId: 'task-b' })).status, 404);
     const assigned = (await store.getTask('a', 'task-a'))!;

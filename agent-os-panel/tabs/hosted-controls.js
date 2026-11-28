@@ -80,6 +80,19 @@ export async function mountHostedControls(root) {
       <label>Connection <select name="connectionId" required></select></label>
       <label>Resource profile <select name="profileId" required></select></label>
       <label>Region <select name="region" required></select></label>
+      <p data-launch-controls></p>
+      <label>Required outbound network <select name="requiredEgress">
+        <option value="">Use selected profile</option>
+        <option value="none">No outbound access</option>
+        <option value="allowlist">Allowlisted destinations</option>
+        <option value="unrestricted">Unrestricted</option>
+      </select></label>
+      <label>Required isolation <select name="requiredIsolation">
+        <option value="">Use selected profile</option>
+        <option value="container">Container</option>
+        <option value="microvm">MicroVM</option>
+        <option value="vm">VM</option>
+      </select></label>
       <label>Source commit <input name="sourceRevision" required pattern="[0-9a-fA-F]{40}" maxlength="40"></label>
       <button class="btn btn-secondary btn-sm" type="submit" disabled>Launch workspace</button>
       <p role="status" data-status></p>
@@ -114,6 +127,7 @@ export async function mountHostedControls(root) {
   const launch = root.querySelector('[data-launch]');
   const launchFields = launch.elements;
   let workspaceEnabled = Boolean(policy.workspaceEnabled);
+  let workspaceDeadlineMs = policy.deadlineMs;
   let attemptId;
   let attemptInput;
   let launching = false;
@@ -132,6 +146,9 @@ export async function mountHostedControls(root) {
     const updateRegion = () => {
       const selected = available.find(entry => entry.id === launchFields.profileId.value);
       launchFields.region.replaceChildren(...(selected?.regions ?? []).map(region => new Option(region, region)));
+      launch.querySelector('[data-launch-controls]').textContent = selected
+        ? `Isolation ${selected.isolation} · Egress ${selected.egress} · Maximum ${Math.min(selected.maxRuntimeMs, workspaceDeadlineMs)} ms · Provider credentials stay in the control plane.`
+        : '';
     };
     launchFields.profileId.onchange = updateRegion;
     updateRegion();
@@ -232,6 +249,7 @@ export async function mountHostedControls(root) {
       status.textContent = result?.policy ? 'Hosted limits saved.' : result?.error || 'Unable to save hosted limits. Try again.';
       if (result?.policy) {
         workspaceEnabled = result.policy.workspaceEnabled;
+        workspaceDeadlineMs = result.policy.deadlineMs;
         syncLaunchProfiles();
         void history(offset);
       }

@@ -20,6 +20,8 @@ both share the one work-item schema and the same gate skills.
 > This runs the real engine against deterministic in-process seams (no LLM/lobby) and prints the
 > iteration trail — proving the spec + engine + safety model end-to-end.
 
+In the local Panel, a human checkpoint names its action, workspace, and expiry. Each decision applies to that request only. The Panel saves the action, scope, operator, and outcome in the project-local checkpoint log before allowing a gated step to continue. A rejected or expired request ends the current gate.
+
 ## The `LoopSpec`
 
 A loop attaches to a sprint (`Sprint.loop`). Authored with the **`create-loop`** skill; the

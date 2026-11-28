@@ -63,7 +63,7 @@ function render() {
   const runRows = runs.length ? runs.map(r => {
     const isRunning = r.status === 'running';
     const isPaused = r.status === 'paused' || r.paused;
-    const isAwaiting = r.status === 'awaiting_checkpoint';
+    const isAwaiting = r.status === 'awaiting_checkpoint' && r.checkpointId;
     const statusClass = `status-${r.status}`;
     
     // Checkpoints Approval UI
@@ -73,14 +73,16 @@ function render() {
           <span>⚠ Human Approval Required</span>
         </div>
         <div style="font-size:12px;color:var(--color-text);line-height:1.4;margin:4px 0 8px;">
-          Agent is requesting permission to run: <strong><code>${escapeHtml(r.pendingCheckpoint || 'commit')}</code></strong>.
+          Agent is requesting <strong><code>${escapeHtml(r.pendingCheckpoint)}</code></strong>.
+          This request expires at ${escapeHtml(new Date(r.checkpointExpiresAt).toLocaleTimeString())}.
+          <div>Workspace <code>${escapeHtml(r.checkpointScope)}</code></div>
         </div>
         <div style="display:flex;gap:8px;">
-          <button class="btn btn-success btn-sm" data-approve="${escapeHtml(r.id)}">Approve & Resume</button>
-          <button class="btn btn-danger btn-sm" data-reject="${escapeHtml(r.id)}">Reject & Stop</button>
+          <button class="btn btn-success btn-sm" data-checkpoint="${escapeHtml(r.checkpointId)}" data-approve="${escapeHtml(r.id)}">Approve & Resume</button>
+          <button class="btn btn-danger btn-sm" data-checkpoint="${escapeHtml(r.checkpointId)}" data-reject="${escapeHtml(r.id)}">Reject & Stop</button>
         </div>
       </div>
-    ` : '';
+    ` : r.checkpointDecision ? `<p>Checkpoint ${escapeHtml(r.checkpointDecision.action)} ${escapeHtml(r.checkpointDecision.decision)} by ${escapeHtml(r.checkpointDecision.actor)}.</p>` : '';
 
     // Budget & Progress calculations
     const maxIter = r.preset === 'continuous-quality' ? 30 : 20; 
@@ -239,8 +241,14 @@ function render() {
   el.querySelectorAll('[data-resume]').forEach(b => b.onclick = () => postJson('/api/loops/resume', { id: b.getAttribute('data-resume') }));
   
   // Bind Checkpoint approvals
-  el.querySelectorAll('[data-approve]').forEach(b => b.onclick = () => postJson('/api/loops/decide', { id: b.getAttribute('data-approve'), approve: true }));
-  el.querySelectorAll('[data-reject]').forEach(b => b.onclick = () => postJson('/api/loops/decide', { id: b.getAttribute('data-reject'), approve: false }));
+  el.querySelectorAll('[data-checkpoint]').forEach(button => button.onclick = async () => {
+    button.disabled = true;
+    const approve = button.hasAttribute('data-approve');
+    const id = approve ? button.dataset.approve : button.dataset.reject;
+    const result = await postJson('/api/loops/decide', { id, checkpointId: button.dataset.checkpoint, approve });
+    if (!result?.ok) showAlert('Checkpoint decision', result?.error || 'Unable to save the decision.');
+    await load();
+  });
 }
 
 async function start(preset, unattended) {

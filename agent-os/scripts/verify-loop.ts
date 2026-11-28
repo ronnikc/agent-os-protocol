@@ -25,9 +25,11 @@
  */
 
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { LoopSpec, ExitCriterion } from '@agent-os/protocol-core';
 import {
   LoopOrchestrator,
+  CheckpointApprovals,
   InvalidLoopSpecError,
   LOOP_PRESETS,
   continuousQualityLoop,
@@ -40,6 +42,7 @@ import {
   type LoopContext,
   type LoopEvent,
   type CheckpointAction,
+  type CheckpointDecision,
   type LobbyLoopHost,
   type DispatchedTask,
   type TaskSettlement,
@@ -78,6 +81,31 @@ function specFor(criteria: ExitCriterion[], over: Partial<LoopSpec> = {}): LoopS
 
 async function main(): Promise<void> {
   console.log('verify-loop — Loop Mode engine\n');
+
+  await check('checkpoint grants are single-use, scoped, time-limited, and durably audited before approval', async () => {
+    const receipts: CheckpointDecision[] = [];
+    const approvals = new CheckpointApprovals(receipt => receipts.push(receipt), 1000);
+    const first = approvals.request('run', 'commit', '/workspace');
+    assert.equal(approvals.decide('different-run', first.request.id, true), false);
+    assert.equal(approvals.decide('run', first.request.id, true), true);
+    assert.equal(await first.result, true);
+    assert.deepEqual([receipts[0].scope, receipts[0].action, receipts[0].actor, receipts[0].decision],
+      ['/workspace', 'commit', 'local-panel operator', 'approved']);
+    const second = approvals.request('run', 'merge', '/workspace');
+    assert.equal(approvals.decide('run', first.request.id, true), false);
+    assert.equal(approvals.decide('run', second.request.id, false), true);
+    assert.equal(await second.result, false);
+    const expiry = new CheckpointApprovals(receipt => receipts.push(receipt), 1);
+    const third = expiry.request('run', 'deploy', '/workspace');
+    await delay(15);
+    assert.equal(expiry.decide('run', third.request.id, true), false);
+    assert.equal(await third.result, false);
+    assert.equal(receipts.at(-1)?.decision, 'expired');
+    const unavailable = new CheckpointApprovals(() => { throw new Error('audit unavailable'); });
+    const fourth = unavailable.request('run', 'commit', '/workspace');
+    assert.equal(unavailable.decide('run', fourth.request.id, true), false);
+    assert.equal(await fourth.result, false);
+  });
 
   // ── A. Convergence ──
   await check('converges on a fix-forward world within the iteration cap', async () => {

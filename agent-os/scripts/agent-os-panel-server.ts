@@ -38,8 +38,8 @@ import { loadEnv } from '@agent-os/protocol-core';
 import { LobbyClient } from '@agent-os/lobby-client';
 import { validateAgentCard, hashAgentCard, prepareRegistration } from '@agent-os/identity-concordium';
 import {
-  LoopOrchestrator, LOOP_PRESETS,
-  type LoopEvent, type CriterionResult, type IterationWork, type CheckpointAction, type BudgetUsed,
+  CheckpointApprovals, LoopOrchestrator, LOOP_PRESETS,
+  type LoopEvent, type CriterionResult, type IterationWork, type CheckpointAction, type BudgetUsed, type CheckpointDecision,
 } from '@agent-os/loop';
 
 // ── Config ──
@@ -114,6 +114,10 @@ interface PanelLoopRun {
   iterations: number; passing: number; total: number; attended: boolean; killed: boolean;
   paused?: boolean;
   pendingCheckpoint?: CheckpointAction;
+  checkpointId?: string;
+  checkpointExpiresAt?: number;
+  checkpointScope?: string;
+  checkpointDecision?: CheckpointDecision;
   budgetUsed?: BudgetUsed;
   criteriaResults?: CriterionResult[];
 }
@@ -121,7 +125,13 @@ const loopRuns = new Map<string, PanelLoopRun>();
 let loopRunSeq = 0;
 
 const pausedResolvers = new Map<string, () => void>();
-const pendingApprovals = new Map<string, (approved: boolean) => void>();
+const checkpointApprovals = new CheckpointApprovals(decision => {
+  const folder = join(SHARED_MEM_DIR, 'state');
+  mkdirSync(folder, { recursive: true });
+  appendFileSync(join(folder, 'loop-checkpoints.jsonl'), JSON.stringify(decision) + '\n', { mode: 0o600 });
+  const run = loopRuns.get(decision.runId);
+  if (run) run.checkpointDecision = decision;
+});
 const stopDelegates = new Map<string, () => Promise<void>>();
 
 function checkPause(runId: string): Promise<void> {
@@ -221,17 +231,21 @@ Fix the issues in the workspace files directly and exit once resolved.`,
       run.budgetUsed = { ...ctx.budgetUsed };
       return work;
     },
-    approveCheckpoint: (ctx, action): Promise<boolean> => {
+    approveCheckpoint: async (_ctx, action): Promise<boolean> => {
+      const pending = checkpointApprovals.request(id, action, REPO_ROOT);
       run.status = 'awaiting_checkpoint';
       run.pendingCheckpoint = action;
+      run.checkpointId = pending.request.id;
+      run.checkpointExpiresAt = pending.request.expiresAt;
+      run.checkpointScope = pending.request.scope;
       broadcastWs('loop-event', { id, type: 'checkpoint_requested', iteration: run.iterations, message: action });
-      return new Promise<boolean>((resolve) => {
-        pendingApprovals.set(id, (approved) => {
-          run.pendingCheckpoint = undefined;
-          run.status = 'running';
-          resolve(approved);
-        });
-      });
+      const allowed = await pending.result;
+      run.pendingCheckpoint = undefined;
+      run.checkpointId = undefined;
+      run.checkpointExpiresAt = undefined;
+      run.checkpointScope = undefined;
+      run.status = 'running';
+      return allowed;
     },
     isKilled: () => run.killed,
     emit: (e: LoopEvent) => {
@@ -242,13 +256,13 @@ Fix the issues in the workspace files directly and exit once resolved.`,
   });
   orchestrator.run(spec, { allowUnattended: unattended, unattendedAllowlist: [...preset.unattendedAllowlist] })
     .then((res) => {
-      run.status = res.status;
+      run.status = res.status === 'awaiting_checkpoint' && !run.checkpointId ? 'checkpoint_denied' : res.status;
       run.passing = res.passing;
       run.total = res.total;
       run.iterations = res.iterations;
       run.budgetUsed = res.budgetUsed;
       run.criteriaResults = res.results;
-      broadcastWs('loop-done', { id, status: res.status, passing: res.passing, total: res.total, iterations: res.iterations });
+      broadcastWs('loop-done', { id, status: run.status, passing: res.passing, total: res.total, iterations: res.iterations });
     })
     .catch((err) => {
       run.status = 'error';
@@ -1427,6 +1441,13 @@ function parseBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   });
 }
 
+function isLocalPanelRequest(req: IncomingMessage): boolean {
+  const host = req.headers.host;
+  if (!host || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)) return false;
+  if (req.headers.origin) return req.headers.origin === `http://${host}`;
+  return req.method === 'GET';
+}
+
 // Route parameter extraction: /api/scheduled/:name/trigger → { name }
 function matchRoute(pattern: string, path: string): Record<string, string> | null {
   const patternParts = pattern.split('/');
@@ -1515,6 +1536,9 @@ const server = createServer(async (req, res) => {
   }
 
   // ── Loop Mode API Routes (Phase 11) ──
+  if ((path === '/api/loops' || path.startsWith('/api/loops/')) && !isLocalPanelRequest(req)) {
+    return sendJson(res, { error: 'Loop control requires the same-origin local Panel.' }, 403);
+  }
   if (path === '/api/loops' && method === 'GET') {
     sendJson(res, {
       presets: Object.values(LOOP_PRESETS).map(p => ({ name: p.name, description: p.description, unattendedAllowlist: p.unattendedAllowlist })),
@@ -1539,8 +1563,7 @@ const server = createServer(async (req, res) => {
     run.paused = false;
     pausedResolvers.get(run.id)?.();
     pausedResolvers.delete(run.id);
-    pendingApprovals.get(run.id)?.(false);
-    pendingApprovals.delete(run.id);
+    checkpointApprovals.cancel(run.id);
     void stopDelegates.get(run.id)?.();
     sendJson(res, { ok: true, id: run.id });
     return;
@@ -1583,16 +1606,13 @@ const server = createServer(async (req, res) => {
 
   if (path === '/api/loops/decide' && method === 'POST') {
     const body = await parseBody(req);
-    const runId = body.id as string;
-    const approve = Boolean(body.approve);
-    const cb = pendingApprovals.get(runId);
-    if (cb) {
-      pendingApprovals.delete(runId);
-      cb(approve);
-      sendJson(res, { ok: true, id: runId });
-    } else {
-      sendJson(res, { error: 'no pending checkpoint for this run' }, 404);
+    if (typeof body.id !== 'string' || typeof body.checkpointId !== 'string' || typeof body.approve !== 'boolean') {
+      return sendJson(res, { error: 'Select a current checkpoint and a decision.' }, 400);
     }
+    if (!checkpointApprovals.decide(body.id, body.checkpointId, body.approve)) {
+      return sendJson(res, { error: 'The checkpoint has expired, already been decided, or could not be recorded.' }, 409);
+    }
+    sendJson(res, { ok: true, id: body.id });
     return;
   }
 
@@ -2779,10 +2799,7 @@ const server = createServer(async (req, res) => {
   // ── Tasks API — staging-first with local fallback ──
   const localTaskRunRoute = matchRoute('/api/tasks/:id/runs', path);
   if (localTaskRunRoute && (method === 'GET' || method === 'POST')) {
-    const host = req.headers.host;
-    if (!host || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)
-      || (req.headers.origin && req.headers.origin !== `http://${host}`)
-      || (method === 'POST' && req.headers.origin !== `http://${host}`)) {
+    if (!isLocalPanelRequest(req)) {
       return sendJson(res, { error: 'Local task runs require the same-origin local Panel.' }, 403);
     }
     if (activeLobbyUrl || NO_RELAY) return sendJson(res, { error: 'Start the Panel with its local relay to run local tasks.' }, 503);
