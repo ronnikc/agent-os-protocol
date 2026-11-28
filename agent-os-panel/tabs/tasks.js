@@ -105,6 +105,7 @@ function showTaskDetail(taskId) {
   const t = tasks.find(t => t.task_id === taskId);
   if (!t) return;
   const rawStatus = t._raw_status || t.status;
+  const supervisedRun = t.shared_workspace_run || (t.workspace_supervision_available ? t.workspace_run?.id : undefined);
   showModal(`
     <h2>${escapeHtml(t.title)}</h2>
     <div class="form-group">
@@ -136,6 +137,9 @@ function showTaskDetail(taskId) {
         · Cleanup ${escapeHtml(t.workspace_run.cleanup)}</p>` : ''}
       <button type="button" class="btn btn-secondary btn-sm" data-workspace-evidence>Load workspace evidence</button>
       <p role="status" data-workspace-status></p><div data-workspace-artifacts></div>` : ''}
+    ${supervisedRun ? `<details data-workspace-supervision><summary>Private run supervision</summary>
+      <p role="status" data-supervision-status></p><div data-supervision-content></div>
+    </details>` : ''}
     ${t.result_pr_url ? `
     <div class="form-group">
       <label>Pull Request</label>
@@ -185,6 +189,8 @@ function showTaskDetail(taskId) {
   document.querySelector('[data-request-review]')?.addEventListener('click', () => showCreateModal(t));
   const localRuns = document.querySelector('[data-local-task-runs]');
   if (localRuns) showLocalTaskRuns(localRuns, t.task_id);
+  const supervision = document.querySelector('[data-workspace-supervision]');
+  if (supervision) showRunSupervision(supervision, supervisedRun);
   const evidence = document.querySelector('[data-workspace-evidence]');
   evidence?.addEventListener('click', async () => {
     const status = document.querySelector('[data-workspace-status]');
@@ -238,6 +244,80 @@ function showTaskDetail(taskId) {
     await patchJson(`${base}/${t.task_id}`, { status: lobbyMode === 'swarm' ? 'assigned' : 'pending' });
     closeModal();
     await refresh();
+  });
+}
+
+function showRunSupervision(panel, runId) {
+  const url = '/api/lobby/remote/hosted-runs/' + encodeURIComponent(runId) + '/supervision';
+  const status = panel.querySelector('[data-supervision-status]');
+  const content = panel.querySelector('[data-supervision-content]');
+  const visible = () => panel.isConnected && panel.open && document.getElementById('modal-overlay').style.display !== 'none';
+  const actions = { enable: 'Enable supervision', grant: 'Share status', revoke: 'Remove viewer',
+    transfer: 'Transfer control', cancel: 'Cancel workspace run', 'share-tests': 'Share test results',
+    'hide-tests': 'Stop sharing test results', 'request-review': 'Request evidence review',
+    approve: 'Approve evidence', reject: 'Reject evidence' };
+  let snapshot;
+  let pending = false;
+  const actionButton = action => `<button class="btn btn-secondary btn-sm" type="button" data-supervision-action="${action}">${actions[action]}</button>`;
+  const load = async (action, target, requestId) => {
+    if (pending || !visible()) return;
+    pending = true;
+    const data = action ? await postJson(url, { action, target, requestId }) : await fetchJson(url);
+    pending = false;
+    if (!visible()) return;
+    if (!data?.run) {
+      if (!action) {
+        content.replaceChildren();
+        snapshot = undefined;
+      }
+      status.textContent = data?.error || 'Unable to load run supervision.';
+      return;
+    }
+    status.textContent = action ? 'Run supervision updated.' : '';
+    const next = JSON.stringify(data);
+    if (snapshot === next) return;
+    snapshot = next;
+    const run = data.run;
+    const candidates = new Map((data.candidates || []).map(member => [member.id, member.role]));
+    for (const viewer of run.viewers || []) if (!candidates.has(viewer)) candidates.set(viewer, 'viewer');
+    content.innerHTML = `<div data-evidence-request="${escapeHtml(run.evidenceReview?.id || '')}"><p>${escapeHtml(run.state)} · Cleanup ${escapeHtml(run.cleanup)}
+      · Profile ${escapeHtml(run.profileId)} · Region ${escapeHtml(run.region)}</p>
+      <p>Source <code>${escapeHtml(run.revision)}</code>${run.exitCode === null ? '' : ' · Exit code ' + Number(run.exitCode)}
+      ${run.patchAvailable ? ' · Patch available to workspace reviewers' : ''}</p>
+      ${run.controller ? `<p>Controller <code>${escapeHtml(run.controller)}</code></p>` : ''}
+      ${run.canEnable ? actionButton('enable') : ''}
+      ${run.canControl && candidates.size ? `
+        <label>Member <select data-supervision-target>${[...candidates].map(([id, role]) =>
+          `<option value="${escapeHtml(id)}">${escapeHtml(id)} (${escapeHtml(role)})</option>`).join('')}</select></label>
+        ${actionButton('grant')} ${actionButton('revoke')} ${actionButton('transfer')}` : ''}
+      ${run.canCancel ? actionButton('cancel') : ''}
+      ${run.canControl ? actionButton(run.shareTests ? 'hide-tests' : 'share-tests') : ''}
+      ${run.testResults ? `<details><summary>Shared test results</summary><pre>${escapeHtml(run.testResults)}</pre></details>` : ''}
+      ${run.canRequestReview ? actionButton('request-review') : ''}
+      ${run.evidenceReview ? `<p>Evidence review ${escapeHtml(run.evidenceReview.status)}.</p>` : ''}
+      ${run.canControl && run.evidenceReview?.status === 'pending' ? actionButton('approve') + actionButton('reject') : ''}
+      <ol>${run.events.map(event => `<li>${escapeHtml(event.action.replaceAll('_', ' '))} by
+        ${escapeHtml(event.actor)}${event.target ? ' → ' + escapeHtml(event.target) : ''}
+        <time datetime="${new Date(event.at).toISOString()}">${escapeHtml(new Date(event.at).toLocaleString())}</time></li>`).join('')}</ol></div>`;
+  };
+  let timer;
+  const poll = async () => {
+    if (!visible()) return;
+    await load();
+    if (visible()) timer = setTimeout(poll, 3000);
+  };
+  panel.addEventListener('toggle', () => {
+    clearTimeout(timer);
+    if (panel.open) void poll();
+  });
+  panel.addEventListener('click', async event => {
+    const button = event.target.closest('[data-supervision-action]');
+    if (!button || pending) return;
+    const action = button.dataset.supervisionAction;
+    const target = panel.querySelector('[data-supervision-target]')?.value;
+    if (action === 'transfer' && !window.confirm('Transfer control to the selected member?')) return;
+    if (action === 'cancel' && !window.confirm('Cancel this workspace run and queue cleanup?')) return;
+    await load(action, target, panel.querySelector('[data-evidence-request]')?.dataset.evidenceRequest);
   });
 }
 

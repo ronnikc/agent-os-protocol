@@ -963,6 +963,55 @@ export async function verifyHostedControls() {
     assert.deepEqual(disconnectedAfterRecovery.body.connections, []);
     const persistedAfterDisconnect = new InMemoryLobbyStore(file).readHostedState('b');
     assert.equal(persistedAfterDisconnect.runs.find(run => run.id === rollbackId)?.cleanup, 'confirmed');
+    const supervisedId = 'supervised-fixture';
+    store.mutateHostedState('a', state => {
+      const prior = state.runs.find(entry => entry.attempt?.attemptId === 'first')!;
+      state.runs.push({ ...prior, id: supervisedId, state: 'succeeded', cleanup: 'confirmed', usage: [],
+        attempt: { ...prior.attempt!, attemptId: 'supervised-fixture' },
+        artifacts: { exitCode: 0, tests: 'fixture checks passed', logs: 'workspace log should remain private' } });
+    });
+    await store.addMember({ id: 'run-viewer', lobby_id: 'a', identity_ref: 'run-viewer', role: 'observer', status: 'active' });
+    await store.addMember({ id: 'run-controller', lobby_id: 'a', identity_ref: 'run-controller', role: 'contributor', status: 'active' });
+    const supervise = '/hosted-runs/' + supervisedId + '/supervision';
+    assert.equal((await call('a', supervise, 'GET', undefined, 'run-viewer')).status, 404);
+    assert.equal((await call('a', supervise, 'POST', { action: 'enable' })).status, 200);
+    assert.equal((await call('a', supervise, 'POST', { action: 'grant', target: 'owner-b' })).status, 403);
+    assert.equal((await call('a', supervise, 'POST', { action: 'grant', target: 'run-viewer' })).status, 200);
+    const viewer = await call('a', supervise, 'GET', undefined, 'run-viewer');
+    assert.equal(viewer.body.run.canControl, false);
+    assert.equal(viewer.body.run.testResults, undefined);
+    assert.equal(viewer.body.run.exitCode, 0);
+    assert.ok(!JSON.stringify(viewer.body).includes('workspace log should remain private'));
+    assert.equal((await call('a', '/hosted-runs/' + supervisedId, 'GET', undefined, 'run-viewer')).status, 403);
+    assert.equal((await call('a', '/tasks', 'GET', undefined, 'run-viewer')).body.coordination_tasks[0].shared_workspace_run, supervisedId);
+    assert.equal((await call('a', supervise, 'POST', { action: 'share-tests' })).status, 200);
+    assert.equal((await call('a', supervise, 'GET', undefined, 'run-viewer')).body.run.testResults, 'fixture checks passed');
+    const pendingReview = await call('a', supervise, 'POST', { action: 'request-review' });
+    const reviewId = pendingReview.body.run.evidenceReview.id;
+    assert.equal((await call('a', supervise, 'POST', { action: 'approve', requestId: reviewId }, 'run-viewer')).status, 403);
+    assert.equal((await call('a', supervise, 'POST', { action: 'transfer', target: 'run-viewer' })).status, 403);
+    const transferred = await call('a', supervise, 'POST', { action: 'transfer', target: 'run-controller' });
+    assert.equal(transferred.body.run.controller, 'run-controller');
+    assert.equal(transferred.body.run.canControl, false);
+    assert.equal((await call('a', '/hosted-runs/' + supervisedId, 'DELETE')).status, 403);
+    const approvedReview = await call('a', supervise, 'POST', { action: 'approve', requestId: reviewId }, 'run-controller');
+    assert.equal(approvedReview.body.run.evidenceReview.decidedBy, 'run-controller');
+    assert.equal((await call('a', supervise, 'POST', { action: 'approve', requestId: reviewId }, 'run-controller')).status, 409);
+    assert.equal((await call('a', supervise, 'POST', { action: 'revoke', target: 'run-viewer' }, 'run-controller')).status, 200);
+    assert.equal((await call('a', supervise, 'GET', undefined, 'run-viewer')).status, 404);
+    const activeSupervisedId = 'active-supervised-fixture';
+    store.mutateHostedState('a', state => {
+      const prior = state.runs.find(entry => entry.id === supervisedId)!;
+      state.runs.push({ ...prior, id: activeSupervisedId, state: 'running', artifacts: undefined,
+        attempt: { ...prior.attempt!, attemptId: activeSupervisedId } });
+    });
+    const activeSupervision = '/hosted-runs/' + activeSupervisedId + '/supervision';
+    assert.equal((await call('a', activeSupervision, 'POST', { action: 'cancel' })).status, 403);
+    assert.equal((await call('a', '/tasks/task-a', 'PATCH', { status: 'cancelled' })).status, 403);
+    const stopped = await call('a', activeSupervision, 'POST', { action: 'cancel' }, 'run-controller');
+    assert.equal(stopped.body.run.state, 'cancelled');
+    assert.ok(new InMemoryLobbyStore(file).readHostedState('a').audit.some(event =>
+      event.action === 'workspace_supervision_transfer' && event.subject === supervisedId && event.target === 'run-controller'));
     await server.close();
     server = undefined;
 

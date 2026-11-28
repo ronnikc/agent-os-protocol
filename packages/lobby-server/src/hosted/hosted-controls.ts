@@ -18,8 +18,8 @@ function integer(value: unknown, max = 1_000_000_000): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max;
 }
 
-function audit(state: HostedState, actor: string, action: string, subject?: string) {
-  state.audit.push({ at: Date.now(), actor, action, subject });
+function audit(state: HostedState, actor: string, action: string, subject?: string, target?: string) {
+  state.audit.push({ at: Date.now(), actor, action, subject, ...(target ? { target } : {}) });
 }
 
 function liability(run: HostedRun) {
@@ -59,9 +59,15 @@ export class HostedControls {
     };
   }
 
-  history(lobbyId: string, offset: number, limit: number) {
+  history(lobbyId: string, offset: number, limit: number, actor?: string) {
     const { runs } = this.store.readHostedState(lobbyId);
-    return { data: runs.slice().reverse().slice(offset, offset + limit), total: runs.length, offset, limit };
+    const data = runs.slice().reverse().slice(offset, offset + limit).map(run => {
+      if (!actor) return run;
+      const root = run.parentWorkspaceId ? runs.find(entry => entry.id === run.parentWorkspaceId) : run;
+      const controller = root?.supervision?.controller;
+      return { ...run, canCancel: !terminal(run) && (!controller || controller === actor) };
+    });
+    return { data, total: runs.length, offset, limit };
   }
 
   workspaceEvidence(lobbyId: string, runId: string) {
@@ -78,6 +84,96 @@ export class HostedControls {
       id: run.id, state: run.state, cleanup: run.cleanup, sourceRevision: run.attempt.sourceRevision,
       exitCode: run.artifacts?.exitCode ?? null,
     };
+  }
+
+  supervisedWorkspaces(lobbyId: string, actor: string) {
+    const tasks = new Map<string, string>();
+    for (const run of this.store.readHostedState(lobbyId).runs) {
+      const shared = run.supervision;
+      if (run.kind === 'workspace' && run.taskId && shared &&
+          (shared.controller === actor || shared.viewers.includes(actor))) tasks.set(run.taskId, run.id);
+    }
+    return tasks;
+  }
+
+  supervision(lobbyId: string, runId: string, actor: string, manager: boolean) {
+    const state = this.store.readHostedState(lobbyId);
+    const run = state.runs.find(entry => entry.id === runId && entry.kind === 'workspace');
+    const shared = run?.supervision;
+    const canControl = shared?.controller === actor;
+    if (!run?.attempt || (!manager && !canControl && !shared?.viewers.includes(actor))) {
+      throw new HostedControlError('Workspace run not found.', 404);
+    }
+    return {
+      id: run.id, state: run.state, cleanup: run.cleanup, revision: run.attempt.sourceRevision,
+      profileId: run.attempt.profileId, region: run.attempt.region,
+      exitCode: run.artifacts?.exitCode ?? null, patchAvailable: Boolean(run.artifacts?.patch),
+      enabled: Boolean(shared), canEnable: manager && !shared, canControl, canCancel: canControl && !terminal(run),
+      controller: shared?.controller,
+      shareTests: Boolean(shared?.shareTests),
+      ...(shared?.shareTests && run.artifacts?.tests ? { testResults: run.artifacts.tests } : {}),
+      canRequestReview: canControl && run.state === 'succeeded' && !shared?.evidenceReview,
+      evidenceReview: shared?.evidenceReview,
+      ...(canControl ? { viewers: shared?.viewers ?? [] } : {}),
+      events: state.audit.filter(entry => entry.subject === runId).slice(-30),
+    };
+  }
+
+  updateSupervision(lobbyId: string, runId: string, actor: string, manager: boolean,
+    action: 'enable' | 'grant' | 'revoke' | 'transfer', target?: string) {
+    this.change(lobbyId, runId, (run, state) => {
+      if (!run.attempt) throw new HostedControlError('Workspace run not found.', 404);
+      if (action === 'enable') {
+        if (!manager || run.supervision) throw new HostedControlError('This run already has a controller or you cannot enable supervision.', 403);
+        run.supervision = { controller: actor, viewers: [] };
+      } else {
+        const shared = run.supervision;
+        if (!shared || shared.controller !== actor || !target || target === actor) {
+          throw new HostedControlError('Only the current controller can change supervision.', 403);
+        }
+        if (action === 'grant' && !shared.viewers.includes(target)) shared.viewers.push(target);
+        if (action === 'revoke') shared.viewers = shared.viewers.filter(viewer => viewer !== target);
+        if (action === 'transfer') {
+          shared.controller = target;
+          shared.viewers = [...shared.viewers.filter(viewer => viewer !== target), actor];
+        }
+      }
+      audit(state, actor, `workspace_supervision_${action}`, runId, target);
+    });
+  }
+
+  updateSupervisionEvidence(lobbyId: string, runId: string, actor: string,
+    action: 'share-tests' | 'hide-tests' | 'request-review' | 'approve' | 'reject', requestId?: string) {
+    this.change(lobbyId, runId, (run, state) => {
+      const shared = run.supervision;
+      if (!run.attempt || !shared || shared.controller !== actor) {
+        throw new HostedControlError('Only the current controller can manage shared evidence.', 403);
+      }
+      if (action === 'share-tests' || action === 'hide-tests') {
+        shared.shareTests = action === 'share-tests';
+      } else if (action === 'request-review') {
+        if (run.state !== 'succeeded' || shared.evidenceReview) {
+          throw new HostedControlError('A successful workspace run can request one evidence review.');
+        }
+        shared.evidenceReview = { id: randomUUID(), status: 'pending', requestedBy: actor };
+      } else {
+        const review = shared.evidenceReview;
+        if (!review || review.status !== 'pending' || review.id !== requestId) {
+          throw new HostedControlError('The evidence review is no longer pending.');
+        }
+        review.status = action === 'approve' ? 'approved' : 'rejected';
+        review.decidedBy = actor;
+      }
+      audit(state, actor, `workspace_supervision_${action}`, runId);
+    });
+  }
+
+  checkRunController(lobbyId: string, runId: string, actor: string) {
+    const runs = this.store.readHostedState(lobbyId).runs;
+    const run = runs.find(entry => entry.id === runId);
+    const root = run?.parentWorkspaceId ? runs.find(entry => entry.id === run.parentWorkspaceId) : run;
+    const controller = root?.supervision?.controller;
+    if (controller && controller !== actor) throw new HostedControlError('Only the current controller can cancel this run.', 403);
   }
 
   latestWorkspaceByTask(lobbyId: string) {
@@ -337,9 +433,10 @@ export class HostedControls {
   }
 
   cancelTaskWorkspaces(lobbyId: string, taskId: string, actor: string) {
-    for (const run of this.store.readHostedState(lobbyId).runs) {
-      if (run.kind === 'workspace' && run.taskId === taskId && !terminal(run)) this.cancel(lobbyId, run.id, actor);
-    }
+    const runs = this.store.readHostedState(lobbyId).runs.filter(run =>
+      run.kind === 'workspace' && run.taskId === taskId && !terminal(run));
+    for (const run of runs) this.checkRunController(lobbyId, run.id, actor);
+    for (const run of runs) this.cancel(lobbyId, run.id, actor);
   }
 
   cancelTaskExecution(lobbyId: string, taskId: string, actor: string) {
@@ -362,6 +459,7 @@ export class HostedControls {
       }
       const started = Date.now();
       const run: HostedRun = { id: randomUUID(), taskId, kind: 'model', state: 'running', cleanup: 'confirmed',
+        ...(parent ? { parentWorkspaceId: parent.id } : {}),
         started, deadline: started + policy.deadlineMs, usage: [] };
       this.admit(state, run, parent?.id);
       audit(state, 'hosted', 'model_run_started', run.id);

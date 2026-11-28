@@ -1325,3 +1325,11 @@ Adapt the research, writing, and review patterns from [PR #3564](https://github.
 - [ ] A task launched through Apps links the run to its existing workspace attempt, provider profile, region, and pinned source SHA. Reopening shows status, exit code, logs, patch availability, and teardown state. Verify cancellation and provider-confirmed cleanup with the existing adapter fixtures. Live provider conformance requires an available managed sandbox account and is outside milestone 1 verification.
 - [ ] The task view identifies the execution environment and explains interruption and verification failure. A reviewer can trace a verification claim from the task to its source artifact, revision, and environment.
 - [ ] Run records and artifacts are available only within the owning project or Lobby scope. Credentials and unredacted secret values are excluded from stored events. Existing task, adapter, Lobby, and Loop Mode verification suites pass.
+
+### Delivery and verification
+
+- [Hosted CI evidence](https://github.com/ronnikc/agent-os-protocol/pull/299) pins verification to the task's commit and reuses hosted workspace attempt metadata.
+- [Durable local task runs](https://github.com/ronnikc/agent-os-protocol/pull/300) retain lifecycle events through reconnect and restart. Codex and Claude restart fixtures verify native resume and retry. A saved live Codex session was also resumed through the Panel and relay. Live Claude completion requires a signed-in Claude CLI.
+- [Execution policies](https://github.com/ronnikc/agent-os-protocol/pull/301) validate approved workspace profiles before dispatch and recovery. Loop Mode records scoped, single-use checkpoint decisions.
+- [Independent review and evidence](https://github.com/ronnikc/agent-os-protocol/pull/302) attach tool-free hosted reviews to the exact commit and report when the PR head moves. The Claim Evidence skill and optional training workflows preserve verified facts and source references.
+- Private Lobby supervision grants run visibility, shares selected test evidence, transfers control, and records evidence decisions. Existing hosted fixtures exercise membership, teardown, and recovery. Live provider conformance is deferred until a managed sandbox account is available.
