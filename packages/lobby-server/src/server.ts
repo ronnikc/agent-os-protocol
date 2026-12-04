@@ -21,7 +21,10 @@ import {
   createHostedSkill,
   diffHostedSkill,
   editHostedSkill,
+  getHostedSkill,
   listHostedSkills,
+  proposeHostedSkillRefinement,
+  resolveHostedSkillRefinement,
   rollbackHostedSkill,
   transitionHostedSkill,
 } from './hosted/skills.js';
@@ -2379,12 +2382,115 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           });
           return json({ parsed, lint });
         }
-        if (action === 'create' || action === 'save') {
-          const created = createHostedSkill(store, lobbyId, actor, body);
+        if (action === 'import-preview') {
+          const { fetchCommitPinnedSkill, prepareSkillBundleImport } = await import('@agent-os/protocol-core');
+          if (typeof body.source === 'string' && body.source.trim()) {
+            const preview = await fetchCommitPinnedSkill(body.source);
+            return json({ ...preview, references: [] });
+          }
+          if (Array.isArray(body.files) && body.files.length > 0) {
+            const preview = prepareSkillBundleImport(body.files, {
+              asRawDoc: body.asRawDoc === true,
+              slug: typeof body.slug === 'string' ? body.slug : undefined,
+            });
+            return json(preview);
+          }
+          return json({ error: 'Provide a commit-pinned GitHub URL (`source`) or `files[]` to preview.' }, 400);
+        }
+        if (action === 'create' || action === 'save' || action === 'import') {
+          if (action === 'import' && typeof body.source === 'string' && body.source.startsWith('https://')) {
+            const { parseCommitPinnedGitHubUrl } = await import('@agent-os/protocol-core');
+            parseCommitPinnedGitHubUrl(body.source);
+          }
+          const created = createHostedSkill(store, lobbyId, actor, {
+            ...body,
+            ...(action === 'import' ? { origin: 'imported' } : {}),
+          });
           return created.ok ? json({ skill: created.skill }, 201) : json({ error: created.error, ...(created.lint ? { lint: created.lint } : {}) }, created.status);
+        }
+        if (action === 'propose-refinement') {
+          const proposed = proposeHostedSkillRefinement(store, lobbyId, actor, {
+            slug: String(body.slug ?? ''),
+            reason: String(body.reason ?? 'Proposed refinement'),
+            proposedContent: String(body.proposedContent ?? ''),
+            source: typeof body.source === 'string' ? body.source : undefined,
+          });
+          return proposed.ok ? json({ skill: proposed.skill }, 200) : json({ error: proposed.error }, proposed.status);
+        }
+        if (action === 'refine') {
+          const {
+            buildSkillRefinementPrompt,
+            computeSimpleDiff,
+            deterministicRefineSkill,
+            parseSkillMarkdown,
+            redactSensitiveText,
+            renderSkillMarkdown,
+            validateSkillRecord,
+          } = await import('@agent-os/protocol-core');
+          const idOrSlug = String(body.id ?? body.slug ?? '').trim();
+          const existing = idOrSlug ? getHostedSkill(store, lobbyId, idOrSlug) : undefined;
+          const slug = existing?.slug || idOrSlug || 'custom-skill';
+          const currentMarkdown = typeof body.content === 'string' && body.content.trim()
+            ? body.content
+            : (existing ? (existing.revisions.at(-1)?.content ?? renderSkillMarkdown(existing)) : '');
+          if (!currentMarkdown) return json({ error: 'Provide existing skill id/slug or markdown content to refine.' }, 400);
+          const preset = (['distill', 'tighten', 'add-quality-gate', 'custom'].includes(String(body.preset))
+            ? String(body.preset)
+            : 'distill') as 'distill' | 'tighten' | 'add-quality-gate' | 'custom';
+          const instruction = typeof body.instruction === 'string' ? body.instruction.slice(0, 500) : undefined;
+          const refs = existing?.references;
+          const beforeTokens = Math.ceil(currentMarkdown.length / 4);
+          let proposedRaw: string;
+          let usedModel = false;
+          if (body.useModel !== false) {
+            const key = (await listProviderKeys(store, lobbyId)).find(entry => entry.scope === 'lobby');
+            const provider = key && await resolveProviderKey(store, lobbyId, key.provider, null);
+            if (key && provider) {
+              const budget = hostedModelBudget(hosted, lobbyId);
+              const { systemPrompt, userPrompt } = buildSkillRefinementPrompt({ slug, currentMarkdown, preset, instruction, references: refs });
+              const refiner = new HostedAgentRunner(createApiRuntimeAdapter({
+                provider: { id: providerIdFor(key.provider), model: provider.model || 'claude-opus-4-8', baseUrl: provider.baseUrl },
+                apiKey: provider.apiKey, fetchFn: options.apiRuntimeFetch,
+                guardedCompletion: budget.guardedCompletion, workSignal: budget.workSignal,
+              }), { run: budget.run, workSignal: budget.workSignal, systemPrompt });
+              await refiner.start();
+              try {
+                const reply = (await refiner.respondTo(userPrompt)).trim().replace(/^```(?:markdown|md)?\n([\s\S]*?)\n```$/i, '$1').trim();
+                if (!reply || reply.startsWith('⚠')) return json({ error: 'Skill refinement could not complete.' }, 503);
+                if (redactSensitiveText(reply).redacted) return json({ error: 'Refined output contained credential-like material and was discarded.' }, 422);
+                proposedRaw = reply;
+                usedModel = true;
+              } finally { await refiner.stop(); }
+            } else {
+              proposedRaw = deterministicRefineSkill({ slug, currentMarkdown, preset, instruction });
+            }
+          } else {
+            proposedRaw = deterministicRefineSkill({ slug, currentMarkdown, preset, instruction });
+          }
+          const parsed = parseSkillMarkdown(proposedRaw, slug);
+          const proposedMarkdown = renderSkillMarkdown({
+            title: parsed.title || slug, slug, version: (existing?.version ?? 0) + 1,
+            keywords: parsed.keywords, agents: existing?.agents ?? parsed.agents,
+            whenToUse: parsed.whenToUse, scope: parsed.scope || parsed.whenToUse,
+            body: parsed.body, updatedAt: new Date().toISOString(),
+          });
+          const lint = validateSkillRecord({
+            slug, title: parsed.title, keywords: parsed.keywords, whenToUse: parsed.whenToUse, body: parsed.body, references: refs,
+          });
+          const diffInfo = computeSimpleDiff(currentMarkdown, proposedMarkdown);
+          const afterTokens = Math.ceil(proposedMarkdown.length / 4);
+          return json({
+            preset, usedModel, proposedMarkdown, parsed, lint,
+            diff: diffInfo.diff, added: diffInfo.added, removed: diffInfo.removed,
+            beforeTokens, afterTokens, tokenDelta: afterTokens - beforeTokens,
+          });
         }
         const idOrSlug = String(body.id ?? body.slug ?? '').trim();
         if (!idOrSlug) return json({ error: 'Skill id or slug is required.' }, 400);
+        if (action === 'accept-refinement' || action === 'dismiss-refinement') {
+          const resolved = resolveHostedSkillRefinement(store, lobbyId, idOrSlug, actor, action === 'accept-refinement' ? 'accept' : 'dismiss');
+          return resolved.ok ? json({ skill: resolved.skill }) : json({ error: resolved.error }, resolved.status);
+        }
         if (action === 'edit' || action === 'assign') {
           const edited = editHostedSkill(store, lobbyId, idOrSlug, actor, body);
           return edited.ok ? json({ skill: edited.skill }) : json({ error: edited.error, ...(edited.lint ? { lint: edited.lint } : {}) }, edited.status);

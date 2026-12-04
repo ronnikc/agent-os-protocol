@@ -712,6 +712,39 @@ export async function verifyHostedControls() {
     assert.equal(rolledSkill.status, 200);
     assert.equal(rolledSkill.body.skill.version, 3);
     assert.equal(rolledSkill.body.skill.status, 'draft');
+    // Sprint S2: hosted multi-file import-preview, deterministic refine (diff without auto-activate), and proposal accept
+    const bundlePreview = await call('a', skillsPath, 'POST', {
+      action: 'import-preview',
+      files: [
+        { name: 'SKILL.md', content: '---\nname: webhook-guard\ndescription: Verify signed webhooks\nkeywords: [webhook, hmac]\n---\n\n## Workflow\n1. Verify HMAC.\n' },
+        { name: 'notes.md', content: 'Replay window 5m.' },
+      ],
+    });
+    assert.equal(bundlePreview.status, 200);
+    assert.equal(bundlePreview.body.parsed.slug, 'webhook-guard');
+    assert.equal(bundlePreview.body.references.length, 1);
+    const importedSkill = await call('a', skillsPath, 'POST', {
+      action: 'import', slug: 'webhook-guard', title: 'Webhook Guard',
+      content: bundlePreview.body.parsed.body, keywords: ['webhook', 'hmac'],
+      whenToUse: 'Verify signed webhooks', references: bundlePreview.body.references,
+      source: 'local:SKILL.md',
+    });
+    assert.equal(importedSkill.status, 201);
+    assert.equal(importedSkill.body.skill.origin, 'imported');
+    const refinedSkill = await call('a', skillsPath, 'POST', {
+      action: 'refine', id: importedSkill.body.skill.id, preset: 'add-quality-gate', useModel: false,
+    });
+    assert.equal(refinedSkill.status, 200);
+    assert.match(refinedSkill.body.proposedMarkdown, /## Quality Gate/);
+    const proposedHosted = await call('a', skillsPath, 'POST', {
+      action: 'propose-refinement', slug: 'webhook-guard', reason: 'Add replay check',
+      proposedContent: refinedSkill.body.proposedMarkdown,
+    });
+    assert.equal(proposedHosted.status, 200);
+    assert.ok(proposedHosted.body.skill.pendingRefinement);
+    const acceptedHosted = await call('a', skillsPath, 'POST', { action: 'accept-refinement', slug: 'webhook-guard' });
+    assert.equal(acceptedHosted.status, 200);
+    assert.equal(acceptedHosted.body.skill.version, 2);
     assert.equal((await call('a', skillsPath, 'POST', { action: 'retire', id: skillId })).status, 200);
     assert.equal((await call('a', '/hosted-controls', 'PUT', policy, 'observer')).status, 403);
     assert.equal((await call('a', '/hosted-controls', 'PUT', policy, 'owner-b', 'b')).status, 401);

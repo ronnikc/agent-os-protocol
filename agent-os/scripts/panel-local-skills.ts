@@ -19,7 +19,10 @@ import { dirname, join } from 'node:path';
 import {
   SKILL_SLUG_RE,
   computeSimpleDiff,
+  fetchCommitPinnedSkill,
+  parseCommitPinnedGitHubUrl,
   parseSkillMarkdown,
+  prepareSkillBundleImport,
   renderSkillMarkdown,
   sha256Hex,
   slugifySkillName,
@@ -28,8 +31,12 @@ import {
   type SkillOrigin,
   type SkillRecord,
   type SkillReferenceFile,
+  type SkillRefinePreset,
+  type SkillRefinementProposal,
   type SkillStatus,
 } from '@agent-os/protocol-core';
+import { refineSkillDraft, runAdapterRefinement } from '../../packages/relay/src/skill-refiner.js';
+import { runtimeRegistry } from '@agent-os/adapters';
 
 const MAX_BODY_BYTES = 160_000;
 const MAX_REVISIONS = 25;
@@ -54,6 +61,7 @@ interface StoredSkillMetadata {
   source?: string;
   status: SkillStatus;
   revisions: Array<{ version: number; at: string; actor?: string; note?: string; sha256: string }>;
+  pendingRefinement?: SkillRefinementProposal;
   review?: string;
   createdAt: string;
   updatedAt: string;
@@ -173,6 +181,7 @@ export async function readLocalCustomSkill(workspace: string, slug: string): Pro
       content: skillRaw,
       sha256: sha256Hex(skillRaw),
     }],
+    ...(meta.pendingRefinement ? { pendingRefinement: meta.pendingRefinement } : {}),
     review: meta.review,
     createdAt: meta.createdAt || new Date().toISOString(),
     updatedAt: meta.updatedAt || new Date().toISOString(),
@@ -213,6 +222,7 @@ async function writeLocalCustomSkill(workspace: string, record: SkillRecord): Pr
     revisions: record.revisions.slice(-MAX_REVISIONS).map(({ version, at, actor, note, sha256 }) => ({
       version, at, ...(actor ? { actor } : {}), ...(note ? { note } : {}), sha256,
     })),
+    ...(record.pendingRefinement ? { pendingRefinement: record.pendingRefinement } : {}),
     ...(record.review ? { review: record.review } : {}),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
@@ -386,7 +396,104 @@ export async function handleLocalSkills(req: IncomingMessage, res: ServerRespons
       return json(201, { skill: withLint(record) });
     }
 
-    if (action === 'create' || action === 'save') {
+    if (action === 'import-preview') {
+      if (typeof body.source === 'string' && body.source.trim()) {
+        const preview = await fetchCommitPinnedSkill(body.source.trim());
+        return json(200, { ...preview, references: [] });
+      }
+      if (Array.isArray(body.files) && body.files.length > 0) {
+        const preview = prepareSkillBundleImport(body.files as Array<{ name: string; content: string }>, {
+          asRawDoc: body.asRawDoc === true,
+          slug: typeof body.slug === 'string' ? body.slug : undefined,
+        });
+        return json(200, preview);
+      }
+      return json(400, { error: 'Provide a commit-pinned GitHub URL (`source`) or `files[]` to preview.' });
+    }
+
+    if (action === 'refine') {
+      const targetSlug = typeof body.slug === 'string' ? body.slug.trim() : '';
+      const existingSkill = targetSlug ? await readLocalCustomSkill(workspace, targetSlug) : undefined;
+      const slug = existingSkill?.slug || slugifySkillName(targetSlug) || 'custom-skill';
+      const currentMarkdown = typeof body.content === 'string' && body.content.trim()
+        ? body.content
+        : (existingSkill ? (existingSkill.revisions.at(-1)?.content ?? renderSkillMarkdown(existingSkill)) : '');
+      if (!currentMarkdown) return json(400, { error: 'Provide an existing skill slug or markdown content to refine.' });
+      const preset = (['distill', 'tighten', 'add-quality-gate', 'custom'].includes(String(body.preset))
+        ? String(body.preset)
+        : 'distill') as SkillRefinePreset;
+      const instruction = typeof body.instruction === 'string' ? body.instruction.slice(0, 500) : undefined;
+      let runModel: ((sys: string, usr: string) => Promise<string>) | undefined;
+      if (body.useModel === true) {
+        const rtId = (typeof body.runtime === 'string' ? body.runtime : (process.env.AGENT_OS_RUNTIME || 'claude-cli')) as any;
+        const adapter = runtimeRegistry.get(rtId);
+        if (adapter && (await adapter.detect()).installed) {
+          runModel = (sys, usr) => runAdapterRefinement(adapter, workspace, sys, usr);
+        }
+      }
+      const refined = await refineSkillDraft({
+        slug,
+        currentMarkdown,
+        preset,
+        instruction,
+        references: existingSkill?.references,
+        runModel,
+      });
+      return refined.ok ? json(200, refined) : json(refined.status, { error: refined.error });
+    }
+
+    if (action === 'propose-refinement') {
+      const targetSlug = slugifySkillName(String(body.slug ?? ''));
+      if (!SKILL_SLUG_RE.test(targetSlug)) return json(400, { error: 'Valid slug is required.' });
+      const proposedContent = typeof body.proposedContent === 'string' ? body.proposedContent : '';
+      const parsed = parseSkillMarkdown(proposedContent, targetSlug);
+      const lint = validateSkillRecord({
+        slug: targetSlug, title: parsed.title, keywords: parsed.keywords, whenToUse: parsed.whenToUse, body: parsed.body,
+      });
+      if (!lint.ok) return json(400, { error: lint.issues.find((i) => i.severity === 'error')?.message || 'Invalid refinement.', lint });
+      const target = await readLocalCustomSkill(workspace, targetSlug);
+      const now = new Date().toISOString();
+      if (!target) {
+        const rendered = renderSkillMarkdown({
+          title: parsed.title, slug: targetSlug, version: 1, keywords: parsed.keywords,
+          agents: parsed.agents, whenToUse: parsed.whenToUse, scope: parsed.scope || parsed.whenToUse,
+          body: parsed.body, updatedAt: now,
+        });
+        const created: SkillRecord = {
+          id: `local:${targetSlug}`, slug: targetSlug, title: parsed.title, version: 1,
+          keywords: parsed.keywords, whenToUse: parsed.whenToUse, scope: parsed.scope || parsed.whenToUse,
+          body: parsed.body, agents: parsed.agents, rooms: [], origin: 'trained',
+          ...(typeof body.source === 'string' ? { source: body.source.slice(0, 500) } : {}),
+          status: 'draft',
+          revisions: [{ version: 1, at: now, actor: String(body.actor ?? 'agent'), note: String(body.reason ?? 'Proposed skill').slice(0, 200), content: rendered, sha256: sha256Hex(rendered) }],
+          createdAt: now, updatedAt: now,
+        };
+        await writeLocalCustomSkill(workspace, created);
+        return json(201, { skill: withLint(created) });
+      }
+      const renderedCurrent = target.revisions.at(-1)?.content ?? renderSkillMarkdown(target);
+      const diffInfo = computeSimpleDiff(renderedCurrent, proposedContent);
+      const updated: SkillRecord = {
+        ...target,
+        pendingRefinement: {
+          id: randomUUID(),
+          reason: String(body.reason ?? 'Proposed refinement').slice(0, 300),
+          ...(typeof body.source === 'string' ? { source: body.source.slice(0, 500) } : {}),
+          actor: typeof body.actor === 'string' ? body.actor.slice(0, 80) : 'agent',
+          proposedContent,
+          diff: diffInfo.diff,
+          createdAt: now,
+        },
+        updatedAt: now,
+      };
+      await writeLocalCustomSkill(workspace, updated);
+      return json(200, { skill: withLint(updated) });
+    }
+
+    if (action === 'create' || action === 'save' || action === 'import') {
+      if (action === 'import' && typeof body.source === 'string' && body.source.startsWith('https://')) {
+        parseCommitPinnedGitHubUrl(body.source);
+      }
       const raw = typeof body.content === 'string' && body.content.trim()
         ? body.content
         : (typeof body.body === 'string' ? body.body : '');
@@ -412,7 +519,9 @@ export async function handleLocalSkills(req: IncomingMessage, res: ServerRespons
       const rendered = renderSkillMarkdown({
         title, slug, version: 1, keywords, agents, whenToUse, scope, body: textBody, updatedAt: now,
       });
-      const origin: SkillOrigin = body.origin === 'imported' ? 'imported' : (body.origin === 'trained' ? 'trained' : 'created');
+      const origin: SkillOrigin = (action === 'import' || body.origin === 'imported')
+        ? 'imported'
+        : (body.origin === 'trained' ? 'trained' : 'created');
       const record: SkillRecord = {
         id: `local:${slug}`,
         slug,
@@ -444,6 +553,43 @@ export async function handleLocalSkills(req: IncomingMessage, res: ServerRespons
     const slug = typeof body.slug === 'string' ? body.slug.trim() : '';
     const existing = await readLocalCustomSkill(workspace, slug);
     if (!existing) return json(404, { error: `Local skill '${slug}' not found.` });
+
+    if (action === 'accept-refinement' || action === 'dismiss-refinement') {
+      if (!existing.pendingRefinement) return json(404, { error: 'No pending refinement for this skill.' });
+      const proposal = existing.pendingRefinement;
+      const now = new Date().toISOString();
+      if (action === 'dismiss-refinement') {
+        const updated: SkillRecord = { ...existing, pendingRefinement: undefined, updatedAt: now };
+        await writeLocalCustomSkill(workspace, updated);
+        return json(200, { skill: withLint(updated) });
+      }
+      const parsed = parseSkillMarkdown(proposal.proposedContent, existing.slug);
+      const nextVersion = existing.version + 1;
+      const rendered = renderSkillMarkdown({
+        title: parsed.title || existing.title, slug: existing.slug, version: nextVersion,
+        keywords: parsed.keywords.length ? parsed.keywords : existing.keywords,
+        agents: existing.agents, whenToUse: parsed.whenToUse || existing.whenToUse,
+        scope: parsed.scope || existing.scope, body: parsed.body, updatedAt: now,
+      });
+      const updated: SkillRecord = {
+        ...existing,
+        title: parsed.title || existing.title,
+        version: nextVersion,
+        keywords: parsed.keywords.length ? parsed.keywords : existing.keywords,
+        whenToUse: parsed.whenToUse || existing.whenToUse,
+        scope: parsed.scope || existing.scope,
+        body: parsed.body,
+        pendingRefinement: undefined,
+        revisions: [...existing.revisions, {
+          version: nextVersion, at: now, actor: 'local-developer',
+          note: `Accepted refinement: ${proposal.reason.slice(0, 120)}`,
+          content: rendered, sha256: sha256Hex(rendered),
+        }].slice(-MAX_REVISIONS),
+        updatedAt: now,
+      };
+      await writeLocalCustomSkill(workspace, updated);
+      return json(200, { skill: withLint(updated) });
+    }
 
     if (action === 'edit' || action === 'assign') {
       let nextTitle = existing.title;

@@ -377,3 +377,89 @@ export function diffHostedSkill(
     ...computeSimpleDiff(fromRev.content, afterText),
   };
 }
+
+/**
+ * Attach a pending refinement proposal (with diff preview) to an existing hosted skill, or create
+ * a new draft skill if none exists. Never overwrites or auto-activates an active skill.
+ */
+export function proposeHostedSkillRefinement(
+  store: LobbyStore,
+  lobbyId: string,
+  actor: string,
+  input: { slug: string; reason: string; proposedContent: string; source?: string },
+): { ok: true; skill: HostedSkillView } | { ok: false; status: number; error: string } {
+  const slug = slugifySkillName(input.slug || '');
+  if (!SKILL_SLUG_RE.test(slug)) return { ok: false, status: 400, error: 'Invalid skill slug.' };
+  const parsed = parseSkillMarkdown(input.proposedContent || '', slug);
+  const lint = validateSkillRecord({
+    slug, title: parsed.title, keywords: parsed.keywords, whenToUse: parsed.whenToUse, body: parsed.body,
+  });
+  if (!lint.ok) {
+    return { ok: false, status: 400, error: lint.issues.find((i) => i.severity === 'error')?.message || 'Proposed refinement failed validation.' };
+  }
+
+  const current = (store.readHostedState(lobbyId).skills ?? []).find((s) => s.slug === slug);
+  if (!current) {
+    return createHostedSkill(store, lobbyId, actor, {
+      slug,
+      title: parsed.title,
+      content: input.proposedContent,
+      origin: 'trained',
+      source: input.source,
+      note: input.reason?.slice(0, 200) || 'Proposed skill draft',
+    });
+  }
+
+  const now = new Date().toISOString();
+  const renderedCurrent = current.revisions.at(-1)?.content ?? renderSkillMarkdown(current);
+  const diffInfo = computeSimpleDiff(renderedCurrent, input.proposedContent);
+  let updated!: SkillRecord;
+  store.mutateHostedState(lobbyId, (state) => {
+    const target = state.skills?.find((s) => s.id === current.id);
+    if (!target) return;
+    target.pendingRefinement = {
+      id: randomUUID(),
+      reason: String(input.reason || 'Proposed refinement').slice(0, 300),
+      ...(input.source ? { source: input.source.slice(0, 500) } : {}),
+      actor,
+      proposedContent: input.proposedContent,
+      diff: diffInfo.diff,
+      createdAt: now,
+    };
+    target.updatedAt = now;
+    updated = { ...target };
+    state.audit.push({ at: Date.now(), actor, action: 'skill_refinement_proposed', subject: target.id, target: target.slug });
+  });
+  return { ok: true, skill: withLint(updated) };
+}
+
+export function resolveHostedSkillRefinement(
+  store: LobbyStore,
+  lobbyId: string,
+  idOrSlug: string,
+  actor: string,
+  decision: 'accept' | 'dismiss',
+): { ok: true; skill: HostedSkillView } | { ok: false; status: number; error: string } {
+  const current = (store.readHostedState(lobbyId).skills ?? []).find((s) => s.id === idOrSlug || s.slug === idOrSlug);
+  if (!current || !current.pendingRefinement) {
+    return { ok: false, status: 404, error: 'No pending refinement found for this skill.' };
+  }
+  const proposal = current.pendingRefinement;
+  if (decision === 'accept') {
+    const edited = editHostedSkill(store, lobbyId, current.id, actor, {
+      content: proposal.proposedContent,
+      note: `Accepted refinement: ${proposal.reason.slice(0, 120)}`,
+    });
+    if (!edited.ok) return edited;
+  }
+  store.mutateHostedState(lobbyId, (state) => {
+    const target = state.skills?.find((s) => s.id === current.id);
+    if (target) delete target.pendingRefinement;
+    state.audit.push({
+      at: Date.now(), actor,
+      action: decision === 'accept' ? 'skill_refinement_accepted' : 'skill_refinement_dismissed',
+      subject: current.id, target: current.slug,
+    });
+  });
+  return { ok: true, skill: getHostedSkill(store, lobbyId, current.id)! };
+}
