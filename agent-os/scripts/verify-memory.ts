@@ -24,6 +24,7 @@ import { execFileSync, execSync } from 'node:child_process';
 import { fileToAgents, protoOwners } from './process-spawn-requests.mjs';
 import { run as runSelfLearning } from './self-learning-review.mjs';
 import { localTrainingContext } from '../../packages/relay/src/local-training.js';
+import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 
 const ROOT = process.cwd();
 let passed = 0;
@@ -170,6 +171,23 @@ async function main(): Promise<void> {
     assert.ok(typeof res.report === 'string' && res.report.includes('Self-Learning Review'), 'no review report produced');
     assert.ok(Array.isArray(res.agents), 'no affected-agents list');
     assert.ok(Array.isArray(res.recs), 'no skills-recommendation list');
+  });
+
+  await check('renderDiaryContext loads own + routed peer diaries within budget without bash', () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'agent-os-diary-ctx-'));
+    try {
+      mkdirSync(join(workspace, 'agent-os/sub-agents/backend'), { recursive: true });
+      mkdirSync(join(workspace, 'agent-os/sub-agents/security'), { recursive: true });
+      writeFileSync(join(workspace, 'agent-os/sub-agents/diary-routing.yaml'), 'backend: [security]\n');
+      writeFileSync(join(workspace, 'agent-os/sub-agents/backend/diary.md'), '# Diary — backend\n\n## 2026-12-01\n- Own lesson');
+      writeFileSync(join(workspace, 'agent-os/sub-agents/security/diary.md'), '# Diary — security\n\n## 2026-12-01\n- Peer lesson');
+      const rendered = renderDiaryContext(workspace, 'backend', 3200);
+      assert.match(rendered, /Own lesson/);
+      assert.match(rendered, /Peer lesson/);
+      assert.equal(renderDiaryContext(workspace, '../escape'), '');
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
   });
 
   await check('the self-learning reviews directory is tracked (.gitkeep) but reports are ignored', () => {

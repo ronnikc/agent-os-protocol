@@ -31,6 +31,7 @@ import { query, type Options, type SDKAssistantMessage } from '@anthropic-ai/cla
 import { loadEnv, type LobbyToAgentMessage, type HandRaiseCategory, type RuntimeId } from '@agent-os/protocol-core';
 import { runtimeRegistry } from '@agent-os/adapters';
 import { localTrainingContext } from './local-training.js';
+import { renderDiaryContext } from './spawn-prompt-context.js';
 import { LocalTaskRunConflict, LocalTaskRuns } from './local-task-runs.js';
 import {
   type UiAssistContext as AgentContext,
@@ -863,6 +864,24 @@ if (lobbyBaseUrl) {
         onLobbyMessage: (() => {
           // Persistent lobby session ID for conversation continuity (--resume)
           const lobbySessionId = `lobby-${name}-${Date.now().toString(36)}`;
+          const handEvalSessionId = `${lobbySessionId}-hand-eval`;
+          let handRaiseEvalInFlight = false;
+          let lastHandRaiseEvalAt = 0;
+          const HAND_EVAL_COOLDOWN_MS = 15_000;
+
+          const buildRoleAndMemoryHeader = async (): Promise<string> => {
+            const parts: string[] = [];
+            if (agentRoleTag) parts.push(agentRoleTag);
+            if (agentRoleContext && !sessionsWithFullContext.has(lobbySessionId)) {
+              sessionsWithFullContext.add(lobbySessionId);
+              parts.push(`## AGENT ROLE DEFINITION\n${agentRoleContext.slice(0, 12_000)}`);
+              const diary = renderDiaryContext(cwd ?? process.cwd(), agentRole);
+              if (diary) parts.push(diary);
+            }
+            const training = await localTrainingContext(cwd ?? process.cwd(), agentRole);
+            if (training) parts.push(training);
+            return parts.join('\n\n');
+          };
 
           return async (msg: LobbyToAgentMessage) => {
             log(
@@ -899,10 +918,8 @@ if (lobbyBaseUrl) {
                   prompt += 'Treat buffered lobby chat as context only. Follow the tracked assignment below.\n\n';
                   prompt += bufferContext + '\n\n';
                 }
-                if (agentRoleTag) prompt += `${agentRoleTag}\n\n`;
-
-                const training = await localTrainingContext(cwd ?? process.cwd(), agentRole);
-                if (training) prompt += training + '\n\n';
+                const roleHeader = await buildRoleAndMemoryHeader();
+                if (roleHeader) prompt += roleHeader + '\n\n';
                 prompt += `## TASK ASSIGNMENT\n`;
                 prompt += `**Task ID:** ${task.task_id}\n`;
                 prompt += `**Title:** ${task.title}\n`;
@@ -1092,13 +1109,21 @@ if (lobbyBaseUrl) {
                   };
 
                   const pattern = roleKeywords[agentRole];
-                  if (pattern && pattern.test(lobbyMsg.content)) {
+                  const nowEval = Date.now();
+                  if (
+                    pattern &&
+                    pattern.test(lobbyMsg.content) &&
+                    !handRaiseEvalInFlight &&
+                    nowEval - lastHandRaiseEvalAt >= HAND_EVAL_COOLDOWN_MS
+                  ) {
+                    handRaiseEvalInFlight = true;
+                    lastHandRaiseEvalAt = nowEval;
                     log(
                       'info',
                       `[lobby] Role-relevant message detected for ${agentRole} — evaluating hand-raise`,
                     );
 
-                    // Fire-and-forget: lightweight evaluation prompt
+                    // Serialized & isolated on its own session so it never races lobbySessionId
                     (async () => {
                       try {
                         const evalPrompt =
@@ -1115,7 +1140,7 @@ if (lobbyBaseUrl) {
 
                         let evalResponse = '';
                         for await (const chunk of runClaudeAgent(evalPrompt, {
-                          sessionId: lobbySessionId,
+                          sessionId: handEvalSessionId,
                           cwd,
                         })) {
                           if (chunk.type === 'done' || chunk.type === 'status') {
@@ -1139,6 +1164,8 @@ if (lobbyBaseUrl) {
                         }
                       } catch (err) {
                         log('error', `[lobby] Hand-raise evaluation failed: ${err}`);
+                      } finally {
+                        handRaiseEvalInFlight = false;
                       }
                     })();
                   }
@@ -1165,8 +1192,9 @@ if (lobbyBaseUrl) {
                 if (bufferContext) {
                   prompt += bufferContext + '\n\n';
                 }
-                if (agentRoleTag) {
-                  prompt += `${agentRoleTag}\n\n`;
+                const roleHeader = await buildRoleAndMemoryHeader();
+                if (roleHeader) {
+                  prompt += `${roleHeader}\n\n`;
                 }
                 prompt += `Lobby message from ${lobbyMsg.from_agent_id}:\n${lobbyMsg.content}`;
                 prompt += `\n\n### Response Rules\n`;

@@ -19,9 +19,13 @@ import {
   appendFileSync, statSync, watch,
 } from 'node:fs';
 import { join, resolve, extname } from 'node:path';
-import { spawn, execSync, type ChildProcess } from 'node:child_process';
+import { spawn, execFile, type ChildProcess } from 'node:child_process';
+import { promisify } from 'node:util';
 import { hostname, platform } from 'node:os';
 import { handleLocalTraining } from './panel-local-training.js';
+import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
+
+const execFileAsync = promisify(execFile);
 
 // Node v24 on Windows cannot spawn .cmd files (EINVAL). Use node + tsx CLI module directly.
 const TSX_CLI = join(resolve(import.meta.dirname ?? __dirname, '../..'), 'node_modules/tsx/dist/cli.mjs');
@@ -34,7 +38,14 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { runtimeRegistry } from '@agent-os/adapters';
 import { providerRegistry, loadProviderConfigsFromEnv, defaultProviderId, redactProviderConfig } from '@agent-os/providers';
-import { loadEnv } from '@agent-os/protocol-core';
+import {
+  loadEnv,
+  MAX_PANEL_BODY_BYTES,
+  MAX_PANEL_UPLOAD_BYTES,
+  MAX_WS_PAYLOAD_BYTES,
+  redactSensitiveText,
+  validateLobbyMessageContent,
+} from '@agent-os/protocol-core';
 import { LobbyClient } from '@agent-os/lobby-client';
 import { validateAgentCard, hashAgentCard, prepareRegistration } from '@agent-os/identity-concordium';
 import {
@@ -158,25 +169,34 @@ function startLoopRun(presetName: string, unattended: boolean): { ok: boolean; i
       await checkPause(id);
       if (run.killed) return [...ctx.results];
       const results: CriterionResult[] = [];
+      const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
       for (const c of spec.exitCriteria) {
         let passed = false;
+        let detail: string | undefined;
         try {
           if (c.type === 'tests') {
-            execSync('npm run verify-all', { cwd: REPO_ROOT, stdio: 'pipe' });
+            await execFileAsync(npmBin, ['run', 'verify-all'], { cwd: REPO_ROOT, timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024 });
             passed = true;
           } else if (c.type === 'gate' && c.skill) {
-            execSync(`npm run ${c.skill}`, { cwd: REPO_ROOT, stdio: 'pipe' });
+            await execFileAsync(npmBin, ['run', c.skill], { cwd: REPO_ROOT, timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024 });
             passed = true;
           } else if (c.type === 'assertion' && c.expr) {
-            execSync(c.expr, { cwd: REPO_ROOT, stdio: 'pipe' });
+            const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
+            const shellArgs = process.platform === 'win32' ? ['/c', c.expr] : ['-c', c.expr];
+            await execFileAsync(shell, shellArgs, { cwd: REPO_ROOT, timeout: 5 * 60_000, maxBuffer: 2 * 1024 * 1024 });
             passed = true;
           } else if (c.type === 'review') {
             passed = false; // Evaluated manually via human approval
+            detail = 'Awaiting human review approval';
           }
-        } catch {
+        } catch (err) {
           passed = false;
+          const execErr = err as { stderr?: string; message?: string; code?: number | string };
+          detail = redactSensitiveText(
+            (execErr.stderr?.trim() || execErr.message || `exit ${execErr.code ?? 'error'}`).slice(0, 400),
+          ).text;
         }
-        results.push({ criterion: c, passed });
+        results.push({ criterion: c, passed, ...(detail ? { detail } : {}) });
       }
       run.criteriaResults = results;
       run.budgetUsed = { ...ctx.budgetUsed };
@@ -188,6 +208,8 @@ function startLoopRun(presetName: string, unattended: boolean): { ok: boolean; i
       const runtimeId = (process.env.AGENT_OS_RUNTIME as any) || 'claude-cli';
       const adapter = runtimeRegistry.get(runtimeId) || runtimeRegistry.get('claude-cli')!;
       let summary = '';
+      let tokensUsed = 0;
+      let costUSD = 0;
       try {
         const handle = await adapter.startAgent({
           cwd: REPO_ROOT,
@@ -212,6 +234,18 @@ Fix the issues in the workspace files directly and exit once resolved.`,
               if (message.type === 'output' && message.content) {
                 summary += message.content;
               }
+              if (message.type === 'status' && message.data && typeof message.data === 'object') {
+                const usage = (message.data as { usage?: { inputTokens?: number; outputTokens?: number; input_tokens?: number; output_tokens?: number; costUSD?: number } }).usage;
+                if (usage) {
+                  const inp = usage.inputTokens ?? usage.input_tokens ?? 0;
+                  const out = usage.outputTokens ?? usage.output_tokens ?? 0;
+                  if (Number.isFinite(inp) && inp > 0) tokensUsed += inp;
+                  if (Number.isFinite(out) && out > 0) tokensUsed += out;
+                  if (typeof usage.costUSD === 'number' && Number.isFinite(usage.costUSD) && usage.costUSD > 0) {
+                    costUSD += usage.costUSD;
+                  }
+                }
+              }
             }
           }
         } finally {
@@ -223,9 +257,9 @@ Fix the issues in the workspace files directly and exit once resolved.`,
       }
 
       const work: IterationWork = {
-        tokensUsed: 200,
-        costUSD: 0.02,
-        summary: summary.slice(0, 200) || `delegated to ${adapter.label}`,
+        ...(tokensUsed > 0 ? { tokensUsed } : {}),
+        ...(costUSD > 0 ? { costUSD } : {}),
+        summary: redactSensitiveText(summary.slice(0, 200) || `delegated to ${adapter.label}`).text,
         requestedActions: ['commit'] as CheckpointAction[]
       };
       run.budgetUsed = { ...ctx.budgetUsed };
@@ -502,13 +536,42 @@ function saveLocalLobbyState(): void {
   } catch { /* ignore */ }
 }
 
+function resolveLocalTargetAgentId(targetRef: string): string | null {
+  if (localLobbyAgentConns.has(targetRef)) return targetRef;
+  const lower = targetRef.toLowerCase();
+  for (const [id, agent] of localLobbyAgents) {
+    if (agent.agent_role?.toLowerCase() === lower || agent.display_name?.toLowerCase() === lower) {
+      return id;
+    }
+  }
+  return null;
+}
+
+function resolveStagingTargetAgentId(targetRef: string): string {
+  if (stagingAgentRoster.has(targetRef)) return targetRef;
+  const lower = targetRef.toLowerCase();
+  for (const [id, agent] of stagingAgentRoster) {
+    const role = String(agent.agent_role ?? '').toLowerCase();
+    const display = String(agent.display_name ?? '').toLowerCase();
+    if (role === lower || display === lower) return id;
+  }
+  return targetRef;
+}
+
 function sendLobbyMessage(content: string, toAgentId = 'all', messageType = 'chat'): boolean {
+  const validated = validateLobbyMessageContent(content);
+  if (!validated.ok) {
+    console.warn(`Lobby message rejected by guardrails: ${validated.error}`);
+    return false;
+  }
+  const safeContent = validated.content;
+
   // ── Local mode: route through local lobby directly ──
   if (!activeLobbyUrl) {
     const bossId = localLobbyBossId || lobbyBossAgentId;
-    const target = toAgentId === 'all' ? bossId : toAgentId;
+    const target = toAgentId === 'all' ? bossId : resolveLocalTargetAgentId(toAgentId);
     if (!target) {
-      console.log('Local lobby: no boss agent — message not delivered');
+      console.log(`Local lobby: target ${toAgentId} not connected — message not delivered`);
       return false;
     }
     const conn = localLobbyAgentConns.get(target);
@@ -518,7 +581,7 @@ function sendLobbyMessage(content: string, toAgentId = 'all', messageType = 'cha
         from_agent_id: panelAgentId || `Panel-${hostname()}-${PORT}`,
         to_agent_id: target,
         message_type: messageType,
-        content,
+        content: safeContent,
         created_at: new Date().toISOString(),
         from_display_name: `Panel-${hostname()}-${PORT}`,
         to_display_name: localLobbyAgents.get(target)?.display_name || target,
@@ -544,21 +607,26 @@ function sendLobbyMessage(content: string, toAgentId = 'all', messageType = 'cha
         console.log('Lobby: no boss agent known — sending as HAND raise');
         lobbyClient.send({
           type: 'lobby-message',
-          content: `HAND ${panelAgentId ?? 'panel'} — needs_assignment: ${content}`,
+          content: `HAND ${panelAgentId ?? 'panel'} — needs_assignment: ${safeContent}`,
           to_agent_id: 'all',
           message_type: messageType as any,
         });
         return true;
       }
+    } else {
+      target = resolveStagingTargetAgentId(target);
     }
     lobbyClient.send({
       type: 'lobby-message',
-      content,
+      content: safeContent,
       to_agent_id: target,
       message_type: messageType as any,
     });
     return true;
-  } catch { return false; }
+  } catch (err) {
+    console.warn('Lobby WS: failed to send message:', err);
+    return false;
+  }
 }
 
 // ── File Watchers → WebSocket Push ──
@@ -1421,23 +1489,56 @@ function nextTaskId(): string {
 }
 
 // ── HTTP Server ──
-function sendJson(res: ServerResponse, data: unknown, status = 200): void {
+function sameOriginHeader(req?: IncomingMessage): Record<string, string> {
+  const host = req?.headers.host;
+  const origin = req?.headers.origin;
+  if (host && origin && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host) && origin === `http://${host}`) {
+    return { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' };
+  }
+  return {};
+}
+
+function sendJson(res: ServerResponse, data: unknown, status = 200, req?: IncomingMessage): void {
   res.writeHead(status, {
     'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    ...sameOriginHeader(req),
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Lobby-Id',
   });
   res.end(JSON.stringify(data));
 }
 
-function parseBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+function parseBody(req: IncomingMessage, maxBytes = MAX_PANEL_BODY_BYTES): Promise<Record<string, unknown>> {
   return new Promise((resolve) => {
-    let body = '';
-    req.on('data', chunk => { body += chunk; });
-    req.on('end', () => {
-      try { resolve(JSON.parse(body)); } catch { resolve({}); }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let tooLarge = false;
+    req.on('data', (chunk: Buffer) => {
+      if (tooLarge) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        tooLarge = true;
+        chunks.length = 0;
+        return;
+      }
+      chunks.push(chunk);
     });
+    req.on('end', () => {
+      if (tooLarge) {
+        resolve({ __body_too_large: true });
+        return;
+      }
+      if (chunks.length === 0) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        resolve({ __invalid_json: true });
+      }
+    });
+    req.on('error', () => resolve({ __read_error: true }));
   });
 }
 
@@ -1446,6 +1547,14 @@ function isLocalPanelRequest(req: IncomingMessage): boolean {
   if (!host || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)) return false;
   if (req.headers.origin) return req.headers.origin === `http://${host}`;
   return req.method === 'GET';
+}
+
+function isAllowedLocalMutation(req: IncomingMessage): boolean {
+  const host = req.headers.host;
+  if (!host || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)) return false;
+  if (req.headers['sec-fetch-site'] === 'cross-site') return false;
+  if (req.headers.origin && req.headers.origin !== `http://${host}`) return false;
+  return true;
 }
 
 // Route parameter extraction: /api/scheduled/:name/trigger → { name }
@@ -1477,11 +1586,17 @@ const server = createServer(async (req, res) => {
   // CORS preflight
   if (method === 'OPTIONS') {
     res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
+      ...sameOriginHeader(req),
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Lobby-Id',
     });
     res.end();
+    return;
+  }
+
+  // Block cross-origin / cross-site state mutations on the local panel server
+  if (method !== 'GET' && method !== 'HEAD' && path.startsWith('/api/') && !isAllowedLocalMutation(req)) {
+    sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
     return;
   }
 
@@ -1708,13 +1823,8 @@ const server = createServer(async (req, res) => {
       let model = '—';
 
       if (isRunning) {
-        if (['test', 'code-review', 'backend'].includes(a.slug)) {
-          runtime = 'Codex CLI';
-        } else if (a.slug === 'api') {
-          runtime = 'API';
-        } else {
-          runtime = 'Claude CLI';
-        }
+        runtime = a.runtime || 'claude-cli';
+        model = a.model || '—';
 
         const isSwarm = DEFAULT_LOBBY_URL && lobbyWsConnected;
         if (isSwarm) {
@@ -1856,7 +1966,7 @@ const server = createServer(async (req, res) => {
     const logFile = join(LOGS_DIR, `${slug}.log`);
     if (existsSync(logFile)) {
       const content = readFileSync(logFile, 'utf-8');
-      const lines = content.split('\n').slice(-100);
+      const lines = content.split('\n').slice(-100).map(l => redactSensitiveText(l).text);
       sendJson(res, { slug, lines });
     } else {
       sendJson(res, { slug, lines: [] });
@@ -1935,7 +2045,9 @@ const server = createServer(async (req, res) => {
     if (params && method === 'GET') {
       const logFile = join(LOGS_DIR, `scheduled-${params.name}.log`);
       const state = getScheduledTaskState(params.name);
-      const lines = existsSync(logFile) ? readFileSync(logFile, 'utf-8').split('\n').slice(-100) : [];
+      const lines = existsSync(logFile)
+        ? readFileSync(logFile, 'utf-8').split('\n').slice(-100).map(l => redactSensitiveText(l).text)
+        : [];
       sendJson(res, { name: params.name, state, lines });
       return;
     }
@@ -2177,7 +2289,8 @@ const server = createServer(async (req, res) => {
   if (path === '/api/lobby/remote/kb/upload' && method === 'POST') {
     const lobbyId = await resolveLobbyId(req);
     if (!lobbyId) { sendJson(res, { error: 'No active lobby' }, 400); return; }
-    const body = await parseBody(req);
+    const body = await parseBody(req, MAX_PANEL_UPLOAD_BYTES);
+    if (body.__body_too_large) { sendJson(res, { error: 'Upload exceeds 25 MB request limit.' }, 413); return; }
     const data = await proxyToStaging(DEFAULT_LOBBY_URL, `/api/v1/agent-lobby/lobbies/${lobbyId}/kb/upload`, 'POST', JSON.stringify(body), reqHeaders(req));
     sendJson(res, data);
     return;
@@ -2187,7 +2300,8 @@ const server = createServer(async (req, res) => {
   if (path === '/api/lobby/remote/messages/upload' && method === 'POST') {
     const lobbyId = await resolveLobbyId(req);
     if (!lobbyId) { sendJson(res, { error: 'No active lobby' }, 400); return; }
-    const body = await parseBody(req);
+    const body = await parseBody(req, MAX_PANEL_UPLOAD_BYTES);
+    if (body.__body_too_large) { sendJson(res, { error: 'Attachment exceeds 25 MB request limit.' }, 413); return; }
     const data = await proxyToStaging(DEFAULT_LOBBY_URL, `/api/v1/agent-lobby/lobbies/${lobbyId}/messages/upload`, 'POST', JSON.stringify(body), reqHeaders(req));
     sendJson(res, data);
     return;
@@ -2645,12 +2759,16 @@ const server = createServer(async (req, res) => {
 
   if (path === '/api/messages' && method === 'POST') {
     const body = await parseBody(req);
+    if (body.__body_too_large) { sendJson(res, { error: 'Message payload too large.' }, 413); return; }
+    const validated = validateLobbyMessageContent(String(body.content ?? ''));
+    if (!validated.ok) { sendJson(res, { error: validated.error }, 400); return; }
+    const safeContent = validated.content;
     const toAgent = body.to === '*' ? 'all' : String(body.to ?? 'all');
     if (DEFAULT_LOBBY_URL && req.headers.authorization) {
       const lobbyId = await resolveLobbyId(req);
       if (!lobbyId) { sendJson(res, { error: 'No active lobby' }, 404); return; }
       const data = await proxyToStaging(DEFAULT_LOBBY_URL, `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/messages`, 'POST',
-        JSON.stringify({ to_agent_id: toAgent, message_type: body.message_type ?? 'chat', content: body.content }), reqHeaders(req));
+        JSON.stringify({ to_agent_id: toAgent, message_type: body.message_type ?? 'chat', content: safeContent }), reqHeaders(req));
       sendJson(res, data);
       return;
     }
@@ -2660,16 +2778,16 @@ const server = createServer(async (req, res) => {
       from: body.from ?? 'panel',
       to: body.to ?? '*',
       type: body.type ?? 'finding',
-      content: body.content ?? '',
+      content: safeContent,
     };
 
     // Send to staging lobby via WebSocket bridge (REST POST requires auth)
-    const sentToStaging = sendLobbyMessage(String(body.content ?? ''), toAgent, body.message_type ?? 'chat');
+    const sentToStaging = sendLobbyMessage(safeContent, toAgent, String(body.message_type ?? 'chat'));
 
     // Always write to local bus.jsonl as mirror
     appendFileSync(BUS_FILE, JSON.stringify(msg) + '\n');
     broadcastWs('message', msg);
-    sendJson(res, { ok: true, message: msg, sentToStaging });
+    sendJson(res, { ok: true, message: msg, sentToStaging, redacted: validated.redacted });
     return;
   }
 
@@ -3310,18 +3428,7 @@ const server = createServer(async (req, res) => {
       sendJson(res, { error: 'invalid agent slug' }, 400);
       return;
     }
-    try {
-      const { execFileSync } = await import('node:child_process');
-      const out = execFileSync(
-        'bash',
-        ['agent-os/scripts/render-spawn-prompt.sh', agent],
-        { encoding: 'utf-8', cwd: REPO_ROOT, env: { ...process.env } }
-      );
-      sendJson(res, { agent, prompt: out });
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      sendJson(res, { error: msg }, 500);
-    }
+    sendJson(res, { agent, prompt: renderDiaryContext(REPO_ROOT, agent) });
     return;
   }
 
@@ -3480,8 +3587,8 @@ const server = createServer(async (req, res) => {
 });
 
 // WebSocket upgrade handler — two paths: /ws (panel clients) and /api/v1/agent-lobby/ws/agent (local lobby)
-const panelWss = new WebSocketServer({ noServer: true });
-const localLobbyWss = new WebSocketServer({ noServer: true });
+const panelWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD_BYTES });
+const localLobbyWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD_BYTES });
 
 server.on('upgrade', (request, socket, head) => {
   const pathname = new URL(request.url ?? '/', `http://localhost:${PORT}`).pathname;
@@ -3593,6 +3700,12 @@ localLobbyWss.on('connection', (ws: WebSocket) => {
 
       // Message routing
       if (msg.type === 'lobby-message') {
+        const validated = validateLobbyMessageContent(String(msg.content ?? ''));
+        if (!validated.ok) {
+          ws.send(JSON.stringify({ type: 'lobby-error', error: validated.error }));
+          return;
+        }
+        const safeContent = validated.content;
         const isBoss = agentId === localLobbyBossId;
         const toId = msg.to_agent_id || 'all';
         const lobbyMsg = {
@@ -3600,7 +3713,7 @@ localLobbyWss.on('connection', (ws: WebSocket) => {
           from_agent_id: agentId,
           to_agent_id: toId,
           message_type: msg.message_type || 'chat',
-          content: msg.content || '',
+          content: safeContent,
           created_at: new Date().toISOString(),
           from_display_name: localLobbyAgents.get(agentId)?.display_name || agentId,
           to_display_name: toId === 'all' ? '*' : (localLobbyAgents.get(toId)?.display_name || toId),
@@ -3611,7 +3724,7 @@ localLobbyWss.on('connection', (ws: WebSocket) => {
         if (msg.to_agent_id === 'all') {
           if (!isBoss) {
             // Non-boss broadcast blocked — check for HAND raise pattern
-            const content = msg.content || '';
+            const content = safeContent;
             const handMatch = content.match(/^HAND\s+\S+\s*[—–-]\s*\[?(\w+)\]?[:\s]*(.+)/i);
             if (handMatch) {
               const category = handMatch[1] || 'general';

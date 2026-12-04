@@ -151,8 +151,14 @@ async function renderStagingBar() {
   document.getElementById('msg-attach-cancel')?.addEventListener('click', () => { stagedFile = null; renderStagingBar(); });
 }
 
+const MAX_ATTACHMENT_BYTES = 18 * 1024 * 1024;
+
 async function uploadStaged() {
   if (!stagedFile) return;
+  if (stagedFile.size > MAX_ATTACHMENT_BYTES) {
+    showAlert('Attachment too large', `Files are limited to ${Math.floor(MAX_ATTACHMENT_BYTES / (1024 * 1024))} MB.`);
+    return;
+  }
   const btn = document.getElementById('msg-attach-upload');
   const taskId = document.getElementById('msg-attach-task')?.value || '';
   const note = document.getElementById('msg-send-content')?.value?.trim() || '';

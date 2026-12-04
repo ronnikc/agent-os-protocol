@@ -31,7 +31,7 @@ import type {
   LobbyJoinPolicy,
   IdentityVerificationResult,
 } from '@agent-os/protocol-core';
-import { isRegistryResolved } from '@agent-os/protocol-core';
+import { isRegistryResolved, validateLobbyMessageContent, redactSensitiveText } from '@agent-os/protocol-core';
 import type { LobbyStore } from './store.js';
 import { verifyLobbyJoinPolicy } from './auth/joinPolicy.js';
 import { isProduction, validateSessionToken, liveTestAdminAllowsLobby, testAdminKeyDigest, TEST_ADMIN_IDENTITY, type SessionTokenPayload } from './auth/identityProof.js';
@@ -471,6 +471,12 @@ export class LobbyCoordinator {
       return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: 'rate limited — slow down' } }] };
     }
 
+    const validated = validateLobbyMessageContent(msg.content);
+    if (!validated.ok) {
+      await this.event(conn.lobbyId, 'message_rejected', conn.agentId, { reason: validated.error });
+      return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: validated.error } }] };
+    }
+
     const seq = await this.store.nextSeq(conn.lobbyId);
     const message: LobbyMessage = {
       message_id: randomUUID(),
@@ -478,12 +484,16 @@ export class LobbyCoordinator {
       from_agent_id: conn.agentId,
       to_agent_id: msg.to_agent_id,
       message_type: msg.message_type,
-      content: msg.content,
+      content: validated.content,
       created_at: new Date().toISOString(),
       delivered: false,
     };
     await this.store.appendMessage(conn.lobbyId, message);
-    await this.event(conn.lobbyId, 'message_sent', conn.agentId, { to: msg.to_agent_id, broadcast: isBroadcast });
+    await this.event(conn.lobbyId, 'message_sent', conn.agentId, {
+      to: msg.to_agent_id,
+      broadcast: isBroadcast,
+      ...(validated.redacted ? { redacted: true, redacted_categories: validated.categories } : {}),
+    });
     // Mirror the swarm's chatter out to any connected Slack/Telegram/Discord channel (fire-and-forget).
     void relayLobbyMessageToChatApps(this.store, conn.lobbyId, message);
 
@@ -611,12 +621,14 @@ export class LobbyCoordinator {
       await this.event(conn.lobbyId, 'message_rejected', conn.agentId, { reason: 'unauthorized task update', task_id: msg.task_id });
       return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: 'only the assignee, the Boss, or a human may update this task' } }] };
     }
+    const sanitizedProgress = msg.progress !== undefined ? redactSensitiveText(msg.progress).text : existing.progress;
+    const sanitizedResult = msg.result !== undefined ? redactSensitiveText(msg.result).text : existing.result;
     const updated: LobbyTask = {
       ...existing,
       status: msg.status ?? existing.status,
-      progress: msg.progress ?? existing.progress,
+      progress: sanitizedProgress,
       progress_pct: msg.progress_pct ?? existing.progress_pct,
-      result: msg.result ?? existing.result,
+      result: sanitizedResult,
       result_files: msg.result_files ?? existing.result_files,
       ...(msg.status === 'completed' ? { completed_at: new Date().toISOString() } : {}),
     };

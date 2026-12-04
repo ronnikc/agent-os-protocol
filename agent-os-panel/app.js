@@ -98,15 +98,15 @@ export async function fetchJson(url, opts) {
       return { mode: 'swarm', lobbyUrl: window.location.origin, lobbyId: s?.lobbyId || null };
     }
 
-    // 2. Intercept /api/overview-stats
+    // 2. Intercept /api/overview-stats (surface unavailable metrics as null → "—" per DESIGN.md §10)
     if (url === '/api/overview-stats') {
       const onlineCount = (state.agents || []).filter(a => a.status === 'running' || a.status === 'online' || a.status === 'idle' || a.status === 'active').length;
       return {
-        agents: { online: onlineCount, total: (state.agents || []).length || 66 },
-        tasks: { in_progress: 0 },
-        sprint: { active: false, progress_percent: 0 },
-        throughput: { tasks_per_day: 0 },
-        success_rate: { percent: 100 }
+        agents: { online: onlineCount, total: (state.agents || []).length || null },
+        tasks: { in_progress: null },
+        sprint: { active: false, progress_percent: null },
+        throughput: { tasks_per_day: null },
+        success_rate: { percent: null }
       };
     }
 
@@ -350,8 +350,14 @@ export async function fetchJson(url, opts) {
 
   try {
     const r = await fetch(finalUrl, finalOpts);
-    return await r.json();
-  } catch { return null; }
+    const data = await r.json().catch(() => null);
+    if (!r.ok && (!data || typeof data !== 'object' || !('error' in data))) {
+      return { error: `HTTP ${r.status} ${r.statusText || 'Request failed'}`, status: r.status };
+    }
+    return data;
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Network error' };
+  }
 }
 
 export async function postJson(url, body) {

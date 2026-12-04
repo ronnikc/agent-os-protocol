@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { resolve, join, extname, sep } from 'node:path';
 import { existsSync, statSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { WebSocketServer, WebSocket } from 'ws';
-import { loadEnv, isRegistryResolved, type AgentToLobbyMessage, type LobbyToAgentMessage, type LobbyAgent, type LobbySession, type LobbyMessage, type LobbyEventType, type LobbyTask } from '@agent-os/protocol-core';
+import { loadEnv, isRegistryResolved, MAX_WS_PAYLOAD_BYTES, type AgentToLobbyMessage, type LobbyToAgentMessage, type LobbyAgent, type LobbySession, type LobbyMessage, type LobbyEventType, type LobbyTask } from '@agent-os/protocol-core';
 import { InMemoryLobbyStore, type LobbyStore, type HostedAgentSpec, type LobbyWorkSession } from './store.js';
 import { LobbyCoordinator, type Connection, type Outbound } from './coordinator.js';
 import { HttpIndexerTransport, IdentityVerifier, makeVerifyIdentityFn } from '@agent-os/identity-concordium';
@@ -4406,7 +4406,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   }
 
   // ── WebSocket agent protocol ──
-  const wss = new WebSocketServer({ server: httpServer, path: WS_PATH });
+  const wss = new WebSocketServer({ server: httpServer, path: WS_PATH, maxPayload: MAX_WS_PAYLOAD_BYTES });
   wss.on('connection', (socket: WebSocket, req: IncomingMessage) => {
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
     const lobbyId = url.searchParams.get('lobby_id') ?? defaultLobbyId ?? '';

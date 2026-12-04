@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
+import { randomUUID } from 'node:crypto';
 import type { LobbyStore } from '../store.js';
-import type { LobbyMessage } from '@agent-os/protocol-core';
+import { redactSensitiveText, type LobbyMessage } from '@agent-os/protocol-core';
 import { getDecryptedSecret } from './githubApp.js';
 
 /**
@@ -16,42 +17,59 @@ import { getDecryptedSecret } from './githubApp.js';
 const CHAT_PROVIDERS = ['slack', 'telegram', 'discord'] as const;
 type ChatProvider = (typeof CHAT_PROVIDERS)[number];
 
-/** POST one message to a single provider's channel. Returns false on any non-ok/error (logged upstream). */
-async function postToProvider(provider: ChatProvider, token: string, channelId: string, text: string): Promise<boolean> {
+interface ProviderPostOutcome {
+  ok: boolean;
+  status?: number;
+  error?: string;
+}
+
+/** POST one message to a single provider's channel with structured failure detail. */
+async function postToProvider(
+  provider: ChatProvider,
+  token: string,
+  channelId: string,
+  text: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ProviderPostOutcome> {
   try {
     if (provider === 'telegram') {
-      const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      const res = await fetchImpl(`https://api.telegram.org/bot${token}/sendMessage`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ chat_id: channelId, text, disable_web_page_preview: true }),
       });
-      return res.ok;
+      if (res.ok) return { ok: true, status: res.status };
+      const body = await res.text().catch(() => '');
+      return { ok: false, status: res.status, error: body.slice(0, 200) || `HTTP ${res.status}` };
     }
     if (provider === 'slack') {
-      const res = await fetch('https://slack.com/api/chat.postMessage', {
+      const res = await fetchImpl('https://slack.com/api/chat.postMessage', {
         method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8', authorization: `Bearer ${token}` },
         body: JSON.stringify({ channel: channelId, text }),
       });
       // Slack returns 200 with { ok: false, error } on failures — treat those as not-delivered.
-      const body = await res.json().catch(() => ({} as any));
-      return res.ok && body?.ok !== false;
+      const body = await res.json().catch(() => ({} as Record<string, unknown>)) as { ok?: boolean; error?: string };
+      if (res.ok && body?.ok !== false) return { ok: true, status: res.status };
+      return { ok: false, status: res.status, error: body?.error || `HTTP ${res.status}` };
     }
     if (provider === 'discord') {
-      const res = await fetch(`https://discord.com/api/v10/channels/${channelId}/messages`, {
+      const res = await fetchImpl(`https://discord.com/api/v10/channels/${channelId}/messages`, {
         method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bot ${token}` },
         body: JSON.stringify({ content: text }),
       });
-      return res.ok;
+      if (res.ok) return { ok: true, status: res.status };
+      const body = await res.text().catch(() => '');
+      return { ok: false, status: res.status, error: body.slice(0, 200) || `HTTP ${res.status}` };
     }
-  } catch {
-    return false;
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
-  return false;
+  return { ok: false, error: `unsupported provider: ${provider}` };
 }
 
-/** Build the relayed line: "Name: content", trimmed to a safe length for chat APIs. */
+/** Build the relayed line: "Name: content", redacted and trimmed to a safe length for chat APIs. */
 export function formatRelayText(fromName: string, content: string): string {
   const name = (fromName || 'agent').trim();
-  const body = (content || '').trim();
+  const body = redactSensitiveText((content || '').trim()).text;
   return `${name}: ${body}`.slice(0, 3500);
 }
 
@@ -86,9 +104,23 @@ export async function relayLobbyMessageToChatApps(
       if (!channelId) continue; // no target channel/chat id — nothing to post to
       const token = await getDecryptedSecret(lobbyId, provider, 'bot_token', store).catch(() => null);
       if (!token) continue;
-      const ok = await postToProvider(provider, token, channelId, text);
-      if (ok) delivered.push(provider);
-      else console.warn(`[chat-relay] ${provider} post failed for lobby ${lobbyId}`);
+      const outcome = await postToProvider(provider, token, channelId, text, opts.fetchImpl ?? fetch);
+      if (outcome.ok) {
+        delivered.push(provider);
+      } else {
+        const reason = redactSensitiveText(outcome.error ?? 'delivery failed').text;
+        console.warn(`[chat-relay] ${provider} post failed for lobby ${lobbyId}: ${reason}`);
+        const seq = await store.nextSeq(lobbyId).catch(() => 0);
+        await store.appendEvent({
+          event_id: randomUUID(),
+          lobby_id: lobbyId,
+          seq,
+          type: 'chat_relay_failed',
+          actor_id: 'system',
+          at: new Date().toISOString(),
+          detail: { provider, status: outcome.status, error: reason },
+        }).catch(() => {});
+      }
     }
   } catch (e) {
     console.warn('[chat-relay] relay error:', (e as Error)?.message ?? e);

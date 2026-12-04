@@ -505,7 +505,8 @@ export type LobbyEventType =
   | 'ci_scaffolded'
   | 'supabase_scaffolded'
   | 'message_attachment_uploaded'
-  | 'self_learning_memory';
+  | 'self_learning_memory'
+  | 'chat_relay_failed';
 
 /** One append-only entry in a lobby's event log. */
 export interface LobbyEvent {
