@@ -4,6 +4,7 @@
  */
 import { state, fetchJson, postJson, registerTab, escapeHtml, showModal, closeModal, showAlert, showConfirm, showHtmlAlert, signInToLobby, showAgentIdCard, showIdentitySuccessModal, identityPullRequestNotice, switchTab } from '../app.js';
 import { initRosterDrafts } from './roster-drafts.js';
+import { initSkillStudio, openSkillStudio } from './skills.js';
 
 let selected = new Set();
 let lobbyMode = 'local';
@@ -251,7 +252,7 @@ function renderAgents() {
       <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${isRunning
         ? `<button class="btn btn-danger btn-sm" data-action="stop" data-slug="${a.slug}">Stop</button>`
         : `<button class="btn btn-primary btn-sm" data-action="start" data-slug="${a.slug}">Start</button>`
-      }${idBtn}${a.remoteAgentId && a.identity ? `<button type="button" class="btn btn-sm" data-action="agent-wallet" data-slug="${escapeHtml(a.slug)}">Wallet</button>` : ''}</div></td>
+      }<button type="button" class="btn btn-sm btn-secondary" data-action="agent-skills" data-slug="${escapeHtml(a.slug)}" title="Manage skills bound to ${escapeHtml(a.name)}">Skills</button>${idBtn}${a.remoteAgentId && a.identity ? `<button type="button" class="btn btn-sm" data-action="agent-wallet" data-slug="${escapeHtml(a.slug)}">Wallet</button>` : ''}</div></td>
     </tr>`;
   }).join('');
 }
@@ -871,6 +872,7 @@ async function refresh() {
 
 function init() {
   initRosterDrafts(refresh);
+  initSkillStudio(refresh);
   renderAgents();
   updateStartBtn();
   initProviderKeysLayout();
@@ -930,6 +932,10 @@ function init() {
     if (btn.dataset.action === 'agent-wallet') {
       const agent = state.agents.find(a => a.slug === slug);
       if (agent?.remoteAgentId) void showAgentWallet(agent, btn);
+      return;
+    }
+    if (btn.dataset.action === 'agent-skills') {
+      void openSkillStudio({ filterAgent: slug });
       return;
     }
     if (btn.dataset.action === 'start') startOne(slug);

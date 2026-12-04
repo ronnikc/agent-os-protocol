@@ -247,6 +247,20 @@ async function main(): Promise<void> {
     assert.ok(!draftsJs.includes('[data-draft-kind="create"], [data-draft-kind="import"]'), 'roster-drafts.js still hides local create/import buttons');
   });
 
+  await check('panel exposes Skill Studio (library, import, refine diff, assignment matrix & rollback)', () => {
+    const html = read('agent-os-panel/index.html');
+    const css = read('agent-os-panel/styles.css');
+    const agentsJs = read('agent-os-panel/tabs/agents.js');
+    assert.ok(existsSync(R('agent-os-panel/tabs/skills.js')), 'skills.js missing');
+    const skillsJs = read('agent-os-panel/tabs/skills.js');
+    assert.ok(html.includes('id="open-skill-studio"'), 'index.html missing open-skill-studio button');
+    assert.ok(css.includes('.skill-studio-layout') && css.includes('.skill-diff-pre'), 'styles.css missing Skill Studio styles');
+    assert.ok(agentsJs.includes('initSkillStudio') && agentsJs.includes('agent-skills'), 'agents.js missing Skill Studio wiring');
+    for (const token of ['openSkillStudio', 'import-preview', 'run-refine', 'apply-refine', 'rollback-revision', 'fork-bundled', 'accept-refinement']) {
+      assert.ok(skillsJs.includes(token), `skills.js missing ${token}`);
+    }
+  });
+
   console.log(`\n${passed} passed, ${failures.length} failed`);
   if (failures.length > 0) {
     console.error(`FAILED: ${failures.join(', ')}`);
