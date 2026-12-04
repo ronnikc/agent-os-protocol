@@ -81,7 +81,16 @@ import { handleProviderModelsRoute } from './routes/provider-models-route.js';
 import { createDefaultPresentationManager, handleWalletIdentityRoutes } from './routes/wallet-identity-routes.js';
 import { handleDerivedPasskeyRoutes } from './routes/derived-passkey-routes.js';
 import { handleAgentDelegationRoutes } from './routes/agent-delegation-routes.js';
-import { AgentDelegationManager, DerivedPasskeyRegistry, type PresentationSessionManager } from '@agent-os/identity-derived';
+import { handleRegistryOpsRoutes } from './routes/registry-ops-routes.js';
+import {
+  AgentDelegationManager,
+  DerivedPasskeyRegistry,
+  RegistryOperationTracker,
+  type CrossChainVerifierHooks,
+  type FinalizedRegistryChainRecord,
+  type PresentationSessionManager,
+  type RegistryOperationRecord,
+} from '@agent-os/identity-derived';
 import { OBSERVATION_GUIDE, parseHandRaise } from './hosted/agent-observation.js';
 import { collectAgentOsSeed, buildManifest, AGENT_OS_MANIFEST_PATH } from './hosted/repo-initializer.js';
 import type { ProviderId } from '@agent-os/protocol-core';
@@ -428,6 +437,10 @@ export interface LobbyServerOptions {
   derivedPasskeyRegistry?: DerivedPasskeyRegistry;
   /** Optional Scoped Agent Delegation & Consent Relay manager. */
   agentDelegationManager?: AgentDelegationManager;
+  /** Optional idempotent Registry Operation tracker & chain finalization reader. */
+  registryOperationTracker?: RegistryOperationTracker;
+  readFinalizedRegistryOp?: (op: Readonly<RegistryOperationRecord>) => Promise<FinalizedRegistryChainRecord>;
+  crossChainHooks?: CrossChainVerifierHooks;
 }
 
 export interface RunningLobbyServer {
@@ -1731,6 +1744,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const derivedPasskeyRegistry = options.derivedPasskeyRegistry ?? new DerivedPasskeyRegistry();
   const agentDelegationManager =
     options.agentDelegationManager ?? new AgentDelegationManager({ passkeyRegistry: derivedPasskeyRegistry });
+  const registryOperationTracker =
+    options.registryOperationTracker ??
+    new RegistryOperationTracker({
+      onAuthorityInvalidated(previousOwnerId, tenant, reason) {
+        agentDelegationManager.freezePrincipalGrants(previousOwnerId, tenant, reason);
+      },
+    });
 
   async function handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
@@ -1762,6 +1782,19 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return;
     }
     if (await handleAgentDelegationRoutes({ req, res, path, url, manager: agentDelegationManager })) {
+      return;
+    }
+    if (
+      await handleRegistryOpsRoutes({
+        req,
+        res,
+        path,
+        url,
+        tracker: registryOperationTracker,
+        readFinalizedChain: options.readFinalizedRegistryOp,
+        crossChainHooks: options.crossChainHooks,
+      })
+    ) {
       return;
     }
 
