@@ -271,6 +271,7 @@ async function main(): Promise<void> {
     assert.ok(agentsJs.includes('Model Provider API Key Required') && agentsJs.includes('value="gemini"'), 'agents.js missing vendor-agnostic key modal or Gemini option');
     assert.ok(agentsJs.includes('gemini-2.5-pro') && agentsJs.includes('GEMINI_API_KEY'), 'agents.js missing Gemini models or readiness hint');
     assert.ok(tasksJs.includes('value="gemini-cli"'), 'tasks.js missing gemini-cli option');
+    assert.ok(tasksJs.includes('data-local-run-worktree') && tasksJs.includes('data-worktree-diff') && tasksJs.includes('data-worktree-merge'), 'tasks.js missing Git worktree isolation & diff controls');
     assert.ok(identityJs.includes('value="gemini-cli"'), 'identity.js missing gemini-cli option');
   });
 

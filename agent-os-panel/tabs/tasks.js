@@ -128,9 +128,18 @@ function showTaskDetail(taskId) {
           <option value="gemini-cli">Gemini</option>
         </select>
       </label>
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin:0 8px;">
+        <input type="checkbox" data-local-run-worktree checked /> Isolate in Git worktree
+      </label>
       <button type="button" class="btn btn-secondary btn-sm" data-local-run-start hidden>Run task</button>
       <button type="button" class="btn btn-secondary btn-sm" data-local-run-retry hidden>Start new attempt</button>
       <button type="button" class="btn btn-secondary btn-sm" data-local-run-resume hidden>Resume interrupted run</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+        <button type="button" class="btn btn-secondary btn-sm" data-worktree-diff>View Worktree Diff</button>
+        <button type="button" class="btn btn-primary btn-sm" data-worktree-merge hidden>Merge Worktree</button>
+        <button type="button" class="btn btn-danger btn-sm" data-worktree-discard hidden>Discard Worktree</button>
+      </div>
+      <div data-worktree-diff-view style="margin-top:8px;"></div>
     </fieldset>` : ''}
     ${t.workspace_run ? `<p>Workspace run <code>${escapeHtml(t.workspace_run.id)}</code> · ${escapeHtml(t.workspace_run.state)}
       · Source <code>${escapeHtml(t.workspace_run.sourceRevision)}</code></p>
@@ -327,9 +336,14 @@ function showLocalTaskRuns(panel, taskId) {
   const history = panel.querySelector('[data-local-run-history]');
   const status = panel.querySelector('[data-local-run-status]');
   const runtime = panel.querySelector('[data-local-run-runtime]');
+  const worktreeToggle = panel.querySelector('[data-local-run-worktree]');
   const start = panel.querySelector('[data-local-run-start]');
   const retry = panel.querySelector('[data-local-run-retry]');
   const resume = panel.querySelector('[data-local-run-resume]');
+  const diffBtn = panel.querySelector('[data-worktree-diff]');
+  const mergeBtn = panel.querySelector('[data-worktree-merge]');
+  const discardBtn = panel.querySelector('[data-worktree-discard]');
+  const diffView = panel.querySelector('[data-worktree-diff-view]');
   const labels = {
     started: 'Run started', 'session-ready': 'Runtime session available', 'output-received': 'Runtime output received',
     completed: 'Run completed', failed: 'Runtime failed', interrupted: 'Relay restarted during this run',
@@ -359,7 +373,7 @@ function showLocalTaskRuns(panel, taskId) {
     pending = true;
     [start, retry, resume].forEach(button => { button.disabled = true; });
     const data = action
-      ? await postJson(url, { action, runtime: runtime.value, expectedRunId: latest?.id })
+      ? await postJson(url, { action, runtime: runtime.value, expectedRunId: latest?.id, useWorktree: Boolean(worktreeToggle?.checked) })
       : await fetchJson(url);
     pending = false;
     if (!isOpen()) return;
@@ -370,6 +384,43 @@ function showLocalTaskRuns(panel, taskId) {
   start.addEventListener('click', () => read('start'));
   retry.addEventListener('click', () => read('retry'));
   resume.addEventListener('click', () => read('resume'));
+  const loadDiff = async () => {
+    if (!diffView) return;
+    status.textContent = 'Loading worktree diff…';
+    const d = await fetchJson('/api/tasks/' + encodeURIComponent(taskId) + '/diff');
+    if (d?.error) { status.textContent = d.error; return; }
+    if (!d?.exists) {
+      diffView.innerHTML = '<div style="font-size:12px;color:var(--text-muted);">No active worktree for this task yet.</div>';
+      if (mergeBtn) mergeBtn.hidden = true;
+      if (discardBtn) discardBtn.hidden = true;
+      status.textContent = '';
+      return;
+    }
+    if (mergeBtn) mergeBtn.hidden = false;
+    if (discardBtn) discardBtn.hidden = false;
+    diffView.innerHTML = `
+      <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">
+        Branch <code>${escapeHtml(d.branch || '')}</code> · ${Number(d.aheadCommits || 0)} commit(s) ahead · ${(d.dirtyFiles || []).length} dirty file(s)${d.redacted ? ' · secrets redacted' : ''}
+      </div>
+      <pre class="skill-diff-pre">${escapeHtml(d.diff || '(No diff yet)')}</pre>
+    `;
+    status.textContent = '';
+  };
+  diffBtn?.addEventListener('click', loadDiff);
+  mergeBtn?.addEventListener('click', async () => {
+    if (!window.confirm('Merge this task worktree into the current branch and remove the worktree?')) return;
+    status.textContent = 'Merging worktree…';
+    const r = await postJson('/api/tasks/' + encodeURIComponent(taskId) + '/worktree', { action: 'merge', squash: true });
+    status.textContent = r?.ok ? `Merged (${r.mergedCommit?.slice(0, 7) || 'ok'}) and cleaned up.` : (r?.error || 'Merge failed.');
+    await loadDiff();
+  });
+  discardBtn?.addEventListener('click', async () => {
+    if (!window.confirm('Discard this task worktree and its branch?')) return;
+    status.textContent = 'Discarding worktree…';
+    const r = await postJson('/api/tasks/' + encodeURIComponent(taskId) + '/worktree', { action: 'discard' });
+    status.textContent = r?.ok ? 'Worktree discarded.' : (r?.error || 'Discard failed.');
+    await loadDiff();
+  });
   const poll = async () => {
     if (!isOpen()) return;
     await read();

@@ -36,6 +36,7 @@ agent-os/self-learning/reviews/*
 agent-os/sub-agents/*/diary.md
 agent-os/sub-agents/*/lessons/
 .claude/spawn-requests/
+.agent-os/worktrees/
 packages/lobby-server/agent-cards.json
 
 # ── Lobby durable state (runtime; never commit — a committed copy is restored over live data on
