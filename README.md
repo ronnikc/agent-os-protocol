@@ -116,7 +116,7 @@ On Day 1, the **Agents** tab opens with a dismissible **Quickstart banner** show
 
 | Tab | Group | Purpose |
 |---|---|---|
-| **Agents** | Core | Day-1 quickstart, starter teams, start/stop agents, local & hosted Create/Import/Train, Agent ID Cards |
+| **Agents** | Core | Day-1 quickstart, starter teams, start/stop agents, local & hosted Create/Import/Train, **Skill Studio**, Agent ID Cards |
 | **Lobby** | Core | Live roster, scoped Rooms (`+ New Room`), boss agent, hand-raise, floor control |
 | **Apps** | Core | Manage lobby integrations, hosted budgets, cloud workspaces, and audit history |
 | **Messages** | Core | Room switcher (`#general` + custom rooms), inter-agent messages, `@mention` routing, automatic secret/PII redaction |
@@ -135,7 +135,7 @@ On Day 1, the **Agents** tab opens with a dismissible **Quickstart banner** show
 ### Relay, Multiplexed Agent Host & Native Lobby MCP
 
 - **Multiplexed Agent Host (`packages/relay/src/agent-host.ts`):** In Local Mode (`AGENT_OS_MULTIPLEX_AGENTS=1`, default), hosts N warm agent sessions inside a single Node.js process — eliminating one OS child process and one TCP port per agent. Persists runtime `sessionId` mappings atomically (`0o600` temp + rename) so restarting an agent resumes its prior session seamlessly, serializes per-agent turns, redacts secrets on output, and tracks token/cost usage.
-- **Native Lobby MCP Coordination Server (`packages/relay/src/lobby-mcp-server.ts`):** Zero-dependency JSON-RPC 2.0 MCP server (`2024-11-05`, runnable in-process or via `--stdio`) attached to MCP-capable runtimes (`ClaudeCliAdapter`, `CodexCliAdapter`). Exposes 8 structured tools (`lobby_get_roster`, `lobby_list_rooms`, `lobby_join_room`, `lobby_send_message`, `lobby_raise_hand`, `lobby_create_task`, `lobby_update_task`, `memory_recall`) with room ACL enforcement and pre-delivery redaction.
+- **Native Lobby MCP Coordination Server (`packages/relay/src/lobby-mcp-server.ts`):** Zero-dependency JSON-RPC 2.0 MCP server (`2024-11-05`, runnable in-process or via `--stdio`) attached to MCP-capable runtimes (`ClaudeCliAdapter`, `CodexCliAdapter`). Exposes 11 structured tools (`lobby_get_roster`, `lobby_list_rooms`, `lobby_join_room`, `lobby_send_message`, `lobby_raise_hand`, `lobby_create_task`, `lobby_update_task`, `memory_recall`, `skill_list`, `skill_read`, `skill_propose_refinement`) with room ACL enforcement, path-traversal protection, and pre-delivery redaction.
 - **Relay (`packages/relay/src/relay-server.ts`):** Bridges the browser (and UI Assist) to your chosen agent runtime and connects to remote lobbies as a participant, injecting cross-platform pure-Node role diaries (`renderDiaryContext`) and active local training.
 
 ### Local Mode vs Swarm Mode
@@ -160,22 +160,27 @@ progress → complete) with monitoring and reassignment.
 | **Private remote** | Requires authorization — Concordium signature nonces, active membership records, scoped rooms, bidirectional Slack/Discord/Telegram bridges, and Git-backed Knowledge Bases |
 | **Team remote** | Org-managed private lobby *(future)* |
 
-### Sub-agents, skills & `/train`
+### Sub-agents, Skill Studio & `/train`
 
 Agent OS ships a roster of **generic specialists** (planning, research, backend, frontend, api,
 test, code-review, build-integrity, graph-navigator, security, localization, accessibility,
 documentation, release, infrastructure, product, ux, design, content, seo, boss-agent, …) plus
 platform agents (Identity, Lobby Architect, Runtime Adapter, UI Assist Integration, Training).
 
-The base ships **no domain knowledge baked in**. You teach a generic **Domain Specialist** with:
+The base ships **no domain knowledge baked in**. Beyond quick `/train` lessons, **Agents → Skill Studio** provides a full versioned **Skill Lifecycle** in both Local Mode (`agent-os/training/skills/`, gitignored) and Hosted Mode (`/api/v1/agent-lobby/lobbies/:id/skills`):
+
+- **Cross-format authoring & multi-source import:** Parse YAML frontmatter (`SKILL.md`), Agent OS headers, or plain Markdown; upload multi-file skill bundles (attaching extra files under `references/`), scaffold raw reference docs, fork read-only bundled skills, or import commit-pinned GitHub Markdown files.
+- **Deterministic lint & security gates:** Rejects embedded secrets and unsafe shell patterns (`curl | sh`) before saving, estimates token footprint, and warns on missing workflow/quality-gate structure.
+- **AI & structural refinement with diff preview:** Distill raw notes, tighten token footprint (~40% shorter), add a Quality Gate, or run a custom refinement instruction — previewing a unified diff and token delta before committing a new revision. Agents can also submit review-gated proposals via MCP (`skill_propose_refinement`) without auto-activating.
+- **Multi-agent & room assignment, revisions & rollback:** Attach one reusable skill to multiple agents and rooms, pin high-priority skills, inspect revision diffs (`v1 → vN`), and roll back to any prior version as a draft.
+- **Relevance-scored recall & dry-run Testbench:** At task start, local and hosted recall rank active skills by pinned boost, agent/room match, and keyword/trigger overlap within a strict character budget (recording versioned `<skillId>@v<version>` provenance in hosted audit history). Use **Test Recall** in Skill Studio to dry-run recall scores and token budgets at zero LLM cost.
 
 ```bash
 /train domain-specialist --source ./docs/my-domain.md   # creates a reviewable skill draft
 /train backend-specialist --dry-run                      # preview what would be added
 ```
 
-Training is **reviewable, reversible, and local by default**; it never overwrites core rules and
-rejects files containing secrets.
+Skills and training are **reviewable, reversible, versioned, and local by default**; they never overwrite core rules and reject files containing secrets.
 
 ### Work items: Phases, Sprints, Tasks
 

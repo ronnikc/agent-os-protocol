@@ -73,11 +73,14 @@ The lobby coordinator enforces these rules itself (in both Local Mode and Swarm 
   and room. Non-default rooms enforce optional `allowed_agents` and `allowed_roles` allowlists on
   join, messaging, and MCP tool calls, and never relay outbound to global chat channels unless
   explicitly bound via `external_bindings`.
-- **Pre-delivery secret & PII redaction** — `validateLobbyMessageContent()` and `redactSensitiveText()`
+- **Pre-delivery secret & PII redaction & skill lint gates** — `validateLobbyMessageContent()` and `redactSensitiveText()`
   enforce message/HTTP/WebSocket/upload size limits and redact API keys, GitHub/AWS/Slack/Bearer
   tokens, private key blocks, SSNs, and card numbers (while preserving DIDs, UUIDs, and git SHAs)
-  before content is stored, broadcast, or relayed. Local custom agent drafts containing secrets are
-  rejected before saving.
+  before content is stored, broadcast, or relayed. Local custom agent drafts and Skill Studio skills
+  are validated by `validateSkillRecord()` to reject embedded secrets and unsafe shell-pipe commands
+  (`curl | sh`) before saving; GitHub skill imports require a 40-char commit SHA; MCP `skill_read`
+  rejects `references/` path traversal; and `skill_propose_refinement` always writes a review-gated
+  `pendingRefinement` without auto-activating.
 - **Fine-grained adapter scopes** — the API runtime adapter enforces `allowedTools`, `deniedTools`,
   and workspace `pathScopes` (rejecting path traversal) on every tool invocation.
 - **Signed bidirectional chat webhooks** — inbound Slack (`X-Slack-Signature` HMAC-SHA256 + 5-min

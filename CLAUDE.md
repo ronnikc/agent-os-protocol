@@ -24,23 +24,23 @@ agent-os-protocol/
     RULES.md SPRINTS.md SUB-AGENTS.md ARCHITECTURE.md MEMORY.md
     LOBBY-PROTOCOL.md UI-ASSIST.md UI-ASSIST-GUIDE.md ETHICS.md SOUL.md
     HOUSEKEEPING.md sprints-reference.md whisper-rules.md STATE.md
-    scripts/                      # panel server, tray (+ generic infra — Phase 1 cont.)
-    sub-agents/                   # generic agent roster (established in Phase 2)
-    scheduled/                    # recurring-task engine (Phase 1 cont.)
-    observations/ shared-memory/ logs/ training/   # runtime state (regenerated)
+    scripts/                      # panel server, panel-local-skills.ts, panel-local-training.ts, tray, verify-* suites
+    sub-agents/                   # generic agent roster (66 bundled roles + bundled skills)
+    scheduled/                    # recurring-task engine (budget-metered)
+    observations/ shared-memory/ logs/ training/   # runtime state (regenerated; training/skills/ & training/agents/ gitignored)
   agent-os-panel/                 # Layer 2 — local control-plane UI (vanilla JS SPA)
-    index.html app.js styles.css presets.json tabs/ lib/
+    index.html app.js styles.css presets.json tabs/ (incl. skills.js Skill Studio) lib/
   packages/                       # Layers 3 & 4
-    protocol-core/src/            # canonical shared types (runtime-adapter + mcpServers, work-items, lobby + rooms/ACLs, guardrails, provider, agent-identity) + .env loader
+    protocol-core/src/            # canonical shared types (runtime-adapter + mcpServers, skills.ts, work-items, lobby + rooms/ACLs, guardrails, provider, agent-identity) + .env loader
     adapters/src/                 # runtime adapters + registry (claude-cli, codex-cli, api-runtime with tool/path scopes)
     providers/src/                # model providers (API fuel): openai-/anthropic-compatible, BYOK
-    lobby-server/src/             # independent lobby (store + coordinator + rooms/ACLs + HTTP/WS + outbound chatRelay + signed inbound chatWebhook) — npm run lobby
+    lobby-server/src/             # independent lobby (store + coordinator + rooms/ACLs + hosted/skills.ts + HTTP/WS + outbound chatRelay + signed inbound chatWebhook) — npm run lobby
     lobby-client/src/             # typed WS lobby client (discover, register, heartbeat)
     identity-concordium/src/      # read-only agent-identity verification + Agent Card authoring (no keys)
     ui-assist-core/src/           # neutral UI Assist engine: event contract, transport seam, session, permission gate, integration
     ui-assist-embed/              # repo-local embeddable overlay <script> (embed.js) + demo page
     loop/src/                     # Loop Mode engine (LoopOrchestrator + presets) — npm run loop
-    relay/src/                    # relay-server.ts, agent-host.ts (MultiplexedAgentHost), lobby-mcp-server.ts (JSON-RPC 2.0 MCP), spawn-prompt-context.ts, local-task-runs.ts, local-training.ts
+    relay/src/                    # relay-server.ts, agent-host.ts (MultiplexedAgentHost), lobby-mcp-server.ts (JSON-RPC 2.0 MCP incl. skill_* tools), skill-refiner.ts, spawn-prompt-context.ts, local-task-runs.ts, local-training.ts
   apps/lobby-web/                 # hosted swarm lobby (Vercel + Upstash) — planned increment
   apps/website/                   # Layer 2 cont. — public landing site (vanilla HTML/CSS)
   docs/                           # launch guides: getting-started, examples, security, lobby-hosting, training-agents (+ index)
@@ -93,7 +93,7 @@ npm run verify-ui-assist
 npm run verify-loop       # Loop Mode engine: caps, convergence/stall, regression, checkpoints, reflect
 npm run verify-ui         # UI layout, token systems, and website static validation
 npm run verify-launch     # launch-readiness invariants (docs, scripts, gates, references, license)
-npm run verify-memory     # self-learning system wiring: memory write path, graph, hooks, PR review, local custom agents
+npm run verify-memory     # self-learning system wiring: memory write path, graph, hooks, PR review, local custom agents, skills & recall simulator
 npm run verify-hosted     # hosted execution controls, workspace adapters, roster drafts & recall
 npm run verify-commerce   # x401 credential proof & x402 payment rails
 npm run verify-all        # all verification suites in one chain

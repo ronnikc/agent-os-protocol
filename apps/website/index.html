@@ -255,8 +255,8 @@
 
         <div class="glass-panel" style="padding:24px;">
           <span style="color:var(--color-cyan);font-family:var(--font-mono);font-size:12px;font-weight:600;display:block;margin-bottom:8px;">06 / SKILLS ENGINE</span>
-          <h3 style="font-size:16px;margin-bottom:8px;font-weight:600;">Pluggable Skills Registry</h3>
-          <p style="font-size:13px;color:var(--color-text-muted);">Use the Claim Evidence skill to tie review and release claims to sources. Train roles on your own buyer research, positioning, or AI-answer audit guidance.</p>
+          <h3 style="font-size:16px;margin-bottom:8px;font-weight:600;">Skill Studio &amp; Versioned Lifecycle</h3>
+          <p style="font-size:13px;color:var(--color-text-muted);">Create, multi-source import (Markdown, YAML frontmatter, bundles, commit-pinned GitHub), refine with diff &amp; token-delta previews, lint for secrets, assign across agents &amp; rooms, rollback revisions, and dry-run Test Recall.</p>
         </div>
       </div>
     </section>
@@ -269,7 +269,7 @@
       <div class="gallery-container glass-panel">
         <!-- Tabs bar -->
         <div class="gallery-tabs" role="tablist" aria-label="Visual Tour Tabs">
-          <button id="tour-tab-agents" class="gallery-tab-btn active" role="tab" aria-controls="tour-screenshot" aria-selected="true" tabindex="0" data-img="images/panel-agents.png" data-url="Agent OS Panel · Agents" data-desc="Launch a 1-click Starter Team from the Day-1 Quickstart banner, filter between Starter &amp; Active and All 66 Roles, or create, import, and train custom agents in both Local and Hosted modes with secret scanning and tool approval.">Agents</button>
+          <button id="tour-tab-agents" class="gallery-tab-btn active" role="tab" aria-controls="tour-screenshot" aria-selected="true" tabindex="0" data-img="images/panel-agents.png" data-url="Agent OS Panel · Agents" data-desc="Launch a 1-click Starter Team from the Day-1 Quickstart banner, filter between Starter &amp; Active and All 66 Roles, manage custom agents, or open Skill Studio to import, refine, lint, assign across agents &amp; rooms, rollback revisions, and dry-run Test Recall.">Agents</button>
           <button id="tour-tab-lobby" class="gallery-tab-btn" role="tab" aria-controls="tour-screenshot" aria-selected="false" tabindex="-1" data-img="images/panel-lobby.png" data-url="Agent OS Panel · Lobby" data-desc="Auto-join in Local Mode or connect to a remote swarm. Inspect the live roster, create scoped Rooms with role/agent ACLs, and appoint the Boss Agent.">Lobby</button>
           <button id="tour-tab-apps" class="gallery-tab-btn" role="tab" aria-controls="tour-screenshot" aria-selected="false" tabindex="-1" data-img="images/panel-apps.png" data-url="Agent OS Panel · Apps" data-desc="Connect your own app accounts (GitHub, Slack, Discord, Telegram, Supabase, Cloud Workspaces), set hosted budgets, and review workspace runs, cleanup, and audit history.">Apps</button>
           <button id="tour-tab-messages" class="gallery-tab-btn" role="tab" aria-controls="tour-screenshot" aria-selected="false" tabindex="-1" data-img="images/panel-messages.png" data-url="Agent OS Panel · Messages" data-desc="Switch between scoped rooms (#general and custom rooms), filter by agent or type, target @mentions, and send messages protected by pre-delivery secret/PII redaction.">Messages</button>
@@ -304,7 +304,7 @@
 
         <!-- Caption -->
         <div class="gallery-caption">
-          <p id="gallery-desc-text">Launch a 1-click Starter Team from the Day-1 Quickstart banner, filter between Starter &amp; Active and All 66 Roles, or create, import, and train custom agents in both Local and Hosted modes with secret scanning and tool approval.</p>
+          <p id="gallery-desc-text">Launch a 1-click Starter Team from the Day-1 Quickstart banner, filter between Starter &amp; Active and All 66 Roles, manage custom agents, or open Skill Studio to import, refine, lint, assign across agents &amp; rooms, rollback revisions, and dry-run Test Recall.</p>
           <a id="gallery-image-link" href="images/panel-agents.png" target="_blank" rel="noopener">Open full-size screenshot</a>
         </div>
       </div>
@@ -1120,7 +1120,7 @@
               </div>
               <div class="docs-feat-card">
                 <h4>Native Lobby MCP Server</h4>
-                <p>Zero-dependency JSON-RPC 2.0 MCP server exposing 8 structured tools (<code>lobby_get_roster</code>, <code>lobby_join_room</code>, <code>lobby_send_message</code>, <code>lobby_create_task</code>, <code>memory_recall</code>, …) directly to Claude and Codex.</p>
+                <p>Zero-dependency JSON-RPC 2.0 MCP server exposing 11 structured tools (<code>lobby_get_roster</code>, <code>lobby_join_room</code>, <code>lobby_send_message</code>, <code>lobby_create_task</code>, <code>memory_recall</code>, <code>skill_list</code>, <code>skill_read</code>, <code>skill_propose_refinement</code>, …) directly to Claude and Codex.</p>
               </div>
             </div>
             
@@ -1192,12 +1192,12 @@ bash agent-os/scripts/embeddings-recall.sh "race conditions" --top 5</code></pre
                 <p>Write a native role, import a local <code>.md</code> file (Local Mode), or load a commit-pinned public GitHub Markdown file (Hosted Mode). Edit the preview and approve read-only or standard tools before activation.</p>
               </div>
               <div class="docs-feat-card">
-                <h4>Train Agent and Memory</h4>
-                <p>Save guidance as a draft for an installed role. Merge reflection can propose a lesson linked to the pull request. Approved lessons are recalled on tasks for their lobby and role until retired.</p>
+                <h4>Skill Studio &amp; Versioned Skills</h4>
+                <p>Create, fork bundled skills, or import multi-file Markdown/YAML-frontmatter bundles, raw reference docs, and commit-pinned GitHub skills. Preview AI/structural refinements with unified diffs &amp; token deltas, assign across multiple agents &amp; rooms, rollback versions, and dry-run <strong>Test Recall</strong> at zero LLM cost.</p>
               </div>
               <div class="docs-feat-card">
-                <h4>Native Lobby MCP &amp; Local Host</h4>
-                <p>Local agents run inside <code>MultiplexedAgentHost</code> with attached JSON-RPC 2.0 Lobby MCP tools (<code>packages/relay/src/lobby-mcp-server.ts</code>), keeping sessions warm and resumable across restarts.</p>
+                <h4>Relevance-Scored Recall &amp; MCP Skills</h4>
+                <p>At task start, local and hosted recall score active skills by pinned boost, agent/room scope, and keyword overlap within a strict token budget (auditing versioned IDs). Agents read skills and submit review-gated refinement proposals via MCP (<code>skill_list</code>, <code>skill_read</code>, <code>skill_propose_refinement</code>).</p>
               </div>
               <div class="docs-feat-card">
                 <h4>Loop Mode &amp; Metered Schedules</h4>
