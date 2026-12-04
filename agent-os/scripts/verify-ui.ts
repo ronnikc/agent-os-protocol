@@ -261,6 +261,19 @@ async function main(): Promise<void> {
     }
   });
 
+  await check('panel exposes Gemini CLI, Gemini provider custody, vendor-agnostic key setup & local runtime/model selector', () => {
+    const html = read('agent-os-panel/index.html');
+    const agentsJs = read('agent-os-panel/tabs/agents.js');
+    const tasksJs = read('agent-os-panel/tabs/tasks.js');
+    const identityJs = read('agent-os-panel/tabs/identity.js');
+    assert.ok(html.includes('id="local-runtime-override"') && html.includes('value="gemini-cli"'), 'index.html missing local runtime override with gemini-cli');
+    assert.ok(html.includes('id="local-model-override"'), 'index.html missing local model override input');
+    assert.ok(agentsJs.includes('Model Provider API Key Required') && agentsJs.includes('value="gemini"'), 'agents.js missing vendor-agnostic key modal or Gemini option');
+    assert.ok(agentsJs.includes('gemini-2.5-pro') && agentsJs.includes('GEMINI_API_KEY'), 'agents.js missing Gemini models or readiness hint');
+    assert.ok(tasksJs.includes('value="gemini-cli"'), 'tasks.js missing gemini-cli option');
+    assert.ok(identityJs.includes('value="gemini-cli"'), 'identity.js missing gemini-cli option');
+  });
+
   console.log(`\n${passed} passed, ${failures.length} failed`);
   if (failures.length > 0) {
     console.error(`FAILED: ${failures.join(', ')}`);

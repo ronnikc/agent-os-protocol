@@ -760,6 +760,16 @@ export async function verifyHostedControls() {
     assert.equal(hostedSim.body.selected[0]?.slug, 'api-contract-check');
     assert.ok(hostedSim.body.selected[0]?.reasons.includes('pinned'));
     assert.equal((await call('a', skillsPath, 'POST', { action: 'retire', id: skillId })).status, 200);
+    // Sprint N2: Hosted Gemini provider key custody + hosted agent launch with default gemini-2.5-flash model (public lobby b)
+    const savedGemKey = await call('b', '/provider-keys', 'POST', { provider: 'gemini', api_key: 'AIzaSyFixtureGeminiKey123456' });
+    assert.equal(savedGemKey.status, 201);
+    assert.equal(savedGemKey.body.provider_key?.provider, 'gemini');
+    assert.ok(!JSON.stringify(savedGemKey.body).includes('AIzaSyFixtureGeminiKey123456'));
+    const gemLaunch = await call('b', '/hosted-agents', 'POST', { name: 'Gemini Research', agent_role: 'research', provider: 'gemini' });
+    assert.equal(gemLaunch.status, 201);
+    assert.equal(gemLaunch.body.model, 'gemini-2.5-flash');
+    assert.equal((await call('b', `/hosted-agents/${encodeURIComponent(gemLaunch.body.agent_id)}`, 'DELETE')).status, 200);
+    assert.equal((await call('b', `/provider-keys/${encodeURIComponent(savedGemKey.body.provider_key.id)}`, 'DELETE')).status, 200);
     assert.equal((await call('a', '/hosted-controls', 'PUT', policy, 'observer')).status, 403);
     assert.equal((await call('a', '/hosted-controls', 'PUT', policy, 'owner-b', 'b')).status, 401);
     assert.equal((await call('a', '/hosted-controls', 'PUT', { ...policy, concurrency: 0 })).status, 400);

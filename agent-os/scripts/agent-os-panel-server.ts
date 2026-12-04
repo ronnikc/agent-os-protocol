@@ -838,7 +838,11 @@ function getAgentStatus(slug: string): string {
   return 'stopped';
 }
 
-function startAgent(slug: string, lobbyUrl: string): { ok: boolean; error?: string; mode?: 'multiplexed' | 'spawned' } {
+function startAgent(
+  slug: string,
+  lobbyUrl: string,
+  overrides: { runtime?: string; model?: string } = {},
+): { ok: boolean; error?: string; mode?: 'multiplexed' | 'spawned' } {
   // The slug flows into file paths (log file, role definition) and spawn args — only
   // accept slugs that resolve to a discovered agent definition.
   const agents = discoverAgents();
@@ -871,12 +875,18 @@ function startAgent(slug: string, lobbyUrl: string): { ok: boolean; error?: stri
           },
         }
       : undefined;
+    const allowedRuntimes = new Set(['claude-cli', 'codex-cli', 'gemini-cli', 'api']);
+    const chosenRuntime = (overrides.runtime && allowedRuntimes.has(overrides.runtime) ? overrides.runtime : undefined)
+      || agentDef.runtime
+      || process.env.AGENT_OS_RUNTIME
+      || 'claude-cli';
+    const chosenModel = (overrides.model && overrides.model.trim()) || agentDef.model;
     void multiplexedAgentHost.startSession({
       slug,
       name: agentDef.name,
       cwd: REPO_ROOT,
-      runtime: (agentDef.runtime as RuntimeId | undefined) || ((process.env.AGENT_OS_RUNTIME as RuntimeId) || 'claude-cli'),
-      model: agentDef.model,
+      runtime: chosenRuntime as RuntimeId,
+      model: chosenModel,
       identity: agentDef.identity,
       systemPrompt,
       headless: true,
@@ -892,8 +902,8 @@ function startAgent(slug: string, lobbyUrl: string): { ok: boolean; error?: stri
         status: 'idle',
         current_work: '',
         is_boss: slug === 'boss-agent',
-        runtime: agentDef.runtime || 'claude-cli',
-        model: agentDef.model,
+        runtime: chosenRuntime,
+        model: chosenModel,
         identity_ref: agentDef.identity,
         registered_at: nowIso,
         last_seen: nowIso,
@@ -923,8 +933,11 @@ function startAgent(slug: string, lobbyUrl: string): { ok: boolean; error?: stri
   agentArgs.push('--lobby', effectiveLobbyUrl);
   // Per-agent config from the def header (agent-os/sub-agents/agents/<slug>.md):
   //   Runtime: codex-cli · Model: <model-id> · Identity: did:ccd:... (lobby join token)
-  if (agentDef?.runtime) agentArgs.push('--runtime', agentDef.runtime);
-  if (agentDef?.model) agentArgs.push('--model', agentDef.model);
+  const allowedRuntimes = new Set(['claude-cli', 'codex-cli', 'gemini-cli', 'api']);
+  const spawnRuntime = (overrides.runtime && allowedRuntimes.has(overrides.runtime) ? overrides.runtime : undefined) || agentDef?.runtime;
+  const spawnModel = (overrides.model && overrides.model.trim()) || agentDef?.model;
+  if (spawnRuntime) agentArgs.push('--runtime', spawnRuntime);
+  if (spawnModel) agentArgs.push('--model', spawnModel);
   if (agentDef?.identity) agentArgs.push('--join-token', agentDef.identity);
 
   const logFile = join(LOGS_DIR, `${slug}.log`);
@@ -2075,8 +2088,10 @@ const server = createServer(async (req, res) => {
     const body = await parseBody(req);
     const slug = body.slug as string;
     const lobbyUrl = (body.lobbyUrl as string) || DEFAULT_LOBBY_URL;
+    const runtime = typeof body.runtime === 'string' && body.runtime.trim() ? body.runtime.trim() : undefined;
+    const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined;
     if (!slug) { sendJson(res, { error: 'slug required' }, 400); return; }
-    const result = startAgent(slug, lobbyUrl);
+    const result = startAgent(slug, lobbyUrl, { runtime, model });
     sendJson(res, result, result.ok ? 200 : 400);
     return;
   }
@@ -2153,10 +2168,12 @@ const server = createServer(async (req, res) => {
     const body = await parseBody(req);
     const slugs = body.slugs as string[];
     const lobbyUrl = (body.lobbyUrl as string) || DEFAULT_LOBBY_URL;
+    const runtime = typeof body.runtime === 'string' && body.runtime.trim() ? body.runtime.trim() : undefined;
+    const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined;
     if (!Array.isArray(slugs)) { sendJson(res, { error: 'slugs array required' }, 400); return; }
     const results: Record<string, { ok: boolean; error?: string }> = {};
     for (const slug of slugs.slice(0, 10)) {
-      results[slug] = startAgent(slug, lobbyUrl);
+      results[slug] = startAgent(slug, lobbyUrl, { runtime, model });
       await new Promise(r => setTimeout(r, 100));
     }
     sendJson(res, { results });
