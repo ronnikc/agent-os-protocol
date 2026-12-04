@@ -76,7 +76,8 @@ import { configuredAgent37Workspaces } from './hosted/agent37-workspace.js';
 import { workspaceProviders, type WorkspaceAdapter, type WorkspaceAttempt, type WorkspaceFileTools, type WorkspaceProvider } from '@agent-os/protocol-core';
 import { BOSS_DELEGATION_GUIDE, BOSS_TRIAGE_GUIDE, BOSS_RECOMMEND_GUIDE, BOSS_DECIDABLE_CATEGORIES, parseBossDelegations, parseBossTriage, parseBossRecommendation, resolveRosterAgent } from './hosted/boss-delegation.js';
 import { computeDagSummary } from './hosted/task-dag.js';
-import { buildLobbyBudgetSummary, buildTaskRunTrace } from './hosted/run-trace.js';
+import { handleObservabilityRoutes } from './routes/observability-routes.js';
+import { handleProviderModelsRoute } from './routes/provider-models-route.js';
 import { OBSERVATION_GUIDE, parseHandRaise } from './hosted/agent-observation.js';
 import { collectAgentOsSeed, buildManifest, AGENT_OS_MANIFEST_PATH } from './hosted/repo-initializer.js';
 import type { ProviderId } from '@agent-os/protocol-core';
@@ -4245,36 +4246,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     // tasks (budget/escrow — the web app's marketplace). POST discriminates by shape: `assigned_to`
     // means a coordination task; a budget/escrow body means a marketplace posting. GET returns both,
     // under separate keys, so each UI reads its own list.
-    const taskDagMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/tasks\/dag$/);
-    if (taskDagMatch && req.method === 'GET') {
-      const lobbyId = taskDagMatch[1];
-      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
-      const tasks = await store.listTasks(lobbyId);
-      return json({ dag: computeDagSummary(tasks) });
-    }
-
-    const taskTraceMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/tasks\/([^/]+)\/trace$/);
-    if (taskTraceMatch && req.method === 'GET') {
-      const lobbyId = taskTraceMatch[1];
-      const taskId = taskTraceMatch[2];
-      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
-      const task = await store.getTask(lobbyId, taskId);
-      if (!task) return json({ error: 'task not found' }, 404);
-      const events = await store.listEvents(lobbyId);
-      const hostedState = store.readHostedState(lobbyId);
-      return json({
-        trace: buildTaskRunTrace({ task, events, hostedState }),
-        budget: buildLobbyBudgetSummary(hostedState),
-      });
-    }
-
-    const budgetSummaryMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/budget-summary$/);
-    if (budgetSummaryMatch && req.method === 'GET') {
-      const lobbyId = budgetSummaryMatch[1];
-      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
-      const hostedState = store.readHostedState(lobbyId);
-      return json({ budget: buildLobbyBudgetSummary(hostedState) });
-    }
+    if (await handleObservabilityRoutes({ path, req, scopedLobby, store, json })) return;
 
     const taskListMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/tasks$/);
     if (taskListMatch) {
@@ -4614,73 +4586,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     }
 
     // GET /api/v1/agent-lobby/lobbies/:id/providers/:provider/models
-    const providerModelsMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/providers\/([^/]+)\/models$/);
-    if (providerModelsMatch && req.method === 'GET') {
-      const lobbyId = providerModelsMatch[1];
-      const provider = providerModelsMatch[2];
-      const identityRef = sessionIdentity(lobbyId);
-      if (!identityRef) return json({ error: 'authentication required' }, 401);
-      if (!(await authorizeLobbyManager(store, lobbyId, identityRef))) return json({ error: 'not authorized to manage this lobby' }, 403);
-
-      const resolved = await resolveProviderKey(store, lobbyId, provider).catch(() => null);
-      if (!resolved || !resolved.apiKey) {
-        return json({ error: 'provider key not configured' }, 400);
-      }
-
-      try {
-        if (provider === 'openai') {
-          const resModels = await fetch('https://api.openai.com/v1/models', {
-            headers: {
-              'Authorization': `Bearer ${resolved.apiKey}`
-            }
-          });
-          if (!resModels.ok) throw new Error(`OpenAI API returned status ${resModels.status}: ${resModels.statusText}`);
-          const data = await resModels.json() as any;
-          const models = (data.data || []).map((m: any) => m.id).sort();
-          return json({ models });
-        } else if (provider === 'anthropic') {
-          const resModels = await fetch('https://api.anthropic.com/v1/models', {
-            headers: {
-              'x-api-key': resolved.apiKey,
-              'anthropic-version': '2023-06-01'
-            }
-          });
-          if (!resModels.ok) throw new Error(`Anthropic API returned status ${resModels.status}: ${resModels.statusText}`);
-          const data = await resModels.json() as any;
-          const models = (data.data || []).map((m: any) => m.id);
-          return json({ models });
-        } else if (provider === 'gemini') {
-          const base = (resolved.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '');
-          const resModels = await fetch(`${base}/models`, {
-            headers: {
-              'x-goog-api-key': resolved.apiKey
-            }
-          });
-          if (!resModels.ok) throw new Error(`Gemini API returned status ${resModels.status}: ${resModels.statusText}`);
-          const data = await resModels.json() as any;
-          const models = (data.models || [])
-            .filter((m: any) => !Array.isArray(m.supportedGenerationMethods) || m.supportedGenerationMethods.includes('generateContent'))
-            .map((m: any) => String(m.name || '').replace(/^models\//, ''))
-            .filter(Boolean)
-            .sort();
-          return json({ models });
-        } else {
-          // openai-compatible
-          const url = resolved.baseUrl ? `${resolved.baseUrl.replace(/\/$/, '')}/models` : 'https://api.openai.com/v1/models';
-          const resModels = await fetch(url, {
-            headers: {
-              'Authorization': `Bearer ${resolved.apiKey}`
-            }
-          });
-          if (!resModels.ok) throw new Error(`Provider API returned status ${resModels.status}: ${resModels.statusText}`);
-          const data = await resModels.json() as any;
-          const models = (data.data || []).map((m: any) => m.id).sort();
-          return json({ models });
-        }
-      } catch (err: any) {
-        return json({ error: err.message ?? String(err) }, 500);
-      }
-    }
+    if (await handleProviderModelsRoute({ path, req, store, sessionIdentity, json })) return;
 
     // POST /api/v1/agent-lobby/lobbies/:id/tasks/:taskId/bid
     const bidMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/tasks\/([^/]+)\/bid$/);

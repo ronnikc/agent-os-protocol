@@ -43,6 +43,7 @@ import {
   removeTaskWorktree,
   resolveTaskWorktreePath,
 } from '../../packages/relay/src/worktree-manager.js';
+import { formatEvalMarkdownReport, runAbEvalSuite } from '../../packages/relay/src/eval-harness.js';
 
 const ROOT = process.cwd();
 let passed = 0;
@@ -487,6 +488,49 @@ async function main(): Promise<void> {
       assert.equal((await listTaskWorktrees(repo)).length, 0);
     } finally {
       rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  await check('eval-harness compares skill/model variants and agent-os CLI init + doctor run cleanly', async () => {
+    const report = await runAbEvalSuite({
+      suiteName: 'Skill A/B Smoke',
+      variantA: { id: 'a', label: 'skill@v1', runtime: 'claude-cli' },
+      variantB: { id: 'b', label: 'skill@v2', runtime: 'gemini-cli' },
+      cases: [
+        { id: 'c1', title: 'Parameterized SQL', prompt: 'query', expectedSubstrings: ['$1'], forbiddenSubstrings: ['${'] },
+        { id: 'c2', title: 'Transaction', prompt: 'ddl', expectedSubstrings: ['BEGIN', 'COMMIT'] },
+      ],
+      async executeCase(variant, c) {
+        if (c.id === 'c1') {
+          return variant.id === 'a'
+            ? { output: 'SELECT * FROM t WHERE id = ${id}', tokensUsed: 100, latencyMs: 50 }
+            : { output: 'SELECT * FROM t WHERE id = $1', tokensUsed: 60, latencyMs: 40 };
+        }
+        return { output: 'BEGIN; CREATE INDEX idx ON t(a); COMMIT;', tokensUsed: 70, latencyMs: 45 };
+      },
+    });
+    assert.equal(report.winner, 'variantB');
+    assert.equal(report.variantA.passRate, 50);
+    assert.equal(report.variantB.passRate, 100);
+    const md = formatEvalMarkdownReport(report);
+    assert.match(md, /# Eval Report: Skill A\/B Smoke/);
+    assert.match(md, /Promote skill@v2/);
+
+    // Test standalone `bin/agent-os.mjs init` & `doctor --json`
+    const initDir = mkdtempSync(join(tmpdir(), 'agent-os-cli-init-'));
+    try {
+      const initOut = JSON.parse(execFileSync(process.execPath, [join(ROOT, 'bin/agent-os.mjs'), 'init', initDir], { encoding: 'utf8' }));
+      assert.equal(initOut.ok, true);
+      assert.ok(existsSync(join(initDir, 'agent-os/training/skills')));
+      assert.ok(existsSync(join(initDir, '.gitignore')));
+      assert.match(readFileSync(join(initDir, '.gitignore'), 'utf8'), /\.agent-os\/worktrees\//);
+
+      const doctorOut = JSON.parse(execFileSync(process.execPath, [join(ROOT, 'bin/agent-os.mjs'), 'doctor', '--json'], { encoding: 'utf8' }));
+      assert.ok(doctorOut.node.startsWith('v'));
+      assert.ok('gemini-cli' in doctorOut.runtimes);
+      assert.ok('GEMINI_API_KEY' in doctorOut.providersEnvPresent);
+    } finally {
+      rmSync(initDir, { recursive: true, force: true });
     }
   });
 

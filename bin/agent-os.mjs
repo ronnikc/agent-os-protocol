@@ -1,0 +1,139 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Agent OS Protocol CLI entrypoint (`npx agent-os <command>` / `./bin/agent-os.mjs`).
+ *
+ * Commands:
+ *   agent-os init [dir]       Bootstrap `.env`, gitignored training dirs, and worktree ignore entry
+ *   agent-os doctor [--json]  Check Node, Git, SQLite, CLI runtimes (claude/codex/gemini) & BYOK keys
+ *   agent-os panel [...args]  Start Agent OS Panel + local lobby
+ *   agent-os lobby [...args]  Start standalone Lobby Server
+ *   agent-os relay [...args]  Start standalone Relay Server
+ *   agent-os eval  [...args]  Run Skill & Model A/B Eval Harness
+ */
+
+import { execFileSync, spawn } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(__dirname, '..');
+const TSX_CLI = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+
+function checkBinary(cmd) {
+  try {
+    const out = execFileSync(cmd, ['--version'], { encoding: 'utf8', stdio: 'pipe', windowsHide: true }).trim();
+    return { installed: true, version: out.split(/\r?\n/)[0] };
+  } catch {
+    return { installed: false };
+  }
+}
+
+function runDoctor(asJson) {
+  let sqliteAvailable = false;
+  try {
+    execFileSync(process.execPath, ['-e', "import('node:sqlite').then(() => process.exit(0)).catch(() => process.exit(1))"], { stdio: 'pipe' });
+    sqliteAvailable = true;
+  } catch {
+    sqliteAvailable = false;
+  }
+
+  const report = {
+    node: process.version,
+    platform: process.platform,
+    git: checkBinary('git'),
+    sqlite: sqliteAvailable,
+    runtimes: {
+      'claude-cli': checkBinary(process.platform === 'win32' ? 'claude.cmd' : 'claude'),
+      'codex-cli': checkBinary(process.platform === 'win32' ? 'codex.cmd' : 'codex'),
+      'gemini-cli': checkBinary(process.platform === 'win32' ? 'gemini.cmd' : 'gemini'),
+    },
+    providersEnvPresent: {
+      ANTHROPIC_API_KEY: Boolean(process.env.ANTHROPIC_API_KEY?.trim()),
+      OPENAI_API_KEY: Boolean(process.env.OPENAI_API_KEY?.trim()),
+      GEMINI_API_KEY: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    },
+  };
+
+  if (asJson) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
+  console.log('Agent OS Protocol — Environment Doctor\n');
+  console.log(`  Node.js: ${report.node} (${report.platform})`);
+  console.log(`  Git:     ${report.git.installed ? `ok (${report.git.version})` : 'missing'}`);
+  console.log(`  SQLite:  ${report.sqlite ? 'ok (node:sqlite WAL available)' : 'unavailable (JSON fallback)'}`);
+  console.log('\nCLI Runtimes:');
+  for (const [k, v] of Object.entries(report.runtimes)) {
+    console.log(`  - ${k.padEnd(12)} ${v.installed ? `installed (${v.version})` : 'not found'}`);
+  }
+  console.log('\nBYOK Provider Env Keys (presence only):');
+  for (const [k, present] of Object.entries(report.providersEnvPresent)) {
+    console.log(`  - ${k.padEnd(18)} ${present ? 'set' : 'not set'}`);
+  }
+}
+
+function runInit(targetDir) {
+  const dir = resolve(targetDir || process.cwd());
+  mkdirSync(join(dir, 'agent-os', 'training', 'skills'), { recursive: true });
+  mkdirSync(join(dir, 'agent-os', 'training', 'agents'), { recursive: true });
+  const envTarget = join(dir, '.env');
+  const envExample = join(REPO_ROOT, '.env.example');
+  let envCreated = false;
+  if (!existsSync(envTarget) && existsSync(envExample)) {
+    copyFileSync(envExample, envTarget);
+    envCreated = true;
+  }
+  const giPath = join(dir, '.gitignore');
+  const existingGi = existsSync(giPath) ? readFileSync(giPath, 'utf8') : '';
+  const additions = [
+    '.env',
+    '.agent-os/worktrees/',
+    'agent-os/training/skills/',
+    'agent-os/training/agents/',
+    '*.sqlite',
+    '*.sqlite-wal',
+    '*.sqlite-shm',
+  ].filter(line => !existingGi.split(/\r?\n/).some(l => l.trim() === line));
+  if (additions.length > 0) {
+    const prefix = existingGi && !existingGi.endsWith('\n') ? '\n' : '';
+    writeFileSync(giPath, `${existingGi}${prefix}# Agent OS Protocol local state\n${additions.join('\n')}\n`, 'utf8');
+  }
+  console.log(JSON.stringify({ ok: true, directory: dir, envCreated, gitignoreAdded: additions }, null, 2));
+}
+
+function delegateTsx(scriptRelPath, extraArgs) {
+  const child = spawn(process.execPath, [TSX_CLI, join(REPO_ROOT, scriptRelPath), ...extraArgs], {
+    stdio: 'inherit',
+    cwd: process.cwd(),
+  });
+  child.on('exit', code => process.exit(code ?? 0));
+}
+
+const [cmd, ...rest] = process.argv.slice(2);
+switch (cmd) {
+  case 'init':
+    runInit(rest[0]);
+    break;
+  case 'doctor':
+    runDoctor(rest.includes('--json'));
+    break;
+  case 'panel':
+    delegateTsx('agent-os/scripts/agent-os-panel-server.ts', rest);
+    break;
+  case 'lobby':
+    delegateTsx('packages/lobby-server/src/server.ts', rest);
+    break;
+  case 'relay':
+    delegateTsx('packages/relay/src/relay-server.ts', rest);
+    break;
+  case 'eval':
+    delegateTsx('agent-os/scripts/eval-runner.ts', rest);
+    break;
+  default:
+    console.log('Usage: agent-os <init|doctor|panel|lobby|relay|eval> [options]');
+    process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
+}
