@@ -9,6 +9,35 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-05
+
+Major release adding **Gemini CLI & Gemini API (BYOK)** runtime/provider support, **Git worktree isolation**, **Task DAG & structured Boss tools**, **SQLite WAL persistence**, **Run Trace & Cost Attribution**, **standalone `agent-os` CLI & Eval Harness**, **self-hosted Concordium x402 CCD/PLT facilitator & preflight doctor**, **Origin Wallets (EUDI SD-JWT VC, Concordium IdP, gated Google/Apple mDL) & Trust-Inherited Derived Passkey IDs**, **ePrivacy Art. 5(3) / GDPR / IEEE 7012-2025 ("MyTerms") / CCPA-GPC compliant agentic consent negotiation**, the **`@agent-os/aesirx-cmp-mcp` site installer MCP server**, and an **interactive Phase 4 browser sandbox**.
+
+### Added
+
+#### Next-Level Multi-Agent Runtime, Storage & CLI (Sprints N1–N6, PRs #317–#323)
+- **Gemini CLI & Gemini API Provider (#317):** Added `GeminiCliAdapter` (`gemini-cli`) and `GeminiCompatibleProvider` (`@agent-os/providers`, BYOK `GEMINI_API_KEY`) alongside Claude and Codex runtimes with live readiness pills and local model/runtime switching in the Panel.
+- **Per-Task Git Worktree Isolation & Diff/Merge UI (#318):** Isolated concurrent local agent work items in dedicated `.agent-os/worktrees/` branches with redacted diff preview and safe merge/cleanup controls.
+- **Structured Boss Tools & Server-Enforced Task DAG (#319):** Enforced acyclic task dependency graphs (`depends_on`), upstream completion gating, and structured coordination tools.
+- **SQLite WAL Store & Run Trace / Cost Attribution (#320, #321):** Added zero-dependency `node:sqlite` WAL durable persistence (`SqliteLobbyStore`) and token/cost attribution per agent, task, and run.
+- **Standalone `agent-os` CLI & Skill/Model A/B Eval Harness (#322, #323):** Added `bin/agent-os.mjs` (`init`, `doctor`, `panel`, `lobby`, `relay`, `eval`) and `npm run eval` for deterministic A/B benchmarking.
+
+#### Self-Hosted Concordium x402 Facilitator & PLT Stablecoins (Sprints P1–P2, PRs #324–#326)
+- **Sovereign Concordium x402 Facilitator (`agent-os facilitator`, #324):** Added `@agent-os/concordium-commerce` self-hosted facilitator supporting native **CCD** and **Protocol-Level Token (PLT)** stablecoins (`EURR`, `USDR`) with daily sponsor quotas, energy caps, and pre-sponsor PLT allow/deny list eligibility checks.
+- **x402 Preflight Doctor, Spend Statements, Memo-Hash Receipts & Counterparty ZK Policies (#325, #326):** Added `agent-os doctor --x402 <url>`, `agent-os wallet statement`, canonical SHA-256 memo-hash payment receipts (`validatePaymentReceipt` / `hashPaymentReceipt`), and composable Concordium counterparty identity & ZK proof policy hooks.
+
+#### Origin Wallets, Trust-Inherited Derived Passkey IDs & Scoped Agent Delegations (Sprints E1–E4, PRs #327–#332)
+- **Origin Wallet Verification & EUDI SD-JWT VC (#327):** Added `@agent-os/identity-derived` with RFC 9901 SD-JWT VC + holder KB-JWT (`c_nonce`, `aud`, `cnf.jwk`) verification, cached bitstring status lists, Concordium IdP, EU Age, and capability-gated Google/Apple mDL adapters, plus genesis-bound CAIP-2 network validation.
+- **Trust-Inherited Derived Passkey IDs (#328):** Added `DerivedPasskeyRegistry` with WebAuthn FIDO2 verification, signCount clone detection, RFC 5869 HKDF PRF pairwise key derivation, and `accountAuthorityFingerprint` rotation invalidation.
+- **Scoped Agent Delegations & Consent Relay (#329):** Added `AgentDelegationManager` binding holder keys, allowed actions, spending caps, policy versions, and instant revocation.
+- **Idempotent Agent ID Reconciliation & Cross-Chain Key Proofs (#330–#332):** Added `RegistryOperationTracker`, exact Agent Card byte-hash verification, canonical CIS-8004 coordinates, Solana Ed25519 / Ethereum cross-chain binding proofs, and comprehensive README & website synchronization.
+
+#### Phase 4 — Compliant Agentic Consent Negotiation, CMP MCP Server & Interactive Sandbox (Sprints 4.0.0–4.3.0, PRs #333–#340)
+- **Phase 4 Plan & Phase 3 Delivery Sync (#333):** Published `docs/phase-4/` (including `consent-negotiation-spec.md` assessing TDDDG §26 Consent Agents, IEEE 7012-2025 "MyTerms", ePD Art. 5(3), GDPR, and CCPA/GPC) and synced `docs/phase-3/` with open AesirX and Concordium partner PRs.
+- **Compliance Contracts & Negotiation Engine (`@agent-os/consent-negotiation`, #334, #335):** Implemented strict ePrivacy Art. 5(3) Disclosure Manifest validation (rejecting vague recipient lists and missing storage/data items), IEEE 7012 standard agreement matching, hard W3C GPC (`Sec-GPC: 1`) / CCPA opt-out non-override precedence, bounded low-cardinality Portable Coarse Interest Profiles, 3-way deterministic negotiation (`auto-reject`, `auto-opt-out`, `bounded-auto-accept`, fail-closed `escalate-to-human`), Ed25519 bilateral receipts, `disclosureHash` drift invalidation, and idempotent revocation outbox dispatch (`npm run verify-consent`, 22/22 checks).
+- **AesirX CMP MCP Server & Turnkey Quickstart (`@agent-os/aesirx-cmp-mcp`, #336, #340):** Shipped a 6-tool JSON-RPC 2.0 / MCP `2024-11-05` stdio server (`agent-os cmp-mcp` / `npm run cmp-mcp`) for Next.js/React and WordPress sites (`cmp_install`, `cmp_configure_consent`, `cmp_privacy_scan`, `cmp_enable_verify_and_access`, `cmp_enable_agent_negotiation`, `cmp_rollback`) with preview-first diffs, secret rejection, client setup guides (`docs/cmp-mcp-quickstart.md` for Antigravity, Cursor, Claude Code, Codex CLI, Gemini CLI), and an opt-in skill (`examples/skills/aesirx-cmp-setup/SKILL.md`; `npm run verify-cmp-mcp`, 7/7 checks).
+- **Live End-to-End Showcase & Interactive Browser Sandbox (#337, #338, #339):** Added `examples/phase4-cmp-showcase/` (`agent-os demo-phase4` / `npm run demo-phase4` and `npm run verify-phase4-showcase`, 7/7 scenarios) uniting EUDI PID → Derived Passkey → IEEE 7012 MyTerms, US GPC/CCPA opt-out, undeclared third-party vendor escalation, x402 PLT (`EUDemo`) pay-for-access with strict consent isolation, and instant human withdrawal.
+
 ## [1.1.0] — 2026-12-04
 
 Major feature release adding a full versioned **Skill Lifecycle & Skill Studio**, **multiplexed stateful local agent hosting**, a **native 11-tool Lobby MCP server**, **scoped rooms & pre-delivery guardrails**, **signed bidirectional chat webhooks**, **Day-1 progressive disclosure**, **durable task runs & revision-pinned independent PR reviews**, and the **Phase 2 cloud workspaces, Marketplace, and 66-role roster workflows** landed since `v1.0.0`.
