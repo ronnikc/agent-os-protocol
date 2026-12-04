@@ -4,6 +4,8 @@
 
 [Phase 3 plan](README.md) · [Product contracts](product-contracts.md) · [Pilot contract](pilot-contract.md)
 
+**Submission status (5 December 2026):** All three Phase 3 AesirX PRs are **open and ready for AesirX team review** (inert by default behind feature flags): `AX-1` ([`verify-zkp-concordium#6`](https://github.com/aesirxio/verify-zkp-concordium/pull/6)), `AX-2` + `AX-WebSigner` ([`consent#56`](https://github.com/aesirxio/consent/pull/56), GitHub Actions CI green), and `AX-3` ([`wordpress-consent-plugin#58`](https://github.com/aesirxio/wordpress-consent-plugin/pull/58)). Follow-on First-Layer CMP UI, IEEE 7012 / ePD 5(3) agentic consent negotiation, and MCP installer work are scoped in [Phase 4](../phase-4/README.md).
+
 Use separate implementation branches for the AesirX repos and open reviewable PRs for the owner to merge. Land inert capabilities behind flags before enabling them. Use synthetic data in fixtures and avoid publishing live credentials or deployment configuration. The owner controls repository approval and production enablement. External wallet and issuer approvals remain per deployment.
 
 ## Repository placement
