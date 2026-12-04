@@ -6,7 +6,7 @@ Hosted tasks read up to four active training records for the current lobby and r
 
 To start a hosted agent in a private lobby, use **Create ID** or **Set ID** on its roster row before launching it. Use an Agent ID that meets the lobby's admission policy. Saving a draft, requesting review, and activating a role do not require an Agent ID for that role.
 
-The local Panel offers **Train Agent** and **Manage drafts** using the same files as the training CLI. A Windows Chromium walkthrough verified that pasted guidance appears in the preview, activation survives a page reload, and retirement returns the lesson to draft status. The relay reads active local packs at the start of tracked lobby tasks. [Local training guide](training-agents.md)
+The local Panel offers **Create Agent**, **Import Agent** (including local `.md` files), **Train Agent**, and **Manage drafts**. Local custom agent drafts are stored in gitignored `agent-os/training/inbox/agents/`, scanned via `redactSensitiveText()` to reject embedded secrets, and activated into gitignored `agent-os/training/agents/<slug>.md` after explicit tool-scope approval (merged into the panel roster without modifying the tracked bundled catalog). Local skill training uses the same files as the training CLI. The relay and multiplexed agent host read active local packs and role diaries at task start. [Local training guide](training-agents.md)
 
 A live Windows check at revision `1456c71` launched a Codex CLI relay against an isolated localhost lobby and a temporary workspace. A tracked text task asked for a marker that appeared only in the active role-specific skill. The relay completed the task and the stored result contained the marker. This verifies delivery of active training through the local relay and live runtime. Model comparisons and production lobby validation require separate runs.
 
@@ -64,7 +64,7 @@ Send the draft and its proposed permissions to Agent Evaluation Engineer for a f
 
 ## Memory audit
 
-Local memory has facts, diaries, an index builder, and a panel endpoint that renders a diary prompt. The endpoint invokes Bash. Exposing the rendered prompt in the panel does not establish that every launcher attaches it to later turns, especially on Windows.
+Local memory has facts, diaries, an index builder, and pure-Node diary context injection (`renderDiaryContext` in `packages/relay/src/spawn-prompt-context.ts`, zero Bash dependency, cross-platform on Windows/macOS/Linux). Both the panel server, relay, and the native Lobby MCP server (`memory_recall` tool) use it to attach role and routed peer diaries within a character budget.
 
 The local training CLI activates skills in the target agent's trained skill directory. Hosted recall reads approved lobby drafts. The hosted merge sweep records a lesson event and can save a draft linked to the merged PR. The hosted fixture exercises that draft writer, checks duplicate suppression and persistence across store reloads, and verifies review, approval, recall in a later workspace task, and retirement. GitHub merge polling and model generation are outside that fixture. The loop reflection hook is best-effort, and the CLI's optional reflection runs the review in dry-run mode.
 

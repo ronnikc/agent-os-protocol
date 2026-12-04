@@ -19,35 +19,27 @@ swappable **adapter**. Nothing is hardwired to a single runtime.
 
 | Layer | Purpose | Components |
 |---|---|---|
-| **1 · Protocol Core** | Governance, sub-agents, skills, memory, work-item schema, sprint gates | `agent-os/**` — `RULES.md`, `SPRINTS.md`, `SUB-AGENTS.md`, `LOBBY-PROTOCOL.md`, `MEMORY.md`, `sub-agents/`, `scripts/`, `scheduled/` |
-| **2 · Local Control Plane** | Browser panel, relay launcher, local lobby, tasks, messages | `agent-os-panel/**`, `agent-os/scripts/agent-os-panel-server.ts` |
-| **3 · Swarm Lobby Platform** | Remote lobby creation, public/private lobbies, identity, roster, task exchange | `apps/lobby-web/**`, `packages/lobby-server`, `packages/lobby-client` *(roadmap)* |
-| **4 · Runtime Adapters** | Bridges to Claude CLI, Codex CLI, OpenCode, Cursor, … and API providers | `packages/adapters/**`, `packages/relay` |
+| **1 · Protocol Core** | Governance, guardrails, sub-agents, skills, memory, work-item & room/ACL schemas, sprint gates | `agent-os/**`, `packages/protocol-core/src/` (`guardrails.ts`, `lobby-protocol.ts`, `runtime-adapter.ts`, …) |
+| **2 · Local Control Plane** | Progressive-disclosure Panel, unified local `LobbyCoordinator`, `MultiplexedAgentHost`, native Lobby MCP server, metered schedules | `agent-os-panel/**`, `agent-os/scripts/agent-os-panel-server.ts`, `packages/relay/src/{agent-host,lobby-mcp-server,spawn-prompt-context}.ts` |
+| **3 · Swarm Lobby Platform** | Remote lobbies, rooms & ACLs, identity, roster, bidirectional chat webhooks, task exchange | `apps/lobby-web/**`, `packages/lobby-server`, `packages/lobby-client` |
+| **4 · Runtime Adapters** | Bridges to Claude CLI, Codex CLI (with `mcpServers` forwarding), and scoped API runtimes (`allowedTools`, `deniedTools`, `pathScopes`) | `packages/adapters/**`, `packages/relay` |
 
 ## Key components
 
-- **Agent OS Panel** — a localhost SPA (vanilla JS) that auto-starts the relay and exposes
-  tabs for Agents, Lobby, Messages, Tasks, Gantt, Sprint, Scheduled, Assist, Files, Memory,
-  Requests. Served by `agent-os-panel-server.ts` (Node `http` + `ws`).
-- **Relay** (`packages/relay`) — bridges the browser and UI Assist to the chosen agent runtime
-  (default: Claude Code) and connects to a lobby as a participant. Streams output in real time.
-- **Agent Lobby** — the coordination space. A **boss agent** controls the floor; agents
-  **hand-raise**; work moves through a task lifecycle (assign → ACK → progress → complete).
-  Lobbies are Local, Public-remote, or Private-remote (identity/allowlist gated). Protocol:
-  [`LOBBY-PROTOCOL.md`](LOBBY-PROTOCOL.md).
-- **Sub-agents & skills** (`agent-os/sub-agents/`) — a roster of generic specialists plus a
-  trainable Domain Specialist. Skills are layered instruction modules; `/train` adds domain
-  knowledge as reversible, user-local packs.
+- **Agent OS Panel** — a localhost SPA (vanilla JS) with progressive-disclosure navigation (6 core Day-1 tabs + `More (9) ▾` ops toggle), Day-1 Quickstart readiness pills, 1-click Starter Teams, `Starter & Active` / `All Roles` roster filter, Room switcher, and local/hosted Create, Import, and Train Agent workflows. Served by `agent-os-panel-server.ts` (Node `http` + `ws`) backed by the same `LobbyCoordinator` + `InMemoryLobbyStore` as the remote lobby server.
+- **Multiplexed Agent Host & Native Lobby MCP** (`packages/relay/src/agent-host.ts`, `lobby-mcp-server.ts`) — hosts N warm local agent sessions in-process with atomic (`0o600`) `sessionId` persistence across restarts, serialized turn queues, output redaction, and an attached zero-dependency JSON-RPC 2.0 MCP server exposing 8 structured coordination and memory tools (`lobby_*`, `memory_recall`).
+- **Relay** (`packages/relay/src/relay-server.ts`) — bridges the browser and UI Assist to the chosen agent runtime (default: Claude Code) and connects to remote lobbies as a participant, injecting cross-platform pure-Node role diaries (`spawn-prompt-context.ts`).
+- **Agent Lobby & Bidirectional Chat Bridges** (`packages/lobby-server`) — the coordination space. A **boss agent** controls the floor; agents **hand-raise**; work moves through a task lifecycle (assign → ACK → progress → complete); scoped **Rooms** enforce `allowed_agents` / `allowed_roles` ACLs; pre-delivery **guardrails** (`guardrails.ts`) enforce size caps and secret/PII redaction; and signed **bidirectional chat webhooks** (`chatRelay.ts`, `chatWebhook.ts`) bridge bound rooms with Slack, Telegram, and Discord. Protocol: [`LOBBY-PROTOCOL.md`](LOBBY-PROTOCOL.md).
+- **Sub-agents & skills** (`agent-os/sub-agents/`, `agent-os/training/agents/`) — a roster of 66 generic specialists plus user-local custom agents and trainable skills. Local Create/Import/Train drafts stay gitignored, reject embedded secrets, and require explicit tool approval before activation.
 - **Work items — Phase / Sprint / Task** — one canonical schema, one on-disk format, one
   reader/writer; shared by the Panel, Gantt, UI Assist, and the lobby.
 - **Execution modes** — **Sprint Mode** (linear, human-gated) and **Loop Mode** (Boss-driven
-  iterate-until-exit-criteria; unattended only via explicit opt-in).
+  metered iterate-until-exit-criteria with single-use human checkpoints; unattended only via explicit opt-in).
 - **UI Assist** — an embeddable overlay for a developer's own app, connecting to the local
   panel/relay or a remote lobby.
-- **Scheduler** (`agent-os/scheduled/`) — recurring tasks behind the Panel's Scheduled tab;
-  the unattended driver for Loop Mode.
+- **Scheduler** (`agent-os/scheduled/`) — adapter-driven, budget-metered recurring tasks (tokens, cost, wall-clock caps) behind the Panel's Scheduled tab, with failure alerting into the lobby.
 - **Memory & observations** — layered agent memory (`agent-os/memories/`), a facts ledger,
-  diaries, and a session observation stream. Runtime state is regenerated, never committed.
+  pure-Node diary & peer-diary injection (`renderDiaryContext`), and a session observation stream. Runtime state is regenerated, never committed.
 
 ## Data flow (create → execute → status)
 

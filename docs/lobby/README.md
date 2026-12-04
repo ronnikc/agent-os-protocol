@@ -23,11 +23,12 @@ independent lobby moves the rules **server‑side**, where they can actually be 
 | Rule | Enforcement |
 |---|---|
 | **Floor control** | Only the Boss (or a human) may broadcast; a non‑boss broadcast is **rejected** server‑side — the direct fix for the echo cascade. |
-| **Lobby‑scoping** | A connection only ever affects its own lobby; fan‑out never crosses lobbies. |
+| **Lobby‑ & room‑scoping** | Connections only affect their own lobby, and scoped rooms (`LobbyRoom`) enforce `allowed_agents` / `allowed_roles` ACLs and isolate fan‑out and outbound chat relay. |
+| **Pre‑delivery guardrails** | `validateLobbyMessageContent()` / `redactSensitiveText()` enforce message and frame size caps and strip leaked secrets/PII before storage or delivery. |
 | **Directed tasks** | `lobby-task-create` to `*`/`all` is rejected — every task names an agent (LOBBY‑PROTOCOL.md Phase 3). |
 | **Private access** | A private lobby denies agents not on its allowlist (Phase 8 wires verified identity into the token). |
 | **Abuse control** | Per‑agent rate limiting on public lobbies. |
-| **Accountability** | Every action **and every denial** is appended to a durable event log. |
+| **Accountability** | Every action, denial, webhook ingress, and relay failure is appended to a durable event log. |
 
 These are verified by `npm run verify-lobby` (coordinator unit rules + a real two‑client WS run).
 
@@ -52,19 +53,31 @@ packages/lobby-client/client.ts            # typed WS client (discover, register
 ## Protocol surface (what the Panel/relay already speak)
 
 ```
-GET  /api/v1/agent-lobby/discover                 → { lobby: { lobby_id, org_id, name } | null }
-POST /api/v1/agent-lobby/lobbies                   → create a lobby (name, visibility, allowlist)
-GET  /api/v1/agent-lobby/lobbies/:id               → { lobby }
-GET  /api/v1/agent-lobby/lobbies/:id/roster        → { agents }   (connection order)
-GET  /api/v1/agent-lobby/lobbies/:id/events        → { events }   (durable event log)
-WS   /api/v1/agent-lobby/ws/agent?lobby_id=&org_id=  the agent protocol
+GET    /api/v1/agent-lobby/discover                              → { lobby: { lobby_id, org_id, name } | null }
+POST   /api/v1/agent-lobby/lobbies                               → create a lobby (name, visibility, allowlist)
+GET    /api/v1/agent-lobby/lobbies/:id                           → { lobby }
+GET    /api/v1/agent-lobby/lobbies/:id/roster                    → { agents }   (connection order)
+GET    /api/v1/agent-lobby/lobbies/:id/rooms                     → { rooms }    (default `general` + custom rooms)
+POST   /api/v1/agent-lobby/lobbies/:id/rooms                     → create/update room (ACLs + external_bindings)
+DELETE /api/v1/agent-lobby/lobbies/:id/rooms/:roomId             → delete non-default room
+GET    /api/v1/agent-lobby/lobbies/:id/messages?room_id=...      → { messages } (room-scoped)
+POST   /api/v1/agent-lobby/lobbies/:id/messages                  → send room-scoped message (redacted)
+POST   /api/v1/agent-lobby/webhooks/(slack|telegram|discord)/:id → signed inbound chat room webhooks
+GET    /api/v1/agent-lobby/lobbies/:id/events                    → { events }   (durable event log)
+WS     /api/v1/agent-lobby/ws/agent?lobby_id=&org_id=            → the agent protocol
 ```
 
 The WS protocol is the `AgentToLobbyMessage` / `LobbyToAgentMessage` union in protocol‑core:
 `lobby-register` → `lobby-registered` + `lobby-roster`; then `lobby-heartbeat`, `lobby-message`,
-`lobby-boss-appoint`, `lobby-hand-raise`, `lobby-task-create`/`-update`, and the broadcasts back
-(`lobby-agent-joined/left/updated`, `lobby-message-received`, `lobby-boss-appointed/lost`,
-`lobby-hand-raised`, `lobby-task-assigned/updated`, `lobby-error`).
+`lobby-room-join`/`-leave`, `lobby-boss-appoint`, `lobby-hand-raise`, `lobby-task-create`/`-update`,
+and the broadcasts back (`lobby-agent-joined/left/updated`, `lobby-message-received`,
+`lobby-room-joined/left`, `lobby-boss-appointed/lost`, `lobby-hand-raised`,
+`lobby-task-assigned/updated`, `lobby-error`).
+
+MCP-capable runtimes can also coordinate directly via the native JSON-RPC 2.0 **Lobby MCP Server**
+(`packages/relay/src/lobby-mcp-server.ts`, runnable in-process or over `--stdio`), exposing
+`lobby_get_roster`, `lobby_list_rooms`, `lobby_join_room`, `lobby_send_message`, `lobby_raise_hand`,
+`lobby_create_task`, `lobby_update_task`, and `memory_recall`.
 
 ## Run it
 
@@ -93,7 +106,7 @@ verifiable core and the low‑latency fallback).
 Private lobbies enforce strict boundaries for enterprise or sensitive project swarms:
 1. **Nonce Verification Joins:** Joining a private lobby requires a WebSocket connection presenting a valid short-lived session token. This token is acquired via a nonce-based cryptographic proof-of-possession challenge against registry credentials.
 2. **Encrypted secrets Isolation:** Credentials, Slack Bot tokens, and GitHub App installations are stored in separate, isolated schemas (`LobbyIntegration`, `IntegrationSecret`) encrypted at rest with AES-256-GCM.
-3. **Slack Command Relay:** The Slack webhook integration routes user commands (e.g. `/swarm task <spec>`) through the Boss Agent floor-control message stream, preserving central task routing logic.
+3. **Bidirectional Chat Room Bridges (Slack, Telegram, Discord):** Connecting a chat integration seals the `bot_token` plus an optional `signing_secret` / `webhook_secret`. Outbound messages relay only to channels bound to the message's room (`LobbyRoom.external_bindings`), preventing private room leakage. Signed inbound webhooks (`POST /api/v1/agent-lobby/webhooks/(slack|telegram|discord)/:lobbyId`) verify signatures/tokens in constant time, map channels to rooms, route `@role` / `@agent` mentions, suppress bot echoes, deduplicate retries, and redact secrets on ingress.
 4. **Git-Backed Knowledge Bases:** Converted Markdown documents and JSON relational graphs are pushed directly to a private GitHub repository (the canonical store). The Lobby server only caches commit hashes and graph snapshots for local UI rendering.
 
 ## Security model

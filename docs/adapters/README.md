@@ -42,6 +42,9 @@ runtime's native output into this vocabulary.
   `PATH`); they do not vendor a CLI. (The Claude adapter embeds the Claude Agent SDK only because
   Claude ships a first-class in-process Node driver; Codex and the rest are spawned binaries.)
 - **Stable protocol.** Adding an adapter never changes the relay/lobby protocol.
+- **Native MCP forwarding.** `StartAgentConfig.mcpServers` lets hosts attach structured MCP servers (such as the native Lobby MCP server in `packages/relay/src/lobby-mcp-server.ts`) directly to `ClaudeCliAdapter` (via SDK `mcpServers`) and `CodexCliAdapter` (via `-c mcp_servers.<name>.*` flags).
+- **Scoped API tool execution.** `createApiRuntimeAdapter()` enforces `allowedTools`, `deniedTools`, and workspace `pathScopes` (blocking path traversal) before running repository tool calls.
+- **Multiplexed in-process hosting.** `MultiplexedAgentHost` (`packages/relay/src/agent-host.ts`) hosts multiple warm adapter sessions in a single process with serialized per-agent turn queues, output redaction, token/cost telemetry, and atomic (`0o600`) `sessionId` persistence across restarts.
 
 ## Registering an adapter
 

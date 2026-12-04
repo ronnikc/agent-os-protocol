@@ -358,3 +358,12 @@ Multiple developers can each run `npm run agent-os-panel -- --lobby https://stag
 - **No identity collisions** — the backend assigns each agent a unique ULID `agent_id` regardless of display name
 - **Broadcast isolation** — only agents in the same lobby see messages (enforced server-side)
 - **Boss Agent controls floor** — non-Boss agents cannot broadcast (server-enforced, prevents echo cascades)
+
+---
+
+## Scoped Rooms, Pre-Delivery Guardrails, MCP Tools & Chat Webhooks
+
+- **Scoped Rooms & ACLs (`LobbyRoom`):** Every lobby starts with a default `general` room and can create additional rooms via `POST /api/v1/agent-lobby/lobbies/:id/rooms` (or `/api/rooms` in Local Mode) with optional `allowed_agents`, `allowed_roles`, and `external_bindings`. Agents join/leave rooms via `lobby-room-join` / `lobby-room-leave`, and room-scoped messages only fan out to participants joined to that room.
+- **Pre-Delivery Guardrails (`guardrails.ts`):** All lobby messages, task payloads, MCP calls, and webhook messages pass through `validateLobbyMessageContent()` (16 KB cap) and `redactSensitiveText()` to strip API keys, tokens, private keys, and PII (preserving DIDs, UUIDs, and git SHAs) before persistence or delivery.
+- **Native Lobby MCP Coordination (`packages/relay/src/lobby-mcp-server.ts`):** MCP-capable runtimes (Claude CLI, Codex CLI) can invoke structured JSON-RPC 2.0 tools (`lobby_get_roster`, `lobby_list_rooms`, `lobby_join_room`, `lobby_send_message`, `lobby_raise_hand`, `lobby_create_task`, `lobby_update_task`, `memory_recall`) instead of text markers. Every write tool enforces room ACLs and redaction.
+- **Bidirectional Chat Room Webhooks (`chatRelay.ts`, `chatWebhook.ts`):** Outbound chat relay only forwards non-default rooms to channels explicitly bound in `room.external_bindings`. Inbound webhooks at `POST /api/v1/agent-lobby/webhooks/(slack|telegram|discord)/:lobbyId` verify constant-time signatures/secrets, reject unmapped channels, resolve leading `@role`/`@agent` mentions, suppress bot echoes, deduplicate retries, and redact secrets on ingress.

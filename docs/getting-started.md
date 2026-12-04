@@ -35,12 +35,19 @@ npm run agent-os-panel        # → http://localhost:4800
 ```
 
 Open <http://localhost:4800>. You should see the panel discover the agent roster and report
-**Mode: Local Agent Mode**. From here:
+**Local Mode**. The tab bar opens with 6 core Day-1 tabs (`Agents`, `Lobby`, `Apps`, `Messages`,
+`Tasks`, `Requests`), while operations tabs (`Sprint`, `Scheduled`, `Files`, `Gantt`, `Knowledge Base`,
+`Memory`, `Loop`, `Identity`, `UI Assist`) are tucked behind **`More (9) ▾`**. From here:
 
-1. **Agents** tab → start an agent (or a preset team).
-2. **Lobby** tab → appoint a **boss agent**.
-3. **Sprint** tab → plan work and dispatch it to the boss.
-4. **Tasks** / **Gantt** → watch it execute.
+1. **Agents** tab → check the **Day-1 Quickstart** banner (live runtime & provider readiness pills)
+   and launch a 1-click **Starter Team** (`Solo Dev`, `Full-Stack Squad`, or `Planning Trio`), or
+   switch between **Starter & Active** and **All Roles** with live search. You can also **Create Agent**,
+   **Import Agent** (`.md`), or **Train Agent** locally.
+2. **Lobby** tab → auto-joins Local Mode as `Local Developer` (edit profile or optional DID anytime),
+   create scoped **Rooms**, and appoint a **boss agent**.
+3. **Messages** tab → switch rooms (`#general` or custom rooms), send `@mention`-addressed messages
+   with automatic secret/PII redaction.
+4. **Tasks** / **Sprint** / **Gantt** → assign and track work.
 
 Useful variants:
 
@@ -84,14 +91,11 @@ environment always wins over the file, and a CLI flag wins over both.
 | `AGENT_OS_PANEL_PORT` | panel | Panel port. Same as `--port`. | `4800` |
 | `AGENT_OS_RELAY_PORT` | panel, relay | Relay WebSocket port. | `4722` |
 | `AGENT_OS_LOBBY_PORT` | lobby | Standalone lobby port (`npm run lobby`). | `4730` |
+| `AGENT_OS_RUNTIME` | panel, relay | Default runtime adapter (`claude-cli` \| `codex-cli` \| `api`). | `claude-cli` |
+| `AGENT_OS_MULTIPLEX_AGENTS` | panel | Host local agents in-process with atomic session persistence (`0` = spawn child relay per agent). | `1` |
 | `AGENT_OS_CONCORDIUM_INDEXER_URL` | lobby | Read-only registry indexer for identity verification (empty = off). | _(empty)_ |
 | `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`, `*_BASE_URL`, `*_MODEL`, `AGENT_OS_PROVIDER` | providers | BYOK API fuel — see [providers](providers/README.md). | _(unset)_ |
 
-> `AGENT_OS_RUNTIME` is listed in `.env.example` but is **planned, not yet wired** — the relay
-> currently drives the Claude CLI directly. Runtime *detection/selection* already works in the
-> panel (`GET /api/runtimes`); honouring this var in the relay's turn loop is a tracked follow-up
-> (see [`STATE.md`](../agent-os/STATE.md)).
->
 > **Secrets stay local.** `.env` is gitignored, BYOK keys resolve from your environment at call
 > time, and nothing in `.env` is ever sent to a lobby. See the [security model](security.md).
 
@@ -153,18 +157,22 @@ injected seams). A healthy fresh clone passes all of them:
 
 ```bash
 npm run verify-all
-# adapters (16) + providers (11) + lobby (15) + identity (23) + ui-assist (31) + loop (17) + launch
+# adapters + providers + lobby + identity + ui-assist + loop + ui + memory + hosted + commerce + launch
 ```
 
 Run any one directly:
 
 ```bash
-npm run verify-adapters     # runtime adapter registry + Claude/Codex adapters
+npm run verify-adapters     # runtime adapter registry, Claude/Codex adapters, API tool/path scopes, MultiplexedAgentHost
 npm run verify-providers    # OpenAI-/Anthropic-compatible fuel + BYOK redaction
-npm run verify-lobby        # coordinator rules + a real two-client WS run
+npm run verify-lobby        # coordinator rules, rooms/ACLs, guardrails, Lobby MCP, chat webhooks, two-client WS run
 npm run verify-identity     # read-only Concordium verification + policy ladder
 npm run verify-ui-assist    # the embeddable overlay contract + permission gate
 npm run verify-loop         # Loop Mode engine: caps, convergence/stall, regression, checkpoints
+npm run verify-ui           # panel progressive disclosure, quickstart, design tokens, website tour parity
+npm run verify-memory       # self-learning wiring, pure-Node diary context, local custom agent create/activate
+npm run verify-hosted       # hosted limits, cloud workspaces, roster drafts & training recall
+npm run verify-commerce     # x401 credential proof & x402 payment rails
 npm run verify-launch       # launch invariants (docs, scripts, gates, references, license)
 ```
 
