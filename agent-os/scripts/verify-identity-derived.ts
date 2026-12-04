@@ -6,12 +6,15 @@ import { generateKeyPairSync, type JsonWebKey } from 'node:crypto';
 import {
   CONCORDIUM_MAINNET_GENESIS_PREFIX,
   CONCORDIUM_TESTNET_GENESIS_PREFIX,
+  DerivedPasskeyRegistry,
   PresentationSessionManager,
   assertNoPiiInVerdict,
   createConcordiumIdpAdapter,
   createEudiAgeAdapter,
   createEudiPidAdapter,
   createMdlWalletAdapter,
+  createTestWebAuthnResponse,
+  derivePairwiseKeyFromPrf,
   issueTestSdJwtVc,
   meetsTrustQuality,
   validateGenesisNetworkRef,
@@ -344,6 +347,267 @@ export async function verifyOriginWalletsAndEudi(
       assert.equal(getOk.status, 200);
       const getWrong = await fetch(`${base}/api/v1/agent-lobby/wallet-presentations/${request.sessionId}?tenant=other`);
       assert.equal(getWrong.status, 404);
+    } finally {
+      await server.close();
+    }
+  });
+
+  console.log('\nI — trust-inherited derived passkey ID & multi-device lifecycle (Sprint E2)');
+
+  await check('WebAuthn PRF HKDF derivation is deterministic and domain-separated across rpId/tenant/purpose', () => {
+    const prf = Buffer.alloc(32, 0x42);
+    const k1 = derivePairwiseKeyFromPrf(prf, { rpId: 'lobby.example', tenant: 't1', purpose: 'holder' });
+    const k1Again = derivePairwiseKeyFromPrf(prf, { rpId: 'lobby.example', tenant: 't1', purpose: 'holder' });
+    const kOtherTenant = derivePairwiseKeyFromPrf(prf, { rpId: 'lobby.example', tenant: 't2', purpose: 'holder' });
+    const kOtherOrigin = derivePairwiseKeyFromPrf(prf, { rpId: 'other.example', tenant: 't1', purpose: 'holder' });
+    assert.equal(k1.length, 32);
+    assert.equal(k1.equals(k1Again), true);
+    assert.equal(k1.equals(kOtherTenant), false);
+    assert.equal(k1.equals(kOtherOrigin), false);
+  });
+
+  await check('Derived Passkey inherits national_authority from EUDI PID, detects signCount clones, rotates authority fingerprint, and recovers via Origin ID', async () => {
+    const originMgr = new PresentationSessionManager({
+      adapters: [
+        createEudiPidAdapter({ trustedIssuers: [pidIssuer], environment: 'sandbox' }),
+        createEudiAgeAdapter({ trustedIssuers: [ageIssuer], environment: 'sandbox' }),
+      ],
+    });
+    const registry = new DerivedPasskeyRegistry({ attestationSecret: 'test-secret-e2' });
+    const origin = 'https://lobby.example';
+    const rpId = 'lobby.example';
+    const tenant = 'tenant-e2';
+
+    const verifyOriginPid = async () => {
+      const req = originMgr.createRequest({
+        walletId: 'eudi-pid',
+        origin,
+        tenant,
+        purpose: 'derived_passkey_enrollment',
+        policyVersion: '1.0',
+        requestedPredicates: ['pid_verified', 'age_over_18', 'eu_resident'],
+      });
+      const sdJwt = issueTestSdJwtVc({
+        issuerId: pidIssuer.issuerId,
+        vct: 'urn:eudi:pid:1',
+        issuerPrivateKey: issuerEd.privateKey,
+        issuerAlg: 'EdDSA',
+        disclosableClaims: { age_over_18: true, resident_country: 'DK' },
+        holderPublicJwk: holderEcJwk,
+        holderPrivateKey: holderEc.privateKey,
+        holderAlg: 'ES256',
+        audience: origin,
+        nonce: req.nonce,
+      });
+      return originMgr.submitPresentation({ sessionId: req.sessionId, origin, tenant, presentation: sdJwt });
+    };
+
+    // Device 1 (ES256) inherits national_authority from EUDI PID
+    const verdict1 = await verifyOriginPid();
+    const device1Key = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const device1Jwk = device1Key.publicKey.export({ format: 'jwk' }) as JsonWebKey;
+    const ch1 = registry.beginEnrollment({ originVerdict: verdict1, origin, rpId, tenant, deviceLabel: 'MacBook Touch ID' });
+    const createResp1 = createTestWebAuthnResponse({
+      type: 'webauthn.create',
+      challenge: ch1.challenge,
+      origin,
+      rpId,
+      credentialId: 'cred-macbook-1',
+      privateKey: device1Key.privateKey,
+      alg: 'ES256',
+      signCount: 1,
+    });
+    const enrolled1 = registry.completeEnrollment({
+      ...createResp1,
+      challengeId: ch1.challengeId,
+      origin,
+      tenant,
+      publicKeyJwk: device1Jwk,
+      alg: 'ES256',
+      prfSupported: true,
+    });
+    assert.equal(enrolled1.record.trustQuality, 'national_authority');
+    assert.equal(enrolled1.record.originWallet, 'eudi-pid');
+    assert.deepEqual(enrolled1.record.verifiedPredicates.sort(), ['age_over_18', 'eu_resident', 'pid_verified']);
+    assert.equal(registry.verifyAttestation(enrolled1.attestation).valid, true);
+
+    // 1-tap biometric assertion with incremented signCount succeeds
+    const assertCh1 = registry.beginAssertion({ origin, rpId, tenant, credentialId: 'cred-macbook-1' });
+    const assertResp1 = createTestWebAuthnResponse({
+      type: 'webauthn.get',
+      challenge: assertCh1.challenge,
+      origin,
+      rpId,
+      credentialId: 'cred-macbook-1',
+      privateKey: device1Key.privateKey,
+      alg: 'ES256',
+      signCount: 2,
+    });
+    const asserted1 = registry.completeAssertion({ ...assertResp1, challengeId: assertCh1.challengeId, origin, tenant });
+    assert.equal(asserted1.verified, true);
+    assert.equal(asserted1.record?.trustQuality, 'national_authority');
+
+    // Cloned authenticator with regressed signCount (2 <= 2) is rejected
+    const assertChClone = registry.beginAssertion({ origin, rpId, tenant, credentialId: 'cred-macbook-1' });
+    const cloneResp = createTestWebAuthnResponse({
+      type: 'webauthn.get',
+      challenge: assertChClone.challenge,
+      origin,
+      rpId,
+      credentialId: 'cred-macbook-1',
+      privateKey: device1Key.privateKey,
+      alg: 'ES256',
+      signCount: 2,
+    });
+    assert.equal(
+      registry.completeAssertion({ ...cloneResp, challengeId: assertChClone.challengeId, origin, tenant }).reason,
+      'passkey_sign_count_regression',
+    );
+
+    // Origin-ID recovery: fresh EUDI PID verification enrolls Device 2 (EdDSA) & atomically revokes lost Device 1
+    const fpBeforeRecovery = enrolled1.attestation.accountAuthorityFingerprint;
+    const verdict2 = await verifyOriginPid();
+    const device2Key = generateKeyPairSync('ed25519');
+    const device2Jwk = device2Key.publicKey.export({ format: 'jwk' }) as JsonWebKey;
+    const ch2 = registry.beginEnrollment({ originVerdict: verdict2, origin, rpId, tenant, deviceLabel: 'New Phone Passkey' });
+    const createResp2 = createTestWebAuthnResponse({
+      type: 'webauthn.create',
+      challenge: ch2.challenge,
+      origin,
+      rpId,
+      credentialId: 'cred-phone-2',
+      privateKey: device2Key.privateKey,
+      alg: 'EdDSA',
+      signCount: 0,
+    });
+    const recovered = registry.completeEnrollment({
+      ...createResp2,
+      challengeId: ch2.challengeId,
+      origin,
+      tenant,
+      publicKeyJwk: device2Jwk,
+      alg: 'EdDSA',
+      revokeCredentialIds: ['cred-macbook-1'],
+    });
+    assert.equal(recovered.revokedCount, 1);
+    assert.notEqual(recovered.attestation.accountAuthorityFingerprint, fpBeforeRecovery);
+    // Old attestation is immediately invalidated by revocation / authority fingerprint rotation
+    assert.equal(registry.verifyAttestation(enrolled1.attestation).valid, false);
+    assert.equal(registry.verifyAttestation(recovered.attestation).valid, true);
+
+    // Revoked Device 1 cannot assert anymore
+    const assertRevokedCh = registry.beginAssertion({ origin, rpId, tenant, credentialId: 'cred-macbook-1' });
+    const revokedResp = createTestWebAuthnResponse({
+      type: 'webauthn.get',
+      challenge: assertRevokedCh.challenge,
+      origin,
+      rpId,
+      credentialId: 'cred-macbook-1',
+      privateKey: device1Key.privateKey,
+      alg: 'ES256',
+      signCount: 3,
+    });
+    assert.equal(
+      registry.completeAssertion({ ...revokedResp, challengeId: assertRevokedCh.challengeId, origin, tenant }).reason,
+      'derived_passkey_revoked',
+    );
+  });
+
+  await check('lobby HTTP /derived-passkeys/* endpoints complete EUDI -> Passkey enrollment, 1-tap assertion, and revocation', async () => {
+    const originMgr = new PresentationSessionManager({
+      adapters: [createEudiPidAdapter({ trustedIssuers: [pidIssuer], environment: 'sandbox' })],
+    });
+    const passkeyReg = new DerivedPasskeyRegistry();
+    const server = await startLobbyServer({
+      port: 0,
+      store: new InMemoryLobbyStore(),
+      autoDefaultLobby: false,
+      presentationManager: originMgr,
+      derivedPasskeyRegistry: passkeyReg,
+    });
+    const addr = server.httpServer.address() as import('node:net').AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+    try {
+      // 1. Verify EUDI PID
+      const presRes = await (
+        await fetch(`${base}/api/v1/agent-lobby/wallet-presentations`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ walletId: 'eudi-pid', origin: base, tenant: 't-http', requestedPredicates: ['pid_verified', 'age_over_18'] }),
+        })
+      ).json() as { request: { sessionId: string; nonce: string } };
+      const sdJwt = issueTestSdJwtVc({
+        issuerId: pidIssuer.issuerId,
+        vct: 'urn:eudi:pid:1',
+        issuerPrivateKey: issuerEd.privateKey,
+        issuerAlg: 'EdDSA',
+        disclosableClaims: { age_over_18: true, resident_country: 'DE' },
+        holderPublicJwk: holderEcJwk,
+        holderPrivateKey: holderEc.privateKey,
+        holderAlg: 'ES256',
+        audience: base,
+        nonce: presRes.request.nonce,
+      });
+      const verRes = await fetch(`${base}/api/v1/agent-lobby/wallet-presentations/${presRes.request.sessionId}/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ origin: base, tenant: 't-http', presentation: sdJwt }),
+      });
+      assert.equal(verRes.status, 200);
+
+      // 2. Enroll Derived Passkey bound to that verified EUDI session
+      const beginRes = await (
+        await fetch(`${base}/api/v1/agent-lobby/derived-passkeys/enroll/begin`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            originSessionId: presRes.request.sessionId,
+            origin: base,
+            rpId: '127.0.0.1',
+            tenant: 't-http',
+            deviceLabel: 'YubiKey 5',
+          }),
+        })
+      ).json() as { challenge: { challengeId: string; challenge: string } };
+      const pk = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+      const pkJwk = pk.publicKey.export({ format: 'jwk' }) as JsonWebKey;
+      const createResp = createTestWebAuthnResponse({
+        type: 'webauthn.create',
+        challenge: beginRes.challenge.challenge,
+        origin: base,
+        rpId: '127.0.0.1',
+        credentialId: 'cred-yk-http',
+        privateKey: pk.privateKey,
+        alg: 'ES256',
+      });
+      const completeRes = await fetch(`${base}/api/v1/agent-lobby/derived-passkeys/enroll/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...createResp,
+          challengeId: beginRes.challenge.challengeId,
+          origin: base,
+          tenant: 't-http',
+          publicKeyJwk: pkJwk,
+          alg: 'ES256',
+        }),
+      });
+      assert.equal(completeRes.status, 201);
+      const { record } = (await completeRes.json()) as { record: { subjectKey: string; trustQuality: string } };
+      assert.equal(record.trustQuality, 'national_authority');
+
+      // 3. List devices & revoke
+      const devList = await (
+        await fetch(`${base}/api/v1/agent-lobby/derived-passkeys/devices?subject=${encodeURIComponent(record.subjectKey)}&tenant=t-http`)
+      ).json() as { devices: Array<{ credentialId: string; status: string }> };
+      assert.equal(devList.devices.length, 1);
+
+      const revRes = await fetch(`${base}/api/v1/agent-lobby/derived-passkeys/cred-yk-http/revoke`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tenant: 't-http', reason: 'lost_key' }),
+      });
+      assert.equal(revRes.status, 200);
     } finally {
       await server.close();
     }

@@ -40,3 +40,17 @@ export {
   type OriginWalletAdapter,
   type PresentationSessionManagerOptions,
 } from './origin-verifiers.js';
+
+export {
+  DerivedPasskeyRegistry,
+  createTestWebAuthnResponse,
+  derivePairwiseKeyFromPrf,
+  type DerivedPasskeyAssertionResult,
+  type DerivedPasskeyAttestation,
+  type DerivedPasskeyRecord,
+  type DerivedPasskeyRegistryOptions,
+  type PasskeyAlgorithm,
+  type PasskeyAssertionChallenge,
+  type PasskeyEnrollmentChallenge,
+  type WebAuthnResponsePayload,
+} from './derived-passkey.js';
