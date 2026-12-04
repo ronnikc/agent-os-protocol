@@ -59,7 +59,7 @@ import { authorizeLobbyManager, isLobbyManager, claimLobbyOwnership, lobbyOwnerR
 import { TEST_ADMIN_IDENTITY, TEST_ADMIN_LOBBY_ID, liveTestAdminConfig, testAdminKeyDigest } from './auth/identityProof.js';
 import { signInTestAdmin } from './auth/testAdmin.js';
 import { setProviderKey, listProviderKeys, revokeProviderKey, resolveProviderKey } from './providers/key-custody.js';
-import { createApiRuntimeAdapter, type LobbyToolsProvider } from '@agent-os/adapters';
+import { createApiRuntimeAdapter, type BossToolsProvider, type LobbyToolsProvider } from '@agent-os/adapters';
 import { HostedAgentRunner } from './hosted/hosted-agent-runner.js';
 import { HostedControls, HostedControlError, WorkspaceTaskBusyError } from './hosted/hosted-controls.js';
 import { Marketplace, MarketplaceError } from './marketplace.js';
@@ -74,6 +74,7 @@ import { configuredUpstashWorkspaces } from './hosted/upstash-workspace.js';
 import { configuredAgent37Workspaces } from './hosted/agent37-workspace.js';
 import { workspaceProviders, type WorkspaceAdapter, type WorkspaceAttempt, type WorkspaceFileTools, type WorkspaceProvider } from '@agent-os/protocol-core';
 import { BOSS_DELEGATION_GUIDE, BOSS_TRIAGE_GUIDE, BOSS_RECOMMEND_GUIDE, BOSS_DECIDABLE_CATEGORIES, parseBossDelegations, parseBossTriage, parseBossRecommendation, resolveRosterAgent } from './hosted/boss-delegation.js';
+import { computeDagSummary } from './hosted/task-dag.js';
 import { OBSERVATION_GUIDE, parseHandRaise } from './hosted/agent-observation.js';
 import { collectAgentOsSeed, buildManifest, AGENT_OS_MANIFEST_PATH } from './hosted/repo-initializer.js';
 import type { ProviderId } from '@agent-os/protocol-core';
@@ -1376,6 +1377,72 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           entry.identity_status === 'registry_verified');
       },
     });
+    const bossTools: BossToolsProvider | undefined = params.role === 'boss-agent' ? {
+      async delegateTask(input) {
+        if (!connRef.conn) return 'Not connected to lobby.';
+        const roster = await store.roster(params.lobbyId);
+        const target = resolveRosterAgent(roster, input.agent, connRef.conn.agentId || '');
+        if (!target) return `Unknown or offline agent "${input.agent}". Use inspect_board to list connected agents.`;
+        const res = await coordinator.handle(connRef.conn, {
+          type: 'lobby-task-create',
+          assigned_to: target.agent_id,
+          title: input.title.slice(0, 120),
+          description: input.description,
+          priority: input.priority ?? 'normal',
+          output_mode: input.output_mode,
+          depends_on: input.depends_on,
+        } as AgentToLobbyMessage);
+        dispatch(connRef.conn, res.out);
+        const errFrame = res.out.find(o => o.message.type === 'lobby-error');
+        if (errFrame && errFrame.message.type === 'lobby-error') return `Delegation rejected: ${errFrame.message.error}`;
+        const created = res.out.find(o => o.message.type === 'lobby-task-updated')?.message as { task?: LobbyTask } | undefined;
+        return created?.task
+          ? `Delegated task ${created.task.task_id} to ${target.display_name} (status: ${created.task.status}${created.task.depends_on?.length ? `, depends_on: ${created.task.depends_on.join(',')}` : ''}).`
+          : `Delegated task to ${target.display_name}.`;
+      },
+      async askAgent(input) {
+        if (!connRef.conn) return 'Not connected to lobby.';
+        const roster = await store.roster(params.lobbyId);
+        const target = resolveRosterAgent(roster, input.agent, connRef.conn.agentId || '');
+        if (!target) return `Unknown or offline agent "${input.agent}".`;
+        const res = await coordinator.handle(connRef.conn, {
+          type: 'lobby-message',
+          to_agent_id: target.agent_id,
+          message_type: 'chat',
+          content: input.message.slice(0, 4000),
+        } as AgentToLobbyMessage);
+        dispatch(connRef.conn, res.out);
+        return `Message sent to ${target.display_name}.`;
+      },
+      async inspectBoard() {
+        const [roster, tasks] = await Promise.all([store.roster(params.lobbyId), store.listTasks(params.lobbyId)]);
+        const dag = computeDagSummary(tasks);
+        return JSON.stringify({
+          roster: roster.map(a => ({ id: a.agent_id, name: a.display_name, role: a.agent_role, status: a.status })),
+          dag,
+          tasks: tasks.slice(-25).map(t => ({
+            task_id: t.task_id, title: t.title, assigned_to: t.assigned_to,
+            status: t.status, dag_state: t.dag_state, depends_on: t.depends_on ?? [],
+          })),
+        });
+      },
+      async triageRequest(input) {
+        const reqs = await store.listLobbyRequests(params.lobbyId);
+        const target = reqs.find(r => r.request_id === input.request_id && r.status === 'pending');
+        if (!target) return `Pending request "${input.request_id}" not found.`;
+        if (!BOSS_DECIDABLE_CATEGORIES.has(target.category)) {
+          return `Category "${target.category}" requires human LobbyOwner approval; Boss may only recommend.`;
+        }
+        const decided = await store.updateLobbyRequest(params.lobbyId, target.request_id, {
+          status: input.decision,
+          decided_by: connRef.conn?.agentId || 'boss-agent',
+          decided_at: new Date().toISOString(),
+          decision_notes: input.note.slice(0, 500),
+        });
+        return decided ? `Request ${target.request_id} marked ${input.decision}.` : 'Failed to update request.';
+      },
+    } : undefined;
+
     const budget = hostedModelBudget(hosted, params.lobbyId);
     const adapter = createApiRuntimeAdapter({
       guardedCompletion: budget.guardedCompletion,
@@ -1385,6 +1452,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       fetchFn: options.apiRuntimeFetch,
       repoClient: taskRepository,
       lobbyTools,
+      bossTools,
       accessAgentIdResource,
       readOnlyTools,
       readCiEvidence: taskRepository ? async () => {
@@ -4175,6 +4243,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     // tasks (budget/escrow — the web app's marketplace). POST discriminates by shape: `assigned_to`
     // means a coordination task; a budget/escrow body means a marketplace posting. GET returns both,
     // under separate keys, so each UI reads its own list.
+    const taskDagMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/tasks\/dag$/);
+    if (taskDagMatch && req.method === 'GET') {
+      const lobbyId = taskDagMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const tasks = await store.listTasks(lobbyId);
+      return json({ dag: computeDagSummary(tasks) });
+    }
+
     const taskListMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/tasks$/);
     if (taskListMatch) {
       const lobbyId = taskListMatch[1];

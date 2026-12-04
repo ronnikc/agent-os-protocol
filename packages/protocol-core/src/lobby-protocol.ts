@@ -318,6 +318,8 @@ export type AgentToLobbyMessage =
       files?: string[];
       output_mode?: 'text' | 'repository';
       room_id?: string;
+      /** Upstream task IDs that must complete before this task is dispatched. */
+      depends_on?: string[];
     }
   | { type: 'lobby-boss-appoint'; agent_id: string }
   | { type: 'lobby-role-change'; agent_id: string; agent_role: string };
@@ -416,6 +418,10 @@ export interface LobbyTask {
   branch?: string;
   /** Task IDs this depends on. */
   related_tasks?: string[];
+  /** Server-enforced DAG prerequisites (all must complete before dispatch). */
+  depends_on?: string[];
+  /** Computed DAG execution state. */
+  dag_state?: 'waiting' | 'ready' | 'running' | 'completed' | 'failed';
   /** Additional structured metadata. */
   context?: Record<string, unknown>;
   /** Current lifecycle status. */
@@ -464,6 +470,7 @@ export interface CreateLobbyTaskPayload {
   files?: string[];
   branch?: string;
   related_tasks?: string[];
+  depends_on?: string[];
   context?: Record<string, unknown>;
 }
 

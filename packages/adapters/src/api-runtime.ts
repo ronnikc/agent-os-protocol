@@ -28,6 +28,20 @@ export interface LobbyToolsProvider {
   sendMessage(toAgentId: string, content: string): Promise<string>;
 }
 
+export interface BossToolsProvider {
+  delegateTask(input: {
+    agent: string;
+    title: string;
+    description: string;
+    depends_on?: string[];
+    priority?: 'critical' | 'high' | 'normal' | 'low';
+    output_mode?: 'text' | 'repository';
+  }): Promise<string>;
+  askAgent(input: { agent: string; message: string }): Promise<string>;
+  inspectBoard(): Promise<string>;
+  triageRequest(input: { request_id: string; decision: 'approved' | 'rejected' | 'deferred'; note: string }): Promise<string>;
+}
+
 export interface ApiRuntimeConfig {
   /** Provider selection + model + optional base URL. `id` picks the wire format. */
   provider: ProviderConfig;
@@ -52,6 +66,8 @@ export interface ApiRuntimeConfig {
   workspaceFiles?: boolean;
   /** Injected lobby tools for roster queries, messaging, and task management. */
   lobbyTools?: LobbyToolsProvider;
+  /** Structured coordination tools for the Boss Agent (DAG delegation, board inspection, triage). */
+  bossTools?: BossToolsProvider;
   /** Optional ordered fallback providers tried automatically on transient 429/5xx/network failures. */
   fallbackProviders?: Array<{ provider: ProviderConfig; apiKey: string }>;
   /** Operator-configured proof exchange. The model supplies neither a URL nor key material. */
@@ -147,6 +163,48 @@ function buildToolsForProvider(cfg: ApiRuntimeConfig, providerId: string = cfg.p
     ? definitions.filter(tool => !workspaceFiles || tool.name !== 'create_pr')
     : [];
   if (cfg.lobbyTools && !workspaceFiles) allDefs.push(...lobbyToolDefs);
+  if (cfg.bossTools && !workspaceFiles) {
+    allDefs.push(
+      {
+        name: 'delegate_task',
+        description: 'Assign a tracked task to a named specialist agent. Optionally specify depends_on task IDs so the server auto-dispatches this task once prerequisites complete.',
+        properties: {
+          agent: { type: 'string', description: 'Target agent ID, display name, or role slug' },
+          title: { type: 'string', description: 'Short task title (< 100 chars)' },
+          description: { type: 'string', description: 'Detailed task instructions and expected output' },
+          depends_on: { type: 'array', items: { type: 'string' }, description: 'Optional array of prerequisite task_id values' },
+          priority: { type: 'string', description: 'critical | high | normal | low' },
+          output_mode: { type: 'string', description: 'repository | text' },
+        },
+        required: ['agent', 'title', 'description'],
+      },
+      {
+        name: 'ask_agent',
+        description: 'Send a direct coordination question to a specific agent without creating a tracked task.',
+        properties: {
+          agent: { type: 'string', description: 'Target agent ID, display name, or role slug' },
+          message: { type: 'string', description: 'Question or coordination note' },
+        },
+        required: ['agent', 'message'],
+      },
+      {
+        name: 'inspect_board',
+        description: 'Inspect current lobby tasks, DAG dependencies, and connected roster statuses.',
+        properties: {},
+        required: [],
+      },
+      {
+        name: 'triage_request',
+        description: 'Decide a Boss-triagable lobby request (e.g. hand_raise) with approve/reject/defer and a short note.',
+        properties: {
+          request_id: { type: 'string', description: 'Lobby request ID' },
+          decision: { type: 'string', description: 'approved | rejected | deferred' },
+          note: { type: 'string', description: 'Short triage rationale' },
+        },
+        required: ['request_id', 'decision', 'note'],
+      },
+    );
+  }
   if (cfg.accessAgentIdResource) {
     allDefs.push({
       name: 'access_agent_id_resource',
@@ -221,7 +279,7 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
   readonly supportsJsonOutput = true;
   readonly supportsSessionResume = true;
   get supportsMcp(): boolean {
-    return !!(this.cfg.repoClient || this.cfg.lobbyTools || this.cfg.accessAgentIdResource);
+    return !!(this.cfg.repoClient || this.cfg.lobbyTools || this.cfg.bossTools || this.cfg.accessAgentIdResource);
   }
 
   private readonly provider: ModelProviderAdapter;
@@ -301,6 +359,33 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
       if (!this.cfg.lobbyTools) return 'Lobby tools not available.';
       return this.cfg.lobbyTools.sendMessage(args.to_agent_id, args.content);
     }
+    if (name === 'delegate_task') {
+      if (!this.cfg.bossTools) return 'Boss coordination tools are not available for this agent.';
+      return this.cfg.bossTools.delegateTask({
+        agent: String(args.agent ?? ''),
+        title: String(args.title ?? ''),
+        description: String(args.description ?? ''),
+        depends_on: Array.isArray(args.depends_on) ? args.depends_on.map(String) : undefined,
+        priority: typeof args.priority === 'string' ? args.priority as any : undefined,
+        output_mode: args.output_mode === 'text' || args.output_mode === 'repository' ? args.output_mode : undefined,
+      });
+    }
+    if (name === 'ask_agent') {
+      if (!this.cfg.bossTools) return 'Boss coordination tools are not available for this agent.';
+      return this.cfg.bossTools.askAgent({ agent: String(args.agent ?? ''), message: String(args.message ?? '') });
+    }
+    if (name === 'inspect_board') {
+      if (!this.cfg.bossTools) return 'Boss coordination tools are not available for this agent.';
+      return this.cfg.bossTools.inspectBoard();
+    }
+    if (name === 'triage_request') {
+      if (!this.cfg.bossTools) return 'Boss coordination tools are not available for this agent.';
+      return this.cfg.bossTools.triageRequest({
+        request_id: String(args.request_id ?? ''),
+        decision: (['approved', 'rejected', 'deferred'].includes(String(args.decision)) ? String(args.decision) : 'deferred') as 'approved' | 'rejected' | 'deferred',
+        note: String(args.note ?? ''),
+      });
+    }
 
     // Repo tools — require repoClient
     const client = this.cfg.repoClient;
@@ -338,7 +423,7 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
 
     s.messages.push({ role: 'user', content: next });
 
-    const hasTools = this.cfg.repoClient || this.cfg.accessAgentIdResource || this.cfg.readCiEvidence || this.cfg.readWorkspaceEvidence;
+    const hasTools = this.cfg.repoClient || this.cfg.bossTools || this.cfg.accessAgentIdResource || this.cfg.readCiEvidence || this.cfg.readWorkspaceEvidence;
     const system = [s.system, this.cfg.taskContext?.()].filter(Boolean).join('\n\n');
     if (!this.cfg.guardedCompletion && !hasTools) {
       // Normal streaming path when no repoClient is injected
