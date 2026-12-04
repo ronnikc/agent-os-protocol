@@ -4,24 +4,31 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, type JsonWebKey } from 'node:crypto';
 import {
+  AgentDelegationManager,
   CONCORDIUM_MAINNET_GENESIS_PREFIX,
   CONCORDIUM_TESTNET_GENESIS_PREFIX,
   DerivedPasskeyRegistry,
   PresentationSessionManager,
   assertNoPiiInVerdict,
   createConcordiumIdpAdapter,
+  createDerivedPasskeyBuyerVerifier,
   createEudiAgeAdapter,
   createEudiPidAdapter,
   createMdlWalletAdapter,
   createTestWebAuthnResponse,
   derivePairwiseKeyFromPrf,
+  hashRequestBody,
   issueTestSdJwtVc,
   meetsTrustQuality,
+  signAgentActionProof,
   validateGenesisNetworkRef,
   verifySdJwtVc,
   type CachedStatusListSnapshot,
   type TrustedSdJwtIssuer,
 } from '@agent-os/identity-derived';
+import { AccountAddress } from '@concordium/web-sdk';
+import { CONCORDIUM_TESTNET_CAIP2 } from '@x402/concordium';
+import { createCounterpartyPolicyHook, createSelfHostedFacilitator } from '@agent-os/concordium-commerce';
 import { InMemoryLobbyStore, startLobbyServer } from '@agent-os/lobby-server';
 
 export async function verifyOriginWalletsAndEudi(
@@ -608,6 +615,356 @@ export async function verifyOriginWalletsAndEudi(
         body: JSON.stringify({ tenant: 't-http', reason: 'lost_key' }),
       });
       assert.equal(revRes.status, 200);
+    } finally {
+      await server.close();
+    }
+  });
+
+  console.log('\nJ — scoped agent delegations, consent relay & x402 buyerProof bridge (Sprint E3)');
+
+  await check('3-developer shared lobby enforces principal isolation, instant passkey-revocation invalidation, consent withdrawal, and idempotent relay', async () => {
+    const originMgr = new PresentationSessionManager({
+      adapters: [createEudiPidAdapter({ trustedIssuers: [pidIssuer], environment: 'sandbox' })],
+    });
+    const passkeyReg = new DerivedPasskeyRegistry({ attestationSecret: 'e3-test-secret' });
+    const delMgr = new AgentDelegationManager({ passkeyRegistry: passkeyReg });
+    const origin = 'https://lobby.example';
+    const rpId = 'lobby.example';
+    const tenant = 'shared-lobby-e3';
+
+    async function enrollDev(devName: string) {
+      const devHolder = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+      const devHolderJwk = devHolder.publicKey.export({ format: 'jwk' }) as JsonWebKey;
+      const req = originMgr.createRequest({
+        walletId: 'eudi-pid',
+        origin,
+        tenant,
+        purpose: 'derived_passkey_enrollment',
+        policyVersion: '1.0',
+        requestedPredicates: ['pid_verified', 'age_over_18', 'eu_resident'],
+      });
+      const sdJwt = issueTestSdJwtVc({
+        issuerId: pidIssuer.issuerId,
+        vct: 'urn:eudi:pid:1',
+        issuerPrivateKey: issuerEd.privateKey,
+        issuerAlg: 'EdDSA',
+        disclosableClaims: { age_over_18: true, resident_country: 'DK' },
+        holderPublicJwk: devHolderJwk,
+        holderPrivateKey: devHolder.privateKey,
+        holderAlg: 'ES256',
+        audience: origin,
+        nonce: req.nonce,
+      });
+      const verdict = await originMgr.submitPresentation({ sessionId: req.sessionId, origin, tenant, presentation: sdJwt });
+      const ch = passkeyReg.beginEnrollment({ originVerdict: verdict, origin, rpId, tenant, deviceLabel: `${devName} Key` });
+      const pk = generateKeyPairSync('ed25519');
+      const pkJwk = pk.publicKey.export({ format: 'jwk' }) as JsonWebKey;
+      const resp = createTestWebAuthnResponse({
+        type: 'webauthn.create',
+        challenge: ch.challenge,
+        origin,
+        rpId,
+        credentialId: `cred-${devName}`,
+        privateKey: pk.privateKey,
+        alg: 'EdDSA',
+      });
+      const enrolled = passkeyReg.completeEnrollment({
+        ...resp,
+        challengeId: ch.challengeId,
+        origin,
+        tenant,
+        publicKeyJwk: pkJwk,
+        alg: 'EdDSA',
+      });
+      const agentKey = generateKeyPairSync('ed25519');
+      const agentJwk = agentKey.publicKey.export({ format: 'jwk' }) as JsonWebKey;
+      const grant = delMgr.issueFromDerivedPasskey({
+        attestation: enrolled.attestation,
+        agentDid: `did:ccd:testnet:agent-${devName}`,
+        agentHolderPublicJwk: agentJwk,
+        agentHolderAlg: 'EdDSA',
+        allowedResources: ['https://site.example/cmp*'],
+        allowedActions: ['relay-consent', 'withdraw-consent'],
+        purpose: 'analytics-consent',
+        policyVersion: 'v2',
+      });
+      return { enrolled, agentKey, grant };
+    }
+
+    const dev1 = await enrollDev('dev1');
+    const dev2 = await enrollDev('dev2');
+    const dev3 = await enrollDev('dev3');
+
+    const dev1Choice = delMgr.recordHumanChoice({
+      tenant,
+      controllerOrigin: 'https://site.example',
+      principalId: dev1.enrolled.record.subjectKey,
+      purpose: 'analytics-consent',
+      policyVersion: 'v2',
+      decision: 'allow',
+    });
+    const dev2Choice = delMgr.recordHumanChoice({
+      tenant,
+      controllerOrigin: 'https://site.example',
+      principalId: dev2.enrolled.record.subjectKey,
+      purpose: 'analytics-consent',
+      policyVersion: 'v2',
+      decision: 'allow',
+    });
+
+    // Cross-principal relay rejected: dev2's agent cannot relay dev1's choice
+    const crossProof = signAgentActionProof(
+      {
+        grantId: dev2.grant.grantId,
+        agentDid: dev2.grant.agentDid,
+        resource: 'https://site.example/cmp/choice',
+        action: 'relay-consent',
+        purpose: 'analytics-consent',
+        policyVersion: 'v2',
+        nonce: 'n-cross',
+        requestDigest: hashRequestBody({ choiceId: dev1Choice.choiceId }),
+      },
+      dev2.agentKey.privateKey,
+      'EdDSA',
+    );
+    const crossRes = await delMgr.relayConsent({ tenant, choiceId: dev1Choice.choiceId, idempotencyKey: 'idem-cross', proof: crossProof });
+    assert.equal(crossRes.ok, false);
+    if (!crossRes.ok) assert.equal(crossRes.reason, 'cross_principal_consent_denied');
+
+    // Valid relay by dev1's agent + idempotent retry returns identical receipt
+    const dev1Proof = signAgentActionProof(
+      {
+        grantId: dev1.grant.grantId,
+        agentDid: dev1.grant.agentDid,
+        resource: 'https://site.example/cmp/choice',
+        action: 'relay-consent',
+        purpose: 'analytics-consent',
+        policyVersion: 'v2',
+        nonce: 'n-dev1-1',
+        requestDigest: hashRequestBody({ choiceId: dev1Choice.choiceId }),
+      },
+      dev1.agentKey.privateKey,
+      'EdDSA',
+    );
+    const relay1 = await delMgr.relayConsent({ tenant, choiceId: dev1Choice.choiceId, idempotencyKey: 'idem-1', proof: dev1Proof });
+    assert.equal(relay1.ok, true);
+    if (relay1.ok) {
+      assert.equal(relay1.idempotentReplay, false);
+      assert.equal(relay1.receipt.principalId, dev1.enrolled.record.subjectKey);
+      assert.equal(relay1.receipt.actorAgentDid, dev1.grant.agentDid);
+    }
+    const relay1Retry = await delMgr.relayConsent({ tenant, choiceId: dev1Choice.choiceId, idempotencyKey: 'idem-1', proof: dev1Proof });
+    assert.equal(relay1Retry.ok, true);
+    if (relay1.ok && relay1Retry.ok) {
+      assert.equal(relay1Retry.idempotentReplay, true);
+      assert.equal(relay1Retry.receipt.receiptId, relay1.receipt.receiptId);
+    }
+
+    // Changed policyVersion rejected
+    const badVerProof = signAgentActionProof(
+      {
+        grantId: dev1.grant.grantId,
+        agentDid: dev1.grant.agentDid,
+        resource: 'https://site.example/cmp/choice',
+        action: 'relay-consent',
+        purpose: 'analytics-consent',
+        policyVersion: 'v3',
+        nonce: 'n-dev1-2',
+        requestDigest: 'd',
+      },
+      dev1.agentKey.privateKey,
+      'EdDSA',
+    );
+    assert.equal((await delMgr.verifyAgentAction(badVerProof, tenant)).reason, 'policy_version_mismatch');
+
+    // Revoking dev1's passkey IMMEDIATELY invalidates dev1's agent grant via accountAuthorityFingerprint,
+    // while dev2 and dev3 retain full authority in the same shared lobby!
+    passkeyReg.revokeDevice({ credentialId: 'cred-dev1', tenant, reason: 'device_lost' });
+    const afterRevProof = signAgentActionProof(
+      {
+        grantId: dev1.grant.grantId,
+        agentDid: dev1.grant.agentDid,
+        resource: 'https://site.example/cmp/choice',
+        action: 'relay-consent',
+        purpose: 'analytics-consent',
+        policyVersion: 'v2',
+        nonce: 'n-dev1-3',
+        requestDigest: 'd',
+      },
+      dev1.agentKey.privateKey,
+      'EdDSA',
+    );
+    assert.equal((await delMgr.verifyAgentAction(afterRevProof, tenant)).reason, 'account_authority_changed');
+
+    const dev2Proof = signAgentActionProof(
+      {
+        grantId: dev2.grant.grantId,
+        agentDid: dev2.grant.agentDid,
+        resource: 'https://site.example/cmp/choice',
+        action: 'relay-consent',
+        purpose: 'analytics-consent',
+        policyVersion: 'v2',
+        nonce: 'n-dev2-1',
+        requestDigest: 'd',
+      },
+      dev2.agentKey.privateKey,
+      'EdDSA',
+    );
+    const dev2Relay = await delMgr.relayConsent({ tenant, choiceId: dev2Choice.choiceId, idempotencyKey: 'idem-dev2', proof: dev2Proof });
+    assert.equal(dev2Relay.ok, true);
+
+    // Bridge test: dev3's active Derived Passkey Attestation satisfies x402 extra.buyerProof: ['adult', 'eu'],
+    // and fails closed immediately after dev3's passkey is revoked!
+    const sponsor = AccountAddress.fromBuffer(Buffer.alloc(32, 60)).address;
+    const seller = AccountAddress.fromBuffer(Buffer.alloc(32, 61)).address;
+    const payer = AccountAddress.fromBuffer(Buffer.alloc(32, 62)).address;
+    const facilitator = createSelfHostedFacilitator(
+      {
+        network: CONCORDIUM_TESTNET_CAIP2,
+        sponsorAddress: sponsor,
+        allowedAssets: ['CCD'],
+        policyHook: createCounterpartyPolicyHook({
+          sellerPolicy: 'report',
+          verifyBuyerZkProof: createDerivedPasskeyBuyerVerifier(passkeyReg, { minTrustQuality: 'national_authority' }),
+        }),
+      },
+      {
+        scheme: {
+          getExtra: () => ({ feePayer: sponsor }),
+          getSigners: () => [sponsor],
+          async verify() { return { isValid: true, payer }; },
+          async settle(_p, req) { return { success: true, network: req.network, payer, transaction: 'd'.repeat(64) }; },
+        },
+      },
+    );
+    const x402Req = {
+      scheme: 'exact',
+      network: CONCORDIUM_TESTNET_CAIP2,
+      asset: 'CCD',
+      amount: '10000',
+      payTo: seller,
+      maxTimeoutSeconds: 60,
+      extra: { feePayer: sponsor, buyerProof: ['adult', 'eu'] },
+    };
+    const x402Payload = {
+      x402Version: 2,
+      resource: { url: 'https://seller.example/eu-only' },
+      accepted: x402Req,
+      payload: {
+        signedTransaction: {
+          version: 1,
+          header: { sender: payer, nonce: 1, expiry: Math.floor(Date.now() / 1000) + 60, numSignatures: 1, sponsor: { address: sponsor, numSignatures: 1 } },
+          payload: { type: 'transfer', toAddress: seller, amount: '10000' },
+          signatures: { sender: {}, sponsor: {} },
+        },
+      },
+      extensions: {
+        'concordium-buyer-proof': {
+          payer,
+          predicates: ['adult', 'eu'],
+          presentation: dev3.enrolled.attestation,
+        },
+      },
+    };
+    assert.equal((await facilitator.verify(x402Payload, x402Req)).isValid, true);
+    passkeyReg.revokeDevice({ credentialId: 'cred-dev3', tenant, reason: 'revoked_before_spend' });
+    assert.equal((await facilitator.verify(x402Payload, x402Req)).invalidReason, 'buyer_proof_invalid');
+  });
+
+  await check('lobby HTTP /agent-delegations and /consent/* endpoints enforce grant lifecycle and withdrawal', async () => {
+    const passkeyReg = new DerivedPasskeyRegistry();
+    const delMgr = new AgentDelegationManager({ passkeyRegistry: passkeyReg });
+    const server = await startLobbyServer({
+      port: 0,
+      store: new InMemoryLobbyStore(),
+      autoDefaultLobby: false,
+      derivedPasskeyRegistry: passkeyReg,
+      agentDelegationManager: delMgr,
+    });
+    const addr = server.httpServer.address() as import('node:net').AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+    try {
+      const agentKey = generateKeyPairSync('ed25519');
+      const agentJwk = agentKey.publicKey.export({ format: 'jwk' }) as JsonWebKey;
+      const grantRes = await fetch(`${base}/api/v1/agent-lobby/agent-delegations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tenant: 't-e3',
+          ownerDid: 'did:ccd:testnet:owner-e3',
+          accountAuthorityFingerprint: 'fp-1',
+          agentDid: 'did:ccd:testnet:agent-e3',
+          agentHolderPublicJwk: agentJwk,
+          agentHolderAlg: 'EdDSA',
+          allowedResources: ['https://cmp.example/*'],
+          allowedActions: ['relay-consent'],
+          purpose: 'marketing',
+          policyVersion: 'v1',
+        }),
+      });
+      assert.equal(grantRes.status, 201);
+      const { grant } = (await grantRes.json()) as { grant: { grantId: string } };
+
+      const listRes = await (
+        await fetch(`${base}/api/v1/agent-lobby/agent-delegations?principal=${encodeURIComponent('did:ccd:testnet:owner-e3')}&tenant=t-e3`)
+      ).json() as { data: unknown[]; total: number };
+      assert.equal(listRes.total, 1);
+
+      const choiceRes = await (
+        await fetch(`${base}/api/v1/agent-lobby/consent/choices`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tenant: 't-e3',
+            controllerOrigin: 'https://cmp.example',
+            principalId: 'did:ccd:testnet:owner-e3',
+            purpose: 'marketing',
+            policyVersion: 'v1',
+            decision: 'allow',
+          }),
+        })
+      ).json() as { choice: { choiceId: string } };
+
+      // Withdraw human choice → subsequent relay denied with 403
+      const wdRes = await fetch(`${base}/api/v1/agent-lobby/consent/choices/${choiceRes.choice.choiceId}/withdraw`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tenant: 't-e3', principalId: 'did:ccd:testnet:owner-e3' }),
+      });
+      assert.equal(wdRes.status, 200);
+
+      const proof = signAgentActionProof(
+        {
+          grantId: grant.grantId,
+          agentDid: 'did:ccd:testnet:agent-e3',
+          resource: 'https://cmp.example/apply',
+          action: 'relay-consent',
+          purpose: 'marketing',
+          policyVersion: 'v1',
+          nonce: 'n-http-1',
+          requestDigest: 'h1',
+        },
+        agentKey.privateKey,
+        'EdDSA',
+      );
+      const relayRes = await fetch(`${base}/api/v1/agent-lobby/consent/relay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tenant: 't-e3', choiceId: choiceRes.choice.choiceId, idempotencyKey: 'k1', proof }),
+      });
+      assert.equal(relayRes.status, 403);
+      const relayBody = (await relayRes.json()) as { reason: string };
+      assert.equal(relayBody.reason, 'consent_already_withdrawn');
+
+      // Emergency freeze
+      const freezeRes = await (
+        await fetch(`${base}/api/v1/agent-lobby/agent-delegations/freeze`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tenant: 't-e3', principalId: 'did:ccd:testnet:owner-e3' }),
+        })
+      ).json() as { frozenCount: number };
+      assert.equal(freezeRes.frozenCount, 1);
     } finally {
       await server.close();
     }

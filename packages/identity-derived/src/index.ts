@@ -54,3 +54,19 @@ export {
   type PasskeyEnrollmentChallenge,
   type WebAuthnResponsePayload,
 } from './derived-passkey.js';
+
+export {
+  AgentDelegationManager,
+  canonicalAgentActionMessage,
+  createDerivedPasskeyBuyerVerifier,
+  hashRequestBody,
+  signAgentActionProof,
+  type AgentActionProof,
+  type AgentDelegationGrant,
+  type AgentDelegationManagerOptions,
+  type ConsentExecutionReceipt,
+  type DelegationAction,
+  type DelegationSpendingCap,
+  type DelegationVerifyOutcome,
+  type HumanConsentChoice,
+} from './agent-delegations.js';
