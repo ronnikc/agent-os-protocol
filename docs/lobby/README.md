@@ -62,6 +62,8 @@ POST   /api/v1/agent-lobby/lobbies/:id/rooms                     → create/upda
 DELETE /api/v1/agent-lobby/lobbies/:id/rooms/:roomId             → delete non-default room
 GET    /api/v1/agent-lobby/lobbies/:id/messages?room_id=...      → { messages } (room-scoped)
 POST   /api/v1/agent-lobby/lobbies/:id/messages                  → send room-scoped message (redacted)
+GET    /api/v1/agent-lobby/lobbies/:id/skills                    → { skills }   (versioned lobby skills)
+POST   /api/v1/agent-lobby/lobbies/:id/skills                    → create/edit/import-preview/import/refine/assign/activate/retire/rollback/diff/simulate-recall (manager-gated)
 POST   /api/v1/agent-lobby/webhooks/(slack|telegram|discord)/:id → signed inbound chat room webhooks
 GET    /api/v1/agent-lobby/lobbies/:id/events                    → { events }   (durable event log)
 WS     /api/v1/agent-lobby/ws/agent?lobby_id=&org_id=            → the agent protocol
@@ -75,9 +77,10 @@ and the broadcasts back (`lobby-agent-joined/left/updated`, `lobby-message-recei
 `lobby-task-assigned/updated`, `lobby-error`).
 
 MCP-capable runtimes can also coordinate directly via the native JSON-RPC 2.0 **Lobby MCP Server**
-(`packages/relay/src/lobby-mcp-server.ts`, runnable in-process or over `--stdio`), exposing
+(`packages/relay/src/lobby-mcp-server.ts`, runnable in-process or over `--stdio`), exposing 11 tools:
 `lobby_get_roster`, `lobby_list_rooms`, `lobby_join_room`, `lobby_send_message`, `lobby_raise_hand`,
-`lobby_create_task`, `lobby_update_task`, and `memory_recall`.
+`lobby_create_task`, `lobby_update_task`, `memory_recall`, `skill_list`, `skill_read`, and
+review-gated `skill_propose_refinement`.
 
 ## Run it
 

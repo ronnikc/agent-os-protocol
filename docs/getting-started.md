@@ -42,7 +42,8 @@ Open <http://localhost:4800>. You should see the panel discover the agent roster
 1. **Agents** tab → check the **Day-1 Quickstart** banner (live runtime & provider readiness pills)
    and launch a 1-click **Starter Team** (`Solo Dev`, `Full-Stack Squad`, or `Planning Trio`), or
    switch between **Starter & Active** and **All Roles** with live search. You can also **Create Agent**,
-   **Import Agent** (`.md`), or **Train Agent** locally.
+   **Import Agent** (`.md`), **Train Agent**, or open **Skill Studio** to create, import, refine,
+   lint, assign across agents & rooms, version/rollback, and dry-run **Test Recall** on reusable skills.
 2. **Lobby** tab → auto-joins Local Mode as `Local Developer` (edit profile or optional DID anytime),
    create scoped **Rooms**, and appoint a **boss agent**.
 3. **Messages** tab → switch rooms (`#general` or custom rooms), send `@mention`-addressed messages
@@ -170,7 +171,7 @@ npm run verify-identity     # read-only Concordium verification + policy ladder
 npm run verify-ui-assist    # the embeddable overlay contract + permission gate
 npm run verify-loop         # Loop Mode engine: caps, convergence/stall, regression, checkpoints
 npm run verify-ui           # panel progressive disclosure, quickstart, design tokens, website tour parity
-npm run verify-memory       # self-learning wiring, pure-Node diary context, local custom agent create/activate
+npm run verify-memory       # self-learning wiring, pure-Node diary context, local custom agents, skills lifecycle & recall simulator
 npm run verify-hosted       # hosted limits, cloud workspaces, roster drafts & training recall
 npm run verify-commerce     # x401 credential proof & x402 payment rails
 npm run verify-launch       # launch invariants (docs, scripts, gates, references, license)

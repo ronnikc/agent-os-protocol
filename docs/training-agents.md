@@ -16,16 +16,23 @@ your docs ──▶ dry-run (plan only) ──▶ reviewable draft ──▶ you
                                    secret detection rejects keys/tokens/.env
 ```
 
-- **Drafts** land in `agent-os/training/inbox/` and `agent-os/sub-agents/skills/trained/<agent>/`.
-- **Active** trained skills live under the agent's trained skill directory. A role launched by the local relay reads up to four active packs from its workspace at the start of each tracked lobby task. Deactivation removes the pack from future task context. Previous conversation history may still contain guidance from earlier tasks.
-- **User-local by default** — `training/inbox`, `training/reviewed`, `skills/trained/`, and
+- **Reusable versioned skills (Skill Studio)** live in gitignored `agent-os/training/skills/<slug>/` (`SKILL.md`, `metadata.json`, `revisions/vN.md`, `references/*`) locally and in `HostedState.skills` in hosted lobbies. One skill can be assigned to **multiple agents and rooms**, pinned for priority recall, linted for secrets/unsafe commands, refined with diff preview, and rolled back across versions.
+- **Legacy single-agent drafts** land in `agent-os/training/inbox/` and `agent-os/sub-agents/skills/trained/<agent>/`.
+- **Relevance-scored, budgeted recall:** At task start, local (`localTrainingContext`) and hosted (`recallRosterTraining`) recall rank active reusable skills (plus legacy trained packs) by pinned boost, agent/room match, and keyword/trigger overlap within a strict character budget. Hosted lobbies record versioned `<skillId>@v<version>` IDs in `training_context_prepared` audit events. Deactivation/retirement removes the skill from future task context.
+- **User-local by default** — `training/skills/`, `training/agents/`, `training/inbox`, `training/reviewed`, `skills/trained/`, and
   `memories/trained/` are gitignored; you opt in explicitly to commit a reviewed pack.
 
 ## Quick start
 
-In the local Panel, open **Agents → Train Agent**, choose a role, enter a lesson title and paste the guidance. Save and preview the draft before activating it. Open **Manage drafts** to retire an active lesson. Retirement returns it to draft status so you can activate it again. The hosted Panel offers model-assisted review for drafts in a hosted lobby.
+In the local or hosted Panel, open **Agents → Skill Studio** (or click **Skills** on any agent row) to create, import, refine, assign, version, and dry-run test reusable skills:
 
-Always **dry-run first** — it writes nothing and shows you the plan:
+- **Create or Fork:** Author a skill with Title, Keywords, When to use, multi-agent & room chips, and Markdown body — or 1-click **Fork to Custom Skill** on any read-only bundled skill.
+- **Multi-Source Import:** Upload local `.md`/`.txt` files (YAML frontmatter, Agent OS headers, or plain Markdown; extra files attach under `references/`, or check *Import as raw reference doc* to scaffold a workflow), or load a commit-pinned GitHub Markdown URL (`https://github.com/org/repo/blob/<40-sha>/.../SKILL.md`). Every import shows a lint preview before saving as a draft.
+- **Refine & Distill:** Preview structural or AI-assisted refinements (`Distill raw notes`, `Tighten (~40% fewer tokens)`, `Add Quality Gate`, or a custom instruction) with a unified diff and before/after token delta before applying and committing a revision. Agents can also submit review-gated proposals via the MCP `skill_propose_refinement` tool, which appear as an **Accept / Dismiss** diff banner without auto-activating.
+- **Revision Diff & Rollback:** Compare any historical version against the latest revision and roll back to a prior version as a draft.
+- **Test Recall (Dry-Run Simulator):** Pick an agent role, room, and sample task description to preview exactly which active skills fire, their relevance scores, match reasons, and token/char budget usage at zero LLM cost.
+
+For quick single-agent training, you can also use **Agents → Train Agent** or the `/train` CLI below. Always **dry-run first** — it writes nothing and shows you the plan:
 
 ```bash
 node agent-os/scripts/train.mjs domain-specialist --source ./docs/my-domain.md --dry-run
