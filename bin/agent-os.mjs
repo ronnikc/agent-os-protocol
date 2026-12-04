@@ -15,6 +15,8 @@
  *   agent-os eval  [...args]        Run Skill & Model A/B Eval Harness
  *   agent-os facilitator [...args]  Start self-hosted Concordium x402 facilitator (CCD & PLT)
  *   agent-os wallet statement ...   Inspect chain/facilitator agent spend statements
+ *   agent-os cmp-mcp                Start AesirX CMP MCP server (stdio JSON-RPC 2.0)
+ *   agent-os demo-phase4            Start interactive Phase 4 consent & x402 browser sandbox
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -146,7 +148,13 @@ switch (cmd) {
   case 'wallet':
     delegateTsx('agent-os/scripts/wallet-statement-cli.ts', rest);
     break;
+  case 'cmp-mcp':
+    delegateTsx('packages/aesirx-cmp-mcp/src/mcp-server.ts', rest);
+    break;
+  case 'demo-phase4':
+    delegateTsx('examples/phase4-cmp-showcase/server.ts', rest);
+    break;
   default:
-    console.log('Usage: agent-os <init|doctor|panel|lobby|relay|eval|facilitator|wallet> [options]');
+    console.log('Usage: agent-os <init|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|demo-phase4> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }

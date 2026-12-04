@@ -29,7 +29,7 @@ and extend it. Start at the top and follow the links.
 | **Cloud workspaces and marketplace beta** | [Hosted onboarding](hosted-onboarding.md) · [Marketplace onboarding](marketplace-onboarding.md) · [Beta operator runbook](phase-2-beta-runbook.md) | `npm run verify-hosted` · `npm run verify-lobby` |
 | **Agent wallets and commerce** | [x401 and x402 integration](http-proofs-and-payments.md) · [Fund an agent wallet](fund-concordium-agent-wallet.md) · [Phase 2 release gates](agent-wallets-and-payments-plan.md) | `npm run verify-commerce` |
 | **Wallet onboarding and delegated access** | [Phase 3 plan and delivery status](phase-3/README.md) · [Draft Concordium and DTS proposal](phase-3/partner-proposal.md) | Core merged · Partner PRs open |
-| **Agentic consent negotiation & CMP MCP tools** | [Phase 4 plan and delivery status](phase-4/README.md) · [ePD 5(3) / IEEE 7012 / GPC spec](phase-4/consent-negotiation-spec.md) | `npm run verify-consent` · `npm run verify-cmp-mcp` · `npm run verify-phase4-showcase` |
+| **Agentic consent negotiation & CMP MCP tools** | [Phase 4 plan and delivery status](phase-4/README.md) · [CMP MCP quickstart](cmp-mcp-quickstart.md) · [ePD 5(3) / IEEE 7012 / GPC spec](phase-4/consent-negotiation-spec.md) | `npm run verify-consent` · `npm run verify-cmp-mcp` · `npm run verify-phase4-showcase` |
 | **UI Assist** | [`ui-assist/`](ui-assist/README.md) + [framework guides](ui-assist/frameworks.md) | `npm run verify-ui-assist` |
 | **Agent roster and training** | [Hosted Create, Import, Train and review](agent-roster-workflows.md) · [Local training](training-agents.md) | `npm run verify-hosted` · `npm run verify-memory` |
 

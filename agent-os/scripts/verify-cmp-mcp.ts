@@ -2,9 +2,11 @@
 // Copyright (c) 2026 R Digital
 
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createAesirxCmpMcpServer } from '@agent-os/aesirx-cmp-mcp';
 
 async function main() {
@@ -199,6 +201,48 @@ async function main() {
       const out = (wpInstall.result as { structuredContent: { framework: string; ok: boolean } }).structuredContent;
       assert.equal(out.ok, true);
       assert.equal(out.framework, 'wordpress');
+    });
+
+    await check('MCP-07: standalone CLI `node bin/agent-os.mjs cmp-mcp` responds to stdio JSON-RPC initialize + tools/list', async () => {
+      const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+      const cliBin = join(repoRoot, 'bin', 'agent-os.mjs');
+      const child = spawn(process.execPath, [cliBin, 'cmp-mcp'], {
+        cwd: repoRoot,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const responses: string[] = [];
+      let buffer = '';
+      await new Promise<void>((resolveDone, rejectDone) => {
+        const timer = setTimeout(() => {
+          child.kill();
+          rejectDone(new Error('Timed out waiting for stdio MCP response'));
+        }, 15_000);
+        child.stdout.on('data', (chunk: Buffer) => {
+          buffer += chunk.toString('utf8');
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            if (line.trim()) responses.push(line.trim());
+          }
+          if (responses.length >= 2) {
+            clearTimeout(timer);
+            child.kill();
+            resolveDone();
+          }
+        });
+        child.on('error', (err) => {
+          clearTimeout(timer);
+          rejectDone(err);
+        });
+        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }) + '\n');
+        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n');
+        child.stdin.end();
+      });
+
+      const initRes = JSON.parse(responses[0]) as { result?: { serverInfo?: { name?: string } } };
+      const listRes = JSON.parse(responses[1]) as { result?: { tools?: Array<{ name: string }> } };
+      assert.equal(initRes.result?.serverInfo?.name, '@agent-os/aesirx-cmp-mcp');
+      assert.equal(listRes.result?.tools?.length, 6);
     });
   } finally {
     await rm(nextDir, { recursive: true, force: true });
