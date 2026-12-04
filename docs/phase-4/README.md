@@ -2,7 +2,18 @@
 
 # Phase 4 — Compliant Agentic Consent Negotiation, Portable Preference Profiles, CMP MCP Tools & Unified Trust Layer
 
-**Status** — Draft for owner review and execution approval (5 December 2026). All implementation PRs below are proposed; execution begins after owner sign-off.
+**Status** — Sprints `4.0.0`–`4.3.0` **delivered & merged on `main`** (`#333`–`#337`), with matching inert-by-default **AesirX Phase 4 PRs open** (`aesirxio/consent#57`, `aesirxio/wordpress-consent-plugin#59`). **Sprint `4.4.0`** (Concordium Website ID & future API/MCP Server ID expansion) remains **parked pending Concordium's official Website ID specification**.
+
+### Delivery progress snapshot
+
+| Sprint / Work Package | Status | Evidence |
+| --- | --- | --- |
+| **4.0.0 — Compliance & negotiation contracts (`AO-4A`)** | **Merged** (`#334`) | `@agent-os/consent-negotiation` contracts + 16 compliance vectors (`npm run verify-consent`) |
+| **4.1.0 — Negotiation engine & bilateral receipts (`AO-4B`)** | **Merged** (`#335`) | `evaluateConsentNegotiation`, `createBilateralReceipt`, `ConsentNegotiationSessionStore` (22/22 checks pass) |
+| **4.2.0 — AesirX CMP MCP server & site installer (`AO-4C`)** | **Merged** (`#336`) | `@agent-os/aesirx-cmp-mcp` (6 MCP tools, Next.js + WordPress fixtures, `npm run verify-cmp-mcp` 6/6 pass) |
+| **4.3.0 — Live end-to-end showcase (`AO-4D`)** | **Merged** (`#337`) | `examples/phase4-cmp-showcase/` (6/6 scenarios: EU reject, US GPC/CCPA, EUDI→Derived Passkey→IEEE 7012, third-party escalation, x402 PLT, instant withdrawal; `npm run verify-phase4-showcase`) |
+| **AesirX Consent (`AX-4A/B`) & WordPress (`AX-4C`)** | **Open PRs** | [`aesirxio/consent#57`](https://github.com/aesirxio/consent/pull/57) & [`aesirxio/wordpress-consent-plugin#59`](https://github.com/aesirxio/wordpress-consent-plugin/pull/59) (inert by default, ready for AesirX review) |
+| **4.4.0 — Concordium Website ID & future API/MCP ID** | **Parked (external gate)** | Reserved `websiteIdSlot: { status: 'parked_pending_concordium_spec' }` across all manifests, MCP config, and UI until Concordium publishes its Website ID spec |
 
 [Compliant Consent Negotiation & Legal-Tech Spec](consent-negotiation-spec.md) · [Cross-repo delivery plan](delivery.md) · [Risk and gaps register](risk-and-gaps-register.md) · [Phase 3 status](../phase-3/README.md)
 

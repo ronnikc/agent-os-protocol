@@ -12,7 +12,7 @@ panel, an embeddable UI Assist overlay, trainable domain agents, and verifiable 
 > **Project status.** Agent OS Protocol **v1.1.0** is the latest tagged release; `main` now includes **12 additional feature sprints** ready for `v1.2.0`:
 > - **Multi-Vendor AI Runtimes & Providers:** First-class **Claude Code CLI**, **Codex CLI**, and **Gemini CLI** adapters plus **Anthropic**, **OpenAI**, and native **Google Gemini** BYOK APIs with automatic transient 429/5xx failover, hosted Gemini custody, and local runtime/model overrides.
 > - **Team & Execution Infrastructure:** **Skill Studio** (versioned cross-format skills, multi-source import, AI/structural refiner, dry-run Test Recall, MCP skill tools), **MultiplexedAgentHost**, 11-tool **Lobby MCP**, **per-task Git worktree isolation** with redacted diff/merge UI, **structured Boss tools & server-enforced Task DAG**, **SQLite WAL** storage (`node:sqlite`), **Run Trace & Cost Attribution**, standalone **`agent-os` CLI**, and **Skill & Model A/B Evals**.
-> - **Sovereign Identity & Commerce:** **Origin Wallets & Trust-Inherited Derived Passkey IDs** (`@agent-os/identity-derived`: EUDI Wallet OpenID4VP `dc+sd-jwt`, Concordium IdP, EU Age, gated Google/Apple mDL, WebAuthn FIDO2 + PRF HKDF, scoped Agent Delegations, Consent Relay, idempotent Agent ID reconciliation, Solana/Ethereum cross-chain proofs) and a **self-hosted Concordium x402 facilitator** (`agent-os facilitator`) supporting native **CCD** and **PLT stablecoins** (`EURR`, `USDR`) with pre-spend preflight (`agent-os doctor --x402`), spend statements (`agent-os wallet statement`), memo-hash receipts, and counterparty ZK proof hooks.
+> - **Sovereign Identity, Compliant Consent & Commerce:** **Origin Wallets & Trust-Inherited Derived Passkey IDs** (`@agent-os/identity-derived`: EUDI Wallet OpenID4VP `dc+sd-jwt`, Concordium IdP, EU Age, gated Google/Apple mDL, WebAuthn FIDO2 + PRF HKDF, scoped Agent Delegations, Consent Relay, idempotent Agent ID reconciliation, Solana/Ethereum cross-chain proofs), **ePD Art. 5(3) / GDPR / IEEE 7012-2025 ("MyTerms") / CCPA-GPC Agentic Consent Negotiation** (`@agent-os/consent-negotiation` + `@agent-os/aesirx-cmp-mcp` site installer MCP server), and a **self-hosted Concordium x402 facilitator** (`agent-os facilitator`) supporting native **CCD** and **PLT stablecoins** (`EURR`, `USDR`) with pre-spend preflight (`agent-os doctor --x402`), spend statements (`agent-os wallet statement`), memo-hash receipts, and counterparty ZK proof hooks.
 >
 > Phase 2 PLL escrow and production partner-gated wallets follow separate rollout gates. See the [commerce status](#agent-wallets-and-http-commerce) and [public release checklist](RELEASING.md).
 
@@ -369,7 +369,11 @@ node bin/agent-os.mjs doctor --x402 <url>       # preflight any paid x402/x401 e
 node bin/agent-os.mjs facilitator --port 4739   # run self-hosted Concordium x402 facilitator (CCD & PLT stablecoins)
 node bin/agent-os.mjs wallet statement <acct> --facilitator <url>  # audit agent spend totals & payees
 npm run eval -- --demo                          # dry-run Skill & Model A/B eval comparison
-npm run verify-all                              # all 12 verification suites, including launch readiness
+npm run cmp-mcp                                 # start AesirX CMP MCP server (stdio) for JS/Next.js & WordPress
+npm run verify-consent                          # ePD 5(3) / IEEE 7012 / GPC compliance & negotiation checks (22 checks)
+npm run verify-cmp-mcp                          # CMP MCP server & preview-first site installer checks (6 checks)
+npm run verify-phase4-showcase                  # end-to-end EUDI + IEEE 7012 + GPC + x402 PLT showcase (6 scenarios)
+npm run verify-all                              # all 15 verification suites, including launch readiness
 npm run smoke                                   # boots Panel + Lobby + Relay end-to-end and probes them
 ```
 
