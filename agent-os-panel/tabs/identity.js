@@ -8,6 +8,8 @@ let lobbyMode = 'local';
 let selectedSlug = '';
 let githubConnected = false;
 let rosterAgents = []; // connected (live) lobby agents — the hosted pre-populate source
+let originWalletProfiles = [];
+let derivedPasskeyState = { devices: [], activeCredentialId: '', subjectKey: '', statusMsg: '' };
 
 function sortKeys(value) {
   if (Array.isArray(value)) return value.map(sortKeys);
@@ -118,6 +120,25 @@ async function load() {
 
   try {
     linkedDid = localStorage.getItem('agent-os-linked-did') || '';
+  } catch {}
+
+  try {
+    const capRes = await fetchJson('/api/v1/agent-lobby/wallet-capabilities');
+    if (Array.isArray(capRes?.profiles)) originWalletProfiles = capRes.profiles;
+  } catch {
+    originWalletProfiles = [];
+  }
+  try {
+    const savedDerived = localStorage.getItem('agent-os-derived-passkey');
+    if (savedDerived) {
+      const parsed = JSON.parse(savedDerived);
+      if (parsed?.subjectKey) {
+        derivedPasskeyState.subjectKey = parsed.subjectKey;
+        derivedPasskeyState.activeCredentialId = parsed.credentialId || '';
+        const devRes = await fetchJson(`/api/v1/agent-lobby/derived-passkeys/devices?subject=${encodeURIComponent(parsed.subjectKey)}`);
+        if (Array.isArray(devRes?.devices)) derivedPasskeyState.devices = devRes.devices;
+      }
+    }
   } catch {}
 
   render();
@@ -764,6 +785,45 @@ function render() {
           </div>
         </div>` : ''}
 
+        <!-- Derived Passkey ID (National-Authority Origin Wallets) -->
+        <div id="derived-passkey-card" style="background:var(--bg-surface);border:1px solid var(--border);border-radius:8px;padding:16px;display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div>
+              <h3 style="margin:0 0 2px 0;font-size:14px;font-weight:600;color:var(--text-primary);">Derived Passkey ID (Origin Wallets)</h3>
+              <span style="font-size:11px;color:var(--text-muted);">Derive a hardware-backed FIDO2 Passkey inheriting trust quality from Concordium ID, EUDI Wallet, Google mDL, or Apple mDL.</span>
+            </div>
+            <span class="badge" style="font-size:10px;">${typeof window !== 'undefined' && window.PublicKeyCredential ? 'WebAuthn Ready' : 'WebAuthn Unavailable'}</span>
+          </div>
+          <div id="origin-wallet-profiles" style="display:flex;flex-wrap:wrap;gap:6px;">
+            ${(originWalletProfiles.length > 0 ? originWalletProfiles : [
+              { id: 'concordium-idp', displayName: 'Concordium ID', trustQuality: 'national_authority', enabled: false, gatedReason: 'Connect lobby to inspect live capability' },
+              { id: 'eudi-pid', displayName: 'EUDI Wallet (PID)', trustQuality: 'national_authority', enabled: false, gatedReason: 'Configure trusted EU PID issuers' },
+              { id: 'eudi-age', displayName: 'EU Age Wallet', trustQuality: 'predicate_attested', enabled: false, gatedReason: 'Configure trusted EU age issuers' },
+              { id: 'google-mdl', displayName: 'Google Wallet mDL', trustQuality: 'national_authority', enabled: false, gatedReason: 'Pending RP verifier config' },
+              { id: 'apple-mdl', displayName: 'Apple Wallet mDL', trustQuality: 'national_authority', enabled: false, gatedReason: 'Pending reader cert config' },
+            ]).map(p => `
+              <span title="${escapeHtml(p.gatedReason || `${p.displayName} (${p.trustQuality})`)}" style="font-size:10px;padding:3px 8px;border-radius:999px;border:1px solid var(--border);background:var(--bg-elevated);color:${p.enabled ? 'var(--text-primary)' : 'var(--text-muted)'};">
+                ${escapeHtml(p.displayName)} · <strong>${escapeHtml(p.trustQuality)}</strong>${p.enabled ? '' : ' (gated)'}
+              </span>
+            `).join('')}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-secondary btn-sm" id="btn-derive-passkey">Derive Passkey ID</button>
+            <button class="btn btn-secondary btn-sm" id="btn-passkey-signin">1-Tap Passkey Sign-In</button>
+          </div>
+          ${derivedPasskeyState.devices.length > 0 ? `
+            <div id="derived-passkey-devices" style="display:flex;flex-direction:column;gap:6px;">
+              ${derivedPasskeyState.devices.map(d => `
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;padding:6px 8px;background:var(--bg-elevated);border:1px solid var(--border);border-radius:4px;">
+                  <span><strong>${escapeHtml(d.deviceLabel)}</strong> · ${escapeHtml(d.trustQuality)} (${escapeHtml(d.status)})</span>
+                  ${d.status === 'active' ? `<button class="btn btn-secondary btn-sm" data-revoke-passkey="${escapeHtml(d.credentialId)}">Revoke</button>` : ''}
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+          <div id="derived-passkey-status" role="status" style="font-size:11px;color:var(--text-muted);">${escapeHtml(derivedPasskeyState.statusMsg || '')}</div>
+        </div>
+
       </div>
 
     </div>
@@ -798,6 +858,53 @@ function render() {
   document.getElementById('btn-prepare-reg')?.addEventListener('click', handlePrepareReg);
   document.getElementById('btn-mint-identity')?.addEventListener('click', handleMintIdentity);
   document.getElementById('btn-link-did')?.addEventListener('click', handleLinkDid);
+  document.getElementById('btn-derive-passkey')?.addEventListener('click', async () => {
+    const statusEl = document.getElementById('derived-passkey-status');
+    const enabledProfile = originWalletProfiles.find(p => p.enabled);
+    if (!window.PublicKeyCredential) {
+      if (statusEl) statusEl.textContent = 'WebAuthn Passkeys are not supported in this browser.';
+      return;
+    }
+    if (!enabledProfile) {
+      if (statusEl) statusEl.textContent = 'No Origin Wallet verifier is enabled on this lobby yet — configure an EUDI PID, Concordium IdP, or mDL verifier first.';
+      return;
+    }
+    try {
+      const pres = await postJson('/api/v1/agent-lobby/wallet-presentations', {
+        walletId: enabledProfile.id,
+        purpose: 'derived_passkey_enrollment',
+        requestedPredicates: enabledProfile.supportedPredicates.slice(0, 2),
+      });
+      if (statusEl) statusEl.textContent = `Origin verification session ${pres?.request?.sessionId || ''} ready for ${enabledProfile.displayName}.`;
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Enrollment start failed: ${err.message}`;
+    }
+  });
+  document.getElementById('btn-passkey-signin')?.addEventListener('click', async () => {
+    const statusEl = document.getElementById('derived-passkey-status');
+    try {
+      const res = await postJson('/api/v1/agent-lobby/derived-passkeys/assert/begin', {
+        subjectKey: derivedPasskeyState.subjectKey || undefined,
+      });
+      if (statusEl) statusEl.textContent = `Passkey assertion challenge ${res?.challenge?.challengeId || ''} issued.`;
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Passkey sign-in failed: ${err.message}`;
+    }
+  });
+  el.querySelectorAll('[data-revoke-passkey]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const credId = btn.dataset.revokePasskey;
+      if (!credId) return;
+      try {
+        await postJson(`/api/v1/agent-lobby/derived-passkeys/${encodeURIComponent(credId)}/revoke`, { reason: 'panel_owner_revoked' });
+        derivedPasskeyState.statusMsg = `Revoked passkey ${credId} and rotated account authority fingerprint.`;
+        await load();
+      } catch (err) {
+        derivedPasskeyState.statusMsg = `Revocation failed: ${err.message}`;
+        render();
+      }
+    });
+  });
 }
 
 registerTab('identity', { onActivate: load });

@@ -274,6 +274,7 @@ async function main(): Promise<void> {
     assert.ok(tasksJs.includes('data-local-run-worktree') && tasksJs.includes('data-worktree-diff') && tasksJs.includes('data-worktree-merge'), 'tasks.js missing Git worktree isolation & diff controls');
     assert.ok(tasksJs.includes('data-task-trace') && tasksJs.includes('/trace'), 'tasks.js missing Run Trace & Cost Attribution drawer');
     assert.ok(identityJs.includes('value="gemini-cli"'), 'identity.js missing gemini-cli option');
+    assert.ok(identityJs.includes('id="derived-passkey-card"') && identityJs.includes('id="btn-derive-passkey"') && identityJs.includes('/wallet-capabilities'), 'identity.js missing Derived Passkey ID & Origin Wallets card');
   });
 
   console.log(`\n${passed} passed, ${failures.length} failed`);
