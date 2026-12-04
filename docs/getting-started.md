@@ -68,9 +68,12 @@ After a relay restart, a running attempt appears as interrupted. **Resume interr
 You can also bootstrap any repository or inspect local readiness via the standalone CLI:
 
 ```bash
-node bin/agent-os.mjs doctor         # check Node, Git, SQLite WAL, Claude/Codex/Gemini CLI & BYOK env keys
-node bin/agent-os.mjs init /my/repo  # scaffold .env, training dirs & .gitignore
-npm run eval -- --demo               # dry-run Skill & Model A/B eval comparison
+node bin/agent-os.mjs doctor                    # check Node, Git, SQLite WAL, Claude/Codex/Gemini CLI & BYOK env keys
+node bin/agent-os.mjs doctor --x402 <url>       # preflight any paid x402/x401 endpoint before spending
+node bin/agent-os.mjs init /my/repo             # scaffold .env, training dirs & .gitignore
+node bin/agent-os.mjs facilitator --port 4739   # run your own Concordium x402 facilitator (CCD & PLT stablecoins)
+node bin/agent-os.mjs wallet statement <acct> --facilitator <url>  # inspect agent spend totals & payees
+npm run eval -- --demo                          # dry-run Skill & Model A/B eval comparison
 ```
 
 ## Run your first hosted task
