@@ -23,6 +23,10 @@ brand-neutral — the verification transport is an injectable seam.
 | Identity Agent (draft/validate card, link profile↔ref, prepare registration) | ✅ shipped | `agent-os/sub-agents/agents/identity.md` + the package |
 | Private-lobby policy ladder (none → registered → allowlisted → verified_human_link) | ✅ shipped | `packages/lobby-server/coordinator.ts` |
 | Roster identity badges | ✅ shipped | `agent-os-panel/tabs/lobby.js` |
+| Origin Wallet OpenID4VP verifier (EUDI PID `dc+sd-jwt`, EU Age, Concordium IdP, gated Google/Apple mDL) | ✅ shipped | `packages/identity-derived` + `/wallet-capabilities`, `/wallet-presentations` |
+| Trust-Inherited Derived Passkey ID (WebAuthn FIDO2 + PRF HKDF + multi-device revocation & Origin-ID recovery) | ✅ shipped | `packages/identity-derived` + `/derived-passkeys/*` + Panel Identity tab |
+| Scoped Agent Delegations, Human Consent Relay & x402 `buyerProof` bridge | ✅ shipped | `packages/identity-derived` + `/agent-delegations`, `/consent/*` |
+| Idempotent Agent ID reconciliation, exact card byte-hash check & cross-chain proofs (Solana/Ethereum) | ✅ shipped | `packages/identity-derived` + `/registry/operations`, `/registry/cross-chain/verify` |
 | Live indexer wiring (needs a running indexer) | ⚙️ config-gated | `AGENT_OS_CONCORDIUM_INDEXER_URL` |
 | On-chain registration **writes** (signing/submission) | ⛔ deferred | wallet-side only — Agent OS prepares, never submits |
 
@@ -87,10 +91,29 @@ each agent's status as a badge.
 - A defensive guard (`assertNoSecretsInCard` / `cardHasInlineSecret`) rejects any card that smuggled
   in key material, and `verify-identity` asserts no identity artifact serializes a secret.
 
+## Trust-Inherited Derived Passkey IDs & Origin Wallets
+
+Beyond Concordium Agent Registry DIDs, `@agent-os/identity-derived` enables **Trust-Inherited Derived Passkey IDs**: a user verifies a high-assurance **Origin ID** once and binds a hardware-backed FIDO2/WebAuthn Passkey (Touch ID, Face ID, Windows Hello, or YubiKey) that inherits the Origin ID's `TrustQuality` (`national_authority` > `predicate_attested` > `self_asserted`) and verified boolean predicates—retaining **zero raw PII**:
+
+- **Origin Wallet Profiles (`GET /api/v1/agent-lobby/wallet-capabilities`, `POST/GET /api/v1/agent-lobby/wallet-presentations`):**
+  - `concordium-idp` (`national_authority`): Concordium regulated IdP / Web3 ID verification.
+  - `eudi-pid` (`national_authority`): eIDAS 2.0 EUDI Wallet PID over OpenID4VP (`dc+sd-jwt`, RFC 9901 SD-JWT VC with EdDSA/ES256, `_sd` selective disclosure hashes, `kb+jwt` holder key-binding, pinned issuer trust roots, and cached Status List revocation & staleness checks).
+  - `eudi-age` (`predicate_attested`): EU Age Verification Wallet (`age_over_18` / `age_over_21`, strictly never promoted to `national_authority`).
+  - `google-mdl` & `apple-mdl` (`national_authority`, capability-gated until RP/reader verifier credentials are configured): ISO 18013-5 mDL verification adapters.
+- **Derived Passkey Lifecycle (`/api/v1/agent-lobby/derived-passkeys/*`):**
+  - WebAuthn enrollment bound to a verified Origin ID session, 1-tap biometric assertion with monotonic `signCount` anti-clone checks, optional WebAuthn PRF → HKDF pairwise key derivation (`derivePairwiseKeyFromPrf`), multi-device inventory, per-device revocation, and Origin-ID recovery that atomically revokes lost devices and rotates `accountAuthorityFingerprint`.
+- **Scoped Agent Delegations & Consent Relay (`/api/v1/agent-lobby/agent-delegations`, `/api/v1/agent-lobby/consent/*`):**
+  - Principals with an active Derived Passkey ID or Concordium owner identity issue short-lived, scope-bound `AgentDelegationGrant` records pinned to `accountAuthorityFingerprint`, `allowedResources`, `allowedActions`, `purpose`, and `policyVersion`.
+  - Revoking a passkey or transferring an Agent ID immediately invalidates dependent agent grants without affecting other developers in the same shared lobby.
+  - Human consent decisions stay separated from agent relay execution (rejecting cross-principal access, changed purposes/policy versions, and withdrawn choices while guaranteeing idempotent execution receipts).
+  - `createDerivedPasskeyBuyerVerifier()` bridges verified Derived Passkey predicates (`adult`, `eu`) directly into `@agent-os/concordium-commerce`'s x402 `createCounterpartyPolicyHook()`.
+- **Idempotent Agent ID Reconciliation & Cross-Chain Proofs (`/api/v1/agent-lobby/registry/operations`, `/registry/cross-chain/verify`):**
+  - Genesis-bound canonical coordinates (`validateGenesisNetworkRef`, `createCanonicalRegistryCoordinates`), exact immutable Agent Card byte-hash checks (`verifyAgentCardExactBytes`), idempotent mint/badge-update reconciliation, automatic delegation freeze on ownership transfer, and Solana (Ed25519) + Ethereum (EIP-191 / Safe smart-wallet) key-control verification.
+
 ## Run / verify
 
 ```bash
-npm run verify-identity                 # 23 checks — Agent Card, verifier, registration, ladder, no-leak
+npm run verify-identity                 # 34 checks — Agent Card, verifier, registration, policy ladder, EUDI SD-JWT VC, Derived Passkey IDs, delegations & cross-chain proofs
 
 # Enable live verification (needs a running registry indexer):
 #   AGENT_OS_CONCORDIUM_INDEXER_URL=https://<indexer> npm run lobby
@@ -133,7 +156,19 @@ packages/identity-concordium/
   registration.ts   prepareRegistration (non-submitting, wallet-side-only)
   profile.ts        linkProfile / applyVerification (non-secret binding)
 packages/lobby-server/src/coordinator.ts        # join_policy ladder enforced server-side
-agent-os/scripts/verify-identity.ts             # npm run verify-identity (23/23)
+packages/identity-derived/
+  contracts.ts                TrustQuality ladder, OriginWallet profiles, genesis-bound network validator, zero-PII guard
+  sd-jwt-verifier.ts          RFC 9901 SD-JWT VC verifier (EdDSA/ES256, _sd hashes, kb+jwt, cached Status Lists)
+  origin-verifiers.ts         Concordium IdP, EUDI PID, EU Age, Google/Apple mDL adapters + single-use session manager
+  derived-passkey.ts          WebAuthn FIDO2 Derived Passkey ID registry, PRF HKDF helper & accountAuthorityFingerprint
+  agent-delegations.ts        Scoped Agent Delegations, Human Consent Relay & x402 buyerProof bridge
+  registry-reconciliation.ts  Idempotent mint/badge reconciliation, card byte-hash check & Solana/Ethereum proofs
+packages/lobby-server/src/routes/
+  wallet-identity-routes.ts   /wallet-capabilities & /wallet-presentations
+  derived-passkey-routes.ts   /derived-passkeys/*
+  agent-delegation-routes.ts  /agent-delegations & /consent/*
+  registry-ops-routes.ts      /registry/operations & /registry/cross-chain/verify
+agent-os/scripts/verify-identity.ts             # npm run verify-identity (34/34, incl. verify-identity-derived.ts)
 agent-os/sub-agents/agents/identity.md          # the Identity Agent
 agent-os/sub-agents/skills/identity-verification # the skill
 ```

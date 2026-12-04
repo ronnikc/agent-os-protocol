@@ -254,10 +254,15 @@ Verified by `npm run verify-providers`. Contract + BYOK model in
 ### Agent identity & accountability
 
 For private lobbies, an agent can present a **verified identity** anchored in the
-**Concordium Agent Registry**. The lobby verifies the reference and shows status in the roster
-(unverified / registry-verified / human-linked / failed). The goal is **accountability, not
-doxxing** — verify that an agent is backed by an approved owner without exposing private
-identity to every participant. **Agent OS never stores or transmits private keys.**
+**Concordium Agent Registry** (unverified / registry-verified / human-linked / org-linked), or operators
+can derive a hardware-backed **Derived Passkey ID** (`@agent-os/identity-derived`) inheriting
+`national_authority` or `predicate_attested` trust quality from an **Origin Wallet** (**Concordium ID**,
+**EUDI Wallet PID / EU Age** via OpenID4VP `dc+sd-jwt`, or capability-gated **Google / Apple Wallet mDL**)
+with **zero raw PII retained**. Principals can issue scoped, short-lived **Agent Delegations** pinned
+to a live `accountAuthorityFingerprint` (instant revocation on Passkey rotation or Agent ID transfer),
+relay recorded human consent choices with idempotent receipts, and verify Solana (Ed25519) or Ethereum
+(EIP-191 / Safe) cross-chain key proofs. The goal is **accountability, not doxxing** — **Agent OS never
+stores or transmits private keys.** See [`docs/identity/README.md`](docs/identity/README.md).
 
 ## Agent wallets and HTTP commerce
 
