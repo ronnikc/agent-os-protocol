@@ -17,6 +17,14 @@
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { hasRosterSecret, readRosterImport, recallRosterTraining, recordMergedTrainingDraft, rosterImportPath, type RosterDraft } from './hosted/roster-drafts.js';
+import {
+  createHostedSkill,
+  diffHostedSkill,
+  editHostedSkill,
+  listHostedSkills,
+  rollbackHostedSkill,
+  transitionHostedSkill,
+} from './hosted/skills.js';
 import { TaskRepository } from './hosted/task-repository.js';
 import { handleMainnetProof, MAINNET_PROOF_PATH } from './mainnet-proof.js';
 import { createX401TestFacility, X401_TEST_PATH } from './hosted/x401-test.js';
@@ -2338,6 +2346,70 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         return json({ error: 'That action is unavailable for this draft.' }, 409);
       } catch (error) {
         return json({ error: error instanceof Error ? error.message : 'Roster action failed.' }, 400);
+      }
+    }
+
+    // GET / POST /api/v1/agent-lobby/lobbies/:id/skills — versioned lobby skills (create, edit, assign, activate, retire, rollback, lint, diff)
+    const skillsRoute = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/skills$/);
+    if (skillsRoute) {
+      const lobbyId = skillsRoute[1];
+      const actor = sessionIdentity(lobbyId);
+      if (!actor) return json({ error: 'Authentication required.' }, 401);
+      if (!await isLobbyManager(store, lobbyId, actor)) return json({ error: 'Lobby manager access required.' }, 403);
+      res.setHeader('Cache-Control', 'no-store');
+      if (req.method === 'GET') return json({ skills: listHostedSkills(store, lobbyId) });
+      if (req.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
+      try {
+        const body = await readBody(req, 160_000);
+        if (body.__body_too_large) return json({ error: 'Skill request payload is too large.' }, 413);
+        const action = String(body.action ?? 'create');
+        if (action === 'lint') {
+          const { parseSkillMarkdown, validateSkillRecord, slugifySkillName } = await import('@agent-os/protocol-core');
+          const raw = typeof body.content === 'string' ? body.content : '';
+          const parsed = parseSkillMarkdown(raw, typeof body.slug === 'string' ? body.slug : '');
+          const slug = slugifySkillName((typeof body.slug === 'string' && body.slug.trim()) || parsed.slug);
+          const title = (typeof body.title === 'string' && body.title.trim()) || parsed.title;
+          const lint = validateSkillRecord({
+            slug,
+            title,
+            keywords: Array.isArray(body.keywords) ? body.keywords.map(String) : parsed.keywords,
+            whenToUse: typeof body.whenToUse === 'string' ? body.whenToUse : parsed.whenToUse,
+            body: typeof body.body === 'string' ? body.body : parsed.body,
+            references: Array.isArray(body.references) ? body.references : undefined,
+          });
+          return json({ parsed, lint });
+        }
+        if (action === 'create' || action === 'save') {
+          const created = createHostedSkill(store, lobbyId, actor, body);
+          return created.ok ? json({ skill: created.skill }, 201) : json({ error: created.error, ...(created.lint ? { lint: created.lint } : {}) }, created.status);
+        }
+        const idOrSlug = String(body.id ?? body.slug ?? '').trim();
+        if (!idOrSlug) return json({ error: 'Skill id or slug is required.' }, 400);
+        if (action === 'edit' || action === 'assign') {
+          const edited = editHostedSkill(store, lobbyId, idOrSlug, actor, body);
+          return edited.ok ? json({ skill: edited.skill }) : json({ error: edited.error, ...(edited.lint ? { lint: edited.lint } : {}) }, edited.status);
+        }
+        if (action === 'activate' || action === 'retire') {
+          const updated = transitionHostedSkill(store, lobbyId, idOrSlug, actor, action);
+          return updated.ok ? json({ skill: updated.skill }) : json({ error: updated.error }, updated.status);
+        }
+        if (action === 'rollback') {
+          const rolled = rollbackHostedSkill(store, lobbyId, idOrSlug, actor, Number(body.version), body.asDraft !== false);
+          return rolled.ok ? json({ skill: rolled.skill }) : json({ error: rolled.error }, rolled.status);
+        }
+        if (action === 'diff') {
+          const diff = diffHostedSkill(
+            store, lobbyId, idOrSlug,
+            body.fromVersion !== undefined ? Number(body.fromVersion) : undefined,
+            body.toVersion !== undefined ? Number(body.toVersion) : undefined,
+            typeof body.proposedContent === 'string' ? body.proposedContent : undefined,
+          );
+          if (!diff) return json({ error: 'Skill or revision not found.' }, 404);
+          return json(diff);
+        }
+        return json({ error: `Unknown skill action: ${action}` }, 400);
+      } catch (error) {
+        return json({ error: error instanceof Error ? error.message : 'Skill action failed.' }, 400);
       }
     }
 

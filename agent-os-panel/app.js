@@ -69,6 +69,8 @@ export async function fetchJson(url, opts) {
       url = `/api/lobby/remote/messages${url.slice('/api/messages'.length)}`;
     } else if (url.startsWith('/api/rooms')) {
       url = `/api/lobby/remote/rooms${url.slice('/api/rooms'.length)}`;
+    } else if (url.startsWith('/api/skills')) {
+      url = `/api/lobby/remote/skills${url.slice('/api/skills'.length)}`;
     } else if (url.startsWith('/api/tasks')) {
       url = `/api/lobby/remote/tasks${url.slice('/api/tasks'.length)}`;
     } else if (url.startsWith('/api/gantt/phases')) {
@@ -313,7 +315,7 @@ export async function fetchJson(url, opts) {
           lobbyPath = `/api/v1/agent-lobby/lobbies/${s.lobbyId}/providers/${provider}/models`;
         } else if (cleanPath === 'agent-nicknames') {
           lobbyPath = `/api/v1/agent-lobby/lobbies/${s.lobbyId}/agent-nicknames`;
-        } else if (cleanPath === 'agent-definitions' || cleanPath === 'roster-drafts') {
+        } else if (cleanPath === 'agent-definitions' || cleanPath === 'roster-drafts' || cleanPath === 'skills') {
           lobbyPath = `/api/v1/agent-lobby/lobbies/${encodeURIComponent(s.lobbyId)}/${cleanPath}`;
         } else if (cleanPath === 'gantt/phases') {
           lobbyPath = `/api/v1/agent-lobby/lobbies/${s.lobbyId}/gantt/phases`;

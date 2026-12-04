@@ -8,3 +8,4 @@ export * from './coordinator.js';
 export * from './server.js';
 export * from './registry-sponsor.js';
 export * from './integrations/chatWebhook.js';
+export * from './hosted/skills.js';
