@@ -14,6 +14,7 @@
     { "path": "packages/knowledge-engine" },
     { "path": "packages/slack-relay" },
     { "path": "packages/registry-identity" },
-    { "path": "packages/concordium-commerce" }
+    { "path": "packages/concordium-commerce" },
+    { "path": "packages/consent-negotiation" }
   ]
 }
