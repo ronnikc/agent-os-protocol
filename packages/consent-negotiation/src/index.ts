@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+export {
+  COARSE_INTEREST_TAXONOMY,
+  CONSENT_NEGOTIATION_PROTOCOL_VERSION,
+  IEEE_7012_STANDARD_TERMS,
+  MAX_COARSE_INTERESTS,
+  MAX_RETENTION_DAYS,
+  canonicalJson,
+  computeDisclosureHash,
+  createSignedDisclosureManifest,
+  evaluateGpcPrecedence,
+  hasActiveUsOptOut,
+  isGpcActive,
+  isKnownIeee7012Agreement,
+  isValidOrigin,
+  sha256Hex,
+  validateDisclosureManifest,
+  validatePreferenceProfile,
+  type CoarseInterestCategory,
+  type ConsentPurposeCategory,
+  type DeferredWebsiteIdSlot,
+  type DisclosureManifest,
+  type DisclosureManifestInput,
+  type DisclosurePurpose,
+  type GlobalPrivacyControlSignal,
+  type Ieee7012AgreementId,
+  type Ieee7012StandardTermDefinition,
+  type NamedRecipient,
+  type PortablePreferenceProfile,
+  type PrivacyRegime,
+  type PurposePolicyBound,
+  type TerminalStorageItem,
+  type TerminalStorageKind,
+  type UsOptOutPreferences,
+  type ValidationIssue,
+  type ValidationResult,
+} from './contracts.js';
+
+export {
+  buildValidFirstPartyManifestInput,
+  buildValidPreferenceProfile,
+  runComplianceVectorSuite,
+  type ComplianceVectorResult,
+} from './vectors.js';

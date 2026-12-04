@@ -1,0 +1,13 @@
+{
+  "name": "@agent-os/consent-negotiation",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Agent OS Protocol — ePrivacy Art. 5(3), GDPR, IEEE 7012-2025 (MyTerms), and CCPA/GPC compliant agentic consent negotiation contracts, engine, and portable preference profiles.",
+  "license": "Apache-2.0",
+  "author": "Gothard.dk // Ronni K. Gothard Christiansen",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}
