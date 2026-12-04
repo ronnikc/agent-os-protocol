@@ -32,6 +32,7 @@ import {
   validatePaymentReceipt,
   type PaymentReceipt,
 } from '@agent-os/concordium-commerce';
+import { startPhase4SandboxServer } from './server.js';
 
 async function main() {
   console.log('phase4-cmp-showcase — End-to-End Compliant Agentic Web Walkthrough\n');
@@ -301,7 +302,50 @@ async function main() {
   );
   console.log('  ✓ Scenario 6: Instant withdrawal flips tracking gate, strips interests, and dispatches revocation outbox');
 
-  console.log('\n6 passed, 0 failed');
+  // Scenario 7: Live HTTP interactive browser sandbox server end-to-end check
+  const sandbox = await startPhase4SandboxServer({ port: 0 });
+  try {
+    const htmlRes = await fetch(`${sandbox.url}/`);
+    assert.equal(htmlRes.status, 200);
+    assert.match(await htmlRes.text(), /Nordic News Cooperative/);
+
+    const manifestRes = await fetch(`${sandbox.url}/.well-known/aesirx-disclosure-manifest.json`);
+    assert.equal(manifestRes.status, 200);
+    const liveManifest = (await manifestRes.json()) as { disclosureHash: string };
+    assert.ok(liveManifest.disclosureHash.length === 64);
+
+    const negRes = await fetch(`${sandbox.url}/api/negotiate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Sec-GPC': '1' },
+      body: JSON.stringify({ regime: 'eu-opt-in', defaultAction: 'negotiate-within-bounds', gpc: true }),
+    });
+    const negState = (await negRes.json()) as {
+      trackingGate: { firstPartyAnalyticsAllowed: boolean };
+      receiptVerified: boolean;
+    };
+    assert.equal(negState.receiptVerified, true);
+    assert.equal(negState.trackingGate.firstPartyAnalyticsAllowed, true);
+
+    const toggleRes = await fetch(`${sandbox.url}/api/toggle-ad-vendor`, { method: 'POST' });
+    const afterToggle = (await toggleRes.json()) as {
+      trackingGate: { firstPartyAnalyticsAllowed: boolean };
+    };
+    // Rotating manifest invalidates prior consent fail-closed immediately
+    assert.equal(afterToggle.trackingGate.firstPartyAnalyticsAllowed, false);
+
+    const payRes = await fetch(`${sandbox.url}/api/pay-x402`, { method: 'POST' });
+    const afterPay = (await payRes.json()) as {
+      lastPayment: { memoHash: string };
+      trackingGate: { firstPartyAnalyticsAllowed: boolean };
+    };
+    assert.equal(afterPay.lastPayment.memoHash.length, 64);
+    assert.equal(afterPay.trackingGate.firstPartyAnalyticsAllowed, false);
+  } finally {
+    await sandbox.close();
+  }
+  console.log('  ✓ Scenario 7: Interactive HTTP browser sandbox server verified end-to-end');
+
+  console.log('\n7 passed, 0 failed');
   console.log('phase4-cmp-showcase: all scenarios passed ✓');
 }
 

@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Agent OS Phase 4 — Compliant Agentic Consent &amp; x402 Sandbox</title>
+    <style>
+      :root {
+        --bg: #0b1120;
+        --panel: #111827;
+        --border: #1f2937;
+        --text: #f3f4f6;
+        --muted: #9ca3af;
+        --cyan: #38bdf8;
+        --green: #10b981;
+        --amber: #f59e0b;
+        --red: #ef4444;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.5;
+      }
+      .wrap { max-width: 1180px; margin: 0 auto; padding: 24px; }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 16px;
+        margin-bottom: 20px;
+      }
+      h1 { font-size: 20px; margin: 0; }
+      .sub { font-size: 13px; color: var(--muted); }
+      .pills { display: flex; flex-wrap: wrap; gap: 8px; }
+      .pill {
+        font-size: 12px;
+        font-weight: 600;
+        padding: 5px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: #1e293b;
+      }
+      .pill.ok { border-color: var(--green); color: #6ee7b7; background: rgba(16, 185, 129, 0.14); }
+      .pill.blocked { border-color: var(--red); color: #fca5a5; background: rgba(239, 68, 68, 0.14); }
+      .pill.warn { border-color: var(--amber); color: #fcd34d; background: rgba(245, 158, 11, 0.14); }
+      .grid { display: grid; grid-template-columns: 1fr 1.15fr; gap: 20px; }
+      @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 18px;
+        margin-bottom: 16px;
+      }
+      .card h2 { font-size: 15px; margin: 0 0 10px 0; color: var(--cyan); }
+      .row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; align-items: center; }
+      button {
+        background: #1e293b;
+        color: var(--text);
+        border: 1px solid #334155;
+        border-radius: 8px;
+        padding: 9px 12px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:hover { border-color: var(--cyan); }
+      button.primary { background: #0284c7; border-color: #38bdf8; }
+      button.danger { background: rgba(239, 68, 68, 0.2); border-color: var(--red); color: #fecaca; }
+      select, label { font-size: 13px; }
+      select {
+        background: #1e293b;
+        color: var(--text);
+        border: 1px solid #334155;
+        border-radius: 6px;
+        padding: 6px 8px;
+      }
+      pre {
+        background: #050811;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 12px;
+        overflow-x: auto;
+        font-size: 12px;
+        max-height: 240px;
+      }
+      .log-item {
+        font-size: 12px;
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--border);
+      }
+      .log-item code { color: var(--cyan); }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <div>
+          <h1>Nordic News Cooperative — Phase 4 Live Sandbox</h1>
+          <div class="sub">
+            Real <code>@agent-os/identity-derived</code> + <code>@agent-os/consent-negotiation</code> + <code>@agent-os/concordium-commerce</code>
+          </div>
+        </div>
+        <div class="pills">
+          <span id="gatePill" class="pill blocked">Tracking Gate: BLOCKED (Fail-Closed)</span>
+          <span id="gpcPill" class="pill ok">Sec-GPC: 1 Active</span>
+          <span class="pill warn" title="Parked pending official Concordium Website ID spec">Website ID: Pending Concordium Spec</span>
+        </div>
+      </header>
+
+      <div class="grid">
+        <div>
+          <div class="card">
+            <h2>1. Visitor / Agent Regime &amp; Privacy Signal</h2>
+            <div class="row">
+              <label for="regime">Regime:</label>
+              <select id="regime">
+                <option value="eu-opt-in">EU / EEA (ePD Art. 5(3) + GDPR Opt-In)</option>
+                <option value="us-opt-out">US (CCPA / CPRA + GPC Opt-Out)</option>
+              </select>
+              <label><input type="checkbox" id="gpcToggle" checked /> Send <code>Sec-GPC: 1</code> / Do-Not-Sell</label>
+            </div>
+            <div class="row">
+              <button onclick="runNegotiate('reject-all')">1. EU/US Auto-Reject All</button>
+              <button class="primary" onclick="runNegotiate('negotiate-within-bounds')">2. Negotiate IEEE 7012 MyTerms</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>2. Identity, Ad-Tech Drift, x402 PLT &amp; Withdrawal</h2>
+            <div class="row">
+              <button onclick="post('/api/verify-eudi-passkey')">3. Verify EUDI PID &rarr; Derive Passkey</button>
+              <button id="vendorBtn" onclick="post('/api/toggle-ad-vendor')">4. Inject Undeclared Ad Vendor</button>
+            </div>
+            <div class="row">
+              <button onclick="post('/api/pay-x402')">5. Pay 0.25 EUDemo (x402 PLT)</button>
+              <button class="danger" onclick="post('/api/withdraw')">6. Instant Human Withdraw</button>
+              <button onclick="post('/api/reset')">Reset</button>
+            </div>
+            <div id="statusBanner" class="sub"></div>
+          </div>
+
+          <div class="card">
+            <h2>Live Event &amp; Revocation Outbox Log</h2>
+            <div id="eventLog"></div>
+          </div>
+        </div>
+
+        <div>
+          <div class="card">
+            <h2>Live ePD Art. 5(3) Disclosure Manifest</h2>
+            <div class="sub">
+              Endpoint: <a href="/.well-known/aesirx-disclosure-manifest.json" style="color: var(--cyan)">/.well-known/aesirx-disclosure-manifest.json</a>
+            </div>
+            <pre id="manifestBox"></pre>
+          </div>
+
+          <div class="card">
+            <h2>Bilateral Ed25519 Receipt &amp; Active Coarse Interests</h2>
+            <pre id="receiptBox"></pre>
+          </div>
+
+          <div class="card">
+            <h2>EUDI Derived Passkey &amp; x402 PLT Memo-Hash Receipt</h2>
+            <pre id="identityPayBox"></pre>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      async function post(path, body = {}, extraHeaders = {}) {
+        const res = await fetch(path, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...extraHeaders },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        if (res.ok) render(data);
+        else document.getElementById('statusBanner').textContent = 'Error: ' + (data.error || res.status);
+      }
+
+      function runNegotiate(defaultAction) {
+        const regime = document.getElementById('regime').value;
+        const gpc = document.getElementById('gpcToggle').checked;
+        post(
+          '/api/negotiate',
+          { regime, defaultAction, gpc, doNotSellOrShare: gpc },
+          gpc ? { 'Sec-GPC': '1' } : {}
+        );
+      }
+
+      function render(s) {
+        const gate = document.getElementById('gatePill');
+        const allowed = s.trackingGate.firstPartyAnalyticsAllowed || s.trackingGate.personalizationAllowed;
+        gate.textContent = allowed
+          ? 'Tracking Gate: ALLOWED (ePD 5(3) + Hash Verified)'
+          : 'Tracking Gate: BLOCKED (Fail-Closed)';
+        gate.className = 'pill ' + (allowed ? 'ok' : 'blocked');
+
+        const gpcPill = document.getElementById('gpcPill');
+        const gpcOn = document.getElementById('gpcToggle').checked;
+        gpcPill.textContent = gpcOn ? 'Sec-GPC: 1 Active' : 'Sec-GPC: Off';
+        gpcPill.className = 'pill ' + (gpcOn ? 'ok' : 'warn');
+
+        document.getElementById('vendorBtn').textContent = s.undeclaredVendorInjected
+          ? '4. Remove Injected Ad Vendor'
+          : '4. Inject Undeclared Ad Vendor';
+
+        document.getElementById('statusBanner').textContent = s.lastEvaluation
+          ? `Last outcome: ${s.lastEvaluation.outcome} | Requires human approval: ${s.lastEvaluation.requiresHumanApproval} | Active coarse interests: ${JSON.stringify(s.trackingGate.activeCoarseInterests)}`
+          : 'Ready — click any scenario step above.';
+
+        document.getElementById('manifestBox').textContent = JSON.stringify(
+          {
+            policyVersion: s.manifest.policyVersion,
+            disclosureHash: s.manifest.disclosureHash,
+            supportedIeee7012Terms: s.manifest.supportedIeee7012Terms,
+            websiteIdSlot: s.manifest.websiteIdSlot,
+            purposes: s.manifest.purposes.map((p) => ({
+              id: p.id,
+              retentionDays: p.retentionDays,
+              namedRecipients: p.namedRecipients,
+            })),
+          },
+          null,
+          2
+        );
+
+        document.getElementById('receiptBox').textContent = JSON.stringify(
+          {
+            receiptSignatureVerified: s.receiptVerified,
+            activeCoarseInterests: s.trackingGate.activeCoarseInterests,
+            lastEvaluation: s.lastEvaluation,
+            receiptPayload: s.activeReceipt ? s.activeReceipt.payload : null,
+            revocationSignalsDispatched: s.revocations.length,
+          },
+          null,
+          2
+        );
+
+        document.getElementById('identityPayBox').textContent = JSON.stringify(
+          {
+            derivedPasskey: s.passkeyAttestation,
+            x402Payment: s.lastPayment
+              ? {
+                  asset: s.lastPayment.receipt.asset,
+                  amount: s.lastPayment.receipt.amount,
+                  memoHash: s.lastPayment.memoHash,
+                  totalsByAsset: s.lastPayment.statement.totalsByAsset,
+                }
+              : null,
+          },
+          null,
+          2
+        );
+
+        document.getElementById('eventLog').innerHTML = s.eventLog
+          .map((e) => `<div class="log-item"><code>${e.event}</code> — ${e.detail}</div>`)
+          .join('');
+      }
+
+      fetch('/api/state').then((r) => r.json()).then(render);
+    </script>
+  </body>
+</html>
