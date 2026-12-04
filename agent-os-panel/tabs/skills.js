@@ -24,10 +24,14 @@ let studioFilter = 'all'; // 'all' | 'active' | 'draft' | 'bundled' | 'retired'
 let studioSearch = '';
 let studioAgentFilter = '';
 let selectedSlug = '';
-let rightMode = 'view'; // 'view' | 'create' | 'import'
+let rightMode = 'view'; // 'view' | 'create' | 'import' | 'simulate'
 let refinePreview = null;
 let diffPreview = null;
 let importPreview = null;
+let simResult = null;
+let simAgent = '';
+let simRoom = 'general';
+let simTaskText = '';
 let onStudioChanged = null;
 
 function skillsEndpoint() {
@@ -92,9 +96,10 @@ function renderListPane() {
   };
   return `
     <div class="skill-studio-sidebar">
-      <div style="display:flex;gap:6px;margin-bottom:8px;">
-        <button type="button" class="btn btn-primary btn-sm" data-studio-action="new-skill">+ New Skill</button>
+      <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary btn-sm" data-studio-action="new-skill">+ New</button>
         <button type="button" class="btn btn-secondary btn-sm" data-studio-action="open-import">Import</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-studio-action="open-simulate">Test Recall</button>
       </div>
       <input type="search" id="skill-studio-search" class="form-input" placeholder="Search skills, keywords, roles..." value="${escapeHtml(studioSearch)}" style="margin-bottom:8px;" />
       ${studioAgentFilter ? `
@@ -376,11 +381,60 @@ function renderDetailPane(skill) {
   `;
 }
 
+function renderSimulatePane() {
+  const roles = (state.agents || []).map(a => a.slug);
+  const currentRole = simAgent || studioAgentFilter || roles[0] || 'backend';
+  return `
+    <div class="skill-studio-main">
+      <h3 style="margin:0 0 8px 0;">Test Skill Recall (Dry-Run Simulator)</h3>
+      <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px 0;">Test which active skills fire for a given agent, room, and task description — with relevance scores, match reasons, and token budget usage (zero LLM cost).</p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px;">
+        <label class="form-label">Agent Role
+          <select id="skill-sim-agent" class="form-input">
+            ${roles.map(r => `<option value="${escapeHtml(r)}" ${r === currentRole ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="form-label">Room
+          <select id="skill-sim-room" class="form-input">
+            ${studioRooms.map(r => `<option value="${escapeHtml(r.room_id)}" ${r.room_id === simRoom ? 'selected' : ''}>#${escapeHtml(r.name || r.room_id)}</option>`).join('')}
+          </select>
+        </label>
+      </div>
+      <label class="form-label">Sample Task Description
+        <textarea id="skill-sim-task" class="form-input" rows="4" placeholder="e.g. Add a Postgres migration and verify Stripe webhook signatures...">${escapeHtml(simTaskText)}</textarea>
+      </label>
+      <div style="display:flex;gap:8px;align-items:center;margin:8px 0 12px;">
+        <button type="button" class="btn btn-primary btn-sm" data-studio-action="run-simulate">Simulate Recall</button>
+        <span style="font-size:11px;color:var(--text-muted);" id="skill-studio-status" role="status"></span>
+      </div>
+      ${simResult ? `
+        <div class="skill-subcard">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <strong style="font-size:12px;">Matched Skills (${simResult.selected.length})</strong>
+            <span style="font-size:11px;color:var(--text-muted);">Budget used: ${simResult.totalChars} chars${simResult.skippedCount ? ` · ${simResult.skippedCount} skipped by cap` : ''}</span>
+          </div>
+          ${simResult.selected.length ? simResult.selected.map(m => `
+            <div style="padding:8px;border:1px solid var(--border);border-radius:6px;margin-bottom:6px;background:var(--bg-base);">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <strong>${escapeHtml(m.title)} <span style="font-size:11px;color:var(--text-muted);">(${escapeHtml(m.slug)}@v${m.version})</span></strong>
+                <span class="badge badge-info">score ${m.score} · ~${m.estimatedTokens} tok</span>
+              </div>
+              <div style="font-size:11px;color:var(--color-cyan);margin-top:3px;">Reasons: ${escapeHtml((m.reasons || []).join(' · '))}</div>
+            </div>
+          `).join('') : '<div style="font-size:12px;color:var(--text-muted);">No active custom skills matched this agent/room/task.</div>'}
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
 function renderStudio() {
   const current = studioSkills.find(s => s.slug === selectedSlug) || null;
   const rightHtml = rightMode === 'create'
     ? renderCreatePane()
-    : (rightMode === 'import' ? renderImportPane() : renderDetailPane(current));
+    : (rightMode === 'import'
+      ? renderImportPane()
+      : (rightMode === 'simulate' ? renderSimulatePane() : renderDetailPane(current)));
 
   showModal(`
     <div class="skill-studio-header">
@@ -490,10 +544,28 @@ function wireStudioEvents() {
     if (action === 'clear-agent-filter') { studioAgentFilter = ''; renderStudio(); return; }
     if (action === 'new-skill') { rightMode = 'create'; refinePreview = null; diffPreview = null; renderStudio(); return; }
     if (action === 'open-import') { rightMode = 'import'; importPreview = null; renderStudio(); return; }
+    if (action === 'open-simulate') { rightMode = 'simulate'; simResult = null; renderStudio(); return; }
     if (action === 'cancel-mode') { rightMode = 'view'; renderStudio(); return; }
 
     const current = studioSkills.find(s => s.slug === selectedSlug);
     const ep = skillsEndpoint();
+
+    if (action === 'run-simulate') {
+      simAgent = document.getElementById('skill-sim-agent')?.value || '';
+      simRoom = document.getElementById('skill-sim-room')?.value || 'general';
+      simTaskText = document.getElementById('skill-sim-task')?.value || '';
+      setStatus('Simulating recall…');
+      const res = await postJson(ep, {
+        action: 'simulate-recall',
+        agentRole: simAgent,
+        roomId: simRoom,
+        taskText: simTaskText,
+      });
+      if (res?.error) { setStatus(res.error, true); return; }
+      simResult = res;
+      renderStudio();
+      return;
+    }
 
     if (action === 'submit-create') {
       setStatus('Saving skill draft…');

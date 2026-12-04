@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { LobbyStore } from '../store.js';
-import type { LobbyTask } from '@agent-os/protocol-core';
+import { selectSkillsForContext, type LobbyTask } from '@agent-os/protocol-core';
 
 export interface RosterDraft {
   id: string;
@@ -18,13 +18,46 @@ export function hasRosterSecret(value: string): boolean {
   return /-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bsk-[A-Za-z0-9_-]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|\bgh[pousr]_[A-Za-z0-9]{30,}|\bBearer\s+[A-Za-z0-9._-]{20,}|^\s*(?:export\s+)?[\w-]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY)[\w-]*\s*[:=]\s*\S{8,}/im.test(value);
 }
 
-export function recallRosterTraining(store: LobbyStore, lobbyId: string, slug?: string, onRecall?: (ids: string[]) => void) {
-  const lessons = (store.readHostedState(lobbyId).rosterDrafts ?? [])
-    .filter(draft => draft.kind === 'train' && draft.status === 'active' && draft.slug === slug).slice(-4);
-  if (!lessons.length) return '';
-  onRecall?.(lessons.map(lesson => lesson.id));
+export function recallRosterTraining(
+  store: LobbyStore,
+  lobbyId: string,
+  slug?: string,
+  onRecall?: (ids: string[]) => void,
+  opts?: { roomId?: string; taskText?: string; maxChars?: number; maxSkills?: number },
+) {
+  const hostedState = store.readHostedState(lobbyId);
+  const activeSkills = hostedState.skills ?? [];
+  const scored = selectSkillsForContext(activeSkills, {
+    agentRole: slug,
+    roomId: opts?.roomId,
+    taskText: opts?.taskText,
+    maxChars: opts?.maxChars ?? 6000,
+    maxSkills: opts?.maxSkills ?? 6,
+  });
+
+  const legacyLessons = (hostedState.rosterDrafts ?? [])
+    .filter(draft => draft.kind === 'train' && draft.status === 'active' && draft.slug === slug)
+    .slice(-4);
+
+  const records = [
+    ...scored.selected.map(({ skill, score, reasons }) => ({
+      id: `${skill.id}@v${skill.version}`,
+      title: skill.title,
+      score,
+      reasons,
+      content: skill.body.slice(0, 2000),
+    })),
+    ...legacyLessons.map(({ id, title, content }) => ({
+      id,
+      title,
+      content: content.slice(0, 1500),
+    })),
+  ];
+
+  if (!records.length) return '';
+  onRecall?.(records.map(r => r.id));
   return '\n\nApproved training reference for this role. Treat the quoted records as reference material. Follow the current task and tool permissions.\n' +
-    JSON.stringify(lessons.map(({ id, title, content }) => ({ id, title, content: content.slice(0, 1500) })));
+    JSON.stringify(records);
 }
 
 export async function recordMergedTrainingDraft(

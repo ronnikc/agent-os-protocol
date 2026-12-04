@@ -28,7 +28,7 @@ import { issueSessionToken } from '../../packages/lobby-server/src/auth/identity
 import { createRegistryRosterVerifier } from '../../packages/lobby-server/src/hosted/registry-roster-verifier.js';
 import { resolveProviderKey, setProviderKey } from '../../packages/lobby-server/src/providers/key-custody.js';
 import { WebSocket } from 'ws';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Marketplace } from '../../packages/lobby-server/src/marketplace.js';
@@ -1649,7 +1649,77 @@ async function main(): Promise<void> {
 
       const toolsRes = await secMcp.handleRequest({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
       const toolNames = ((toolsRes?.result as any)?.tools ?? []).map((t: any) => t.name);
-      assert.ok(toolNames.includes('lobby_send_message') && toolNames.includes('lobby_create_task') && toolNames.includes('memory_recall'));
+      assert.ok(
+        toolNames.includes('lobby_send_message')
+        && toolNames.includes('lobby_create_task')
+        && toolNames.includes('memory_recall')
+        && toolNames.includes('skill_list')
+        && toolNames.includes('skill_read')
+        && toolNames.includes('skill_propose_refinement'),
+      );
+
+      // Skill MCP tools: list, read (with reference & traversal rejection), and review-gated refinement proposal
+      const skillWs = await mkdtemp(join(tmpdir(), 'lobby-mcp-skills-'));
+      try {
+        const skillDir = join(skillWs, 'agent-os', 'training', 'skills', 'audit-headers');
+        await mkdir(join(skillDir, 'references'), { recursive: true });
+        await writeFile(join(skillDir, 'SKILL.md'), 'Title: Audit Headers\nKeywords: csp, headers\nAgents: security\nWhen to use: Reviewing HTTP responses\n\n## Workflow\n1. Check CSP.\n');
+        await writeFile(join(skillDir, 'references', 'csp-checklist.md'), '# CSP Checklist\n- default-src self\n');
+        await writeFile(join(skillDir, 'metadata.json'), JSON.stringify({
+          id: 'sk-mcp-1', slug: 'audit-headers', title: 'Audit Headers', status: 'active',
+          origin: 'created', version: 1, keywords: ['csp', 'headers'], agents: ['security'], rooms: [],
+          whenToUse: 'Reviewing HTTP responses', pinned: false,
+          revisions: [{ version: 1, at: new Date().toISOString(), actor: 'owner', sha256: 'abc' }],
+          createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+        }));
+        const skMcp = new LobbyMcpServer({ lobbyId: mLobby, agentId: 'sec-agent', agentRole: 'security', workspace: skillWs, backend });
+        const listedSk = await skMcp.handleRequest({
+          jsonrpc: '2.0', id: 20, method: 'tools/call',
+          params: { name: 'skill_list', arguments: { query: 'csp headers' } },
+        });
+        const listedPayload = JSON.parse((listedSk?.result as any).content[0].text);
+        assert.equal(listedPayload.skills[0]?.slug, 'audit-headers');
+
+        const readSk = await skMcp.handleRequest({
+          jsonrpc: '2.0', id: 21, method: 'tools/call',
+          params: { name: 'skill_read', arguments: { slug: 'audit-headers' } },
+        });
+        const readPayload = JSON.parse((readSk?.result as any).content[0].text);
+        assert.match(readPayload.body, /Check CSP/);
+        assert.deepEqual(readPayload.references, ['csp-checklist.md']);
+
+        const readRef = await skMcp.handleRequest({
+          jsonrpc: '2.0', id: 211, method: 'tools/call',
+          params: { name: 'skill_read', arguments: { slug: 'audit-headers', reference_name: 'csp-checklist.md' } },
+        });
+        const readRefPayload = JSON.parse((readRef?.result as any).content[0].text);
+        assert.match(readRefPayload.content ?? '', /default-src self/);
+
+        const badRef = await skMcp.handleRequest({
+          jsonrpc: '2.0', id: 22, method: 'tools/call',
+          params: { name: 'skill_read', arguments: { slug: 'audit-headers', reference_name: '../metadata.json' } },
+        });
+        assert.equal((badRef?.result as any)?.isError, true);
+
+        const secretProp = await skMcp.handleRequest({
+          jsonrpc: '2.0', id: 23, method: 'tools/call',
+          params: { name: 'skill_propose_refinement', arguments: { slug: 'audit-headers', reason: 'bad', proposed_content: 'ghp_1234567890abcdef1234567890abcdef1234' } },
+        });
+        assert.equal((secretProp?.result as any)?.isError, true);
+
+        const okProp = await skMcp.handleRequest({
+          jsonrpc: '2.0', id: 24, method: 'tools/call',
+          params: { name: 'skill_propose_refinement', arguments: { slug: 'audit-headers', reason: 'Add HSTS check', proposed_content: 'Title: Audit Headers\nKeywords: csp, headers, hsts\nWhen to use: Reviewing HTTP responses\n\n## Workflow\n1. Check CSP.\n2. Check HSTS.\n\n## Quality Gate\n- Headers verified.' } },
+        });
+        const okPropPayload = JSON.parse((okProp?.result as any).content[0].text);
+        assert.equal(okPropPayload.ok, true);
+        assert.equal(okPropPayload.status, 'pending_review');
+        const persistedMeta = JSON.parse(await readFile(join(skillDir, 'metadata.json'), 'utf8'));
+        assert.equal(persistedMeta.version, 1, 'MCP refinement must never auto-activate');
+        assert.equal(persistedMeta.pendingRefinement?.reason, 'Add HSTS check');
+      } finally {
+        await rm(skillWs, { recursive: true, force: true });
+      }
 
       // ACL enforcement: frontend denied sec-only, security allowed
       const deniedJoin = await feMcp.handleRequest({

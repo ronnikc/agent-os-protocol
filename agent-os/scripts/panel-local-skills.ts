@@ -24,6 +24,7 @@ import {
   parseSkillMarkdown,
   prepareSkillBundleImport,
   renderSkillMarkdown,
+  selectSkillsForContext,
   sha256Hex,
   slugifySkillName,
   validateSkillRecord,
@@ -394,6 +395,31 @@ export async function handleLocalSkills(req: IncomingMessage, res: ServerRespons
       };
       await writeLocalCustomSkill(workspace, record);
       return json(201, { skill: withLint(record) });
+    }
+
+    if (action === 'simulate-recall') {
+      const allSkills = await listLocalSkills(workspace, { includeBundled: body.includeBundled === true });
+      const sim = selectSkillsForContext(allSkills, {
+        agentRole: typeof body.agentRole === 'string' ? body.agentRole : undefined,
+        roomId: typeof body.roomId === 'string' ? body.roomId : undefined,
+        taskText: typeof body.taskText === 'string' ? body.taskText : undefined,
+        maxChars: body.maxChars !== undefined ? Number(body.maxChars) : undefined,
+        maxSkills: body.maxSkills !== undefined ? Number(body.maxSkills) : undefined,
+      });
+      return json(200, {
+        selected: sim.selected.map(m => ({
+          id: m.skill.id,
+          slug: m.skill.slug,
+          title: m.skill.title,
+          version: m.skill.version,
+          score: m.score,
+          reasons: m.reasons,
+          pinned: Boolean(m.skill.pinned),
+          estimatedTokens: Math.ceil(m.skill.body.length / 4),
+        })),
+        totalChars: sim.totalChars,
+        skippedCount: sim.skippedCount,
+      });
     }
 
     if (action === 'import-preview') {
