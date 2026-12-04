@@ -327,6 +327,106 @@ body {
   background: rgba(0, 229, 212, 0.08);
 }
 
+/* ── Skill Studio ── */
+.skill-studio-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.skill-studio-layout {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  gap: 14px;
+  min-height: 460px;
+  max-height: 72vh;
+}
+.skill-studio-sidebar {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  padding-right: 12px;
+  overflow: hidden;
+}
+.skill-filter-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.skill-studio-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.skill-list-item {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.skill-list-item:hover {
+  border-color: var(--color-blue);
+}
+.skill-list-item.active {
+  border-color: var(--color-cyan);
+  background: rgba(0, 229, 212, 0.08);
+}
+.skill-studio-main {
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.skill-subcard {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.skill-lint-box {
+  background: rgba(5, 11, 24, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.skill-lint-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.skill-lint-list li.lint-error { color: var(--color-red); }
+.skill-lint-list li.lint-warning { color: var(--color-yellow); }
+.skill-lint-list li.lint-info { color: var(--color-text-muted); }
+.skill-chip-pickers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.skill-diff-pre {
+  background: var(--bg-base);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.skill-diff-pre .diff-add { color: var(--color-green); display: block; }
+.skill-diff-pre .diff-del { color: var(--color-red); display: block; }
+.skill-diff-pre .diff-ctx { color: var(--color-text-muted); display: block; }
+
 /* ── Tab Content ── */
 .tab-content {
   flex: 1;
