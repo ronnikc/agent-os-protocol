@@ -223,6 +223,30 @@ async function main(): Promise<void> {
     assert.ok(css.includes('backdrop-filter'), 'website styles.css does not implement glassmorphism blur');
   });
 
+  await check('panel implements progressive disclosure, Day-1 quickstart, room switcher, and local custom agents', () => {
+    const html = read('agent-os-panel/index.html');
+    const css = read('agent-os-panel/styles.css');
+    const appJs = read('agent-os-panel/app.js');
+    const agentsJs = read('agent-os-panel/tabs/agents.js');
+    const lobbyJs = read('agent-os-panel/tabs/lobby.js');
+    const messagesJs = read('agent-os-panel/tabs/messages.js');
+    const draftsJs = read('agent-os-panel/tabs/roster-drafts.js');
+    const presets = JSON.parse(read('agent-os-panel/presets.json'));
+
+    assert.ok(html.includes('id="tab-more-toggle"'), 'index.html missing progressive disclosure toggle');
+    assert.ok(html.includes('class="tab-advanced"'), 'index.html missing tab-advanced class on secondary tabs');
+    assert.ok(!html.includes('simulated runner'), 'index.html still has stale simulated runner copy');
+    assert.ok(html.includes('id="onboarding-quickstart"'), 'index.html missing onboarding quickstart card');
+    assert.ok(html.includes('id="roster-filter-bar"'), 'index.html missing roster filter bar');
+    assert.ok(css.includes('.tab-bar.show-advanced-tabs'), 'styles.css missing show-advanced-tabs rule');
+    assert.ok(appJs.includes('setAdvancedTabsVisible'), 'app.js missing progressive disclosure wiring');
+    assert.ok(agentsJs.includes('STARTER_TEAMS') && agentsJs.includes('loadOnboardingReadiness'), 'agents.js missing quickstart/starter teams');
+    assert.ok(presets['starter-solo'] && presets['starter-squad'], 'presets.json missing Day-1 starter presets');
+    assert.ok(lobbyJs.includes('Local Developer') && lobbyJs.includes('lobby-rooms-list'), 'lobby.js missing local auto-join or rooms list');
+    assert.ok(messagesJs.includes('msg-room-select') && messagesJs.includes('room_id'), 'messages.js missing room switcher');
+    assert.ok(!draftsJs.includes('[data-draft-kind="create"], [data-draft-kind="import"]'), 'roster-drafts.js still hides local create/import buttons');
+  });
+
   console.log(`\n${passed} passed, ${failures.length} failed`);
   if (failures.length > 0) {
     console.error(`FAILED: ${failures.join(', ')}`);

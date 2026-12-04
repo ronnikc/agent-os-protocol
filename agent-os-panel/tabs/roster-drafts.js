@@ -9,9 +9,6 @@ export function initRosterDrafts(refresh) {
   const hosted = Boolean(window.AGENT_OS_HOSTED);
   const endpoint = hosted ? '/api/lobby/remote/roster-drafts' : '/api/local-training';
   const submit = (root, button, payload, success) => act(endpoint, root, button, payload, success);
-  if (!hosted) {
-    for (const button of toolbar.querySelectorAll('[data-draft-kind="create"], [data-draft-kind="import"]')) button.hidden = true;
-  }
   toolbar.hidden = false;
   toolbar.addEventListener('click', event => {
     const kind = event.target.closest('[data-draft-kind]')?.dataset.draftKind;
@@ -25,14 +22,20 @@ export function initRosterDrafts(refresh) {
   });
 
   function edit(kind) {
+    const localImportField = !hosted && kind === 'import'
+      ? '<label class="form-label">Import local Markdown file (.md)<input class="form-input" name="localFile" type="file" accept=".md,.txt"></label>'
+      : '';
+    const hostedImportField = hosted && kind === 'import'
+      ? '<label class="form-label">GitHub Markdown file at a full commit SHA<input class="form-input" name="source" type="url" required maxlength="500"></label><button type="button" class="btn btn-secondary" data-preview>Load file</button>'
+      : '';
     showModal(`<h2>${labels[kind]}</h2><form id="roster-draft-form">
-      ${kind === 'import' ? '<label class="form-label">GitHub Markdown file at a full commit SHA<input class="form-input" name="source" type="url" required maxlength="500"></label><button type="button" class="btn btn-secondary" data-preview>Load file</button>' : ''}
+      ${hostedImportField}${localImportField}
       ${kind === 'train' ? `<label class="form-label">Agent<select class="form-input" name="slug" required>
         ${(state.agents ?? []).map(agent => `<option value="${escapeHtml(agent.slug)}">${escapeHtml(agent.name)}</option>`).join('')}</select></label>`
       : '<label class="form-label">Agent slug<input class="form-input" name="slug" required pattern="[a-z][a-z0-9\\-]{1,63}"></label>'}
       <label class="form-label">${kind === 'train' ? 'Lesson title' : 'Agent name'}<input class="form-input" name="title" required maxlength="120"></label>
       <label class="form-label">${kind === 'train' ? 'Training guidance' : 'Agent instructions'}<textarea class="form-input" name="content" required maxlength="16000" rows="10"></textarea></label>
-      ${kind !== 'train' ? '<label class="form-label">Hosted tool access<select name="tools" class="form-input"><option value="read-only">Read only</option><option value="standard">Standard hosted tools</option></select></label>' : ''}
+      ${kind !== 'train' ? `<label class="form-label">${hosted ? 'Hosted tool access' : 'Tool access scope'}<select name="tools" class="form-input"><option value="read-only">Read only</option><option value="standard">Standard tools</option></select></label>` : ''}
       <p role="status" data-status></p><button class="btn btn-primary" type="submit">Save draft</button>
       <button class="btn btn-secondary" type="button" data-close>Close</button></form>`, { wide: true, keyboardDialog: true });
     const form = document.querySelector('#roster-draft-form');
@@ -41,6 +44,21 @@ export function initRosterDrafts(refresh) {
     const save = form.querySelector('button[type="submit"]');
     const status = form.querySelector('[data-status]');
     let pinnedSource;
+    form.elements.localFile?.addEventListener('change', async () => {
+      const file = form.elements.localFile.files?.[0];
+      if (!file) return;
+      const text = await file.text();
+      form.elements.content.value = text.slice(0, 16000);
+      if (!form.elements.slug.value) {
+        form.elements.slug.value = file.name.replace(/\.[^.]+$/, '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+      }
+      if (!form.elements.title.value) {
+        const titleMatch = text.match(/^Title:\s*(.+)$/m) || text.match(/^#\s+(.+)$/m);
+        form.elements.title.value = titleMatch?.[1]?.trim().slice(0, 120) || file.name.replace(/\.[^.]+$/, '');
+      }
+      pinnedSource = `local:${file.name}`;
+      status.textContent = `Loaded ${file.name}. Review instructions before saving.`;
+    });
     form.elements.source?.addEventListener('input', () => { pinnedSource = undefined; });
     preview?.addEventListener('click', async () => {
       if (preview.disabled || save.disabled || !form.elements.source.reportValidity()) return;
@@ -69,7 +87,8 @@ export function initRosterDrafts(refresh) {
       event.preventDefault();
       if (save.disabled) return;
       const values = Object.fromEntries(new FormData(form));
-      if (kind === 'import' && pinnedSource !== values.source.trim()) {
+      delete values.localFile;
+      if (hosted && kind === 'import' && pinnedSource !== values.source.trim()) {
         form.querySelector('[data-status]').textContent = 'Load this GitHub file before saving the draft.';
         return;
       }

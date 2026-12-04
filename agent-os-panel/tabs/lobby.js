@@ -16,6 +16,8 @@ let createLobbyFormOpen = false;
 let lobbySettings = null;
 let lobbyMembers = [];
 let lobbyGithub = null;
+let lobbyRooms = [];
+let editingLocalProfile = false;
 
 /**
  * Roster identity badge (Phase 8). Renders the verification status an agent presented at join time
@@ -75,11 +77,18 @@ function renderJoinScreen() {
           </select>
         </div>
         <div style="display:flex;gap:10px;justify-content:flex-end;">
-          <button class="btn btn-secondary" style="padding:10px 20px;border-radius:8px;" onclick="window.history.back()">Cancel</button>
+          <button class="btn btn-secondary" id="lobby-join-cancel" style="padding:10px 20px;border-radius:8px;">Cancel</button>
           <button class="btn btn-primary" id="lobby-join-btn" style="padding:10px 24px;border-radius:8px;font-size:14px;">Join</button>
         </div>
       </div>
     </div>`;
+  document.getElementById('lobby-join-cancel')?.addEventListener('click', () => {
+    editingLocalProfile = false;
+    if (!currentUser && lobbyMode === 'local') {
+      currentUser = { name: 'Local Developer', role: 'developer', type: 'human', joinedAt: new Date().toISOString() };
+    }
+    renderLobby();
+  });
   document.getElementById('lobby-join-btn')?.addEventListener('click', async () => {
     const name = document.getElementById('lobby-join-name')?.value?.trim();
     const role = document.getElementById('lobby-join-role')?.value;
@@ -97,6 +106,7 @@ function renderJoinScreen() {
     lobbyState.humanUsers.push(currentUser);
     await postJson('/api/lobby/state', lobbyState);
     try { localStorage.setItem('agent-os-lobby-user', JSON.stringify(currentUser)); } catch {}
+    editingLocalProfile = false;
     renderLobby();
   });
 }
@@ -145,7 +155,7 @@ function restoreCreateLobbyForm(saved) {
 function renderLobby() {
   const el = document.getElementById('lobby-content');
   if (!el) return;
-  if (!currentUser) { renderJoinScreen(); return; }
+  if (!currentUser || editingLocalProfile) { renderJoinScreen(); return; }
   const savedForm = captureCreateLobbyForm();
 
   const isHuman = a => a.agent_role === 'observer' || a.agent_role === 'human' || a.is_human;
@@ -191,6 +201,7 @@ function renderLobby() {
       </div>
       <div style="display:flex;gap:6px;">
         ${lobbyMode !== 'swarm' ? `
+          <button class="btn btn-secondary btn-sm" data-action="edit-profile" title="Edit display name, role, or optional DID">Profile</button>
           <button class="btn btn-primary btn-sm" data-action="toggle-create-lobby" style="padding:4px 10px;">Create Lobby</button>
           <button class="btn btn-secondary btn-sm" data-action="leave-lobby">Leave Lobby</button>
         ` : ''}
@@ -233,6 +244,18 @@ function renderLobby() {
       </div>
     </div>
     <div style="padding:12px;">
+      <div style="margin-bottom:14px;background:var(--bg-surface);border:1px solid var(--border);border-radius:8px;padding:10px 12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <span style="font-size:11px;color:var(--text-muted);text-transform:uppercase;font-weight:600;">Rooms (${lobbyRooms.length || 1})</span>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="create-room">+ New Room</button>
+        </div>
+        <div class="room-chip-bar" id="lobby-rooms-list">
+          ${(lobbyRooms.length ? lobbyRooms : [{ room_id: 'general', name: 'general' }]).map(r => {
+            const acl = r.allowed_roles?.length ? ` · roles: ${r.allowed_roles.join(', ')}` : (r.allowed_agents?.length ? ` · ${r.allowed_agents.length} agent(s)` : '');
+            return `<span class="room-chip" title="${escapeHtml((r.description || r.name || r.room_id) + acl)}">#${escapeHtml(r.name || r.room_id)}${acl ? `<span style="font-size:10px;opacity:0.75;">${escapeHtml(acl)}</span>` : ''}</span>`;
+          }).join('')}
+        </div>
+      </div>
       ${online.map(a => {
         const isBoss = a.agent_id === lobbyState.bossAgentSlug;
         const isPanel = a.agent_role === 'panel' || (a.display_name || '').toLowerCase().startsWith('panel-');
@@ -761,6 +784,10 @@ async function refresh() {
     lobbyMembers = [];
     lobbyGithub = null;
   }
+  try {
+    const roomsRes = await fetchJson(lobbyMode === 'swarm' ? '/api/lobby/remote/rooms' : '/api/rooms');
+    if (Array.isArray(roomsRes?.rooms)) lobbyRooms = roomsRes.rooms;
+  } catch { /* keep cached rooms */ }
   lobbyInfo.connected = lobbyConnected;
   renderLobby();
 }
@@ -784,6 +811,15 @@ function init() {
         };
         localStorage.setItem('agent-os-lobby-user', JSON.stringify(currentUser));
       }
+    } else {
+      // Day-1 Local Mode auto-join: skip the manual DID gate so users land straight in the lobby.
+      currentUser = {
+        name: 'Local Developer',
+        role: 'developer',
+        type: 'human',
+        joinedAt: new Date().toISOString(),
+      };
+      try { localStorage.setItem('agent-os-lobby-user', JSON.stringify(currentUser)); } catch {}
     }
   } catch {}
 
@@ -796,6 +832,40 @@ function init() {
     if (btn.dataset.action === 'agent-id-card') {
       const agent = remoteAgents.find(a => a.agent_id === btn.dataset.agentId);
       if (agent) showAgentIdCard(agent);
+      return;
+    }
+    if (btn.dataset.action === 'edit-profile') {
+      editingLocalProfile = true;
+      renderLobby();
+      return;
+    }
+    if (btn.dataset.action === 'create-room') {
+      showModal(`
+        <h2>Create Room</h2>
+        <div class="form-group" style="margin:12px 0;">
+          <label style="display:block;font-size:11px;color:var(--text-muted);margin-bottom:4px;">Room Name</label>
+          <input type="text" id="modal-room-name" placeholder="e.g. backend-ops" style="width:100%;padding:8px 12px;background:var(--bg-elevated);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;font-size:13px;" />
+        </div>
+        <div class="form-group" style="margin-bottom:12px;">
+          <label style="display:block;font-size:11px;color:var(--text-muted);margin-bottom:4px;">Allowed Roles (optional, comma-separated slugs)</label>
+          <input type="text" id="modal-room-roles" placeholder="Leave blank for open room, or e.g. backend, security" style="width:100%;padding:8px 12px;background:var(--bg-elevated);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;font-size:13px;" />
+        </div>
+        <div class="form-actions" style="margin:0;display:flex;gap:8px;justify-content:flex-end;">
+          <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button class="btn btn-primary" id="modal-room-submit">Create Room</button>
+        </div>
+      `, { keyboardDialog: true });
+      document.getElementById('modal-room-submit')?.addEventListener('click', async () => {
+        const name = document.getElementById('modal-room-name')?.value?.trim();
+        const rolesRaw = document.getElementById('modal-room-roles')?.value?.trim() || '';
+        if (!name) return;
+        const allowed_roles = rolesRaw ? rolesRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined;
+        const endpoint = lobbyMode === 'swarm' ? '/api/lobby/remote/rooms' : '/api/rooms';
+        const res = await postJson(endpoint, { name, ...(allowed_roles?.length ? { allowed_roles } : {}) });
+        closeModal();
+        if (res?.error) showAlert('Could Not Create Room', res.error);
+        else refresh();
+      });
       return;
     }
     if (btn.dataset.action === 'toggle-create-lobby') {

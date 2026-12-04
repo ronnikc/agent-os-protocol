@@ -67,6 +67,8 @@ export async function fetchJson(url, opts) {
     }
     if (url.startsWith('/api/messages')) {
       url = `/api/lobby/remote/messages${url.slice('/api/messages'.length)}`;
+    } else if (url.startsWith('/api/rooms')) {
+      url = `/api/lobby/remote/rooms${url.slice('/api/rooms'.length)}`;
     } else if (url.startsWith('/api/tasks')) {
       url = `/api/lobby/remote/tasks${url.slice('/api/tasks'.length)}`;
     } else if (url.startsWith('/api/gantt/phases')) {
@@ -227,6 +229,8 @@ export async function fetchJson(url, opts) {
           } catch {
             lobbyPath = `/api/v1/agent-lobby/lobbies/${s.lobbyId}/hosted-agents`;
           }
+        } else if (cleanPath === 'rooms' || cleanPath.startsWith('rooms/')) {
+          lobbyPath = `/api/v1/agent-lobby/lobbies/${encodeURIComponent(s.lobbyId)}/${cleanPath}${query}`;
         } else if (cleanPath === 'messages') {
           lobbyPath = `/api/v1/agent-lobby/lobbies/${s.lobbyId}/messages${query}`;
         } else if (cleanPath === 'tasks') {
@@ -564,9 +568,28 @@ export function registerTab(id, mod) {
   tabModules[id] = mod;
 }
 
-function switchTab(id) {
+const ADVANCED_TABS_STORAGE = 'agent-os-show-advanced-tabs';
+
+function setAdvancedTabsVisible(show) {
+  const tablist = document.querySelector('.tab-bar');
+  const toggle = document.getElementById('tab-more-toggle');
+  if (!tablist) return;
+  tablist.classList.toggle('show-advanced-tabs', show);
+  if (toggle) {
+    const count = tablist.querySelectorAll('button.tab-advanced').length;
+    toggle.setAttribute('aria-expanded', show ? 'true' : 'false');
+    toggle.textContent = show ? 'Less ▴' : `More (${count}) ▾`;
+  }
+  try { localStorage.setItem(ADVANCED_TABS_STORAGE, show ? 'true' : 'false'); } catch {}
+}
+
+export function switchTab(id) {
   state.activeTab = id;
-  document.querySelectorAll('.tab-bar button').forEach(btn => {
+  const targetBtn = document.querySelector(`.tab-bar button[data-tab="${id}"]`);
+  if (targetBtn?.classList.contains('tab-advanced')) {
+    setAdvancedTabsVisible(true);
+  }
+  document.querySelectorAll('.tab-bar button[data-tab]').forEach(btn => {
     const isActive = btn.dataset.tab === id;
     btn.classList.toggle('active', isActive);
     btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
@@ -834,9 +857,18 @@ export async function init() {
     if (guestConnect) guestConnect.onclick = (e) => { e.preventDefault(); exitGuestToSignIn(); };
   }
 
-  // Wire up tab buttons
+  // Wire up tab buttons + progressive-disclosure More toggle
   const tablist = document.querySelector('.tab-bar');
   const buttons = tablist ? tablist.querySelectorAll('button[data-tab]') : [];
+  const moreToggle = document.getElementById('tab-more-toggle');
+  if (tablist && moreToggle) {
+    let initialShow = false;
+    try { initialShow = localStorage.getItem(ADVANCED_TABS_STORAGE) === 'true'; } catch {}
+    setAdvancedTabsVisible(initialShow);
+    moreToggle.addEventListener('click', () => {
+      setAdvancedTabsVisible(!tablist.classList.contains('show-advanced-tabs'));
+    });
+  }
   if (tablist && buttons.length > 0) {
     tablist.setAttribute('role', 'tablist');
     buttons.forEach((btn, idx) => {
@@ -848,11 +880,12 @@ export async function init() {
 
     tablist.addEventListener('keydown', (e) => {
       const activeTab = document.activeElement;
-      if (!activeTab || activeTab.parentElement !== tablist) return;
+      if (!activeTab || activeTab.parentElement !== tablist || !activeTab.dataset?.tab) return;
 
-      const tabs = Array.from(buttons);
+      const tabs = Array.from(buttons).filter(btn => btn.offsetParent !== null);
       if (tabs.length === 0) return;
       const index = tabs.indexOf(activeTab);
+      if (index === -1) return;
       let nextIndex = index;
 
       if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {

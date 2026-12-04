@@ -85,22 +85,23 @@
 </div>
 
 <!-- Tab Bar -->
-<div class="tab-bar">
+<div class="tab-bar" id="main-tab-bar">
   <button data-tab="agents" class="active">Agents</button>
   <button data-tab="lobby">Lobby</button>
   <button data-tab="apps">Apps</button>
   <button data-tab="messages">Messages</button>
   <button data-tab="tasks">Tasks</button>
   <button data-tab="requests">Requests</button>
-  <button data-tab="sprint">Sprint</button>
-  <button data-tab="scheduled">Scheduled</button>
-  <button data-tab="files">Files</button>
-  <button data-tab="gantt">Gantt</button>
-  <button data-tab="kb">Knowledge Base</button>
-  <button data-tab="memory">Memory</button>
-  <button data-tab="loop">Loop</button>
-  <button data-tab="identity">Identity</button>
-  <button data-tab="uiassist">UI Assist</button>
+  <button data-tab="sprint" class="tab-advanced">Sprint</button>
+  <button data-tab="scheduled" class="tab-advanced">Scheduled</button>
+  <button data-tab="files" class="tab-advanced">Files</button>
+  <button data-tab="gantt" class="tab-advanced">Gantt</button>
+  <button data-tab="kb" class="tab-advanced">Knowledge Base</button>
+  <button data-tab="memory" class="tab-advanced">Memory</button>
+  <button data-tab="loop" class="tab-advanced">Loop</button>
+  <button data-tab="identity" class="tab-advanced">Identity</button>
+  <button data-tab="uiassist" class="tab-advanced">UI Assist</button>
+  <button type="button" id="tab-more-toggle" class="tab-more-toggle" aria-expanded="false" title="Show or hide operations &amp; advanced tabs">More (9) ▾</button>
 </div>
 
 <!-- Tab Panes -->
@@ -117,6 +118,9 @@
       <div class="stat-card stat-accent"><div class="stat-label">Success Rate</div><div class="stat-val" id="stat-success-val">—</div><div class="stat-desc">24h rolling</div></div>
     </div>
     
+    <!-- Day-1 Guided Quickstart (collapsible / dismissible) -->
+    <div class="onboarding-card" id="onboarding-quickstart"></div>
+
     <div class="toolbar">
       <label for="lobbyUrl">Lobby URL:</label>
       <input type="text" id="lobbyUrl" placeholder="https://your-lobby.example.com" style="flex:1" />
@@ -125,8 +129,10 @@
     <div class="toolbar">
       <button class="btn btn-primary" id="startSelected" disabled>Start Selected (0)</button>
       <button class="btn btn-danger" id="stopAll">Stop All</button>
-      <button class="btn btn-secondary" id="selectAll">Select All</button>
+      <button class="btn btn-secondary" id="selectAll">Select Visible</button>
       <button class="btn btn-secondary" id="deselectAll">Deselect All</button>
+      <span style="flex:1"></span>
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-show-quickstart" hidden>Quickstart</button>
     </div>
     <div id="agent-draft-actions" hidden><div class="toolbar">
       <button class="btn btn-secondary" data-draft-kind="create">Create Agent</button>
@@ -134,6 +140,14 @@
       <button class="btn btn-secondary" data-draft-kind="train">Train Agent</button>
       <button class="btn btn-secondary" data-draft-kind="list">Manage drafts</button>
     </div></div>
+    <div class="toolbar roster-filter-bar" id="roster-filter-bar">
+      <div class="roster-filter-pills" role="group" aria-label="Roster scope filter">
+        <button type="button" class="btn btn-sm btn-primary" id="filter-starter-btn" data-roster-filter="starter" aria-pressed="true">Starter &amp; Active</button>
+        <button type="button" class="btn btn-sm btn-secondary" id="filter-all-btn" data-roster-filter="all" aria-pressed="false">All Roles</button>
+      </div>
+      <input type="search" id="agent-search-input" placeholder="Filter roles by name, slug, or scope..." aria-label="Filter roles" style="flex:1;max-width:320px;" />
+      <span id="roster-count-label" style="font-size:11px;color:var(--text-muted);"></span>
+    </div>
     <div class="scroll-panel">
       <table class="data-table">
         <thead><tr><th style="width:30px"></th><th>Agent</th><th>Scope</th><th>Identity</th><th>Status</th><th>Activity</th><th>Runtime</th><th>Model</th><th>Action</th></tr></thead>
@@ -261,7 +275,7 @@
     <div class="toolbar">
       <span style="font-size:13px;font-weight:600;">Loop Mode</span>
       <span style="flex:1"></span>
-      <span style="font-size:11px;color:var(--text-muted)">Iterate to exit criteria · simulated runner (no live gate skills/lobby)</span>
+      <span style="font-size:11px;color:var(--text-muted)">Iterate to exit criteria · metered runner with human checkpoints</span>
     </div>
     <div id="loop-content" style="flex:1;overflow:auto;padding:12px;"></div>
   </div>
