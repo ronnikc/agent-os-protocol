@@ -17,8 +17,10 @@
 
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import type { AgentToLobbyMessage, LobbyToAgentMessage, LobbySession } from '@agent-os/protocol-core';
+import { MAX_LOBBY_MESSAGE_CHARS, redactSensitiveText, type AgentToLobbyMessage, type LobbyToAgentMessage, type LobbySession } from '@agent-os/protocol-core';
 import { InMemoryLobbyStore, LobbyCoordinator, startLobbyServer, RegistrySponsorClient, type Connection } from '@agent-os/lobby-server';
+import { connectOwnerIntegration } from '../../packages/lobby-server/src/integrations/ownerConnectedApp.js';
+import { relayLobbyMessageToChatApps } from '../../packages/lobby-server/src/integrations/chatRelay.js';
 import { LobbyClient } from '@agent-os/lobby-client';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
 import { createRegistryRosterVerifier } from '../../packages/lobby-server/src/hosted/registry-roster-verifier.js';
@@ -1453,6 +1455,83 @@ async function main(): Promise<void> {
       } finally {
         await testServer.close();
       }
+    });
+
+    await check('GUARDRAILS: redacts secrets/PII in messages and tasks, rejects oversized payloads, and audits chat relay failures', async () => {
+      // 1. Secret & PII redaction preserves DIDs/UUIDs/SHAs
+      const sample = 'Owner did:ccd:mainnet:abc123def456 leaked sk-ant-secretvalue1234567890123 and AKIAIOSFODNN7EXAMPLE and SSN 123-45-6789';
+      const redacted = redactSensitiveText(sample);
+      assert.equal(redacted.redacted, true);
+      assert.match(redacted.text, /did:ccd:mainnet:abc123def456/);
+      assert.ok(!redacted.text.includes('sk-ant-secretvalue'));
+      assert.ok(!redacted.text.includes('AKIAIOSFODNN7EXAMPLE'));
+      assert.ok(!redacted.text.includes('123-45-6789'));
+
+      // 2. Coordinator rejects oversized message and redacts secrets before storage/fan-out
+      const { store: gStore, coord: gCoord, lobbyId: gLobby } = await unitSetup('public');
+      const { conn: bossConn } = await register(gCoord, gLobby, 'boss', {}, true);
+      const tooBig = await gCoord.handle(bossConn, {
+        type: 'lobby-message',
+        to_agent_id: 'all',
+        message_type: 'chat',
+        content: 'x'.repeat(MAX_LOBBY_MESSAGE_CHARS + 1),
+      });
+      assert.equal(types(tooBig.out)[0], 'lobby-error');
+
+      const secretMsg = await gCoord.handle(bossConn, {
+        type: 'lobby-message',
+        to_agent_id: 'all',
+        message_type: 'chat',
+        content: 'Token: ghp_abcdefghijklmnopqrstuvwxyz1234567890',
+      });
+      const received = find(secretMsg.out, 'lobby-message-received');
+      assert.ok(received);
+      assert.ok(!received.message.content.includes('ghp_abcdefghijklmnopqrstuvwxyz'));
+      assert.match(received.message.content, /\[REDACTED:github_token\]/);
+
+      // 3. Task updates redact secrets in progress/result
+      const { conn: workerConn } = await register(gCoord, gLobby, 'worker');
+      const created = await gCoord.handle(bossConn, {
+        type: 'lobby-task-create',
+        assigned_to: workerConn.agentId!,
+        title: 'Run check',
+        description: 'Check env',
+      });
+      const taskId = find(created.out, 'lobby-task-assigned')!.task.task_id;
+      const updated = await gCoord.handle(workerConn, {
+        type: 'lobby-task-update',
+        task_id: taskId,
+        status: 'completed',
+        result: 'API_KEY=supersecretvalue999',
+      });
+      const taskUpdated = find(updated.out, 'lobby-task-updated')!.task;
+      assert.ok(!taskUpdated.result!.includes('supersecretvalue999'));
+      assert.match(taskUpdated.result!, /\[REDACTED:secret\]/);
+
+      // 4. Chat relay redacts outbound content and logs chat_relay_failed on provider failure
+      await connectOwnerIntegration({
+        lobbyId: gLobby,
+        identityRef: 'did:ccd:testnet:owner',
+        provider: 'slack',
+        secret: 'xoxb-fake-bot-token-for-test-only',
+        externalId: 'C0123TEST',
+      }, gStore);
+      const sentBodies: string[] = [];
+      const failingFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+        sentBodies.push(String(init?.body ?? ''));
+        return new Response(JSON.stringify({ ok: false, error: 'channel_not_found' }), { status: 200 });
+      }) as typeof fetch;
+      const delivered = await relayLobbyMessageToChatApps(
+        gStore,
+        gLobby,
+        { from_agent_id: 'system', content: 'Deploy key sk-ant-1234567890abcdefghijkl', message_type: 'chat' },
+        { fetchImpl: failingFetch },
+      );
+      assert.deepEqual(delivered, []);
+      assert.equal(sentBodies.length, 1);
+      assert.ok(!sentBodies[0].includes('sk-ant-1234567890'));
+      const evts = await gStore.listEvents(gLobby);
+      assert.ok(evts.some(e => e.type === 'chat_relay_failed' && e.detail?.provider === 'slack'));
     });
 
   } finally {

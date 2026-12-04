@@ -633,22 +633,32 @@ async function revokeId(slug) {
 
 async function updateOverviewStats() {
   const stats = await fetchJson('/api/overview-stats');
-  if (!stats) return;
-  
+  if (!stats || stats.error) return;
+
+  const fmt = (val, suffix = '') => (val == null ? '—' : `${val}${suffix}`);
+
   const onlineEl = document.getElementById('stat-online-val');
-  if (onlineEl) onlineEl.textContent = `${stats.agents.online} / ${stats.agents.total}`;
-  
+  if (onlineEl) {
+    onlineEl.textContent = stats.agents?.online != null && stats.agents?.total != null
+      ? `${stats.agents.online} / ${stats.agents.total}`
+      : '—';
+  }
+
   const tasksEl = document.getElementById('stat-tasks-val');
-  if (tasksEl) tasksEl.textContent = stats.tasks.in_progress;
-  
+  if (tasksEl) tasksEl.textContent = fmt(stats.tasks?.in_progress);
+
   const sprintEl = document.getElementById('stat-sprint-val');
-  if (sprintEl) sprintEl.textContent = stats.sprint.active ? `${stats.sprint.progress_percent}%` : 'Inactive';
-  
+  if (sprintEl) {
+    sprintEl.textContent = stats.sprint?.progress_percent == null
+      ? '—'
+      : (stats.sprint.active ? `${stats.sprint.progress_percent}%` : 'Inactive');
+  }
+
   const throughputEl = document.getElementById('stat-throughput-val');
-  if (throughputEl) throughputEl.textContent = `${stats.throughput.tasks_per_day}`;
-  
+  if (throughputEl) throughputEl.textContent = fmt(stats.throughput?.tasks_per_day);
+
   const successEl = document.getElementById('stat-success-val');
-  if (successEl) successEl.textContent = `${stats.success_rate.percent}%`;
+  if (successEl) successEl.textContent = fmt(stats.success_rate?.percent, '%');
 }
 
 async function refresh() {

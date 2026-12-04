@@ -129,9 +129,27 @@ export class ClaudeCliAdapter implements AgentRuntimeAdapter {
         capturedSessionId = message.session_id;
         yield { type: 'status', content: '', data: { session_id: capturedSessionId } };
       }
-      const m = message as { type?: string; message?: { content?: Array<Record<string, unknown>> } };
-      if (message.type === 'result' && message.is_error) {
-        yield { type: 'error', content: 'Claude did not complete the turn.' };
+      const m = message as {
+        type?: string;
+        is_error?: boolean;
+        total_cost_usd?: number;
+        usage?: { input_tokens?: number; output_tokens?: number };
+        message?: { content?: Array<Record<string, unknown>> };
+      };
+      if (m.type === 'result') {
+        if (m.is_error) {
+          yield { type: 'error', content: 'Claude did not complete the turn.' };
+        }
+        const inputTokens = typeof m.usage?.input_tokens === 'number' ? m.usage.input_tokens : undefined;
+        const outputTokens = typeof m.usage?.output_tokens === 'number' ? m.usage.output_tokens : undefined;
+        const costUSD = typeof m.total_cost_usd === 'number' ? m.total_cost_usd : undefined;
+        if (inputTokens !== undefined || outputTokens !== undefined || costUSD !== undefined) {
+          yield {
+            type: 'status',
+            content: 'turn complete',
+            data: { usage: { inputTokens, outputTokens, costUSD } },
+          };
+        }
       }
       if (m.type === 'assistant') {
         for (const block of m.message?.content ?? []) {
