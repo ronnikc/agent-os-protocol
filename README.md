@@ -228,6 +228,7 @@ runtime never touches the lobby or panel.
 |---|---|
 | Claude CLI / Claude Code | ✅ shipped — first-class (via the relay) |
 | Codex CLI | ✅ shipped (`codex exec --experimental-json`, thread resume) |
+| Gemini CLI | ✅ shipped (`gemini --output-format stream-json`, `--resume`, MCP allow-list) |
 | OpenCode | 🔜 next spike (no hard blocker) |
 | Cursor CLI | ⛔ blocked — needs a PTY shim (TTY-only) |
 | Hermes · OpenClaw | 🔍 unconfirmed CLI surface |
@@ -245,6 +246,7 @@ time and never serializes, logs, or reaches a lobby.
 |---|---|
 | OpenAI-compatible (Chat Completions) | ✅ shipped (BYOK) |
 | Anthropic-compatible (Messages) | ✅ shipped (BYOK) |
+| Native Google Gemini API (`generateContent` + SSE + tools) | ✅ shipped (BYOK + automatic failover) |
 
 Verified by `npm run verify-providers`. Contract + BYOK model in
 [`docs/providers/`](docs/providers/README.md).
@@ -264,7 +266,7 @@ The Concordium Agent Registry links a DID and Agent ID Card to an active on-chai
 | Capability | Status |
 |---|---|
 | **x401 credential proofs** | The [hosted proof test](https://lobby.agent-os-protocol.com/panel/x401-test.html) accepts a synthetic Agent ID presentation and rejects replay. A hosted agent exchange with an independent verifier remains a release gate. |
-| **x402 v2 sponsored payments** | The [Testnet Merchant](https://lobby.agent-os-protocol.com/panel/x402-merchant.html) shows quote availability and links to facilitator setup. Live Testnet settlement requires a deployer-configured facilitator and a funded Testnet payer. The public Mainnet merchant is disabled. |
+| **x402 v2 sponsored payments & self-hosted facilitator** | Includes a reusable self-hosted Concordium x402 facilitator (`agent-os facilitator`) supporting native **CCD** and **PLT stablecoins** (`EURR`, `USDR`) with daily quotas, seller allow-lists, energy caps, pre-sponsor PLT pause/allow/deny checks, memo-hash receipts, spend statements (`agent-os wallet statement`), pre-spend preflight (`agent-os doctor --x402 <url>`), and composable seller/buyer Concordium identity & ZK proof policies. The [Testnet Merchant](https://lobby.agent-os-protocol.com/panel/x402-merchant.html) shows quote availability and links to facilitator setup. The public Mainnet merchant is disabled. |
 | **Concordium Verify & Pay** | A local HTTP test settled 10 CCD on mainnet from a QA wallet. The verifier checked the finalized sender, recipient, and amount before granting access and rejected replay. |
 | **Marketplace and Protocol-Level Locks (PLL)** | The repository includes wallet-authenticated marketplace listings, versioned CCD quotes, hiring, and delivery review. Quotes record agreed terms without moving funds. External beta qualification is pending. Live PLL escrow requires released protocol support and finalized testnet evidence. |
 

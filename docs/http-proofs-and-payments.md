@@ -132,6 +132,55 @@ Check that the invited merchant returns HTTP 402 with exactly `1000000` microCCD
 
 Concordium also documents a transaction-hash flow. A local test resource returned HTTP 402 for 10 CCD. The QA wallet submitted the payment on mainnet and paid the network fee. The client retried with the transaction hash in `X-PAYMENT`. A local verifier checked finality, sender, recipient, and amount before granting access and rejected a replay. This evidence covers the transaction-hash flow. The sponsored v2 flow uses a different wire format and settlement path. [Concordium Verify & Pay guide](https://docs.concordium.com/en/mainnet/how-to/integrations/x402-integration.html)
 
+## Self-hosted x402 facilitator & PLT stablecoins
+
+Developers and deployers who fork or self-host Agent OS Protocol can run their own Concordium x402 facilitator for both native **CCD** and **Protocol-Level Tokens (PLTs)** such as `EURR` or `USDR` without relying on a third-party sponsor:
+
+```bash
+CCD_FACILITATOR_NETWORK=testnet \
+CCD_FACILITATOR_ADDRESS=<sponsor-base58> \
+CCD_FACILITATOR_ASSETS=CCD,EURR,USDR \
+CCD_FACILITATOR_DAILY_LIMIT=50 \
+CCD_FACILITATOR_SELLER_LIMIT=10 \
+CCD_FACILITATOR_SELLER_POLICY=report \
+node bin/agent-os.mjs facilitator --port 4739
+```
+
+Pipe the 32-byte hex sponsor signing key via stdin (or set `CCD_FACILITATOR_PRIVATE_KEY` in a private local environment) and optionally protect write routes with `CCD_FACILITATOR_TOKEN`. The facilitator verifies the sponsor key and balance on-chain before binding and exposes standard routes:
+
+- `GET /health` — live sponsor status, allowed assets, and UTC daily quota counters.
+- `GET /supported` — x402 v2 Concordium `exact` capabilities and pinned `feePayer`.
+- `GET /payto?payTo=<account>&asset=<tokenId>` — checks PLT pause, allow-list, and deny-list eligibility for a merchant address before going live.
+- `GET /payments` — recent sponsored settlements recorded by the instance.
+- `GET /statement?account=<account>` — spend statement aggregated across Concordium account aliases with per-asset totals and live Concordium payee identity annotations.
+- `POST /receipt` — verifies `{ receipt, payer, tx }` against finalized on-chain data and the receipt's SHA-256 memo hash (`hashPaymentReceipt`).
+- `POST /verify` and `POST /settle` — enforces asset/seller allow-lists, memo and PLT payload energy caps, pre-sponsor PLT pause/allow/deny checks, daily quotas, and optional counterparty identity / ZK proof policies before co-signing.
+
+Hosted merchants configured via `AGENT_OS_X402_TESTNET_MERCHANT_FILE` or `AGENT_OS_X402_TEST_MERCHANT_FILE` can set `"asset": "EURR"` (or any Concordium PLT ID) and `"amount": "<atomicUnits>"` alongside `"facilitatorUrl"` to accept sponsored PLT payments verified by `verifyFinalizedTransferSummary()`.
+
+### Counterparty identity & zero-knowledge proof policies
+
+Self-hosted facilitators and `@agent-os/concordium-commerce` integrators can attach `createCounterpartyPolicyHook()` to report or enforce:
+
+- **Seller trust (`CCD_FACILITATOR_SELLER_POLICY`):** `report` (attaches `extensions["concordium-identity"]` without blocking), `identity` (requires a non-expired Concordium account credential), `verified-agent` (requires an active Concordium Agent Registry binding), or `proof` (verifies a domain- and `payTo`-bound zero-knowledge proof served at `/.well-known/concordium-proof.json`).
+- **Buyer ZK proofs:** When a `402` quote includes `extra.buyerProof` (for example `["adult"]` or `["eu"]`), the facilitator verifies the attached `extensions["concordium-buyer-proof"]` against the payer account and requested predicates before sponsoring, rejecting missing or invalid proofs (`buyer_proof_required` / `buyer_proof_invalid`).
+
+### Pre-spend x402 preflight & spend statements
+
+Inspect any paid endpoint before an agent signs or spends funds:
+
+```bash
+node bin/agent-os.mjs doctor --x402 https://merchant.example/paid --facilitator https://facilitator.example --json
+```
+
+`inspectX402Endpoint()` checks `PROOF-REQUEST` (x401) and `402 PAYMENT-REQUIRED` (x402 v2) headers, validates quote bounds and `feePayer` alignment against `/supported`, checks PLT allow/deny/pause eligibility for `payTo`, surfaces `extra.buyerProof` requirements, and reports seller Concordium identity status.
+
+To audit what an agent account has paid across restarts (grouping Concordium aliases automatically):
+
+```bash
+node bin/agent-os.mjs wallet statement <concordium-account> --facilitator http://127.0.0.1:4739
+```
+
 ## Run the repository checks
 
 ```bash

@@ -37,11 +37,12 @@ agent-os-protocol/
     lobby-server/src/             # independent lobby (JSON + SQLite WAL store, coordinator + Task DAG, rooms/ACLs, hosted/{skills,task-dag,run-trace}.ts, routes/*, HTTP/WS, chatRelay & signed chatWebhook) — npm run lobby
     lobby-client/src/             # typed WS lobby client (discover, register, heartbeat)
     identity-concordium/src/      # read-only agent-identity verification + Agent Card authoring (no keys)
+    concordium-commerce/src/      # x401/x402 client, SpendingLedger, self-hosted facilitator (CCD & PLT), x402 preflight, spend statements, memo-hash receipts & counterparty proof hooks
     ui-assist-core/src/           # neutral UI Assist engine: event contract, transport seam, session, permission gate, integration
     ui-assist-embed/              # repo-local embeddable overlay <script> (embed.js) + demo page
     loop/src/                     # Loop Mode engine (LoopOrchestrator + presets) — npm run loop
     relay/src/                    # relay-server.ts, agent-host.ts (MultiplexedAgentHost), lobby-mcp-server.ts (11-tool JSON-RPC 2.0 MCP), worktree-manager.ts, eval-harness.ts, skill-refiner.ts, spawn-prompt-context.ts, local-task-runs.ts, local-training.ts
-  bin/agent-os.mjs                # standalone CLI entrypoint (init, doctor, panel, lobby, relay, eval)
+  bin/agent-os.mjs                # standalone CLI entrypoint (init, doctor [--x402], panel, lobby, relay, eval, facilitator, wallet)
   apps/lobby-web/                 # hosted swarm lobby (Vercel + Upstash) — planned increment
   apps/website/                   # Layer 2 cont. — public landing site (vanilla HTML/CSS)
   docs/                           # launch guides: getting-started, examples, security, lobby-hosting, training-agents (+ index)
@@ -82,9 +83,12 @@ npm run lobby -- --port 5000
 npm run loop -- --list
 npm run loop -- --preset continuous-quality [--unattended]
 
-# Standalone CLI & A/B Evals
+# Standalone CLI, Self-Hosted x402 Facilitator & A/B Evals
 node bin/agent-os.mjs doctor                      # check Node, Git, SQLite, Claude/Codex/Gemini CLI & BYOK env readiness
+node bin/agent-os.mjs doctor --x402 <url>         # preflight a paid x402/x401 endpoint (quotes, PLT, seller identity)
 node bin/agent-os.mjs init /path/to/repo          # bootstrap .env, training dirs & .gitignore in any repo
+node bin/agent-os.mjs facilitator --port 4739     # run self-hosted Concordium x402 facilitator (CCD & PLT)
+node bin/agent-os.mjs wallet statement <acct> --facilitator <url>  # audit agent spend statement by asset & payee
 npm run eval -- --demo                            # dry-run Skill & Model A/B eval comparison table
 
 # Public Landing Website — static preview server
