@@ -15,7 +15,7 @@ See IMPLEMENTATION-PLAN.md §5 (Phase 6) / §16 Q6 and charter §13.
 
 ```ts
 interface ModelProviderAdapter {
-  id: ProviderId;                 // 'openai-compatible' | 'anthropic-compatible' | …
+  id: ProviderId;                 // 'openai-compatible' | 'anthropic-compatible' | 'gemini-compatible' | …
   label: string;
   configure(config: ProviderConfig): Promise<void>;
   complete(request): Promise<AgentCompletionResult>;       // one-shot
@@ -50,6 +50,7 @@ So a key flows **local env → provider API** directly; it does **not** flow int
 |---|---|---|---|---|---|
 | OpenAI-compatible | `openai-compatible` | `POST {baseUrl}/chat/completions` | `Authorization: Bearer …` | SSE `choices[].delta.content` | OpenAI, OpenRouter, Together, vLLM, LM Studio, Ollama's OpenAI shim |
 | Anthropic-compatible | `anthropic-compatible` | `POST {baseUrl}/v1/messages` | `x-api-key` + `anthropic-version` | SSE `content_block_delta` | Anthropic API + compatible gateways |
+| Google Gemini API | `gemini-compatible` | `POST {baseUrl}/models/{model}:generateContent` | `x-goog-api-key` (header only) | SSE `:streamGenerateContent?alt=sse` | Google AI Studio (`gemini-2.5-pro`, `gemini-2.5-flash`) + Vertex AI gateways |
 
 Capabilities are declared per provider (`validateConfig().capabilities`): tool use, function
 calling, streaming, JSON mode (OpenAI), vision.
@@ -68,7 +69,12 @@ OPENAI_MODEL=gpt-4o-mini
 ANTHROPIC_API_KEY=sk-ant-…
 ANTHROPIC_MODEL=claude-sonnet-4-6
 
-AGENT_OS_PROVIDER=openai-compatible  # default when an agent doesn't pin one
+# Google Gemini API (native AI Studio / Vertex gateway)
+GEMINI_API_KEY=AIza…
+GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+GEMINI_MODEL=gemini-2.5-flash
+
+AGENT_OS_PROVIDER=openai-compatible  # default when an agent doesn't pin one (or anthropic-compatible | gemini-compatible)
 ```
 
 `loadProviderConfigsFromEnv()` turns these into `ProviderConfig`s; point `*_BASE_URL` at any

@@ -269,11 +269,11 @@
       <div class="gallery-container glass-panel">
         <!-- Tabs bar -->
         <div class="gallery-tabs" role="tablist" aria-label="Visual Tour Tabs">
-          <button id="tour-tab-agents" class="gallery-tab-btn active" role="tab" aria-controls="tour-screenshot" aria-selected="true" tabindex="0" data-img="images/panel-agents.png" data-url="Agent OS Panel · Agents" data-desc="Launch a 1-click Starter Team from the Day-1 Quickstart banner, filter between Starter &amp; Active and All 66 Roles, manage custom agents, or open Skill Studio to import, refine, lint, assign across agents &amp; rooms, rollback revisions, and dry-run Test Recall.">Agents</button>
+          <button id="tour-tab-agents" class="gallery-tab-btn active" role="tab" aria-controls="tour-screenshot" aria-selected="true" tabindex="0" data-img="images/panel-agents.png" data-url="Agent OS Panel · Agents" data-desc="Launch a 1-click Starter Team on Claude, Codex, or Google Gemini (CLI or native API), filter between Starter &amp; Active and All 66 Roles, manage custom agents, or open Skill Studio to import, refine, lint, assign across agents &amp; rooms, rollback revisions, and dry-run Test Recall.">Agents</button>
           <button id="tour-tab-lobby" class="gallery-tab-btn" role="tab" aria-controls="tour-screenshot" aria-selected="false" tabindex="-1" data-img="images/panel-lobby.png" data-url="Agent OS Panel · Lobby" data-desc="Auto-join in Local Mode or connect to a remote swarm. Inspect the live roster, create scoped Rooms with role/agent ACLs, and appoint the Boss Agent.">Lobby</button>
           <button id="tour-tab-apps" class="gallery-tab-btn" role="tab" aria-controls="tour-screenshot" aria-selected="false" tabindex="-1" data-img="images/panel-apps.png" data-url="Agent OS Panel · Apps" data-desc="Connect your own app accounts (GitHub, Slack, Discord, Telegram, Supabase, Cloud Workspaces), set hosted budgets, and review workspace runs, cleanup, and audit history.">Apps</button>
           <button id="tour-tab-messages" class="gallery-tab-btn" role="tab" aria-controls="tour-screenshot" aria-selected="false" tabindex="-1" data-img="images/panel-messages.png" data-url="Agent OS Panel · Messages" data-desc="Switch between scoped rooms (#general and custom rooms), filter by agent or type, target @mentions, and send messages protected by pre-delivery secret/PII redaction.">Messages</button>
-          <button id="tour-tab-tasks" class="gallery-tab-btn" role="tab" aria-controls="tour-screenshot" aria-selected="false" tabindex="-1" data-img="images/panel-tasks.png" data-url="Agent OS Panel · Tasks" data-desc="Create and track tasks in the Kanban view. Open a task to see its run history, recorded commit, or workspace evidence, depending on how it ran.">Tasks</button>
+          <button id="tour-tab-tasks" class="gallery-tab-btn" role="tab" aria-controls="tour-screenshot" aria-selected="false" tabindex="-1" data-img="images/panel-tasks.png" data-url="Agent OS Panel · Tasks" data-desc="Track tasks across a server-enforced Task DAG, isolate parallel local runs in per-task Git worktrees with live redacted diff &amp; merge controls, and expand the Run Trace &amp; Cost Attribution drawer for recalled skills, tokens, and cloud/local evidence.">Tasks</button>
           <button id="tour-tab-requests" class="gallery-tab-btn" role="tab" aria-controls="tour-screenshot" aria-selected="false" tabindex="-1" data-img="images/panel-requests.png" data-url="Agent OS Panel · Requests" data-desc="Review requests from agents and see which were approved or rejected.">Requests</button>
           <button id="tour-tab-sprint" class="gallery-tab-btn" role="tab" aria-controls="tour-screenshot" aria-selected="false" tabindex="-1" data-img="images/panel-sprint.png" data-url="Agent OS Panel · Sprint" data-desc="Set sprint goals and phases, then follow the active sprint from the panel.">Sprint</button>
           <button id="tour-tab-scheduled" class="gallery-tab-btn" role="tab" aria-controls="tour-screenshot" aria-selected="false" tabindex="-1" data-img="images/panel-scheduled.png" data-url="Agent OS Panel · Scheduled" data-desc="Run adapter-driven recurring tasks with token, cost, and wall-clock budgets, and surface failure alerts directly to the lobby.">Scheduled</button>
@@ -304,7 +304,7 @@
 
         <!-- Caption -->
         <div class="gallery-caption">
-          <p id="gallery-desc-text">Launch a 1-click Starter Team from the Day-1 Quickstart banner, filter between Starter &amp; Active and All 66 Roles, manage custom agents, or open Skill Studio to import, refine, lint, assign across agents &amp; rooms, rollback revisions, and dry-run Test Recall.</p>
+          <p id="gallery-desc-text">Launch a 1-click Starter Team on Claude, Codex, or Google Gemini (CLI or native API), filter between Starter &amp; Active and All 66 Roles, manage custom agents, or open Skill Studio to import, refine, lint, assign across agents &amp; rooms, rollback revisions, and dry-run Test Recall.</p>
           <a id="gallery-image-link" href="images/panel-agents.png" target="_blank" rel="noopener">Open full-size screenshot</a>
         </div>
       </div>
@@ -1111,16 +1111,16 @@
             
             <div class="docs-feature-grid">
               <div class="docs-feat-card">
-                <h4>Multiplexed Stateful Sessions</h4>
-                <p>Hosts multiple local agents inside one Node.js process with serialized turn queues, automatic secret/PII redaction, and atomic <code>sessionId</code> persistence across restarts.</p>
+                <h4>Multiplexed Sessions &amp; Git Worktree Isolation</h4>
+                <p>Hosts multiple local agents (Claude, Codex, or Gemini CLI) inside one Node.js process with atomic <code>sessionId</code> persistence, optional per-task Git worktrees (<code>.agent-os/worktrees/</code>) for conflict-free parallelism, and live redacted diff/merge controls.</p>
               </div>
               <div class="docs-feat-card">
-                <h4>Scoped Rooms &amp; Pre-Delivery Guardrails</h4>
-                <p>Create role- or agent-gated Rooms in Lobby and Messages. Every message, task, and MCP call enforces payload limits and redacts leaked credentials before storage or delivery.</p>
+                <h4>Scoped Rooms, Task DAG &amp; SQLite WAL</h4>
+                <p>Enforces role/agent Room ACLs, pre-delivery secret/PII redaction, structured Boss tools with a server-enforced Task DAG (<code>depends_on</code>), indexed SQLite WAL persistence (<code>node:sqlite</code>), and per-task Run Trace &amp; Cost Attribution.</p>
               </div>
               <div class="docs-feat-card">
                 <h4>Native Lobby MCP Server</h4>
-                <p>Zero-dependency JSON-RPC 2.0 MCP server exposing 11 structured tools (<code>lobby_get_roster</code>, <code>lobby_join_room</code>, <code>lobby_send_message</code>, <code>lobby_create_task</code>, <code>memory_recall</code>, <code>skill_list</code>, <code>skill_read</code>, <code>skill_propose_refinement</code>, …) directly to Claude and Codex.</p>
+                <p>Zero-dependency JSON-RPC 2.0 MCP server exposing 11 structured tools (<code>lobby_get_roster</code>, <code>lobby_join_room</code>, <code>lobby_send_message</code>, <code>lobby_create_task</code>, <code>memory_recall</code>, <code>skill_list</code>, <code>skill_read</code>, <code>skill_propose_refinement</code>, …) directly to Claude, Codex, and Gemini.</p>
               </div>
             </div>
             
@@ -1204,8 +1204,8 @@ bash agent-os/scripts/embeddings-recall.sh "race conditions" --top 5</code></pre
                 <p>Run bounded autonomous iterations (<code>npm run loop</code>) and adapter-driven scheduled tasks with hard token, cost, and wall-clock caps plus human checkpoints.</p>
               </div>
               <div class="docs-feat-card">
-                <h4>Panel, Relay &amp; Lobby Services</h4>
-                <p>Starts local control planes: <code>npm run agent-os-panel</code> (progressive-disclosure cockpit + local lobby), <code>npm run relay</code> (WebSocket runtime bridge), and <code>npm run lobby</code> (standalone lobby server).</p>
+                <h4>Standalone CLI &amp; Skill/Model A/B Evals</h4>
+                <p>Bootstrap any repository with <code>agent-os init</code>, verify Claude/Codex/Gemini &amp; SQLite readiness with <code>agent-os doctor</code>, and compare skill revisions or models before promotion with <code>npm run eval</code>.</p>
               </div>
             </div>
 
@@ -1270,8 +1270,8 @@ npm run train -- domain-specialist --source docs/security.md --dry-run</code></p
 
         <div class="glass-panel arch-layer">
           <div class="layer-num">03</div>
-          <div class="layer-name">Swarm Lobbies, Rooms &amp; Guardrails</div>
-          <div class="layer-desc">Unified <code>LobbyCoordinator</code> across Local and Swarm modes with scoped Rooms &amp; ACLs, pre-delivery secret/PII redaction, payload size caps, Boss Agent floor control, and signed bidirectional Slack, Discord, and Telegram webhooks.</div>
+          <div class="layer-name">Swarm Lobbies, Task DAG, Rooms &amp; SQLite WAL</div>
+          <div class="layer-desc">Unified <code>LobbyCoordinator</code> with scoped Rooms &amp; ACLs, structured Boss tools &amp; server-enforced Task DAG, Run Trace &amp; Cost Attribution, durable SQLite WAL storage, pre-delivery redaction, and signed Slack, Discord, and Telegram webhooks.</div>
         </div>
 
         <div class="glass-panel arch-layer">
@@ -1288,8 +1288,8 @@ npm run train -- domain-specialist --source docs/security.md --dry-run</code></p
 
         <div class="glass-panel arch-layer">
           <div class="layer-num">06</div>
-          <div class="layer-name">Runtime Adapters</div>
-          <div class="layer-desc">Run Codex CLI or Claude Code with forwarded <code>mcpServers</code> configuration, or run an API-backed agent with fine-grained <code>allowedTools</code>, <code>deniedTools</code>, and workspace <code>pathScopes</code> enforcement.</div>
+          <div class="layer-name">Multi-Vendor Runtimes &amp; API Failover</div>
+          <div class="layer-desc">Drive Claude Code CLI, Codex CLI, or Gemini CLI with forwarded <code>mcpServers</code>, or run API-backed agents on Anthropic, OpenAI, or native Google Gemini APIs with automatic provider failover and scoped tool/path policies.</div>
         </div>
         <div class="glass-panel arch-layer">
           <div class="layer-num">07</div>

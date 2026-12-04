@@ -59,11 +59,19 @@ npm run relay                            # run just the relay (ws://localhost:47
 npm run agent-os-panel-tray              # system-tray launcher
 ```
 
-## Run a local task with Codex or Claude
+## Run a local task with Claude, Codex, or Gemini (with Git worktree isolation)
 
-Create a local task and open its details in **Tasks**. Under **Local agent runs**, select an installed, authenticated runtime and choose **Run task**. The relay owns the attempt, so reopening the task shows its current state and ordered history while it runs independently of the Panel tab.
+Create a local task and open its details in **Tasks**. Under **Local agent runs**, select an installed, authenticated runtime (**Claude**, **Codex**, or **Gemini**), keep **Isolate in Git worktree** checked for conflict-free parallel edits (`.agent-os/worktrees/<taskId>` on branch `agent/<role>/<taskId>`), and choose **Run task**. Use **View Worktree Diff**, **Merge Worktree**, or **Discard Worktree** right inside the task modal, and expand **Run Trace & Cost Attribution** to inspect recalled skills, tokens, and event history.
 
 After a relay restart, a running attempt appears as interrupted. **Resume interrupted run** uses the original runtime and its saved session when available. **Start new attempt** creates a separate run for the same task. The local journal retains status and timestamps. Runtime transcript text, prompts, and tool payloads stay out of the journal.
+
+You can also bootstrap any repository or inspect local readiness via the standalone CLI:
+
+```bash
+node bin/agent-os.mjs doctor         # check Node, Git, SQLite WAL, Claude/Codex/Gemini CLI & BYOK env keys
+node bin/agent-os.mjs init /my/repo  # scaffold .env, training dirs & .gitignore
+npm run eval -- --demo               # dry-run Skill & Model A/B eval comparison
+```
 
 ## Run your first hosted task
 
@@ -92,10 +100,11 @@ environment always wins over the file, and a CLI flag wins over both.
 | `AGENT_OS_PANEL_PORT` | panel | Panel port. Same as `--port`. | `4800` |
 | `AGENT_OS_RELAY_PORT` | panel, relay | Relay WebSocket port. | `4722` |
 | `AGENT_OS_LOBBY_PORT` | lobby | Standalone lobby port (`npm run lobby`). | `4730` |
-| `AGENT_OS_RUNTIME` | panel, relay | Default runtime adapter (`claude-cli` \| `codex-cli` \| `api`). | `claude-cli` |
+| `AGENT_OS_RUNTIME` | panel, relay | Default runtime adapter (`claude-cli` \| `codex-cli` \| `gemini-cli` \| `api`). | `claude-cli` |
+| `AGENT_OS_LOBBY_STORE` | lobby | Storage engine (`json` \| `sqlite` for Node.js built-in SQLite WAL mode). | `json` |
 | `AGENT_OS_MULTIPLEX_AGENTS` | panel | Host local agents in-process with atomic session persistence (`0` = spawn child relay per agent). | `1` |
 | `AGENT_OS_CONCORDIUM_INDEXER_URL` | lobby | Read-only registry indexer for identity verification (empty = off). | _(empty)_ |
-| `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`, `*_BASE_URL`, `*_MODEL`, `AGENT_OS_PROVIDER` | providers | BYOK API fuel — see [providers](providers/README.md). | _(unset)_ |
+| `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`, `*_BASE_URL`, `*_MODEL`, `AGENT_OS_PROVIDER` | providers | BYOK API fuel — see [providers](providers/README.md). | _(unset)_ |
 
 > **Secrets stay local.** `.env` is gitignored, BYOK keys resolve from your environment at call
 > time, and nothing in `.env` is ever sent to a lobby. See the [security model](security.md).
