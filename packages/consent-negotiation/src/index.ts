@@ -44,3 +44,19 @@ export {
   runComplianceVectorSuite,
   type ComplianceVectorResult,
 } from './vectors.js';
+
+export {
+  ConsentNegotiationSessionStore,
+  createBilateralReceipt,
+  evaluateConsentNegotiation,
+  verifyBilateralReceipt,
+  type BilateralAgreementPayload,
+  type BilateralAgreementReceipt,
+  type EscalationDetail,
+  type NegotiationEvaluationResult,
+  type NegotiationOutcomeKind,
+  type PurposeDecisionStatus,
+  type PurposeNegotiationResult,
+  type RevocationOutboxAdapter,
+  type RevocationSignal,
+} from './engine.js';
