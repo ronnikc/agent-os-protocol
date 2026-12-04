@@ -19,7 +19,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname } from 'node:path';
-import { AccountAddress } from '@concordium/web-sdk';
+import { AccountAddress, type BlockItemSummary } from '@concordium/web-sdk';
 import {
   CONCORDIUM_MAINNET_CAIP2,
   CONCORDIUM_TESTNET_CAIP2,
@@ -38,6 +38,13 @@ import {
   type PltAccountEligibility,
   type PltNodeReader,
 } from './plt.js';
+import type { SellerIdentityReport } from './proof-policy.js';
+import {
+  buildSpendStatement,
+  verifyPaymentReceiptOnChain,
+  type ChainTransferEntry,
+  type PaymentReceipt,
+} from './statements-receipts.js';
 
 export type ConcordiumCaip2Network =
   | typeof CONCORDIUM_MAINNET_CAIP2
@@ -514,6 +521,12 @@ export interface FacilitatorHttpOptions {
   /** Require bearer token on read-only GET routes too (default: false; always required on POST when set). */
   protectReadRoutes?: boolean;
   maxBodyBytes?: number;
+  /** Optional chain transfer reader for GET /statement (defaults to recent sponsored payments). */
+  getChainTransfers?: (account: string) => Promise<ChainTransferEntry[]>;
+  /** Optional live payee identity resolver used to annotate GET /statement payees. */
+  resolvePayeeIdentity?: (payTo: string) => Promise<SellerIdentityReport | undefined>;
+  /** Optional finalized transaction summary loader enabling POST /receipt verification. */
+  fetchTransactionSummary?: (txHash: string) => Promise<BlockItemSummary | null | undefined>;
 }
 
 /**
@@ -523,6 +536,8 @@ export interface FacilitatorHttpOptions {
  * - GET  /supported
  * - GET  /payments
  * - GET  /payto?payTo=<account>&asset=<tokenId>
+ * - GET  /statement?account=<account>
+ * - POST /receipt
  * - POST /verify
  * - POST /settle
  */
@@ -538,7 +553,7 @@ export function createFacilitatorHttpHandler(
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const path = url.pathname;
 
-    const isWriteRoute = method === 'POST';
+    const isWriteRoute = method === 'POST' && (path === '/verify' || path === '/settle');
     if (expectedAuth && (isWriteRoute || options.protectReadRoutes)) {
       const provided = sha256(req.headers.authorization ?? '');
       if (!timingSafeEqual(expectedAuth, provided)) {
@@ -570,6 +585,49 @@ export function createFacilitatorHttpHandler(
         const assetParam = url.searchParams.get('asset')?.trim();
         const tokens = await facilitator.checkPayToEligibility(payTo, assetParam ? [assetParam] : undefined);
         return sendJson(res, 200, { payTo, tokens });
+      }
+      if (method === 'GET' && path === '/statement') {
+        const account = url.searchParams.get('account')?.trim() ?? '';
+        if (!account) return sendJson(res, 400, { error: 'account query parameter is required' });
+        try {
+          AccountAddress.fromBase58(account);
+        } catch {
+          return sendJson(res, 400, { error: 'Invalid Concordium account address' });
+        }
+        const health = facilitator.getHealth();
+        const transfers: ChainTransferEntry[] = options.getChainTransfers
+          ? await options.getChainTransfers(account)
+          : facilitator.getRecentPayments(200).map((p) => ({
+              timestamp: p.settledAt,
+              txHash: p.transaction,
+              network: p.network,
+              asset: p.asset,
+              amount: p.amount,
+              payer: p.payer,
+              payTo: p.payTo,
+              sponsor: health.sponsor,
+            }));
+        const statement = await buildSpendStatement(account, transfers, {
+          resolvePayeeIdentity: options.resolvePayeeIdentity,
+        });
+        return sendJson(res, 200, statement);
+      }
+      if (method === 'POST' && path === '/receipt') {
+        if (!options.fetchTransactionSummary) {
+          return sendJson(res, 501, { error: 'Receipt on-chain verification is not configured on this instance' });
+        }
+        const body = (await readJsonBody(req, maxBodyBytes)) as {
+          receipt?: PaymentReceipt;
+          payer?: string;
+          tx?: string;
+        };
+        if (!body?.receipt || typeof body.payer !== 'string' || typeof body.tx !== 'string' || !/^[a-f0-9]{64}$/i.test(body.tx)) {
+          return sendJson(res, 400, { error: 'Expected { receipt, payer, tx } with a 64-hex transaction hash' });
+        }
+        const summary = await options.fetchTransactionSummary(body.tx);
+        const sponsor = facilitator.getHealth().sponsor;
+        const result = verifyPaymentReceiptOnChain(body.receipt, body.payer, sponsor, summary);
+        return sendJson(res, 200, { tx: body.tx.toLowerCase(), ...result });
       }
 
       if (method === 'POST' && (path === '/verify' || path === '/settle')) {

@@ -25,7 +25,15 @@
 
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { AccountAddress, buildAccountSigner, signMessage, verifyMessageSignature } from '@concordium/web-sdk';
+import {
+  AccountAddress,
+  BlockItemStatus,
+  TransactionHash,
+  buildAccountSigner,
+  signMessage,
+  verifyMessageSignature,
+  type BlockItemSummary,
+} from '@concordium/web-sdk';
 import { ConcordiumGRPCNodeClient } from '@concordium/web-sdk/nodejs';
 import { credentials } from '@grpc/grpc-js';
 import {
@@ -37,9 +45,12 @@ import {
 } from '@x402/concordium';
 import { ExactConcordiumScheme } from '@x402/concordium/exact/facilitator';
 import {
+  createCounterpartyPolicyHook,
   createFacilitatorHttpHandler,
   createSelfHostedFacilitator,
+  inspectSellerIdentity,
   type ConcordiumCaip2Network,
+  type SellerPolicyMode,
 } from '@agent-os/concordium-commerce';
 
 interface FacilitatorFileConfig {
@@ -52,6 +63,7 @@ interface FacilitatorFileConfig {
   maxExpiryOffsetSeconds?: number;
   maxMemoBytes?: number;
   stateFile?: string;
+  sellerPolicy?: SellerPolicyMode;
   bearerToken?: string;
   protectReadRoutes?: boolean;
   host?: string;
@@ -117,6 +129,12 @@ async function main(): Promise<void> {
   const perSellerDailyLimit = Number(process.env.CCD_FACILITATOR_SELLER_LIMIT ?? fileConfig.perSellerDailyLimit ?? 10);
   const bearerToken = (process.env.CCD_FACILITATOR_TOKEN ?? fileConfig.bearerToken)?.trim() || undefined;
   const stateFile = (process.env.CCD_FACILITATOR_STATE_FILE ?? fileConfig.stateFile)?.trim() || undefined;
+  const sellerPolicyRaw = (process.env.CCD_FACILITATOR_SELLER_POLICY ?? fileConfig.sellerPolicy ?? 'report').trim();
+  const sellerPolicy: SellerPolicyMode = (['report', 'identity', 'verified-agent', 'proof'] as const).includes(
+    sellerPolicyRaw as SellerPolicyMode,
+  )
+    ? (sellerPolicyRaw as SellerPolicyMode)
+    : 'report';
   const host = parseFlag(args, '--host') ?? process.env.CCD_FACILITATOR_HOST ?? fileConfig.host ?? '127.0.0.1';
   const port = Number(parseFlag(args, '--port') ?? process.env.CCD_FACILITATOR_PORT ?? fileConfig.port ?? 4739);
 
@@ -157,6 +175,10 @@ async function main(): Promise<void> {
       maxExpiryOffsetSeconds: fileConfig.maxExpiryOffsetSeconds,
       maxMemoBytes: fileConfig.maxMemoBytes,
       stateFile,
+      policyHook: createCounterpartyPolicyHook({
+        sellerPolicy,
+        node,
+      }),
     },
     { scheme, node },
   );
@@ -164,6 +186,14 @@ async function main(): Promise<void> {
   const handler = createFacilitatorHttpHandler(facilitator, {
     bearerToken,
     protectReadRoutes: fileConfig.protectReadRoutes,
+    resolvePayeeIdentity: (payTo) => inspectSellerIdentity(payTo, undefined, { node }),
+    fetchTransactionSummary: async (txHash): Promise<BlockItemSummary | null | undefined> => {
+      const status = await node.getBlockItemStatus(TransactionHash.fromHexString(txHash));
+      if (status.status === BlockItemStatus.Finalized) {
+        return status.outcome.summary;
+      }
+      return undefined;
+    },
   });
 
   const server = createServer((req, res) => void handler(req, res));

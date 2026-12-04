@@ -7,6 +7,7 @@ import { verifyEscrowSimulator } from './verify-escrow-simulator.js';
 import { verifyAgentIdProof } from './verify-agent-id-proof.js';
 import { verifyFacilitatorAndPlt } from './verify-facilitator-plt.js';
 import { verifyTestMerchant } from './verify-test-merchant.js';
+import { verifyX402TrustSuite } from './verify-x402-trust.js';
 import { mkdtempSync, rmSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -147,6 +148,7 @@ async function main() {
 
   await verifyAgentIdProof();
   await verifyFacilitatorAndPlt();
+  await verifyX402TrustSuite();
   await verifyTestMerchant();
   for (const rejected of [
     { ...quote, amount: '50001' },
