@@ -13,3 +13,4 @@ export * from './agent-identity.js';
 export * from './load-env.js';
 export * from './hosted-workspace.js';
 export * from './guardrails.js';
+export * from './skills.js';

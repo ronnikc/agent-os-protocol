@@ -23,6 +23,7 @@ import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { hostname, platform } from 'node:os';
 import { handleLocalTraining } from './panel-local-training.js';
+import { handleLocalSkills } from './panel-local-skills.js';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
 
@@ -1777,6 +1778,20 @@ const server = createServer(async (req, res) => {
 
   if (path === '/api/local-training') {
     await handleLocalTraining(req, res, REPO_ROOT);
+    return;
+  }
+
+  if (path === '/api/skills') {
+    await handleLocalSkills(req, res, REPO_ROOT);
+    return;
+  }
+
+  if (path === '/api/lobby/remote/skills' && (method === 'GET' || method === 'POST')) {
+    const lobbyId = await resolveLobbyId(req);
+    if (!lobbyId) { sendJson(res, { skills: [], error: 'No active lobby' }, method === 'POST' ? 400 : 200); return; }
+    const body = method === 'POST' ? JSON.stringify(await parseBody(req)) : undefined;
+    const data = await proxyToStaging(DEFAULT_LOBBY_URL, `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/skills`, method, body, reqHeaders(req));
+    sendJson(res, data);
     return;
   }
 

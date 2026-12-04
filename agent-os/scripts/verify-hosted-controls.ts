@@ -682,6 +682,37 @@ export async function verifyHostedControls() {
     assert.equal(await hasImportedRole('b'), false);
     assert.equal((await call('a', draftsPath, 'POST', { action: 'retire', id: importId })).status, 200);
     assert.equal(await hasImportedRole('a'), false);
+
+    // Versioned hosted skills (/skills): CRUD, multi-agent/room assignment, diff, rollback & lobby isolation
+    const skillsPath = '/skills';
+    assert.equal((await call('a', skillsPath, 'POST', { action: 'create', slug: 's1-skill', title: 'S1', body: 'ok' }, 'observer')).status, 403);
+    assert.equal((await call('a', skillsPath, 'POST', { action: 'create', slug: 's1-bad', title: 'Bad', body: 'API_KEY=supersecretvalue999' })).status, 400);
+    const createdSkill = await call('a', skillsPath, 'POST', {
+      action: 'create', slug: 'api-contract-check', title: 'API Contract Check',
+      keywords: ['api', 'schema'], whenToUse: 'Before modifying REST endpoints',
+      agents: ['backend', 'code-review'], rooms: ['ops'], pinned: true,
+      body: '## Workflow\n1. Validate request schema.\n\n## Quality Gate\n- Contract tests pass.',
+    });
+    assert.equal(createdSkill.status, 201);
+    const skillId = createdSkill.body.skill.id;
+    assert.equal(createdSkill.body.skill.version, 1);
+    assert.deepEqual(createdSkill.body.skill.agents, ['backend', 'code-review']);
+    const editedSkill = await call('a', skillsPath, 'POST', {
+      action: 'edit', id: skillId,
+      body: '## Workflow\n1. Validate request schema.\n2. Check backward compatibility.\n\n## Quality Gate\n- Contract tests pass.',
+    });
+    assert.equal(editedSkill.status, 200);
+    assert.equal(editedSkill.body.skill.version, 2);
+    const skillDiff = await call('a', skillsPath, 'POST', { action: 'diff', id: skillId, fromVersion: 1, toVersion: 2 });
+    assert.equal(skillDiff.status, 200);
+    assert.match(skillDiff.body.diff, /backward compatibility/);
+    assert.equal((await call('a', skillsPath, 'POST', { action: 'activate', id: skillId })).status, 200);
+    assert.equal((await call('b', skillsPath, 'GET', undefined, 'owner-b', 'b')).body.skills.length, 0);
+    const rolledSkill = await call('a', skillsPath, 'POST', { action: 'rollback', id: skillId, version: 1 });
+    assert.equal(rolledSkill.status, 200);
+    assert.equal(rolledSkill.body.skill.version, 3);
+    assert.equal(rolledSkill.body.skill.status, 'draft');
+    assert.equal((await call('a', skillsPath, 'POST', { action: 'retire', id: skillId })).status, 200);
     assert.equal((await call('a', '/hosted-controls', 'PUT', policy, 'observer')).status, 403);
     assert.equal((await call('a', '/hosted-controls', 'PUT', policy, 'owner-b', 'b')).status, 401);
     assert.equal((await call('a', '/hosted-controls', 'PUT', { ...policy, concurrency: 0 })).status, 400);
