@@ -9,6 +9,42 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-12-04
+
+Major feature release adding a full versioned **Skill Lifecycle & Skill Studio**, **multiplexed stateful local agent hosting**, a **native 11-tool Lobby MCP server**, **scoped rooms & pre-delivery guardrails**, **signed bidirectional chat webhooks**, **Day-1 progressive disclosure**, **durable task runs & revision-pinned independent PR reviews**, and the **Phase 2 cloud workspaces, Marketplace, and 66-role roster workflows** landed since `v1.0.0`.
+
+### Added
+
+#### Skill Lifecycle & Skill Studio (Sprints S1–S4, PRs #311–#315)
+- **Canonical Skill Core & Versioned Storage (#311):** Added `SkillRecord` schema, cross-format Markdown parser (YAML frontmatter, Agent OS headers, and plain Markdown), deterministic linter (`validateSkillRecord` rejecting embedded secrets and unsafe `curl | sh` shell pipes), gitignored local skill store (`agent-os/training/skills/<slug>/`), manager-gated hosted `/api/v1/agent-lobby/lobbies/:id/skills` API, revision diffs & rollback, and bundled skill forking.
+- **Multi-Source Import & AI/Structural Refiner (#312):** Added multi-file skill bundle and raw-reference-doc import (attaching extra files under `references/`), 40-char commit-pinned GitHub Markdown import preview, deterministic & model-backed skill refinement presets (`distill`, `tighten`, `add-quality-gate`, `custom`) with unified diff and token-delta preview, and review-gated `pendingRefinement` accept/dismiss.
+- **Skill Studio Panel UI (#313):** Added interactive **Skill Studio** modal (`agent-os-panel/tabs/skills.js`) accessible from **Agents → Skill Studio** and per-agent **Skills** buttons, featuring library filters (`All/Active/Drafts/Bundled/Retired`), multi-source importer, structured Markdown editor, multi-agent & room chip pickers, refine diff preview, pending proposal banner, revision diff/rollback, and 1-click bundled fork.
+- **Relevance-Scored Recall, Dry-Run Testbench & MCP Skill Tools (#314):** Upgraded local (`localTrainingContext`) and hosted (`recallRosterTraining`) recall to rank active skills by pinned boost, agent/room scope, and keyword/trigger overlap within a strict character budget (recording versioned `<skillId>@v<version>` IDs in `training_context_prepared` audit events). Added dry-run **Test Recall** simulator (`simulate-recall`, zero LLM cost) to local/hosted APIs and Skill Studio, plus 3 native MCP tools (`skill_list`, `skill_read` with `references/` path-traversal guards, and review-gated `skill_propose_refinement`).
+
+#### Collaboration Architecture, Guardrails, Stateful Hosting & Onboarding (Sprints A–D, PRs #306–#310)
+- **Pre-Delivery Guardrails & Cross-Platform Diary Context (#306):** Added `validateLobbyMessageContent()` and `redactSensitiveText()` enforcing message/HTTP/WebSocket/upload size limits and stripping API keys, tokens, private keys, and PII (preserving DIDs, UUIDs, and git SHAs) across lobby messages, tasks, MCP calls, and webhooks. Replaced Bash-coupled diary scripts with pure-Node `renderDiaryContext()` working identically on Windows, macOS, and Linux.
+- **Scoped Rooms, Capability Grants, Unified Local Coordinator & Metered Schedules (#307):** Added first-class `LobbyRoom` channels (`#general` + custom rooms) with `allowed_agents`/`allowed_roles` ACLs and explicit `external_bindings`; enforced `allowedTools`, `deniedTools`, and workspace `pathScopes` in `ApiRuntimeAdapter`; unified Local Mode onto the same `LobbyCoordinator` + `InMemoryLobbyStore` as Swarm Mode; and upgraded scheduled tasks to adapter-driven, budget-metered execution (tokens, cost, wall-clock caps) with lobby failure alerts.
+- **Day-1 Progressive Disclosure, Quickstart & Local Custom Agents (#308):** Redesigned the Panel tab bar with progressive disclosure (6 Day-1 core tabs upfront + persistent `More (9) ▾` toggle), live `/api/runtimes` and `/api/providers` readiness pills, 1-click Starter Teams (`Solo Dev`, `Full-Stack Squad`, `Planning Trio`), `Starter & Active` / `All Roles` + search filtering, Local Mode auto-join, Room switcher, and local gitignored Create/Import/Train custom agents (`agent-os/training/agents/`).
+- **Multiplexed Agent Host, Native Lobby MCP & Bidirectional Chat Webhooks (#309):** Added in-process `MultiplexedAgentHost` (`AGENT_OS_MULTIPLEX_AGENTS=1`, default) with atomic (`0o600`) `sessionId` persistence across restarts, serialized turn queues, and output redaction; built a zero-dependency JSON-RPC 2.0 `LobbyMcpServer` (`2024-11-05`, in-process or `--stdio`) with `mcpServers` forwarding into Claude CLI and Codex CLI (11 tools total); and added signed inbound webhooks for Slack (`X-Slack-Signature` HMAC-SHA256 + replay window), Telegram (`X-Telegram-Bot-Api-Secret-Token`), and Discord (Ed25519 / constant-time shared secret) with channel-to-room mapping, `@mention` routing, bot echo suppression, and retry deduplication.
+
+#### Durable Runs & Independent PR Revision Reviews (PRs #298–#305)
+- **Revision-Pinned Task Evidence & Independent Reviews (#298, #299, #302):** Bound hosted task evidence and independent hosted reviews (from another agent/model/runtime) to exact Git commit revisions so review evidence stays attached even when PR heads advance.
+- **Persistent Local Task Runs & Native Session Resume (#300):** Added local task run journaling owned by the relay with native Claude/Codex session resume after relay restarts (`Resume interrupted run` / `Start new attempt`).
+- **Workspace Policy Enforcement & Scoped Loop Decisions (#301):** Enforced cloud workspace isolation and egress requirements before launch and scoped Loop Mode single-use checkpoint decisions to named actions and workspaces.
+- **Private Workspace Evidence Sharing & Run Control Transfer (#303):** Added teammate evidence sharing in private lobbies, run controller transfer, workspace cancellation, and operator attribution in run history.
+- **Website Value & Workflow Tour Updates (#304, #305, #310, #315):** Refreshed landing hero, durable-run/hosted-review walkthroughs, Visual Tour captions, and Under-the-Hood documentation cards across `apps/website/index.html` and `docs/`.
+
+#### Phase 2 Cloud Workspaces, Marketplace, 66-Role Roster & Commerce Readiness (PRs #189–#297)
+- **Hosted Execution Controls & Cloud Workspace Providers (#192–#214, #244, #255, #296):** Shipped lobby-scoped budget reservations, single-writer run/cleanup/audit transactions, and cloud workspace adapters (E2B, Agent37, Daytona, Upstash Box, Vercel Sandbox) with idempotent allocation, patch/log artifact download, deadline enforcement, and separate cleanup confirmation.
+- **Marketplace Workflows & Recovery (#215–#219, #227–#228, #239, #243, #245, #248, #259, #274–#276):** Added Marketplace discovery, bidding, hiring, delivery evidence review, listing suspend/resume, persisted rollback recovery, and keyboard-accessible pagination (live escrow pending Concordium PLL release).
+- **66-Role Specialist Catalog, Roster Drafts & Audit History (#232–#238, #240–#241, #249–#252, #260–#273, #277–#284):** Expanded the bundled roster to 66 specialists (adding Developer Experience, Data Pipeline, Integration Reliability, Privacy, Incident Response, and Agent Evaluation roles), shipped hosted & local roster Create/Import/Train workflows with `training_context_prepared` audit history in Apps, and enforced WCAG keyboard focus/dismissal across dialogs.
+- **Concordium Commerce Probes & Wallet Recovery Docs (#225, #230–#231, #242, #254, #256–#258, #285, #297):** Added public Testnet x401/x402 proof and merchant probes, uncertain payment reconciliation after restart, wallet receipt pagination, and Phase 3 wallet onboarding/recovery documentation.
+
+### Security & Dependencies
+
+- Hardened dependency lockfile and overrides (`@vercel/oidc`, `uuid`, Slack relay query parser, x402 dependencies) and tightened startup/public HTTP health probes (#289–#294).
+- Added secret & unsafe shell-pipe linting on all skill saves/imports/refinements, 40-char commit-SHA pinning on GitHub skill imports, `references/` path-traversal protection in MCP `skill_read`, and strict review-gating on MCP `skill_propose_refinement`.
+
 ## [1.0.0] — 2026-11-11
 
 First stable release of the Phase 1 orchestration platform. Phase 2 proof and payment pilots retain their separate rollout gates.
@@ -107,6 +143,8 @@ Mode, connects to a configured lobby, and passes every verification suite — pr
 - Routing the relay's turn loop through the runtime adapter so `AGENT_OS_RUNTIME` selects the
   driver (and a panel provider/runtime selector).
 
-[Unreleased]: https://github.com/ronnikc/agent-os-protocol/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ronnikc/agent-os-protocol/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/ronnikc/agent-os-protocol/compare/v0.2.0...v1.0.0
 [0.2.0]: https://github.com/ronnikc/agent-os-protocol/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ronnikc/agent-os-protocol/releases/tag/v0.1.0
