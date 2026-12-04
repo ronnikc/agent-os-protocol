@@ -256,7 +256,7 @@ async function main(): Promise<void> {
     assert.ok(html.includes('id="open-skill-studio"'), 'index.html missing open-skill-studio button');
     assert.ok(css.includes('.skill-studio-layout') && css.includes('.skill-diff-pre'), 'styles.css missing Skill Studio styles');
     assert.ok(agentsJs.includes('initSkillStudio') && agentsJs.includes('agent-skills'), 'agents.js missing Skill Studio wiring');
-    for (const token of ['openSkillStudio', 'import-preview', 'run-refine', 'apply-refine', 'rollback-revision', 'fork-bundled', 'accept-refinement']) {
+    for (const token of ['openSkillStudio', 'import-preview', 'run-refine', 'apply-refine', 'rollback-revision', 'fork-bundled', 'accept-refinement', 'open-simulate', 'simulate-recall']) {
       assert.ok(skillsJs.includes(token), `skills.js missing ${token}`);
     }
   });

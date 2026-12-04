@@ -15,11 +15,21 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   DEFAULT_ROOM_ID,
+  SKILL_SLUG_RE,
+  computeSimpleDiff,
+  parseSkillMarkdown,
   redactSensitiveText,
+  renderSkillMarkdown,
+  selectSkillsForContext,
+  sha256Hex,
+  slugifySkillName,
   validateLobbyMessageContent,
+  validateSkillRecord,
   type HandRaise,
   type HandRaiseCategory,
   type LobbyAgent,
@@ -27,6 +37,7 @@ import {
   type LobbyRoom,
   type LobbyTask,
   type LobbyTaskStatus,
+  type SkillRecord,
 } from '@agent-os/protocol-core';
 import { renderDiaryContext } from './spawn-prompt-context.js';
 import { localTrainingContext } from './local-training.js';
@@ -56,6 +67,11 @@ export interface LobbyMcpBackend {
   createTask(lobbyId: string, task: LobbyTask): Promise<void>;
   updateTask(lobbyId: string, taskId: string, patch: Partial<LobbyTask>): Promise<LobbyTask | undefined>;
   nextSeq?(lobbyId: string): Promise<number>;
+  listSkills?(lobbyId: string): Promise<SkillRecord[]>;
+  proposeSkillRefinement?(
+    lobbyId: string,
+    input: { slug: string; reason: string; proposedContent: string; actor: string },
+  ): Promise<{ ok: boolean; error?: string; skill?: SkillRecord }>;
 }
 
 export interface LobbyMcpServerOptions {
@@ -177,6 +193,43 @@ export const LOBBY_MCP_TOOLS: McpToolDefinition[] = [
         role: { type: 'string', description: 'Agent role slug (defaults to calling agent role).' },
         max_chars: { type: 'number', description: 'Max characters to return (default 4000, max 12000).' },
       },
+    },
+  },
+  {
+    name: 'skill_list',
+    description: 'List active skills bound to an agent role or room, optionally ranked by task query.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        role: { type: 'string', description: 'Agent role slug (defaults to calling agent role).' },
+        room_id: { type: 'string', description: 'Optional room ID.' },
+        query: { type: 'string', description: 'Optional task description to rank matching skills.' },
+      },
+    },
+  },
+  {
+    name: 'skill_read',
+    description: 'Read a skill SKILL.md body or one of its attached references/* files on demand.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slug: { type: 'string', description: 'Skill slug to read.' },
+        reference_name: { type: 'string', description: 'Optional filename inside references/ to read.' },
+      },
+      required: ['slug'],
+    },
+  },
+  {
+    name: 'skill_propose_refinement',
+    description: 'Propose a review-gated refinement to an existing skill (never auto-activates; rejects secrets).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slug: { type: 'string', description: 'Target skill slug.' },
+        reason: { type: 'string', description: 'Why this refinement helps future tasks.' },
+        proposed_content: { type: 'string', description: 'Proposed full SKILL.md content.' },
+      },
+      required: ['slug', 'reason', 'proposed_content'],
     },
   },
 ];
@@ -405,7 +458,203 @@ export class LobbyMcpServer {
       return this.toolResult({ role, content: combined || '(no diary or training entries found)' });
     }
 
+    if (name === 'skill_list') {
+      const role = (typeof args.role === 'string' && args.role.trim()) ? args.role.trim() : (agentRole || agentId);
+      const roomId = typeof args.room_id === 'string' && args.room_id.trim() ? args.room_id.trim() : undefined;
+      const query = typeof args.query === 'string' ? args.query : '';
+      const all = await this.loadVisibleSkills();
+      const ranked = selectSkillsForContext(all, { agentRole: role, roomId, taskText: query, maxSkills: 20, maxChars: 50_000 });
+      return this.toolResult({
+        role,
+        skills: ranked.selected.map(({ skill, score, reasons }) => ({
+          slug: skill.slug,
+          title: skill.title,
+          version: skill.version,
+          whenToUse: skill.whenToUse,
+          keywords: skill.keywords,
+          score,
+          reasons,
+          references: (skill.references ?? []).map((r) => r.name),
+        })),
+      });
+    }
+
+    if (name === 'skill_read') {
+      const slug = slugifySkillName(String(args.slug ?? ''));
+      if (!SKILL_SLUG_RE.test(slug)) return this.toolResult({ error: 'Valid skill slug is required.' }, true);
+      const all = await this.loadVisibleSkills();
+      const skill = all.find((s) => s.slug === slug);
+      if (!skill) return this.toolResult({ error: `Skill '${slug}' not found.` }, true);
+      const refName = typeof args.reference_name === 'string' ? args.reference_name.trim() : '';
+      if (refName) {
+        if (refName.includes('/') || refName.includes('\\') || refName.includes('..')) {
+          return this.toolResult({ error: 'Invalid reference filename.' }, true);
+        }
+        const ref = (skill.references ?? []).find((r) => r.name === refName);
+        if (!ref) return this.toolResult({ error: `Reference '${refName}' not found on skill '${slug}'.` }, true);
+        return this.toolResult({ slug, reference: ref.name, content: ref.content });
+      }
+      return this.toolResult({
+        slug: skill.slug,
+        title: skill.title,
+        version: skill.version,
+        whenToUse: skill.whenToUse,
+        keywords: skill.keywords,
+        references: (skill.references ?? []).map((r) => r.name),
+        body: skill.body,
+      });
+    }
+
+    if (name === 'skill_propose_refinement') {
+      const slug = slugifySkillName(String(args.slug ?? ''));
+      const reason = typeof args.reason === 'string' ? args.reason.trim() : '';
+      const proposedContent = typeof args.proposed_content === 'string' ? args.proposed_content : '';
+      if (!SKILL_SLUG_RE.test(slug) || !reason || !proposedContent.trim()) {
+        return this.toolResult({ error: 'slug, reason, and proposed_content are required.' }, true);
+      }
+      const parsed = parseSkillMarkdown(proposedContent, slug);
+      const lint = validateSkillRecord({
+        slug, title: parsed.title, keywords: parsed.keywords, whenToUse: parsed.whenToUse, body: parsed.body,
+      });
+      if (!lint.ok) {
+        return this.toolResult({ error: lint.issues.find((i) => i.severity === 'error')?.message || 'Refinement failed validation.', lint }, true);
+      }
+      if (backend.proposeSkillRefinement) {
+        const res = await backend.proposeSkillRefinement(lobbyId, { slug, reason, proposedContent, actor: agentId });
+        return res.ok
+          ? this.toolResult({ ok: true, slug, status: 'pending_review', version: res.skill?.version })
+          : this.toolResult({ error: res.error || 'Could not record refinement proposal.' }, true);
+      }
+      await this.writeWorkspaceRefinementProposal(slug, reason, proposedContent);
+      return this.toolResult({ ok: true, slug, status: 'pending_review' });
+    }
+
     return this.toolResult({ error: `Unknown tool: ${name}` }, true);
+  }
+
+  private async loadVisibleSkills(): Promise<SkillRecord[]> {
+    if (this.opts.backend.listSkills) {
+      return this.opts.backend.listSkills(this.opts.lobbyId);
+    }
+    const results: SkillRecord[] = [];
+    const seen = new Set<string>();
+    const customRoot = join(this.opts.workspace, 'agent-os', 'training', 'skills');
+    for (const entry of await readdir(customRoot, { withFileTypes: true }).catch(() => [])) {
+      if (!entry.isDirectory() || !SKILL_SLUG_RE.test(entry.name)) continue;
+      const dir = join(customRoot, entry.name);
+      const [metaRaw, skillRaw] = await Promise.all([
+        readFile(join(dir, 'metadata.json'), 'utf8').catch(() => ''),
+        readFile(join(dir, 'SKILL.md'), 'utf8').catch(() => ''),
+      ]);
+      if (!metaRaw || !skillRaw) continue;
+      try {
+        const meta = JSON.parse(metaRaw) as Partial<SkillRecord>;
+        const parsed = parseSkillMarkdown(skillRaw, entry.name);
+        const refEntries = await readdir(join(dir, 'references'), { withFileTypes: true }).catch(() => []);
+        const references = [];
+        for (const r of refEntries) {
+          if (!r.isFile()) continue;
+          const c = await readFile(join(dir, 'references', r.name), 'utf8').catch(() => '');
+          if (c) references.push({ name: r.name, content: c.slice(0, 16_384), sha256: sha256Hex(c) });
+        }
+        const now = new Date().toISOString();
+        seen.add(entry.name);
+        results.push({
+          id: meta.id || `local:${entry.name}`,
+          slug: entry.name,
+          title: meta.title || parsed.title,
+          version: meta.version || 1,
+          keywords: Array.isArray(meta.keywords) ? meta.keywords : parsed.keywords,
+          whenToUse: meta.whenToUse ?? parsed.whenToUse,
+          scope: meta.scope ?? parsed.scope,
+          body: parsed.body,
+          agents: Array.isArray(meta.agents) ? meta.agents : parsed.agents,
+          rooms: Array.isArray(meta.rooms) ? meta.rooms : [],
+          pinned: Boolean(meta.pinned),
+          origin: meta.origin ?? 'created',
+          status: meta.status ?? 'draft',
+          ...(references.length ? { references } : {}),
+          revisions: [{ version: meta.version || 1, at: meta.updatedAt || now, content: skillRaw, sha256: sha256Hex(skillRaw) }],
+          createdAt: meta.createdAt || now,
+          updatedAt: meta.updatedAt || now,
+        });
+      } catch { /* ignore unreadable skill dir */ }
+    }
+    const bundledRoot = join(this.opts.workspace, 'agent-os', 'sub-agents', 'skills');
+    for (const entry of await readdir(bundledRoot, { withFileTypes: true }).catch(() => [])) {
+      if (!entry.isDirectory() || entry.name === 'trained' || seen.has(entry.name) || !SKILL_SLUG_RE.test(entry.name)) continue;
+      const skillRaw = await readFile(join(bundledRoot, entry.name, 'SKILL.md'), 'utf8').catch(() => '');
+      if (!skillRaw) continue;
+      const parsed = parseSkillMarkdown(skillRaw, entry.name);
+      const now = new Date().toISOString();
+      results.push({
+        id: `bundled:${entry.name}`,
+        slug: entry.name,
+        title: parsed.title,
+        version: 1,
+        keywords: parsed.keywords,
+        whenToUse: parsed.whenToUse,
+        scope: parsed.scope,
+        body: parsed.body,
+        agents: parsed.agents,
+        rooms: [],
+        origin: 'bundled',
+        status: 'active',
+        revisions: [{ version: 1, at: now, content: skillRaw, sha256: sha256Hex(skillRaw) }],
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    return results;
+  }
+
+  private async writeWorkspaceRefinementProposal(slug: string, reason: string, proposedContent: string): Promise<void> {
+    const dir = join(this.opts.workspace, 'agent-os', 'training', 'skills', slug);
+    const metaPath = join(dir, 'metadata.json');
+    const skillPath = join(dir, 'SKILL.md');
+    const now = new Date().toISOString();
+    const parsed = parseSkillMarkdown(proposedContent, slug);
+    const existingMeta = await readFile(metaPath, 'utf8').then((r) => JSON.parse(r) as Record<string, unknown>).catch(() => null);
+    const existingSkill = await readFile(skillPath, 'utf8').catch(() => '');
+    const writeAtomic = async (filePath: string, content: string) => {
+      await mkdir(dirname(filePath), { recursive: true });
+      const tmp = `${filePath}.${randomUUID()}.tmp`;
+      try {
+        await writeFile(tmp, content, { encoding: 'utf8', mode: 0o600 });
+        await rename(tmp, filePath);
+      } finally {
+        await rm(tmp, { force: true }).catch(() => {});
+      }
+    };
+    if (!existingMeta || !existingSkill) {
+      const rendered = renderSkillMarkdown({
+        title: parsed.title, slug, version: 1, keywords: parsed.keywords,
+        agents: parsed.agents.length ? parsed.agents : (this.opts.agentRole ? [this.opts.agentRole] : []),
+        whenToUse: parsed.whenToUse, scope: parsed.scope || parsed.whenToUse, body: parsed.body, updatedAt: now,
+      });
+      await writeAtomic(skillPath, rendered);
+      await writeAtomic(join(dir, 'revisions', 'v1.md'), rendered);
+      await writeAtomic(metaPath, JSON.stringify({
+        id: `local:${slug}`, slug, title: parsed.title, version: 1,
+        keywords: parsed.keywords, whenToUse: parsed.whenToUse, scope: parsed.scope || parsed.whenToUse,
+        agents: parsed.agents.length ? parsed.agents : (this.opts.agentRole ? [this.opts.agentRole] : []),
+        rooms: [], origin: 'trained', status: 'draft',
+        revisions: [{ version: 1, at: now, actor: this.opts.agentId, note: reason.slice(0, 200), sha256: sha256Hex(rendered) }],
+        createdAt: now, updatedAt: now,
+      }, null, 2) + '\n');
+      return;
+    }
+    const diffInfo = computeSimpleDiff(existingSkill, proposedContent);
+    existingMeta.pendingRefinement = {
+      id: randomUUID(),
+      reason: reason.slice(0, 300),
+      actor: this.opts.agentId,
+      proposedContent,
+      diff: diffInfo.diff,
+      createdAt: now,
+    };
+    existingMeta.updatedAt = now;
+    await writeAtomic(metaPath, JSON.stringify(existingMeta, null, 2) + '\n');
   }
 }
 

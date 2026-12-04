@@ -745,6 +745,20 @@ export async function verifyHostedControls() {
     const acceptedHosted = await call('a', skillsPath, 'POST', { action: 'accept-refinement', slug: 'webhook-guard' });
     assert.equal(acceptedHosted.status, 200);
     assert.equal(acceptedHosted.body.skill.version, 2);
+    // Sprint S4: relevance-scored hosted skill recall + versioned lesson provenance + dry-run simulate-recall
+    await call('a', skillsPath, 'POST', { action: 'activate', id: skillId });
+    const recalledIds: string[] = [];
+    const hostedRecallText = recallRosterTraining(store, 'a', 'backend', ids => recalledIds.push(...ids), {
+      roomId: 'ops', taskText: 'Validate REST api schema contract',
+    });
+    assert.match(hostedRecallText, /API Contract Check/);
+    assert.ok(recalledIds.some(id => id === `${skillId}@v3`), `expected versioned skill provenance, got ${recalledIds.join(',')}`);
+    const hostedSim = await call('a', skillsPath, 'POST', {
+      action: 'simulate-recall', agentRole: 'backend', roomId: 'ops', taskText: 'Validate REST api schema',
+    });
+    assert.equal(hostedSim.status, 200);
+    assert.equal(hostedSim.body.selected[0]?.slug, 'api-contract-check');
+    assert.ok(hostedSim.body.selected[0]?.reasons.includes('pinned'));
     assert.equal((await call('a', skillsPath, 'POST', { action: 'retire', id: skillId })).status, 200);
     assert.equal((await call('a', '/hosted-controls', 'PUT', policy, 'observer')).status, 403);
     assert.equal((await call('a', '/hosted-controls', 'PUT', policy, 'owner-b', 'b')).status, 401);

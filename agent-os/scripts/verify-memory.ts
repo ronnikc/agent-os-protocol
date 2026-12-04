@@ -23,7 +23,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync, execSync } from 'node:child_process';
 import { fileToAgents, protoOwners } from './process-spawn-requests.mjs';
 import { run as runSelfLearning } from './self-learning-review.mjs';
-import { localTrainingContext } from '../../packages/relay/src/local-training.js';
+import { localTrainingContext, simulateLocalSkillRecall } from '../../packages/relay/src/local-training.js';
 import { handleLocalTraining } from './panel-local-training.js';
 import { handleLocalSkills } from './panel-local-skills.js';
 import {
@@ -398,6 +398,35 @@ async function main(): Promise<void> {
       assert.equal(accepted.body.skill.version, 4);
       assert.equal(accepted.body.skill.pendingRefinement, undefined);
       assert.match(accepted.body.skill.body, /CONCURRENTLY/);
+
+      // Sprint S4: relevance-scored budgeted recall + dry-run simulate-recall
+      await call('POST', { action: 'activate', slug: 'pg-migrations' });
+      await call('POST', {
+        action: 'create', slug: 'stripe-webhooks', title: 'Stripe Webhooks',
+        keywords: ['stripe', 'webhook', 'hmac'], whenToUse: 'Handling Stripe webhook payloads',
+        agents: ['backend'], rooms: ['payments'], pinned: false,
+        body: '## Workflow\n1. Verify Stripe-Signature header.\n\n## Quality Gate\n- Replay window checked.',
+      });
+      await call('POST', { action: 'activate', slug: 'stripe-webhooks' });
+
+      const simOps = await simulateLocalSkillRecall(workspace, {
+        agentRole: 'backend', roomId: 'ops', taskText: 'Add a postgres index migration',
+      });
+      assert.ok(simOps.selected.length >= 1);
+      assert.equal(simOps.selected[0].slug, 'pg-migrations', 'pinned + room + keyword skill ranks first');
+      assert.ok(simOps.selected[0].reasons.includes('pinned'));
+
+      const simPayments = await call('POST', {
+        action: 'simulate-recall', agentRole: 'backend', roomId: 'payments',
+        taskText: 'Verify Stripe webhook HMAC signature',
+      });
+      assert.equal(simPayments.status, 200);
+      assert.ok(simPayments.body.selected.some((s: any) => s.slug === 'stripe-webhooks'));
+      const recalledBlock = await localTrainingContext(workspace, 'backend', {
+        roomId: 'payments', taskText: 'Verify Stripe webhook HMAC signature', maxChars: 12000,
+      });
+      assert.match(recalledBlock, /Stripe-Signature/);
+      assert.match(recalledBlock, /CONCURRENTLY/);
     } finally {
       rmSync(workspace, { recursive: true, force: true });
     }

@@ -589,9 +589,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const hostedAgents = new Map<string, { runner: HostedAgentRunner; connId: string; conn: Connection; role?: string; heartbeatInterval?: NodeJS.Timeout; repoClient?: GitHubRepoClient; taskRepository?: TaskRepository; workingBranch?: string;
     review: (prompt: string) => Promise<string>;
     runWorkspace: (id: string, task: LobbyTask, tools: WorkspaceFileTools, signal: AbortSignal) => Promise<void> }>();
-  const evidenceTask = new AsyncLocalStorage<{ lobbyId: string; taskId: string; agentId: string; active: boolean; lessonIds?: string }>();
+  const evidenceTask = new AsyncLocalStorage<{ lobbyId: string; taskId: string; agentId: string; active: boolean; lessonIds?: string; taskText?: string; roomId?: string }>();
   async function withEvidenceTask<T>(task: LobbyTask, agentId: string, run: () => Promise<T>): Promise<T> {
-    const scope = { lobbyId: task.lobby_id, taskId: task.task_id, agentId, active: true };
+    const scope = {
+      lobbyId: task.lobby_id,
+      taskId: task.task_id,
+      agentId,
+      active: true,
+      taskText: `${task.title || ''}\n${task.description || ''}`.trim(),
+      roomId: task.room_id,
+    };
     try { return await evidenceTask.run(scope, run); }
     finally { scope.active = false; }
   }
@@ -606,7 +613,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           subject: scope.taskId, lessonIds });
       });
       scope.lessonIds = signature;
-    });
+    }, { roomId: scope.roomId, taskText: scope.taskText });
   }
   async function authorizedEvidenceTask(lobbyId: string, agentId: string | undefined) {
     const scope = evidenceTask.getStore();
@@ -2381,6 +2388,31 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             references: Array.isArray(body.references) ? body.references : undefined,
           });
           return json({ parsed, lint });
+        }
+        if (action === 'simulate-recall') {
+          const { selectSkillsForContext } = await import('@agent-os/protocol-core');
+          const allSkills = listHostedSkills(store, lobbyId);
+          const sim = selectSkillsForContext(allSkills, {
+            agentRole: typeof body.agentRole === 'string' ? body.agentRole : undefined,
+            roomId: typeof body.roomId === 'string' ? body.roomId : undefined,
+            taskText: typeof body.taskText === 'string' ? body.taskText : undefined,
+            maxChars: body.maxChars !== undefined ? Number(body.maxChars) : undefined,
+            maxSkills: body.maxSkills !== undefined ? Number(body.maxSkills) : undefined,
+          });
+          return json({
+            selected: sim.selected.map(m => ({
+              id: m.skill.id,
+              slug: m.skill.slug,
+              title: m.skill.title,
+              version: m.skill.version,
+              score: m.score,
+              reasons: m.reasons,
+              pinned: Boolean(m.skill.pinned),
+              estimatedTokens: Math.ceil(m.skill.body.length / 4),
+            })),
+            totalChars: sim.totalChars,
+            skippedCount: sim.skippedCount,
+          });
         }
         if (action === 'import-preview') {
           const { fetchCommitPinnedSkill, prepareSkillBundleImport } = await import('@agent-os/protocol-core');
