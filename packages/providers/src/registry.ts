@@ -10,6 +10,7 @@
 import type { ModelProviderAdapter, ProviderId, ProviderConfig, ProviderValidationResult } from '@agent-os/protocol-core';
 import { openAICompatibleProvider } from './openai-compatible.js';
 import { anthropicCompatibleProvider } from './anthropic-compatible.js';
+import { geminiCompatibleProvider } from './gemini-compatible.js';
 
 export class ProviderRegistry {
   private providers = new Map<ProviderId, ModelProviderAdapter>();
@@ -50,7 +51,8 @@ export class ProviderRegistry {
   }
 }
 
-/** The default registry — OpenAI-compatible and Anthropic-compatible providers. */
+/** The default registry — OpenAI-, Anthropic-, and Gemini-compatible providers. */
 export const providerRegistry = new ProviderRegistry()
   .register(openAICompatibleProvider)
-  .register(anthropicCompatibleProvider);
+  .register(anthropicCompatibleProvider)
+  .register(geminiCompatibleProvider);

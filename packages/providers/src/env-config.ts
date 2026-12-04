@@ -30,6 +30,12 @@ const CONVENTIONS: Record<string, ProviderEnvConvention> = {
     modelEnv: 'ANTHROPIC_MODEL',
     defaultModel: 'claude-sonnet-4-6',
   },
+  'gemini-compatible': {
+    apiKeyEnv: 'GEMINI_API_KEY',
+    baseUrlEnv: 'GEMINI_BASE_URL',
+    modelEnv: 'GEMINI_MODEL',
+    defaultModel: 'gemini-2.5-flash',
+  },
 };
 
 /** Resolve default `ProviderConfig`s (keyed by provider id) from the local environment. */

@@ -20,7 +20,7 @@ import type {
   AgentRuntimeAdapter, AgentProcessHandle, StartAgentConfig, RuntimeDetectionResult, RuntimeMessage, RuntimeEvent,
 } from '@agent-os/protocol-core';
 import type { ProviderConfig, ModelProviderAdapter, CompletionMessage, AgentCompletionRequest, AgentCompletionResult } from '@agent-os/protocol-core';
-import { AnthropicCompatibleProvider, OpenAICompatibleProvider } from '@agent-os/providers';
+import { AnthropicCompatibleProvider, GeminiCompatibleProvider, OpenAICompatibleProvider } from '@agent-os/providers';
 import { randomUUID } from 'node:crypto';
 
 export interface LobbyToolsProvider {
@@ -52,6 +52,8 @@ export interface ApiRuntimeConfig {
   workspaceFiles?: boolean;
   /** Injected lobby tools for roster queries, messaging, and task management. */
   lobbyTools?: LobbyToolsProvider;
+  /** Optional ordered fallback providers tried automatically on transient 429/5xx/network failures. */
+  fallbackProviders?: Array<{ provider: ProviderConfig; apiKey: string }>;
   /** Operator-configured proof exchange. The model supplies neither a URL nor key material. */
   accessAgentIdResource?: () => Promise<string>;
   readCiEvidence?: () => Promise<string>;
@@ -66,14 +68,20 @@ interface Session {
 }
 
 /** Build the concrete provider for a config, with the key injected (never read from env). */
-function providerFor(cfg: ApiRuntimeConfig): ModelProviderAdapter {
-  const opts = { fetchFn: cfg.fetchFn, apiKey: cfg.apiKey };
-  if (cfg.provider.id === 'openai-compatible') return new OpenAICompatibleProvider(opts);
+function providerFor(provider: ProviderConfig, apiKey: string, cfg: Pick<ApiRuntimeConfig, 'fetchFn' | 'maxTokens'>): ModelProviderAdapter {
+  const opts = { fetchFn: cfg.fetchFn, apiKey };
+  if (provider.id === 'openai-compatible') return new OpenAICompatibleProvider(opts);
+  if (provider.id === 'gemini-compatible') return new GeminiCompatibleProvider({ ...opts, maxTokens: cfg.maxTokens });
   // Default to Anthropic-compatible (also the Claude API).
   return new AnthropicCompatibleProvider({ ...opts, maxTokens: cfg.maxTokens });
 }
 
-function buildToolsForProvider(cfg: ApiRuntimeConfig): any[] {
+function isRetryableProviderError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /\b(429|500|502|503|504|529)\b|rate.?limit|overloaded|timeout|econnreset|etimedout|fetch failed/i.test(msg);
+}
+
+function buildToolsForProvider(cfg: ApiRuntimeConfig, providerId: string = cfg.provider.id): any[] {
   const { workspaceFiles } = cfg;
   const definitions = [
     {
@@ -166,7 +174,7 @@ function buildToolsForProvider(cfg: ApiRuntimeConfig): any[] {
     }
     return true;
   });
-  if (cfg.provider.id === 'openai-compatible') {
+  if (providerId === 'openai-compatible') {
     return available.map(d => ({
       type: 'function',
       function: {
@@ -179,6 +187,18 @@ function buildToolsForProvider(cfg: ApiRuntimeConfig): any[] {
         }
       }
     }));
+  } else if (providerId === 'gemini-compatible') {
+    return [{
+      functionDeclarations: available.map(d => ({
+        name: d.name,
+        description: d.description,
+        parameters: {
+          type: 'object',
+          properties: d.properties,
+          required: d.required
+        }
+      }))
+    }];
   } else {
     // Anthropic-compatible
     return available.map(d => ({
@@ -205,11 +225,17 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
   }
 
   private readonly provider: ModelProviderAdapter;
+  private readonly fallbacks: Array<{ adapter: ModelProviderAdapter; config: ProviderConfig }> = [];
   private readonly sessions = new Map<string, Session>();
 
   constructor(private readonly cfg: ApiRuntimeConfig) {
-    this.provider = providerFor(cfg);
+    this.provider = providerFor(cfg.provider, cfg.apiKey, cfg);
     void this.provider.configure(cfg.provider);
+    for (const fb of cfg.fallbackProviders ?? []) {
+      const adapter = providerFor(fb.provider, fb.apiKey, cfg);
+      void adapter.configure(fb.provider);
+      this.fallbacks.push({ adapter, config: fb.provider });
+    }
   }
 
   async detect(): Promise<RuntimeDetectionResult> {
@@ -357,9 +383,31 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
       let result: any;
       try {
         const request = { messages, tools };
-        result = this.cfg.guardedCompletion
-          ? await this.cfg.guardedCompletion(request, input => this.provider.complete(input))
-          : await this.provider.complete(request);
+        const runPrimary = () => this.cfg.guardedCompletion
+          ? this.cfg.guardedCompletion(request, input => this.provider.complete(input))
+          : this.provider.complete(request);
+        try {
+          result = await runPrimary();
+        } catch (primaryErr) {
+          if (!this.fallbacks.length || !isRetryableProviderError(primaryErr)) throw primaryErr;
+          let recovered = false;
+          let lastErr: unknown = primaryErr;
+          for (const fb of this.fallbacks) {
+            yield { type: 'status', content: `Provider failover: ${this.cfg.provider.id} → ${fb.config.id} (${fb.config.model})` };
+            const fbTools = hasTools ? buildToolsForProvider(this.cfg, fb.config.id) : undefined;
+            const fbReq = { messages, tools: fbTools };
+            try {
+              result = this.cfg.guardedCompletion
+                ? await this.cfg.guardedCompletion(fbReq, input => fb.adapter.complete(input))
+                : await fb.adapter.complete(fbReq);
+              recovered = true;
+              break;
+            } catch (fbErr) {
+              lastErr = fbErr;
+            }
+          }
+          if (!recovered) throw lastErr;
+        }
       } catch (err) {
         yield { type: 'error', content: err instanceof Error ? err.message : 'Provider execution error' };
         yield { type: 'done' };
