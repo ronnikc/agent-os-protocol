@@ -14,6 +14,7 @@
     "@agent-os/adapters": "*",
     "@agent-os/concordium-commerce": "*",
     "@agent-os/identity-concordium": "*",
+    "@agent-os/identity-derived": "*",
     "@agent-os/protocol-core": "*",
     "@agent-os/providers": "*",
     "@daytona/sdk": "0.231.1",

@@ -5,6 +5,7 @@
     { "path": "packages/adapters" },
     { "path": "packages/providers" },
     { "path": "packages/identity-concordium" },
+    { "path": "packages/identity-derived" },
     { "path": "packages/lobby-client" },
     { "path": "packages/lobby-server" },
     { "path": "packages/ui-assist-core" },

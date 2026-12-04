@@ -78,6 +78,8 @@ import { BOSS_DELEGATION_GUIDE, BOSS_TRIAGE_GUIDE, BOSS_RECOMMEND_GUIDE, BOSS_DE
 import { computeDagSummary } from './hosted/task-dag.js';
 import { handleObservabilityRoutes } from './routes/observability-routes.js';
 import { handleProviderModelsRoute } from './routes/provider-models-route.js';
+import { createDefaultPresentationManager, handleWalletIdentityRoutes } from './routes/wallet-identity-routes.js';
+import type { PresentationSessionManager } from '@agent-os/identity-derived';
 import { OBSERVATION_GUIDE, parseHandRaise } from './hosted/agent-observation.js';
 import { collectAgentOsSeed, buildManifest, AGENT_OS_MANIFEST_PATH } from './hosted/repo-initializer.js';
 import type { ProviderId } from '@agent-os/protocol-core';
@@ -418,6 +420,8 @@ export interface LobbyServerOptions {
   /** On-chain account-info source for wallet sign-in (tests inject a mock; prod uses gRPC). */
   accountInfoSource?: AccountInfoSource;
   walletBindingReader?: ReadFinalWallet;
+  /** Optional Origin Wallet presentation manager (Concordium ID, EUDI, Google/Apple mDL). */
+  presentationManager?: PresentationSessionManager;
 }
 
 export interface RunningLobbyServer {
@@ -1717,6 +1721,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const testMerchant = loadTestMerchant(process.env.AGENT_OS_X402_TEST_MERCHANT_FILE);
   const testnetMerchant = loadTestMerchant(process.env.AGENT_OS_X402_TESTNET_MERCHANT_FILE, 'testnet');
   const x401Test = createX401TestFacility(process.env.AGENT_OS_X401_TEST_ORIGIN || 'https://lobby.agent-os-protocol.com');
+  const presentationManager = options.presentationManager ?? createDefaultPresentationManager();
 
   async function handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
@@ -1739,6 +1744,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     }
     if (path.startsWith(MAINNET_PROOF_PATH + '/')) {
       await handleMainnetProof(req, res, path);
+      return;
+    }
+    if (await handleWalletIdentityRoutes({ req, res, path, url, manager: presentationManager })) {
       return;
     }
 

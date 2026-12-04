@@ -1,0 +1,16 @@
+{
+  "name": "@agent-os/identity-derived",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Agent OS Protocol — Origin Wallet verification (Concordium ID, EUDI Wallet, Google/Apple mDL), trust-inherited Derived Passkey IDs, and scoped agent delegations.",
+  "license": "Apache-2.0",
+  "author": "Gothard.dk // Ronni K. Gothard Christiansen",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@agent-os/protocol-core": "*"
+  }
+}
