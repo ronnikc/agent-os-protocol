@@ -26,6 +26,13 @@ import { handleLocalTraining } from './panel-local-training.js';
 import { handleLocalSkills } from './panel-local-skills.js';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
+import {
+  createTaskWorktree,
+  getTaskWorktreeDiff,
+  listTaskWorktrees,
+  mergeTaskWorktree,
+  removeTaskWorktree,
+} from '../../packages/relay/src/worktree-manager.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -3259,6 +3266,56 @@ const server = createServer(async (req, res) => {
     return;
   }
 
+  // ── Per-Task Git Worktree Isolation & Diff Review API (Local Mode) ──
+  if (path === '/api/worktrees' && method === 'GET') {
+    if (!isLocalPanelRequest(req)) return sendJson(res, { error: 'Worktrees require the same-origin local Panel.' }, 403);
+    try {
+      return sendJson(res, { worktrees: await listTaskWorktrees(REPO_ROOT) });
+    } catch (e: any) {
+      return sendJson(res, { error: e?.message ?? String(e) }, 500);
+    }
+  }
+
+  const localTaskDiffRoute = matchRoute('/api/tasks/:id/diff', path);
+  if (localTaskDiffRoute && method === 'GET') {
+    if (!isLocalPanelRequest(req)) return sendJson(res, { error: 'Task diffs require the same-origin local Panel.' }, 403);
+    if (!/^[A-Za-z0-9_-]+$/.test(localTaskDiffRoute.id)) return sendJson(res, { error: 'Invalid task ID.' }, 400);
+    try {
+      return sendJson(res, await getTaskWorktreeDiff(REPO_ROOT, localTaskDiffRoute.id));
+    } catch (e: any) {
+      return sendJson(res, { error: e?.message ?? String(e) }, 400);
+    }
+  }
+
+  const localTaskWorktreeRoute = matchRoute('/api/tasks/:id/worktree', path);
+  if (localTaskWorktreeRoute && method === 'POST') {
+    if (!isLocalPanelRequest(req)) return sendJson(res, { error: 'Worktree operations require the same-origin local Panel.' }, 403);
+    if (!/^[A-Za-z0-9_-]+$/.test(localTaskWorktreeRoute.id)) return sendJson(res, { error: 'Invalid task ID.' }, 400);
+    const body = await parseBody(req);
+    const action = String(body.action ?? '');
+    try {
+      if (action === 'create') {
+        const info = await createTaskWorktree(REPO_ROOT, localTaskWorktreeRoute.id, typeof body.role === 'string' ? body.role : 'agent');
+        return sendJson(res, { ok: true, worktree: info });
+      }
+      if (action === 'merge') {
+        const result = await mergeTaskWorktree(REPO_ROOT, localTaskWorktreeRoute.id, {
+          squash: Boolean(body.squash),
+          commitMessage: typeof body.commitMessage === 'string' ? body.commitMessage : undefined,
+          cleanup: body.cleanup !== false,
+        });
+        return sendJson(res, result, result.ok ? 200 : 409);
+      }
+      if (action === 'discard') {
+        const result = await removeTaskWorktree(REPO_ROOT, localTaskWorktreeRoute.id, { deleteBranch: true });
+        return sendJson(res, result);
+      }
+      return sendJson(res, { error: `Unknown worktree action: ${action}` }, 400);
+    } catch (e: any) {
+      return sendJson(res, { error: e?.message ?? String(e) }, 400);
+    }
+  }
+
   // ── Tasks API — staging-first with local fallback ──
   const localTaskRunRoute = matchRoute('/api/tasks/:id/runs', path);
   if (localTaskRunRoute && (method === 'GET' || method === 'POST')) {
@@ -3268,15 +3325,24 @@ const server = createServer(async (req, res) => {
     if (activeLobbyUrl || NO_RELAY) return sendJson(res, { error: 'Start the Panel with its local relay to run local tasks.' }, 503);
     if (!/^[A-Za-z0-9_-]+$/.test(localTaskRunRoute.id)) return sendJson(res, { error: 'Invalid task ID.' }, 400);
     const task = readJsonlFiltered(TASKS_FILE, { task_id: localTaskRunRoute.id }, 1)[0] as
-      { title?: string; description?: string } | undefined;
+      { title?: string; description?: string; assigned_to?: string } | undefined;
     if (!task) return sendJson(res, { error: 'Local task not found.' }, 404);
     const body = method === 'POST' ? await parseBody(req) : undefined;
     const prompt = `Task ${localTaskRunRoute.id}: ${String(task.title ?? '')}\n\n${String(task.description ?? '')}`;
+    let workspaceCwd: string | undefined;
+    if (body && body.useWorktree && body.action !== 'resume') {
+      try {
+        const wt = await createTaskWorktree(REPO_ROOT, localTaskRunRoute.id, task.assigned_to || 'agent');
+        workspaceCwd = wt.worktreePath;
+      } catch (e: any) {
+        return sendJson(res, { error: `Failed to create task worktree: ${e?.message ?? String(e)}` }, 500);
+      }
+    }
     try {
       const response = await fetch(`http://127.0.0.1:${RELAY_PORT}/internal/local-task-runs/${localTaskRunRoute.id}`, {
         method,
         headers: { Authorization: `Bearer ${LOCAL_TASK_TOKEN}`, 'Content-Type': 'application/json' },
-        body: body ? JSON.stringify({ action: body.action, runtime: body.runtime, expectedRunId: body.expectedRunId, prompt }) : undefined,
+        body: body ? JSON.stringify({ action: body.action, runtime: body.runtime, expectedRunId: body.expectedRunId, prompt, ...(workspaceCwd ? { workspaceCwd } : {}) }) : undefined,
         signal: AbortSignal.timeout(5000),
       });
       return sendJson(res, await response.json(), response.status);

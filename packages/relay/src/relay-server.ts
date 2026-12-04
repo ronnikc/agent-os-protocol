@@ -538,11 +538,14 @@ async function handleLocalTaskRun(
     }
     const body = JSON.parse(raw);
     if (!body || !['start', 'retry', 'resume'].includes(body.action)
-      || !['codex-cli', 'claude-cli'].includes(body.runtime) || typeof body.prompt !== 'string') {
+      || !['codex-cli', 'claude-cli', 'gemini-cli'].includes(body.runtime) || typeof body.prompt !== 'string') {
       send(400, { error: 'Invalid local run request.' });
       return;
     }
-    send(200, { runs: store.launch(taskId, body.prompt, body.runtime, body.action, body.expectedRunId) });
+    const overrideCwd = typeof body.workspaceCwd === 'string' && body.workspaceCwd.startsWith(relayCwd)
+      ? body.workspaceCwd
+      : undefined;
+    send(200, { runs: store.launch(taskId, body.prompt, body.runtime, body.action, body.expectedRunId, overrideCwd) });
   } catch (error) {
     if (error instanceof LocalTaskRunConflict) send(409, { error: error.message });
     else if (error instanceof SyntaxError) send(400, { error: 'Invalid local run request.' });

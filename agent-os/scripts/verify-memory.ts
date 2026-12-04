@@ -35,6 +35,14 @@ import {
 import { refineSkillDraft } from '../../packages/relay/src/skill-refiner.js';
 import { Readable } from 'node:stream';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
+import {
+  createTaskWorktree,
+  getTaskWorktreeDiff,
+  listTaskWorktrees,
+  mergeTaskWorktree,
+  removeTaskWorktree,
+  resolveTaskWorktreePath,
+} from '../../packages/relay/src/worktree-manager.js';
 
 const ROOT = process.cwd();
 let passed = 0;
@@ -429,6 +437,56 @@ async function main(): Promise<void> {
       assert.match(recalledBlock, /CONCURRENTLY/);
     } finally {
       rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  await check('worktree-manager isolates parallel task edits, redacts diff secrets, merges & cleans up', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'agent-os-wt-'));
+    try {
+      const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' };
+      execFileSync('git', ['init', '-b', 'main'], { cwd: repo, env: gitEnv, stdio: 'pipe' });
+      writeFileSync(join(repo, 'README.md'), 'base\n');
+      execFileSync('git', ['add', 'README.md'], { cwd: repo, env: gitEnv, stdio: 'pipe' });
+      execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, env: gitEnv, stdio: 'pipe' });
+
+      assert.throws(() => resolveTaskWorktreePath(repo, '../escape'));
+
+      const wt = await createTaskWorktree(repo, 'task-42', 'backend');
+      assert.equal(wt.created, true);
+      assert.equal(wt.branch, 'agent/backend/task-42');
+
+      // Edit file in isolated worktree without mutating main repo working tree
+      writeFileSync(join(wt.worktreePath, 'README.md'), 'base\nadded from worktree with ghp_1234567890abcdef1234567890abcdef1234\n');
+      assert.equal(readFileSync(join(repo, 'README.md'), 'utf8'), 'base\n', 'main working tree stays untouched');
+
+      const listed = await listTaskWorktrees(repo);
+      assert.equal(listed.length, 1);
+      assert.equal(listed[0].taskId, 'task-42');
+
+      const diff = await getTaskWorktreeDiff(repo, 'task-42');
+      assert.equal(diff.exists, true);
+      assert.equal(diff.redacted, true);
+      assert.ok(!diff.diff.includes('ghp_1234567890'), 'diff must redact embedded secrets');
+      assert.match(diff.diff, /added from worktree/);
+
+      // Overwrite with clean change before merging into main
+      writeFileSync(join(wt.worktreePath, 'README.md'), 'base\nclean worktree feature\n');
+      // Set local git user config for merge commit inside temp repo
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo, stdio: 'pipe' });
+      execFileSync('git', ['config', 'user.email', 't@example.com'], { cwd: repo, stdio: 'pipe' });
+      const merged = await mergeTaskWorktree(repo, 'task-42', { squash: true, commitMessage: 'feat: merge task-42' });
+      assert.equal(merged.ok, true, merged.error);
+      assert.equal(merged.cleanedUp, true);
+      assert.match(readFileSync(join(repo, 'README.md'), 'utf8'), /clean worktree feature/);
+      assert.equal((await listTaskWorktrees(repo)).length, 0);
+
+      // Discard path
+      const wt2 = await createTaskWorktree(repo, 'task-99', 'frontend');
+      assert.equal(wt2.created, true);
+      await removeTaskWorktree(repo, 'task-99', { deleteBranch: true });
+      assert.equal((await listTaskWorktrees(repo)).length, 0);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
     }
   });
 

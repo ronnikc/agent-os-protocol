@@ -35,15 +35,16 @@ export class LocalTaskRuns {
   }
 
   list(taskId: string) {
-    return this.runs.filter(run => run.taskId === taskId && run.workspace === this.workspace)
+    return this.runs.filter(run => run.taskId === taskId && (run.workspace === this.workspace || run.workspace.startsWith(this.workspace)))
       .map(({ sessionId, ...run }) => ({
         ...run,
         canResume: run.state === 'interrupted' && Boolean(sessionId && this.adapterFor(run.runtime)?.supportsSessionResume),
       }));
   }
 
-  launch(taskId: string, prompt: string, runtime: RuntimeId, action: TaskRunAction, expectedRunId?: string) {
-    const latest = this.runs.filter(run => run.taskId === taskId && run.workspace === this.workspace).at(-1);
+  launch(taskId: string, prompt: string, runtime: RuntimeId, action: TaskRunAction, expectedRunId?: string, overrideCwd?: string) {
+    const targetWorkspace = overrideCwd || this.workspace;
+    const latest = this.runs.filter(run => run.taskId === taskId && (run.workspace === this.workspace || run.workspace.startsWith(this.workspace))).at(-1);
     if (action === 'start' && latest) return this.list(taskId);
     if (action !== 'start' && (!latest || latest.id !== expectedRunId || latest.state === 'running')) {
       throw new LocalTaskRunConflict('The task run changed. Reopen the run before starting another attempt.');
@@ -59,7 +60,7 @@ export class LocalTaskRuns {
       void this.execute(latest, adapter, prompt, latest.sessionId);
     } else {
       const run: Run = {
-        id: randomUUID(), taskId, workspace: this.workspace, runtime: adapter.id, state: 'running', events: [],
+        id: randomUUID(), taskId, workspace: targetWorkspace, runtime: adapter.id, state: 'running', events: [],
       };
       this.runs.push(run);
       try {
