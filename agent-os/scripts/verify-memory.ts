@@ -26,7 +26,13 @@ import { run as runSelfLearning } from './self-learning-review.mjs';
 import { localTrainingContext } from '../../packages/relay/src/local-training.js';
 import { handleLocalTraining } from './panel-local-training.js';
 import { handleLocalSkills } from './panel-local-skills.js';
-import { parseSkillMarkdown, validateSkillRecord } from '@agent-os/protocol-core';
+import {
+  fetchCommitPinnedSkill,
+  parseSkillMarkdown,
+  prepareSkillBundleImport,
+  validateSkillRecord,
+} from '@agent-os/protocol-core';
+import { refineSkillDraft } from '../../packages/relay/src/skill-refiner.js';
 import { Readable } from 'node:stream';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 
@@ -339,6 +345,59 @@ async function main(): Promise<void> {
       assert.ok(listed.body.skills.some((s: any) => s.slug === 'pg-migrations'));
       assert.ok(listed.body.skills.some((s: any) => s.slug === 'sample-bundled' && s.readOnly === true));
       assert.ok(listed.body.skills.some((s: any) => s.slug === 'sample-custom' && !s.readOnly));
+
+      // Sprint S2: multi-file bundle + raw-doc import preview, deterministic & model refine, and proposal accept
+      const pinnedUrl = 'https://github.com/example/skills/blob/' + 'b'.repeat(40) + '/skills/sql/SKILL.md';
+      await assert.rejects(() => fetchCommitPinnedSkill(pinnedUrl.replace('b'.repeat(40), 'main')));
+      const mockFetch = (async () => new Response('---\nname: sql-safety\ndescription: Parameterize SQL\nkeywords: [sql, safety]\n---\n\n## Workflow\n1. Use bound params.\n', { status: 200 })) as unknown as typeof fetch;
+      const fetched = await fetchCommitPinnedSkill(pinnedUrl, mockFetch);
+      assert.equal(fetched.parsed.slug, 'sql-safety');
+      assert.equal(fetched.lint.ok, true);
+
+      const bundle = prepareSkillBundleImport([
+        { name: 'SKILL.md', content: 'Title: Cache Hygiene\nKeywords: redis, cache\nWhen to use: Caching APIs\n\n## Workflow\n1. Set TTL.\n' },
+        { name: 'ttl-table.md', content: '# TTL Matrix\n- sessions: 1h\n' },
+      ]);
+      assert.equal(bundle.parsed.slug, 'cache-hygiene');
+      assert.equal(bundle.references.length, 1);
+
+      const rawDoc = prepareSkillBundleImport([{ name: 'runbook.md', content: '# Incident Steps\n## Triage\nCheck logs.\n' }], { asRawDoc: true });
+      assert.equal(rawDoc.references[0].name, 'runbook.md');
+      assert.match(rawDoc.parsed.body, /references\/runbook\.md/);
+
+      const detRefine = await refineSkillDraft({
+        slug: 'pg-migrations',
+        currentMarkdown: 'Title: PG\n\nAlways wrap DDL.',
+        preset: 'add-quality-gate',
+      });
+      assert.equal(detRefine.ok, true);
+      if (detRefine.ok) {
+        assert.equal(detRefine.usedModel, false);
+        assert.match(detRefine.proposedMarkdown, /## Quality Gate/);
+      }
+
+      const secretModelRefine = await refineSkillDraft({
+        slug: 'pg-migrations',
+        currentMarkdown: 'Title: PG\n\nAlways wrap DDL.',
+        preset: 'distill',
+        runModel: async () => 'Title: PG\n\nUse ghp_1234567890abcdef1234567890abcdef1234',
+      });
+      assert.equal(secretModelRefine.ok, false);
+      if (!secretModelRefine.ok) assert.equal(secretModelRefine.status, 422);
+
+      const proposed = await call('POST', {
+        action: 'propose-refinement', slug: 'pg-migrations', reason: 'Add index lock check',
+        proposedContent: 'Title: Postgres Migrations\nKeywords: postgres, migrations\nWhen to use: Before editing SQL migrations\n\n## Workflow\n1. Use CREATE INDEX CONCURRENTLY.\n\n## Quality Gate\n- Verified lock-free.\n',
+      });
+      assert.equal(proposed.status, 200);
+      assert.ok(proposed.body.skill.pendingRefinement);
+      assert.equal(proposed.body.skill.version, 3, 'proposal does not overwrite active revision yet');
+
+      const accepted = await call('POST', { action: 'accept-refinement', slug: 'pg-migrations' });
+      assert.equal(accepted.status, 200);
+      assert.equal(accepted.body.skill.version, 4);
+      assert.equal(accepted.body.skill.pendingRefinement, undefined);
+      assert.match(accepted.body.skill.body, /CONCURRENTLY/);
     } finally {
       rmSync(workspace, { recursive: true, force: true });
     }
