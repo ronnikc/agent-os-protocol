@@ -10,8 +10,9 @@
  *   agent-os doctor [--json]  Check Node, Git, SQLite, CLI runtimes (claude/codex/gemini) & BYOK keys
  *   agent-os panel [...args]  Start Agent OS Panel + local lobby
  *   agent-os lobby [...args]  Start standalone Lobby Server
- *   agent-os relay [...args]  Start standalone Relay Server
- *   agent-os eval  [...args]  Run Skill & Model A/B Eval Harness
+ *   agent-os relay [...args]        Start standalone Relay Server
+ *   agent-os eval  [...args]        Run Skill & Model A/B Eval Harness
+ *   agent-os facilitator [...args]  Start self-hosted Concordium x402 facilitator (CCD & PLT)
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -133,7 +134,10 @@ switch (cmd) {
   case 'eval':
     delegateTsx('agent-os/scripts/eval-runner.ts', rest);
     break;
+  case 'facilitator':
+    delegateTsx('agent-os/scripts/x402-facilitator-cli.ts', rest);
+    break;
   default:
-    console.log('Usage: agent-os <init|doctor|panel|lobby|relay|eval> [options]');
+    console.log('Usage: agent-os <init|doctor|panel|lobby|relay|eval|facilitator> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }

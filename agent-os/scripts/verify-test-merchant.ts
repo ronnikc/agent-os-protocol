@@ -13,6 +13,64 @@ import { createTestMerchant, merchantAttempts, TEST_MERCHANT_PATH, TESTNET_MERCH
 export async function verifyTestMerchant() {
   await verifyMerchant(false);
   await verifyMerchant(true);
+  await verifyPltMerchant();
+}
+
+async function verifyPltMerchant() {
+  const network = CONCORDIUM_TESTNET_CAIP2;
+  const route = TESTNET_MERCHANT_PATH;
+  const recipient = AccountAddress.fromBuffer(Buffer.alloc(32, 21)).address;
+  const sponsor = AccountAddress.fromBuffer(Buffer.alloc(32, 22)).address;
+  const payer = AccountAddress.fromBuffer(Buffer.alloc(32, 23)).address;
+  const resource = 'https://merchant.example' + route;
+  const directory = mkdtempSync(join(tmpdir(), 'x402-plt-merchant-'));
+  const merchant = createTestMerchant({
+    resource, recipient, sponsor, asset: 'EURR', amount: '25000', network: 'testnet',
+  }, {
+    attempts: merchantAttempts(directory),
+    facilitator: {
+      async getSupported() {
+        return { kinds: [{ x402Version: 2, scheme: 'exact', network, extra: { feePayer: sponsor, assets: ['CCD', 'EURR'] } }], extensions: [], signers: {} };
+      },
+      async verify() { return { isValid: true, payer }; },
+      async settle() { return { success: true, network, payer, transaction: 'e'.repeat(64) }; },
+    },
+    async verifyFinalized(_receipt, account, quote) {
+      return account === payer && quote.asset === 'EURR' && quote.amount === '25000' && quote.payTo === recipient;
+    },
+    recordReceipt() { return true; },
+  });
+  const server = createServer((req, res) => void merchant(req, res));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const endpoint = 'http://127.0.0.1:' + address.port + route;
+  try {
+    const quoteRes = await fetch(endpoint);
+    assert.equal(quoteRes.status, 402);
+    const reqHeader = decodePaymentRequiredHeader(quoteRes.headers.get('PAYMENT-REQUIRED')!);
+    assert.equal(reqHeader.accepts[0].asset, 'EURR');
+    assert.equal(reqHeader.accepts[0].amount, '25000');
+    await quoteRes.body?.cancel();
+
+    const paid = await fetch(endpoint, {
+      headers: {
+        'PAYMENT-SIGNATURE': encodePaymentSignatureHeader({
+          x402Version: 2, resource: reqHeader.resource, accepted: reqHeader.accepts[0], payload: { plt: true },
+        }),
+      },
+    });
+    assert.equal(paid.status, 200);
+    const body = await paid.json();
+    assert.equal(body.asset, 'EURR');
+    assert.equal(body.amount, '25000');
+    assert.equal(body.transaction, 'e'.repeat(64));
+  } finally {
+    server.close();
+    await once(server, 'close');
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 async function verifyMerchant(testnet: boolean) {
