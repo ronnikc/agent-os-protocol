@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Multiplexed Stateful Agent Host — hosts N agent sessions inside a single Node.js process
+ * without spawning one relay OS process and one TCP port per agent.
+ *
+ * Key properties:
+ * - Warm per-agent adapter handles (`AgentRuntimeAdapter.startAgent`) kept resident in memory
+ * - Atomic disk persistence (`0o600` temp + rename) of `sessionId` mappings so agents resume
+ *   their runtime session seamlessly across panel/relay restarts
+ * - Per-agent serialized turn queues so concurrent lobby messages never interleave on one handle
+ * - Built-in secret/PII redaction on output and structured token/cost telemetry
+ */
+
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import {
+  redactSensitiveText,
+  type AgentProcessHandle,
+  type AgentRuntimeAdapter,
+  type McpServerConfig,
+  type RuntimeId,
+} from '@agent-os/protocol-core';
+
+export interface AgentHostSessionSpec {
+  slug: string;
+  name?: string;
+  cwd: string;
+  runtime?: RuntimeId;
+  model?: string;
+  systemPrompt?: string;
+  identity?: string;
+  headless?: boolean;
+  mcpServers?: Record<string, McpServerConfig>;
+  env?: Record<string, string>;
+}
+
+export interface PersistedAgentSessionRecord {
+  slug: string;
+  runtime: RuntimeId;
+  sessionId?: string;
+  model?: string;
+  updatedAt: string;
+}
+
+export interface AgentHostSessionSnapshot {
+  slug: string;
+  name: string;
+  runtime: RuntimeId;
+  model?: string;
+  identity?: string;
+  status: 'running' | 'busy' | 'stopped';
+  sessionId?: string;
+  startedAt: string;
+  lastTurnAt?: string;
+  turns: number;
+  tokensUsed: number;
+  costUSD: number;
+}
+
+export interface AgentTurnResult {
+  ok: boolean;
+  output: string;
+  sessionId?: string;
+  tokensUsed: number;
+  costUSD: number;
+  error?: string;
+  redacted: boolean;
+}
+
+interface LiveSession {
+  spec: AgentHostSessionSpec;
+  adapter: AgentRuntimeAdapter;
+  handle: AgentProcessHandle;
+  status: 'running' | 'busy';
+  sessionId?: string;
+  startedAt: string;
+  lastTurnAt?: string;
+  turns: number;
+  tokensUsed: number;
+  costUSD: number;
+  queue: Promise<void>;
+}
+
+export interface MultiplexedAgentHostOptions {
+  /** Path to persist sessionId records atomically across restarts. */
+  stateFile: string;
+  /** Resolver returning a runtime adapter for a given RuntimeId. */
+  adapterFor: (id: RuntimeId) => AgentRuntimeAdapter | undefined;
+  /** Default runtime when a session spec omits `runtime`. */
+  defaultRuntime?: RuntimeId;
+  /** Optional hook notified on session lifecycle or turn completion. */
+  onEvent?: (event: { type: 'start' | 'stop' | 'turn' | 'error'; slug: string; detail?: Record<string, unknown> }) => void;
+}
+
+export class MultiplexedAgentHost {
+  private readonly live = new Map<string, LiveSession>();
+  private readonly persisted = new Map<string, PersistedAgentSessionRecord>();
+
+  constructor(private readonly opts: MultiplexedAgentHostOptions) {
+    this.loadPersisted();
+  }
+
+  private loadPersisted(): void {
+    try {
+      const raw = readFileSync(this.opts.stateFile, 'utf8');
+      const parsed = JSON.parse(raw) as Record<string, PersistedAgentSessionRecord>;
+      if (parsed && typeof parsed === 'object') {
+        for (const [slug, rec] of Object.entries(parsed)) {
+          if (rec && typeof rec.slug === 'string' && typeof rec.runtime === 'string') {
+            this.persisted.set(slug, rec);
+          }
+        }
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        // Corrupt state file — start fresh rather than crashing host startup.
+      }
+    }
+  }
+
+  private savePersisted(): void {
+    const obj: Record<string, PersistedAgentSessionRecord> = {};
+    for (const [slug, rec] of this.persisted) obj[slug] = rec;
+    mkdirSync(dirname(this.opts.stateFile), { recursive: true });
+    const temp = `${this.opts.stateFile}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(temp, JSON.stringify(obj, null, 2), { encoding: 'utf8', mode: 0o600 });
+      renameSync(temp, this.opts.stateFile);
+    } finally {
+      rmSync(temp, { force: true });
+    }
+  }
+
+  private updatePersistedSession(slug: string, runtime: RuntimeId, sessionId?: string, model?: string): void {
+    this.persisted.set(slug, {
+      slug,
+      runtime,
+      ...(sessionId ? { sessionId } : {}),
+      ...(model ? { model } : {}),
+      updatedAt: new Date().toISOString(),
+    });
+    this.savePersisted();
+  }
+
+  isRunning(slug: string): boolean {
+    return this.live.has(slug);
+  }
+
+  getPersistedSessionId(slug: string): string | undefined {
+    return this.persisted.get(slug)?.sessionId;
+  }
+
+  getSession(slug: string): AgentHostSessionSnapshot | undefined {
+    const s = this.live.get(slug);
+    if (!s) return undefined;
+    return this.snapshot(s);
+  }
+
+  listSessions(): AgentHostSessionSnapshot[] {
+    return [...this.live.values()].map((s) => this.snapshot(s));
+  }
+
+  private snapshot(s: LiveSession): AgentHostSessionSnapshot {
+    return {
+      slug: s.spec.slug,
+      name: s.spec.name || s.spec.slug,
+      runtime: s.adapter.id,
+      model: s.spec.model,
+      identity: s.spec.identity,
+      status: s.status,
+      sessionId: s.sessionId,
+      startedAt: s.startedAt,
+      lastTurnAt: s.lastTurnAt,
+      turns: s.turns,
+      tokensUsed: s.tokensUsed,
+      costUSD: Number(s.costUSD.toFixed(6)),
+    };
+  }
+
+  async startSession(spec: AgentHostSessionSpec): Promise<AgentHostSessionSnapshot> {
+    if (this.live.has(spec.slug)) {
+      throw new Error(`Agent session '${spec.slug}' is already running`);
+    }
+    const requestedRuntime = spec.runtime ?? this.opts.defaultRuntime ?? 'claude-cli';
+    const adapter = this.opts.adapterFor(requestedRuntime);
+    if (!adapter) {
+      throw new Error(`Runtime adapter '${requestedRuntime}' is not registered`);
+    }
+
+    const prior = this.persisted.get(spec.slug);
+    const resumeSessionId = prior && prior.runtime === adapter.id && adapter.supportsSessionResume
+      ? prior.sessionId
+      : undefined;
+
+    const handle = await adapter.startAgent({
+      cwd: spec.cwd,
+      systemPrompt: spec.systemPrompt,
+      model: spec.model,
+      headless: spec.headless ?? true,
+      resumeSessionId,
+      mcpServers: spec.mcpServers,
+      env: spec.env,
+    });
+
+    const liveSession: LiveSession = {
+      spec,
+      adapter,
+      handle,
+      status: 'running',
+      sessionId: resumeSessionId,
+      startedAt: new Date().toISOString(),
+      turns: 0,
+      tokensUsed: 0,
+      costUSD: 0,
+      queue: Promise.resolve(),
+    };
+    this.live.set(spec.slug, liveSession);
+    this.updatePersistedSession(spec.slug, adapter.id, resumeSessionId, spec.model);
+    this.opts.onEvent?.({
+      type: 'start',
+      slug: spec.slug,
+      detail: { runtime: adapter.id, resumed: Boolean(resumeSessionId), sessionId: resumeSessionId },
+    });
+    return this.snapshot(liveSession);
+  }
+
+  async sendTurn(slug: string, prompt: string): Promise<AgentTurnResult> {
+    const session = this.live.get(slug);
+    if (!session) {
+      return { ok: false, output: '', tokensUsed: 0, costUSD: 0, error: `Agent session '${slug}' is not running`, redacted: false };
+    }
+
+    let result!: AgentTurnResult;
+    const run = session.queue.then(async () => {
+      if (!this.live.has(slug)) {
+        result = { ok: false, output: '', tokensUsed: 0, costUSD: 0, error: `Agent session '${slug}' stopped`, redacted: false };
+        return;
+      }
+      session.status = 'busy';
+      let rawOutput = '';
+      let turnTokens = 0;
+      let turnCost = 0;
+      let errorMsg: string | undefined;
+
+      try {
+        await session.adapter.sendInput(session.handle, { type: 'user', content: prompt });
+        for await (const evt of session.adapter.readOutput(session.handle)) {
+          if (!this.live.has(slug)) break;
+          if (evt.type === 'output' && evt.content) {
+            rawOutput += evt.content;
+          } else if (evt.type === 'status' && evt.data && typeof evt.data === 'object') {
+            const d = evt.data as {
+              session_id?: unknown;
+              thread_id?: unknown;
+              usage?: { inputTokens?: number; outputTokens?: number; input_tokens?: number; output_tokens?: number; costUSD?: number };
+            };
+            const sid = typeof d.session_id === 'string' && d.session_id
+              ? d.session_id
+              : (typeof d.thread_id === 'string' && d.thread_id ? d.thread_id : undefined);
+            if (sid && sid !== session.sessionId) {
+              session.sessionId = sid;
+              this.updatePersistedSession(slug, session.adapter.id, sid, session.spec.model);
+            }
+            if (d.usage) {
+              const inp = d.usage.inputTokens ?? d.usage.input_tokens ?? 0;
+              const out = d.usage.outputTokens ?? d.usage.output_tokens ?? 0;
+              if (Number.isFinite(inp) && inp > 0) turnTokens += inp;
+              if (Number.isFinite(out) && out > 0) turnTokens += out;
+              if (typeof d.usage.costUSD === 'number' && Number.isFinite(d.usage.costUSD) && d.usage.costUSD > 0) {
+                turnCost += d.usage.costUSD;
+              }
+            }
+          } else if (evt.type === 'error' && evt.content) {
+            errorMsg = evt.content;
+          }
+        }
+      } catch (err) {
+        errorMsg = err instanceof Error ? err.message : String(err);
+      } finally {
+        if (this.live.has(slug)) session.status = 'running';
+      }
+
+      session.turns += 1;
+      session.tokensUsed += turnTokens;
+      session.costUSD += turnCost;
+      session.lastTurnAt = new Date().toISOString();
+
+      const scanned = redactSensitiveText(rawOutput);
+      const safeError = errorMsg ? redactSensitiveText(errorMsg).text : undefined;
+      result = {
+        ok: !safeError,
+        output: scanned.text,
+        sessionId: session.sessionId,
+        tokensUsed: turnTokens,
+        costUSD: Number(turnCost.toFixed(6)),
+        ...(safeError ? { error: safeError } : {}),
+        redacted: scanned.redacted,
+      };
+      this.opts.onEvent?.({
+        type: safeError ? 'error' : 'turn',
+        slug,
+        detail: { turns: session.turns, tokensUsed: turnTokens, costUSD: result.costUSD, error: safeError },
+      });
+    });
+
+    session.queue = run.catch(() => {});
+    await run;
+    return result;
+  }
+
+  async stopSession(slug: string): Promise<boolean> {
+    const session = this.live.get(slug);
+    if (!session) return false;
+    this.live.delete(slug);
+    try {
+      await session.adapter.stopAgent(session.handle);
+    } catch { /* best-effort shutdown */ }
+    this.opts.onEvent?.({ type: 'stop', slug });
+    return true;
+  }
+
+  async stopAll(): Promise<void> {
+    const slugs = [...this.live.keys()];
+    await Promise.allSettled(slugs.map((slug) => this.stopSession(slug)));
+  }
+}

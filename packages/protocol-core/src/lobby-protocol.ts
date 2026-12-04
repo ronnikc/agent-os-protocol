@@ -562,7 +562,8 @@ export type LobbyEventType =
   | 'room_deleted'
   | 'room_joined'
   | 'room_left'
-  | 'capability_denied';
+  | 'capability_denied'
+  | 'webhook_message_received';
 
 /** One append-only entry in a lobby's event log. */
 export interface LobbyEvent {

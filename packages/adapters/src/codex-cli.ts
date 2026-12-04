@@ -26,6 +26,7 @@ import type {
   AgentProcessHandle,
   RuntimeMessage,
   RuntimeEvent,
+  McpServerConfig,
 } from '@agent-os/protocol-core';
 
 /** Resolve the `codex` executable (or fall back to the bare command on PATH). */
@@ -182,6 +183,7 @@ interface Session {
   env?: Record<string, string>;
   /** Per-session model override (StartAgentConfig.model) — wins over the adapter-level option. */
   model?: string;
+  mcpServers?: Record<string, McpServerConfig>;
   queue: string[];
   /** Captured from `thread.started`; subsequent turns `resume` it for multi-turn continuity. */
   threadId?: string;
@@ -224,6 +226,7 @@ export class CodexCliAdapter implements AgentRuntimeAdapter {
       systemPrompt: config.systemPrompt,
       env: config.env,
       model: config.model,
+      mcpServers: config.mcpServers,
       queue: [],
       threadId: config.resumeSessionId,
       aborted: false,
@@ -247,10 +250,19 @@ export class CodexCliAdapter implements AgentRuntimeAdapter {
   }
 
   /** Build the `codex exec` argv for one turn (visible for verification). */
-  buildExecArgs(session: { cwd: string; threadId?: string; model?: string }): string[] {
+  buildExecArgs(session: { cwd: string; threadId?: string; model?: string; mcpServers?: Record<string, McpServerConfig> }): string[] {
     const args = ['exec', this.options.jsonFlag ?? '--experimental-json'];
     const model = session.model ?? this.options.model;
     if (model) args.push('--model', model);
+    if (session.mcpServers) {
+      for (const [name, cfg] of Object.entries(session.mcpServers)) {
+        if (!/^[a-zA-Z0-9_-]+$/.test(name) || !cfg.command) continue;
+        args.push('-c', `mcp_servers.${name}.command=${JSON.stringify(cfg.command)}`);
+        if (cfg.args?.length) {
+          args.push('-c', `mcp_servers.${name}.args=${JSON.stringify(cfg.args)}`);
+        }
+      }
+    }
     args.push('--sandbox', this.options.sandbox ?? 'workspace-write');
     args.push('--cd', session.cwd);
     // Codex `exec` refuses to run outside a git repo by default; the adapter operates in

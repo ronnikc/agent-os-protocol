@@ -26,6 +26,12 @@ export interface RuntimeDetectionResult {
   message?: string;
 }
 
+export interface McpServerConfig {
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+}
+
 export interface StartAgentConfig {
   /** Project root the agent operates in. */
   cwd: string;
@@ -38,6 +44,8 @@ export interface StartAgentConfig {
   /** Model override for this agent, when the runtime supports one (e.g. `--model`). */
   model?: string;
   env?: Record<string, string>;
+  /** Optional MCP servers to attach to this agent session (when supported by the runtime). */
+  mcpServers?: Record<string, McpServerConfig>;
 }
 
 export interface AgentProcessHandle {

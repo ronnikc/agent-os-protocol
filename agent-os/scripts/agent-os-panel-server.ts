@@ -24,6 +24,7 @@ import { promisify } from 'node:util';
 import { hostname, platform } from 'node:os';
 import { handleLocalTraining } from './panel-local-training.js';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
+import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -697,6 +698,19 @@ interface RunningAgent {
 
 const runningProcesses = new Map<string, ChildProcess>();
 let runningAgents: Record<string, RunningAgent> = {};
+const AGENT_HOST_STATE_FILE = join(SHARED_MEM_DIR, 'state', `agent-host-sessions-${PORT}.json`);
+const LOBBY_MCP_SERVER_PATH = join(REPO_ROOT, 'packages/relay/src/lobby-mcp-server.ts');
+
+const multiplexedAgentHost = new MultiplexedAgentHost({
+  stateFile: AGENT_HOST_STATE_FILE,
+  adapterFor: (id) => runtimeRegistry.get(id),
+  defaultRuntime: ((process.env.AGENT_OS_RUNTIME as RuntimeId) || 'claude-cli'),
+  onEvent: (evt) => {
+    if (evt.type === 'start') broadcastWs('agent-start', { slug: evt.slug, mode: 'multiplexed', ...(evt.detail || {}) });
+    if (evt.type === 'stop') broadcastWs('agent-exit', { slug: evt.slug, mode: 'multiplexed' });
+    if (evt.type === 'turn' || evt.type === 'error') broadcastWs('agent-turn', { slug: evt.slug, type: evt.type, ...(evt.detail || {}) });
+  },
+});
 
 // Load persisted state
 if (existsSync(PROCESS_STATE)) {
@@ -811,6 +825,7 @@ function setAgentIdentity(slug: string, identity: string | null): { ok: boolean;
 }
 
 function getAgentStatus(slug: string): string {
+  if (multiplexedAgentHost.isRunning(slug)) return 'running';
   if (runningProcesses.has(slug)) {
     const proc = runningProcesses.get(slug)!;
     if (proc.exitCode === null && !proc.killed) return 'running';
@@ -822,14 +837,73 @@ function getAgentStatus(slug: string): string {
   return 'stopped';
 }
 
-function startAgent(slug: string, lobbyUrl: string): { ok: boolean; error?: string } {
+function startAgent(slug: string, lobbyUrl: string): { ok: boolean; error?: string; mode?: 'multiplexed' | 'spawned' } {
   // The slug flows into file paths (log file, role definition) and spawn args — only
   // accept slugs that resolve to a discovered agent definition.
-  if (!discoverAgents().some(a => a.slug === slug)) {
+  const agents = discoverAgents();
+  const agentIndex = agents.findIndex(a => a.slug === slug);
+  const agentDef = agentIndex >= 0 ? agents[agentIndex] : undefined;
+  if (!agentDef) {
     return { ok: false, error: `Unknown agent: ${slug}` };
   }
-  if (runningProcesses.has(slug)) {
+  if (runningProcesses.has(slug) || multiplexedAgentHost.isRunning(slug)) {
     return { ok: false, error: `Agent ${slug} is already running` };
+  }
+
+  // Local Mode multiplexed stateful hosting: host N agents inside one process without spawning
+  // 1 Node/tsx OS process and 1 TCP port per agent, while keeping legacy spawn for remote lobbies
+  // or when AGENT_OS_MULTIPLEX_AGENTS=0.
+  const effectiveLobbyUrl = lobbyUrl || `http://localhost:${PORT}`;
+  const isLocalLobby = !lobbyUrl || effectiveLobbyUrl.includes(`localhost:${PORT}`) || effectiveLobbyUrl.includes(`127.0.0.1:${PORT}`);
+  const useMultiplexed = isLocalLobby && !DEFAULT_LOBBY_URL && process.env.AGENT_OS_MULTIPLEX_AGENTS !== '0';
+  if (useMultiplexed) {
+    const rolePrompt = agentDef.filePath && existsSync(agentDef.filePath)
+      ? readFileSync(agentDef.filePath, 'utf-8').slice(0, 6000)
+      : '';
+    const diaryCtx = renderDiaryContext(REPO_ROOT, slug, 3200);
+    const systemPrompt = [rolePrompt, diaryCtx].filter(Boolean).join('\n\n');
+    const mcpServers = existsSync(LOBBY_MCP_SERVER_PATH)
+      ? {
+          'agent-os-lobby': {
+            command: process.execPath,
+            args: [TSX_CLI, LOBBY_MCP_SERVER_PATH, '--stdio', '--lobby-url', `http://localhost:${PORT}`, '--lobby-id', LOCAL_LOBBY_ID, '--agent-id', slug, '--agent-role', slug, '--workspace', REPO_ROOT],
+          },
+        }
+      : undefined;
+    void multiplexedAgentHost.startSession({
+      slug,
+      name: agentDef.name,
+      cwd: REPO_ROOT,
+      runtime: (agentDef.runtime as RuntimeId | undefined) || ((process.env.AGENT_OS_RUNTIME as RuntimeId) || 'claude-cli'),
+      model: agentDef.model,
+      identity: agentDef.identity,
+      systemPrompt,
+      headless: true,
+      mcpServers,
+    }).then(async () => {
+      const nowIso = new Date().toISOString();
+      const lobbyAgent: LobbyAgent = {
+        agent_id: slug,
+        display_name: agentDef.name,
+        role: slug === 'boss-agent' ? 'boss_agent' : 'agent',
+        participant_type: 'cli_agent',
+        agent_role: slug,
+        status: 'idle',
+        current_work: '',
+        is_boss: slug === 'boss-agent',
+        runtime: agentDef.runtime || 'claude-cli',
+        model: agentDef.model,
+        identity_ref: agentDef.identity,
+        registered_at: nowIso,
+        last_seen: nowIso,
+      };
+      localLobbyAgents.set(slug, lobbyAgent);
+      await localLobbyStore.addAgent(LOCAL_LOBBY_ID, lobbyAgent);
+      broadcastWs('lobby-agent-update', { type: 'joined', agent: lobbyAgent });
+    }).catch((err) => {
+      console.warn(`[agent-host] Failed to start multiplexed session for ${slug}:`, err);
+    });
+    return { ok: true, mode: 'multiplexed' };
   }
 
   const relayPath = join(REPO_ROOT, 'packages/relay/src/relay-server.ts');
@@ -841,14 +915,8 @@ function startAgent(slug: string, lobbyUrl: string): { ok: boolean; error?: stri
   // ports — 4722 (main relay), 4730 (lobby server), 4800 (panel), 4802 (website) — the old
   // 4730 base collided with a local lobby server and killed the first agent's relay on boot.
   const AGENT_RELAY_PORT_BASE = Number(process.env.AGENT_OS_AGENT_RELAY_PORT_BASE) || 4860;
-  const agents = discoverAgents();
-  const agentIndex = agents.findIndex(a => a.slug === slug);
-  const agentDef = agentIndex >= 0 ? agents[agentIndex] : undefined;
   const agentPort = AGENT_RELAY_PORT_BASE + (agentIndex >= 0 ? agentIndex : runningProcesses.size);
 
-  // Determine effective lobby URL: use provided, or fall back to local lobby
-  const effectiveLobbyUrl = lobbyUrl || `http://localhost:${PORT}`;
-  const isLocalLobby = !lobbyUrl || effectiveLobbyUrl.includes(`localhost:${PORT}`);
   const displayName = isLocalLobby ? slug : `${hostname()}-${slug}-${PORT}`;
   const agentArgs = [relayPath, '--port', String(agentPort), '--agent-name', displayName, '--agent-role', slug];
   agentArgs.push('--lobby', effectiveLobbyUrl);
@@ -902,6 +970,13 @@ function startAgent(slug: string, lobbyUrl: string): { ok: boolean; error?: stri
 }
 
 function stopAgent(slug: string): { ok: boolean; error?: string } {
+  if (multiplexedAgentHost.isRunning(slug)) {
+    void multiplexedAgentHost.stopSession(slug);
+    localLobbyAgents.delete(slug);
+    void localLobbyStore.removeAgent(LOCAL_LOBBY_ID, slug).catch(() => {});
+    broadcastWs('lobby-agent-update', { type: 'left', agent_id: slug });
+    return { ok: true };
+  }
   const proc = runningProcesses.get(slug);
   if (!proc) return { ok: false, error: `Agent ${slug} is not running` };
 
@@ -2075,10 +2150,28 @@ const server = createServer(async (req, res) => {
 
   if (path === '/api/agents/stop-all' && method === 'POST') {
     const results: Record<string, { ok: boolean; error?: string }> = {};
-    for (const slug of [...runningProcesses.keys()]) {
+    for (const slug of new Set([...runningProcesses.keys(), ...multiplexedAgentHost.listSessions().map(s => s.slug)])) {
       results[slug] = stopAgent(slug);
     }
     sendJson(res, { results });
+    return;
+  }
+
+  if (path === '/api/agents/sessions' && method === 'GET') {
+    sendJson(res, { sessions: multiplexedAgentHost.listSessions() });
+    return;
+  }
+
+  if (path === '/api/agents/turn' && method === 'POST') {
+    const body = await parseBody(req);
+    if (body.__body_too_large) { sendJson(res, { error: 'Payload too large.' }, 413); return; }
+    const slug = typeof body.slug === 'string' ? body.slug.trim() : '';
+    const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+    if (!slug || !prompt.trim()) { sendJson(res, { error: 'slug and prompt are required' }, 400); return; }
+    const validated = validateLobbyMessageContent(prompt);
+    if (!validated.ok) { sendJson(res, { error: validated.error }, 400); return; }
+    const outcome = await multiplexedAgentHost.sendTurn(slug, validated.content);
+    sendJson(res, outcome, outcome.ok ? 200 : 400);
     return;
   }
 
@@ -4139,6 +4232,7 @@ const shutdown = () => {
   if (lobbyClient) { try { lobbyClient.close(); } catch { /* ignore */ } }
   stopRelay();
   for (const slug of [...runningProcesses.keys()]) stopAgent(slug);
+  void multiplexedAgentHost.stopAll();
   for (const run of scheduledRuns.values()) {
     void run.abort();
   }

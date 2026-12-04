@@ -40,6 +40,7 @@ import { listInstallationRepos, listTree, getFile, parseRepoRef } from './integr
 import { saveIntegrationSecret, getDecryptedSecret } from './integrations/githubApp.js';
 import { connectOwnerIntegration, ownerIntegrationStatus, revokeOwnerIntegration, type OwnerConnectedProvider } from './integrations/ownerConnectedApp.js';
 import { relayLobbyMessageToChatApps } from './integrations/chatRelay.js';
+import { handleInboundChatWebhook, type WebhookProvider } from './integrations/chatWebhook.js';
 import { generateNonceChallenge, verifyProofAndIssueToken, validateSessionToken, walletDiscoveryIdentity, issueSessionToken, assertDevBridgeNotInProduction, devTrustWalletSignatures, isProduction } from './auth/identityProof.js';
 import { createWalletChallenge, verifyWalletChallenge } from './auth/wallet-signin.js';
 import { GrpcAccountInfoSource, type AccountInfoSource } from './auth/concordium-verifier.js';
@@ -2802,8 +2803,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           : undefined;
         try {
           const integ = await connectOwnerIntegration({ lobbyId, identityRef, provider, secret, secretType, externalId, externalName, scopes }, store);
-          await recordEvent(lobbyId, `${provider}_connected`, identityRef, { external_id: externalId, name: externalName });
-          return json({ ok: true, connected: true, provider, account: integ.external_account_name, external_id: integ.external_account_id, scopes: integ.scopes });
+          const signingSecret = typeof (body?.signing_secret ?? body?.webhook_secret) === 'string'
+            ? String(body.signing_secret ?? body.webhook_secret).trim()
+            : '';
+          if (signingSecret && (provider === 'slack' || provider === 'telegram' || provider === 'discord')) {
+            await saveIntegrationSecret(integ.id, 'signing_secret', signingSecret, store);
+          }
+          await recordEvent(lobbyId, `${provider}_connected`, identityRef, { external_id: externalId, name: externalName, webhook_enabled: Boolean(signingSecret) });
+          return json({ ok: true, connected: true, provider, account: integ.external_account_name, external_id: integ.external_account_id, scopes: integ.scopes, webhook_enabled: Boolean(signingSecret) });
         } catch (e) {
           return json({ error: `${provider} connect failed: ${(e as Error)?.message ?? e}` }, 502);
         }
@@ -2817,6 +2824,42 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         return json({ ok: true, connected: false, revoked });
       }
       return json({ error: 'method not allowed' }, 405);
+    }
+
+    // POST /api/v1/agent-lobby/webhooks/(slack|telegram|discord)/:lobbyId — signed inbound chat webhooks.
+    // Verifies provider signature/secret over the raw body, maps external channel_id → LobbyRoom,
+    // redacts secrets/PII, persists to the room, and broadcasts to room-scoped WS connections
+    // without echoing back out to the originating chat provider.
+    const webhookMatch = path.match(/^\/api\/v1\/agent-lobby\/webhooks\/(slack|telegram|discord)\/([^/]+)$/);
+    if (webhookMatch) {
+      if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+      const provider = webhookMatch[1] as WebhookProvider;
+      const lobbyId = decodeURIComponent(webhookMatch[2]);
+      const raw = await readRawBody(req);
+      if (raw === null) return json({ error: 'Webhook payload too large' }, 413);
+      const outcome = await handleInboundChatWebhook(store, {
+        provider,
+        lobbyId,
+        rawBody: raw,
+        headers: req.headers,
+      });
+      if (outcome.message) {
+        const roomId = outcome.roomId || outcome.message.room_id || DEFAULT_ROOM_ID;
+        await recordEvent(lobbyId, 'webhook_message_received', outcome.message.from_agent_id, {
+          provider,
+          room_id: roomId,
+          to: outcome.message.to_agent_id,
+        });
+        const outMsg: LobbyToAgentMessage = { type: 'lobby-message-received', message: outcome.message };
+        for (const cid of lobbyConns.get(lobbyId) ?? []) {
+          const targetConn = connObjects.get(cid);
+          const rooms = targetConn?.rooms;
+          if (roomId === DEFAULT_ROOM_ID || !rooms || rooms.has(roomId)) {
+            send(cid, outMsg);
+          }
+        }
+      }
+      return json(outcome.body, outcome.status);
     }
 
     // POST /lobbies/:id/repo/scaffold-vercel — write the Vercel deploy setup + scripts into the repo.
@@ -4686,6 +4729,20 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 const MAX_BODY_BYTES = 1_048_576; // 1 MiB — control-plane default; uploads pass their own limit
 // KB uploads carry base64 file content (~33% inflation) — a 25 MiB body ≈ an 18 MB document.
 const MAX_UPLOAD_BODY_BYTES = 25 * 1_048_576;
+
+async function readRawBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<string | null> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const c of req) {
+    total += (c as Buffer).length;
+    if (total > maxBytes) {
+      req.destroy();
+      return null;
+    }
+    chunks.push(c as Buffer);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
 
 async function readBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<Record<string, any>> {
   const chunks: Buffer[] = [];
