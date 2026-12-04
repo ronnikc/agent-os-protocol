@@ -7,12 +7,14 @@
  *
  * Commands:
  *   agent-os init [dir]       Bootstrap `.env`, gitignored training dirs, and worktree ignore entry
- *   agent-os doctor [--json]  Check Node, Git, SQLite, CLI runtimes (claude/codex/gemini) & BYOK keys
- *   agent-os panel [...args]  Start Agent OS Panel + local lobby
- *   agent-os lobby [...args]  Start standalone Lobby Server
+ *   agent-os doctor [--json]        Check Node, Git, SQLite, CLI runtimes & BYOK keys
+ *   agent-os doctor --x402 <url>    Preflight a paid x402/x401 endpoint before spending
+ *   agent-os panel [...args]        Start Agent OS Panel + local lobby
+ *   agent-os lobby [...args]        Start standalone Lobby Server
  *   agent-os relay [...args]        Start standalone Relay Server
  *   agent-os eval  [...args]        Run Skill & Model A/B Eval Harness
  *   agent-os facilitator [...args]  Start self-hosted Concordium x402 facilitator (CCD & PLT)
+ *   agent-os wallet statement ...   Inspect chain/facilitator agent spend statements
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -120,7 +122,11 @@ switch (cmd) {
     runInit(rest[0]);
     break;
   case 'doctor':
-    runDoctor(rest.includes('--json'));
+    if (rest.includes('--x402')) {
+      delegateTsx('agent-os/scripts/x402-doctor-cli.ts', rest);
+    } else {
+      runDoctor(rest.includes('--json'));
+    }
     break;
   case 'panel':
     delegateTsx('agent-os/scripts/agent-os-panel-server.ts', rest);
@@ -137,7 +143,10 @@ switch (cmd) {
   case 'facilitator':
     delegateTsx('agent-os/scripts/x402-facilitator-cli.ts', rest);
     break;
+  case 'wallet':
+    delegateTsx('agent-os/scripts/wallet-statement-cli.ts', rest);
+    break;
   default:
-    console.log('Usage: agent-os <init|doctor|panel|lobby|relay|eval|facilitator> [options]');
+    console.log('Usage: agent-os <init|doctor|panel|lobby|relay|eval|facilitator|wallet> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }

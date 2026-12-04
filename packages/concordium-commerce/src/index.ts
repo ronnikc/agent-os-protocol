@@ -29,3 +29,36 @@ export {
   type SelfHostedFacilitatorHealth,
   type SponsoredSettlementRecord,
 } from './facilitator.js';
+export {
+  createCounterpartyPolicyHook,
+  inspectConcordiumAccountCredential,
+  inspectSellerIdentity,
+  verifySellerWellKnownProof,
+  type AccountCredentialSummary,
+  type AccountInfoReader,
+  type BuyerProofAttachment,
+  type CounterpartyIdentityStatus,
+  type CounterpartyPolicyOptions,
+  type RegisteredAgentLookupResult,
+  type SellerIdentityReport,
+  type SellerPolicyMode,
+  type SellerProofRecord,
+} from './proof-policy.js';
+export {
+  buildSpendStatement,
+  canonicalReceiptJson,
+  hashPaymentReceipt,
+  validatePaymentReceipt,
+  verifyPaymentReceiptOnChain,
+  type AgentSpendStatement,
+  type ChainTransferEntry,
+  type PaymentReceipt,
+  type ReceiptVerificationResult,
+  type SpendStatementPayeeSummary,
+} from './statements-receipts.js';
+export {
+  inspectX402Endpoint,
+  type InspectX402Options,
+  type X402PreflightReport,
+  type X402QuotePreflight,
+} from './x402-preflight.js';
