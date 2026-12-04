@@ -62,6 +62,7 @@
     "smoke": "bash scripts/smoke.sh",
     "verify-commerce": "tsx agent-os/scripts/verify-commerce.ts",
     "cmp-mcp": "tsx packages/aesirx-cmp-mcp/src/mcp-server.ts",
+    "demo-phase4": "tsx examples/phase4-cmp-showcase/server.ts",
     "verify-consent": "tsx agent-os/scripts/verify-consent.ts",
     "verify-cmp-mcp": "tsx agent-os/scripts/verify-cmp-mcp.ts",
     "verify-phase4-showcase": "tsx examples/phase4-cmp-showcase/run-showcase.ts",

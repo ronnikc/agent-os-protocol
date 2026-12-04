@@ -6,6 +6,14 @@ Runnable end-to-end showcase demonstrating how **Origin Wallets (EUDI PID)**, **
 
 ## Run locally
 
+Launch the **interactive browser sandbox** (opens on `http://127.0.0.1:4140` by default):
+
+```bash
+npm run demo-phase4
+```
+
+Or run the **automated 7-scenario verification suite** (including HTTP server checks):
+
 ```bash
 npm run verify-phase4-showcase
 ```
