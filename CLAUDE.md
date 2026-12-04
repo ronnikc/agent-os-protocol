@@ -31,16 +31,17 @@ agent-os-protocol/
   agent-os-panel/                 # Layer 2 — local control-plane UI (vanilla JS SPA)
     index.html app.js styles.css presets.json tabs/ (incl. skills.js Skill Studio) lib/
   packages/                       # Layers 3 & 4
-    protocol-core/src/            # canonical shared types (runtime-adapter + mcpServers, skills.ts, work-items, lobby + rooms/ACLs, guardrails, provider, agent-identity) + .env loader
-    adapters/src/                 # runtime adapters + registry (claude-cli, codex-cli, api-runtime with tool/path scopes)
-    providers/src/                # model providers (API fuel): openai-/anthropic-compatible, BYOK
-    lobby-server/src/             # independent lobby (store + coordinator + rooms/ACLs + hosted/skills.ts + HTTP/WS + outbound chatRelay + signed inbound chatWebhook) — npm run lobby
+    protocol-core/src/            # canonical shared types (runtime-adapter + gemini-cli + mcpServers, model-provider + gemini-compatible + tiering, skills.ts, work-items, lobby + rooms/ACLs + Task DAG, guardrails, agent-identity) + .env loader
+    adapters/src/                 # runtime adapters + registry (claude-cli, codex-cli, gemini-cli, api-runtime with tool/path scopes, Boss tools & automatic provider failover)
+    providers/src/                # model providers (API fuel): openai-, anthropic-, and native gemini-compatible, BYOK
+    lobby-server/src/             # independent lobby (JSON + SQLite WAL store, coordinator + Task DAG, rooms/ACLs, hosted/{skills,task-dag,run-trace}.ts, routes/*, HTTP/WS, chatRelay & signed chatWebhook) — npm run lobby
     lobby-client/src/             # typed WS lobby client (discover, register, heartbeat)
     identity-concordium/src/      # read-only agent-identity verification + Agent Card authoring (no keys)
     ui-assist-core/src/           # neutral UI Assist engine: event contract, transport seam, session, permission gate, integration
     ui-assist-embed/              # repo-local embeddable overlay <script> (embed.js) + demo page
     loop/src/                     # Loop Mode engine (LoopOrchestrator + presets) — npm run loop
-    relay/src/                    # relay-server.ts, agent-host.ts (MultiplexedAgentHost), lobby-mcp-server.ts (JSON-RPC 2.0 MCP incl. skill_* tools), skill-refiner.ts, spawn-prompt-context.ts, local-task-runs.ts, local-training.ts
+    relay/src/                    # relay-server.ts, agent-host.ts (MultiplexedAgentHost), lobby-mcp-server.ts (11-tool JSON-RPC 2.0 MCP), worktree-manager.ts, eval-harness.ts, skill-refiner.ts, spawn-prompt-context.ts, local-task-runs.ts, local-training.ts
+  bin/agent-os.mjs                # standalone CLI entrypoint (init, doctor, panel, lobby, relay, eval)
   apps/lobby-web/                 # hosted swarm lobby (Vercel + Upstash) — planned increment
   apps/website/                   # Layer 2 cont. — public landing site (vanilla HTML/CSS)
   docs/                           # launch guides: getting-started, examples, security, lobby-hosting, training-agents (+ index)
@@ -81,6 +82,11 @@ npm run lobby -- --port 5000
 npm run loop -- --list
 npm run loop -- --preset continuous-quality [--unattended]
 
+# Standalone CLI & A/B Evals
+node bin/agent-os.mjs doctor                      # check Node, Git, SQLite, Claude/Codex/Gemini CLI & BYOK env readiness
+node bin/agent-os.mjs init /path/to/repo          # bootstrap .env, training dirs & .gitignore in any repo
+npm run eval -- --demo                            # dry-run Skill & Model A/B eval comparison table
+
 # Public Landing Website — static preview server
 npm run website                                   # http://localhost:4802
 
@@ -105,10 +111,11 @@ npm run self-learning-review -- --dry-run         # memories + graph + skills re
 ```
 
 Configuration is via `.env` (copy from `.env.example`): `AGENT_OS_LOBBY_URL` (empty = Local Mode),
-`AGENT_OS_PANEL_PORT`, `AGENT_OS_RELAY_PORT`, `AGENT_OS_RUNTIME` (default `claude-cli`), and
+`AGENT_OS_PANEL_PORT`, `AGENT_OS_RELAY_PORT`, `AGENT_OS_RUNTIME` (`claude-cli` | `codex-cli` | `gemini-cli` | `api`),
+`AGENT_OS_LOBBY_STORE` (`json` | `sqlite` for Node.js built-in SQLite WAL mode), and
 `AGENT_OS_MULTIPLEX_AGENTS` (default `1` — hosts local agent sessions in-process with atomic session
 persistence and native Lobby MCP tools; set `0` for legacy per-agent child relay processes). BYOK
-provider keys stay local and are never sent to a lobby.
+provider keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`) stay local and are never sent to a lobby.
 `AGENT_OS_CONCORDIUM_INDEXER_URL` (empty = no identity verification) points the lobby at a **read-only**
 registry indexer for the private-lobby identity policy ladder — no private keys are ever stored or sent.
 `AGENT_OS_AGENT_REGISTRY_MCP_URL` (empty = off-chain mode) points the lobby at the Concordium Agent

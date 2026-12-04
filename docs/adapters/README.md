@@ -16,7 +16,7 @@ Every adapter implements `AgentRuntimeAdapter` from
 
 ```ts
 interface AgentRuntimeAdapter {
-  id: RuntimeId;                 // 'claude-cli' | 'codex-cli' | 'opencode' | 'cursor' | ...
+  id: RuntimeId;                 // 'claude-cli' | 'codex-cli' | 'gemini-cli' | 'opencode' | 'cursor' | ...
   label: string;                 // human-readable name shown in the panel
   detect(): Promise<RuntimeDetectionResult>;            // installed? version? how to install?
   startAgent(config): Promise<AgentProcessHandle>;      // open a session
@@ -42,8 +42,8 @@ runtime's native output into this vocabulary.
   `PATH`); they do not vendor a CLI. (The Claude adapter embeds the Claude Agent SDK only because
   Claude ships a first-class in-process Node driver; Codex and the rest are spawned binaries.)
 - **Stable protocol.** Adding an adapter never changes the relay/lobby protocol.
-- **Native MCP forwarding.** `StartAgentConfig.mcpServers` lets hosts attach structured MCP servers (such as the native Lobby MCP server in `packages/relay/src/lobby-mcp-server.ts`) directly to `ClaudeCliAdapter` (via SDK `mcpServers`) and `CodexCliAdapter` (via `-c mcp_servers.<name>.*` flags).
-- **Scoped API tool execution.** `createApiRuntimeAdapter()` enforces `allowedTools`, `deniedTools`, and workspace `pathScopes` (blocking path traversal) before running repository tool calls.
+- **Native MCP forwarding.** `StartAgentConfig.mcpServers` lets hosts attach structured MCP servers (such as the native Lobby MCP server in `packages/relay/src/lobby-mcp-server.ts`) directly to `ClaudeCliAdapter` (via SDK `mcpServers`), `CodexCliAdapter` (via `-c mcp_servers.<name>.*` flags), and `GeminiCliAdapter` (via `--allowed-mcp-server-names`).
+- **Scoped API tool execution, Boss tools & automatic failover.** `createApiRuntimeAdapter()` enforces `allowedTools`, `deniedTools`, and workspace `pathScopes` (blocking path traversal), exposes structured Boss coordination tools (`delegate_task` with `depends_on`, `ask_agent`, `inspect_board`, `triage_request`) when configured, and supports automatic `fallbackProviders` failover on transient `429`/`5xx`/network errors across Anthropic, OpenAI, and native Gemini APIs.
 - **Multiplexed in-process hosting.** `MultiplexedAgentHost` (`packages/relay/src/agent-host.ts`) hosts multiple warm adapter sessions in a single process with serialized per-agent turn queues, output redaction, token/cost telemetry, and atomic (`0o600`) `sessionId` persistence across restarts.
 
 ## Registering an adapter
@@ -66,11 +66,12 @@ live discovery spike (charter §8).
 |---|---|---|---|---|---|---|---|---|
 | **Claude CLI** | ✅ Phase 4 | `npm i -g @anthropic-ai/claude-code`; `claude login` | ✅ | ✅ | ✅ | ✅ | ✅ | (relay/SDK) |
 | **Codex CLI** | ✅ Phase 5 | `npm i -g @openai/codex`; ChatGPT login / `OPENAI_API_KEY` | ✅ | ✅ `codex exec` | ✅ `--experimental-json` (JSONL) | ✅ `resume <id>` | ✅ | [codex-cli.md](codex-cli.md) |
+| **Gemini CLI** | ✅ Shipped | `npm i -g @google/gemini-cli`; Google login / `GEMINI_API_KEY` | ✅ | ✅ `gemini -p ""` | ✅ `--output-format stream-json` | ✅ `--resume <id>` | ✅ | `gemini-cli.ts` |
 | **OpenCode** | 🔜 next | `npm i -g opencode-ai` / curl | ✅ | ✅ `opencode run` | ✅ `--format json` / ACP nd-JSON | ✅ sessions | ✅ | [runtime-spikes.md](runtime-spikes.md#opencode) |
 | **Cursor CLI** | ⚠️ TTY | `cursor login` | ✅ | ✅ `cursor-agent -p` | ✅ `--output-format json\|stream-json` | ✅ `--resume` | ✅ | [runtime-spikes.md](runtime-spikes.md#cursor-cli) |
 | **Hermes** | ⬜ | _to confirm_ | ? | ? | ? | ? | ? | [runtime-spikes.md](runtime-spikes.md#hermes) |
 | **OpenClaw** | ⬜ | _to confirm_ | ? | ? | ? | ? | ? | [runtime-spikes.md](runtime-spikes.md#openclaw) |
-| **OpenAI / Anthropic API** | Phase 6 | BYOK (local only) | n/a | ✅ | ✅ | n/a | tool-use | (provider layer) |
+| **Anthropic / OpenAI / Gemini API** | ✅ Shipped | BYOK (local) or encrypted custody (hosted) + failover | n/a | ✅ | ✅ | ✅ | tool-use | (provider layer) |
 
 **Phase 5 exit:** ≥1 new runtime PoC (Codex ✅) + the others documented with blockers
 ([runtime-spikes.md](runtime-spikes.md)).

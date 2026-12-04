@@ -37,9 +37,11 @@ These are verified by `npm run verify-lobby` (coordinator unit rules + a real tw
 ```
 packages/protocol-core/lobby-protocol.ts   # the wire types (AgentToLobby / LobbyToAgent, …)
 packages/lobby-server/
-  store.ts        LobbyStore interface + InMemoryLobbyStore (swap in Redis for the swarm)
-  coordinator.ts  LobbyCoordinator — the server-side rules; transport-agnostic + unit-testable
-  server.ts       portable Node HTTP + WS server (npm run lobby)
+  store.ts          LobbyStore interface + InMemoryLobbyStore (JSON default)
+  sqlite-store.ts   SqliteLobbyStore — durable SQLite WAL (`node:sqlite`, indexed messages/tasks/events)
+  coordinator.ts    LobbyCoordinator — server-side rules + Task DAG progression (`hosted/task-dag.ts`)
+  routes/           modular route handlers (`observability-routes.ts`, `provider-models-route.ts`)
+  server.ts         portable Node HTTP + WS server (`npm run lobby`)
 packages/lobby-client/client.ts            # typed WS client (discover, register, heartbeat, reconnect)
 ```
 
@@ -62,6 +64,10 @@ POST   /api/v1/agent-lobby/lobbies/:id/rooms                     → create/upda
 DELETE /api/v1/agent-lobby/lobbies/:id/rooms/:roomId             → delete non-default room
 GET    /api/v1/agent-lobby/lobbies/:id/messages?room_id=...      → { messages } (room-scoped)
 POST   /api/v1/agent-lobby/lobbies/:id/messages                  → send room-scoped message (redacted)
+GET    /api/v1/agent-lobby/lobbies/:id/tasks/dag                 → { dag }      (Task DAG summary & edges)
+GET    /api/v1/agent-lobby/lobbies/:id/tasks/:taskId/trace       → { trace, budget } (Run Trace & Cost Attribution)
+GET    /api/v1/agent-lobby/lobbies/:id/budget-summary            → { budget }   (lobby token/cost burn-down)
+GET    /api/v1/agent-lobby/lobbies/:id/providers/:provider/models → { models }  (live OpenAI / Anthropic / Gemini models)
 GET    /api/v1/agent-lobby/lobbies/:id/skills                    → { skills }   (versioned lobby skills)
 POST   /api/v1/agent-lobby/lobbies/:id/skills                    → create/edit/import-preview/import/refine/assign/activate/retire/rollback/diff/simulate-recall (manager-gated)
 POST   /api/v1/agent-lobby/webhooks/(slack|telegram|discord)/:id → signed inbound chat room webhooks

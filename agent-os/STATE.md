@@ -1,13 +1,13 @@
 # STATE.md — Current Platform Status
 
 > **Purpose:** Current implementation state of the Agent OS Protocol platform. Informative.
-> **Last updated:** 2026-11-13.
+> **Last updated:** 2026-12-04.
 
 ---
 
 ## Status Summary
 
-Agent OS Protocol has successfully transitioned from initial planning to its first stable release (**v1.0.0**). All core features—including the control plane, runtime adapters, providers, loop orchestration, website, and swarm lobbies—are fully implemented, verified, and integrated.
+Agent OS Protocol is at **v1.1.0+** with multi-vendor runtime & provider support (**Claude**, **Codex**, and **Google Gemini** across CLI and native APIs with automatic provider failover), **Skill Studio** (versioned cross-format skills, multi-source import, AI/structural refiner, dry-run Test Recall, and MCP skill tools), **MultiplexedAgentHost**, **per-task Git worktree isolation**, **structured Boss tools & server-enforced Task DAG**, **durable SQLite WAL storage**, **Run Trace & Cost Attribution**, a standalone **`agent-os` CLI**, and a **Skill & Model A/B Eval Harness**.
 
 ---
 
@@ -52,9 +52,10 @@ Sprint 2.1.0 adds hosted limits, the shared workspace contract, owner controls a
 ## Verification & Stability
 
 The stability of the platform is checked by **seven verification suites** run together via `npm run verify-all`:
-- **`verify-adapters`:** Verifies runtime adapters (Claude CLI, Codex CLI, fake adapters).
-- **`verify-providers`:** Verifies BYOK model providers (OpenAI, Anthropic compatible).
-- **`verify-lobby`:** Verifies lobby rules, rate limits, allowlists, and WebSocket protocols.
+- **`verify-adapters`:** Verifies runtime adapters (Claude CLI, Codex CLI, Gemini CLI, API runtime with Gemini tools, failover & Boss tools, `MultiplexedAgentHost`).
+- **`verify-providers`:** Verifies BYOK model providers (OpenAI-, Anthropic-, and native Gemini-compatible + model tiering).
+- **`verify-lobby`:** Verifies lobby rules, rooms/ACLs, guardrails, Lobby MCP (11 tools), Task DAG, SQLite WAL store, Run Trace, modular routes, chat webhooks, and WS protocol.
+- **`verify-memory`:** Verifies self-learning hooks, pure-Node diaries, local custom agents, Skill Lifecycle, Git worktree isolation, A/B eval harness, and `agent-os` CLI (`init`/`doctor`).
 - **`verify-identity`:** Verifies Concordium Agent Card parsing, registration drafts, and policies.
 - **`verify-ui-assist`:** Verifies overlay event handling, state machine transitions, and project detection.
 - **`verify-loop`:** Verifies loop iteration limits, budgets, pause/resume checkpoints, and regressions.
