@@ -8,7 +8,7 @@
  * store drops in unchanged.
  */
 
-import type { LobbySession, LobbyAgent, LobbyMessage, LobbyTask, LobbyEvent, LobbyRequest } from '@agent-os/protocol-core';
+import { DEFAULT_ROOM_ID, type LobbySession, type LobbyAgent, type LobbyMessage, type LobbyTask, type LobbyEvent, type LobbyRequest, type LobbyRoom } from '@agent-os/protocol-core';
 import type { Lobby, LobbyMember, LobbyIntegration, IntegrationSecret, ExternalIdentityLink, KnowledgeBase, KnowledgeSyncJob, MarketplaceTask, ConcordiumIssuerRecord, TaskBid, ProviderKeyConfig, WalletChallenge } from './models.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, openSync, fsyncSync, closeSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -74,8 +74,13 @@ export interface LobbyStore {
   nextSeq(lobbyId: string): Promise<number>;
 
   appendMessage(lobbyId: string, message: LobbyMessage): Promise<void>;
-  listMessages(lobbyId: string): Promise<LobbyMessage[]>;
-  clearMessages(lobbyId: string): Promise<void>;
+  listMessages(lobbyId: string, roomId?: string): Promise<LobbyMessage[]>;
+  clearMessages(lobbyId: string, roomId?: string): Promise<void>;
+
+  upsertRoom(room: LobbyRoom): Promise<LobbyRoom>;
+  getRoom(lobbyId: string, roomId: string): Promise<LobbyRoom | undefined>;
+  listRooms(lobbyId: string): Promise<LobbyRoom[]>;
+  deleteRoom(lobbyId: string, roomId: string): Promise<boolean>;
 
   upsertTask(task: LobbyTask): Promise<void>;
   getTask(lobbyId: string, taskId: string): Promise<LobbyTask | undefined>;
@@ -164,7 +169,19 @@ interface LobbyBucket {
   messages: LobbyMessage[];
   tasks: Map<string, LobbyTask>;
   events: LobbyEvent[];
+  rooms: Map<string, LobbyRoom>;
   seq: number;
+}
+
+function defaultGeneralRoom(lobbyId: string, createdAt: string): LobbyRoom {
+  return {
+    room_id: DEFAULT_ROOM_ID,
+    lobby_id: lobbyId,
+    name: 'General',
+    description: 'Default workspace room',
+    created_at: createdAt,
+    created_by: 'system',
+  };
 }
 
 /** Process-local store — the default for Local Mode and the standalone Node WS server. */
@@ -266,6 +283,7 @@ export class InMemoryLobbyStore implements LobbyStore {
         messages: bucket.messages,
         tasks: Array.from(bucket.tasks.entries()),
         events: bucket.events,
+        rooms: Array.from(bucket.rooms.entries()),
         seq: bucket.seq
       }));
 
@@ -328,12 +346,17 @@ export class InMemoryLobbyStore implements LobbyStore {
       if (Array.isArray(data.marketplace)) this.marketplace = new Map(data.marketplace);
       if (Array.isArray(data.lobbies)) {
         for (const item of data.lobbies) {
+          const rooms = new Map<string, LobbyRoom>(item.rooms || []);
+          if (!rooms.has(DEFAULT_ROOM_ID)) {
+            rooms.set(DEFAULT_ROOM_ID, defaultGeneralRoom(item.id, item.lobby?.created_at || new Date().toISOString()));
+          }
           this.lobbies.set(item.id, {
             lobby: item.lobby,
             agents: new Map(item.agents || []),
             messages: item.messages || [],
             tasks: new Map(item.tasks || []),
             events: item.events || [],
+            rooms,
             seq: item.seq || 0
           });
         }
@@ -365,12 +388,15 @@ export class InMemoryLobbyStore implements LobbyStore {
   async createLobby(lobby: LobbySession, overwrite = true): Promise<LobbySession> {
     const existing = this.bucket(lobby.lobby_id);
     if (existing && !overwrite) return existing.lobby;
+    const rooms = new Map<string, LobbyRoom>();
+    rooms.set(DEFAULT_ROOM_ID, defaultGeneralRoom(lobby.lobby_id, lobby.created_at || new Date().toISOString()));
     this.lobbies.set(lobby.lobby_id, {
       lobby,
       agents: new Map(),
       messages: [],
       tasks: new Map(),
       events: [],
+      rooms,
       seq: lobby.message_seq ?? 0,
     });
     this.queueSave();
@@ -447,16 +473,46 @@ export class InMemoryLobbyStore implements LobbyStore {
     this.queueSave();
   }
 
-  async listMessages(lobbyId: string): Promise<LobbyMessage[]> {
-    return this.bucket(lobbyId)?.messages ?? [];
+  async listMessages(lobbyId: string, roomId?: string): Promise<LobbyMessage[]> {
+    const all = this.bucket(lobbyId)?.messages ?? [];
+    if (!roomId) return all;
+    return all.filter((m) => (m.room_id ?? DEFAULT_ROOM_ID) === roomId);
   }
 
-  async clearMessages(lobbyId: string): Promise<void> {
+  async clearMessages(lobbyId: string, roomId?: string): Promise<void> {
     const b = this.bucket(lobbyId);
     if (b) {
-      b.messages = [];
+      b.messages = roomId ? b.messages.filter((m) => (m.room_id ?? DEFAULT_ROOM_ID) !== roomId) : [];
       this.queueSave();
     }
+  }
+
+  async upsertRoom(room: LobbyRoom): Promise<LobbyRoom> {
+    const b = this.bucket(room.lobby_id);
+    if (!b) throw new Error(`unknown lobby: ${room.lobby_id}`);
+    b.rooms.set(room.room_id, room);
+    this.queueSave();
+    return room;
+  }
+
+  async getRoom(lobbyId: string, roomId: string): Promise<LobbyRoom | undefined> {
+    return this.bucket(lobbyId)?.rooms.get(roomId);
+  }
+
+  async listRooms(lobbyId: string): Promise<LobbyRoom[]> {
+    const b = this.bucket(lobbyId);
+    if (!b) return [];
+    if (!b.rooms.has(DEFAULT_ROOM_ID)) {
+      b.rooms.set(DEFAULT_ROOM_ID, defaultGeneralRoom(lobbyId, b.lobby.created_at || new Date().toISOString()));
+    }
+    return [...b.rooms.values()];
+  }
+
+  async deleteRoom(lobbyId: string, roomId: string): Promise<boolean> {
+    if (roomId === DEFAULT_ROOM_ID) return false;
+    const deleted = this.bucket(lobbyId)?.rooms.delete(roomId) ?? false;
+    if (deleted) this.queueSave();
+    return deleted;
   }
 
   async upsertTask(task: LobbyTask): Promise<void> {

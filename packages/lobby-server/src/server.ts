@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { resolve, join, extname, sep } from 'node:path';
 import { existsSync, statSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { WebSocketServer, WebSocket } from 'ws';
-import { loadEnv, isRegistryResolved, MAX_WS_PAYLOAD_BYTES, type AgentToLobbyMessage, type LobbyToAgentMessage, type LobbyAgent, type LobbySession, type LobbyMessage, type LobbyEventType, type LobbyTask } from '@agent-os/protocol-core';
+import { loadEnv, isRegistryResolved, DEFAULT_ROOM_ID, MAX_WS_PAYLOAD_BYTES, validateLobbyMessageContent, type AgentToLobbyMessage, type LobbyToAgentMessage, type LobbyAgent, type LobbySession, type LobbyMessage, type LobbyEventType, type LobbyTask, type LobbyRoom } from '@agent-os/protocol-core';
 import { InMemoryLobbyStore, type LobbyStore, type HostedAgentSpec, type LobbyWorkSession } from './store.js';
 import { LobbyCoordinator, type Connection, type Outbound } from './coordinator.js';
 import { HttpIndexerTransport, IdentityVerifier, makeVerifyIdentityFn } from '@agent-os/identity-concordium';
@@ -502,6 +502,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
   // Socket bookkeeping for fan-out.
   const sockets = new Map<string, WebSocket>(); // connId → socket
+  const connObjects = new Map<string, Connection>(); // connId → Connection (tracks joined rooms)
   const lobbyConns = new Map<string, Set<string>>(); // lobbyId → connIds
   const agentConn = new Map<string, string>(); // agentId → connId
   const verifyMarketplaceOwner = async (did: string, owner: string) => {
@@ -558,8 +559,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       else if (o.target.kind === 'agent') {
         const targetConn = agentConn.get(o.target.agentId);
         if (targetConn && lobbyConns.get(conn.lobbyId)?.has(targetConn)) send(targetConn, o.message);
+      } else if (o.target.kind === 'room') {
+        for (const cid of lobbyConns.get(conn.lobbyId) ?? []) {
+          const targetConn = connObjects.get(cid);
+          const rooms = targetConn?.rooms;
+          if (rooms ? rooms.has(o.target.roomId) : o.target.roomId === DEFAULT_ROOM_ID) {
+            send(cid, o.message);
+          }
+        }
+      } else {
+        for (const cid of lobbyConns.get(conn.lobbyId) ?? []) send(cid, o.message); // lobby-scoped
       }
-      else for (const cid of lobbyConns.get(conn.lobbyId) ?? []) send(cid, o.message); // lobby-scoped
     }
   }
 
@@ -3548,7 +3558,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         return json({ agents: roster.filter(agent => agentConn.has(agent.agent_id)) });
       }
       if (sub === 'events') return json({ events: await store.listEvents(lobbyId) });
-      if (sub === 'messages') return json({ messages: await store.listMessages(lobbyId) });
+      if (sub === 'rooms') return json({ rooms: await store.listRooms(lobbyId) });
+      if (sub === 'messages') {
+        const roomFilter = url.searchParams.get('room_id')?.trim() || undefined;
+        return json({ messages: await store.listMessages(lobbyId, roomFilter) });
+      }
       if (sub === 'members') {
         const identity = sessionIdentity(lobbyId);
         if (!identity) return json({ error: 'authentication required' }, 401);
@@ -3760,9 +3774,55 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return json({ member: updated });
     }
 
+    // DELETE /api/v1/agent-lobby/lobbies/:id/rooms/:roomId
+    const roomDeleteMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/rooms\/([^/]+)$/);
+    if (roomDeleteMatch && req.method === 'DELETE') {
+      const lobbyId = roomDeleteMatch[1];
+      const roomId = decodeURIComponent(roomDeleteMatch[2]);
+      const identityRef = sessionIdentity(lobbyId);
+      if (!identityRef) return json({ error: 'authentication required' }, 401);
+      if (!(await authorizeLobbyManager(store, lobbyId, identityRef))) return json({ error: 'not authorized to manage this lobby' }, 403);
+      if (roomId === DEFAULT_ROOM_ID) return json({ error: 'cannot delete the default room' }, 400);
+      const deleted = await store.deleteRoom(lobbyId, roomId);
+      if (!deleted) return json({ error: 'room not found' }, 404);
+      await recordEvent(lobbyId, 'room_deleted', identityRef, { room_id: roomId });
+      return json({ ok: true, room_id: roomId });
+    }
+
     if (lobbyMatch && req.method === 'POST') {
       const lobbyId = lobbyMatch[1];
       const sub = lobbyMatch[3];
+      if (sub === 'rooms') {
+        const body = await readBody(req);
+        const lobby = await store.getLobby(lobbyId);
+        if (!lobby) return json({ error: 'Lobby not found' }, 404);
+        const identityRef = sessionIdentity(lobbyId);
+        if (!identityRef) return json({ error: 'authentication required' }, 401);
+        if (!(await authorizeLobbyManager(store, lobbyId, identityRef))) return json({ error: 'not authorized to manage this lobby' }, 403);
+        const rawId = typeof body.room_id === 'string' && body.room_id.trim()
+          ? body.room_id.trim().toLowerCase()
+          : typeof body.name === 'string'
+            ? body.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+            : '';
+        if (!rawId || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(rawId)) {
+          return json({ error: 'valid room_id or name is required (alphanumeric/dash/underscore)' }, 400);
+        }
+        const existing = await store.getRoom(lobbyId, rawId);
+        const room: LobbyRoom = {
+          room_id: rawId,
+          lobby_id: lobbyId,
+          name: typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : rawId,
+          description: typeof body.description === 'string' ? body.description.trim().slice(0, 240) : existing?.description,
+          allowed_agents: Array.isArray(body.allowed_agents) ? body.allowed_agents.map(String) : existing?.allowed_agents,
+          allowed_roles: Array.isArray(body.allowed_roles) ? body.allowed_roles.map(String) : existing?.allowed_roles,
+          external_bindings: Array.isArray(body.external_bindings) ? body.external_bindings : existing?.external_bindings,
+          created_at: existing?.created_at ?? new Date().toISOString(),
+          created_by: existing?.created_by ?? identityRef,
+        };
+        await store.upsertRoom(room);
+        await recordEvent(lobbyId, existing ? 'room_updated' : 'room_created', identityRef, { room_id: room.room_id, name: room.name });
+        return json({ room }, existing ? 200 : 201);
+      }
       if (sub === 'messages') {
         const body = await readBody(req);
         const lobby = await store.getLobby(lobbyId);
@@ -3777,6 +3837,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (member?.status === 'revoked') return json({ error: 'lobby membership is revoked' }, 403);
         const fromId = senderIsManager ? 'LobbyOwner' : senderIdentity;
 
+        const validated = validateLobbyMessageContent(typeof body.content === 'string' ? body.content : '');
+        if (!validated.ok) return json({ error: validated.error }, 400);
+
+        const roomId = typeof body.room_id === 'string' && body.room_id.trim() ? body.room_id.trim() : DEFAULT_ROOM_ID;
+        if (roomId !== DEFAULT_ROOM_ID && !(await store.getRoom(lobbyId, roomId))) {
+          return json({ error: `unknown room: ${roomId}` }, 404);
+        }
+
         const seq = await store.nextSeq(lobbyId);
         const message: LobbyMessage = {
           message_id: randomUUID(),
@@ -3784,20 +3852,27 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           from_agent_id: fromId,
           to_agent_id: body.to_agent_id || 'all',
           message_type: body.message_type || 'chat',
-          content: body.content || '',
+          content: validated.content,
           created_at: new Date().toISOString(),
           delivered: false,
+          room_id: roomId,
         };
         await store.appendMessage(lobbyId, message);
         await recordEvent(lobbyId, 'message_sent', senderIdentity === TEST_ADMIN_IDENTITY ? senderIdentity : message.from_agent_id, {
           to: message.to_agent_id,
+          room_id: roomId,
           content: message.content,
+          ...(validated.redacted ? { redacted: true, redacted_categories: validated.categories } : {}),
         });
 
-        // Broadcast to WebSocket connections in this lobby
+        // Broadcast to WebSocket connections in this lobby (room-scoped when non-default)
         const outMsg: LobbyToAgentMessage = { type: 'lobby-message-received', message };
         for (const cid of lobbyConns.get(lobbyId) ?? []) {
-          send(cid, outMsg);
+          const targetConn = connObjects.get(cid);
+          const rooms = targetConn?.rooms;
+          if (roomId === DEFAULT_ROOM_ID || !rooms || rooms.has(roomId)) {
+            send(cid, outMsg);
+          }
         }
         // Mirror owner/web messages out to any connected Slack/Telegram/Discord channel.
         void relayLobbyMessageToChatApps(store, lobbyId, message);
@@ -4413,6 +4488,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const orgId = url.searchParams.get('org_id') ?? 'default';
     const conn: Connection = { connId: randomUUID(), lobbyId, orgId };
     sockets.set(conn.connId, socket);
+    connObjects.set(conn.connId, conn);
 
     socket.on('message', async (data: Buffer) => {
       let msg: AgentToLobbyMessage;
@@ -4437,6 +4513,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       const result = await coordinator.onDisconnect(conn);
       dispatch(conn, result.out);
       sockets.delete(conn.connId);
+      connObjects.delete(conn.connId);
       lobbyConns.get(lobbyId)?.delete(conn.connId);
       if (conn.agentId) agentConn.delete(conn.agentId);
     });

@@ -19,13 +19,20 @@
 
 set -euo pipefail
 
-ACTION="${1:?Usage: lobby-floor-control.sh <validate|grant|revoke|status|reset> [args...]}"
+ROOM_ID="general"
+if [ "${1:-}" = "--room" ] && [ -n "${2:-}" ]; then
+  ROOM_ID="$(printf '%s' "$2" | tr -cd 'a-zA-Z0-9_-')"
+  [ -z "$ROOM_ID" ] && ROOM_ID="general"
+  shift 2
+fi
+
+ACTION="${1:?Usage: lobby-floor-control.sh [--room <id>] <validate|grant|revoke|status|reset> [args...]}"
 shift
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-FLOOR_STATE="/tmp/agent-os-floor-control.json"
-RATE_LIMIT_DIR="/tmp/agent-os-rate-limits"
+FLOOR_STATE="/tmp/agent-os-floor-control-${ROOM_ID}.json"
+RATE_LIMIT_DIR="/tmp/agent-os-rate-limits-${ROOM_ID}"
 
 mkdir -p "$RATE_LIMIT_DIR" 2>/dev/null || true
 
@@ -36,7 +43,12 @@ fi
 
 case "$ACTION" in
   validate)
-    FROM="${1:?Usage: lobby-floor-control.sh validate <from-agent> <message-text>}"
+    IS_HUMAN=false
+    if [ "${1:-}" = "--human" ]; then
+      IS_HUMAN=true
+      shift
+    fi
+    FROM="${1:?Usage: lobby-floor-control.sh [--room <id>] validate [--human] <from-agent> <message-text>}"
     MESSAGE="${2:-}"
 
     # ── Rate limiting: max 1 message per agent per 10 seconds ──
@@ -64,8 +76,8 @@ case "$ACTION" in
       exit 0
     fi
 
-    # Human messages always allowed (check if "human" is in the name)
-    if echo "$FROM" | grep -qi "human" 2>/dev/null; then
+    # Human messages allowed only when explicitly authenticated via --human flag (never substring match on name)
+    if [ "$IS_HUMAN" = true ]; then
       echo "$NOW" > "$RATE_FILE"
       echo "ALLOWED: Human participants exempt from floor control"
       exit 0

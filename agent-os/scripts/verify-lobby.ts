@@ -1534,6 +1534,80 @@ async function main(): Promise<void> {
       assert.ok(evts.some(e => e.type === 'chat_relay_failed' && e.detail?.provider === 'slack'));
     });
 
+    await check('ROOMS & ACLS: isolates room messages, enforces role/capability allowlists, and scopes outbound chat relay', async () => {
+      const { store: rStore, coord: rCoord, lobbyId: rLobby } = await unitSetup('public');
+      const rooms0 = await rStore.listRooms(rLobby);
+      assert.ok(rooms0.some(r => r.room_id === 'general'), 'default general room exists');
+      assert.equal(await rStore.deleteRoom(rLobby, 'general'), false, 'default room cannot be deleted');
+
+      await rStore.upsertRoom({
+        room_id: 'sec-ops',
+        lobby_id: rLobby,
+        name: 'Security Ops',
+        allowed_roles: ['security'],
+        created_at: new Date().toISOString(),
+        created_by: 'system',
+      });
+
+      const { conn: bossHuman } = await register(rCoord, rLobby, 'owner', {}, true);
+      const { conn: secAgent } = await register(rCoord, rLobby, 'sec-1', { agent_role: 'security' });
+      const { conn: feAgent } = await register(rCoord, rLobby, 'fe-1', { agent_role: 'frontend' });
+
+      // Security agent can join sec-ops; frontend agent is denied
+      const joinOk = await rCoord.handle(secAgent, { type: 'lobby-room-join', room_id: 'sec-ops' });
+      assert.equal(types(joinOk.out)[0], 'lobby-room-joined');
+      const joinDenied = await rCoord.handle(feAgent, { type: 'lobby-room-join', room_id: 'sec-ops' });
+      assert.equal(types(joinDenied.out)[0], 'lobby-error');
+
+      // Human joins sec-ops and broadcasts inside sec-ops -> targets room, not global lobby
+      await rCoord.handle(bossHuman, { type: 'lobby-room-join', room_id: 'sec-ops' });
+      const roomMsg = await rCoord.handle(bossHuman, {
+        type: 'lobby-message',
+        to_agent_id: 'all',
+        message_type: 'chat',
+        room_id: 'sec-ops',
+        content: 'Rotate staging keys',
+      });
+      assert.deepEqual(roomMsg.out[0]?.target, { kind: 'room', roomId: 'sec-ops' });
+
+      // Room-filtered message queries isolate general vs sec-ops
+      const secMsgs = await rStore.listMessages(rLobby, 'sec-ops');
+      const genMsgs = await rStore.listMessages(rLobby, 'general');
+      assert.equal(secMsgs.length, 1);
+      assert.equal(secMsgs[0].content, 'Rotate staging keys');
+      assert.equal(genMsgs.length, 0);
+
+      // Room-scoped chat relay: unbound non-default room does NOT leak to global Slack channel
+      await connectOwnerIntegration({
+        lobbyId: rLobby,
+        identityRef: 'did:ccd:testnet:owner',
+        provider: 'slack',
+        secret: 'xoxb-fake-bot-token-for-room-test',
+        externalId: 'C_GLOBAL',
+      }, rStore);
+      const postedChannels: string[] = [];
+      const captureFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { channel?: string };
+        if (parsed.channel) postedChannels.push(parsed.channel);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch;
+
+      await relayLobbyMessageToChatApps(rStore, rLobby, {
+        from_agent_id: 'system', content: 'Private room note', message_type: 'chat', room_id: 'sec-ops',
+      }, { fetchImpl: captureFetch });
+      assert.deepEqual(postedChannels, [], 'unbound private room must not leak to global channel');
+
+      // Bind a dedicated channel to sec-ops -> relays ONLY to C_SECOPS
+      await rStore.upsertRoom({
+        ...(await rStore.getRoom(rLobby, 'sec-ops'))!,
+        external_bindings: [{ provider: 'slack', channel_id: 'C_SECOPS' }],
+      });
+      await relayLobbyMessageToChatApps(rStore, rLobby, {
+        from_agent_id: 'system', content: 'Bound room note', message_type: 'chat', room_id: 'sec-ops',
+      }, { fetchImpl: captureFetch });
+      assert.deepEqual(postedChannels, ['C_SECOPS']);
+    });
+
   } finally {
     for (const c of clients) c.close();
     await server.close();
