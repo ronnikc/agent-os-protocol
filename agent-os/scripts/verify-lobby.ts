@@ -18,7 +18,7 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { MAX_LOBBY_MESSAGE_CHARS, redactSensitiveText, type AgentToLobbyMessage, type LobbyToAgentMessage, type LobbySession } from '@agent-os/protocol-core';
-import { InMemoryLobbyStore, LobbyCoordinator, startLobbyServer, RegistrySponsorClient, type Connection } from '@agent-os/lobby-server';
+import { InMemoryLobbyStore, LobbyCoordinator, startLobbyServer, RegistrySponsorClient, computeDagSummary, validateTaskDependencies, type Connection } from '@agent-os/lobby-server';
 import { connectOwnerIntegration } from '../../packages/lobby-server/src/integrations/ownerConnectedApp.js';
 import { saveIntegrationSecret } from '../../packages/lobby-server/src/integrations/githubApp.js';
 import { relayLobbyMessageToChatApps } from '../../packages/lobby-server/src/integrations/chatRelay.js';
@@ -1758,6 +1758,70 @@ async function main(): Promise<void> {
         params: { name: 'lobby_update_task', arguments: { task_id: createdTask.task_id, status: 'completed', result: 'Verified' } },
       });
       assert.equal(JSON.parse((updTaskRes?.result as any).content[0].text).task.status, 'completed');
+    });
+
+    await check('TASK DAG: holds waiting tasks until prerequisites complete, rejects cycles/unknown deps, and propagates failures', async () => {
+      const { store: dStore, coord: dCoord, lobbyId: dLobby } = await unitSetup('public');
+      const boss = await register(dCoord, dLobby, 'boss-agent');
+      const backend = await register(dCoord, dLobby, 'backend');
+      const qa = await register(dCoord, dLobby, 'qa');
+      await dCoord.handle(boss.conn, { type: 'lobby-boss-appoint', agent_id: boss.conn.agentId! });
+
+      // Task A (no deps) dispatches immediately
+      const resA = await dCoord.handle(boss.conn, {
+        type: 'lobby-task-create', assigned_to: backend.conn.agentId!, title: 'Build API', description: 'step 1',
+      });
+      const taskA = find(resA.out, 'lobby-task-assigned')!.task;
+      assert.equal(taskA.status, 'assigned');
+
+      // Unknown dep rejected
+      const badDep = await dCoord.handle(boss.conn, {
+        type: 'lobby-task-create', assigned_to: qa.conn.agentId!, title: 'Bad', description: 'd', depends_on: ['missing-id'],
+      });
+      assert.equal(types(badDep.out)[0], 'lobby-error');
+
+      // Task B depends on Task A -> created as pending/waiting (NOT assigned yet)
+      const resB = await dCoord.handle(boss.conn, {
+        type: 'lobby-task-create', assigned_to: qa.conn.agentId!, title: 'Run E2E', description: 'step 2', depends_on: [taskA.task_id],
+      });
+      assert.ok(!types(resB.out).includes('lobby-task-assigned'), 'waiting DAG task must not be dispatched early');
+      const taskB = find(resB.out, 'lobby-task-updated')!.task;
+      assert.equal(taskB.status, 'pending');
+      assert.equal(taskB.dag_state, 'waiting');
+
+      // Cycle detection guard
+      const cycleCheck = validateTaskDependencies(await dStore.listTasks(dLobby), taskA.task_id, [taskB.task_id]);
+      assert.equal(cycleCheck.ok, false);
+      assert.match(cycleCheck.error ?? '', /cycle/i);
+
+      // Complete Task A -> Task B is automatically promoted to assigned and dispatched to QA!
+      const doneA = await dCoord.handle(backend.conn, {
+        type: 'lobby-task-update', task_id: taskA.task_id, status: 'completed', result: 'API ready',
+      });
+      const promotedB = find(doneA.out, 'lobby-task-assigned')?.task;
+      assert.equal(promotedB?.task_id, taskB.task_id);
+      assert.equal(promotedB?.status, 'assigned');
+      assert.equal(promotedB?.dag_state, 'ready');
+
+      // Task C depends on Task B -> fails/blocks when Task B fails
+      const resC = await dCoord.handle(boss.conn, {
+        type: 'lobby-task-create', assigned_to: backend.conn.agentId!, title: 'Deploy', description: 'step 3', depends_on: [taskB.task_id],
+      });
+      const taskC = find(resC.out, 'lobby-task-updated')!.task;
+      const failB = await dCoord.handle(qa.conn, {
+        type: 'lobby-task-update', task_id: taskB.task_id, status: 'failed', result: 'E2E red',
+      });
+      const updatedC = failB.out
+        .filter(o => o.message.type === 'lobby-task-updated')
+        .map(o => (o.message as any).task)
+        .find(t => t.task_id === taskC.task_id);
+      assert.equal(updatedC?.dag_state, 'failed');
+
+      const summary = computeDagSummary(await dStore.listTasks(dLobby));
+      assert.equal(summary.total, 3);
+      assert.equal(summary.completed, 1);
+      assert.equal(summary.failed, 2);
+      assert.equal(summary.edges.length, 2);
     });
 
     await check('CHAT WEBHOOKS: verifies Slack/Telegram/Discord signatures, maps channels to rooms, targets @mentions, redacts & deduplicates', async () => {

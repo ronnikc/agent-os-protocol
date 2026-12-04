@@ -480,6 +480,42 @@ async function main(): Promise<void> {
     assert.ok(urls.some(u => u.includes('generativelanguage.googleapis.com')));
   });
 
+  await check('api runtime: executes structured Boss coordination tools (delegate_task with depends_on, inspect_board, triage_request)', async () => {
+    const delegated: any[] = [];
+    let callNum = 0;
+    const bossFetch = (async () => {
+      callNum++;
+      if (callNum === 1) {
+        return new Response(JSON.stringify({
+          content: [
+            { type: 'tool_use', id: 'b1', name: 'inspect_board', input: {} },
+            { type: 'tool_use', id: 'b2', name: 'delegate_task', input: { agent: 'qa', title: 'Run E2E', description: 'verify', depends_on: ['t-1'] } },
+          ],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ content: [{ type: 'text', text: 'DAG scheduled.' }] }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const a = createApiRuntimeAdapter({
+      provider: { id: 'anthropic-compatible', model: 'claude-sonnet-4-6' },
+      apiKey: 'k',
+      fetchFn: bossFetch,
+      bossTools: {
+        async delegateTask(input) { delegated.push(input); return 'Delegated task t-2'; },
+        async askAgent() { return 'Sent'; },
+        async inspectBoard() { return '{"dag":{"total":1}}'; },
+        async triageRequest() { return 'Triaged'; },
+      },
+    });
+    const h = await a.startAgent({ cwd: '/hosted' });
+    await a.sendInput(h, { type: 'user', content: 'Plan sprint' });
+    const events = await drain(a.readOutput(h));
+    assert.equal(delegated.length, 1);
+    assert.equal(delegated[0].agent, 'qa');
+    assert.deepEqual(delegated[0].depends_on, ['t-1']);
+    assert.ok(events.some(e => e.type === 'output' && e.content?.includes('DAG scheduled')));
+  });
+
   await check('MultiplexedAgentHost hosts N agents in-process, redacts output, and persists sessionId across restarts', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'agent-os-host-'));
     const stateFile = join(dir, 'sessions.json');

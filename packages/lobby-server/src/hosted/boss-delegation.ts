@@ -32,11 +32,8 @@ export const BOSS_DELEGATION_GUIDE = [
   '[task] ONLY for real work worth tracking (e.g. part of a sprint or phase plan); use the plain',
   'form for questions, reviews-of-input, and coordination. Write any human-facing summary as normal',
   'prose on separate lines.',
-  'CRITICAL: You yourself have NO tools — you cannot edit repositories, run code, or produce',
-  'deliverables. The ONLY way any real work happens is a `[task]` directive to a specialist agent,',
-  'who executes it immediately on assignment (assignment IS the ask — do not pre-negotiate an ACK',
-  'and never claim you will "proceed" with work yourself). When the owner asks for work, emit the',
-  '`[task]` line in THIS reply.',
+  'STRUCTURED BOSS TOOLS: When coordination tools (`delegate_task`, `ask_agent`, `inspect_board`, `triage_request`) are available, prefer calling `delegate_task` (with `depends_on: [task_id]` for dependent stages so the server enforces the task DAG and auto-dispatches downstream stages).',
+  'CRITICAL: You yourself cannot edit repositories or run shell commands. The ONLY way real work happens is delegating a tracked task (`delegate_task` tool or `@<Agent Name> [task]: ...` line) to a specialist agent, who executes it immediately once prerequisites complete.',
 ].join('\n');
 
 export interface BossDirective {

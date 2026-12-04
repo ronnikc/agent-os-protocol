@@ -9,3 +9,4 @@ export * from './server.js';
 export * from './registry-sponsor.js';
 export * from './integrations/chatWebhook.js';
 export * from './hosted/skills.js';
+export * from './hosted/task-dag.js';

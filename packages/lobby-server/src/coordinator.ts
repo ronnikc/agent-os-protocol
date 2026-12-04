@@ -19,6 +19,12 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import {
+  evaluateDependencies,
+  findBlockedByFailureTasks,
+  findNewlyReadyTasks,
+  validateTaskDependencies,
+} from './hosted/task-dag.js';
 import type {
   AgentToLobbyMessage,
   LobbyToAgentMessage,
@@ -708,10 +714,32 @@ export class LobbyCoordinator {
       return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `unknown assignee: ${msg.assigned_to}` } }] };
     }
     const lobby = await this.store.getLobby(conn.lobbyId);
+    const taskId = randomUUID();
+    const dependsOn = Array.isArray(msg.depends_on)
+      ? [...new Set(msg.depends_on.map(d => String(d).trim()).filter(Boolean))]
+      : undefined;
+    let initialStatus: LobbyTask['status'] = 'assigned';
+    let dagState: LobbyTask['dag_state'] = 'ready';
+    if (dependsOn && dependsOn.length > 0) {
+      const existingTasks = await this.store.listTasks(conn.lobbyId);
+      const valid = validateTaskDependencies(existingTasks, taskId, dependsOn);
+      if (!valid.ok) {
+        await this.event(conn.lobbyId, 'message_rejected', conn.agentId, { reason: valid.error });
+        return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: valid.error || 'Invalid task dependencies' } }] };
+      }
+      const depEval = evaluateDependencies(new Map(existingTasks.map(t => [t.task_id, t])), dependsOn);
+      if (depEval.failed.length > 0) {
+        initialStatus = 'pending';
+        dagState = 'failed';
+      } else if (!depEval.satisfied) {
+        initialStatus = 'pending';
+        dagState = 'waiting';
+      }
+    }
     const seq = await this.store.nextSeq(conn.lobbyId);
     const now = new Date().toISOString();
     const task: LobbyTask = {
-      task_id: randomUUID(),
+      task_id: taskId,
       lobby_id: conn.lobbyId,
       org_id: lobby?.org_id ?? conn.orgId,
       assigned_by: conn.agentId,
@@ -723,18 +751,23 @@ export class LobbyCoordinator {
       category: msg.category ?? 'general',
       files: msg.files,
       output_mode: msg.output_mode === 'text' || msg.output_mode === 'repository' ? msg.output_mode : undefined,
-      status: 'assigned',
+      status: initialStatus,
       seq,
+      ...(dependsOn && dependsOn.length > 0 ? { depends_on: dependsOn, dag_state: dagState } : {}),
       ...(msg.room_id ? { room_id: msg.room_id } : {}),
     };
     await this.store.upsertTask(task);
-    await this.event(conn.lobbyId, 'task_created', conn.agentId, { task_id: task.task_id, assigned_to: msg.assigned_to });
-    return {
-      out: [
-        { target: { kind: 'agent', agentId: msg.assigned_to }, message: { type: 'lobby-task-assigned', task } },
-        { target: { kind: 'lobby' }, message: { type: 'lobby-task-updated', task } },
-      ],
-    };
+    await this.event(conn.lobbyId, 'task_created', conn.agentId, {
+      task_id: task.task_id,
+      assigned_to: msg.assigned_to,
+      ...(dependsOn?.length ? { depends_on: dependsOn, dag_state: dagState } : {}),
+    });
+    const out: Outbound[] = [];
+    if (initialStatus === 'assigned') {
+      out.push({ target: { kind: 'agent', agentId: msg.assigned_to }, message: { type: 'lobby-task-assigned', task } });
+    }
+    out.push({ target: { kind: 'lobby' }, message: { type: 'lobby-task-updated', task } });
+    return { out };
   }
 
   // ── Task update ──
@@ -768,11 +801,44 @@ export class LobbyCoordinator {
       progress_pct: msg.progress_pct ?? existing.progress_pct,
       result: sanitizedResult,
       result_files: msg.result_files ?? existing.result_files,
-      ...(msg.status === 'completed' ? { completed_at: new Date().toISOString() } : {}),
+      ...(msg.status === 'completed' ? { completed_at: new Date().toISOString(), dag_state: 'completed' as const } : {}),
+      ...(msg.status === 'failed' || msg.status === 'cancelled' ? { dag_state: 'failed' as const } : {}),
+      ...(msg.status === 'in_progress' || msg.status === 'accepted' ? { dag_state: 'running' as const } : {}),
     };
     await this.store.upsertTask(updated);
     await this.event(conn.lobbyId, 'task_updated', conn.agentId, { task_id: msg.task_id, status: updated.status });
-    return { out: [{ target: { kind: engagement ? 'self' : 'lobby' }, message: { type: 'lobby-task-updated', task: updated } }] };
+    const out: Outbound[] = [
+      { target: { kind: engagement ? 'self' : 'lobby' }, message: { type: 'lobby-task-updated', task: updated } },
+    ];
+
+    // Server-enforced DAG progression: auto-dispatch newly unblocked downstream tasks on completion,
+    // or mark waiting downstream tasks blocked when an upstream prerequisite fails/cancels.
+    if (updated.status === 'completed') {
+      const ready = findNewlyReadyTasks(await this.store.listTasks(conn.lobbyId));
+      for (const nextTask of ready) {
+        const promoted: LobbyTask = { ...nextTask, status: 'assigned', dag_state: 'ready' };
+        await this.store.upsertTask(promoted);
+        await this.event(conn.lobbyId, 'task_updated', conn.agentId, {
+          task_id: promoted.task_id,
+          status: 'assigned',
+          dag_unblocked_by: updated.task_id,
+        });
+        out.push({ target: { kind: 'agent', agentId: promoted.assigned_to }, message: { type: 'lobby-task-assigned', task: promoted } });
+        out.push({ target: { kind: 'lobby' }, message: { type: 'lobby-task-updated', task: promoted } });
+      }
+    } else if (updated.status === 'failed' || updated.status === 'cancelled') {
+      const blocked = findBlockedByFailureTasks(await this.store.listTasks(conn.lobbyId));
+      for (const { task: downstream, failedDeps } of blocked) {
+        const marked: LobbyTask = {
+          ...downstream,
+          dag_state: 'failed',
+          progress: `Blocked by failed prerequisite(s): ${failedDeps.join(', ')}`,
+        };
+        await this.store.upsertTask(marked);
+        out.push({ target: { kind: 'lobby' }, message: { type: 'lobby-task-updated', task: marked } });
+      }
+    }
+    return { out };
   }
 
   // ── Requests ──
