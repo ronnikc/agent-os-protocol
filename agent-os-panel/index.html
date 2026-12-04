@@ -131,6 +131,14 @@
       <button class="btn btn-danger" id="stopAll">Stop All</button>
       <button class="btn btn-secondary" id="selectAll">Select Visible</button>
       <button class="btn btn-secondary" id="deselectAll">Deselect All</button>
+      <label for="local-runtime-override" style="font-size:11px;color:var(--text-muted);margin-left:6px;">Runtime:</label>
+      <select id="local-runtime-override" aria-label="Local agent runtime override" style="padding:4px 8px;background:var(--bg-elevated);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;font-size:12px;">
+        <option value="">Auto (role/env)</option>
+        <option value="claude-cli">Claude CLI</option>
+        <option value="codex-cli">Codex CLI</option>
+        <option value="gemini-cli">Gemini CLI</option>
+      </select>
+      <input type="text" id="local-model-override" aria-label="Local agent model override" placeholder="Model override (optional)" style="width:165px;padding:4px 8px;background:var(--bg-elevated);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;font-size:12px;" />
       <span style="flex:1"></span>
       <button type="button" class="btn btn-secondary btn-sm" id="btn-show-quickstart" hidden>Quickstart</button>
     </div>

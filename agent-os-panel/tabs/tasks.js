@@ -125,6 +125,7 @@ function showTaskDetail(taskId) {
         <select data-local-run-runtime>
           <option value="codex-cli">Codex</option>
           <option value="claude-cli">Claude</option>
+          <option value="gemini-cli">Gemini</option>
         </select>
       </label>
       <button type="button" class="btn btn-secondary btn-sm" data-local-run-start hidden>Run task</button>

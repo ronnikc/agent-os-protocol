@@ -126,13 +126,13 @@ function renderOnboardingQuickstart() {
     ? `<span class="readiness-pill ok">✓ Hosted Runtime</span>`
     : runtimes.length > 0
       ? `<span class="readiness-pill ok">✓ CLI Runtime: ${escapeHtml(runtimes.join(', '))}</span>`
-      : `<span class="readiness-pill warn" title="Install claude or codex CLI, or set an API key env var">⚠ No CLI detected (using API fallback)</span>`;
+      : `<span class="readiness-pill warn" title="Install claude, codex, or gemini CLI, or set an API key env var">⚠ No CLI detected (using API fallback)</span>`;
 
   const providerPill = lobbyMode === 'swarm'
     ? `<span class="readiness-pill">🔑 Manage keys below</span>`
     : providers.length > 0
       ? `<span class="readiness-pill ok">✓ Providers: ${escapeHtml(providers.join(', '))}</span>`
-      : `<span class="readiness-pill warn" title="Set ANTHROPIC_API_KEY or OPENAI_API_KEY for API-runtime agents">ℹ Optional BYOK env keys not set</span>`;
+      : `<span class="readiness-pill warn" title="Set ANTHROPIC_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY for API-runtime agents">ℹ Optional BYOK env keys not set</span>`;
 
   const teamPill = runningCount > 0
     ? `<span class="readiness-pill ok">✓ ${runningCount} agent${runningCount === 1 ? '' : 's'} running</span>`
@@ -382,32 +382,42 @@ function handleLaunchError(error, slug) {
     );
   } else if (errMsg.includes('no provider key configured')) {
     showModal(`
-      <h2>Anthropic API Key Required</h2>
+      <h2>Model Provider API Key Required</h2>
       <p style="font-size:13px; color:var(--color-text-soft); line-height:1.5; margin:12px 0 16px;">
-        To start hosted agents in this remote swarm, you need to configure an Anthropic API Key for this lobby.
+        Configure an API key for any supported provider (Anthropic, OpenAI, Google Gemini, or OpenAI-Compatible) to launch hosted agents in this lobby.
       </p>
+      <div class="form-group" style="margin-bottom:12px;">
+        <label for="modal-provider-select" style="display:block; font-size:11px; color:var(--text-muted); margin-bottom:4px;">Provider</label>
+        <select id="modal-provider-select" style="width:100%; padding:8px 12px; background:var(--bg-elevated); border:1px solid var(--border); color:var(--text-primary); border-radius:4px; font-size:13px; appearance:auto;">
+          <option value="anthropic">Anthropic (Claude)</option>
+          <option value="openai">OpenAI (GPT / Codex)</option>
+          <option value="gemini">Google Gemini (AI Studio)</option>
+          <option value="openai-compatible">OpenAI Compatible</option>
+        </select>
+      </div>
       <div class="form-group" style="margin-bottom:16px;">
-        <label style="display:block; font-size:11px; color:var(--text-muted); margin-bottom:4px;">Anthropic API Key (sk-ant-...)</label>
-        <input type="password" id="modal-provider-api-key" placeholder="sk-ant-..." style="width:100%; padding:8px 12px; background:var(--bg-elevated); border:1px solid var(--border); color:var(--text-primary); border-radius:4px; font-size:13px;" />
+        <label for="modal-provider-api-key" style="display:block; font-size:11px; color:var(--text-muted); margin-bottom:4px;">API Key</label>
+        <input type="password" id="modal-provider-api-key" placeholder="sk-... / AIza..." style="width:100%; padding:8px 12px; background:var(--bg-elevated); border:1px solid var(--border); color:var(--text-primary); border-radius:4px; font-size:13px;" />
       </div>
       <div class="form-actions" style="margin:0; display:flex; gap:8px; justify-content:flex-end;">
         <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-        <button class="btn btn-primary" id="btn-save-modal-key">Save & Launch</button>
+        <button class="btn btn-primary" id="btn-save-modal-key">Save &amp; Launch</button>
       </div>
     `);
     document.getElementById('btn-save-modal-key')?.addEventListener('click', async () => {
+      const provider = document.getElementById('modal-provider-select')?.value || 'anthropic';
       const apiKey = document.getElementById('modal-provider-api-key')?.value?.trim();
       if (!apiKey) {
-        showAlert('Error', 'Please enter your Anthropic API Key.');
+        showAlert('Error', 'Please enter an API Key.');
         return;
       }
       const res = await fetchJson('/api/lobby/remote/provider-keys', {
         method: 'POST',
-        body: JSON.stringify({ provider: 'anthropic', api_key: apiKey })
+        body: JSON.stringify({ provider, api_key: apiKey })
       });
       if (res && !res.error) {
         closeModal();
-        showAlert('API Key Saved', 'Key saved successfully. Launching agent...');
+        showAlert('API Key Saved', `${provider} key saved successfully. Launching agent...`);
         await startOne(slug);
       } else {
         showAlert('Failed to Save Key', res?.error || 'Unknown error');
@@ -442,10 +452,12 @@ async function startOne(slug) {
 
     const hasAnthropic = configuredKeys.some(k => k.provider === 'anthropic' && (!k.agent_ref || k.agent_ref === agentRef));
     const hasOpenAi = configuredKeys.some(k => k.provider === 'openai' && (!k.agent_ref || k.agent_ref === agentRef));
+    const hasGemini = configuredKeys.some(k => k.provider === 'gemini' && (!k.agent_ref || k.agent_ref === agentRef));
     const hasOpenAiCompatible = configuredKeys.some(k => k.provider === 'openai-compatible' && (!k.agent_ref || k.agent_ref === agentRef));
 
-    const defaultProvider = hasOpenAi && !hasAnthropic ? 'openai' : 'anthropic';
-    const defaultModel = defaultProvider === 'openai' ? 'gpt-4o' : 'claude-opus-4-8';
+    const defaultProvider = hasAnthropic
+      ? 'anthropic'
+      : (hasOpenAi ? 'openai' : (hasGemini ? 'gemini' : 'anthropic'));
 
     showModal(`
       <h2>Start Swarm Agent</h2>
@@ -457,6 +469,7 @@ async function startOne(slug) {
         <select id="start-provider" style="width:100%; padding:8px 12px; background:var(--bg-elevated); border:1px solid var(--border); color:var(--text-primary); border-radius:4px; font-size:13px; appearance:auto;">
           <option value="anthropic" ${defaultProvider === 'anthropic' ? 'selected' : ''}>Anthropic ${hasAnthropic ? '(Configured)' : '(Not Configured)'}</option>
           <option value="openai" ${defaultProvider === 'openai' ? 'selected' : ''}>OpenAI ${hasOpenAi ? '(Configured)' : '(Not Configured)'}</option>
+          <option value="gemini" ${defaultProvider === 'gemini' ? 'selected' : ''}>Google Gemini ${hasGemini ? '(Configured)' : '(Not Configured)'}</option>
           <option value="openai-compatible" ${defaultProvider === 'openai-compatible' ? 'selected' : ''}>OpenAI Compatible ${hasOpenAiCompatible ? '(Configured)' : '(Not Configured)'}</option>
         </select>
         <div id="provider-status-note" style="font-size:11px; margin-top:6px; font-weight:500;"></div>
@@ -493,11 +506,13 @@ async function startOne(slug) {
       // key) so the dropdown only ever offers models the key can actually use — hardcoded lists
       // previously included nonexistent ids, and every turn of an agent launched with one 404'd.
       let optionsHtml = '';
-      if (p === 'anthropic' || p === 'openai') {
+      if (p === 'anthropic' || p === 'openai' || p === 'gemini') {
         try {
           const live = await fetchJson(`/api/lobby/remote/providers/${p}/models`);
           const models = (live?.models || []).filter(id =>
-            p === 'openai' ? /^gpt-/.test(id) && !/(audio|realtime|image|tts|transcribe|search|embed)/.test(id) : true);
+            p === 'openai'
+              ? /^gpt-/.test(id) && !/(audio|realtime|image|tts|transcribe|search|embed)/.test(id)
+              : (p === 'gemini' ? /^gemini-/.test(id) && !/(embedding|aqa|imagen|veo)/.test(id) : true));
           if (models.length) {
             optionsHtml = models.map((id, i) => `<option value="${escapeHtml(id)}" ${i === 0 ? 'selected' : ''}>${escapeHtml(id)}</option>`).join('')
               + '<option value="custom">Custom Model...</option>';
@@ -519,6 +534,13 @@ async function startOne(slug) {
           <option value="gpt-3.5-turbo">GPT-3.5 Turbo (gpt-3.5-turbo)</option>
           <option value="custom">Custom Model...</option>
         `;
+      } else if (!optionsHtml && p === 'gemini') {
+        optionsHtml = `
+          <option value="gemini-2.5-pro" selected>Gemini 2.5 Pro (gemini-2.5-pro)</option>
+          <option value="gemini-2.5-flash">Gemini 2.5 Flash (gemini-2.5-flash)</option>
+          <option value="gemini-2.0-flash">Gemini 2.0 Flash (gemini-2.0-flash)</option>
+          <option value="custom">Custom Model...</option>
+        `;
       } else if (!optionsHtml) {
         optionsHtml = `
           <option value="custom" selected>Custom Model...</option>
@@ -537,7 +559,7 @@ async function startOne(slug) {
       updateCustomVisibility();
 
       // Trigger dynamic models load if key is configured
-      if (p === 'openai' || p === 'anthropic' || p === 'openai-compatible') {
+      if (p === 'openai' || p === 'anthropic' || p === 'gemini' || p === 'openai-compatible') {
         fetchJson(`/api/providers/${p}/models`)
           .then(res => {
             if (res && Array.isArray(res.models) && res.models.length > 0) {
@@ -626,7 +648,9 @@ async function startOne(slug) {
   }
 
   const lobbyUrl = document.getElementById('lobbyUrl')?.value || '';
-  await postJson('/api/agents/start', { slug, lobbyUrl });
+  const runtime = document.getElementById('local-runtime-override')?.value || undefined;
+  const model = document.getElementById('local-model-override')?.value?.trim() || undefined;
+  await postJson('/api/agents/start', { slug, lobbyUrl, ...(runtime ? { runtime } : {}), ...(model ? { model } : {}) });
   setTimeout(refresh, 500);
 }
 
@@ -980,7 +1004,9 @@ function init() {
       return;
     }
     const lobbyUrl = document.getElementById('lobbyUrl')?.value || '';
-    await postJson('/api/agents/start-all', { slugs: [...selected], lobbyUrl });
+    const runtime = document.getElementById('local-runtime-override')?.value || undefined;
+    const model = document.getElementById('local-model-override')?.value?.trim() || undefined;
+    await postJson('/api/agents/start-all', { slugs: [...selected], lobbyUrl, ...(runtime ? { runtime } : {}), ...(model ? { model } : {}) });
     setTimeout(refresh, 1000);
   });
 
@@ -1042,6 +1068,7 @@ function initProviderKeysLayout() {
           <select id="pk-provider" style="padding:6px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;font-size:12px;appearance:auto;">
             <option value="anthropic">Anthropic</option>
             <option value="openai">OpenAI</option>
+            <option value="gemini">Google Gemini</option>
             <option value="openai-compatible">OpenAI Compatible</option>
           </select>
         </div>

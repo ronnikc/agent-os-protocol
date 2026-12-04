@@ -710,7 +710,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
   const providerIdFor = (name: string): ProviderId => {
     const n = (name || '').toLowerCase();
-    return n.includes('openai') || n === 'gpt' ? 'openai-compatible' : 'anthropic-compatible';
+    if (n.includes('gemini') || n.includes('google')) return 'gemini-compatible';
+    if (n.includes('openai') || n === 'gpt') return 'openai-compatible';
+    return 'anthropic-compatible';
+  };
+
+  const defaultModelForProvider = (name: string): string => {
+    const pid = providerIdFor(name);
+    if (pid === 'gemini-compatible') return 'gemini-2.5-flash';
+    if (pid === 'openai-compatible') return 'gpt-4o';
+    return 'claude-opus-4-8';
   };
 
   // The coordinator delivers a lobby message to a hosted agent through its virtual socket; here we
@@ -1545,7 +1554,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       console.warn(`[lobby-server] cannot re-launch hosted agent "${spec.agent_role || spec.name}" — no "${providerName}" provider key`);
       return null;
     }
-    const model = spec.model || resolved.model || 'claude-opus-4-8';
+    const model = spec.model || resolved.model || defaultModelForProvider(providerName);
     let systemPrompt: string | undefined;
     let definitionIdentity: string | undefined;
     if (spec.agent_role) {
@@ -1580,7 +1589,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       const adapter = createApiRuntimeAdapter({
         guardedCompletion: budget.guardedCompletion,
         workSignal: budget.workSignal,
-        provider: { id: providerIdFor(key.provider), model: resolved.model || 'claude-opus-4-8', baseUrl: resolved.baseUrl },
+        provider: { id: providerIdFor(key.provider), model: resolved.model || defaultModelForProvider(key.provider), baseUrl: resolved.baseUrl },
         apiKey: resolved.apiKey, fetchFn: options.apiRuntimeFetch,
       });
       const runner = new HostedAgentRunner(adapter, {
@@ -2163,7 +2172,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const agentRef = typeof body.agent_ref === 'string' && body.agent_ref.trim() ? body.agent_ref.trim() : null;
         const resolved = await resolveProviderKey(store, lobbyId, providerName, agentRef);
         if (!resolved) return json({ error: `no provider key configured for "${providerName}" — set one first (POST .../provider-keys)` }, 400);
-        const model = (typeof body.model === 'string' && body.model.trim()) || resolved.model || 'claude-opus-4-8';
+        const model = (typeof body.model === 'string' && body.model.trim()) || resolved.model || defaultModelForProvider(providerName);
         let systemPrompt = typeof body.system_prompt === 'string' ? body.system_prompt : undefined;
         // The agent's persisted DID (its definition's `Identity:` line) is presented as the join
         // token so the roster reflects the bound identity. Without this, a DID saved via "Set ID"
@@ -4538,6 +4547,21 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           if (!resModels.ok) throw new Error(`Anthropic API returned status ${resModels.status}: ${resModels.statusText}`);
           const data = await resModels.json() as any;
           const models = (data.data || []).map((m: any) => m.id);
+          return json({ models });
+        } else if (provider === 'gemini') {
+          const base = (resolved.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '');
+          const resModels = await fetch(`${base}/models`, {
+            headers: {
+              'x-goog-api-key': resolved.apiKey
+            }
+          });
+          if (!resModels.ok) throw new Error(`Gemini API returned status ${resModels.status}: ${resModels.statusText}`);
+          const data = await resModels.json() as any;
+          const models = (data.models || [])
+            .filter((m: any) => !Array.isArray(m.supportedGenerationMethods) || m.supportedGenerationMethods.includes('generateContent'))
+            .map((m: any) => String(m.name || '').replace(/^models\//, ''))
+            .filter(Boolean)
+            .sort();
           return json({ models });
         } else {
           // openai-compatible

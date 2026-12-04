@@ -645,6 +645,7 @@ function render() {
             <select id="card-runtime" style="width:100%;padding:6px 10px;background:var(--bg-elevated);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;font-size:12px;appearance:auto;">
               <option value="claude-cli" ${draftCard.runtime === 'claude-cli' ? 'selected' : ''}>Claude CLI</option>
               <option value="codex-cli" ${draftCard.runtime === 'codex-cli' ? 'selected' : ''}>Codex CLI</option>
+              <option value="gemini-cli" ${draftCard.runtime === 'gemini-cli' ? 'selected' : ''}>Gemini CLI</option>
               <option value="api" ${draftCard.runtime === 'api' ? 'selected' : ''}>General API</option>
             </select>
           </div>
