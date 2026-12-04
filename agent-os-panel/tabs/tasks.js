@@ -184,7 +184,11 @@ function showTaskDetail(taskId) {
       <div class="form-group"><label>Created</label><div style="font-size:12px;">${escapeHtml(t.created_at || t.assigned_at || '?')}</div></div>
       <div class="form-group"><label>Task ID</label><div style="font-size:10px;font-family:var(--mono);">${escapeHtml(t.task_id)}</div></div>
     </div>
-    ${t.dependencies?.length ? `<div class="form-group"><label>Dependencies</label><div>${t.dependencies.join(', ')}</div></div>` : ''}
+    <details class="form-group" data-task-trace style="margin-top:8px;">
+      <summary style="cursor:pointer;font-size:12px;font-weight:600;">Run Trace &amp; Cost Attribution</summary>
+      <div data-task-trace-body style="margin-top:8px;font-size:12px;color:var(--text-muted);">Expand to load trace timeline, recalled skills, and token/cost attribution…</div>
+    </details>
+    ${t.dependencies?.length || t.depends_on?.length ? `<div class="form-group"><label>Dependencies (DAG)</label><div>${escapeHtml((t.depends_on || t.dependencies).join(', '))}${t.dag_state ? ` <span class="badge badge-info">${escapeHtml(t.dag_state)}</span>` : ''}</div></div>` : ''}
     <div class="form-actions">
       <button class="btn btn-danger btn-sm" data-action="delete-modal" data-task-id="${t.task_id}">Delete</button>
       ${['done', 'failed', 'completed', 'cancelled'].includes(rawStatus) || t.status === 'done' || t.status === 'failed' ? `
@@ -199,6 +203,39 @@ function showTaskDetail(taskId) {
   document.querySelector('[data-request-review]')?.addEventListener('click', () => showCreateModal(t));
   const localRuns = document.querySelector('[data-local-task-runs]');
   if (localRuns) showLocalTaskRuns(localRuns, t.task_id);
+  const traceDrawer = document.querySelector('[data-task-trace]');
+  if (traceDrawer) {
+    traceDrawer.addEventListener('toggle', async () => {
+      if (!traceDrawer.open) return;
+      const bodyEl = traceDrawer.querySelector('[data-task-trace-body]');
+      if (!bodyEl) return;
+      bodyEl.textContent = 'Loading run trace…';
+      const traceUrl = (lobbyMode === 'swarm' ? '/api/lobby/remote/tasks/' : '/api/tasks/') + encodeURIComponent(t.task_id) + '/trace';
+      const res = await fetchJson(traceUrl);
+      if (res?.error || !res?.trace) {
+        bodyEl.textContent = res?.error || 'Trace unavailable for this task.';
+        return;
+      }
+      const tr = res.trace;
+      const bud = res.budget;
+      const skillsHtml = tr.recalledSkills?.length
+        ? tr.recalledSkills.map(s => `<span class="badge badge-info" style="margin-right:4px;">${escapeHtml(s)}</span>`).join('')
+        : '<span style="color:var(--text-muted);">None recorded</span>';
+      const budgetBar = bud?.utilizationPct != null
+        ? `<div style="margin:6px 0;"><div style="font-size:11px;">Lobby period budget: ${bud.totalTokens} / ${bud.periodLimitTokens} tok (${bud.utilizationPct}%) · ~$${bud.estimatedCostUsd}</div>
+           <div style="height:6px;background:var(--bg-elevated);border-radius:3px;overflow:hidden;margin-top:3px;"><div style="height:100%;width:${Math.min(100, bud.utilizationPct)}%;background:var(--color-cyan);"></div></div></div>`
+        : '';
+      const timelineHtml = (tr.timeline || []).length
+        ? `<ol style="margin:6px 0 0 16px;padding:0;">${tr.timeline.map(ev => `<li style="margin-bottom:4px;"><code>${escapeHtml(ev.kind)}</code> ${escapeHtml(ev.summary)} <span style="font-size:10px;color:var(--text-muted);">${escapeHtml(ev.at)}</span></li>`).join('')}</ol>`
+        : '<div style="margin-top:6px;">No trace events recorded yet.</div>';
+      bodyEl.innerHTML = `
+        <div><strong>Tokens:</strong> ${Number(tr.tokens?.total || 0)} · <strong>Est. Cost:</strong> $${Number(tr.tokens?.estimatedCostUsd || 0).toFixed(5)}</div>
+        <div style="margin-top:4px;"><strong>Recalled Skills:</strong> ${skillsHtml}</div>
+        ${budgetBar}
+        ${timelineHtml}
+      `;
+    });
+  }
   const supervision = document.querySelector('[data-workspace-supervision]');
   if (supervision) showRunSupervision(supervision, supervisedRun);
   const evidence = document.querySelector('[data-workspace-evidence]');

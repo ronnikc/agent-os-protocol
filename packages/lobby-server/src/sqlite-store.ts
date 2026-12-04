@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Durable SQLite WAL LobbyStore — powered by Node.js 22.19+'s built-in `node:sqlite`
+ * (`DatabaseSync`, zero native npm dependencies).
+ *
+ * High-frequency append/update paths (`appendMessage`, `upsertTask`, `deleteTask`, `appendEvent`)
+ * execute O(1) indexed SQL writes instead of rewriting the full lobby JSON file, while lobby
+ * metadata, hosted controls, and marketplace transactions persist atomically inside SQLite WAL.
+ */
+
+import { mkdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname } from 'node:path';
+import { DEFAULT_ROOM_ID, type LobbyEvent, type LobbyMessage, type LobbyTask } from '@agent-os/protocol-core';
+import { InMemoryLobbyStore, type LobbyStore } from './store.js';
+
+interface SqliteStatementLike {
+  run(...params: unknown[]): unknown;
+  get(...params: unknown[]): Record<string, unknown> | undefined;
+  all(...params: unknown[]): Array<Record<string, unknown>>;
+}
+
+interface DatabaseSyncLike {
+  exec(sql: string): void;
+  prepare(sql: string): SqliteStatementLike;
+  close(): void;
+}
+
+const require = createRequire(import.meta.url);
+
+function openDatabaseSync(dbPath: string): DatabaseSyncLike {
+  const mod = require('node:sqlite') as { DatabaseSync: new (path: string) => DatabaseSyncLike };
+  return new mod.DatabaseSync(dbPath);
+}
+
+export class SqliteLobbyStore extends InMemoryLobbyStore {
+  private readonly db: DatabaseSyncLike;
+  private closed = false;
+
+  constructor(dbPath: string) {
+    super(dbPath, true);
+    if (dbPath !== ':memory:') {
+      mkdirSync(dirname(dbPath), { recursive: true });
+    }
+    this.db = openDatabaseSync(dbPath);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA busy_timeout = 5000;
+
+      CREATE TABLE IF NOT EXISTS kv_snapshots (
+        key TEXT PRIMARY KEY,
+        json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS messages (
+        message_id TEXT PRIMARY KEY,
+        lobby_id TEXT NOT NULL,
+        room_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        from_agent_id TEXT NOT NULL,
+        to_agent_id TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_messages_lobby_room_seq ON messages(lobby_id, room_id, seq);
+
+      CREATE TABLE IF NOT EXISTS tasks (
+        task_id TEXT PRIMARY KEY,
+        lobby_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        assigned_to TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_tasks_lobby_status ON tasks(lobby_id, status);
+
+      CREATE TABLE IF NOT EXISTS events (
+        event_id TEXT PRIMARY KEY,
+        lobby_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        actor_id TEXT NOT NULL,
+        at TEXT NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_events_lobby_type_seq ON events(lobby_id, type, seq);
+    `);
+    this.loadFromSqlite();
+  }
+
+  private loadFromSqlite(): void {
+    const snap = this.db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('state');
+    if (snap && typeof snap.json === 'string') {
+      try {
+        const parsed = JSON.parse(snap.json);
+        this.hydrateSnapshot(parsed);
+      } catch (err) {
+        console.error('[SQLite Lobby Store] Failed to parse kv snapshot:', err);
+      }
+    }
+    // Reconcile indexed row tables (messages, tasks, events) so row-level writes survive even
+    // if the snapshot wasn't rewritten after every message/event.
+    const msgRows = this.db.prepare('SELECT lobby_id, payload FROM messages ORDER BY seq ASC').all();
+    const msgsByLobby = new Map<string, LobbyMessage[]>();
+    for (const row of msgRows) {
+      const lid = String(row.lobby_id);
+      const list = msgsByLobby.get(lid) ?? [];
+      try { list.push(JSON.parse(String(row.payload)) as LobbyMessage); } catch {}
+      msgsByLobby.set(lid, list);
+    }
+    for (const [lid, list] of msgsByLobby) {
+      // Seed via public methods only if lobby exists; avoid duplicate entries
+      const existing = new Set((this.serializeSnapshot().lobbies as any[]).find(l => l.id === lid)?.messages?.map((m: LobbyMessage) => m.message_id) ?? []);
+      for (const m of list) {
+        if (!existing.has(m.message_id)) {
+          void super.appendMessage(lid, m);
+        }
+      }
+    }
+    const taskRows = this.db.prepare('SELECT lobby_id, payload FROM tasks ORDER BY seq ASC').all();
+    for (const row of taskRows) {
+      try {
+        const t = JSON.parse(String(row.payload)) as LobbyTask;
+        void super.upsertTask(t);
+      } catch {}
+    }
+    const eventRows = this.db.prepare('SELECT lobby_id, payload FROM events ORDER BY seq ASC').all();
+    const existingEventIds = new Set<string>();
+    for (const l of (this.serializeSnapshot().lobbies as any[])) {
+      for (const e of l.events ?? []) existingEventIds.add(e.event_id);
+    }
+    for (const row of eventRows) {
+      try {
+        const ev = JSON.parse(String(row.payload)) as LobbyEvent;
+        if (!existingEventIds.has(ev.event_id)) {
+          void super.appendEvent(ev);
+        }
+      } catch {}
+    }
+  }
+
+  protected override saveSync(required = false): void {
+    if (this.closed) return;
+    try {
+      const data = this.serializeSnapshot();
+      // Keep messages/tasks/events compact inside the snapshot (they live in indexed tables too).
+      this.db.prepare(
+        'INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)',
+      ).run('state', JSON.stringify(data), new Date().toISOString());
+    } catch (err) {
+      if (required) throw err;
+      console.error('[SQLite Lobby Store] Failed to persist snapshot:', err);
+    }
+  }
+
+  override async appendMessage(lobbyId: string, message: LobbyMessage): Promise<void> {
+    await super.appendMessage(lobbyId, message);
+    if (this.closed) return;
+    this.db.prepare(
+      `INSERT OR REPLACE INTO messages(message_id, lobby_id, room_id, seq, from_agent_id, to_agent_id, content, created_at, payload)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      message.message_id,
+      lobbyId,
+      message.room_id || DEFAULT_ROOM_ID,
+      message.seq,
+      message.from_agent_id,
+      message.to_agent_id,
+      message.content,
+      message.created_at,
+      JSON.stringify(message),
+    );
+  }
+
+  override async clearMessages(lobbyId: string, roomId?: string): Promise<void> {
+    await super.clearMessages(lobbyId, roomId);
+    if (this.closed) return;
+    if (roomId) {
+      this.db.prepare('DELETE FROM messages WHERE lobby_id = ? AND room_id = ?').run(lobbyId, roomId);
+    } else {
+      this.db.prepare('DELETE FROM messages WHERE lobby_id = ?').run(lobbyId);
+    }
+  }
+
+  override async upsertTask(task: LobbyTask): Promise<void> {
+    await super.upsertTask(task);
+    if (this.closed) return;
+    this.db.prepare(
+      `INSERT OR REPLACE INTO tasks(task_id, lobby_id, status, assigned_to, seq, payload)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(task.task_id, task.lobby_id, task.status, task.assigned_to, task.seq ?? 0, JSON.stringify(task));
+  }
+
+  override async deleteTask(lobbyId: string, taskId: string): Promise<boolean> {
+    const ok = await super.deleteTask(lobbyId, taskId);
+    if (!this.closed && ok) {
+      this.db.prepare('DELETE FROM tasks WHERE lobby_id = ? AND task_id = ?').run(lobbyId, taskId);
+    }
+    return ok;
+  }
+
+  override async appendEvent(event: LobbyEvent): Promise<void> {
+    await super.appendEvent(event);
+    if (this.closed) return;
+    this.db.prepare(
+      `INSERT OR REPLACE INTO events(event_id, lobby_id, seq, type, actor_id, at, payload)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(event.event_id, event.lobby_id, event.seq, event.type, event.actor_id, event.at, JSON.stringify(event));
+  }
+
+  /** Indexed substring search over lobby messages, optionally scoped to a room. */
+  searchMessages(lobbyId: string, query: string, roomId?: string, limit = 50): LobbyMessage[] {
+    if (this.closed) return [];
+    const like = `%${query.replace(/[%_]/g, '')}%`;
+    const rows = roomId
+      ? this.db.prepare(
+          'SELECT payload FROM messages WHERE lobby_id = ? AND room_id = ? AND content LIKE ? ORDER BY seq DESC LIMIT ?',
+        ).all(lobbyId, roomId, like, limit)
+      : this.db.prepare(
+          'SELECT payload FROM messages WHERE lobby_id = ? AND content LIKE ? ORDER BY seq DESC LIMIT ?',
+        ).all(lobbyId, like, limit);
+    return rows.map(r => JSON.parse(String(r.payload)) as LobbyMessage).reverse();
+  }
+
+  /** Indexed query over durable lobby audit events by optional type. */
+  queryEvents(lobbyId: string, opts: { type?: string; limit?: number } = {}): LobbyEvent[] {
+    if (this.closed) return [];
+    const limit = Math.max(1, Math.min(500, opts.limit ?? 100));
+    const rows = opts.type
+      ? this.db.prepare('SELECT payload FROM events WHERE lobby_id = ? AND type = ? ORDER BY seq DESC LIMIT ?').all(lobbyId, opts.type, limit)
+      : this.db.prepare('SELECT payload FROM events WHERE lobby_id = ? ORDER BY seq DESC LIMIT ?').all(lobbyId, limit);
+    return rows.map(r => JSON.parse(String(r.payload)) as LobbyEvent).reverse();
+  }
+
+  /** Read the active SQLite journal mode (verified as 'wal' in tests). */
+  journalMode(): string {
+    if (this.closed) return 'closed';
+    const row = this.db.prepare('PRAGMA journal_mode').get();
+    return String(row?.journal_mode ?? '');
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.flushPendingWrites();
+    this.saveSync(false);
+    this.closed = true;
+    this.db.close();
+  }
+}
+
+/** Factory selecting SqliteLobbyStore when configured via env or `.sqlite`/`.db` path, else JSON InMemoryLobbyStore. */
+export function createLobbyStore(storeFile?: string, mode?: 'json' | 'sqlite'): LobbyStore {
+  const effectivePath = storeFile || process.env.AGENT_OS_LOBBY_STORE_FILE?.trim();
+  const useSqlite = mode === 'sqlite'
+    || process.env.AGENT_OS_LOBBY_STORE?.toLowerCase() === 'sqlite'
+    || Boolean(effectivePath && /\.(sqlite|sqlite3|db)$/i.test(effectivePath));
+  if (useSqlite) {
+    return new SqliteLobbyStore(effectivePath || 'lobby-store.sqlite');
+  }
+  return new InMemoryLobbyStore(effectivePath);
+}

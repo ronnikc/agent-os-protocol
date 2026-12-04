@@ -18,7 +18,7 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { MAX_LOBBY_MESSAGE_CHARS, redactSensitiveText, type AgentToLobbyMessage, type LobbyToAgentMessage, type LobbySession } from '@agent-os/protocol-core';
-import { InMemoryLobbyStore, LobbyCoordinator, startLobbyServer, RegistrySponsorClient, computeDagSummary, validateTaskDependencies, type Connection } from '@agent-os/lobby-server';
+import { InMemoryLobbyStore, SqliteLobbyStore, createLobbyStore, LobbyCoordinator, startLobbyServer, RegistrySponsorClient, computeDagSummary, validateTaskDependencies, buildTaskRunTrace, buildLobbyBudgetSummary, type Connection } from '@agent-os/lobby-server';
 import { connectOwnerIntegration } from '../../packages/lobby-server/src/integrations/ownerConnectedApp.js';
 import { saveIntegrationSecret } from '../../packages/lobby-server/src/integrations/githubApp.js';
 import { relayLobbyMessageToChatApps } from '../../packages/lobby-server/src/integrations/chatRelay.js';
@@ -1822,6 +1822,75 @@ async function main(): Promise<void> {
       assert.equal(summary.completed, 1);
       assert.equal(summary.failed, 2);
       assert.equal(summary.edges.length, 2);
+    });
+
+    await check('SQLITE WAL STORE & RUN TRACE: persists messages/tasks/events in SQLite WAL with indexed search and builds run trace + budget summary', async () => {
+      const dbDir = await mkdtemp(join(tmpdir(), 'lobby-sqlite-'));
+      const dbFile = join(dbDir, 'lobby.sqlite');
+      let sq1: SqliteLobbyStore | undefined;
+      let sq2: SqliteLobbyStore | undefined;
+      try {
+        sq1 = createLobbyStore(dbFile) as SqliteLobbyStore;
+        assert.ok(sq1 instanceof SqliteLobbyStore, '.sqlite path selects SqliteLobbyStore');
+        assert.equal(sq1.journalMode().toLowerCase(), 'wal');
+        const lid = randomUUID();
+        const nowIso = new Date().toISOString();
+        await sq1.createLobby({
+          lobby_id: lid, name: 'SQLite Lobby', org_id: 'org-sql', status: 'active', visibility: 'public',
+          connected_agent_ids: [], message_seq: 0, created_at: nowIso, updated_at: nowIso, created_by: 'owner',
+        });
+        await sq1.appendMessage(lid, {
+          message_id: 'm-sql-1', seq: 1, from_agent_id: 'backend', to_agent_id: 'all',
+          message_type: 'chat', room_id: 'general', content: 'Postgres migration complete', created_at: nowIso, delivered: true,
+        });
+        await sq1.upsertTask({
+          task_id: 't-sql-1', lobby_id: lid, org_id: 'org-sql', assigned_by: 'boss', assigned_to: 'backend',
+          assigned_at: nowIso, title: 'Migrate DB', description: 'Run DDL', priority: 'high', category: 'implementation',
+          status: 'completed', seq: 2,
+        });
+        await sq1.appendEvent({
+          event_id: 'e-sql-1', lobby_id: lid, seq: 3, type: 'task_updated', actor_id: 'backend',
+          at: nowIso, detail: { task_id: 't-sql-1', status: 'completed' },
+        });
+        sq1.mutateHostedState(lid, (st) => {
+          st.policy = { workspaceEnabled: true, periodHours: 24, modelPerRun: 5000, modelPerPeriod: 20000, computePerRun: 60000, computePerPeriod: 300000, concurrency: 2, deadlineMs: 60000 };
+          st.audit.push({ at: Date.now(), actor: 'backend', action: 'training_context_prepared', subject: 't-sql-1', lessonIds: ['sk-pg@v2'] });
+          st.runs.push({
+            id: 'run-1', kind: 'model', taskId: 't-sql-1', state: 'succeeded', cleanup: 'confirmed',
+            started: Date.now(), deadline: Date.now() + 60000, usage: [{ reserved: 500, actual: 1200 }],
+          });
+        });
+        sq1.close();
+        sq1 = undefined;
+
+        // Reopen fresh from disk -> all indexed rows + hosted state survive cleanly
+        sq2 = new SqliteLobbyStore(dbFile);
+        assert.equal((await sq2.getLobby(lid))?.name, 'SQLite Lobby');
+        const foundMsgs = sq2.searchMessages(lid, 'Postgres', 'general');
+        assert.equal(foundMsgs.length, 1);
+        assert.equal(foundMsgs[0].message_id, 'm-sql-1');
+        const evs = sq2.queryEvents(lid, { type: 'task_updated' });
+        assert.equal(evs.length, 1);
+        const reopenedTask = (await sq2.getTask(lid, 't-sql-1'))!;
+        assert.equal(reopenedTask.status, 'completed');
+
+        const hostedState = sq2.readHostedState(lid);
+        const trace = buildTaskRunTrace({ task: reopenedTask, events: evs, hostedState });
+        assert.deepEqual(trace.recalledSkills, ['sk-pg@v2']);
+        assert.equal(trace.tokens.actual, 1200);
+        assert.ok(trace.timeline.some(t => t.kind === 'skill_recall'));
+        assert.ok(trace.timeline.some(t => t.kind === 'usage'));
+
+        const budget = buildLobbyBudgetSummary(hostedState);
+        assert.equal(budget.totalTokens, 1200);
+        assert.equal(budget.utilizationPct, 6);
+        sq2.close();
+        sq2 = undefined;
+      } finally {
+        sq1?.close();
+        sq2?.close();
+        await rm(dbDir, { recursive: true, force: true });
+      }
     });
 
     await check('CHAT WEBHOOKS: verifies Slack/Telegram/Discord signatures, maps channels to rooms, targets @mentions, redacts & deduplicates', async () => {

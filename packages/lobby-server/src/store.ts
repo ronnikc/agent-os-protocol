@@ -218,8 +218,8 @@ export class InMemoryLobbyStore implements LobbyStore {
   private hosted = new Map<string, HostedState>();
   private marketplace = new Map<string, MarketplaceState>();
 
-  constructor(private readonly storeFile = STORE_FILE) {
-    this.loadSync();
+  constructor(protected readonly storeFile = STORE_FILE, skipLoad = false) {
+    if (!skipLoad) this.loadSync();
   }
 
   readHostedState(lobbyId: string): HostedState {
@@ -266,7 +266,7 @@ export class InMemoryLobbyStore implements LobbyStore {
     return structuredClone(result);
   }
 
-  private queueSave() {
+  protected queueSave() {
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
@@ -274,39 +274,79 @@ export class InMemoryLobbyStore implements LobbyStore {
     }, 500);
   }
 
-  private saveSync(required = false) {
+  protected serializeSnapshot(): Record<string, unknown> {
+    const lobbiesSerialized = Array.from(this.lobbies.entries()).map(([id, bucket]) => ({
+      id,
+      lobby: bucket.lobby,
+      agents: Array.from(bucket.agents.entries()),
+      messages: bucket.messages,
+      tasks: Array.from(bucket.tasks.entries()),
+      events: bucket.events,
+      rooms: Array.from(bucket.rooms.entries()),
+      seq: bucket.seq,
+    }));
+
+    return {
+      lobbies: lobbiesSerialized,
+      hosted: [...this.hosted.entries()],
+      marketplace: [...this.marketplace.entries()],
+      members: Array.from(this.members.entries()),
+      integrations: Array.from(this.integrations.entries()),
+      secrets: Array.from(this.secrets.entries()),
+      providerKeys: Array.from(this.providerKeys.entries()),
+      externalLinks: Array.from(this.externalLinks.entries()),
+      knowledgeBases: Array.from(this.knowledgeBases.entries()),
+      agentNicknames: Array.from(this.agentNicknames.entries()),
+      hostedAgentSpecs: Array.from(this.hostedAgentSpecs.entries()),
+      lobbySessions: Array.from(this.lobbySessions.entries()),
+      syncJobs: Array.from(this.syncJobs.entries()),
+      marketplaceTasks: Array.from(this.marketplaceTasks.entries()),
+      bids: Array.from(this.bids.entries()),
+      issuers: Array.from(this.issuers.entries()),
+      requests: Array.from(this.requests.entries()),
+    };
+  }
+
+  protected hydrateSnapshot(data: any): void {
+    if (!data || typeof data !== 'object') return;
+    if (Array.isArray(data.hosted)) this.hosted = new Map(data.hosted);
+    if (Array.isArray(data.marketplace)) this.marketplace = new Map(data.marketplace);
+    if (Array.isArray(data.lobbies)) {
+      for (const item of data.lobbies) {
+        const rooms = new Map<string, LobbyRoom>(item.rooms || []);
+        if (!rooms.has(DEFAULT_ROOM_ID)) {
+          rooms.set(DEFAULT_ROOM_ID, defaultGeneralRoom(item.id, item.lobby?.created_at || new Date().toISOString()));
+        }
+        this.lobbies.set(item.id, {
+          lobby: item.lobby,
+          agents: new Map(item.agents || []),
+          messages: item.messages || [],
+          tasks: new Map(item.tasks || []),
+          events: item.events || [],
+          rooms,
+          seq: item.seq || 0,
+        });
+      }
+    }
+    if (Array.isArray(data.members)) this.members = new Map(data.members);
+    if (Array.isArray(data.integrations)) this.integrations = new Map(data.integrations);
+    if (Array.isArray(data.secrets)) this.secrets = new Map(data.secrets);
+    if (Array.isArray(data.providerKeys)) this.providerKeys = new Map(data.providerKeys);
+    if (Array.isArray(data.externalLinks)) this.externalLinks = new Map(data.externalLinks);
+    if (Array.isArray(data.knowledgeBases)) this.knowledgeBases = new Map(data.knowledgeBases);
+    if (Array.isArray(data.agentNicknames)) this.agentNicknames = new Map(data.agentNicknames);
+    if (Array.isArray(data.hostedAgentSpecs)) this.hostedAgentSpecs = new Map(data.hostedAgentSpecs);
+    if (Array.isArray(data.lobbySessions)) this.lobbySessions = new Map(data.lobbySessions);
+    if (Array.isArray(data.syncJobs)) this.syncJobs = new Map(data.syncJobs);
+    if (Array.isArray(data.marketplaceTasks)) this.marketplaceTasks = new Map(data.marketplaceTasks);
+    if (Array.isArray(data.bids)) this.bids = new Map(data.bids);
+    if (Array.isArray(data.issuers)) this.issuers = new Map(data.issuers);
+    if (Array.isArray(data.requests)) this.requests = new Map(data.requests);
+  }
+
+  protected saveSync(required = false) {
     try {
-      const lobbiesSerialized = Array.from(this.lobbies.entries()).map(([id, bucket]) => ({
-        id,
-        lobby: bucket.lobby,
-        agents: Array.from(bucket.agents.entries()),
-        messages: bucket.messages,
-        tasks: Array.from(bucket.tasks.entries()),
-        events: bucket.events,
-        rooms: Array.from(bucket.rooms.entries()),
-        seq: bucket.seq
-      }));
-
-      const data = {
-        lobbies: lobbiesSerialized,
-        hosted: [...this.hosted.entries()],
-        marketplace: [...this.marketplace.entries()],
-        members: Array.from(this.members.entries()),
-        integrations: Array.from(this.integrations.entries()),
-        secrets: Array.from(this.secrets.entries()),
-        providerKeys: Array.from(this.providerKeys.entries()),
-        externalLinks: Array.from(this.externalLinks.entries()),
-        knowledgeBases: Array.from(this.knowledgeBases.entries()),
-        agentNicknames: Array.from(this.agentNicknames.entries()),
-        hostedAgentSpecs: Array.from(this.hostedAgentSpecs.entries()),
-        lobbySessions: Array.from(this.lobbySessions.entries()),
-        syncJobs: Array.from(this.syncJobs.entries()),
-        marketplaceTasks: Array.from(this.marketplaceTasks.entries()),
-        bids: Array.from(this.bids.entries()),
-        issuers: Array.from(this.issuers.entries()),
-        requests: Array.from(this.requests.entries())
-      };
-
+      const data = this.serializeSnapshot();
       // Ensure the store directory exists — AGENT_OS_LOBBY_STORE_FILE points at a persistent path
       // outside the git checkout (e.g. the user's home), which may not exist on first write.
       mkdirSync(dirname(this.storeFile), { recursive: true });
@@ -325,7 +365,7 @@ export class InMemoryLobbyStore implements LobbyStore {
     }
   }
 
-  private loadSync() {
+  protected loadSync() {
     // Seamless migration: when the durable path (e.g. $HOME/.agent-os-lobby) has no store yet but a
     // legacy in-checkout ./lobby-store-db.json exists, load from it once. The next save writes to the
     // durable path, so state carries over the move without a manual copy or another wipe.
@@ -342,39 +382,7 @@ export class InMemoryLobbyStore implements LobbyStore {
     try {
       const content = readFileSync(source, 'utf-8');
       const data = JSON.parse(content);
-      if (Array.isArray(data.hosted)) this.hosted = new Map(data.hosted);
-      if (Array.isArray(data.marketplace)) this.marketplace = new Map(data.marketplace);
-      if (Array.isArray(data.lobbies)) {
-        for (const item of data.lobbies) {
-          const rooms = new Map<string, LobbyRoom>(item.rooms || []);
-          if (!rooms.has(DEFAULT_ROOM_ID)) {
-            rooms.set(DEFAULT_ROOM_ID, defaultGeneralRoom(item.id, item.lobby?.created_at || new Date().toISOString()));
-          }
-          this.lobbies.set(item.id, {
-            lobby: item.lobby,
-            agents: new Map(item.agents || []),
-            messages: item.messages || [],
-            tasks: new Map(item.tasks || []),
-            events: item.events || [],
-            rooms,
-            seq: item.seq || 0
-          });
-        }
-      }
-      if (Array.isArray(data.members)) this.members = new Map(data.members);
-      if (Array.isArray(data.integrations)) this.integrations = new Map(data.integrations);
-      if (Array.isArray(data.secrets)) this.secrets = new Map(data.secrets);
-      if (Array.isArray(data.providerKeys)) this.providerKeys = new Map(data.providerKeys);
-      if (Array.isArray(data.externalLinks)) this.externalLinks = new Map(data.externalLinks);
-      if (Array.isArray(data.knowledgeBases)) this.knowledgeBases = new Map(data.knowledgeBases);
-      if (Array.isArray(data.agentNicknames)) this.agentNicknames = new Map(data.agentNicknames);
-      if (Array.isArray(data.hostedAgentSpecs)) this.hostedAgentSpecs = new Map(data.hostedAgentSpecs);
-      if (Array.isArray(data.lobbySessions)) this.lobbySessions = new Map(data.lobbySessions);
-      if (Array.isArray(data.syncJobs)) this.syncJobs = new Map(data.syncJobs);
-      if (Array.isArray(data.marketplaceTasks)) this.marketplaceTasks = new Map(data.marketplaceTasks);
-      if (Array.isArray(data.bids)) this.bids = new Map(data.bids);
-      if (Array.isArray(data.issuers)) this.issuers = new Map(data.issuers);
-      if (Array.isArray(data.requests)) this.requests = new Map(data.requests);
+      this.hydrateSnapshot(data);
       console.log(`[Lobby Store] Successfully loaded ${this.lobbies.size} lobbies from ${source}`);
     } catch (err) {
       throw new Error('Failed to load lobby store', { cause: err });
