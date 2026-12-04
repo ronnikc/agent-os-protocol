@@ -4,6 +4,8 @@
 
 [Phase 3 plan](README.md) · [Cross-repo delivery](delivery.md)
 
+**Submission status (5 December 2026):** All seven actionable upstream PRs are **open** for Concordium review (`CC-2`: [`concordium-local-stack#13`](https://github.com/Concordium/concordium-local-stack/pull/13), `CC-1`: [`concordium-node-sdk-js#730`](https://github.com/Concordium/concordium-node-sdk-js/pull/730), `CC-5`: [`concordium-dapp-examples#258`](https://github.com/Concordium/concordium-dapp-examples/pull/258), `CC-7A`: [`concordium-node-sdk-js#731`](https://github.com/Concordium/concordium-node-sdk-js/pull/731), `CC-7B`: [`concordium-update-proposals#95`](https://github.com/Concordium/concordium-update-proposals/pull/95), `CC-6`: [`concordium-dapp-examples#259`](https://github.com/Concordium/concordium-dapp-examples/pull/259), `CC-3`: [`concordium.github.io#1534`](https://github.com/Concordium/concordium.github.io/pull/1534)). Conditional `CC-4` consensus PRs are intentionally held pending `#95` RFC sponsorship (scope posted in [`#95#issuecomment-7420172841`](https://github.com/Concordium/concordium-update-proposals/pull/95#issuecomment-7420172841)).
+
 Prepare these as code, tests and runnable examples in separate branches or forks against the confirmed public base revisions. Use repository-native types, fixture style and test commands. Prepare the actual PR body with pinned revisions, dependency order, independent repro, compatibility and rollback. Open upstream PRs when the owner authorizes submission. Maintain the evidence index in Agent OS.
 
 ## Decisions requested

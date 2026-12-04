@@ -424,7 +424,8 @@ Full docs live in **[`docs/`](docs/README.md)** — start there. Highlights:
 - **[Agent wallet funding](docs/fund-concordium-agent-wallet.md)** — create and fund a dedicated Concordium account.
 - **[HTTP proofs & x402 payments](docs/http-proofs-and-payments.md)** — x401 Agent ID proofs, self-hosted CCD/PLT x402 facilitator, x402 preflight doctor, spend statements, and counterparty ZK policies.
 - **[Training agents](docs/training-agents.md)** — teach a generic agent your domain with `/train` and Skill Studio.
-- **[Phase 3 architecture & contracts](docs/phase-3/README.md)** — wallet onboarding, Origin IDs, Derived Passkeys, and delegated access.
+- **[Phase 3 architecture & status](docs/phase-3/README.md)** — wallet onboarding, Origin IDs, Derived Passkeys, delegated access, and open AesirX/Concordium PR status.
+- **[Phase 4 plan & compliance spec](docs/phase-4/README.md)** — ePD 5(3) / GDPR / IEEE 7012 (MyTerms) / GPC agentic consent negotiation, portable preference profiles, AesirX CMP MCP tools, and deferred Website ID / API ID seams.
 - Capability references: [runtime adapters](docs/adapters/README.md) · [providers](docs/providers/README.md) · [the lobby](docs/lobby/README.md) · [identity](docs/identity/README.md) · [UI Assist](docs/ui-assist/README.md).
 
 Architecture: **[`agent-os/ARCHITECTURE.md`](agent-os/ARCHITECTURE.md)**, **[`agent-os/STATE.md`](agent-os/STATE.md)**.
