@@ -3,7 +3,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { LobbyStore } from '../store.js';
-import { redactSensitiveText, type LobbyMessage } from '@agent-os/protocol-core';
+import { DEFAULT_ROOM_ID, redactSensitiveText, type LobbyMessage } from '@agent-os/protocol-core';
 import { getDecryptedSecret } from './githubApp.js';
 
 /**
@@ -81,12 +81,18 @@ export function formatRelayText(fromName: string, content: string): string {
 export async function relayLobbyMessageToChatApps(
   store: LobbyStore,
   lobbyId: string,
-  message: Pick<LobbyMessage, 'from_agent_id' | 'content' | 'message_type'>,
+  message: Pick<LobbyMessage, 'from_agent_id' | 'content' | 'message_type' | 'room_id'>,
   opts: { fetchImpl?: typeof fetch } = {},
 ): Promise<ChatProvider[]> {
   const delivered: ChatProvider[] = [];
   try {
     if (!message?.content) return delivered;
+    const roomId = message.room_id || DEFAULT_ROOM_ID;
+    const room = await store.getRoom(lobbyId, roomId).catch(() => undefined);
+    const roomBindings = room?.external_bindings ?? [];
+    // Non-default rooms only relay to explicitly bound channels — never leak private room chatter to global channel.
+    if (roomId !== DEFAULT_ROOM_ID && roomBindings.length === 0) return delivered;
+
     // Resolve a human name for the sender; 'system' relays as "Agent OS", the owner as "Owner".
     let fromName = message.from_agent_id || 'agent';
     if (fromName === 'system') fromName = 'Agent OS';
@@ -100,26 +106,31 @@ export async function relayLobbyMessageToChatApps(
     for (const provider of CHAT_PROVIDERS) {
       const integ = await store.getIntegration(lobbyId, provider).catch(() => undefined);
       if (!integ || integ.status !== 'active') continue;
-      const channelId = integ.external_account_id;
-      if (!channelId) continue; // no target channel/chat id — nothing to post to
+      const roomChannels = roomBindings.filter((b) => b.provider === provider).map((b) => b.channel_id);
+      const targetChannels = roomChannels.length > 0
+        ? roomChannels
+        : (roomId === DEFAULT_ROOM_ID && integ.external_account_id ? [integ.external_account_id] : []);
+      if (targetChannels.length === 0) continue;
       const token = await getDecryptedSecret(lobbyId, provider, 'bot_token', store).catch(() => null);
       if (!token) continue;
-      const outcome = await postToProvider(provider, token, channelId, text, opts.fetchImpl ?? fetch);
-      if (outcome.ok) {
-        delivered.push(provider);
-      } else {
-        const reason = redactSensitiveText(outcome.error ?? 'delivery failed').text;
-        console.warn(`[chat-relay] ${provider} post failed for lobby ${lobbyId}: ${reason}`);
-        const seq = await store.nextSeq(lobbyId).catch(() => 0);
-        await store.appendEvent({
-          event_id: randomUUID(),
-          lobby_id: lobbyId,
-          seq,
-          type: 'chat_relay_failed',
-          actor_id: 'system',
-          at: new Date().toISOString(),
-          detail: { provider, status: outcome.status, error: reason },
-        }).catch(() => {});
+      for (const channelId of targetChannels) {
+        const outcome = await postToProvider(provider, token, channelId, text, opts.fetchImpl ?? fetch);
+        if (outcome.ok) {
+          if (!delivered.includes(provider)) delivered.push(provider);
+        } else {
+          const reason = redactSensitiveText(outcome.error ?? 'delivery failed').text;
+          console.warn(`[chat-relay] ${provider} post failed for lobby ${lobbyId} (room=${roomId}): ${reason}`);
+          const seq = await store.nextSeq(lobbyId).catch(() => 0);
+          await store.appendEvent({
+            event_id: randomUUID(),
+            lobby_id: lobbyId,
+            seq,
+            type: 'chat_relay_failed',
+            actor_id: 'system',
+            at: new Date().toISOString(),
+            detail: { provider, room_id: roomId, channel_id: channelId, status: outcome.status, error: reason },
+          }).catch(() => {});
+        }
       }
     }
   } catch (e) {

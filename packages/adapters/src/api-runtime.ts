@@ -41,6 +41,12 @@ export interface ApiRuntimeConfig {
   workSignal?: () => AbortSignal | undefined;
   taskContext?: () => string;
   readOnlyTools?: boolean;
+  /** Fine-grained tool allowlist (e.g. ['read_file', 'list_files', 'get_roster']). */
+  allowedTools?: string[];
+  /** Explicit tool denylist (takes precedence over allowedTools). */
+  deniedTools?: string[];
+  /** Optional relative repository path prefixes this agent may read/write (e.g. ['packages/relay/']). */
+  pathScopes?: string[];
   /** Injected repo client for hosted repository tool-use. */
   repoClient?: any;
   workspaceFiles?: boolean;
@@ -150,9 +156,16 @@ function buildToolsForProvider(cfg: ApiRuntimeConfig): any[] {
     name: 'read_workspace_evidence', description: 'Read bounded lifecycle and test results for the current assigned task.',
     properties: {}, required: [],
   });
-  const available = cfg.readOnlyTools
+  const afterReadOnly = cfg.readOnlyTools
     ? allDefs.filter(tool => !['write_file', 'create_pr', 'send_message', 'access_agent_id_resource'].includes(tool.name))
     : allDefs;
+  const available = afterReadOnly.filter((tool) => {
+    if (cfg.deniedTools?.includes(tool.name)) return false;
+    if (cfg.allowedTools && cfg.allowedTools.length > 0 && !cfg.allowedTools.includes('*')) {
+      return cfg.allowedTools.includes(tool.name);
+    }
+    return true;
+  });
   if (cfg.provider.id === 'openai-compatible') {
     return available.map(d => ({
       type: 'function',
@@ -226,9 +239,27 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
     s.queue.push(message.content);
   }
 
+  private isPathAllowed(targetPath: string): boolean {
+    const scopes = this.cfg.pathScopes;
+    if (!scopes || scopes.length === 0 || scopes.includes('*')) return true;
+    const normalized = String(targetPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (normalized.split('/').includes('..')) return false;
+    return scopes.some((prefix) => {
+      const clean = prefix.replace(/\\/g, '/').replace(/^\/+/, '');
+      return normalized === clean || normalized.startsWith(clean.endsWith('/') ? clean : `${clean}/`);
+    });
+  }
+
   private async executeTool(name: string, args: any): Promise<string> {
     if (this.cfg.readOnlyTools && ['write_file', 'create_pr', 'send_message', 'access_agent_id_resource'].includes(name)) {
       return 'This agent is configured with read-only tools.';
+    }
+    if (this.cfg.deniedTools?.includes(name) ||
+        (this.cfg.allowedTools && this.cfg.allowedTools.length > 0 && !this.cfg.allowedTools.includes('*') && !this.cfg.allowedTools.includes(name))) {
+      return `Tool "${name}" is not permitted by this agent's capability policy.`;
+    }
+    if (['read_file', 'write_file', 'list_files'].includes(name) && !this.isPathAllowed(args?.path ?? '')) {
+      return `Path "${String(args?.path ?? '')}" is outside this agent's allowed path scopes.`;
     }
     if (name === 'read_ci_evidence') return this.cfg.readCiEvidence?.() ?? 'CI evidence is unavailable.';
     if (name === 'read_workspace_evidence') return this.cfg.readWorkspaceEvidence?.() ?? 'Workspace evidence is unavailable.';

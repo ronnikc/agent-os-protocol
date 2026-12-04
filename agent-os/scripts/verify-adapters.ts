@@ -345,6 +345,42 @@ async function main(): Promise<void> {
     assert.equal(events[events.length - 1].type, 'done');
   });
 
+  await check('api runtime: enforces allowedTools, deniedTools, and pathScopes', async () => {
+    let calls = 0;
+    const readPaths: string[] = [];
+    const toolFetch = (async () => {
+      calls++;
+      if (calls === 1) {
+        return new Response(JSON.stringify({
+          content: [
+            { type: 'tool_use', id: 'tc1', name: 'read_file', input: { path: 'packages/relay/src/ok.ts' } },
+            { type: 'tool_use', id: 'tc2', name: 'read_file', input: { path: 'packages/secret/env.ts' } },
+            { type: 'tool_use', id: 'tc3', name: 'write_file', input: { path: 'packages/relay/src/ok.ts', content: 'x', commit_message: 'm' } },
+          ],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ content: [{ type: 'text', text: 'done' }] }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const a = createApiRuntimeAdapter({
+      provider: { id: 'anthropic-compatible', model: 'm' },
+      apiKey: 'k',
+      fetchFn: toolFetch,
+      allowedTools: ['read_file', 'list_files'],
+      deniedTools: ['write_file'],
+      pathScopes: ['packages/relay'],
+      repoClient: {
+        readFile: async (p: string) => { readPaths.push(p); return 'file-body'; },
+        writeFile: async () => { throw new Error('write_file should never execute'); },
+        listFiles: async () => [],
+      },
+    });
+    const h = await a.startAgent({ cwd: '/x' });
+    await a.sendInput(h, { type: 'user', content: 'inspect' });
+    await drain(a.readOutput(h));
+    assert.deepEqual(readPaths, ['packages/relay/src/ok.ts']);
+  });
+
   // ── Summary ──
   console.log(`\n${passed} passed, ${failures.length} failed`);
   if (failures.length > 0) {

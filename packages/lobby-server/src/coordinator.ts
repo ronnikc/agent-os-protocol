@@ -31,7 +31,14 @@ import type {
   LobbyJoinPolicy,
   IdentityVerificationResult,
 } from '@agent-os/protocol-core';
-import { isRegistryResolved, validateLobbyMessageContent, redactSensitiveText } from '@agent-os/protocol-core';
+import {
+  DEFAULT_ROOM_ID,
+  isRegistryResolved,
+  validateLobbyMessageContent,
+  redactSensitiveText,
+  type AgentCapabilityGrant,
+  type LobbyRoom,
+} from '@agent-os/protocol-core';
 import type { LobbyStore } from './store.js';
 import { verifyLobbyJoinPolicy } from './auth/joinPolicy.js';
 import { isProduction, validateSessionToken, liveTestAdminAllowsLobby, testAdminKeyDigest, TEST_ADMIN_IDENTITY, type SessionTokenPayload } from './auth/identityProof.js';
@@ -62,9 +69,17 @@ export interface Connection {
    * not apply. Never set for a real inbound WebSocket.
    */
   trusted?: boolean;
+  /** Rooms this connection has joined (defaults to [DEFAULT_ROOM_ID]). */
+  rooms?: Set<string>;
+  /** Capability grants bound to this connection on register. */
+  capabilities?: AgentCapabilityGrant;
 }
 
-export type OutboundTarget = { kind: 'self' } | { kind: 'lobby' } | { kind: 'agent'; agentId: string };
+export type OutboundTarget =
+  | { kind: 'self' }
+  | { kind: 'lobby' }
+  | { kind: 'room'; roomId: string }
+  | { kind: 'agent'; agentId: string };
 
 export interface Outbound {
   target: OutboundTarget;
@@ -156,6 +171,10 @@ export class LobbyCoordinator {
         return this.onHeartbeat(conn, msg);
       case 'lobby-message':
         return this.onMessage(conn, msg);
+      case 'lobby-room-join':
+        return this.onRoomJoin(conn, msg.room_id);
+      case 'lobby-room-leave':
+        return this.onRoomLeave(conn, msg.room_id);
       case 'lobby-boss-appoint':
         return this.onBossAppoint(conn, msg);
       case 'lobby-hand-raise':
@@ -357,9 +376,26 @@ export class LobbyCoordinator {
     const agentId = randomUUID();
     const isHuman = msg.participant_type === 'human' && !msg.agent_identity_ref &&
       (!isProduction() || !!session || !!conn.trusted);
+    const requestedRoom = msg.room_id?.trim() || DEFAULT_ROOM_ID;
+    const roomObj = await this.store.getRoom(conn.lobbyId, requestedRoom);
+    if (requestedRoom !== DEFAULT_ROOM_ID && !roomObj) {
+      return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `unknown room: ${requestedRoom}` } }], close: true };
+    }
+    if (roomObj && !this.canAccessRoom(roomObj, {
+      agentId,
+      agentRole: msg.agent_role,
+      isHuman,
+      capabilities: msg.capabilities,
+    })) {
+      await this.event(conn.lobbyId, 'capability_denied', agentId, { action: 'room_join', room_id: requestedRoom });
+      return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `access denied to room: ${requestedRoom}` } }], close: true };
+    }
+
     conn.agentId = agentId;
     conn.isHuman = isHuman;
     conn.session = session ?? undefined;
+    conn.rooms = new Set([DEFAULT_ROOM_ID, requestedRoom]);
+    conn.capabilities = msg.capabilities;
     const agent: LobbyAgent = {
       agent_id: agentId,
       display_name: msg.display_name,
@@ -377,6 +413,8 @@ export class LobbyCoordinator {
       last_seen: now,
       model: msg.model,
       runtime: msg.runtime,
+      rooms: [...conn.rooms],
+      ...(msg.capabilities ? { capabilities: msg.capabilities } : {}),
       ...(verification ? { identity_status: verification.status } : {}),
       ...(verification?.registryLinks ? { identity_registry_links: verification.registryLinks } : {}),
       ...(msg.execution_enabled === false ? { execution_enabled: false } : {}),
@@ -477,6 +515,26 @@ export class LobbyCoordinator {
       return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: validated.error } }] };
     }
 
+    const roomId = msg.room_id?.trim() || DEFAULT_ROOM_ID;
+    const connRooms = conn.rooms ?? new Set([DEFAULT_ROOM_ID]);
+    if (roomId !== DEFAULT_ROOM_ID) {
+      const room = await this.store.getRoom(conn.lobbyId, roomId);
+      if (!room) {
+        await this.event(conn.lobbyId, 'message_rejected', conn.agentId, { reason: `unknown room: ${roomId}` });
+        return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `unknown room: ${roomId}` } }] };
+      }
+      const senderAgent = await this.store.getAgent(conn.lobbyId, conn.agentId);
+      if (!connRooms.has(roomId) || !this.canAccessRoom(room, {
+        agentId: conn.agentId,
+        agentRole: senderAgent?.agent_role,
+        isHuman: Boolean(conn.isHuman),
+        capabilities: conn.capabilities ?? senderAgent?.capabilities,
+      })) {
+        await this.event(conn.lobbyId, 'capability_denied', conn.agentId, { action: 'room_message', room_id: roomId });
+        return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `not permitted to post in room: ${roomId}` } }] };
+      }
+    }
+
     const seq = await this.store.nextSeq(conn.lobbyId);
     const message: LobbyMessage = {
       message_id: randomUUID(),
@@ -487,20 +545,35 @@ export class LobbyCoordinator {
       content: validated.content,
       created_at: new Date().toISOString(),
       delivered: false,
+      room_id: roomId,
     };
     await this.store.appendMessage(conn.lobbyId, message);
     await this.event(conn.lobbyId, 'message_sent', conn.agentId, {
       to: msg.to_agent_id,
+      room_id: roomId,
       broadcast: isBroadcast,
       ...(validated.redacted ? { redacted: true, redacted_categories: validated.categories } : {}),
     });
-    // Mirror the swarm's chatter out to any connected Slack/Telegram/Discord channel (fire-and-forget).
+    // Mirror the swarm's chatter out to any connected Slack/Telegram/Discord channel (room-scoped).
     void relayLobbyMessageToChatApps(this.store, conn.lobbyId, message);
 
     const received: LobbyToAgentMessage = { type: 'lobby-message-received', message };
     if (isBroadcast) {
-      // Lobby-scoped fan-out — never leaves this lobby.
-      return { out: [{ target: { kind: 'lobby' }, message: received }] };
+      return {
+        out: [
+          {
+            target: roomId === DEFAULT_ROOM_ID ? { kind: 'lobby' } : { kind: 'room', roomId },
+            message: received,
+          },
+        ],
+      };
+    }
+    // Directed: enforce that target is in the room when posting to a non-default room.
+    if (roomId !== DEFAULT_ROOM_ID) {
+      const targetAgent = await this.store.getAgent(conn.lobbyId, msg.to_agent_id);
+      if (targetAgent && !(targetAgent.rooms ?? [DEFAULT_ROOM_ID]).includes(roomId)) {
+        return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `recipient ${msg.to_agent_id} is not a member of room ${roomId}` } }] };
+      }
     }
     // Directed: deliver to the named recipient and echo to the sender.
     return {
@@ -509,6 +582,70 @@ export class LobbyCoordinator {
         { target: { kind: 'self' }, message: received },
       ],
     };
+  }
+
+  // ── Room join / leave ──
+  private async onRoomJoin(conn: Connection, rawRoomId: string): Promise<HandleResult> {
+    if (!conn.agentId) return { out: [] };
+    const roomId = rawRoomId?.trim();
+    if (!roomId) return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: 'room_id is required' } }] };
+    const room = await this.store.getRoom(conn.lobbyId, roomId);
+    if (!room) {
+      return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `unknown room: ${roomId}` } }] };
+    }
+    const agent = await this.store.getAgent(conn.lobbyId, conn.agentId);
+    if (!this.canAccessRoom(room, {
+      agentId: conn.agentId,
+      agentRole: agent?.agent_role,
+      isHuman: Boolean(conn.isHuman),
+      capabilities: conn.capabilities ?? agent?.capabilities,
+    })) {
+      await this.event(conn.lobbyId, 'capability_denied', conn.agentId, { action: 'room_join', room_id: roomId });
+      return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `access denied to room: ${roomId}` } }] };
+    }
+    conn.rooms ??= new Set([DEFAULT_ROOM_ID]);
+    conn.rooms.add(roomId);
+    await this.store.updateAgent(conn.lobbyId, conn.agentId, { rooms: [...conn.rooms] });
+    await this.event(conn.lobbyId, 'room_joined', conn.agentId, { room_id: roomId });
+    return {
+      out: [{ target: { kind: 'room', roomId }, message: { type: 'lobby-room-joined', room_id: roomId, agent_id: conn.agentId } }],
+    };
+  }
+
+  private async onRoomLeave(conn: Connection, rawRoomId: string): Promise<HandleResult> {
+    if (!conn.agentId) return { out: [] };
+    const roomId = rawRoomId?.trim();
+    if (!roomId || roomId === DEFAULT_ROOM_ID) {
+      return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: 'cannot leave the default room' } }] };
+    }
+    conn.rooms ??= new Set([DEFAULT_ROOM_ID]);
+    conn.rooms.delete(roomId);
+    await this.store.updateAgent(conn.lobbyId, conn.agentId, { rooms: [...conn.rooms] });
+    await this.event(conn.lobbyId, 'room_left', conn.agentId, { room_id: roomId });
+    return {
+      out: [
+        { target: { kind: 'self' }, message: { type: 'lobby-room-left', room_id: roomId, agent_id: conn.agentId } },
+        { target: { kind: 'room', roomId }, message: { type: 'lobby-room-left', room_id: roomId, agent_id: conn.agentId } },
+      ],
+    };
+  }
+
+  private canAccessRoom(
+    room: LobbyRoom,
+    actor: { agentId: string; agentRole?: string; isHuman: boolean; capabilities?: AgentCapabilityGrant },
+  ): boolean {
+    if (actor.isHuman) return true;
+    const capRooms = actor.capabilities?.allowed_rooms;
+    if (capRooms && capRooms.length > 0 && !capRooms.includes('*') && !capRooms.includes(room.room_id)) {
+      return false;
+    }
+    if (room.room_id === DEFAULT_ROOM_ID) return true;
+    const hasAgentAllowlist = Array.isArray(room.allowed_agents) && room.allowed_agents.length > 0;
+    const hasRoleAllowlist = Array.isArray(room.allowed_roles) && room.allowed_roles.length > 0;
+    if (!hasAgentAllowlist && !hasRoleAllowlist) return true;
+    if (hasAgentAllowlist && room.allowed_agents!.includes(actor.agentId)) return true;
+    if (hasRoleAllowlist && actor.agentRole && room.allowed_roles!.includes(actor.agentRole)) return true;
+    return false;
   }
 
   // ── Boss appointment (server-side authority) ──
@@ -588,6 +725,7 @@ export class LobbyCoordinator {
       output_mode: msg.output_mode === 'text' || msg.output_mode === 'repository' ? msg.output_mode : undefined,
       status: 'assigned',
       seq,
+      ...(msg.room_id ? { room_id: msg.room_id } : {}),
     };
     await this.store.upsertTask(task);
     await this.event(conn.lobbyId, 'task_created', conn.agentId, { task_id: task.task_id, assigned_to: msg.assigned_to });

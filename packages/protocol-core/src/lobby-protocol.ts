@@ -29,6 +29,39 @@ export type LobbyAgentRole = 'agent' | 'boss_agent' | 'human';
 /** Participant type — distinguishes CLI agents from browser-based humans. */
 export type LobbyParticipantType = 'cli_agent' | 'human';
 
+/** Default room present in every lobby for backward compatibility with single-stream clients. */
+export const DEFAULT_ROOM_ID = 'general';
+
+/** External chat channel binding mapped to a specific room inside a lobby. */
+export interface RoomExternalBinding {
+  provider: 'slack' | 'discord' | 'telegram';
+  channel_id: string;
+}
+
+/** A contextual room / channel inside a lobby with isolated history and optional ACLs. */
+export interface LobbyRoom {
+  room_id: string;
+  lobby_id: string;
+  name: string;
+  description?: string;
+  /** Optional allowlist of agent_ids or agent_roles permitted to join/post in this room. */
+  allowed_agents?: string[];
+  allowed_roles?: string[];
+  /** Optional room-specific chat channel bindings (overrides lobby-level global relay). */
+  external_bindings?: RoomExternalBinding[];
+  created_at: string;
+  created_by?: string;
+}
+
+/** Per-agent capability grants enforced by the coordinator and runtime adapters. */
+export interface AgentCapabilityGrant {
+  allowed_tools?: string[];
+  denied_tools?: string[];
+  allowed_rooms?: string[];
+  allowed_connectors?: string[];
+  path_scopes?: string[];
+}
+
 /** A connected session (agent or human) registered in the lobby. */
 export interface LobbyAgent {
   /** Unique agent session ID (assigned on registration). */
@@ -75,6 +108,10 @@ export interface LobbyAgent {
   runtime?: string;
   /** False when a local relay has joined for observation only. */
   execution_enabled?: boolean;
+  /** Rooms this agent is currently joined to (defaults to [DEFAULT_ROOM_ID]). */
+  rooms?: string[];
+  /** Optional fine-grained capability grants for tools, rooms, connectors, and paths. */
+  capabilities?: AgentCapabilityGrant;
 }
 
 // ── Lobby Messages (inter-agent communication) ──
@@ -107,6 +144,8 @@ export interface LobbyMessage {
   delivered: boolean;
   /** Optional file/image attachment stored in the Knowledge Base, optionally linked to a task. */
   attachment?: LobbyMessageAttachment;
+  /** Room scope within the lobby (defaults to 'general'). */
+  room_id?: string;
 }
 
 /** A file or image uploaded in the Messages tab, ingested into the Knowledge Base. */
@@ -241,9 +280,15 @@ export type AgentToLobbyMessage =
       model?: string;
       /** Runtime environment. */
       runtime?: string;
+      /** Optional initial room to join (defaults to 'general'). */
+      room_id?: string;
+      /** Optional declared capability grant for this agent session. */
+      capabilities?: AgentCapabilityGrant;
     }
   | { type: 'lobby-heartbeat'; current_work: string; status: LobbyAgentStatus }
-  | { type: 'lobby-message'; to_agent_id: string; message_type: LobbyMessageType; content: string }
+  | { type: 'lobby-message'; to_agent_id: string; message_type: LobbyMessageType; content: string; room_id?: string }
+  | { type: 'lobby-room-join'; room_id: string }
+  | { type: 'lobby-room-leave'; room_id: string }
   | {
       type: 'lobby-request';
       category: LobbyRequestCategory;
@@ -272,6 +317,7 @@ export type AgentToLobbyMessage =
       category?: LobbyTaskCategory;
       files?: string[];
       output_mode?: 'text' | 'repository';
+      room_id?: string;
     }
   | { type: 'lobby-boss-appoint'; agent_id: string }
   | { type: 'lobby-role-change'; agent_id: string; agent_role: string };
@@ -294,6 +340,8 @@ export type LobbyToAgentMessage =
   | { type: 'lobby-task-updated'; task: LobbyTask }
   | { type: 'lobby-task-cancelled'; task_id: string; reason?: string }
   | { type: 'lobby-task-deleted'; task_id: string }
+  | { type: 'lobby-room-joined'; room_id: string; agent_id: string }
+  | { type: 'lobby-room-left'; room_id: string; agent_id: string }
   | { type: 'lobby-error'; error: string };
 
 // ── Hand-Raise System ──
@@ -402,6 +450,8 @@ export interface LobbyTask {
   progress_pct?: number;
   /** Monotonic ordering within lobby. */
   seq: number;
+  /** Optional room scope within the lobby (defaults to 'general'). */
+  room_id?: string;
 }
 
 /** Payload for creating a task. */
@@ -506,7 +556,13 @@ export type LobbyEventType =
   | 'supabase_scaffolded'
   | 'message_attachment_uploaded'
   | 'self_learning_memory'
-  | 'chat_relay_failed';
+  | 'chat_relay_failed'
+  | 'room_created'
+  | 'room_updated'
+  | 'room_deleted'
+  | 'room_joined'
+  | 'room_left'
+  | 'capability_denied';
 
 /** One append-only entry in a lobby's event log. */
 export interface LobbyEvent {

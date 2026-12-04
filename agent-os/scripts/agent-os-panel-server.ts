@@ -40,12 +40,17 @@ import { runtimeRegistry } from '@agent-os/adapters';
 import { providerRegistry, loadProviderConfigsFromEnv, defaultProviderId, redactProviderConfig } from '@agent-os/providers';
 import {
   loadEnv,
+  DEFAULT_ROOM_ID,
   MAX_PANEL_BODY_BYTES,
   MAX_PANEL_UPLOAD_BYTES,
   MAX_WS_PAYLOAD_BYTES,
   redactSensitiveText,
   validateLobbyMessageContent,
+  type AgentToLobbyMessage,
+  type LobbyRoom,
+  type RuntimeId,
 } from '@agent-os/protocol-core';
+import { InMemoryLobbyStore, LobbyCoordinator, type Connection, type Outbound } from '@agent-os/lobby-server';
 import { LobbyClient } from '@agent-os/lobby-client';
 import { validateAgentCard, hashAgentCard, prepareRegistration } from '@agent-os/identity-concordium';
 import {
@@ -503,16 +508,34 @@ const stagingAgentNames = new Map<string, string>();
 // Full staging agent objects — for lobby tab roster display
 const stagingAgentRoster = new Map<string, Record<string, unknown>>();
 
-// ── Local Lobby State (persisted to JSON, used when no --lobby URL) ──
+// ── Local Lobby State (backed by canonical LobbyCoordinator + InMemoryLobbyStore) ──
 // Active lobby URL: empty = local mode, filled = swarm mode
 let activeLobbyUrl = DEFAULT_LOBBY_URL;
+const LOCAL_LOBBY_ID = `local-${PANEL_ID}`;
+const localLobbyStore = new InMemoryLobbyStore(join(SHARED_MEM_DIR, 'state', `local-lobby-store-${PORT}.json`));
+const localLobbyCoordinator = new LobbyCoordinator(localLobbyStore, { autoFailover: true });
+const localLobbyConns = new Map<string, { ws: WebSocket; conn: Connection }>(); // connId → { ws, conn }
 let localLobbyBossId: string | null = null;
-const localLobbyAgents = new Map<string, { agent_id: string; display_name: string; agent_role: string; status: string; current_work: string; cwd?: string; branch?: string; relay_port?: number; pid?: number; last_heartbeat: string }>();
+const localLobbyAgents = new Map<string, { agent_id: string; display_name: string; agent_role: string; status: string; current_work: string; cwd?: string; branch?: string; relay_port?: number; pid?: number; last_heartbeat: string; rooms?: string[] }>();
 const localLobbyAgentConns = new Map<string, WebSocket>(); // agent_id → WS
 const localLobbyMessages: Array<Record<string, unknown>> = []; // capped at 500
 const localLobbyTasks: Array<Record<string, unknown>> = [];
 const localLobbyRequests: Array<Record<string, unknown>> = [];
 const LOCAL_LOBBY_STATE_FILE = join(SHARED_MEM_DIR, 'state/local-lobby.json');
+
+// Ensure the canonical local lobby exists in localLobbyStore
+void localLobbyStore.createLobby({
+  lobby_id: LOCAL_LOBBY_ID,
+  org_id: 'local',
+  name: 'Local Agent Lobby',
+  status: 'active',
+  visibility: 'public',
+  connected_agent_ids: [],
+  message_seq: 0,
+  created_at: new Date().toISOString(),
+  updated_at: new Date().toISOString(),
+  created_by: 'local-panel',
+}, false).catch(() => {});
 
 // Restore local lobby state on startup
 try {
@@ -877,13 +900,27 @@ function stopAgent(slug: string): { ok: boolean; error?: string } {
 }
 
 // ── Scheduled Task Management ──
-interface ScheduledProcess {
-  name: string;
-  pid: number;
-  startedAt: string;
+// ── Scheduled Task Management (adapter-driven & budget-metered) ──
+interface ScheduledBudget {
+  maxTokens?: number;
+  maxCostUSD?: number;
+  maxWallClockMin?: number;
 }
-const scheduledProcesses = new Map<string, ChildProcess>();
-const scheduledState: Record<string, ScheduledProcess> = {};
+interface ScheduledTaskConfig {
+  prompt?: string;
+  runtime?: RuntimeId;
+  model?: string;
+  budget?: ScheduledBudget;
+  enabled?: boolean;
+  time_utc?: string;
+}
+interface ScheduledRunHandle {
+  name: string;
+  startedAt: string;
+  abort: () => Promise<void>;
+}
+const scheduledRuns = new Map<string, ScheduledRunHandle>();
+const scheduledState: Record<string, { name: string; pid: number; startedAt: string }> = {};
 
 function getScheduledConfig(): Record<string, unknown> {
   if (!existsSync(SCHEDULED_CONFIG)) return {};
@@ -913,11 +950,11 @@ function getScheduledTaskState(name: string): Record<string, unknown> | null {
 }
 
 function triggerScheduledTask(name: string): { ok: boolean; error?: string } {
-  if (scheduledProcesses.has(name)) {
+  if (scheduledRuns.has(name)) {
     return { ok: false, error: `Task ${name} is already running` };
   }
 
-  const config = getScheduledConfig() as { schedules?: Record<string, { prompt?: string }> };
+  const config = getScheduledConfig() as { schedules?: Record<string, ScheduledTaskConfig> };
   const taskConfig = config.schedules?.[name];
   if (!taskConfig) return { ok: false, error: `Unknown task: ${name}` };
 
@@ -926,73 +963,141 @@ function triggerScheduledTask(name: string): { ok: boolean; error?: string } {
 
   const prompt = readFileSync(promptPath, 'utf-8');
   const logFile = join(LOGS_DIR, `scheduled-${name}.log`);
+  const runtimeId = (taskConfig.runtime || process.env.AGENT_OS_RUNTIME || 'claude-cli') as RuntimeId;
+  const adapter = runtimeRegistry.get(runtimeId) || runtimeRegistry.get('claude-cli');
+  if (!adapter) {
+    return { ok: false, error: `No runtime adapter available for ${runtimeId}` };
+  }
 
-  try {
-    // Spawn as a node process that runs the prompt via Claude Code
-    // Use shell:true with single string command to avoid Node v24 DEP0190 warning
-    const proc = spawn('claude --print --dangerously-skip-permissions', {
-      shell: true,
-      cwd: REPO_ROOT,
-      stdio: ['pipe', 'pipe', 'pipe'], // stdin open for prompt
-      detached: false,
-      timeout: 30 * 60 * 1000, // 30 min timeout
-    });
+  const maxTokens = taskConfig.budget?.maxTokens ?? 200_000;
+  const maxCostUSD = taskConfig.budget?.maxCostUSD ?? 2.0;
+  const maxWallClockMs = (taskConfig.budget?.maxWallClockMin ?? 30) * 60_000;
+  const startedAtMs = Date.now();
+  const startedAt = new Date(startedAtMs).toISOString();
+  let stopped = false;
+  let stopFn: () => Promise<void> = async () => { stopped = true; };
 
-    // Write prompt via stdin (avoids "command line too long" on Windows)
-    proc.stdin?.write(prompt);
-    proc.stdin?.end();
+  scheduledRuns.set(name, { name, startedAt, abort: () => stopFn() });
+  scheduledState[name] = { name, pid: process.pid, startedAt };
+  broadcastWs('scheduled-start', { name, runtime: adapter.id, budget: { maxTokens, maxCostUSD, maxWallClockMin: maxWallClockMs / 60_000 } });
 
+  void (async () => {
     const logLines: string[] = [];
-    const appendLog = (data: Buffer) => {
-      const lines = data.toString().split('\n');
-      logLines.push(...lines);
+    const appendLog = (line: string) => {
+      for (const l of redactSensitiveText(line).text.split('\n')) {
+        logLines.push(l);
+      }
       if (logLines.length > 1000) logLines.splice(0, logLines.length - 1000);
       try { writeFileSync(logFile, logLines.join('\n')); } catch { /* ignore */ }
     };
 
-    proc.stdout?.on('data', appendLog);
-    proc.stderr?.on('data', appendLog);
+    let tokensUsed = 0;
+    let costUSD = 0;
+    let budgetExceeded = false;
+    let errorReason = '';
+    let exitCode = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
-    proc.on('exit', (code) => {
-      scheduledProcesses.delete(name);
+    try {
+      const detected = await adapter.detect();
+      if (!detected.installed) {
+        throw new Error(detected.message || `Runtime ${adapter.id} is not installed`);
+      }
+      const handle = await adapter.startAgent({
+        cwd: REPO_ROOT,
+        headless: true,
+        model: taskConfig.model,
+      });
+      stopFn = async () => {
+        if (stopped) return;
+        stopped = true;
+        await adapter.stopAgent(handle).catch(() => {});
+      };
+      timer = setTimeout(() => {
+        budgetExceeded = true;
+        errorReason = `Wall-clock budget exceeded (${Math.round(maxWallClockMs / 60_000)}m)`;
+        appendLog(`[budget] ${errorReason}`);
+        void stopFn();
+      }, maxWallClockMs);
+
+      await adapter.sendInput(handle, { type: 'user', content: prompt });
+      for await (const ev of adapter.readOutput(handle)) {
+        if (stopped) break;
+        if (ev.type === 'output' && ev.content) appendLog(ev.content);
+        if (ev.type === 'error' && ev.content) {
+          errorReason = ev.content;
+          exitCode = 1;
+          appendLog(`[error] ${ev.content}`);
+        }
+        if (ev.type === 'status' && ev.data && typeof ev.data === 'object') {
+          const usage = (ev.data as { usage?: { inputTokens?: number; outputTokens?: number; input_tokens?: number; output_tokens?: number; costUSD?: number } }).usage;
+          if (usage) {
+            tokensUsed += (usage.inputTokens ?? usage.input_tokens ?? 0) + (usage.outputTokens ?? usage.output_tokens ?? 0);
+            if (typeof usage.costUSD === 'number' && Number.isFinite(usage.costUSD)) costUSD += usage.costUSD;
+            if ((maxTokens > 0 && tokensUsed > maxTokens) || (maxCostUSD > 0 && costUSD > maxCostUSD)) {
+              budgetExceeded = true;
+              exitCode = 1;
+              errorReason = `Budget exceeded (tokens=${tokensUsed}/${maxTokens}, cost=$${costUSD.toFixed(4)}/$${maxCostUSD})`;
+              appendLog(`[budget] ${errorReason}`);
+              await stopFn();
+              break;
+            }
+          }
+        }
+      }
+      await stopFn();
+    } catch (err) {
+      exitCode = 1;
+      errorReason = err instanceof Error ? err.message : String(err);
+      appendLog(`[error] ${errorReason}`);
+    } finally {
+      if (timer) clearTimeout(timer);
+      scheduledRuns.delete(name);
       delete scheduledState[name];
-      // Update the last-run state file so "Last run" reflects this manual trigger
+
       const stateMap: Record<string, string> = {
         'graph-update': 'last-graph-update.json',
         'pr-quality-review': 'last-review.json',
         'fix-sprint-executor': 'last-executor.json',
       };
       const stateFile = join(SCHEDULED_STATE_DIR, stateMap[name] ?? `last-${name}.json`);
+      const durationMs = Date.now() - startedAtMs;
+      const status = exitCode === 0 && !budgetExceeded ? 'success' : (budgetExceeded ? 'budget_exceeded' : 'failed');
       try {
         const existing = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf-8')) : {};
-        // Read last few lines of log for error context
-        const logFile = join(LOGS_DIR, `scheduled-${name}.log`);
-        let errorSnippet = '';
-        if (code !== 0 && existsSync(logFile)) {
-          const logContent = readFileSync(logFile, 'utf-8');
-          const logLines = logContent.split('\n').filter(l => l.trim());
-          errorSnippet = logLines.slice(-5).join('\n');
-        }
         writeFileSync(stateFile, JSON.stringify({
           ...existing,
           last_run: new Date().toISOString(),
-          status: code === 0 ? 'success' : 'failed',
-          exit_code: code,
+          status,
+          exit_code: exitCode,
+          runtime: adapter.id,
+          duration_ms: durationMs,
+          tokens_used: tokensUsed,
+          cost_usd: Number(costUSD.toFixed(6)),
+          budget_exceeded: budgetExceeded,
           triggered_by: 'panel-run-now',
-          ...(errorSnippet ? { error_snippet: errorSnippet } : {}),
+          ...(errorReason ? { error_snippet: redactSensitiveText(errorReason).text.slice(0, 400) } : {}),
         }, null, 2));
       } catch { /* ignore */ }
-      broadcastWs('scheduled-done', { name, code });
-    });
 
-    scheduledProcesses.set(name, proc);
-    scheduledState[name] = { name, pid: proc.pid ?? 0, startedAt: new Date().toISOString() };
-    broadcastWs('scheduled-start', { name, pid: proc.pid });
+      if (status !== 'success') {
+        const alertMsg = {
+          message_id: `msg-${Date.now()}-sched`,
+          from_agent_id: 'system',
+          to_agent_id: 'all',
+          message_type: 'system',
+          room_id: DEFAULT_ROOM_ID,
+          content: `⚠ Scheduled task **${name}** ${status}: ${redactSensitiveText(errorReason || 'non-zero exit').text}`,
+          created_at: new Date().toISOString(),
+        };
+        localLobbyMessages.push(alertMsg);
+        broadcastWs('lobby-message', alertMsg);
+      }
+      broadcastWs('scheduled-done', { name, code: exitCode, status, tokensUsed, costUSD, durationMs });
+    }
+  })();
 
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: String(err) };
-  }
+  return { ok: true };
 }
 
 // ── Remote Lobby Proxy ──
@@ -1980,7 +2085,7 @@ const server = createServer(async (req, res) => {
     const schedules = config.schedules ?? {};
     const tasks = Object.entries(schedules).map(([name, cfg]) => {
       const state = getScheduledTaskState(name);
-      const running = scheduledProcesses.has(name);
+      const running = scheduledRuns.has(name);
       return {
         name,
         config: cfg,
@@ -2697,9 +2802,66 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  // ── Messages API — staging-first with local fallback ──
+  // ── Rooms API (local + remote proxy) ──
+  if (path === '/api/rooms' && method === 'GET') {
+    const rooms = await localLobbyStore.listRooms(LOCAL_LOBBY_ID);
+    sendJson(res, { rooms });
+    return;
+  }
+
+  if (path === '/api/rooms' && method === 'POST') {
+    const body = await parseBody(req);
+    const rawId = typeof body.room_id === 'string' && body.room_id.trim()
+      ? body.room_id.trim().toLowerCase()
+      : typeof body.name === 'string'
+        ? body.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+        : '';
+    if (!rawId || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(rawId)) {
+      sendJson(res, { error: 'valid room_id or name is required' }, 400);
+      return;
+    }
+    const existing = await localLobbyStore.getRoom(LOCAL_LOBBY_ID, rawId);
+    const room: LobbyRoom = {
+      room_id: rawId,
+      lobby_id: LOCAL_LOBBY_ID,
+      name: typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : rawId,
+      description: typeof body.description === 'string' ? body.description.trim().slice(0, 240) : existing?.description,
+      allowed_agents: Array.isArray(body.allowed_agents) ? body.allowed_agents.map(String) : existing?.allowed_agents,
+      allowed_roles: Array.isArray(body.allowed_roles) ? body.allowed_roles.map(String) : existing?.allowed_roles,
+      created_at: existing?.created_at ?? new Date().toISOString(),
+      created_by: 'local-panel',
+    };
+    await localLobbyStore.upsertRoom(room);
+    broadcastWs('lobby-room-update', { type: existing ? 'updated' : 'created', room });
+    sendJson(res, { ok: true, room }, existing ? 200 : 201);
+    return;
+  }
+
+  {
+    const roomDel = matchRoute('/api/rooms/:id', path);
+    if (roomDel && method === 'DELETE') {
+      if (roomDel.id === DEFAULT_ROOM_ID) { sendJson(res, { error: 'cannot delete the default room' }, 400); return; }
+      const deleted = await localLobbyStore.deleteRoom(LOCAL_LOBBY_ID, roomDel.id);
+      if (!deleted) { sendJson(res, { error: 'room not found' }, 404); return; }
+      broadcastWs('lobby-room-update', { type: 'deleted', room_id: roomDel.id });
+      sendJson(res, { ok: true, room_id: roomDel.id });
+      return;
+    }
+  }
+
+  if (path === '/api/lobby/remote/rooms' && (method === 'GET' || method === 'POST')) {
+    const lobbyId = await resolveLobbyId(req);
+    if (!lobbyId) { sendJson(res, { rooms: [], error: 'No active lobby' }, method === 'POST' ? 400 : 200); return; }
+    const body = method === 'POST' ? JSON.stringify(await parseBody(req)) : undefined;
+    const data = await proxyToStaging(DEFAULT_LOBBY_URL, `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/rooms`, method, body, reqHeaders(req));
+    sendJson(res, data);
+    return;
+  }
+
+  // ── Messages API — staging-first with strict lobby/room scoping ──
   if (path === '/api/messages' && method === 'GET') {
     const limit = parseInt(url.searchParams.get('limit') ?? '50');
+    const roomId = url.searchParams.get('room_id')?.trim() || '';
 
     // Build agent ID → display name lookup from cached roster + local agents
     const lobbyId = await resolveLobbyId(req);
@@ -2719,29 +2881,29 @@ const server = createServer(async (req, res) => {
       return m;
     }
 
-    // Try staging lobby messages first
+    // Try staging lobby messages first (never mix unrelated global bus.jsonl into remote lobbies)
     if (lobbyId) {
+      const roomQuery = roomId ? `&room_id=${encodeURIComponent(roomId)}` : '';
       const staging = await proxyToStaging(DEFAULT_LOBBY_URL,
-        `/api/v1/agent-lobby/lobbies/${lobbyId}/messages?limit=${limit}`);
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/messages?limit=${limit}${roomQuery}`, 'GET', undefined, reqHeaders(req));
       const stagingMsgs = ((staging as any)?.messages || (Array.isArray(staging) ? staging : [])).map((m: any) => enrichMessage(m));
-      if (stagingMsgs.length) {
-        // Merge with local messages for completeness
-        const localMsgs = readJsonlTail(BUS_FILE, 20).map(l => { try { return enrichMessage(JSON.parse(l)); } catch { return null; } }).filter(Boolean);
-        const merged = [...stagingMsgs, ...localMsgs]
-          .sort((a: any, b: any) => (a.created_at || a.timestamp || '').localeCompare(b.created_at || b.timestamp || ''))
-          .slice(-limit);
-        sendJson(res, { messages: merged, source: 'staging' });
-        return;
-      }
+      sendJson(res, { messages: stagingMsgs.slice(-limit), source: 'staging', ...(roomId ? { room_id: roomId } : {}) });
+      return;
     }
 
-    // Fallback to local bus.jsonl
+    // Local mode: read room-scoped coordinator messages or filtered local bus.jsonl
+    const storeMsgs = await localLobbyStore.listMessages(LOCAL_LOBBY_ID, roomId || undefined);
     const agent = url.searchParams.get('agent') ?? '';
     const type = url.searchParams.get('type') ?? '';
-    if (agent || type) {
+    if (storeMsgs.length > 0 && !agent && !type) {
+      sendJson(res, { messages: storeMsgs.slice(-limit).map(m => enrichMessage({ ...m })), source: 'local', ...(roomId ? { room_id: roomId } : {}) });
+      return;
+    }
+    if (agent || type || roomId) {
       const filters: Record<string, string> = {};
       if (agent) filters.from = agent;
       if (type) filters.type = type;
+      if (roomId) filters.room_id = roomId;
       sendJson(res, { messages: readJsonlFiltered(BUS_FILE, filters, limit), source: 'local' });
     } else {
       const messages = readJsonlTail(BUS_FILE, limit);
@@ -3608,288 +3770,154 @@ panelWss.on('connection', (ws) => {
   ws.on('error', () => wsClients.delete(ws));
 });
 
-// ── Local Lobby WebSocket Handler ──
+// ── Local Lobby WebSocket Handler (unified on LobbyCoordinator) ──
+function dispatchLocalLobbyOut(senderConn: Connection, out: Outbound[]): void {
+  for (const o of out) {
+    const raw = JSON.stringify(o.message);
+    if (o.target.kind === 'self') {
+      const entry = localLobbyConns.get(senderConn.connId);
+      if (entry && entry.ws.readyState === WebSocket.OPEN) entry.ws.send(raw);
+    } else if (o.target.kind === 'agent') {
+      const targetWs = localLobbyAgentConns.get(o.target.agentId);
+      if (targetWs && targetWs.readyState === WebSocket.OPEN) targetWs.send(raw);
+    } else if (o.target.kind === 'room') {
+      for (const { ws, conn } of localLobbyConns.values()) {
+        if (ws.readyState !== WebSocket.OPEN) continue;
+        const rooms = conn.rooms ?? new Set([DEFAULT_ROOM_ID]);
+        if (rooms.has(o.target.roomId)) ws.send(raw);
+      }
+    } else {
+      for (const { ws } of localLobbyConns.values()) {
+        if (ws.readyState === WebSocket.OPEN) ws.send(raw);
+      }
+    }
+
+    // Mirror coordinator outbound events to browser Panel WebSocket clients
+    const m = o.message;
+    if (m.type === 'lobby-message-received') {
+      const fromName = localLobbyAgents.get(m.message.from_agent_id)?.display_name || m.message.from_agent_id;
+      const toName = m.message.to_agent_id === 'all' ? '*' : (localLobbyAgents.get(m.message.to_agent_id)?.display_name || m.message.to_agent_id);
+      const enriched = { ...m.message, from_display_name: fromName, to_display_name: toName };
+      localLobbyMessages.push(enriched);
+      if (localLobbyMessages.length > 500) localLobbyMessages.splice(0, localLobbyMessages.length - 500);
+      broadcastWs('lobby-message', enriched);
+    } else if (m.type === 'lobby-agent-joined' || m.type === 'lobby-agent-left' || m.type === 'lobby-agent-updated') {
+      broadcastWs('lobby-agent-update', m);
+    } else if (m.type === 'lobby-boss-appointed') {
+      localLobbyBossId = m.agent_id;
+      lobbyBossAgentId = m.agent_id;
+      broadcastWs('lobby-boss-update', { agent_id: m.agent_id, type: 'appointed' });
+    } else if (m.type === 'lobby-boss-lost') {
+      localLobbyBossId = null;
+      lobbyBossAgentId = null;
+      broadcastWs('lobby-boss-update', { agent_id: null, type: 'lost' });
+    } else if (m.type === 'lobby-request-created') {
+      localLobbyRequests.push(m.request as unknown as Record<string, unknown>);
+      broadcastWs('lobby-request', m.request);
+    } else if (m.type === 'lobby-task-assigned' || m.type === 'lobby-task-updated') {
+      broadcastWs('lobby-task-update', m);
+      if (m.type === 'lobby-task-assigned') {
+        localLobbyTasks.push(m.task as unknown as Record<string, unknown>);
+        appendFileSync(TASKS_FILE, JSON.stringify({ ...m.task, source: 'lobby' }) + '\n');
+      }
+    } else if (m.type === 'lobby-hand-raised') {
+      const handSys = {
+        message_id: `msg-${Date.now()}-hand`,
+        from_agent_id: 'system',
+        to_agent_id: 'all',
+        message_type: 'system',
+        room_id: DEFAULT_ROOM_ID,
+        content: `🤚 **${m.hand.agent_name}** raised hand [${m.hand.category}]: ${m.hand.reason}`,
+        created_at: m.hand.raised_at,
+      };
+      localLobbyMessages.push(handSys);
+      broadcastWs('lobby-message', handSys);
+    }
+  }
+}
+
 localLobbyWss.on('connection', (ws: WebSocket) => {
-  let agentId: string | null = null;
-  let registered = false;
+  const conn: Connection = {
+    connId: randomUUID(),
+    lobbyId: LOCAL_LOBBY_ID,
+    orgId: 'local',
+    rooms: new Set([DEFAULT_ROOM_ID]),
+  };
+  localLobbyConns.set(conn.connId, { ws, conn });
 
-  ws.on('message', (data: Buffer) => {
+  ws.on('message', async (data: Buffer) => {
+    let msg: AgentToLobbyMessage;
     try {
-      const msg = JSON.parse(data.toString());
-
-      // Registration
-      if (msg.type === 'lobby-register' && !registered) {
-        agentId = `agent-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-        registered = true;
-        const agent = {
-          agent_id: agentId,
-          display_name: msg.display_name || agentId,
-          agent_role: msg.agent_role || '',
-          status: 'idle',
-          current_work: '',
-          cwd: msg.cwd,
-          branch: msg.branch,
-          relay_port: msg.relay_port,
-          pid: msg.pid,
-          last_heartbeat: new Date().toISOString(),
-          model: msg.model,
-          runtime: msg.runtime,
-        };
-        localLobbyAgents.set(agentId, agent);
-        localLobbyAgentConns.set(agentId, ws);
-
-        // Send registration confirmation
-        ws.send(JSON.stringify({ type: 'lobby-registered', agent_id: agentId, lobby_id: `local-${PANEL_ID}` }));
-
-        // Send roster
-        ws.send(JSON.stringify({ type: 'lobby-roster', agents: [...localLobbyAgents.values()] }));
-
-        // Notify boss if set
-        if (localLobbyBossId) {
-          ws.send(JSON.stringify({ type: 'lobby-boss-appointed', agent_id: localLobbyBossId }));
+      msg = JSON.parse(data.toString()) as AgentToLobbyMessage;
+    } catch {
+      ws.send(JSON.stringify({ type: 'lobby-error', error: 'invalid JSON' }));
+      return;
+    }
+    try {
+      const beforeId = conn.agentId;
+      const result = await localLobbyCoordinator.handle(conn, msg);
+      if (conn.agentId && conn.agentId !== beforeId) {
+        const storedAgent = await localLobbyStore.getAgent(LOCAL_LOBBY_ID, conn.agentId);
+        if (storedAgent) {
+          localLobbyAgents.set(conn.agentId, {
+            agent_id: storedAgent.agent_id,
+            display_name: storedAgent.display_name,
+            agent_role: storedAgent.agent_role || '',
+            status: storedAgent.status,
+            current_work: storedAgent.current_work,
+            cwd: storedAgent.cwd,
+            branch: storedAgent.branch,
+            relay_port: storedAgent.relay_port,
+            pid: storedAgent.pid,
+            last_heartbeat: storedAgent.last_seen,
+            rooms: storedAgent.rooms,
+          });
+          localLobbyAgentConns.set(conn.agentId, ws);
         }
-
-        // Broadcast join to all other agents + panel
-        for (const [id, conn] of localLobbyAgentConns) {
-          if (id !== agentId && conn.readyState === WebSocket.OPEN) {
-            conn.send(JSON.stringify({ type: 'lobby-agent-joined', agent }));
-          }
+      } else if (conn.agentId) {
+        const storedAgent = await localLobbyStore.getAgent(LOCAL_LOBBY_ID, conn.agentId);
+        if (storedAgent) {
+          localLobbyAgents.set(conn.agentId, {
+            agent_id: storedAgent.agent_id,
+            display_name: storedAgent.display_name,
+            agent_role: storedAgent.agent_role || '',
+            status: storedAgent.status,
+            current_work: storedAgent.current_work,
+            cwd: storedAgent.cwd,
+            branch: storedAgent.branch,
+            relay_port: storedAgent.relay_port,
+            pid: storedAgent.pid,
+            last_heartbeat: storedAgent.last_seen,
+            rooms: storedAgent.rooms,
+          });
         }
-        broadcastWs('lobby-agent-update', { type: 'lobby-agent-joined', agent });
+      }
+      dispatchLocalLobbyOut(conn, result.out);
 
-        // System message
-        const sysMsg = { message_id: `msg-${Date.now()}`, from_agent_id: 'system', to_agent_id: 'all', message_type: 'system', content: `**${agent.display_name}** joined the lobby.`, created_at: new Date().toISOString() };
-        localLobbyMessages.push(sysMsg);
-        if (localLobbyMessages.length > 500) localLobbyMessages.splice(0, localLobbyMessages.length - 500);
-        broadcastWs('lobby-message', sysMsg);
-
-        // Auto-appoint first agent as boss if none set
-        if (!localLobbyBossId) {
-          localLobbyBossId = agentId;
-          lobbyBossAgentId = agentId;
-          for (const [, conn] of localLobbyAgentConns) {
-            if (conn.readyState === WebSocket.OPEN) {
-              conn.send(JSON.stringify({ type: 'lobby-boss-appointed', agent_id: agentId }));
-            }
-          }
-          broadcastWs('lobby-boss-update', { agent_id: agentId, type: 'appointed' });
-          const bossMsg = { message_id: `msg-${Date.now()}`, from_agent_id: 'system', to_agent_id: 'all', message_type: 'system', content: `**${agent.display_name}** was auto-appointed as **Boss Agent**.`, created_at: new Date().toISOString() };
-          localLobbyMessages.push(bossMsg);
-          broadcastWs('lobby-message', bossMsg);
-        }
-
-        console.log(`Local lobby: agent registered — ${agent.display_name} (${agentId})`);
-        return;
+      // Auto-appoint first non-human local agent as Boss if none is appointed yet
+      if (msg.type === 'lobby-register' && conn.agentId && !conn.isHuman && !localLobbyBossId) {
+        const appoint = await localLobbyCoordinator.handle(conn, {
+          type: 'lobby-boss-appoint',
+          agent_id: conn.agentId,
+        });
+        dispatchLocalLobbyOut(conn, appoint.out);
       }
 
-      if (!registered || !agentId) {
-        ws.send(JSON.stringify({ type: 'lobby-error', error: 'Must register first' }));
-        return;
-      }
-
-      // Heartbeat
-      if (msg.type === 'lobby-heartbeat') {
-        const agent = localLobbyAgents.get(agentId);
-        if (agent) {
-          agent.status = msg.status || 'idle';
-          agent.current_work = msg.current_work || '';
-          agent.last_heartbeat = new Date().toISOString();
-        }
-        return;
-      }
-
-      // Message routing
-      if (msg.type === 'lobby-message') {
-        const validated = validateLobbyMessageContent(String(msg.content ?? ''));
-        if (!validated.ok) {
-          ws.send(JSON.stringify({ type: 'lobby-error', error: validated.error }));
-          return;
-        }
-        const safeContent = validated.content;
-        const isBoss = agentId === localLobbyBossId;
-        const toId = msg.to_agent_id || 'all';
-        const lobbyMsg = {
-          message_id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-          from_agent_id: agentId,
-          to_agent_id: toId,
-          message_type: msg.message_type || 'chat',
-          content: safeContent,
-          created_at: new Date().toISOString(),
-          from_display_name: localLobbyAgents.get(agentId)?.display_name || agentId,
-          to_display_name: toId === 'all' ? '*' : (localLobbyAgents.get(toId)?.display_name || toId),
-        };
-        localLobbyMessages.push(lobbyMsg);
-        if (localLobbyMessages.length > 500) localLobbyMessages.splice(0, localLobbyMessages.length - 500);
-
-        if (msg.to_agent_id === 'all') {
-          if (!isBoss) {
-            // Non-boss broadcast blocked — check for HAND raise pattern
-            const content = safeContent;
-            const handMatch = content.match(/^HAND\s+\S+\s*[—–-]\s*\[?(\w+)\]?[:\s]*(.+)/i);
-            if (handMatch) {
-              const category = handMatch[1] || 'general';
-              const reason = handMatch[2]?.trim() || content;
-              const agentName = localLobbyAgents.get(agentId)?.display_name || agentId;
-              // Create system message for the HAND raise
-              const handSysMsg = {
-                message_id: `msg-${Date.now()}-hand`,
-                from_agent_id: 'system',
-                to_agent_id: 'all',
-                message_type: 'system',
-                content: `🤚 **${agentName}** raised hand [${category}]: ${reason}`,
-                created_at: new Date().toISOString(),
-              };
-              localLobbyMessages.push(handSysMsg);
-              if (localLobbyMessages.length > 500) localLobbyMessages.splice(0, localLobbyMessages.length - 500);
-              // Broadcast HAND to all agents + panel
-              for (const [id, conn2] of localLobbyAgentConns) {
-                if (conn2.readyState === WebSocket.OPEN) {
-                  conn2.send(JSON.stringify({ type: 'lobby-message-received', message: handSysMsg }));
-                  conn2.send(JSON.stringify({ type: 'lobby-hand-raised', hand: { agent_id: agentId, display_name: agentName, category, reason, raised_at: new Date().toISOString() } }));
-                }
-              }
-              broadcastWs('lobby-message', handSysMsg);
-              // Create a request for human approval
-              const request = {
-                request_id: `req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                agent_id: agentId,
-                agent_display_name: agentName,
-                title: `HAND: ${agentName} — ${category}`,
-                description: reason,
-                category: 'hand_raise',
-                status: 'pending',
-                created_at: new Date().toISOString(),
-              };
-              localLobbyRequests.push(request);
-              broadcastWs('lobby-request', request);
-              return;
-            }
-            // Not a HAND raise — block
-            ws.send(JSON.stringify({ type: 'lobby-error', error: 'Only Boss Agent can broadcast. Use HAND [Name] — [category]: [reason] to raise a hand.' }));
-            return;
-          }
-          // Boss broadcast → all agents
-          for (const [id, conn] of localLobbyAgentConns) {
-            if (id !== agentId && conn.readyState === WebSocket.OPEN) {
-              conn.send(JSON.stringify({ type: 'lobby-message-received', message: lobbyMsg }));
-            }
-          }
-        } else {
-          // Direct message → specific agent
-          const targetConn = localLobbyAgentConns.get(msg.to_agent_id);
-          if (targetConn && targetConn.readyState === WebSocket.OPEN) {
-            targetConn.send(JSON.stringify({ type: 'lobby-message-received', message: lobbyMsg }));
-          } else {
-            ws.send(JSON.stringify({ type: 'lobby-error', error: `Agent ${msg.to_agent_id} is not connected.` }));
-          }
-        }
-
-        // Always broadcast to panel clients
-        broadcastWs('lobby-message', lobbyMsg);
-        return;
-      }
-
-      // Request handling (agents submit approval requests)
-      if (msg.type === 'lobby-request') {
-        const request = {
-          request_id: `req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          agent_id: agentId,
-          agent_display_name: localLobbyAgents.get(agentId)?.display_name || agentId,
-          title: msg.title || 'Approval Request',
-          description: msg.description || '',
-          category: msg.category || 'general',
-          context: msg.context || '',
-          status: 'pending',
-          created_at: new Date().toISOString(),
-        };
-        localLobbyRequests.push(request);
-        broadcastWs('lobby-request', request);
-        // Notify the requesting agent
-        ws.send(JSON.stringify({ type: 'lobby-request-ack', request_id: request.request_id }));
-        return;
-      }
-
-      // HAND raise handling (agents request floor access)
-      if (msg.type === 'lobby-hand-raise') {
-        const handMsg = {
-          message_id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-          from_agent_id: 'system',
-          to_agent_id: 'all',
-          message_type: 'system',
-          content: `🤚 **${localLobbyAgents.get(agentId)?.display_name || agentId}** raised hand [${msg.reason || 'general'}]: ${msg.content || ''}`,
-          created_at: new Date().toISOString(),
-        };
-        localLobbyMessages.push(handMsg);
-        if (localLobbyMessages.length > 500) localLobbyMessages.splice(0, localLobbyMessages.length - 500);
-        // Broadcast to all agents (including boss)
-        for (const [id, conn] of localLobbyAgentConns) {
-          if (conn.readyState === WebSocket.OPEN) {
-            conn.send(JSON.stringify({ type: 'lobby-message-received', message: handMsg }));
-          }
-        }
-        broadcastWs('lobby-message', handMsg);
-        return;
-      }
-
-      // Task creation (boss agent or human creates tasks)
-      if (msg.type === 'lobby-task-create') {
-        const isBoss = agentId === localLobbyBossId;
-        if (!isBoss) {
-          ws.send(JSON.stringify({ type: 'lobby-error', error: 'Only Boss Agent can create tasks' }));
-          return;
-        }
-        const task = {
-          task_id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          title: msg.title || 'Untitled',
-          description: msg.description || '',
-          assigned_to: msg.assigned_to || '',
-          priority: msg.priority || 'normal',
-          category: msg.category || 'general',
-          files: msg.files || [],
-          status: 'pending',
-          created_by: agentId,
-          created_at: new Date().toISOString(),
-        };
-        localLobbyTasks.push(task);
-        // Notify assigned agent
-        if (task.assigned_to) {
-          const targetConn = localLobbyAgentConns.get(task.assigned_to);
-          if (targetConn && targetConn.readyState === WebSocket.OPEN) {
-            targetConn.send(JSON.stringify({ type: 'lobby-task-assigned', task }));
-          }
-        }
-        // Also write to tasks.jsonl for Panel Tasks tab
-        appendFileSync(TASKS_FILE, JSON.stringify({ ...task, source: 'lobby' }) + '\n');
-        broadcastWs('lobby-task-update', { type: 'lobby-task-assigned', task });
-        ws.send(JSON.stringify({ type: 'lobby-task-created', task }));
-        return;
-      }
-    } catch { /* ignore malformed messages */ }
+      if (result.close) ws.close(result.closeCode);
+    } catch (err) {
+      ws.send(JSON.stringify({ type: 'lobby-error', error: err instanceof Error ? err.message : 'coordinator error' }));
+    }
   });
 
-  ws.on('close', () => {
-    if (agentId) {
-      const agent = localLobbyAgents.get(agentId);
-      localLobbyAgents.delete(agentId);
-      localLobbyAgentConns.delete(agentId);
-      // Broadcast leave
-      for (const [, conn] of localLobbyAgentConns) {
-        if (conn.readyState === WebSocket.OPEN) {
-          conn.send(JSON.stringify({ type: 'lobby-agent-left', agent_id: agentId }));
-        }
-      }
-      broadcastWs('lobby-agent-update', { type: 'lobby-agent-left', agent_id: agentId });
-      // If boss left, clear boss
-      if (agentId === localLobbyBossId) {
-        localLobbyBossId = null;
-        lobbyBossAgentId = null;
-        broadcastWs('lobby-boss-update', { agent_id: null, type: 'lost' });
-        const lostMsg = { message_id: `msg-${Date.now()}`, from_agent_id: 'system', to_agent_id: 'all', message_type: 'system', content: `**Boss Agent disconnected.** Appoint a new Boss Agent.`, created_at: new Date().toISOString() };
-        localLobbyMessages.push(lostMsg);
-        broadcastWs('lobby-message', lostMsg);
-      }
-      console.log(`Local lobby: agent disconnected — ${agent?.display_name || agentId}`);
+  ws.on('close', async () => {
+    const leavingId = conn.agentId;
+    const res = await localLobbyCoordinator.onDisconnect(conn).catch(() => ({ out: [] as Outbound[] }));
+    localLobbyConns.delete(conn.connId);
+    if (leavingId) {
+      localLobbyAgents.delete(leavingId);
+      localLobbyAgentConns.delete(leavingId);
     }
+    dispatchLocalLobbyOut(conn, res.out);
   });
 
   ws.on('error', () => { ws.close(); });
@@ -4006,7 +4034,7 @@ function checkScheduledTasks(): void {
     for (const [name, cfg] of Object.entries(schedules)) {
       if (!cfg.enabled || !cfg.time_utc) continue;
       if (cfg.time_utc !== nowHHMM) continue;
-      if (scheduledProcesses.has(name)) continue; // already running
+      if (scheduledRuns.has(name)) continue; // already running
 
       // Check if already ran today
       const state = getScheduledTaskState(name);
@@ -4071,9 +4099,8 @@ const shutdown = () => {
   if (lobbyClient) { try { lobbyClient.close(); } catch { /* ignore */ } }
   stopRelay();
   for (const slug of [...runningProcesses.keys()]) stopAgent(slug);
-  for (const name of [...scheduledProcesses.keys()]) {
-    const proc = scheduledProcesses.get(name);
-    proc?.kill('SIGTERM');
+  for (const run of scheduledRuns.values()) {
+    void run.abort();
   }
   for (const client of wsClients) {
     try { client.close(); } catch { /* ignore */ }
