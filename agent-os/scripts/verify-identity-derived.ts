@@ -2,14 +2,17 @@
 // Copyright (c) 2026 R Digital
 
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, type JsonWebKey } from 'node:crypto';
+import { createHash, generateKeyPairSync, type JsonWebKey } from 'node:crypto';
 import {
   AgentDelegationManager,
   CONCORDIUM_MAINNET_GENESIS_PREFIX,
   CONCORDIUM_TESTNET_GENESIS_PREFIX,
   DerivedPasskeyRegistry,
   PresentationSessionManager,
+  RegistryOperationTracker,
   assertNoPiiInVerdict,
+  buildCrossChainBindingMessage,
+  createCanonicalRegistryCoordinates,
   createConcordiumIdpAdapter,
   createDerivedPasskeyBuyerVerifier,
   createEudiAgeAdapter,
@@ -21,7 +24,10 @@ import {
   issueTestSdJwtVc,
   meetsTrustQuality,
   signAgentActionProof,
+  signSolanaCrossChainProof,
   validateGenesisNetworkRef,
+  verifyAgentCardExactBytes,
+  verifyCrossChainKeyProof,
   verifySdJwtVc,
   type CachedStatusListSnapshot,
   type TrustedSdJwtIssuer,
@@ -965,6 +971,236 @@ export async function verifyOriginWalletsAndEudi(
         })
       ).json() as { frozenCount: number };
       assert.equal(freezeRes.frozenCount, 1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  console.log('\nK — Agent ID operation reconciliation & cross-chain key proofs (Sprint E4)');
+
+  await check('idempotent mint tracker reconciles finalized card bytes, rejects tampering, and freezes delegations on ownership transfer', async () => {
+    const delMgr = new AgentDelegationManager();
+    const tracker = new RegistryOperationTracker({
+      onAuthorityInvalidated(prevOwner, tenant, reason) {
+        delMgr.freezePrincipalGrants(prevOwner, tenant, reason);
+      },
+    });
+
+    const cardJson = JSON.stringify({ name: 'Atlas Agent', version: '1.0.0', mediaType: 'application/vnd.agent-os.card.v1+json' });
+    const cardHash = createHash('sha256').update(cardJson, 'utf8').digest('hex');
+
+    assert.equal(verifyAgentCardExactBytes(cardJson, cardHash).valid, true);
+    assert.equal(verifyAgentCardExactBytes(`${cardJson} `, cardHash).reason, 'card_hash_mismatch');
+    assert.equal(
+      verifyAgentCardExactBytes(JSON.stringify({ secret: 'sk-1234567890abcdefghij' }), cardHash).reason,
+      'card_contains_inline_secret',
+    );
+
+    const coords = createCanonicalRegistryCoordinates({ network: 'testnet', contractIndex: 9800, tokenId: '5123' });
+    assert.equal(coords.canonicalAddress, `ccd:${CONCORDIUM_TESTNET_GENESIS_PREFIX}:contract:9800,0:token:5123`);
+
+    const p1 = tracker.prepare({
+      tenant: 't-e4',
+      ownerId: 'did:ccd:testnet:owner-old',
+      idempotencyKey: 'mint-atlas-1',
+      kind: 'mint',
+      network: 'testnet',
+      cardUrl: 'https://cards.example/atlas.json',
+      cardHashHex: cardHash,
+    });
+    const p2 = tracker.prepare({
+      tenant: 't-e4',
+      ownerId: 'did:ccd:testnet:owner-old',
+      idempotencyKey: 'mint-atlas-1',
+      kind: 'mint',
+      network: 'testnet',
+      cardUrl: 'https://cards.example/atlas.json',
+      cardHashHex: cardHash,
+    });
+    assert.equal(p1.deduplicated, false);
+    assert.equal(p2.deduplicated, true);
+    assert.equal(p2.operation.operationId, p1.operation.operationId);
+
+    // Uncertain broadcast stays unfinalized until chain confirms
+    const uncertain = tracker.markSubmitted(p1.operation.operationId, 'did:ccd:testnet:owner-old');
+    assert.equal(uncertain.status, 'uncertain');
+    const stillPending = await tracker.reconcile(p1.operation.operationId, 't-e4', async () => ({ status: 'pending' }));
+    assert.equal(stillPending.status, 'uncertain');
+
+    // Finalized reconciliation verifies owner + exact card bytes + canonical coordinates
+    const finalized = await tracker.reconcile(p1.operation.operationId, 't-e4', async () => ({
+      status: 'finalized',
+      ownerId: 'did:ccd:testnet:owner-old',
+      contractIndex: '9800',
+      contractSubindex: '0',
+      tokenId: '5123',
+      cardHashHex: cardHash,
+      cardBytes: cardJson,
+    }));
+    assert.equal(finalized.status, 'finalized');
+    assert.equal(finalized.coordinates?.canonicalAddress, coords.canonicalAddress);
+
+    // Issue a delegation for old owner, then transfer Agent ID to new owner → old owner's grant auto-freezes!
+    const agentKey = generateKeyPairSync('ed25519');
+    const grant = delMgr.issueFromConcordiumOwner({
+      tenant: 't-e4',
+      ownerDid: 'did:ccd:testnet:owner-old',
+      accountAuthorityFingerprint: 'fp-old',
+      agentDid: 'did:ccd:testnet:atlas',
+      agentHolderPublicJwk: agentKey.publicKey.export({ format: 'jwk' }) as JsonWebKey,
+      agentHolderAlg: 'EdDSA',
+      allowedResources: ['https://api.example/*'],
+      allowedActions: ['read'],
+      purpose: 'ops',
+      policyVersion: 'v1',
+    });
+    tracker.recordOwnershipTransfer(coords, 'did:ccd:testnet:owner-new');
+    const proofAfterTransfer = signAgentActionProof(
+      {
+        grantId: grant.grantId,
+        agentDid: 'did:ccd:testnet:atlas',
+        resource: 'https://api.example/status',
+        action: 'read',
+        purpose: 'ops',
+        policyVersion: 'v1',
+        nonce: 'n-after-xfer',
+        requestDigest: 'd',
+      },
+      agentKey.privateKey,
+      'EdDSA',
+    );
+    assert.equal((await delMgr.verifyAgentAction(proofAfterTransfer, 't-e4')).reason, 'grant_frozen');
+  });
+
+  await check('cross-chain key proofs verify Solana Ed25519 and Ethereum EIP-191 / Safe authority and expose HTTP endpoints', async () => {
+    // Real Ed25519 Solana proof
+    const solKey = generateKeyPairSync('ed25519');
+    const spkiDer = solKey.publicKey.export({ format: 'der', type: 'spki' });
+    const rawPubHex = spkiDer.subarray(-32).toString('hex');
+    const solAddr = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
+    const solMsg = buildCrossChainBindingMessage({
+      concordiumOwner: 'did:ccd:testnet:owner-sol',
+      genesisPrefix: CONCORDIUM_TESTNET_GENESIS_PREFIX,
+      externalChain: 'solana',
+      externalAddress: solAddr,
+      nonce: 'sol-nonce-1',
+    });
+    const solSig = signSolanaCrossChainProof(solMsg, solKey.privateKey);
+    const solOk = await verifyCrossChainKeyProof({
+      concordiumOwner: 'did:ccd:testnet:owner-sol',
+      network: 'testnet',
+      externalChain: 'solana',
+      externalAddress: solAddr,
+      nonce: 'sol-nonce-1',
+      signature: solSig,
+      solanaPublicKeyHex: rawPubHex,
+    });
+    assert.equal(solOk.verified, true);
+    const solWrongGenesis = await verifyCrossChainKeyProof({
+      concordiumOwner: 'did:ccd:testnet:owner-sol',
+      network: 'mainnet',
+      externalChain: 'solana',
+      externalAddress: solAddr,
+      nonce: 'sol-nonce-1',
+      signature: solSig,
+      solanaPublicKeyHex: rawPubHex,
+    });
+    assert.equal(solWrongGenesis.verified, false);
+
+    // Ethereum Safe smart wallet check (authorized vs removed owner)
+    const safeAddr = '0x' + '1'.repeat(40);
+    const safeOwner = '0x' + '2'.repeat(40);
+    const fakeSig = '0x' + 'a'.repeat(130);
+    let safeOwnerStillAuthorized = true;
+    const hooks = {
+      recoverEthereumAddress: () => safeOwner,
+      verifySmartWalletAuthority: async () => safeOwnerStillAuthorized,
+    };
+    assert.equal(
+      (await verifyCrossChainKeyProof({
+        concordiumOwner: 'did:ccd:testnet:owner-eth',
+        network: 'testnet',
+        externalChain: 'ethereum',
+        externalAddress: safeAddr,
+        smartWalletSigner: safeOwner,
+        nonce: 'eth-n1',
+        signature: fakeSig,
+      }, hooks)).verified,
+      true,
+    );
+    safeOwnerStillAuthorized = false;
+    assert.equal(
+      (await verifyCrossChainKeyProof({
+        concordiumOwner: 'did:ccd:testnet:owner-eth',
+        network: 'testnet',
+        externalChain: 'ethereum',
+        externalAddress: safeAddr,
+        smartWalletSigner: safeOwner,
+        nonce: 'eth-n1',
+        signature: fakeSig,
+      }, hooks)).reason,
+      'smart_wallet_owner_not_authorized',
+    );
+
+    // HTTP round-trip via startLobbyServer
+    const cardJson = JSON.stringify({ name: 'HTTP Card', version: '1.0.0' });
+    const cardHash = createHash('sha256').update(cardJson).digest('hex');
+    const server = await startLobbyServer({
+      port: 0,
+      store: new InMemoryLobbyStore(),
+      autoDefaultLobby: false,
+      crossChainHooks: { recoverEthereumAddress: () => safeOwner, verifySmartWalletAuthority: async () => true },
+      readFinalizedRegistryOp: async (op) => ({
+        status: 'finalized',
+        ownerId: op.ownerId,
+        contractIndex: '9800',
+        tokenId: '77',
+        cardHashHex: op.cardHashHex,
+        cardBytes: cardJson,
+      }),
+    });
+    const addr = server.httpServer.address() as import('node:net').AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+    try {
+      const prepRes = await (
+        await fetch(`${base}/api/v1/agent-lobby/registry/operations`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tenant: 't-http-e4',
+            ownerId: 'did:ccd:testnet:owner-http',
+            idempotencyKey: 'op-1',
+            kind: 'mint',
+            network: 'testnet',
+            cardUrl: 'https://cards.example/http.json',
+            cardHashHex: cardHash,
+          }),
+        })
+      ).json() as { operation: { operationId: string } };
+      const recRes = await (
+        await fetch(`${base}/api/v1/agent-lobby/registry/operations/${prepRes.operation.operationId}/reconcile`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tenant: 't-http-e4' }),
+        })
+      ).json() as { operation: { status: string; coordinates: { tokenId: string } } };
+      assert.equal(recRes.operation.status, 'finalized');
+      assert.equal(recRes.operation.coordinates.tokenId, '77');
+
+      const ccRes = await fetch(`${base}/api/v1/agent-lobby/registry/cross-chain/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          concordiumOwner: 'did:ccd:testnet:owner-sol',
+          network: 'testnet',
+          externalChain: 'solana',
+          externalAddress: solAddr,
+          nonce: 'sol-nonce-1',
+          signature: solSig,
+          solanaPublicKeyHex: rawPubHex,
+        }),
+      });
+      assert.equal(ccRes.status, 200);
     } finally {
       await server.close();
     }

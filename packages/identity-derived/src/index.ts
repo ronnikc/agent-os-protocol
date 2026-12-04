@@ -70,3 +70,24 @@ export {
   type DelegationVerifyOutcome,
   type HumanConsentChoice,
 } from './agent-delegations.js';
+
+export {
+  RegistryOperationTracker,
+  buildCrossChainBindingMessage,
+  createCanonicalRegistryCoordinates,
+  fetchAndVerifyAgentCardUrl,
+  signSolanaCrossChainProof,
+  verifyAgentCardExactBytes,
+  verifyCrossChainKeyProof,
+  type CanonicalRegistryCoordinates,
+  type CardByteVerificationResult,
+  type CrossChainKeyProofRequest,
+  type CrossChainKeyProofResult,
+  type CrossChainVerifierHooks,
+  type ExternalChainKind,
+  type FinalizedRegistryChainRecord,
+  type RegistryOperationKind,
+  type RegistryOperationRecord,
+  type RegistryOperationStatus,
+  type RegistryOperationTrackerOptions,
+} from './registry-reconciliation.js';
