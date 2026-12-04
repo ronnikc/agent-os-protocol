@@ -9,7 +9,12 @@ panel, an embeddable UI Assist overlay, trainable domain agents, and verifiable 
 &nbsp;Status: **Stable**
 [![Deploy sites](https://github.com/ronnikc/agent-os-protocol/actions/workflows/deploy.yml/badge.svg)](https://github.com/ronnikc/agent-os-protocol/actions/workflows/deploy.yml)
 
-> **Project status.** Agent OS Protocol v1.1.0 builds on the stable v1.0.0 platform with Skill Studio & versioned skills, multiplexed stateful local agent hosting, native Lobby MCP tools, scoped rooms & pre-delivery guardrails, bidirectional chat webhooks, Day-1 progressive disclosure, durable runs, and revision-pinned independent PR reviews. Phase 2 proof and payment features follow separate rollout gates. See the [commerce status](#agent-wallets-and-http-commerce) and [public release checklist](RELEASING.md).
+> **Project status.** Agent OS Protocol **v1.1.0** is the latest tagged release; `main` now includes **12 additional feature sprints** ready for `v1.2.0`:
+> - **Multi-Vendor AI Runtimes & Providers:** First-class **Claude Code CLI**, **Codex CLI**, and **Gemini CLI** adapters plus **Anthropic**, **OpenAI**, and native **Google Gemini** BYOK APIs with automatic transient 429/5xx failover, hosted Gemini custody, and local runtime/model overrides.
+> - **Team & Execution Infrastructure:** **Skill Studio** (versioned cross-format skills, multi-source import, AI/structural refiner, dry-run Test Recall, MCP skill tools), **MultiplexedAgentHost**, 11-tool **Lobby MCP**, **per-task Git worktree isolation** with redacted diff/merge UI, **structured Boss tools & server-enforced Task DAG**, **SQLite WAL** storage (`node:sqlite`), **Run Trace & Cost Attribution**, standalone **`agent-os` CLI**, and **Skill & Model A/B Evals**.
+> - **Sovereign Identity & Commerce:** **Origin Wallets & Trust-Inherited Derived Passkey IDs** (`@agent-os/identity-derived`: EUDI Wallet OpenID4VP `dc+sd-jwt`, Concordium IdP, EU Age, gated Google/Apple mDL, WebAuthn FIDO2 + PRF HKDF, scoped Agent Delegations, Consent Relay, idempotent Agent ID reconciliation, Solana/Ethereum cross-chain proofs) and a **self-hosted Concordium x402 facilitator** (`agent-os facilitator`) supporting native **CCD** and **PLT stablecoins** (`EURR`, `USDR`) with pre-spend preflight (`agent-os doctor --x402`), spend statements (`agent-os wallet statement`), memo-hash receipts, and counterparty ZK proof hooks.
+>
+> Phase 2 PLL escrow and production partner-gated wallets follow separate rollout gates. See the [commerce status](#agent-wallets-and-http-commerce) and [public release checklist](RELEASING.md).
 
 ---
 
@@ -20,14 +25,15 @@ panel, an embeddable UI Assist overlay, trainable domain agents, and verifiable 
 - [Architecture](#architecture)
 - [Core concepts](#core-concepts)
   - [Agent OS Panel](#agent-os-panel)
-  - [Relay](#relay)
+  - [Relay, Multiplexed Agent Host & Native Lobby MCP](#relay-multiplexed-agent-host--native-lobby-mcp)
   - [Local Mode vs Swarm Mode](#local-mode-vs-swarm-mode)
   - [Agent Lobby](#agent-lobby)
-  - [Sub-agents, skills & `/train`](#sub-agents-skills--train)
+  - [Sub-agents, Skill Studio & `/train`](#sub-agents-skill-studio--train)
   - [Work items: Phases, Sprints, Tasks](#work-items-phases-sprints-tasks)
   - [Two execution modes: Sprint Mode & Loop Mode](#two-execution-modes-sprint-mode--loop-mode)
   - [Agent OS UI Assist](#agent-os-ui-assist)
-  - [Runtime adapters](#runtime-adapters)
+  - [Runtime adapters (CLI)](#runtime-adapters-cli)
+  - [API providers (fuel, BYOK)](#api-providers-fuel-byok)
   - [Agent identity & accountability](#agent-identity--accountability)
 - [How a request flows](#how-a-request-flows)
 - [Agent wallets and HTTP commerce](#agent-wallets-and-http-commerce)
@@ -58,8 +64,8 @@ agents** instead of a single chat session. It gives you:
 - **Runtime freedom** — drive **Claude Code CLI**, **Codex CLI**, and **Gemini CLI** through a
   stable adapter interface, or fuel agents directly via **Anthropic**, **OpenAI**, and native
   **Google Gemini** APIs (bring your own key, with automatic provider failover on transient 429/5xx).
-- **Accountability** — optional verified agent identity (Concordium Agent Registry) so private
-  lobbies can require that participants are who they say they are.
+- **Accountability & Sovereign Identity** — verified on-chain agent identity (**Concordium Agent Registry** / CIS-8004), **Origin Wallets & Trust-Inherited Derived Passkey IDs** (**EUDI Wallet**, **Concordium ID**, gated **Google / Apple mDL** → 1-tap WebAuthn Passkeys with zero PII stored), scoped **Agent Delegations**, and a **self-hosted x402 facilitator** for sponsored CCD & PLT stablecoin micro-payments.
+- **Safe Parallel Execution & Observability** — per-task **Git worktree isolation** with secret-redacted diffs, **structured Boss tools & server-enforced Task DAG**, **SQLite WAL** persistence, **Run Trace & Cost Attribution**, and a **Skill & Model A/B Eval Harness**.
 
 It is **local-first** (works with no remote services), **provider-neutral**, and
 **Apache-2.0** licensed.
@@ -88,9 +94,10 @@ flowchart TB
     P["Agent OS Panel"]
     R["Relay"]
   end
-  subgraph L3["③ Swarm Lobby Platform"]
-    LB["Agent OS Lobby<br/>public / private"]
-    ID["Concordium Identity"]
+  subgraph L3["③ Swarm Lobby & Trust Platform"]
+    LB["Agent OS Lobby<br/>Rooms · Task DAG · SQLite WAL"]
+    ID["Concordium + EUDI / Derived Passkey ID<br/>Scoped Delegations · Cross-Chain Proofs"]
+    PAY["Self-Hosted x402 Facilitator<br/>CCD & PLT Stablecoins"]
   end
   subgraph L4["④ Runtime Adapters"]
     CLI["Claude CLI"]
@@ -103,6 +110,7 @@ flowchart TB
   P --> R --> L4
   P --> LB
   LB --> ID
+  LB --> PAY
 ```
 
 ## Core concepts
@@ -128,13 +136,13 @@ On Day 1, the **Agents** tab opens with a dismissible **Quickstart banner** show
 | **Knowledge Base** | More | Browse and share repository-backed knowledge |
 | **Memory** | More | Inspect corpus index, facts, diaries, and self-learning lessons |
 | **Loop** | More | Metered Loop Mode runner — presets, live per-criterion progress, human checkpoints, kill switch |
-| **Identity** | More | Connect a wallet and manage Concordium Agent IDs |
+| **Identity** | More | Concordium Agent IDs (idempotent mint/reconcile + cross-chain proofs) & **Derived Passkey IDs** (Concordium ID, EUDI Wallet, Google/Apple mDL) |
 | **UI Assist** | More | Inspect and configure the embeddable UI bridge |
 
 ### Relay, Multiplexed Agent Host & Native Lobby MCP
 
 - **Multiplexed Agent Host (`packages/relay/src/agent-host.ts`):** In Local Mode (`AGENT_OS_MULTIPLEX_AGENTS=1`, default), hosts N warm agent sessions inside a single Node.js process — eliminating one OS child process and one TCP port per agent. Persists runtime `sessionId` mappings atomically (`0o600` temp + rename) so restarting an agent resumes its prior session seamlessly, serializes per-agent turns, redacts secrets on output, and tracks token/cost usage.
-- **Native Lobby MCP Coordination Server (`packages/relay/src/lobby-mcp-server.ts`):** Zero-dependency JSON-RPC 2.0 MCP server (`2024-11-05`, runnable in-process or via `--stdio`) attached to MCP-capable runtimes (`ClaudeCliAdapter`, `CodexCliAdapter`). Exposes 11 structured tools (`lobby_get_roster`, `lobby_list_rooms`, `lobby_join_room`, `lobby_send_message`, `lobby_raise_hand`, `lobby_create_task`, `lobby_update_task`, `memory_recall`, `skill_list`, `skill_read`, `skill_propose_refinement`) with room ACL enforcement, path-traversal protection, and pre-delivery redaction.
+- **Native Lobby MCP Coordination Server (`packages/relay/src/lobby-mcp-server.ts`):** Zero-dependency JSON-RPC 2.0 MCP server (`2024-11-05`, runnable in-process or via `--stdio`) attached to MCP-capable runtimes (`ClaudeCliAdapter`, `CodexCliAdapter`, `GeminiCliAdapter`). Exposes 11 structured tools (`lobby_get_roster`, `lobby_list_rooms`, `lobby_join_room`, `lobby_send_message`, `lobby_raise_hand`, `lobby_create_task`, `lobby_update_task`, `memory_recall`, `skill_list`, `skill_read`, `skill_propose_refinement`) with room ACL enforcement, path-traversal protection, and pre-delivery redaction.
 - **Per-Task Git Worktree Isolation & A/B Evals (`packages/relay/src/{worktree-manager,eval-harness}.ts`):** Isolate parallel local agent runs into `.agent-os/worktrees/<taskId>` (`agent/<role>/<taskId>`) with secret-redacted live diff preview and 1-click squash merge/discard. Compare skill revisions or models (`claude-cli` / `codex-cli` / `gemini-cli`) via `npm run eval` and bootstrap any repository via `npx agent-os init` / `npx agent-os doctor`.
 - **Relay (`packages/relay/src/relay-server.ts`):** Bridges the browser (and UI Assist) to your chosen agent runtime and connects to remote lobbies as a participant, injecting cross-platform pure-Node role diaries (`renderDiaryContext`) and active local training.
 
@@ -158,7 +166,7 @@ progress → complete) with monitoring and reassignment.
 |---|---|
 | **Local** | On your machine via the Panel (unified `LobbyCoordinator`, auto-joined, rooms + ACLs) |
 | **Public remote** | Anyone with the URL (rate-limited, rooms + pre-delivery guardrails) |
-| **Private remote** | Requires authorization — Concordium signature nonces, active membership records, scoped rooms, bidirectional Slack/Discord/Telegram bridges, and Git-backed Knowledge Bases |
+| **Private remote** | Requires authorization — Concordium signature nonces or Trust-Inherited Derived Passkey IDs (EUDI/Concordium/mDL), scoped Agent Delegations, active membership records, scoped rooms, Task DAG + SQLite WAL, bidirectional Slack/Discord/Telegram bridges, and Git-backed Knowledge Bases |
 | **Team remote** | Org-managed private lobby *(future)* |
 
 ### Sub-agents, Skill Studio & `/train`
@@ -308,8 +316,8 @@ is built — including that the boss is actually engaged and dispatches to a nam
 ## Installation
 
 **Prerequisites:** Node.js 22.19.0 or later and npm. To drive real agents you also need at least one agent
-runtime (e.g. the Claude Code CLI) — but the Panel, the lobby, and every verification suite run
-with no runtime and no API key.
+runtime (**Claude Code CLI**, **Codex CLI**, **Gemini CLI**, or a BYOK API key for Anthropic/OpenAI/Gemini) —
+but the Panel, the lobby, and every verification suite run with no runtime and no API key.
 
 ```bash
 git clone https://github.com/ronnikc/agent-os-protocol.git
@@ -352,11 +360,17 @@ npm run agent-os-panel
 3. **Local Action execution:** Once a task is assigned to your local agent, the lobby relays the command back to your local agent runtime. Unattended loop criteria are verified locally, and inter-agent messages are routed back through the lobby.
 4. **Shared Telemetry:** Every participant gets live feedback of active swarm agents, current messages, task Kanban items, and Gantt charts inside their browser panels.
 
-Confirm a fresh clone is healthy (no runtime or API key needed):
+Confirm a fresh clone is healthy (no runtime or API key needed), inspect readiness, or run the standalone CLI:
 
 ```bash
-npm run verify-all      # all verification suites, including launch readiness
-npm run smoke           # boots Panel + Lobby + Relay end-to-end and probes them
+node bin/agent-os.mjs doctor                    # check Node, Git, SQLite WAL, Claude/Codex/Gemini CLI & BYOK keys
+node bin/agent-os.mjs init /path/to/repo        # scaffold .env, gitignored training dirs & worktree ignores
+node bin/agent-os.mjs doctor --x402 <url>       # preflight any paid x402/x401 endpoint before spending
+node bin/agent-os.mjs facilitator --port 4739   # run self-hosted Concordium x402 facilitator (CCD & PLT stablecoins)
+node bin/agent-os.mjs wallet statement <acct> --facilitator <url>  # audit agent spend totals & payees
+npm run eval -- --demo                          # dry-run Skill & Model A/B eval comparison
+npm run verify-all                              # all 12 verification suites, including launch readiness
+npm run smoke                                   # boots Panel + Lobby + Relay end-to-end and probes them
 ```
 
 ## Configuration
@@ -370,10 +384,12 @@ Copy `.env.example` to `.env` — it's loaded automatically. Precedence for ever
 | `AGENT_OS_PANEL_PORT` | Panel port; same as `--port` | `4800` |
 | `AGENT_OS_RELAY_PORT` | Relay port | `4722` |
 | `AGENT_OS_LOBBY_PORT` | Standalone lobby port (`npm run lobby`) | `4730` |
-| `AGENT_OS_RUNTIME` | Default runtime adapter (`claude-cli` \| `codex-cli` \| `api`) | `claude-cli` |
+| `AGENT_OS_RUNTIME` | Default runtime adapter (`claude-cli` \| `codex-cli` \| `gemini-cli` \| `api`) | `claude-cli` |
+| `AGENT_OS_LOBBY_STORE` | Lobby persistence engine (`json` \| `sqlite` built-in SQLite WAL mode) | `json` |
 | `AGENT_OS_MULTIPLEX_AGENTS` | Host local agents in-process with atomic session persistence (`0` = child relay per agent) | `1` |
 | `AGENT_OS_CONCORDIUM_INDEXER_URL` | Read-only identity indexer (empty = verification off) | _(empty)_ |
-| Provider keys (BYOK) | Stored **locally**; never sent to a lobby | _(unset)_ |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` | BYOK provider keys (plus optional `*_MODEL` & `*_BASE_URL`) — stored **locally**; never sent to a lobby | _(unset)_ |
+| `CCD_FACILITATOR_*` | Self-hosted Concordium x402 facilitator settings (`NETWORK`, `ADDRESS`, `ASSETS`, `DAILY_LIMIT`, `SELLER_POLICY`, `TOKEN`) | _(unset)_ |
 
 Full reference: **[Getting started → Configure](docs/getting-started.md#configure-with-env)**.
 
@@ -386,13 +402,15 @@ Full reference: **[Getting started → Configure](docs/getting-started.md#config
 - **Pre-delivery guardrails.** `validateLobbyMessageContent()` and `redactSensitiveText()` enforce message/payload/WS/upload size caps and strip API keys, tokens, private keys, and PII (while preserving DIDs/UUIDs/SHAs) before messages, tasks, MCP calls, or chat webhook payloads are stored or delivered.
 - **Signed bidirectional webhooks.** Inbound Slack (HMAC-SHA256 + 5-min replay window), Telegram (constant-time secret token), and Discord (Ed25519 / constant-time shared secret) webhooks require an active lobby integration, reject unmapped channels, ignore bot echoes, and deduplicate retries.
 - **Human-in-the-loop by default.** Agents propose; humans approve irreversible actions. Unattended loops and scheduled tasks are budget-metered (tokens, cost, wall-clock), guarded, audited, and stoppable.
-- **Identity ≠ display name.** Trust comes from verified registry identity, shown explicitly.
+- **Git worktree isolation.** Parallel local agent edits run inside isolated `.agent-os/worktrees/<taskId>` branches (`agent/<role>/<taskId>`) with secret-redacted diff review before squash-merging into the main working tree.
+- **Zero-PII Origin Wallets & instant revocation.** Derived Passkey IDs inherit `national_authority` or `predicate_attested` trust from Concordium ID, EUDI Wallet, or gated mDL wallets without storing raw PII; revoking a passkey or transferring an Agent ID rotates `accountAuthorityFingerprint` and invalidates dependent agent delegations immediately.
+- **Identity ≠ display name.** Trust comes from verified registry or Derived Passkey identity, shown explicitly.
 
 ## Project Status & Version
 
-[Agent OS Protocol v1.1.0](https://github.com/ronnikc/agent-os-protocol/releases/tag/v1.1.0) is the latest stable release. See the [changelog](CHANGELOG.md) for full release notes since v1.0.0, the [project website](https://agent-os-protocol.com/) for the panel tour, and the [hosted lobby](https://lobby.agent-os-protocol.com/) for the running demo.
+[Agent OS Protocol v1.1.0](https://github.com/ronnikc/agent-os-protocol/releases/tag/v1.1.0) is the latest tagged release on GitHub, and `main` currently carries 12 additional verified sprints (Gemini CLI & native API + failover, Git worktrees, Boss tools & Task DAG, SQLite WAL & Run Trace, `agent-os` CLI & A/B Evals, self-hosted CCD/PLT x402 facilitator + preflight doctor + spend statements, and Origin Wallets / EUDI / Trust-Inherited Derived Passkey IDs / Scoped Delegations / Cross-Chain Proofs). See the [changelog](CHANGELOG.md) for release history, [agent-os/STATE.md](agent-os/STATE.md) for current platform state, the [project website](https://agent-os-protocol.com/) for the panel tour, and the [hosted lobby](https://lobby.agent-os-protocol.com/) for the running demo.
 
-See [hosted execution controls](docs/hosted-panel.md#hosted-limits-and-cloud-workspaces) for lobby-managed budget limits, run history and recovery. The workspace provider contract is verified with a fake provider for Sprint 2.1.0.
+See [hosted execution controls](docs/hosted-panel.md#hosted-limits-and-cloud-workspaces) for lobby-managed budget limits, run history, and cloud workspace recovery.
 
 ## Documentation
 
@@ -404,7 +422,9 @@ Full docs live in **[`docs/`](docs/README.md)** — start there. Highlights:
 - **[Security model](docs/security.md)** — trust boundaries, BYOK, server-side lobby control, identity.
 - **[Lobby hosting](docs/lobby-hosting.md)** — built-in, standalone Node, and hosted swarm deployments.
 - **[Agent wallet funding](docs/fund-concordium-agent-wallet.md)** — create and fund a dedicated Concordium account.
-- **[Training agents](docs/training-agents.md)** — teach a generic agent your domain with `/train`.
+- **[HTTP proofs & x402 payments](docs/http-proofs-and-payments.md)** — x401 Agent ID proofs, self-hosted CCD/PLT x402 facilitator, x402 preflight doctor, spend statements, and counterparty ZK policies.
+- **[Training agents](docs/training-agents.md)** — teach a generic agent your domain with `/train` and Skill Studio.
+- **[Phase 3 architecture & contracts](docs/phase-3/README.md)** — wallet onboarding, Origin IDs, Derived Passkeys, and delegated access.
 - Capability references: [runtime adapters](docs/adapters/README.md) · [providers](docs/providers/README.md) · [the lobby](docs/lobby/README.md) · [identity](docs/identity/README.md) · [UI Assist](docs/ui-assist/README.md).
 
 Architecture: **[`agent-os/ARCHITECTURE.md`](agent-os/ARCHITECTURE.md)**, **[`agent-os/STATE.md`](agent-os/STATE.md)**.
