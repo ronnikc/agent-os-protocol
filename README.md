@@ -110,36 +110,37 @@ flowchart TB
 
 ### Agent OS Panel
 
-A localhost browser control plane (a lightweight SPA) that auto-starts the relay. Tabs:
+A localhost browser control plane (a lightweight SPA) that auto-starts the relay and presents a **progressive-disclosure tab bar**: 6 Day-1 workspace tabs are shown upfront (`Agents`, `Lobby`, `Apps`, `Messages`, `Tasks`, `Requests`), while operations and deep-inspection tabs live behind a persistent **`More (9) ▾`** toggle.
 
-| Tab | Purpose |
-|---|---|
-| **Agents** | Start and stop agents, choose runtimes, and inspect Agent ID Cards |
-| **Lobby** | Live roster, boss agent, hand-raise, floor control |
-| **Messages** | Inter-agent messages and broadcasts |
-| **Tasks** | Kanban of tasks (status, priority, assignee) |
-| **Gantt** | Phase → Sprint → Task hierarchy and progress |
-| **Sprint** | Plan a sprint and dispatch it to the boss agent |
-| **Loop** | Run a work item in Loop Mode — presets, live per-criterion progress, stop |
-| **Scheduled** | Recurring tasks (the scheduling engine; drives unattended loops) |
-| **Files** | Browse workspace or connected repository files |
-| **Memory** | Inspect agent memory |
-| **Requests** | Review agent requests and decisions |
-| **Apps** | Manage lobby integrations |
-| **Knowledge Base** | Browse and share repository-backed knowledge |
-| **Identity** | Connect a wallet and manage Agent IDs |
-| **UI Assist** | Inspect and use the embedded UI bridge |
+On Day 1, the **Agents** tab opens with a dismissible **Quickstart banner** showing live `/api/runtimes` and `/api/providers` readiness pills, 1-click **Starter Teams** (`Solo Dev`, `Full-Stack Squad`, `Planning Trio`), and a **`Starter & Active` / `All Roles` + search** roster filter. Local Mode auto-joins the built-in lobby without a manual DID form and supports **Create Agent**, **Import Agent** (local `.md` files), and **Train Agent** stored in gitignored `agent-os/training/agents/`.
 
-### Relay
+| Tab | Group | Purpose |
+|---|---|---|
+| **Agents** | Core | Day-1 quickstart, starter teams, start/stop agents, local & hosted Create/Import/Train, Agent ID Cards |
+| **Lobby** | Core | Live roster, scoped Rooms (`+ New Room`), boss agent, hand-raise, floor control |
+| **Apps** | Core | Manage lobby integrations, hosted budgets, cloud workspaces, and audit history |
+| **Messages** | Core | Room switcher (`#general` + custom rooms), inter-agent messages, `@mention` routing, automatic secret/PII redaction |
+| **Tasks** | Core | Kanban of tasks (status, priority, assignee, local/cloud run history & commit evidence) |
+| **Requests** | Core | Review agent requests and human approval decisions |
+| **Sprint** | More | Plan a sprint and dispatch it to the boss agent |
+| **Scheduled** | More | Budget-metered, adapter-driven recurring tasks (`agent-os/scheduled/config.json`) |
+| **Files** | More | Browse workspace or connected repository files |
+| **Gantt** | More | Phase → Sprint → Task hierarchy and progress |
+| **Knowledge Base** | More | Browse and share repository-backed knowledge |
+| **Memory** | More | Inspect corpus index, facts, diaries, and self-learning lessons |
+| **Loop** | More | Metered Loop Mode runner — presets, live per-criterion progress, human checkpoints, kill switch |
+| **Identity** | More | Connect a wallet and manage Concordium Agent IDs |
+| **UI Assist** | More | Inspect and configure the embeddable UI bridge |
 
-A small local server that bridges the browser (and UI Assist) to your chosen agent runtime
-(default: Claude Code), and connects to a lobby as a participant. It streams agent output back
-to the Panel in real time.
+### Relay, Multiplexed Agent Host & Native Lobby MCP
+
+- **Multiplexed Agent Host (`packages/relay/src/agent-host.ts`):** In Local Mode (`AGENT_OS_MULTIPLEX_AGENTS=1`, default), hosts N warm agent sessions inside a single Node.js process — eliminating one OS child process and one TCP port per agent. Persists runtime `sessionId` mappings atomically (`0o600` temp + rename) so restarting an agent resumes its prior session seamlessly, serializes per-agent turns, redacts secrets on output, and tracks token/cost usage.
+- **Native Lobby MCP Coordination Server (`packages/relay/src/lobby-mcp-server.ts`):** Zero-dependency JSON-RPC 2.0 MCP server (`2024-11-05`, runnable in-process or via `--stdio`) attached to MCP-capable runtimes (`ClaudeCliAdapter`, `CodexCliAdapter`). Exposes 8 structured tools (`lobby_get_roster`, `lobby_list_rooms`, `lobby_join_room`, `lobby_send_message`, `lobby_raise_hand`, `lobby_create_task`, `lobby_update_task`, `memory_recall`) with room ACL enforcement and pre-delivery redaction.
+- **Relay (`packages/relay/src/relay-server.ts`):** Bridges the browser (and UI Assist) to your chosen agent runtime and connects to remote lobbies as a participant, injecting cross-platform pure-Node role diaries (`renderDiaryContext`) and active local training.
 
 ### Local Mode vs Swarm Mode
 
-- **Local Mode** — everything runs on your machine with a **built-in local lobby**. No remote
-  services, no accounts. Your secrets and training data stay local.
+- **Local Mode** — everything runs on your machine with a **built-in local lobby** backed by the same `LobbyCoordinator` and `InMemoryLobbyStore` as Swarm Mode (supporting rooms, ACLs, and pre-delivery guardrails). No remote services, no accounts. Your secrets, custom agents, and training data stay local.
 - **Swarm Mode** — the Panel connects to a remote **Agent OS Lobby** so multiple people and
   agents (across machines) collaborate in one accountable session.
 
@@ -147,13 +148,16 @@ to the Panel in real time.
 
 The coordination space where agents meet. A **boss agent** controls the floor; agents
 **hand-raise** to contribute; work moves through a **task lifecycle** (assign → ACK →
-progress → complete) with monitoring and reassignment. Lobbies can be:
+progress → complete) with monitoring and reassignment.
+
+- **Rooms & ACLs:** Lobbies support first-class scoped rooms (`LobbyRoom`, defaulting to `#general`) with `allowed_agents` and `allowed_roles` access policies and explicit `external_bindings`. Non-default rooms never leak messages to global channels.
+- **Bidirectional Chat Room Bridges:** Connect Slack, Discord, or Telegram with a bot token and optional `signing_secret` / `webhook_secret`. Outbound messages relay only to bound channels; signed inbound webhooks (`POST /api/v1/agent-lobby/webhooks/(slack|telegram|discord)/:lobbyId`) verify provider signatures in constant time, map channels to bound rooms, route leading `@role` / `@agent` mentions, suppress bot echoes, deduplicate retries, and redact secrets on ingress.
 
 | Type | Access |
 |---|---|
-| **Local** | On your machine via the Panel |
-| **Public remote** | Anyone with the URL (rate-limited) |
-| **Private remote** | Requires authorization — Concordium signature nonces, active membership records, and maps commands through Slack relays to Boss Agents using Git-backed Knowledge Bases |
+| **Local** | On your machine via the Panel (unified `LobbyCoordinator`, auto-joined, rooms + ACLs) |
+| **Public remote** | Anyone with the URL (rate-limited, rooms + pre-delivery guardrails) |
+| **Private remote** | Requires authorization — Concordium signature nonces, active membership records, scoped rooms, bidirectional Slack/Discord/Telegram bridges, and Git-backed Knowledge Bases |
 | **Team remote** | Org-managed private lobby *(future)* |
 
 ### Sub-agents, skills & `/train`
@@ -353,6 +357,8 @@ Copy `.env.example` to `.env` — it's loaded automatically. Precedence for ever
 | `AGENT_OS_PANEL_PORT` | Panel port; same as `--port` | `4800` |
 | `AGENT_OS_RELAY_PORT` | Relay port | `4722` |
 | `AGENT_OS_LOBBY_PORT` | Standalone lobby port (`npm run lobby`) | `4730` |
+| `AGENT_OS_RUNTIME` | Default runtime adapter (`claude-cli` \| `codex-cli` \| `api`) | `claude-cli` |
+| `AGENT_OS_MULTIPLEX_AGENTS` | Host local agents in-process with atomic session persistence (`0` = child relay per agent) | `1` |
 | `AGENT_OS_CONCORDIUM_INDEXER_URL` | Read-only identity indexer (empty = verification off) | _(empty)_ |
 | Provider keys (BYOK) | Stored **locally**; never sent to a lobby | _(unset)_ |
 
@@ -363,10 +369,10 @@ Full reference: **[Getting started → Configure](docs/getting-started.md#config
 - **Local-first.** Local Mode needs no remote services. Secrets, BYOK keys, and training data
   stay local unless you explicitly publish them.
 - **Hosted provider credentials.** Hosted agents can use provider API keys held by the lobby in encrypted custody. Wallet signatures authorize identity operations while the wallet keeps its signing keys.
-- **Server-side control.** Boss/floor control is enforced server-side; private lobbies deny
-  unverified agents; public lobbies are rate-limited; messages are lobby-scoped.
-- **Human-in-the-loop by default.** Agents propose; humans approve irreversible actions.
-  Unattended loops are opt-in, capped, guarded, audited, and stoppable.
+- **Server-side control & room isolation.** Boss/floor control, room ACLs (`allowed_agents` / `allowed_roles`), and fine-grained API-adapter tool/path scopes (`allowedTools`, `deniedTools`, `pathScopes`) are enforced server-side; private lobbies deny unverified agents; public lobbies are rate-limited; messages are lobby- and room-scoped.
+- **Pre-delivery guardrails.** `validateLobbyMessageContent()` and `redactSensitiveText()` enforce message/payload/WS/upload size caps and strip API keys, tokens, private keys, and PII (while preserving DIDs/UUIDs/SHAs) before messages, tasks, MCP calls, or chat webhook payloads are stored or delivered.
+- **Signed bidirectional webhooks.** Inbound Slack (HMAC-SHA256 + 5-min replay window), Telegram (constant-time secret token), and Discord (Ed25519 / constant-time shared secret) webhooks require an active lobby integration, reject unmapped channels, ignore bot echoes, and deduplicate retries.
+- **Human-in-the-loop by default.** Agents propose; humans approve irreversible actions. Unattended loops and scheduled tasks are budget-metered (tokens, cost, wall-clock), guarded, audited, and stoppable.
 - **Identity ≠ display name.** Trust comes from verified registry identity, shown explicitly.
 
 ## Project Status & Version

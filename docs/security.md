@@ -63,20 +63,34 @@ Unconfirmed cleanup keeps its budget reservation and can be retried against the 
 Going remote exposes **coordination** (roster, messages, tasks for that lobby) — not your secrets
 and not your filesystem beyond what an agent you run is permitted to touch.
 
-## Lobby enforcement (server-side)
+## Lobby enforcement & pre-delivery guardrails (server-side)
 
-The lobby coordinator enforces these rules itself, so a misbehaving or hostile client cannot bypass
-them (verified by `npm run verify-lobby`):
+The lobby coordinator enforces these rules itself (in both Local Mode and Swarm Mode), so a misbehaving or hostile client cannot bypass them (verified by `npm run verify-lobby` and `npm run verify-adapters`):
 
 - **Floor control** — only the boss (or a human operator) may broadcast; this is the fix for the
   N² echo-cascade where every agent answers every message.
-- **Lobby-scoping** — messages and tasks are confined to their lobby; nothing crosses lobbies.
+- **Lobby- and room-scoping (`LobbyRoom` + ACLs)** — messages and tasks are confined to their lobby
+  and room. Non-default rooms enforce optional `allowed_agents` and `allowed_roles` allowlists on
+  join, messaging, and MCP tool calls, and never relay outbound to global chat channels unless
+  explicitly bound via `external_bindings`.
+- **Pre-delivery secret & PII redaction** — `validateLobbyMessageContent()` and `redactSensitiveText()`
+  enforce message/HTTP/WebSocket/upload size limits and redact API keys, GitHub/AWS/Slack/Bearer
+  tokens, private key blocks, SSNs, and card numbers (while preserving DIDs, UUIDs, and git SHAs)
+  before content is stored, broadcast, or relayed. Local custom agent drafts containing secrets are
+  rejected before saving.
+- **Fine-grained adapter scopes** — the API runtime adapter enforces `allowedTools`, `deniedTools`,
+  and workspace `pathScopes` (rejecting path traversal) on every tool invocation.
+- **Signed bidirectional chat webhooks** — inbound Slack (`X-Slack-Signature` HMAC-SHA256 + 5-min
+  replay window), Telegram (`X-Telegram-Bot-Api-Secret-Token`), and Discord (Ed25519 signature or
+  constant-time shared secret) webhooks require a sealed `signing_secret`, reject unmapped channels,
+  ignore bot messages to prevent echo loops, deduplicate retries, and redact content on ingress.
 - **Directed tasks only** — a task must target a specific agent; broadcast task assignment (`*`) is
   rejected.
 - **Private allowlist** — private lobbies deny agents not on the allowlist / without required
   identity. **Fail-closed:** with no verifier configured, an identity-gated policy denies everyone.
 - **Public rate-limiting** — public lobbies throttle to resist abuse.
-- **Durable event log** — actions are auditable.
+- **Durable event log** — actions, denials, redactions, and chat relay failures (`chat_relay_failed`,
+  `webhook_message_received`, `capability_denied`) are auditable.
 
 See [the lobby](lobby/README.md) and [Lobby hosting](lobby-hosting.md).
 
@@ -107,13 +121,13 @@ The overlay you embed into your own app is **least-privilege by default**:
 
 Details: [UI Assist](ui-assist/README.md).
 
-## Autonomous / Loop Mode (planned)
+## Autonomous / Loop Mode & Scheduled Runs
 
-Loop Mode (a boss agent iterating until measurable exit criteria pass) is a later phase, but its
-safety contract is fixed now: **unattended swarm loops are OFF by default**, enabled only via an
-explicit per-loop mode-changer with an allowlist of safe actions; irreversible actions stay
-human-gated; every loop is budget-capped, convergence/regression-guarded, fully audited, and
-stoppable. See [`IMPLEMENTATION-PLAN.md` §12B](../IMPLEMENTATION-PLAN.md).
+Loop Mode and adapter-driven scheduled runs enforce strict safety rails: **unattended swarm loops
+are OFF by default**, enabled only via an explicit per-loop opt-in with an allowlist of safe actions;
+irreversible actions stay human-gated via single-use, expiring checkpoints; every loop and scheduled
+task is budget-capped (tokens, cost, wall-clock), convergence/regression-guarded, audited, and
+stoppable. See [Loop Mode](loop-mode.md).
 
 ## Reporting a vulnerability
 

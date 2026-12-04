@@ -31,16 +31,16 @@ agent-os-protocol/
   agent-os-panel/                 # Layer 2 — local control-plane UI (vanilla JS SPA)
     index.html app.js styles.css presets.json tabs/ lib/
   packages/                       # Layers 3 & 4
-    protocol-core/src/            # canonical shared types (runtime-adapter, work-items, lobby, provider, agent-identity) + .env loader
-    adapters/src/                 # runtime adapters + registry (claude-cli, codex-cli)
+    protocol-core/src/            # canonical shared types (runtime-adapter + mcpServers, work-items, lobby + rooms/ACLs, guardrails, provider, agent-identity) + .env loader
+    adapters/src/                 # runtime adapters + registry (claude-cli, codex-cli, api-runtime with tool/path scopes)
     providers/src/                # model providers (API fuel): openai-/anthropic-compatible, BYOK
-    lobby-server/src/             # independent lobby (store + coordinator + HTTP/WS) — npm run lobby
+    lobby-server/src/             # independent lobby (store + coordinator + rooms/ACLs + HTTP/WS + outbound chatRelay + signed inbound chatWebhook) — npm run lobby
     lobby-client/src/             # typed WS lobby client (discover, register, heartbeat)
     identity-concordium/src/      # read-only agent-identity verification + Agent Card authoring (no keys)
     ui-assist-core/src/           # neutral UI Assist engine: event contract, transport seam, session, permission gate, integration
     ui-assist-embed/              # repo-local embeddable overlay <script> (embed.js) + demo page
     loop/src/                     # Loop Mode engine (LoopOrchestrator + presets) — npm run loop
-    relay/src/                    # relay-server.ts + lobby-types.ts
+    relay/src/                    # relay-server.ts, agent-host.ts (MultiplexedAgentHost), lobby-mcp-server.ts (JSON-RPC 2.0 MCP), spawn-prompt-context.ts, local-task-runs.ts, local-training.ts
   apps/lobby-web/                 # hosted swarm lobby (Vercel + Upstash) — planned increment
   apps/website/                   # Layer 2 cont. — public landing site (vanilla HTML/CSS)
   docs/                           # launch guides: getting-started, examples, security, lobby-hosting, training-agents (+ index)
@@ -93,8 +93,10 @@ npm run verify-ui-assist
 npm run verify-loop       # Loop Mode engine: caps, convergence/stall, regression, checkpoints, reflect
 npm run verify-ui         # UI layout, token systems, and website static validation
 npm run verify-launch     # launch-readiness invariants (docs, scripts, gates, references, license)
-npm run verify-memory     # self-learning system wiring: memory write path, graph, hooks, PR review
-npm run verify-all        # all nine suites in one chain
+npm run verify-memory     # self-learning system wiring: memory write path, graph, hooks, PR review, local custom agents
+npm run verify-hosted     # hosted execution controls, workspace adapters, roster drafts & recall
+npm run verify-commerce   # x401 credential proof & x402 payment rails
+npm run verify-all        # all verification suites in one chain
 npm run smoke             # fresh-clone boot smoke: install → verify-all → boot Panel/Lobby/Relay → probe
 
 # Self-learning — runs automatically on every merge (post-merge hook); also invokable directly
@@ -103,7 +105,10 @@ npm run self-learning-review -- --dry-run         # memories + graph + skills re
 ```
 
 Configuration is via `.env` (copy from `.env.example`): `AGENT_OS_LOBBY_URL` (empty = Local Mode),
-`AGENT_OS_PANEL_PORT`, `AGENT_OS_RELAY_PORT`. BYOK provider keys stay local and are never sent to a lobby.
+`AGENT_OS_PANEL_PORT`, `AGENT_OS_RELAY_PORT`, `AGENT_OS_RUNTIME` (default `claude-cli`), and
+`AGENT_OS_MULTIPLEX_AGENTS` (default `1` — hosts local agent sessions in-process with atomic session
+persistence and native Lobby MCP tools; set `0` for legacy per-agent child relay processes). BYOK
+provider keys stay local and are never sent to a lobby.
 `AGENT_OS_CONCORDIUM_INDEXER_URL` (empty = no identity verification) points the lobby at a **read-only**
 registry indexer for the private-lobby identity policy ladder — no private keys are ever stored or sent.
 `AGENT_OS_AGENT_REGISTRY_MCP_URL` (empty = off-chain mode) points the lobby at the Concordium Agent
