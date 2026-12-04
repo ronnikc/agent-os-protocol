@@ -37,6 +37,7 @@ agent-os-protocol/
     lobby-server/src/             # independent lobby (JSON + SQLite WAL store, coordinator + Task DAG, rooms/ACLs, hosted/{skills,task-dag,run-trace}.ts, routes/*, HTTP/WS, chatRelay & signed chatWebhook) — npm run lobby
     lobby-client/src/             # typed WS lobby client (discover, register, heartbeat)
     identity-concordium/src/      # read-only agent-identity verification + Agent Card authoring (no keys)
+    identity-derived/src/         # Origin Wallet OpenID4VP/EUDI SD-JWT VC verifier, Trust-Inherited Derived Passkey IDs, scoped Agent Delegations, Consent Relay & Agent ID reconciliation / cross-chain proofs
     concordium-commerce/src/      # x401/x402 client, SpendingLedger, self-hosted facilitator (CCD & PLT), x402 preflight, spend statements, memo-hash receipts & counterparty proof hooks
     ui-assist-core/src/           # neutral UI Assist engine: event contract, transport seam, session, permission gate, integration
     ui-assist-embed/              # repo-local embeddable overlay <script> (embed.js) + demo page
@@ -98,7 +99,7 @@ npm run website                                   # http://localhost:4802
 npm run verify-adapters
 npm run verify-providers
 npm run verify-lobby
-npm run verify-identity
+npm run verify-identity    # Concordium Agent Card/policy ladder + EUDI SD-JWT VC, Derived Passkey IDs, delegations & cross-chain proofs (34 checks)
 npm run verify-ui-assist
 npm run verify-loop       # Loop Mode engine: caps, convergence/stall, regression, checkpoints, reflect
 npm run verify-ui         # UI layout, token systems, and website static validation

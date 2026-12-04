@@ -1385,6 +1385,12 @@ npm run train -- domain-specialist --source docs/security.md --dry-run</code></p
             Hosted roster badges show which agent cards match active registry records. Each private lobby applies its own admission policy.
           </p>
         </div>
+        <div class="glass-panel" style="padding: 24px; text-align: left;">
+          <h4 style="font-size: 15px; font-weight: 600; color: var(--color-cyan); margin-bottom: 8px;">4. Derived Passkey ID &amp; EUDI Wallet</h4>
+          <p style="font-size: 13px; color: var(--color-text-muted); line-height: 1.5;">
+            Derive a hardware-backed FIDO2 Passkey inheriting national-authority trust from Concordium ID, EUDI Wallet PID (OpenID4VP SD-JWT VC), or gated Google &amp; Apple mDL for 1-tap biometric approvals, scoped agent delegations, and instant revocation with zero PII stored.
+          </p>
+        </div>
       </div>
     </section>
 
@@ -1531,7 +1537,7 @@ npm run train -- domain-specialist --source docs/security.md --dry-run</code></p
         </div>
         <div class="docs-feat-card">
           <h3>Register and verify agents</h3>
-          <p>Issue an Agent ID with Concordium Wallet and open the Agent ID Card from the roster to follow its registry and CCDExplorer links. Both local and hosted agents can present verified identities.</p>
+          <p>Issue an Agent ID with Concordium Wallet (with idempotent finalization reconciliation and Solana/Ethereum cross-chain key proofs) or derive a Trust-Inherited Passkey ID from Concordium ID, EUDI Wallet, or gated Google/Apple mDL to issue scoped agent delegations and relay human consent with instant revocation.</p>
         </div>
         <div class="docs-feat-card">
           <h3>Request credential proofs with x401</h3>
