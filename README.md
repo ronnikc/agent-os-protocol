@@ -5,11 +5,11 @@ specialized AI agents locally or across an accountable remote swarm, with a brow
 panel, an embeddable UI Assist overlay, trainable domain agents, and verifiable agent identity.
 
 ![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)
-&nbsp;Version: **v1.0.0**
+&nbsp;Version: **v1.1.0**
 &nbsp;Status: **Stable**
 [![Deploy sites](https://github.com/ronnikc/agent-os-protocol/actions/workflows/deploy.yml/badge.svg)](https://github.com/ronnikc/agent-os-protocol/actions/workflows/deploy.yml)
 
-> **Project status.** Agent OS Protocol v1.0.0 is the first stable release of the orchestration platform. It includes the local panel and relay, independent lobby server, and hosted swarm demo. Phase 2 proof and payment features follow separate rollout gates. See the [commerce status](#agent-wallets-and-http-commerce) and [public release checklist](RELEASING.md).
+> **Project status.** Agent OS Protocol v1.1.0 builds on the stable v1.0.0 platform with Skill Studio & versioned skills, multiplexed stateful local agent hosting, native Lobby MCP tools, scoped rooms & pre-delivery guardrails, bidirectional chat webhooks, Day-1 progressive disclosure, durable runs, and revision-pinned independent PR reviews. Phase 2 proof and payment features follow separate rollout gates. See the [commerce status](#agent-wallets-and-http-commerce) and [public release checklist](RELEASING.md).
 
 ---
 
@@ -382,7 +382,7 @@ Full reference: **[Getting started → Configure](docs/getting-started.md#config
 
 ## Project Status & Version
 
-[Agent OS Protocol v1.0.0](https://github.com/ronnikc/agent-os-protocol/releases/tag/v1.0.0) is the stable Phase 1 release. See the [changelog](CHANGELOG.md) for changes since v0.2.0, the [project website](https://agent-os-protocol.com/) for the panel tour, and the [hosted lobby](https://lobby.agent-os-protocol.com/) for the running demo.
+[Agent OS Protocol v1.1.0](https://github.com/ronnikc/agent-os-protocol/releases/tag/v1.1.0) is the latest stable release. See the [changelog](CHANGELOG.md) for full release notes since v1.0.0, the [project website](https://agent-os-protocol.com/) for the panel tour, and the [hosted lobby](https://lobby.agent-os-protocol.com/) for the running demo.
 
 See [hosted execution controls](docs/hosted-panel.md#hosted-limits-and-cloud-workspaces) for lobby-managed budget limits, run history and recovery. The workspace provider contract is verified with a fake provider for Sprint 2.1.0.
 
