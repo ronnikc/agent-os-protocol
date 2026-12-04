@@ -5,6 +5,7 @@ import { InMemoryLobbyStore } from '../../packages/lobby-server/src/store.js';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { verifyEscrowSimulator } from './verify-escrow-simulator.js';
 import { verifyAgentIdProof } from './verify-agent-id-proof.js';
+import { verifyFacilitatorAndPlt } from './verify-facilitator-plt.js';
 import { verifyTestMerchant } from './verify-test-merchant.js';
 import { mkdtempSync, rmSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -145,6 +146,7 @@ async function main() {
   assert.equal(simulations, 1);
 
   await verifyAgentIdProof();
+  await verifyFacilitatorAndPlt();
   await verifyTestMerchant();
   for (const rejected of [
     { ...quote, amount: '50001' },

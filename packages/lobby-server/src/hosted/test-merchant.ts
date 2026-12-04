@@ -12,6 +12,7 @@ import { ExactConcordiumScheme } from '@x402/concordium/exact/facilitator';
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from '@x402/core/http';
 import { HTTPFacilitatorClient, type FacilitatorClient } from '@x402/core/server';
 import type { PaymentRequirements, SettleResponse } from '@x402/core/types';
+import { verifyFinalizedTransferSummary } from '@agent-os/concordium-commerce';
 
 export const TEST_MERCHANT_PATH = '/api/v1/agent-lobby/x402/test-resource';
 export const TESTNET_MERCHANT_PATH = '/api/v1/agent-lobby/x402/testnet-resource';
@@ -25,7 +26,11 @@ interface MerchantConfig {
   resource: string;
   recipient: string;
   sponsor: string;
-  amountMicroCcd: string;
+  /** Asset identifier: 'CCD' (default) or a Concordium PLT token ID such as 'EURR' / 'USDR'. */
+  asset?: string;
+  /** Amount in atomic units (takes precedence over amountMicroCcd when provided). */
+  amount?: string;
+  amountMicroCcd?: string;
   inviteToken?: string;
   publicAccess?: boolean;
 }
@@ -87,8 +92,14 @@ export function createTestMerchant(config: MerchantConfig, services: {
   const label = testnet ? 'Testnet' : 'Mainnet';
   const network = testnet ? CONCORDIUM_TESTNET_CAIP2 : CONCORDIUM_MAINNET_CAIP2;
   const route = testnet ? TESTNET_MERCHANT_PATH : TEST_MERCHANT_PATH;
+  const asset = (config.asset ?? 'CCD').trim();
+  const amount = (config.amount ?? config.amountMicroCcd ?? '').trim();
+  const validAsset = /^[A-Z][A-Z0-9]{0,31}$/.test(asset);
+  const validAmount = asset === 'CCD'
+    ? ['1000000', '10000000'].includes(amount)
+    : /^[1-9][0-9]{0,19}$/.test(amount);
   if (url.pathname !== route ||
-      !['1000000', '10000000'].includes(config.amountMicroCcd) ||
+      !validAsset || !validAmount ||
       (testnet ? !services.attempts : config.publicAccess === true || !config.inviteToken || config.inviteToken.length < 32)) {
     throw new Error('Invalid x402 test merchant configuration');
   }
@@ -98,8 +109,8 @@ export function createTestMerchant(config: MerchantConfig, services: {
   const invite = testnet ? undefined : digest('Bearer ' + config.inviteToken);
   const resource = { url: url.href, description: `Agent OS x402 ${label} demo receipt`, mimeType: 'application/json' };
   const quote: PaymentRequirements = {
-    scheme: 'exact', network, asset: 'CCD', payTo: recipient.address,
-    amount: config.amountMicroCcd, maxTimeoutSeconds: 120, extra: { feePayer: sponsor.address },
+    scheme: 'exact', network, asset, payTo: recipient.address,
+    amount, maxTimeoutSeconds: 120, extra: { feePayer: sponsor.address },
   };
   let supportedUntil = 0;
   let checkingSupport: Promise<void> | undefined;
@@ -147,8 +158,10 @@ export function createTestMerchant(config: MerchantConfig, services: {
     if (!payment) {
       try { await ensureSupported(); } catch { return unavailable(); }
       return json(res, 402, {
-        message: `This demo transfers ${label} CCD to the merchant.`,
-        amountMicroCcd: quote.amount, recipient: quote.payTo, sponsor: sponsor.address,
+        message: `This demo transfers ${label} ${quote.asset} to the merchant.`,
+        asset: quote.asset, amount: quote.amount,
+        ...(quote.asset === 'CCD' ? { amountMicroCcd: quote.amount } : {}),
+        recipient: quote.payTo, sponsor: sponsor.address,
       }, { 'PAYMENT-REQUIRED': required });
     }
 
@@ -196,7 +209,9 @@ export function createTestMerchant(config: MerchantConfig, services: {
       const publicReceipt = { success: true, transaction: receipt.transaction, network, payer: payerAddress };
       return json(res, 200, {
         message: `Agent OS ${label} test payment finalized`,
-        amountMicroCcd: quote.amount, transaction: receipt.transaction, network,
+        asset: quote.asset, amount: quote.amount,
+        ...(quote.asset === 'CCD' ? { amountMicroCcd: quote.amount } : {}),
+        transaction: receipt.transaction, network,
         payer: payerAddress, recipient: quote.payTo, sponsor: sponsor.address,
         explorer: `https://ccdexplorer.io/${testnet ? 'testnet' : 'mainnet'}/transaction/` + receipt.transaction,
       }, { 'PAYMENT-RESPONSE': encodePaymentResponseHeader(publicReceipt) });
@@ -313,9 +328,13 @@ export function loadTestMerchant(file: string | undefined, mode: 'mainnet' | 'te
     attempts: mode === 'testnet' ? merchantAttempts(config.receiptDirectory) : undefined,
     async verifyFinalized(receipt, payer, quote) {
       const { summary } = await node.waitForTransactionFinalization(TransactionHash.fromHexString(receipt.transaction), 45_000);
-      return !!summary && 'transactionType' in summary && summary.transactionType === 'transfer' && summary.sender.address === payer &&
-        summary.transfer.to.address === quote.payTo && summary.transfer.amount.microCcdAmount === BigInt(quote.amount) &&
-        !!summary.sponsor && summary.sponsor.sponsor.address === quote.extra.feePayer && summary.sponsor.cost.microCcdAmount > 0n;
+      return verifyFinalizedTransferSummary(summary, {
+        payer,
+        recipient: quote.payTo,
+        sponsor: String(quote.extra?.feePayer ?? ''),
+        asset: quote.asset,
+        amount: quote.amount,
+      });
     },
     recordReceipt(receipt) {
       try {
