@@ -31,7 +31,9 @@ import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
 import {
   runtimeRegistry,
   CodexCliAdapter,
+  GeminiCliAdapter,
   mapCodexEvent,
+  mapGeminiEvent,
   createApiRuntimeAdapter,
   type ChildLike,
   type SpawnFn,
@@ -82,7 +84,7 @@ async function drain(it: AsyncIterable<RuntimeEvent>): Promise<RuntimeEvent[]> {
 async function main(): Promise<void> {
   console.log('verify-adapters — runtime adapter layer\n');
 
-  for (const runtime of ['codex-cli', 'claude-cli'] as const) {
+  for (const runtime of ['codex-cli', 'claude-cli', 'gemini-cli'] as const) {
     await check(`local task runs reconnect, restart, and resume with ${runtime}`, async () => {
       const workspace = await mkdtemp(join(tmpdir(), 'agent-os-local-runs-'));
       const file = join(workspace, 'runs.json');
@@ -148,9 +150,9 @@ async function main(): Promise<void> {
   }
 
   // 1 ── Registry + capabilities ─────────────────────────────────────────────
-  await check('registry registers claude-cli and codex-cli', () => {
+  await check('registry registers claude-cli, codex-cli, and gemini-cli', () => {
     const ids = runtimeRegistry.list().map((a) => a.id).sort();
-    assert.deepEqual(ids, ['claude-cli', 'codex-cli']);
+    assert.deepEqual(ids, ['claude-cli', 'codex-cli', 'gemini-cli']);
   });
 
   await check('codex-cli advertises its capabilities', () => {
@@ -174,9 +176,57 @@ async function main(): Promise<void> {
 
   await check('detectAll returns a result per registered runtime', async () => {
     const all = await runtimeRegistry.detectAll();
-    assert.ok('claude-cli' in all && 'codex-cli' in all);
-    // codex is not installed in CI — must report installed:false, not error out.
+    assert.ok('claude-cli' in all && 'codex-cli' in all && 'gemini-cli' in all);
     assert.equal(typeof all['codex-cli'].installed, 'boolean');
+    assert.equal(typeof all['gemini-cli'].installed, 'boolean');
+  });
+
+  await check('gemini-cli maps stream-json events, builds args, and resumes session across turns', async () => {
+    assert.equal(mapGeminiEvent({ type: 'init', session_id: 'gem_sess_1' }).sessionId, 'gem_sess_1');
+    assert.deepEqual(mapGeminiEvent({ type: 'message', role: 'assistant', content: 'hi' }).event, { type: 'output', content: 'hi' });
+    assert.equal(mapGeminiEvent({ type: 'message', role: 'user', content: 'echo' }).event, null);
+    assert.equal(mapGeminiEvent({ type: 'tool_use', tool_name: 'read_file' }).event?.type, 'tool_call');
+    assert.equal(mapGeminiEvent({ type: 'result', stats: { total_tokens: 42 } }).terminal, true);
+
+    const seenArgs: string[][] = [];
+    const fakeSpawn: SpawnFn = (_cmd, args) => {
+      seenArgs.push([...args]);
+      const lines = seenArgs.length === 1
+        ? [
+            JSON.stringify({ type: 'init', session_id: 'gem_sess_42' }),
+            JSON.stringify({ type: 'thought', content: 'planning' }),
+            JSON.stringify({ type: 'tool_use', tool_name: 'list_files', tool_id: 't1' }),
+            JSON.stringify({ type: 'tool_result', tool_name: 'list_files', tool_id: 't1', status: 'success' }),
+            JSON.stringify({ type: 'message', role: 'assistant', content: 'Gemini turn 1' }),
+            JSON.stringify({ type: 'result', stats: { input_tokens: 10, output_tokens: 5 } }),
+          ]
+        : [
+            JSON.stringify({ type: 'message', role: 'assistant', content: 'Gemini turn 2' }),
+            JSON.stringify({ type: 'result' }),
+          ];
+      return makeFakeChild(lines);
+    };
+
+    const gem = new GeminiCliAdapter({ binPath: '/fake/gemini', approvalMode: 'auto_edit', spawnFn: fakeSpawn });
+    const missing = await new GeminiCliAdapter({ binPath: '/nonexistent/gemini-bin' }).detect();
+    assert.equal(missing.installed, false);
+    assert.match(missing.message ?? '', /@google\/gemini-cli/);
+
+    const h = await gem.startAgent({
+      cwd: '/repo',
+      model: 'gemini-2.5-pro',
+      mcpServers: { lobby: { command: 'node', args: ['mcp.js'] } },
+    });
+    await gem.sendInput(h, { type: 'user', content: 'first' });
+    const ev1 = await drain(gem.readOutput(h));
+    assert.ok(ev1.some(e => e.type === 'output' && e.content === 'Gemini turn 1'));
+    assert.ok(seenArgs[0].includes('--model') && seenArgs[0].includes('gemini-2.5-pro'));
+    assert.ok(seenArgs[0].includes('--allowed-mcp-server-names') && seenArgs[0].includes('lobby'));
+
+    await gem.sendInput(h, { type: 'user', content: 'second' });
+    const ev2 = await drain(gem.readOutput(h));
+    assert.ok(ev2.some(e => e.type === 'output' && e.content === 'Gemini turn 2'));
+    assert.ok(seenArgs[1].includes('--resume') && seenArgs[1].includes('gem_sess_42'));
   });
 
   // 3 ── Pure event mapping ───────────────────────────────────────────────────
@@ -389,6 +439,45 @@ async function main(): Promise<void> {
     await a.sendInput(h, { type: 'user', content: 'inspect' });
     await drain(a.readOutput(h));
     assert.deepEqual(readPaths, ['packages/relay/src/ok.ts']);
+  });
+
+  await check('api runtime: drives native gemini-compatible tools and fails over on primary 429', async () => {
+    const urls: string[] = [];
+    let gemCalls = 0;
+    const failoverFetch = (async (url: string | URL | Request) => {
+      const u = String(url);
+      urls.push(u);
+      if (u.includes('api.anthropic.com')) {
+        return new Response('rate limited', { status: 429 });
+      }
+      gemCalls++;
+      if (gemCalls === 1) {
+        return new Response(JSON.stringify({
+          candidates: [{ content: { parts: [{ functionCall: { name: 'list_files', args: { path: '' } } }] } }],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'Recovered via Gemini' }] } }],
+      }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const a = createApiRuntimeAdapter({
+      provider: { id: 'anthropic-compatible', model: 'claude-sonnet-4-6' },
+      apiKey: 'anth-k',
+      fallbackProviders: [{ provider: { id: 'gemini-compatible', model: 'gemini-2.5-flash' }, apiKey: 'gem-k' }],
+      fetchFn: failoverFetch,
+      repoClient: {
+        readFile: async () => '',
+        writeFile: async () => '',
+        listFiles: async () => ['README.md'],
+      },
+    });
+    const h = await a.startAgent({ cwd: '/x' });
+    await a.sendInput(h, { type: 'user', content: 'list repo' });
+    const events = await drain(a.readOutput(h));
+    assert.ok(events.some(e => e.type === 'status' && e.content?.includes('Provider failover')));
+    assert.ok(events.some(e => e.type === 'output' && e.content?.includes('Recovered via Gemini')));
+    assert.ok(urls.some(u => u.includes('generativelanguage.googleapis.com')));
   });
 
   await check('MultiplexedAgentHost hosts N agents in-process, redacts output, and persists sessionId across restarts', async () => {

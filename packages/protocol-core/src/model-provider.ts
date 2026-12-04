@@ -7,7 +7,35 @@
  * AgentRuntimeAdapter. BYOK; keys stay local. See IMPLEMENTATION-PLAN.md §6 / charter §13.
  */
 
-export type ProviderId = 'openai-compatible' | 'anthropic-compatible' | (string & {});
+export type ProviderId = 'openai-compatible' | 'anthropic-compatible' | 'gemini-compatible' | (string & {});
+
+export type ModelTier = 'fast' | 'balanced' | 'deep';
+
+const TIER_MODELS: Record<string, Record<ModelTier, string>> = {
+  'anthropic-compatible': {
+    fast: 'claude-haiku-4-5',
+    balanced: 'claude-sonnet-4-6',
+    deep: 'claude-opus-4-6',
+  },
+  'openai-compatible': {
+    fast: 'gpt-4o-mini',
+    balanced: 'gpt-4o',
+    deep: 'o3',
+  },
+  'gemini-compatible': {
+    fast: 'gemini-2.5-flash',
+    balanced: 'gemini-2.5-pro',
+    deep: 'gemini-2.5-pro',
+  },
+};
+
+/** Resolve a sensible default model for a capability tier + provider id. */
+export function resolveModelForTier(tier: ModelTier, providerId: string): string {
+  const key = providerId.includes('gemini') || providerId.includes('google')
+    ? 'gemini-compatible'
+    : (providerId.includes('openai') || providerId === 'gpt' ? 'openai-compatible' : 'anthropic-compatible');
+  return TIER_MODELS[key][tier];
+}
 
 export interface ProviderConfig {
   id: ProviderId;

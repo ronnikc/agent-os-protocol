@@ -7,5 +7,6 @@ export * from './byok.js';
 export * from './sse.js';
 export * from './openai-compatible.js';
 export * from './anthropic-compatible.js';
+export * from './gemini-compatible.js';
 export * from './registry.js';
 export * from './env-config.js';

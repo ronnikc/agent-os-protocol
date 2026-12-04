@@ -10,6 +10,7 @@
 export type RuntimeId =
   | 'claude-cli'
   | 'codex-cli'
+  | 'gemini-cli'
   | 'opencode'
   | 'cursor'
   | 'hermes'

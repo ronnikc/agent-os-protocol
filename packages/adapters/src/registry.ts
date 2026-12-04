@@ -10,6 +10,7 @@
 import type { AgentRuntimeAdapter, RuntimeId, RuntimeDetectionResult } from '@agent-os/protocol-core';
 import { claudeCliAdapter } from './claude-cli.js';
 import { codexCliAdapter } from './codex-cli.js';
+import { geminiCliAdapter } from './gemini-cli.js';
 
 export class AdapterRegistry {
   private adapters = new Map<RuntimeId, AgentRuntimeAdapter>();
@@ -41,5 +42,8 @@ export class AdapterRegistry {
   }
 }
 
-/** The default registry — Claude CLI and Codex CLI are registered first-class today. */
-export const runtimeRegistry = new AdapterRegistry().register(claudeCliAdapter).register(codexCliAdapter);
+/** The default registry — Claude CLI, Codex CLI, and Gemini CLI are registered first-class. */
+export const runtimeRegistry = new AdapterRegistry()
+  .register(claudeCliAdapter)
+  .register(codexCliAdapter)
+  .register(geminiCliAdapter);

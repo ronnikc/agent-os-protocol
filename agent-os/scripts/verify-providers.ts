@@ -21,11 +21,12 @@
  */
 
 import assert from 'node:assert/strict';
-import type { ProviderConfig } from '@agent-os/protocol-core';
+import { resolveModelForTier, type ProviderConfig } from '@agent-os/protocol-core';
 import {
   providerRegistry,
   OpenAICompatibleProvider,
   AnthropicCompatibleProvider,
+  GeminiCompatibleProvider,
   resolveApiKey,
   hasApiKey,
   redactProviderConfig,
@@ -72,9 +73,9 @@ async function main(): Promise<void> {
   console.log('verify-providers — model provider (API fuel) layer\n');
 
   // 1 ── Registry ──────────────────────────────────────────────────────────────
-  await check('registry registers openai-compatible and anthropic-compatible', () => {
+  await check('registry registers openai-compatible, anthropic-compatible, and gemini-compatible', () => {
     const ids = providerRegistry.list().map((p) => p.id).sort();
-    assert.deepEqual(ids, ['anthropic-compatible', 'openai-compatible']);
+    assert.deepEqual(ids, ['anthropic-compatible', 'gemini-compatible', 'openai-compatible']);
   });
 
   await check('validateAll degrades unconfigured / keyless providers (no throw)', async () => {
@@ -184,6 +185,76 @@ async function main(): Promise<void> {
     assert.equal(evts.filter((e) => e.type === 'text').map((e) => e.content).join(''), 'partial');
   });
 
+  // 4b ── Gemini-compatible (native generateContent + SSE) ─────────────────────
+  const geminiCfg: ProviderConfig = {
+    id: 'gemini-compatible',
+    model: 'gemini-2.5-flash',
+    apiKeyEnv: 'GEMINI_API_KEY',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+  };
+  process.env.GEMINI_API_KEY = 'AIzaSy-test-gemini-LOCAL';
+
+  await check('gemini complete() POSTs generateContent with x-goog-api-key header, systemInstruction, tools & usage', async () => {
+    const rec = recordingFetch(() => json({
+      candidates: [{
+        content: {
+          parts: [
+            { text: 'checking repo' },
+            { functionCall: { name: 'read_file', args: { path: 'README.md' } } },
+          ],
+        },
+      }],
+      usageMetadata: { promptTokenCount: 25, candidatesTokenCount: 11 },
+    }));
+    const p = new GeminiCompatibleProvider({ fetchFn: rec.fetchFn });
+    await p.configure(geminiCfg);
+    const out = await p.complete({
+      messages: [
+        { role: 'system', content: 'be concise' },
+        { role: 'user', content: 'inspect README' },
+      ],
+      tools: [{ name: 'read_file', description: 'Read file', input_schema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } }],
+      jsonMode: true,
+    });
+    assert.equal(out.content, 'checking repo');
+    assert.equal(out.usage?.inputTokens, 25);
+    assert.equal(out.usage?.outputTokens, 11);
+    assert.equal(out.toolCalls?.length, 1);
+    assert.equal(out.toolCalls?.[0].name, 'read_file');
+    assert.deepEqual(out.toolCalls?.[0].arguments, { path: 'README.md' });
+    const req = rec.last();
+    assert.equal(req.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent');
+    assert.ok(!req.url.includes('AIzaSy'), 'API key must never appear in URL query params');
+    assert.equal(req.init.headers?.['x-goog-api-key'], 'AIzaSy-test-gemini-LOCAL');
+    const body = JSON.parse(req.init.body!);
+    assert.deepEqual(body.systemInstruction, { parts: [{ text: 'be concise' }] });
+    assert.equal(body.generationConfig?.responseMimeType, 'application/json');
+    assert.equal(body.tools?.[0]?.functionDeclarations?.[0]?.name, 'read_file');
+  });
+
+  await check('gemini stream() parses streamGenerateContent SSE text chunks', async () => {
+    const rec = recordingFetch(() =>
+      sse(
+        'data: {"candidates":[{"content":{"parts":[{"text":"Gem"}]}}]}\n\n' +
+          'data: {"candidates":[{"content":{"parts":[{"text":"ini"}]}}]}\n\n',
+      ),
+    );
+    const p = new GeminiCompatibleProvider({ fetchFn: rec.fetchFn });
+    await p.configure(geminiCfg);
+    const evts = [];
+    for await (const e of p.stream({ messages: [{ role: 'user', content: 'hi' }], stream: true })) evts.push(e);
+    assert.deepEqual(evts.map((e) => e.type), ['text', 'text', 'done']);
+    assert.equal(evts.filter((e) => e.type === 'text').map((e) => e.content).join(''), 'Gemini');
+    assert.match(rec.last().url, /:streamGenerateContent\?alt=sse$/);
+  });
+
+  await check('resolveModelForTier maps fast/balanced/deep across all three vendors', () => {
+    assert.match(resolveModelForTier('fast', 'gemini-compatible'), /gemini-.*flash/);
+    assert.match(resolveModelForTier('deep', 'gemini'), /gemini-.*pro/);
+    assert.match(resolveModelForTier('fast', 'anthropic'), /haiku/);
+    assert.match(resolveModelForTier('balanced', 'openai'), /gpt-4o/);
+  });
+
   // 5 ── BYOK end-to-end: key reaches the API, but never a lobby-bound config ────
   await check('the key flows to the provider API but not into a redacted config', async () => {
     const rec = recordingFetch(() => json({ choices: [{ message: { content: 'ok' } }] }));
@@ -198,6 +269,7 @@ async function main(): Promise<void> {
 
   delete process.env.OPENAI_API_KEY;
   delete process.env.ANTHROPIC_API_KEY;
+  delete process.env.GEMINI_API_KEY;
 
   console.log(`\n${passed} passed, ${failures.length} failed`);
   if (failures.length > 0) {
