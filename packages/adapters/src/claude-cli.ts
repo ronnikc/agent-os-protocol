@@ -17,6 +17,7 @@ import type {
   AgentProcessHandle,
   RuntimeMessage,
   RuntimeEvent,
+  McpServerConfig,
 } from '@agent-os/protocol-core';
 
 /** Resolve the `claude` executable (or fall back to the bare command on PATH). */
@@ -34,6 +35,7 @@ interface Session {
   systemPrompt?: string;
   resumeSessionId?: string;
   model?: string;
+  mcpServers?: Record<string, McpServerConfig>;
   queue: string[];
   aborted: boolean;
   headless?: boolean;
@@ -73,6 +75,7 @@ export class ClaudeCliAdapter implements AgentRuntimeAdapter {
       systemPrompt: config.systemPrompt,
       resumeSessionId: config.resumeSessionId,
       model: config.model,
+      mcpServers: config.mcpServers,
       queue: [],
       aborted: false,
       headless: config.headless,
@@ -117,6 +120,7 @@ export class ClaudeCliAdapter implements AgentRuntimeAdapter {
         cwd: s.cwd,
         ...(s.model ? { model: s.model } : {}),
         ...(s.resumeSessionId ? { resume: s.resumeSessionId } : {}),
+        ...(s.mcpServers ? { mcpServers: s.mcpServers } : {}),
       } as Options,
     });
     let capturedSessionId: string | undefined = undefined;

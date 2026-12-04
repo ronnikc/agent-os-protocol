@@ -27,6 +27,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AgentRuntimeAdapter, RuntimeEvent, StartAgentConfig } from '@agent-os/protocol-core';
 import { LocalTaskRunConflict, LocalTaskRuns } from '../../packages/relay/src/local-task-runs.js';
+import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
 import {
   runtimeRegistry,
   CodexCliAdapter,
@@ -234,6 +235,15 @@ async function main(): Promise<void> {
     assert.deepEqual(a.slice(-2), ['resume', 'thr_9']);
   });
 
+  await check('buildExecArgs forwards mcpServers configuration flags', () => {
+    const a = new CodexCliAdapter().buildExecArgs({
+      cwd: '/p',
+      mcpServers: { lobby: { command: 'node', args: ['mcp.js', '--stdio'] } },
+    });
+    assert.ok(a.includes('mcp_servers.lobby.command="node"'));
+    assert.ok(a.includes('mcp_servers.lobby.args=["mcp.js","--stdio"]'));
+  });
+
   // 5 ── Full headless turn over an injected spawn ─────────────────────────────
   const transcript = [
     JSON.stringify({ type: 'thread.started', thread_id: 'thr_run1' }),
@@ -379,6 +389,75 @@ async function main(): Promise<void> {
     await a.sendInput(h, { type: 'user', content: 'inspect' });
     await drain(a.readOutput(h));
     assert.deepEqual(readPaths, ['packages/relay/src/ok.ts']);
+  });
+
+  await check('MultiplexedAgentHost hosts N agents in-process, redacts output, and persists sessionId across restarts', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'agent-os-host-'));
+    const stateFile = join(dir, 'sessions.json');
+    const seenStarts: Array<{ resumeSessionId?: string; hasMcp: boolean }> = [];
+    let counter = 0;
+
+    const makeMockAdapter = (): AgentRuntimeAdapter => {
+      const queues = new Map<string, string[]>();
+      return {
+        id: 'claude-cli',
+        label: 'Mock Claude',
+        supportsInteractiveMode: true,
+        supportsHeadlessMode: true,
+        supportsSessionResume: true,
+        supportsMcp: true,
+        async detect() { return { installed: true, version: '1.0.0' }; },
+        async startAgent(cfg: StartAgentConfig) {
+          seenStarts.push({ resumeSessionId: cfg.resumeSessionId, hasMcp: Boolean(cfg.mcpServers?.lobby) });
+          const id = `h-${++counter}`;
+          queues.set(id, []);
+          return { id, runtime: 'claude-cli' };
+        },
+        async stopAgent(handle) { queues.delete(handle.id); },
+        async sendInput(handle, msg) { queues.get(handle.id)?.push(msg.content); },
+        async *readOutput(handle): AsyncIterable<RuntimeEvent> {
+          const prompt = queues.get(handle.id)?.shift() ?? '';
+          yield { type: 'status', content: '', data: { session_id: `sess-${handle.id}` } };
+          yield { type: 'output', content: `Reply to ${prompt} (leaked ghp_1234567890abcdef1234567890abcdef1234)` };
+          yield { type: 'status', content: 'turn complete', data: { usage: { inputTokens: 120, outputTokens: 80, costUSD: 0.002 } } };
+          yield { type: 'done' };
+        },
+      };
+    };
+
+    try {
+      const adapter = makeMockAdapter();
+      const host1 = new MultiplexedAgentHost({ stateFile, adapterFor: () => adapter });
+      await host1.startSession({
+        slug: 'backend',
+        name: 'Backend',
+        cwd: dir,
+        mcpServers: { lobby: { command: 'node', args: ['lobby-mcp-server.ts'] } },
+      });
+      await host1.startSession({ slug: 'frontend', name: 'Frontend', cwd: dir });
+      assert.equal(host1.listSessions().length, 2);
+
+      const turn = await host1.sendTurn('backend', 'check API');
+      assert.equal(turn.ok, true);
+      assert.equal(turn.redacted, true);
+      assert.ok(!turn.output.includes('ghp_1234567890'));
+      assert.equal(turn.tokensUsed, 200);
+      assert.equal(turn.sessionId, 'sess-h-1');
+      assert.equal(seenStarts[0].hasMcp, true);
+
+      await host1.stopAll();
+      assert.equal(host1.listSessions().length, 0);
+
+      // Restart host from persisted state file -> backend resumes its captured sessionId!
+      const host2 = new MultiplexedAgentHost({ stateFile, adapterFor: () => adapter });
+      assert.equal(host2.getPersistedSessionId('backend'), 'sess-h-1');
+      const resumed = await host2.startSession({ slug: 'backend', name: 'Backend', cwd: dir });
+      assert.equal(resumed.sessionId, 'sess-h-1');
+      assert.equal(seenStarts.at(-1)?.resumeSessionId, 'sess-h-1');
+      await host2.stopAll();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   // ── Summary ──

@@ -16,11 +16,13 @@
  */
 
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { MAX_LOBBY_MESSAGE_CHARS, redactSensitiveText, type AgentToLobbyMessage, type LobbyToAgentMessage, type LobbySession } from '@agent-os/protocol-core';
 import { InMemoryLobbyStore, LobbyCoordinator, startLobbyServer, RegistrySponsorClient, type Connection } from '@agent-os/lobby-server';
 import { connectOwnerIntegration } from '../../packages/lobby-server/src/integrations/ownerConnectedApp.js';
+import { saveIntegrationSecret } from '../../packages/lobby-server/src/integrations/githubApp.js';
 import { relayLobbyMessageToChatApps } from '../../packages/lobby-server/src/integrations/chatRelay.js';
+import { LobbyMcpServer } from '../../packages/relay/src/lobby-mcp-server.js';
 import { LobbyClient } from '@agent-os/lobby-client';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
 import { createRegistryRosterVerifier } from '../../packages/lobby-server/src/hosted/registry-roster-verifier.js';
@@ -1606,6 +1608,246 @@ async function main(): Promise<void> {
         from_agent_id: 'system', content: 'Bound room note', message_type: 'chat', room_id: 'sec-ops',
       }, { fetchImpl: captureFetch });
       assert.deepEqual(postedChannels, ['C_SECOPS']);
+    });
+
+    await check('LOBBY MCP: exposes structured coordination tools, enforces room ACLs, and redacts secrets', async () => {
+      const { store: mStore, coord: mCoord, lobbyId: mLobby } = await unitSetup('public');
+      await register(mCoord, mLobby, 'sec-agent', { agent_role: 'security' });
+      await mStore.upsertRoom({
+        room_id: 'sec-only',
+        lobby_id: mLobby,
+        name: 'Security Only',
+        allowed_roles: ['security'],
+        created_at: new Date().toISOString(),
+        created_by: 'system',
+      });
+
+      const raisedHands: any[] = [];
+      const backend = {
+        listRoster: (lid: string) => mStore.roster(lid),
+        listRooms: (lid: string) => mStore.listRooms(lid),
+        getRoom: (lid: string, rid: string) => mStore.getRoom(lid, rid),
+        listMessages: (lid: string, rid?: string) => mStore.listMessages(lid, rid),
+        sendMessage: (lid: string, msg: any) => mStore.appendMessage(lid, msg),
+        raiseHand: async (_lid: string, r: any) => { raisedHands.push(r); },
+        createTask: (_lid: string, t: any) => mStore.upsertTask(t),
+        updateTask: async (lid: string, tid: string, patch: any) => {
+          const existing = await mStore.getTask(lid, tid);
+          if (!existing) return undefined;
+          const next = { ...existing, ...patch };
+          await mStore.upsertTask(next);
+          return next;
+        },
+        nextSeq: (lid: string) => mStore.nextSeq(lid),
+      };
+
+      const secMcp = new LobbyMcpServer({ lobbyId: mLobby, agentId: 'sec-agent', agentRole: 'security', workspace: process.cwd(), backend });
+      const feMcp = new LobbyMcpServer({ lobbyId: mLobby, agentId: 'fe-agent', agentRole: 'frontend', workspace: process.cwd(), backend });
+
+      const initRes = await secMcp.handleRequest({ jsonrpc: '2.0', id: 1, method: 'initialize' });
+      assert.equal((initRes?.result as any)?.protocolVersion, '2024-11-05');
+
+      const toolsRes = await secMcp.handleRequest({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+      const toolNames = ((toolsRes?.result as any)?.tools ?? []).map((t: any) => t.name);
+      assert.ok(toolNames.includes('lobby_send_message') && toolNames.includes('lobby_create_task') && toolNames.includes('memory_recall'));
+
+      // ACL enforcement: frontend denied sec-only, security allowed
+      const deniedJoin = await feMcp.handleRequest({
+        jsonrpc: '2.0', id: 3, method: 'tools/call',
+        params: { name: 'lobby_join_room', arguments: { room_id: 'sec-only' } },
+      });
+      assert.equal((deniedJoin?.result as any)?.isError, true);
+
+      const okJoin = await secMcp.handleRequest({
+        jsonrpc: '2.0', id: 4, method: 'tools/call',
+        params: { name: 'lobby_join_room', arguments: { room_id: 'sec-only' } },
+      });
+      assert.notEqual((okJoin?.result as any)?.isError, true);
+
+      // Message sending redacts secrets and scopes to room
+      const sendRes = await secMcp.handleRequest({
+        jsonrpc: '2.0', id: 5, method: 'tools/call',
+        params: { name: 'lobby_send_message', arguments: { room_id: 'sec-only', content: 'Found leak sk-ant-1234567890abcdefghijkl' } },
+      });
+      const sendPayload = JSON.parse((sendRes?.result as any).content[0].text);
+      assert.equal(sendPayload.ok, true);
+      assert.equal(sendPayload.redacted, true);
+      const storedMsgs = await mStore.listMessages(mLobby, 'sec-only');
+      assert.equal(storedMsgs.length, 1);
+      assert.ok(!storedMsgs[0].content.includes('sk-ant-1234567890'));
+
+      // Task creation & update
+      const createTaskRes = await secMcp.handleRequest({
+        jsonrpc: '2.0', id: 6, method: 'tools/call',
+        params: { name: 'lobby_create_task', arguments: { title: 'Audit webhook auth', assigned_to: 'sec-agent', priority: 'high' } },
+      });
+      const createdTask = JSON.parse((createTaskRes?.result as any).content[0].text).task;
+      assert.equal(createdTask.status, 'assigned');
+      const updTaskRes = await secMcp.handleRequest({
+        jsonrpc: '2.0', id: 7, method: 'tools/call',
+        params: { name: 'lobby_update_task', arguments: { task_id: createdTask.task_id, status: 'completed', result: 'Verified' } },
+      });
+      assert.equal(JSON.parse((updTaskRes?.result as any).content[0].text).task.status, 'completed');
+    });
+
+    await check('CHAT WEBHOOKS: verifies Slack/Telegram/Discord signatures, maps channels to rooms, targets @mentions, redacts & deduplicates', async () => {
+      const wStore = new InMemoryLobbyStore();
+      const wServer = await startLobbyServer({ port: 4751, store: wStore, autoDefaultLobby: false });
+      const wBase = `http://localhost:${wServer.port}`;
+      try {
+        const nowIso = new Date().toISOString();
+        const lobby = await wStore.createLobby({
+          lobby_id: randomUUID(),
+          name: 'Webhook Lobby',
+          org_id: 'org-wh',
+          status: 'active',
+          visibility: 'public',
+          connected_agent_ids: [],
+          message_seq: 0,
+          created_at: nowIso,
+          updated_at: nowIso,
+          created_by: 'did:ccd:testnet:owner',
+        });
+        await wStore.addAgent(lobby.lobby_id, {
+          agent_id: 'agent-be-1',
+          display_name: 'Backend Agent',
+          role: 'agent',
+          participant_type: 'cli_agent',
+          agent_role: 'backend',
+          status: 'idle',
+          current_work: '',
+          is_boss: false,
+          registered_at: nowIso,
+          last_seen: nowIso,
+        });
+        await wStore.upsertRoom({
+          room_id: 'ops',
+          lobby_id: lobby.lobby_id,
+          name: 'Ops',
+          external_bindings: [
+            { provider: 'slack', channel_id: 'C_OPS' },
+            { provider: 'telegram', channel_id: '-100999' },
+            { provider: 'discord', channel_id: 'D_OPS' },
+          ],
+          created_at: new Date().toISOString(),
+          created_by: 'did:ccd:testnet:owner',
+        });
+
+        const slackSecret = 'slack-signing-secret-xyz';
+        const tgSecret = 'telegram-secret-token-xyz';
+        const dcSecret = 'discord-webhook-secret-xyz';
+
+        const slackInteg = await connectOwnerIntegration({
+          lobbyId: lobby.lobby_id, identityRef: 'did:ccd:testnet:owner', provider: 'slack',
+          secret: 'xoxb-test-token', externalId: 'C_GLOBAL',
+        }, wStore);
+        await saveIntegrationSecret(slackInteg.id, 'signing_secret', slackSecret, wStore);
+
+        const tgInteg = await connectOwnerIntegration({
+          lobbyId: lobby.lobby_id, identityRef: 'did:ccd:testnet:owner', provider: 'telegram',
+          secret: '123:tg-bot-token', externalId: '-100111',
+        }, wStore);
+        await saveIntegrationSecret(tgInteg.id, 'signing_secret', tgSecret, wStore);
+
+        const dcInteg = await connectOwnerIntegration({
+          lobbyId: lobby.lobby_id, identityRef: 'did:ccd:testnet:owner', provider: 'discord',
+          secret: 'dc-bot-token', externalId: 'D_GLOBAL',
+        }, wStore);
+        await saveIntegrationSecret(dcInteg.id, 'signing_secret', dcSecret, wStore);
+
+        const signSlack = (bodyStr: string, ts: string) =>
+          `v0=${createHmac('sha256', slackSecret).update(`v0:${ts}:${bodyStr}`).digest('hex')}`;
+        const nowTs = String(Math.floor(Date.now() / 1000));
+
+        // 1. Slack bad signature -> 401
+        const badSlack = await fetch(`${wBase}/api/v1/agent-lobby/webhooks/slack/${lobby.lobby_id}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-slack-request-timestamp': nowTs, 'x-slack-signature': 'v0=bad' },
+          body: JSON.stringify({ type: 'url_verification', challenge: 'abc' }),
+        });
+        assert.equal(badSlack.status, 401);
+
+        // 2. Slack valid url_verification -> echoes challenge
+        const challengeBody = JSON.stringify({ type: 'url_verification', challenge: 'chal-123' });
+        const okChallenge = await fetch(`${wBase}/api/v1/agent-lobby/webhooks/slack/${lobby.lobby_id}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-slack-request-timestamp': nowTs, 'x-slack-signature': signSlack(challengeBody, nowTs) },
+          body: challengeBody,
+        });
+        assert.equal(okChallenge.status, 200);
+        assert.equal((await okChallenge.json() as any).challenge, 'chal-123');
+
+        // 3. Slack message in bound room C_OPS with @backend + secret -> routed, redacted, deduplicated
+        const slackMsgBody = JSON.stringify({
+          type: 'event_callback',
+          event_id: 'Ev001',
+          event: { type: 'message', channel: 'C_OPS', user: 'U123', text: '@backend check ghp_abcdefghijklmnopqrstuvwxyz1234567890' },
+        });
+        const okSlackMsg = await fetch(`${wBase}/api/v1/agent-lobby/webhooks/slack/${lobby.lobby_id}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-slack-request-timestamp': nowTs, 'x-slack-signature': signSlack(slackMsgBody, nowTs) },
+          body: slackMsgBody,
+        });
+        assert.equal(okSlackMsg.status, 200);
+        const smJson = await okSlackMsg.json() as any;
+        assert.equal(smJson.room_id, 'ops');
+        assert.equal(smJson.to_agent_id, 'agent-be-1');
+        assert.equal(smJson.redacted, true);
+
+        // Duplicate delivery is ignored
+        const dupSlack = await fetch(`${wBase}/api/v1/agent-lobby/webhooks/slack/${lobby.lobby_id}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-slack-request-timestamp': nowTs, 'x-slack-signature': signSlack(slackMsgBody, nowTs) },
+          body: slackMsgBody,
+        });
+        assert.equal((await dupSlack.json() as any).deduplicated, true);
+
+        // 4. Telegram valid secret routes to ops; unmapped chat rejected with 403; bad secret rejected with 401
+        const badTg = await fetch(`${wBase}/api/v1/agent-lobby/webhooks/telegram/${lobby.lobby_id}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'wrong' },
+          body: JSON.stringify({ update_id: 1, message: { chat: { id: -100999 }, from: { id: 9, username: 'alice' }, text: 'hi' } }),
+        });
+        assert.equal(badTg.status, 401);
+
+        const unmappedTg = await fetch(`${wBase}/api/v1/agent-lobby/webhooks/telegram/${lobby.lobby_id}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': tgSecret },
+          body: JSON.stringify({ update_id: 2, message: { chat: { id: -999999 }, from: { id: 9, username: 'alice' }, text: 'hi' } }),
+        });
+        assert.equal(unmappedTg.status, 403);
+
+        const okTg = await fetch(`${wBase}/api/v1/agent-lobby/webhooks/telegram/${lobby.lobby_id}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': tgSecret },
+          body: JSON.stringify({ update_id: 3, message: { chat: { id: -100999 }, from: { id: 9, username: 'alice' }, text: 'status update' } }),
+        });
+        assert.equal(okTg.status, 200);
+        assert.equal((await okTg.json() as any).room_id, 'ops');
+
+        // 5. Discord PING + bound channel message
+        const dcPing = await fetch(`${wBase}/api/v1/agent-lobby/webhooks/discord/${lobby.lobby_id}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-agent-os-webhook-secret': dcSecret },
+          body: JSON.stringify({ type: 1 }),
+        });
+        assert.equal(dcPing.status, 200);
+        assert.equal((await dcPing.json() as any).type, 1);
+
+        const dcMsg = await fetch(`${wBase}/api/v1/agent-lobby/webhooks/discord/${lobby.lobby_id}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-agent-os-webhook-secret': dcSecret },
+          body: JSON.stringify({ id: 'dm-1', channel_id: 'D_OPS', author: { id: 'u1', username: 'bob' }, content: 'deploy looks green' }),
+        });
+        assert.equal(dcMsg.status, 200);
+        assert.equal((await dcMsg.json() as any).room_id, 'ops');
+
+        const opsMsgs = await wStore.listMessages(lobby.lobby_id, 'ops');
+        assert.equal(opsMsgs.length, 3, 'Slack + Telegram + Discord messages landed in ops room');
+        assert.ok(!opsMsgs[0].content.includes('ghp_abcdefghijklmnopqrstuvwxyz'));
+      } finally {
+        await wServer.close();
+      }
     });
 
   } finally {
