@@ -12,3 +12,5 @@ export * from './integrations/chatWebhook.js';
 export * from './hosted/skills.js';
 export * from './hosted/task-dag.js';
 export * from './hosted/run-trace.js';
+export * from './routes/observability-routes.js';
+export * from './routes/provider-models-route.js';

@@ -18,7 +18,7 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { MAX_LOBBY_MESSAGE_CHARS, redactSensitiveText, type AgentToLobbyMessage, type LobbyToAgentMessage, type LobbySession } from '@agent-os/protocol-core';
-import { InMemoryLobbyStore, SqliteLobbyStore, createLobbyStore, LobbyCoordinator, startLobbyServer, RegistrySponsorClient, computeDagSummary, validateTaskDependencies, buildTaskRunTrace, buildLobbyBudgetSummary, type Connection } from '@agent-os/lobby-server';
+import { InMemoryLobbyStore, SqliteLobbyStore, createLobbyStore, LobbyCoordinator, startLobbyServer, RegistrySponsorClient, computeDagSummary, validateTaskDependencies, buildTaskRunTrace, buildLobbyBudgetSummary, handleProviderModelsRoute, handleObservabilityRoutes, type Connection } from '@agent-os/lobby-server';
 import { connectOwnerIntegration } from '../../packages/lobby-server/src/integrations/ownerConnectedApp.js';
 import { saveIntegrationSecret } from '../../packages/lobby-server/src/integrations/githubApp.js';
 import { relayLobbyMessageToChatApps } from '../../packages/lobby-server/src/integrations/chatRelay.js';
@@ -1884,6 +1884,45 @@ async function main(): Promise<void> {
         const budget = buildLobbyBudgetSummary(hostedState);
         assert.equal(budget.totalTokens, 1200);
         assert.equal(budget.utilizationPct, 6);
+
+        // Verify extracted modular routes (observability-routes & provider-models-route for Gemini)
+        let obsStatus = 0;
+        let obsBody: any = null;
+        const handledObs = await handleObservabilityRoutes({
+          path: `/api/v1/agent-lobby/lobbies/${lid}/tasks/t-sql-1/trace`,
+          req: { method: 'GET' } as any,
+          scopedLobby: await sq2.getLobby(lid),
+          store: sq2,
+          json: (d, s = 200) => { obsStatus = s; obsBody = d; },
+        });
+        assert.equal(handledObs, true);
+        assert.equal(obsStatus, 200);
+        assert.deepEqual(obsBody.trace.recalledSkills, ['sk-pg@v2']);
+
+        await setProviderKey(sq2, { lobbyId: lid, provider: 'gemini', apiKey: 'AIzaTestRouteKey', identityRef: 'owner' });
+        let modStatus = 0;
+        let modBody: any = null;
+        const mockGeminiModelsFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+          assert.match(String(url), /generativelanguage\.googleapis\.com\/v1beta\/models$/);
+          assert.equal((init?.headers as Record<string, string>)['x-goog-api-key'], 'AIzaTestRouteKey');
+          return new Response(JSON.stringify({
+            models: [
+              { name: 'models/gemini-2.5-pro', supportedGenerationMethods: ['generateContent'] },
+              { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
+            ],
+          }), { status: 200 });
+        }) as typeof fetch;
+        const handledMod = await handleProviderModelsRoute({
+          path: `/api/v1/agent-lobby/lobbies/${lid}/providers/gemini/models`,
+          req: { method: 'GET' } as any,
+          store: sq2,
+          sessionIdentity: () => 'owner',
+          json: (d, s = 200) => { modStatus = s; modBody = d; },
+          fetchFn: mockGeminiModelsFetch,
+        });
+        assert.equal(handledMod, true);
+        assert.equal(modStatus, 200);
+        assert.deepEqual(modBody.models, ['gemini-2.5-pro']);
         sq2.close();
         sq2 = undefined;
       } finally {

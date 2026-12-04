@@ -14,6 +14,9 @@
     "url": "https://github.com/ronnikc/agent-os-protocol/issues"
   },
   "type": "module",
+  "bin": {
+    "agent-os": "./bin/agent-os.mjs"
+  },
   "engines": {
     "node": ">=22.19.0"
   },
@@ -41,6 +44,7 @@
     "prepare": "node scripts/setup-hooks.mjs",
     "work-items": "tsx agent-os/scripts/work-items.ts",
     "loop": "tsx agent-os/scripts/loop.ts",
+    "eval": "tsx agent-os/scripts/eval-runner.ts",
     "ui-assist-integrate": "tsx agent-os/scripts/ui-assist-integrate.ts",
     "prepare-agent-card": "tsx agent-os/scripts/prepare-agent-card.ts",
     "prepare-registration": "tsx agent-os/scripts/prepare-registration.ts",
