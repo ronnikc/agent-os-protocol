@@ -47,6 +47,7 @@ packages/lobby-server/lobby-store-db.json
 
 # ── Trained agent packs (user-local by default; opt-in to commit) ──
 agent-os/training/inbox/
+agent-os/training/agents/
 agent-os/training/reviewed/
 agent-os/training/rejected/
 agent-os/sub-agents/skills/trained/

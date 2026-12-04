@@ -1,4 +1,14 @@
 {
+  "starter-solo": {
+    "name": "Solo Dev Starter",
+    "agents": ["boss-agent", "code-review"],
+    "description": "Fast Day-1 pair — Boss coordinator + Code Review (2 agents)"
+  },
+  "starter-squad": {
+    "name": "Full-Stack Squad",
+    "agents": ["boss-agent", "backend", "frontend", "product-qa"],
+    "description": "Balanced starter squad — Boss, Backend, Frontend, QA (4 agents)"
+  },
   "sprint-full": {
     "name": "Full Sprint Team",
     "agents": ["backend", "frontend", "accessibility", "code-review", "security", "sprint-gate-enforcer"],

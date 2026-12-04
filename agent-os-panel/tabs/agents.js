@@ -2,11 +2,24 @@
  * Agents Tab — Agent management (start/stop, presets, bulk operations)
  * Refactored from original index.html inline JS.
  */
-import { state, fetchJson, postJson, registerTab, escapeHtml, showModal, closeModal, showAlert, showConfirm, showHtmlAlert, signInToLobby, showAgentIdCard, showIdentitySuccessModal, identityPullRequestNotice } from '../app.js';
+import { state, fetchJson, postJson, registerTab, escapeHtml, showModal, closeModal, showAlert, showConfirm, showHtmlAlert, signInToLobby, showAgentIdCard, showIdentitySuccessModal, identityPullRequestNotice, switchTab } from '../app.js';
 import { initRosterDrafts } from './roster-drafts.js';
 
 let selected = new Set();
 let lobbyMode = 'local';
+let rosterFilterMode = 'starter'; // 'starter' | 'all'
+let rosterSearchQuery = '';
+let onboardingReadiness = null;
+const ONBOARDING_DISMISSED_KEY = 'agent-os-onboarding-dismissed';
+const STARTER_ROLE_SLUGS = new Set([
+  'boss-agent', 'backend', 'frontend', 'code-review', 'product-qa',
+  'planning', 'security', 'research', 'debugging', 'testing',
+]);
+const STARTER_TEAMS = [
+  { id: 'starter-solo', label: 'Solo Dev (2)', slugs: ['boss-agent', 'code-review'], description: 'Boss coordinator + Code Review' },
+  { id: 'starter-squad', label: 'Full-Stack Squad (4)', slugs: ['boss-agent', 'backend', 'frontend', 'product-qa'], description: 'Boss, Backend, Frontend & QA' },
+  { id: 'planning', label: 'Planning Trio (3)', slugs: ['planning', 'research', 'graph-navigator'], description: 'Architecture & decomposition' },
+];
 
 function getIdentityBadge(status) {
   const map = {
@@ -54,10 +67,156 @@ function shortDid(did) {
   return did.length > 28 ? `${did.slice(0, 20)}…${did.slice(-6)}` : did;
 }
 
+function getFilteredAgents() {
+  const query = rosterSearchQuery.trim().toLowerCase();
+  const base = state.agents || [];
+  return base.filter(a => {
+    if (query) {
+      const hay = `${a.name || ''} ${a.slug || ''} ${a.scope || ''} ${a.runtime || ''}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+      return true;
+    }
+    if (rosterFilterMode === 'all') return true;
+    return a.status === 'running' || selected.has(a.slug) || a.custom || STARTER_ROLE_SLUGS.has(a.slug);
+  });
+}
+
+function updateRosterFilterUi(visibleCount, totalCount) {
+  const starterBtn = document.getElementById('filter-starter-btn');
+  const allBtn = document.getElementById('filter-all-btn');
+  const countLabel = document.getElementById('roster-count-label');
+  if (starterBtn) {
+    const active = rosterFilterMode === 'starter' && !rosterSearchQuery.trim();
+    starterBtn.classList.toggle('btn-primary', active);
+    starterBtn.classList.toggle('btn-secondary', !active);
+    starterBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  if (allBtn) {
+    const active = rosterFilterMode === 'all' || !!rosterSearchQuery.trim();
+    allBtn.classList.toggle('btn-primary', active);
+    allBtn.classList.toggle('btn-secondary', !active);
+    allBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    allBtn.textContent = `All Roles (${totalCount})`;
+  }
+  if (countLabel) {
+    countLabel.textContent = `Showing ${visibleCount} of ${totalCount} roles`;
+  }
+}
+
+function renderOnboardingQuickstart() {
+  const card = document.getElementById('onboarding-quickstart');
+  const showBtn = document.getElementById('btn-show-quickstart');
+  if (!card) return;
+  let dismissed = false;
+  try { dismissed = localStorage.getItem(ONBOARDING_DISMISSED_KEY) === 'true'; } catch {}
+  if (dismissed) {
+    card.hidden = true;
+    if (showBtn) showBtn.hidden = false;
+    return;
+  }
+  card.hidden = false;
+  if (showBtn) showBtn.hidden = true;
+
+  const runningCount = (state.agents || []).filter(a => a.status === 'running').length;
+  const runtimes = onboardingReadiness?.runtimes || [];
+  const providers = onboardingReadiness?.providers || [];
+
+  const runtimePill = lobbyMode === 'swarm'
+    ? `<span class="readiness-pill ok">✓ Hosted Runtime</span>`
+    : runtimes.length > 0
+      ? `<span class="readiness-pill ok">✓ CLI Runtime: ${escapeHtml(runtimes.join(', '))}</span>`
+      : `<span class="readiness-pill warn" title="Install claude or codex CLI, or set an API key env var">⚠ No CLI detected (using API fallback)</span>`;
+
+  const providerPill = lobbyMode === 'swarm'
+    ? `<span class="readiness-pill">🔑 Manage keys below</span>`
+    : providers.length > 0
+      ? `<span class="readiness-pill ok">✓ Providers: ${escapeHtml(providers.join(', '))}</span>`
+      : `<span class="readiness-pill warn" title="Set ANTHROPIC_API_KEY or OPENAI_API_KEY for API-runtime agents">ℹ Optional BYOK env keys not set</span>`;
+
+  const teamPill = runningCount > 0
+    ? `<span class="readiness-pill ok">✓ ${runningCount} agent${runningCount === 1 ? '' : 's'} running</span>`
+    : `<span class="readiness-pill">① Pick a starter team to begin</span>`;
+
+  const presetButtons = STARTER_TEAMS.map(t => `
+    <button type="button" class="btn btn-sm btn-secondary" data-starter-team="${escapeHtml(t.id)}" title="${escapeHtml(t.description)}">
+      ▶ ${escapeHtml(t.label)}
+    </button>
+  `).join('');
+
+  card.innerHTML = `
+    <div class="onboarding-header">
+      <div>
+        <div class="onboarding-title">Day-1 Quickstart — Launch your workspace team</div>
+        <div class="onboarding-subtitle">Start a focused starter squad in one click, then chat in Rooms or assign Tasks. Advanced ops tabs live under <strong>More</strong>.</div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button type="button" class="btn btn-sm btn-secondary" data-quickstart-nav="messages">Open Rooms &amp; Chat →</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-quickstart-dismiss="true" title="Hide quickstart banner">Dismiss</button>
+      </div>
+    </div>
+    <div class="onboarding-badges">
+      <span class="readiness-pill ok">✓ ${lobbyMode === 'swarm' ? 'Swarm Mode' : 'Local Lobby Ready'}</span>
+      ${runtimePill}
+      ${providerPill}
+      ${teamPill}
+    </div>
+    <div class="onboarding-presets">
+      <span style="font-size:11px;color:var(--text-muted);font-weight:600;">1-Click Starter Teams:</span>
+      ${presetButtons}
+    </div>
+  `;
+}
+
+async function loadOnboardingReadiness() {
+  if (lobbyMode === 'swarm') {
+    onboardingReadiness = { runtimes: ['hosted'], providers: [] };
+    renderOnboardingQuickstart();
+    return;
+  }
+  try {
+    const [rt, prov] = await Promise.all([
+      fetchJson('/api/runtimes'),
+      fetchJson('/api/providers'),
+    ]);
+    onboardingReadiness = {
+      runtimes: Array.isArray(rt?.available) ? rt.available : [],
+      providers: Array.isArray(prov?.available) ? prov.available : [],
+    };
+  } catch {
+    onboardingReadiness = { runtimes: [], providers: [] };
+  }
+  renderOnboardingQuickstart();
+}
+
+async function launchStarterTeam(teamId) {
+  const preset = STARTER_TEAMS.find(t => t.id === teamId)
+    || (state.presets?.[teamId] ? { slugs: state.presets[teamId].agents || [] } : null);
+  if (!preset || !preset.slugs.length) return;
+  const availableSlugs = new Set((state.agents || []).map(a => a.slug));
+  const targetSlugs = preset.slugs.filter(s => availableSlugs.has(s));
+  if (!targetSlugs.length) {
+    showAlert('Starter Team Unavailable', 'None of the preset roles were found in the current roster.');
+    return;
+  }
+  selected.clear();
+  for (const slug of targetSlugs) selected.add(slug);
+  renderAgents();
+  updateStartBtn();
+  const startBtn = document.getElementById('startSelected');
+  if (startBtn) startBtn.click();
+}
+
 function renderAgents() {
   const el = document.getElementById('agentList');
   if (!el) return;
-  el.innerHTML = state.agents.map(a => {
+  const visible = getFilteredAgents();
+  updateRosterFilterUi(visible.length, (state.agents || []).length);
+  renderOnboardingQuickstart();
+  if (!visible.length) {
+    el.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:18px;">No roles match the current filter. Click <strong>All Roles</strong> or clear your search.</td></tr>`;
+    return;
+  }
+  el.innerHTML = visible.map(a => {
     const checked = selected.has(a.slug) ? 'checked' : '';
     const statusClass = `status-${a.status}`;
     const isRunning = a.status === 'running';
@@ -75,10 +234,11 @@ function renderAgents() {
          <button class="btn btn-sm" data-action="set-id" data-slug="${a.slug}" title="Enter an existing Agent ID (DID) manually">Set ID</button>`;
     const nick = (window.__agentNicknames || {})[a.slug];
     const displayName = nick || a.name;
+    const customBadge = a.custom ? ' <span class="badge badge-info" style="font-size:9px;">custom</span>' : '';
     return `<tr>
       <td><input type="checkbox" ${checked} data-slug="${a.slug}" /></td>
       <td>
-        <strong>${escapeHtml(displayName)}</strong>
+        <strong>${escapeHtml(displayName)}</strong>${customBadge}
         ${nick ? `<span style="font-size:10px;color:var(--text-muted);"> (${escapeHtml(a.slug)})</span>` : ''}
         <button class="btn btn-sm" data-action="rename" data-slug="${a.slug}" title="Give this agent a nickname (persisted)" style="padding:0 5px;margin-left:4px;font-size:10px;">✎</button>
       </td>
@@ -714,6 +874,40 @@ function init() {
   renderAgents();
   updateStartBtn();
   initProviderKeysLayout();
+  void loadOnboardingReadiness();
+
+  document.getElementById('onboarding-quickstart')?.addEventListener('click', (e) => {
+    const teamBtn = e.target.closest('[data-starter-team]');
+    if (teamBtn) { void launchStarterTeam(teamBtn.dataset.starterTeam); return; }
+    const navBtn = e.target.closest('[data-quickstart-nav]');
+    if (navBtn) { switchTab(navBtn.dataset.quickstartNav); return; }
+    if (e.target.closest('[data-quickstart-dismiss]')) {
+      try { localStorage.setItem(ONBOARDING_DISMISSED_KEY, 'true'); } catch {}
+      renderOnboardingQuickstart();
+    }
+  });
+
+  document.getElementById('btn-show-quickstart')?.addEventListener('click', () => {
+    try { localStorage.removeItem(ONBOARDING_DISMISSED_KEY); } catch {}
+    renderOnboardingQuickstart();
+  });
+
+  document.getElementById('roster-filter-bar')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-roster-filter]');
+    if (!btn) return;
+    rosterFilterMode = btn.dataset.rosterFilter === 'all' ? 'all' : 'starter';
+    if (rosterFilterMode === 'starter') {
+      rosterSearchQuery = '';
+      const searchEl = document.getElementById('agent-search-input');
+      if (searchEl) searchEl.value = '';
+    }
+    renderAgents();
+  });
+
+  document.getElementById('agent-search-input')?.addEventListener('input', (e) => {
+    rosterSearchQuery = e.target.value || '';
+    renderAgents();
+  });
 
   // Delegated event handlers
   document.getElementById('agentList')?.addEventListener('change', (e) => {
@@ -805,7 +999,7 @@ function init() {
   });
 
   document.getElementById('selectAll')?.addEventListener('click', () => {
-    state.agents.forEach(a => selected.add(a.slug));
+    getFilteredAgents().forEach(a => selected.add(a.slug));
     renderAgents();
     updateStartBtn();
   });

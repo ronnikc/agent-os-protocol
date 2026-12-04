@@ -24,6 +24,8 @@ import { execFileSync, execSync } from 'node:child_process';
 import { fileToAgents, protoOwners } from './process-spawn-requests.mjs';
 import { run as runSelfLearning } from './self-learning-review.mjs';
 import { localTrainingContext } from '../../packages/relay/src/local-training.js';
+import { handleLocalTraining } from './panel-local-training.js';
+import { Readable } from 'node:stream';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 
 const ROOT = process.cwd();
@@ -185,6 +187,60 @@ async function main(): Promise<void> {
       assert.match(rendered, /Own lesson/);
       assert.match(rendered, /Peer lesson/);
       assert.equal(renderDiaryContext(workspace, '../escape'), '');
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  await check('handleLocalTraining supports local custom agent create/activate/retire and rejects secrets', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'agent-os-custom-agent-'));
+    const call = async (method: string, body?: object) => {
+      const payload = body ? JSON.stringify(body) : '';
+      const req = Object.assign(Readable.from(payload ? [Buffer.from(payload)] : []), {
+        method,
+        headers: {
+          host: 'localhost:4800',
+          origin: 'http://localhost:4800',
+          ...(body ? { 'content-type': 'application/json' } : {}),
+        },
+      }) as any;
+      let status = 200;
+      let raw = '';
+      const res = {
+        writeHead(s: number) { status = s; },
+        end(chunk?: string) { raw = chunk ?? ''; },
+      } as any;
+      await handleLocalTraining(req, res, workspace);
+      return { status, body: raw ? JSON.parse(raw) : {} };
+    };
+    try {
+      const bad = await call('POST', {
+        action: 'save', kind: 'create', slug: 'secret-agent', title: 'Secret Agent',
+        content: 'Use token ghp_1234567890abcdef1234567890abcdef1234', tools: 'read-only',
+      });
+      assert.equal(bad.status, 400);
+
+      const created = await call('POST', {
+        action: 'save', kind: 'create', slug: 'release-helper', title: 'Release Helper',
+        content: 'Help draft clean release notes from merged PRs.', tools: 'read-only',
+      });
+      assert.equal(created.status, 201);
+      assert.equal(created.body.draft.status, 'draft');
+
+      const unconfirmed = await call('POST', { action: 'activate', id: 'agent/release-helper', confirmTools: false });
+      assert.equal(unconfirmed.status, 400);
+
+      const activated = await call('POST', { action: 'activate', id: 'agent/release-helper', confirmTools: true });
+      assert.equal(activated.status, 200);
+      assert.ok(existsSync(join(workspace, 'agent-os/training/agents/release-helper.md')));
+
+      const listed = await call('GET');
+      assert.equal(listed.status, 200);
+      assert.ok(listed.body.drafts.some((d: any) => d.id === 'agent/release-helper' && d.status === 'active'));
+
+      const retired = await call('POST', { action: 'retire', id: 'agent/release-helper' });
+      assert.equal(retired.status, 200);
+      assert.ok(!existsSync(join(workspace, 'agent-os/training/agents/release-helper.md')));
     } finally {
       rmSync(workspace, { recursive: true, force: true });
     }

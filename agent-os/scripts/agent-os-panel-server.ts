@@ -74,6 +74,7 @@ const RELAY_PORT_IDX = args.indexOf('--relay-port');
 const RELAY_PORT = RELAY_PORT_IDX >= 0 ? parseInt(args[RELAY_PORT_IDX + 1], 10) : Number(process.env.AGENT_OS_RELAY_PORT) || 4722;
 const PANEL_ID = `${hostname()}-${PORT}`; // Unique identifier for this panel instance
 const AGENTS_DIR = join(REPO_ROOT, 'agent-os/sub-agents/agents');
+const CUSTOM_AGENTS_DIR = join(REPO_ROOT, 'agent-os/training/agents');
 const PANEL_DIR = join(REPO_ROOT, 'agent-os-panel');
 const SHARED_MEM_DIR = join(REPO_ROOT, 'agent-os/shared-memory');
 const OBS_FILE = join(REPO_ROOT, 'agent-os/observations/current-session.jsonl');
@@ -677,6 +678,8 @@ interface AgentDef {
   name: string;
   scope: string;
   file: string;
+  filePath?: string;
+  custom?: boolean;
   /** Runtime adapter id from the def header (`Runtime: codex-cli`) — defaults to claude-cli. */
   runtime?: string;
   /** Model override from the def header (`Model: claude-sonnet-5`). */
@@ -712,29 +715,43 @@ function saveProcessState(): void {
   writeFileSync(PROCESS_STATE, JSON.stringify(state, null, 2));
 }
 
+function parseAgentDefFile(dir: string, f: string, custom = false): AgentDef {
+  const filePath = join(dir, f);
+  const content = readFileSync(filePath, 'utf-8');
+  const titleMatch = content.match(/^Title:\s*(.+)$/m);
+  const scopeMatch = content.match(/^Scope:\s*(.+)$/m);
+  const slugMatch = content.match(/^Slug:\s*(.+)$/m);
+  const runtimeMatch = content.match(/^Runtime:\s*(.+)$/m);
+  const modelMatch = content.match(/^Model:\s*(.+)$/m);
+  const identityMatch = content.match(/^Identity:\s*(.+)$/m);
+  return {
+    slug: slugMatch?.[1]?.trim() ?? f.replace('.md', ''),
+    name: titleMatch?.[1]?.trim() ?? f.replace('.md', ''),
+    scope: scopeMatch?.[1]?.trim() ?? '',
+    file: f,
+    filePath,
+    ...(custom ? { custom: true } : {}),
+    runtime: runtimeMatch?.[1]?.trim(),
+    model: modelMatch?.[1]?.trim(),
+    identity: identityMatch?.[1]?.trim(),
+  };
+}
+
 function discoverAgents(): AgentDef[] {
-  if (!existsSync(AGENTS_DIR)) return [];
-  return readdirSync(AGENTS_DIR)
-    .filter(f => f.endsWith('.md'))
-    .map(f => {
-      const content = readFileSync(join(AGENTS_DIR, f), 'utf-8');
-      const titleMatch = content.match(/^Title:\s*(.+)$/m);
-      const scopeMatch = content.match(/^Scope:\s*(.+)$/m);
-      const slugMatch = content.match(/^Slug:\s*(.+)$/m);
-      const runtimeMatch = content.match(/^Runtime:\s*(.+)$/m);
-      const modelMatch = content.match(/^Model:\s*(.+)$/m);
-      const identityMatch = content.match(/^Identity:\s*(.+)$/m);
-      return {
-        slug: slugMatch?.[1]?.trim() ?? f.replace('.md', ''),
-        name: titleMatch?.[1]?.trim() ?? f.replace('.md', ''),
-        scope: scopeMatch?.[1]?.trim() ?? '',
-        file: f,
-        runtime: runtimeMatch?.[1]?.trim(),
-        model: modelMatch?.[1]?.trim(),
-        identity: identityMatch?.[1]?.trim(),
-      };
-    })
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const bySlug = new Map<string, AgentDef>();
+  if (existsSync(AGENTS_DIR)) {
+    for (const f of readdirSync(AGENTS_DIR).filter(name => name.endsWith('.md'))) {
+      const def = parseAgentDefFile(AGENTS_DIR, f, false);
+      bySlug.set(def.slug, def);
+    }
+  }
+  if (existsSync(CUSTOM_AGENTS_DIR)) {
+    for (const f of readdirSync(CUSTOM_AGENTS_DIR).filter(name => name.endsWith('.md'))) {
+      const def = parseAgentDefFile(CUSTOM_AGENTS_DIR, f, true);
+      if (!bySlug.has(def.slug)) bySlug.set(def.slug, def);
+    }
+  }
+  return [...bySlug.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /**
@@ -749,7 +766,7 @@ function setAgentIdentity(slug: string, identity: string | null): { ok: boolean;
   const def = discoverAgents().find(a => a.slug === slug);
   if (!def) return { ok: false, error: `Unknown agent: ${slug}` };
 
-  const filePath = join(AGENTS_DIR, def.file);
+  const filePath = def.filePath || join(AGENTS_DIR, def.file);
   if (!existsSync(filePath)) return { ok: false, error: 'Agent definition file not found' };
 
   let did: string | null = null;
@@ -2926,11 +2943,12 @@ const server = createServer(async (req, res) => {
     if (!validated.ok) { sendJson(res, { error: validated.error }, 400); return; }
     const safeContent = validated.content;
     const toAgent = body.to === '*' ? 'all' : String(body.to ?? 'all');
+    const roomId = typeof body.room_id === 'string' && body.room_id.trim() ? body.room_id.trim() : DEFAULT_ROOM_ID;
     if (DEFAULT_LOBBY_URL && req.headers.authorization) {
       const lobbyId = await resolveLobbyId(req);
       if (!lobbyId) { sendJson(res, { error: 'No active lobby' }, 404); return; }
       const data = await proxyToStaging(DEFAULT_LOBBY_URL, `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/messages`, 'POST',
-        JSON.stringify({ to_agent_id: toAgent, message_type: body.message_type ?? 'chat', content: safeContent }), reqHeaders(req));
+        JSON.stringify({ to_agent_id: toAgent, message_type: body.message_type ?? 'chat', room_id: roomId, content: safeContent }), reqHeaders(req));
       sendJson(res, data);
       return;
     }
@@ -2940,15 +2958,37 @@ const server = createServer(async (req, res) => {
       from: body.from ?? 'panel',
       to: body.to ?? '*',
       type: body.type ?? 'finding',
+      room_id: roomId,
       content: safeContent,
     };
 
     // Send to staging lobby via WebSocket bridge (REST POST requires auth)
     const sentToStaging = sendLobbyMessage(safeContent, toAgent, String(body.message_type ?? 'chat'));
 
+    // Store in local coordinator store for room-scoped retrieval
+    await localLobbyStore.appendMessage({
+      message_id: msg.id,
+      lobby_id: LOCAL_LOBBY_ID,
+      from_agent_id: String(msg.from),
+      to_agent_id: toAgent,
+      message_type: (body.message_type ?? 'chat') as any,
+      room_id: roomId,
+      content: safeContent,
+      created_at: msg.timestamp,
+    });
+
     // Always write to local bus.jsonl as mirror
     appendFileSync(BUS_FILE, JSON.stringify(msg) + '\n');
     broadcastWs('message', msg);
+    broadcastWs('lobby-message', {
+      message_id: msg.id,
+      from_agent_id: msg.from,
+      to_agent_id: toAgent,
+      message_type: msg.type,
+      room_id: roomId,
+      content: safeContent,
+      created_at: msg.timestamp,
+    });
     sendJson(res, { ok: true, message: msg, sentToStaging, redacted: validated.redacted });
     return;
   }

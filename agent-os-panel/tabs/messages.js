@@ -1,14 +1,15 @@
 /**
  * Messages Tab — Enhanced message bus viewer with filtering, threading, send
  */
-import { state, hostedSession, fetchJson, postJson, registerTab, onWsMessage, formatTime, escapeHtml, truncate, renderMarkdownSafe, agentName, refreshAgentNameMap, showAlert } from '../app.js';
+import { state, hostedSession, fetchJson, postJson, registerTab, onWsMessage, formatTime, escapeHtml, truncate, renderMarkdownSafe, agentName, refreshAgentNameMap, showAlert, showModal, closeModal } from '../app.js';
 
 let messages = [];
 let wsMessages = []; // lobby messages received via WebSocket (persist across refresh)
 let messageLobbyId = null;
 let refreshVersion = 0;
 let lastSource = '';
-let filters = { agent: '', type: '', limit: 50 };
+let rooms = [{ room_id: 'general', name: 'general' }];
+let filters = { agent: '', type: '', room: 'general', limit: 50 };
 
 // Chat-grade markdown (shared with UI Assist / Tasks) — replaces the old marked-or-escape path,
 // which rendered raw markdown when `marked` wasn't loaded (the smoother UI Assist rendering).
@@ -76,10 +77,16 @@ function renderMessages() {
 function renderFilterBar() {
   const agentOptions = ['', ...new Set(state.agents.map(a => a.slug))];
   const typeOptions = ['', 'finding', 'handoff', 'blocker', 'completion', 'request', 'decision', 'change', 'discovery', 'gate-check'];
+  const roomList = rooms.length ? rooms : [{ room_id: 'general', name: 'general' }];
 
   const el = document.getElementById('message-filters');
   if (!el) return;
   el.innerHTML = `
+    <label for="msg-room-select">Room:</label>
+    <select id="msg-room-select" aria-label="Room">
+      ${roomList.map(r => `<option value="${escapeHtml(r.room_id)}" ${r.room_id === filters.room ? 'selected' : ''}>#${escapeHtml(r.name || r.room_id)}</option>`).join('')}
+    </select>
+    <button class="btn btn-sm btn-secondary" id="msg-new-room" title="Create a scoped room">+ Room</button>
     <label>Agent:</label>
     <select id="msg-filter-agent">
       ${agentOptions.map(a => `<option value="${a}" ${a === filters.agent ? 'selected' : ''}>${a || 'All'}</option>`).join('')}
@@ -204,10 +211,18 @@ async function refresh() {
     messages = [];
   }
   if (lobbyMode === 'swarm') await refreshAgentNameMap();
+  try {
+    const roomsData = await fetchJson(lobbyMode === 'swarm' ? '/api/lobby/remote/rooms' : '/api/rooms');
+    if (Array.isArray(roomsData?.rooms) && roomsData.rooms.length) {
+      rooms = roomsData.rooms;
+      if (!rooms.some(r => r.room_id === filters.room)) filters.room = rooms[0].room_id;
+    }
+  } catch { /* keep cached rooms */ }
 
   const params = new URLSearchParams();
   if (filters.agent) params.set('agent', filters.agent);
   if (filters.type) params.set('type', filters.type);
+  if (filters.room) params.set('room_id', filters.room);
   params.set('limit', String(filters.limit));
 
   let data;
@@ -262,7 +277,42 @@ function init() {
   populateToDropdown();
 
   // Filter controls
+  document.getElementById('message-filters')?.addEventListener('change', (e) => {
+    if (e.target.id === 'msg-room-select') {
+      filters.room = e.target.value || 'general';
+      wsMessages = [];
+      refresh();
+    }
+  });
   document.getElementById('message-filters')?.addEventListener('click', (e) => {
+    if (e.target.id === 'msg-new-room') {
+      showModal(`
+        <h2>Create Room</h2>
+        <div class="form-group" style="margin:12px 0;">
+          <label style="display:block;font-size:11px;color:var(--text-muted);margin-bottom:4px;">Room Name</label>
+          <input type="text" id="msg-modal-room-name" placeholder="e.g. qa-triage" style="width:100%;padding:8px 12px;background:var(--bg-elevated);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;font-size:13px;" />
+        </div>
+        <div class="form-actions" style="margin:0;display:flex;gap:8px;justify-content:flex-end;">
+          <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button class="btn btn-primary" id="msg-modal-room-save">Create</button>
+        </div>
+      `, { keyboardDialog: true });
+      document.getElementById('msg-modal-room-save')?.addEventListener('click', async () => {
+        const name = document.getElementById('msg-modal-room-name')?.value?.trim();
+        if (!name) return;
+        const endpoint = lobbyMode === 'swarm' ? '/api/lobby/remote/rooms' : '/api/rooms';
+        const res = await postJson(endpoint, { name });
+        closeModal();
+        if (res?.room?.room_id) {
+          filters.room = res.room.room_id;
+          wsMessages = [];
+          await refresh();
+        } else if (res?.error) {
+          showAlert('Room Error', res.error);
+        }
+      });
+      return;
+    }
     if (e.target.id === 'msg-filter-apply') {
       filters.agent = document.getElementById('msg-filter-agent')?.value || '';
       filters.type = document.getElementById('msg-filter-type')?.value || '';
@@ -297,6 +347,7 @@ function init() {
       from: 'panel',
       to: toEl?.value || '*',
       type: typeEl?.value || 'finding',
+      room_id: filters.room || 'general',
       content,
     });
 
@@ -343,6 +394,8 @@ function init() {
       const selectedLobby = hostedSession()?.lobbyId || state.session.lobbyId || messageLobbyId;
       if ((msg.lobby_id && msg.lobby_id !== selectedLobby) ||
           (lobbyMode === 'swarm' && !window.AGENT_OS_HOSTED && !msg.lobby_id)) return;
+      const msgRoom = msg.room_id || 'general';
+      if (filters.room && msgRoom !== filters.room) return;
       const formatted = {
         message_id: msg.message_id || msg.id,
         timestamp: msg.created_at || msg.timestamp || new Date().toISOString(),
