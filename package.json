@@ -82,6 +82,7 @@
     "packages/lobby-server",
     "packages/lobby-client",
     "packages/identity-concordium",
+    "packages/identity-derived",
     "packages/ui-assist-core",
     "packages/loop",
     "packages/relay",

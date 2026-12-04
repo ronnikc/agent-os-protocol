@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+export {
+  CONCORDIUM_MAINNET_GENESIS_PREFIX,
+  CONCORDIUM_TESTNET_GENESIS_PREFIX,
+  TRUST_QUALITY_RANK,
+  assertNoPiiInVerdict,
+  meetsTrustQuality,
+  validateGenesisNetworkRef,
+  type OriginPresentationRequest,
+  type OriginVerificationVerdict,
+  type OriginWalletId,
+  type TrustQuality,
+  type ValidatedNetworkRef,
+  type VerdictStatus,
+  type VerificationEnvironment,
+  type WalletCapabilityProfile,
+  type WalletProofFormat,
+} from './contracts.js';
+
+export {
+  issueTestSdJwtVc,
+  jwkThumbprint,
+  verifySdJwtVc,
+  type CachedStatusListSnapshot,
+  type TrustedSdJwtIssuer,
+  type VerifiedSdJwtResult,
+  type VerifySdJwtOptions,
+} from './sd-jwt-verifier.js';
+
+export {
+  PresentationSessionManager,
+  createConcordiumIdpAdapter,
+  createEudiAgeAdapter,
+  createEudiPidAdapter,
+  createMdlWalletAdapter,
+  type OriginAdapterOutcome,
+  type OriginPresentationSubmission,
+  type OriginWalletAdapter,
+  type PresentationSessionManagerOptions,
+} from './origin-verifiers.js';

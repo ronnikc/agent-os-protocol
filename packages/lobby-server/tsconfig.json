@@ -11,6 +11,7 @@
     { "path": "../concordium-commerce" },
     { "path": "../providers" },
     { "path": "../identity-concordium" },
+    { "path": "../identity-derived" },
     { "path": "../knowledge-engine" },
     { "path": "../registry-identity" }
   ]

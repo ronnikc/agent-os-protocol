@@ -48,6 +48,7 @@ import {
   type IdentityTransport,
 } from '@agent-os/identity-concordium';
 import { InMemoryLobbyStore, LobbyCoordinator, type Connection } from '@agent-os/lobby-server';
+import { verifyOriginWalletsAndEudi } from './verify-identity-derived.js';
 
 // ── Tiny test runner (matches verify-lobby / verify-providers) ──
 let passed = 0;
@@ -348,6 +349,8 @@ async function main(): Promise<void> {
     const SECRET = /sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
     for (const b of blobs) assert.equal(SECRET.test(JSON.stringify(b)), false);
   });
+
+  await verifyOriginWalletsAndEudi(check);
 
   console.log(`\n${passed} passed, ${failures.length} failed`);
   if (failures.length > 0) {
