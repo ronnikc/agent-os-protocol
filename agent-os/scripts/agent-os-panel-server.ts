@@ -59,7 +59,7 @@ import {
   type LobbyRoom,
   type RuntimeId,
 } from '@agent-os/protocol-core';
-import { InMemoryLobbyStore, LobbyCoordinator, type Connection, type Outbound } from '@agent-os/lobby-server';
+import { InMemoryLobbyStore, LobbyCoordinator, buildTaskRunTrace, type Connection, type Outbound } from '@agent-os/lobby-server';
 import { LobbyClient } from '@agent-os/lobby-client';
 import { validateAgentCard, hashAgentCard, prepareRegistration } from '@agent-os/identity-concordium';
 import {
@@ -3274,6 +3274,44 @@ const server = createServer(async (req, res) => {
     } catch (e: any) {
       return sendJson(res, { error: e?.message ?? String(e) }, 500);
     }
+  }
+
+  const localTaskTraceRoute = matchRoute('/api/tasks/:id/trace', path);
+  if (localTaskTraceRoute && method === 'GET') {
+    if (!isLocalPanelRequest(req)) return sendJson(res, { error: 'Task traces require the same-origin local Panel.' }, 403);
+    if (!/^[A-Za-z0-9_-]+$/.test(localTaskTraceRoute.id)) return sendJson(res, { error: 'Invalid task ID.' }, 400);
+    const lobbyTask = await localLobbyStore.getTask(LOCAL_LOBBY_ID, localTaskTraceRoute.id);
+    const jsonlTask = !lobbyTask
+      ? (readJsonlFiltered(TASKS_FILE, { task_id: localTaskTraceRoute.id }, 1)[0] as any)
+      : undefined;
+    const task = lobbyTask || (jsonlTask ? {
+      task_id: localTaskTraceRoute.id,
+      lobby_id: LOCAL_LOBBY_ID,
+      org_id: 'local',
+      assigned_by: jsonlTask.assigned_by || 'operator',
+      assigned_to: jsonlTask.assigned_to || 'unassigned',
+      assigned_at: jsonlTask.assigned_at || jsonlTask.created_at || new Date().toISOString(),
+      title: jsonlTask.title || localTaskTraceRoute.id,
+      description: jsonlTask.description || '',
+      priority: jsonlTask.priority || 'normal',
+      category: jsonlTask.category || 'general',
+      status: jsonlTask.status || 'pending',
+      seq: 0,
+    } : undefined);
+    if (!task) return sendJson(res, { error: 'Local task not found.' }, 404);
+    const events = await localLobbyStore.listEvents(LOCAL_LOBBY_ID);
+    const session = multiplexedAgentHost.listSessions().find(s => s.slug === task.assigned_to);
+    const trace = buildTaskRunTrace({
+      task,
+      events,
+      localTelemetry: session ? {
+        runtime: session.runtime,
+        model: session.model,
+        tokensUsed: session.tokensUsed,
+        costUsd: session.costUsd,
+      } : undefined,
+    });
+    return sendJson(res, { trace });
   }
 
   const localTaskDiffRoute = matchRoute('/api/tasks/:id/diff', path);

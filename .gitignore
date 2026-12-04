@@ -45,6 +45,9 @@ packages/lobby-server/agent-cards.json
 lobby-store-db.json
 packages/lobby-server/lobby-store-db.json
 **/lobby-store-db.json
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
 
 # ── Trained agent packs (user-local by default; opt-in to commit) ──
 agent-os/training/inbox/

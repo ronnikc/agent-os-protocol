@@ -41,6 +41,7 @@ import { existsSync, statSync, readFileSync, writeFileSync, readdirSync } from '
 import { WebSocketServer, WebSocket } from 'ws';
 import { loadEnv, isRegistryResolved, DEFAULT_ROOM_ID, MAX_WS_PAYLOAD_BYTES, validateLobbyMessageContent, type AgentToLobbyMessage, type LobbyToAgentMessage, type LobbyAgent, type LobbySession, type LobbyMessage, type LobbyEventType, type LobbyTask, type LobbyRoom } from '@agent-os/protocol-core';
 import { InMemoryLobbyStore, type LobbyStore, type HostedAgentSpec, type LobbyWorkSession } from './store.js';
+import { createLobbyStore } from './sqlite-store.js';
 import { LobbyCoordinator, type Connection, type Outbound } from './coordinator.js';
 import { HttpIndexerTransport, IdentityVerifier, makeVerifyIdentityFn } from '@agent-os/identity-concordium';
 import { RegistryMcpClient, REGISTRY_TOOL_ALLOWLIST } from './registry-mcp.js';
@@ -75,6 +76,7 @@ import { configuredAgent37Workspaces } from './hosted/agent37-workspace.js';
 import { workspaceProviders, type WorkspaceAdapter, type WorkspaceAttempt, type WorkspaceFileTools, type WorkspaceProvider } from '@agent-os/protocol-core';
 import { BOSS_DELEGATION_GUIDE, BOSS_TRIAGE_GUIDE, BOSS_RECOMMEND_GUIDE, BOSS_DECIDABLE_CATEGORIES, parseBossDelegations, parseBossTriage, parseBossRecommendation, resolveRosterAgent } from './hosted/boss-delegation.js';
 import { computeDagSummary } from './hosted/task-dag.js';
+import { buildLobbyBudgetSummary, buildTaskRunTrace } from './hosted/run-trace.js';
 import { OBSERVATION_GUIDE, parseHandRaise } from './hosted/agent-observation.js';
 import { collectAgentOsSeed, buildManifest, AGENT_OS_MANIFEST_PATH } from './hosted/repo-initializer.js';
 import type { ProviderId } from '@agent-os/protocol-core';
@@ -427,7 +429,7 @@ export interface RunningLobbyServer {
 export async function startLobbyServer(options: LobbyServerOptions = {}): Promise<RunningLobbyServer> {
   // Fail-closed: refuse to boot if the dev wallet-signature bridge is enabled in production.
   assertDevBridgeNotInProduction();
-  const store = options.store ?? new InMemoryLobbyStore();
+  const store = options.store ?? createLobbyStore();
   const workspaceAdapters = options.workspaceAdapters ??
     [...configuredE2bWorkspace(), ...configuredAgent37Workspaces(), ...configuredDaytonaWorkspaces(),
       ...configuredModalWorkspaces(), ...configuredUpstashWorkspaces(),
@@ -4249,6 +4251,29 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
       const tasks = await store.listTasks(lobbyId);
       return json({ dag: computeDagSummary(tasks) });
+    }
+
+    const taskTraceMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/tasks\/([^/]+)\/trace$/);
+    if (taskTraceMatch && req.method === 'GET') {
+      const lobbyId = taskTraceMatch[1];
+      const taskId = taskTraceMatch[2];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const task = await store.getTask(lobbyId, taskId);
+      if (!task) return json({ error: 'task not found' }, 404);
+      const events = await store.listEvents(lobbyId);
+      const hostedState = store.readHostedState(lobbyId);
+      return json({
+        trace: buildTaskRunTrace({ task, events, hostedState }),
+        budget: buildLobbyBudgetSummary(hostedState),
+      });
+    }
+
+    const budgetSummaryMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/budget-summary$/);
+    if (budgetSummaryMatch && req.method === 'GET') {
+      const lobbyId = budgetSummaryMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const hostedState = store.readHostedState(lobbyId);
+      return json({ budget: buildLobbyBudgetSummary(hostedState) });
     }
 
     const taskListMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/tasks$/);
