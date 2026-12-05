@@ -36,7 +36,22 @@
   },
   "platform": {
     "name": "Platform Team",
-    "agents": ["lobby-architect", "runtime-adapter", "identity", "ui-assist-integration"],
-    "description": "Agent OS Protocol platform work — lobby, adapters, identity, UI Assist (4 agents)"
+    "agents": ["lobby-architect", "runtime-adapter", "identity", "commerce-payments", "mcp-architect", "ui-assist-integration"],
+    "description": "Agent OS Protocol core platform — lobby, adapters, identity, x402 commerce, MCP, UI Assist (6 agents)"
+  },
+  "privacy-cmp": {
+    "name": "Privacy & Consent Compliance",
+    "agents": ["privacy-engineer", "frontend", "wordpress-specialist", "security"],
+    "description": "AesirX CMP, ePD 5(3) Disclosure Manifests, W3C GPC/CCPA, and IEEE 7012 agent consent negotiation (4 agents)"
+  },
+  "commerce-identity": {
+    "name": "Concordium Identity & x402",
+    "agents": ["identity", "commerce-payments", "integration-reliability-engineer", "security"],
+    "description": "EUDI PID Derived Identity, CIS-8004 Agent Registry, x402 PLT payments, and escrow verification (4 agents)"
+  },
+  "hosted-apps-ops": {
+    "name": "Hosted Apps & Sandboxes",
+    "agents": ["lobby-architect", "infrastructure", "integration-reliability-engineer", "finops-steward"],
+    "description": "Apps Tab integrations (Vercel, CI, Slack/Discord/Telegram, Supabase, dreambase) and cloud sandbox recovery (4 agents)"
   }
 }

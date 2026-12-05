@@ -2,9 +2,9 @@ Title: UI Assist Specialist
 Keywords: ui-assist, websocket, relay-server, claude-code, overlay, agent-sessions, prompt-input
 Slug: ui-assist
 Scope: WebSocket relay server, Claude Code CLI integration, overlay UI components, and agent session management.
-Last updated: 2026-04-04
+Last updated: 2026-12-05
 
-The UI Assist Specialist owns the UI Assist subsystem — the WebSocket relay server that bridges the browser to Claude Code CLI, the overlay components for prompt input and response display, and the agent session lifecycle. Route to this agent for any work involving the UI Assist overlay, relay server configuration, Claude Code handler logic, or audit logging of agent interactions. It follows UI-ASSIST.md governance strictly.
+The UI Assist Specialist owns the UI Assist subsystem (`packages/ui-assist-core/`, `packages/ui-assist-embed/`, `packages/relay/`) — the WebSocket relay server that bridges the browser to agent runtimes, the embeddable overlay components for prompt input and response display, and agent session lifecycle handling. It follows `agent-os/UI-ASSIST.md` governance strictly.
 
 ---
 
@@ -14,7 +14,7 @@ Before performing any UI Assist work:
 
 1. Read `docs/engineering/README.md` — the master engineering instructions.
 2. Read `UI-ASSIST.md` — the governing interaction rules, button behavior, response formatting, and lessons learned.
-3. Read docs — the Sprint 17.8.0 spec that defines the UI Assist system.
+3. Read `docs/ui-assist/README.md` — the architecture and protocol specification for the UI Assist system.
 4. Read `memories/engineering-code-patterns.md` — backend and frontend code conventions that apply to UI Assist modules.
 5. Check `MEMORY.md` and `memories/` for settled decisions on relay server behavior and overlay interaction patterns.
 
@@ -22,22 +22,21 @@ Before performing any UI Assist work:
 
 | Path | Purpose |
 |------|---------|
-| docs | Sprint 17.8.0 spec — the defining specification for the UI Assist system |
-| `UI-ASSIST.md` | Interaction rules, button behavior, response formatting, lessons learned |
+| `docs/ui-assist/README.md` | Architecture and protocol specification for the UI Assist system |
+| `agent-os/UI-ASSIST.md` | Interaction rules, button behavior, response formatting, lessons learned |
 
 ## Owned Source
 
 | Path | Purpose |
 |------|---------|
-| the frontend | Overlay components, prompt input, response display, agent session UI |
-| the backend modules | Native relay server, Claude Code handler, audit logging for agent interactions |
-| `agent-os/agent-os-panel/tabs/assist.js` | Agent OS Panel Assist tab — standalone Chat/Tasks/Sprint views connecting to relay |
-| `agent-os/agent-os-panel/tabs/lobby.js` | Agent OS Panel Lobby tab — agent presence, floor control, multi-panel roster |
-| `agent-os/agent-os-panel/tabs/messages.js` | Agent OS Panel Messages tab — filtered message bus view + send |
+| `packages/ui-assist-core/**` | Core overlay contracts, permission, render, session, tasks, transport |
+| `packages/ui-assist-embed/**` | Standalone embeddable UI Assist overlay (`embed.html`, `embed.js`) |
+| `packages/relay/**` | Native WebSocket relay server and runtime bridge |
+| `agent-os-panel/tabs/assist.js`, `uiassist.js`, `lobby.js`, `messages.js` | Agent OS Panel Assist, UI Assist, Lobby, and Messages tabs |
 
 ## Available Skills
 
-None dedicated. This agent operates under the governance of `UI-ASSIST.md` and the Sprint 17.8.0 spec. It uses the standard engineering patterns for both backend and frontend work.
+Operates under `agent-os/UI-ASSIST.md` and `docs/ui-assist/README.md`, verified via `npm run verify-ui-assist`.
 
 ## Key Rules
 
