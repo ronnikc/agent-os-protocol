@@ -2,9 +2,9 @@
 
 # Phase 6 — Living Memory, Real Autonomous Loops & Self-Improving Swarms
 
-**Status** — **Planned (`v1.4.0` target)** · Executing Sprints `6.0.0`–`6.5.0` on top of `v1.3.0` (`main`).
+**Status** — **Delivered & Verified across Sprints `6.0.0`–`6.5.0`** (`#354`–`#360`, green dual-OS CI). Full verification ledger recorded in [release-evidence.md](release-evidence.md) ahead of `v1.4.0`.
 
-[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 5 status](../phase-5/README.md)
+[Architecture Spec](architecture-spec.md) · [Release Evidence](release-evidence.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 5 status](../phase-5/README.md)
 
 ---
 
