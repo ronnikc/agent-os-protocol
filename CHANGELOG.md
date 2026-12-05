@@ -9,6 +9,25 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [1.3.0] — 2026-12-05
+
+Major release shipping **Phase 5 — Cross-Platform Tauri v2 Desktop App, Tiered Local Sandbox Engine & Zero-Cost Multi-OS Installers (Windows, macOS, Linux)** alongside the expanded **68-Specialist Agent Roster & 79-Skill Bundled Catalog**.
+
+### Added
+
+#### 68-Specialist Agent Roster & 79-Skill Bundled Catalog (PRs #342–#344)
+- **7 New Bundled v1.1.0 Skills & 3 Revised Skills (#342):** Added `aesirx-cmp-setup`, `consent-negotiation-compliance`, `x402-concordium-commerce`, `derived-identity-and-delegation`, `hosted-app-integrations`, `hosted-sandbox-workspaces`, and `knowledge-base-ingestion`; revised `identity-verification`, `mcp-server-config`, and `database-migration-audit` (**79 bundled skills**, all scoring 100/100).
+- **2 New Platform Specialists & 10 Upgraded Agents (#343):** Added `commerce-payments` and `mcp-architect` (**68 specialist agents**, **11 Starter Presets**), upgraded 10 integration-aligned specialists, and removed legacy boilerplate across 7 core agents.
+- **Interactive 79-Skill Website Catalog & Docs Sync (#344):** Added filterable `#skills-catalog` section on `apps/website/` with automated parity verification in `verify-launch`.
+
+#### Phase 5 — Tauri v2 Desktop App, Tiered Local Sandbox & Zero-Cost Multi-OS Distribution (Sprints 5.0.0–5.5.0, PRs #345–#351)
+- **Decoupled Portable Runtime & Compiled Sidecar (`AO-5A`, #346):** Added `resolveRuntimePaths`, `WorkspaceRegistry`, and `DesktopSecurityGuard` (256-bit session token + strict Origin/CSRF protection) in `@agent-os/protocol-core`, `--desktop` / `--watch-parent` / dynamic-port flags in `agent-os-panel-server.ts`, and `scripts/build-desktop-sidecar.mjs` producing self-contained `dist/sidecar/` bundles with Concordium WASM (`npm run verify-desktop-runtime`, 8/8).
+- **Tiered Local Sandbox Engine (`@agent-os/local-sandbox`, `AO-5B`, #347):** Added non-Git `LocalSnapshotSandbox` (diff/apply/1-click undo + hardened `assertInsideRoot`), OS-native Tier 1 sandboxing (`buildSanitizedChildEnv`, macOS Seatbelt, Linux `bwrap`), credential-free `LocalEgressProxy` (401/403/SSRF/429 + host-only secret injection), strict rootless Tier 2 container args, and `/api/sandbox/*` Panel routes (`npm run verify-local-sandbox`, 9/9).
+- **Tauri v2 Native Shell, OS Keychain Vault & Wallet Handoff (`AO-5C`, #348):** Added `apps/desktop/` Rust Tauri v2 shell (system tray, `agent-os://` deep links, native folder picker, `keyring` v3 OS Keychain bridge), AES-256-GCM `DesktopSecretVault`, single-use `WalletHandoffManager` (rejecting private-key payloads and nonce replays), and dual-OS Rust CI (`verify-desktop-rust.yml`, `npm run verify-desktop-shell`, 3/3).
+- **Non-Developer Onboarding Wizard & Visual Diff/Undo UX (`AO-5D`, #349):** Added `agent-os-panel/tabs/desktop-ux.js` with a 3-step Day-1 onboarding wizard, Workspace Mode vs. Developer Mode toggle, visual Local Sandbox Diff & 1-Click Undo drawer, and drag-and-drop Knowledge import (`npm run verify-ui`, 17/17).
+- **Zero-Cost Multi-OS Packaging & Signed Updater Pipeline (`AO-5E`, #350):** Added `.github/workflows/release-desktop.yml` building Windows (`.msi`/`.exe`), macOS Apple Silicon & Intel (`.dmg`, ad-hoc signed with drop-in `APPLE_*` upgrade hooks), and Linux (`.AppImage`/`.deb`) with SLSA provenance, plus `scripts/generate-desktop-release-manifests.mjs` emitting `SHA256SUMS.txt`, Homebrew Cask (`--no-quarantine`), Winget YAML, Scoop JSON, and Ed25519-signed `latest.json` (`npm run verify-desktop-packaging`, 4/4).
+- **Security Red-Team Suite & OS-Aware Website Download Hub (`AO-5F`, #351):** Added `npm run verify-local-sandbox-security` (6 automated negative security tests), hardened `assertInsideRoot` against absolute/NUL paths, shipped the OS-detecting `#desktop-download` hub on `apps/website/` (`npm run verify-launch`, 58/58), and recorded release evidence in `docs/phase-5/release-evidence.md`.
+
 ## [1.2.0] — 2026-12-05
 
 Major release adding **Gemini CLI & Gemini API (BYOK)** runtime/provider support, **Git worktree isolation**, **Task DAG & structured Boss tools**, **SQLite WAL persistence**, **Run Trace & Cost Attribution**, **standalone `agent-os` CLI & Eval Harness**, **self-hosted Concordium x402 CCD/PLT facilitator & preflight doctor**, **Origin Wallets (EUDI SD-JWT VC, Concordium IdP, gated Google/Apple mDL) & Trust-Inherited Derived Passkey IDs**, **ePrivacy Art. 5(3) / GDPR / IEEE 7012-2025 ("MyTerms") / CCPA-GPC compliant agentic consent negotiation**, the **`@agent-os/aesirx-cmp-mcp` site installer MCP server**, and an **interactive Phase 4 browser sandbox**.

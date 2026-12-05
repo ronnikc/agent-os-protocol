@@ -25,15 +25,19 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            bundles: msi,nsis
             artifact_name: desktop-win-x64
           - os: macos-latest
             target: aarch64-apple-darwin
+            bundles: app,dmg
             artifact_name: desktop-mac-arm64
           - os: macos-latest
             target: x86_64-apple-darwin
+            bundles: app,dmg
             artifact_name: desktop-mac-x64
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            bundles: appimage,deb
             artifact_name: desktop-linux-x64
     runs-on: ${{ matrix.os }}
     steps:
@@ -75,17 +79,22 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           # Optional drop-in Windows signing secrets (free SignPath OSS or cert when provided)
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_UPDATER_PRIVATE_KEY }}
-        run: npx tauri build --target ${{ matrix.target }}
+          # Required for headless Linux AppImage bundling on Ubuntu 24.04 GitHub Actions runners
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
+        run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
 
       - name: Ad-hoc sign macOS .app when no Apple Developer ID secret is configured
-        if: matrix.os == 'macos-latest' && env.APPLE_CERTIFICATE == ''
+        if: matrix.os == 'macos-latest'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
         run: |
-          APP_BUNDLE=$(find apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name '*.app' | head -n 1)
-          if [ -n "$APP_BUNDLE" ]; then
-            codesign --force --deep --sign - "$APP_BUNDLE"
-            echo "Ad-hoc signed $APP_BUNDLE for Apple Silicon compatibility"
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            APP_BUNDLE=$(find apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name '*.app' | head -n 1)
+            if [ -n "$APP_BUNDLE" ]; then
+              codesign --force --deep --sign - "$APP_BUNDLE"
+              echo "Ad-hoc signed $APP_BUNDLE for Apple Silicon compatibility"
+            fi
           fi
 
       - name: Collect installer artifacts
@@ -141,3 +150,24 @@ jobs:
           path: |
             collected-artifacts/*
             release-manifests/**/*
+
+      - name: Publish GitHub Release with installers & manifests
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p release-upload
+          cp collected-artifacts/* release-upload/
+          cp release-manifests/SHA256SUMS.txt release-upload/
+          cp release-manifests/latest.json release-upload/
+          cp release-manifests/homebrew/Casks/agent-os.rb release-upload/
+          cp release-manifests/winget/RonniKC.AgentOSProtocol.yaml release-upload/
+          cp release-manifests/scoop/agent-os.json release-upload/
+          ls -la release-upload/
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release-upload/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release-upload/* \
+              --title "Agent OS Protocol $GITHUB_REF_NAME" \
+              --generate-notes
+          fi
