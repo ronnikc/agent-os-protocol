@@ -10,6 +10,7 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { MemoryStore, recallForTask } from '@agent-os/memory';
 
 const PLACEHOLDER = '<!-- diary will be appended by post-sprint-memory.sh -->';
 const SLUG_RE = /^[a-z][a-z0-9-]+$/;
@@ -100,4 +101,44 @@ export function renderDiaryContext(
     : '';
 
   return ownBlock + (ownBlock && routedBlock ? '\n' : '') + routedBlock;
+}
+
+export interface TaskAwareMemoryContextOptions {
+  repoRoot: string;
+  memoryDbPath?: string;
+  agent?: string;
+  taskQuery: string;
+  touchedFiles?: string[];
+  charBudget?: number;
+}
+
+/**
+ * Task-scoped hybrid recall renderer (Phase 6 Sprint 6.1.0).
+ * Uses `@agent-os/memory` SQLite hybrid recall + episodic failure warnings when a workspace
+ * memory DB exists and yields hits; otherwise falls back cleanly to `renderDiaryContext()`.
+ */
+export function renderTaskAwareMemoryContext(opts: TaskAwareMemoryContextOptions): string {
+  const budget = opts.charBudget ?? DEFAULT_CHAR_BUDGET;
+  const dbPath = opts.memoryDbPath ?? join(opts.repoRoot, '.agent-os', 'memory.sqlite');
+  if (existsSync(dbPath)) {
+    const store = new MemoryStore(dbPath);
+    try {
+      const routing = parseDiaryRouting(opts.repoRoot);
+      const target = opts.agent ? routing.get(opts.agent) : undefined;
+      const peerSlugs = Array.isArray(target) ? target : [];
+      const recall = recallForTask(store, {
+        agentSlug: opts.agent,
+        peerSlugs,
+        taskQuery: opts.taskQuery,
+        touchedFiles: opts.touchedFiles,
+        maxChars: budget,
+      });
+      if (recall.promptBlock.trim()) {
+        return recall.promptBlock;
+      }
+    } finally {
+      store.close();
+    }
+  }
+  return renderDiaryContext(opts.repoRoot, opts.agent, budget);
 }
