@@ -8,5 +8,7 @@ export * from './sse.js';
 export * from './openai-compatible.js';
 export * from './anthropic-compatible.js';
 export * from './gemini-compatible.js';
+export * from './local-offline.js';
+export * from './hybrid-tier-router.js';
 export * from './registry.js';
 export * from './env-config.js';
