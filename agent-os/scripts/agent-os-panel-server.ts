@@ -51,9 +51,11 @@ import {
   loadEnv,
   DEFAULT_ROOM_ID,
   DESKTOP_SESSION_COOKIE,
+  DesktopSecretVault,
   MAX_PANEL_BODY_BYTES,
   MAX_PANEL_UPLOAD_BYTES,
   MAX_WS_PAYLOAD_BYTES,
+  WalletHandoffManager,
   WorkspaceRegistry,
   detectWorkspaceKind,
   generateSessionToken,
@@ -65,6 +67,7 @@ import {
   type AgentToLobbyMessage,
   type LobbyRoom,
   type RuntimeId,
+  type WalletHandoffAction,
 } from '@agent-os/protocol-core';
 import { InMemoryLobbyStore, LobbyCoordinator, buildTaskRunTrace, type Connection, type Outbound } from '@agent-os/lobby-server';
 import { LobbyClient } from '@agent-os/lobby-client';
@@ -111,6 +114,8 @@ const workspaceRegistry = new WorkspaceRegistry(
 );
 let activeWorkspaceDir = workspaceRegistry.getActive()?.path ?? RUNTIME_PATHS.activeWorkspaceDir;
 const activeLocalSandboxes = new Map<string, LocalSnapshotSandbox>();
+const desktopSecretVault = new DesktopSecretVault(USER_DATA_DIR);
+const walletHandoffManager = new WalletHandoffManager();
 
 // Precedence for each setting: explicit CLI flag → `.env` / environment → built-in default.
 const portIdx = args.indexOf('--port');
@@ -1848,7 +1853,8 @@ const server = createServer(async (req, res) => {
   }
 
   // Desktop mode: enforce per-launch session token + strict Origin guard on all /api/* routes
-  if (DESKTOP_MODE && path.startsWith('/api/')) {
+  // Exception: /api/wallet-handoff/complete authenticates via its single-use 192-bit nonce from the System Browser
+  if (DESKTOP_MODE && path.startsWith('/api/') && path !== '/api/wallet-handoff/complete') {
     const authCheck = verifyDesktopSessionRequest({
       expectedToken: DESKTOP_SESSION_TOKEN,
       host: req.headers.host,
@@ -1863,6 +1869,125 @@ const server = createServer(async (req, res) => {
       sendJson(res, { error: authCheck.error }, authCheck.status ?? 401, req);
       return;
     }
+  }
+
+  // Desktop Encrypted Secret Vault API (returns masked hints only — never raw secrets)
+  if (path === '/api/desktop/secrets') {
+    if (method === 'GET') {
+      sendJson(res, { ok: true, secrets: desktopSecretVault.listMasked() }, 200, req);
+      return;
+    }
+    if (method === 'POST') {
+      if (!isAllowedLocalMutation(req)) {
+        sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+        return;
+      }
+      const body = await parseBody(req);
+      const provider = typeof body.provider === 'string' ? body.provider : '';
+      const secret = typeof body.secret === 'string' ? body.secret : '';
+      try {
+        const saved = desktopSecretVault.setSecret(provider, secret);
+        sendJson(res, { ok: true, secret: saved }, 200, req);
+      } catch (err) {
+        sendJson(res, { error: err instanceof Error ? err.message : 'Failed to store secret.' }, 400, req);
+      }
+      return;
+    }
+    if (method === 'DELETE') {
+      if (!isAllowedLocalMutation(req)) {
+        sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+        return;
+      }
+      const provider = url.searchParams.get('provider') || '';
+      const removed = desktopSecretVault.deleteSecret(provider);
+      sendJson(res, { ok: true, removed }, 200, req);
+      return;
+    }
+    sendJson(res, { error: 'Method not allowed.' }, 405, req);
+    return;
+  }
+
+  // System Browser Wallet & WebAuthn Derived Passkey Handoff (Phase 5 Sprint 5.2.0)
+  if (path === '/api/wallet-handoff/start' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const action = (body.action as WalletHandoffAction) || 'concordium_sign';
+    if (!['concordium_sign', 'cis8004_mint', 'derived_passkey_verify'].includes(action)) {
+      sendJson(res, { error: `Unsupported wallet handoff action: ${String(body.action)}` }, 400, req);
+      return;
+    }
+    try {
+      const session = walletHandoffManager.start(
+        action,
+        body.payload && typeof body.payload === 'object' ? (body.payload as Record<string, unknown>) : undefined,
+      );
+      sendJson(res, {
+        ok: true,
+        nonce: session.nonce,
+        action: session.action,
+        expiresAt: session.expiresAt,
+        browserUrl: `http://127.0.0.1:${boundPort}/wallet-handoff?nonce=${encodeURIComponent(session.nonce)}`,
+        deepLinkReturn: `agent-os://handoff-complete?nonce=${encodeURIComponent(session.nonce)}`,
+      }, 200, req);
+    } catch (err) {
+      sendJson(res, { error: err instanceof Error ? err.message : 'Failed to create handoff session.' }, 400, req);
+    }
+    return;
+  }
+
+  if (path === '/api/wallet-handoff/status' && method === 'GET') {
+    const nonce = url.searchParams.get('nonce') || '';
+    const session = walletHandoffManager.get(nonce);
+    if (!session) { sendJson(res, { error: 'Handoff session not found.' }, 404, req); return; }
+    sendJson(res, { ok: true, session }, 200, req);
+    return;
+  }
+
+  if (path === '/api/wallet-handoff/complete' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin wallet handoff rejected.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const nonce = typeof body.nonce === 'string' ? body.nonce.trim() : '';
+    const outcome = walletHandoffManager.complete(nonce, body as Record<string, unknown>);
+    if (!outcome.ok) {
+      sendJson(res, { error: outcome.error }, outcome.status, req);
+      return;
+    }
+    broadcastWs('wallet-handoff-complete', {
+      nonce: outcome.session.nonce,
+      action: outcome.session.action,
+      result: outcome.session.result,
+    });
+    sendJson(res, {
+      ok: true,
+      session: outcome.session,
+      deepLinkReturn: `agent-os://handoff-complete?nonce=${encodeURIComponent(outcome.session.nonce)}`,
+    }, 200, req);
+    return;
+  }
+
+  if (path === '/wallet-handoff' && method === 'GET') {
+    const nonce = url.searchParams.get('nonce') || '';
+    const session = walletHandoffManager.get(nonce);
+    const safeAction = session ? session.action : 'expired';
+    const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Agent OS — Browser Wallet Handoff</title>
+<style>body{font-family:system-ui,sans-serif;background:#0b1220;color:#e6eefc;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
+.card{max-width:520px;background:#111c32;border:1px solid #243656;border-radius:14px;padding:28px;box-shadow:0 12px 32px rgba(0,0,0,.4)}
+h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}code{color:#00e5d4}
+.btn{background:#00e5d4;color:#061220;border:none;border-radius:8px;padding:10px 16px;font-weight:700;cursor:pointer;margin-top:12px}</style></head>
+<body><div class="card"><h1>Agent OS — Browser Wallet &amp; Passkey Handoff</h1>
+<p>Action: <code>${safeAction}</code> · Keys remain strictly inside your browser wallet extension or OS authenticator — Agent OS never accesses private keys or seeds.</p>
+<p id="status">${session && session.status === 'pending' ? 'Ready to complete signing in your system browser.' : 'This handoff link is missing, expired, or already completed.'}</p>
+<a class="btn" href="agent-os://handoff-complete?nonce=${encodeURIComponent(nonce)}">Return to Agent OS Desktop</a>
+</div></body></html>`;
+    res.writeHead(session ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(html);
+    return;
   }
 
   // Desktop runtime health & multi-workspace switcher API

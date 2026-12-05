@@ -1,0 +1,52 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Agent OS Protocol",
+  "version": "1.2.0",
+  "identifier": "com.agentosprotocol.desktop",
+  "build": {
+    "frontendDist": "../src"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Agent OS Protocol",
+        "width": 1320,
+        "height": 860,
+        "minWidth": 960,
+        "minHeight": 640,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; img-src 'self' data: blob: http://127.0.0.1:*; style-src 'self' 'unsafe-inline' http://127.0.0.1:*; script-src 'self' 'unsafe-inline' http://127.0.0.1:*;"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["msi", "nsis", "dmg", "appimage", "deb"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ],
+    "resources": [
+      "../../../dist/sidecar/**/*",
+      "../../../agent-os-panel/**/*",
+      "../../../agent-os/sub-agents/agents/**/*",
+      "../../../agent-os/sub-agents/skills/**/*"
+    ],
+    "license": "Apache-2.0",
+    "shortDescription": "Local-first operating system for accountable AI agent teams",
+    "longDescription": "Orchestrate 68 specialist AI agents and 79 bundled skills locally with built-in sandboxes, OS Keychain security, Concordium & EUDI identity, x402 payments, and AesirX CMP compliance."
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["agent-os"]
+      }
+    }
+  }
+}
