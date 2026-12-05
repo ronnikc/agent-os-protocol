@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
-import { redactSensitiveText } from '@agent-os/protocol-core';
+import { redactSensitiveText, scanAndSanitizeUntrustedInput } from '@agent-os/protocol-core';
 import { chunkMarkdown } from './chunker.js';
 import { extractBufferToMarkdown } from './extractors.js';
 
@@ -159,7 +159,8 @@ export class KnowledgeRagStore {
     if (input.transformMarkdown) {
       md = input.transformMarkdown(md, normPath);
     }
-    md = redactSensitiveText(md).text;
+    const fw = scanAndSanitizeUntrustedInput(md, { source: normPath, mode: 'sanitize' });
+    md = redactSensitiveText(fw.sanitizedText).text;
 
     const chunks = chunkMarkdown(md, input.chunkSize ?? 900);
     const now = new Date().toISOString();
