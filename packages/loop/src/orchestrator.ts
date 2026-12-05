@@ -26,6 +26,7 @@
  */
 
 import type { LoopSpec, ExitCriterion } from '@agent-os/protocol-core';
+import type { LoopRunStore } from './loop-store.js';
 
 /** Irreversible actions that may require human approval. */
 export type CheckpointAction = 'commit' | 'merge' | 'deploy' | 'scope-change';
@@ -63,6 +64,8 @@ export type LoopEventType =
   | 'delegated'
   | 'verified'
   | 'regression_blocked'
+  | 'regression_rolled_back'
+  | 'strategy_adapted'
   | 'reflected'
   | 'checkpoint_requested'
   | 'checkpoint_approved'
@@ -119,6 +122,12 @@ export interface LoopSeams {
    * the orchestrator awaits it but swallows any error so reflection can never stall or fail a loop.
    */
   reflect?: (ctx: LoopContext, info: ReflectInfo) => Promise<void> | void;
+  /** Invoked right before each iteration's delegate step (e.g. capture speculative sandbox snapshot). */
+  onBeforeIteration?: (ctx: LoopContext) => Promise<void> | void;
+  /** Invoked immediately when `regression_blocked` fires (e.g. rollback sandbox to pre-iteration baseline). */
+  onRegressionRollback?: (ctx: LoopContext) => Promise<void> | void;
+  /** Invoked when `noProgress >= 1` and `< stallWindow` to adapt strategy (inject failure memory / escalate model). */
+  onStallAdapt?: (ctx: LoopContext, noProgress: number) => Promise<string | void> | string | void;
 }
 
 export interface ReflectInfo {
@@ -140,6 +149,12 @@ export interface RunOptions {
   unattendedAllowlist?: CheckpointAction[];
   /** Consecutive no-progress iterations that count as a stall. Default 3. */
   stallWindow?: number;
+  /** Optional SQLite WAL durable store for surviving restarts & async checkpoint resumes. */
+  store?: LoopRunStore;
+  /** Optional stable run ID when persisting or resuming a durable run. */
+  runId?: string;
+  /** Pre-approved checkpoint actions granted externally (e.g. while paused in `awaiting_checkpoint`). */
+  approvedActions?: CheckpointAction[];
 }
 
 export interface LoopResult {
@@ -194,32 +209,63 @@ export class LoopOrchestrator {
     const approve = this.seams.approveCheckpoint ?? (() => false); // fail-closed
     const stallWindow = options.stallWindow ?? 3;
     const allowlist = new Set(options.unattendedAllowlist ?? []);
+    const store = options.store;
+    const runId = options.runId || (store ? `loop_${now()}` : undefined);
+    const saved = store && runId ? store.getRun(runId) : null;
+    const preApproved = new Set<CheckpointAction>([
+      ...(saved?.approvedActions ?? []),
+      ...(options.approvedActions ?? []),
+    ]);
 
     // Unattended is OFF unless the spec asks AND the caller explicitly enabled it.
     const attended = !(spec.unattended === true && options.allowUnattended === true);
 
     const startMs = now();
-    const budgetUsed: BudgetUsed = { tokens: 0, costUSD: 0, wallClockMin: 0 };
+    const budgetUsed: BudgetUsed = saved
+      ? { ...saved.budgetUsed }
+      : { tokens: 0, costUSD: 0, wallClockMin: 0 };
     const events: LoopEvent[] = [];
     const record = (e: Omit<LoopEvent, 'at'>) => {
       const full: LoopEvent = { ...e, at: now() };
       events.push(full);
+      if (store && runId) store.appendEvent(runId, full);
       emit(full);
     };
 
     const total = spec.exitCriteria.length;
     const ctx = (): LoopContext => ({ spec, iteration, results, budgetUsed });
-    let iteration = 0;
-    let results: CriterionResult[] = [];
+    let iteration = saved?.iteration ?? 0;
+    let results: CriterionResult[] = saved?.results?.length ? [...saved.results] : [];
+    let noProgress = saved?.noProgress ?? 0;
 
-    record({ type: 'loop_started', iteration, total, message: spec.goal, data: { attended } });
+    const persist = (status: LoopStatus | 'running', pendingAction?: CheckpointAction) => {
+      if (!store || !runId) return;
+      store.saveRun({
+        runId,
+        spec,
+        status,
+        iteration,
+        noProgress,
+        attended,
+        results,
+        budgetUsed,
+        pendingAction,
+        approvedActions: [...preApproved],
+      });
+    };
 
-    // Initial assessment (iteration 0): a loop already satisfying its criteria converges immediately.
-    results = [...(await this.seams.evaluate(ctx()))];
-    record({ type: 'assessed', iteration, passing: countPassing(results), total });
+    if (saved) {
+      record({ type: 'loop_started', iteration, total, message: `resumed: ${spec.goal}`, data: { attended, resumed: true } });
+    } else {
+      record({ type: 'loop_started', iteration, total, message: spec.goal, data: { attended } });
+      // Initial assessment (iteration 0): a loop already satisfying its criteria converges immediately.
+      results = [...(await this.seams.evaluate(ctx()))];
+      record({ type: 'assessed', iteration, passing: countPassing(results), total });
+    }
+    persist('running');
 
     const refreshWallClock = () => {
-      budgetUsed.wallClockMin = (now() - startMs) / 60000;
+      budgetUsed.wallClockMin = (saved?.budgetUsed.wallClockMin ?? 0) + (now() - startMs) / 60000;
     };
     const overBudget = (): boolean => {
       refreshWallClock();
@@ -235,6 +281,7 @@ export class LoopOrchestrator {
     const finish = (status: LoopStatus, pendingAction?: CheckpointAction): LoopResult => {
       refreshWallClock();
       const passing = countPassing(results);
+      persist(status, pendingAction);
       record({ type: 'finished', iteration, passing, total, message: status });
       return { status, iterations: iteration, converged: status === 'converged', results, passing, total, budgetUsed, events, pendingAction, attended };
     };
@@ -250,8 +297,6 @@ export class LoopOrchestrator {
       return finish('converged');
     }
 
-    let noProgress = 0;
-
     while (iteration < spec.maxIterations) {
       if (isKilled()) return finishKilled();
       if (overBudget()) {
@@ -262,6 +307,9 @@ export class LoopOrchestrator {
 
       iteration += 1;
       record({ type: 'iteration_started', iteration, passing: countPassing(results), total });
+      if (this.seams.onBeforeIteration) {
+        await this.seams.onBeforeIteration(ctx());
+      }
 
       // ── Assess: the gap is the set of failing criteria ──
       const gap = results.filter((r) => !r.passed).map((r) => r.criterion);
@@ -273,12 +321,13 @@ export class LoopOrchestrator {
       record({ type: 'delegated', iteration, message: work.summary, data: { tokensUsed: work.tokensUsed ?? 0, costUSD: work.costUSD ?? 0 } });
       if (isKilled()) return finishKilled();
 
-      // ── Checkpoint gating: irreversible actions need approval (unless unattended + allowlisted) ──
+      // ── Checkpoint gating: irreversible actions need approval (unless unattended + allowlisted or pre-approved) ──
       const gated = (work.requestedActions ?? []).filter((a) => (spec.approvalCheckpoints ?? []).includes(a));
       for (const action of gated) {
-        const autoOk = !attended && allowlist.has(action);
+        const autoOk = (!attended && allowlist.has(action)) || preApproved.has(action);
         if (autoOk) {
-          record({ type: 'checkpoint_approved', iteration, message: action, data: { auto: true } });
+          record({ type: 'checkpoint_approved', iteration, message: action, data: { auto: !preApproved.has(action), preApproved: preApproved.has(action) } });
+          preApproved.delete(action); // single-use checkpoint approval
           continue;
         }
         record({ type: 'checkpoint_requested', iteration, message: action });
@@ -300,6 +349,10 @@ export class LoopOrchestrator {
       let progressed = false;
       if (hasRegression(results, verified)) {
         record({ type: 'regression_blocked', iteration, message: 'a previously-passing criterion would regress; result rejected' });
+        if (this.seams.onRegressionRollback) {
+          await this.seams.onRegressionRollback(ctx());
+          record({ type: 'regression_rolled_back', iteration, message: 'workspace rolled back to pre-iteration baseline snapshot' });
+        }
         noProgress += 1; // rejected work makes no accepted progress
       } else {
         const before = countPassing(results);
@@ -308,6 +361,18 @@ export class LoopOrchestrator {
         progressed = after > before;
         noProgress = progressed ? 0 : noProgress + 1;
       }
+
+      // ── Adaptive stall recovery (before exhausting stallWindow) ──
+      if (!progressed && noProgress > 0 && noProgress < stallWindow && this.seams.onStallAdapt) {
+        try {
+          const note = await this.seams.onStallAdapt(ctx(), noProgress);
+          record({ type: 'strategy_adapted', iteration, message: note || `adapted strategy after ${noProgress} non-progress iteration(s)`, data: { noProgress } });
+        } catch {
+          /* best effort */
+        }
+      }
+
+      persist('running');
 
       // ── Reflect: feed the iteration back into the self-learning system (memories, graph,
       //    skills review). Best-effort — a failure here never stalls or breaks the loop. ──

@@ -7,3 +7,5 @@ export * from './orchestrator.js';
 export * from './presets.js';
 export * from './lobby-driver.js';
 export * from './checkpoint-approvals.js';
+export * from './loop-store.js';
+export * from './live-sandbox-driver.js';

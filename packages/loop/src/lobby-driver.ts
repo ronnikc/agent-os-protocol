@@ -53,11 +53,15 @@ export interface LobbyLoopHost {
   dispatch(task: DispatchedTask): Promise<TaskSettlement>;
   /** Evaluate one exit criterion against the current work-item state (gate skill / tests / review). */
   evaluateCriterion(criterion: ExitCriterion): Promise<CriterionResult> | CriterionResult;
+  /** Optional write-scope paths per criterion so disjoint criteria can run in parallel waves. */
+  scopeFor?(criterion: ExitCriterion): string[];
 }
 
 export interface LobbyDriverOptions {
   /** Priority assigned to dispatched tasks. Default 'high'. */
   priority?: DispatchedTask['priority'];
+  /** Dispatch disjoint-scope criteria in parallel waves via Promise.all (default false for strict backwards compat; true when enabled). */
+  parallel?: boolean;
   /**
    * Self-learning runner invoked at the Reflect phase of each iteration — wire it to spawn
    * agent-os/scripts/self-learning-review.mjs so the Boss loop feeds its work back into memories,
@@ -105,6 +109,40 @@ export function taskForCriterion(
 }
 
 /**
+ * Partition criteria into waves such that no two criteria in the same wave share an overlapping
+ * write scope (empty scope = exclusive/serial wave for safety).
+ */
+export function partitionDisjointWaves(
+  criteria: ExitCriterion[],
+  scopeFor?: (criterion: ExitCriterion) => string[],
+): ExitCriterion[][] {
+  const waves: Array<{ items: ExitCriterion[]; scopes: Set<string>; exclusive: boolean }> = [];
+  for (const c of criteria) {
+    const rawScopes = (scopeFor?.(c) ?? []).map((s) => s.replace(/\\/g, '/').trim()).filter(Boolean);
+    const isExclusive = rawScopes.length === 0;
+    let placed = false;
+    if (!isExclusive) {
+      for (const wave of waves) {
+        if (wave.exclusive) continue;
+        const overlaps = rawScopes.some((s) =>
+          [...wave.scopes].some((w) => w === s || w.startsWith(s + '/') || s.startsWith(w + '/')),
+        );
+        if (!overlaps) {
+          wave.items.push(c);
+          for (const s of rawScopes) wave.scopes.add(s);
+          placed = true;
+          break;
+        }
+      }
+    }
+    if (!placed) {
+      waves.push({ items: [c], scopes: new Set(rawScopes), exclusive: isExclusive });
+    }
+  }
+  return waves.map((w) => w.items);
+}
+
+/**
  * Build the orchestrator's `evaluate` + `delegate` seams from a lobby host. Pass the result into a
  * `LoopOrchestrator` (spreading in `emit`/`now`/`approveCheckpoint`/`isKilled` as usual) and the
  * Boss loop runs over the swarm with all safety rails intact.
@@ -114,6 +152,7 @@ export function createLobbyLoopSeams(
   options: LobbyDriverOptions = {},
 ): Pick<LoopSeams, 'evaluate' | 'delegate' | 'reflect'> {
   const priority = options.priority ?? 'high';
+  const parallel = options.parallel === true;
 
   const reflect = options.selfLearn
     ? createSelfLearningReflect({ run: options.selfLearn, onlyOnProgress: !options.reflectEveryIteration })
@@ -137,12 +176,11 @@ export function createLobbyLoopSeams(
       let tokensUsed = 0;
       let costUSD = 0;
 
-      // One task per failing criterion, dispatched to the chosen specialist, awaited in turn.
-      for (const criterion of gap) {
+      const dispatchOne = async (criterion: ExitCriterion): Promise<void> => {
         const assignee = host.assigneeFor(criterion);
         if (!assignee) {
           parts.push(`${criterion.type}: no eligible agent`);
-          continue;
+          return;
         }
         const task = taskForCriterion(criterion, assignee, ctx.spec.goal, priority);
         const settlement = await host.dispatch(task);
@@ -150,6 +188,17 @@ export function createLobbyLoopSeams(
         costUSD += settlement.costUSD ?? 0;
         for (const a of settlement.requestedActions ?? []) requestedActions.add(a);
         parts.push(`${criterion.type}→${assignee}: ${settlement.status}`);
+      };
+
+      if (parallel) {
+        const waves = partitionDisjointWaves(gap, host.scopeFor?.bind(host));
+        for (const wave of waves) {
+          await Promise.all(wave.map((c) => dispatchOne(c)));
+        }
+      } else {
+        for (const criterion of gap) {
+          await dispatchOne(criterion);
+        }
       }
 
       return {
