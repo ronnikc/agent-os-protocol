@@ -1,0 +1,143 @@
+name: Release Desktop App (Win / Mac / Linux)
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build installers & manifests without publishing a GitHub Release'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-installers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact_name: desktop-win-x64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact_name: desktop-mac-arm64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            artifact_name: desktop-mac-x64
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact_name: desktop-linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Build compiled Node 22 sidecar bundle
+        run: |
+          npm ci
+          npm run build-desktop-sidecar
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux Tauri v2 dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev pkg-config
+
+      - name: Install Tauri CLI
+        working-directory: apps/desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Build Tauri v2 installers (${{ matrix.target }})
+        working-directory: apps/desktop
+        env:
+          # Optional drop-in macOS Developer ID & Notarization secrets (zero-cost ad-hoc used when unset)
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Optional drop-in Windows signing secrets (free SignPath OSS or cert when provided)
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_UPDATER_PRIVATE_KEY }}
+        run: npx tauri build --target ${{ matrix.target }}
+
+      - name: Ad-hoc sign macOS .app when no Apple Developer ID secret is configured
+        if: matrix.os == 'macos-latest' && env.APPLE_CERTIFICATE == ''
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+        run: |
+          APP_BUNDLE=$(find apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name '*.app' | head -n 1)
+          if [ -n "$APP_BUNDLE" ]; then
+            codesign --force --deep --sign - "$APP_BUNDLE"
+            echo "Ad-hoc signed $APP_BUNDLE for Apple Silicon compatibility"
+          fi
+
+      - name: Collect installer artifacts
+        shell: bash
+        run: |
+          mkdir -p release-artifacts
+          BUNDLE_DIR="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
+          find "$BUNDLE_DIR" -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) -exec cp {} release-artifacts/ \;
+          ls -la release-artifacts/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: release-artifacts/*
+
+  publish-manifests:
+    needs: build-installers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          path: collected-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS, Homebrew Cask, Winget, Scoop & signed latest.json
+        env:
+          AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM: ${{ secrets.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            VERSION=$(node -p "require('./package.json').version")
+          fi
+          node scripts/generate-desktop-release-manifests.mjs \
+            --version "$VERSION" \
+            --repo "${{ github.repository }}" \
+            --artifacts-dir collected-artifacts \
+            --out-dir release-manifests
+
+      - name: Generate SLSA build provenance attestation (free on public repos)
+        if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'collected-artifacts/*'
+
+      - name: Upload release bundle + package-manager manifests
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-release-complete
+          path: |
+            collected-artifacts/*
+            release-manifests/**/*
