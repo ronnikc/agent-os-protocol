@@ -1562,3 +1562,58 @@ body {
 [data-hosted-controls] input[type="number"] { width: 100%; }
 [data-hosted-controls] :is(h2, h3) { margin: 0; }
 [data-hosted-controls] [role="status"]:empty { display: none; }
+
+/* Phase 5 Sprint 5.3.0 — Workspace Mode, Onboarding Wizard & Sandbox Diff Drawer */
+body.workspace-mode .tab-bar .tab-advanced,
+body.workspace-mode #tab-more-toggle {
+  display: none !important;
+}
+
+.onboarding-stepper {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.step-pill {
+  font-size: 11px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  color: var(--text-muted);
+}
+
+.step-pill.active {
+  border-color: var(--color-cyan, #00e5d4);
+  color: var(--color-text);
+  background: rgba(0, 229, 212, 0.14);
+  font-weight: 600;
+}
+
+.step-pill.done {
+  border-color: var(--color-green, #34d399);
+  color: var(--color-green, #34d399);
+}
+
+.sandbox-status-card,
+.goal-team-card,
+.sandbox-row {
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: rgba(16, 27, 49, 0.35);
+}
+
+.sandbox-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.tab-content.drag-import-active {
+  outline: 2px dashed var(--color-cyan, #00e5d4);
+  outline-offset: -6px;
+}

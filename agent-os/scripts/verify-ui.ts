@@ -277,6 +277,21 @@ async function main(): Promise<void> {
     assert.ok(identityJs.includes('id="derived-passkey-card"') && identityJs.includes('id="btn-derive-passkey"') && identityJs.includes('/wallet-capabilities'), 'identity.js missing Derived Passkey ID & Origin Wallets card');
   });
 
+  await check('panel exposes Phase 5 Workspace Mode toggle, 3-step onboarding wizard, and Sandbox Diff / Undo drawer', () => {
+    const html = read('agent-os-panel/index.html');
+    const css = read('agent-os-panel/styles.css');
+    assert.ok(existsSync(R('agent-os-panel/tabs/desktop-ux.js')), 'desktop-ux.js missing');
+    const uxJs = read('agent-os-panel/tabs/desktop-ux.js');
+    for (const id of ['btn-ux-mode-toggle', 'btn-open-onboarding', 'btn-open-sandbox-diff', 'header-workspace-pill']) {
+      assert.ok(html.includes(`id="${id}"`), `index.html missing ${id}`);
+    }
+    assert.ok(html.includes("./tabs/desktop-ux.js"), 'index.html missing desktop-ux.js import');
+    assert.ok(css.includes('body.workspace-mode') && css.includes('.onboarding-stepper'), 'styles.css missing Workspace Mode or onboarding styles');
+    for (const token of ['openOnboardingWizard', 'openSandboxDiffDrawer', 'keychain_set_secret', '/api/desktop/secrets', '/api/sandbox/capabilities', '/api/sandbox/undo', 'buildMcpClientConfigPreview']) {
+      assert.ok(uxJs.includes(token), `desktop-ux.js missing ${token}`);
+    }
+  });
+
   console.log(`\n${passed} passed, ${failures.length} failed`);
   if (failures.length > 0) {
     console.error(`FAILED: ${failures.join(', ')}`);
