@@ -212,6 +212,17 @@ async function main(): Promise<void> {
     }
   });
 
+  await check('website desktop download hub covers Windows, macOS, Linux, and Swarm Lobby fallback', () => {
+    const website = read('apps/website/index.html');
+    assert.ok(website.includes('id="desktop-download"'), 'missing #desktop-download section');
+    for (const os of ['windows', 'macos', 'linux']) {
+      assert.ok(website.includes(`data-os="${os}"`), `missing desktop download card for ${os}`);
+    }
+    assert.ok(website.includes('winget install RonniKC.AgentOSProtocol'), 'missing winget command');
+    assert.ok(website.includes('--no-quarantine'), 'missing Homebrew cask command');
+    assert.ok(website.includes('lobby.agent-os-protocol.com'), 'missing browser fallback link');
+  });
+
   // ── H. License ──
   await check('LICENSE is the Apache-2.0 text', () => {
     const lic = read('LICENSE');

@@ -173,6 +173,67 @@
       </section>
     </section>
 
+    <!-- Desktop App Download Hub (Phase 5) -->
+    <section id="desktop-download" aria-labelledby="desktop-download-title" class="glass-panel desktop-download-section">
+      <div class="desktop-download-header">
+        <div>
+          <span class="badge-cohort engineering" style="margin-bottom:8px;display:inline-block;">Phase 5 · Tauri v2 + Built-In Local Sandbox</span>
+          <h2 id="desktop-download-title" class="section-title" style="text-align:left;margin-bottom:8px;">Install Agent OS Desktop (Win / Mac / Linux)</h2>
+          <p class="section-subtitle" style="text-align:left;margin:0;max-width:740px;">No terminal, Node.js, or Git required. Runs locally with a <strong>Tiered Local Sandbox</strong> (non-Git snapshot diff + 1-click Undo, OS confinement, credential-free egress proxy, optional strict Docker/Podman containers) and native <strong>OS Keychain</strong> storage.</p>
+        </div>
+        <a href="https://lobby.agent-os-protocol.com/" class="btn-lobby" target="_blank" rel="noopener noreferrer" style="white-space:nowrap;">Or Launch Instantly in Browser →</a>
+      </div>
+
+      <p id="desktop-os-detected" class="desktop-os-banner" aria-live="polite">Choose your operating system below — all installers are Apache-2.0 open source and built transparently on GitHub Actions.</p>
+
+      <div class="desktop-download-grid">
+        <article class="desktop-os-card" data-os="windows">
+          <div class="desktop-os-card-head">
+            <h3>Windows (x64)</h3>
+            <span class="badge-cohort engineering">MSI / EXE</span>
+          </div>
+          <p>Native Tauri v2 installer with Windows Credential Manager keychain, tray icon, and local sandbox snapshot diffing.</p>
+          <div class="desktop-os-actions">
+            <a href="https://github.com/ronnikc/agent-os-protocol/releases/latest" class="btn-primary-download" target="_blank" rel="noopener noreferrer">Download Windows Installer</a>
+          </div>
+          <code class="desktop-install-cmd">winget install RonniKC.AgentOSProtocol</code>
+          <p class="desktop-os-note">Unsigned OSS builds may show Windows SmartScreen — click <strong>More info → Run anyway</strong>, or install via <code>winget</code>.</p>
+        </article>
+
+        <article class="desktop-os-card" data-os="macos">
+          <div class="desktop-os-card-head">
+            <h3>macOS (Apple Silicon &amp; Intel)</h3>
+            <span class="badge-cohort cms">DMG / Homebrew</span>
+          </div>
+          <p>Ad-hoc signed universal-ready builds with macOS Keychain, Seatbelt (`sandbox-exec`) confinement, and System Browser wallet handoff.</p>
+          <div class="desktop-os-actions">
+            <a href="https://github.com/ronnikc/agent-os-protocol/releases/latest" class="btn-primary-download" target="_blank" rel="noopener noreferrer">Download macOS DMG</a>
+          </div>
+          <code class="desktop-install-cmd">brew tap ronnikc/agent-os &amp;&amp; brew install --cask agent-os --no-quarantine</code>
+          <p class="desktop-os-note">On macOS 15 Sequoia+ browser downloads, approve once in <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>, or use the Homebrew command above.</p>
+        </article>
+
+        <article class="desktop-os-card" data-os="linux">
+          <div class="desktop-os-card-head">
+            <h3>Linux (x64)</h3>
+            <span class="badge-cohort auditing">AppImage / DEB</span>
+          </div>
+          <p>Zero OS gatekeeper prompts. Includes Secret Service keychain support and native <code>bubblewrap</code> namespace sandboxing.</p>
+          <div class="desktop-os-actions">
+            <a href="https://github.com/ronnikc/agent-os-protocol/releases/latest" class="btn-primary-download" target="_blank" rel="noopener noreferrer">Download Linux AppImage / DEB</a>
+          </div>
+          <code class="desktop-install-cmd">chmod +x AgentOS_*_amd64.AppImage &amp;&amp; ./AgentOS_*_amd64.AppImage</code>
+          <p class="desktop-os-note">Verify any download against <code>SHA256SUMS.txt</code> and SLSA provenance attestations on GitHub Releases.</p>
+        </article>
+      </div>
+
+      <p class="desktop-download-foot">
+        <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/docs/phase-5/desktop-and-sandbox-spec.md">Desktop &amp; Local Sandbox Spec</a> ·
+        <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/docs/phase-5/distribution-and-signing.md">Zero-Cost Distribution &amp; Signing Notes</a> ·
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/latest">GitHub Releases &amp; SHA256SUMS.txt</a>
+      </p>
+    </section>
+
     <!-- The Problem Section (Slide 02) -->
     <section id="problem" aria-labelledby="problem-title">
       <h2 id="problem-title" class="section-title">The AI Swarm Chaos</h2>

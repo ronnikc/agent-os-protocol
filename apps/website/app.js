@@ -300,4 +300,21 @@ document.addEventListener('DOMContentLoaded', () => {
   if (skillSearchInput) {
     skillSearchInput.addEventListener('input', applySkillFilters);
   }
+
+  // OS Auto-Detection for Phase 5 Desktop Download Hub
+  const osBanner = document.getElementById('desktop-os-detected');
+  const osCards = document.querySelectorAll('.desktop-os-card');
+  if (osCards.length) {
+    const ua = (navigator.userAgent || '').toLowerCase();
+    const detected = ua.includes('mac') ? 'macos' : ua.includes('win') ? 'windows' : ua.includes('linux') ? 'linux' : null;
+    if (detected) {
+      osCards.forEach(card => {
+        card.classList.toggle('recommended', card.getAttribute('data-os') === detected);
+      });
+      if (osBanner) {
+        const label = detected === 'macos' ? 'macOS' : detected === 'windows' ? 'Windows' : 'Linux';
+        osBanner.textContent = `Detected ${label} — highlighted your recommended installer below (all builds are Apache-2.0 with SHA256SUMS.txt).`;
+      }
+    }
+  }
 });

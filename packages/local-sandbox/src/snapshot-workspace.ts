@@ -104,14 +104,22 @@ function toPosixRel(root: string, fullPath: string): string {
   return relative(root, fullPath).split(sep).join('/');
 }
 
-/** Ensure `candidate` resolves strictly inside `rootDir` (blocks `..` & symlink escapes). */
+/** Ensure `candidate` resolves strictly inside `rootDir` (blocks absolute paths, NUL bytes, `..`, and escapes). */
 export function assertInsideRoot(rootDir: string, relPath: string): string {
-  const cleanRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
-  if (!cleanRel || cleanRel.split('/').includes('..')) {
+  const normalized = relPath.replace(/\\/g, '/');
+  if (
+    !normalized ||
+    normalized.startsWith('/') ||
+    /^[a-zA-Z]:/.test(normalized) ||
+    normalized.includes('\0')
+  ) {
+    throw new Error(`Absolute or invalid path rejected: ${relPath}`);
+  }
+  if (normalized.split('/').includes('..')) {
     throw new Error(`Path traversal rejected: ${relPath}`);
   }
   const absRoot = resolve(rootDir);
-  const absTarget = resolve(absRoot, cleanRel);
+  const absTarget = resolve(absRoot, normalized);
   const rel = relative(absRoot, absTarget);
   if (!rel || rel.startsWith('..') || rel.includes(`..${sep}`)) {
     throw new Error(`Resolved path escapes root: ${relPath}`);
