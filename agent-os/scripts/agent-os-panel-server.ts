@@ -63,12 +63,14 @@ import {
   MAX_PANEL_UPLOAD_BYTES,
   MAX_WS_PAYLOAD_BYTES,
   WalletHandoffManager,
+  WorkspaceFinOpsGuard,
   WorkspaceRegistry,
   detectWorkspaceKind,
   generateSessionToken,
   isAllowedLoopbackOrigin,
   redactSensitiveText,
   resolveRuntimePaths,
+  scanAndSanitizeUntrustedInput,
   validateLobbyMessageContent,
   verifyDesktopSessionRequest,
   type AgentToLobbyMessage,
@@ -138,6 +140,14 @@ const workspaceRegistry = new WorkspaceRegistry(
   RUNTIME_PATHS.activeWorkspaceDir,
 );
 let activeWorkspaceDir = workspaceRegistry.getActive()?.path ?? RUNTIME_PATHS.activeWorkspaceDir;
+
+const workspaceFinOpsGuard = new WorkspaceFinOpsGuard({
+  workspaceId: 'active-workspace',
+  dailyBudgetUsd: Number(process.env.AGENT_OS_DAILY_BUDGET_USD || 10),
+  monthlyBudgetUsd: Number(process.env.AGENT_OS_MONTHLY_BUDGET_USD || 150),
+  maxSingleCallUsd: Number(process.env.AGENT_OS_MAX_SINGLE_CALL_USD || 2),
+  requireLocalForSensitive: process.env.AGENT_OS_SENSITIVE_LOCAL_ONLY === '1',
+});
 
 let livingMemoryStore: MemoryStore | null = null;
 function getLivingMemoryStore(): MemoryStore {
@@ -2701,6 +2711,53 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
       sendJson(res, { error: err instanceof Error ? err.message : 'Failed to ingest document.' }, 400, req);
     }
     return;
+  }
+
+  // Inbound Prompt-Injection Firewall & Workspace FinOps Policy API (Phase 7 Sprint 7.2.0)
+  if (path === '/api/security/firewall-scan' && method === 'POST') {
+    const body = await parseBody(req);
+    const text = typeof body.text === 'string' ? body.text : '';
+    const mode = body.mode === 'block' ? 'block' : 'sanitize';
+    const result = scanAndSanitizeUntrustedInput(text, {
+      source: typeof body.source === 'string' ? body.source : 'panel-scan',
+      mode,
+    });
+    sendJson(res, { ok: true, ...result }, result.blocked ? 403 : 200, req);
+    return;
+  }
+
+  if (path === '/api/finops/policy') {
+    if (method === 'GET') {
+      sendJson(res, { ok: true, summary: workspaceFinOpsGuard.getSummary() }, 200, req);
+      return;
+    }
+    if (method === 'POST') {
+      if (!isAllowedLocalMutation(req)) {
+        sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+        return;
+      }
+      const body = await parseBody(req);
+      if (body.action === 'evaluate') {
+        const decision = workspaceFinOpsGuard.evaluateCall({
+          estimatedCostUsd: Number(body.estimatedCostUsd || 0),
+          toolName: typeof body.toolName === 'string' ? body.toolName : undefined,
+          privacySensitive: Boolean(body.privacySensitive),
+          isLocal: Boolean(body.isLocal),
+          localAvailable: Boolean(body.localAvailable),
+        });
+        sendJson(res, { ok: true, decision, summary: workspaceFinOpsGuard.getSummary() }, 200, req);
+        return;
+      }
+      const updated = workspaceFinOpsGuard.updatePolicy({
+        ...(typeof body.dailyBudgetUsd === 'number' ? { dailyBudgetUsd: body.dailyBudgetUsd } : {}),
+        ...(typeof body.monthlyBudgetUsd === 'number' ? { monthlyBudgetUsd: body.monthlyBudgetUsd } : {}),
+        ...(typeof body.maxSingleCallUsd === 'number' ? { maxSingleCallUsd: body.maxSingleCallUsd } : {}),
+        ...(typeof body.requireLocalForSensitive === 'boolean' ? { requireLocalForSensitive: body.requireLocalForSensitive } : {}),
+        ...(Array.isArray(body.deniedTools) ? { deniedTools: body.deniedTools.map(String) } : {}),
+      });
+      sendJson(res, { ok: true, policy: updated, summary: workspaceFinOpsGuard.getSummary() }, 200, req);
+      return;
+    }
   }
 
   if (path === '/api/workspaces') {
