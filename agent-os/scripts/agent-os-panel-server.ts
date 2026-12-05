@@ -80,6 +80,12 @@ import {
   LocalSnapshotSandbox,
   detectLocalSandboxCapabilities,
 } from '@agent-os/local-sandbox';
+import {
+  MemoryStore,
+  buildDependencyGraph,
+  recallForTask,
+  type MemoryKind,
+} from '@agent-os/memory';
 
 // ── Config & Three-Directory Runtime Isolation (Phase 5 Sprint 5.0.0) ──
 const args = process.argv.slice(2);
@@ -113,6 +119,24 @@ const workspaceRegistry = new WorkspaceRegistry(
   RUNTIME_PATHS.activeWorkspaceDir,
 );
 let activeWorkspaceDir = workspaceRegistry.getActive()?.path ?? RUNTIME_PATHS.activeWorkspaceDir;
+
+let livingMemoryStore: MemoryStore | null = null;
+function getLivingMemoryStore(): MemoryStore {
+  if (!livingMemoryStore) {
+    const dbPath = DESKTOP_MODE
+      ? join(USER_DATA_DIR, 'memory.sqlite')
+      : join(REPO_ROOT, '.agent-os', 'memory.sqlite');
+    livingMemoryStore = new MemoryStore(dbPath);
+    const factsJsonl = join(REPO_ROOT, 'agent-os', 'facts.jsonl');
+    if (livingMemoryStore.getStats().facts === 0 && existsSync(factsJsonl)) {
+      try { livingMemoryStore.importFactsJsonl(factsJsonl); } catch { /* best effort */ }
+    }
+    process.once('exit', () => {
+      try { livingMemoryStore?.close(); } catch { /* ignore */ }
+    });
+  }
+  return livingMemoryStore;
+}
 const activeLocalSandboxes = new Map<string, LocalSnapshotSandbox>();
 const desktopSecretVault = new DesktopSecretVault(USER_DATA_DIR);
 const walletHandoffManager = new WalletHandoffManager();
@@ -2136,6 +2160,145 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
     const resDestroy = sbx.destroy();
     activeLocalSandboxes.delete(sbxDelMatch.id);
     sendJson(res, { ok: true, ...resDestroy }, 200, req);
+    return;
+  }
+
+  // Living Memory & Knowledge Graph API (Phase 6 Sprints 6.0.0–6.1.0)
+  if (path === '/api/memory/v3/stats' && method === 'GET') {
+    const memStore = getLivingMemoryStore();
+    sendJson(res, { ok: true, stats: memStore.getStats() }, 200, req);
+    return;
+  }
+
+  if (path === '/api/memory/v3/search' && method === 'GET') {
+    const memStore = getLivingMemoryStore();
+    const q = url.searchParams.get('q') ?? '';
+    const agent = url.searchParams.get('agent') ?? undefined;
+    const filesRaw = url.searchParams.get('files') ?? '';
+    const touchedFiles = filesRaw ? filesRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
+    const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit') || 20), 100));
+    const recall = recallForTask(memStore, {
+      agentSlug: agent,
+      taskQuery: q,
+      touchedFiles,
+      maxMemories: limit,
+    });
+    sendJson(res, { ok: true, ...recall }, 200, req);
+    return;
+  }
+
+  if (path === '/api/memory/v3/entries' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    const content = typeof body.content === 'string' ? body.content.trim() : '';
+    if (!title || !content) {
+      sendJson(res, { error: 'title and content are required.' }, 400, req);
+      return;
+    }
+    const memStore = getLivingMemoryStore();
+    const entry = memStore.addMemory({
+      kind: (typeof body.kind === 'string' ? body.kind : 'note') as MemoryKind,
+      agentSlug: typeof body.agentSlug === 'string' ? body.agentSlug : '',
+      scopePath: typeof body.scopePath === 'string' ? body.scopePath : '',
+      title,
+      content,
+      pinned: Boolean(body.pinned),
+      sourceRef: typeof body.sourceRef === 'string' ? body.sourceRef : 'panel-ui',
+    });
+    sendJson(res, { ok: true, entry }, 200, req);
+    return;
+  }
+
+  if (path === '/api/memory/v3/pin' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    if (!id) { sendJson(res, { error: 'Missing id.' }, 400, req); return; }
+    const entry = getLivingMemoryStore().pinMemory(id, body.pinned !== false);
+    if (!entry) { sendJson(res, { error: 'Memory not found.' }, 404, req); return; }
+    sendJson(res, { ok: true, entry }, 200, req);
+    return;
+  }
+
+  if (path === '/api/memory/v3/forget' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    if (!id) { sendJson(res, { error: 'Missing id.' }, 400, req); return; }
+    const entry = getLivingMemoryStore().forgetMemory(id, body.forgotten !== false);
+    if (!entry) { sendJson(res, { error: 'Memory not found.' }, 404, req); return; }
+    sendJson(res, { ok: true, entry }, 200, req);
+    return;
+  }
+
+  if (path === '/api/memory/v3/contradictions' && method === 'GET') {
+    sendJson(res, { ok: true, contradictions: getLivingMemoryStore().listContradictions() }, 200, req);
+    return;
+  }
+
+  if (path === '/api/memory/v3/contradictions/resolve' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const keepId = typeof body.keepId === 'string' ? body.keepId.trim() : '';
+    const supersedeId = typeof body.supersedeId === 'string' ? body.supersedeId.trim() : '';
+    if (!keepId || !supersedeId) { sendJson(res, { error: 'keepId and supersedeId are required.' }, 400, req); return; }
+    const resolved = getLivingMemoryStore().resolveContradiction(keepId, supersedeId);
+    sendJson(res, { ok: resolved }, resolved ? 200 : 404, req);
+    return;
+  }
+
+  if (path === '/api/memory/v3/episodes') {
+    if (method === 'GET') {
+      const agentSlug = url.searchParams.get('agent') ?? undefined;
+      const q = url.searchParams.get('q') ?? undefined;
+      sendJson(res, { ok: true, episodes: getLivingMemoryStore().findFailureEpisodes({ agentSlug, query: q, limit: 30 }) }, 200, req);
+      return;
+    }
+    if (method === 'POST') {
+      if (!isAllowedLocalMutation(req)) {
+        sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+        return;
+      }
+      const body = await parseBody(req);
+      const errorSignature = typeof body.errorSignature === 'string' ? body.errorSignature.trim() : '';
+      if (!errorSignature) { sendJson(res, { error: 'errorSignature is required.' }, 400, req); return; }
+      const episode = getLivingMemoryStore().recordFailureEpisode({
+        agentSlug: typeof body.agentSlug === 'string' ? body.agentSlug : 'backend',
+        taskId: typeof body.taskId === 'string' ? body.taskId : '',
+        scopePaths: Array.isArray(body.scopePaths) ? body.scopePaths.map(String) : [],
+        errorSignature,
+        rootCause: typeof body.rootCause === 'string' ? body.rootCause : '',
+        fixSummary: typeof body.fixSummary === 'string' ? body.fixSummary : '',
+        outcome: body.outcome === 'resolved' || body.outcome === 'human_undo' ? body.outcome : 'unresolved',
+      });
+      sendJson(res, { ok: true, episode }, 200, req);
+      return;
+    }
+  }
+
+  if (path === '/api/memory/v3/graph' && method === 'GET') {
+    const memStore = getLivingMemoryStore();
+    if (memStore.getStats().graphEdges === 0) {
+      const snap = buildDependencyGraph(activeWorkspaceDir);
+      memStore.replaceGraphEdges(snap.edges);
+    }
+    const file = (url.searchParams.get('file') ?? '').trim();
+    const hops = Math.max(1, Math.min(Number(url.searchParams.get('hops') || 2), 3));
+    const blastRadius = file ? memStore.computeBlastRadius([file], hops) : { seedFiles: [], impacted: [], allFiles: [] };
+    sendJson(res, { ok: true, edgeCount: memStore.getStats().graphEdges, blastRadius }, 200, req);
     return;
   }
 

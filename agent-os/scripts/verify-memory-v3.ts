@@ -14,7 +14,8 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildDependencyGraph, computeBlastRadius, MemoryStore } from '@agent-os/memory';
+import { buildDependencyGraph, computeBlastRadius, MemoryStore, recallForTask } from '@agent-os/memory';
+import { renderTaskAwareMemoryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 
 let passed = 0;
 const failures: string[] = [];
@@ -199,6 +200,69 @@ async function main() {
 
       const stats = store!.getStats();
       assert.ok(stats.memories >= 2 && stats.facts >= 2 && stats.episodes >= 1 && stats.graphEdges >= 3);
+    });
+
+    await check('Task-scoped hybrid recall outranks unrelated entries, surfaces failure warnings, and obeys maxChars', () => {
+      store!.addMemory({
+        agentSlug: 'backend',
+        scopePath: 'src/api/calc.ts',
+        title: 'Calc API input validation',
+        content: 'Always validate numeric bounds in calc API before forwarding to math core.',
+        confidence: 0.95,
+      });
+      store!.addMemory({
+        agentSlug: 'seo',
+        scopePath: 'docs/marketing/landing.md',
+        title: 'Hero headline spacing',
+        content: 'Keep landing page H1 under 60 characters for SEO readability.',
+        confidence: 0.9,
+      });
+      store!.recordFailureEpisode({
+        agentSlug: 'backend',
+        scopePaths: ['src/core/math.ts'],
+        errorSignature: 'Division by zero in math core add/div helper',
+        fixSummary: 'Guard denominator === 0 before dividing',
+        outcome: 'resolved',
+      });
+
+      const recall = recallForTask(store!, {
+        agentSlug: 'backend',
+        taskQuery: 'fix calc API numeric validation bug',
+        touchedFiles: ['src/core/math.ts'],
+        maxChars: 900,
+      });
+      assert.ok(recall.totalChars <= 900, `recall exceeded maxChars: ${recall.totalChars}`);
+      assert.ok(recall.promptBlock.includes('## Warnings from Past Failures'), 'missing failure warning section');
+      assert.ok(recall.promptBlock.includes('Guard denominator === 0'), 'missing episodic fix hint');
+      assert.ok(recall.memories.length >= 1);
+      // Calc API memory (blast radius + query match) must outrank unrelated SEO memory
+      const calcIdx = recall.memories.findIndex((m) => m.entry.scopePath === 'src/api/calc.ts');
+      const seoIdx = recall.memories.findIndex((m) => m.entry.scopePath === 'docs/marketing/landing.md');
+      assert.ok(calcIdx >= 0, 'calc API memory must be recalled');
+      assert.ok(seoIdx === -1 || calcIdx < seoIdx, 'task-relevant blast-radius memory must outrank unrelated SEO note');
+    });
+
+    await check('renderTaskAwareMemoryContext uses SQLite hybrid recall when DB exists and falls back cleanly', () => {
+      const ctx = renderTaskAwareMemoryContext({
+        repoRoot: scratch,
+        memoryDbPath: dbPath,
+        agent: 'backend',
+        taskQuery: 'calc API validation',
+        touchedFiles: ['src/core/math.ts'],
+        charBudget: 1200,
+      });
+      assert.ok(ctx.includes('Warnings from Past Failures'), 'spawn context should include SQLite failure warnings');
+      assert.ok(ctx.includes('Calc API input validation'), 'spawn context should include hybrid memory recall');
+      assert.ok(ctx.length <= 1200);
+
+      // Missing DB falls back cleanly without throwing
+      const fallback = renderTaskAwareMemoryContext({
+        repoRoot: scratch,
+        memoryDbPath: join(scratch, 'does-not-exist.sqlite'),
+        agent: 'backend',
+        taskQuery: 'anything',
+      });
+      assert.equal(typeof fallback, 'string');
     });
   } finally {
     store?.close();

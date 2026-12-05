@@ -292,6 +292,16 @@ async function main(): Promise<void> {
     }
   });
 
+  await check('panel exposes Phase 6 Living Memory & Graph Inspector (hybrid search, pin/forget, contradictions, blast radius)', () => {
+    assert.ok(existsSync(R('agent-os-panel/tabs/memory-inspector.js')), 'memory-inspector.js missing');
+    const memJs = read('agent-os-panel/tabs/memory.js');
+    const inspJs = read('agent-os-panel/tabs/memory-inspector.js');
+    assert.ok(memJs.includes("renderLivingMemoryInspector") && memJs.includes("'inspector'"), 'memory.js missing inspector sub-tab wiring');
+    for (const token of ['/api/memory/v3/stats', '/api/memory/v3/search', '/api/memory/v3/pin', '/api/memory/v3/forget', '/api/memory/v3/contradictions/resolve', '/api/memory/v3/episodes', '/api/memory/v3/graph']) {
+      assert.ok(inspJs.includes(token), `memory-inspector.js missing ${token}`);
+    }
+  });
+
   console.log(`\n${passed} passed, ${failures.length} failed`);
   if (failures.length > 0) {
     console.error(`FAILED: ${failures.join(', ')}`);

@@ -22,3 +22,10 @@ export {
   type RecordFailureEpisodeInput,
   type TemporalFact,
 } from './sqlite-memory-store.js';
+
+export {
+  recallForTask,
+  type HybridRecallRequest,
+  type HybridRecallResult,
+  type ScoredMemory,
+} from './hybrid-recall.js';

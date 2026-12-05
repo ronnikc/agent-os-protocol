@@ -10,6 +10,7 @@
     { "path": "../adapters" },
     { "path": "../lobby-client" },
     { "path": "../providers" },
+    { "path": "../memory" },
     { "path": "../ui-assist-core" }
   ]
 }

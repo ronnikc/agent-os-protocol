@@ -11,9 +11,10 @@
  * Read-only — no write paths land in this sprint.
  */
 import { fetchJson, registerTab, escapeHtml } from '../app.js';
+import { renderLivingMemoryInspector } from './memory-inspector.js';
 
-const SUBTABS = ['index', 'facts', 'diaries', 'lessons', 'activity'];
-let activeSubtab = 'index';
+const SUBTABS = ['inspector', 'index', 'facts', 'diaries', 'lessons', 'activity'];
+let activeSubtab = 'inspector';
 let indexEntries = [];
 let factsAll = [];
 let diariesAgentList = [];
@@ -102,6 +103,7 @@ function switchSubtab(id) {
     b.className = `btn btn-sm ${sel ? 'btn-primary' : 'btn-secondary'}`;
     b.style.textTransform = 'capitalize';
   });
+  if (id === 'inspector') renderLivingMemoryInspector(document.getElementById('memory-subtab-pane'));
   if (id === 'index') renderIndexSubtab();
   if (id === 'facts') renderFactsSubtab();
   if (id === 'diaries') renderDiariesSubtab();
