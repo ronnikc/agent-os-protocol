@@ -27,6 +27,8 @@ import { join } from 'node:path';
 import { execSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { fileToAgents } from './process-spawn-requests.mjs';
+import { appendFact, factId, nowIsoSeconds } from './facts-lib.mjs';
+import { rebuildGraphJson } from './build-graph-node.mjs';
 
 const REPO_ROOT = process.cwd();
 const SKILLS_DIR = join(REPO_ROOT, 'agent-os/sub-agents/skills');
@@ -238,10 +240,10 @@ function updateMemory({ base, head, pr, dryRun }) {
   return { sprint, wrote: true };
 }
 
-function updateGraph({ base, dryRun }) {
+function updateGraph({ dryRun }) {
   if (dryRun) return;
   try {
-    execSync(`bash agent-os/scripts/graph-update.sh --base ${base}`, { stdio: 'inherit' });
+    rebuildGraphJson(REPO_ROOT);
   } catch { /* never block */ }
 }
 
@@ -251,10 +253,17 @@ function emitFact({ head, pr, dryRun }) {
   const shortHead = head === 'HEAD' ? sh('git rev-parse --short HEAD') : head.slice(0, 10);
   const subj = `PR ${pr || shortHead}`;
   try {
-    execSync(
-      `bash agent-os/scripts/facts-append.sh "${subj}|self_learning_reviewed|${day}|${day}" --source "self-learning-review" --sprint "${shortHead}"`,
-      { stdio: 'pipe' }
-    );
+    appendFact({
+      id: factId(subj, 'self_learning_reviewed', day, day),
+      subject: subj,
+      predicate: 'self_learning_reviewed',
+      object: day,
+      valid_from: day,
+      valid_to: null,
+      source_file: 'self-learning-review',
+      sprint: shortHead,
+      extracted_at: nowIsoSeconds(),
+    });
   } catch { /* never block */ }
 }
 
