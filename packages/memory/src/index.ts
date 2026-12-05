@@ -29,3 +29,22 @@ export {
   type HybridRecallResult,
   type ScoredMemory,
 } from './hybrid-recall.js';
+
+export {
+  OutcomeTelemetryStore,
+  type ModelPairingRecommendation,
+  type OutcomeRecord,
+  type OutcomeRecordInput,
+  type OutcomeStatus,
+  type PerformanceScorecard,
+} from './outcome-telemetry.js';
+
+export {
+  SelfLearningEngine,
+  listBundledAgentSlugs,
+  resolveOwnersForPath,
+  type LearningEventInput,
+  type ProposalStatus,
+  type SkillPatchProposal,
+  type StoredEvalCase,
+} from './self-learning-engine.js';
