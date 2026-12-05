@@ -302,6 +302,17 @@ async function main(): Promise<void> {
     }
   });
 
+  await check('panel exposes Phase 7 Operations & FinOps Cockpit (FinOps, Local AI, Learning, OTel & Secret-Free Backup)', () => {
+    const html = read('agent-os-panel/index.html');
+    assert.ok(existsSync(R('agent-os-panel/tabs/ops-cockpit.js')), 'ops-cockpit.js missing');
+    const opsJs = read('agent-os-panel/tabs/ops-cockpit.js');
+    assert.ok(html.includes('id="btn-open-ops-cockpit"'), 'index.html missing btn-open-ops-cockpit');
+    assert.ok(html.includes('./tabs/ops-cockpit.js'), 'index.html missing ops-cockpit.js import');
+    for (const token of ['openOpsCockpitModal', '/api/finops/policy', '/api/providers/local-models', '/api/learning/scorecards', '/api/learning/proposals', '/api/eval/run', '/api/ops/otel', '/api/ops/workspace-export', '/api/ops/workspace-import']) {
+      assert.ok(opsJs.includes(token), `ops-cockpit.js missing ${token}`);
+    }
+  });
+
   console.log(`\n${passed} passed, ${failures.length} failed`);
   if (failures.length > 0) {
     console.error(`FAILED: ${failures.join(', ')}`);

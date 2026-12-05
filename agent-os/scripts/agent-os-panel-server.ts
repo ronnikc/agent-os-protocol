@@ -66,7 +66,9 @@ import {
   WorkspaceFinOpsGuard,
   WorkspaceRegistry,
   detectWorkspaceKind,
+  exportWorkspaceBundle,
   generateSessionToken,
+  importWorkspaceBundle,
   isAllowedLoopbackOrigin,
   redactSensitiveText,
   resolveRuntimePaths,
@@ -84,6 +86,7 @@ import {
   LobbyCoordinator,
   SmartDispatcher,
   buildTaskRunTrace,
+  exportOpenTelemetryTraces,
   type AutomationEventType,
   type AutomationTrigger,
   type CandidateAgentProfile,
@@ -2830,6 +2833,147 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
 
   if (path === '/api/automations/history' && method === 'GET') {
     sendJson(res, { ok: true, history: automationEngine.listHistory(50) }, 200, req);
+    return;
+  }
+
+  // Operations & FinOps Cockpit: OTel OTLP/JSON Export & Secret-Free Workspace Backup/Restore (Phase 7 Sprint 7.5.0)
+  if (path === '/api/ops/otel' && method === 'GET') {
+    const { telemetry } = getLearningStores();
+    const outcomes = telemetry.listOutcomes(200).map((o) => ({
+      id: o.id,
+      taskId: o.taskId,
+      agentSlug: o.agentSlug,
+      skillSlugs: o.skillRefs,
+      model: o.model,
+      provider: o.runtime,
+      status: o.status,
+      tokensUsed: o.tokensUsed,
+      costUsd: o.costUsd,
+      latencyMs: o.durationMs,
+      createdAt: o.createdAt,
+    }));
+    const payload = exportOpenTelemetryTraces({
+      serviceName: 'agent-os-protocol',
+      serviceVersion: '1.5.0',
+      workspaceName: activeWorkspaceDir.split(/[\\/]/).filter(Boolean).pop() || 'agent-os-workspace',
+      outcomes,
+      automations: automationEngine.listHistory(100),
+    });
+    if (url.searchParams.get('download') === '1') {
+      res.setHeader('Content-Disposition', 'attachment; filename="agent-os-otel-traces.json"');
+    }
+    sendJson(res, payload, 200, req);
+    return;
+  }
+
+  if (path === '/api/ops/workspace-export' && method === 'GET') {
+    const memStore = getLivingMemoryStore();
+    const pinnedMemories = memStore.listMemories({ pinnedOnly: true, limit: 200 }).map((m) => ({
+      id: m.id,
+      scope: m.scopePath,
+      agentSlug: m.agentSlug,
+      title: m.title,
+      content: m.content,
+      pinned: true,
+    }));
+    const blackboards = localCoordinator.blackboards.list().map((b) => ({
+      id: b.goalId,
+      goalTitle: b.title,
+      status: b.status,
+      decisions: b.decisions.map((d) => `${d.author}: ${d.text}`),
+      openQuestions: b.openQuestions.filter((q) => !q.resolved).map((q) => q.question),
+      artifacts: b.artifacts.map((a) => a.path),
+    }));
+    const automationRules = automationEngine.listRules().map((r) => ({
+      id: r.id,
+      name: r.name,
+      enabled: r.enabled,
+      trigger: r.trigger,
+      targetAgent: r.targetAgent,
+      promptTemplate: r.promptTemplate,
+      cooldownMs: r.cooldownMs,
+      maxBudgetUsd: r.maxBudgetUsd,
+    }));
+    const finopsSummary = workspaceFinOpsGuard.getSummary();
+    const exported = exportWorkspaceBundle({
+      workspaceName: activeWorkspaceDir.split(/[\\/]/).filter(Boolean).pop() || 'agent-os-workspace',
+      protocolVersion: '1.5.0',
+      pinnedMemories,
+      blackboards,
+      automationRules,
+      finopsPolicy: finopsSummary.policy as unknown as Record<string, unknown>,
+    });
+    if (url.searchParams.get('download') === '1') {
+      res.setHeader('Content-Disposition', 'attachment; filename="workspace.agent-os-bundle.json"');
+    }
+    sendJson(res, {
+      ok: true,
+      bundle: exported.bundle,
+      strippedSecretFields: exported.strippedSecretFields,
+      redactedStrings: exported.redactedStrings,
+    }, 200, req);
+    return;
+  }
+
+  if (path === '/api/ops/workspace-import' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const rawBundle = body.bundle && typeof body.bundle === 'object' ? body.bundle : body;
+    const imported = importWorkspaceBundle(rawBundle);
+    if (!imported.ok || !imported.bundle) {
+      sendJson(res, { ok: false, error: 'Bundle rejected by security or integrity checks.', rejectedReasons: imported.rejectedReasons }, 400, req);
+      return;
+    }
+    const memStore = getLivingMemoryStore();
+    let restoredMemories = 0;
+    for (const mem of imported.bundle.pinnedMemories) {
+      if (mem.content) {
+        memStore.addMemory({
+          title: mem.title || 'Imported memory',
+          content: mem.content,
+          agentSlug: mem.agentSlug || '',
+          scopePath: mem.scope || '',
+          pinned: true,
+        });
+        restoredMemories += 1;
+      }
+    }
+    let restoredAutomations = 0;
+    for (const rule of imported.bundle.automationRules) {
+      if (rule.name && rule.promptTemplate && (rule.trigger?.kind === 'cron' || rule.trigger?.kind === 'event')) {
+        try {
+          automationEngine.addRule({
+            name: rule.name,
+            enabled: rule.enabled,
+            trigger: rule.trigger as AutomationTrigger,
+            targetAgent: rule.targetAgent || 'backend',
+            promptTemplate: rule.promptTemplate,
+            cooldownMs: rule.cooldownMs ?? 60_000,
+            maxBudgetUsd: rule.maxBudgetUsd ?? 1.0,
+          });
+          restoredAutomations += 1;
+        } catch {
+          // Skip invalid cron/event rules on import
+        }
+      }
+    }
+    if (imported.bundle.finopsPolicy && typeof imported.bundle.finopsPolicy === 'object') {
+      const fp = imported.bundle.finopsPolicy;
+      workspaceFinOpsGuard.updatePolicy({
+        ...(typeof fp.dailyBudgetUsd === 'number' ? { dailyBudgetUsd: fp.dailyBudgetUsd } : {}),
+        ...(typeof fp.monthlyBudgetUsd === 'number' ? { monthlyBudgetUsd: fp.monthlyBudgetUsd } : {}),
+        ...(typeof fp.maxSingleCallUsd === 'number' ? { maxSingleCallUsd: fp.maxSingleCallUsd } : {}),
+        ...(typeof fp.requireLocalForSensitive === 'boolean' ? { requireLocalForSensitive: fp.requireLocalForSensitive } : {}),
+      });
+    }
+    sendJson(res, {
+      ok: true,
+      summary: imported.summary,
+      restored: { memories: restoredMemories, automations: restoredAutomations },
+    }, 200, req);
     return;
   }
 

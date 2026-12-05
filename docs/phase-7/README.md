@@ -2,9 +2,9 @@
 
 # Phase 7 — Offline Local AI, Zero-Python RAG, Prompt-Injection Firewall, Event Automations & Operations Cockpit
 
-**Status** — **Planned (`v1.5.0` target)** · Executing Sprints `7.0.0`–`7.5.0` on top of `v1.4.0` (`main`).
+**Status** — **Complete (`v1.5.0`)** · All Sprints `7.0.0`–`7.5.0` shipped on `main` with dual-OS CI verification.
 
-[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 6 status](../phase-6/README.md)
+[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Release Evidence](release-evidence.md) · [Phase 6 status](../phase-6/README.md)
 
 ---
 
