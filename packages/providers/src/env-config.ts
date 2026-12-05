@@ -36,6 +36,18 @@ const CONVENTIONS: Record<string, ProviderEnvConvention> = {
     modelEnv: 'GEMINI_MODEL',
     defaultModel: 'gemini-2.5-flash',
   },
+  'ollama-local': {
+    apiKeyEnv: '',
+    baseUrlEnv: 'OLLAMA_BASE_URL',
+    modelEnv: 'OLLAMA_MODEL',
+    defaultModel: 'qwen2.5-coder:7b',
+  },
+  'lmstudio-local': {
+    apiKeyEnv: '',
+    baseUrlEnv: 'LMSTUDIO_BASE_URL',
+    modelEnv: 'LMSTUDIO_MODEL',
+    defaultModel: 'local-model',
+  },
 };
 
 /** Resolve default `ProviderConfig`s (keyed by provider id) from the local environment. */
@@ -44,7 +56,7 @@ export function loadProviderConfigsFromEnv(env: NodeJS.ProcessEnv = process.env)
   for (const [id, c] of Object.entries(CONVENTIONS)) {
     out[id] = {
       id,
-      apiKeyEnv: c.apiKeyEnv,
+      ...(c.apiKeyEnv ? { apiKeyEnv: c.apiKeyEnv } : {}),
       model: env[c.modelEnv] || c.defaultModel,
       ...(env[c.baseUrlEnv] ? { baseUrl: env[c.baseUrlEnv] } : {}),
     };

@@ -73,9 +73,9 @@ async function main(): Promise<void> {
   console.log('verify-providers — model provider (API fuel) layer\n');
 
   // 1 ── Registry ──────────────────────────────────────────────────────────────
-  await check('registry registers openai-compatible, anthropic-compatible, and gemini-compatible', () => {
+  await check('registry registers cloud BYOK + local offline providers', () => {
     const ids = providerRegistry.list().map((p) => p.id).sort();
-    assert.deepEqual(ids, ['anthropic-compatible', 'gemini-compatible', 'openai-compatible']);
+    assert.deepEqual(ids, ['anthropic-compatible', 'gemini-compatible', 'lmstudio-local', 'ollama-local', 'openai-compatible']);
   });
 
   await check('validateAll degrades unconfigured / keyless providers (no throw)', async () => {

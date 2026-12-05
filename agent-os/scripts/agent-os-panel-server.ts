@@ -46,7 +46,14 @@ function spawnTsx(args: string[], opts: import('node:child_process').SpawnOption
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { runtimeRegistry } from '@agent-os/adapters';
-import { providerRegistry, loadProviderConfigsFromEnv, defaultProviderId, redactProviderConfig } from '@agent-os/providers';
+import {
+  providerRegistry,
+  loadProviderConfigsFromEnv,
+  defaultProviderId,
+  redactProviderConfig,
+  discoverLocalModels,
+  HybridModelTierRouter,
+} from '@agent-os/providers';
 import {
   loadEnv,
   DEFAULT_ROOM_ID,
@@ -2607,6 +2614,36 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
       requiredSkills: Array.isArray(body.requiredSkills) ? body.requiredSkills.map(String) : undefined,
     });
     sendJson(res, { ok: true, ...decision }, 200, req);
+    return;
+  }
+
+  // Local Offline AI Discovery & Hybrid Tier Router API (Phase 7 Sprint 7.0.0)
+  if (path === '/api/providers/local-models' && method === 'GET') {
+    const discovered = await discoverLocalModels({
+      ollamaBaseUrl: process.env.OLLAMA_BASE_URL,
+      lmstudioBaseUrl: process.env.LMSTUDIO_BASE_URL,
+      timeoutMs: 900,
+    });
+    sendJson(res, { ok: true, ...discovered }, 200, req);
+    return;
+  }
+
+  if (path === '/api/providers/tier-route' && method === 'POST') {
+    const body = await parseBody(req);
+    try {
+      const decision = HybridModelTierRouter.selectTier({
+        complexity: body.complexity === 'high' || body.complexity === 'medium' ? body.complexity : 'low',
+        privacySensitive: Boolean(body.privacySensitive),
+        retryCount: typeof body.retryCount === 'number' ? body.retryCount : 0,
+        localModelsAvailable: Array.isArray(body.localModelsAvailable) ? body.localModelsAvailable as Array<{ provider: 'ollama-local' | 'lmstudio-local'; model: string }> : [],
+        cloudProvidersAvailable: Array.isArray(body.cloudProvidersAvailable) ? body.cloudProvidersAvailable.map(String) : [],
+        remainingDailyCloudBudgetUsd: typeof body.remainingDailyCloudBudgetUsd === 'number' ? body.remainingDailyCloudBudgetUsd : undefined,
+        estimatedTokens: typeof body.estimatedTokens === 'number' ? body.estimatedTokens : undefined,
+      });
+      sendJson(res, { ok: true, decision }, 200, req);
+    } catch (err) {
+      sendJson(res, { error: err instanceof Error ? err.message : 'Unable to route model tier.' }, 400, req);
+    }
     return;
   }
 

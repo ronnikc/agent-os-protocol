@@ -7,7 +7,13 @@
  * AgentRuntimeAdapter. BYOK; keys stay local. See IMPLEMENTATION-PLAN.md §6 / charter §13.
  */
 
-export type ProviderId = 'openai-compatible' | 'anthropic-compatible' | 'gemini-compatible' | (string & {});
+export type ProviderId =
+  | 'openai-compatible'
+  | 'anthropic-compatible'
+  | 'gemini-compatible'
+  | 'ollama-local'
+  | 'lmstudio-local'
+  | (string & {});
 
 export type ModelTier = 'fast' | 'balanced' | 'deep';
 
@@ -27,13 +33,27 @@ const TIER_MODELS: Record<string, Record<ModelTier, string>> = {
     balanced: 'gemini-2.5-pro',
     deep: 'gemini-2.5-pro',
   },
+  'ollama-local': {
+    fast: 'qwen2.5-coder:7b',
+    balanced: 'qwen2.5-coder:14b',
+    deep: 'qwen2.5-coder:32b',
+  },
+  'lmstudio-local': {
+    fast: 'local-model',
+    balanced: 'local-model',
+    deep: 'local-model',
+  },
 };
 
 /** Resolve a sensible default model for a capability tier + provider id. */
 export function resolveModelForTier(tier: ModelTier, providerId: string): string {
-  const key = providerId.includes('gemini') || providerId.includes('google')
-    ? 'gemini-compatible'
-    : (providerId.includes('openai') || providerId === 'gpt' ? 'openai-compatible' : 'anthropic-compatible');
+  const key = providerId.includes('ollama')
+    ? 'ollama-local'
+    : providerId.includes('lmstudio')
+      ? 'lmstudio-local'
+      : providerId.includes('gemini') || providerId.includes('google')
+        ? 'gemini-compatible'
+        : (providerId.includes('openai') || providerId === 'gpt' ? 'openai-compatible' : 'anthropic-compatible');
   return TIER_MODELS[key][tier];
 }
 
