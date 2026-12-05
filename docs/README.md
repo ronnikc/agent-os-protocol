@@ -31,7 +31,7 @@ and extend it. Start at the top and follow the links.
 | **Wallet onboarding and delegated access** | [Phase 3 plan and delivery status](phase-3/README.md) · [Draft Concordium and DTS proposal](phase-3/partner-proposal.md) | Core merged · Partner PRs open |
 | **Agentic consent negotiation & CMP MCP tools** | [Phase 4 plan and delivery status](phase-4/README.md) · [CMP MCP quickstart](cmp-mcp-quickstart.md) · [ePD 5(3) / IEEE 7012 / GPC spec](phase-4/consent-negotiation-spec.md) | `npm run verify-consent` · `npm run verify-cmp-mcp` · `npm run verify-phase4-showcase` |
 | **UI Assist** | [`ui-assist/`](ui-assist/README.md) + [framework guides](ui-assist/frameworks.md) | `npm run verify-ui-assist` |
-| **Agent roster and training** | [Hosted Create, Import, Train and review](agent-roster-workflows.md) · [Local training](training-agents.md) | `npm run verify-hosted` · `npm run verify-memory` |
+| **Agent roster, skills & training** | [68-Agent Catalog](../agent-os/sub-agents/README.md) · [79-Skill Registry](../agent-os/sub-agents/skills/README.md) · [Hosted Create, Import, Train and review](agent-roster-workflows.md) · [Local training](training-agents.md) | `npm run verify-hosted` · `npm run verify-memory` · `npm run verify-launch` |
 
 ## Reference
 

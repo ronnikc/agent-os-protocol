@@ -199,6 +199,19 @@ async function main(): Promise<void> {
     }
   });
 
+  await check('website skills catalog cards and category counts match the shipped skills', () => {
+    const skillCount = readdirSync(R('agent-os/sub-agents/skills'), { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && existsSync(join(R('agent-os/sub-agents/skills'), entry.name, 'SKILL.md'))).length;
+    const website = read('apps/website/index.html');
+    const cards = [...website.matchAll(/class="skill-card" data-category="([^"]+)"/g)];
+    assert.equal(cards.length, skillCount, `expected ${skillCount} skill cards, found ${cards.length}`);
+    assert.ok(website.includes(`The ${skillCount}-Skill Bundled Catalog`), `missing heading for ${skillCount} skills`);
+    assert.ok(website.includes(`All Categories (${skillCount} Skills)`), `missing All Categories (${skillCount} Skills) filter`);
+    for (const [, category, count] of website.matchAll(/class="skills-filter-btn" data-category="([^"]+)"[^>]*>[^<]+\((\d+)\)<\/button>/g)) {
+      assert.equal(cards.filter(card => card[1] === category).length, Number(count), category);
+    }
+  });
+
   // ── H. License ──
   await check('LICENSE is the Apache-2.0 text', () => {
     const lic = read('LICENSE');

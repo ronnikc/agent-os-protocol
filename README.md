@@ -5,11 +5,11 @@ specialized AI agents locally or across an accountable remote swarm, with a brow
 panel, an embeddable UI Assist overlay, trainable domain agents, and verifiable agent identity.
 
 ![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)
-&nbsp;Version: **v1.1.0**
+&nbsp;Version: **v1.2.0**
 &nbsp;Status: **Stable**
 [![Deploy sites](https://github.com/ronnikc/agent-os-protocol/actions/workflows/deploy.yml/badge.svg)](https://github.com/ronnikc/agent-os-protocol/actions/workflows/deploy.yml)
 
-> **Project status.** Agent OS Protocol **v1.1.0** is the latest tagged release; `main` now includes **12 additional feature sprints** ready for `v1.2.0`:
+> **Project status.** Agent OS Protocol **v1.2.0** is live, shipping **68 specialist agents**, **79 bundled skills** in Skill Studio, and **11 team presets** across:
 > - **Multi-Vendor AI Runtimes & Providers:** First-class **Claude Code CLI**, **Codex CLI**, and **Gemini CLI** adapters plus **Anthropic**, **OpenAI**, and native **Google Gemini** BYOK APIs with automatic transient 429/5xx failover, hosted Gemini custody, and local runtime/model overrides.
 > - **Team & Execution Infrastructure:** **Skill Studio** (versioned cross-format skills, multi-source import, AI/structural refiner, dry-run Test Recall, MCP skill tools), **MultiplexedAgentHost**, 11-tool **Lobby MCP**, **per-task Git worktree isolation** with redacted diff/merge UI, **structured Boss tools & server-enforced Task DAG**, **SQLite WAL** storage (`node:sqlite`), **Run Trace & Cost Attribution**, standalone **`agent-os` CLI**, and **Skill & Model A/B Evals**.
 > - **Sovereign Identity, Compliant Consent & Commerce:** **Origin Wallets & Trust-Inherited Derived Passkey IDs** (`@agent-os/identity-derived`: EUDI Wallet OpenID4VP `dc+sd-jwt`, Concordium IdP, EU Age, gated Google/Apple mDL, WebAuthn FIDO2 + PRF HKDF, scoped Agent Delegations, Consent Relay, idempotent Agent ID reconciliation, Solana/Ethereum cross-chain proofs), **ePD Art. 5(3) / GDPR / IEEE 7012-2025 ("MyTerms") / CCPA-GPC Agentic Consent Negotiation** (`@agent-os/consent-negotiation` + `@agent-os/aesirx-cmp-mcp` site installer MCP server), and a **self-hosted Concordium x402 facilitator** (`agent-os facilitator`) supporting native **CCD** and **PLT stablecoins** (`EURR`, `USDR`) with pre-spend preflight (`agent-os doctor --x402`), spend statements (`agent-os wallet statement`), memo-hash receipts, and counterparty ZK proof hooks.
@@ -171,12 +171,9 @@ progress → complete) with monitoring and reassignment.
 
 ### Sub-agents, Skill Studio & `/train`
 
-Agent OS ships a roster of **generic specialists** (planning, research, backend, frontend, api,
-test, code-review, build-integrity, graph-navigator, security, localization, accessibility,
-documentation, release, infrastructure, product, ux, design, content, seo, boss-agent, …) plus
-platform agents (Identity, Lobby Architect, Runtime Adapter, UI Assist Integration, Training).
+Agent OS ships a **68-agent specialist roster** (see [Sub-Agents & Skills Catalog](agent-os/sub-agents/README.md)) plus **79 bundled v1.1.0 skills** (see [Skills Registry Index](agent-os/sub-agents/skills/README.md)) and **11 starter team presets** (`starter-solo`, `starter-squad`, `sprint-full`, `privacy-cmp`, `commerce-identity`, `hosted-apps-ops`, `platform`, …). Platform specialists include **Identity Agent**, **Commerce & x402 Specialist**, **Privacy & Consent Engineer**, **MCP & Tool Protocol Specialist**, **Lobby Architect**, **Runtime Adapter Specialist**, **Integration Reliability Engineer**, **UI Assist Integration**, and **Training Agent**.
 
-The base ships **no domain knowledge baked in**. Beyond quick `/train` lessons, **Agents → Skill Studio** provides a full versioned **Skill Lifecycle** in both Local Mode (`agent-os/training/skills/`, gitignored) and Hosted Mode (`/api/v1/agent-lobby/lobbies/:id/skills`):
+The base ships **no proprietary business domain knowledge baked in** — project-specific domain rules stay trainable. Beyond quick `/train` lessons, **Agents → Skill Studio** provides a full versioned **Skill Lifecycle** in both Local Mode (`agent-os/training/skills/`, gitignored) and Hosted Mode (`/api/v1/agent-lobby/lobbies/:id/skills`):
 
 - **Cross-format authoring & multi-source import:** Parse YAML frontmatter (`SKILL.md`), Agent OS headers, or plain Markdown; upload multi-file skill bundles (attaching extra files under `references/`), scaffold raw reference docs, fork read-only bundled skills, or import commit-pinned GitHub Markdown files.
 - **Deterministic lint & security gates:** Rejects embedded secrets and unsafe shell patterns (`curl | sh`) before saving, estimates token footprint, and warns on missing workflow/quality-gate structure.
