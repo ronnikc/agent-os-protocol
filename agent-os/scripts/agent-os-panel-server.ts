@@ -50,11 +50,18 @@ import { providerRegistry, loadProviderConfigsFromEnv, defaultProviderId, redact
 import {
   loadEnv,
   DEFAULT_ROOM_ID,
+  DESKTOP_SESSION_COOKIE,
   MAX_PANEL_BODY_BYTES,
   MAX_PANEL_UPLOAD_BYTES,
   MAX_WS_PAYLOAD_BYTES,
+  WorkspaceRegistry,
+  detectWorkspaceKind,
+  generateSessionToken,
+  isAllowedLoopbackOrigin,
   redactSensitiveText,
+  resolveRuntimePaths,
   validateLobbyMessageContent,
+  verifyDesktopSessionRequest,
   type AgentToLobbyMessage,
   type LobbyRoom,
   type RuntimeId,
@@ -67,38 +74,66 @@ import {
   type LoopEvent, type CriterionResult, type IterationWork, type CheckpointAction, type BudgetUsed, type CheckpointDecision,
 } from '@agent-os/loop';
 
-// ── Config ──
-const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
-// Populate process.env from a repo-root `.env` before reading any config (real env always wins).
-loadEnv(REPO_ROOT);
+// ── Config & Three-Directory Runtime Isolation (Phase 5 Sprint 5.0.0) ──
+const args = process.argv.slice(2);
+const DESKTOP_MODE = args.includes('--desktop')
+  || process.env.AGENT_OS_DESKTOP_MODE === '1'
+  || process.env.AGENT_OS_DESKTOP_MODE === 'true';
+const WATCH_PARENT = args.includes('--watch-parent');
+const DYNAMIC_PORT = DESKTOP_MODE || args.includes('--dynamic-port');
+const DESKTOP_SESSION_TOKEN = DESKTOP_MODE
+  ? (process.env.AGENT_OS_SESSION_TOKEN?.trim() || generateSessionToken())
+  : '';
+
+const DEFAULT_REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
+const RUNTIME_PATHS = resolveRuntimePaths({
+  defaultRepoRoot: DEFAULT_REPO_ROOT,
+  desktopMode: DESKTOP_MODE,
+});
+const APP_RESOURCES_DIR = RUNTIME_PATHS.appResourcesDir;
+const USER_DATA_DIR = RUNTIME_PATHS.userDataDir;
+const REPO_ROOT = APP_RESOURCES_DIR;
+
+// Populate process.env from repo `.env` in dev mode (or userData `.env` if present); real env always wins.
+if (!DESKTOP_MODE) loadEnv(REPO_ROOT);
+else loadEnv(USER_DATA_DIR);
+
+if (DESKTOP_MODE && !existsSync(RUNTIME_PATHS.activeWorkspaceDir)) {
+  mkdirSync(RUNTIME_PATHS.activeWorkspaceDir, { recursive: true });
+}
+const workspaceRegistry = new WorkspaceRegistry(
+  RUNTIME_PATHS.workspacesRegistryFile,
+  RUNTIME_PATHS.activeWorkspaceDir,
+);
+let activeWorkspaceDir = workspaceRegistry.getActive()?.path ?? RUNTIME_PATHS.activeWorkspaceDir;
 
 // Precedence for each setting: explicit CLI flag → `.env` / environment → built-in default.
-const args = process.argv.slice(2);
 const portIdx = args.indexOf('--port');
 const PORT = portIdx >= 0 ? parseInt(args[portIdx + 1], 10) : Number(process.env.AGENT_OS_PANEL_PORT) || 4800;
+let boundPort = PORT;
 const lobbyIdx = args.indexOf('--lobby');
 const DEFAULT_LOBBY_URL = lobbyIdx >= 0 ? args[lobbyIdx + 1] : (process.env.AGENT_OS_LOBBY_URL || '');
 const NO_RELAY = args.includes('--no-relay');
 const RELAY_PORT_IDX = args.indexOf('--relay-port');
 const RELAY_PORT = RELAY_PORT_IDX >= 0 ? parseInt(args[RELAY_PORT_IDX + 1], 10) : Number(process.env.AGENT_OS_RELAY_PORT) || 4722;
 const PANEL_ID = `${hostname()}-${PORT}`; // Unique identifier for this panel instance
-const AGENTS_DIR = join(REPO_ROOT, 'agent-os/sub-agents/agents');
-const CUSTOM_AGENTS_DIR = join(REPO_ROOT, 'agent-os/training/agents');
-const PANEL_DIR = join(REPO_ROOT, 'agent-os-panel');
-const SHARED_MEM_DIR = join(REPO_ROOT, 'agent-os/shared-memory');
-const OBS_FILE = join(REPO_ROOT, 'agent-os/observations/current-session.jsonl');
-const TASKS_FILE = join(REPO_ROOT, 'agent-os/shared-memory/tasks.jsonl');
+const AGENTS_DIR = RUNTIME_PATHS.bundledAgentsDir;
+const CUSTOM_AGENTS_DIR = RUNTIME_PATHS.customAgentsDir;
+const PANEL_DIR = RUNTIME_PATHS.panelDir;
+const SHARED_MEM_DIR = RUNTIME_PATHS.sharedMemDir;
+const OBS_FILE = RUNTIME_PATHS.observationsFile;
+const TASKS_FILE = RUNTIME_PATHS.tasksFile;
 const LOCAL_TASK_TOKEN = randomUUID();
 const LOCAL_TASK_RUNS_FILE = join(SHARED_MEM_DIR, 'state', `local-task-runs-${PORT}.json`);
-const BUS_FILE = join(REPO_ROOT, 'agent-os/shared-memory/bus.jsonl');
-const LOGS_DIR = join(REPO_ROOT, 'agent-os/logs');
-const PROCESS_STATE = join(SHARED_MEM_DIR, 'state/panel-processes.json');
-const SCHEDULED_DIR = join(REPO_ROOT, 'agent-os/scheduled');
-const SCHEDULED_CONFIG = join(SCHEDULED_DIR, 'config.json');
-const SCHEDULED_STATE_DIR = join(SCHEDULED_DIR, 'state');
-const LOBBY_STATE_FILE = join(SHARED_MEM_DIR, 'state/lobby-state.json');
-const PHASES_DIR = join(REPO_ROOT, 'docs/product/phases');
-const PLAN_DIR = join(REPO_ROOT, '.plan');
+const BUS_FILE = RUNTIME_PATHS.busFile;
+const LOGS_DIR = RUNTIME_PATHS.logsDir;
+const PROCESS_STATE = RUNTIME_PATHS.processStateFile;
+const SCHEDULED_DIR = RUNTIME_PATHS.scheduledDir;
+const SCHEDULED_CONFIG = RUNTIME_PATHS.scheduledConfigFile;
+const SCHEDULED_STATE_DIR = RUNTIME_PATHS.scheduledStateDir;
+const LOBBY_STATE_FILE = RUNTIME_PATHS.lobbyStateFile;
+const PHASES_DIR = join(APP_RESOURCES_DIR, 'docs/product/phases');
+const PLAN_DIR = join(activeWorkspaceDir, '.plan');
 
 // ── MIME Types ──
 const MIME_TYPES: Record<string, string> = {
@@ -1710,7 +1745,7 @@ function nextTaskId(): string {
 function sameOriginHeader(req?: IncomingMessage): Record<string, string> {
   const host = req?.headers.host;
   const origin = req?.headers.origin;
-  if (host && origin && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host) && origin === `http://${host}`) {
+  if (origin && isAllowedLoopbackOrigin(origin, host)) {
     return { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' };
   }
   return {};
@@ -1771,7 +1806,7 @@ function isAllowedLocalMutation(req: IncomingMessage): boolean {
   const host = req.headers.host;
   if (!host || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)) return false;
   if (req.headers['sec-fetch-site'] === 'cross-site') return false;
-  if (req.headers.origin && req.headers.origin !== `http://${host}`) return false;
+  if (req.headers.origin && !isAllowedLoopbackOrigin(req.headers.origin, host)) return false;
   return true;
 }
 
@@ -1792,17 +1827,114 @@ function matchRoute(pattern: string, path: string): Record<string, string> | nul
 }
 
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url ?? '/', `http://localhost:${PORT}`);
+  const url = new URL(req.url ?? '/', `http://127.0.0.1:${boundPort}`);
   const path = url.pathname;
   const method = req.method ?? 'GET';
 
+  // CORS preflight
+  if (method === 'OPTIONS') {
+    res.writeHead(204, {
+      ...sameOriginHeader(req),
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Lobby-Id, X-Agent-OS-Token',
+    });
+    res.end();
+    return;
+  }
+
+  // Desktop mode: enforce per-launch session token + strict Origin guard on all /api/* routes
+  if (DESKTOP_MODE && path.startsWith('/api/')) {
+    const authCheck = verifyDesktopSessionRequest({
+      expectedToken: DESKTOP_SESSION_TOKEN,
+      host: req.headers.host,
+      origin: req.headers.origin,
+      secFetchSite: typeof req.headers['sec-fetch-site'] === 'string' ? req.headers['sec-fetch-site'] : undefined,
+      authorization: req.headers.authorization,
+      headerToken: typeof req.headers['x-agent-os-token'] === 'string' ? req.headers['x-agent-os-token'] : undefined,
+      cookieHeader: req.headers.cookie,
+      queryToken: url.searchParams.get('token'),
+    });
+    if (!authCheck.ok) {
+      sendJson(res, { error: authCheck.error }, authCheck.status ?? 401, req);
+      return;
+    }
+  }
+
+  // Desktop runtime health & multi-workspace switcher API
+  if (path === '/api/desktop/health' && method === 'GET') {
+    sendJson(res, {
+      ok: true,
+      mode: RUNTIME_PATHS.mode,
+      panelPort: boundPort,
+      relayPort: RELAY_PORT,
+      appResourcesDir: APP_RESOURCES_DIR,
+      userDataDir: USER_DATA_DIR,
+      activeWorkspaceDir,
+      activeWorkspaceKind: existsSync(activeWorkspaceDir) ? detectWorkspaceKind(activeWorkspaceDir) : 'folder',
+      sessionProtected: DESKTOP_MODE,
+    }, 200, req);
+    return;
+  }
+
+  if (path === '/api/workspaces') {
+    if (method === 'GET') {
+      const wsState = workspaceRegistry.read();
+      sendJson(res, { activeWorkspaceDir, ...wsState }, 200, req);
+      return;
+    }
+    if (method === 'POST') {
+      if (!isAllowedLocalMutation(req)) {
+        sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+        return;
+      }
+      const body = await parseBody(req);
+      if (body.action === 'select' && typeof body.id === 'string') {
+        const selected = workspaceRegistry.selectById(body.id);
+        if (!selected) { sendJson(res, { error: 'Workspace not found.' }, 404, req); return; }
+        activeWorkspaceDir = selected.path;
+        sendJson(res, { ok: true, workspace: selected, activeWorkspaceDir }, 200, req);
+        return;
+      }
+      if (typeof body.path === 'string' && body.path.trim()) {
+        try {
+          const entry = workspaceRegistry.addOrSelect(
+            body.path.trim(),
+            typeof body.name === 'string' ? body.name : undefined,
+          );
+          activeWorkspaceDir = entry.path;
+          sendJson(res, { ok: true, workspace: entry, activeWorkspaceDir }, 200, req);
+        } catch (err) {
+          sendJson(res, { error: err instanceof Error ? err.message : 'Invalid workspace directory.' }, 400, req);
+        }
+        return;
+      }
+      sendJson(res, { error: 'Provide either { path } or { action: "select", id }.' }, 400, req);
+      return;
+    }
+    if (method === 'DELETE') {
+      if (!isAllowedLocalMutation(req)) {
+        sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+        return;
+      }
+      const id = url.searchParams.get('id') || '';
+      if (!id) { sendJson(res, { error: 'Missing workspace id.' }, 400, req); return; }
+      const removed = workspaceRegistry.remove(id);
+      if (!removed) { sendJson(res, { error: 'Workspace not found.' }, 404, req); return; }
+      activeWorkspaceDir = workspaceRegistry.getActive()?.path ?? RUNTIME_PATHS.activeWorkspaceDir;
+      sendJson(res, { ok: true, activeWorkspaceDir, ...workspaceRegistry.read() }, 200, req);
+      return;
+    }
+    sendJson(res, { error: 'Method not allowed.' }, 405, req);
+    return;
+  }
+
   if (path === '/api/local-training') {
-    await handleLocalTraining(req, res, REPO_ROOT);
+    await handleLocalTraining(req, res, APP_RESOURCES_DIR, USER_DATA_DIR);
     return;
   }
 
   if (path === '/api/skills') {
-    await handleLocalSkills(req, res, REPO_ROOT);
+    await handleLocalSkills(req, res, APP_RESOURCES_DIR, USER_DATA_DIR);
     return;
   }
 
@@ -1812,17 +1944,6 @@ const server = createServer(async (req, res) => {
     const body = method === 'POST' ? JSON.stringify(await parseBody(req)) : undefined;
     const data = await proxyToStaging(DEFAULT_LOBBY_URL, `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/skills`, method, body, reqHeaders(req));
     sendJson(res, data);
-    return;
-  }
-
-  // CORS preflight
-  if (method === 'OPTIONS') {
-    res.writeHead(204, {
-      ...sameOriginHeader(req),
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Lobby-Id',
-    });
-    res.end();
     return;
   }
 
@@ -4000,7 +4121,23 @@ const server = createServer(async (req, res) => {
   if (existsSync(fullPath) && statSync(fullPath).isFile()) {
     const ext = extname(fullPath);
     const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
-    res.writeHead(200, { 'Content-Type': contentType, 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache, no-store, must-revalidate' });
+    const headers: Record<string, string> = {
+      'Content-Type': contentType,
+      ...sameOriginHeader(req),
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+    };
+    if (DESKTOP_MODE && (filePath === '/index.html') && url.searchParams.get('token')) {
+      const check = verifyDesktopSessionRequest({
+        expectedToken: DESKTOP_SESSION_TOKEN,
+        host: req.headers.host,
+        origin: req.headers.origin,
+        queryToken: url.searchParams.get('token'),
+      });
+      if (check.ok) {
+        headers['Set-Cookie'] = `${DESKTOP_SESSION_COOKIE}=${encodeURIComponent(DESKTOP_SESSION_TOKEN)}; HttpOnly; SameSite=Strict; Path=/`;
+      }
+    }
+    res.writeHead(200, headers);
     let fileContent: Buffer | string = readFileSync(fullPath);
     // Cache-bust JS imports in index.html so tab files always load fresh
     if (filePath === '/index.html') {
@@ -4022,7 +4159,25 @@ const panelWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOA
 const localLobbyWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD_BYTES });
 
 server.on('upgrade', (request, socket, head) => {
-  const pathname = new URL(request.url ?? '/', `http://localhost:${PORT}`).pathname;
+  const reqUrl = new URL(request.url ?? '/', `http://127.0.0.1:${boundPort}`);
+  const pathname = reqUrl.pathname;
+  if (DESKTOP_MODE) {
+    const authCheck = verifyDesktopSessionRequest({
+      expectedToken: DESKTOP_SESSION_TOKEN,
+      host: request.headers.host,
+      origin: request.headers.origin,
+      secFetchSite: typeof request.headers['sec-fetch-site'] === 'string' ? request.headers['sec-fetch-site'] : undefined,
+      authorization: request.headers.authorization,
+      headerToken: typeof request.headers['x-agent-os-token'] === 'string' ? request.headers['x-agent-os-token'] : undefined,
+      cookieHeader: request.headers.cookie,
+      queryToken: reqUrl.searchParams.get('token'),
+    });
+    if (!authCheck.ok) {
+      socket.write(`HTTP/1.1 ${authCheck.status ?? 401} Unauthorized\r\nConnection: close\r\n\r\n`);
+      socket.destroy();
+      return;
+    }
+  }
   if (pathname === '/ws') {
     panelWss.handleUpgrade(request, socket, head, (ws) => panelWss.emit('connection', ws, request));
   } else if (pathname === '/api/v1/agent-lobby/ws/agent') {
@@ -4335,11 +4490,37 @@ function checkScheduledTasks(): void {
   relayPort: RELAY_PORT,
 };
 
+let retriedDynamicPort = false;
+server.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code === 'EADDRINUSE' && DYNAMIC_PORT && !retriedDynamicPort) {
+    retriedDynamicPort = true;
+    server.listen(0, '127.0.0.1');
+    return;
+  }
+  console.error('Agent OS Panel server failed to listen:', err);
+  process.exit(1);
+});
+
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Agent OS Panel running at http://localhost:${PORT}`);
-  console.log(`WebSocket at ws://localhost:${PORT}/ws`);
+  const addr = server.address();
+  boundPort = addr && typeof addr === 'object' ? addr.port : PORT;
+  (globalThis as any).__agentOsPanelState.port = boundPort;
+  console.log(`Agent OS Panel running at http://127.0.0.1:${boundPort}`);
+  console.log(`WebSocket at ws://127.0.0.1:${boundPort}/ws`);
   console.log(`Discovered ${discoverAgents().length} agents in ${AGENTS_DIR}`);
+  console.log(`Runtime paths: resources=${APP_RESOURCES_DIR} | userData=${USER_DATA_DIR} | workspace=${activeWorkspaceDir}`);
   if (DEFAULT_LOBBY_URL) console.log(`Default lobby: ${DEFAULT_LOBBY_URL}`);
+
+  // Structured sidecar handshake for Tauri / desktop shell
+  const readyPayload = {
+    ready: true,
+    mode: RUNTIME_PATHS.mode,
+    panelPort: boundPort,
+    relayPort: RELAY_PORT,
+    ...(DESKTOP_MODE ? { token: DESKTOP_SESSION_TOKEN } : {}),
+    pid: process.pid,
+  };
+  console.log(`AGENT_OS_READY:${JSON.stringify(readyPayload)}`);
 
   // Auto-start relay unless --no-relay
   if (!NO_RELAY) {
@@ -4361,6 +4542,12 @@ server.listen(PORT, '127.0.0.1', () => {
   setInterval(saveLocalLobbyState, 30_000);
   console.log(`Mode: ${activeLobbyUrl ? 'Agent Swarm (' + activeLobbyUrl + ')' : 'Local Agent Mode'}`);
 });
+
+if (WATCH_PARENT) {
+  process.stdin.resume();
+  process.stdin.on('end', () => shutdown());
+  process.stdin.on('close', () => shutdown());
+}
 
 // Graceful shutdown
 const shutdown = () => {
