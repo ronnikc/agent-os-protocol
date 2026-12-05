@@ -47,7 +47,7 @@ document.addEventListener('DOMContentLoaded', () => {
         setTimeout(() => {
           galleryImg.setAttribute('src', newImgSrc);
           const screenshotDescriptions = {
-            'tour-tab-agents': 'Agents panel with a 66-role roster and buttons to create, import, train, and manage drafts',
+            'tour-tab-agents': 'Agents panel with a 68-role roster and buttons to create, import, train, and manage drafts',
             'tour-tab-apps': 'Hosted run history and an example training audit event in Apps',
             'tour-tab-marketplace': 'Marketplace with an escrow pending notice, specialist filters, and listings',
           };
@@ -256,4 +256,48 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     });
   });
+
+  // Bundled Skills Catalog Category Filters & Live Search
+  const skillFilterButtons = document.querySelectorAll('.skills-filter-btn');
+  const skillCards = document.querySelectorAll('.skill-card');
+  const skillSearchInput = document.getElementById('skills-catalog-search');
+  const skillCountLabel = document.getElementById('skills-visible-count');
+  const skillEmptyState = document.getElementById('skills-empty-state');
+  let activeSkillCategory = 'all';
+
+  function applySkillFilters() {
+    if (!skillCards.length) return;
+    const query = (skillSearchInput?.value || '').trim().toLowerCase();
+    let visible = 0;
+    skillCards.forEach(card => {
+      const cat = card.getAttribute('data-category');
+      const hay = (card.getAttribute('data-search') || card.textContent || '').toLowerCase();
+      const matchCat = activeSkillCategory === 'all' || cat === activeSkillCategory;
+      const matchQuery = !query || hay.includes(query);
+      const show = matchCat && matchQuery;
+      card.style.display = show ? 'flex' : 'none';
+      if (show) visible++;
+    });
+    if (skillCountLabel) {
+      skillCountLabel.textContent = `Showing ${visible} of ${skillCards.length} skills`;
+    }
+    if (skillEmptyState) {
+      skillEmptyState.hidden = visible > 0;
+    }
+  }
+
+  skillFilterButtons.forEach(btn => {
+    btn.addEventListener('click', () => {
+      activeSkillCategory = btn.getAttribute('data-category') || 'all';
+      skillFilterButtons.forEach(button => {
+        button.classList.toggle('active', button === btn);
+        button.setAttribute('aria-pressed', String(button === btn));
+      });
+      applySkillFilters();
+    });
+  });
+
+  if (skillSearchInput) {
+    skillSearchInput.addEventListener('input', applySkillFilters);
+  }
 });

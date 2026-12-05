@@ -1,219 +1,142 @@
 # Agent OS Protocol — Sub-Agents & Skills Catalog
 
-This directory contains the definitions for the **Specialist Agents** and **Skills** that comprise the execution layer of the Agent OS Protocol. 
+This directory contains the definitions for all **68 Specialist Agents** and **79 Bundled Skills** that comprise the execution layer of the Agent OS Protocol.
 
-In a Swarm Lobby, the appointed **Boss Agent** (the local team leader) coordinates work by decomposing sprints into tasks, evaluating connected specialist capabilities, and routing assignments to specialized agents who raise their hands in the lobby.
-
----
-
-## 1. Roster Divisions
-
-The expanded roster is divided into 9 functional departments to represent a balanced, collaborative development swarm:
-
-```mermaid
-mindmap
-  root((Agent OS Swarm))
-    Core Coordination
-      Boss Agent
-      Planning
-      Sprint Gate Enforcer
-      Lobby Dispatcher
-      Scrum Coordinator
-    Engineering
-      Backend Specialist
-      Frontend Specialist
-      API Specialist
-      Mobile Specialist
-      Database Administrator
-      Tech Debt Steward
-    DevOps & Infrastructure
-      Infrastructure Specialist
-      Release Specialist
-      Build Integrity Specialist
-      Pipeline Specialist
-    Design & UX
-      UI Designer
-      UX Specialist
-      Accessibility Specialist
-      Design System Custodian
-      i18n Specialist
-      UX Researcher
-    CMS Specialists
-      WordPress Specialist
-      Drupal Specialist
-      Joomla Specialist
-      Umbraco Specialist
-    Sales & Growth
-      Demo Architect
-      RFP Writer
-      Client Onboarder
-      CRM Integration Engineer
-    Paid Media & Marketing
-      Ad Campaign Manager
-      SEO Link Architect
-      Newsletter Strategist
-      Comms Specialist
-      Community Liaison
-    QA & Resilience
-      Product QA
-      Test Specialist
-      User Validation
-      Code Reviewer
-      E2E Architect
-      Performance Analyst
-      Chaos Steward
-    Specialized Platform
-      Domain Specialist
-      Identity Specialist
-      Training Specialist
-      Lobby Architect
-      Research Specialist
-      Graph Navigator
-      UI Assist Specialists
-```
+In a Swarm Lobby (or Local Mode), the appointed **Boss Agent** coordinates work by decomposing sprints into tasks, evaluating connected specialist capabilities, and routing assignments to specialized agents who raise their hands in the lobby.
 
 ---
 
-## 2. Specialist Agent Directory
+## 1. Roster Divisions (68 Agents across 9 Departments)
 
-Click on any agent's name to view its detailed definition, startup protocol, and core rules.
+- **Core Coordination & Governance (5):** `boss-agent`, `planning`, `sprint-gate-enforcer`, `lobby-dispatcher`, `scrum-coordinator`
+- **Platform, Identity, Privacy & Commerce (11):** `identity`, `commerce-payments`, `privacy-engineer`, `mcp-architect`, `lobby-architect`, `runtime-adapter`, `integration-reliability-engineer`, `ui-assist`, `ui-assist-integration`, `training`, `domain-specialist`
+- **Core Engineering & Data (11):** `backend`, `frontend`, `api`, `mobile-specialist`, `database-administrator`, `data-pipeline-engineer`, `tech-debt-steward`, `graph-navigator`, `research`, `developer-experience-engineer`, `agent-evaluation-engineer`
+- **DevOps, Security & Operations (8):** `infrastructure`, `release`, `build-integrity`, `pipeline-specialist`, `security`, `incident-responder`, `finops-steward`, `support-triage`
+- **QA, Testing & Resilience (8):** `product-qa`, `test`, `user-validation`, `code-review`, `e2e-architect`, `performance-analyst`, `chaos-steward`, `reality-checker`
+- **Product, Design & UX (8):** `product`, `ux`, `design`, `accessibility`, `design-system-custodian`, `i18n-specialist`, `ux-researcher`, `documentation`
+- **CMS Specialists (4):** `wordpress-specialist`, `drupal-specialist`, `joomla-specialist`, `umbraco-specialist`
+- **Sales, Onboarding & DevRel (6):** `demo-architect`, `rfp-writer`, `proposal-architect`, `client-onboarder`, `crm-integration-engineer`, `devrel-advocate`
+- **Marketing, Content & Community (7):** `content`, `seo`, `seo-link-architect`, `ad-campaign-manager`, `newsletter-strategist`, `comms-specialist`, `community-liaison`
 
-### Core Coordination & Governance
+---
+
+## 2. Specialist Agent Directory (68 Agents)
+
+Click any agent name to view its full definition, owned source, skills, and verification evidence rules.
+
+### Core Coordination & Governance (5)
 | Agent | Slug | Core Mission |
 |:---|:---|:---|
-| **[Boss Agent](agents/boss-agent.md)** | `boss-agent` | Coordinates the lobby, manages floor control, plans sprints, and assigns tasks. |
+| **[Boss Agent Role](agents/boss-agent.md)** | `boss-agent` | Coordinates the lobby, manages floor control, runs Loop Mode, and assigns tasks. |
 | **[Planning Specialist](agents/planning.md)** | `planning` | Translates sprints into technical implementation plans and scopes dependencies. |
 | **[Sprint Gate Enforcer](agents/sprint-gate-enforcer.md)** | `sprint-gate-enforcer` | Enforces structural check gates before task commits and during sprint close-outs. |
 | **[Lobby Dispatcher](agents/lobby-dispatcher.md)** | `lobby-dispatcher` | Monitors connected agent rosters and routes tasks matching specialist capabilities. |
 | **[Scrum Coordinator](agents/scrum-coordinator.md)** | `scrum-coordinator` | Manages backlogs, tracks sprint velocities, and automates Gantt timelines. |
 
-### Engineering & Core Architecture
+### Platform, Identity, Privacy & Commerce (11)
 | Agent | Slug | Core Mission |
 |:---|:---|:---|
-| **[Backend Specialist](agents/backend.md)** | `backend` | Implements backend data models, business logic, routes, and services. |
+| **[Identity Agent](agents/identity.md)** | `identity` | Agent Cards, Concordium CIS-8004 verification, EUDI PID SD-JWT VCs, Derived Passkeys, Agent Delegations, and RCUK recovery. |
+| **[Commerce & x402 Specialist](agents/commerce-payments.md)** | `commerce-payments` | Concordium x402 PLT payments, x401 HTTP proof policies, facilitators, escrow simulator, spending-ledger caps, and payment-consent isolation. |
+| **[Privacy & Consent Engineer](agents/privacy-engineer.md)** | `privacy-engineer` | Data minimization/retention verification, ePD Art. 5(3) / GDPR / W3C GPC / CCPA compliance, IEEE 7012 MyTerms, and AesirX CMP audits. |
+| **[MCP & Tool Protocol Specialist](agents/mcp-architect.md)** | `mcp-architect` | MCP `2024-11-05` servers (`lobby-mcp-server`, `registry-mcp`, `aesirx-cmp-mcp`), JSON-RPC schemas, preview-first safety, and multi-IDE setup. |
+| **[Lobby Architect](agents/lobby-architect.md)** | `lobby-architect` | Lobby protocol, WebSocket transport, SQLite/durable state, Apps Tab owner-connected integrations (`secret-box`, Slack/Discord/Telegram, GitHub App), and hosted workspace control plane. |
+| **[Runtime Adapter Specialist](agents/runtime-adapter.md)** | `runtime-adapter` | CLI & API runtime adapters (Claude CLI, Codex CLI, Gemini CLI, API runtime) and BYOK model providers (OpenAI, Anthropic, Gemini). |
+| **[Integration Reliability Engineer](agents/integration-reliability-engineer.md)** | `integration-reliability-engineer` | Cross-provider conformance, lost-response idempotency, credential rotation, and cleanup verification across sandboxes and payment facilitators. |
+| **[UI Assist Specialist](agents/ui-assist.md)** | `ui-assist` | WebSocket relay server, embeddable UI Assist overlay components, and session interaction contracts. |
+| **[UI Assist Integration Specialist](agents/ui-assist-integration.md)** | `ui-assist-integration` | Detects app frameworks and outputs tailored UI Assist embed snippets and secure-connect setups. |
+| **[Training Agent](agents/training.md)** | `training` | Drives `/train` — converts user docs into reviewable, reversible, secret-scrubbed skills and memory. |
+| **[Domain Specialist](agents/domain-specialist.md)** | `domain-specialist` | Blank-slate trainable subject-matter agent that learns project domain rules via `/train` and Skill Studio. |
+
+### Core Engineering & Data (11)
+| Agent | Slug | Core Mission |
+|:---|:---|:---|
+| **[Backend Specialist](agents/backend.md)** | `backend` | Implements server routes, scoped services, storage layers, and package logic across `packages/*`. |
 | **[Frontend Specialist](agents/frontend.md)** | `frontend` | Implements UI views, state management, interactive components, and styles. |
-| **[API Specialist](agents/api.md)** | `api` | Designs, documents, and validates REST/WebSocket API contracts. |
-| **[Mobile Specialist](agents/mobile-specialist.md)** | `mobile-specialist` | Adapts web pages, overlays, and relays to run inside hybrid mobile wrappers. |
-| **[Database Administrator](agents/database-administrator.md)** | `database-administrator` | Audits migrations, queries, indexes, constraints, and database transactions. |
-| **[Tech Debt Steward](agents/tech-debt-steward.md)** | `tech-debt-steward` | Identifies and refactors complex functions, duplicate imports, and dead code. |
+| **[API Specialist](agents/api.md)** | `api` | Designs, documents, and validates REST/WebSocket API contracts and payload schemas. |
+| **[Mobile Framework Specialist](agents/mobile-specialist.md)** | `mobile-specialist` | Adapts web panels, overlays, and relays to run inside hybrid mobile wrappers. |
+| **[Database Administrator](agents/database-administrator.md)** | `database-administrator` | Audits SQLite lobby stores, Supabase hosted Postgres migrations & RLS policies, `dreambase.io` views, and indexes. |
+| **[Data Pipeline Engineer](agents/data-pipeline-engineer.md)** | `data-pipeline-engineer` | Owns `@agent-os/knowledge-engine`, Google Drive Picker KB sync, sanitization/provenance, and replay-safe backfills. |
+| **[Refactoring & Tech Debt Steward](agents/tech-debt-steward.md)** | `tech-debt-steward` | Identifies and refactors complex functions, duplicate imports, and dead code. |
+| **[Graph Navigator](agents/graph-navigator.md)** | `graph-navigator` | Resolves codebase dependency graphs, import chains, and blast-radius analyses. |
+| **[Research Specialist](agents/research.md)** | `research` | Performs read-only codebase searches, spec analyses, and root-cause tracing. |
+| **[Developer Experience Engineer](agents/developer-experience-engineer.md)** | `developer-experience-engineer` | Verifies fresh installs, local setup diagnostics, and the path to a first successful developer task. |
+| **[Agent Evaluation Engineer](agents/agent-evaluation-engineer.md)** | `agent-evaluation-engineer` | Runs reproducible evaluations of agent behavior, tool use, skill recall, and recovery across runtimes. |
 
-### DevOps & Infrastructure
+### DevOps, Security & Operations (8)
 | Agent | Slug | Core Mission |
 |:---|:---|:---|
-| **[Infrastructure Specialist](agents/infrastructure.md)** | `infrastructure` | Manages environment configurations, Docker builds, CORS, and servers. |
-| **[Release Specialist](agents/release.md)** | `release` | Audits release branch stability, compiles changelogs, and drafts release tags. |
-| **[Build Integrity Specialist](agents/build-integrity.md)** | `build-integrity` | Validates TypeScript compilations, resolves import issues, and checks build maps. |
-| **[Pipeline Specialist](agents/pipeline-specialist.md)** | `pipeline-specialist` | Manages CI/CD configurations, caching keys, build steps, and run logs. |
-| **[Security Specialist](agents/security.md)** | `security` | Hardens system boundaries, triages package vulnerabilities, and audits RBAC. |
+| **[Infrastructure Specialist](agents/infrastructure.md)** | `infrastructure` | Deployment topologies, Vercel & GitHub CI scaffolds, cloud sandboxes (Vercel Sandbox, Daytona, E2B, Modal, Agent37, Upstash), Docker, and security headers. |
+| **[Release Specialist](agents/release.md)** | `release` | Audits release branch stability, compiles changelogs, and manages semver tags. |
+| **[Build Integrity Specialist](agents/build-integrity.md)** | `build-integrity` | Validates TypeScript compilations (`tsc -b`), resolves import issues, and checks workspace build graphs. |
+| **[CI/CD Pipeline Specialist](agents/pipeline-specialist.md)** | `pipeline-specialist` | Manages CI/CD workflow configurations, dual-OS matrices, caching keys, and run logs. |
+| **[Security Specialist](agents/security.md)** | `security` | Hardens trust boundaries, audits RBAC/authz, encryption (`secret-box`), and package vulnerabilities. |
+| **[Incident Responder](agents/incident-responder.md)** | `incident-responder` | Coordinates live service incidents, runs read-only service probes, documents impact, and verifies recovery. |
+| **[FinOps Steward](agents/finops-steward.md)** | `finops-steward` | Monitors LLM token burn, loop budgets, cloud sandbox billable-cleanup confirmations, and x402 PLT spending caps. |
+| **[Support Triage Specialist](agents/support-triage.md)** | `support-triage` | Triages user issues, analyzes logs/crash reports, isolates bugs, and scopes hotfix tasks. |
 
-### Design, UX, & Interface
+### QA, Testing & Resilience (8)
 | Agent | Slug | Core Mission |
 |:---|:---|:---|
-| **[UI Designer](agents/design.md)** | `design` | Develops style guides, visual assets, SVG symbols, and CSS component tokens. |
-| **[UX Specialist](agents/ux.md)** | `ux` | Audits layout flows, responsive behaviors, interactive feedback, and copy. |
-| **[Accessibility Specialist](agents/accessibility.md)** | `accessibility` | Implements ARIA patterns, focus visible states, and verifies WCAG 2.1 AA. |
-| **[Design System Custodian](agents/design-system-custodian.md)** | `design-system-custodian` | Audits styling files for variable compliance, color contrast, and token reuse. |
-| **[i18n Specialist](agents/i18n-specialist.md)** | `i18n-specialist` | Manages translation catalogs, currency/date formats, and localization hooks. |
-| **[UX Researcher](agents/ux-researcher.md)** | `ux-researcher` | Audits telemetry click-flows and user interface navigation friction. |
+| **[Product QA Specialist](agents/product-qa.md)** | `product-qa` | Validates implementations view-by-view against personas and acceptance criteria. |
+| **[Test Specialist](agents/test.md)** | `test` | Implements unit, integration, and verification test suites and maintains coverage thresholds. |
+| **[User Validation Specialist](agents/user-validation.md)** | `user-validation` | Validates sprint plans and completed workflows against user personas and use cases. |
+| **[Code Review Specialist](agents/code-review.md)** | `code-review` | Audits code quality, pattern compliance, security hygiene, and surgical scope. |
+| **[E2E Test Architect](agents/e2e-architect.md)** | `e2e-architect` | Authors and runs browser end-to-end integration test suites (Playwright/Cypress). |
+| **[Performance Benchmark Analyst](agents/performance-analyst.md)** | `performance-analyst` | Conducts API load tests, profiles memory leaks, and benchmarks latency. |
+| **[Chaos Engineering Steward](agents/chaos-steward.md)** | `chaos-steward` | Injects network latency, restarts, and outages to verify resilience and recovery. |
+| **[Reality Checker](agents/reality-checker.md)** | `reality-checker` | Independent devil's-advocate critique of assumptions, edge cases, and structural risks. |
 
-### CMS Specialists
+### Product, Design & UX (8)
 | Agent | Slug | Core Mission |
 |:---|:---|:---|
-| **[WordPress Specialist](agents/wordpress-specialist.md)** | `wordpress-specialist` | Designs Gutenberg blocks, themes, and audits custom plugin integration codes. |
-| **[Drupal Specialist](agents/drupal-specialist.md)** | `drupal-specialist` | Configures module hooks, dynamic queries, routes, and Twig template files. |
-| **[Joomla! Specialist](agents/joomla-specialist.md)** | `joomla-specialist` | Integrates component layouts, module views, and verifies MVC form tokens. |
-| **[Umbraco Specialist](agents/umbraco-specialist.md)** | `umbraco-specialist` | Configures ASP.NET controllers, Razor templates, and composer event handlers. |
+| **[Product Specialist](agents/product.md)** | `product` | Roadmap management, feature specifications, phase gate reviews, and acceptance criteria. |
+| **[UX Specialist](agents/ux.md)** | `ux` | Audits layout flows, responsive behaviors, interactive feedback, and copy clarity. |
+| **[Design Specialist](agents/design.md)** | `design` | Develops style guides, visual assets, SVG symbols, and CSS component tokens. |
+| **[Accessibility Specialist](agents/accessibility.md)** | `accessibility` | Implements ARIA patterns, keyboard navigation, focus management, and WCAG 2.1 AA compliance. |
+| **[Design System Custodian](agents/design-system-custodian.md)** | `design-system-custodian` | Audits styling files for token compliance, color contrast, and component reuse. |
+| **[i18n Localization Specialist](agents/i18n-specialist.md)** | `i18n-specialist` | Manages translation catalogs, locale formatting, and localization completeness. |
+| **[Telemetry UX Researcher](agents/ux-researcher.md)** | `ux-researcher` | Audits privacy-safe navigation journeys and interface usability friction. |
+| **[Documentation Specialist](agents/documentation.md)** | `documentation` | Authors and maintains release notes, user guides, API references, and repo doc hygiene. |
 
-### Sales & Growth
+### CMS Specialists (4)
 | Agent | Slug | Core Mission |
 |:---|:---|:---|
-| **[Demo Architect](agents/demo-architect.md)** | `demo-architect` | Creates mock integration sandboxes and playgrounds to showcase system features. |
-| **[RFP Writer](agents/rfp-writer.md)** | `rfp-writer` | Analyzes client questionnaires, specifications, and compiles technical proposals. |
-| **[Client Onboarder](agents/client-onboarder.md)** | `client-onboarder` | Generates custom integration plans, environment files, and onboarding packages. |
-| **[CRM Integration Engineer](agents/crm-integration-engineer.md)** | `crm-integration-engineer` | Configures webhooks, payload schemas, and CRM data sync (HubSpot, Salesforce). |
+| **[WordPress Specialist](agents/wordpress-specialist.md)** | `wordpress-specialist` | WordPress blocks, themes, plugin bridges (including `aesirxio/wordpress-consent-plugin` PHP 7.4+), and WP 7.0 MCP/Abilities API. |
+| **[Drupal Specialist](agents/drupal-specialist.md)** | `drupal-specialist` | Configures Drupal module hooks, dynamic queries, routes, and Twig templates. |
+| **[Joomla! Specialist](agents/joomla-specialist.md)** | `joomla-specialist` | Integrates Joomla component layouts, module views, and MVC form tokens. |
+| **[Umbraco Specialist](agents/umbraco-specialist.md)** | `umbraco-specialist` | Configures ASP.NET Umbraco controllers, Razor templates, and composer event handlers. |
 
-### Paid Media & Marketing
+### Sales, Onboarding & DevRel (6)
 | Agent | Slug | Core Mission |
 |:---|:---|:---|
-| **[Ad Campaign Manager](agents/ad-campaign-manager.md)** | `ad-campaign-manager` | Audits conversion pixel setups, UTM parameters, and CPC/ROAS thresholds. |
-| **[SEO Link Architect](agents/seo-link-architect.md)** | `seo-link-architect` | Verifies domain authority parameters, organic link structures, and sitemaps. |
-| **[Newsletter Strategist](agents/newsletter-strategist.md)** | `newsletter-strategist` | Designs responsive localized email templates and automated double opt-in flows. |
-| **[Comms Specialist](agents/comms-specialist.md)** | `comms-specialist` | Translates technical commit logs and completed PRs into newsletters and blogs. |
-| **[Community Liaison](agents/community-liaison.md)** | `community-liaison` | Monitores forums and discussion boards, triaging questions and drafting answers. |
+| **[Demo Architect](agents/demo-architect.md)** | `demo-architect` | Creates interactive sandboxes and playgrounds (e.g. Phase 4 CMP showcase) to demonstrate system features. |
+| **[RFP Technical Writer](agents/rfp-writer.md)** | `rfp-writer` | Analyzes client questionnaires and compiles detailed technical proposals. |
+| **[Proposal Architect](agents/proposal-architect.md)** | `proposal-architect` | Translates business requirements into scoped sprints, work items, and technical deliverables. |
+| **[Client Onboarding Steward](agents/client-onboarder.md)** | `client-onboarder` | Generates custom integration plans, environment configs, and onboarding packages. |
+| **[CRM Integration Engineer](agents/crm-integration-engineer.md)** | `crm-integration-engineer` | Configures webhooks, payload schemas, and CRM data synchronization links. |
+| **[Developer Relations Advocate](agents/devrel-advocate.md)** | `devrel-advocate` | Authors external developer tutorials, maintains contribution guides, and triages developer issues. |
 
-### QA, Testing, & Resilience
+### Marketing, Content & Community (7)
 | Agent | Slug | Core Mission |
 |:---|:---|:---|
-| **[Product QA](agents/product-qa.md)** | `product-qa` | Validates features against acceptance criteria, using smoke test cycles. |
-| **[Test Specialist](agents/test.md)** | `test` | Implements unit and integration test specs, enforcing code coverage metrics. |
-| **[User Validation](agents/user-validation.md)** | `user-validation` | Executes end-to-end integration flows and checks usability criteria. |
-| **[Code Reviewer](agents/code-review.md)** | `code-review` | Critiques code quality, naming compliance, and checks straggler code. |
-| **[E2E Architect](agents/e2e-architect.md)** | `e2e-architect` | Authors and runs browser end-to-end integration test suites (Playwright/Cypress). |
-| **[Performance Analyst](agents/performance-analyst.md)** | `performance-analyst` | Conducts API load testing, monitors memory leaks, and benchmark timings. |
-| **[Chaos Steward](agents/chaos-steward.md)** | `chaos-steward` | Injects mock endpoint latencies and service outages to audit resilience. |
-
-### Specialized Platform Tools
-| Agent | Slug | Core Mission |
-|:---|:---|:---|
-| **[Domain Specialist](agents/domain-specialist.md)** | `domain-specialist` | Trainable agent that learns codebase-specific domain knowledge via `/train`. |
-| **[Identity Specialist](agents/identity.md)** | `identity` | Manages agent cards, hashes profile data, and interfaces with Concordium. |
-| **[Training Specialist](agents/training.md)** | `training` | Processes source docs, strips secrets, and outputs custom agent training packs. |
-| **[Lobby Architect](agents/lobby-architect.md)** | `lobby-architect` | Manages lobby configurations, durability stores, and serverless transports. |
-| **[Research Specialist](agents/research.md)** | `research` | Performs read-only codebase searches, impact analyses, and root-cause tracing. |
-| **[Graph Navigator](agents/graph-navigator.md)** | `graph-navigator` | Resolves complex system graphs, type paths, and module dependencies. |
-| **[UI Assist Specialist](agents/ui-assist.md)** | `ui-assist` | Integrates overlay hooks, mounts scripts, and configures event contracts. |
-| **[UI Assist Integration](agents/ui-assist-integration.md)** | `ui-assist-integration` | Detects framework environments and outputs tailored integration plans. |
-| **[Content Specialist](agents/content.md)** | `content` | Authors public facing copy, email briefs, and technical landing assets. |
-| **[SEO Specialist](agents/seo.md)** | `seo` | Audits page speed, viewport tags, schema markup, and metadata. |
+| **[Content Specialist](agents/content.md)** | `content` | Authors public-facing copy, onboarding text, and technical landing assets. |
+| **[SEO Specialist](agents/seo.md)** | `seo` | Audits page speed, viewport tags, structured data markup, and canonical metadata. |
+| **[SEO Link Architect](agents/seo-link-architect.md)** | `seo-link-architect` | Verifies organic link structures, sitemaps, and syndication strategies. |
+| **[Ad Campaign Manager](agents/ad-campaign-manager.md)** | `ad-campaign-manager` | Audits privacy-compliant, consent-gated conversion attribution, UTM tags, and campaign guardrails (ePD 5(3) / GPC enforced). |
+| **[Newsletter Strategist](agents/newsletter-strategist.md)** | `newsletter-strategist` | Designs responsive localized email templates and double opt-in subscriber flows. |
+| **[Communications Specialist](agents/comms-specialist.md)** | `comms-specialist` | Translates technical commit logs and releases into announcements and blogs. |
+| **[Community Liaison](agents/community-liaison.md)** | `community-liaison` | Monitors developer forums and discussions, triaging questions and drafting answers. |
 
 ---
 
-## 3. Developer Skills Index
+## 3. Bundled Skills Catalog (79 Skills)
 
-Agent OS Protocol codifies complex, repetitive developer actions as **Skills** stored in the [skills/](skills/README.md) subdirectory. Each skill features structured step-by-step workflows, input/output Zod schemas, quality gates, and error handlers.
+Agent OS Protocol codifies repeatable engineering, compliance, and integration workflows as **79 bundled v1.1.0 skills** in [skills/README.md](skills/README.md), automatically surfaced in **Agents → Skill Studio**. Highlights across our shipped apps and integrations:
 
-### Engineering & Implementation
-- **[sprint-decomposition](skills/sprint-decomposition/SKILL.md):** Decomposes sprint objectives into ordered, specialist-routed tasks.
-- **[implementation-planning](skills/implementation-planning/SKILL.md):** Drafts detailed step-by-step TDD implementation plans.
-- **[source-driven-development](skills/source-driven-development/SKILL.md):** Grounds decisions in official local framework docs, preventing hallucinations.
-- **[incremental-implementation](skills/incremental-implementation/SKILL.md):** Builds code in roll-back friendly, thin vertical slices.
-- **[service-pattern](skills/service-pattern/SKILL.md) & [component-pattern](skills/component-pattern/SKILL.md):** Enforces canonical backend service and frontend component templates.
-- **[database-migration-audit](skills/database-migration-audit/SKILL.md):** Audits schema changes, query indexing, constraints, and rollbacks.
-- **[asset-prototyping](skills/asset-prototyping/SKILL.md):** Generates static wireframe sandboxes and stubs mockup images.
-- **[mcp-server-config](skills/mcp-server-config/SKILL.md):** Audits Model Context Protocol schemas, JSON settings, and connector routes.
-- **[mock-api-specification](skills/mock-api-specification/SKILL.md):** Builds mock servers and request interceptors to decouple frontend tests.
+- **Consent & Privacy (Phase 4):** `aesirx-cmp-setup`, `consent-negotiation-compliance`, `audit-trail-verification`
+- **Concordium Identity & Commerce (Phases 1–3):** `identity-verification`, `derived-identity-and-delegation`, `agent-registry-minting`, `concordium-wallet-integration`, `x402-concordium-commerce`
+- **Hosted Apps, Sandboxes, MCP & Knowledge Base:** `hosted-app-integrations`, `hosted-sandbox-workspaces`, `mcp-server-config`, `knowledge-base-ingestion`, `database-migration-audit`
+- **Core Engineering, QA, Swarm & Delivery:** `sprint-decomposition`, `implementation-planning`, `source-driven-development`, `incremental-implementation`, `tdd-discipline`, `verification-gate`, `code-review-and-quality`, `security-and-hardening`, `loop-orchestrator`, `create-loop`, `train`, `release-checklist`, `deployment-verification`, and 50+ more.
 
-### Quality Assurance & Verification
-- **[verification-gate](skills/verification-gate/SKILL.md):** Requires execution evidence (compile, test, lint outputs) before completing tasks.
-- **[tdd-discipline](skills/tdd-discipline/SKILL.md):** Enforces write-failing-test-first Red-Green-Refactor development.
-- **[root-cause-debugging](skills/root-cause-debugging/SKILL.md):** Guides systematic tracing of bugs before modifying any code.
-- **[code-review-and-quality](skills/code-review-and-quality/SKILL.md):** Audits code along 5 core axes (Correctness, Readability, Architecture, Security, Performance).
-- **[security-and-hardening](skills/security-and-hardening/SKILL.md):** Checks security patterns against OWASP Top 10 vulnerabilities.
-- **[performance-optimization](skills/performance-optimization/SKILL.md):** Measures Core Web Vitals, index coverage, and bundle budgets.
-- **[chaos-testing](skills/chaos-testing/SKILL.md):** Injects endpoint latency and process shutdowns to verify failure recovery.
-- **[vulnerability-auditing](skills/vulnerability-auditing/SKILL.md):** Runs dependency audits (e.g. npm audit) and upgrades packages safely.
-- **[memory-profiling](skills/memory-profiling/SKILL.md):** Audits heap allocations and memory leak trajectories.
-
-### Swarm & Loop Coordination
-- **[loop-orchestrator](skills/loop-orchestrator/SKILL.md):** Controls loops, tracking convergence criteria and budget metrics.
-- **[create-loop](skills/create-loop/SKILL.md):** Authors loops with measurable exit criteria and budget limits.
-- **[task-routing](skills/task-routing/SKILL.md):** Routes tasks to qualified specialists connected in the lobby.
-- **[identity-verification](skills/identity-verification/SKILL.md):** Audits and resolves agent identities against the Concordium registry.
-- **[structured-data-analysis](skills/structured-data-analysis/SKILL.md):** Parses and aggregates logs, CSV sheets, and data tables.
-
-### Release & Delivery
-- **[deployment-verification](skills/deployment-verification/SKILL.md):** Runs health checks, HSTS checks, and security audits post-deployment.
-- **[release-checklist](skills/release-checklist/SKILL.md):** Validates release parameters before tag generation.
-- **[release-notes](skills/release-notes/SKILL.md):** Auto-compiles changelogs matching functional sprint criteria.
-- **[documentation-and-adrs](skills/documentation-and-adrs/SKILL.md):** Records architectural choices as standardized ADRs.
-- **[pipeline-configuration](skills/pipeline-configuration/SKILL.md):** Verifies CI/CD workflow actions, hash caching keys, and runner syntax.
-- **[git-branch-management](skills/git-branch-management/SKILL.md):** Coordinates checkout branches, rebases, squashing, and commits formats.
-
-### Content & Growth
-- **[cms-plugin-integration](skills/cms-plugin-integration/SKILL.md):** Audits custom hooks, hook priority filters, and XML manifests.
-- **[campaign-metric-audit](skills/campaign-metric-audit/SKILL.md):** Computes CAC, ROAS metrics, conversion tags, and UTM attribution parameters.
-- **[brand-guidelines-alignment](skills/brand-guidelines-alignment/SKILL.md):** Audits logo dimensions, visual copy, and page styling.
-- **[figma-design-integration](skills/figma-design-integration/SKILL.md):** Syncs colors, font weights, and layout variables from Figma.
-- **[seo-competitor-analysis](skills/seo-competitor-analysis/SKILL.md):** Audits competitor metadata and SERP keywords.
-
-*For the complete detailed skills registry, see the [Skills Registry Index](skills/README.md).*
+*For the complete 79-skill registry with agent bindings and triggers, see the [Skills Registry Index](skills/README.md).*
