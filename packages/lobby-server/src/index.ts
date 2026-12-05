@@ -6,6 +6,7 @@
 export * from './store.js';
 export * from './sqlite-store.js';
 export * from './coordinator.js';
+export * from './coordination.js';
 export * from './server.js';
 export * from './registry-sponsor.js';
 export * from './integrations/chatWebhook.js';

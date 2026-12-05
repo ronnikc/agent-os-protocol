@@ -50,6 +50,11 @@ import { verifyLobbyJoinPolicy } from './auth/joinPolicy.js';
 import { isProduction, validateSessionToken, liveTestAdminAllowsLobby, testAdminKeyDigest, TEST_ADMIN_IDENTITY, type SessionTokenPayload } from './auth/identityProof.js';
 import { isLobbyManager, lobbyOwnerRef } from './auth/lobbyAuthz.js';
 import { relayLobbyMessageToChatApps } from './integrations/chatRelay.js';
+import {
+  FileScopeLeaseManager,
+  GoalBlackboardStore,
+  HandoffRegistry,
+} from './coordination.js';
 
 /**
  * The read-only identity-verification seam (Phase 8). The coordinator stays decoupled from any
@@ -144,6 +149,10 @@ export class LobbyCoordinator {
   private lastHandRaise = new Map<string, number>();
   /** agentId → last identity verification check timestamp (ms) */
   private lastIdentityCheck = new Map<string, number>();
+  /** Phase 6 Sprint 6.4.0 precision coordination primitives */
+  public readonly blackboards = new GoalBlackboardStore();
+  public readonly leases = new FileScopeLeaseManager();
+  public readonly handoffs = new HandoffRegistry();
 
   constructor(private readonly store: LobbyStore, options: CoordinatorOptions = {}) {
     this.rateLimit = options.rateLimit ?? 30;
@@ -208,6 +217,7 @@ export class LobbyCoordinator {
     this.sendTimes.delete(conn.agentId);
     this.lastHandRaise.delete(conn.agentId);
     this.lastIdentityCheck.delete(conn.agentId);
+    this.leases.releaseByAgent(conn.agentId);
     await this.event(conn.lobbyId, 'agent_left', conn.agentId);
     const out: Outbound[] = [{ target: { kind: 'lobby' }, message: { type: 'lobby-agent-left', agent_id: conn.agentId } }];
     if (wasBoss) {

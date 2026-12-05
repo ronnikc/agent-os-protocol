@@ -58,7 +58,7 @@
     "verify-launch": "tsx agent-os/scripts/verify-launch.ts",
     "verify-memory": "tsx agent-os/scripts/verify-memory.ts",
     "verify-hosted": "tsx agent-os/scripts/verify-hosted.ts",
-    "verify-all": "npm run verify-adapters && npm run verify-providers && npm run verify-lobby && npm run verify-identity && npm run verify-ui-assist && npm run verify-loop && npm run verify-loop-live && npm run verify-ui && npm run verify-launch && npm run verify-memory && npm run verify-memory-v3 && npm run verify-self-learning && npm run verify-hosted && npm run verify-commerce && npm run verify-consent && npm run verify-cmp-mcp && npm run verify-phase4-showcase && npm run verify-desktop-runtime && npm run verify-local-sandbox && npm run verify-desktop-shell && npm run verify-desktop-packaging && npm run verify-local-sandbox-security && npm run verify-phase-2-benchmark",
+    "verify-all": "npm run verify-adapters && npm run verify-providers && npm run verify-lobby && npm run verify-coordination && npm run verify-identity && npm run verify-ui-assist && npm run verify-loop && npm run verify-loop-live && npm run verify-ui && npm run verify-launch && npm run verify-memory && npm run verify-memory-v3 && npm run verify-self-learning && npm run verify-hosted && npm run verify-commerce && npm run verify-consent && npm run verify-cmp-mcp && npm run verify-phase4-showcase && npm run verify-desktop-runtime && npm run verify-local-sandbox && npm run verify-desktop-shell && npm run verify-desktop-packaging && npm run verify-local-sandbox-security && npm run verify-phase-2-benchmark",
     "smoke": "bash scripts/smoke.sh",
     "verify-commerce": "tsx agent-os/scripts/verify-commerce.ts",
     "cmp-mcp": "tsx packages/aesirx-cmp-mcp/src/mcp-server.ts",
@@ -76,6 +76,7 @@
     "verify-memory-v3": "tsx agent-os/scripts/verify-memory-v3.ts",
     "verify-loop-live": "tsx agent-os/scripts/verify-loop-live.ts",
     "verify-self-learning": "tsx agent-os/scripts/verify-self-learning.ts",
+    "verify-coordination": "tsx agent-os/scripts/verify-coordination.ts",
     "agent-wallet-binding": "tsx agent-os/scripts/agent-wallet-binding.ts"
   },
   "dependencies": {
