@@ -3,39 +3,29 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { extname } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { extractDocumentToMarkdown } from './extractors.js';
 import { sanitizeMarkdown } from './sanitizers.js';
 
 const execFileAsync = promisify(execFile);
-const CONVERSION_TIMEOUT_MS = 30 * 1000; // 30 seconds timeout limit
+const CONVERSION_TIMEOUT_MS = 30 * 1000;
 
-/** Convert a document file (PDF, DOCX, XLSX, etc.) to Markdown via python markitdown tool. */
+/**
+ * Convert a document file (`.docx`, `.pdf`, `.html`, `.csv`, `.tsv`, `.json`, `.yaml`, `.md`, `.txt`)
+ * to clean Markdown natively in pure Node.js (zero Python dependency).
+ * Optionally uses Python `markitdown` when `AGENT_OS_USE_MARKITDOWN=1` is set and available.
+ */
 export async function convertFileToMarkdown(filePath: string): Promise<string> {
-  const extension = extname(filePath).toLowerCase();
-
-  // Try running the python markitdown tool via child process
-  try {
-    const { stdout } = await execFileAsync('python', ['-m', 'markitdown', filePath], {
-      timeout: CONVERSION_TIMEOUT_MS
-    });
-    return sanitizeMarkdown(stdout);
-  } catch (err) {
-    // If Python execution fails (e.g. markitdown not installed in local development environment),
-    // we employ a structured fallback so the development environment remains fully functional.
-    if ((err as any).code === 'ENOENT' || (err as Error).message.includes('markitdown')) {
-      const buffer = await readFile(filePath);
-      
-      let fallbackText = '';
-      if (extension === '.md' || extension === '.txt') {
-        fallbackText = buffer.toString('utf8');
-      } else {
-        fallbackText = `# Fallback Converted Document\n\nConverted file: \`${filePath}\`\nOriginal size: ${buffer.length} bytes.\n\n*(Note: Python markitdown was not found; running in development fallback mode)*`;
+  if (process.env.AGENT_OS_USE_MARKITDOWN === '1') {
+    try {
+      const { stdout } = await execFileAsync('python', ['-m', 'markitdown', filePath], {
+        timeout: CONVERSION_TIMEOUT_MS,
+      });
+      if (stdout && stdout.trim().length > 0) {
+        return sanitizeMarkdown(stdout);
       }
-      return sanitizeMarkdown(fallbackText);
+    } catch {
+      /* fall through cleanly to pure-Node extractor */
     }
-    
-    // Bubble up real execution errors (like timeout or execution failures)
-    throw new Error(`MarkItDown conversion subprocess failed: ${(err as Error).message}`);
   }
+  return extractDocumentToMarkdown(filePath);
 }

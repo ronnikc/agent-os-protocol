@@ -103,6 +103,7 @@ import {
   recallForTask,
   type MemoryKind,
 } from '@agent-os/memory';
+import { KnowledgeRagStore } from '@agent-os/knowledge-engine';
 import { runAbEvalSuite } from '../../packages/relay/src/eval-harness.js';
 
 // ── Config & Three-Directory Runtime Isolation (Phase 5 Sprint 5.0.0) ──
@@ -187,6 +188,20 @@ function getLearningStores(): { telemetry: OutcomeTelemetryStore; learning: Self
     });
   }
   return { telemetry: telemetryStore, learning: selfLearningEngine };
+}
+
+let knowledgeRagStore: KnowledgeRagStore | null = null;
+function getKnowledgeRagStore(): KnowledgeRagStore {
+  if (!knowledgeRagStore) {
+    const dbPath = DESKTOP_MODE
+      ? join(USER_DATA_DIR, 'knowledge-rag.sqlite')
+      : join(REPO_ROOT, '.agent-os', 'knowledge-rag.sqlite');
+    knowledgeRagStore = new KnowledgeRagStore(dbPath);
+    process.once('exit', () => {
+      try { knowledgeRagStore?.close(); } catch { /* ignore */ }
+    });
+  }
+  return knowledgeRagStore;
 }
 const activeLocalSandboxes = new Map<string, LocalSnapshotSandbox>();
 const desktopSecretVault = new DesktopSecretVault(USER_DATA_DIR);
@@ -2643,6 +2658,47 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
       sendJson(res, { ok: true, decision }, 200, req);
     } catch (err) {
       sendJson(res, { error: err instanceof Error ? err.message : 'Unable to route model tier.' }, 400, req);
+    }
+    return;
+  }
+
+  // Zero-Python Knowledge RAG v2 API (Phase 7 Sprint 7.1.0)
+  if (path === '/api/kb/v2/documents' && method === 'GET') {
+    sendJson(res, { ok: true, documents: getKnowledgeRagStore().listDocuments() }, 200, req);
+    return;
+  }
+
+  if (path === '/api/kb/v2/query' && method === 'GET') {
+    const q = url.searchParams.get('q') ?? '';
+    const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit') || 6), 30));
+    const result = getKnowledgeRagStore().queryWithCitations(q, { limit });
+    sendJson(res, { ok: true, ...result }, 200, req);
+    return;
+  }
+
+  if (path === '/api/kb/v2/ingest' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const sourcePath = typeof body.sourcePath === 'string' ? body.sourcePath.trim() : '';
+    const contentBase64 = typeof body.contentBase64 === 'string' ? body.contentBase64 : '';
+    const contentText = typeof body.content === 'string' ? body.content : '';
+    if (!sourcePath || (!contentBase64 && !contentText)) {
+      sendJson(res, { error: 'sourcePath and content (or contentBase64) are required.' }, 400, req);
+      return;
+    }
+    try {
+      const buf = contentBase64 ? Buffer.from(contentBase64, 'base64') : Buffer.from(contentText, 'utf8');
+      const resIngest = getKnowledgeRagStore().ingestBuffer({
+        sourcePath,
+        title: typeof body.title === 'string' ? body.title : undefined,
+        buffer: buf,
+      });
+      sendJson(res, { ok: true, ...resIngest }, 200, req);
+    } catch (err) {
+      sendJson(res, { error: err instanceof Error ? err.message : 'Failed to ingest document.' }, 400, req);
     }
     return;
   }
