@@ -110,7 +110,7 @@ jobs:
         run: |
           mkdir -p release-artifacts
           BUNDLE_DIR="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
-          find "$BUNDLE_DIR" -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) | while IFS= read -r f; do
+          find "$BUNDLE_DIR" -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) ! -name 'linuxdeploy*' | while IFS= read -r f; do
             base=$(basename "$f" | sed 's/Agent OS Protocol/AgentOS/g; s/ /-/g')
             cp "$f" "release-artifacts/$base"
           done
