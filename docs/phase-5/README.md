@@ -2,9 +2,20 @@
 
 # Phase 5 — Cross-Platform Desktop App, Local Agent Sandboxes & Zero-Friction Onboarding
 
-**Status** — **Planned (awaiting review & execution approval)**. Follows the delivery of Phases 1–4 (`v1.2.0`), the 68-agent roster, and the 79-skill bundled Skill Studio catalog.
+**Status** — **Delivered & Verified across Sprints `5.0.0`–`5.5.0`** (`#346`–`#351`, green dual-OS Node + Rust Tauri v2 CI). Clean-VM installer rehearsal checklist is tracked in [release-evidence.md](release-evidence.md) for the upcoming `v1.3.0` desktop release tag.
 
-[Desktop & Local Sandbox Spec](desktop-and-sandbox-spec.md) · [Distribution, Signing & Zero-Cost Installers](distribution-and-signing.md) · [Risk and Gaps Register](risk-and-gaps-register.md) · [Phase 4 status](../phase-4/README.md)
+### Delivery progress snapshot
+
+| Sprint / Work Package | Status | Evidence |
+| --- | --- | --- |
+| **5.0.0 — Runtime decoupling & compiled Node 22 sidecar (`AO-5A`)** | **Merged** (`#346`) | `runtime-paths.ts`, `build-desktop-sidecar.mjs`, localhost token + Origin guard, `npm run verify-desktop-runtime` (8/8 pass) |
+| **5.1.0 — Tiered Local Sandbox Engine (`AO-5B`)** | **Merged** (`#347`) | `@agent-os/local-sandbox` (snapshot diff/apply/undo, Seatbelt/bwrap/Job Object, egress proxy, Tier 2 containers, `npm run verify-local-sandbox` 9/9 pass) |
+| **5.2.0 — Tauri v2 Desktop Shell, OS Keychain & Browser Handoff (`AO-5C`)** | **Merged** (`#348`) | `apps/desktop/` Tauri v2 Rust crate (`cargo test` green on Ubuntu & Windows), `DesktopSecretVault`, `WalletHandoffManager` (`npm run verify-desktop-shell` 3/3 pass) |
+| **5.3.0 — Non-Developer Onboarding Wizard & Workspace Mode UX (`AO-5D`)** | **Merged** (`#349`) | `agent-os-panel/tabs/desktop-ux.js` (3-step wizard, Workspace Mode toggle, Sandbox Diff/Undo drawer, MCP preview; `npm run verify-ui` 17/17 pass) |
+| **5.4.0 — Zero-Cost Multi-OS Packaging, Releases & Updater (`AO-5E`)** | **Merged** (`#350`) | `.github/workflows/release-desktop.yml`, `generate-desktop-release-manifests.mjs` (Homebrew/Winget/Scoop/Ed25519 `latest.json`, SLSA), `npm run verify-desktop-packaging` (4/4 pass) |
+| **5.5.0 — Sandbox Red-Team, Evidence Ledger & Website Download Hub (`AO-5F`)** | **Delivered** | `npm run verify-local-sandbox-security` (6/6 red-team checks pass), OS-aware `#desktop-download` hub on `apps/website/`, [release-evidence.md](release-evidence.md) |
+
+[Desktop & Local Sandbox Spec](desktop-and-sandbox-spec.md) · [Distribution, Signing & Zero-Cost Installers](distribution-and-signing.md) · [Release Evidence](release-evidence.md) · [Risk and Gaps Register](risk-and-gaps-register.md) · [Phase 4 status](../phase-4/README.md)
 
 ---
 
