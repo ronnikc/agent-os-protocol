@@ -2,7 +2,7 @@ Title: Skills Index
 Keywords: skills, index, capabilities, retrieval
 Scope: all agents
 Version: 1.1.0
-Last updated: 2026-04-27
+Last updated: 2026-12-05
 
 Scan this index to find the right skill for a task. Each skill has a summary line — read only the skills relevant to the current task.
 
@@ -10,7 +10,7 @@ Scan this index to find the right skill for a task. Each skill has a summary lin
 
 ## Skill Format (v1.1.0)
 
-All 71 skills follow the unified v1.1.0 layered format with these mandatory sections:
+All 79 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
 
 | Section | Purpose |
 |---------|---------|
@@ -69,18 +69,22 @@ agent-os/sub-agents/skills/<slug>/
 | API Contract Validation | [api-contract-validation/SKILL.md](api-contract-validation/SKILL.md) | Verify API contracts: request/response schemas, error formats, endpoint consistency | api |
 | Test Patterns | [test-patterns/SKILL.md](test-patterns/SKILL.md) | Test implementation: mock patterns, factory functions, Zod validation, coverage | test |
 | Coverage Enforcement | [coverage-enforcement/SKILL.md](coverage-enforcement/SKILL.md) | Verify and enforce CI coverage thresholds, identify uncovered code paths | test |
-| Pattern Compliance | [pattern-domain-specialist/SKILL.md](pattern-domain-specialist/SKILL.md) | Review code against established patterns: imports, error handling, naming, security | code-review |
+| Pattern Compliance | [pattern-compliance/SKILL.md](pattern-compliance/SKILL.md) | Review code against established patterns: imports, error handling, naming, security | code-review, backend, frontend |
 | Skill Maintenance & Authoring | [skill-maintenance/SKILL.md](skill-maintenance/SKILL.md) | Verify Agent OS skills remain accurate and author new skills: method names match source, no redundancy, metadata current, creation guidelines | code-review, documentation |
 | Spec Linting | [spec-linting/SKILL.md](spec-linting/SKILL.md) | Validate sprint specs against Gate -2 structural checks before commit | product, code-review |
 | Build Validation | [build-validation/SKILL.md](build-validation/SKILL.md) | TypeScript compilation validation, dependency-graph health, import resolution | build-integrity |
 | Source-Driven Development | [source-driven-development/SKILL.md](source-driven-development/SKILL.md) | Ground every framework-specific decision in official docs for the version in package.json; cite sources; flag UNVERIFIED — anti-hallucination discipline | backend, frontend, api, test, research, documentation, accessibility |
 | Incremental Implementation | [incremental-implementation/SKILL.md](incremental-implementation/SKILL.md) | Build in thin vertical slices: implement → test → verify → commit; scope discipline + feature flags + rollback-friendly increments | backend, frontend, api, test, infrastructure |
-| Database Migration Audit | [database-migration-audit/SKILL.md](database-migration-audit/SKILL.md) | Audit database migrations, schema definitions, indexing efficiency, and rollback operations | database-administrator, backend |
+| Database Migration Audit | [database-migration-audit/SKILL.md](database-migration-audit/SKILL.md) | Audit SQLite store updates, Supabase Postgres migrations, indexing efficiency, RLS, and rollback operations | database-administrator, backend, infrastructure |
 | Asset Prototyping | [asset-prototyping/SKILL.md](asset-prototyping/SKILL.md) | Generate static wireframe sandboxes, wire design layouts, and stub image boundaries | design, frontend, demo-architect |
-| MCP Server Configuration | [mcp-server-config/SKILL.md](mcp-server-config/SKILL.md) | Audit and configure Model Context Protocol (MCP) tool registrations, schemas, and connector settings | wordpress-specialist, drupal-specialist, joomla-specialist, umbraco-specialist, infrastructure |
+| MCP Server Configuration | [mcp-server-config/SKILL.md](mcp-server-config/SKILL.md) | Build, audit, and configure MCP `2024-11-05` servers (`lobby-mcp-server`, `registry-mcp`, `aesirx-cmp-mcp`, CMS connectors), JSON-RPC schemas, and multi-IDE configs | mcp-architect, backend, api, runtime-adapter, developer-experience-engineer, wordpress-specialist, drupal-specialist, joomla-specialist, umbraco-specialist, infrastructure |
 | Mock API Specification | [mock-api-specification/SKILL.md](mock-api-specification/SKILL.md) | Design mock API handlers, MSW route stubs, and network interceptors for testing | api, e2e-architect, test, crm-integration-engineer |
 | Concordium Wallet Integration | [concordium-wallet-integration/SKILL.md](concordium-wallet-integration/SKILL.md) | Detect a Concordium browser wallet, read balances without NaN, and build real SDK-typed Update/sponsored transactions for wallet-side signing | frontend, backend, api, infrastructure |
-| Agent Registry Minting | [agent-registry-minting/SKILL.md](agent-registry-minting/SKILL.md) | Anchor an Agent Card on the CIS-8004 registry: build the register/setAgentURI payload, hash-match the hosted card, and diagnose on-chain rejections | backend, api, infrastructure, frontend |
+| Agent Registry Minting | [agent-registry-minting/SKILL.md](agent-registry-minting/SKILL.md) | Anchor an Agent Card on the CIS-8004 registry: build the register/setAgentURI payload, hash-match the hosted card, and diagnose on-chain rejections | backend, api, infrastructure, frontend, identity |
+| x402 Concordium Commerce & HTTP Proofs | [x402-concordium-commerce/SKILL.md](x402-concordium-commerce/SKILL.md) | Implement, verify, and troubleshoot x402 PLT payments, facilitators, spending-ledger caps, escrow simulator, and x401 HTTP proofs | commerce-payments, backend, api, integration-reliability-engineer, incident-responder, finops-steward |
+| Hosted App & Owner-Connected Integrations | [hosted-app-integrations/SKILL.md](hosted-app-integrations/SKILL.md) | Wire and audit Apps Tab integrations (Slack, Discord, Telegram, Supabase, dreambase.io, Vercel, GitHub App/CI) with per-lobby sealed secrets | lobby-architect, backend, infrastructure, security, integration-reliability-engineer |
+| Hosted Sandbox Workspace Conformance | [hosted-sandbox-workspaces/SKILL.md](hosted-sandbox-workspaces/SKILL.md) | Enforce crash-safe provisioning, lost-create discovery, credential rotation, and confirmed cleanup across Vercel Sandbox, Daytona, E2B, Modal, Agent37, and Upstash | integration-reliability-engineer, infrastructure, lobby-architect, finops-steward |
+| Knowledge Base Ingestion & Provenance | [knowledge-base-ingestion/SKILL.md](knowledge-base-ingestion/SKILL.md) | Convert, sanitize, chunk, graphify, and sync docs and Google Drive Picker inputs via `@agent-os/knowledge-engine` with deterministic provenance | data-pipeline-engineer, backend, privacy-engineer, security |
 
 ### Process & Orchestration Skills
 
@@ -94,6 +98,12 @@ agent-os/sub-agents/skills/<slug>/
 | Sprint Gate Enforcement | [sprint-gate-enforcement/SKILL.md](sprint-gate-enforcement/SKILL.md) | Run pre-sprint or close-out gate checks via sprint-gate-runner.sh, block progression on failures | sprint-gate-enforcer, planning |
 | Deprecation and Migration | [deprecation-and-migration/SKILL.md](deprecation-and-migration/SKILL.md) | Code-as-liability discipline: deprecation decision, strangler/adapter/feature-flag patterns, Churn Rule, zombie-code response | planning, backend, frontend, api, infrastructure, release, documentation |
 | Structured Data Analysis | [structured-data-analysis/SKILL.md](structured-data-analysis/SKILL.md) | Parse, filter, aggregate, and compile structured logs, CSVs, and telemetry data tables | research, database-administrator, planning |
+| Create Phase | [create-phase/SKILL.md](create-phase/SKILL.md) | Author a new Phase in the canonical on-disk work-item schema (`agent-os/scripts/work-items.ts`) | planning, product, proposal-architect |
+| Create Sprint | [create-sprint/SKILL.md](create-sprint/SKILL.md) | Author a new Sprint under a phase in the canonical work-item schema | planning, product, proposal-architect |
+| Create Task | [create-task/SKILL.md](create-task/SKILL.md) | Author a new Task in a sprint using the canonical work-item checkbox syntax | planning, product, boss-agent |
+| Create Loop | [create-loop/SKILL.md](create-loop/SKILL.md) | Author a valid `LoopSpec` (Loop Mode) with measurable exit criteria and budget caps | planning, boss-agent |
+| Loop Orchestrator | [loop-orchestrator/SKILL.md](loop-orchestrator/SKILL.md) | Drive iterative plan→build→verify→reflect→fix Loop Mode runs until exit criteria converge | boss-agent |
+| Train | [train/SKILL.md](train/SKILL.md) | Convert user-supplied docs into reviewable, reversible, secret-scrubbed skills via `/train` | training, domain-specialist |
 
 ### Quality & Discipline Skills
 
@@ -128,11 +138,17 @@ agent-os/sub-agents/skills/<slug>/
 | CMS Hook & Plugin Integration | [cms-plugin-integration/SKILL.md](cms-plugin-integration/SKILL.md) | Audit, design, and implement custom plugin extensions, event hooks, and configuration overrides | wordpress-specialist, drupal-specialist, joomla-specialist, umbraco-specialist |
 | Brand Guidelines Alignment | [brand-guidelines-alignment/SKILL.md](brand-guidelines-alignment/SKILL.md) | Audit visual copy, typography weights, logo dimensions, and page styling against official branding specs | design, ux, design-system-custodian, comms-specialist |
 | Figma Design Integration | [figma-design-integration/SKILL.md](figma-design-integration/SKILL.md) | Interface with Figma REST APIs to extract design tokens, CSS variables, and clean vector SVGs | design, ux, design-system-custodian, frontend, demo-architect |
+| Identity Verification | [identity-verification/SKILL.md](identity-verification/SKILL.md) | Author/validate Agent Cards, verify `did:ccd` registry refs read-only, and enforce private-lobby join policies | identity, security, backend, lobby-architect, commerce-payments |
+| Derived Identity & Agent Delegation | [derived-identity-and-delegation/SKILL.md](derived-identity-and-delegation/SKILL.md) | Verify EUDI PID SD-JWT VCs, Derived Passkeys (`national_authority`), human-to-agent delegations, and RCUK seedless recovery | identity, security, backend, api, commerce-payments |
+| AesirX CMP Compliant Site Setup | [aesirx-cmp-setup/SKILL.md](aesirx-cmp-setup/SKILL.md) | Audit web repos (Next.js, React, HTML, WordPress) and install fail-closed AesirX CMP, ePD 5(3) manifests, GPC/CCPA, Verify & Access, and IEEE 7012 negotiation via `aesirx-cmp-mcp` | privacy-engineer, frontend, wordpress-specialist, security, client-onboarder |
+| Consent Negotiation Compliance | [consent-negotiation-compliance/SKILL.md](consent-negotiation-compliance/SKILL.md) | Enforce ePD Art. 5(3) disclosure specificity, IEEE 7012 MyTerms, W3C GPC/CCPA precedence, bounded coarse interests, Ed25519 receipts, and x402 consent isolation | privacy-engineer, backend, api, security, code-review, test |
 
 ### Product & Validation Skills
 
 | Skill | File | Summary | Used by agents |
 |-------|------|---------|----------------|
+| Module Production Review | [module-production-review/SKILL.md](module-production-review/SKILL.md) | Systematically review every view and user flow in a module for production readiness | product-qa, frontend, code-review |
+| Persona & Use-Case Validation | [persona-usecase-validation/SKILL.md](persona-usecase-validation/SKILL.md) | Validate plans and implementations end-to-end against project personas and use cases | user-validation, product-qa, product, ux |
 
 ### Delivery Skills
 
@@ -173,6 +189,6 @@ See [`skill-maintenance/SKILL.md`](skill-maintenance/SKILL.md) → Skill Authori
 
 ---
 
-*Last updated: 2026-07-04 — added 2 Concordium engineering skills: concordium-wallet-integration, agent-registry-minting.*
+*Last updated: 2026-12-05 — added 7 app/integration skills (`aesirx-cmp-setup`, `consent-negotiation-compliance`, `x402-concordium-commerce`, `derived-identity-and-delegation`, `hosted-app-integrations`, `hosted-sandbox-workspaces`, `knowledge-base-ingestion`), revised 3 skills (`identity-verification`, `mcp-server-config`, `database-migration-audit`), indexed 10 previously unlisted skills (79 bundled skills total), and fixed the `pattern-compliance` link.*
 
 *2026-04-27 — added 8 skills adapted from addyosmani/agent-skills: source-driven-development, incremental-implementation, code-simplification, code-review-and-quality, security-and-hardening, performance-optimization, documentation-and-adrs, deprecation-and-migration.*
