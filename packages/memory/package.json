@@ -1,0 +1,16 @@
+{
+  "name": "@agent-os/memory",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Agent OS Protocol — Cross-platform Living Memory & Knowledge Graph engine (SQLite WAL + FTS5, temporal facts with contradiction detection, episodic failure memory, native dependency graph, hybrid recall, and outcome telemetry).",
+  "license": "Apache-2.0",
+  "author": "Gothard.dk // Ronni K. Gothard Christiansen",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@agent-os/protocol-core": "*"
+  }
+}
