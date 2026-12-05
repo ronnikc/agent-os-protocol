@@ -58,7 +58,7 @@
     "verify-launch": "tsx agent-os/scripts/verify-launch.ts",
     "verify-memory": "tsx agent-os/scripts/verify-memory.ts",
     "verify-hosted": "tsx agent-os/scripts/verify-hosted.ts",
-    "verify-all": "npm run verify-adapters && npm run verify-providers && npm run verify-lobby && npm run verify-identity && npm run verify-ui-assist && npm run verify-loop && npm run verify-ui && npm run verify-launch && npm run verify-memory && npm run verify-hosted && npm run verify-commerce && npm run verify-consent && npm run verify-cmp-mcp && npm run verify-phase4-showcase && npm run verify-desktop-runtime && npm run verify-local-sandbox && npm run verify-desktop-shell && npm run verify-phase-2-benchmark",
+    "verify-all": "npm run verify-adapters && npm run verify-providers && npm run verify-lobby && npm run verify-identity && npm run verify-ui-assist && npm run verify-loop && npm run verify-ui && npm run verify-launch && npm run verify-memory && npm run verify-hosted && npm run verify-commerce && npm run verify-consent && npm run verify-cmp-mcp && npm run verify-phase4-showcase && npm run verify-desktop-runtime && npm run verify-local-sandbox && npm run verify-desktop-shell && npm run verify-desktop-packaging && npm run verify-phase-2-benchmark",
     "smoke": "bash scripts/smoke.sh",
     "verify-commerce": "tsx agent-os/scripts/verify-commerce.ts",
     "cmp-mcp": "tsx packages/aesirx-cmp-mcp/src/mcp-server.ts",
@@ -71,6 +71,7 @@
     "verify-desktop-runtime": "tsx agent-os/scripts/verify-desktop-runtime.ts",
     "verify-local-sandbox": "tsx agent-os/scripts/verify-local-sandbox.ts",
     "verify-desktop-shell": "tsx agent-os/scripts/verify-desktop-shell.ts",
+    "verify-desktop-packaging": "tsx agent-os/scripts/verify-desktop-packaging.ts",
     "agent-wallet-binding": "tsx agent-os/scripts/agent-wallet-binding.ts"
   },
   "dependencies": {

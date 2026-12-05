@@ -1990,6 +1990,40 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
     return;
   }
 
+  // Desktop update check endpoint (offline-safe; supports unsigned macOS Homebrew & Winget upgrade hints)
+  if (path === '/api/desktop/update-check' && method === 'GET') {
+    const pkgPath = join(APP_RESOURCES_DIR, 'package.json');
+    let currentVersion = '1.2.0';
+    try {
+      const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: string };
+      if (parsed.version) currentVersion = parsed.version;
+    } catch { /* fallback */ }
+    const feedUrl = process.env.AGENT_OS_UPDATE_FEED_URL?.trim() || '';
+    let latestVersion = currentVersion;
+    let releaseUrl = 'https://github.com/ronnikc/agent-os-protocol/releases/latest';
+    if (feedUrl && (feedUrl.startsWith('https://') || feedUrl.startsWith('http://127.0.0.1:'))) {
+      try {
+        const resFeed = await fetch(feedUrl, { signal: AbortSignal.timeout(3000) });
+        if (resFeed.ok) {
+          const feed = await resFeed.json() as { version?: string; url?: string };
+          if (feed.version) latestVersion = String(feed.version).replace(/^v/, '');
+          if (feed.url) releaseUrl = String(feed.url);
+        }
+      } catch { /* offline or unreachable — degrade gracefully */ }
+    }
+    sendJson(res, {
+      ok: true,
+      currentVersion,
+      latestVersion,
+      updateAvailable: latestVersion !== currentVersion,
+      platform: platform(),
+      releaseUrl,
+      homebrewUpgradeCmd: 'brew upgrade --cask agent-os --no-quarantine',
+      wingetUpgradeCmd: 'winget upgrade RonniKC.AgentOSProtocol',
+    }, 200, req);
+    return;
+  }
+
   // Desktop runtime health & multi-workspace switcher API
   if (path === '/api/desktop/health' && method === 'GET') {
     sendJson(res, {
