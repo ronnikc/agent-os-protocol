@@ -18,6 +18,7 @@ import type { LobbyStore } from '../store.js';
 import { getDecryptedSecret } from './githubApp.js';
 import {
   DEFAULT_ROOM_ID,
+  scanAndSanitizeUntrustedInput,
   validateLobbyMessageContent,
   type LobbyAgent,
   type LobbyMessage,
@@ -25,12 +26,36 @@ import {
 
 export type WebhookProvider = 'slack' | 'telegram' | 'discord';
 
+export interface CheckpointChatCommand {
+  decision: 'approve' | 'reject';
+  runId: string;
+  action: 'commit' | 'merge' | 'deploy' | 'scope-change';
+  reason?: string;
+}
+
+export function parseCheckpointChatCommand(text: string): CheckpointChatCommand | null {
+  const m = text.trim().match(/^\/(approve|reject)\s+([a-zA-Z0-9._-]+)\s+(commit|merge|deploy|scope-change)(?:\s+(.+))?$/i);
+  if (!m) return null;
+  return {
+    decision: m[1].toLowerCase() as 'approve' | 'reject',
+    runId: m[2],
+    action: m[3].toLowerCase() as CheckpointChatCommand['action'],
+    ...(m[4]?.trim() ? { reason: m[4].trim() } : {}),
+  };
+}
+
 export interface InboundWebhookRequest {
   provider: WebhookProvider;
   lobbyId: string;
   rawBody: string;
   headers: Record<string, string | string[] | undefined>;
   nowSec?: number;
+  /** Explicit allowlist of sender IDs authorized to execute `/approve` or `/reject` checkpoint commands (R7-04). */
+  approverIds?: string[];
+  /** Hook executed when an authorized approver sends a valid `/approve` or `/reject` command. */
+  onCheckpointCommand?: (
+    cmd: CheckpointChatCommand & { provider: WebhookProvider; senderId: string; senderName: string },
+  ) => Promise<{ ok: boolean; message?: string }> | { ok: boolean; message?: string };
 }
 
 export interface InboundWebhookResult {
@@ -325,8 +350,47 @@ export async function handleInboundChatWebhook(
     return { status: 400, body: { error: validated.error } };
   }
 
+  // Remote Durable Loop checkpoint command handling (Phase 7 Sprint 7.3.0 — fail-closed R7-04)
+  const cpCmd = parseCheckpointChatCommand(validated.content);
+  if (cpCmd) {
+    const allowedApprovers = new Set((req.approverIds ?? []).map((id) => id.trim()).filter(Boolean));
+    if (!allowedApprovers.has(parsed.senderId)) {
+      return {
+        status: 403,
+        body: {
+          error: `Sender "${parsed.senderId}" is not authorized to ${cpCmd.decision} loop checkpoints.`,
+        },
+      };
+    }
+    const outcome = req.onCheckpointCommand
+      ? await req.onCheckpointCommand({
+          ...cpCmd,
+          provider,
+          senderId: parsed.senderId,
+          senderName: parsed.senderName || parsed.senderId,
+        })
+      : { ok: true, message: `${cpCmd.decision} recorded for ${cpCmd.runId}:${cpCmd.action}` };
+    return {
+      status: outcome.ok ? 200 : 400,
+      body: {
+        ok: outcome.ok,
+        checkpoint_command: cpCmd,
+        approved_by: `${provider}:${parsed.senderId}`,
+        message: outcome.message,
+      },
+      roomId,
+    };
+  }
+
+  // Defang inbound indirect prompt injections before persisting to lobby room
+  const fw = scanAndSanitizeUntrustedInput(validated.content, {
+    source: `${provider}:${parsed.channelId}`,
+    mode: 'sanitize',
+  });
+  const safeContent = fw.sanitizedText;
+
   const roster = await store.roster(lobbyId);
-  const toAgentId = parseMentionTarget(validated.content, roster);
+  const toAgentId = parseMentionTarget(safeContent, roster);
   const seq = await store.nextSeq(lobbyId);
   const fromAgentId = `${provider}:${parsed.senderName || parsed.senderId}`;
 
@@ -337,7 +401,7 @@ export async function handleInboundChatWebhook(
     to_agent_id: toAgentId,
     message_type: 'chat',
     room_id: roomId,
-    content: validated.content,
+    content: safeContent,
     created_at: new Date().toISOString(),
     delivered: false,
   };
