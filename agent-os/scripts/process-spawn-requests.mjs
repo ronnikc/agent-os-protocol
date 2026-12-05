@@ -45,12 +45,22 @@ export function protoOwners(path) {
       'adapters': ['runtime-adapter', 'backend'],
       'providers': ['backend'],
       'identity-concordium': ['identity', 'security'],
+      'identity-derived': ['identity', 'privacy-engineer'],
+      'concordium-commerce': ['commerce-payments', 'identity'],
+      'consent-negotiation': ['privacy-engineer', 'security'],
+      'aesirx-cmp-mcp': ['mcp-architect', 'privacy-engineer'],
+      'local-sandbox': ['security', 'infrastructure'],
+      'memory': ['backend', 'data-pipeline-engineer'],
+      'knowledge-engine': ['data-pipeline-engineer', 'backend'],
+      'slack-relay': ['integration-reliability', 'backend'],
+      'registry-identity': ['identity', 'security'],
       'ui-assist-core': ['ui-assist', 'frontend'],
       'ui-assist-embed': ['ui-assist', 'frontend'],
       'loop': ['backend', 'planning'],
     };
     return byPackage[pkg[1]] || ['backend'];
   }
+  if (path.startsWith('apps/desktop/')) return ['infrastructure', 'security', 'frontend'];
   if (path.startsWith('apps/lobby-web/')) return ['frontend', 'lobby-architect'];
   if (path.startsWith('apps/website/')) return ['frontend', 'seo'];
   if (path.startsWith('apps/')) return ['frontend'];
