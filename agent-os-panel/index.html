@@ -81,6 +81,13 @@
     </div>
   </div>
 
+  <div class="desktop-ux-controls" style="display:flex;align-items:center;gap:8px;margin-left:auto;margin-right:12px;">
+    <span id="header-workspace-pill" class="badge badge-info" hidden style="font-size:11px;cursor:default;"></span>
+    <button type="button" class="btn btn-secondary btn-sm" id="btn-open-sandbox-diff" title="Review proposed agent file changes in the local sandbox">Sandbox Diff</button>
+    <button type="button" class="btn btn-secondary btn-sm" id="btn-open-onboarding" title="Open the 3-step guided setup wizard">Setup Wizard</button>
+    <button type="button" class="btn btn-secondary btn-sm" id="btn-ux-mode-toggle" aria-pressed="false" title="Toggle simplified Workspace Mode vs full Developer Mode">Developer Mode</button>
+  </div>
+
   <div class="status-bar" id="status-bar">Loading...</div>
 </div>
 
@@ -338,6 +345,7 @@ import './tabs/loop.js';
 import './tabs/identity.js';
 import './tabs/uiassist.js';
 import './tabs/memory.js';
+import './tabs/desktop-ux.js';
 
 init();
 </script>
