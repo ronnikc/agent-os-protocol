@@ -5063,7 +5063,9 @@ async function readBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promis
 }
 
 // ── CLI entry ──
-const isMain = Boolean(process.argv[1]) && fileURLToPath(import.meta.url) === process.argv[1];
+const isMain = Boolean(process.argv[1])
+  && /(?:^|[\\/])server\.[cm]?[jt]s$/i.test(process.argv[1])
+  && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
   // Populate process.env from a repo-root `.env` (real env wins) so AGENT_OS_LOBBY_PORT and
   // AGENT_OS_CONCORDIUM_INDEXER_URL apply when the lobby runs standalone. Only when run as the CLI —
