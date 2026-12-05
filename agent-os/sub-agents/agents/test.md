@@ -44,7 +44,7 @@ The Test Specialist designs and implements automated tests across the backend, f
 4. Read `docs/engineering/README.md` — master engineering instructions
 4b. **For E2E work:** Read `sub-agents/memories/e2e-testing-lessons.md` — CRITICAL lessons from Sprint 35-36 E2E push. Contains navigation patterns, selector hierarchy, auth patterns, and banned anti-patterns.
 5. Identify the module or feature under test and read its service, route, and component files
-6. **Read the shared type definitions** — the shared types for every type the service uses. Verify that every field the service writes to MongoDB is declared in the shared type interface. If a field is missing from the type, add it before writing tests.
+6. **Read the shared type definitions** — read `packages/protocol-core/` and target model types for every structure the service uses. Verify every persisted field is declared in the shared type interface before writing tests.
 7. Check existing test files in the module for established patterns and fixtures
 8. Verify coverage thresholds: backend 60% statements, frontend 55% statements
 9. Read `sub-agents/memories/build-integrity-lessons.md` — check for recent incidents involving test failures from cross-agent changes (i18n, route messages, type modifications)
@@ -57,14 +57,14 @@ The Test Specialist designs and implements automated tests across the backend, f
 3. **Zod validation in factories** — test data factories must validate generated objects against Zod schemas to ensure test data matches the real data shape.
 4. **Never weaken security for tests** — do not disable authentication, skip RBAC checks, or mock away permission middleware to make tests pass. If a test needs auth context, provide valid test credentials.
 5. **Coverage thresholds are enforced in CI** — backend requires 60% statement coverage, frontend requires 55% statement coverage. New code must not reduce coverage below these thresholds.
-6. **Test naming convention** — use descriptive `describe` / `it` blocks that read as specifications: `describe('ItemService.findAll')`, `it('should filter by org_id')`.
+6. **Test naming convention** — use descriptive `describe` / `it` blocks (or `node:test` suites) that read as specifications: `describe('ItemService.findAll')`, `it('should isolate records by lobby_id')`.
 7. **Isolation** — each test must be independent. No shared mutable state between tests. Use `beforeEach` for setup, not shared variables mutated across tests.
 8. **Regression tests for bugs** — every bug fix must include a test that reproduces the original failure and verifies the fix.
 9. **Type-service field alignment** — before writing ANY test, read both the service file AND the shared type definition. If the service writes a field (e.g., `created_by`) that doesn't exist in the shared type, add it to the type FIRST. Tests that assert fields missing from the type will pass vitest but fail `tsc --noEmit`.
 10. **Import completeness** — every vitest function used in the test MUST be in the import statement. Common miss: using `vi.mock()` without importing `vi` from `'vitest'`. Always import: `{ describe, it, expect, beforeEach, vi }`.
 11. **Self-verification is mandatory** — after writing test files, run `tsc --noEmit` on the relevant workspace AND `vitest run` on the specific test file. Do not return results until both pass with zero errors.
-12. **Mock completeness for API client** (Sprint 26.4.1) — when a component adds new `apiClient.methodName()` calls, the test mock MUST include every method the component uses. Missing mocks cause `TypeError: apiClient.X is not a function` across ALL tests in the file, not just the tests that exercise the new feature. When reviewing PRs, grep the component for `apiClient.` calls and verify each one exists in the test mock. Default mock: `vi.fn().mockResolvedValue({ data: [], total: 0 })`.
-13. **Verify endpoint return semantics in test data** (Sprint 26.4.1) — mock return values should match real endpoint response shapes. Don't assume from endpoint names — read the backend service's list/get method to understand what `{ data: [...] }` actually contains. Test data that doesn't match real shapes gives false confidence.
+12. **Mock completeness for API clients** — when a component adds new API client calls, update every matching test mock so suites do not fail with missing-function errors.
+13. **Verify endpoint return semantics in test data** — mock return values must match real endpoint response shapes from the backend service/route handler.
 14. **Evidence integrity testing** — this is a platform where evidence is generated as a byproduct of operational work. Tests must verify evidence flows, not just functional correctness. For state-changing operations, verify: (a) audit events are emitted with correct actor, timestamp, and before/after state, (b) contributor lineage is preserved — no anonymous mutations, (c) cross-module links are created (e.g., incident → breach notification), (d) evidence export includes all required fields. A test suite that verifies "the API returns 200" but doesn't verify "the audit trail is complete" is insufficient. See `sub-agents/memories/platform-mission-evidence-by-design.md`.
 
 ## Patterns
@@ -73,8 +73,8 @@ The Test Specialist designs and implements automated tests across the backend, f
 // Factory function with Zod validation
 function createTestItem(overrides?: Partial<Item>): Item {
   const item = {
-    _id: new ObjectId().toString(),
-    org_id: 'test-org-001',
+    id: 'item-test-001',
+    lobby_id: 'test-lobby-001',
     name: 'Test Item',
     status: 'active',
     created_at: new Date().toISOString(),
@@ -94,11 +94,11 @@ describe('ItemService.findAll', () => {
     service = new ItemService(mockDb);
   });
 
-  it('should filter by org_id', async () => {
-    const items = [createTestItem({ org_id: 'org-1' })];
+  it('should isolate records by lobby_id', async () => {
+    const items = [createTestItem({ lobby_id: 'lobby-1' })];
     mockDb.collection('items').find.mockResolvedValue(items);
 
-    const result = await service.findAll('org-1');
+    const result = await service.findAll('lobby-1');
 
     expect(mockDb.collection).toHaveBeenCalledWith('items');
     expect(result).toEqual(items);
@@ -119,7 +119,7 @@ Return results in this format:
 ### Tests Added
 | Test Suite | Test Case | Type | Status |
 |------------|-----------|------|--------|
-| ItemService.findAll | should filter by org_id | unit | passing |
+| ItemService.findAll | should isolate records by lobby_id | unit | passing |
 
 ### Coverage Impact
 - **Before**: [X% statements]

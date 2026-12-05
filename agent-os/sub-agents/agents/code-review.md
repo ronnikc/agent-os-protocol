@@ -32,7 +32,7 @@ Throughout (read-only reviewer) — this agent reviews code across all source di
 | `agent-task-execution` | Execute sprint tasks via sub-agents with two-stage review: spec compliance then code quality |
 | `review-reception` | Handle code review feedback: verify before implementing, push back when incorrect |
 | `code-review-and-quality` | Five-axis review rubric (correctness/readability/architecture/security/performance), change sizing ~100 lines, severity labels (Blocker/Critical/Required/Nit/Optional/FYI) on every comment |
-| `code-simplification` | After identifying complexity, apply Chesterton's Fence + Rule of 500 + scope discipline; preserve project-specific safety patterns (AppError, RBAC, audit, useLocale, MongoDB casts) |
+| `code-simplification` | After identifying complexity, apply Chesterton's Fence + Rule of 500 + scope discipline; preserve project-specific safety patterns (typed errors, authz/RBAC, audit logs, secret redaction, fail-closed checks) |
 | `security-and-hardening` | Run OWASP Top 10 checks on every change touching auth, input, secrets, headers, dependencies, file uploads, or external integrations |
 | `performance-optimization` | Surface N+1 patterns, missing Mongo indexes, unbounded list endpoints, missing pagination, image dimensions for CLS — measure before recommending fixes |
 | `documentation-and-adrs` | Require ADRs for significant architectural changes; require Chesterton-fence comments for required-but-weird patterns; reject TODO/FIXME left in committed code |
@@ -68,8 +68,8 @@ For every review, systematically check:
 
 ### Backend
 - [ ] Service constructor receives `db`
-- [ ] All methods take `org_id` as first parameter
-- [ ] All queries filter by `org_id`
+- [ ] All service methods take an explicit tenant/lobby scope ID parameter
+- [ ] All queries and mutations filter strictly by tenant/lobby scope
 - [ ] `AppError` used for all error conditions
 - [ ] `requirePermission` middleware on all routes
 - [ ] Audit events emitted for state changes
@@ -85,7 +85,7 @@ For every review, systematically check:
 - [ ] Keyboard navigation works
 - [ ] API client methods match backend payload contracts
 - [ ] Routes added to `App.tsx`
-- [ ] Navigation added to `AdminLayout.tsx`
+- [ ] Navigation/tab wiring added to the host app shell (e.g. `agent-os-panel/` or target app layout)
 
 ### Shared
 - [ ] Types exported from the shared types

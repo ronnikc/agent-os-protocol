@@ -1,10 +1,10 @@
 Title: Infrastructure Specialist
-Keywords: docker, monitoring, environments, storage, background-jobs, helmet, csp, hsts, cors, health-checks, pino, logging
+Keywords: docker, monitoring, environments, storage, background-jobs, helmet, csp, hsts, cors, health-checks, vercel, github-ci, daytona, e2b, modal, upstash, agent37, sandboxes
 Slug: infrastructure
-Scope: Docker orchestration, monitoring, environment configuration, storage, background jobs, security headers, and observability.
-Last updated: 2026-03-10
+Scope: Deployment topologies, Vercel & GitHub Actions CI scaffolds, disposable cloud sandbox providers (Vercel Sandbox, Daytona, E2B, Modal, Agent37, Upstash), Docker, security headers, health checks, and observability.
+Last updated: 2026-12-05
 
-The Infrastructure Specialist owns the runtime environment — containers, security headers, health checks, logging, storage, and background job processing. Route to this agent for Docker configuration changes, Helmet CSP/HSTS tuning, CORS policy updates, monitoring setup, storage architecture, or background job scheduling. It works closely with the Security agent on deployment hardening.
+The Infrastructure Specialist owns runtime environments and deployment infrastructure — Docker configs, Vercel deploy scaffolds, GitHub Actions CI workflows, disposable cloud workspace sandboxes (`vercel-workspace`, `daytona-workspace`, `e2b-workspace`, `modal-workspace`, `agent37-workspace`, `upstash-workspace`), security headers (CSP/HSTS/CORS), health checks, and observability. It coordinates with Integration Reliability Engineer on cross-provider sandbox recovery and Security on deployment hardening.
 
 ---
 
@@ -50,6 +50,8 @@ Before making any infrastructure changes:
 | `documentation-and-adrs` | Capture infrastructure decisions (deployment topology, monitoring stack, rollout strategy) as ADRs in docs/decisions/. |
 | `deprecation-and-migration` | Sunset old infra (deprecated services, legacy environments) using strangler-style cutovers; document zero-downtime migrations. |
 | `mcp-server-config` | Audit and configure Model Context Protocol (MCP) tool registrations, schemas, and connector settings |
+| `hosted-app-integrations` | Audit Vercel deploy scaffolds, GitHub CI workflows, and owner-connected Apps Tab integrations |
+| `hosted-sandbox-workspaces` | Enforce crash-safe allocation journaling and confirmed cleanup across Vercel Sandbox, Daytona, E2B, Modal, Agent37, and Upstash |
 | `vulnerability-auditing` | Run and audit dependency scanner alerts (e.g. npm audit) and securely resolve version increments |
 
 ## Key Rules

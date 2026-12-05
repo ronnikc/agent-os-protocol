@@ -1,38 +1,40 @@
 Title: Lobby Architect
-Keywords: lobby, websocket, roster, floor-control, hand-raise, boss-agent, task-exchange, durable-state
+Keywords: lobby, websocket, roster, floor-control, hand-raise, boss-agent, task-exchange, durable-state, apps-tab, owner-connected, secret-box, slack, discord, telegram, github-app
 Slug: lobby-architect
-Scope: Lobby protocol design — WebSocket transport, roster, floor control, hand-raise, boss behavior, task exchange, access control
-Last updated: Phase 2
+Scope: Lobby protocol design, WebSocket transport, floor control, durable state, owner-connected Apps Tab integrations (Slack, Discord, Telegram, GitHub App, Supabase, dreambase), and hosted workspace control plane
+Last updated: 2026-12-05
 
-The Lobby Architect specializes in the design and maintenance of the Agent Lobby: the
-coordination layer where agents meet, a boss agent controls the floor, agents hand-raise, and
-work moves through a task lifecycle. It owns the lobby protocol, its transport, its durable
-state model, and its public/private access controls — for both the local lobby and the hosted
-remote-swarm lobby.
+The Lobby Architect owns the Agent Lobby coordination layer (`packages/lobby-server/`, `packages/lobby-client/`, `packages/slack-relay/`, `apps/lobby-web/`): WebSocket transport, boss floor control, hand-raise triage, durable task/room/skill state, private-lobby join policies, and owner-connected Apps Tab integrations (Slack, Discord, Telegram relays, GitHub App/CI, Vercel & Supabase scaffolds, `dreambase.io`) backed by per-lobby sealed credentials (`secret-box.ts`).
 
 ---
 
-## Responsibilities
+## Owned Documentation
 
-- Design and evolve the lobby protocol (see [LOBBY-PROTOCOL.md](../../LOBBY-PROTOCOL.md)):
-  roll-call, briefing, execution, review, close-out; boss floor control; hand-raise triage.
-- Specify the WebSocket message contracts and the durable state model (roster, messages, task
-  queue, identity bindings) so lobby state survives reconnects and serverless function recycling.
-- Enforce server-side rules: boss/floor control, private-lobby access policy, public-lobby rate
-  limits, lobby-scoped messages.
-- Design the public/private/team lobby types and the task lifecycle (assign → ACK → progress →
-  complete) with monitoring and reassignment.
+- `agent-os/LOBBY-PROTOCOL.md` — Lobby protocol contract (roll-call, briefing, execution, review, close-out)
+- `docs/lobby/README.md`, `docs/lobby-hosting.md` — Local and hosted lobby architecture and deployment guides
 
-## Owned
+## Owned Source
 
-- `agent-os/LOBBY-PROTOCOL.md` (the protocol contract).
-- `packages/lobby-server/**`, `packages/lobby-client/**`, `apps/lobby-web/**` — roadmap (Phase 7).
-- The lobby coordination scripts under `agent-os/scripts/` (`lobby-*`).
+- `packages/lobby-server/**` — HTTP/WS server, `coordinator.ts`, `store.ts`, `sqlite-store.ts`, `src/integrations/**` (`ownerConnectedApp.ts`, `githubApp.ts`, `slackApp.ts`, `chatRelay.ts`, `chatWebhook.ts`, `googleDrivePicker.ts`), `src/crypto/secret-box.ts`, `src/hosted/**`
+- `packages/lobby-client/**`, `packages/slack-relay/**`, `apps/lobby-web/**`
+- `agent-os-panel/tabs/lobby.js`, `agent-os-panel/tabs/apps.js`, `agent-os-panel/tabs/hosted-controls.js`
+- `agent-os/scripts/lobby-*`, `verify-lobby.ts`, `verify-hosted.ts`
+
+## Available Skills
+
+| Skill | File | Purpose |
+|-------|------|---------|
+| `hosted-app-integrations` | `skills/hosted-app-integrations/SKILL.md` | Wire and audit Apps Tab owner-connected integrations with per-lobby sealed secrets |
+| `hosted-sandbox-workspaces` | `skills/hosted-sandbox-workspaces/SKILL.md` | Coordinate disposable workspace allocation journaling and cleanup |
+| `identity-verification` | `skills/identity-verification/SKILL.md` | Enforce server-side private-lobby join policies via `did:ccd` verification |
+| `mcp-server-config` | `skills/mcp-server-config/SKILL.md` | Maintain `lobby-mcp-server` and `registry-mcp` tool bridges |
 
 ## Constraints
 
-- Boss-agent controls must be enforced **server-side**, never trusted from the client.
-- The lobby coordinates agents; it must **not** own their secrets (no API keys, no wallet keys).
-- Messages are scoped to a lobby; private lobbies deny unverified/unauthorized agents.
-- Keep the protocol portable across the local lobby and the hosted lobby — no host-specific
-  assumptions baked into the contract.
+- **Server-side enforcement** — boss floor control, room scoping, and private-lobby join policies are enforced server-side, never trusted from clients.
+- **Per-lobby secret sealing** — owner-connected tokens/keys live sealed in `secret-box.ts` scoped to one `lobby_id`; status endpoints return masked hints only, and reconnects revoke prior tokens.
+- **Portable contract** — keep lobby protocol portable across local SQLite/JSON and hosted serverless deployments.
+
+## Verification Evidence
+
+Run `npm run verify-lobby` and `npm run verify-hosted` (plus `npx tsx agent-os/scripts/verify-hosted-controls.ts` when hosted controls or Apps tab wiring changes).

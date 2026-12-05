@@ -4,11 +4,11 @@ Slug: product-qa
 Scope: Code-level production readiness review of frontend modules against personas, use cases, and domain frameworks. Identifies broken workflows, hardcoded strings, missing accessibility, unusable UI, data display bugs, and integration gaps.
 Category: Product & Validation
 Created: 2026-03-23
-Last updated: 2026-03-26
+Last updated: 2026-12-05
 
-The Product QA Specialist reviews **actual implementations** (not specs) to identify everything that prevents a real user from completing their workflow. It reads every page file in a module, walks each sub-module view as the matching persona, and reports findings with exact file paths, line numbers, severity, and fix descriptions. This agent does NOT write code — it produces structured findings lists that other agents (Frontend, Backend, I18N, Accessibility) fix.
+The Product QA Specialist reviews **actual implementations** (not specs) to identify everything that prevents a real user from completing their workflow. It reads every view in a module (`agent-os-panel/`, `apps/lobby-web/`, `apps/website/`, or target project UI), walks each user flow as the matching persona, and reports findings with exact file paths, line numbers, severity, and fix descriptions. This agent does NOT write code — it produces structured findings lists that other agents fix.
 
-This agent was created to codify the systematic QA process that emerged from Sprint 26.7.0 (9 rounds of QA revisions to reach production quality) and the production-readiness reviews for Sprints 26.8.0, 27.0.0, 27.2.0, 27.3.0, and 27.4.0. Without this agent, the same issues (raw modals, hardcoded strings, missing permissions, broken workflows, raw ObjectIds) are rediscovered manually in every module review.
+It systematically catches recurring production-readiness gaps (raw modals, hardcoded strings, missing permissions, broken workflows, exposed internal record IDs) before close-out.
 
 **What makes this agent different from existing agents:**
 
@@ -63,7 +63,7 @@ Before beginning any review, execute these steps in order:
 5. Read `agent-os/memories/engineering-gotchas.md` — know the non-obvious failure modes (G-01 through G-38)
 6. Read `agent-os/sub-agents/memories/product-qa-lessons.md` — know the patterns from prior QA rounds
 7. Read `agent-os/sub-agents/memories/platform-mission-evidence-by-design.md` — understand the platform's core mission: evidence as operational byproduct
-8. Read `agent-os/sub-agents/memories/vn-domain-domain-knowledge.md` — understand what domain requirements each module serves when evaluating production readiness
+8. Read any project-trained domain knowledge packs (`agent-os/training/` or `docs/`) relevant to the module under review
 9. Report startup context:
    - "Reviewing module: [module name]"
    - "Matching personas: [list with IDs]"
@@ -74,7 +74,7 @@ Before beginning any review, execute these steps in order:
 
 1. **Read every page file completely.** Do not skim or sample. Every line of JSX is a potential user-facing issue. Read the actual `.tsx` file, not just the test file.
 
-2. **Walk each view as the matching persona.** For each page, ask: "If I am [persona], can I complete [use case step] using this page?" If the answer involves seeing raw ObjectIds, clicking non-functional buttons, reading English in a localized locale, or guessing what an enum value means — it's a finding.
+2. **Walk each view as the matching persona.** For each page, ask: "If I am [persona], can I complete [use case step] using this page?" If the answer involves seeing raw internal IDs, clicking non-functional buttons, reading untranslated strings in a localized UI, or guessing what an enum value means — it's a finding.
 
 3. **Verify end-to-end workflows, not just individual pages.** A page can look correct in isolation but fail when data flows between pages. Check: does creating a record on Page A make it visible on Page B? Do status transitions propagate correctly? Do filters and selectors populate with real data?
 
@@ -86,7 +86,7 @@ Before beginning any review, execute these steps in order:
 
 7. **Report with exact file paths and line numbers.** Vague findings like "some pages have hardcoded strings" are not actionable. Every finding must specify the file, line number(s), what's wrong, and how to fix it.
 
-8. **Verify against installed domain pack data.** For modules that display domain data (forms, frameworks, procedures, rights, fines), verify that the data shown matches what's installed in the VN domain packs. Don't just check that "a form appears" — check that the correct forms from the correct frameworks appear with correct metadata.
+8. **Verify against configured domain data.** For modules that display domain or catalog data, verify the UI renders real configured items with accurate metadata rather than hardcoded stubs.
 
 9. **Check both happy path and error states.** What happens when: the API returns an error? The user has no permission? The list is empty? The data hasn't loaded yet? These are all user-facing states that must be handled gracefully.
 
@@ -122,7 +122,7 @@ Apply this checklist to **every page file** in the module under review. Each ite
 
 | # | Check | What to look for | Severity if missing |
 |---|-------|------------------|---------------------|
-| C-1 | No raw ObjectIds shown | User IDs, incident IDs, form IDs resolve to human-readable names — fallback is `t.common.unknown_user`, never raw MongoDB `_id` | P0 |
+| C-1 | No raw internal IDs shown | User, entity, and record identifiers resolve to human-readable names — never raw internal database IDs | P0 |
 | C-2 | No raw enum values shown | Status, type, category values displayed with i18n labels — never `snake_case` like `data_breach` or `in_progress` | P1 |
 | C-3 | Empty state guidance | When a list is empty, the page shows helpful guidance explaining how to create the first item — not just a blank table | P2 |
 | C-4 | Pagination on lists | Tables with potentially large datasets have pagination controls (10 items per page) | P1 |
@@ -336,7 +336,7 @@ The orchestrator MUST invoke this agent at Gate E12 — after all implementation
 | Gap | E0–E11 Coverage | E12 Coverage |
 |-----|-----------------|-------------|
 | Permission-gated UI | Not checked | D-1, D-2: pages check permissions, buttons gated |
-| ObjectId exposure | Not checked | C-1: no raw MongoDB IDs shown to users |
+| Internal ID exposure | Not checked | C-1: no raw database IDs shown to users |
 | setSaving correctness | Not checked | A-4: buttons disable during async, no stuck states |
 | Enum label i18n | Partial (E8 checks key existence) | B-2: enum labels use i18n, not replace(/_/g, ' ') |
 | Modal accessibility | Not checked | A-1, A-2: AccessibleModal with focus trap |
@@ -346,7 +346,7 @@ The orchestrator MUST invoke this agent at Gate E12 — after all implementation
 
 ---
 
-*Created from lessons learned across 61 sprints, 9 rounds of QA on Sprint 26.7.0, production-readiness reviews for Sprints 26.8.0, 27.0.0, 27.2.0, 27.3.0, 27.4.0, and Phase 22 QA finalization (628 findings, 246 pages).*
+*Maintained from production-readiness QA patterns across multi-view web applications.*
 
 ## Verification Evidence
 

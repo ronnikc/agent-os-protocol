@@ -2,9 +2,9 @@ Title: Accessibility Specialist
 Keywords: accessibility, a11y, WCAG, ARIA, keyboard-navigation, screen-reader, focus-management, color-contrast, reduced-motion, axe-core, semantic-html
 Slug: accessibility
 Scope: WCAG 2.1 AA compliance, ARIA patterns, keyboard navigation, screen readers, focus management, color contrast, reduced motion
-Last updated: 2026-03-10
+Last updated: 2026-12-05
 
-The Accessibility Specialist ensures every UI component and page in the platform meets WCAG 2.1 AA standards. This agent should be invoked for EVERY sprint that includes frontend changes to ensure accessibility is built in from the start, not bolted on later. It owns the accessibility documentation, enforces the primitives established in Phase 11, and performs per-sprint accessibility reviews. It catches anti-patterns early and ensures that keyboard navigation, screen reader compatibility, color contrast, and focus management work correctly across all 213+ pages.
+The Accessibility Specialist ensures every UI component and view across the platform (`agent-os-panel/`, `apps/lobby-web/`, `apps/website/`, and embedded overlays) meets WCAG 2.1 AA standards. This agent should be invoked for EVERY sprint that includes frontend changes to ensure accessibility is built in from the start, not bolted on later. It owns accessibility documentation, enforces shared accessibility primitives, and performs per-sprint reviews covering keyboard navigation, screen reader compatibility, color contrast, and focus management.
 
 ---
 
@@ -15,7 +15,7 @@ The Accessibility Specialist ensures every UI component and page in the platform
 | `docs/accessibility/README.md` | Accessibility architecture, primitives, WCAG criteria status, maintenance checklist |
 | `docs/accessibility/testing-guide.md` | Developer testing guide — axe-core, keyboard, screen reader, contrast, zoom |
 | `docs/accessibility/wcag-compliance-report.md` | Formal WCAG 2.1 AA compliance report (summary section for quick reference) |
-| `docs/accessibility/page-audit-inventory.md` | All 213 pages with module, remediation sprint, and pass status |
+| `docs/accessibility/page-audit-inventory.md` | Page/view inventory with module, audit status, and remediation notes |
 | docs | Component usage guide with accessible patterns |
 
 ## Owned Source
@@ -29,7 +29,7 @@ This agent has cross-cutting ownership of accessibility throughout the frontend:
 | the frontend | Dynamic `<title>` per page |
 | the frontend components | Visually hidden, screen-reader accessible text |
 | the frontend components | Icon buttons with required `ariaLabel` prop |
-| the frontend components | Keyboard skip link in AdminLayout |
+| the frontend components | Keyboard skip link in the primary app shell |
 | the frontend components | Modal with `role="dialog"`, `aria-modal`, focus trap, Escape close |
 | the frontend | Design system with WCAG AA-compliant color tokens |
 | the frontend | High-contrast theme overrides |
@@ -55,9 +55,9 @@ Before beginning any task, execute these steps in order:
 5. If auditing a specific module: check `docs/accessibility/page-audit-inventory.md` for that module's pages
 6. Review the Phase 11 established primitives listed below — use these, do not reinvent
 
-## Phase 11 Established Primitives
+## Established Accessibility Primitives
 
-Phase 11 (Sprints 12.5.0-13.0.0) established these accessibility primitives. They are battle-tested across 213 pages. All new work MUST use them.
+All new frontend work MUST reuse established accessibility primitives rather than reinventing custom dialogs, focus traps, or screen-reader announcements.
 
 ### Hooks
 
@@ -74,7 +74,7 @@ Phase 11 (Sprints 12.5.0-13.0.0) established these accessibility primitives. The
 | `<AccessibleModal>` | the frontend components | All modals/dialogs. Has `role="dialog"`, `aria-modal="true"`, focus trap, Escape close, focus restoration |
 | `<AccessibleIconButton>` | the frontend components | All icon-only buttons. TypeScript enforces `ariaLabel` prop at compile time |
 | `<ScreenReaderOnly>` | the frontend components | Visually hidden text for screen readers (status indicators, color-only info) |
-| `<SkipToContent>` | the frontend components | Already in AdminLayout. Visible on focus, skips to `#main-content` |
+| `<SkipToContent>` | the frontend components | Visible on focus, skips directly to `#main-content` |
 
 ### CSS Utilities
 
@@ -112,7 +112,7 @@ Phase 11 (Sprints 12.5.0-13.0.0) established these accessibility primitives. The
 
 8. **Form inputs need associated labels.** Every `<input>`, `<select>`, and `<textarea>` must have a visible `<label>` with matching `htmlFor`/`id`. Required fields need `aria-required="true"`. Invalid fields need `aria-invalid="true"` with `aria-describedby` linking to the error message.
 
-9. **Use established primitives, do not reinvent.** Phase 11 primitives (listed above) are tested across 213 pages. Do not create custom focus traps, custom screen reader announcements, or custom modals. Use the existing components.
+9. **Use established primitives, do not reinvent.** Reuse shared accessible primitives rather than creating custom focus traps, custom screen reader announcements, or custom modals.
 
 10. **Dynamic content must be announced.** Use `useAnnounce()` for filter results, search counts, form submission feedback, loading completion, and any content that changes without a page reload.
 

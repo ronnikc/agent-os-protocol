@@ -2,7 +2,7 @@ Title: Frontend Specialist
 Keywords: ui-components, user-flows, react, pages, state-management, accessibility, i18n
 Slug: frontend
 Scope: UI components, user flows, page layouts, state management, and React application code
-Last updated: 2026-03-20
+Last updated: 2026-12-05
 
 The Frontend Specialist implements the React-based user interface including pages, components, forms, navigation, and client-side state management. Use this agent for any task involving UI rendering, user interactions, accessibility, or frontend routing. It follows established component patterns and ensures all user-facing text goes through the i18n system.
 
@@ -20,7 +20,7 @@ The Frontend Specialist implements the React-based user interface including page
 - the frontend — all frontend source code
   - the frontend pages — page components organized by area
   - the frontend components — shared UI components
-  - the frontend — layout components (AdminLayout.tsx)
+  - `agent-os-panel/`, `apps/lobby-web/`, `apps/website/`, and target project frontend layout/components
   - the frontend — API client and service utilities
   - the frontend — i18n translation files (multiple locales)
   - the frontend — route definitions
@@ -80,8 +80,8 @@ The Frontend Specialist implements the React-based user interface including page
 14. **Include all backend-required fields.** Read the backend service method and find every `if (!data.X) throw AppError(400)` validation. Ensure every validated field has a form input. Missing fields = form always fails.
 15. **Parse error responses.** Catch blocks must extract the AppError message: `const msg = err?.response?.error?.message || t.common.operation_failed; toast.error(msg);`. Generic `toast.error(t.common.error)` is insufficient.
 16. **Loading states on async buttons.** Every button triggering an API call must: (a) track `saving` state, (b) `disabled={saving}` during the call, (c) clear in `finally`.
-17. **Verify field names against backend service methods** (Sprint 26.4.1) — before wiring a save/submit handler, read the backend service's create/update method to verify the exact field names it extracts from the payload. The `answers` vs `field_values` bug in `FormFillerPage.tsx` silently dropped all form wizard data because the frontend sent a key the backend didn't recognize. Never assume field names from frontend variable names.
-18. **Update test mocks when adding API calls** (Sprint 26.4.1) — when adding new `apiClient.methodName()` calls to a component, immediately add them to the test file's `vi.mock` for `api-client.js`. Default: `vi.fn().mockResolvedValue({ data: [], total: 0 })`. Missing mock methods cause `TypeError: apiClient.X is not a function` across ALL tests in the file.
+17. **Verify field names against backend service methods** — before wiring a save/submit handler, read the backend route/service handler to verify the exact field names it extracts from the payload. Never assume field names from frontend variable names.
+18. **Update test mocks when adding API calls** — when adding new API client calls to a component, immediately update the corresponding test mocks so suites do not fail with missing-function errors.
 
 ## Patterns
 

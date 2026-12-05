@@ -350,15 +350,15 @@
 
     <!-- Dedicated Agent Swarm Roster Section -->
     <section id="swarm-roster" aria-labelledby="swarm-roster-title" class="glass-panel" style="margin: 40px auto; padding: 40px; max-width: 1200px; border-radius: 16px;">
-      <h2 id="swarm-roster-title" class="section-title">The 66-Role Agent Catalog</h2>
+      <h2 id="swarm-roster-title" class="section-title">The 68-Role Agent Catalog</h2>
       <p class="section-subtitle">Browse the bundled specialist roles available in the panel. The public swarm shows the agents currently connected.</p>
 
       <!-- Cohorts Filter Controls -->
       <div class="roster-filters">
-        <button class="roster-filter-btn active" data-cohort="all" aria-pressed="true">All Cohorts (66 Agents)</button>
-        <button class="roster-filter-btn" data-cohort="engineering" aria-pressed="false">Engineering & Coordination (23)</button>
+        <button class="roster-filter-btn active" data-cohort="all" aria-pressed="true">All Cohorts (68 Agents)</button>
+        <button class="roster-filter-btn" data-cohort="engineering" aria-pressed="false">Engineering & Coordination (24)</button>
         <button class="roster-filter-btn" data-cohort="auditing" aria-pressed="false">Auditing & Resilience (19)</button>
-        <button class="roster-filter-btn" data-cohort="cms" aria-pressed="false">CMS & Platform (14)</button>
+        <button class="roster-filter-btn" data-cohort="cms" aria-pressed="false">CMS & Platform (15)</button>
         <button class="roster-filter-btn" data-cohort="growth" aria-pressed="false">Growth & Sales (10)</button>
       </div>
 
@@ -577,11 +577,11 @@
         </div>
         <div class="roster-card" data-cohort="auditing">
           <div class="roster-card-header">
-            <h4>Privacy Engineer</h4>
+            <h4>Privacy &amp; Consent Engineer</h4>
             <span class="badge-cohort auditing">Privacy</span>
           </div>
-          <p>Maps user data through the system and verifies minimization, retention, and deletion.</p>
-          <div class="skills-tags"><span>data inventory</span><span>retention verification</span></div>
+          <p>Verifies data minimization, retention, deletion, ePD Art. 5(3) / GDPR / W3C GPC / CCPA compliance, IEEE 7012 MyTerms, and AesirX CMP audits.</p>
+          <div class="skills-tags"><span>consent-negotiation-compliance</span><span>aesirx-cmp-setup</span></div>
         </div>
         <div class="roster-card" data-cohort="auditing">
           <div class="roster-card-header">
@@ -1046,6 +1046,28 @@
             <span class="badge-cohort engineering">Engineering</span>
           </div>
           <p>Authoring, maintaining, and verifying all project documentation — release notes, user guides, API reference, training materials, and post-sprint doc hygiene.</p>
+        </div>
+
+        <div class="roster-card" data-cohort="cms">
+          <div class="roster-card-header">
+            <h4>Commerce &amp; x402 Specialist</h4>
+            <span class="badge-cohort cms">Platform</span>
+          </div>
+          <p>Owns Concordium x402 PLT payments, x401 HTTP proof policies, facilitators, escrow simulation, spending-ledger caps, and payment-consent isolation.</p>
+          <div class="skills-tags">
+            <span>x402-concordium-commerce</span><span>derived-identity-and-delegation</span>
+          </div>
+        </div>
+
+        <div class="roster-card" data-cohort="engineering">
+          <div class="roster-card-header">
+            <h4>MCP &amp; Tool Protocol Specialist</h4>
+            <span class="badge-cohort engineering">Engineering</span>
+          </div>
+          <p>Owns MCP 2024-11-05 servers (<code>lobby-mcp-server</code>, <code>registry-mcp</code>, <code>aesirx-cmp-mcp</code>), JSON-RPC schemas, preview-first write safety, and multi-IDE setup.</p>
+          <div class="skills-tags">
+            <span>mcp-server-config</span><span>aesirx-cmp-setup</span>
+          </div>
         </div>
       </div>
     </section>

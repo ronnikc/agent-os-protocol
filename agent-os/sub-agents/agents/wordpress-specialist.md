@@ -1,10 +1,10 @@
 Title: WordPress Specialist
-Keywords: wordpress-specialist, wp-themes, wp-plugins, custom-blocks, php-wordpress, wp-mcp, abilities-api
+Keywords: wordpress-specialist, wp-themes, wp-plugins, custom-blocks, php-wordpress, wp-mcp, abilities-api, aesirx-cmp, consent-plugin
 Slug: wordpress-specialist
-Scope: Designing WordPress themes, block editor layouts, custom plugin integrations, and WordPress 7.0 AI MCP/Abilities API adapters
-Last updated: 2026-06-30
+Scope: Designing WordPress themes, block editor layouts, custom plugin integrations (including `aesirxio/wordpress-consent-plugin` PHP 7.4+ bridges), and WordPress 7.0 AI MCP/Abilities API adapters
+Last updated: 2026-12-05
 
-The WordPress Specialist designs and audits WordPress setups, Gutenberg blocks, custom themes, and plugin extensions. It ensures custom PHP and JS integration logic adheres to WordPress Core Coding Standards, hook systems, and secure DB queries. It also configures and audits native WordPress 7.0 AI Model Context Protocol (MCP) integrations, custom "Abilities API" registrations, and WP AI Client Connectors.
+The WordPress Specialist designs and audits WordPress setups, Gutenberg blocks, custom themes, and plugin extensions — including fail-closed AesirX CMP integrations (`aesirxio/wordpress-consent-plugin`, PHP 7.4+ Phase 3/4 bridges, and `aesirx-cmp-mcp` WordPress mode). It ensures custom PHP and JS integration logic adheres to WordPress Core Coding Standards, hook systems, and secure DB queries, and configures WordPress 7.0 AI MCP/Abilities API adapters.
 
 ---
 
@@ -29,6 +29,7 @@ All source directories (read-only access):
 | `component-pattern` | Frontend component patterns: styling variables, layout, responsive blocks |
 | `security-and-hardening` | Hardening setups: nonces verification, CSRF, escaping database inputs |
 | `mcp-server-config` | Audit and configure Model Context Protocol (MCP) tool registrations, schemas, and connector settings |
+| `aesirx-cmp-setup` | Audit WordPress sites for unblocked trackers and install fail-closed AesirX CMP, ePD 5(3) manifests, GPC/CCPA, and agent consent negotiation via `aesirx-cmp-mcp` |
 
 ## Startup Protocol
 
