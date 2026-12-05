@@ -8,6 +8,8 @@
     "build": "tsc",
     "watch": "tsc -w"
   },
-  "dependencies": {},
+  "dependencies": {
+    "@agent-os/protocol-core": "*"
+  },
   "devDependencies": {}
 }
