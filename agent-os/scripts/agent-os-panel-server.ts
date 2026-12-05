@@ -79,10 +79,13 @@ import {
   type WalletHandoffAction,
 } from '@agent-os/protocol-core';
 import {
+  AutomationRuleEngine,
   InMemoryLobbyStore,
   LobbyCoordinator,
   SmartDispatcher,
   buildTaskRunTrace,
+  type AutomationEventType,
+  type AutomationTrigger,
   type CandidateAgentProfile,
   type Connection,
   type Outbound,
@@ -148,6 +151,8 @@ const workspaceFinOpsGuard = new WorkspaceFinOpsGuard({
   maxSingleCallUsd: Number(process.env.AGENT_OS_MAX_SINGLE_CALL_USD || 2),
   requireLocalForSensitive: process.env.AGENT_OS_SENSITIVE_LOCAL_ONLY === '1',
 });
+
+const automationEngine = new AutomationRuleEngine();
 
 let livingMemoryStore: MemoryStore | null = null;
 function getLivingMemoryStore(): MemoryStore {
@@ -2758,6 +2763,74 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
       sendJson(res, { ok: true, policy: updated, summary: workspaceFinOpsGuard.getSummary() }, 200, req);
       return;
     }
+  }
+
+  // Custom Cron & Event Automations API (Phase 7 Sprint 7.3.0)
+  if (path === '/api/automations/rules') {
+    if (method === 'GET') {
+      sendJson(res, { ok: true, rules: automationEngine.listRules() }, 200, req);
+      return;
+    }
+    if (method === 'POST') {
+      if (!isAllowedLocalMutation(req)) {
+        sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+        return;
+      }
+      const body = await parseBody(req);
+      if (body.action === 'delete' && typeof body.id === 'string') {
+        sendJson(res, { ok: automationEngine.removeRule(body.id) }, 200, req);
+        return;
+      }
+      if (body.action === 'toggle' && typeof body.id === 'string') {
+        const toggled = automationEngine.setEnabled(body.id, Boolean(body.enabled));
+        sendJson(res, toggled ? { ok: true, rule: toggled } : { error: 'Rule not found.' }, toggled ? 200 : 404, req);
+        return;
+      }
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      const targetAgent = typeof body.targetAgent === 'string' ? body.targetAgent.trim() : 'backend';
+      const promptTemplate = typeof body.promptTemplate === 'string' ? body.promptTemplate.trim() : '';
+      const trigger = body.trigger as AutomationTrigger | undefined;
+      if (!name || !promptTemplate || !trigger || (trigger.kind !== 'cron' && trigger.kind !== 'event')) {
+        sendJson(res, { error: 'name, promptTemplate, and valid trigger (cron|event) are required.' }, 400, req);
+        return;
+      }
+      try {
+        const rule = automationEngine.addRule({
+          name,
+          trigger,
+          targetAgent,
+          promptTemplate,
+          cooldownMs: typeof body.cooldownMs === 'number' ? body.cooldownMs : 60_000,
+          maxBudgetUsd: typeof body.maxBudgetUsd === 'number' ? body.maxBudgetUsd : 1.0,
+          notifyChannels: Array.isArray(body.notifyChannels) ? body.notifyChannels.map(String) : [],
+        });
+        sendJson(res, { ok: true, rule }, 200, req);
+      } catch (err) {
+        sendJson(res, { error: err instanceof Error ? err.message : 'Invalid automation rule.' }, 400, req);
+      }
+      return;
+    }
+  }
+
+  if (path === '/api/automations/trigger' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const eventType = typeof body.eventType === 'string' ? (body.eventType as AutomationEventType) : null;
+    if (!eventType) { sendJson(res, { error: 'eventType is required.' }, 400, req); return; }
+    const fired = automationEngine.handleEvent(
+      eventType,
+      body.payload && typeof body.payload === 'object' ? (body.payload as Record<string, unknown>) : {},
+    );
+    sendJson(res, { ok: true, fired }, 200, req);
+    return;
+  }
+
+  if (path === '/api/automations/history' && method === 'GET') {
+    sendJson(res, { ok: true, history: automationEngine.listHistory(50) }, 200, req);
+    return;
   }
 
   if (path === '/api/workspaces') {
