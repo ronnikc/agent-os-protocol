@@ -1,33 +1,32 @@
 Title: Database Migration Audit
-Keywords: database-audit, migrations, sql-audit, indexing-check, data-integrity
-Agents: database-administrator, backend
-When to use: When proposing or executing database migrations, database schema updates, or indexing adjustments.
-Version: 1.0.0
-Last updated: 2026-06-30
+Keywords: database-audit, migrations, sqlite, supabase, postgres, sql-audit, indexing-check, data-integrity, rollback, dreambase
+Agents: database-administrator, backend, infrastructure
+When to use: When proposing or executing database schema migrations, SQLite store updates (`sqlite-store.ts`), Supabase hosted Postgres migrations (`supabase/migrations/`), or indexing adjustments.
+Version: 1.1.0
+Last updated: 2026-12-05
 
-Audit database schema migrations, indexes, query patterns, and rollback procedures to guarantee data integrity and query efficiency.
+Audit SQLite (`packages/lobby-server/src/sqlite-store.ts`), Supabase hosted Postgres (`supabase/migrations/`), and general SQL/ORM schema migrations, indexes, query patterns, and rollback procedures to guarantee data integrity, zero secret leakage, and safe upgrades.
 
 ---
 
 ## Workflow
 
-### Step 1 — Review Migration Script
-Parse the proposed database migration script (SQL, Mongo script, or ORM code). Verify that:
-- It includes both `up` (apply) and `down` (rollback) paths.
-- Semicolons and transactions are correctly configured (where supported) to prevent partial migrations on failure.
+### Step 1 — Review migration script & transaction safety
+Parse the proposed migration (`sqlite-store.ts` schema DDL, `supabase/migrations/*.sql`, or ORM migration). Verify:
+- Forward (`up`) and rollback (`down`) or forward-compatible recovery steps are explicitly documented and safe to replay.
+- DDL/DML runs inside transactions where supported so partial failures cannot corrupt state.
+- For Supabase scaffolds (`scaffold-supabase`), confirm zero service keys or DB passwords are committed into `supabase/` or workflow files.
 
-### Step 2 — Verify Index Coverage
-Examine any new tables, columns, or modified queries:
-- Assert that foreign keys and fields frequently used in filters (`WHERE`, `match`, `join`) have corresponding indexes.
-- Reject tables lacking primary keys or unique constraint validations.
+### Step 2 — Verify primary keys, indexes, and RLS / scoping
+- Assert every table has a primary key, explicit foreign keys or unique constraints, and indexes covering `lobby_id`, lookup keys, and `WHERE`/`JOIN` filters.
+- For Supabase hosted Postgres tables exposed to client apps or `dreambase.io` analytics views, verify Row Level Security (RLS) policies and least-privilege grants.
 
-### Step 3 — Data Safety Assessment
-Scan for potential data-loss operations:
-- Flag actions like dropping tables, columns, or changing datatypes without intermediary steps (e.g. rename → migrate data → drop).
-- Assert that default values are set for any new non-nullable fields.
+### Step 3 — Assess data safety & backward compatibility
+- Flag destructive statements (`DROP TABLE`, `DROP COLUMN`, destructive `ALTER TYPE`) lacking an expand-and-contract migration (add → backfill → switch → drop).
+- Require explicit defaults on new `NOT NULL` columns so existing rows migrate cleanly.
 
-### Step 4 — Generate DBA Report
-Compile a summary of index gaps, rollback risks, data-loss warnings, and query recommendations.
+### Step 4 — Verify store persistence & report
+Run relevant persistence verification (`npm run verify-lobby`, `npm run verify-hosted`) and compile index gaps, rollback risks, and data-safety findings.
 
 ---
 
@@ -38,12 +37,12 @@ input:
   migration_file_path:
     type: string
     required: true
-    description: "Path to the migration script to audit"
+    description: "Path to the SQLite store file or Supabase/SQL migration script to audit"
   database_type:
-    type: enum
-    values: [postgres, mysql, mongodb, sqlite]
+    type: string
+    enum: [sqlite, supabase_postgres, postgres, mysql]
     required: true
-    description: "The targeted database engine"
+    description: "Target database engine"
 ```
 
 ## Output Schema
@@ -53,7 +52,7 @@ output:
   migration_verdict:
     type: object
     properties:
-      status: { type: enum, values: [Approved, Blocked] }
+      status: { type: string, enum: [Approved, Blocked] }
       warnings_count: { type: integer }
   checks:
     type: array
@@ -61,15 +60,17 @@ output:
       type: object
       properties:
         rule_name: { type: string }
-        outcome: { type: enum, values: [Passed, Failed, Warning] }
+        outcome: { type: string, enum: [Passed, Failed, Warning] }
         details: { type: string }
 ```
 
 ## Quality Gate
 
-- Every migration file has a valid, non-empty rollback (`down`) procedure
-- Sizing indexes are created for all foreign-keys and match fields
-- Non-nullable fields have explicit default values set
+- Migration is idempotent or guarded with explicit schema version checks (`IF NOT EXISTS` / migration table).
+- Indexes exist for `lobby_id`, foreign keys, and hot query filters.
+- New `NOT NULL` columns declare explicit defaults.
+- Supabase migrations enforce RLS and contain zero credentials or service keys.
+- `npm run verify-lobby` passes cleanly for SQLite store changes.
 
 ## Chain Metadata
 
@@ -78,12 +79,16 @@ chain_metadata:
   skill_slug: "database-migration-audit"
   stage: "S1"
   suggested_next:
-    - slug: "service-pattern"
+    - slug: "hosted-app-integrations"
       stage: "S1"
-      reason: "Audited database schema must be accessed using service-layer patterns"
+      reason: "Verify Supabase owner-connected credential sealing and scaffold idempotency"
+    - slug: "verification-gate"
+      stage: "S3"
+      reason: "Verify fresh build and test evidence before committing schema changes"
 ```
 
 ## Error Handling
 
-- If the migration script is empty or missing, return a validation failure.
-- If data-destructive statements (e.g. `DROP COLUMN`, `DROP TABLE`) are found without a safety override flag, block the migration.
+- Empty or syntactically invalid migration file → block approval and report parse error.
+- Unapproved destructive `DROP TABLE` / `DROP COLUMN` without expand-and-contract plan → block migration.
+- Plaintext Supabase service key or DB URL with embedded password found in migration/scaffold → fail immediately and remove before commit.
