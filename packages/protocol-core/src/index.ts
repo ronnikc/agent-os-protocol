@@ -15,3 +15,4 @@ export * from './hosted-workspace.js';
 export * from './guardrails.js';
 export * from './skills.js';
 export * from './runtime-paths.js';
+export * from './desktop-bridge.js';

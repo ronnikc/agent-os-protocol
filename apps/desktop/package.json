@@ -1,0 +1,15 @@
+{
+  "name": "@agent-os/desktop",
+  "version": "1.2.0",
+  "private": true,
+  "description": "Agent OS Protocol — Cross-platform Tauri v2 Desktop Application (Windows, macOS, Linux) wrapping the compiled Node 22 Panel & Local Sandbox sidecar.",
+  "license": "Apache-2.0",
+  "scripts": {
+    "prepare-sidecar": "node ../../scripts/build-desktop-sidecar.mjs",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0"
+  }
+}
