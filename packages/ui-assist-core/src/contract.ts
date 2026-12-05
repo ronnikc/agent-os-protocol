@@ -18,6 +18,8 @@
  * "never act without confirmation".
  */
 
+import type { UiAssistDiagnostics } from './diagnostics.js';
+
 /** Protocol identifier (advisory; the wire is structurally versioned by these type strings). */
 export const UI_ASSIST_PROTOCOL = 'agent-os-ui-assist/1' as const;
 
@@ -32,6 +34,8 @@ export interface UiAssistContext {
   prompt: string;
   /** Resumes a prior runtime session when present. */
   sessionId?: string;
+  /** Optional structured DOM/a11y/console/network diagnostics (Phase 7 Sprint 7.4.0). */
+  diagnostics?: UiAssistDiagnostics;
 }
 
 /** Client → bridge messages (browser/overlay → relay or lobby). */
