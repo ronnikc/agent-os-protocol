@@ -9,6 +9,20 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-05
+
+Major release shipping **Phase 6 — Living Memory, Real Durable Autonomous Loops, Closed-Loop Self-Learning & Precision Multi-Agent Coordination** across Windows, macOS, Linux, and the Swarm Lobby.
+
+### Added
+
+#### Phase 6 — Living Memory, Live Loops, Self-Learning & Precision Swarms (Sprints 6.0.0–6.5.0, PRs #354–#360)
+- **Cross-Platform Living Memory & Knowledge Graph (`@agent-os/memory`, `AO-6A`, #355):** Built a pure-Node `node:sqlite` WAL + FTS5 memory store (`MemoryStore`) with mandatory secret redaction, pin/forget controls, temporal fact contradiction detection & resolution, JSONL import/export, deduplicated episodic failure memory, and a pure-Node static dependency graph & 2-hop blast-radius analyzer (`build-graph-node.mjs`) eliminating all Bash/`jq` errors on Windows post-merge hooks (`npm run verify-memory-v3`, 6/6).
+- **Task-Scoped Hybrid Recall & Panel Memory Inspector (`AO-6B`, #356):** Added `recallForTask()` combining FTS5 BM25 + sparse TF-IDF cosine + pinned boost + touched-file & blast-radius boost + recency decay + prioritized `## Warnings from Past Failures` injection, wired `renderTaskAwareMemoryContext()` in `packages/relay`, added `/api/memory/v3/*` Panel endpoints, and shipped the interactive **Living Memory & Graph Inspector** UI (`agent-os-panel/tabs/memory-inspector.js`; `verify-memory-v3` 8/8, `verify-ui` 18/18).
+- **Live Durable Loop Mode & Sandbox Auto-Rollback (`AO-6C`, #357):** Added `LoopRunStore` (`node:sqlite` WAL persistence surviving restarts and async checkpoint approvals), `LiveSandboxLoopDriver` running real sandboxed commands with automatic byte-for-byte workspace rollback on `regression_blocked` and cross-agent independent review enforcement (`reviewer !== author`), adaptive stall recovery (`strategy_adapted`), parallel wave delegation (`partitionDisjointWaves`), and `/api/loop/v2/*` Panel endpoints (`npm run verify-loop-live`, 4/4).
+- **Closed-Loop Self-Learning & Live A/B Eval Engine (`AO-6D`, #358):** Added `OutcomeTelemetryStore` rolling agent/skill/model scorecards, `SelfLearningEngine` turning retried failures and Sandbox Undos into review-gated Skill Studio `pending_review` patch proposals (never auto-mutating active skills) plus replayable regression `eval_cases`, dynamic 68-agent package ownership resolution, upgraded SQLite-backed `eval-runner.ts`, and `/api/learning/*` + `/api/eval/run` Panel routes (`npm run verify-self-learning`, 4/4).
+- **Precision Multi-Agent Coordination (`AO-6E`, #359):** Added `GoalBlackboardStore` (optimistic concurrency `409` on stale revision + secret redaction), `FileScopeLeaseManager` + Merge Arbitrator (TTL expiry + automatic disconnect release), `HandoffRegistry` enforcing Maker-Checker independent review (`403` on self-approval), `SmartDispatcher` scoring by role/path/telemetry/load with automatic quota-exhaustion failover, and `/api/coordination/*` Panel routes (`npm run verify-coordination`, 5/5).
+- **End-to-End Flywheel Suite, Release Filter Fix & Docs/Website Sync (`AO-6F`, #360):** Added `npm run verify-phase6-e2e` (7/7 steps proving all 4 Phase 6 pillars end-to-end), excluded cached `linuxdeploy*.AppImage` helpers from Linux release artifact collection in `release-desktop.yml`, and updated `README.md`, `docs/`, `docs/phase-6/release-evidence.md`, and `apps/website/index.html`.
+
 ## [1.3.0] — 2026-12-05
 
 Major release shipping **Phase 5 — Cross-Platform Tauri v2 Desktop App, Tiered Local Sandbox Engine & Zero-Cost Multi-OS Installers (Windows, macOS, Linux)** alongside the expanded **68-Specialist Agent Roster & 79-Skill Bundled Catalog**.
