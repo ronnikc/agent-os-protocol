@@ -1,0 +1,16 @@
+{
+  "name": "@agent-os/local-sandbox",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Agent OS Protocol — Tiered Local Sandbox Engine: non-Git snapshot diff/apply/undo, OS-native confinement (Seatbelt/bwrap/Job Object), credential-free egress proxy, and Tier 2 strict container driver.",
+  "license": "Apache-2.0",
+  "author": "Gothard.dk // Ronni K. Gothard Christiansen",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@agent-os/protocol-core": "*"
+  }
+}

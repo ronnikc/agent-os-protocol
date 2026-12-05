@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * `@agent-os/local-sandbox` — Tiered Local Sandbox Engine.
+ *
+ * - Tier 1 (Default, zero deps): Non-Git snapshot isolation + visual diff/apply/undo +
+ *   OS-native confinement (macOS Seatbelt, Linux bwrap, Windows Job/env scrub) +
+ *   credential-free egress proxy.
+ * - Tier 2 (Opt-In Strict): Auto-detected rootless Docker / Podman / OrbStack container driver.
+ */
+
+export * from './snapshot-workspace.js';
+export * from './os-sandbox.js';
+export * from './egress-proxy.js';
+export * from './container-sandbox.js';

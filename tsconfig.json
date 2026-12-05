@@ -16,6 +16,7 @@
     { "path": "packages/registry-identity" },
     { "path": "packages/concordium-commerce" },
     { "path": "packages/consent-negotiation" },
-    { "path": "packages/aesirx-cmp-mcp" }
+    { "path": "packages/aesirx-cmp-mcp" },
+    { "path": "packages/local-sandbox" }
   ]
 }

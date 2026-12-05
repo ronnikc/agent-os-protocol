@@ -73,6 +73,10 @@ import {
   CheckpointApprovals, LoopOrchestrator, LOOP_PRESETS,
   type LoopEvent, type CriterionResult, type IterationWork, type CheckpointAction, type BudgetUsed, type CheckpointDecision,
 } from '@agent-os/loop';
+import {
+  LocalSnapshotSandbox,
+  detectLocalSandboxCapabilities,
+} from '@agent-os/local-sandbox';
 
 // ── Config & Three-Directory Runtime Isolation (Phase 5 Sprint 5.0.0) ──
 const args = process.argv.slice(2);
@@ -106,6 +110,7 @@ const workspaceRegistry = new WorkspaceRegistry(
   RUNTIME_PATHS.activeWorkspaceDir,
 );
 let activeWorkspaceDir = workspaceRegistry.getActive()?.path ?? RUNTIME_PATHS.activeWorkspaceDir;
+const activeLocalSandboxes = new Map<string, LocalSnapshotSandbox>();
 
 // Precedence for each setting: explicit CLI flag → `.env` / environment → built-in default.
 const portIdx = args.indexOf('--port');
@@ -1872,7 +1877,106 @@ const server = createServer(async (req, res) => {
       activeWorkspaceDir,
       activeWorkspaceKind: existsSync(activeWorkspaceDir) ? detectWorkspaceKind(activeWorkspaceDir) : 'folder',
       sessionProtected: DESKTOP_MODE,
+      sandbox: detectLocalSandboxCapabilities(),
     }, 200, req);
+    return;
+  }
+
+  // Tiered Local Sandbox API (Phase 5 Sprint 5.1.0)
+  if (path === '/api/sandbox/capabilities' && method === 'GET') {
+    sendJson(res, {
+      ok: true,
+      activeWorkspaceDir,
+      activeWorkspaceKind: existsSync(activeWorkspaceDir) ? detectWorkspaceKind(activeWorkspaceDir) : 'folder',
+      capabilities: detectLocalSandboxCapabilities(),
+      activeSandboxes: [...activeLocalSandboxes.values()].map(s => ({
+        taskId: s.taskId,
+        hostWorkspaceDir: s.hostWorkspaceDir,
+        sandboxWorkDir: s.sandboxWorkDir,
+      })),
+    }, 200, req);
+    return;
+  }
+
+  if (path === '/api/sandbox/create' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const targetDir = typeof body.workspaceDir === 'string' && body.workspaceDir.trim()
+      ? body.workspaceDir.trim()
+      : activeWorkspaceDir;
+    try {
+      const sbx = new LocalSnapshotSandbox({
+        taskId: typeof body.taskId === 'string' && body.taskId.trim() ? body.taskId.trim() : undefined,
+        hostWorkspaceDir: targetDir,
+        sandboxesBaseDir: RUNTIME_PATHS.sandboxesDir,
+      });
+      const meta = sbx.provision();
+      activeLocalSandboxes.set(sbx.taskId, sbx);
+      sendJson(res, { ok: true, taskId: sbx.taskId, sandboxWorkDir: sbx.sandboxWorkDir, fileCount: Object.keys(meta.baseline).length }, 200, req);
+    } catch (err) {
+      sendJson(res, { error: err instanceof Error ? err.message : 'Failed to provision local sandbox.' }, 400, req);
+    }
+    return;
+  }
+
+  if (path === '/api/sandbox/undo' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const undoId = typeof body.undoId === 'string' ? body.undoId.trim() : '';
+    if (!undoId) { sendJson(res, { error: 'Missing undoId.' }, 400, req); return; }
+    try {
+      const result = LocalSnapshotSandbox.undo(RUNTIME_PATHS.sandboxesDir, undoId);
+      sendJson(res, result, 200, req);
+    } catch (err) {
+      sendJson(res, { error: err instanceof Error ? err.message : 'Undo failed.' }, 400, req);
+    }
+    return;
+  }
+
+  const sbxDiffMatch = matchRoute('/api/sandbox/:id/diff', path);
+  if (sbxDiffMatch && method === 'GET') {
+    const sbx = activeLocalSandboxes.get(sbxDiffMatch.id);
+    if (!sbx) { sendJson(res, { error: 'Sandbox not found.' }, 404, req); return; }
+    sendJson(res, { ok: true, ...sbx.diff() }, 200, req);
+    return;
+  }
+
+  const sbxApplyMatch = matchRoute('/api/sandbox/:id/apply', path);
+  if (sbxApplyMatch && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const sbx = activeLocalSandboxes.get(sbxApplyMatch.id);
+    if (!sbx) { sendJson(res, { error: 'Sandbox not found.' }, 404, req); return; }
+    const body = await parseBody(req);
+    const selected = Array.isArray(body.paths) ? body.paths.map(String) : undefined;
+    try {
+      const result = sbx.apply(selected);
+      sendJson(res, result, 200, req);
+    } catch (err) {
+      sendJson(res, { error: err instanceof Error ? err.message : 'Apply failed.' }, 400, req);
+    }
+    return;
+  }
+
+  const sbxDelMatch = matchRoute('/api/sandbox/:id', path);
+  if (sbxDelMatch && method === 'DELETE') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const sbx = activeLocalSandboxes.get(sbxDelMatch.id);
+    if (!sbx) { sendJson(res, { error: 'Sandbox not found.' }, 404, req); return; }
+    const resDestroy = sbx.destroy();
+    activeLocalSandboxes.delete(sbxDelMatch.id);
+    sendJson(res, { ok: true, ...resDestroy }, 200, req);
     return;
   }
 
