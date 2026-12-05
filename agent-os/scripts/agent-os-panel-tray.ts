@@ -43,7 +43,7 @@ const RELAY_PORT = 4722;
 
 // ── Icon ──
 // Read favicon.ico and convert to base64 for systray
-const ICON_PATH = join(REPO_ROOT, 'agent-os/agent-os-panel/favicon.ico');
+const ICON_PATH = join(REPO_ROOT, 'agent-os-panel/favicon.ico');
 const ICON_B64 = existsSync(ICON_PATH) ? readFileSync(ICON_PATH).toString('base64') : '';
 
 // ── Startup Config ──

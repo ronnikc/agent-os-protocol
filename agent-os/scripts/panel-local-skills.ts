@@ -20,6 +20,7 @@ import {
   SKILL_SLUG_RE,
   computeSimpleDiff,
   fetchCommitPinnedSkill,
+  isAllowedLoopbackOrigin,
   parseCommitPinnedGitHubUrl,
   parseSkillMarkdown,
   prepareSkillBundleImport,
@@ -124,8 +125,9 @@ function withLint(record: SkillRecord, readOnly = false): LocalSkillView {
   };
 }
 
-function customSkillsRoot(workspace: string): string {
-  return join(workspace, 'agent-os', 'training', 'skills');
+function customSkillsRoot(workspace: string, userDataDir?: string): string {
+  const dataRoot = userDataDir?.trim() || process.env.AGENT_OS_USER_DATA_DIR?.trim();
+  return dataRoot ? join(dataRoot, 'training', 'skills') : join(workspace, 'agent-os', 'training', 'skills');
 }
 
 function bundledSkillsRoot(workspace: string): string {
@@ -313,19 +315,25 @@ export async function listLocalSkills(workspace: string, opts: { includeBundled?
   return [...bySlug.values()].sort((a, b) => a.title.localeCompare(b.title));
 }
 
-export async function handleLocalSkills(req: IncomingMessage, res: ServerResponse, workspace: string): Promise<void> {
+export async function handleLocalSkills(
+  req: IncomingMessage,
+  res: ServerResponse,
+  workspace: string,
+  userDataDir?: string,
+): Promise<void> {
   const json = (status: number, value: object) => {
     res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(value));
   };
 
   const host = req.headers.host ?? '';
-  if (!/^(localhost|127\.0\.0\.1):\d+$/.test(host) ||
-      (req.headers.origin && req.headers.origin !== 'http://' + host) ||
+  if (!/^(localhost|127\.0\.0\.1|\[::1\]):\d+$/.test(host) ||
+      !isAllowedLoopbackOrigin(req.headers.origin, host) ||
       req.headers['sec-fetch-site'] === 'cross-site') {
     return json(403, { error: 'Use the local Panel to manage skills.' });
   }
-
+  const prevUserDataDir = process.env.AGENT_OS_USER_DATA_DIR;
+  if (userDataDir) process.env.AGENT_OS_USER_DATA_DIR = userDataDir;
   try {
     if (req.method === 'GET') {
       const skills = await listLocalSkills(workspace);
@@ -760,5 +768,10 @@ export async function handleLocalSkills(req: IncomingMessage, res: ServerRespons
     return json(400, { error: `Unknown skill action: ${action}` });
   } catch (err) {
     return json(400, { error: err instanceof Error ? err.message : 'Skill request failed.' });
+  } finally {
+    if (userDataDir) {
+      if (prevUserDataDir === undefined) delete process.env.AGENT_OS_USER_DATA_DIR;
+      else process.env.AGENT_OS_USER_DATA_DIR = prevUserDataDir;
+    }
   }
 }

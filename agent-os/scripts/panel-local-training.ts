@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { redactSensitiveText } from '@agent-os/protocol-core';
+import { isAllowedLoopbackOrigin, redactSensitiveText } from '@agent-os/protocol-core';
 
 const run = promisify(execFile);
 const slugPattern = /^[a-z0-9][a-z0-9-]{0,59}$/;
@@ -30,19 +30,27 @@ function formatCustomAgentMarkdown(slug: string, title: string, tools: string, c
   return lines.join('\n');
 }
 
-export async function handleLocalTraining(req: IncomingMessage, res: ServerResponse, workspace: string) {
+export async function handleLocalTraining(
+  req: IncomingMessage,
+  res: ServerResponse,
+  workspace: string,
+  userDataDir?: string,
+) {
   function json(status: number, value: object) {
     res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(value));
   }
   const host = req.headers.host ?? '';
-  if (!/^(localhost|127\.0\.0\.1):\d+$/.test(host) ||
-      (req.headers.origin && req.headers.origin !== 'http://' + host) ||
+  if (!/^(localhost|127\.0\.0\.1|\[::1\]):\d+$/.test(host) ||
+      !isAllowedLoopbackOrigin(req.headers.origin, host) ||
       req.headers['sec-fetch-site'] === 'cross-site') return json(403, { error: 'Use the local Panel to manage training.' });
-  const inbox = join(workspace, 'agent-os', 'training', 'inbox');
-  const trained = join(workspace, 'agent-os', 'sub-agents', 'skills', 'trained');
-  const customAgentInbox = join(workspace, 'agent-os', 'training', 'inbox', 'agents');
-  const customAgentActive = join(workspace, 'agent-os', 'training', 'agents');
+  const dataRoot = userDataDir?.trim() || process.env.AGENT_OS_USER_DATA_DIR?.trim() || join(workspace, 'agent-os');
+  const inbox = join(dataRoot, 'training', 'inbox');
+  const trained = userDataDir?.trim() || process.env.AGENT_OS_USER_DATA_DIR?.trim()
+    ? join(dataRoot, 'training', 'skills-trained')
+    : join(workspace, 'agent-os', 'sub-agents', 'skills', 'trained');
+  const customAgentInbox = join(dataRoot, 'training', 'inbox', 'agents');
+  const customAgentActive = join(dataRoot, 'training', 'agents');
 
   async function getDraft(agent: string, skill: string) {
     const [draft, active] = await Promise.all([
