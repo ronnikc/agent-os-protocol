@@ -73,7 +73,7 @@ import { InMemoryLobbyStore, LobbyCoordinator, buildTaskRunTrace, type Connectio
 import { LobbyClient } from '@agent-os/lobby-client';
 import { validateAgentCard, hashAgentCard, prepareRegistration } from '@agent-os/identity-concordium';
 import {
-  CheckpointApprovals, LoopOrchestrator, LOOP_PRESETS,
+  CheckpointApprovals, LoopOrchestrator, LOOP_PRESETS, LoopRunStore,
   type LoopEvent, type CriterionResult, type IterationWork, type CheckpointAction, type BudgetUsed, type CheckpointDecision,
 } from '@agent-os/loop';
 import {
@@ -136,6 +136,20 @@ function getLivingMemoryStore(): MemoryStore {
     });
   }
   return livingMemoryStore;
+}
+
+let durableLoopStore: LoopRunStore | null = null;
+function getDurableLoopStore(): LoopRunStore {
+  if (!durableLoopStore) {
+    const dbPath = DESKTOP_MODE
+      ? join(USER_DATA_DIR, 'loop-runs.sqlite')
+      : join(REPO_ROOT, '.agent-os', 'loop-runs.sqlite');
+    durableLoopStore = new LoopRunStore(dbPath);
+    process.once('exit', () => {
+      try { durableLoopStore?.close(); } catch { /* ignore */ }
+    });
+  }
+  return durableLoopStore;
 }
 const activeLocalSandboxes = new Map<string, LocalSnapshotSandbox>();
 const desktopSecretVault = new DesktopSecretVault(USER_DATA_DIR);
@@ -2299,6 +2313,40 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
     const hops = Math.max(1, Math.min(Number(url.searchParams.get('hops') || 2), 3));
     const blastRadius = file ? memStore.computeBlastRadius([file], hops) : { seedFiles: [], impacted: [], allFiles: [] };
     sendJson(res, { ok: true, edgeCount: memStore.getStats().graphEdges, blastRadius }, 200, req);
+    return;
+  }
+
+  // Durable Loop Mode v2 API (Phase 6 Sprint 6.2.0)
+  if (path === '/api/loop/v2/runs' && method === 'GET') {
+    const runs = getDurableLoopStore().listRuns(50);
+    sendJson(res, { ok: true, runs }, 200, req);
+    return;
+  }
+
+  const loopV2ApproveMatch = matchRoute('/api/loop/v2/runs/:id/approve', path);
+  if (loopV2ApproveMatch && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const action = typeof body.action === 'string' ? body.action.trim() as CheckpointAction : undefined;
+    if (!action || !['commit', 'merge', 'deploy', 'scope-change'].includes(action)) {
+      sendJson(res, { error: 'Valid checkpoint action is required.' }, 400, req);
+      return;
+    }
+    const updated = getDurableLoopStore().grantCheckpointApproval(loopV2ApproveMatch.id, action);
+    if (!updated) { sendJson(res, { error: 'Loop run not found.' }, 404, req); return; }
+    sendJson(res, { ok: true, run: updated }, 200, req);
+    return;
+  }
+
+  const loopV2GetMatch = matchRoute('/api/loop/v2/runs/:id', path);
+  if (loopV2GetMatch && method === 'GET') {
+    const ls = getDurableLoopStore();
+    const run = ls.getRun(loopV2GetMatch.id);
+    if (!run) { sendJson(res, { error: 'Loop run not found.' }, 404, req); return; }
+    sendJson(res, { ok: true, run, events: ls.listEvents(loopV2GetMatch.id) }, 200, req);
     return;
   }
 
