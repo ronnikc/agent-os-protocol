@@ -70,9 +70,12 @@ import {
   generateSessionToken,
   importWorkspaceBundle,
   isAllowedLoopbackOrigin,
+  isBlockedWorkspacePath,
   redactSensitiveText,
   resolveRuntimePaths,
+  resolveWorkspaceSafePath,
   scanAndSanitizeUntrustedInput,
+  searchWorkspaceFiles,
   validateLobbyMessageContent,
   verifyDesktopSessionRequest,
   type AgentToLobbyMessage,
@@ -3565,63 +3568,166 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
     }
   }
 
-  // ── File Browser API ──
-  if (path === '/api/files' && (method === 'GET' || method === 'PUT')) {
+  // ── Hardened Workspace File Browser API (Phase 8 Sprint 8.0.0 — rooted to activeWorkspaceDir) ──
+  if (path === '/api/files/search' && method === 'GET') {
+    const q = url.searchParams.get('q') ?? '';
+    const limit = Math.min(Math.max(Number(url.searchParams.get('limit') || '40'), 1), 100);
+    const result = searchWorkspaceFiles(activeWorkspaceDir, q, { maxResults: limit });
+    sendJson(res, { ok: true, workspaceRoot: activeWorkspaceDir, query: q, ...result }, 200, req);
+    return;
+  }
+
+  if (path === '/api/files/create' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin file creation is blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const targetPath = typeof body.path === 'string' ? body.path.trim() : '';
+    const content = typeof body.content === 'string' ? body.content : '';
+    const safe = resolveWorkspaceSafePath(activeWorkspaceDir, targetPath);
+    if (!safe.ok) { sendJson(res, { error: safe.error }, safe.status, req); return; }
+    if (!safe.relPath) { sendJson(res, { error: 'File path is required.' }, 400, req); return; }
+    if (existsSync(safe.fullPath) && !body.overwrite) {
+      sendJson(res, { error: 'File already exists.' }, 409, req);
+      return;
+    }
+    try {
+      const parentDir = resolve(safe.fullPath, '..');
+      mkdirSync(parentDir, { recursive: true });
+      writeFileSync(safe.fullPath, content, 'utf-8');
+      sendJson(res, { ok: true, path: safe.relPath }, 200, req);
+    } catch (err) {
+      sendJson(res, { error: String(err) }, 500, req);
+    }
+    return;
+  }
+
+  if (path === '/api/files/rename' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin file rename is blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const fromSafe = resolveWorkspaceSafePath(activeWorkspaceDir, typeof body.from === 'string' ? body.from : '');
+    const toSafe = resolveWorkspaceSafePath(activeWorkspaceDir, typeof body.to === 'string' ? body.to : '');
+    if (!fromSafe.ok) { sendJson(res, { error: fromSafe.error }, fromSafe.status, req); return; }
+    if (!toSafe.ok) { sendJson(res, { error: toSafe.error }, toSafe.status, req); return; }
+    if (!fromSafe.relPath || !toSafe.relPath) { sendJson(res, { error: 'Both from and to paths are required.' }, 400, req); return; }
+    if (!existsSync(fromSafe.fullPath)) { sendJson(res, { error: 'Source file not found.' }, 404, req); return; }
+    if (existsSync(toSafe.fullPath)) { sendJson(res, { error: 'Destination already exists.' }, 409, req); return; }
+    try {
+      const { renameSync } = await import('node:fs');
+      mkdirSync(resolve(toSafe.fullPath, '..'), { recursive: true });
+      renameSync(fromSafe.fullPath, toSafe.fullPath);
+      sendJson(res, { ok: true, from: fromSafe.relPath, to: toSafe.relPath }, 200, req);
+    } catch (err) {
+      sendJson(res, { error: String(err) }, 500, req);
+    }
+    return;
+  }
+
+  if (path === '/api/files' && (method === 'GET' || method === 'PUT' || method === 'DELETE')) {
     const requestedPath = url.searchParams.get('path') ?? '';
-    // Security: reject paths with .. and ensure resolved path stays within repo root
-    if (requestedPath.includes('..')) { sendJson(res, { error: 'Path traversal blocked' }, 403); return; }
-    const fullPath = resolve(REPO_ROOT, requestedPath);
-    if (!fullPath.startsWith(REPO_ROOT)) { sendJson(res, { error: 'Path outside repo' }, 403); return; }
-    // Block sensitive directories
-    const BLOCKED_DIRS = ['.git', 'node_modules', '.env'];
-    const relParts = requestedPath.split('/');
-    if (relParts.some(p => BLOCKED_DIRS.includes(p))) { sendJson(res, { error: 'Access denied' }, 403); return; }
+    const safe = resolveWorkspaceSafePath(activeWorkspaceDir, requestedPath);
+    if (!safe.ok) { sendJson(res, { error: safe.error }, safe.status, req); return; }
+    const { fullPath, relPath } = safe;
+
+    const activeLeases = localCoordinator.leases.listActive();
+    const findLeaseOwner = (candidateRel: string): string | undefined => {
+      const norm = candidateRel.replace(/\\/g, '/');
+      for (const lease of activeLeases) {
+        for (const pat of lease.patterns) {
+          const clean = pat.replace(/\\/g, '/').replace(/\/\*+$/, '');
+          if (norm === clean || norm.startsWith(`${clean}/`) || clean === '*') {
+            return lease.agentId;
+          }
+        }
+      }
+      return undefined;
+    };
 
     if (method === 'GET') {
-      if (!existsSync(fullPath)) { sendJson(res, { error: 'Not found' }, 404); return; }
+      if (!existsSync(fullPath)) { sendJson(res, { error: 'Not found' }, 404, req); return; }
       const stat = statSync(fullPath);
       if (stat.isDirectory()) {
-        const HIDDEN_ENTRIES = ['.', '..', '.git', 'node_modules', '.env', '.husky', '.github', '.claude'];
         const entries = readdirSync(fullPath)
-          .filter(name => !HIDDEN_ENTRIES.includes(name))
+          .filter(name => !isBlockedWorkspacePath(relPath ? `${relPath}/${name}` : name).blocked)
           .map(name => {
             try {
               const entryPath = join(fullPath, name);
+              const entryRel = relPath ? `${relPath}/${name}` : name;
               const entryStat = statSync(entryPath);
+              const leasedBy = findLeaseOwner(entryRel);
               return {
                 name,
                 type: entryStat.isDirectory() ? 'directory' : 'file',
                 size: entryStat.isFile() ? entryStat.size : undefined,
+                ...(leasedBy ? { leasedBy } : {}),
               };
             } catch {
-              return null; // skip entries that can't be stat'd
+              return null;
             }
           })
           .filter((e): e is NonNullable<typeof e> => e !== null);
-        // Sort: directories first, then alphabetical
         entries.sort((a, b) => {
           if (a.type !== b.type) return a.type === 'directory' ? -1 : 1;
           return a.name.localeCompare(b.name);
         });
-        sendJson(res, { type: 'directory', path: requestedPath, entries });
+        sendJson(res, {
+          type: 'directory',
+          path: relPath,
+          workspaceRoot: activeWorkspaceDir,
+          entries,
+        }, 200, req);
       } else {
-        // Limit file reads to 1MB
-        if (stat.size > 1_048_576) { sendJson(res, { error: 'File too large (>1MB)' }, 413); return; }
+        if (stat.size > 1_048_576) { sendJson(res, { error: 'File too large (>1MB)' }, 413, req); return; }
         const content = readFileSync(fullPath, 'utf-8');
-        sendJson(res, { type: 'file', path: requestedPath, content, size: stat.size });
+        const leasedBy = findLeaseOwner(relPath);
+        sendJson(res, {
+          type: 'file',
+          path: relPath,
+          workspaceRoot: activeWorkspaceDir,
+          content,
+          size: stat.size,
+          ...(leasedBy ? { leasedBy } : {}),
+        }, 200, req);
       }
       return;
     }
 
     if (method === 'PUT') {
+      if (!isAllowedLocalMutation(req)) {
+        sendJson(res, { error: 'Cross-origin file writes are blocked on the local Panel.' }, 403, req);
+        return;
+      }
       const body = await parseBody(req);
       const content = body.content as string;
-      if (typeof content !== 'string') { sendJson(res, { error: 'content required' }, 400); return; }
+      if (typeof content !== 'string') { sendJson(res, { error: 'content required' }, 400, req); return; }
       try {
         writeFileSync(fullPath, content, 'utf-8');
-        sendJson(res, { ok: true, path: requestedPath });
+        sendJson(res, { ok: true, path: relPath }, 200, req);
       } catch (err) {
-        sendJson(res, { error: String(err) }, 500);
+        sendJson(res, { error: String(err) }, 500, req);
+      }
+      return;
+    }
+
+    if (method === 'DELETE') {
+      if (!isAllowedLocalMutation(req)) {
+        sendJson(res, { error: 'Cross-origin file deletes are blocked on the local Panel.' }, 403, req);
+        return;
+      }
+      if (!relPath) { sendJson(res, { error: 'Cannot delete workspace root.' }, 400, req); return; }
+      if (!existsSync(fullPath)) { sendJson(res, { error: 'File not found.' }, 404, req); return; }
+      const stat = statSync(fullPath);
+      if (stat.isDirectory()) { sendJson(res, { error: 'Directory deletion is disabled from the Panel for safety.' }, 400, req); return; }
+      try {
+        const { unlinkSync } = await import('node:fs');
+        unlinkSync(fullPath);
+        sendJson(res, { ok: true, deleted: relPath }, 200, req);
+      } catch (err) {
+        sendJson(res, { error: String(err) }, 500, req);
       }
       return;
     }

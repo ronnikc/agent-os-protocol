@@ -19,3 +19,4 @@ export * from './desktop-bridge.js';
 export * from './prompt-firewall.js';
 export * from './finops-policy.js';
 export * from './workspace-bundle.js';
+export * from './workspace-files.js';

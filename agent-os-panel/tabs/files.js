@@ -3,7 +3,12 @@
  * Left panel: directory tree (lazy-loaded). Right panel: file editor + preview.
  * Restricted to agent-os/ directory only (server enforces path security).
  */
-import { fetchJson, putJson, registerTab, escapeHtml, hostedSession, lobbyApi, showAlert } from '../app.js';
+import { fetchJson, postJson, putJson, registerTab, escapeHtml, hostedSession, lobbyApi, showAlert } from '../app.js';
+
+let currentWorkspaceRoot = '';
+let currentLeasedBy = '';
+let searchQuery = '';
+let searchResults = null;
 
 // In hosted mode the Files tab browses the lobby's CONNECTED GitHub repo (read-only) via the
 // wallet-gated /repo endpoints, instead of the local agent-os/ filesystem. Direct edits from here
@@ -177,6 +182,7 @@ async function loadDir(path) {
   }
   const data = await fetchJson(`/api/files?path=${encodeURIComponent(path)}`);
   if (data?.type === 'directory') {
+    if (data.workspaceRoot) currentWorkspaceRoot = data.workspaceRoot;
     dirCache.set(path, data.entries);
     return data.entries;
   }
@@ -185,13 +191,17 @@ async function loadDir(path) {
 
 function renderTreeNode(entry, parentPath) {
   const fullPath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
+  const leaseBadge = entry.leasedBy
+    ? `<span class="badge badge-warning" style="margin-left:auto;font-size:9px;padding:1px 4px;" title="Active Phase 6 file-scope lease held by ${escapeHtml(entry.leasedBy)}">🔒 ${escapeHtml(entry.leasedBy)}</span>`
+    : '';
   if (entry.type === 'directory') {
     const isExpanded = expandedDirs.has(fullPath);
     return `<div class="tree-node">
-      <div class="tree-item tree-dir ${isExpanded ? 'expanded' : ''}" data-path="${escapeHtml(fullPath)}" data-type="dir">
+      <div class="tree-item tree-dir ${isExpanded ? 'expanded' : ''}" data-path="${escapeHtml(fullPath)}" data-type="dir" style="display:flex;align-items:center;gap:4px;">
         <span class="tree-arrow">${isExpanded ? '▾' : '▸'}</span>
         <span class="tree-icon">📁</span>
         <span>${escapeHtml(entry.name)}</span>
+        ${leaseBadge}
       </div>
       ${isExpanded ? `<div class="tree-children" id="tree-${escapeHtml(fullPath).replace(/[/.]/g, '_')}"></div>` : ''}
     </div>`;
@@ -199,10 +209,11 @@ function renderTreeNode(entry, parentPath) {
   const icon = entry.name.endsWith('.md') ? '📄' : entry.name.endsWith('.json') ? '📋' : entry.name.endsWith('.ts') || entry.name.endsWith('.js') ? '📜' : entry.name.endsWith('.sh') ? '⚙️' : '📄';
   const isActive = fullPath === currentPath;
   return `<div class="tree-node">
-    <div class="tree-item tree-file ${isActive ? 'active' : ''}" data-path="${escapeHtml(fullPath)}" data-type="file">
+    <div class="tree-item tree-file ${isActive ? 'active' : ''}" data-path="${escapeHtml(fullPath)}" data-type="file" style="display:flex;align-items:center;gap:4px;">
       <span class="tree-arrow" style="visibility:hidden">▸</span>
       <span class="tree-icon">${icon}</span>
       <span>${escapeHtml(entry.name)}</span>
+      ${leaseBadge}
     </div>
   </div>`;
 }
@@ -254,6 +265,7 @@ async function openFile(path) {
   currentPath = path;
   currentContent = data.content || '';
   currentFileName = path.split('/').pop() || path;
+  currentLeasedBy = data.leasedBy || '';
   isEditing = false;
   // Default to syntax-highlighted preview for markdown and code files
   const isPreviewable = currentFileName.endsWith('.md') || /\.(ts|tsx|js|jsx|css|html|json|sh|yaml|yml)$/i.test(currentFileName);
@@ -312,13 +324,18 @@ function renderEditor() {
   const isCode = /\.(ts|tsx|js|jsx|css|html|json|sh|yaml|yml)$/i.test(currentFileName);
   const canPreview = isMd || isCode;
 
+  const isLocal = !hostedSession();
   el.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid var(--border);background:var(--bg-surface);">
-      <div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid var(--border);background:var(--bg-surface);">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
         <strong style="font-size:13px;">${escapeHtml(currentFileName)}</strong>
-        <span style="font-size:11px;color:var(--text-muted);margin-left:8px;">${escapeHtml(currentPath)}</span>
+        <span style="font-size:11px;color:var(--text-muted);">${escapeHtml(currentPath)}</span>
+        ${currentLeasedBy ? `<span class="badge badge-warning" style="font-size:10px;">🔒 Leased by ${escapeHtml(currentLeasedBy)}</span>` : ''}
       </div>
-      <div style="display:flex;gap:6px;">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        ${isLocal ? `<button class="btn btn-secondary btn-sm" id="file-index-rag-btn" title="Ingest this file into the Zero-Python Citation RAG index">Index to RAG</button>` : ''}
+        ${isLocal ? `<button class="btn btn-secondary btn-sm" id="file-rename-btn">Rename</button>` : ''}
+        ${isLocal ? `<button class="btn btn-danger btn-sm" id="file-delete-btn">Delete</button>` : ''}
         ${canPreview ? `<button class="btn btn-secondary btn-sm" id="file-toggle-preview">${showPreview ? '✏️ Edit' : '👁 View'}</button>` : ''}
         ${!showPreview ? `<button class="btn btn-primary btn-sm" id="file-save-btn">Save</button>` : ''}
       </div>
@@ -347,6 +364,53 @@ function renderEditor() {
   });
 
   document.getElementById('file-save-btn')?.addEventListener('click', saveFile);
+
+  document.getElementById('file-index-rag-btn')?.addEventListener('click', async () => {
+    try {
+      const base64 = btoa(unescape(encodeURIComponent(currentContent)));
+      const res = await postJson('/api/kb/v2/ingest', {
+        sourcePath: currentPath,
+        title: currentFileName,
+        contentBase64: base64,
+      });
+      if (res?.ok) {
+        showAlert('Indexed to RAG', `Indexed ${currentPath} (${res.document?.chunkCount ?? 0} chunks) into the local Citation RAG index.`);
+      } else {
+        showAlert('RAG Index Failed', res?.error || 'Could not index file.');
+      }
+    } catch (err) {
+      showAlert('RAG Index Failed', String(err));
+    }
+  });
+
+  document.getElementById('file-rename-btn')?.addEventListener('click', async () => {
+    const nextPath = window.prompt('Rename / move file to (workspace-relative path):', currentPath);
+    if (!nextPath || nextPath.trim() === currentPath) return;
+    const res = await postJson('/api/files/rename', { from: currentPath, to: nextPath.trim() });
+    if (res?.ok) {
+      dirCache.clear();
+      await openFile(res.to);
+    } else {
+      showAlert('Rename Failed', res?.error || 'Could not rename file.');
+    }
+  });
+
+  document.getElementById('file-delete-btn')?.addEventListener('click', async () => {
+    if (!window.confirm(`Delete ${currentPath} from the active workspace?`)) return;
+    const res = await fetchJson(`/api/files?path=${encodeURIComponent(currentPath)}`, { method: 'DELETE' });
+    if (res?.ok) {
+      currentPath = '';
+      currentContent = '';
+      currentFileName = '';
+      currentLeasedBy = '';
+      dirCache.clear();
+      const treeRoot = document.getElementById('file-tree-root');
+      if (treeRoot) await renderTree('', treeRoot);
+      renderEditor();
+    } else {
+      showAlert('Delete Failed', res?.error || 'Could not delete file.');
+    }
+  });
 
   // Sync highlight layer with textarea edits (for code files in edit mode)
   const editorTextarea = document.getElementById('file-editor-textarea');
@@ -379,23 +443,43 @@ async function render() {
   if (!el) return;
 
   // Hosted: name the repository being browsed — "Project Root" hid WHICH repo the lobby works on.
-  let treeHeader = 'Project Root';
-  if (typeof window !== 'undefined' && window.AGENT_OS_HOSTED) {
+  const isHosted = typeof window !== 'undefined' && !!window.AGENT_OS_HOSTED;
+  let treeHeader = 'Active Workspace';
+  if (isHosted) {
     try {
       const g = await fetchJson('/api/lobby/remote/integrations/github');
       treeHeader = g?.connected && g.repo
         ? `📁 ${g.repo}@${g.branch || 'main'}`
         : '⚠ No repository connected';
     } catch { treeHeader = '⚠ No repository connected'; }
+  } else {
+    try {
+      const ws = await fetchJson('/api/workspaces');
+      if (ws?.activeWorkspaceDir) {
+        currentWorkspaceRoot = ws.activeWorkspaceDir;
+        const base = ws.activeWorkspaceDir.split(/[\\/]/).filter(Boolean).pop() || ws.activeWorkspaceDir;
+        treeHeader = `📁 ${base}`;
+      }
+    } catch { /* fallback */ }
   }
 
   el.innerHTML = `
     <div style="display:flex;height:100%;">
-      <div style="width:280px;min-width:200px;border-right:1px solid var(--border);overflow-y:auto;background:var(--bg-surface);">
-        <div style="padding:8px 12px;font-size:11px;font-weight:600;color:var(--text-muted);text-transform:none;border-bottom:1px solid var(--border);" title="The repository this lobby's agents work on (read-only browse)">
-          ${escapeHtml(treeHeader)}
+      <div style="width:300px;min-width:220px;border-right:1px solid var(--border);display:flex;flex-direction:column;background:var(--bg-surface);">
+        <div style="padding:8px 10px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:6px;">
+          <span style="font-size:11px;font-weight:600;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(currentWorkspaceRoot || treeHeader)}">
+            ${escapeHtml(treeHeader)}
+          </span>
+          ${!isHosted ? `<button class="btn btn-secondary btn-sm" id="file-new-btn" style="font-size:10px;padding:2px 6px;">+ New</button>` : ''}
         </div>
-        <div id="file-tree-root" style="font-size:12px;padding:4px 0;"></div>
+        ${!isHosted ? `
+        <div style="padding:6px 8px;border-bottom:1px solid var(--border);display:flex;gap:4px;">
+          <input type="search" id="file-search-input" value="${escapeHtml(searchQuery)}" placeholder="Search files or text…" style="flex:1;min-width:0;padding:4px 7px;font-size:11px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;" />
+          <button class="btn btn-secondary btn-sm" id="file-search-btn" style="font-size:10px;padding:2px 6px;">Find</button>
+        </div>
+        <div id="file-search-results" style="display:none;max-height:220px;overflow-y:auto;border-bottom:1px solid var(--border);font-size:11px;"></div>
+        ` : ''}
+        <div id="file-tree-root" style="flex:1;overflow-y:auto;font-size:12px;padding:4px 0;"></div>
       </div>
       <div id="file-editor" style="flex:1;display:flex;flex-direction:column;overflow:hidden;"></div>
     </div>
@@ -404,6 +488,54 @@ async function render() {
   // Load and render tree
   renderTree('', document.getElementById('file-tree-root'));
   renderEditor();
+
+  async function runWorkspaceSearch() {
+    const input = document.getElementById('file-search-input');
+    const box = document.getElementById('file-search-results');
+    if (!input || !box) return;
+    searchQuery = input.value.trim();
+    if (!searchQuery) {
+      searchResults = null;
+      box.style.display = 'none';
+      box.innerHTML = '';
+      return;
+    }
+    box.style.display = 'block';
+    box.innerHTML = '<div style="padding:6px 8px;color:var(--text-muted);">Searching…</div>';
+    const res = await fetchJson(`/api/files/search?q=${encodeURIComponent(searchQuery)}&limit=30`);
+    searchResults = res?.matches || [];
+    if (!searchResults.length) {
+      box.innerHTML = '<div style="padding:6px 8px;color:var(--text-muted);">No workspace matches.</div>';
+      return;
+    }
+    box.innerHTML = searchResults.map((m) => `
+      <div class="tree-item file-search-hit" data-path="${escapeHtml(m.path)}" style="padding:5px 8px;cursor:pointer;border-bottom:1px solid var(--border);">
+        <div style="font-weight:600;color:var(--text-primary);">${escapeHtml(m.path)}${m.line ? `:${m.line}` : ''}</div>
+        ${m.snippet ? `<div style="color:var(--text-muted);font-family:var(--mono);font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(m.snippet)}</div>` : ''}
+      </div>
+    `).join('');
+  }
+
+  document.getElementById('file-search-btn')?.addEventListener('click', runWorkspaceSearch);
+  document.getElementById('file-search-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') runWorkspaceSearch();
+  });
+  document.getElementById('file-search-results')?.addEventListener('click', async (e) => {
+    const hit = e.target.closest('.file-search-hit');
+    if (hit?.dataset.path) await openFile(hit.dataset.path);
+  });
+
+  document.getElementById('file-new-btn')?.addEventListener('click', async () => {
+    const relPath = window.prompt('Create new file (workspace-relative path, e.g. docs/notes.md):');
+    if (!relPath || !relPath.trim()) return;
+    const res = await postJson('/api/files/create', { path: relPath.trim(), content: '' });
+    if (res?.ok) {
+      dirCache.clear();
+      await openFile(res.path);
+    } else {
+      showAlert('Create Failed', res?.error || 'Could not create file.');
+    }
+  });
 
   // Event delegation for tree clicks
   document.getElementById('file-tree-root')?.addEventListener('click', async (e) => {

@@ -313,6 +313,13 @@ async function main(): Promise<void> {
     }
   });
 
+  await check('panel Files Explorer supports active workspace search, CRUD, File-Lease badges & RAG indexing (Phase 8.0)', () => {
+    const filesJs = read('agent-os-panel/tabs/files.js');
+    for (const token of ['/api/files/search', '/api/files/create', '/api/files/rename', '/api/kb/v2/ingest', 'leasedBy', 'file-search-input', 'file-index-rag-btn']) {
+      assert.ok(filesJs.includes(token), `files.js missing ${token}`);
+    }
+  });
+
   console.log(`\n${passed} passed, ${failures.length} failed`);
   if (failures.length > 0) {
     console.error(`FAILED: ${failures.join(', ')}`);
