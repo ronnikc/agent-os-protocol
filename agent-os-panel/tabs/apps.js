@@ -12,8 +12,10 @@
  * Every integration is owner-connected: the owner brings their own credential, the lobby seals it
  * per-lobby and never shares it; status endpoints return only a masked hint.
  */
-import { fetchJson, registerTab, escapeHtml, showAlert, showHtmlAlert } from '../app.js';
+import { fetchJson, postJson, registerTab, escapeHtml, showAlert, showHtmlAlert } from '../app.js';
 import { mountHostedControls } from './hosted-controls.js';
+
+const JOG_CI_REFERRAL_URL = 'https://usejog.com/join/ronnikc';
 
 let github = null;
 
@@ -88,12 +90,198 @@ function sectionTitle(t, sub) {
   return `<div style="margin:6px 0 10px;"><span style="font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:var(--text-muted);">${t}</span>${sub ? ` <span style="font-size:11px; color:var(--text-muted);">· ${sub}</span>` : ''}</div>`;
 }
 
+async function renderLocalAppsHub(el) {
+  const status = await fetchJson('/api/apps/local/status').catch(() => null);
+  const wsName = status?.workspaceName || 'Active Workspace';
+  const jog = status?.jogCi || { referralUrl: JOG_CI_REFERRAL_URL, tiers: [], workflows: [] };
+  const tiers = jog.tiers?.length ? jog.tiers : [
+    { id: 'jog', label: 'jog (Standard)', description: 'Drop-in ubuntu-latest replacement (~80% cheaper, per-second billing).' },
+    { id: 'jog-max', label: 'jog-max (Fast Zen 5)', description: 'Fast AMD Zen 5 runner for TypeScript, Rust & test suites.' },
+    { id: 'jog-max-4vcpu', label: 'jog-max-4vcpu', description: '4-vCPU runner for parallel monorepo CI.' },
+    { id: 'jog-max-8vcpu', label: 'jog-max-8vcpu', description: '8-vCPU heavy runner for large builds.' },
+  ];
+  const workflows = jog.workflows || [];
+  const mcpServers = status?.mcpServers || [];
+  const localModels = status?.localAi?.allModels || [];
+
+  const jogCard = card({
+    accent: '#f59e0b',
+    badge: '<span class="badge badge-success" style="font-size:10px;">Partner CI · Drop-In</span>',
+    title: '⚡ Jog CI — Fast, Affordable GitHub Actions Runners',
+    body: `Replace expensive GitHub-hosted private runners with drop-in <strong>Jog CI</strong> runners (up to ~80% lower cost, per-second billing, built-in host caching for npm/Go/containers). Pick a runner tier below to scaffold <code>.github/workflows/jog-ci.yml</code> or convert an existing workflow in <strong>${escapeHtml(wsName)}</strong>.`,
+    actions: `
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%;">
+        <select id="local-jog-tier" style="padding:5px 8px;font-size:12px;border:1px solid var(--color-border);border-radius:6px;background:var(--bg-input,rgba(0,0,0,0.2));color:var(--text-primary);">
+          ${tiers.map(t => `<option value="${escapeHtml(t.id)}" ${t.id === 'jog-max' ? 'selected' : ''}>${escapeHtml(t.label)}</option>`).join('')}
+        </select>
+        <button class="btn btn-primary btn-sm" id="btn-local-jog-scaffold">Scaffold Jog CI Workflow</button>
+        ${workflows.length ? `
+          <select id="local-jog-wf-select" style="padding:5px 8px;font-size:12px;border:1px solid var(--color-border);border-radius:6px;background:var(--bg-input,rgba(0,0,0,0.2));color:var(--text-primary);">
+            ${workflows.map(w => `<option value="${escapeHtml(w.path)}">${escapeHtml(w.path)}${w.usesJog ? ' ✓ Jog' : ''}</option>`).join('')}
+          </select>
+          <button class="btn btn-secondary btn-sm" id="btn-local-jog-convert">Convert runs-on → Jog</button>
+        ` : ''}
+        <a class="btn btn-secondary btn-sm" href="${escapeHtml(jog.referralUrl || JOG_CI_REFERRAL_URL)}" target="_blank" rel="noopener" style="margin-left:auto;">Get Jog CI Runners →</a>
+      </div>
+      <div id="local-jog-output" style="width:100%;font-size:11px;color:var(--text-secondary);"></div>
+    `,
+    foot: `Sign up with Agent OS referral link: <a href="${escapeHtml(jog.referralUrl || JOG_CI_REFERRAL_URL)}" target="_blank" rel="noopener">${escapeHtml(jog.referralUrl || JOG_CI_REFERRAL_URL)}</a>`,
+  });
+
+  const mcpCard = card({
+    accent: 'var(--color-cyan)',
+    badge: `<span class="badge badge-info" style="font-size:10px;">${mcpServers.filter(s => s.enabled).length} Enabled</span>`,
+    title: '🔌 Local MCP Server Manager',
+    body: `Manage local Model Context Protocol servers for your agents and export zero-secret IDE configs (env variable references only — never raw keys).`,
+    actions: `
+      <div style="display:flex;flex-direction:column;gap:8px;width:100%;">
+        ${mcpServers.map(s => `
+          <div style="display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--color-border);border-radius:6px;">
+            <input type="checkbox" class="local-mcp-toggle" data-id="${escapeHtml(s.id)}" ${s.enabled ? 'checked' : ''} />
+            <div style="flex:1;min-width:0;">
+              <strong style="font-size:12px;">${escapeHtml(s.name)}</strong>
+              <span class="badge badge-muted" style="font-size:9px;margin-left:4px;">${escapeHtml(s.transport)}</span>
+              <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(s.description || '')} ${s.envVarNames?.length ? `· env: <code>${escapeHtml(s.envVarNames.join(', '))}</code>` : ''}</div>
+            </div>
+          </div>
+        `).join('')}
+        <form id="local-mcp-add-form" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:4px;">
+          <input name="name" placeholder="MCP name (e.g. Postgres)" required style="flex:1 1 130px;padding:5px 7px;font-size:11px;border:1px solid var(--color-border);border-radius:6px;background:var(--bg-input,rgba(0,0,0,0.2));color:var(--text-primary);" />
+          <input name="command" placeholder="Command (e.g. npx)" required style="flex:1 1 110px;padding:5px 7px;font-size:11px;border:1px solid var(--color-border);border-radius:6px;background:var(--bg-input,rgba(0,0,0,0.2));color:var(--text-primary);" />
+          <input name="args" placeholder="Args (space-separated)" style="flex:1 1 150px;padding:5px 7px;font-size:11px;border:1px solid var(--color-border);border-radius:6px;background:var(--bg-input,rgba(0,0,0,0.2));color:var(--text-primary);" />
+          <input name="envVars" placeholder="Env var names (e.g. DB_URL)" style="flex:1 1 140px;padding:5px 7px;font-size:11px;border:1px solid var(--color-border);border-radius:6px;background:var(--bg-input,rgba(0,0,0,0.2));color:var(--text-primary);" />
+          <button type="submit" class="btn btn-secondary btn-sm">+ Add MCP</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-local-mcp-export">Export IDE JSON</button>
+        </form>
+        <pre id="local-mcp-export-preview" style="display:none;background:var(--bg-base);padding:8px;border-radius:6px;font-size:11px;max-height:180px;overflow:auto;"></pre>
+      </div>
+    `,
+  });
+
+  const localAiCard = card({
+    accent: '#22c55e',
+    badge: localModels.length ? liveBadge : foundationBadge,
+    title: '🧠 Local Offline AI (Ollama & LM Studio)',
+    body: localModels.length
+      ? `Discovered <strong>${localModels.length}</strong> local model(s): ${localModels.slice(0, 6).map(m => `<code>${escapeHtml(m.model)}</code>`).join(', ')}`
+      : `No local Ollama (<code>127.0.0.1:11434</code>) or LM Studio (<code>127.0.0.1:1234</code>) runtime detected yet. Start either app locally for zero-cost private inference.`,
+    actions: `<button class="btn btn-secondary btn-sm" id="btn-local-ai-refresh">Re-scan Local Runtimes</button>`,
+  });
+
+  const scaffoldsCard = card({
+    accent: '#3ECF8E',
+    badge: liveBadge,
+    title: '🚀 Local Workspace Scaffolds',
+    body: `Generate starter configs safely inside <strong>${escapeHtml(wsName)}</strong> (never overwrites existing files without confirmation):`,
+    actions: `
+      <button class="btn btn-secondary btn-sm local-scaffold-btn" data-kind="github-ci">Scaffold GitHub CI</button>
+      <button class="btn btn-secondary btn-sm local-scaffold-btn" data-kind="vercel">Scaffold vercel.json</button>
+      <button class="btn btn-secondary btn-sm local-scaffold-btn" data-kind="supabase">Scaffold Supabase SQL</button>
+    `,
+  });
+
+  el.innerHTML = `
+    <div style="padding:12px;max-width:980px;">
+      ${sectionTitle('Local & Desktop Apps Hub', `workspace: ${wsName}`)}
+      ${jogCard}
+      ${mcpCard}
+      ${localAiCard}
+      ${scaffoldsCard}
+    </div>
+  `;
+
+  document.getElementById('btn-local-jog-scaffold')?.addEventListener('click', async () => {
+    const tier = document.getElementById('local-jog-tier')?.value || 'jog-max';
+    const out = document.getElementById('local-jog-output');
+    const res = await postJson('/api/apps/local/jog-ci', { action: 'scaffold', runnerTier: tier });
+    if (res?.ok) {
+      if (out) {
+        out.textContent = res.filesWritten?.length
+          ? `Created ${res.filesWritten.join(', ')} with runs-on: ${tier}.`
+          : `Skipped existing ${res.filesSkipped?.join(', ') || '.github/workflows/jog-ci.yml'} (already present).`;
+      }
+      render();
+    } else {
+      showAlert('Jog CI Scaffold Failed', res?.error || 'Could not write workflow.');
+    }
+  });
+
+  document.getElementById('btn-local-jog-convert')?.addEventListener('click', async () => {
+    const tier = document.getElementById('local-jog-tier')?.value || 'jog-max';
+    const wf = document.getElementById('local-jog-wf-select')?.value || '';
+    const out = document.getElementById('local-jog-output');
+    if (!wf) return;
+    const preview = await postJson('/api/apps/local/jog-ci', { action: 'convert', workflowPath: wf, runnerTier: tier, previewOnly: true });
+    if (!preview?.ok) { showAlert('Jog CI Convert Failed', preview?.error || 'Unknown error'); return; }
+    if (!preview.changed) {
+      if (out) out.textContent = `${wf} has no ubuntu-* runs-on entries to convert.`;
+      return;
+    }
+    if (!window.confirm(`Update ${preview.replacements} runs-on entry(s) in ${wf} to "${tier}"?\n\n${(preview.diffPreview || []).join('\n')}`)) return;
+    const applied = await postJson('/api/apps/local/jog-ci', { action: 'convert', workflowPath: wf, runnerTier: tier, previewOnly: false });
+    if (applied?.ok && out) {
+      out.textContent = `Updated ${wf} (${applied.replacements} runner(s) switched to ${tier}).`;
+      render();
+    }
+  });
+
+  el.querySelectorAll('.local-mcp-toggle').forEach((chk) => {
+    chk.addEventListener('change', async () => {
+      await postJson('/api/apps/local/mcp', { action: 'toggle', id: chk.dataset.id, enabled: chk.checked });
+      render();
+    });
+  });
+
+  document.getElementById('local-mcp-add-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    const name = String(fd.get('name') || '').trim();
+    const res = await postJson('/api/apps/local/mcp', {
+      id: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      name,
+      transport: 'stdio',
+      command: String(fd.get('command') || '').trim(),
+      args: String(fd.get('args') || '').trim().split(/\s+/).filter(Boolean),
+      envVarNames: String(fd.get('envVars') || '').split(/[,\s]+/).map(s => s.trim()).filter(Boolean),
+      enabled: true,
+    });
+    if (res?.ok) render();
+    else showAlert('MCP Server Rejected', res?.error || 'Invalid MCP server config.');
+  });
+
+  document.getElementById('btn-local-mcp-export')?.addEventListener('click', async () => {
+    const res = await fetchJson('/api/apps/local/mcp?client=claude-desktop');
+    const pre = document.getElementById('local-mcp-export-preview');
+    if (pre && res?.ideConfig) {
+      pre.style.display = 'block';
+      pre.textContent = JSON.stringify(res.ideConfig, null, 2);
+    }
+  });
+
+  document.getElementById('btn-local-ai-refresh')?.addEventListener('click', () => render());
+
+  el.querySelectorAll('.local-scaffold-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const kind = btn.dataset.kind;
+      const res = await postJson('/api/apps/local/scaffold', { kind });
+      if (res?.ok) {
+        const msg = res.filesWritten?.length
+          ? `Created: ${res.filesWritten.join(', ')}`
+          : `Already present (skipped): ${(res.filesSkipped || []).join(', ')}`;
+        showAlert('Workspace Scaffold', msg);
+      } else {
+        showAlert('Scaffold Failed', res?.error || 'Unknown error');
+      }
+    });
+  });
+}
+
 async function render() {
   const el = document.getElementById('apps-content');
   if (!el) return;
   const isHosted = typeof window !== 'undefined' && !!window.AGENT_OS_HOSTED;
   if (!isHosted) {
-    el.innerHTML = `<div class="empty-state" style="padding:32px;">Apps (Vercel deploy, CI, chat &amp; data integrations) are available in the hosted lobby.</div>`;
+    await renderLocalAppsHub(el);
     return;
   }
   const [gh, slackStatus, discordStatus, telegramStatus, supabaseStatus, dreambaseStatus] = await Promise.all([
@@ -122,6 +310,12 @@ async function render() {
     body: `Scaffold a GitHub Actions workflow so every push and PR — including the agents' <code>agent-os/session/*</code> work-session branch — runs install → lint → build → test on GitHub's runners. The lobby reads the results back to guide the agents (no shell on this host).`,
     actions: repo ? `<button class="btn btn-secondary btn-sm" id="btn-app-ci">Set up CI (build &amp; test)</button>` : needsRepo,
     foot: 'Steps use <code>--if-present</code>, so a repo without those scripts still passes until you add them.',
+  });
+  const jogHosted = card({
+    accent: '#f59e0b', badge: '<span class="badge badge-success" style="font-size:10px;">Partner CI</span>', title: '⚡ Jog CI — fast drop-in GitHub Actions runners',
+    body: `Cut private-repo GitHub Actions runner costs by up to ~80% with per-second billing and built-in caching. Set <code>runs-on: jog-max</code> (or <code>jog</code> / <code>jog-max-4vcpu</code>) in your workflow YAML.`,
+    actions: `<a class="btn btn-primary btn-sm" href="${JOG_CI_REFERRAL_URL}" target="_blank" rel="noopener">Connect Jog CI →</a>`,
+    foot: `Drop-in runner replacement for GitHub Actions · <a href="${JOG_CI_REFERRAL_URL}" target="_blank" rel="noopener">${JOG_CI_REFERRAL_URL}</a>`,
   });
 
   // ── Chat apps ──
@@ -195,6 +389,7 @@ async function render() {
     ${card({ accent: 'var(--color-border)', badge: '', title: 'Vercel Sandbox', body: 'Connect a Vercel project to run lobby tasks in disposable workspaces.',
       actions: '<button class="btn btn-secondary btn-sm" type="button" id="btn-app-vercel-sandbox" aria-controls="apps-workspace-controls">Set up Vercel Sandbox</button>' })}
     ${ci}
+    ${jogHosted}
     ${sectionTitle('Chat apps', 'reach the swarm where your team is')}
     ${slack}${discord}${telegram}
     ${sectionTitle('Data &amp; stats')}

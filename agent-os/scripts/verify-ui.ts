@@ -320,6 +320,13 @@ async function main(): Promise<void> {
     }
   });
 
+  await check('panel Apps tab renders Local Apps Hub, MCP Manager & Jog CI referral integration (Phase 8.1)', () => {
+    const appsJs = read('agent-os-panel/tabs/apps.js');
+    for (const token of ['https://usejog.com/join/ronnikc', '/api/apps/local/status', '/api/apps/local/jog-ci', '/api/apps/local/mcp', 'btn-local-jog-scaffold', 'local-mcp-add-form']) {
+      assert.ok(appsJs.includes(token), `apps.js missing ${token}`);
+    }
+  });
+
   console.log(`\n${passed} passed, ${failures.length} failed`);
   if (failures.length > 0) {
     console.error(`FAILED: ${failures.join(', ')}`);
