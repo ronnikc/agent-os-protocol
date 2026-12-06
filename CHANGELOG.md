@@ -9,6 +9,20 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [1.6.0] — 2026-12-06
+
+Major release shipping **Phase 8 — Complete Panel Experience, Hardened Workspace Files Explorer, Local-First Apps Hub (with Jog CI & Local MCP Manager), Live DAG Gantt, Smart Kanban, Native Phase 6/7 Tab Wiring & Unified Approvals Inbox** across Windows, macOS, Linux, and the Swarm Lobby.
+
+### Added
+
+#### Phase 8 — Complete Panel Experience & Workspace Parity (Sprints 8.0.0–8.5.0, PRs #370–#376)
+- **Hardened Workspace Files Explorer (`@agent-os/protocol-core`, `AO-8A`, #371):** Re-rooted `/api/files*` to `activeWorkspaceDir` with strict `resolveWorkspaceSafePath()` boundary checks, fail-closed secret-file denylisting (`.env*`, `*.pem`, `*.key`, SSH keys, `secrets.vault.json`, `R8-01`), CSRF mutation guards, bounded workspace search (`GET /api/files/search`), file CRUD (`/api/files/{create,rename}` + `DELETE /api/files`), active Phase 6 Agent File-Lease badges (`🔒 <agent>`), and 1-click **Index to Knowledge RAG** (`npm run verify-workspace-files`, 3/3).
+- **Local-First Apps Hub, MCP Server Manager & Jog CI (`@agent-os/protocol-core`, `AO-8B`, #372):** Replaced the Local/Desktop Apps empty placeholder with a full Local Apps Hub featuring first-class [**Jog CI**](https://usejog.com/join/ronnikc) drop-in GitHub Actions runner tiers (`jog`, `jog-max`, `jog-max-4vcpu`, `jog-max-8vcpu`), workflow scaffold & non-destructive `runs-on: ubuntu-*` converter (`R8-02`), a zero-plaintext-secret **Local MCP Server Manager** (`R8-03`) with 1-click Claude Desktop / Cursor / Windsurf JSON export, Local Offline AI discovery, and safe local CI/Vercel/Supabase scaffolds (`npm run verify-local-apps`, 4/4).
+- **Live DAG Gantt, Drag-and-Drop Smart Kanban & Sprint Wave Preview (`@agent-os/protocol-core`, `AO-8C`, #373):** Added `discoverWorkspacePhases()` (auto-discovering `agent-os/planning.json`, `docs/phase-*`, legacy phases, and live tasks) and `computeTaskDagWaves()` (topological parallel waves, blocked indicators, cycle & file-scope conflict detection), upgraded `gantt.js` with filters & 1-click **Launch in Live Loop Mode**, upgraded `tasks.js` with HTML5 drag-and-drop columns, filters, DAG chips, **SmartDispatcher Auto-Assign**, and Task Detail **Maker-Checker Handoff Review**, and added **Pre-Flight Wave Preview** to `sprint.js` (`npm run verify-planning-ui`, 3/3).
+- **Native Panel UI Wiring for Phase 6 & Phase 7 Engines (`AO-8D`, #374):** Wired `loop.js` directly to durable SQLite `/api/loop/v2/runs` (plus new `POST /api/loop/v2/runs` launcher), added **Citation RAG (Zero-Python)** multi-format upload & `[title#chunk-n]` search to `kb.js`, added the **Custom 5-Field Cron & Event Automations** builder to `scheduled.js`, and added the **`<agent-os-assist>` v2 Web Component** generator + Diagnostics Firewall tester to `uiassist.js` (`npm run verify-ui`, 23/23).
+- **Unified Human-in-the-Loop Approvals Inbox & Messages v2 (`@agent-os/protocol-core`, `AO-8E`, #375):** Added `buildUnifiedApprovalsInbox()` and `/api/approvals/unified*` (same-origin guarded `R8-04`) consolidating Lobby requests, Durable Loop checkpoints, Self-Learning Skill proposals, Maker-Checker handoffs, Sandbox diffs, and FinOps alerts into `requests.js` with source filter pills & 1-click actions; upgraded `messages.js` with full-text search, Prompt-Injection Firewall badges, and Local Mode RAG file attachments (`npm run verify-approvals-inbox`, 2/2).
+- **Phase 8 E2E Gate & Docs/Website Sync (`AO-8F`, #376):** Added `npm run verify-phase8-e2e` (5/5, wired into `verify-all`), `docs/phase-8/release-evidence.md`, and updated `README.md`, `docs/`, and `apps/website/index.html`.
+
 ## [1.5.0] — 2026-12-05
 
 Major release shipping **Phase 7 — 100% Private Offline Local AI, Zero-Python Citation RAG, Inbound Prompt-Injection Firewall & FinOps Guard, Custom Cron/Event Automations & Remote Chat Approvals, UI Assist v2, and the Operations & FinOps Cockpit** across Windows, macOS, Linux, and the Swarm Lobby.
