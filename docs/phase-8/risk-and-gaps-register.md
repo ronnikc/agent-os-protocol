@@ -1,0 +1,11 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# Phase 8 Risk & Gaps Register
+
+| ID | Risk | Severity | Mitigation | Verification |
+| :--- | :--- | :--- | :--- | :--- |
+| **`R8-01`** | **Workspace File Explorer Path Traversal / Secret Exfiltration:** Users or scripts requesting `../`, sibling prefix paths, or `.env.local` / `*.pem` / `secrets.vault.json` via `/api/files` or `/api/files/search`. | Critical | Enforce `resolveWorkspaceSafePath()` (`path.relative` non-escaping check + NUL byte rejection) and a fail-closed secret-file denylist on every read, search, create, rename, and delete endpoint, plus `isAllowedLocalMutation(req)` on all writes. | `npm run verify-workspace-files` |
+| **`R8-02`** | **Unsafe Local Repo Scaffolding Overwriting User Workflows:** Jog CI or Vercel/CI scaffold overwriting an existing customized workflow without preview or rollback. | High | Never silently clobber existing files unless `overwrite: true` is explicitly passed; return preview diffs and reject non-workflow target paths outside `.github/workflows/` or workspace root. | `npm run verify-local-apps` |
+| **`R8-03`** | **Local MCP Server Config Secret Leakage:** Storing raw API keys inside workspace-level MCP server registries committed to Git. | High | Store only env-var references (`envVars: ["GITHUB_TOKEN"]`) in MCP server definitions and strip/reject secret patterns via `redactSensitiveText`. | `npm run verify-local-apps` |
+| **`R8-04`** | **Cross-Origin Approval Hijacking:** External browser tab attempting to approve Loop Checkpoints, Skill Proposals, or Sandbox Diffs via `/api/approvals/unified`. | Critical | Every approval mutation remains gated by `isAllowedLocalMutation(req)` (same-origin loopback + desktop session token). | `npm run verify-approvals-inbox` |
+| **`R8-05`** | **Legacy Panel Tab Regressions (`verify-ui`):** Upgrading `files.js`, `apps.js`, `gantt.js`, `tasks.js`, `loop.js`, `kb.js`, `scheduled.js`, `uiassist.js`, `requests.js`, `messages.js` breaking existing DOM IDs or tab registrations. | Medium | Preserve all existing tab IDs, button hooks, and hosted-mode contracts; run `node --check` on every modified JS file and expand `verify-ui.ts` on every sprint. | `npm run verify-ui` · `npm run verify-launch` |
