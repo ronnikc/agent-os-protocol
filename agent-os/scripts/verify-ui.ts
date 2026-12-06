@@ -327,6 +327,19 @@ async function main(): Promise<void> {
     }
   });
 
+  await check('panel Gantt, Kanban & Sprint tabs expose DAG waves, drag-and-drop, SmartDispatcher & handoff review (Phase 8.2)', () => {
+    const ganttJs = read('agent-os-panel/tabs/gantt.js');
+    const tasksJs = read('agent-os-panel/tabs/tasks.js');
+    const sprintJs = read('agent-os-panel/tabs/sprint.js');
+    for (const token of ['gantt-filter-input', 'launch-loop', '/api/loops/v2/runs', 'dagSummary']) {
+      assert.ok(ganttJs.includes(token), `gantt.js missing ${token}`);
+    }
+    for (const token of ['kanban-filter-search', 'draggable="true"', 'data-drop-status', '/api/coordination/dispatch', '/api/coordination/handoffs']) {
+      assert.ok(tasksJs.includes(token), `tasks.js missing ${token}`);
+    }
+    assert.ok(sprintJs.includes('data-sprint-wave-preview'), 'sprint.js missing wave preview');
+  });
+
   console.log(`\n${passed} passed, ${failures.length} failed`);
   if (failures.length > 0) {
     console.error(`FAILED: ${failures.join(', ')}`);

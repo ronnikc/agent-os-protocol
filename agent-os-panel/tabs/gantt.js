@@ -8,6 +8,8 @@ let ganttData = { phases: [] };
 let expandedPhases = new Set();
 let expandedSprints = new Set();
 let actionMenuTarget = null;
+let ganttFilterText = '';
+let ganttStatusFilter = 'all';
 
 function renderGantt() {
   const el = document.getElementById('gantt-content');
@@ -31,23 +33,44 @@ function renderGantt() {
     return;
   }
 
-  // Summary stats
+  // Summary stats + DAG & filter toolbar (Phase 8.2)
   const totalSprints = ganttData.phases.reduce((s, p) => s + (p.sprintCount || 0), 0);
   const completedPhases = ganttData.phases.filter(p => p.status === 'complete').length;
   const completedSprints = ganttData.phases.reduce((s, p) => s + (p.completedSprints || 0), 0);
+  const dag = ganttData.dagSummary || {};
+  const q = ganttFilterText.trim().toLowerCase();
+  const visiblePhases = ganttData.phases.filter((p) => {
+    if (ganttStatusFilter !== 'all') {
+      if (ganttStatusFilter === 'complete' && p.status !== 'complete') return false;
+      if (ganttStatusFilter === 'active' && p.status === 'complete') return false;
+    }
+    if (!q) return true;
+    if ((p.name || '').toLowerCase().includes(q) || (p.id || '').toLowerCase().includes(q)) return true;
+    return (p.sprints || []).some((s) => (s.title || s.id || '').toLowerCase().includes(q));
+  });
 
   let html = `
-    <div style="padding:8px 12px;font-size:12px;color:var(--text-secondary);border-bottom:1px solid var(--border);display:flex;gap:16px;">
-      ${ganttData.repo ? `<span title="Plan source: agent-os/planning.json in the working repo">📁 ${escapeHtml(ganttData.repo)}</span>` : ''}
+    <div style="padding:8px 12px;font-size:12px;color:var(--text-secondary);border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:12px;align-items:center;">
+      ${ganttData.repo || ganttData.workspaceName ? `<span title="Workspace / Repo source">📁 ${escapeHtml(ganttData.repo || ganttData.workspaceName)}</span>` : ''}
       <span>${ganttData.phases.length} phases</span>
       <span>${totalSprints} sprints</span>
-      <span style="color:var(--success)">${completedPhases} phases complete</span>
-      <span style="color:var(--success)">${completedSprints} sprints complete</span>
+      <span style="color:var(--success)">${completedPhases} complete</span>
+      ${dag.totalWaves ? `<span class="badge badge-info" style="font-size:10px;">${dag.totalWaves} DAG wave${dag.totalWaves === 1 ? '' : 's'}</span>` : ''}
+      ${dag.blockedCount ? `<span class="badge badge-warning" style="font-size:10px;">${dag.blockedCount} blocked</span>` : ''}
+      ${dag.hasCycle ? `<span class="badge badge-danger" style="font-size:10px;">⚠ DAG cycle</span>` : ''}
+      <div style="margin-left:auto;display:flex;gap:6px;align-items:center;">
+        <input type="search" id="gantt-filter-input" value="${escapeHtml(ganttFilterText)}" placeholder="Filter phases or sprints…" style="padding:4px 8px;font-size:11px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;" />
+        <select id="gantt-status-filter" style="padding:4px 6px;font-size:11px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;">
+          <option value="all" ${ganttStatusFilter === 'all' ? 'selected' : ''}>All statuses</option>
+          <option value="active" ${ganttStatusFilter === 'active' ? 'selected' : ''}>Active / Planned</option>
+          <option value="complete" ${ganttStatusFilter === 'complete' ? 'selected' : ''}>Complete</option>
+        </select>
+      </div>
     </div>
     <div class="gantt-container">
   `;
 
-  for (const phase of ganttData.phases) {
+  for (const phase of visiblePhases) {
     const phaseExpanded = expandedPhases.has(phase.id);
     const sprints = phase.sprints || [];
     const phaseStatus = phase.status || 'unknown';
@@ -90,15 +113,19 @@ function renderGantt() {
 
         if (sprintExpanded && sprint.tasks?.length) {
           for (const task of sprint.tasks) {
+            const isBlocked = Array.isArray(task.blockedBy) && task.blockedBy.length > 0;
             html += `
               <div class="gantt-row">
-                <div class="gantt-label task">
-                  <span style="color:${task.done ? 'var(--success)' : 'var(--text-muted)'}">${task.done ? '\u2713' : '\u25CB'}</span>
-                  ${escapeHtml(task.title)}
+                <div class="gantt-label task" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span style="color:${task.done ? 'var(--success)' : isBlocked ? 'var(--warning)' : 'var(--text-muted)'}">${task.done ? '\u2713' : isBlocked ? '\u26A0' : '\u25CB'}</span>
+                  <span>${escapeHtml(task.title)}</span>
+                  ${task.wave ? `<span class="badge badge-info" style="font-size:9px;">Wave ${task.wave}</span>` : ''}
+                  ${isBlocked ? `<span class="badge badge-warning" style="font-size:9px;" title="Blocked by ${escapeHtml(task.blockedBy.join(', '))}">blocked</span>` : ''}
+                  ${task.assignedTo ? `<span class="badge badge-muted" style="font-size:9px;">${escapeHtml(task.assignedTo)}</span>` : ''}
                 </div>
                 <div class="gantt-bar-area">
-                  <div class="gantt-bar ${task.done ? 'complete' : 'planned'}" style="width:${task.done ? 100 : 20}%">
-                    ${task.done ? 'Done' : 'Todo'}
+                  <div class="gantt-bar ${task.done ? 'complete' : isBlocked ? 'blocked' : 'planned'}" style="width:${task.done ? 100 : isBlocked ? 30 : 20}%">
+                    ${task.done ? 'Done' : isBlocked ? 'Blocked' : 'Todo'}
                   </div>
                 </div>
               </div>
@@ -111,6 +138,15 @@ function renderGantt() {
 
   html += '</div>';
   el.innerHTML = html;
+
+  document.getElementById('gantt-filter-input')?.addEventListener('input', (e) => {
+    ganttFilterText = e.target.value;
+    renderGantt();
+  });
+  document.getElementById('gantt-status-filter')?.addEventListener('change', (e) => {
+    ganttStatusFilter = e.target.value;
+    renderGantt();
+  });
 }
 
 function showActionMenu(target, type, file, x, y) {
@@ -125,6 +161,7 @@ function showActionMenu(target, type, file, x, y) {
 
   const items = [
     { label: 'Create Task', action: 'create-task' },
+    { label: 'Launch in Live Loop Mode', action: 'launch-loop' },
     { label: 'Plan Sprint', action: 'plan-sprint' },
     { label: 'Request Code Review', action: 'request-code-review' },
     { label: 'Request UX Review', action: 'request-ux-review' },
@@ -194,6 +231,17 @@ async function handleMenuAction(action, target, type, file) {
       });
       closeModal();
     });
+  }
+
+  if (action === 'launch-loop') {
+    await postJson('/api/loops/v2/runs', {
+      goal: `Execute ${type} ${target}`,
+      command: 'npm test',
+      maxIterations: 5,
+      maxBudgetUsd: 1.0,
+    });
+    document.querySelector('button[data-tab="loop"]')?.click();
+    return;
   }
 
   if (action === 'plan-sprint') {

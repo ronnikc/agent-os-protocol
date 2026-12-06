@@ -4,6 +4,9 @@
 import { state, fetchJson, postJson, patchJson, registerTab, onWsMessage, escapeHtml, truncate, showModal, closeModal, showAlert, renderMarkdownSafe, agentName, refreshAgentNameMap } from '../app.js';
 
 let tasks = [];
+let kanbanFilterText = '';
+let kanbanFilterPriority = 'all';
+let kanbanDraggedTaskId = '';
 
 const COLUMNS = [
   { id: 'pending', label: 'Queued', color: 'var(--text-muted)' },
@@ -19,35 +22,60 @@ function renderKanban() {
   const el = document.getElementById('tasks-kanban');
   if (!el) return;
 
-  el.innerHTML = COLUMNS.map(col => {
-    const colTasks = tasks
+  const q = kanbanFilterText.trim().toLowerCase();
+  const filteredTasks = tasks.filter((t) => {
+    if (kanbanFilterPriority !== 'all' && (t.priority || 'normal') !== kanbanFilterPriority) return false;
+    if (!q) return true;
+    return (t.title || '').toLowerCase().includes(q)
+      || (t.assigned_to || '').toLowerCase().includes(q)
+      || (t.task_id || '').toLowerCase().includes(q);
+  });
+
+  const filterBar = `
+    <div style="grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:6px 4px 10px;border-bottom:1px solid var(--border);margin-bottom:6px;">
+      <input type="search" id="kanban-filter-search" value="${escapeHtml(kanbanFilterText)}" placeholder="Filter tasks by title, agent, or ID…" style="flex:1 1 200px;max-width:320px;padding:5px 8px;font-size:12px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;" />
+      <select id="kanban-filter-priority" style="padding:5px 8px;font-size:12px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;">
+        <option value="all" ${kanbanFilterPriority === 'all' ? 'selected' : ''}>All priorities</option>
+        <option value="critical" ${kanbanFilterPriority === 'critical' ? 'selected' : ''}>Critical</option>
+        <option value="high" ${kanbanFilterPriority === 'high' ? 'selected' : ''}>High</option>
+        <option value="normal" ${kanbanFilterPriority === 'normal' ? 'selected' : ''}>Normal</option>
+        <option value="low" ${kanbanFilterPriority === 'low' ? 'selected' : ''}>Low</option>
+      </select>
+      <span style="font-size:11px;color:var(--text-muted);">Drag cards across columns to update status · ${filteredTasks.length}/${tasks.length} shown</span>
+    </div>
+  `;
+
+  el.innerHTML = filterBar + COLUMNS.map(col => {
+    const colTasks = filteredTasks
       .filter(t => {
         if (col.id === 'failed') return t.status === 'failed' || t.status === 'blocked';
         return t.status === col.id;
       })
       .sort((a, b) => (PRIORITY_ORDER[a.priority] ?? 2) - (PRIORITY_ORDER[b.priority] ?? 2));
 
-    return `<div class="kanban-column">
+    return `<div class="kanban-column" data-column-status="${col.id}">
       <div class="kanban-column-header">
         <span style="color:${col.color}">${col.label}</span>
         <span class="badge badge-muted">${colTasks.length}</span>
       </div>
-      <div class="kanban-column-body">
+      <div class="kanban-column-body" data-drop-status="${col.id}">
         ${colTasks.length ? colTasks.map(t => `
-          <div class="kanban-card priority-${t.priority || 'normal'}" data-task-id="${t.task_id}">
+          <div class="kanban-card priority-${t.priority || 'normal'}" draggable="true" data-task-id="${t.task_id}">
             <div class="title">${escapeHtml(t.title || 'Untitled')}</div>
             <div style="font-size:10px;color:var(--text-muted);font-family:var(--mono);margin:2px 0;">${escapeHtml(t.task_id || '')}</div>
             <div class="meta">
               ${t.assigned_to ? `<span class="badge badge-info">${escapeHtml(agentName(t.assigned_to))}</span>` : ''}
+              ${Array.isArray(t.depends_on) && t.depends_on.length ? `<span class="badge badge-warning" title="DAG dependencies: ${escapeHtml(t.depends_on.join(', '))}">DAG: ${t.depends_on.length}</span>` : ''}
               ${t.result_pr_url ? `<a href="${escapeHtml(t.result_pr_url)}" target="_blank" class="badge badge-success" title="Pull Request opened for review" onclick="event.stopPropagation()">🔀 PR</a>` : ''}
               ${t.result_ci_revision && t.result_ci_status && t.result_ci_status !== 'none' ? `<span class="badge ${t.result_ci_status === 'passing' ? 'badge-success' : t.result_ci_status === 'failing' ? 'badge-danger' : 'badge-warning'}" title="CI ${escapeHtml(t.result_ci_status)} for task commit ${escapeHtml(t.result_ci_revision)}">${t.result_ci_status === 'passing' ? '✓ CI' : t.result_ci_status === 'failing' ? '✗ CI' : '● CI'}</span>` : ''}
               ${t.priority && t.priority !== 'normal' ? `<span class="badge ${t.priority === 'critical' ? 'badge-danger' : t.priority === 'high' ? 'badge-warning' : 'badge-muted'}">${t.priority}</span>` : ''}
               ${t.category ? `<span style="color:var(--text-muted);font-size:10px">${escapeHtml(t.category)}</span>` : ''}
             </div>
-            <div style="margin-top:6px;display:flex;gap:4px;">
+            <div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap;">
               <button class="btn btn-sm btn-secondary" data-action="advance" data-task-id="${t.task_id}" data-status="${NEXT_STATUS[t.status] || 'pending'}">
                 ${t.status === 'done' ? 'Reopen' : t.status === 'pending' ? 'Start' : t.status === 'in_progress' ? 'Complete' : 'Reopen'}
               </button>
+              <button class="btn btn-sm btn-secondary" data-action="smart-assign" data-task-id="${t.task_id}" title="Recommend best specialist via Phase 6 SmartDispatcher">Auto-Assign</button>
               <button class="btn btn-sm btn-secondary" data-action="detail" data-task-id="${t.task_id}">Detail</button>
             </div>
           </div>
@@ -55,6 +83,15 @@ function renderKanban() {
       </div>
     </div>`;
   }).join('');
+
+  document.getElementById('kanban-filter-search')?.addEventListener('input', (e) => {
+    kanbanFilterText = e.target.value;
+    renderKanban();
+  });
+  document.getElementById('kanban-filter-priority')?.addEventListener('change', (e) => {
+    kanbanFilterPriority = e.target.value;
+    renderKanban();
+  });
 }
 
 async function loadTaskCiStatus(ref, review) {
@@ -188,6 +225,10 @@ function showTaskDetail(taskId) {
       <summary style="cursor:pointer;font-size:12px;font-weight:600;">Run Trace &amp; Cost Attribution</summary>
       <div data-task-trace-body style="margin-top:8px;font-size:12px;color:var(--text-muted);">Expand to load trace timeline, recalled skills, and token/cost attribution…</div>
     </details>
+    <details class="form-group" data-task-handoffs style="margin-top:6px;">
+      <summary style="cursor:pointer;font-size:12px;font-weight:600;">Maker-Checker Handoff Reviews</summary>
+      <div data-task-handoffs-body style="margin-top:8px;font-size:12px;color:var(--text-muted);">Expand to inspect typed handoffs for this task…</div>
+    </details>
     ${t.dependencies?.length || t.depends_on?.length ? `<div class="form-group"><label>Dependencies (DAG)</label><div>${escapeHtml((t.depends_on || t.dependencies).join(', '))}${t.dag_state ? ` <span class="badge badge-info">${escapeHtml(t.dag_state)}</span>` : ''}</div></div>` : ''}
     <div class="form-actions">
       <button class="btn btn-danger btn-sm" data-action="delete-modal" data-task-id="${t.task_id}">Delete</button>
@@ -238,6 +279,42 @@ function showTaskDetail(taskId) {
   }
   const supervision = document.querySelector('[data-workspace-supervision]');
   if (supervision) showRunSupervision(supervision, supervisedRun);
+
+  const handoffsDrawer = document.querySelector('[data-task-handoffs]');
+  if (handoffsDrawer) {
+    handoffsDrawer.addEventListener('toggle', async () => {
+      if (!handoffsDrawer.open) return;
+      const bodyEl = handoffsDrawer.querySelector('[data-task-handoffs-body]');
+      if (!bodyEl) return;
+      bodyEl.textContent = 'Loading handoffs…';
+      const res = await fetchJson(`/api/coordination/handoffs?taskId=${encodeURIComponent(t.task_id)}`).catch(() => null);
+      const list = res?.handoffs || [];
+      if (!list.length) {
+        bodyEl.textContent = 'No typed Maker-Checker handoffs submitted for this task yet.';
+        return;
+      }
+      bodyEl.innerHTML = list.map((h) => `
+        <div style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;margin-bottom:6px;">
+          <div><strong>${escapeHtml(h.fromAgent)}</strong> → <strong>${escapeHtml(h.toAgent)}</strong> <span class="badge badge-info">${escapeHtml(h.status)}</span></div>
+          <div style="margin-top:3px;">${escapeHtml(h.summary || '')}</div>
+          ${h.status === 'pending_review' ? `
+            <div style="margin-top:6px;display:flex;gap:6px;">
+              <button class="btn btn-primary btn-sm" data-handoff-approve="${escapeHtml(h.handoffId)}">Approve Handoff</button>
+            </div>
+          ` : ''}
+        </div>
+      `).join('');
+      bodyEl.querySelectorAll('[data-handoff-approve]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await postJson(`/api/coordination/handoffs/${encodeURIComponent(btn.dataset.handoffApprove)}/review`, {
+            reviewerAgent: 'panel-reviewer',
+            decision: 'approved',
+          });
+          bodyEl.textContent = 'Handoff approved.';
+        });
+      });
+    });
+  }
   const evidence = document.querySelector('[data-workspace-evidence]');
   evidence?.addEventListener('click', async () => {
     const status = document.querySelector('[data-workspace-status]');
@@ -631,9 +708,58 @@ function init() {
       await refresh();
     }
 
+    if (btn.dataset.action === 'smart-assign') {
+      const task = tasks.find((t) => t.task_id === btn.dataset.taskId);
+      if (task) {
+        const res = await postJson('/api/coordination/dispatch', {
+          taskId: task.task_id,
+          requiredRole: task.category || 'backend',
+          targetPaths: [],
+        }).catch(() => null);
+        const chosen = res?.decision?.selectedAgentId;
+        if (chosen) {
+          const base = lobbyMode === 'swarm' ? '/api/lobby/remote/tasks' : '/api/tasks';
+          await patchJson(`${base}/${task.task_id}`, { assigned_to: chosen });
+          await refresh();
+        } else {
+          showAlert('SmartDispatcher', 'No matching active specialist found for automatic assignment.');
+        }
+      }
+      return;
+    }
+
     if (btn.dataset.action === 'detail') {
       showTaskDetail(btn.dataset.taskId);
     }
+  });
+
+  // HTML5 Drag-and-Drop across Kanban columns (Phase 8.2)
+  const kanbanRoot = document.getElementById('tasks-kanban');
+  kanbanRoot?.addEventListener('dragstart', (e) => {
+    const card = e.target.closest('.kanban-card[data-task-id]');
+    if (!card) return;
+    kanbanDraggedTaskId = card.dataset.taskId || '';
+    e.dataTransfer?.setData('text/plain', kanbanDraggedTaskId);
+  });
+  kanbanRoot?.addEventListener('dragover', (e) => {
+    if (e.target.closest('[data-drop-status]')) {
+      e.preventDefault();
+    }
+  });
+  kanbanRoot?.addEventListener('drop', async (e) => {
+    const col = e.target.closest('[data-drop-status]');
+    if (!col) return;
+    e.preventDefault();
+    const taskId = e.dataTransfer?.getData('text/plain') || kanbanDraggedTaskId;
+    const targetStatus = col.dataset.dropStatus;
+    kanbanDraggedTaskId = '';
+    if (!taskId || !targetStatus) return;
+    const status = lobbyMode === 'swarm'
+      ? (KANBAN_TO_SWARM[targetStatus] || targetStatus)
+      : targetStatus;
+    const base = lobbyMode === 'swarm' ? '/api/lobby/remote/tasks' : '/api/tasks';
+    await patchJson(`${base}/${taskId}`, { status });
+    await refresh();
   });
 
   // WS updates — local panel-server names and the lobby's raw swarm names

@@ -21,3 +21,4 @@ export * from './finops-policy.js';
 export * from './workspace-bundle.js';
 export * from './workspace-files.js';
 export * from './local-apps.js';
+export * from './gantt-dag.js';
