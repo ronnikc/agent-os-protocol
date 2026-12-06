@@ -22,3 +22,4 @@ export * from './workspace-bundle.js';
 export * from './workspace-files.js';
 export * from './local-apps.js';
 export * from './gantt-dag.js';
+export * from './approvals-inbox.js';

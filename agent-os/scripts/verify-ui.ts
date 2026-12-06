@@ -359,6 +359,17 @@ async function main(): Promise<void> {
     }
   });
 
+  await check('panel Requests Unified Approvals Inbox & Messages v2 search/RAG/firewall badges (Phase 8.4)', () => {
+    const reqJs = read('agent-os-panel/tabs/requests.js');
+    const msgJs = read('agent-os-panel/tabs/messages.js');
+    for (const token of ['/api/approvals/unified', '/api/approvals/unified/decide', 'data-unified-filter', 'data-unified-decide']) {
+      assert.ok(reqJs.includes(token), `requests.js missing ${token}`);
+    }
+    for (const token of ['msg-filter-search', 'Firewall sanitized', '/api/kb/v2/ingest']) {
+      assert.ok(msgJs.includes(token), `messages.js missing ${token}`);
+    }
+  });
+
   console.log(`\n${passed} passed, ${failures.length} failed`);
   if (failures.length > 0) {
     console.error(`FAILED: ${failures.join(', ')}`);
