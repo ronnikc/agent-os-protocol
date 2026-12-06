@@ -2,9 +2,9 @@
 
 # Phase 8 — Complete Panel Experience, Local-First Apps (incl. Jog CI), Live DAG Gantt & Unified Approvals
 
-**Status** — **Planned (`v1.6.0` target)** · Executing Sprints `8.0.0`–`8.5.0` on top of `v1.5.0` (`main`).
+**Status** — **Complete (`v1.6.0`)** · All Sprints `8.0.0`–`8.5.0` shipped on `main` with dual-OS CI verification.
 
-[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 7 status](../phase-7/README.md)
+[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Release Evidence](release-evidence.md) · [Phase 7 status](../phase-7/README.md)
 
 ---
 
