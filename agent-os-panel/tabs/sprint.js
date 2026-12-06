@@ -143,6 +143,16 @@ function render() {
       </div>
     `).join('') : '<div class="empty-state" style="padding:30px;">No tasks yet. Add tasks to build your sprint backlog.</div>'}
 
+    <!-- Pre-Flight Parallel Wave Preview (Phase 8.2) -->
+    ${sprintTasks.length ? `
+      <div style="margin-top:12px;padding:10px 12px;border:1px solid var(--border);border-radius:6px;background:var(--bg-surface);font-size:12px;" data-sprint-wave-preview>
+        <strong>Pre-Flight Parallel Wave Preview:</strong>
+        ${sprintTasks.length} task${sprintTasks.length === 1 ? '' : 's'} ·
+        ${new Set(sprintTasks.map(t => t.assigned_to || 'auto')).size} agent lane${new Set(sprintTasks.map(t => t.assigned_to || 'auto')).size === 1 ? '' : 's'} ·
+        ${sprintTasks.filter(t => t.priority === 'critical' || t.priority === 'high').length} high-priority
+      </div>
+    ` : ''}
+
     <!-- Action Buttons -->
     ${sprintTasks.length ? `
       <div style="display:flex;gap:8px;margin-top:16px;">

@@ -69,8 +69,10 @@ import {
   WorkspaceFinOpsGuard,
   WorkspaceRegistry,
   applyLocalWorkspaceScaffold,
+  computeTaskDagWaves,
   convertWorkflowToJogRunner,
   detectWorkspaceKind,
+  discoverWorkspacePhases,
   discoverWorkspaceWorkflows,
   exportWorkspaceBundle,
   generateJogCiWorkflow,
@@ -5105,9 +5107,32 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
     }
   }
 
-  // ── Gantt API ──
+  // ── Gantt API (Phase 8 Sprint 8.2.0 — multi-source workspace discovery + DAG waves) ──
   if (path === '/api/gantt/phases' && method === 'GET') {
-    sendJson(res, getGanttData());
+    const liveTasks: Array<{ id: string; title: string; status?: string; assignedTo?: string; dependsOn?: string[] }> = [];
+    if (existsSync(TASKS_FILE)) {
+      try {
+        for (const line of readFileSync(TASKS_FILE, 'utf-8').split('\n')) {
+          if (!line.trim()) continue;
+          const t = JSON.parse(line) as Record<string, unknown>;
+          if (t.task_id && t.title) {
+            liveTasks.push({
+              id: String(t.task_id),
+              title: String(t.title),
+              status: typeof t.status === 'string' ? t.status : 'pending',
+              assignedTo: typeof t.assigned_to === 'string' ? t.assigned_to : undefined,
+              dependsOn: Array.isArray(t.depends_on) ? t.depends_on.map(String) : undefined,
+            });
+          }
+        }
+      } catch { /* ignore malformed tasks */ }
+    }
+    const discovered = discoverWorkspacePhases(activeWorkspaceDir, liveTasks);
+    if (discovered.phases.length > 0) {
+      sendJson(res, discovered, 200, req);
+    } else {
+      sendJson(res, getGanttData(), 200, req);
+    }
     return;
   }
 
