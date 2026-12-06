@@ -2414,10 +2414,43 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
     return;
   }
 
-  // Durable Loop Mode v2 API (Phase 6 Sprint 6.2.0)
-  if (path === '/api/loop/v2/runs' && method === 'GET') {
+  // Durable Loop Mode v2 API (Phase 6 Sprint 6.2.0 + Phase 8 Sprint 8.3.0 launcher)
+  if ((path === '/api/loop/v2/runs' || path === '/api/loops/v2' || path === '/api/loops/v2/runs') && method === 'GET') {
     const runs = getDurableLoopStore().listRuns(50);
     sendJson(res, { ok: true, runs }, 200, req);
+    return;
+  }
+
+  if ((path === '/api/loop/v2/runs' || path === '/api/loops/v2/runs') && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin loop creation is blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const goal = typeof body.goal === 'string' && body.goal.trim() ? body.goal.trim() : 'Autonomous verification loop';
+    const command = typeof body.command === 'string' && body.command.trim() ? body.command.trim() : 'npm test';
+    const maxIterations = Math.max(1, Math.min(Number(body.maxIterations || 5), 50));
+    const maxCostUSD = Math.max(0.05, Math.min(Number(body.maxBudgetUsd || 1.0), 100));
+    const runId = `loop_${randomUUID().slice(0, 8)}`;
+    const saved = getDurableLoopStore().saveRun({
+      runId,
+      spec: {
+        workItemId: runId,
+        goal,
+        exitCriteria: [{ type: 'tests', command }],
+        budget: { maxIterations, maxCostUSD, maxTokens: 50_000, maxWallClockMin: 30 },
+        checkpoints: { requireApprovalFor: ['commit', 'merge', 'deploy'] },
+        stallThreshold: 3,
+      },
+      status: 'running',
+      iteration: 0,
+      noProgress: 0,
+      attended: body.unattended ? false : true,
+      results: [],
+      budgetUsed: { tokens: 0, costUSD: 0, wallClockMin: 0 },
+      approvedActions: [],
+    });
+    sendJson(res, { ok: true, run: saved }, 200, req);
     return;
   }
 

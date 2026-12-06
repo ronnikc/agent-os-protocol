@@ -340,6 +340,25 @@ async function main(): Promise<void> {
     assert.ok(sprintJs.includes('data-sprint-wave-preview'), 'sprint.js missing wave preview');
   });
 
+  await check('panel Loop, KB, Scheduled & UI Assist tabs wire live Phase 6 & Phase 7 backends (Phase 8.3)', () => {
+    const loopJs = read('agent-os-panel/tabs/loop.js');
+    const kbJs = read('agent-os-panel/tabs/kb.js');
+    const schedJs = read('agent-os-panel/tabs/scheduled.js');
+    const uiAssistJs = read('agent-os-panel/tabs/uiassist.js');
+    for (const token of ['/api/loop/v2/runs', 'loop-v2-create-form', 'loop-v2-approve-btn']) {
+      assert.ok(loopJs.includes(token), `loop.js missing ${token}`);
+    }
+    for (const token of ['/api/kb/v2/documents', '/api/kb/v2/ingest', '/api/kb/v2/query', 'kb-rag-upload-input']) {
+      assert.ok(kbJs.includes(token), `kb.js missing ${token}`);
+    }
+    for (const token of ['/api/automations/rules', '/api/automations/trigger', 'auto-rule-create-form']) {
+      assert.ok(schedJs.includes(token), `scheduled.js missing ${token}`);
+    }
+    for (const token of ['ui-assist-widget.js', 'agent-os-assist', '/api/security/firewall-scan', 'btn-uiassist-fw-test']) {
+      assert.ok(uiAssistJs.includes(token), `uiassist.js missing ${token}`);
+    }
+  });
+
   console.log(`\n${passed} passed, ${failures.length} failed`);
   if (failures.length > 0) {
     console.error(`FAILED: ${failures.join(', ')}`);
