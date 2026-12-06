@@ -4,8 +4,8 @@
  */
 import { fetchJson, postJson, registerTab, escapeHtml } from '../app.js';
 
-const SUBTABS = ['index', 'facts', 'diaries', 'lessons', 'activity'];
-let activeSubtab = 'index';
+const SUBTABS = ['rag', 'index', 'facts', 'diaries', 'lessons', 'activity'];
+let activeSubtab = 'rag';
 let indexEntries = [];
 let factsAll = [];
 let diariesAgentList = [];
@@ -107,6 +107,102 @@ async function renderShell() {
   }
 }
 
+async function renderRagSubtab() {
+  const pane = document.getElementById('kb-subtab-pane');
+  if (!pane) return;
+  pane.innerHTML = '<div style="padding:16px;color:var(--text-muted);font-size:12px;">Loading Zero-Python Citation RAG index…</div>';
+  const docsRes = await fetchJson('/api/kb/v2/documents').catch(() => null);
+  const docs = docsRes?.documents || [];
+
+  pane.innerHTML = `
+    <div style="padding:14px;display:flex;flex-direction:column;gap:12px;overflow-y:auto;flex:1;">
+      <div class="card" style="padding:12px;border-left:3px solid var(--color-cyan);">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <div>
+            <strong style="font-size:13px;">Zero-Python Citation RAG &amp; Prompt-Injection Firewall</strong>
+            <div style="font-size:11px;color:var(--text-muted);">Pure-Node ingestion for <code>.pdf</code>, <code>.docx</code>, <code>.odt</code>, <code>.html</code>, <code>.csv</code>, <code>.json</code>, <code>.yaml</code>, <code>.md</code> · SHA-256 incremental sync · automatic injection defanging</div>
+          </div>
+          <label class="btn btn-primary btn-sm" style="cursor:pointer;margin:0;">
+            Upload &amp; Index File
+            <input type="file" id="kb-rag-upload-input" accept=".pdf,.docx,.odt,.html,.htm,.csv,.tsv,.json,.yaml,.yml,.md,.txt" style="display:none;" />
+          </label>
+        </div>
+        <div id="kb-rag-upload-status" style="font-size:11px;color:var(--text-secondary);margin-top:6px;"></div>
+      </div>
+
+      <div class="card" style="padding:12px;">
+        <form id="kb-rag-query-form" style="display:flex;gap:8px;align-items:center;">
+          <input type="search" id="kb-rag-query-input" placeholder="Ask or search indexed documents (returns grounded [title#chunk-n] citations)…" style="flex:1;padding:6px 10px;font-size:12px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;" />
+          <button type="submit" class="btn btn-primary btn-sm">Query RAG</button>
+        </form>
+        <div id="kb-rag-query-results" style="margin-top:10px;font-size:12px;"></div>
+      </div>
+
+      <div class="card" style="padding:12px;">
+        <strong style="font-size:12px;display:block;margin-bottom:6px;">Indexed Documents (${docs.length})</strong>
+        ${docs.length === 0
+          ? '<div style="font-size:12px;color:var(--text-muted);">No documents indexed yet. Upload a PDF, DOCX, HTML, CSV, JSON, or Markdown file above.</div>'
+          : docs.map((d) => `
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-top:1px solid var(--border);font-size:12px;">
+              <div>
+                <strong>${escapeHtml(d.title || d.sourcePath)}</strong>
+                <span class="badge badge-muted" style="margin-left:4px;font-size:10px;">${escapeHtml(d.ext || '')}</span>
+                <div style="font-size:10px;color:var(--text-muted);">${escapeHtml(d.sourcePath)} · sha256: <code>${escapeHtml(String(d.sha256 || '').slice(0, 10))}</code></div>
+              </div>
+              <span class="badge badge-info">${d.chunkCount} chunks</span>
+            </div>
+          `).join('')}
+      </div>
+    </div>
+  `;
+
+  document.getElementById('kb-rag-upload-input')?.addEventListener('change', async (ev) => {
+    const file = ev.target?.files?.[0];
+    const st = document.getElementById('kb-rag-upload-status');
+    if (!file) return;
+    if (st) st.textContent = `Extracting & firewall-scanning ${file.name}…`;
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    const contentBase64 = btoa(binary);
+    const res = await postJson('/api/kb/v2/ingest', {
+      sourcePath: `uploads/${file.name}`,
+      title: file.name,
+      contentBase64,
+    });
+    if (res?.ok) {
+      if (st) st.textContent = `Indexed ${file.name} (${res.document?.chunkCount ?? 0} chunks, ${res.skipped ? 'unchanged SHA-256' : 'firewall-clean'}).`;
+      renderRagSubtab();
+    } else if (st) {
+      st.textContent = `Ingest failed: ${res?.error || 'unknown error'}`;
+    }
+  });
+
+  document.getElementById('kb-rag-query-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const q = document.getElementById('kb-rag-query-input')?.value?.trim() || '';
+    const out = document.getElementById('kb-rag-query-results');
+    if (!q || !out) return;
+    out.textContent = 'Searching SQLite FTS5 RAG index…';
+    const res = await fetchJson(`/api/kb/v2/query?q=${encodeURIComponent(q)}&limit=6`);
+    const hits = res?.hits || [];
+    if (!hits.length) {
+      out.innerHTML = '<div style="color:var(--text-muted);">No matching chunks found.</div>';
+      return;
+    }
+    out.innerHTML = hits.map((h) => `
+      <div style="padding:8px;border:1px solid var(--border);border-radius:6px;margin-bottom:6px;background:var(--bg-surface);">
+        <div style="margin-bottom:4px;">
+          <span class="badge badge-info">${escapeHtml(h.citation)}</span>
+          <span style="font-size:11px;color:var(--text-muted);margin-left:6px;">${escapeHtml(h.sourcePath)}</span>
+        </div>
+        <div style="font-size:12px;white-space:pre-wrap;">${escapeHtml(String(h.content || '').slice(0, 420))}</div>
+      </div>
+    `).join('');
+  });
+}
+
 function switchSubtab(id) {
   activeSubtab = id;
   document.querySelectorAll('#kb-content button[data-subtab]').forEach(b => {
@@ -116,6 +212,7 @@ function switchSubtab(id) {
     b.className = `btn btn-sm ${sel ? 'btn-primary' : 'btn-secondary'}`;
     b.style.textTransform = 'capitalize';
   });
+  if (id === 'rag') renderRagSubtab();
   if (id === 'index') renderIndexSubtab();
   if (id === 'facts') renderFactsSubtab();
   if (id === 'diaries') renderDiariesSubtab();

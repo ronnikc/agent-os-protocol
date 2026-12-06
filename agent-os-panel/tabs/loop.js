@@ -9,13 +9,18 @@ import { fetchJson, postJson, registerTab, escapeHtml, onWsMessage, showAlert } 
 
 let presets = [];
 let runs = [];
+let durableRuns = [];
 let isHosted = false;
 
 async function load() {
   isHosted = typeof window !== 'undefined' && !!window.AGENT_OS_HOSTED;
-  const data = await fetchJson('/api/loops');
+  const [data, durableData] = await Promise.all([
+    fetchJson('/api/loops').catch(() => null),
+    isHosted ? Promise.resolve(null) : fetchJson('/api/loop/v2/runs').catch(() => null),
+  ]);
   presets = data?.presets || [];
   runs = data?.runs || [];
+  durableRuns = durableData?.runs || [];
   render();
 }
 
@@ -215,21 +220,71 @@ function render() {
       Hosted lobby loop execution is on the roadmap — presets below are shown for reference.
     </div>` : '';
 
+  const durableSection = isHosted ? '' : `
+    <div class="card" style="padding:14px;margin-bottom:16px;border-left:3px solid var(--color-cyan);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <strong style="font-size:13px;">Live Durable Sandbox Loops (SQLite WAL + Auto-Rollback)</strong>
+        <span class="badge badge-info" style="font-size:10px;">${durableRuns.length} durable run${durableRuns.length === 1 ? '' : 's'}</span>
+      </div>
+      <form id="loop-v2-create-form" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px;">
+        <input name="goal" placeholder="Loop goal (e.g. Fix failing unit tests)" required style="flex:2 1 200px;padding:6px 8px;font-size:12px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;" />
+        <input name="command" value="npm test" placeholder="Verification command" style="flex:1 1 130px;padding:6px 8px;font-size:12px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;" />
+        <input name="maxIterations" type="number" min="1" max="50" value="5" title="Max iterations" style="width:68px;padding:6px 8px;font-size:12px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;" />
+        <input name="maxBudgetUsd" type="number" step="0.25" min="0.1" value="1.0" title="Max budget USD" style="width:76px;padding:6px 8px;font-size:12px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;" />
+        <button type="submit" class="btn btn-primary btn-sm">Launch Durable Loop</button>
+      </form>
+      ${durableRuns.length ? durableRuns.slice(0, 8).map((dr) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;border-top:1px solid var(--border);font-size:12px;">
+          <div>
+            <strong>${escapeHtml(dr.spec?.goal || dr.runId)}</strong>
+            <span class="badge badge-info" style="margin-left:6px;font-size:10px;">${escapeHtml(dr.status)}</span>
+            <span style="color:var(--text-muted);font-size:11px;margin-left:6px;">iter ${dr.iteration}/${dr.spec?.budget?.maxIterations ?? '?'} · $${Number(dr.budgetUsed?.costUSD || 0).toFixed(3)}</span>
+          </div>
+          ${dr.pendingAction ? `<button type="button" class="btn btn-success btn-sm loop-v2-approve-btn" data-run-id="${escapeHtml(dr.runId)}" data-action-type="${escapeHtml(dr.pendingAction)}">Approve ${escapeHtml(dr.pendingAction)}</button>` : ''}
+        </div>
+      `).join('') : '<div style="font-size:11px;color:var(--text-muted);">No durable SQLite loop runs recorded yet. Launch one above — state survives Panel restarts.</div>'}
+    </div>
+  `;
+
   el.innerHTML = `
     <div style="display:grid;grid-template-columns:260px 1fr;gap:24px;height:100%;min-height:500px;">
       <!-- Left sidebar: Presets -->
       <div style="border-right:1px solid var(--color-border);padding-right:20px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
-        <div style="font-family:var(--display);font-size:12px;font-weight:600;color:var(--color-text-muted);text-transform:uppercase;letter-spacing:0.08em;">Loop Presets</div>
+        <div style="font-family:var(--display);font-size:12px;font-weight:600;color:var(--color-text-muted);text-transform:uppercase;letter-spacing:0.08em;">Dry-Run Presets</div>
         ${presetRows || '<div class="empty-state">No presets.</div>'}
       </div>
 
-      <!-- Right area: Active/Past Runs -->
+      <!-- Right area: Durable Live Loops + Simulated Logs -->
       <div style="overflow-y:auto;padding-right:4px;display:flex;flex-direction:column;">
         ${hostedNotice}
+        ${durableSection}
         <div style="font-family:var(--display);font-size:12px;font-weight:600;color:var(--color-text-muted);text-transform:uppercase;letter-spacing:0.08em;margin-bottom:12px;">Execution Swarm Logs</div>
         ${runRows}
       </div>
     </div>`;
+
+  // Bind Durable Loop v2 creation & approval
+  el.querySelector('#loop-v2-create-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    const res = await postJson('/api/loop/v2/runs', {
+      goal: String(fd.get('goal') || '').trim(),
+      command: String(fd.get('command') || 'npm test').trim(),
+      maxIterations: Number(fd.get('maxIterations') || 5),
+      maxBudgetUsd: Number(fd.get('maxBudgetUsd') || 1.0),
+    });
+    if (!res?.ok) showAlert('Durable Loop', res?.error || 'Could not start durable loop.');
+    await load();
+  });
+
+  el.querySelectorAll('.loop-v2-approve-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await postJson(`/api/loop/v2/runs/${encodeURIComponent(btn.dataset.runId)}/approve`, {
+        action: btn.dataset.actionType,
+      });
+      await load();
+    });
+  });
 
   // Bind Preset buttons
   el.querySelectorAll('[data-run]').forEach(b => b.onclick = () => start(b.getAttribute('data-run'), false));

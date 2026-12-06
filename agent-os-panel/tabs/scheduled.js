@@ -5,6 +5,8 @@
 import { fetchJson, postJson, putJson, registerTab, formatDate, escapeHtml, showModal, closeModal, onWsMessage } from '../app.js';
 
 let tasks = [];
+let customRules = [];
+let automationHistory = [];
 let lobbyMode = 'local';
 let repoConfigured = true;
 let workingRepo = ''; // owner/repo of the lobby's connected GitHub integration (hosted mode)
@@ -59,12 +61,54 @@ function renderTasks() {
     `;
   }
 
+  const customAutomationsHtml = lobbyMode === 'local' ? `
+    <div style="padding:12px 12px 0;">
+      <div class="card" style="padding:14px;border-left:3px solid var(--color-cyan);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong style="font-size:14px;">Custom Cron &amp; Event Automations (${customRules.length})</strong>
+          <button class="btn btn-secondary btn-sm" id="auto-test-event-btn">Test-Fire budget_alert</button>
+        </div>
+        <form id="auto-rule-create-form" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px;">
+          <input name="name" placeholder="Rule name (e.g. Nightly Security Scan)" required style="flex:1 1 160px;padding:6px 8px;font-size:12px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;" />
+          <select name="triggerKind" style="padding:6px 8px;font-size:12px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;">
+            <option value="cron">Cron (UTC)</option>
+            <option value="event">Event</option>
+          </select>
+          <input name="triggerValue" value="0 3 * * *" placeholder="0 3 * * * or loop_paused" required style="flex:1 1 140px;padding:6px 8px;font-size:12px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;" />
+          <input name="targetAgent" value="security" placeholder="Agent slug" style="width:110px;padding:6px 8px;font-size:12px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;" />
+          <input name="promptTemplate" placeholder="Prompt template (supports {{key}})" required style="flex:2 1 200px;padding:6px 8px;font-size:12px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;" />
+          <button type="submit" class="btn btn-primary btn-sm">+ Add Rule</button>
+        </form>
+        ${customRules.length ? customRules.map((r) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--border);font-size:12px;">
+            <div>
+              <strong>${escapeHtml(r.name)}</strong>
+              <span class="badge ${r.enabled ? 'badge-success' : 'badge-muted'}" style="margin-left:4px;font-size:10px;">${r.enabled ? 'Enabled' : 'Paused'}</span>
+              <span class="badge badge-info" style="margin-left:4px;font-size:10px;">${escapeHtml(r.trigger?.kind === 'cron' ? `cron: ${r.trigger.expression}` : `event: ${r.trigger?.eventType}`)}</span>
+              <span style="color:var(--text-muted);font-size:11px;margin-left:4px;">→ ${escapeHtml(r.targetAgent)}</span>
+            </div>
+            <div style="display:flex;gap:4px;">
+              <button class="btn btn-secondary btn-sm auto-rule-toggle" data-id="${escapeHtml(r.id)}" data-enabled="${!r.enabled}">${r.enabled ? 'Pause' : 'Enable'}</button>
+              <button class="btn btn-danger btn-sm auto-rule-delete" data-id="${escapeHtml(r.id)}">Delete</button>
+            </div>
+          </div>
+        `).join('') : '<div style="font-size:11px;color:var(--text-muted);">No custom cron or event automation rules yet. Create one above.</div>'}
+        ${automationHistory.length ? `
+          <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);font-size:11px;color:var(--text-muted);">
+            Recent runs: ${automationHistory.slice(0, 4).map((h) => `<code>${escapeHtml(h.ruleName)} (${escapeHtml(h.status)})</code>`).join(' · ')}
+          </div>
+        ` : ''}
+      </div>
+    </div>
+  ` : '';
+
   if (!tasks.length) {
-    el.innerHTML = bannerHtml + '<div class="empty-state">No scheduled tasks configured</div>';
+    el.innerHTML = bannerHtml + customAutomationsHtml + '<div class="empty-state">No legacy daily scheduled tasks configured</div>';
+    wireCustomAutomations(el);
     return;
   }
 
-  el.innerHTML = bannerHtml + `<div style="padding:12px;display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:12px;">
+  el.innerHTML = bannerHtml + customAutomationsHtml + `<div style="padding:12px;display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:12px;">
     ${tasks.map(t => {
       const cfg = t.config || {};
       const st = t.state || {};
@@ -108,6 +152,42 @@ function renderTasks() {
       </div>`;
     }).join('')}
   </div>`;
+  wireCustomAutomations(el);
+}
+
+function wireCustomAutomations(el) {
+  el.querySelector('#auto-rule-create-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    const kind = String(fd.get('triggerKind') || 'cron');
+    const val = String(fd.get('triggerValue') || '').trim();
+    const trigger = kind === 'event'
+      ? { kind: 'event', eventType: val || 'budget_alert' }
+      : { kind: 'cron', expression: val || '0 3 * * *' };
+    await postJson('/api/automations/rules', {
+      name: String(fd.get('name') || '').trim(),
+      trigger,
+      targetAgent: String(fd.get('targetAgent') || 'backend').trim(),
+      promptTemplate: String(fd.get('promptTemplate') || '').trim(),
+    });
+    await refresh();
+  });
+  el.querySelector('#auto-test-event-btn')?.addEventListener('click', async () => {
+    await postJson('/api/automations/trigger', { eventType: 'budget_alert', payload: { source: 'panel-test' } });
+    await refresh();
+  });
+  el.querySelectorAll('.auto-rule-toggle').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await postJson('/api/automations/rules', { action: 'toggle', id: btn.dataset.id, enabled: btn.dataset.enabled === 'true' });
+      await refresh();
+    });
+  });
+  el.querySelectorAll('.auto-rule-delete').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await postJson('/api/automations/rules', { action: 'delete', id: btn.dataset.id });
+      await refresh();
+    });
+  });
 }
 
 // Simple markdown renderer for prompt preview
@@ -233,10 +313,14 @@ async function refresh() {
     }
   } else {
     repoConfigured = true;
-    const data = await fetchJson('/api/scheduled');
-    if (data) {
-      tasks = data.tasks || [];
-    }
+    const [data, rulesData, histData] = await Promise.all([
+      fetchJson('/api/scheduled').catch(() => null),
+      fetchJson('/api/automations/rules').catch(() => null),
+      fetchJson('/api/automations/history').catch(() => null),
+    ]);
+    if (data) tasks = data.tasks || [];
+    customRules = rulesData?.rules || [];
+    automationHistory = histData?.history || [];
   }
   renderTasks();
 }
