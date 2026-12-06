@@ -5,6 +5,8 @@
 import { state, fetchJson, postJson, registerTab, escapeHtml, formatDate, onWsMessage } from '../app.js';
 
 let requests = [];
+let unifiedInbox = { items: [], totalPending: 0, countsBySource: {} };
+let activeSourceFilter = 'all';
 let error = '';
 let refreshVersion = 0;
 
@@ -20,13 +22,61 @@ function renderRequests() {
 
   const pending = requests.filter(r => r.status === 'pending' || !r.status);
   const decided = requests.filter(r => r.status && r.status !== 'pending');
+  const unifiedItems = (unifiedInbox.items || []).filter((item) =>
+    activeSourceFilter === 'all' ? true : item.source === activeSourceFilter,
+  );
+  const totalCount = Math.max(pending.length, unifiedInbox.totalPending || 0);
 
   // Update count badge
   const countEl = document.getElementById('requests-count');
-  if (countEl) countEl.textContent = pending.length ? `${pending.length} pending` : '';
+  if (countEl) countEl.textContent = totalCount ? `${totalCount} pending` : '';
+
+  const sources = [
+    { id: 'all', label: `All (${unifiedInbox.totalPending || 0})` },
+    { id: 'lobby', label: `Lobby (${unifiedInbox.countsBySource?.lobby || 0})` },
+    { id: 'loop', label: `Loops (${unifiedInbox.countsBySource?.loop || 0})` },
+    { id: 'skill', label: `Skills (${unifiedInbox.countsBySource?.skill || 0})` },
+    { id: 'handoff', label: `Handoffs (${unifiedInbox.countsBySource?.handoff || 0})` },
+    { id: 'sandbox', label: `Sandbox (${unifiedInbox.countsBySource?.sandbox || 0})` },
+    { id: 'finops', label: `FinOps (${unifiedInbox.countsBySource?.finops || 0})` },
+  ];
+
+  const unifiedSection = state.mode !== 'swarm' ? `
+    <div style="margin-bottom:16px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--bg-surface);">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+        <strong style="font-size:13px;">Unified Human-in-the-Loop Approvals Inbox</strong>
+        <div style="display:flex;flex-wrap:wrap;gap:4px;">
+          ${sources.map((s) => `
+            <button type="button" class="btn btn-sm ${activeSourceFilter === s.id ? 'btn-primary' : 'btn-secondary'}" data-unified-filter="${s.id}" style="font-size:10px;padding:2px 7px;">${escapeHtml(s.label)}</button>
+          `).join('')}
+        </div>
+      </div>
+      ${unifiedItems.length ? unifiedItems.map((item) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px;border-top:1px solid var(--border);">
+          <div>
+            <span class="badge badge-info" style="font-size:9px;text-transform:uppercase;margin-right:6px;">${escapeHtml(item.source)}</span>
+            <strong style="font-size:12px;">${escapeHtml(item.title)}</strong>
+            <span style="font-size:11px;color:var(--text-muted);margin-left:6px;">by ${escapeHtml(item.agent)}</span>
+            ${item.summary ? `<div style="font-size:11px;color:var(--text-secondary);margin-top:2px;">${escapeHtml(item.summary)}</div>` : ''}
+          </div>
+          <div style="display:flex;gap:6px;flex-shrink:0;">
+            ${item.source === 'sandbox'
+              ? `<button class="btn btn-secondary btn-sm" onclick="document.getElementById('btn-open-sandbox-diff')?.click()">Inspect Diff</button>`
+              : item.source === 'finops'
+                ? `<button class="btn btn-secondary btn-sm" onclick="document.getElementById('btn-open-ops-cockpit')?.click()">Open FinOps</button>`
+                : `
+                  <button class="btn btn-success btn-sm" data-unified-decide="approved" data-source="${escapeHtml(item.source)}" data-source-id="${escapeHtml(item.sourceId)}" data-action-label="${escapeHtml(item.actionLabel || '')}">Approve</button>
+                  <button class="btn btn-danger btn-sm" data-unified-decide="rejected" data-source="${escapeHtml(item.source)}" data-source-id="${escapeHtml(item.sourceId)}" data-action-label="${escapeHtml(item.actionLabel || '')}">Reject</button>
+                `}
+          </div>
+        </div>
+      `).join('') : '<div style="font-size:12px;color:var(--text-muted);padding:6px 0;">All clear — no pending approvals in this filter.</div>'}
+    </div>
+  ` : '';
 
   el.innerHTML = `<div style="padding:12px;">
     ${error ? `<p role="alert">${escapeHtml(error)}</p>` : ''}
+    ${unifiedSection}
     ${pending.length ? `
       <div style="font-size:12px;font-weight:600;color:var(--text-muted);text-transform:uppercase;margin-bottom:8px;">Pending (${pending.length})</div>
       ${pending.map(r => `
@@ -77,9 +127,15 @@ function renderRequests() {
 
 async function refresh() {
   const version = ++refreshVersion;
-  const data = await fetchJson(requestsPath());
+  const [data, unifiedData] = await Promise.all([
+    fetchJson(requestsPath()).catch(() => null),
+    state.mode === 'swarm' ? Promise.resolve(null) : fetchJson('/api/approvals/unified').catch(() => null),
+  ]);
   if (version !== refreshVersion) return;
   requests = Array.isArray(data?.requests) ? data.requests : [];
+  if (unifiedData?.ok) {
+    unifiedInbox = unifiedData;
+  }
   error = Array.isArray(data?.requests) ? '' : data?.error || 'Could not load requests.';
   renderRequests();
 }
@@ -87,8 +143,28 @@ async function refresh() {
 function init() {
   refresh();
 
-  // Delegated click handler for decisions
+  // Delegated click handler for unified inbox filters & decisions + legacy lobby decisions
   document.getElementById('requests-content')?.addEventListener('click', async (e) => {
+    const filterBtn = e.target.closest('[data-unified-filter]');
+    if (filterBtn) {
+      activeSourceFilter = filterBtn.dataset.unifiedFilter || 'all';
+      renderRequests();
+      return;
+    }
+
+    const unifiedBtn = e.target.closest('[data-unified-decide]');
+    if (unifiedBtn) {
+      unifiedBtn.disabled = true;
+      await postJson('/api/approvals/unified/decide', {
+        source: unifiedBtn.dataset.source,
+        sourceId: unifiedBtn.dataset.sourceId,
+        decision: unifiedBtn.dataset.unifiedDecide,
+        actionLabel: unifiedBtn.dataset.actionLabel || undefined,
+      });
+      await refresh();
+      return;
+    }
+
     const btn = e.target.closest('[data-action="decide"]');
     if (!btn) return;
     const id = btn.dataset.id;

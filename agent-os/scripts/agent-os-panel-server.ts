@@ -69,6 +69,7 @@ import {
   WorkspaceFinOpsGuard,
   WorkspaceRegistry,
   applyLocalWorkspaceScaffold,
+  buildUnifiedApprovalsInbox,
   computeTaskDagWaves,
   convertWorkflowToJogRunner,
   detectWorkspaceKind,
@@ -2882,6 +2883,82 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
 
   if (path === '/api/automations/history' && method === 'GET') {
     sendJson(res, { ok: true, history: automationEngine.listHistory(50) }, 200, req);
+    return;
+  }
+
+  // Unified Human-in-the-Loop Approvals Inbox API (Phase 8 Sprint 8.4.0 — R8-04)
+  if (path === '/api/approvals/unified' && method === 'GET') {
+    const finopsSummary = workspaceFinOpsGuard.getSummary();
+    const finopsAlerts: Array<{ id: string; title: string; summary: string; createdAt?: string }> = [];
+    if (finopsSummary.policy.dailyBudgetUsd > 0 && finopsSummary.dailySpentUsd >= finopsSummary.policy.dailyBudgetUsd * 0.85) {
+      finopsAlerts.push({
+        id: 'daily-budget-warning',
+        title: 'Daily Cloud Budget Alert',
+        summary: `Daily spend $${finopsSummary.dailySpentUsd.toFixed(2)} / $${finopsSummary.policy.dailyBudgetUsd.toFixed(2)}`,
+      });
+    }
+    const inbox = buildUnifiedApprovalsInbox({
+      lobbyRequests: await localLobbyStore.listLobbyRequests('local'),
+      loopRuns: getDurableLoopStore().listRuns(50),
+      skillProposals: getLearningStores().learning.listProposals('pending_review'),
+      handoffs: localCoordinator.handoffs.list(),
+      finopsAlerts,
+    });
+    sendJson(res, { ok: true, ...inbox }, 200, req);
+    return;
+  }
+
+  if (path === '/api/approvals/unified/decide' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin approval decisions are blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const source = String(body.source || '');
+    const sourceId = String(body.sourceId || '');
+    const decision = String(body.decision || '');
+    if (!source || !sourceId || !decision) {
+      sendJson(res, { error: 'source, sourceId, and decision are required.' }, 400, req);
+      return;
+    }
+    if (source === 'loop') {
+      const action = (typeof body.actionLabel === 'string' && body.actionLabel ? body.actionLabel : 'commit') as CheckpointAction;
+      if (decision === 'approved') {
+        const updated = getDurableLoopStore().grantCheckpointApproval(sourceId, action);
+        sendJson(res, updated ? { ok: true, run: updated } : { error: 'Loop run not found.' }, updated ? 200 : 404, req);
+        return;
+      }
+      sendJson(res, { ok: true, rejected: true }, 200, req);
+      return;
+    }
+    if (source === 'skill') {
+      const mapped = decision === 'approved' ? 'approved' : 'dismissed';
+      const updated = getLearningStores().learning.decideProposal(sourceId, mapped);
+      sendJson(res, updated ? { ok: true, proposal: updated } : { error: 'Proposal not found.' }, updated ? 200 : 404, req);
+      return;
+    }
+    if (source === 'handoff') {
+      const mapped = decision === 'approved' ? 'approved' : 'changes_requested';
+      const reviewed = localCoordinator.handoffs.recordReview(sourceId, {
+        reviewerAgent: 'panel-reviewer',
+        decision: mapped,
+        notes: typeof body.notes === 'string' ? body.notes : 'Decided from Unified Approvals Inbox',
+      });
+      sendJson(res, reviewed.ok ? { ok: true, handoff: reviewed.handoff } : { error: reviewed.error }, reviewed.ok ? 200 : 400, req);
+      return;
+    }
+    if (source === 'lobby') {
+      const mapped = decision === 'approved' ? 'approved' : 'rejected';
+      const updated = await localLobbyStore.updateLobbyRequest('local', sourceId, {
+        status: mapped,
+        decision_notes: typeof body.notes === 'string' ? body.notes : '',
+        decided_by: 'panel',
+        decided_at: new Date().toISOString(),
+      });
+      sendJson(res, updated ? { ok: true, request: updated } : { error: 'Lobby request not found.' }, updated ? 200 : 404, req);
+      return;
+    }
+    sendJson(res, { error: `Unsupported approval source: ${source}` }, 400, req);
     return;
   }
 

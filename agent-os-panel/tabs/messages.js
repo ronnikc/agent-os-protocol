@@ -9,7 +9,7 @@ let messageLobbyId = null;
 let refreshVersion = 0;
 let lastSource = '';
 let rooms = [{ room_id: 'general', name: 'general' }];
-let filters = { agent: '', type: '', room: 'general', limit: 50 };
+let filters = { agent: '', type: '', room: 'general', search: '', limit: 50 };
 
 // Chat-grade markdown (shared with UI Assist / Tasks) — replaces the old marked-or-escape path,
 // which rendered raw markdown when `marked` wasn't loaded (the smoother UI Assist rendering).
@@ -39,9 +39,17 @@ function renderMessages() {
     return;
   }
 
+  const q = (filters.search || '').trim().toLowerCase();
+  const visible = q
+    ? messages.filter((m) => {
+        const txt = typeof m === 'string' ? m : `${m.content || ''} ${m.from_display_name || m.from || ''} ${m.to_display_name || m.to || ''}`;
+        return txt.toLowerCase().includes(q);
+      })
+    : messages;
+
   // Newest first — the freshest exchange is what the user is watching; chronological-ascending
   // kept pushing it below the fold.
-  const ordered = [...messages].sort((a, b) => {
+  const ordered = [...visible].sort((a, b) => {
     const ta = Date.parse(a?.created_at || a?.timestamp || 0) || 0;
     const tb = Date.parse(b?.created_at || b?.timestamp || 0) || 0;
     return tb - ta;
@@ -56,6 +64,8 @@ function renderMessages() {
     const typeClass = `feed-type-${type}`;
     const isLobby = m.source === 'staging' || m.source === 'lobby' || m.from_agent_id;
     const stagingBadge = isLobby ? '<span style="color:var(--success);font-size:10px;margin-left:4px;">[lobby]</span>' : '';
+    const firewallFlagged = String(m.content || '').includes('[DEFANGED_INJECTION:') || Boolean(m.firewall_risk && m.firewall_risk !== 'none');
+    const firewallBadge = firewallFlagged ? '<span class="badge badge-warning" style="font-size:9px;margin-left:6px;" title="Inbound prompt-injection firewall sanitized this message">🛡 Firewall sanitized</span>' : '';
     const content = renderMessageContent(m.content || '');
     const attachmentHtml = renderAttachment(m.attachment);
     // Header line, then the message content on its OWN block so multi-paragraph markdown (headings,
@@ -64,7 +74,7 @@ function renderMessages() {
       <div class="feed-head">
         <span class="feed-time">${time}</span>
         <span class="feed-type ${typeClass}">[${type}]</span>
-        <strong>${escapeHtml(from)}</strong>&rarr;${escapeHtml(to)}${stagingBadge}
+        <strong>${escapeHtml(from)}</strong>&rarr;${escapeHtml(to)}${stagingBadge}${firewallBadge}
       </div>
       <div class="feed-content markdown-body">${content}</div>
       ${attachmentHtml}
@@ -95,6 +105,7 @@ function renderFilterBar() {
     <select id="msg-filter-type">
       ${typeOptions.map(t => `<option value="${t}" ${t === filters.type ? 'selected' : ''}>${t || 'All'}</option>`).join('')}
     </select>
+    <input type="search" id="msg-filter-search" value="${escapeHtml(filters.search || '')}" placeholder="Search messages…" style="padding:4px 8px;font-size:11px;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;min-width:140px;" />
     <button class="btn btn-sm btn-secondary" id="msg-filter-apply">Apply</button>
     <button class="btn btn-sm btn-secondary" id="msg-filter-clear">Clear</button>
     <span style="flex:1"></span>
@@ -172,6 +183,27 @@ async function uploadStaged() {
   if (btn) { btn.disabled = true; btn.textContent = 'Uploading…'; }
   try {
     const file_content = await fileToBase64(stagedFile);
+    if (lobbyMode !== 'swarm') {
+      // Local Mode: ingest directly into Phase 7 Zero-Python Citation RAG & post summary to bus
+      const ragRes = await postJson('/api/kb/v2/ingest', {
+        sourcePath: `chat-uploads/${stagedFile.name}`,
+        title: stagedFile.name,
+        contentBase64: file_content,
+      });
+      if (ragRes?.ok) {
+        const summary = `${note ? `${note}\n\n` : ''}📎 Attached & indexed **${stagedFile.name}** into local Citation RAG (${ragRes.document?.chunkCount ?? 0} chunks).`;
+        await postJson('/api/messages', { from: 'panel', to: '*', type: 'finding', room_id: filters.room, content: summary });
+        stagedFile = null;
+        const contentEl = document.getElementById('msg-send-content');
+        if (contentEl) contentEl.value = '';
+        renderStagingBar();
+        await refresh();
+      } else {
+        if (btn) { btn.disabled = false; btn.textContent = 'Upload to KB'; }
+        showAlert('Local RAG Upload Failed', ragRes?.error || 'Could not ingest attachment.');
+      }
+      return;
+    }
     const res = await fetchJson('/api/lobby/remote/messages/upload', {
       method: 'POST',
       headers: { ...authHeaders(), 'Content-Type': 'application/json' },
@@ -316,11 +348,13 @@ function init() {
     if (e.target.id === 'msg-filter-apply') {
       filters.agent = document.getElementById('msg-filter-agent')?.value || '';
       filters.type = document.getElementById('msg-filter-type')?.value || '';
+      filters.search = document.getElementById('msg-filter-search')?.value || '';
       refresh();
     }
     if (e.target.id === 'msg-filter-clear') {
       filters.agent = '';
       filters.type = '';
+      filters.search = '';
       refresh();
     }
     if (e.target.id === 'msg-clear-history') {
