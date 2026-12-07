@@ -51,6 +51,7 @@ jobs:
       - name: Build compiled Node 22 sidecar bundle
         run: |
           npm ci
+          npm run build-sdk
           npm run build-desktop-sidecar
 
       - uses: dtolnay/rust-toolchain@stable

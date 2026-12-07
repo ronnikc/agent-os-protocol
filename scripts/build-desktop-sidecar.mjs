@@ -10,6 +10,7 @@
  * zero `node_modules` required inside the packaged Tauri desktop app).
  */
 
+import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +21,12 @@ const REPO_ROOT = resolve(__dirname, '..');
 const OUT_DIR = join(REPO_ROOT, 'dist', 'sidecar');
 
 mkdirSync(OUT_DIR, { recursive: true });
+
+// Ensure compiled workspace SDK packages (`dist/index.js`) exist before esbuild bundles the sidecar.
+if (!existsSync(join(REPO_ROOT, 'packages', 'protocol-core', 'dist', 'index.js'))) {
+  const tscBin = join(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
+  execFileSync(process.execPath, [tscBin, '-b'], { cwd: REPO_ROOT, stdio: 'inherit' });
+}
 
 const BANNER = [
   "import { createRequire as __agentOsCreateRequire } from 'node:module';",

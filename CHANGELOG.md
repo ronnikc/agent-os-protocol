@@ -9,6 +9,23 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [1.8.0] — 2026-12-07
+
+Major release shipping **Phase 10 — End-to-End Cryptographic Execution Chain, Receipt-Gated x402 Commerce, Fail-Closed Signed Loops & Sandbox, Tamper-Evident Governance Audit Bundles, Publishable Standalone SDKs & Phase 9–10 Capable Bundled Agents/Skills** across Windows, macOS, Linux, and the Swarm Lobby.
+
+### Added
+
+#### Phase 10 — End-to-End Cryptographic Execution Chain, Audit Bundles & Standalone SDKs (Sprints 10.0.0–10.5.0, PRs #387–#393)
+- **Interactive CSP-Hardened `/wallet-handoff` Signing & Verifiable Receipt Ledger UI (`AO-10A`, #388):** Extracted `agent-os/scripts/panel-routes/wallet-handoff-routes.ts` serving a strict nonce-CSP, `X-Frame-Options: DENY`, XSS-safe DOM `textContent` signing page supporting **Concordium Browser Wallet** (`window.concordium`) and **Browser Passkey (WebCrypto ES256)** over `canonicalDecisionReceiptBytes`; enriched `POST /api/wallet-handoff/start` (`decision_sign`); and added a filterable **Verifiable Receipt Ledger** with 1-click JSON download to `agent-os-panel/tabs/requests.js` (`npm run verify-panel-live`, 15/15; `npm run verify-ui`, 24/24).
+- **Receipt-Gated x402 Commerce & On-Chain Memo Binding (`@agent-os/concordium-commerce`, `AO-10B`, #389):** Added validated `decisionReceiptDigest?: string` to `PaymentReceipt` (`canonicalReceiptJson`, `hashPaymentReceipt`, `verifyPaymentReceiptOnChain`), plus `computeCommerceQuoteTermsDigest()` and `createReceiptGatedAuthorization()` failing closed (zero signer release) unless a verified Ed25519, ES256, or `concordium-account` `DecisionReceipt` matches the exact live x402 quote & commercial terms (`npm run verify-receipt-commerce`, 5/5).
+- **Fail-Closed Signed Execution for Durable Loops & Local Sandbox + SQLite WAL Local Lobby (`@agent-os/lobby-server`, `AO-10C`, #390):** Added `verifySignedExecutionGate()`, `computeLoopCheckpointTermsDigest()`, and `computeSandboxApplyTermsDigest()` enforcing opt-in `AGENT_OS_REQUIRE_SIGNED_APPROVALS=1` (`403`/`409`/`400`) across Loop checkpoints and Local Sandbox diff applies; upgraded `SqliteLobbyStore` with indexed `lobby_requests` WAL persistence, `migrateJsonLobbyToSqlite()`, and `createResilientLocalLobbyStore()` wired into Local Panel (`npm run verify-signed-execution`, 4/4).
+- **Tamper-Evident Governance Audit Bundles & OTel Receipt Attribution (`@agent-os/protocol-core`, `@agent-os/lobby-server`, `AO-10D`, #391):** Added secret-free, SHA-256 hash-chained `.agent-os-audit.json` `exportGovernanceAuditBundle()` / `verifyGovernanceAuditBundle()`, `agent-os audit export|verify` CLI (`agent-os/scripts/audit-cli.ts`, `bin/agent-os.mjs`), OTel `agent_os.decision_receipt` spans (`payload_digest`, `terms_digest`, `mandate_ref`), and `GET /api/ops/audit-bundle` + Ops Cockpit 1-click export button (`npm run verify-audit-bundle`, 5/5).
+- **Publishable Standalone SDK Packages & Panel Modularization Wave 2 (`AO-10E`, #392):** Added compiled ESM + `.d.ts` `dist/` exports (`main`, `types`, `files`, `exports`) to `@agent-os/protocol-core`, `@agent-os/lobby-client`, and `@agent-os/concordium-commerce` + `npm run build-sdk` (`npm run verify-sdk-packages`, 2/2 plain Node.js ESM import outside repo); extracted `apps-routes.ts`, `ops-routes.ts`, and `files-routes.ts` under `npm run typecheck-scripts` (~459 lines removed from monolith), fixing pre-existing `FileScopeLease.scopes` & `GoalBlackboard` bugs.
+- **Phase 10 E2E Gate, Bundled Agents/Skills Upgrade (81 Skills) & Docs/Website Sync (`AO-10F`, #393):** Added `npm run verify-phase10-e2e` (5/5, in `verify-all`), added `verifiable-decision-receipts` & `governance-audit-bundles` v1.1.0 skills (81 total), upgraded 5 core skills and 9 specialist agents with Phase 9 & 10 capabilities, published `docs/phase-10/release-evidence.md`, and synced `README.md`, `docs/`, `CLAUDE.md`, `agent-os/STATE.md`, and `apps/website/index.html`.
+
+### Fixed
+- **Production Deploy, Desktop Release & Fresh-Clone Smoke SDK Build:** Added `npm run build-sdk` after `npm ci` in `.github/workflows/deploy.yml`, `.github/workflows/release-desktop.yml`, and `scripts/smoke.sh` so compiled workspace SDK `dist/` exports are always present before booting `lobby-server`, website, or bundling desktop sidecars.
+
 ## [1.7.0] — 2026-12-07
 
 Major release shipping **Phase 9 — Verifiable Governance Plane, Operator Decision Hooks, Mandate Policy Gates, External Agent Kit Interop & Panel Runtime Hardening** across Windows, macOS, Linux, and the Swarm Lobby.
@@ -247,7 +264,8 @@ Mode, connects to a configured lobby, and passes every verification suite — pr
 - Routing the relay's turn loop through the runtime adapter so `AGENT_OS_RUNTIME` selects the
   driver (and a panel provider/runtime selector).
 
-[Unreleased]: https://github.com/ronnikc/agent-os-protocol/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/ronnikc/agent-os-protocol/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.4.0...v1.5.0
