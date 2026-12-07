@@ -147,25 +147,26 @@ export function writeStubForCheck({ target = detectHostTargetTriple(), outDir })
 }
 
 function extractBinaryFromArchive({ archivePath, spec, extractDir }) {
+  const extractedPath = join(extractDir, ...spec.innerBinaryPath.split('/'));
   if (spec.ext === 'zip') {
     if (process.platform === 'win32') {
-      execFileSync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`,
-        ],
-        { stdio: 'pipe' },
-      );
+      mkdirSync(dirname(extractedPath), { recursive: true });
+      const psScript = [
+        'Add-Type -AssemblyName System.IO.Compression.FileSystem;',
+        `$zip = [System.IO.Compression.ZipFile]::OpenRead('${archivePath.replace(/'/g, "''")}');`,
+        'try {',
+        `  $entry = $zip.Entries | Where-Object { $_.FullName -replace '\\\\','/' -eq '${spec.innerBinaryPath}' } | Select-Object -First 1;`,
+        `  if (-not $entry) { throw 'Archive entry not found: ${spec.innerBinaryPath}'; }`,
+        `  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, '${extractedPath.replace(/'/g, "''")}', $true);`,
+        '} finally { $zip.Dispose(); }',
+      ].join(' ');
+      execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { stdio: 'pipe' });
     } else {
       execFileSync('unzip', ['-q', archivePath, spec.innerBinaryPath, '-d', extractDir], { stdio: 'pipe' });
     }
   } else {
     execFileSync('tar', ['-xzf', archivePath, '-C', extractDir, spec.innerBinaryPath], { stdio: 'pipe' });
   }
-  const extractedPath = join(extractDir, ...spec.innerBinaryPath.split('/'));
   if (!existsSync(extractedPath)) {
     throw new Error(`Expected Node binary not found after extraction: ${extractedPath}`);
   }
