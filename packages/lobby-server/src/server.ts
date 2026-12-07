@@ -50,6 +50,7 @@ import {
   type RequestDecisionHook,
 } from './decision-hooks.js';
 import { createMandatePolicyHook } from './mandate-gate.js';
+import { OutboundWebhookDispatcher, resolveOutboundWebhookFromEnv } from './outbound-webhooks.js';
 import { HttpIndexerTransport, IdentityVerifier, makeVerifyIdentityFn } from '@agent-os/identity-concordium';
 import { RegistryMcpClient, REGISTRY_TOOL_ALLOWLIST } from './registry-mcp.js';
 import { createRegistryRosterVerifier } from './hosted/registry-roster-verifier.js';
@@ -454,6 +455,8 @@ export interface LobbyServerOptions {
   decisionHookUrl?: string;
   /** When true, enforces live `AgentDelegationManager` mandate checks before committing approvals. */
   enforceMandatePolicy?: boolean;
+  /** Optional signed outbound event webhook dispatcher (`request.decided`, etc.). */
+  outboundWebhookDispatcher?: OutboundWebhookDispatcher;
 }
 
 export interface RunningLobbyServer {
@@ -495,6 +498,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   // Auto-failover: opt-in appointment of a successor Boss on Boss loss (unattended swarms).
   const autoFailover = (process.env.AGENT_OS_LOBBY_AUTO_FAILOVER ?? '').toLowerCase() === 'true';
   const autoDefault = options.autoDefaultLobby ?? true;
+  const outboundWebhookDispatcher = options.outboundWebhookDispatcher ?? resolveOutboundWebhookFromEnv();
   const requestDecisionHook: RequestDecisionHook | undefined =
     options.onRequestDecision ??
     (options.decisionHookUrl
@@ -1297,6 +1301,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
     const out: LobbyToAgentMessage = { type: 'lobby-request-decided', request: updated };
     for (const cid of lobbyConns.get(lobbyId) ?? []) send(cid, out);
+    if (outboundWebhookDispatcher?.hasTargets()) {
+      void outboundWebhookDispatcher.dispatch('request.decided', { lobby_id: lobbyId, request: updated }).catch(() => {});
+    }
 
     const notes = updated.decision_notes ? ` — ${updated.decision_notes}` : '';
     const by = decidedBy && decidedBy !== 'panel' ? ` by ${decidedBy}` : '';

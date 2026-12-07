@@ -10,6 +10,7 @@ export * from './coordination.js';
 export * from './automations.js';
 export * from './decision-hooks.js';
 export * from './mandate-gate.js';
+export * from './outbound-webhooks.js';
 export * from './server.js';
 export * from './registry-sponsor.js';
 export * from './integrations/chatWebhook.js';
