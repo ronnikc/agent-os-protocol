@@ -201,8 +201,9 @@ const workspaceFinOpsGuard = new WorkspaceFinOpsGuard({
 
 const automationEngine = new AutomationRuleEngine();
 const localMcpRegistry = new LocalMcpRegistry();
-const localConcordiumVault = new LocalConcordiumVault({
-  vaultPath: join(process.env.AGENT_OS_DATA_DIR || join(REPO_ROOT, 'agent-os'), 'local-wallet.vault.json'),
+const localWalletVaultPath = join(process.env.AGENT_OS_DATA_DIR || join(REPO_ROOT, 'agent-os'), 'local-wallet.vault.json');
+let localConcordiumVault = new LocalConcordiumVault({
+  vaultPath: localWalletVaultPath,
 });
 
 let livingMemoryStore: MemoryStore | null = null;
@@ -2960,10 +2961,12 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  // Embedded Non-Custodial Concordium Local Wallet Vault API (Phase 12 Sprint 12.0.0)
+  // Embedded Non-Custodial Concordium Local Wallet Vault API (Phase 12 Sprint 12.0.0–12.2.0)
   if (
     await handleWalletVaultRoutes(wave2RouteCtx, {
       getVault: () => localConcordiumVault,
+      setVault: (next) => { localConcordiumVault = next; },
+      getVaultPath: () => localWalletVaultPath,
     })
   ) {
     return;

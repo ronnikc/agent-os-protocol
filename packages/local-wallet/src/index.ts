@@ -8,3 +8,4 @@
 
 export * from './vault.js';
 export * from './identity-ceremony.js';
+export * from './passkey-recovery.js';
