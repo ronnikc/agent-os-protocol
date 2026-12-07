@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * `@agent-os/local-wallet` — Embedded Non-Custodial Concordium Identity Wallet,
+ * Zero-Chrome Human ID & Account Ceremony, Passkey Cross-Binding & Recovery.
+ */
+
+export * from './vault.js';

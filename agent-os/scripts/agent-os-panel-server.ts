@@ -32,6 +32,8 @@ import { handleAppsRoutes } from './panel-routes/apps-routes.js';
 import { handleOpsRoutes } from './panel-routes/ops-routes.js';
 import { handleFilesRoutes } from './panel-routes/files-routes.js';
 import { handleSetupRoutes } from './panel-routes/setup-routes.js';
+import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
+import { LocalConcordiumVault } from '@agent-os/local-wallet';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
 import {
@@ -199,6 +201,9 @@ const workspaceFinOpsGuard = new WorkspaceFinOpsGuard({
 
 const automationEngine = new AutomationRuleEngine();
 const localMcpRegistry = new LocalMcpRegistry();
+const localConcordiumVault = new LocalConcordiumVault({
+  vaultPath: join(process.env.AGENT_OS_DATA_DIR || join(REPO_ROOT, 'agent-os'), 'local-wallet.vault.json'),
+});
 
 let livingMemoryStore: MemoryStore | null = null;
 function getLivingMemoryStore(): MemoryStore {
@@ -2950,6 +2955,15 @@ const server = createServer(async (req, res) => {
       getLobbyUrl: () => DEFAULT_LOBBY_URL,
       getDefaultRuntime: () => process.env.AGENT_OS_RUNTIME || 'api',
       getDefaultHarnessProfile: () => process.env.AGENT_OS_HARNESS_PROFILE || 'auto',
+    })
+  ) {
+    return;
+  }
+
+  // Embedded Non-Custodial Concordium Local Wallet Vault API (Phase 12 Sprint 12.0.0)
+  if (
+    await handleWalletVaultRoutes(wave2RouteCtx, {
+      getVault: () => localConcordiumVault,
     })
   ) {
     return;

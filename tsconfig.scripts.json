@@ -21,6 +21,7 @@
     "agent-os/scripts/verify-phase9-e2e.ts",
     "agent-os/scripts/verify-phase10-e2e.ts",
     "agent-os/scripts/verify-phase11-e2e.ts",
+    "agent-os/scripts/verify-local-wallet.ts",
     "agent-os/scripts/verify-local-api-providers.ts",
     "agent-os/scripts/verify-local-agent-tools.ts",
     "agent-os/scripts/verify-adaptive-harness.ts",
