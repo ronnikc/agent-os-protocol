@@ -64,6 +64,29 @@ pub fn parse_handoff_deep_link(url: &str) -> Option<String> {
     None
 }
 
+/// Parse an `agent-os://identity-callback?code_uri=<url>` deep link URL (Sprint 12.1.0).
+pub fn parse_identity_callback_deep_link(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("agent-os://identity-callback")?;
+    let query = rest.split_once('?')?.1;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "code_uri" && !v.is_empty() && v.len() <= 2048 {
+                let lower = v.to_ascii_lowercase();
+                if lower.starts_with("https%3a%2f%2f")
+                    || lower.starts_with("https://")
+                    || lower.starts_with("http%3a%2f%2f127.0.0.1")
+                    || lower.starts_with("http://127.0.0.1")
+                    || lower.starts_with("http%3a%2f%2flocalhost")
+                    || lower.starts_with("http://localhost")
+                {
+                    return Some(v.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Launch the compiled Node 22 sidecar in `--desktop --watch-parent` mode.
 pub fn spawn_sidecar(
     node_bin: &str,
@@ -133,5 +156,15 @@ mod tests {
         assert_eq!(nonce.as_deref(), Some("deadbeef01234567"));
         assert!(parse_handoff_deep_link("agent-os://handoff-complete?nonce=../bad").is_none());
         assert!(parse_handoff_deep_link("https://evil.example/?nonce=abc").is_none());
+    }
+
+    #[test]
+    fn parses_valid_identity_callback_deep_link() {
+        let ok = parse_identity_callback_deep_link(
+            "agent-os://identity-callback?code_uri=https%3A%2F%2Fip.concordium.com%2Fstatus%2Fabc",
+        );
+        assert!(ok.is_some());
+        assert!(parse_identity_callback_deep_link("agent-os://identity-callback?code_uri=javascript:alert(1)").is_none());
+        assert!(parse_identity_callback_deep_link("agent-os://identity-callback?code_uri=http://evil.com/x").is_none());
     }
 }

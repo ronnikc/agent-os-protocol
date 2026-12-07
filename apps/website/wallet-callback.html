@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+  <title>Agent OS Protocol — Identity Verification Callback</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0a0f1a; color: #e2e8f0; margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+    .card { max-width: 520px; width: 100%; background: #111827; border: 1px solid #1f2937; border-radius: 14px; padding: 24px; box-shadow: 0 20px 50px rgba(0,0,0,0.45); }
+    h1 { font-size: 18px; margin: 0 0 8px 0; color: #22d3ee; }
+    p { font-size: 13px; line-height: 1.5; color: #94a3b8; margin: 0 0 14px 0; }
+    .code-box { font-family: ui-monospace, monospace; font-size: 11px; background: #030712; border: 1px solid #334155; border-radius: 8px; padding: 10px; word-break: break-all; color: #cbd5e1; margin-bottom: 14px; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    button, a.btn { display: inline-flex; align-items: center; justify-content: center; padding: 9px 14px; border-radius: 8px; font-size: 13px; font-weight: 600; text-decoration: none; border: none; cursor: pointer; }
+    .primary { background: #06b6d4; color: #041018; }
+    .secondary { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; }
+    #status { font-size: 12px; color: #34d399; margin-top: 10px; min-height: 18px; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Returning to Agent OS Desktop…</h1>
+    <p id="desc">Your Identity Provider verification callback stays strictly inside your browser fragment and is never sent to any server.</p>
+    <div id="code-box" class="code-box" hidden></div>
+    <div class="actions">
+      <a id="open-app" class="btn primary" href="#" hidden>Open Agent OS Desktop</a>
+      <button id="copy-btn" class="secondary" type="button" hidden>Copy Verification Code URL</button>
+    </div>
+    <div id="status" role="status"></div>
+  </main>
+  <script>
+    (function () {
+      var hash = window.location.hash ? window.location.hash.slice(1) : '';
+      var query = window.location.search ? window.location.search.slice(1) : '';
+      var params = new URLSearchParams(hash || query);
+      var codeUri = params.get('code_uri') || '';
+      var statusEl = document.getElementById('status');
+      var codeBox = document.getElementById('code-box');
+      var openBtn = document.getElementById('open-app');
+      var copyBtn = document.getElementById('copy-btn');
+
+      var safe = false;
+      try {
+        var parsed = new URL(codeUri);
+        safe = parsed.protocol === 'https:' || (parsed.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost'));
+      } catch (e) {}
+
+      if (!safe) {
+        statusEl.style.color = '#f87171';
+        statusEl.textContent = 'No valid HTTPS identity verification code_uri found in URL fragment.';
+        return;
+      }
+
+      var deepLink = 'agent-os://identity-callback?code_uri=' + encodeURIComponent(codeUri);
+      codeBox.textContent = codeUri;
+      codeBox.hidden = false;
+      openBtn.href = deepLink;
+      openBtn.hidden = false;
+      copyBtn.hidden = false;
+      copyBtn.addEventListener('click', function () {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(codeUri).then(function () {
+            statusEl.textContent = 'Copied! Paste into Agent OS Panel / Desktop to complete Human Identity setup.';
+          });
+        }
+      });
+
+      statusEl.textContent = 'Launching Agent OS Desktop… If your browser did not switch automatically, click "Open Agent OS Desktop" or copy the URL.';
+      window.location.href = deepLink;
+    })();
+  </script>
+</body>
+</html>
