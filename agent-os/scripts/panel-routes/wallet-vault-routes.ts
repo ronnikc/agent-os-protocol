@@ -11,15 +11,19 @@
 
 import type { DecisionReceiptPayload } from '@agent-os/protocol-core';
 import {
+  AGENT_MANDATE_PRESETS,
   bindPasskeyToConcordiumAccount,
   completeIdentityIssuance,
   deployConcordiumAccount,
   exportPasskeyRecoveryEnvelope,
   listIdentityProviders,
+  mintAgentIdsWithEmbeddedWallet,
   recoverIdentitiesAndAccounts,
   recoverVaultWithPasskey,
   rotatePasskeyAfterSeedRecovery,
   startIdentityIssuance,
+  type AgentMandatePresetId,
+  type AgentMintCandidate,
   type ConcordiumNetwork,
   type IdentityProviderEntry,
   type LocalConcordiumVault,
@@ -35,6 +39,7 @@ export interface WalletVaultRouteDeps {
   buildIdentityRequest?: Parameters<typeof startIdentityIssuance>[1]['buildIdentityRequest'];
   buildRecoveryRequest?: Parameters<typeof recoverIdentitiesAndAccounts>[1]['buildRecoveryRequest'];
   submitCredentialDeployment?: Parameters<typeof deployConcordiumAccount>[1]['submitCredentialDeployment'];
+  submitSponsoredMint?: Parameters<typeof mintAgentIdsWithEmbeddedWallet>[1]['submitSponsoredMint'];
 }
 
 export async function handleWalletVaultRoutes(
@@ -47,7 +52,12 @@ export async function handleWalletVaultRoutes(
   const vault = deps.getVault();
 
   if (path === '/api/wallet/status' && method === 'GET') {
-    sendJson(res, { ok: true, wallet: vault.getStatus() }, 200, req);
+    sendJson(res, { ok: true, wallet: vault.getStatus(), presets: AGENT_MANDATE_PRESETS }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/wallet/presets' && method === 'GET') {
+    sendJson(res, { ok: true, presets: AGENT_MANDATE_PRESETS }, 200, req);
     return true;
   }
 
@@ -323,6 +333,24 @@ export async function handleWalletVaultRoutes(
         revokeLostCredentials: deps.revokeLostCredentials,
       });
       sendJson(res, { ok: true, rotated, wallet: vault.getStatus() }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/agents/mint-batch' && method === 'POST') {
+      const body = await parseBody(req);
+      const agents = Array.isArray(body.agents) ? (body.agents as AgentMintCandidate[]) : [];
+      const mandatePreset = (typeof body.mandatePreset === 'string' ? body.mandatePreset : 'workspace-builder') as AgentMandatePresetId;
+      const spendingCapUsd = typeof body.spendingCapUsd === 'number' ? body.spendingCapUsd : undefined;
+      const confirmationToken = String(body.confirmationToken ?? '');
+      const result = await mintAgentIdsWithEmbeddedWallet(vault, {
+        agents,
+        mandatePreset,
+        spendingCapUsd,
+        confirmationToken,
+        accountAddress: typeof body.accountAddress === 'string' ? body.accountAddress : undefined,
+        ...(deps.submitSponsoredMint ? { submitSponsoredMint: deps.submitSponsoredMint } : {}),
+      });
+      sendJson(res, { ...result, wallet: vault.getStatus() }, 200, req);
       return true;
     }
 
