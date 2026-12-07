@@ -23,6 +23,8 @@
     "agent-os/scripts/verify-local-api-providers.ts",
     "agent-os/scripts/verify-local-agent-tools.ts",
     "agent-os/scripts/verify-adaptive-harness.ts",
+    "agent-os/scripts/verify-onboarding-setup.ts",
+    "agent-os/scripts/setup-cli.ts",
     "agent-os/scripts/verify-receipt-cli.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]

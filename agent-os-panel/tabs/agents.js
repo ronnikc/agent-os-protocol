@@ -17,6 +17,7 @@ const STARTER_ROLE_SLUGS = new Set([
   'planning', 'security', 'research', 'debugging', 'testing',
 ]);
 const STARTER_TEAMS = [
+  { id: 'starter-research', label: 'Research & Assistant (2)', slugs: ['boss-agent', 'research'], description: 'Plain-language coordinator + research & writing helper (great for non-developers)' },
   { id: 'starter-solo', label: 'Solo Dev (2)', slugs: ['boss-agent', 'code-review'], description: 'Boss coordinator + Code Review' },
   { id: 'starter-squad', label: 'Full-Stack Squad (4)', slugs: ['boss-agent', 'backend', 'frontend', 'product-qa'], description: 'Boss, Backend, Frontend & QA' },
   { id: 'planning', label: 'Planning Trio (3)', slugs: ['planning', 'research', 'graph-navigator'], description: 'Architecture & decomposition' },
@@ -144,19 +145,22 @@ function renderOnboardingQuickstart() {
     </button>
   `).join('');
 
+  const hasAiReady = lobbyMode === 'swarm' || runtimes.length > 0 || providers.length > 0;
   card.innerHTML = `
     <div class="onboarding-header">
       <div>
-        <div class="onboarding-title">Day-1 Quickstart — Launch your workspace team</div>
-        <div class="onboarding-subtitle">Start a focused starter squad in one click, then chat in Rooms or assign Tasks. Advanced ops tabs live under <strong>More</strong>.</div>
+        <div class="onboarding-title">Day-1 Quickstart — Launch your AI team in 3 easy steps</div>
+        <div class="onboarding-subtitle">① Connect a Local AI (Unsloth / Ollama / LM Studio) or API key → ② Launch a starter team or custom agent → ③ Chat in Rooms.</div>
       </div>
-      <div style="display:flex;gap:6px;align-items:center;">
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm btn-primary" data-open-setup-wizard="true">⚙ Setup Wizard</button>
         <button type="button" class="btn btn-sm btn-secondary" data-quickstart-nav="messages">Open Rooms &amp; Chat →</button>
         <button type="button" class="btn btn-sm btn-secondary" data-quickstart-dismiss="true" title="Hide quickstart banner">Dismiss</button>
       </div>
     </div>
     <div class="onboarding-badges">
       <span class="readiness-pill ok">✓ ${lobbyMode === 'swarm' ? 'Swarm Mode' : 'Local Lobby Ready'}</span>
+      <span class="readiness-pill ${hasAiReady ? 'ok' : 'warn'}">${hasAiReady ? '✓' : '①'} AI Model ${hasAiReady ? 'Connected' : 'Setup Needed'}</span>
       ${runtimePill}
       ${providerPill}
       ${teamPill}
@@ -166,6 +170,163 @@ function renderOnboardingQuickstart() {
       ${presetButtons}
     </div>
   `;
+}
+
+async function openSetupWizardModal() {
+  showModal(`
+    <h2 style="margin-top:0;">Setup Wizard — Local AI, Prerequisites &amp; Remote Lobby Bridge</h2>
+    <p style="font-size:12px;color:var(--text-muted);margin-top:0;">Check your computer’s tools, connect Unsloth Desktop / Ollama / LM Studio or a cloud API with a live tool-calling test, and optionally link a Remote Lobby.</p>
+    <div id="setup-wizard-body"><p style="color:var(--text-muted);">Checking local machine &amp; AI servers…</p></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+      <button type="button" class="btn btn-secondary" id="setup-wizard-refresh">Re-check Machine</button>
+      <button type="button" class="btn btn-primary" id="setup-wizard-close">Done</button>
+    </div>
+  `, { wide: true, keyboardDialog: true });
+
+  document.getElementById('setup-wizard-close')?.addEventListener('click', closeModal);
+  document.getElementById('setup-wizard-refresh')?.addEventListener('click', () => { void loadWizard(); });
+
+  async function loadWizard() {
+    const body = document.getElementById('setup-wizard-body');
+    if (!body) return;
+    const data = await fetchJson('/api/setup/doctor').catch(() => null);
+    if (!body.isConnected) return;
+    if (!data?.ok) {
+      body.innerHTML = `<p style="color:var(--color-red);">Could not load /api/setup/doctor. Ensure local panel server is running.</p>`;
+      return;
+    }
+    const m = data.machine;
+    const lm = data.localModels || {};
+    const prereqHtml = (m.prerequisites || []).map(p => {
+      const icon = p.installed ? '✓' : (p.required ? '✗' : '○');
+      const color = p.installed ? 'var(--color-green)' : (p.required ? 'var(--color-red)' : 'var(--text-muted)');
+      const recipes = !p.installed && p.installRecipes?.[m.platform]?.length
+        ? `<div style="margin-top:4px;font-family:var(--mono);font-size:11px;background:var(--bg-base);padding:6px 8px;border-radius:4px;border:1px solid var(--border);">${p.installRecipes[m.platform].map(c => escapeHtml(c)).join('<br/>')}</div>`
+        : '';
+      return `<div style="padding:6px 8px;border-bottom:1px solid var(--border);font-size:12px;">
+        <div style="display:flex;justify-content:space-between;gap:8px;">
+          <span><strong style="color:${color};">${icon}</strong> <strong>${escapeHtml(p.name)}</strong></span>
+          <span style="color:var(--text-muted);font-size:11px;">${escapeHtml(p.version || (p.installed ? 'ready' : (p.required ? 'missing' : 'optional')))}</span>
+        </div>
+        ${p.detail ? `<div style="font-size:11px;color:var(--text-muted);margin-top:2px;">${escapeHtml(p.detail)}</div>` : ''}
+        ${recipes}
+      </div>`;
+    }).join('');
+
+    const defaultProvider = lm.unsloth?.reachable ? 'unsloth-local' : lm.ollama?.reachable ? 'ollama-local' : lm.lmstudio?.reachable ? 'lmstudio-local' : 'unsloth-local';
+    const defaultBaseUrl = defaultProvider === 'unsloth-local' ? (lm.unsloth?.baseUrl || 'http://127.0.0.1:8888') : defaultProvider === 'ollama-local' ? (lm.ollama?.baseUrl || 'http://127.0.0.1:11434/v1') : (lm.lmstudio?.baseUrl || 'http://127.0.0.1:1234/v1');
+    const defaultModel = lm.unsloth?.models?.[0] || lm.ollama?.models?.[0] || lm.lmstudio?.models?.[0] || 'unsloth/qwen3-coder-30b';
+
+    body.innerHTML = `
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
+        <div style="border:1px solid var(--border);border-radius:8px;padding:10px;background:var(--bg-surface);">
+          <h3 style="margin:0 0 6px 0;font-size:13px;">1. System Prerequisites (${escapeHtml(m.platform)} · shell: ${escapeHtml(m.recommendedShell)})</h3>
+          <div style="max-height:260px;overflow:auto;">${prereqHtml}</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div style="border:1px solid var(--border);border-radius:8px;padding:10px;background:var(--bg-surface);">
+            <h3 style="margin:0 0 6px 0;font-size:13px;">2. Connect Local LLM or Cloud API</h3>
+            <div style="font-size:11px;color:var(--text-muted);margin-bottom:8px;">
+              Auto-detected: Unsloth ${lm.unsloth?.reachable ? '✓ online' : '○ offline'} · Ollama ${lm.ollama?.reachable ? '✓ online' : '○ offline'} · LM Studio ${lm.lmstudio?.reachable ? '✓ online' : '○ offline'}
+            </div>
+            <label class="form-label">Provider Preset
+              <select class="form-input" id="sw-provider">
+                <option value="unsloth-local" ${defaultProvider === 'unsloth-local' ? 'selected' : ''}>Unsloth Desktop (Local Anthropic :8888)</option>
+                <option value="ollama-local" ${defaultProvider === 'ollama-local' ? 'selected' : ''}>Ollama (Local :11434)</option>
+                <option value="lmstudio-local" ${defaultProvider === 'lmstudio-local' ? 'selected' : ''}>LM Studio (Local :1234)</option>
+                <option value="anthropic-compatible">Anthropic API (Cloud)</option>
+                <option value="openai-compatible">OpenAI-Compatible API (Cloud)</option>
+              </select>
+            </label>
+            <label class="form-label">Endpoint URL<input class="form-input" id="sw-base-url" value="${escapeHtml(defaultBaseUrl)}" /></label>
+            <label class="form-label">Model ID<input class="form-input" id="sw-model" value="${escapeHtml(defaultModel)}" /></label>
+            <label class="form-label">Bearer Token / API Key (optional for local, tested in-memory only)<input class="form-input" id="sw-apikey" type="password" placeholder="Leave blank for keyless local or env var" /></label>
+            <div style="display:flex;gap:8px;align-items:center;margin-top:8px;">
+              <button type="button" class="btn btn-primary btn-sm" id="sw-test-provider">Test Connection &amp; Tool-Calling</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="sw-use-api-runtime">Use API Runtime</button>
+            </div>
+            <div id="sw-provider-status" role="status" style="font-size:11px;margin-top:6px;"></div>
+          </div>
+          <div style="border:1px solid var(--border);border-radius:8px;padding:10px;background:var(--bg-surface);">
+            <h3 style="margin:0 0 6px 0;font-size:13px;">3. Optional Remote Lobby Bridge</h3>
+            <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">
+              Current mode: <strong>${escapeHtml(data.runtime?.lobbyMode || 'local')}</strong> · Remote exec: <strong>${data.runtime?.allowRemoteExecution ? 'ON' : 'OFF (safe)'}</strong> · Signed approvals: <strong>${data.runtime?.requireSignedApprovals ? 'REQUIRED' : 'optional'}</strong>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <input class="form-input" id="sw-lobby-url" placeholder="https://lobby.your-team.example.com" value="${escapeHtml(data.runtime?.lobbyUrl || '')}" style="flex:1;" />
+              <button type="button" class="btn btn-secondary btn-sm" id="sw-test-lobby">Test Bridge</button>
+            </div>
+            <div id="sw-lobby-status" role="status" style="font-size:11px;margin-top:6px;"></div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('sw-provider')?.addEventListener('change', (ev) => {
+      const val = ev.target.value;
+      const urlInput = document.getElementById('sw-base-url');
+      if (!urlInput) return;
+      const presets = {
+        'unsloth-local': 'http://127.0.0.1:8888',
+        'ollama-local': 'http://127.0.0.1:11434/v1',
+        'lmstudio-local': 'http://127.0.0.1:1234/v1',
+        'anthropic-compatible': 'https://api.anthropic.com',
+        'openai-compatible': 'https://api.openai.com/v1',
+      };
+      if (presets[val]) urlInput.value = presets[val];
+    });
+
+    document.getElementById('sw-test-provider')?.addEventListener('click', async () => {
+      const st = document.getElementById('sw-provider-status');
+      if (st) st.textContent = 'Testing connection and running 1-turn tool-calling probe…';
+      const res = await postJson('/api/providers/test-connection', {
+        providerId: document.getElementById('sw-provider')?.value,
+        baseUrl: document.getElementById('sw-base-url')?.value?.trim(),
+        model: document.getElementById('sw-model')?.value?.trim(),
+        apiKey: document.getElementById('sw-apikey')?.value?.trim() || undefined,
+      });
+      if (!st) return;
+      if (res?.ok) {
+        st.style.color = 'var(--color-green)';
+        st.textContent = `✓ ${res.toolCallDetail} (${res.latencyMs}ms${res.models?.length ? ` · ${res.models.length} model(s)` : ''})`;
+      } else {
+        st.style.color = 'var(--color-red)';
+        st.textContent = `✗ ${res?.error || 'Connection failed'}`;
+      }
+    });
+
+    document.getElementById('sw-use-api-runtime')?.addEventListener('click', () => {
+      const rt = document.getElementById('local-runtime-override');
+      const md = document.getElementById('local-model-override');
+      if (rt) rt.value = 'api';
+      if (md && document.getElementById('sw-model')?.value?.trim()) md.value = document.getElementById('sw-model').value.trim();
+      const st = document.getElementById('sw-provider-status');
+      if (st) {
+        st.style.color = 'var(--color-cyan)';
+        st.textContent = 'Selected Local / Cloud API runtime in toolbar. Close wizard and click a Starter Team to launch!';
+      }
+    });
+
+    document.getElementById('sw-test-lobby')?.addEventListener('click', async () => {
+      const st = document.getElementById('sw-lobby-status');
+      const targetUrl = document.getElementById('sw-lobby-url')?.value?.trim();
+      if (!targetUrl) { if (st) st.textContent = 'Enter a remote lobby HTTPS URL first.'; return; }
+      if (st) st.textContent = 'Probing remote lobby /health and /discover…';
+      const res = await postJson('/api/setup/remote-lobby-bridge', { url: targetUrl });
+      if (!st) return;
+      if (res?.ok) {
+        st.style.color = 'var(--color-green)';
+        st.textContent = `✓ Reachable (${res.lobbyCount ?? 0} discoverable lobbies). ${res.security?.recommendation || ''}`;
+        const lobbyInput = document.getElementById('lobbyUrl');
+        if (lobbyInput) lobbyInput.value = res.url;
+      } else {
+        st.style.color = 'var(--color-red)';
+        st.textContent = `✗ ${res?.error || 'Could not reach remote lobby'}`;
+      }
+    });
+  }
+
+  await loadWizard();
 }
 
 async function loadOnboardingReadiness() {
@@ -649,8 +810,9 @@ async function startOne(slug) {
 
   const lobbyUrl = document.getElementById('lobbyUrl')?.value || '';
   const runtime = document.getElementById('local-runtime-override')?.value || undefined;
+  const harnessProfile = document.getElementById('local-harness-override')?.value || undefined;
   const model = document.getElementById('local-model-override')?.value?.trim() || undefined;
-  await postJson('/api/agents/start', { slug, lobbyUrl, ...(runtime ? { runtime } : {}), ...(model ? { model } : {}) });
+  await postJson('/api/agents/start', { slug, lobbyUrl, ...(runtime ? { runtime } : {}), ...(harnessProfile ? { harnessProfile } : {}), ...(model ? { model } : {}) });
   setTimeout(refresh, 500);
 }
 
@@ -903,6 +1065,7 @@ function init() {
   void loadOnboardingReadiness();
 
   document.getElementById('onboarding-quickstart')?.addEventListener('click', (e) => {
+    if (e.target.closest('[data-open-setup-wizard]')) { void openSetupWizardModal(); return; }
     const teamBtn = e.target.closest('[data-starter-team]');
     if (teamBtn) { void launchStarterTeam(teamBtn.dataset.starterTeam); return; }
     const navBtn = e.target.closest('[data-quickstart-nav]');
@@ -1005,8 +1168,9 @@ function init() {
     }
     const lobbyUrl = document.getElementById('lobbyUrl')?.value || '';
     const runtime = document.getElementById('local-runtime-override')?.value || undefined;
+    const harnessProfile = document.getElementById('local-harness-override')?.value || undefined;
     const model = document.getElementById('local-model-override')?.value?.trim() || undefined;
-    await postJson('/api/agents/start-all', { slugs: [...selected], lobbyUrl, ...(runtime ? { runtime } : {}), ...(model ? { model } : {}) });
+    await postJson('/api/agents/start-all', { slugs: [...selected], lobbyUrl, ...(runtime ? { runtime } : {}), ...(harnessProfile ? { harnessProfile } : {}), ...(model ? { model } : {}) });
     setTimeout(refresh, 1000);
   });
 

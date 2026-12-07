@@ -1,7 +1,54 @@
 // SPDX-License-Identifier: Apache-2.0
 import { closeModal, escapeHtml, fetchJson, isGuest, postJson, promptGuestUpgrade, showModal, state } from '../app.js';
 
-const labels = { create: 'Create Agent', import: 'Import Agent', train: 'Train Agent' };
+const labels = { create: 'Deploy New Agent', import: 'Import Agent', train: 'Train Agent' };
+
+const AGENT_TEMPLATES = [
+  {
+    id: 'research-writer',
+    label: 'Research & Writing Assistant',
+    title: 'Research & Writing Assistant',
+    tools: 'read-only',
+    content: 'You are a helpful Research & Writing Assistant. Gather facts accurately from workspace files and user briefs, organize clear outlines, draft crisp plain-English documents, and cite exact sources without inventing data.',
+  },
+  {
+    id: 'ops-docs',
+    label: 'Operations & Docs Helper',
+    title: 'Operations & Docs Helper',
+    tools: 'standard',
+    content: 'You organize notes, checklists, meeting summaries, and project documentation cleanly. Always confirm before overwriting important files and summarize every change in plain English.',
+  },
+  {
+    id: 'data-analyst',
+    label: 'Data & Spreadsheet Analyst',
+    title: 'Data & Spreadsheet Analyst',
+    tools: 'read-only',
+    content: 'You analyze CSV, JSON, and tabular datasets, highlight key trends and anomalies, and present concise executive takeaways with verifiable numbers.',
+  },
+  {
+    id: 'code-builder',
+    label: 'Code Builder',
+    title: 'Code Builder',
+    tools: 'standard',
+    content: 'You implement clean, well-tested changes inside the workspace sandbox, verify builds and tests before reporting completion, and keep diffs focused.',
+  },
+  {
+    id: 'qa-reviewer',
+    label: 'QA & UX Reviewer',
+    title: 'QA & UX Reviewer',
+    tools: 'read-only',
+    content: 'You review deliverables from an end-user perspective, check clarity, accessibility, and edge cases, and report actionable reproduction steps.',
+  },
+];
+
+function slugifyName(name) {
+  const s = String(name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  return /^[a-z]/.test(s) ? s : (s ? `agent-${s}` : '');
+}
 
 export function initRosterDrafts(refresh) {
   const toolbar = document.querySelector('#agent-draft-actions');
@@ -22,21 +69,33 @@ export function initRosterDrafts(refresh) {
   });
 
   function edit(kind) {
+    const templateBar = kind === 'create'
+      ? `<div style="margin-bottom:10px;">
+          <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;font-weight:600;">Start from a ready-made template (1 click):</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;" id="agent-template-bar">
+            ${AGENT_TEMPLATES.map(t => `<button type="button" class="btn btn-sm btn-secondary" data-agent-template="${escapeHtml(t.id)}">${escapeHtml(t.label)}</button>`).join('')}
+          </div>
+        </div>`
+      : '';
     const localImportField = !hosted && kind === 'import'
       ? '<label class="form-label">Import local Markdown file (.md)<input class="form-input" name="localFile" type="file" accept=".md,.txt"></label>'
       : '';
     const hostedImportField = hosted && kind === 'import'
       ? '<label class="form-label">GitHub Markdown file at a full commit SHA<input class="form-input" name="source" type="url" required maxlength="500"></label><button type="button" class="btn btn-secondary" data-preview>Load file</button>'
       : '';
-    showModal(`<h2>${labels[kind]}</h2><form id="roster-draft-form">
+    const deployNowCheckbox = !hosted && kind !== 'train'
+      ? `<label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:6px 0;"><input type="checkbox" name="activateImmediately" checked /> Activate immediately so this agent is ready to launch right away</label>`
+      : '';
+    showModal(`<h2>${labels[kind]}</h2>${templateBar}<form id="roster-draft-form">
       ${hostedImportField}${localImportField}
+      <label class="form-label">${kind === 'train' ? 'Lesson title' : 'Agent name (plain English)'}<input class="form-input" name="title" required maxlength="120" placeholder="${kind === 'train' ? 'e.g. Always cite file paths' : 'e.g. Research & Writing Assistant'}"></label>
       ${kind === 'train' ? `<label class="form-label">Agent<select class="form-input" name="slug" required>
         ${(state.agents ?? []).map(agent => `<option value="${escapeHtml(agent.slug)}">${escapeHtml(agent.name)}</option>`).join('')}</select></label>`
-      : '<label class="form-label">Agent slug<input class="form-input" name="slug" required pattern="[a-z][a-z0-9\\-]{1,63}"></label>'}
-      <label class="form-label">${kind === 'train' ? 'Lesson title' : 'Agent name'}<input class="form-input" name="title" required maxlength="120"></label>
-      <label class="form-label">${kind === 'train' ? 'Training guidance' : 'Agent instructions'}<textarea class="form-input" name="content" required maxlength="16000" rows="10"></textarea></label>
-      ${kind !== 'train' ? `<label class="form-label">${hosted ? 'Hosted tool access' : 'Tool access scope'}<select name="tools" class="form-input"><option value="read-only">Read only</option><option value="standard">Standard tools</option></select></label>` : ''}
-      <p role="status" data-status></p><button class="btn btn-primary" type="submit">Save draft</button>
+      : '<label class="form-label">Agent ID slug (auto-filled from name)<input class="form-input" name="slug" required pattern="[a-z][a-z0-9\\-]{1,63}" placeholder="research-writing-assistant"></label>'}
+      <label class="form-label">${kind === 'train' ? 'Training guidance' : 'What should this agent do? (plain English instructions)'}<textarea class="form-input" name="content" required maxlength="16000" rows="8"></textarea></label>
+      ${kind !== 'train' ? `<label class="form-label">${hosted ? 'Hosted tool access' : 'Permissions'}<select name="tools" class="form-input"><option value="read-only">Read-only — safe research, reading &amp; answers</option><option value="standard">Standard sandbox — can edit workspace files &amp; run tools safely</option></select></label>` : ''}
+      ${deployNowCheckbox}
+      <p role="status" data-status></p><button class="btn btn-primary" type="submit">${!hosted && kind !== 'train' ? 'Create &amp; Deploy Agent' : 'Save draft'}</button>
       <button class="btn btn-secondary" type="button" data-close>Close</button></form>`, { wide: true, keyboardDialog: true });
     const form = document.querySelector('#roster-draft-form');
     form.querySelector('[data-close]').addEventListener('click', closeModal);
@@ -44,6 +103,27 @@ export function initRosterDrafts(refresh) {
     const save = form.querySelector('button[type="submit"]');
     const status = form.querySelector('[data-status]');
     let pinnedSource;
+    let slugTouched = false;
+    if (kind !== 'train') {
+      form.elements.slug?.addEventListener('input', () => { slugTouched = true; });
+      form.elements.title?.addEventListener('input', () => {
+        if (!slugTouched && form.elements.slug) {
+          form.elements.slug.value = slugifyName(form.elements.title.value);
+        }
+      });
+    }
+    document.querySelector('#agent-template-bar')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-agent-template]');
+      if (!btn) return;
+      const tpl = AGENT_TEMPLATES.find(t => t.id === btn.dataset.agentTemplate);
+      if (!tpl) return;
+      form.elements.title.value = tpl.title;
+      form.elements.slug.value = slugifyName(tpl.title);
+      slugTouched = false;
+      form.elements.content.value = tpl.content;
+      if (form.elements.tools) form.elements.tools.value = tpl.tools;
+      status.textContent = `Loaded "${tpl.label}" template — customize or click Create & Deploy Agent.`;
+    });
     form.elements.localFile?.addEventListener('change', async () => {
       const file = form.elements.localFile.files?.[0];
       if (!file) return;
@@ -92,9 +172,21 @@ export function initRosterDrafts(refresh) {
         form.querySelector('[data-status]').textContent = 'Load this GitHub file before saving the draft.';
         return;
       }
+      const activateNow = Boolean(form.elements.activateImmediately?.checked);
+      delete values.activateImmediately;
       await submit(form, save, {
         ...values, source: pinnedSource, action: 'save', kind,
-      }, result => showDraft(result.draft));
+      }, async result => {
+        if (activateNow && !hosted && result?.draft?.id) {
+          const actRes = await postJson(endpoint, { action: 'activate', id: result.draft.id, confirmTools: true });
+          if (actRes?.draft) {
+            await refresh();
+            showDraft(actRes.draft);
+            return;
+          }
+        }
+        showDraft(result.draft);
+      });
     });
   }
 
