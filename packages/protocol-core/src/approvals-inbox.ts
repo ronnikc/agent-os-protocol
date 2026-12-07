@@ -40,6 +40,9 @@ export interface UnifiedApprovalsInput {
     from?: string;
     status?: string;
     created_at?: string;
+    mandate_ref?: string;
+    terms?: Record<string, unknown>;
+    terms_digest?: string;
   }>;
   loopRuns?: Array<{
     runId: string;
@@ -109,6 +112,15 @@ export function buildUnifiedApprovalsInbox(input: UnifiedApprovalsInput = {}): U
       agent: r.agent_display_name || r.agent_id || r.from || 'agent',
       createdAt: r.created_at || new Date().toISOString(),
       priority: 'high',
+      ...(r.mandate_ref || r.terms_digest || r.terms
+        ? {
+            metadata: {
+              ...(r.mandate_ref ? { mandate_ref: r.mandate_ref } : {}),
+              ...(r.terms_digest ? { terms_digest: r.terms_digest } : {}),
+              ...(r.terms ? { terms: r.terms } : {}),
+            },
+          }
+        : {}),
     });
     countsBySource.lobby += 1;
   }

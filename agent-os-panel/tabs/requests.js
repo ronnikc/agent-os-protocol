@@ -16,6 +16,52 @@ function requestsPath() {
     : '/api/v1/agent-lobby/lobbies/local/requests';
 }
 
+function renderTermsBlock(r) {
+  const terms = (r.terms && typeof r.terms === 'object' && !Array.isArray(r.terms))
+    ? r.terms
+    : (r.context && typeof r.context === 'object' && !Array.isArray(r.context) && r.context.terms && typeof r.context.terms === 'object' && !Array.isArray(r.context.terms))
+      ? r.context.terms
+      : null;
+  const mandateRef = r.mandate_ref || (r.context && typeof r.context === 'object' ? r.context.mandate_ref : '');
+  const termsDigest = r.terms_digest || '';
+  if (!terms && !mandateRef && !termsDigest) return '';
+
+  const rows = terms
+    ? Object.entries(terms).map(([k, v]) => {
+        const val = (v !== null && typeof v === 'object') ? JSON.stringify(v) : String(v);
+        return `<tr><td style="padding:3px 8px 3px 0;color:var(--text-muted);vertical-align:top;white-space:nowrap;">${escapeHtml(k)}</td><td style="padding:3px 0;color:var(--text-primary);word-break:break-word;">${escapeHtml(val)}</td></tr>`;
+      }).join('')
+    : '';
+
+  return `
+    <div data-request-terms style="margin-top:8px;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg-base);font-size:11px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:${rows ? '6px' : '0'};">
+        <strong style="font-size:11px;text-transform:uppercase;letter-spacing:0.03em;color:var(--text-secondary);">Terms to Approve</strong>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+          ${mandateRef ? `<span class="badge badge-info" data-mandate-ref="${escapeHtml(mandateRef)}" style="font-size:10px;">Mandate: ${escapeHtml(mandateRef)}</span>` : ''}
+          ${termsDigest ? `<code data-terms-digest="${escapeHtml(termsDigest)}" title="${escapeHtml(termsDigest)}" style="font-size:10px;color:var(--text-muted);">sha256:${escapeHtml(termsDigest.slice(0, 12))}…</code>` : ''}
+        </div>
+      </div>
+      ${rows ? `<table style="width:100%;border-collapse:collapse;font-family:var(--mono);font-size:11px;">${rows}</table>` : ''}
+    </div>
+  `;
+}
+
+function renderReceiptSummary(r) {
+  const receipt = r.decision_receipt;
+  if (!receipt || typeof receipt !== 'object') return '';
+  const signerLabel = receipt.signer ? `${receipt.signer.scheme || 'custom'} · ${receipt.signer.id || 'operator'}` : 'signed';
+  const digest = receipt.payload_digest ? `${String(receipt.payload_digest).slice(0, 12)}…` : '';
+  return `
+    <details data-decision-receipt style="margin-top:6px;font-size:11px;">
+      <summary style="cursor:pointer;color:var(--color-cyan,#38bdf8);">
+        Signed Receipt (${escapeHtml(signerLabel)}${digest ? ` · ${escapeHtml(digest)}` : ''})
+      </summary>
+      <pre style="margin-top:6px;padding:8px;border:1px solid var(--border);border-radius:4px;background:var(--bg-base);font-size:10px;overflow-x:auto;white-space:pre-wrap;word-break:break-all;">${escapeHtml(JSON.stringify(receipt, null, 2))}</pre>
+    </details>
+  `;
+}
+
 function renderRequests() {
   const el = document.getElementById('requests-content');
   if (!el) return;
@@ -58,6 +104,7 @@ function renderRequests() {
             <strong style="font-size:12px;">${escapeHtml(item.title)}</strong>
             <span style="font-size:11px;color:var(--text-muted);margin-left:6px;">by ${escapeHtml(item.agent)}</span>
             ${item.summary ? `<div style="font-size:11px;color:var(--text-secondary);margin-top:2px;">${escapeHtml(item.summary)}</div>` : ''}
+            ${item.metadata?.mandate_ref || item.metadata?.terms_digest ? `<div style="font-size:10px;color:var(--text-muted);margin-top:2px;font-family:var(--mono);">${item.metadata?.mandate_ref ? `mandate:${escapeHtml(item.metadata.mandate_ref)} ` : ''}${item.metadata?.terms_digest ? `sha256:${escapeHtml(String(item.metadata.terms_digest).slice(0, 12))}…` : ''}</div>` : ''}
           </div>
           <div style="display:flex;gap:6px;flex-shrink:0;">
             ${item.source === 'sandbox'
@@ -65,8 +112,8 @@ function renderRequests() {
               : item.source === 'finops'
                 ? `<button class="btn btn-secondary btn-sm" onclick="document.getElementById('btn-open-ops-cockpit')?.click()">Open FinOps</button>`
                 : `
-                  <button class="btn btn-success btn-sm" data-unified-decide="approved" data-source="${escapeHtml(item.source)}" data-source-id="${escapeHtml(item.sourceId)}" data-action-label="${escapeHtml(item.actionLabel || '')}">Approve</button>
-                  <button class="btn btn-danger btn-sm" data-unified-decide="rejected" data-source="${escapeHtml(item.source)}" data-source-id="${escapeHtml(item.sourceId)}" data-action-label="${escapeHtml(item.actionLabel || '')}">Reject</button>
+                  <button class="btn btn-success btn-sm" data-unified-decide="approved" data-source="${escapeHtml(item.source)}" data-source-id="${escapeHtml(item.sourceId)}" data-action-label="${escapeHtml(item.actionLabel || '')}" data-terms-digest="${escapeHtml(item.metadata?.terms_digest || '')}">Approve</button>
+                  <button class="btn btn-danger btn-sm" data-unified-decide="rejected" data-source="${escapeHtml(item.source)}" data-source-id="${escapeHtml(item.sourceId)}" data-action-label="${escapeHtml(item.actionLabel || '')}" data-terms-digest="${escapeHtml(item.metadata?.terms_digest || '')}">Reject</button>
                 `}
           </div>
         </div>
@@ -92,15 +139,16 @@ function renderRequests() {
             </div>
             <span class="badge badge-warning">Pending</span>
           </div>
-          ${r.description ? `<div style="font-size:12px;color:var(--text-secondary);margin-top:8px;white-space:pre-wrap;">${escapeHtml(r.description.slice(0, 400))}</div>` : ''}
-          ${r.context ? `<div style="font-size:11px;color:var(--text-muted);margin-top:4px;font-family:var(--mono);">${escapeHtml((typeof r.context === 'object' ? Object.entries(r.context).map(([k, v]) => `${k}: ${v}`).join(' · ') : String(r.context)).slice(0, 200))}</div>` : ''}
+          ${r.description ? `<div style="font-size:12px;color:var(--text-secondary);margin-top:8px;white-space:pre-wrap;">${escapeHtml(r.description)}</div>` : ''}
+          ${renderTermsBlock(r)}
+          ${r.context && !r.terms && !(typeof r.context === 'object' && r.context.terms) ? `<div style="font-size:11px;color:var(--text-muted);margin-top:4px;font-family:var(--mono);">${escapeHtml((typeof r.context === 'object' ? Object.entries(r.context).filter(([k]) => k !== 'lobby_id').map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ') : String(r.context)))}</div>` : ''}
           ${r.decision_notes ? `<div style="font-size:11px;color:var(--color-cyan,#38bdf8);margin-top:6px;">🧭 ${escapeHtml(r.decision_notes)}</div>` : ''}
           <div style="margin-top:10px;">
             <input type="text" id="request-notes-${r.request_id || r.id}" placeholder="Decision notes (optional)" style="width:100%;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);padding:8px 10px;border-radius:4px;font-size:12px;margin-bottom:8px;" />
             <div style="display:flex;gap:8px;">
-              <button class="btn btn-success btn-sm" data-action="decide" data-id="${r.request_id || r.id}" data-decision="approved">Approve</button>
-              <button class="btn btn-danger btn-sm" data-action="decide" data-id="${r.request_id || r.id}" data-decision="rejected">Reject</button>
-              <button class="btn btn-secondary btn-sm" data-action="decide" data-id="${r.request_id || r.id}" data-decision="deferred">Defer</button>
+              <button class="btn btn-success btn-sm" data-action="decide" data-id="${r.request_id || r.id}" data-decision="approved" data-terms-digest="${escapeHtml(r.terms_digest || '')}">Approve</button>
+              <button class="btn btn-danger btn-sm" data-action="decide" data-id="${r.request_id || r.id}" data-decision="rejected" data-terms-digest="${escapeHtml(r.terms_digest || '')}">Reject</button>
+              <button class="btn btn-secondary btn-sm" data-action="decide" data-id="${r.request_id || r.id}" data-decision="deferred" data-terms-digest="${escapeHtml(r.terms_digest || '')}">Defer</button>
             </div>
           </div>
         </div>
@@ -119,6 +167,8 @@ function renderRequests() {
             <span class="badge ${r.status === 'approved' ? 'badge-success' : r.status === 'rejected' ? 'badge-danger' : 'badge-muted'}">${r.status}${r.decided_by && r.decided_by !== 'panel' ? ` · ${escapeHtml(r.decided_by)}` : ''}</span>
           </div>
           ${r.decision_notes ? `<div style="font-size:11px;color:var(--text-muted);margin-top:2px;">Notes: ${escapeHtml(r.decision_notes)}</div>` : ''}
+          ${r.terms_digest ? `<div style="font-size:10px;color:var(--text-muted);margin-top:4px;font-family:var(--mono);">${r.mandate_ref ? `mandate:${escapeHtml(r.mandate_ref)} · ` : ''}terms sha256:${escapeHtml(r.terms_digest.slice(0, 12))}…</div>` : ''}
+          ${renderReceiptSummary(r)}
         </div>
       `).join('')}
     ` : ''}
@@ -155,12 +205,16 @@ function init() {
     const unifiedBtn = e.target.closest('[data-unified-decide]');
     if (unifiedBtn) {
       unifiedBtn.disabled = true;
-      await postJson('/api/approvals/unified/decide', {
+      const result = await postJson('/api/approvals/unified/decide', {
         source: unifiedBtn.dataset.source,
         sourceId: unifiedBtn.dataset.sourceId,
         decision: unifiedBtn.dataset.unifiedDecide,
         actionLabel: unifiedBtn.dataset.actionLabel || undefined,
+        ...(unifiedBtn.dataset.termsDigest ? { expected_terms_digest: unifiedBtn.dataset.termsDigest } : {}),
       });
+      if (result && result.ok === false) {
+        error = result.error || 'Could not save the approval decision.';
+      }
       await refresh();
       return;
     }
@@ -169,6 +223,7 @@ function init() {
     if (!btn) return;
     const id = btn.dataset.id;
     const decision = btn.dataset.decision;
+    const expectedTermsDigest = btn.dataset.termsDigest || undefined;
     const notesEl = document.getElementById(`request-notes-${id}`);
     const notes = notesEl?.value || '';
 
@@ -176,6 +231,7 @@ function init() {
     const result = await postJson(`${requestsPath()}/${encodeURIComponent(id)}/decide`, {
       decision,
       decision_notes: notes,
+      ...(expectedTermsDigest ? { expected_terms_digest: expectedTermsDigest } : {}),
     });
     if (!result?.ok) {
       error = result?.error || 'Could not save the request decision.';
