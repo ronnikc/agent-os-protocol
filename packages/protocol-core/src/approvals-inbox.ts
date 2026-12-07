@@ -83,14 +83,17 @@ export interface UnifiedApprovalsInput {
   }>;
   skillProposals?: Array<{
     id: string;
-    skillSlug: string;
+    skillSlug?: string;
+    targetSkillSlug?: string;
     status: string;
     rationale?: string;
     proposedRule?: string;
+    proposedRuleMarkdown?: string;
     createdAt?: string;
   }>;
   handoffs?: Array<{
-    handoffId: string;
+    id?: string;
+    handoffId?: string;
     taskId?: string;
     fromAgent: string;
     toAgent: string;
@@ -196,11 +199,13 @@ export function buildUnifiedApprovalsInbox(input: UnifiedApprovalsInput = {}): U
 
   for (const p of input.skillProposals ?? []) {
     if (p.status !== 'pending_review') continue;
-    const title = `Skill Proposal: ${p.skillSlug}`;
-    const summary = p.rationale || p.proposedRule || 'Self-learning skill refinement awaiting review.';
+    const slug = p.targetSkillSlug || p.skillSlug || p.id;
+    const rule = p.proposedRuleMarkdown || p.proposedRule;
+    const title = `Skill Proposal: ${slug}`;
+    const summary = p.rationale || rule || 'Self-learning skill refinement awaiting review.';
     const metadata = {
-      skillSlug: p.skillSlug,
-      ...(p.proposedRule ? { proposedRule: p.proposedRule } : {}),
+      skillSlug: slug,
+      ...(rule ? { proposedRule: rule } : {}),
     };
     const digest = computeUnifiedApprovalTermsDigest({
       source: 'skill',
@@ -227,21 +232,23 @@ export function buildUnifiedApprovalsInbox(input: UnifiedApprovalsInput = {}): U
 
   for (const h of input.handoffs ?? []) {
     if (h.status !== 'pending_review') continue;
+    const hid = h.id || h.handoffId || '';
+    if (!hid) continue;
     const title = `Handoff Review: ${h.fromAgent} → ${h.toAgent}`;
-    const summary = h.summary || `Maker-Checker handoff for task ${h.taskId || h.handoffId}.`;
+    const summary = h.summary || `Maker-Checker handoff for task ${h.taskId || hid}.`;
     const metadata = { taskId: h.taskId, toAgent: h.toAgent };
     const digest = computeUnifiedApprovalTermsDigest({
       source: 'handoff',
-      sourceId: h.handoffId,
+      sourceId: hid,
       title,
       summary,
       agent: h.fromAgent,
       metadata,
     });
     items.push({
-      id: `handoff:${h.handoffId}`,
+      id: `handoff:${hid}`,
       source: 'handoff',
-      sourceId: h.handoffId,
+      sourceId: hid,
       title,
       summary,
       agent: h.fromAgent,

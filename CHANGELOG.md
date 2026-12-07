@@ -233,7 +233,12 @@ Mode, connects to a configured lobby, and passes every verification suite — pr
 - Routing the relay's turn loop through the runtime adapter so `AGENT_OS_RUNTIME` selects the
   driver (and a panel provider/runtime selector).
 
-[Unreleased]: https://github.com/ronnikc/agent-os-protocol/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/ronnikc/agent-os-protocol/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.5.0...v1.6.0
+[1.5.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.4.0...v1.5.0
+[1.4.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.3.0...v1.4.0
+[1.3.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/ronnikc/agent-os-protocol/compare/v0.2.0...v1.0.0
 [0.2.0]: https://github.com/ronnikc/agent-os-protocol/compare/v0.1.0...v0.2.0

@@ -773,7 +773,7 @@ async function main(): Promise<void> {
       type: 'pkcs8',
     });
     const verifyKey = createPublicKey(privKey).export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
-    const ccdAccount = AccountAddress.fromBuffer(new Uint8Array(32).fill(7));
+    const ccdAccount = AccountAddress.fromBuffer(new Uint8Array(32).fill(7).buffer);
     const accountInfo = {
       accountAddress: ccdAccount,
       accountThreshold: 1,
@@ -806,7 +806,7 @@ async function main(): Promise<void> {
       decided_at: '2026-12-07T11:30:00.000Z',
     });
     const bytes = canonicalDecisionReceiptBytes(payload);
-    const sigMap = await buildAccountSigner(seedHex).sign(bytes);
+    const sigMap = await buildAccountSigner(seedHex).sign(Uint8Array.from(bytes).buffer);
     const receipt: DecisionReceipt = {
       payload,
       payload_digest: computeDecisionReceiptPayloadDigest(payload),
@@ -831,7 +831,7 @@ async function main(): Promise<void> {
     assert.equal(badTerms.valid, false);
     assert.equal(badTerms.reason, 'TERMS_DIGEST_MISMATCH');
 
-    const otherAccount = AccountAddress.fromBuffer(new Uint8Array(32).fill(9));
+    const otherAccount = AccountAddress.fromBuffer(new Uint8Array(32).fill(9).buffer);
     const wrongAcct = await verifyDecisionReceiptConcordium(receipt, accountInfo, {
       expectedAccountAddress: otherAccount.address,
     });

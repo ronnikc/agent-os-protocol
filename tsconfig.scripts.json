@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "rootDir": "."
+  },
+  "include": [
+    "agent-os/scripts/panel-routes/**/*.ts",
+    "agent-os/scripts/verify-decision-hooks.ts",
+    "agent-os/scripts/verify-mandate-gates.ts",
+    "agent-os/scripts/verify-interop.ts",
+    "agent-os/scripts/verify-panel-live.ts",
+    "agent-os/scripts/verify-receipt-cli.ts",
+    "examples/verifiable-approvals/**/*.ts"
+  ]
+}

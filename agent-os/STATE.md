@@ -1,13 +1,20 @@
 # STATE.md — Current Platform Status
 
 > **Purpose:** Current implementation state of the Agent OS Protocol platform. Informative.
-> **Last updated:** 2026-12-04.
+> **Last updated:** 2026-12-07.
 
 ---
 
 ## Status Summary
 
-Agent OS Protocol is at **v1.1.0+** with multi-vendor runtime & provider support (**Claude**, **Codex**, and **Google Gemini** across CLI and native APIs with automatic provider failover), **Skill Studio** (versioned cross-format skills, multi-source import, AI/structural refiner, dry-run Test Recall, and MCP skill tools), **MultiplexedAgentHost**, **per-task Git worktree isolation**, **structured Boss tools & server-enforced Task DAG**, **durable SQLite WAL storage**, **Run Trace & Cost Attribution**, a standalone **`agent-os` CLI**, a **Skill & Model A/B Eval Harness**, a **self-hosted Concordium x402 facilitator & trust toolkit** (CCD + PLT stablecoins, pre-spend x402 preflight doctor, spend statements, memo-hash receipts, and composable counterparty identity/ZK proof hooks), and **Trust-Inherited Derived Passkey IDs & EUDI Wallet support** (`@agent-os/identity-derived`: OpenID4VP `dc+sd-jwt`, Concordium IdP / EUDI PID / EU Age / gated Google & Apple mDL, WebAuthn FIDO2 derived passkeys with multi-device revocation & Origin-ID recovery, scoped agent delegations, consent relay, idempotent Agent ID reconciliation, and Solana/Ethereum cross-chain key proofs).
+Agent OS Protocol is at **v1.6.0+** (Phase 9 in progress toward **v1.7.0**) with:
+- **Multi-Runtime & Hybrid Local/Cloud AI:** Claude CLI, Codex CLI, Gemini CLI, native API runtimes with failover, plus zero-API-key local Ollama / LM Studio providers (`HybridModelTierRouter`).
+- **Desktop App & Tiered Local Sandbox (Phase 5):** Cross-platform Tauri v2 desktop app (Windows/macOS/Linux), OS Keychain + AES-256-GCM secret vault, non-custodial Browser Wallet Handoff, `LocalSnapshotSandbox` diff/apply/undo, and egress proxy.
+- **Living Memory, Durable Loops, Self-Learning & Precision Coordination (Phase 6):** Pure-Node `node:sqlite` WAL + FTS5 hybrid recall & blast-radius graph, durable live loops with auto-rollback, review-gated Skill Studio proposals & A/B evals, Goal Blackboards, File Leases, Maker-Checker Handoffs, and `SmartDispatcher`.
+- **Private RAG, Security Firewall, Automations & FinOps Cockpit (Phase 7):** Zero-Python document extraction & SQLite FTS5 Citation RAG, Inbound Prompt-Injection Firewall, Workspace FinOps Guard, custom 5-field cron/event automations, `<agent-os-assist>` v2 Web Component, OTel export, and secret-free workspace bundles.
+- **Complete Local & Swarm Panel Experience (Phase 8):** Hardened Workspace Files Explorer, Local Apps Hub (Jog CI + Local MCP Manager), Live DAG Gantt, Smart Kanban, native Phase 6/7 tab wiring, Unified Approvals Inbox, and Messages v2.
+- **Verifiable Governance & Interop Plane (Phase 9):** Pre-commit decision hooks (`AGENT_OS_DECISION_HOOK_URL`, `onRequestDecision`, client-signed `/decide` with `409` TOCTOU guard), Ed25519 / ES256 / Concordium account `DecisionReceipt` v1 envelopes, offline `agent-os verify-receipt` CLI, Mandate Policy Gate across all 6 Unified Approval gates, 13-tool Lobby MCP (`request_approval`, `get_decision_receipt`), signed outbound webhooks, modularized `panel-routes/*`, strict script typechecking (`npm run typecheck-scripts`), and live Panel HTTP smoke verification (`npm run verify-panel-live`).
+- **Identity, Commerce & Compliance (Phases 2–4):** Self-hosted Concordium x402 CCD/PLT facilitator, EUDI SD-JWT VC + Derived Passkey IDs + scoped `AgentDelegationManager`, ePD Art. 5(3) / IEEE 7012 MyTerms / GPC consent negotiation, and `@agent-os/aesirx-cmp-mcp`.
 
 ---
 
