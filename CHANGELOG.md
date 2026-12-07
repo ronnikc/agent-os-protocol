@@ -9,6 +9,19 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [1.9.0] — 2026-12-07
+
+Major release shipping **Phase 11 — Local-First Native API Agent Harness, Local LLM Turnkey Setup (Unsloth Desktop / Ollama / LM Studio), Adaptive Execution Profiles, Non-Developer Agent & Skill Deployment UX, and Public Standalone SDK Packaging** across Windows, macOS, Linux, and the Swarm Lobby.
+
+### Added
+
+#### Phase 11 — Local-First Native API Harness, Adaptive Profiles, Onboarding & Public SDKs (Sprints 11.0.0–11.4.0, PRs #395–#400)
+- **Unsloth Desktop & First-Class Local API Providers (`@agent-os/providers`, `@agent-os/adapters`, `AO-11A`, #396):** Added `Authorization: Bearer` (`ANTHROPIC_AUTH_TOKEN` / `UNSLOTH_AUTH_TOKEN`), optional keyless loopback mode, and `cache_read_input_tokens` telemetry to `AnthropicCompatibleProvider`; added loopback-guarded `unslothLocalProvider` (`http://127.0.0.1:8888`) and Unsloth auto-discovery to `discoverLocalModels()`; added full OpenAI `tool_calls` formatting/parsing to `LocalOfflineProvider` (Ollama / LM Studio); and registered `LocalApiRuntimeAdapter` (`id: 'api'`) in `runtimeRegistry` so local teams run with zero external vendor CLI (`npm run verify-local-api-providers`, 5/5).
+- **Cross-Platform Local Workspace Tool-Use Engine & MCP Bridge (`@agent-os/adapters`, `AO-11B`, #397):** Added `LocalWorkspaceToolExecutor` with workspace-safe `read_file`, `write_file`, `edit_file`, `list_files`, `search_files`, `git_status`, `git_diff`, `run_shell` (model-selected timeouts + `background: true`), and `poll_shell_job`; added cross-platform `resolveLocalShell()` (Windows `pwsh` → `powershell.exe` / `git-bash`, macOS `zsh` → `bash` → `sh`, Linux `bash` → `sh`), `buildSanitizedToolEnv()` secret scrubbing, `StdioMcpToolBridge` (JSON-RPC 2.0 MCP client), and `LocalSnapshotSandbox` integration (`npm run verify-local-agent-tools`, 4/4).
+- **Adaptive Harness Profiles, Per-Turn Resource Meter & Model-Editable Context (`@agent-os/adapters`, `@agent-os/lobby-server`, `AO-11C`, #398):** Added `HarnessProfile` (`structured` | `minimal-shell` | `auto` — `auto` picks `structured` typed tools for local open-weights models and `minimal-shell` compact prompt + shell for frontier cloud models), configurable `maxToolTurns` (default 25), per-turn `ResourceMeter` (`$0.00 local` for offline models + FinOps `spendCapUsd` hard-stop for cloud models), `WorkingContextManager` (`context_manage`: `list_turns`, `prune_tool_output`, `compact_range`), and Hosted Lobby parity (`npm run verify-adaptive-harness`, 5/5).
+- **Cross-Platform Fresh-Machine Onboarding, Remote Lobby Bridge & Non-Developer Agent/Skill Deployment UX (`@agent-os/protocol-core`, Panel, CLI, `AO-11D`, #399):** Added `inspectMachinePrerequisites()` with OS-specific install recipes for Windows (`winget`/`scoop` incl. PowerShell 7 `Microsoft.PowerShell`), macOS (`brew`), and Linux (`apt`/`dnf`/`pacman`); added `testProviderConnection()` (1-turn `ping_tool` probe) and `probeRemoteLobbyBridge()`; upgraded `agent-os doctor` v2 and added `agent-os setup` CLI; mounted `/api/setup/doctor`, `/api/setup/skill-packs`, `/api/providers/test-connection`, and `/api/setup/remote-lobby-bridge`; upgraded Panel UX with **Local / Cloud API (`api`)** runtime + **Adaptive Harness** selectors, interactive **⚙ Setup Wizard**, non-developer **Research & Assistant** starter squad, **5 Ready-Made Agent Templates** with 1-click deploy, **1-Click Skill Packs** & plain-English Quick Add Skill, and `docs/local-llm-quickstart.md` (`npm run verify-onboarding-setup`, 6/6; `npm run verify-panel-live`, 15/15; `npm run verify-ui`, 24/24).
+- **Phase 11 E2E Gate, Public Standalone SDKs, 82nd Bundled Skill & Docs/Website Sync (`AO-11E`, #400):** Added `npm run verify-phase11-e2e` (5/5, in `verify-all`), promoted `@agent-os/protocol-core`, `@agent-os/lobby-client`, and `@agent-os/concordium-commerce` from `private: true` to public packages (`publishConfig.access = "public"`, pinned semver deps, `npm pack --dry-run` gate, and `.github/workflows/publish-sdk.yml` for GitHub Release `.tgz` uploads + npm provenance publish), marked internal-only packages private, added `local-api-and-adaptive-harness` v1.1.0 skill (**82 bundled skills**), updated 6 specialist agents, published `docs/phase-11/release-evidence.md`, and synced all docs & website (`npm run verify-launch`, 58/58).
+
 ## [1.8.0] — 2026-12-07
 
 Major release shipping **Phase 10 — End-to-End Cryptographic Execution Chain, Receipt-Gated x402 Commerce, Fail-Closed Signed Loops & Sandbox, Tamper-Evident Governance Audit Bundles, Publishable Standalone SDKs & Phase 9–10 Capable Bundled Agents/Skills** across Windows, macOS, Linux, and the Swarm Lobby.
@@ -264,7 +277,8 @@ Mode, connects to a configured lobby, and passes every verification suite — pr
 - Routing the relay's turn loop through the runtime adapter so `AGENT_OS_RUNTIME` selects the
   driver (and a panel provider/runtime selector).
 
-[Unreleased]: https://github.com/ronnikc/agent-os-protocol/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/ronnikc/agent-os-protocol/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.5.0...v1.6.0
