@@ -2,9 +2,9 @@
 
 # Phase 9 — Verifiable Governance Plane, External Agent Kit Interop & Panel Runtime Hardening
 
-**Status** — **In Progress (`v1.7.0`)** · Sprint `9.0.0` (`AO-9A`) delivered via PR #378 (`e2e8593`); Sprints `9.1.0`–`9.5.0` active.
+**Status** — **Complete (`v1.7.0`)** · All Sprints `9.0.0`–`9.5.0` shipped on `main` with dual-OS CI verification.
 
-[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 8 status](../phase-8/README.md)
+[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Release Evidence](release-evidence.md) · [Phase 8 status](../phase-8/README.md)
 
 ---
 

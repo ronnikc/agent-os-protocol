@@ -13,6 +13,7 @@
     "agent-os/scripts/verify-mandate-gates.ts",
     "agent-os/scripts/verify-interop.ts",
     "agent-os/scripts/verify-panel-live.ts",
+    "agent-os/scripts/verify-phase9-e2e.ts",
     "agent-os/scripts/verify-receipt-cli.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
