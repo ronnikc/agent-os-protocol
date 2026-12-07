@@ -8,4 +8,5 @@ export * from './claude-cli.js';
 export * from './codex-cli.js';
 export * from './gemini-cli.js';
 export * from './api-runtime.js';
+export * from './local-tools.js';
 export * from './local-api-runtime.js';
