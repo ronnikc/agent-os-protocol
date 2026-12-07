@@ -11,7 +11,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { redactSensitiveText } from '@agent-os/protocol-core';
+import { redactSensitiveText, type DecisionReceipt } from '@agent-os/protocol-core';
 import type { TaskRunTrace } from './hosted/run-trace.js';
 import type { AutomationExecutionRecord } from './automations.js';
 
@@ -78,6 +78,9 @@ export interface OtelOutcomeInput {
   costUsd?: number;
   latencyMs?: number;
   createdAt?: string;
+  decisionReceiptDigest?: string;
+  termsDigest?: string;
+  mandateRef?: string;
 }
 
 export interface OtelExportInput {
@@ -87,6 +90,7 @@ export interface OtelExportInput {
   taskTraces?: TaskRunTrace[];
   outcomes?: OtelOutcomeInput[];
   automations?: AutomationExecutionRecord[];
+  decisionReceipts?: DecisionReceipt[];
 }
 
 function deterministicHex(seed: string, bytes: number): string {
@@ -203,6 +207,15 @@ export function exportOpenTelemetryTraces(input: OtelExportInput = {}): OtlpTrac
     if (outcome.model) attrs.push(strAttr('gen_ai.request.model', outcome.model));
     if (outcome.provider) attrs.push(strAttr('gen_ai.system', outcome.provider));
     if (outcome.skillSlugs?.length) attrs.push(strAttr('agent_os.skills', outcome.skillSlugs.join(',')));
+    if (outcome.decisionReceiptDigest) {
+      attrs.push(strAttr('agent_os.decision_receipt.payload_digest', outcome.decisionReceiptDigest));
+    }
+    if (outcome.termsDigest) {
+      attrs.push(strAttr('agent_os.terms_digest', outcome.termsDigest));
+    }
+    if (outcome.mandateRef) {
+      attrs.push(strAttr('agent_os.mandate_ref', outcome.mandateRef));
+    }
 
     spans.push({
       traceId,
@@ -240,6 +253,38 @@ export function exportOpenTelemetryTraces(input: OtelExportInput = {}): OtlpTrac
         ...(exec.renderedPrompt ? [strAttr('agent_os.automation.prompt', exec.renderedPrompt)] : []),
       ],
       status: { code: 1 },
+    });
+  });
+
+  // 4. Convert Signed Operator DecisionReceipts (Phase 10 Sprint 10.3.0)
+  (input.decisionReceipts ?? []).forEach((receipt) => {
+    const traceId = deterministicHex(`decision-trace:${receipt.payload.request_id}`, 16);
+    const spanId = deterministicHex(`decision-span:${receipt.payload_digest}`, 8);
+    const startNs = toUnixNano(receipt.payload.decided_at, nowMs);
+    const endNs = startNs + 5_000_000n;
+    const isRejected = receipt.payload.decision === 'rejected';
+    const attrs: OtlpKeyValue[] = [
+      strAttr('agent_os.decision_receipt.request_id', receipt.payload.request_id),
+      strAttr('agent_os.decision_receipt.decision', receipt.payload.decision),
+      strAttr('agent_os.decision_receipt.payload_digest', receipt.payload_digest),
+      strAttr('agent_os.terms_digest', receipt.payload.terms_digest),
+      strAttr('agent_os.agent.slug', receipt.payload.agent_id),
+      strAttr('agent_os.decision_receipt.signer_id', receipt.signer.id),
+      strAttr('agent_os.decision_receipt.signer_scheme', receipt.signer.scheme),
+    ];
+    if (receipt.payload.mandate_ref) {
+      attrs.push(strAttr('agent_os.mandate_ref', receipt.payload.mandate_ref));
+    }
+
+    spans.push({
+      traceId,
+      spanId,
+      name: safeText(`agent_os.decision_receipt ${receipt.payload.request_id}`),
+      kind: 1,
+      startTimeUnixNano: startNs.toString(),
+      endTimeUnixNano: endNs.toString(),
+      attributes: attrs,
+      status: { code: isRejected ? 2 : 1, ...(isRejected ? { message: 'Decision rejected' } : {}) },
     });
   });
 

@@ -80,6 +80,7 @@ import {
   detectWorkspaceKind,
   discoverWorkspacePhases,
   discoverWorkspaceWorkflows,
+  exportGovernanceAuditBundle,
   exportWorkspaceBundle,
   generateJogCiWorkflow,
   generateSessionToken,
@@ -3053,17 +3054,49 @@ const server = createServer(async (req, res) => {
       latencyMs: o.durationMs,
       createdAt: o.createdAt,
     }));
+    const decisionReceipts = unifiedReceiptStore
+      .list()
+      .map((r) => r.decision_receipt)
+      .filter((r): r is DecisionReceipt => Boolean(r));
     const payload = exportOpenTelemetryTraces({
       serviceName: 'agent-os-protocol',
-      serviceVersion: '1.5.0',
+      serviceVersion: '1.8.0',
       workspaceName: activeWorkspaceDir.split(/[\\/]/).filter(Boolean).pop() || 'agent-os-workspace',
       outcomes,
       automations: automationEngine.listHistory(100),
+      decisionReceipts,
     });
     if (url.searchParams.get('download') === '1') {
       res.setHeader('Content-Disposition', 'attachment; filename="agent-os-otel-traces.json"');
     }
     sendJson(res, payload, 200, req);
+    return;
+  }
+
+  if (path === '/api/ops/audit-bundle' && method === 'GET') {
+    const events = await localLobbyStore.listEvents(LOCAL_LOBBY_ID);
+    const receiptsByDigest = new Map<string, DecisionReceipt>();
+    for (const r of unifiedReceiptStore.list()) {
+      if (r.decision_receipt) {
+        receiptsByDigest.set(r.decision_receipt.payload_digest, r.decision_receipt);
+      }
+    }
+    for (const reqItem of await localLobbyStore.listLobbyRequests(LOCAL_LOBBY_ID)) {
+      if (reqItem.decision_receipt) {
+        receiptsByDigest.set(reqItem.decision_receipt.payload_digest, reqItem.decision_receipt);
+      }
+    }
+    const bundle = exportGovernanceAuditBundle({
+      workspaceName: activeWorkspaceDir.split(/[\\/]/).filter(Boolean).pop() || 'agent-os-workspace',
+      protocolVersion: '1.8.0',
+      lobbyId: LOCAL_LOBBY_ID,
+      events,
+      decisionReceipts: [...receiptsByDigest.values()],
+    });
+    if (url.searchParams.get('download') === '1') {
+      res.setHeader('Content-Disposition', 'attachment; filename="governance.agent-os-audit.json"');
+    }
+    sendJson(res, { ok: true, bundle }, 200, req);
     return;
   }
 
