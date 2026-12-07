@@ -9,6 +9,20 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [1.7.0] — 2026-12-07
+
+Major release shipping **Phase 9 — Verifiable Governance Plane, Operator Decision Hooks, Mandate Policy Gates, External Agent Kit Interop & Panel Runtime Hardening** across Windows, macOS, Linux, and the Swarm Lobby.
+
+### Added
+
+#### Phase 9 — Verifiable Governance Plane, External Agent Kit Interop & Panel Hardening (Sprints 9.0.0–9.5.0, PRs #378–#384)
+- **Pre-Commit Request Decision Hooks & Verifiable Operator Receipts (`@agent-os/protocol-core`, `@agent-os/lobby-server`, `AO-9A`, #378):** Added canonical `terms_digest` (`sha256("agent-os-decision-terms-v1:" + canonicalJson(...))`) and non-custodial `DecisionReceipt` v1 envelope (`decision-receipts.ts`), shared pre-commit hook runner (`decision-hooks.ts`: loopback/HTTPS SSRF-guarded `AGENT_OS_DECISION_HOOK_URL`, programmatic `LobbyServerOptions.onRequestDecision`, client-signed `/decide` with `409` TOCTOU `expected_terms_digest` guard, `GET .../requests/:id/receipt`, `request_decided` audit event), unified local panel decision pipeline, verbatim Requests card terms & Signed Receipt viewer, and `docs/lobby/decision-hooks.md` (`npm run verify-decision-hooks`, 6/6 → 10/10).
+- **Native Wallet / Passkey Signing, Concordium Verifier & Offline Receipt CLI (`AO-9B`, #380):** Added `signDecisionReceiptEs256()` / `verifyDecisionReceiptEs256()` (WebAuthn / Derived Passkey), `verifyDecisionReceiptConcordium()` (`@agent-os/concordium-commerce` via `@concordium/web-sdk`), non-custodial `decision_sign` Wallet Handoff + Requests card **Sign & Approve (Wallet)** UX, and offline `agent-os verify-receipt` CLI (`npm run verify-decision-hooks`, 10/10).
+- **Mandate-Aware Policy Gate & Signed Receipts Across All 6 Unified Approval Gates (`AO-9C`, #381):** Added deterministic `computeUnifiedApprovalTermsDigest()` across all 6 Unified Approvals Inbox sources (`lobby`, `loop`, `skill`, `handoff`, `sandbox`, `finops`), fail-closed `AgentDelegationManager.checkMandateGrant()` + `createMandatePolicyHook()` enforcing active status, expiry, live `accountAuthorityFingerprint` rotation, allowed actions, and numeric `spendingCap` + asset match, and durable `UnifiedDecisionReceiptStore` wired across all 6 gates + `/api/approvals/unified/receipts` (`npm run verify-mandate-gates`, 3/3).
+- **External Agent Kit Interop — MCP Approval Tools, Signed Outbound Webhooks & Replay Kit (`AO-9D`, #382):** Added `request_approval` and `get_decision_receipt` tools to `LobbyMcpServer` (13 tools total), SSRF-guarded signed `OutboundWebhookDispatcher` (HMAC-SHA256 + Ed25519 with bounded retries) wired into `LobbyServer` and Local Panel (`AGENT_OS_OUTBOUND_WEBHOOK_URL`), and runnable `examples/verifiable-approvals/` reference kit (`npm run verify-interop`, 3/3).
+- **Panel Server Modularization, Strict Script Typecheck & Live Panel Smoke Gate (`AO-9E`, #383):** Extracted Coordination, Unified Approvals, and Local Lobby Requests routes out of `agent-os-panel-server.ts` into strictly typed `agent-os/scripts/panel-routes/*` (~500 lines removed from monolith), fixed pre-existing `localCoordinator` / `SkillPatchProposal` / `HandoffContract` / `recordReview` mismatches, added `tsconfig.scripts.json` + CI `npm run typecheck-scripts`, added `npm run verify-panel-live` (14/14, in `verify-all`), and refreshed `agent-os/STATE.md` & `CHANGELOG.md`.
+- **Phase 9 E2E Gate, SDK Export Checks & Docs/Website Sync (`AO-9F`, #384):** Added `npm run verify-phase9-e2e` (5/5, in `verify-all`), published `docs/phase-9/release-evidence.md`, and synchronized `README.md`, `docs/`, and `apps/website/index.html`.
+
 ## [1.6.0] — 2026-12-06
 
 Major release shipping **Phase 8 — Complete Panel Experience, Hardened Workspace Files Explorer, Local-First Apps Hub (with Jog CI & Local MCP Manager), Live DAG Gantt, Smart Kanban, Native Phase 6/7 Tab Wiring & Unified Approvals Inbox** across Windows, macOS, Linux, and the Swarm Lobby.
@@ -233,7 +247,8 @@ Mode, connects to a configured lobby, and passes every verification suite — pr
 - Routing the relay's turn loop through the runtime adapter so `AGENT_OS_RUNTIME` selects the
   driver (and a panel provider/runtime selector).
 
-[Unreleased]: https://github.com/ronnikc/agent-os-protocol/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/ronnikc/agent-os-protocol/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.3.0...v1.4.0
