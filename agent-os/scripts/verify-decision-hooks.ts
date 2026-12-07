@@ -20,19 +20,27 @@
 
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
-import { generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { AccountAddress, buildAccountSigner } from '@concordium/web-sdk';
 import {
+  WalletHandoffManager,
   buildDecisionReceiptPayload,
+  canonicalDecisionReceiptBytes,
+  computeDecisionReceiptPayloadDigest,
   computeRequestTermsDigest,
   signDecisionReceiptEd25519,
+  signDecisionReceiptEs256,
+  verifyDecisionReceipt,
   verifyDecisionReceiptEd25519,
+  verifyDecisionReceiptEs256,
   type DecisionReceipt,
   type LobbyToAgentMessage,
 } from '@agent-os/protocol-core';
+import { verifyDecisionReceiptConcordium } from '@agent-os/concordium-commerce';
 import {
   InMemoryLobbyStore,
   createHttpDecisionHook,
@@ -674,6 +682,243 @@ async function main(): Promise<void> {
     } finally {
       child.kill();
       await new Promise<void>((r) => signer.server.close(() => r()));
+    }
+  });
+
+  await check('ES256 (WebAuthn / Derived Passkey) receipt signing, JWK verification, and tamper rejection', async () => {
+    const ecKeys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const terms = { amount: '450', currency: 'EUR', refundable: true };
+    const termsDigest = computeRequestTermsDigest({
+      title: 'Passkey-approved quote',
+      category: 'general',
+      mandate_ref: 'mandate:passkey-01',
+      terms,
+    });
+    const payload = buildDecisionReceiptPayload({
+      request_id: 'req-es256-1',
+      lobby_id: 'local-passkey',
+      decision: 'approved',
+      agent_id: 'travel-agent',
+      mandate_ref: 'mandate:passkey-01',
+      terms_digest: termsDigest,
+      decided_by: 'passkey:user-1',
+      decided_at: new Date().toISOString(),
+    });
+    const receipt = signDecisionReceiptEs256(payload, {
+      privateKey: ecKeys.privateKey,
+      publicKey: ecKeys.publicKey,
+      signerId: 'passkey:user-1',
+    });
+    const jwkStr = JSON.stringify(ecKeys.publicKey.export({ format: 'jwk' }));
+    assert.equal(verifyDecisionReceiptEs256(receipt, { expectedPublicKey: jwkStr, expectedTermsDigest: termsDigest }).valid, true);
+    assert.equal(verifyDecisionReceipt(receipt, { expectedTermsDigest: termsDigest }).valid, true);
+    assert.equal(verifyDecisionReceiptEs256(receipt, { expectedTermsDigest: '1'.repeat(64) }).valid, false);
+
+    // Pre-commit hook pipeline accepts valid ES256 client receipt and rejects tampered ES256 signature
+    const okRes = await resolveRequestDecisionWithHook({
+      lobbyId: 'local-passkey',
+      request: {
+        request_id: 'req-es256-1',
+        agent_id: 'travel-agent',
+        agent_display_name: 'Travel Agent',
+        category: 'general',
+        title: 'Passkey-approved quote',
+        description: 'Confirm quote',
+        status: 'pending',
+        mandate_ref: 'mandate:passkey-01',
+        terms,
+        terms_digest: termsDigest,
+        created_at: payload.decided_at,
+        updated_at: payload.decided_at,
+      },
+      decision: 'approved',
+      decidedBy: 'passkey:user-1',
+      decisionNotes: 'passkey ok',
+      decidedAt: payload.decided_at,
+      clientReceipt: receipt,
+    });
+    assert.equal(okRes.ok, true);
+
+    const badRes = await resolveRequestDecisionWithHook({
+      lobbyId: 'local-passkey',
+      request: {
+        request_id: 'req-es256-1',
+        agent_id: 'travel-agent',
+        agent_display_name: 'Travel Agent',
+        category: 'general',
+        title: 'Passkey-approved quote',
+        description: 'Confirm quote',
+        status: 'pending',
+        mandate_ref: 'mandate:passkey-01',
+        terms,
+        terms_digest: termsDigest,
+        created_at: payload.decided_at,
+        updated_at: payload.decided_at,
+      },
+      decision: 'approved',
+      decidedBy: 'passkey:user-1',
+      decisionNotes: 'passkey bad',
+      decidedAt: payload.decided_at,
+      clientReceipt: { ...receipt, signature: 'A'.repeat(86) },
+    });
+    assert.equal(badRes.ok, false);
+    if (!badRes.ok) assert.equal(badRes.status, 400);
+  });
+
+  await check('Concordium account signature receipt verifies via @concordium/web-sdk and rejects swapped terms', async () => {
+    const seedHex = '11'.repeat(32);
+    const privKey = createPrivateKey({
+      key: Buffer.from('302e020100300506032b657004220420' + seedHex, 'hex'),
+      format: 'der',
+      type: 'pkcs8',
+    });
+    const verifyKey = createPublicKey(privKey).export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
+    const ccdAccount = AccountAddress.fromBuffer(new Uint8Array(32).fill(7));
+    const accountInfo = {
+      accountAddress: ccdAccount,
+      accountThreshold: 1,
+      accountCredentials: {
+        0: {
+          value: {
+            contents: {
+              credentialPublicKeys: { threshold: 1, keys: { 0: { verifyKey } } },
+            },
+          },
+        },
+      },
+    } as any;
+
+    const terms = { merchant: 'Nordic Stay', amount: '450', currency: 'EUR', refundable: true };
+    const termsDigest = computeRequestTermsDigest({
+      title: 'Hotel booking',
+      category: 'general',
+      mandate_ref: 'mandate:ccd-hotel',
+      terms,
+    });
+    const payload = buildDecisionReceiptPayload({
+      request_id: 'req-ccd-1',
+      lobby_id: 'local-ccd',
+      decision: 'approved',
+      agent_id: 'ccd-agent',
+      mandate_ref: 'mandate:ccd-hotel',
+      terms_digest: termsDigest,
+      decided_by: ccdAccount.address,
+      decided_at: '2026-12-07T11:30:00.000Z',
+    });
+    const bytes = canonicalDecisionReceiptBytes(payload);
+    const sigMap = await buildAccountSigner(seedHex).sign(bytes);
+    const receipt: DecisionReceipt = {
+      payload,
+      payload_digest: computeDecisionReceiptPayloadDigest(payload),
+      signer: { scheme: 'concordium-account', id: ccdAccount.address },
+      signature: JSON.stringify(sigMap),
+      metadata: { account_signature: sigMap },
+    };
+
+    const ok = await verifyDecisionReceiptConcordium(receipt, accountInfo, {
+      expectedTermsDigest: termsDigest,
+      expectedAccountAddress: ccdAccount.address,
+    });
+    assert.equal(ok.valid, true);
+
+    const swappedDigest = computeRequestTermsDigest({
+      title: 'Hotel booking',
+      category: 'general',
+      mandate_ref: 'mandate:ccd-hotel',
+      terms: { ...terms, refundable: false },
+    });
+    const badTerms = await verifyDecisionReceiptConcordium(receipt, accountInfo, { expectedTermsDigest: swappedDigest });
+    assert.equal(badTerms.valid, false);
+    assert.equal(badTerms.reason, 'TERMS_DIGEST_MISMATCH');
+
+    const otherAccount = AccountAddress.fromBuffer(new Uint8Array(32).fill(9));
+    const wrongAcct = await verifyDecisionReceiptConcordium(receipt, accountInfo, {
+      expectedAccountAddress: otherAccount.address,
+    });
+    assert.equal(wrongAcct.valid, false);
+    assert.equal(wrongAcct.reason, 'SIGNER_ACCOUNT_MISMATCH');
+  });
+
+  await check('WalletHandoffManager supports decision_sign non-custodially and blocks private keys and replays', () => {
+    const handoff = new WalletHandoffManager();
+    const session = handoff.start('decision_sign', {
+      request_id: 'req-wh-1',
+      decision: 'approved',
+      terms_digest: 'a'.repeat(64),
+    });
+    const completed = handoff.complete(session.nonce, {
+      accountAddress: '3kBx2h5Y2veb4hZgAJWPrr8GvQSpLAM5WhUXrvHtx9x6965947',
+      decision_receipt: { payload_digest: 'b'.repeat(64) },
+    });
+    assert.equal(completed.ok, true);
+    if (completed.ok) {
+      assert.equal(completed.session.result?.decision_receipt?.payload_digest, 'b'.repeat(64));
+    }
+    const replay = handoff.complete(session.nonce, { decision_receipt: { payload_digest: 'b'.repeat(64) } });
+    assert.equal(replay.ok, false);
+    assert.throws(() => handoff.start('decision_sign', { privateKey: 'nope' }), /Private keys/);
+  });
+
+  await check('Offline CLI `agent-os verify-receipt` returns exit 0 on matching terms and exit 1 on swapped terms', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'aos-verify-receipt-cli-'));
+    const repoRoot = resolve(import.meta.dirname ?? __dirname, '../..');
+    try {
+      const refundableTerms = {
+        title: 'Hotel stay €450',
+        category: 'general',
+        mandate_ref: 'mandate:cli-test',
+        terms: { amount: '450', currency: 'EUR', refundable: true },
+      };
+      const nonRefundableTerms = {
+        ...refundableTerms,
+        terms: { amount: '450', currency: 'EUR', refundable: false },
+      };
+      const digest = computeRequestTermsDigest(refundableTerms);
+      const payload = buildDecisionReceiptPayload({
+        request_id: 'req-cli-1',
+        lobby_id: 'local-cli',
+        decision: 'approved',
+        agent_id: 'travel-agent',
+        mandate_ref: 'mandate:cli-test',
+        terms_digest: digest,
+        decided_by: 'operator:cli',
+        decided_at: '2026-12-07T11:35:00.000Z',
+      });
+      const receipt = signDecisionReceiptEd25519(payload, {
+        privateKey: operatorKeys.privateKey,
+        publicKey: operatorKeys.publicKey,
+        signerId: 'operator:cli',
+      });
+
+      const receiptFile = join(tmpDir, 'receipt.json');
+      const goodTermsFile = join(tmpDir, 'terms-good.json');
+      const badTermsFile = join(tmpDir, 'terms-bad.json');
+      writeFileSync(receiptFile, JSON.stringify(receipt, null, 2), 'utf8');
+      writeFileSync(goodTermsFile, JSON.stringify(refundableTerms, null, 2), 'utf8');
+      writeFileSync(badTermsFile, JSON.stringify(nonRefundableTerms, null, 2), 'utf8');
+
+      const out = execFileSync(
+        process.execPath,
+        [join(repoRoot, 'bin/agent-os.mjs'), 'verify-receipt', receiptFile, '--terms', goodTermsFile, '--json'],
+        { encoding: 'utf8', cwd: repoRoot },
+      );
+      const parsed = JSON.parse(out) as { valid: boolean; decision: string };
+      assert.equal(parsed.valid, true);
+      assert.equal(parsed.decision, 'approved');
+
+      let failedAsExpected = false;
+      try {
+        execFileSync(
+          process.execPath,
+          [join(repoRoot, 'bin/agent-os.mjs'), 'verify-receipt', receiptFile, '--terms', badTermsFile, '--json'],
+          { encoding: 'utf8', cwd: repoRoot, stdio: 'pipe' },
+        );
+      } catch (err: any) {
+        failedAsExpected = err?.status === 1;
+      }
+      assert.equal(failedAsExpected, true, 'verify-receipt CLI must exit 1 when terms do not match receipt');
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 

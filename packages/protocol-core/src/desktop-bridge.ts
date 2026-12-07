@@ -163,7 +163,7 @@ export class DesktopSecretVault {
 
 // ── System Browser Wallet & WebAuthn Passkey Handoff ──
 
-export type WalletHandoffAction = 'concordium_sign' | 'cis8004_mint' | 'derived_passkey_verify';
+export type WalletHandoffAction = 'concordium_sign' | 'cis8004_mint' | 'derived_passkey_verify' | 'decision_sign';
 
 export interface WalletHandoffSession {
   nonce: string;
@@ -177,6 +177,7 @@ export interface WalletHandoffSession {
     did?: string;
     txHash?: string;
     proof?: Record<string, unknown>;
+    decision_receipt?: Record<string, unknown>;
     completedAt: string;
   };
 }
@@ -239,7 +240,13 @@ export class WalletHandoffManager {
 
   complete(
     nonce: string,
-    completion: { accountAddress?: string; did?: string; txHash?: string; proof?: Record<string, unknown> },
+    completion: {
+      accountAddress?: string;
+      did?: string;
+      txHash?: string;
+      proof?: Record<string, unknown>;
+      decision_receipt?: Record<string, unknown>;
+    },
     now = Date.now(),
   ): { ok: true; session: WalletHandoffSession } | { ok: false; status: 400 | 401; error: string } {
     if (containsForbiddenKeyMaterial(completion)) {
@@ -262,6 +269,7 @@ export class WalletHandoffManager {
       ...(completion.did ? { did: String(completion.did) } : {}),
       ...(completion.txHash ? { txHash: String(completion.txHash) } : {}),
       ...(completion.proof ? { proof: completion.proof } : {}),
+      ...(completion.decision_receipt ? { decision_receipt: completion.decision_receipt } : {}),
       completedAt: new Date(now).toISOString(),
     };
     return { ok: true, session };

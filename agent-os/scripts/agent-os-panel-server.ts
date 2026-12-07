@@ -2137,7 +2137,7 @@ const server = createServer(async (req, res) => {
     }
     const body = await parseBody(req);
     const action = (body.action as WalletHandoffAction) || 'concordium_sign';
-    if (!['concordium_sign', 'cis8004_mint', 'derived_passkey_verify'].includes(action)) {
+    if (!['concordium_sign', 'cis8004_mint', 'derived_passkey_verify', 'decision_sign'].includes(action)) {
       sendJson(res, { error: `Unsupported wallet handoff action: ${String(body.action)}` }, 400, req);
       return;
     }
@@ -2197,6 +2197,10 @@ const server = createServer(async (req, res) => {
     const nonce = url.searchParams.get('nonce') || '';
     const session = walletHandoffManager.get(nonce);
     const safeAction = session ? session.action : 'expired';
+    const decisionMeta =
+      session?.action === 'decision_sign' && session.payload
+        ? `<p>Request: <code>${String(session.payload.request_id || '')}</code> · Decision: <code>${String(session.payload.decision || '')}</code> · Terms Digest: <code>${String(session.payload.terms_digest || '').slice(0, 16)}…</code></p>`
+        : '';
     const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Agent OS — Browser Wallet Handoff</title>
 <style>body{font-family:system-ui,sans-serif;background:#0b1220;color:#e6eefc;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
 .card{max-width:520px;background:#111c32;border:1px solid #243656;border-radius:14px;padding:28px;box-shadow:0 12px 32px rgba(0,0,0,.4)}
@@ -2204,6 +2208,7 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
 .btn{background:#00e5d4;color:#061220;border:none;border-radius:8px;padding:10px 16px;font-weight:700;cursor:pointer;margin-top:12px}</style></head>
 <body><div class="card"><h1>Agent OS — Browser Wallet &amp; Passkey Handoff</h1>
 <p>Action: <code>${safeAction}</code> · Keys remain strictly inside your browser wallet extension or OS authenticator — Agent OS never accesses private keys or seeds.</p>
+${decisionMeta}
 <p id="status">${session && session.status === 'pending' ? 'Ready to complete signing in your system browser.' : 'This handoff link is missing, expired, or already completed.'}</p>
 <a class="btn" href="agent-os://handoff-complete?nonce=${encodeURIComponent(nonce)}">Return to Agent OS Desktop</a>
 </div></body></html>`;
