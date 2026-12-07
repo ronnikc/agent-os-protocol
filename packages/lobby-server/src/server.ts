@@ -68,7 +68,14 @@ import { authorizeLobbyManager, isLobbyManager, claimLobbyOwnership, lobbyOwnerR
 import { TEST_ADMIN_IDENTITY, TEST_ADMIN_LOBBY_ID, liveTestAdminConfig, testAdminKeyDigest } from './auth/identityProof.js';
 import { signInTestAdmin } from './auth/testAdmin.js';
 import { setProviderKey, listProviderKeys, revokeProviderKey, resolveProviderKey } from './providers/key-custody.js';
-import { createApiRuntimeAdapter, type BossToolsProvider, type LobbyToolsProvider } from '@agent-os/adapters';
+import {
+  createApiRuntimeAdapter,
+  LocalWorkspaceToolExecutor,
+  parseHarnessProfile,
+  type BossToolsProvider,
+  type HarnessProfile,
+  type LobbyToolsProvider,
+} from '@agent-os/adapters';
 import { HostedAgentRunner } from './hosted/hosted-agent-runner.js';
 import { HostedControls, HostedControlError, WorkspaceTaskBusyError } from './hosted/hosted-controls.js';
 import { Marketplace, MarketplaceError } from './marketplace.js';
@@ -1413,6 +1420,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   async function spawnHostedAgent(params: {
     lobbyId: string; name: string; role?: string; apiKey: string; providerId: ProviderId;
     model: string; baseUrl?: string; systemPrompt?: string; joinToken?: string;
+    harnessProfile?: HarnessProfile; maxToolTurns?: number; sandboxWorkDir?: string;
   }): Promise<string> {
     // Give the agent repo tools whenever the lobby has ANY repo connection: the KB's repository
     // when configured, else the GitHub App integration's selected repo. Previously only the KB
@@ -1544,6 +1552,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     } : undefined;
 
     const budget = hostedModelBudget(hosted, params.lobbyId);
+    const hostedSandboxTools = params.sandboxWorkDir
+      ? new LocalWorkspaceToolExecutor({
+          workspaceDir: params.sandboxWorkDir,
+          readOnly: readOnlyTools,
+        })
+      : undefined;
+    const hostedHarnessProfile = params.harnessProfile ?? parseHarnessProfile(process.env.AGENT_OS_HARNESS_PROFILE);
     const adapter = createApiRuntimeAdapter({
       guardedCompletion: budget.guardedCompletion,
       workSignal: budget.workSignal,
@@ -1551,6 +1566,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       apiKey: params.apiKey,
       fetchFn: options.apiRuntimeFetch,
       repoClient: taskRepository,
+      localTools: hostedSandboxTools,
+      harnessProfile: hostedHarnessProfile,
+      maxToolTurns: params.maxToolTurns ?? 25,
+      enableResourceMeter: true,
+      enableContextManage: true,
+      runtimeMode: 'hosted',
       lobbyTools,
       bossTools,
       accessAgentIdResource,
