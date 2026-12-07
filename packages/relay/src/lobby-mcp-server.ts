@@ -21,6 +21,7 @@ import { createInterface } from 'node:readline';
 import {
   DEFAULT_ROOM_ID,
   SKILL_SLUG_RE,
+  computeRequestTermsDigest,
   computeSimpleDiff,
   parseSkillMarkdown,
   redactSensitiveText,
@@ -30,10 +31,13 @@ import {
   slugifySkillName,
   validateLobbyMessageContent,
   validateSkillRecord,
+  type DecisionReceipt,
   type HandRaise,
   type HandRaiseCategory,
   type LobbyAgent,
   type LobbyMessage,
+  type LobbyRequest,
+  type LobbyRequestCategory,
   type LobbyRoom,
   type LobbyTask,
   type LobbyTaskStatus,
@@ -72,6 +76,18 @@ export interface LobbyMcpBackend {
     lobbyId: string,
     input: { slug: string; reason: string; proposedContent: string; actor: string },
   ): Promise<{ ok: boolean; error?: string; skill?: SkillRecord }>;
+  createApprovalRequest?(lobbyId: string, request: LobbyRequest): Promise<LobbyRequest>;
+  getApprovalReceipt?(
+    lobbyId: string,
+    requestId: string,
+  ): Promise<{
+    request_id: string;
+    status: string;
+    agent_id?: string;
+    mandate_ref?: string;
+    terms_digest?: string;
+    decision_receipt: DecisionReceipt | null;
+  } | undefined>;
 }
 
 export interface LobbyMcpServerOptions {
@@ -230,6 +246,38 @@ export const LOBBY_MCP_TOOLS: McpToolDefinition[] = [
         proposed_content: { type: 'string', description: 'Proposed full SKILL.md content.' },
       },
       required: ['slug', 'reason', 'proposed_content'],
+    },
+  },
+  {
+    name: 'request_approval',
+    description:
+      'Submit a structured human approval request with optional mandate_ref and verbatim terms; returns request_id and deterministic terms_digest.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Short approval title.' },
+        description: { type: 'string', description: 'Human-readable summary.' },
+        category: {
+          type: 'string',
+          enum: ['commit_approval', 'pr_review', 'merge_readiness', 'sprint_closure', 'work_handoff', 'scope_change', 'general', 'hand_raise'],
+        },
+        mandate_ref: { type: 'string', description: 'Optional governing mandate or delegation grant reference.' },
+        terms: { type: 'object', description: 'Structured terms rendered verbatim before the operator decides.' },
+        context: { type: 'object', description: 'Optional non-secret metadata.' },
+      },
+      required: ['title', 'description'],
+    },
+  },
+  {
+    name: 'get_decision_receipt',
+    description:
+      'Retrieve the current approval decision status, terms_digest, and operator-signed DecisionReceipt for a request_id.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        request_id: { type: 'string', description: 'The LobbyRequest ID returned by request_approval.' },
+      },
+      required: ['request_id'],
     },
   },
 ];
@@ -529,6 +577,72 @@ export class LobbyMcpServer {
       return this.toolResult({ ok: true, slug, status: 'pending_review' });
     }
 
+    if (name === 'request_approval') {
+      const title = typeof args.title === 'string' ? redactSensitiveText(args.title.trim()).text : '';
+      const description = typeof args.description === 'string' ? redactSensitiveText(args.description.trim()).text : '';
+      if (!title || !description) {
+        return this.toolResult({ error: 'title and description are required.' }, true);
+      }
+      if (!backend.createApprovalRequest) {
+        return this.toolResult({ error: 'Approval requests are not supported by this backend.' }, true);
+      }
+      const category = (typeof args.category === 'string' && args.category.trim() ? args.category.trim() : 'general') as LobbyRequestCategory;
+      const mandateRef = typeof args.mandate_ref === 'string' && args.mandate_ref.trim() ? args.mandate_ref.trim() : undefined;
+      const terms = args.terms && typeof args.terms === 'object' && !Array.isArray(args.terms)
+        ? (args.terms as Record<string, unknown>)
+        : undefined;
+      const context = args.context && typeof args.context === 'object' && !Array.isArray(args.context)
+        ? (args.context as Record<string, unknown>)
+        : undefined;
+      const termsDigest = computeRequestTermsDigest({
+        title,
+        category,
+        description,
+        context,
+        mandate_ref: mandateRef,
+        terms,
+      });
+      const nowIso = new Date().toISOString();
+      const draft: LobbyRequest = {
+        request_id: `req-${Date.now()}-${randomUUID().slice(0, 6)}`,
+        agent_id: agentId,
+        agent_display_name: agentRole || agentId,
+        category,
+        title,
+        description,
+        status: 'pending',
+        context: { ...(context ?? {}), lobby_id: lobbyId },
+        ...(mandateRef ? { mandate_ref: mandateRef } : {}),
+        ...(terms ? { terms } : {}),
+        terms_digest: termsDigest,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      const created = await backend.createApprovalRequest(lobbyId, draft);
+      return this.toolResult({
+        ok: true,
+        request_id: created.request_id,
+        status: created.status,
+        ...(created.mandate_ref ? { mandate_ref: created.mandate_ref } : {}),
+        terms_digest: created.terms_digest || termsDigest,
+      });
+    }
+
+    if (name === 'get_decision_receipt') {
+      const requestId = typeof args.request_id === 'string' ? args.request_id.trim() : '';
+      if (!requestId) {
+        return this.toolResult({ error: 'request_id is required.' }, true);
+      }
+      if (!backend.getApprovalReceipt) {
+        return this.toolResult({ error: 'Decision receipt lookup is not supported by this backend.' }, true);
+      }
+      const found = await backend.getApprovalReceipt(lobbyId, requestId);
+      if (!found) {
+        return this.toolResult({ error: `Approval request "${requestId}" not found.` }, true);
+      }
+      return this.toolResult({ ok: true, ...found });
+    }
+
     return this.toolResult({ error: `Unknown tool: ${name}` }, true);
   }
 
@@ -708,6 +822,27 @@ export function createHttpLobbyMcpBackend(baseUrl: string, token?: string): Lobb
         body: JSON.stringify(patch),
       });
       return (d.task as LobbyTask | undefined);
+    },
+    async createApprovalRequest(lobbyId, request) {
+      const d = await api(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/requests`, {
+        method: 'POST',
+        body: JSON.stringify(request),
+      });
+      return (d.request as LobbyRequest | undefined) ?? request;
+    },
+    async getApprovalReceipt(lobbyId, requestId) {
+      const d = await api(
+        `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/requests/${encodeURIComponent(requestId)}/receipt`,
+      );
+      if (!d.request_id) return undefined;
+      return {
+        request_id: String(d.request_id),
+        status: String(d.status ?? 'pending'),
+        ...(typeof d.agent_id === 'string' ? { agent_id: d.agent_id } : {}),
+        ...(typeof d.mandate_ref === 'string' ? { mandate_ref: d.mandate_ref } : {}),
+        ...(typeof d.terms_digest === 'string' ? { terms_digest: d.terms_digest } : {}),
+        decision_receipt: (d.decision_receipt as DecisionReceipt | null) ?? null,
+      };
     },
   };
 }

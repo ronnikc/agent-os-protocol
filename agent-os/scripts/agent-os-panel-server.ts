@@ -113,6 +113,7 @@ import {
   buildTaskRunTrace,
   exportOpenTelemetryTraces,
   resolveDecisionHookFromEnv,
+  resolveOutboundWebhookFromEnv,
   resolveRequestDecisionWithHook,
   type AutomationEventType,
   type AutomationTrigger,
@@ -269,6 +270,7 @@ const localRequestDecisionHook: RequestDecisionHook | undefined = resolveDecisio
   process.env,
   DECISION_HOOK_URL_ARG ? { url: DECISION_HOOK_URL_ARG } : {},
 );
+const localOutboundWebhooks = resolveOutboundWebhookFromEnv(process.env);
 const PANEL_ID = `${hostname()}-${PORT}`; // Unique identifier for this panel instance
 const AGENTS_DIR = RUNTIME_PATHS.bundledAgentsDir;
 const CUSTOM_AGENTS_DIR = RUNTIME_PATHS.customAgentsDir;
@@ -801,6 +803,9 @@ async function recordLocalRequestDecision(params: {
     conn.send(JSON.stringify({ type: 'lobby-request-decided', request: updated }));
   }
   broadcastWs('lobby-request-decided', updated);
+  if (localOutboundWebhooks?.hasTargets()) {
+    void localOutboundWebhooks.dispatch('request.decided', { lobby_id: LOCAL_LOBBY_ID, request: updated }).catch(() => {});
+  }
   unifiedReceiptStore.record({
     id: `lobby:${updated.request_id}`,
     source: 'lobby',
