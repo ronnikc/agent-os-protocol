@@ -24,7 +24,8 @@ let studioFilter = 'all'; // 'all' | 'active' | 'draft' | 'bundled' | 'retired'
 let studioSearch = '';
 let studioAgentFilter = '';
 let selectedSlug = '';
-let rightMode = 'view'; // 'view' | 'create' | 'import' | 'simulate'
+let rightMode = 'view'; // 'view' | 'create' | 'import' | 'simulate' | 'packs'
+let studioPacks = [];
 let refinePreview = null;
 let diffPreview = null;
 let importPreview = null;
@@ -98,6 +99,7 @@ function renderListPane() {
     <div class="skill-studio-sidebar">
       <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
         <button type="button" class="btn btn-primary btn-sm" data-studio-action="new-skill">+ New</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-studio-action="open-packs">1-Click Packs</button>
         <button type="button" class="btn btn-secondary btn-sm" data-studio-action="open-import">Import</button>
         <button type="button" class="btn btn-secondary btn-sm" data-studio-action="open-simulate">Test Recall</button>
       </div>
@@ -156,7 +158,7 @@ function renderAssignmentPickers(selectedAgents = [], selectedRooms = []) {
         <input class="form-input" id="skill-edit-agents" value="${escapeHtml(selectedAgents.join(', '))}" placeholder="backend, code-review" />
         <div class="skill-chip-pickers">
           ${roles.slice(0, 12).map(r => `
-            <button type="button" class="room-chip ${agentSet.has(r.slug) ? 'active' : ''}" data-toggle-agent="${escapeHtml(r.slug)}">${escapeHtml(r.slug)}</button>
+            <button type="button" class="room-chip ${agentSet.has(r.slug) ? 'active' : ''}" data-toggle-agent="${escapeHtml(r.slug)}" title="${escapeHtml(r.slug)}">${escapeHtml(r.name || r.slug)}</button>
           `).join('')}
         </div>
       </div>
@@ -173,29 +175,94 @@ function renderAssignmentPickers(selectedAgents = [], selectedRooms = []) {
   `;
 }
 
+function renderPacksPane() {
+  const packs = studioPacks.length ? studioPacks : [
+    {
+      id: 'research-and-writing',
+      name: 'Research & Writing Pack',
+      audience: 'non-developer',
+      description: 'Deep document research, structured briefs, and plain-language summaries.',
+      recommendedAgents: ['boss-agent', 'research', 'planning'],
+      skillSlugs: ['documentation-sync', 'architecture-decision-records', 'brainstorming'],
+    },
+    {
+      id: 'local-ai-coding',
+      name: 'Local AI Coding Pack',
+      audience: 'developer',
+      description: 'Clean edits, TDD verification, systematic debugging, and PR readiness.',
+      recommendedAgents: ['backend', 'frontend', 'code-review', 'debugging'],
+      skillSlugs: ['systematic-debugging', 'test-driven-development', 'verification-before-completion'],
+    },
+    {
+      id: 'qa-and-product',
+      name: 'Product & QA Pack',
+      audience: 'non-developer',
+      description: 'UX polish, accessibility checks, acceptance testing, and structured issue triage.',
+      recommendedAgents: ['product-qa', 'frontend', 'testing'],
+      skillSlugs: ['webapp-testing', 'accessibility-wcag', 'code-review-excellence'],
+    },
+    {
+      id: 'security-and-governance',
+      name: 'Security & Governance Pack',
+      audience: 'security',
+      description: 'Signed approval receipts, secret hygiene, and tamper-evident audit bundles.',
+      recommendedAgents: ['security', 'boss-agent'],
+      skillSlugs: ['verifiable-decision-receipts', 'governance-audit-bundles', 'security-hardening'],
+    },
+  ];
+  return `
+    <div class="skill-studio-main">
+      <h3 style="margin:0 0 6px 0;">1-Click Skill Packs</h3>
+      <p style="font-size:12px;color:var(--text-muted);margin:0 0 12px 0;">Quickly equip your agents with ready-made skill bundles — no Markdown or YAML required.</p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        ${packs.map(p => `
+          <div class="skill-subcard" style="display:flex;flex-direction:column;justify-content:space-between;gap:8px;">
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <strong style="font-size:13px;">${escapeHtml(p.name)}</strong>
+                <span class="badge badge-info">${escapeHtml(p.audience)}</span>
+              </div>
+              <p style="font-size:11px;color:var(--text-muted);margin:6px 0;">${escapeHtml(p.description)}</p>
+              <div style="font-size:11px;"><strong>Skills:</strong> ${p.skillSlugs.map(s => `<code>${escapeHtml(s)}</code>`).join(', ')}</div>
+              <div style="font-size:11px;margin-top:3px;"><strong>Agents:</strong> ${escapeHtml(p.recommendedAgents.join(', '))}</div>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" data-studio-action="install-pack" data-pack-id="${escapeHtml(p.id)}">Equip Pack (${p.skillSlugs.length} Skills)</button>
+          </div>
+        `).join('')}
+      </div>
+      <div id="skill-studio-status" role="status" style="font-size:12px;min-height:18px;margin-top:10px;"></div>
+    </div>
+  `;
+}
+
 function renderCreatePane() {
   return `
     <div class="skill-studio-main">
-      <h3 style="margin:0 0 10px 0;">Create Reusable Skill</h3>
+      <h3 style="margin:0 0 10px 0;">Quick Add Skill</h3>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-        <label class="form-label">Skill Slug<input class="form-input" id="skill-new-slug" placeholder="e.g. postgres-migrations" pattern="[a-z][a-z0-9\\-]{1,63}" /></label>
-        <label class="form-label">Title<input class="form-input" id="skill-new-title" placeholder="Postgres Migrations" maxlength="120" /></label>
+        <label class="form-label">Skill Name (plain English)<input class="form-input" id="skill-new-title" placeholder="e.g. Weekly Status Summary" maxlength="120" /></label>
+        <label class="form-label">Skill ID Slug (auto-filled)<input class="form-input" id="skill-new-slug" placeholder="weekly-status-summary" pattern="[a-z][a-z0-9\\-]{1,63}" /></label>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-        <label class="form-label">Keywords (comma-separated)<input class="form-input" id="skill-new-keywords" placeholder="postgres, sql, migrations" /></label>
-        <label class="form-label">When to use<input class="form-input" id="skill-new-when" placeholder="Before modifying SQL migration files" /></label>
+        <label class="form-label">When should agents use this?<input class="form-input" id="skill-new-when" placeholder="When drafting weekly updates or executive briefs" /></label>
+        <label class="form-label">Keywords (optional, comma-separated)<input class="form-input" id="skill-new-keywords" placeholder="status, weekly, summary" /></label>
       </div>
-      ${renderAssignmentPickers(studioAgentFilter ? [studioAgentFilter] : [], [])}
-      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin:4px 0 8px;">
-        <input type="checkbox" id="skill-new-pinned" /> Pin skill (always prioritize during recall for bound agents/rooms)
-      </label>
-      <label class="form-label">Instructions (Markdown — include ## Workflow and ## Quality Gate)
-        <textarea class="form-input" id="skill-new-body" rows="9" placeholder="## Workflow&#10;1. ...&#10;&#10;## Quality Gate&#10;- ..."></textarea>
+      ${renderAssignmentPickers(studioAgentFilter ? [studioAgentFilter] : ['*'], [])}
+      <div style="display:flex;gap:16px;flex-wrap:wrap;margin:4px 0 8px;">
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;">
+          <input type="checkbox" id="skill-new-activate-now" ${!window.AGENT_OS_HOSTED ? 'checked' : ''} /> Activate immediately (ready to use now)
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;">
+          <input type="checkbox" id="skill-new-pinned" /> Pin skill (always prioritize during recall)
+        </label>
+      </div>
+      <label class="form-label">Step-by-step instructions (plain English or Markdown)
+        <textarea class="form-input" id="skill-new-body" rows="8" placeholder="## Workflow&#10;1. Summarize wins, blockers, and next steps.&#10;&#10;## Quality Gate&#10;- Keep it under 1 page and cite sources."></textarea>
       </label>
       <div id="skill-studio-status" role="status" style="font-size:12px;min-height:18px;margin:6px 0;"></div>
       <div style="display:flex;gap:8px;justify-content:flex-end;">
         <button type="button" class="btn btn-secondary" data-studio-action="cancel-mode">Cancel</button>
-        <button type="button" class="btn btn-primary" data-studio-action="submit-create">Save Draft</button>
+        <button type="button" class="btn btn-primary" data-studio-action="submit-create">Save &amp; Deploy Skill</button>
       </div>
     </div>
   `;
@@ -432,9 +499,11 @@ function renderStudio() {
   const current = studioSkills.find(s => s.slug === selectedSlug) || null;
   const rightHtml = rightMode === 'create'
     ? renderCreatePane()
-    : (rightMode === 'import'
-      ? renderImportPane()
-      : (rightMode === 'simulate' ? renderSimulatePane() : renderDetailPane(current)));
+    : (rightMode === 'packs'
+      ? renderPacksPane()
+      : (rightMode === 'import'
+        ? renderImportPane()
+        : (rightMode === 'simulate' ? renderSimulatePane() : renderDetailPane(current))));
 
   showModal(`
     <div class="skill-studio-header">
@@ -451,6 +520,19 @@ function renderStudio() {
   `, { wide: true, keyboardDialog: true });
 
   wireStudioEvents();
+  if (rightMode === 'create') {
+    const titleEl = document.getElementById('skill-new-title');
+    const slugEl = document.getElementById('skill-new-slug');
+    let slugTouched = false;
+    slugEl?.addEventListener('input', () => { slugTouched = true; });
+    titleEl?.addEventListener('input', () => {
+      if (!slugTouched && slugEl) {
+        let s = (titleEl.value || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+        if (s && !/^[a-z]/.test(s)) s = `skill-${s}`;
+        slugEl.value = s;
+      }
+    });
+  }
 }
 
 function setStatus(text, isError = false) {
@@ -568,11 +650,18 @@ function wireStudioEvents() {
     }
 
     if (action === 'submit-create') {
-      setStatus('Saving skill draft…');
+      setStatus('Saving skill…');
+      const titleVal = document.getElementById('skill-new-title')?.value?.trim() || '';
+      let slugVal = document.getElementById('skill-new-slug')?.value?.trim() || '';
+      if (!slugVal && titleVal) {
+        slugVal = titleVal.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+        if (slugVal && !/^[a-z]/.test(slugVal)) slugVal = `skill-${slugVal}`;
+      }
+      const activateNow = Boolean(document.getElementById('skill-new-activate-now')?.checked);
       const res = await postJson(ep, {
         action: 'create',
-        slug: document.getElementById('skill-new-slug')?.value?.trim(),
-        title: document.getElementById('skill-new-title')?.value?.trim(),
+        slug: slugVal,
+        title: titleVal,
         keywords: parseCommaList('skill-new-keywords'),
         whenToUse: document.getElementById('skill-new-when')?.value?.trim(),
         agents: parseCommaList('skill-edit-agents'),
@@ -581,7 +670,59 @@ function wireStudioEvents() {
         body: document.getElementById('skill-new-body')?.value || '',
       });
       if (res?.error) { setStatus(res.error, true); return; }
+      if (activateNow && res.skill?.slug) {
+        await postJson(ep, { action: 'activate', id: res.skill.id, slug: res.skill.slug }).catch(() => {});
+      }
       await reloadSkills(res.skill?.slug);
+      return;
+    }
+
+    if (action === 'open-packs') {
+      rightMode = 'packs';
+      if (!window.AGENT_OS_HOSTED && !studioPacks.length) {
+        const res = await fetchJson('/api/setup/skill-packs').catch(() => null);
+        if (Array.isArray(res?.packs)) studioPacks = res.packs;
+      }
+      renderStudio();
+      return;
+    }
+
+    if (action === 'install-pack') {
+      const packId = actionBtn.dataset.packId;
+      const pack = studioPacks.find(p => p.id === packId);
+      if (!pack) return;
+      setStatus(`Equipping ${pack.name}…`);
+      let equipped = 0;
+      for (const slug of pack.skillSlugs) {
+        const existing = studioSkills.find(s => s.slug === slug);
+        if (existing && existing.origin === 'bundled' && !window.AGENT_OS_HOSTED) {
+          const forked = await postJson(ep, { action: 'fork', bundledSlug: slug }).catch(() => null);
+          const target = forked?.skill;
+          if (target) {
+            const mergedAgents = Array.from(new Set([...(target.agents || []), ...pack.recommendedAgents]));
+            await postJson(ep, {
+              action: 'edit', id: target.id, slug: target.slug, title: target.title,
+              keywords: target.keywords || [], whenToUse: target.whenToUse || '',
+              agents: mergedAgents, rooms: target.rooms || [], pinned: true, body: target.body || '',
+            }).catch(() => {});
+            await postJson(ep, { action: 'activate', id: target.id, slug: target.slug }).catch(() => {});
+            equipped++;
+          }
+        } else if (existing && !existing.readOnly) {
+          const mergedAgents = Array.from(new Set([...(existing.agents || []), ...pack.recommendedAgents]));
+          await postJson(ep, {
+            action: 'edit', id: existing.id, slug: existing.slug, title: existing.title,
+            keywords: existing.keywords || [], whenToUse: existing.whenToUse || '',
+            agents: mergedAgents, rooms: existing.rooms || [], pinned: true, body: existing.body || '',
+          }).catch(() => {});
+          if (existing.status !== 'active') {
+            await postJson(ep, { action: 'activate', id: existing.id, slug: existing.slug }).catch(() => {});
+          }
+          equipped++;
+        }
+      }
+      await reloadSkills();
+      setStatus(`✓ Equipped ${pack.name} (${equipped} skill(s) activated for ${pack.recommendedAgents.join(', ')}).`);
       return;
     }
 

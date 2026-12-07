@@ -7,7 +7,8 @@
  *
  * Commands:
  *   agent-os init [dir]       Bootstrap `.env`, gitignored training dirs, and worktree ignore entry
- *   agent-os doctor [--json]        Check Node, Git, SQLite, CLI runtimes & BYOK keys
+ *   agent-os setup [options]  Guided local LLM / API / shell & optional remote lobby setup wizard
+ *   agent-os doctor [--json]  Cross-platform prerequisite check + OS install recipes + local LLM discovery
  *   agent-os doctor --x402 <url>    Preflight a paid x402/x401 endpoint before spending
  *   agent-os panel [...args]        Start Agent OS Panel + local lobby
  *   agent-os lobby [...args]        Start standalone Lobby Server
@@ -125,11 +126,14 @@ switch (cmd) {
   case 'init':
     runInit(rest[0]);
     break;
+  case 'setup':
+    delegateTsx('agent-os/scripts/setup-cli.ts', ['setup', ...rest]);
+    break;
   case 'doctor':
     if (rest.includes('--x402')) {
       delegateTsx('agent-os/scripts/x402-doctor-cli.ts', rest);
     } else {
-      runDoctor(rest.includes('--json'));
+      delegateTsx('agent-os/scripts/setup-cli.ts', ['doctor', ...rest]);
     }
     break;
   case 'panel':
@@ -163,6 +167,6 @@ switch (cmd) {
     delegateTsx('agent-os/scripts/audit-cli.ts', rest);
     break;
   default:
-    console.log('Usage: agent-os <init|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|demo-phase4|verify-receipt|audit> [options]');
+    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|demo-phase4|verify-receipt|audit> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }

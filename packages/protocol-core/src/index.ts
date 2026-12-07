@@ -25,3 +25,4 @@ export * from './gantt-dag.js';
 export * from './approvals-inbox.js';
 export * from './decision-receipts.js';
 export * from './audit-bundle.js';
+export * from './machine-setup.js';

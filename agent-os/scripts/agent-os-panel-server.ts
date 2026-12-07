@@ -31,6 +31,7 @@ import { handleWalletHandoffRoutes } from './panel-routes/wallet-handoff-routes.
 import { handleAppsRoutes } from './panel-routes/apps-routes.js';
 import { handleOpsRoutes } from './panel-routes/ops-routes.js';
 import { handleFilesRoutes } from './panel-routes/files-routes.js';
+import { handleSetupRoutes } from './panel-routes/setup-routes.js';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
 import {
@@ -2938,6 +2939,17 @@ const server = createServer(async (req, res) => {
       getActiveWorkspaceDir: () => activeWorkspaceDir,
       getTelemetryStore: () => getLearningStores().telemetry,
       getLivingMemoryStore,
+    })
+  ) {
+    return;
+  }
+
+  // Cross-Platform Fresh-Machine Setup Doctor, Provider Tool-Calling Probe & Remote Lobby Bridge (Sprint 11.3.0)
+  if (
+    await handleSetupRoutes(wave2RouteCtx, {
+      getLobbyUrl: () => DEFAULT_LOBBY_URL,
+      getDefaultRuntime: () => process.env.AGENT_OS_RUNTIME || 'api',
+      getDefaultHarnessProfile: () => process.env.AGENT_OS_HARNESS_PROFILE || 'auto',
     })
   ) {
     return;
