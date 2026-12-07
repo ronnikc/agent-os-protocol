@@ -66,3 +66,12 @@ export {
   verifyDecisionReceiptConcordium,
   type VerifyConcordiumDecisionReceiptOptions,
 } from './decision-receipt-verifier.js';
+export {
+  computeCommerceQuoteTermsDigest,
+  createReceiptGatedAuthorization,
+  type CommerceMandateCheck,
+  type CommerceQuoteTermsOptions,
+  type ReceiptGatedAuthorizationOptions,
+  type ReceiptGatedCommerceAuthorization,
+  type VerifiedCommerceReceipt,
+} from './receipt-gated-commerce.js';
