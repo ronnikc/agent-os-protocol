@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Local Mode API Runtime Adapter (`id: 'api'`).
+ *
+ * Enables Agent OS Local Mode & Desktop App to run full agent teams directly against
+ * a local LLM (Unsloth Desktop `:8888`, Ollama `:11434`, LM Studio `:1234`) or a BYOK
+ * cloud API (Anthropic, OpenAI, Gemini) with ZERO external vendor CLI required.
+ */
+
+import type {
+  AgentProcessHandle,
+  AgentRuntimeAdapter,
+  ProviderConfig,
+  RuntimeDetectionResult,
+  RuntimeEvent,
+  RuntimeMessage,
+  StartAgentConfig,
+} from '@agent-os/protocol-core';
+import {
+  discoverLocalModels,
+  loadProviderConfigsFromEnv,
+} from '@agent-os/providers';
+import { ApiRuntimeAdapter, type ApiRuntimeConfig } from './api-runtime.js';
+
+export interface LocalApiRuntimeOptions {
+  env?: NodeJS.ProcessEnv;
+  fetchFn?: typeof fetch;
+  /** Optional factory to inject workspace/MCP/harness options per started session (wired in Sprint 11.1+). */
+  sessionConfigFactory?: (
+    startConfig: StartAgentConfig,
+    resolved: ResolvedLocalApiProvider,
+  ) => Partial<ApiRuntimeConfig>;
+  /** Allow probing localhost daemons (Unsloth/Ollama/LM Studio) during detect() when no env var is set. */
+  probeLocalDaemons?: boolean;
+}
+
+export interface ResolvedLocalApiProvider {
+  provider: ProviderConfig;
+  apiKey: string;
+  source: 'env' | 'discovered';
+}
+
+const LOCAL_PROVIDER_PRIORITY = [
+  'unsloth-local',
+  'anthropic-compatible',
+  'openai-compatible',
+  'gemini-compatible',
+  'ollama-local',
+  'lmstudio-local',
+] as const;
+
+/**
+ * Resolves the active local/cloud API provider from environment variables (without
+ * persisting or logging any secret value). Returns `undefined` when no provider is
+ * explicitly configured via env.
+ */
+export function resolveLocalApiProviderFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): ResolvedLocalApiProvider | undefined {
+  const configs = loadProviderConfigsFromEnv(env);
+  const explicitProvider = env.AGENT_OS_PROVIDER?.trim();
+
+  const tryBuild = (id: string): ResolvedLocalApiProvider | undefined => {
+    const cfg = configs[id];
+    if (!cfg) return undefined;
+    if (id === 'unsloth-local') {
+      const hasExplicitUnsloth =
+        explicitProvider === 'unsloth-local' ||
+        Boolean(env.UNSLOTH_BASE_URL || env.UNSLOTH_AUTH_TOKEN || env.UNSLOTH_MODEL);
+      if (!hasExplicitUnsloth) return undefined;
+      const key = env.UNSLOTH_AUTH_TOKEN || env.ANTHROPIC_AUTH_TOKEN || '';
+      return { provider: cfg, apiKey: key, source: 'env' };
+    }
+    if (id === 'ollama-local') {
+      if (explicitProvider !== 'ollama-local' && !env.OLLAMA_BASE_URL && !env.OLLAMA_MODEL) return undefined;
+      return { provider: cfg, apiKey: '', source: 'env' };
+    }
+    if (id === 'lmstudio-local') {
+      if (explicitProvider !== 'lmstudio-local' && !env.LMSTUDIO_BASE_URL && !env.LMSTUDIO_MODEL) return undefined;
+      return { provider: cfg, apiKey: '', source: 'env' };
+    }
+    if (id === 'anthropic-compatible') {
+      const key = env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || '';
+      if (!key) return undefined;
+      return {
+        provider: {
+          ...cfg,
+          authScheme: !env.ANTHROPIC_API_KEY && env.ANTHROPIC_AUTH_TOKEN ? 'bearer' : cfg.authScheme,
+        },
+        apiKey: key,
+        source: 'env',
+      };
+    }
+    if (id === 'openai-compatible') {
+      const key = env.OPENAI_API_KEY || '';
+      if (!key) return undefined;
+      return { provider: cfg, apiKey: key, source: 'env' };
+    }
+    if (id === 'gemini-compatible') {
+      const key = env.GEMINI_API_KEY || '';
+      if (!key) return undefined;
+      return { provider: cfg, apiKey: key, source: 'env' };
+    }
+    return undefined;
+  };
+
+  if (explicitProvider) {
+    const picked = tryBuild(explicitProvider);
+    if (picked) return picked;
+  }
+
+  for (const id of LOCAL_PROVIDER_PRIORITY) {
+    const picked = tryBuild(id);
+    if (picked) return picked;
+  }
+
+  return undefined;
+}
+
+export class LocalApiRuntimeAdapter implements AgentRuntimeAdapter {
+  readonly id = 'api' as const;
+  readonly label = 'Local / Cloud API Runtime';
+  readonly supportsInteractiveMode = true;
+  readonly supportsHeadlessMode = true;
+  readonly supportsJsonOutput = true;
+  readonly supportsSessionResume = true;
+  readonly supportsMcp = true;
+
+  private readonly sessions = new Map<string, { inner: ApiRuntimeAdapter; innerHandle: AgentProcessHandle }>();
+
+  constructor(private readonly opts: LocalApiRuntimeOptions = {}) {}
+
+  private getEnv(): NodeJS.ProcessEnv {
+    return this.opts.env ?? process.env;
+  }
+
+  async resolveActiveProvider(modelOverride?: string): Promise<ResolvedLocalApiProvider | undefined> {
+    const env = this.getEnv();
+    const fromEnv = resolveLocalApiProviderFromEnv(env);
+    if (fromEnv) {
+      return modelOverride
+        ? { ...fromEnv, provider: { ...fromEnv.provider, model: modelOverride } }
+        : fromEnv;
+    }
+
+    if (this.opts.probeLocalDaemons === false) return undefined;
+    const discovered = await discoverLocalModels({
+      fetchFn: this.opts.fetchFn,
+      timeoutMs: 800,
+    }).catch(() => null);
+    if (!discovered) return undefined;
+
+    if (discovered.unsloth.reachable) {
+      return {
+        provider: {
+          id: 'unsloth-local',
+          baseUrl: discovered.unsloth.baseUrl,
+          model: modelOverride || discovered.unsloth.models[0] || 'unsloth/local-model',
+          authScheme: 'bearer',
+          allowKeylessLocal: true,
+        },
+        apiKey: env.UNSLOTH_AUTH_TOKEN || env.ANTHROPIC_AUTH_TOKEN || '',
+        source: 'discovered',
+      };
+    }
+    if (discovered.ollama.reachable && discovered.ollama.models.length > 0) {
+      return {
+        provider: {
+          id: 'ollama-local',
+          baseUrl: discovered.ollama.baseUrl,
+          model: modelOverride || discovered.ollama.models[0],
+          allowKeylessLocal: true,
+        },
+        apiKey: '',
+        source: 'discovered',
+      };
+    }
+    if (discovered.lmstudio.reachable && discovered.lmstudio.models.length > 0) {
+      return {
+        provider: {
+          id: 'lmstudio-local',
+          baseUrl: discovered.lmstudio.baseUrl,
+          model: modelOverride || discovered.lmstudio.models[0],
+          allowKeylessLocal: true,
+        },
+        apiKey: '',
+        source: 'discovered',
+      };
+    }
+    return undefined;
+  }
+
+  async detect(): Promise<RuntimeDetectionResult> {
+    const resolved = await this.resolveActiveProvider();
+    if (!resolved) {
+      return {
+        installed: false,
+        message:
+          'No local LLM (Unsloth :8888, Ollama :11434, LM Studio :1234) or cloud API key configured. Run `agent-os setup` or set UNSLOTH_BASE_URL / ANTHROPIC_API_KEY / OPENAI_API_KEY.',
+      };
+    }
+    return {
+      installed: true,
+      version: `${resolved.provider.id} · ${resolved.provider.model} (${resolved.source})`,
+    };
+  }
+
+  async startAgent(config: StartAgentConfig): Promise<AgentProcessHandle> {
+    const resolved = await this.resolveActiveProvider(config.model);
+    if (!resolved) {
+      throw new Error(
+        'Local API runtime cannot start: no local LLM server detected and no API provider env var configured.',
+      );
+    }
+    const extraCfg = this.opts.sessionConfigFactory?.(config, resolved) ?? {};
+    const inner = new ApiRuntimeAdapter({
+      provider: resolved.provider,
+      apiKey: resolved.apiKey,
+      fetchFn: this.opts.fetchFn,
+      ...extraCfg,
+    });
+    const innerHandle = await inner.startAgent(config);
+    this.sessions.set(innerHandle.id, { inner, innerHandle });
+    return innerHandle;
+  }
+
+  async stopAgent(handle: AgentProcessHandle): Promise<void> {
+    const entry = this.sessions.get(handle.id);
+    if (!entry) return;
+    this.sessions.delete(handle.id);
+    await entry.inner.stopAgent(entry.innerHandle);
+  }
+
+  async sendInput(handle: AgentProcessHandle, message: RuntimeMessage): Promise<void> {
+    const entry = this.sessions.get(handle.id);
+    if (!entry) throw new Error(`unknown local API session: ${handle.id}`);
+    await entry.inner.sendInput(entry.innerHandle, message);
+  }
+
+  async *readOutput(handle: AgentProcessHandle): AsyncIterable<RuntimeEvent> {
+    const entry = this.sessions.get(handle.id);
+    if (!entry) {
+      yield { type: 'error', content: `unknown local API session: ${handle.id}` };
+      return;
+    }
+    yield* entry.inner.readOutput(entry.innerHandle);
+  }
+}
+
+export function createLocalApiRuntimeAdapter(opts?: LocalApiRuntimeOptions): LocalApiRuntimeAdapter {
+  return new LocalApiRuntimeAdapter(opts);
+}
+
+export const localApiRuntimeAdapter = new LocalApiRuntimeAdapter();

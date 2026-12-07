@@ -15,6 +15,9 @@ interface ProviderEnvConvention {
   baseUrlEnv: string;
   modelEnv: string;
   defaultModel: string;
+  defaultBaseUrl?: string;
+  authScheme?: 'x-api-key' | 'bearer' | 'none';
+  allowKeylessLocal?: boolean;
 }
 
 const CONVENTIONS: Record<string, ProviderEnvConvention> = {
@@ -36,6 +39,15 @@ const CONVENTIONS: Record<string, ProviderEnvConvention> = {
     modelEnv: 'GEMINI_MODEL',
     defaultModel: 'gemini-2.5-flash',
   },
+  'unsloth-local': {
+    apiKeyEnv: 'UNSLOTH_AUTH_TOKEN',
+    baseUrlEnv: 'UNSLOTH_BASE_URL',
+    modelEnv: 'UNSLOTH_MODEL',
+    defaultModel: 'unsloth/local-model',
+    defaultBaseUrl: 'http://127.0.0.1:8888',
+    authScheme: 'bearer',
+    allowKeylessLocal: true,
+  },
   'ollama-local': {
     apiKeyEnv: '',
     baseUrlEnv: 'OLLAMA_BASE_URL',
@@ -54,11 +66,22 @@ const CONVENTIONS: Record<string, ProviderEnvConvention> = {
 export function loadProviderConfigsFromEnv(env: NodeJS.ProcessEnv = process.env): Record<string, ProviderConfig> {
   const out: Record<string, ProviderConfig> = {};
   for (const [id, c] of Object.entries(CONVENTIONS)) {
+    const baseUrl = env[c.baseUrlEnv] || c.defaultBaseUrl;
+    const isAnthropicBearer =
+      id === 'anthropic-compatible' && !env[c.apiKeyEnv] && Boolean(env.ANTHROPIC_AUTH_TOKEN);
+    const effectiveApiKeyEnv = isAnthropicBearer
+      ? 'ANTHROPIC_AUTH_TOKEN'
+      : id === 'unsloth-local' && !env.UNSLOTH_AUTH_TOKEN && env.ANTHROPIC_AUTH_TOKEN
+        ? 'ANTHROPIC_AUTH_TOKEN'
+        : c.apiKeyEnv;
+    const effectiveAuthScheme = isAnthropicBearer ? 'bearer' : c.authScheme;
     out[id] = {
       id,
-      ...(c.apiKeyEnv ? { apiKeyEnv: c.apiKeyEnv } : {}),
-      model: env[c.modelEnv] || c.defaultModel,
-      ...(env[c.baseUrlEnv] ? { baseUrl: env[c.baseUrlEnv] } : {}),
+      ...(effectiveApiKeyEnv ? { apiKeyEnv: effectiveApiKeyEnv } : {}),
+      model: env[c.modelEnv] || (id === 'unsloth-local' && env.ANTHROPIC_MODEL ? env.ANTHROPIC_MODEL : c.defaultModel),
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(effectiveAuthScheme ? { authScheme: effectiveAuthScheme } : {}),
+      ...(c.allowKeylessLocal ? { allowKeylessLocal: c.allowKeylessLocal } : {}),
     };
   }
   return out;

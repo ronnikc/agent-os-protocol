@@ -20,7 +20,15 @@ import type {
   AgentRuntimeAdapter, AgentProcessHandle, StartAgentConfig, RuntimeDetectionResult, RuntimeMessage, RuntimeEvent,
 } from '@agent-os/protocol-core';
 import type { ProviderConfig, ModelProviderAdapter, CompletionMessage, AgentCompletionRequest, AgentCompletionResult } from '@agent-os/protocol-core';
-import { AnthropicCompatibleProvider, GeminiCompatibleProvider, OpenAICompatibleProvider } from '@agent-os/providers';
+import {
+  AnthropicCompatibleProvider,
+  DEFAULT_LMSTUDIO_BASE_URL,
+  DEFAULT_OLLAMA_BASE_URL,
+  DEFAULT_UNSLOTH_BASE_URL,
+  GeminiCompatibleProvider,
+  LocalOfflineProvider,
+  OpenAICompatibleProvider,
+} from '@agent-os/providers';
 import { randomUUID } from 'node:crypto';
 
 export interface LobbyToolsProvider {
@@ -85,11 +93,44 @@ interface Session {
 
 /** Build the concrete provider for a config, with the key injected (never read from env). */
 function providerFor(provider: ProviderConfig, apiKey: string, cfg: Pick<ApiRuntimeConfig, 'fetchFn' | 'maxTokens'>): ModelProviderAdapter {
-  const opts = { fetchFn: cfg.fetchFn, apiKey };
+  const opts = { fetchFn: cfg.fetchFn, ...(apiKey ? { apiKey } : {}) };
   if (provider.id === 'openai-compatible') return new OpenAICompatibleProvider(opts);
   if (provider.id === 'gemini-compatible') return new GeminiCompatibleProvider({ ...opts, maxTokens: cfg.maxTokens });
+  if (provider.id === 'ollama-local') {
+    return new LocalOfflineProvider({
+      id: 'ollama-local',
+      label: 'Ollama (Local Offline)',
+      defaultBaseUrl: DEFAULT_OLLAMA_BASE_URL,
+      fetchFn: cfg.fetchFn,
+    });
+  }
+  if (provider.id === 'lmstudio-local') {
+    return new LocalOfflineProvider({
+      id: 'lmstudio-local',
+      label: 'LM Studio (Local Offline)',
+      defaultBaseUrl: DEFAULT_LMSTUDIO_BASE_URL,
+      fetchFn: cfg.fetchFn,
+    });
+  }
+  if (provider.id === 'unsloth-local') {
+    return new AnthropicCompatibleProvider({
+      ...opts,
+      id: 'unsloth-local',
+      label: 'Unsloth Desktop (Local Anthropic)',
+      defaultBaseUrl: DEFAULT_UNSLOTH_BASE_URL,
+      authScheme: provider.authScheme ?? 'bearer',
+      requireLocalLoopback: true,
+      allowKeylessLocal: true,
+      maxTokens: cfg.maxTokens,
+    });
+  }
   // Default to Anthropic-compatible (also the Claude API).
-  return new AnthropicCompatibleProvider({ ...opts, maxTokens: cfg.maxTokens });
+  return new AnthropicCompatibleProvider({
+    ...opts,
+    ...(provider.authScheme ? { authScheme: provider.authScheme } : {}),
+    ...(provider.allowKeylessLocal ? { allowKeylessLocal: provider.allowKeylessLocal } : {}),
+    maxTokens: cfg.maxTokens,
+  });
 }
 
 function isRetryableProviderError(err: unknown): boolean {
@@ -232,7 +273,7 @@ function buildToolsForProvider(cfg: ApiRuntimeConfig, providerId: string = cfg.p
     }
     return true;
   });
-  if (providerId === 'openai-compatible') {
+  if (providerId === 'openai-compatible' || providerId === 'ollama-local' || providerId === 'lmstudio-local') {
     return available.map(d => ({
       type: 'function',
       function: {
@@ -297,8 +338,15 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
   }
 
   async detect(): Promise<RuntimeDetectionResult> {
-    // "Installed" = the runtime can make a request: a key is injected and the config validates.
-    if (!this.cfg.apiKey) return { installed: false, message: 'no API key injected for the API runtime' };
+    const isLocalKeyless =
+      this.cfg.provider.id === 'ollama-local' ||
+      this.cfg.provider.id === 'lmstudio-local' ||
+      this.cfg.provider.id === 'unsloth-local' ||
+      Boolean(this.cfg.provider.allowKeylessLocal) ||
+      this.cfg.provider.authScheme === 'none';
+    if (!this.cfg.apiKey && !isLocalKeyless) {
+      return { installed: false, message: 'no API key injected for the API runtime' };
+    }
     const v = await this.provider.validateConfig(this.cfg.provider);
     return v.ok
       ? { installed: true, version: `${this.provider.label} · ${this.cfg.provider.model}` }

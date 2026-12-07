@@ -103,7 +103,7 @@ async function main() {
       if (s.endsWith('/api/tags')) {
         return new Response(JSON.stringify({ models: [{ name: 'qwen2.5-coder:7b' }, { name: 'llama3.2:3b' }] }), { status: 200 });
       }
-      if (s.endsWith('/models')) {
+      if (s.includes(':1234/') && s.endsWith('/models')) {
         return new Response(JSON.stringify({ data: [{ id: 'mistral-7b-instruct' }] }), { status: 200 });
       }
       return new Response('not found', { status: 404 });
