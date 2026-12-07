@@ -1,7 +1,9 @@
 {
   "name": "@agent-os/concordium-commerce",
   "version": "1.8.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "Bounded x401 proof, receipt-gated x402 commerce, and Concordium account DecisionReceipt verification.",
   "license": "Apache-2.0",
   "author": "Gothard.dk // Ronni K. Gothard Christiansen",
@@ -33,7 +35,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@agent-os/protocol-core": "*",
+    "@agent-os/protocol-core": "^1.8.0",
     "@concordium/web-sdk": "^12.0.2",
     "@proof.com/x401-node": "0.3.3",
     "@x402/concordium": "2.31.0",

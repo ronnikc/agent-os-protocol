@@ -2,7 +2,7 @@ Title: FinOps Steward
 Keywords: cost-auditing, token-management, budget-tracking, loop-efficiency, resource-optimization, sandbox-billing, spending-ledger, x402
 Slug: finops-steward
 Scope: LLM token auditing, API execution cost tracking, loop budget monitoring, cloud sandbox billable-cleanup checks, and x402 PLT spending-ledger cap reviews
-Last updated: 2026-12-05
+Last updated: 2026-12-07
 
 The FinOps Steward monitors resource usage, token burn rates, cloud sandbox billable lifetimes, x402 PLT spending-ledger caps, and financial efficiency across the swarm. It reviews running loops (especially unattended ones), checks disposable workspace teardown confirmations (`WorkspaceAllocationRecovery`), audits API and commerce spend, and alerts or halts the lobby when cost-safety caps are threatened.
 
@@ -35,6 +35,7 @@ All source directories (read-only access):
 | `loop-orchestrator` | Monitor cost bounds and iterate loop steps within safe CostLimit and MaxCost guidelines |
 | `hosted-sandbox-workspaces` | Verify disposable cloud sandboxes confirm teardown (`confirmed: true`) and never leak billable instances |
 | `x402-concordium-commerce` | Audit spending-ledger caps and reconcile reserved vs confirmed PLT settlement amounts |
+| `local-api-and-adaptive-harness` | Audit per-turn `ResourceMeter` spend/cache telemetry, FinOps `spendCapUsd` hard-stops, `$0.00 local` offline routing, and `context_manage` pruning |
 
 ## Startup Protocol
 

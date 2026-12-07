@@ -330,7 +330,7 @@
       <div class="gallery-container glass-panel">
         <!-- Tabs bar -->
         <div class="gallery-tabs" role="tablist" aria-label="Visual Tour Tabs">
-          <button id="tour-tab-agents" class="gallery-tab-btn active" role="tab" aria-controls="tour-screenshot" aria-selected="true" tabindex="0" data-img="images/panel-agents.png" data-url="Agent OS Panel · Agents" data-desc="Launch a 1-click Starter Team on Claude, Codex, or Google Gemini (CLI or native API), filter between Starter &amp; Active and All 68 Roles, manage custom agents, or open Skill Studio (81 bundled skills) to import, refine, lint, assign across agents &amp; rooms, rollback revisions, and dry-run Test Recall.">Agents</button>
+          <button id="tour-tab-agents" class="gallery-tab-btn active" role="tab" aria-controls="tour-screenshot" aria-selected="true" tabindex="0" data-img="images/panel-agents.png" data-url="Agent OS Panel · Agents" data-desc="Launch a 1-click Starter Team (Research &amp; Assistant, Solo Dev, Full-Stack Squad) on Unsloth Desktop, Ollama, LM Studio, Cloud APIs, or Claude/Codex/Gemini CLIs with Adaptive Harness (Auto / Structured / Minimal Shell), run the interactive Setup Wizard, deploy custom agents from ready-made templates, or open Skill Studio (82 bundled skills + 1-Click Skill Packs) to import, refine, lint, assign across agents &amp; rooms, rollback revisions, and dry-run Test Recall.">Agents</button>
           <button id="tour-tab-lobby" class="gallery-tab-btn" role="tab" aria-controls="tour-screenshot" aria-selected="false" tabindex="-1" data-img="images/panel-lobby.png" data-url="Agent OS Panel · Lobby" data-desc="Auto-join in Local Mode or connect to a remote swarm. Inspect the live roster, create scoped Rooms with role/agent ACLs, and appoint the Boss Agent.">Lobby</button>
           <button id="tour-tab-apps" class="gallery-tab-btn" role="tab" aria-controls="tour-screenshot" aria-selected="false" tabindex="-1" data-img="images/panel-apps.png" data-url="Agent OS Panel · Apps" data-desc="Connect your own app accounts (GitHub, Slack, Discord, Telegram, Supabase, Cloud Workspaces), set hosted budgets, and review workspace runs, cleanup, and audit history.">Apps</button>
           <button id="tour-tab-messages" class="gallery-tab-btn" role="tab" aria-controls="tour-screenshot" aria-selected="false" tabindex="-1" data-img="images/panel-messages.png" data-url="Agent OS Panel · Messages" data-desc="Switch between scoped rooms (#general and custom rooms), filter by agent or type, target @mentions, and send messages protected by pre-delivery secret/PII redaction.">Messages</button>
@@ -365,7 +365,7 @@
 
         <!-- Caption -->
         <div class="gallery-caption">
-          <p id="gallery-desc-text">Launch a 1-click Starter Team on Claude, Codex, or Google Gemini (CLI or native API), filter between Starter &amp; Active and All 68 Roles, manage custom agents, or open Skill Studio (81 bundled skills) to import, refine, lint, assign across agents &amp; rooms, rollback revisions, and dry-run Test Recall.</p>
+          <p id="gallery-desc-text">Launch a 1-click Starter Team (Research &amp; Assistant, Solo Dev, Full-Stack Squad) on Unsloth Desktop, Ollama, LM Studio, Cloud APIs, or Claude/Codex/Gemini CLIs with Adaptive Harness (Auto / Structured / Minimal Shell), run the interactive Setup Wizard, deploy custom agents from ready-made templates, or open Skill Studio (82 bundled skills + 1-Click Skill Packs) to import, refine, lint, assign across agents &amp; rooms, rollback revisions, and dry-run Test Recall.</p>
           <a id="gallery-image-link" href="images/panel-agents.png" target="_blank" rel="noopener">Open full-size screenshot</a>
         </div>
       </div>
@@ -412,7 +412,7 @@
     <!-- Dedicated Agent Swarm Roster Section -->
     <section id="swarm-roster" aria-labelledby="swarm-roster-title" class="glass-panel" style="margin: 40px auto; padding: 40px; max-width: 1200px; border-radius: 16px;">
       <h2 id="swarm-roster-title" class="section-title">The 68-Role Agent Catalog</h2>
-      <p class="section-subtitle">Browse the bundled specialist roles available in the panel — or jump down to the <a href="#skills-catalog" style="color:var(--color-cyan);">81-Skill Bundled Catalog ↓</a>.</p>
+      <p class="section-subtitle">Browse the bundled specialist roles available in the panel — or jump down to the <a href="#skills-catalog" style="color:var(--color-cyan);">82-Skill Bundled Catalog ↓</a>.</p>
 
       <!-- Cohorts Filter Controls -->
       <div class="roster-filters">
@@ -1141,25 +1141,34 @@
 
     <!-- Dedicated Bundled Skills Catalog Section -->
     <section id="skills-catalog" aria-labelledby="skills-catalog-title" class="glass-panel" style="margin: 40px auto; padding: 40px; max-width: 1200px; border-radius: 16px;">
-      <h2 id="skills-catalog-title" class="section-title">The 81-Skill Bundled Catalog</h2>
-      <p class="section-subtitle">Browse every versioned v1.1.0 skill bundled in Skill Studio — covering verifiable operator decision receipts, tamper-evident governance audit bundles, receipt-gated Concordium x402 commerce, AesirX CMP, ePD 5(3) / IEEE 7012 consent negotiation, EUDI derived identity, hosted Apps Tab &amp; cloud sandboxes, MCP servers, and core engineering.</p>
+      <h2 id="skills-catalog-title" class="section-title">The 82-Skill Bundled Catalog</h2>
+      <p class="section-subtitle">Browse every versioned v1.1.0 skill bundled in Skill Studio — covering zero-CLI local LLM &amp; adaptive harness execution (Unsloth Desktop, Ollama, LM Studio), verifiable operator decision receipts, tamper-evident governance audit bundles, receipt-gated Concordium x402 commerce, AesirX CMP, ePD 5(3) / IEEE 7012 consent negotiation, EUDI derived identity, hosted Apps Tab &amp; cloud sandboxes, MCP servers, and core engineering.</p>
 
       <div class="skills-toolbar">
         <div class="roster-filters" style="margin-bottom: 0;">
-        <button class="skills-filter-btn active" data-category="all" aria-pressed="true">All Categories (81 Skills)</button>
-        <button class="skills-filter-btn" data-category="engineering" aria-pressed="false">Engineering &amp; Integrations (26)</button>
+        <button class="skills-filter-btn active" data-category="all" aria-pressed="true">All Categories (82 Skills)</button>
+        <button class="skills-filter-btn" data-category="engineering" aria-pressed="false">Engineering &amp; Integrations (27)</button>
         <button class="skills-filter-btn" data-category="domain" aria-pressed="false">Domain, Identity &amp; Privacy (14)</button>
         <button class="skills-filter-btn" data-category="quality" aria-pressed="false">Quality &amp; Security (16)</button>
         <button class="skills-filter-btn" data-category="process" aria-pressed="false">Process &amp; Swarm (16)</button>
         <button class="skills-filter-btn" data-category="delivery" aria-pressed="false">Delivery &amp; Growth (9)</button>
         </div>
         <div class="skills-search-wrap">
-          <input type="search" id="skills-catalog-search" class="skills-search-input" placeholder="Search 81 skills by name, slug, keyword, or agent..." aria-label="Search bundled skills" />
-          <span id="skills-visible-count" class="skills-count-meta" aria-live="polite">Showing 81 of 81 skills</span>
+          <input type="search" id="skills-catalog-search" class="skills-search-input" placeholder="Search 82 skills by name, slug, keyword, or agent..." aria-label="Search bundled skills" />
+          <span id="skills-visible-count" class="skills-count-meta" aria-live="polite">Showing 82 of 82 skills</span>
         </div>
       </div>
 
       <div class="skills-catalog-grid">
+        <div class="skill-card" data-category="engineering" data-search="Local API Runtime, Cross-Platform Tools &amp; Adaptive Harness local-api-and-adaptive-harness Configure and verify zero-CLI local API LLMs (Unsloth Desktop, Ollama, LM Studio), cross-platform workspace tools &amp; MCP bridge, adaptive harness (structured/minimal-shell/auto), ResourceMeter, context_manage, and fresh-machine onboarding unsloth-local local-api api-runtime adaptive-harness structured minimal-shell resource-meter context-manage local-tools run-shell mcp-bridge machine-setup onboarding remote-lobby-bridge runtime-adapter backend developer-experience-engineer finops-steward lobby-architect boss-agent">
+          <div class="skill-card-header">
+            <h4>Local API Runtime, Cross-Platform Tools &amp; Adaptive Harness</h4>
+            <span class="badge-skill engineering">Engineering</span>
+          </div>
+          <code class="skill-slug">local-api-and-adaptive-harness</code>
+          <p>Configure and verify zero-CLI local API LLMs (Unsloth Desktop, Ollama, LM Studio), cross-platform workspace tools &amp; MCP bridge, adaptive harness (structured/minimal-shell/auto), ResourceMeter, context_manage, and fresh-machine onboarding</p>
+          <div class="skills-tags"><span>runtime-adapter</span><span>backend</span><span>developer-experience-engineer</span><span>finops-steward</span><span>lobby-architect</span><span>boss-agent</span></div>
+        </div>
         <div class="skill-card" data-category="engineering" data-search="Agent Registry Minting agent-registry-minting Anchor an Agent Card on the CIS-8004 registry: build the register/setAgentURI payload, hash-match the hosted card, and diagnose on-chain rejections concordium agent-registry cis-8004 agent-card minting build-register metadata-hash did-ccd set-agent-uri mcp-service backend api infrastructure frontend">
           <div class="skill-card-header">
             <h4>Agent Registry Minting</h4>

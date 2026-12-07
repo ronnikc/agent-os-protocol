@@ -1,6 +1,7 @@
 {
   "name": "@agent-os/registry-identity",
   "version": "0.2.0",
+  "private": true,
   "type": "module",
   "main": "dist/identityResolver.js",
   "types": "dist/identityResolver.d.ts",

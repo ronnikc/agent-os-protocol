@@ -120,6 +120,11 @@ npm run verify-audit-bundle    # tamper-evident Governance Audit Bundles, audit 
 npm run verify-sdk-packages    # standalone compiled ESM + .d.ts SDK package verification in plain Node.js
 npm run verify-phase9-e2e      # full Phase 9 verifiable governance & external agent kit interop E2E gate
 npm run verify-phase10-e2e     # full Phase 10 cryptographic execution chain, audit bundles & SDK E2E gate
+npm run verify-local-api-providers # Phase 11.0 Unsloth Desktop Bearer auth, local offline tool_calls & api runtime
+npm run verify-local-agent-tools   # Phase 11.1 cross-platform local tools, scrubbed shell, sandbox & MCP bridge
+npm run verify-adaptive-harness    # Phase 11.2 structured/minimal-shell/auto profiles, ResourceMeter & context_manage
+npm run verify-onboarding-setup    # Phase 11.3 cross-platform doctor v2, live tool probe, bridge & non-dev UX
+npm run verify-phase11-e2e         # full Phase 11 local-API, adaptive harness & onboarding E2E gate
 npm run verify-all        # all verification suites in one chain
 npm run smoke             # fresh-clone boot smoke: install → verify-all → boot Panel/Lobby/Relay → probe
 
