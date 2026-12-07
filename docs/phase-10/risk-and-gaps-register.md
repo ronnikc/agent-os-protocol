@@ -1,0 +1,11 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# Phase 10 Risk & Gaps Register
+
+| ID | Risk | Severity | Mitigation | Verification |
+| :--- | :--- | :--- | :--- | :--- |
+| **`R10-01`** | **Wallet Handoff XSS / Script Injection:** Untrusted terms rendered into `/wallet-handoff` HTML executing arbitrary script in the signing origin. | Critical | Escape all dynamic values into JSON `<script type="application/json">` / DOM `textContent` only, enforce strict `Content-Security-Policy` + `X-Frame-Options: DENY` + single-use nonce expiry. | `npm run verify-decision-hooks` · `npm run verify-panel-live` |
+| **`R10-02`** | **Quote-to-Approval Bait-and-Switch in x402 Commerce:** Seller changes quote amount, payee, asset, or commercial terms (`refundable`) between human approval and x402 settlement. | Critical | `createReceiptGatedAuthorization()` recomputes canonical `terms_digest` from the live x402 `PaymentRequirements` + commercial terms and refuses to release the signer if `receipt.payload.terms_digest` differs; binds `decisionReceiptDigest` into on-chain memo hash. | `npm run verify-receipt-commerce` |
+| **`R10-03`** | **Unsigned Loop / Sandbox Execution Bypass:** Caller invokes checkpoint approval or sandbox apply without a verified receipt when strict governance mode is enabled. | High | `AGENT_OS_REQUIRE_SIGNED_APPROVALS=1` fails closed (`403`/`400`) on missing, mismatched `terms_digest`, or invalid-signature receipts across both Loop and Sandbox apply routes. | `npm run verify-signed-execution` |
+| **`R10-04`** | **Secret Contamination or Tampering in Audit Bundles:** Exported `.agent-os-audit.json` leaking API keys/private keys or allowing silent deletion/editing of past approval events. | Critical | Reuse fail-closed secret-key/value denylist during export and verification, hash-chain all events (`prevHash -> entryHash`), seal top-level `bundleSha256`, and cryptographically re-verify embedded receipts offline. | `npm run verify-audit-bundle` |
+| **`R10-05`** | **Broken Out-of-Repo SDK Packaging:** Workspace packages resolving only via monorepo TypeScript paths and failing when imported from compiled `dist/` by external kits. | High | Build via `tsc -b`, declare clean `exports`/`types`/`files`, and verify packed artifacts in an isolated temp directory outside the repo (`verify-sdk-packages`). | `npm run verify-sdk-packages` |
