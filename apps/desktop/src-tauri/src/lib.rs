@@ -7,7 +7,10 @@ pub mod keychain;
 pub mod sidecar;
 pub mod tray;
 
-use keychain::{delete_os_secret, get_os_secret_status, set_os_secret, KeychainStatus};
+use keychain::{
+    clear_wallet_unlock_key, delete_os_secret, get_os_secret_status, seal_wallet_unlock_key,
+    set_os_secret, unseal_wallet_unlock_key, KeychainStatus,
+};
 use sidecar::{parse_handoff_deep_link, spawn_sidecar, SidecarReadyInfo, SidecarState};
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -32,6 +35,21 @@ fn keychain_get_status(provider: String) -> Result<KeychainStatus, String> {
 #[tauri::command]
 fn keychain_delete_secret(provider: String) -> Result<bool, String> {
     delete_os_secret(&provider)
+}
+
+#[tauri::command]
+fn wallet_seal_unlock_key(wallet_id: String, key_hex: String) -> Result<KeychainStatus, String> {
+    seal_wallet_unlock_key(&wallet_id, &key_hex)
+}
+
+#[tauri::command]
+fn wallet_unseal_unlock_key(wallet_id: String) -> Result<Option<String>, String> {
+    unseal_wallet_unlock_key(&wallet_id)
+}
+
+#[tauri::command]
+fn wallet_clear_unlock_key(wallet_id: String) -> Result<bool, String> {
+    clear_wallet_unlock_key(&wallet_id)
 }
 
 #[tauri::command]
@@ -82,6 +100,9 @@ pub fn run() {
             keychain_set_secret,
             keychain_get_status,
             keychain_delete_secret,
+            wallet_seal_unlock_key,
+            wallet_unseal_unlock_key,
+            wallet_clear_unlock_key,
             open_wallet_handoff_in_browser
         ])
         .setup(|app| {

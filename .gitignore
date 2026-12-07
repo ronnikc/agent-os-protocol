@@ -13,6 +13,9 @@ out/
 .env
 .env.local
 .env.*.local
+*.vault.json
+*.ccd-wallet
+*.agent-os-recovery.json
 
 # ── Logs ──
 logs/
