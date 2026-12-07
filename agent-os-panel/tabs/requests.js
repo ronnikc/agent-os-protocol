@@ -6,7 +6,9 @@ import { state, fetchJson, postJson, registerTab, escapeHtml, formatDate, onWsMe
 
 let requests = [];
 let unifiedInbox = { items: [], totalPending: 0, countsBySource: {} };
+let receiptLedger = [];
 let activeSourceFilter = 'all';
+let activeLedgerFilter = 'all';
 let error = '';
 let statusBanner = '';
 let refreshVersion = 0;
@@ -176,19 +178,57 @@ function renderRequests() {
         </div>
       `).join('')}
     ` : ''}
+
+    ${state.mode !== 'swarm' ? `
+      <div data-receipt-ledger style="margin-top:20px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--bg-surface);">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <strong style="font-size:13px;">Verifiable Receipt Ledger (${receiptLedger.length})</strong>
+          <div style="display:flex;flex-wrap:wrap;gap:4px;">
+            ${['all', 'lobby', 'loop', 'skill', 'handoff', 'sandbox', 'finops'].map((src) => `
+              <button type="button" class="btn btn-sm ${activeLedgerFilter === src ? 'btn-primary' : 'btn-secondary'}" data-ledger-filter="${src}" style="font-size:10px;padding:2px 7px;">${escapeHtml(src)}</button>
+            `).join('')}
+          </div>
+        </div>
+        ${receiptLedger.filter((rec) => activeLedgerFilter === 'all' || rec.source === activeLedgerFilter).length
+          ? receiptLedger
+              .filter((rec) => activeLedgerFilter === 'all' || rec.source === activeLedgerFilter)
+              .slice(0, 25)
+              .map((rec) => `
+                <div style="padding:8px;border-top:1px solid var(--border);font-size:11px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <div>
+                      <span class="badge badge-info" style="font-size:9px;text-transform:uppercase;margin-right:6px;">${escapeHtml(rec.source)}</span>
+                      <strong>${escapeHtml(rec.sourceId)}</strong>
+                      <span class="badge ${rec.decision === 'approved' ? 'badge-success' : rec.decision === 'rejected' ? 'badge-danger' : 'badge-muted'}" style="margin-left:6px;">${escapeHtml(rec.decision)}</span>
+                      ${rec.decision_receipt?.signer ? `<span class="badge badge-muted" style="margin-left:6px;">${escapeHtml(rec.decision_receipt.signer.scheme)} · ${escapeHtml(rec.decision_receipt.signer.id)}</span>` : ''}
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-sm" data-download-receipt="${escapeHtml(rec.id)}" style="font-size:10px;padding:2px 7px;">Download JSON</button>
+                  </div>
+                  <div style="font-size:10px;color:var(--text-muted);margin-top:3px;font-family:var(--mono);">
+                    ${rec.mandate_ref ? `mandate:${escapeHtml(rec.mandate_ref)} · ` : ''}terms sha256:${escapeHtml(String(rec.terms_digest || '').slice(0, 12))}… · ${formatDate(rec.decided_at)}
+                  </div>
+                </div>
+              `).join('')
+          : '<div style="font-size:12px;color:var(--text-muted);padding:6px 0;">No decision receipts recorded yet for this filter.</div>'}
+      </div>
+    ` : ''}
   </div>`;
 }
 
 async function refresh() {
   const version = ++refreshVersion;
-  const [data, unifiedData] = await Promise.all([
+  const [data, unifiedData, ledgerData] = await Promise.all([
     fetchJson(requestsPath()).catch(() => null),
     state.mode === 'swarm' ? Promise.resolve(null) : fetchJson('/api/approvals/unified').catch(() => null),
+    state.mode === 'swarm' ? Promise.resolve(null) : fetchJson('/api/approvals/unified/receipts').catch(() => null),
   ]);
   if (version !== refreshVersion) return;
   requests = Array.isArray(data?.requests) ? data.requests : [];
   if (unifiedData?.ok) {
     unifiedInbox = unifiedData;
+  }
+  if (ledgerData?.ok && Array.isArray(ledgerData.receipts)) {
+    receiptLedger = ledgerData.receipts;
   }
   error = Array.isArray(data?.requests) ? '' : data?.error || 'Could not load requests.';
   renderRequests();
@@ -203,6 +243,28 @@ function init() {
     if (filterBtn) {
       activeSourceFilter = filterBtn.dataset.unifiedFilter || 'all';
       renderRequests();
+      return;
+    }
+
+    const ledgerFilterBtn = e.target.closest('[data-ledger-filter]');
+    if (ledgerFilterBtn) {
+      activeLedgerFilter = ledgerFilterBtn.dataset.ledgerFilter || 'all';
+      renderRequests();
+      return;
+    }
+
+    const dlBtn = e.target.closest('[data-download-receipt]');
+    if (dlBtn) {
+      const rec = receiptLedger.find((r) => r.id === dlBtn.dataset.downloadReceipt);
+      if (rec) {
+        const blob = new Blob([JSON.stringify(rec.decision_receipt || rec, null, 2)], { type: 'application/json' });
+        const href = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = `decision-receipt-${String(rec.sourceId || 'receipt').replace(/[^a-zA-Z0-9._-]/g, '_')}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(href), 1000);
+      }
       return;
     }
 
