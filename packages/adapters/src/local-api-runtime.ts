@@ -24,6 +24,7 @@ import {
 } from '@agent-os/providers';
 import { ApiRuntimeAdapter, type ApiRuntimeConfig } from './api-runtime.js';
 import { LocalWorkspaceToolExecutor, type McpToolBridgeProvider } from './local-tools.js';
+import { parseHarnessProfile, type HarnessProfile } from './harness-profiles.js';
 
 export interface LocalApiRuntimeOptions {
   env?: NodeJS.ProcessEnv;
@@ -32,6 +33,12 @@ export interface LocalApiRuntimeOptions {
   disableLocalTools?: boolean;
   /** Optional MCP tool bridge attached to every started local API session. */
   mcpBridge?: McpToolBridgeProvider;
+  /** Adaptive harness profile override (`structured` | `minimal-shell` | `auto`). Defaults to AGENT_OS_HARNESS_PROFILE or `auto`. */
+  harnessProfile?: HarnessProfile;
+  /** Max tool turns per user prompt (default 25). */
+  maxToolTurns?: number;
+  /** Optional FinOps spend cap in USD for cloud providers. */
+  spendCapUsd?: number;
   /** Optional factory to inject workspace/MCP/harness options per started session (wired in Sprint 11.1+). */
   sessionConfigFactory?: (
     startConfig: StartAgentConfig,
@@ -219,6 +226,7 @@ export class LocalApiRuntimeAdapter implements AgentRuntimeAdapter {
         'Local API runtime cannot start: no local LLM server detected and no API provider env var configured.',
       );
     }
+    const env = this.getEnv();
     const extraCfg = this.opts.sessionConfigFactory?.(config, resolved) ?? {};
     const localTools =
       extraCfg.localTools ??
@@ -226,12 +234,21 @@ export class LocalApiRuntimeAdapter implements AgentRuntimeAdapter {
         ? undefined
         : new LocalWorkspaceToolExecutor({
             workspaceDir: config.cwd || process.cwd(),
+            preferredShell: env.AGENT_OS_SHELL,
             mcpBridge: this.opts.mcpBridge,
           }));
+    const harnessProfile =
+      extraCfg.harnessProfile ??
+      this.opts.harnessProfile ??
+      (localTools ? parseHarnessProfile(env.AGENT_OS_HARNESS_PROFILE) : undefined);
     const inner = new ApiRuntimeAdapter({
       provider: resolved.provider,
       apiKey: resolved.apiKey,
       fetchFn: this.opts.fetchFn,
+      runtimeMode: 'local',
+      ...(harnessProfile ? { harnessProfile } : {}),
+      ...(this.opts.maxToolTurns ? { maxToolTurns: this.opts.maxToolTurns } : {}),
+      ...(this.opts.spendCapUsd ? { spendCapUsd: this.opts.spendCapUsd } : {}),
       ...(localTools ? { localTools } : {}),
       ...extraCfg,
     });

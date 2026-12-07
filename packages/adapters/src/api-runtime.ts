@@ -31,6 +31,14 @@ import {
 } from '@agent-os/providers';
 import { randomUUID } from 'node:crypto';
 import type { LocalToolDefinition, LocalWorkspaceToolExecutor } from './local-tools.js';
+import {
+  buildMinimalShellPrompt,
+  resolveHarnessProfile,
+  WorkingContextManager,
+  type HarnessProfile,
+  type ResolvedHarnessProfile,
+} from './harness-profiles.js';
+import { ResourceMeter } from './resource-meter.js';
 
 export interface LobbyToolsProvider {
   getRoster(): Promise<string>;
@@ -75,6 +83,20 @@ export interface ApiRuntimeConfig {
   workspaceFiles?: boolean;
   /** Cross-platform local workspace tool executor (files, sandboxed shell, git, local MCP). */
   localTools?: LocalWorkspaceToolExecutor;
+  /** Adaptive harness profile (`structured` | `minimal-shell` | `auto`). */
+  harnessProfile?: HarnessProfile;
+  /** Maximum tool-use turns per prompt (default 25, replacing legacy 10-loop cap). */
+  maxToolTurns?: number;
+  /** Enable per-turn `[meter: ...]` visibility appended to tool turns. */
+  enableResourceMeter?: boolean;
+  /** Enable `context_manage` tool so the model can inspect and prune verbose historical tool outputs. */
+  enableContextManage?: boolean;
+  /** Optional FinOps spend cap in USD for cloud providers (hard-stops the loop when reached). */
+  spendCapUsd?: number;
+  /** Optional explicit model context window size in tokens for the ResourceMeter. */
+  contextWindowTokens?: number;
+  /** Execution mode hint used by minimal-shell runtime prompt (`local` | `hosted`). */
+  runtimeMode?: 'local' | 'hosted';
   /** Injected lobby tools for roster queries, messaging, and task management. */
   lobbyTools?: LobbyToolsProvider;
   /** Structured coordination tools for the Boss Agent (DAG delegation, board inspection, triage). */
@@ -92,6 +114,7 @@ interface Session {
   messages: CompletionMessage[];
   queue: string[];
   aborted: boolean;
+  meter: ResourceMeter;
 }
 
 /** Build the concrete provider for a config, with the key injected (never read from env). */
@@ -141,7 +164,12 @@ function isRetryableProviderError(err: unknown): boolean {
   return /\b(429|500|502|503|504|529)\b|rate.?limit|overloaded|timeout|econnreset|etimedout|fetch failed/i.test(msg);
 }
 
-async function buildToolsForProvider(cfg: ApiRuntimeConfig, providerId: string = cfg.provider.id): Promise<any[]> {
+async function buildToolsForProvider(
+  cfg: ApiRuntimeConfig,
+  providerId: string = cfg.provider.id,
+  resolvedProfile: ResolvedHarnessProfile = resolveHarnessProfile(cfg.harnessProfile, providerId),
+  contextManager?: WorkingContextManager,
+): Promise<any[]> {
   const { workspaceFiles } = cfg;
   const definitions = [
     {
@@ -205,8 +233,11 @@ async function buildToolsForProvider(cfg: ApiRuntimeConfig, providerId: string =
   // Combine local workspace tools + hosted repo tools + lobby tools based on what's available
   const allDefs: LocalToolDefinition[] = [];
   if (cfg.localTools) {
-    const localDefs = await cfg.localTools.getToolDefinitions('structured');
+    const localDefs = await cfg.localTools.getToolDefinitions(resolvedProfile);
     allDefs.push(...localDefs);
+  }
+  if (contextManager) {
+    allDefs.push(contextManager.getToolDefinition());
   }
   if (cfg.repoClient) {
     const existing = new Set(allDefs.map((d) => d.name));
@@ -337,6 +368,19 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
   private readonly provider: ModelProviderAdapter;
   private readonly fallbacks: Array<{ adapter: ModelProviderAdapter; config: ProviderConfig }> = [];
   private readonly sessions = new Map<string, Session>();
+  private readonly contextManager = new WorkingContextManager();
+
+  private isContextManageEnabled(): boolean {
+    return this.cfg.enableContextManage ?? Boolean(this.cfg.localTools || this.cfg.harnessProfile !== undefined);
+  }
+
+  private isResourceMeterEnabled(): boolean {
+    return this.cfg.enableResourceMeter ?? Boolean(this.cfg.localTools || this.cfg.harnessProfile !== undefined);
+  }
+
+  getResolvedHarnessProfile(providerId: string = this.cfg.provider.id): ResolvedHarnessProfile {
+    return resolveHarnessProfile(this.cfg.harnessProfile, providerId);
+  }
 
   constructor(private readonly cfg: ApiRuntimeConfig) {
     this.provider = providerFor(cfg.provider, cfg.apiKey, cfg);
@@ -366,7 +410,15 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
 
   async startAgent(config: StartAgentConfig): Promise<AgentProcessHandle> {
     const id = randomUUID();
-    this.sessions.set(id, { system: config.systemPrompt, messages: [], queue: [], aborted: false });
+    const maxToolTurns = Math.max(1, this.cfg.maxToolTurns ?? 25);
+    const meter = new ResourceMeter({
+      providerId: this.cfg.provider.id,
+      model: this.cfg.provider.model,
+      maxToolTurns,
+      spendCapUsd: this.cfg.spendCapUsd,
+      contextWindowTokens: this.cfg.contextWindowTokens,
+    });
+    this.sessions.set(id, { system: config.systemPrompt, messages: [], queue: [], aborted: false, meter });
     return { id, runtime: this.id };
   }
 
@@ -394,7 +446,10 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
     });
   }
 
-  private async executeTool(name: string, args: any): Promise<string> {
+  private async executeTool(name: string, args: any, session?: Session): Promise<string> {
+    if (name === 'context_manage' && this.isContextManageEnabled()) {
+      return this.contextManager.execute(session?.messages ?? [], args ?? {});
+    }
     if (this.cfg.readOnlyTools && ['write_file', 'create_pr', 'send_message', 'access_agent_id_resource'].includes(name)) {
       return 'This agent is configured with read-only tools.';
     }
@@ -493,9 +548,21 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
       this.cfg.bossTools ||
       this.cfg.accessAgentIdResource ||
       this.cfg.readCiEvidence ||
-      this.cfg.readWorkspaceEvidence,
+      this.cfg.readWorkspaceEvidence ||
+      this.isContextManageEnabled(),
     );
-    const system = [s.system, this.cfg.taskContext?.()].filter(Boolean).join('\n\n');
+    const resolvedProfile = this.getResolvedHarnessProfile();
+    const minimalPrompt =
+      resolvedProfile === 'minimal-shell' && (this.cfg.localTools || this.cfg.harnessProfile !== undefined)
+        ? buildMinimalShellPrompt({
+            os: process.platform,
+            shellLabel: this.cfg.localTools?.shell.label ?? 'none',
+            workspaceDir: this.cfg.localTools?.workspaceDir,
+            mode: this.cfg.runtimeMode ?? (this.cfg.localTools ? 'local' : 'hosted'),
+            hasShell: Boolean(this.cfg.localTools && !this.cfg.readOnlyTools),
+          })
+        : '';
+    const system = [s.system, minimalPrompt, this.cfg.taskContext?.()].filter(Boolean).join('\n\n');
     if (!this.cfg.guardedCompletion && !hasTools) {
       // Normal streaming path when no repoClient or localTools is injected
       const messages: CompletionMessage[] = [
@@ -520,11 +587,15 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
     }
 
     // Tool loop (non-streaming intermediate turns, final turn yields output)
-    const tools = hasTools ? await buildToolsForProvider(this.cfg) : undefined;
+    const ctxMgr = this.isContextManageEnabled() ? this.contextManager : undefined;
+    const meterEnabled = this.isResourceMeterEnabled();
+    const tools = hasTools
+      ? await buildToolsForProvider(this.cfg, this.cfg.provider.id, resolvedProfile, ctxMgr)
+      : undefined;
     const signal = this.cfg.workSignal?.();
     let assistantText = '';
     let loopCount = 0;
-    const maxLoops = 10;
+    const maxLoops = Math.max(1, this.cfg.maxToolTurns ?? 25);
 
     while (loopCount < maxLoops) {
       if (s.aborted) { yield { type: 'error', content: 'aborted' }; return; }
@@ -550,7 +621,8 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
           let lastErr: unknown = primaryErr;
           for (const fb of this.fallbacks) {
             yield { type: 'status', content: `Provider failover: ${this.cfg.provider.id} → ${fb.config.id} (${fb.config.model})` };
-            const fbTools = hasTools ? await buildToolsForProvider(this.cfg, fb.config.id) : undefined;
+            const fbProfile = this.getResolvedHarnessProfile(fb.config.id);
+            const fbTools = hasTools ? await buildToolsForProvider(this.cfg, fb.config.id, fbProfile, ctxMgr) : undefined;
             const fbReq = { messages, tools: fbTools };
             try {
               result = this.cfg.guardedCompletion
@@ -572,6 +644,19 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
 
       if (s.aborted || signal?.aborted) { yield { type: 'error', content: 'aborted' }; return; }
 
+      s.meter.recordTurn(result?.usage);
+      const meterLine = s.meter.formatLine();
+      if (meterEnabled) {
+        yield { type: 'status', content: meterLine };
+      }
+
+      const budgetCheck = s.meter.isOverBudget();
+      if (budgetCheck.exceeded) {
+        yield { type: 'error', content: budgetCheck.reason ?? 'FinOps spend cap reached.' };
+        yield { type: 'done', content: assistantText.trim() };
+        return;
+      }
+
       if (result.content) {
         assistantText += result.content;
         yield { type: 'output', content: result.content };
@@ -584,11 +669,14 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
           tool_calls: result.toolCalls,
         });
 
-        for (const tc of result.toolCalls) {
+        for (let idx = 0; idx < result.toolCalls.length; idx++) {
+          const tc = result.toolCalls[idx];
+          const isLastTool = idx === result.toolCalls.length - 1;
           if (s.aborted || signal?.aborted) { yield { type: 'error', content: 'aborted' }; return; }
           yield { type: 'tool_call', content: `Calling tool ${tc.name}`, data: tc };
           try {
-            const output = await this.executeTool(tc.name, tc.arguments);
+            const rawOutput = await this.executeTool(tc.name, tc.arguments, s);
+            const output = meterEnabled && isLastTool ? `${rawOutput}\n${meterLine}` : rawOutput;
             s.messages.push({
               role: 'tool',
               tool_call_id: tc.id,
@@ -597,11 +685,13 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
             });
             yield { type: 'status', content: `Tool ${tc.name} returned output` };
           } catch (err: any) {
+            const errText = `Error: ${err.message}`;
+            const output = meterEnabled && isLastTool ? `${errText}\n${meterLine}` : errText;
             s.messages.push({
               role: 'tool',
               tool_call_id: tc.id,
               name: tc.name,
-              content: `Error: ${err.message}`,
+              content: output,
             });
             yield { type: 'status', content: `Tool ${tc.name} failed: ${err.message}` };
           }
