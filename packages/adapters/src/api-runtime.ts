@@ -30,6 +30,7 @@ import {
   OpenAICompatibleProvider,
 } from '@agent-os/providers';
 import { randomUUID } from 'node:crypto';
+import type { LocalToolDefinition, LocalWorkspaceToolExecutor } from './local-tools.js';
 
 export interface LobbyToolsProvider {
   getRoster(): Promise<string>;
@@ -72,6 +73,8 @@ export interface ApiRuntimeConfig {
   /** Injected repo client for hosted repository tool-use. */
   repoClient?: any;
   workspaceFiles?: boolean;
+  /** Cross-platform local workspace tool executor (files, sandboxed shell, git, local MCP). */
+  localTools?: LocalWorkspaceToolExecutor;
   /** Injected lobby tools for roster queries, messaging, and task management. */
   lobbyTools?: LobbyToolsProvider;
   /** Structured coordination tools for the Boss Agent (DAG delegation, board inspection, triage). */
@@ -138,7 +141,7 @@ function isRetryableProviderError(err: unknown): boolean {
   return /\b(429|500|502|503|504|529)\b|rate.?limit|overloaded|timeout|econnreset|etimedout|fetch failed/i.test(msg);
 }
 
-function buildToolsForProvider(cfg: ApiRuntimeConfig, providerId: string = cfg.provider.id): any[] {
+async function buildToolsForProvider(cfg: ApiRuntimeConfig, providerId: string = cfg.provider.id): Promise<any[]> {
   const { workspaceFiles } = cfg;
   const definitions = [
     {
@@ -199,10 +202,18 @@ function buildToolsForProvider(cfg: ApiRuntimeConfig, providerId: string = cfg.p
     }
   ];
 
-  // Combine repo tools + lobby tools based on what's available
-  const allDefs: { name: string; description: string; properties: object; required: string[] }[] = cfg.repoClient
-    ? definitions.filter(tool => !workspaceFiles || tool.name !== 'create_pr')
-    : [];
+  // Combine local workspace tools + hosted repo tools + lobby tools based on what's available
+  const allDefs: LocalToolDefinition[] = [];
+  if (cfg.localTools) {
+    const localDefs = await cfg.localTools.getToolDefinitions('structured');
+    allDefs.push(...localDefs);
+  }
+  if (cfg.repoClient) {
+    const existing = new Set(allDefs.map((d) => d.name));
+    for (const tool of definitions.filter(tool => !workspaceFiles || tool.name !== 'create_pr')) {
+      if (!existing.has(tool.name)) allDefs.push(tool);
+    }
+  }
   if (cfg.lobbyTools && !workspaceFiles) allDefs.push(...lobbyToolDefs);
   if (cfg.bossTools && !workspaceFiles) {
     allDefs.push(
@@ -320,7 +331,7 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
   readonly supportsJsonOutput = true;
   readonly supportsSessionResume = true;
   get supportsMcp(): boolean {
-    return !!(this.cfg.repoClient || this.cfg.lobbyTools || this.cfg.bossTools || this.cfg.accessAgentIdResource);
+    return !!(this.cfg.localTools || this.cfg.repoClient || this.cfg.lobbyTools || this.cfg.bossTools || this.cfg.accessAgentIdResource);
   }
 
   private readonly provider: ModelProviderAdapter;
@@ -363,6 +374,7 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
     const s = this.sessions.get(handle.id);
     if (s) s.aborted = true;
     this.sessions.delete(handle.id);
+    this.cfg.localTools?.dispose();
   }
 
   async sendInput(handle: AgentProcessHandle, message: RuntimeMessage): Promise<void> {
@@ -435,6 +447,10 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
       });
     }
 
+    if (this.cfg.localTools && this.cfg.localTools.hasTool(name)) {
+      return this.cfg.localTools.execute(name, args ?? {});
+    }
+
     // Repo tools — require repoClient
     const client = this.cfg.repoClient;
     if (!client) {
@@ -471,10 +487,17 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
 
     s.messages.push({ role: 'user', content: next });
 
-    const hasTools = this.cfg.repoClient || this.cfg.bossTools || this.cfg.accessAgentIdResource || this.cfg.readCiEvidence || this.cfg.readWorkspaceEvidence;
+    const hasTools = Boolean(
+      this.cfg.localTools ||
+      this.cfg.repoClient ||
+      this.cfg.bossTools ||
+      this.cfg.accessAgentIdResource ||
+      this.cfg.readCiEvidence ||
+      this.cfg.readWorkspaceEvidence,
+    );
     const system = [s.system, this.cfg.taskContext?.()].filter(Boolean).join('\n\n');
     if (!this.cfg.guardedCompletion && !hasTools) {
-      // Normal streaming path when no repoClient is injected
+      // Normal streaming path when no repoClient or localTools is injected
       const messages: CompletionMessage[] = [
         ...(system ? [{ role: 'system' as const, content: system }] : []),
         ...s.messages,
@@ -496,8 +519,8 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
       return;
     }
 
-    // Repo client tool loop (non-streaming intermediate turns, final turn yields output)
-    const tools = hasTools ? buildToolsForProvider(this.cfg) : undefined;
+    // Tool loop (non-streaming intermediate turns, final turn yields output)
+    const tools = hasTools ? await buildToolsForProvider(this.cfg) : undefined;
     const signal = this.cfg.workSignal?.();
     let assistantText = '';
     let loopCount = 0;
@@ -527,7 +550,7 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
           let lastErr: unknown = primaryErr;
           for (const fb of this.fallbacks) {
             yield { type: 'status', content: `Provider failover: ${this.cfg.provider.id} → ${fb.config.id} (${fb.config.model})` };
-            const fbTools = hasTools ? buildToolsForProvider(this.cfg, fb.config.id) : undefined;
+            const fbTools = hasTools ? await buildToolsForProvider(this.cfg, fb.config.id) : undefined;
             const fbReq = { messages, tools: fbTools };
             try {
               result = this.cfg.guardedCompletion

@@ -233,6 +233,7 @@ async function main(): Promise<void> {
         UNSLOTH_MODEL: 'unsloth/qwen3-coder',
       },
       fetchFn: mockFetch,
+      disableLocalTools: true,
     });
 
     const detected = await localApi.detect();

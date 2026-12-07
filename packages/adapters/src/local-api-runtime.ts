@@ -23,10 +23,15 @@ import {
   loadProviderConfigsFromEnv,
 } from '@agent-os/providers';
 import { ApiRuntimeAdapter, type ApiRuntimeConfig } from './api-runtime.js';
+import { LocalWorkspaceToolExecutor, type McpToolBridgeProvider } from './local-tools.js';
 
 export interface LocalApiRuntimeOptions {
   env?: NodeJS.ProcessEnv;
   fetchFn?: typeof fetch;
+  /** Disable automatic LocalWorkspaceToolExecutor attachment (default false = local tools enabled). */
+  disableLocalTools?: boolean;
+  /** Optional MCP tool bridge attached to every started local API session. */
+  mcpBridge?: McpToolBridgeProvider;
   /** Optional factory to inject workspace/MCP/harness options per started session (wired in Sprint 11.1+). */
   sessionConfigFactory?: (
     startConfig: StartAgentConfig,
@@ -215,10 +220,19 @@ export class LocalApiRuntimeAdapter implements AgentRuntimeAdapter {
       );
     }
     const extraCfg = this.opts.sessionConfigFactory?.(config, resolved) ?? {};
+    const localTools =
+      extraCfg.localTools ??
+      (this.opts.disableLocalTools
+        ? undefined
+        : new LocalWorkspaceToolExecutor({
+            workspaceDir: config.cwd || process.cwd(),
+            mcpBridge: this.opts.mcpBridge,
+          }));
     const inner = new ApiRuntimeAdapter({
       provider: resolved.provider,
       apiKey: resolved.apiKey,
       fetchFn: this.opts.fetchFn,
+      ...(localTools ? { localTools } : {}),
       ...extraCfg,
     });
     const innerHandle = await inner.startAgent(config);
