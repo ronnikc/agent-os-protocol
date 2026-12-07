@@ -148,6 +148,43 @@ async function main(): Promise<void> {
       const rec = receiptsJson.receipts.find((r) => r.sourceId === subJson.handoff.id);
       assert.ok(rec && /^[a-f0-9]{64}$/.test(rec.terms_digest));
     });
+
+    await check('Interactive /wallet-handoff decision_sign enforces strict CSP, escapes XSS payloads, and embeds canonical receipt_payload', async () => {
+      const reqRes = await fetch(`${base}/api/v1/agent-lobby/lobbies/local/requests`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          agent_id: 'travel-agent',
+          title: 'Quote <script>alert(1)</script>',
+          description: 'Interactive handoff test',
+          mandate_ref: 'mandate:handoff-xss',
+          terms: { amount: '450', currency: 'EUR', note: '</script><img onerror=alert(1)>' },
+        }),
+      });
+      assert.equal(reqRes.status, 201);
+      const { request } = (await reqRes.json()) as { request: { request_id: string; terms_digest: string } };
+
+      const startRes = await fetch(`${base}/api/wallet-handoff/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'decision_sign',
+          payload: { request_id: request.request_id, decision: 'approved' },
+        }),
+      });
+      assert.equal(startRes.status, 200);
+      const started = (await startRes.json()) as { ok: boolean; nonce: string; browserUrl: string };
+      assert.equal(started.ok, true);
+
+      const pageRes = await fetch(started.browserUrl);
+      assert.equal(pageRes.status, 200);
+      assert.equal(pageRes.headers.get('x-frame-options'), 'DENY');
+      assert.match(pageRes.headers.get('content-security-policy') || '', /script-src 'nonce-/);
+      const html = await pageRes.text();
+      assert.ok(html.includes('btn-sign-concordium') && html.includes('btn-sign-es256'));
+      assert.ok(html.includes(request.terms_digest));
+      assert.equal(html.includes('</script><img onerror=alert(1)>'), false, 'Raw closing script tag must be escaped');
+    });
   } finally {
     child.kill();
   }
