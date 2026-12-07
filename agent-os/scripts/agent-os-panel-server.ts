@@ -28,6 +28,9 @@ import { handleCoordinationRoutes } from './panel-routes/coordination-routes.js'
 import { handleApprovalsRoutes } from './panel-routes/approvals-routes.js';
 import { handleLocalRequestsRoutes } from './panel-routes/local-requests-routes.js';
 import { handleWalletHandoffRoutes } from './panel-routes/wallet-handoff-routes.js';
+import { handleAppsRoutes } from './panel-routes/apps-routes.js';
+import { handleOpsRoutes } from './panel-routes/ops-routes.js';
+import { handleFilesRoutes } from './panel-routes/files-routes.js';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
 import {
@@ -2912,302 +2915,31 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  // Local-First Apps Hub, MCP Server Manager & Jog CI API (Phase 8 Sprint 8.1.0)
-  if (path === '/api/apps/local/status' && method === 'GET') {
-    const workflows = discoverWorkspaceWorkflows(activeWorkspaceDir);
-    const localModels = await discoverLocalModels().catch(() => ({ ollama: { reachable: false, models: [] }, lmstudio: { reachable: false, models: [] }, allModels: [] }));
-    sendJson(res, {
-      ok: true,
-      workspaceRoot: activeWorkspaceDir,
-      workspaceName: activeWorkspaceDir.split(/[\\/]/).filter(Boolean).pop() || activeWorkspaceDir,
-      jogCi: {
-        referralUrl: JOG_CI_REFERRAL_URL,
-        tiers: JOG_RUNNER_TIERS,
-        workflows,
-      },
-      mcpServers: localMcpRegistry.list(),
-      localAi: localModels,
-    }, 200, req);
+  // Local-First Apps Hub, MCP Server Manager & Jog CI API (Wave 2 Modular Route)
+  const wave2RouteCtx = { req, res, url, path, method, parseBody, sendJson, isAllowedLocalMutation, matchRoute, broadcastWs };
+  if (
+    await handleAppsRoutes(wave2RouteCtx, {
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      localMcpRegistry,
+    })
+  ) {
     return;
   }
 
-  if (path === '/api/apps/local/mcp') {
-    if (method === 'GET') {
-      const client = (url.searchParams.get('client') || 'claude-desktop') as 'claude-desktop' | 'cursor' | 'windsurf';
-      sendJson(res, {
-        ok: true,
-        servers: localMcpRegistry.list(),
-        ideConfig: localMcpRegistry.exportIdeConfig(client),
-      }, 200, req);
-      return;
-    }
-    if (method === 'POST') {
-      if (!isAllowedLocalMutation(req)) {
-        sendJson(res, { error: 'Cross-origin MCP mutations are blocked on the local Panel.' }, 403, req);
-        return;
-      }
-      const body = await parseBody(req);
-      if (body.action === 'toggle' && typeof body.id === 'string') {
-        const updated = localMcpRegistry.setEnabled(body.id, Boolean(body.enabled));
-        sendJson(res, updated ? { ok: true, server: updated } : { error: 'MCP server not found.' }, updated ? 200 : 404, req);
-        return;
-      }
-      if (body.action === 'delete' && typeof body.id === 'string') {
-        sendJson(res, { ok: localMcpRegistry.removeServer(body.id) }, 200, req);
-        return;
-      }
-      const upsert = localMcpRegistry.upsertServer({
-        id: String(body.id || ''),
-        name: String(body.name || ''),
-        transport: body.transport === 'http' ? 'http' : 'stdio',
-        command: typeof body.command === 'string' ? body.command : undefined,
-        args: Array.isArray(body.args) ? body.args.map(String) : undefined,
-        url: typeof body.url === 'string' ? body.url : undefined,
-        envVarNames: Array.isArray(body.envVarNames) ? body.envVarNames.map(String) : [],
-        enabled: body.enabled !== false,
-        description: typeof body.description === 'string' ? body.description : undefined,
-      });
-      if (!upsert.ok) {
-        sendJson(res, { ok: false, error: upsert.error }, 400, req);
-        return;
-      }
-      sendJson(res, { ok: true, server: upsert.server, servers: localMcpRegistry.list() }, 200, req);
-      return;
-    }
-  }
-
-  if (path === '/api/apps/local/jog-ci' && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin Jog CI actions are blocked on the local Panel.' }, 403, req);
-      return;
-    }
-    const body = await parseBody(req);
-    const tier: JogRunnerTier = typeof body.runnerTier === 'string' && isValidJogRunnerTier(body.runnerTier)
-      ? body.runnerTier
-      : 'jog-max';
-    if (body.action === 'convert') {
-      const wfPath = typeof body.workflowPath === 'string' ? body.workflowPath.replace(/\\/g, '/').trim() : '';
-      if (!wfPath.startsWith('.github/workflows/') || wfPath.includes('..') || !/\.(ya?ml)$/i.test(wfPath)) {
-        sendJson(res, { error: 'workflowPath must be a .yml/.yaml file under .github/workflows/.' }, 400, req);
-        return;
-      }
-      const absPath = resolve(activeWorkspaceDir, wfPath);
-      if (!absPath.startsWith(resolve(activeWorkspaceDir)) || !existsSync(absPath)) {
-        sendJson(res, { error: 'Workflow file not found in active workspace.' }, 404, req);
-        return;
-      }
-      const currentYaml = readFileSync(absPath, 'utf8');
-      const conv = convertWorkflowToJogRunner(currentYaml, tier);
-      if (!body.previewOnly && conv.changed) {
-        writeFileSync(absPath, conv.updatedYaml, 'utf8');
-      }
-      sendJson(res, {
-        ok: true,
-        workflowPath: wfPath,
-        applied: !body.previewOnly && conv.changed,
-        ...conv,
-      }, 200, req);
-      return;
-    }
-    const scaffold = applyLocalWorkspaceScaffold(activeWorkspaceDir, 'jog-ci', {
-      runnerTier: tier,
-      overwrite: Boolean(body.overwrite),
-      previewOnly: Boolean(body.previewOnly),
-    });
-    sendJson(res, {
-      ...scaffold,
-      referralUrl: JOG_CI_REFERRAL_URL,
-      yaml: generateJogCiWorkflow(tier),
-    }, scaffold.ok ? 200 : 400, req);
-    return;
-  }
-
-  if (path === '/api/apps/local/scaffold' && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin scaffold writes are blocked on the local Panel.' }, 403, req);
-      return;
-    }
-    const body = await parseBody(req);
-    const kind = String(body.kind || '') as LocalScaffoldKind;
-    const resScaffold = applyLocalWorkspaceScaffold(activeWorkspaceDir, kind, {
-      overwrite: Boolean(body.overwrite),
-      previewOnly: Boolean(body.previewOnly),
-      runnerTier: typeof body.runnerTier === 'string' && isValidJogRunnerTier(body.runnerTier) ? body.runnerTier : undefined,
-    });
-    sendJson(res, resScaffold, resScaffold.ok ? 200 : 400, req);
-    return;
-  }
-
-  // Operations & FinOps Cockpit: OTel OTLP/JSON Export & Secret-Free Workspace Backup/Restore (Phase 7 Sprint 7.5.0)
-  if (path === '/api/ops/otel' && method === 'GET') {
-    const { telemetry } = getLearningStores();
-    const outcomes = telemetry.listOutcomes(200).map((o) => ({
-      id: o.id,
-      taskId: o.taskId,
-      agentSlug: o.agentSlug,
-      skillSlugs: o.skillRefs,
-      model: o.model,
-      provider: o.runtime,
-      status: o.status,
-      tokensUsed: o.tokensUsed,
-      costUsd: o.costUsd,
-      latencyMs: o.durationMs,
-      createdAt: o.createdAt,
-    }));
-    const decisionReceipts = unifiedReceiptStore
-      .list()
-      .map((r) => r.decision_receipt)
-      .filter((r): r is DecisionReceipt => Boolean(r));
-    const payload = exportOpenTelemetryTraces({
-      serviceName: 'agent-os-protocol',
-      serviceVersion: '1.8.0',
-      workspaceName: activeWorkspaceDir.split(/[\\/]/).filter(Boolean).pop() || 'agent-os-workspace',
-      outcomes,
-      automations: automationEngine.listHistory(100),
-      decisionReceipts,
-    });
-    if (url.searchParams.get('download') === '1') {
-      res.setHeader('Content-Disposition', 'attachment; filename="agent-os-otel-traces.json"');
-    }
-    sendJson(res, payload, 200, req);
-    return;
-  }
-
-  if (path === '/api/ops/audit-bundle' && method === 'GET') {
-    const events = await localLobbyStore.listEvents(LOCAL_LOBBY_ID);
-    const receiptsByDigest = new Map<string, DecisionReceipt>();
-    for (const r of unifiedReceiptStore.list()) {
-      if (r.decision_receipt) {
-        receiptsByDigest.set(r.decision_receipt.payload_digest, r.decision_receipt);
-      }
-    }
-    for (const reqItem of await localLobbyStore.listLobbyRequests(LOCAL_LOBBY_ID)) {
-      if (reqItem.decision_receipt) {
-        receiptsByDigest.set(reqItem.decision_receipt.payload_digest, reqItem.decision_receipt);
-      }
-    }
-    const bundle = exportGovernanceAuditBundle({
-      workspaceName: activeWorkspaceDir.split(/[\\/]/).filter(Boolean).pop() || 'agent-os-workspace',
-      protocolVersion: '1.8.0',
-      lobbyId: LOCAL_LOBBY_ID,
-      events,
-      decisionReceipts: [...receiptsByDigest.values()],
-    });
-    if (url.searchParams.get('download') === '1') {
-      res.setHeader('Content-Disposition', 'attachment; filename="governance.agent-os-audit.json"');
-    }
-    sendJson(res, { ok: true, bundle }, 200, req);
-    return;
-  }
-
-  if (path === '/api/ops/workspace-export' && method === 'GET') {
-    const memStore = getLivingMemoryStore();
-    const pinnedMemories = memStore.listMemories({ pinnedOnly: true, limit: 200 }).map((m) => ({
-      id: m.id,
-      scope: m.scopePath,
-      agentSlug: m.agentSlug,
-      title: m.title,
-      content: m.content,
-      pinned: true,
-    }));
-    const blackboards = localCoordinator.blackboards.list().map((b) => ({
-      id: b.goalId,
-      goalTitle: b.title,
-      status: b.status,
-      decisions: b.decisions.map((d) => `${d.author}: ${d.text}`),
-      openQuestions: b.openQuestions.filter((q) => !q.resolved).map((q) => q.question),
-      artifacts: b.artifacts.map((a) => a.path),
-    }));
-    const automationRules = automationEngine.listRules().map((r) => ({
-      id: r.id,
-      name: r.name,
-      enabled: r.enabled,
-      trigger: r.trigger,
-      targetAgent: r.targetAgent,
-      promptTemplate: r.promptTemplate,
-      cooldownMs: r.cooldownMs,
-      maxBudgetUsd: r.maxBudgetUsd,
-    }));
-    const finopsSummary = workspaceFinOpsGuard.getSummary();
-    const exported = exportWorkspaceBundle({
-      workspaceName: activeWorkspaceDir.split(/[\\/]/).filter(Boolean).pop() || 'agent-os-workspace',
-      protocolVersion: '1.5.0',
-      pinnedMemories,
-      blackboards,
-      automationRules,
-      finopsPolicy: finopsSummary.policy as unknown as Record<string, unknown>,
-    });
-    if (url.searchParams.get('download') === '1') {
-      res.setHeader('Content-Disposition', 'attachment; filename="workspace.agent-os-bundle.json"');
-    }
-    sendJson(res, {
-      ok: true,
-      bundle: exported.bundle,
-      strippedSecretFields: exported.strippedSecretFields,
-      redactedStrings: exported.redactedStrings,
-    }, 200, req);
-    return;
-  }
-
-  if (path === '/api/ops/workspace-import' && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
-      return;
-    }
-    const body = await parseBody(req);
-    const rawBundle = body.bundle && typeof body.bundle === 'object' ? body.bundle : body;
-    const imported = importWorkspaceBundle(rawBundle);
-    if (!imported.ok || !imported.bundle) {
-      sendJson(res, { ok: false, error: 'Bundle rejected by security or integrity checks.', rejectedReasons: imported.rejectedReasons }, 400, req);
-      return;
-    }
-    const memStore = getLivingMemoryStore();
-    let restoredMemories = 0;
-    for (const mem of imported.bundle.pinnedMemories) {
-      if (mem.content) {
-        memStore.addMemory({
-          title: mem.title || 'Imported memory',
-          content: mem.content,
-          agentSlug: mem.agentSlug || '',
-          scopePath: mem.scope || '',
-          pinned: true,
-        });
-        restoredMemories += 1;
-      }
-    }
-    let restoredAutomations = 0;
-    for (const rule of imported.bundle.automationRules) {
-      if (rule.name && rule.promptTemplate && (rule.trigger?.kind === 'cron' || rule.trigger?.kind === 'event')) {
-        try {
-          automationEngine.addRule({
-            name: rule.name,
-            enabled: rule.enabled,
-            trigger: rule.trigger as AutomationTrigger,
-            targetAgent: rule.targetAgent || 'backend',
-            promptTemplate: rule.promptTemplate,
-            cooldownMs: rule.cooldownMs ?? 60_000,
-            maxBudgetUsd: rule.maxBudgetUsd ?? 1.0,
-          });
-          restoredAutomations += 1;
-        } catch {
-          // Skip invalid cron/event rules on import
-        }
-      }
-    }
-    if (imported.bundle.finopsPolicy && typeof imported.bundle.finopsPolicy === 'object') {
-      const fp = imported.bundle.finopsPolicy;
-      workspaceFinOpsGuard.updatePolicy({
-        ...(typeof fp.dailyBudgetUsd === 'number' ? { dailyBudgetUsd: fp.dailyBudgetUsd } : {}),
-        ...(typeof fp.monthlyBudgetUsd === 'number' ? { monthlyBudgetUsd: fp.monthlyBudgetUsd } : {}),
-        ...(typeof fp.maxSingleCallUsd === 'number' ? { maxSingleCallUsd: fp.maxSingleCallUsd } : {}),
-        ...(typeof fp.requireLocalForSensitive === 'boolean' ? { requireLocalForSensitive: fp.requireLocalForSensitive } : {}),
-      });
-    }
-    sendJson(res, {
-      ok: true,
-      summary: imported.summary,
-      restored: { memories: restoredMemories, automations: restoredAutomations },
-    }, 200, req);
+  // Operations, OTel, Governance Audit Bundle & Workspace Backup API (Wave 2 Modular Route)
+  if (
+    await handleOpsRoutes(wave2RouteCtx, {
+      localLobbyId: LOCAL_LOBBY_ID,
+      localLobbyStore,
+      coordinator: localCoordinator,
+      automationEngine,
+      workspaceFinOpsGuard,
+      unifiedReceiptStore,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      getTelemetryStore: () => getLearningStores().telemetry,
+      getLivingMemoryStore,
+    })
+  ) {
     return;
   }
 
@@ -3799,169 +3531,14 @@ const server = createServer(async (req, res) => {
     }
   }
 
-  // ── Hardened Workspace File Browser API (Phase 8 Sprint 8.0.0 — rooted to activeWorkspaceDir) ──
-  if (path === '/api/files/search' && method === 'GET') {
-    const q = url.searchParams.get('q') ?? '';
-    const limit = Math.min(Math.max(Number(url.searchParams.get('limit') || '40'), 1), 100);
-    const result = searchWorkspaceFiles(activeWorkspaceDir, q, { maxResults: limit });
-    sendJson(res, { ok: true, workspaceRoot: activeWorkspaceDir, query: q, ...result }, 200, req);
+  // ── Hardened Workspace File Browser API (Wave 2 Modular Route) ──
+  if (
+    await handleFilesRoutes(wave2RouteCtx, {
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      coordinator: localCoordinator,
+    })
+  ) {
     return;
-  }
-
-  if (path === '/api/files/create' && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin file creation is blocked on the local Panel.' }, 403, req);
-      return;
-    }
-    const body = await parseBody(req);
-    const targetPath = typeof body.path === 'string' ? body.path.trim() : '';
-    const content = typeof body.content === 'string' ? body.content : '';
-    const safe = resolveWorkspaceSafePath(activeWorkspaceDir, targetPath);
-    if (!safe.ok) { sendJson(res, { error: safe.error }, safe.status, req); return; }
-    if (!safe.relPath) { sendJson(res, { error: 'File path is required.' }, 400, req); return; }
-    if (existsSync(safe.fullPath) && !body.overwrite) {
-      sendJson(res, { error: 'File already exists.' }, 409, req);
-      return;
-    }
-    try {
-      const parentDir = resolve(safe.fullPath, '..');
-      mkdirSync(parentDir, { recursive: true });
-      writeFileSync(safe.fullPath, content, 'utf-8');
-      sendJson(res, { ok: true, path: safe.relPath }, 200, req);
-    } catch (err) {
-      sendJson(res, { error: String(err) }, 500, req);
-    }
-    return;
-  }
-
-  if (path === '/api/files/rename' && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin file rename is blocked on the local Panel.' }, 403, req);
-      return;
-    }
-    const body = await parseBody(req);
-    const fromSafe = resolveWorkspaceSafePath(activeWorkspaceDir, typeof body.from === 'string' ? body.from : '');
-    const toSafe = resolveWorkspaceSafePath(activeWorkspaceDir, typeof body.to === 'string' ? body.to : '');
-    if (!fromSafe.ok) { sendJson(res, { error: fromSafe.error }, fromSafe.status, req); return; }
-    if (!toSafe.ok) { sendJson(res, { error: toSafe.error }, toSafe.status, req); return; }
-    if (!fromSafe.relPath || !toSafe.relPath) { sendJson(res, { error: 'Both from and to paths are required.' }, 400, req); return; }
-    if (!existsSync(fromSafe.fullPath)) { sendJson(res, { error: 'Source file not found.' }, 404, req); return; }
-    if (existsSync(toSafe.fullPath)) { sendJson(res, { error: 'Destination already exists.' }, 409, req); return; }
-    try {
-      const { renameSync } = await import('node:fs');
-      mkdirSync(resolve(toSafe.fullPath, '..'), { recursive: true });
-      renameSync(fromSafe.fullPath, toSafe.fullPath);
-      sendJson(res, { ok: true, from: fromSafe.relPath, to: toSafe.relPath }, 200, req);
-    } catch (err) {
-      sendJson(res, { error: String(err) }, 500, req);
-    }
-    return;
-  }
-
-  if (path === '/api/files' && (method === 'GET' || method === 'PUT' || method === 'DELETE')) {
-    const requestedPath = url.searchParams.get('path') ?? '';
-    const safe = resolveWorkspaceSafePath(activeWorkspaceDir, requestedPath);
-    if (!safe.ok) { sendJson(res, { error: safe.error }, safe.status, req); return; }
-    const { fullPath, relPath } = safe;
-
-    const activeLeases = localCoordinator.leases.listActive();
-    const findLeaseOwner = (candidateRel: string): string | undefined => {
-      const norm = candidateRel.replace(/\\/g, '/');
-      for (const lease of activeLeases) {
-        for (const pat of lease.patterns) {
-          const clean = pat.replace(/\\/g, '/').replace(/\/\*+$/, '');
-          if (norm === clean || norm.startsWith(`${clean}/`) || clean === '*') {
-            return lease.agentId;
-          }
-        }
-      }
-      return undefined;
-    };
-
-    if (method === 'GET') {
-      if (!existsSync(fullPath)) { sendJson(res, { error: 'Not found' }, 404, req); return; }
-      const stat = statSync(fullPath);
-      if (stat.isDirectory()) {
-        const entries = readdirSync(fullPath)
-          .filter(name => !isBlockedWorkspacePath(relPath ? `${relPath}/${name}` : name).blocked)
-          .map(name => {
-            try {
-              const entryPath = join(fullPath, name);
-              const entryRel = relPath ? `${relPath}/${name}` : name;
-              const entryStat = statSync(entryPath);
-              const leasedBy = findLeaseOwner(entryRel);
-              return {
-                name,
-                type: entryStat.isDirectory() ? 'directory' : 'file',
-                size: entryStat.isFile() ? entryStat.size : undefined,
-                ...(leasedBy ? { leasedBy } : {}),
-              };
-            } catch {
-              return null;
-            }
-          })
-          .filter((e): e is NonNullable<typeof e> => e !== null);
-        entries.sort((a, b) => {
-          if (a.type !== b.type) return a.type === 'directory' ? -1 : 1;
-          return a.name.localeCompare(b.name);
-        });
-        sendJson(res, {
-          type: 'directory',
-          path: relPath,
-          workspaceRoot: activeWorkspaceDir,
-          entries,
-        }, 200, req);
-      } else {
-        if (stat.size > 1_048_576) { sendJson(res, { error: 'File too large (>1MB)' }, 413, req); return; }
-        const content = readFileSync(fullPath, 'utf-8');
-        const leasedBy = findLeaseOwner(relPath);
-        sendJson(res, {
-          type: 'file',
-          path: relPath,
-          workspaceRoot: activeWorkspaceDir,
-          content,
-          size: stat.size,
-          ...(leasedBy ? { leasedBy } : {}),
-        }, 200, req);
-      }
-      return;
-    }
-
-    if (method === 'PUT') {
-      if (!isAllowedLocalMutation(req)) {
-        sendJson(res, { error: 'Cross-origin file writes are blocked on the local Panel.' }, 403, req);
-        return;
-      }
-      const body = await parseBody(req);
-      const content = body.content as string;
-      if (typeof content !== 'string') { sendJson(res, { error: 'content required' }, 400, req); return; }
-      try {
-        writeFileSync(fullPath, content, 'utf-8');
-        sendJson(res, { ok: true, path: relPath }, 200, req);
-      } catch (err) {
-        sendJson(res, { error: String(err) }, 500, req);
-      }
-      return;
-    }
-
-    if (method === 'DELETE') {
-      if (!isAllowedLocalMutation(req)) {
-        sendJson(res, { error: 'Cross-origin file deletes are blocked on the local Panel.' }, 403, req);
-        return;
-      }
-      if (!relPath) { sendJson(res, { error: 'Cannot delete workspace root.' }, 400, req); return; }
-      if (!existsSync(fullPath)) { sendJson(res, { error: 'File not found.' }, 404, req); return; }
-      const stat = statSync(fullPath);
-      if (stat.isDirectory()) { sendJson(res, { error: 'Directory deletion is disabled from the Panel for safety.' }, 400, req); return; }
-      try {
-        const { unlinkSync } = await import('node:fs');
-        unlinkSync(fullPath);
-        sendJson(res, { ok: true, deleted: relPath }, 200, req);
-      } catch (err) {
-        sendJson(res, { error: String(err) }, 500, req);
-      }
-      return;
-    }
   }
 
   // ── Lobby API ──

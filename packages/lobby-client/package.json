@@ -1,14 +1,36 @@
 {
   "name": "@agent-os/lobby-client",
-  "version": "0.0.0",
+  "version": "1.8.0",
   "private": true,
   "description": "Agent OS Protocol — typed WebSocket client for the lobby (discovery, register, heartbeat, reconnect).",
   "license": "Apache-2.0",
   "author": "Gothard.dk // Ronni K. Gothard Christiansen",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ronnikc/agent-os-protocol.git",
+    "directory": "packages/lobby-client"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "type": "module",
-  "main": "src/index.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
   },
   "dependencies": {
     "@agent-os/protocol-core": "*",

@@ -17,6 +17,7 @@
     "agent-os/scripts/verify-signed-execution.ts",
     "agent-os/scripts/verify-audit-bundle.ts",
     "agent-os/scripts/audit-cli.ts",
+    "agent-os/scripts/verify-sdk-packages.ts",
     "agent-os/scripts/verify-phase9-e2e.ts",
     "agent-os/scripts/verify-receipt-cli.ts",
     "examples/verifiable-approvals/**/*.ts"
