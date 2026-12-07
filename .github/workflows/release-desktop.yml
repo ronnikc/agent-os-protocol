@@ -54,6 +54,9 @@ jobs:
           npm run build-sdk
           npm run build-desktop-sidecar
 
+      - name: Fetch SHA-256-verified bundled Node.js 22 runtime (${{ matrix.target }})
+        run: node scripts/fetch-bundled-node.mjs --target ${{ matrix.target }}
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}

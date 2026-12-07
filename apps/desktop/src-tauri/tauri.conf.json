@@ -33,6 +33,9 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "externalBin": [
+      "binaries/agent-os-node"
+    ],
     "resources": {
       "../../../dist/sidecar/": "dist/sidecar/",
       "../../../agent-os-panel/": "agent-os-panel/",

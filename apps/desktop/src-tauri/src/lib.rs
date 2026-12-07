@@ -12,8 +12,8 @@ use keychain::{
     set_os_secret, unseal_wallet_unlock_key, KeychainStatus,
 };
 use sidecar::{
-    parse_handoff_deep_link, parse_identity_callback_deep_link, spawn_sidecar, SidecarReadyInfo,
-    SidecarState,
+    parse_handoff_deep_link, parse_identity_callback_deep_link, resolve_node_binary,
+    spawn_sidecar, ResolvedNodeBinary, SidecarReadyInfo, SidecarState,
 };
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -23,6 +23,11 @@ use tauri_plugin_opener::OpenerExt;
 #[tauri::command]
 fn get_sidecar_info(state: State<'_, SidecarState>) -> Option<SidecarReadyInfo> {
     state.get_info()
+}
+
+#[tauri::command]
+fn get_node_runtime_info(state: State<'_, SidecarState>) -> Option<ResolvedNodeBinary> {
+    state.get_node_runtime()
 }
 
 #[tauri::command]
@@ -100,6 +105,7 @@ pub fn run() {
         .manage(sidecar_state)
         .invoke_handler(tauri::generate_handler![
             get_sidecar_info,
+            get_node_runtime_info,
             keychain_set_secret,
             keychain_get_status,
             keychain_delete_secret,
@@ -133,9 +139,17 @@ pub fn run() {
             });
 
             let (script_path, resources_dir, user_data_dir) = resolve_sidecar_paths(&handle);
-            let node_bin = std::env::var("AGENT_OS_NODE_BIN").unwrap_or_else(|_| "node".to_string());
+            let env_node = std::env::var("AGENT_OS_NODE_BIN").ok();
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+            let resolved_node = resolve_node_binary(
+                env_node.as_deref(),
+                exe_dir.as_deref(),
+                Some(resources_dir.as_path()),
+            );
             if let Some(state) = handle.try_state::<SidecarState>() {
-                let _ = spawn_sidecar(&node_bin, script_path, resources_dir, user_data_dir, &state);
+                let _ = spawn_sidecar(&resolved_node, script_path, resources_dir, user_data_dir, &state);
             }
             Ok(())
         })

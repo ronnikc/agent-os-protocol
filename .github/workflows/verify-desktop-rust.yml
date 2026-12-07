@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'apps/desktop/**'
+      - 'scripts/fetch-bundled-node.mjs'
       - '.github/workflows/verify-desktop-rust.yml'
   workflow_dispatch:
 
@@ -31,6 +32,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev pkg-config
+      - name: Prepare externalBin stub for Rust check & unit tests
+        run: node scripts/fetch-bundled-node.mjs --stub-for-check
       - name: Cargo test & check (apps/desktop/src-tauri)
         working-directory: apps/desktop/src-tauri
         run: cargo test --verbose

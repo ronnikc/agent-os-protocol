@@ -5,11 +5,76 @@
 
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 pub const READY_PREFIX: &str = "AGENT_OS_READY:";
+pub const BUNDLED_NODE_BASENAME: &str = "agent-os-node";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedNodeBinary {
+    pub path: String,
+    pub source: String,
+}
+
+fn bundled_node_filename() -> &'static str {
+    if cfg!(windows) {
+        "agent-os-node.exe"
+    } else {
+        "agent-os-node"
+    }
+}
+
+/// Resolve the Node.js 22 runtime binary for launching the compiled sidecar (Sprint 12.4.0).
+///
+/// Precedence:
+/// 1. `AGENT_OS_NODE_BIN` environment override (explicit user/CI pin)
+/// 2. Bundled Tauri v2 `externalBin` sidecar next to the app executable (`agent-os-node[.exe]`)
+/// 3. Bundled binary inside `<resource_dir>/binaries/agent-os-node[.exe]`
+/// 4. System `node` on `PATH` (local developer checkout fallback)
+pub fn resolve_node_binary(
+    env_override: Option<&str>,
+    exe_dir: Option<&Path>,
+    resource_dir: Option<&Path>,
+) -> ResolvedNodeBinary {
+    if let Some(raw) = env_override {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return ResolvedNodeBinary {
+                path: trimmed.to_string(),
+                source: "env-override".to_string(),
+            };
+        }
+    }
+
+    let filename = bundled_node_filename();
+    if let Some(dir) = exe_dir {
+        let candidate = dir.join(filename);
+        if candidate.is_file() {
+            return ResolvedNodeBinary {
+                path: candidate.to_string_lossy().to_string(),
+                source: "bundled-exe-dir".to_string(),
+            };
+        }
+    }
+
+    if let Some(res_dir) = resource_dir {
+        let candidate = res_dir.join("binaries").join(filename);
+        if candidate.is_file() {
+            return ResolvedNodeBinary {
+                path: candidate.to_string_lossy().to_string(),
+                source: "bundled-resource-dir".to_string(),
+            };
+        }
+    }
+
+    ResolvedNodeBinary {
+        path: "node".to_string(),
+        source: "system-path".to_string(),
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -26,11 +91,16 @@ pub struct SidecarReadyInfo {
 pub struct SidecarState {
     pub info: Arc<Mutex<Option<SidecarReadyInfo>>>,
     pub child: Arc<Mutex<Option<Child>>>,
+    pub node_runtime: Arc<Mutex<Option<ResolvedNodeBinary>>>,
 }
 
 impl SidecarState {
     pub fn get_info(&self) -> Option<SidecarReadyInfo> {
         self.info.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn get_node_runtime(&self) -> Option<ResolvedNodeBinary> {
+        self.node_runtime.lock().ok().and_then(|g| g.clone())
     }
 
     pub fn shutdown(&self) {
@@ -89,24 +159,32 @@ pub fn parse_identity_callback_deep_link(url: &str) -> Option<String> {
 
 /// Launch the compiled Node 22 sidecar in `--desktop --watch-parent` mode.
 pub fn spawn_sidecar(
-    node_bin: &str,
+    resolved_node: &ResolvedNodeBinary,
     sidecar_script: PathBuf,
     app_resources_dir: PathBuf,
     user_data_dir: PathBuf,
     state: &SidecarState,
 ) -> Result<(), String> {
-    let mut child = Command::new(node_bin)
+    eprintln!(
+        "[agent-os-desktop] Launching compiled Node 22 sidecar via {} ({})",
+        resolved_node.source, resolved_node.path
+    );
+    if let Ok(mut guard) = state.node_runtime.lock() {
+        *guard = Some(resolved_node.clone());
+    }
+    let mut child = Command::new(&resolved_node.path)
         .arg(&sidecar_script)
         .arg("--desktop")
         .arg("--watch-parent")
         .env("AGENT_OS_DESKTOP_MODE", "1")
+        .env("AGENT_OS_NODE_RUNTIME_SOURCE", &resolved_node.source)
         .env("AGENT_OS_APP_RESOURCES_DIR", &app_resources_dir)
         .env("AGENT_OS_USER_DATA_DIR", &user_data_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|e| format!("Failed to launch Node sidecar ({node_bin}): {e}"))?;
+        .map_err(|e| format!("Failed to launch Node sidecar ({} [{}]): {e}", resolved_node.path, resolved_node.source))?;
 
     if let Some(stdout) = child.stdout.take() {
         let info_arc = Arc::clone(&state.info);
@@ -166,5 +244,42 @@ mod tests {
         assert!(ok.is_some());
         assert!(parse_identity_callback_deep_link("agent-os://identity-callback?code_uri=javascript:alert(1)").is_none());
         assert!(parse_identity_callback_deep_link("agent-os://identity-callback?code_uri=http://evil.com/x").is_none());
+    }
+
+    #[test]
+    fn resolves_node_binary_with_bundled_precedence() {
+        let base = std::env::temp_dir().join(format!("agent-os-node-resolve-test-{}", std::process::id()));
+        let exe_dir = base.join("exe");
+        let res_dir = base.join("res");
+        let res_bin_dir = res_dir.join("binaries");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&exe_dir).expect("create exe_dir");
+        std::fs::create_dir_all(&res_bin_dir).expect("create res_bin_dir");
+
+        // 1. System fallback when nothing is bundled
+        let fallback = resolve_node_binary(None, Some(&exe_dir), Some(&res_dir));
+        assert_eq!(fallback.path, "node");
+        assert_eq!(fallback.source, "system-path");
+
+        // 2. Bundled inside resources/binaries/
+        let res_bin = res_bin_dir.join(bundled_node_filename());
+        std::fs::write(&res_bin, b"stub").expect("write res bin");
+        let from_res = resolve_node_binary(None, Some(&exe_dir), Some(&res_dir));
+        assert_eq!(from_res.source, "bundled-resource-dir");
+        assert_eq!(from_res.path, res_bin.to_string_lossy());
+
+        // 3. Bundled next to main executable takes precedence over resource dir
+        let exe_bin = exe_dir.join(bundled_node_filename());
+        std::fs::write(&exe_bin, b"stub").expect("write exe bin");
+        let from_exe = resolve_node_binary(None, Some(&exe_dir), Some(&res_dir));
+        assert_eq!(from_exe.source, "bundled-exe-dir");
+        assert_eq!(from_exe.path, exe_bin.to_string_lossy());
+
+        // 4. Explicit AGENT_OS_NODE_BIN env override wins over everything
+        let from_env = resolve_node_binary(Some("/custom/node22"), Some(&exe_dir), Some(&res_dir));
+        assert_eq!(from_env.source, "env-override");
+        assert_eq!(from_env.path, "/custom/node22");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
