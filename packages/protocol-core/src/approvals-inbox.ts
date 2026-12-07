@@ -14,6 +14,8 @@
  *   6. finops   — FinOps spend threshold / single-call pause warnings
  */
 
+import { computeRequestTermsDigest } from './decision-receipts.js';
+
 export type UnifiedApprovalSource = 'lobby' | 'loop' | 'skill' | 'handoff' | 'sandbox' | 'finops';
 
 export interface UnifiedApprovalItem {
@@ -26,7 +28,35 @@ export interface UnifiedApprovalItem {
   actionLabel?: string;
   createdAt: string;
   priority: 'high' | 'normal';
+  /** Deterministic SHA-256 hex digest of the exact terms shown for this approval item. */
+  terms_digest: string;
   metadata?: Record<string, unknown>;
+}
+
+export function computeUnifiedApprovalTermsDigest(item: {
+  source: UnifiedApprovalSource;
+  sourceId: string;
+  title: string;
+  summary: string;
+  agent: string;
+  actionLabel?: string;
+  mandate_ref?: string;
+  metadata?: Record<string, unknown>;
+}): string {
+  const { terms_digest: _ignored, ...cleanMeta } = (item.metadata ?? {}) as Record<string, unknown>;
+  return computeRequestTermsDigest({
+    title: item.title,
+    category: `unified:${item.source}`,
+    mandate_ref: item.mandate_ref,
+    terms: {
+      source: item.source,
+      sourceId: item.sourceId,
+      summary: item.summary,
+      agent: item.agent,
+      ...(item.actionLabel ? { actionLabel: item.actionLabel } : {}),
+      ...(Object.keys(cleanMeta).length > 0 ? { metadata: cleanMeta } : {}),
+    },
+  });
 }
 
 export interface UnifiedApprovalsInput {
@@ -103,93 +133,163 @@ export function buildUnifiedApprovalsInbox(input: UnifiedApprovalsInput = {}): U
     if (r.status && r.status !== 'pending') continue;
     const sourceId = String(r.request_id || r.id || '');
     if (!sourceId) continue;
+    const title = r.title || 'Lobby Approval Request';
+    const summary = (r.description || '').slice(0, 300);
+    const agent = r.agent_display_name || r.agent_id || r.from || 'agent';
+    const digest =
+      r.terms_digest ||
+      computeRequestTermsDigest({
+        title,
+        category: 'general',
+        description: r.description || '',
+        mandate_ref: r.mandate_ref,
+        terms: r.terms,
+      });
     items.push({
       id: `lobby:${sourceId}`,
       source: 'lobby',
       sourceId,
-      title: r.title || 'Lobby Approval Request',
-      summary: (r.description || '').slice(0, 300),
-      agent: r.agent_display_name || r.agent_id || r.from || 'agent',
+      title,
+      summary,
+      agent,
       createdAt: r.created_at || new Date().toISOString(),
       priority: 'high',
-      ...(r.mandate_ref || r.terms_digest || r.terms
-        ? {
-            metadata: {
-              ...(r.mandate_ref ? { mandate_ref: r.mandate_ref } : {}),
-              ...(r.terms_digest ? { terms_digest: r.terms_digest } : {}),
-              ...(r.terms ? { terms: r.terms } : {}),
-            },
-          }
-        : {}),
+      terms_digest: digest,
+      metadata: {
+        ...(r.mandate_ref ? { mandate_ref: r.mandate_ref } : {}),
+        ...(r.terms ? { terms: r.terms } : {}),
+        terms_digest: digest,
+      },
     });
     countsBySource.lobby += 1;
   }
 
   for (const run of input.loopRuns ?? []) {
     if (!run.pendingAction) continue;
+    const title = `Loop Checkpoint: ${run.pendingAction}`;
+    const summary = run.spec?.goal || `Durable loop ${run.runId} awaiting ${run.pendingAction} approval.`;
+    const metadata = { pendingAction: run.pendingAction };
+    const digest = computeUnifiedApprovalTermsDigest({
+      source: 'loop',
+      sourceId: run.runId,
+      title,
+      summary,
+      agent: 'loop-driver',
+      actionLabel: run.pendingAction,
+      metadata,
+    });
     items.push({
       id: `loop:${run.runId}`,
       source: 'loop',
       sourceId: run.runId,
-      title: `Loop Checkpoint: ${run.pendingAction}`,
-      summary: run.spec?.goal || `Durable loop ${run.runId} awaiting ${run.pendingAction} approval.`,
+      title,
+      summary,
       agent: 'loop-driver',
       actionLabel: run.pendingAction,
       createdAt: run.updatedAt || new Date().toISOString(),
       priority: 'high',
-      metadata: { pendingAction: run.pendingAction },
+      terms_digest: digest,
+      metadata: { ...metadata, terms_digest: digest },
     });
     countsBySource.loop += 1;
   }
 
   for (const p of input.skillProposals ?? []) {
     if (p.status !== 'pending_review') continue;
+    const title = `Skill Proposal: ${p.skillSlug}`;
+    const summary = p.rationale || p.proposedRule || 'Self-learning skill refinement awaiting review.';
+    const metadata = {
+      skillSlug: p.skillSlug,
+      ...(p.proposedRule ? { proposedRule: p.proposedRule } : {}),
+    };
+    const digest = computeUnifiedApprovalTermsDigest({
+      source: 'skill',
+      sourceId: p.id,
+      title,
+      summary,
+      agent: 'self-learning',
+      metadata,
+    });
     items.push({
       id: `skill:${p.id}`,
       source: 'skill',
       sourceId: p.id,
-      title: `Skill Proposal: ${p.skillSlug}`,
-      summary: p.rationale || p.proposedRule || 'Self-learning skill refinement awaiting review.',
+      title,
+      summary,
       agent: 'self-learning',
       createdAt: p.createdAt || new Date().toISOString(),
       priority: 'normal',
-      metadata: { skillSlug: p.skillSlug },
+      terms_digest: digest,
+      metadata: { ...metadata, terms_digest: digest },
     });
     countsBySource.skill += 1;
   }
 
   for (const h of input.handoffs ?? []) {
     if (h.status !== 'pending_review') continue;
+    const title = `Handoff Review: ${h.fromAgent} → ${h.toAgent}`;
+    const summary = h.summary || `Maker-Checker handoff for task ${h.taskId || h.handoffId}.`;
+    const metadata = { taskId: h.taskId, toAgent: h.toAgent };
+    const digest = computeUnifiedApprovalTermsDigest({
+      source: 'handoff',
+      sourceId: h.handoffId,
+      title,
+      summary,
+      agent: h.fromAgent,
+      metadata,
+    });
     items.push({
       id: `handoff:${h.handoffId}`,
       source: 'handoff',
       sourceId: h.handoffId,
-      title: `Handoff Review: ${h.fromAgent} → ${h.toAgent}`,
-      summary: h.summary || `Maker-Checker handoff for task ${h.taskId || h.handoffId}.`,
+      title,
+      summary,
       agent: h.fromAgent,
       createdAt: h.createdAt || new Date().toISOString(),
       priority: 'normal',
-      metadata: { taskId: h.taskId, toAgent: h.toAgent },
+      terms_digest: digest,
+      metadata: { ...metadata, terms_digest: digest },
     });
     countsBySource.handoff += 1;
   }
 
   for (const s of input.sandboxDiffs ?? []) {
     if (!s.changedFiles?.length) continue;
+    const sortedFiles = [...s.changedFiles].sort();
+    const title = `Sandbox Diff (${sortedFiles.length} file${sortedFiles.length === 1 ? '' : 's'})`;
+    const summary = sortedFiles.slice(0, 6).join(', ');
+    const metadata = { changedFiles: sortedFiles };
+    const digest = computeUnifiedApprovalTermsDigest({
+      source: 'sandbox',
+      sourceId: s.taskId,
+      title,
+      summary,
+      agent: s.agent || 'sandbox',
+      metadata,
+    });
     items.push({
       id: `sandbox:${s.taskId}`,
       source: 'sandbox',
       sourceId: s.taskId,
-      title: `Sandbox Diff (${s.changedFiles.length} file${s.changedFiles.length === 1 ? '' : 's'})`,
-      summary: s.changedFiles.slice(0, 6).join(', '),
+      title,
+      summary,
       agent: s.agent || 'sandbox',
       createdAt: s.createdAt || new Date().toISOString(),
       priority: 'high',
+      terms_digest: digest,
+      metadata: { ...metadata, terms_digest: digest },
     });
     countsBySource.sandbox += 1;
   }
 
   for (const f of input.finopsAlerts ?? []) {
+    const digest = computeUnifiedApprovalTermsDigest({
+      source: 'finops',
+      sourceId: f.id,
+      title: f.title,
+      summary: f.summary,
+      agent: 'finops-guard',
+    });
     items.push({
       id: `finops:${f.id}`,
       source: 'finops',
@@ -199,6 +299,8 @@ export function buildUnifiedApprovalsInbox(input: UnifiedApprovalsInput = {}): U
       agent: 'finops-guard',
       createdAt: f.createdAt || new Date().toISOString(),
       priority: 'high',
+      terms_digest: digest,
+      metadata: { terms_digest: digest },
     });
     countsBySource.finops += 1;
   }

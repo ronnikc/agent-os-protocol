@@ -335,6 +335,56 @@ export class AgentDelegationManager {
     return { ...grant };
   }
 
+  getGrant(grantId: string): AgentDelegationGrant | undefined {
+    const grant = this.grants.get(grantId);
+    return grant ? { ...grant } : undefined;
+  }
+
+  /**
+   * Evaluate a mandate reference (`grantId`) against live delegation state: active status,
+   * expiry, live `accountAuthorityFingerprint`, optional allowed action, and optional
+   * numeric spending cap (`amount` + `asset`). Fails closed on any violation.
+   */
+  async checkMandateGrant(params: {
+    grantId: string;
+    tenant?: string;
+    action?: DelegationAction;
+    amount?: string | number;
+    asset?: string;
+  }): Promise<{ valid: boolean; reason?: string; grant?: AgentDelegationGrant }> {
+    const grant = this.grants.get(params.grantId);
+    if (!grant) return { valid: false, reason: 'grant_not_found' };
+    if (params.tenant && grant.tenant !== params.tenant) {
+      return { valid: false, reason: 'grant_tenant_mismatch' };
+    }
+    if (grant.status === 'revoked') return { valid: false, reason: 'grant_revoked' };
+    if (grant.status === 'frozen') return { valid: false, reason: 'grant_frozen' };
+    if (this.nowMs() > Date.parse(grant.expiresAt)) {
+      return { valid: false, reason: 'grant_expired' };
+    }
+    const liveFp = await this.liveAuthorityFingerprint(grant);
+    if (!liveFp || liveFp !== grant.accountAuthorityFingerprint) {
+      return { valid: false, reason: 'authority_fingerprint_rotated' };
+    }
+    if (params.action && !grant.allowedActions.includes(params.action)) {
+      return { valid: false, reason: 'action_not_allowed' };
+    }
+    if (grant.spendingCap && params.amount !== undefined && params.amount !== '') {
+      const requested = Number(params.amount);
+      const cap = Number(grant.spendingCap.maxAmount);
+      if (!Number.isFinite(requested) || requested < 0 || !Number.isFinite(cap)) {
+        return { valid: false, reason: 'invalid_spending_amount' };
+      }
+      if (params.asset && grant.spendingCap.asset.toUpperCase() !== params.asset.trim().toUpperCase()) {
+        return { valid: false, reason: 'spending_cap_asset_mismatch' };
+      }
+      if (requested > cap) {
+        return { valid: false, reason: 'spending_cap_exceeded' };
+      }
+    }
+    return { valid: true, grant: { ...grant } };
+  }
+
   listGrants(principalId: string, tenant: string, offset = 0, limit = 50): {
     data: AgentDelegationGrant[];
     total: number;

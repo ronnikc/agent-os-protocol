@@ -70,6 +70,7 @@ import {
   WorkspaceRegistry,
   applyLocalWorkspaceScaffold,
   buildUnifiedApprovalsInbox,
+  computeUnifiedApprovalTermsDigest,
   computeTaskDagWaves,
   convertWorkflowToJogRunner,
   detectWorkspaceKind,
@@ -99,6 +100,7 @@ import {
   type LocalScaffoldKind,
   type LobbyRequest,
   type LobbyRoom,
+  type UnifiedApprovalSource,
   type RuntimeId,
   type WalletHandoffAction,
 } from '@agent-os/protocol-core';
@@ -107,6 +109,7 @@ import {
   InMemoryLobbyStore,
   LobbyCoordinator,
   SmartDispatcher,
+  UnifiedDecisionReceiptStore,
   buildTaskRunTrace,
   exportOpenTelemetryTraces,
   resolveDecisionHookFromEnv,
@@ -717,6 +720,7 @@ const localLobbyAgentConns = new Map<string, WebSocket>(); // agent_id → WS
 const localLobbyMessages: Array<Record<string, unknown>> = []; // capped at 500
 const localLobbyTasks: Array<Record<string, unknown>> = [];
 const localLobbyRequests: Array<Record<string, unknown>> = [];
+const unifiedReceiptStore = new UnifiedDecisionReceiptStore(join(SHARED_MEM_DIR, 'state', `unified-receipts-${PORT}.json`));
 const LOCAL_LOBBY_STATE_FILE = join(SHARED_MEM_DIR, 'state/local-lobby.json');
 
 async function recordLocalRequestDecision(params: {
@@ -797,6 +801,17 @@ async function recordLocalRequestDecision(params: {
     conn.send(JSON.stringify({ type: 'lobby-request-decided', request: updated }));
   }
   broadcastWs('lobby-request-decided', updated);
+  unifiedReceiptStore.record({
+    id: `lobby:${updated.request_id}`,
+    source: 'lobby',
+    sourceId: updated.request_id,
+    decision: updated.status as DecisionOutcome,
+    decided_by: updated.decided_by || params.decidedBy,
+    decided_at: updated.decided_at || new Date().toISOString(),
+    terms_digest: updated.terms_digest || resolved.terms_digest,
+    ...(updated.mandate_ref ? { mandate_ref: updated.mandate_ref } : {}),
+    ...(updated.decision_receipt ? { decision_receipt: updated.decision_receipt } : {}),
+  });
   return { ok: true, request: updated };
 }
 
@@ -3010,55 +3025,54 @@ ${decisionMeta}
     return;
   }
 
+  if (path === '/api/approvals/unified/receipts' && method === 'GET') {
+    const src = url.searchParams.get('source') as UnifiedApprovalSource | null;
+    sendJson(res, { ok: true, receipts: unifiedReceiptStore.list(src || undefined) }, 200, req);
+    return;
+  }
+
+  {
+    const rcptMatch = matchRoute('/api/approvals/unified/receipts/:id', path);
+    if (rcptMatch && method === 'GET') {
+      const id = decodeURIComponent(rcptMatch.id);
+      const found = unifiedReceiptStore.get(id) ?? unifiedReceiptStore.get(`lobby:${id}`);
+      if (!found) {
+        sendJson(res, { error: 'Approval receipt not found.' }, 404, req);
+        return;
+      }
+      sendJson(res, { ok: true, receipt: found }, 200, req);
+      return;
+    }
+  }
+
   if (path === '/api/approvals/unified/decide' && method === 'POST') {
     if (!isAllowedLocalMutation(req)) {
       sendJson(res, { error: 'Cross-origin approval decisions are blocked on the local Panel.' }, 403, req);
       return;
     }
     const body = await parseBody(req);
-    const source = String(body.source || '');
+    const source = String(body.source || '') as UnifiedApprovalSource;
     const sourceId = String(body.sourceId || '');
     const decision = String(body.decision || '');
     if (!source || !sourceId || !decision) {
       sendJson(res, { error: 'source, sourceId, and decision are required.' }, 400, req);
       return;
     }
-    if (source === 'loop') {
-      const action = (typeof body.actionLabel === 'string' && body.actionLabel ? body.actionLabel : 'commit') as CheckpointAction;
-      if (decision === 'approved') {
-        const updated = getDurableLoopStore().grantCheckpointApproval(sourceId, action);
-        sendJson(res, updated ? { ok: true, run: updated } : { error: 'Loop run not found.' }, updated ? 200 : 404, req);
-        return;
-      }
-      sendJson(res, { ok: true, rejected: true }, 200, req);
-      return;
-    }
-    if (source === 'skill') {
-      const mapped = decision === 'approved' ? 'approved' : 'dismissed';
-      const updated = getLearningStores().learning.decideProposal(sourceId, mapped);
-      sendJson(res, updated ? { ok: true, proposal: updated } : { error: 'Proposal not found.' }, updated ? 200 : 404, req);
-      return;
-    }
-    if (source === 'handoff') {
-      const mapped = decision === 'approved' ? 'approved' : 'changes_requested';
-      const reviewed = localCoordinator.handoffs.recordReview(sourceId, {
-        reviewerAgent: 'panel-reviewer',
-        decision: mapped,
-        notes: typeof body.notes === 'string' ? body.notes : 'Decided from Unified Approvals Inbox',
-      });
-      sendJson(res, reviewed.ok ? { ok: true, handoff: reviewed.handoff } : { error: reviewed.error }, reviewed.ok ? 200 : 400, req);
-      return;
-    }
+    const normalizedDecision: DecisionOutcome =
+      decision === 'approved' ? 'approved' : decision === 'deferred' ? 'deferred' : 'rejected';
+    const decidedBy = typeof body.decided_by === 'string' && body.decided_by.trim() ? body.decided_by.trim() : 'panel';
+    const decisionNotes = typeof body.notes === 'string' ? body.notes : '';
+    const expectedTermsDigest = typeof body.expected_terms_digest === 'string' ? body.expected_terms_digest : undefined;
+    const clientReceipt = body.decision_receipt as DecisionReceipt | undefined;
+
     if (source === 'lobby') {
-      const mapped: DecisionOutcome =
-        decision === 'approved' ? 'approved' : decision === 'deferred' ? 'deferred' : 'rejected';
       const outcome = await recordLocalRequestDecision({
         requestId: sourceId,
-        decision: mapped,
-        decidedBy: typeof body.decided_by === 'string' && body.decided_by.trim() ? body.decided_by.trim() : 'panel',
-        decisionNotes: typeof body.notes === 'string' ? body.notes : '',
-        expectedTermsDigest: typeof body.expected_terms_digest === 'string' ? body.expected_terms_digest : undefined,
-        clientReceipt: body.decision_receipt as DecisionReceipt | undefined,
+        decision: normalizedDecision,
+        decidedBy,
+        decisionNotes,
+        expectedTermsDigest,
+        clientReceipt,
       });
       if (!outcome.ok) {
         sendJson(
@@ -3072,7 +3086,193 @@ ${decisionMeta}
         );
         return;
       }
-      sendJson(res, { ok: true, request: outcome.request }, 200, req);
+      sendJson(res, { ok: true, request: outcome.request, decision_receipt: outcome.request.decision_receipt ?? null }, 200, req);
+      return;
+    }
+
+    const evaluateNonLobbyGate = async (subject: {
+      title: string;
+      summary: string;
+      agent: string;
+      actionLabel?: string;
+      metadata?: Record<string, unknown>;
+    }) => {
+      const digest = computeUnifiedApprovalTermsDigest({
+        source,
+        sourceId,
+        title: subject.title,
+        summary: subject.summary,
+        agent: subject.agent,
+        actionLabel: subject.actionLabel,
+        mandate_ref: typeof body.mandate_ref === 'string' ? body.mandate_ref : undefined,
+        metadata: subject.metadata,
+      });
+      const syntheticReq: LobbyRequest = {
+        request_id: `${source}:${sourceId}`,
+        agent_id: subject.agent,
+        agent_display_name: subject.agent,
+        category: 'general',
+        title: subject.title,
+        description: subject.summary,
+        status: 'pending',
+        ...(typeof body.mandate_ref === 'string' && body.mandate_ref.trim() ? { mandate_ref: body.mandate_ref.trim() } : {}),
+        terms: {
+          source,
+          sourceId,
+          summary: subject.summary,
+          agent: subject.agent,
+          ...(subject.actionLabel ? { actionLabel: subject.actionLabel } : {}),
+          ...(subject.metadata ? { metadata: subject.metadata } : {}),
+        },
+        terms_digest: digest,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      const resolved = await resolveRequestDecisionWithHook({
+        lobbyId: LOCAL_LOBBY_ID,
+        request: syntheticReq,
+        decision: normalizedDecision,
+        decidedBy,
+        decisionNotes,
+        expectedTermsDigest,
+        clientReceipt,
+        hook: localRequestDecisionHook,
+      });
+      return resolved;
+    };
+
+    if (source === 'loop') {
+      const action = (typeof body.actionLabel === 'string' && body.actionLabel ? body.actionLabel : 'commit') as CheckpointAction;
+      const run = getDurableLoopStore().listRuns(50).find((r) => r.runId === sourceId);
+      const gate = await evaluateNonLobbyGate({
+        title: `Loop Checkpoint: ${action}`,
+        summary: run?.spec?.goal || `Durable loop ${sourceId} awaiting ${action} approval.`,
+        agent: 'loop-driver',
+        actionLabel: action,
+        metadata: { pendingAction: action },
+      });
+      if (!gate.ok) {
+        sendJson(res, { error: gate.error, ...(gate.terms_digest ? { terms_digest: gate.terms_digest } : {}) }, gate.status, req);
+        return;
+      }
+      const receiptRecord = unifiedReceiptStore.record({
+        id: `loop:${sourceId}`,
+        source: 'loop',
+        sourceId,
+        decision: normalizedDecision,
+        decided_by: gate.patch.decided_by || decidedBy,
+        decided_at: gate.patch.decided_at || new Date().toISOString(),
+        terms_digest: gate.terms_digest,
+        ...(gate.mandate_ref ? { mandate_ref: gate.mandate_ref } : {}),
+        ...(gate.decision_receipt ? { decision_receipt: gate.decision_receipt } : {}),
+      });
+      if (decision === 'approved') {
+        const updated = getDurableLoopStore().grantCheckpointApproval(sourceId, action);
+        sendJson(
+          res,
+          updated ? { ok: true, run: updated, decision_receipt: receiptRecord.decision_receipt ?? null } : { error: 'Loop run not found.' },
+          updated ? 200 : 404,
+          req,
+        );
+        return;
+      }
+      sendJson(res, { ok: true, rejected: true, decision_receipt: receiptRecord.decision_receipt ?? null }, 200, req);
+      return;
+    }
+    if (source === 'skill') {
+      const proposal = getLearningStores().learning.listProposals('pending_review').find((p) => p.id === sourceId);
+      const gate = await evaluateNonLobbyGate({
+        title: `Skill Proposal: ${proposal?.skillSlug || sourceId}`,
+        summary: proposal?.rationale || proposal?.proposedRule || 'Self-learning skill refinement awaiting review.',
+        agent: 'self-learning',
+        metadata: {
+          skillSlug: proposal?.skillSlug || sourceId,
+          ...(proposal?.proposedRule ? { proposedRule: proposal.proposedRule } : {}),
+        },
+      });
+      if (!gate.ok) {
+        sendJson(res, { error: gate.error, ...(gate.terms_digest ? { terms_digest: gate.terms_digest } : {}) }, gate.status, req);
+        return;
+      }
+      const mapped = decision === 'approved' ? 'approved' : 'dismissed';
+      const updated = getLearningStores().learning.decideProposal(sourceId, mapped);
+      if (!updated) {
+        sendJson(res, { error: 'Proposal not found.' }, 404, req);
+        return;
+      }
+      const receiptRecord = unifiedReceiptStore.record({
+        id: `skill:${sourceId}`,
+        source: 'skill',
+        sourceId,
+        decision: normalizedDecision,
+        decided_by: gate.patch.decided_by || decidedBy,
+        decided_at: gate.patch.decided_at || new Date().toISOString(),
+        terms_digest: gate.terms_digest,
+        ...(gate.mandate_ref ? { mandate_ref: gate.mandate_ref } : {}),
+        ...(gate.decision_receipt ? { decision_receipt: gate.decision_receipt } : {}),
+      });
+      sendJson(res, { ok: true, proposal: updated, decision_receipt: receiptRecord.decision_receipt ?? null }, 200, req);
+      return;
+    }
+    if (source === 'handoff') {
+      const handoff = localCoordinator.handoffs.list().find((h) => h.handoffId === sourceId);
+      const gate = await evaluateNonLobbyGate({
+        title: handoff ? `Handoff Review: ${handoff.fromAgent} → ${handoff.toAgent}` : `Handoff Review: ${sourceId}`,
+        summary: handoff?.summary || `Maker-Checker handoff for task ${handoff?.taskId || sourceId}.`,
+        agent: handoff?.fromAgent || 'agent',
+        metadata: { taskId: handoff?.taskId, toAgent: handoff?.toAgent },
+      });
+      if (!gate.ok) {
+        sendJson(res, { error: gate.error, ...(gate.terms_digest ? { terms_digest: gate.terms_digest } : {}) }, gate.status, req);
+        return;
+      }
+      const mapped = decision === 'approved' ? 'approved' : 'changes_requested';
+      const reviewed = localCoordinator.handoffs.recordReview(sourceId, {
+        reviewerAgent: 'panel-reviewer',
+        decision: mapped,
+        notes: decisionNotes || 'Decided from Unified Approvals Inbox',
+      });
+      if (!reviewed.ok) {
+        sendJson(res, { error: reviewed.error }, 400, req);
+        return;
+      }
+      const receiptRecord = unifiedReceiptStore.record({
+        id: `handoff:${sourceId}`,
+        source: 'handoff',
+        sourceId,
+        decision: normalizedDecision,
+        decided_by: gate.patch.decided_by || decidedBy,
+        decided_at: gate.patch.decided_at || new Date().toISOString(),
+        terms_digest: gate.terms_digest,
+        ...(gate.mandate_ref ? { mandate_ref: gate.mandate_ref } : {}),
+        ...(gate.decision_receipt ? { decision_receipt: gate.decision_receipt } : {}),
+      });
+      sendJson(res, { ok: true, handoff: reviewed.handoff, decision_receipt: receiptRecord.decision_receipt ?? null }, 200, req);
+      return;
+    }
+    if (source === 'sandbox' || source === 'finops') {
+      const gate = await evaluateNonLobbyGate({
+        title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : `${source}:${sourceId}`,
+        summary: typeof body.summary === 'string' ? body.summary : decisionNotes,
+        agent: source === 'sandbox' ? 'sandbox' : 'finops-guard',
+        metadata: body.metadata && typeof body.metadata === 'object' ? (body.metadata as Record<string, unknown>) : undefined,
+      });
+      if (!gate.ok) {
+        sendJson(res, { error: gate.error, ...(gate.terms_digest ? { terms_digest: gate.terms_digest } : {}) }, gate.status, req);
+        return;
+      }
+      const receiptRecord = unifiedReceiptStore.record({
+        id: `${source}:${sourceId}`,
+        source,
+        sourceId,
+        decision: normalizedDecision,
+        decided_by: gate.patch.decided_by || decidedBy,
+        decided_at: gate.patch.decided_at || new Date().toISOString(),
+        terms_digest: gate.terms_digest,
+        ...(gate.mandate_ref ? { mandate_ref: gate.mandate_ref } : {}),
+        ...(gate.decision_receipt ? { decision_receipt: gate.decision_receipt } : {}),
+      });
+      sendJson(res, { ok: true, source, sourceId, decision: normalizedDecision, decision_receipt: receiptRecord.decision_receipt ?? null }, 200, req);
       return;
     }
     sendJson(res, { error: `Unsupported approval source: ${source}` }, 400, req);
