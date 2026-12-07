@@ -24,6 +24,9 @@ import { promisify } from 'node:util';
 import { hostname, platform } from 'node:os';
 import { handleLocalTraining } from './panel-local-training.js';
 import { handleLocalSkills } from './panel-local-skills.js';
+import { handleCoordinationRoutes } from './panel-routes/coordination-routes.js';
+import { handleApprovalsRoutes } from './panel-routes/approvals-routes.js';
+import { handleLocalRequestsRoutes } from './panel-routes/local-requests-routes.js';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
 import {
@@ -2683,142 +2686,12 @@ ${decisionMeta}
   }
 
   // Precision Coordination API — Goal Blackboard, File Leases, Typed Handoffs & Smart Dispatch (Phase 6 Sprint 6.4.0)
-  if (path === '/api/coordination/blackboards') {
-    if (method === 'GET') {
-      sendJson(res, { ok: true, blackboards: localCoordinator.blackboards.list() }, 200, req);
-      return;
-    }
-    if (method === 'POST') {
-      if (!isAllowedLocalMutation(req)) {
-        sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
-        return;
-      }
-      const body = await parseBody(req);
-      const title = typeof body.title === 'string' ? body.title.trim() : '';
-      if (!title) { sendJson(res, { error: 'title is required.' }, 400, req); return; }
-      const board = localCoordinator.blackboards.create({
-        goalId: typeof body.goalId === 'string' ? body.goalId : undefined,
-        title,
-        actor: typeof body.actor === 'string' ? body.actor : 'human',
-        planSteps: Array.isArray(body.planSteps) ? body.planSteps.map(String) : undefined,
-        constraints: Array.isArray(body.constraints) ? body.constraints.map(String) : undefined,
-        openQuestions: Array.isArray(body.openQuestions) ? body.openQuestions.map(String) : undefined,
-        decisions: Array.isArray(body.decisions) ? body.decisions.map(String) : undefined,
-      });
-      sendJson(res, { ok: true, blackboard: board }, 200, req);
-      return;
-    }
-  }
-
-  const bbUpdateMatch = matchRoute('/api/coordination/blackboards/:id', path);
-  if (bbUpdateMatch && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
-      return;
-    }
-    const body = await parseBody(req);
-    const expectedRevision = Number(body.expectedRevision);
-    if (!Number.isInteger(expectedRevision) || expectedRevision < 1) {
-      sendJson(res, { error: 'Valid expectedRevision is required.' }, 400, req);
-      return;
-    }
-    const result = localCoordinator.blackboards.update(bbUpdateMatch.id, {
-      expectedRevision,
-      actor: typeof body.actor === 'string' ? body.actor : 'human',
-      patch: (body.patch && typeof body.patch === 'object') ? body.patch as Record<string, unknown> : {},
-    });
-    sendJson(res, result, result.ok ? 200 : result.status, req);
-    return;
-  }
-
-  if (path === '/api/coordination/leases') {
-    if (method === 'GET') {
-      sendJson(res, { ok: true, leases: localCoordinator.leases.listActive() }, 200, req);
-      return;
-    }
-    if (method === 'POST') {
-      if (!isAllowedLocalMutation(req)) {
-        sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
-        return;
-      }
-      const body = await parseBody(req);
-      if (body.action === 'release' && typeof body.leaseId === 'string') {
-        sendJson(res, { ok: localCoordinator.leases.release(body.leaseId) }, 200, req);
-        return;
-      }
-      const agentId = typeof body.agentId === 'string' ? body.agentId.trim() : '';
-      const taskId = typeof body.taskId === 'string' ? body.taskId.trim() : '';
-      const scopes = Array.isArray(body.scopes) ? body.scopes.map(String) : [];
-      if (!agentId || !taskId || scopes.length === 0) {
-        sendJson(res, { error: 'agentId, taskId, and non-empty scopes are required.' }, 400, req);
-        return;
-      }
-      const ttlMs = typeof body.ttlMs === 'number' ? body.ttlMs : 300_000;
-      const resLease = localCoordinator.leases.acquire(agentId, taskId, scopes, ttlMs);
-      sendJson(res, resLease, resLease.ok ? 200 : 409, req);
-      return;
-    }
-  }
-
-  if (path === '/api/coordination/handoffs') {
-    if (method === 'GET') {
-      const taskId = url.searchParams.get('taskId') ?? undefined;
-      sendJson(res, { ok: true, handoffs: localCoordinator.handoffs.list(taskId) }, 200, req);
-      return;
-    }
-    if (method === 'POST') {
-      if (!isAllowedLocalMutation(req)) {
-        sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
-        return;
-      }
-      const body = await parseBody(req);
-      try {
-        const handoff = localCoordinator.handoffs.submit({
-          taskId: String(body.taskId ?? ''),
-          fromAgent: String(body.fromAgent ?? ''),
-          toAgent: String(body.toAgent ?? 'reviewer'),
-          summary: String(body.summary ?? ''),
-          filesChanged: Array.isArray(body.filesChanged) ? body.filesChanged.map(String) : [],
-          verificationEvidence: Array.isArray(body.verificationEvidence) ? body.verificationEvidence.map(String) : [],
-          assumptions: Array.isArray(body.assumptions) ? body.assumptions.map(String) : [],
-          openRisks: Array.isArray(body.openRisks) ? body.openRisks.map(String) : [],
-          requireIndependentReview: body.requireIndependentReview !== false,
-        });
-        sendJson(res, { ok: true, handoff }, 200, req);
-      } catch (err) {
-        sendJson(res, { error: err instanceof Error ? err.message : 'Invalid handoff.' }, 400, req);
-      }
-      return;
-    }
-  }
-
-  const hoReviewMatch = matchRoute('/api/coordination/handoffs/:id/review', path);
-  if (hoReviewMatch && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
-      return;
-    }
-    const body = await parseBody(req);
-    const reviewer = typeof body.reviewer === 'string' ? body.reviewer.trim() : '';
-    if (!reviewer) { sendJson(res, { error: 'reviewer is required.' }, 400, req); return; }
-    const result = localCoordinator.handoffs.recordReview(hoReviewMatch.id, {
-      reviewer,
-      approved: Boolean(body.approved),
-      notes: typeof body.notes === 'string' ? body.notes : '',
-    });
-    sendJson(res, result, result.ok ? 200 : result.status, req);
-    return;
-  }
-
-  if (path === '/api/coordination/dispatch' && method === 'POST') {
-    const body = await parseBody(req);
-    const candidates = Array.isArray(body.candidates) ? (body.candidates as CandidateAgentProfile[]) : [];
-    const decision = SmartDispatcher.selectAgent(candidates, {
-      targetRole: typeof body.targetRole === 'string' ? body.targetRole : undefined,
-      touchedFiles: Array.isArray(body.touchedFiles) ? body.touchedFiles.map(String) : undefined,
-      requiredSkills: Array.isArray(body.requiredSkills) ? body.requiredSkills.map(String) : undefined,
-    });
-    sendJson(res, { ok: true, ...decision }, 200, req);
+  if (
+    await handleCoordinationRoutes(
+      { req, res, url, path, method, parseBody, sendJson, isAllowedLocalMutation, matchRoute, broadcastWs },
+      { coordinator: localCoordinator },
+    )
+  ) {
     return;
   }
 
@@ -3008,279 +2881,23 @@ ${decisionMeta}
     return;
   }
 
-  // Unified Human-in-the-Loop Approvals Inbox API (Phase 8 Sprint 8.4.0 — R8-04)
-  if (path === '/api/approvals/unified' && method === 'GET') {
-    const finopsSummary = workspaceFinOpsGuard.getSummary();
-    const finopsAlerts: Array<{ id: string; title: string; summary: string; createdAt?: string }> = [];
-    if (finopsSummary.policy.dailyBudgetUsd > 0 && finopsSummary.dailySpentUsd >= finopsSummary.policy.dailyBudgetUsd * 0.85) {
-      finopsAlerts.push({
-        id: 'daily-budget-warning',
-        title: 'Daily Cloud Budget Alert',
-        summary: `Daily spend $${finopsSummary.dailySpentUsd.toFixed(2)} / $${finopsSummary.policy.dailyBudgetUsd.toFixed(2)}`,
-      });
-    }
-    const inbox = buildUnifiedApprovalsInbox({
-      lobbyRequests: await localLobbyStore.listLobbyRequests(LOCAL_LOBBY_ID),
-      loopRuns: getDurableLoopStore().listRuns(50),
-      skillProposals: getLearningStores().learning.listProposals('pending_review'),
-      handoffs: localCoordinator.handoffs.list(),
-      finopsAlerts,
-    });
-    sendJson(res, { ok: true, ...inbox }, 200, req);
-    return;
-  }
-
-  if (path === '/api/approvals/unified/receipts' && method === 'GET') {
-    const src = url.searchParams.get('source') as UnifiedApprovalSource | null;
-    sendJson(res, { ok: true, receipts: unifiedReceiptStore.list(src || undefined) }, 200, req);
-    return;
-  }
-
-  {
-    const rcptMatch = matchRoute('/api/approvals/unified/receipts/:id', path);
-    if (rcptMatch && method === 'GET') {
-      const id = decodeURIComponent(rcptMatch.id);
-      const found = unifiedReceiptStore.get(id) ?? unifiedReceiptStore.get(`lobby:${id}`);
-      if (!found) {
-        sendJson(res, { error: 'Approval receipt not found.' }, 404, req);
-        return;
-      }
-      sendJson(res, { ok: true, receipt: found }, 200, req);
-      return;
-    }
-  }
-
-  if (path === '/api/approvals/unified/decide' && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin approval decisions are blocked on the local Panel.' }, 403, req);
-      return;
-    }
-    const body = await parseBody(req);
-    const source = String(body.source || '') as UnifiedApprovalSource;
-    const sourceId = String(body.sourceId || '');
-    const decision = String(body.decision || '');
-    if (!source || !sourceId || !decision) {
-      sendJson(res, { error: 'source, sourceId, and decision are required.' }, 400, req);
-      return;
-    }
-    const normalizedDecision: DecisionOutcome =
-      decision === 'approved' ? 'approved' : decision === 'deferred' ? 'deferred' : 'rejected';
-    const decidedBy = typeof body.decided_by === 'string' && body.decided_by.trim() ? body.decided_by.trim() : 'panel';
-    const decisionNotes = typeof body.notes === 'string' ? body.notes : '';
-    const expectedTermsDigest = typeof body.expected_terms_digest === 'string' ? body.expected_terms_digest : undefined;
-    const clientReceipt = body.decision_receipt as DecisionReceipt | undefined;
-
-    if (source === 'lobby') {
-      const outcome = await recordLocalRequestDecision({
-        requestId: sourceId,
-        decision: normalizedDecision,
-        decidedBy,
-        decisionNotes,
-        expectedTermsDigest,
-        clientReceipt,
-      });
-      if (!outcome.ok) {
-        sendJson(
-          res,
-          {
-            error: outcome.error,
-            ...(outcome.terms_digest ? { terms_digest: outcome.terms_digest } : {}),
-          },
-          outcome.status,
-          req,
-        );
-        return;
-      }
-      sendJson(res, { ok: true, request: outcome.request, decision_receipt: outcome.request.decision_receipt ?? null }, 200, req);
-      return;
-    }
-
-    const evaluateNonLobbyGate = async (subject: {
-      title: string;
-      summary: string;
-      agent: string;
-      actionLabel?: string;
-      metadata?: Record<string, unknown>;
-    }) => {
-      const digest = computeUnifiedApprovalTermsDigest({
-        source,
-        sourceId,
-        title: subject.title,
-        summary: subject.summary,
-        agent: subject.agent,
-        actionLabel: subject.actionLabel,
-        mandate_ref: typeof body.mandate_ref === 'string' ? body.mandate_ref : undefined,
-        metadata: subject.metadata,
-      });
-      const syntheticReq: LobbyRequest = {
-        request_id: `${source}:${sourceId}`,
-        agent_id: subject.agent,
-        agent_display_name: subject.agent,
-        category: 'general',
-        title: subject.title,
-        description: subject.summary,
-        status: 'pending',
-        ...(typeof body.mandate_ref === 'string' && body.mandate_ref.trim() ? { mandate_ref: body.mandate_ref.trim() } : {}),
-        terms: {
-          source,
-          sourceId,
-          summary: subject.summary,
-          agent: subject.agent,
-          ...(subject.actionLabel ? { actionLabel: subject.actionLabel } : {}),
-          ...(subject.metadata ? { metadata: subject.metadata } : {}),
-        },
-        terms_digest: digest,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      };
-      const resolved = await resolveRequestDecisionWithHook({
-        lobbyId: LOCAL_LOBBY_ID,
-        request: syntheticReq,
-        decision: normalizedDecision,
-        decidedBy,
-        decisionNotes,
-        expectedTermsDigest,
-        clientReceipt,
-        hook: localRequestDecisionHook,
-      });
-      return resolved;
-    };
-
-    if (source === 'loop') {
-      const action = (typeof body.actionLabel === 'string' && body.actionLabel ? body.actionLabel : 'commit') as CheckpointAction;
-      const run = getDurableLoopStore().listRuns(50).find((r) => r.runId === sourceId);
-      const gate = await evaluateNonLobbyGate({
-        title: `Loop Checkpoint: ${action}`,
-        summary: run?.spec?.goal || `Durable loop ${sourceId} awaiting ${action} approval.`,
-        agent: 'loop-driver',
-        actionLabel: action,
-        metadata: { pendingAction: action },
-      });
-      if (!gate.ok) {
-        sendJson(res, { error: gate.error, ...(gate.terms_digest ? { terms_digest: gate.terms_digest } : {}) }, gate.status, req);
-        return;
-      }
-      const receiptRecord = unifiedReceiptStore.record({
-        id: `loop:${sourceId}`,
-        source: 'loop',
-        sourceId,
-        decision: normalizedDecision,
-        decided_by: gate.patch.decided_by || decidedBy,
-        decided_at: gate.patch.decided_at || new Date().toISOString(),
-        terms_digest: gate.terms_digest,
-        ...(gate.mandate_ref ? { mandate_ref: gate.mandate_ref } : {}),
-        ...(gate.decision_receipt ? { decision_receipt: gate.decision_receipt } : {}),
-      });
-      if (decision === 'approved') {
-        const updated = getDurableLoopStore().grantCheckpointApproval(sourceId, action);
-        sendJson(
-          res,
-          updated ? { ok: true, run: updated, decision_receipt: receiptRecord.decision_receipt ?? null } : { error: 'Loop run not found.' },
-          updated ? 200 : 404,
-          req,
-        );
-        return;
-      }
-      sendJson(res, { ok: true, rejected: true, decision_receipt: receiptRecord.decision_receipt ?? null }, 200, req);
-      return;
-    }
-    if (source === 'skill') {
-      const proposal = getLearningStores().learning.listProposals('pending_review').find((p) => p.id === sourceId);
-      const gate = await evaluateNonLobbyGate({
-        title: `Skill Proposal: ${proposal?.skillSlug || sourceId}`,
-        summary: proposal?.rationale || proposal?.proposedRule || 'Self-learning skill refinement awaiting review.',
-        agent: 'self-learning',
-        metadata: {
-          skillSlug: proposal?.skillSlug || sourceId,
-          ...(proposal?.proposedRule ? { proposedRule: proposal.proposedRule } : {}),
-        },
-      });
-      if (!gate.ok) {
-        sendJson(res, { error: gate.error, ...(gate.terms_digest ? { terms_digest: gate.terms_digest } : {}) }, gate.status, req);
-        return;
-      }
-      const mapped = decision === 'approved' ? 'approved' : 'dismissed';
-      const updated = getLearningStores().learning.decideProposal(sourceId, mapped);
-      if (!updated) {
-        sendJson(res, { error: 'Proposal not found.' }, 404, req);
-        return;
-      }
-      const receiptRecord = unifiedReceiptStore.record({
-        id: `skill:${sourceId}`,
-        source: 'skill',
-        sourceId,
-        decision: normalizedDecision,
-        decided_by: gate.patch.decided_by || decidedBy,
-        decided_at: gate.patch.decided_at || new Date().toISOString(),
-        terms_digest: gate.terms_digest,
-        ...(gate.mandate_ref ? { mandate_ref: gate.mandate_ref } : {}),
-        ...(gate.decision_receipt ? { decision_receipt: gate.decision_receipt } : {}),
-      });
-      sendJson(res, { ok: true, proposal: updated, decision_receipt: receiptRecord.decision_receipt ?? null }, 200, req);
-      return;
-    }
-    if (source === 'handoff') {
-      const handoff = localCoordinator.handoffs.list().find((h) => h.handoffId === sourceId);
-      const gate = await evaluateNonLobbyGate({
-        title: handoff ? `Handoff Review: ${handoff.fromAgent} → ${handoff.toAgent}` : `Handoff Review: ${sourceId}`,
-        summary: handoff?.summary || `Maker-Checker handoff for task ${handoff?.taskId || sourceId}.`,
-        agent: handoff?.fromAgent || 'agent',
-        metadata: { taskId: handoff?.taskId, toAgent: handoff?.toAgent },
-      });
-      if (!gate.ok) {
-        sendJson(res, { error: gate.error, ...(gate.terms_digest ? { terms_digest: gate.terms_digest } : {}) }, gate.status, req);
-        return;
-      }
-      const mapped = decision === 'approved' ? 'approved' : 'changes_requested';
-      const reviewed = localCoordinator.handoffs.recordReview(sourceId, {
-        reviewerAgent: 'panel-reviewer',
-        decision: mapped,
-        notes: decisionNotes || 'Decided from Unified Approvals Inbox',
-      });
-      if (!reviewed.ok) {
-        sendJson(res, { error: reviewed.error }, 400, req);
-        return;
-      }
-      const receiptRecord = unifiedReceiptStore.record({
-        id: `handoff:${sourceId}`,
-        source: 'handoff',
-        sourceId,
-        decision: normalizedDecision,
-        decided_by: gate.patch.decided_by || decidedBy,
-        decided_at: gate.patch.decided_at || new Date().toISOString(),
-        terms_digest: gate.terms_digest,
-        ...(gate.mandate_ref ? { mandate_ref: gate.mandate_ref } : {}),
-        ...(gate.decision_receipt ? { decision_receipt: gate.decision_receipt } : {}),
-      });
-      sendJson(res, { ok: true, handoff: reviewed.handoff, decision_receipt: receiptRecord.decision_receipt ?? null }, 200, req);
-      return;
-    }
-    if (source === 'sandbox' || source === 'finops') {
-      const gate = await evaluateNonLobbyGate({
-        title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : `${source}:${sourceId}`,
-        summary: typeof body.summary === 'string' ? body.summary : decisionNotes,
-        agent: source === 'sandbox' ? 'sandbox' : 'finops-guard',
-        metadata: body.metadata && typeof body.metadata === 'object' ? (body.metadata as Record<string, unknown>) : undefined,
-      });
-      if (!gate.ok) {
-        sendJson(res, { error: gate.error, ...(gate.terms_digest ? { terms_digest: gate.terms_digest } : {}) }, gate.status, req);
-        return;
-      }
-      const receiptRecord = unifiedReceiptStore.record({
-        id: `${source}:${sourceId}`,
-        source,
-        sourceId,
-        decision: normalizedDecision,
-        decided_by: gate.patch.decided_by || decidedBy,
-        decided_at: gate.patch.decided_at || new Date().toISOString(),
-        terms_digest: gate.terms_digest,
-        ...(gate.mandate_ref ? { mandate_ref: gate.mandate_ref } : {}),
-        ...(gate.decision_receipt ? { decision_receipt: gate.decision_receipt } : {}),
-      });
-      sendJson(res, { ok: true, source, sourceId, decision: normalizedDecision, decision_receipt: receiptRecord.decision_receipt ?? null }, 200, req);
-      return;
-    }
-    sendJson(res, { error: `Unsupported approval source: ${source}` }, 400, req);
+  // Unified Human-in-the-Loop Approvals Inbox & Verifiable Decision Receipts API (Phase 8-9)
+  if (
+    await handleApprovalsRoutes(
+      { req, res, url, path, method, parseBody, sendJson, isAllowedLocalMutation, matchRoute, broadcastWs },
+      {
+        localLobbyId: LOCAL_LOBBY_ID,
+        localLobbyStore,
+        coordinator: localCoordinator,
+        workspaceFinOpsGuard,
+        getDurableLoopStore,
+        getLearningEngine: () => getLearningStores().learning,
+        unifiedReceiptStore,
+        localRequestDecisionHook,
+        recordLocalRequestDecision,
+      },
+    )
+  ) {
     return;
   }
 
@@ -5519,137 +5136,18 @@ ${decisionMeta}
   }
 
   // ── Local Lobby Requests (mirrors staging's requests endpoint) ──
-  if (path === '/api/v1/agent-lobby/lobbies/local/requests' && method === 'GET') {
-    const stored = await localLobbyStore.listLobbyRequests(LOCAL_LOBBY_ID);
-    const sorted = stored.slice().sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')));
-    sendJson(res, { requests: sorted }, 200, req);
+  if (
+    await handleLocalRequestsRoutes(
+      { req, res, url, path, method, parseBody, sendJson, isAllowedLocalMutation, matchRoute, broadcastWs },
+      {
+        localLobbyId: LOCAL_LOBBY_ID,
+        localLobbyStore,
+        localLobbyRequestsMirror: localLobbyRequests,
+        recordLocalRequestDecision,
+      },
+    )
+  ) {
     return;
-  }
-
-  if (path === '/api/v1/agent-lobby/lobbies/local/requests' && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin request creation is blocked on the local Panel.' }, 403, req);
-      return;
-    }
-    const body = await parseBody(req);
-    const title = typeof body.title === 'string' ? body.title.trim() : '';
-    if (!title) {
-      sendJson(res, { error: 'title is required' }, 400, req);
-      return;
-    }
-    const agentId = typeof body.agent_id === 'string' && body.agent_id.trim() ? body.agent_id.trim() : 'local-agent';
-    const agentDisplayName =
-      typeof body.agent_display_name === 'string' && body.agent_display_name.trim()
-        ? body.agent_display_name.trim()
-        : agentId;
-    const category = (typeof body.category === 'string' && body.category.trim() ? body.category.trim() : 'general') as LobbyRequest['category'];
-    const description = typeof body.description === 'string' ? body.description : '';
-    const context = body.context && typeof body.context === 'object' && !Array.isArray(body.context)
-      ? (body.context as Record<string, unknown>)
-      : undefined;
-    const mandateRef = extractRequestMandateRef({
-      mandate_ref: typeof body.mandate_ref === 'string' ? body.mandate_ref : undefined,
-      context,
-    });
-    const terms = extractRequestTerms({
-      terms: body.terms && typeof body.terms === 'object' && !Array.isArray(body.terms)
-        ? (body.terms as Record<string, unknown>)
-        : undefined,
-      context,
-    });
-    const termsDigest = computeRequestTermsDigest({
-      title,
-      category,
-      description,
-      context,
-      mandate_ref: mandateRef,
-      terms,
-    });
-    const nowIso = new Date().toISOString();
-    const created = await localLobbyStore.createLobbyRequest({
-      request_id: `req-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      agent_id: agentId,
-      agent_display_name: agentDisplayName,
-      category,
-      title,
-      description,
-      status: 'pending',
-      context: { ...(context ?? {}), lobby_id: LOCAL_LOBBY_ID },
-      ...(mandateRef ? { mandate_ref: mandateRef } : {}),
-      ...(terms ? { terms } : {}),
-      terms_digest: termsDigest,
-      created_at: nowIso,
-      updated_at: nowIso,
-    });
-    localLobbyRequests.push(created as unknown as Record<string, unknown>);
-    broadcastWs('lobby-request', created);
-    sendJson(res, { ok: true, request: created }, 201, req);
-    return;
-  }
-
-  if (path.match(/^\/api\/v1\/agent-lobby\/lobbies\/[^/]+\/requests\/pending$/) && method === 'GET') {
-    const stored = await localLobbyStore.listLobbyRequests(LOCAL_LOBBY_ID);
-    const pending = stored.filter(r => r.status === 'pending');
-    sendJson(res, { requests: pending }, 200, req);
-    return;
-  }
-
-  {
-    const receiptParams = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/[^/]+\/requests\/([^/]+)\/receipt$/);
-    if (receiptParams && method === 'GET') {
-      const reqId = decodeURIComponent(receiptParams[1]);
-      const request = await localLobbyStore.getLobbyRequest(LOCAL_LOBBY_ID, reqId);
-      if (!request) { sendJson(res, { error: 'Request not found' }, 404, req); return; }
-      sendJson(res, {
-        ok: true,
-        request_id: request.request_id,
-        status: request.status,
-        agent_id: request.agent_id,
-        ...(request.mandate_ref ? { mandate_ref: request.mandate_ref } : {}),
-        ...(request.terms_digest ? { terms_digest: request.terms_digest } : {}),
-        decision_receipt: request.decision_receipt ?? null,
-      }, 200, req);
-      return;
-    }
-  }
-
-  {
-    const reqParams = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/[^/]+\/requests\/([^/]+)\/decide$/);
-    if (reqParams && method === 'POST') {
-      if (!isAllowedLocalMutation(req)) {
-        sendJson(res, { error: 'Cross-origin approval decisions are blocked on the local Panel.' }, 403, req);
-        return;
-      }
-      const body = await parseBody(req);
-      const reqId = decodeURIComponent(reqParams[1]);
-      const decision = (typeof body.decision === 'string' ? body.decision : 'approved') as DecisionOutcome;
-      if (!['approved', 'rejected', 'deferred'].includes(decision)) {
-        sendJson(res, { error: 'decision must be approved, rejected, or deferred' }, 400, req);
-        return;
-      }
-      const outcome = await recordLocalRequestDecision({
-        requestId: reqId,
-        decision,
-        decidedBy: typeof body.decided_by === 'string' && body.decided_by.trim() ? body.decided_by.trim() : 'panel',
-        decisionNotes: typeof body.decision_notes === 'string' ? body.decision_notes : '',
-        expectedTermsDigest: typeof body.expected_terms_digest === 'string' ? body.expected_terms_digest : undefined,
-        clientReceipt: body.decision_receipt as DecisionReceipt | undefined,
-      });
-      if (!outcome.ok) {
-        sendJson(
-          res,
-          {
-            error: outcome.error,
-            ...(outcome.terms_digest ? { terms_digest: outcome.terms_digest } : {}),
-          },
-          outcome.status,
-          req,
-        );
-        return;
-      }
-      sendJson(res, { ok: true, request: outcome.request }, 200, req);
-      return;
-    }
   }
 
   // ── Gantt API (Phase 8 Sprint 8.2.0 — multi-source workspace discovery + DAG waves) ──
