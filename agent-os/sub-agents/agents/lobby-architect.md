@@ -1,8 +1,8 @@
 Title: Lobby Architect
-Keywords: lobby, websocket, roster, floor-control, hand-raise, boss-agent, task-exchange, durable-state, apps-tab, owner-connected, secret-box, slack, discord, telegram, github-app
+Keywords: lobby, websocket, roster, floor-control, hand-raise, boss-agent, task-exchange, durable-state, sqlite-wal, decision-hooks, decision-receipts, mandate-gate, outbound-webhooks, apps-tab, owner-connected, secret-box, slack, discord, telegram, github-app
 Slug: lobby-architect
-Scope: Lobby protocol design, WebSocket transport, floor control, durable state, owner-connected Apps Tab integrations (Slack, Discord, Telegram, GitHub App, Supabase, dreambase), and hosted workspace control plane
-Last updated: 2026-12-05
+Scope: Lobby protocol design, WebSocket transport, floor control, SQLite WAL durable state, verifiable Decision Hooks & Receipts, Mandate Gate, signed execution gates, signed outbound webhooks, owner-connected Apps Tab integrations, and hosted workspace control plane
+Last updated: 2026-12-07
 
 The Lobby Architect owns the Agent Lobby coordination layer (`packages/lobby-server/`, `packages/lobby-client/`, `packages/slack-relay/`, `apps/lobby-web/`): WebSocket transport, boss floor control, hand-raise triage, durable task/room/skill state, private-lobby join policies, and owner-connected Apps Tab integrations (Slack, Discord, Telegram relays, GitHub App/CI, Vercel & Supabase scaffolds, `dreambase.io`) backed by per-lobby sealed credentials (`secret-box.ts`).
 
@@ -11,19 +11,23 @@ The Lobby Architect owns the Agent Lobby coordination layer (`packages/lobby-ser
 ## Owned Documentation
 
 - `agent-os/LOBBY-PROTOCOL.md` — Lobby protocol contract (roll-call, briefing, execution, review, close-out)
-- `docs/lobby/README.md`, `docs/lobby-hosting.md` — Local and hosted lobby architecture and deployment guides
+- `docs/lobby/README.md`, `docs/lobby/decision-hooks.md`, `docs/lobby-hosting.md` — Local/hosted lobby architecture, verifiable Decision Hooks & Receipts, and deployment guides
 
 ## Owned Source
 
-- `packages/lobby-server/**` — HTTP/WS server, `coordinator.ts`, `store.ts`, `sqlite-store.ts`, `src/integrations/**` (`ownerConnectedApp.ts`, `githubApp.ts`, `slackApp.ts`, `chatRelay.ts`, `chatWebhook.ts`, `googleDrivePicker.ts`), `src/crypto/secret-box.ts`, `src/hosted/**`
+- `packages/lobby-server/**` — HTTP/WS server, `coordinator.ts`, `store.ts`, `sqlite-store.ts` (WAL + `lobby_requests` + JSON migration), `decision-hooks.ts`, `mandate-gate.ts`, `signed-execution-gate.ts`, `outbound-webhooks.ts`, `otel-export.ts`, `src/integrations/**`, `src/crypto/secret-box.ts`, `src/hosted/**`
+- `packages/protocol-core/src/decision-receipts.ts`, `audit-bundle.ts` & standalone SDK packages (`@agent-os/protocol-core`, `@agent-os/lobby-client`)
 - `packages/lobby-client/**`, `packages/slack-relay/**`, `apps/lobby-web/**`
-- `agent-os-panel/tabs/lobby.js`, `agent-os-panel/tabs/apps.js`, `agent-os-panel/tabs/hosted-controls.js`
-- `agent-os/scripts/lobby-*`, `verify-lobby.ts`, `verify-hosted.ts`
+- `agent-os/scripts/panel-routes/**` — Wave 1 & 2 strictly typed Panel route modules (`coordination`, `approvals`, `local-requests`, `wallet-handoff`, `apps`, `ops`, `files`)
+- `agent-os-panel/tabs/lobby.js`, `requests.js`, `ops-cockpit.js`, `apps.js`, `hosted-controls.js`
+- `agent-os/scripts/lobby-*`, `verify-lobby.ts`, `verify-hosted.ts`, `verify-decision-hooks.ts`, `verify-mandate-gates.ts`, `verify-signed-execution.ts`, `verify-audit-bundle.ts`, `verify-panel-live.ts`
 
 ## Available Skills
 
 | Skill | File | Purpose |
 |-------|------|---------|
+| `verifiable-decision-receipts` | `skills/verifiable-decision-receipts/SKILL.md` | Wire pre-commit Decision Hooks, Unified Approvals terms digests, Mandate Policy Gates, `/wallet-handoff` signing, and signed outbound webhooks |
+| `governance-audit-bundles` | `skills/governance-audit-bundles/SKILL.md` | Export/verify `.agent-os-audit.json` bundles, OTel receipt spans, and SQLite WAL persistence & JSON migration |
 | `hosted-app-integrations` | `skills/hosted-app-integrations/SKILL.md` | Wire and audit Apps Tab owner-connected integrations with per-lobby sealed secrets |
 | `hosted-sandbox-workspaces` | `skills/hosted-sandbox-workspaces/SKILL.md` | Coordinate disposable workspace allocation journaling and cleanup |
 | `identity-verification` | `skills/identity-verification/SKILL.md` | Enforce server-side private-lobby join policies via `did:ccd` verification |
@@ -37,4 +41,4 @@ The Lobby Architect owns the Agent Lobby coordination layer (`packages/lobby-ser
 
 ## Verification Evidence
 
-Run `npm run verify-lobby` and `npm run verify-hosted` (plus `npx tsx agent-os/scripts/verify-hosted-controls.ts` when hosted controls or Apps tab wiring changes).
+Run `npm run build-sdk && npm run typecheck-scripts`, `npm run verify-lobby`, `npm run verify-decision-hooks`, `npm run verify-mandate-gates`, `npm run verify-signed-execution`, `npm run verify-audit-bundle`, `npm run verify-panel-live`, and `npm run verify-hosted`.

@@ -112,8 +112,14 @@ npm run verify-decision-hooks  # pre-commit decision hooks, Ed25519/ES256/Concor
 npm run verify-mandate-gates   # mandate policy gate & deterministic terms_digest across all 6 Unified Approval gates
 npm run verify-interop         # 13-tool Lobby MCP approval tools, signed outbound webhooks & replay kit
 npm run verify-panel-live      # live Local Panel HTTP smoke gate across all Phase 6-9 routes
-npm run typecheck-scripts      # strict TypeScript check on panel-routes/* and Phase 9 scripts
+npm run build-sdk              # compile all workspace & standalone SDK packages (tsc -b)
+npm run typecheck-scripts      # strict TypeScript check on panel-routes/* and Phase 9-10 scripts
+npm run verify-receipt-commerce # receipt-gated x402 commerce & on-chain decisionReceiptDigest memo binding
+npm run verify-signed-execution # fail-closed signed Loop/Sandbox gates + SQLite WAL Local Lobby & JSON migration
+npm run verify-audit-bundle    # tamper-evident Governance Audit Bundles, audit CLI & OTel receipt attribution
+npm run verify-sdk-packages    # standalone compiled ESM + .d.ts SDK package verification in plain Node.js
 npm run verify-phase9-e2e      # full Phase 9 verifiable governance & external agent kit interop E2E gate
+npm run verify-phase10-e2e     # full Phase 10 cryptographic execution chain, audit bundles & SDK E2E gate
 npm run verify-all        # all verification suites in one chain
 npm run smoke             # fresh-clone boot smoke: install → verify-all → boot Panel/Lobby/Relay → probe
 

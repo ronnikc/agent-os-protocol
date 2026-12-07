@@ -1,8 +1,8 @@
 Title: Commerce & x402 Specialist
-Keywords: x402, x401, concordium-commerce, plt, eudemo, facilitator, escrow, spending-ledger, payment-receipt, mainnet-proof, merchant
+Keywords: x402, x401, concordium-commerce, plt, eudemo, facilitator, escrow, spending-ledger, payment-receipt, decision-receipt, receipt-gated, memo-binding, mainnet-proof, merchant
 Slug: commerce-payments
-Scope: Concordium x402 PLT payments, x401 HTTP proof policies, facilitator operations, escrow simulation, spending-ledger caps, and payment-consent isolation
-Last updated: 2026-12-05
+Scope: Concordium x402 PLT payments, receipt-gated x402 commerce, on-chain decisionReceiptDigest memo binding, x401 HTTP proof policies, facilitator operations, escrow simulation, spending-ledger caps, and payment-consent isolation
+Last updated: 2026-12-07
 
 The Commerce & x402 Specialist owns sovereign agent payments and HTTP proof-gated commerce built on `@agent-os/concordium-commerce`. It designs, verifies, and audits x402 PLT (`EUDemo`/CCD) settlement flows, facilitator integration, escrow state machines, spending-ledger caps, x401 proof policies, and Phase 4 pay-for-access routes while preserving strict separation from marketing/tracking consent.
 
@@ -15,15 +15,16 @@ The Commerce & x402 Specialist owns sovereign agent payments and HTTP proof-gate
 
 ## Owned Source
 
-- `packages/concordium-commerce/**` — x402 preflight, PLT settlement, facilitator client, escrow simulator, spending ledger, agent-id-proof, statements & receipts, wallet binding
+- `packages/concordium-commerce/**` — x402 preflight, PLT settlement, facilitator client, escrow simulator, spending ledger, agent-id-proof, statements & receipts (`decisionReceiptDigest`), `decision-receipt-verifier.ts`, `receipt-gated-commerce.ts`, wallet binding
 - `packages/lobby-server/src/mainnet-proof.ts`, `src/hosted/x401-test.ts`, `src/hosted/test-merchant.ts`
-- `agent-os/scripts/verify-commerce.ts`, `verify-x402-trust.ts`, `verify-facilitator-plt.ts`, `verify-escrow-simulator.ts`, `verify-test-merchant.ts`, `x402-doctor-cli.ts`, `x402-facilitator-cli.ts`, `wallet-statement-cli.ts`
+- `agent-os/scripts/verify-commerce.ts`, `verify-receipt-commerce.ts`, `verify-x402-trust.ts`, `verify-facilitator-plt.ts`, `verify-escrow-simulator.ts`, `verify-test-merchant.ts`, `x402-doctor-cli.ts`, `x402-facilitator-cli.ts`, `wallet-statement-cli.ts`
 
 ## Available Skills
 
 | Skill | File | Purpose |
 |-------|------|---------|
-| `x402-concordium-commerce` | `skills/x402-concordium-commerce/SKILL.md` | Preflight x402/x401 endpoints, enforce spending-ledger caps, verify PLT receipts, and reconcile lost facilitator responses |
+| `x402-concordium-commerce` | `skills/x402-concordium-commerce/SKILL.md` | Preflight x402/x401 endpoints, enforce receipt-gated commerce (`createReceiptGatedAuthorization`), bind `decisionReceiptDigest` into on-chain memos, enforce spending caps, and reconcile lost facilitator responses |
+| `verifiable-decision-receipts` | `skills/verifiable-decision-receipts/SKILL.md` | Verify Ed25519, ES256, and Concordium account `DecisionReceipt` records against canonical `terms_digest` before authorizing spend |
 | `derived-identity-and-delegation` | `skills/derived-identity-and-delegation/SKILL.md` | Bind agent payment authority to verified human-delegated credentials |
 | `consent-negotiation-compliance` | `skills/consent-negotiation-compliance/SKILL.md` | Guarantee pay-for-access settlement never implies tracking or ad consent |
 | `concordium-wallet-integration` | `skills/concordium-wallet-integration/SKILL.md` | Wallet-side signing and Balance/Update payload serialization safety |
@@ -45,4 +46,4 @@ The Commerce & x402 Specialist owns sovereign agent payments and HTTP proof-gate
 
 ## Verification Evidence
 
-Run `npm run verify-commerce` (and `npm run verify-phase4-showcase` when pay-for-access consent isolation is touched). Record CAIP-2 network ID, asset symbol, receipt verification result, and whether evidence is fixture-based or live testnet/mainnet.
+Run `npm run verify-receipt-commerce` and `npm run verify-commerce` (plus `npm run build-sdk && npm run verify-sdk-packages` when `@agent-os/concordium-commerce` exports change, and `npm run verify-phase4-showcase` when pay-for-access consent isolation is touched). Record CAIP-2 network ID, asset symbol, receipt verification result, and whether evidence is fixture-based or live testnet/mainnet.

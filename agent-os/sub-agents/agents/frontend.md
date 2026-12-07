@@ -1,8 +1,8 @@
 Title: Frontend Specialist
 Keywords: ui-components, user-flows, react, pages, state-management, accessibility, i18n
 Slug: frontend
-Scope: UI components, user flows, page layouts, state management, and React application code
-Last updated: 2026-12-05
+Scope: UI components, user flows, page layouts, state management, Local Panel tabs (Requests Receipt Ledger, CSP-hardened /wallet-handoff signing UX, Ops Cockpit Audit Bundle export), and React application code
+Last updated: 2026-12-07
 
 The Frontend Specialist implements the React-based user interface including pages, components, forms, navigation, and client-side state management. Use this agent for any task involving UI rendering, user interactions, accessibility, or frontend routing. It follows established component patterns and ensures all user-facing text goes through the i18n system.
 
@@ -38,7 +38,9 @@ The Frontend Specialist implements the React-based user interface including page
 | `source-driven-development` | Ground every framework-specific decision (React, Vite, Tailwind, react-router) in official docs for the version in package.json; cite sources; flag UNVERIFIED |
 | `incremental-implementation` | Build in thin vertical slices (api-client → page → component → tests); commit each working slice; honor scope discipline |
 | `code-simplification` | Reduce complexity preserving exact behavior — Chesterton's Fence on useLocale/CSS-naming/semantic-HTML patterns, Rule of 500, project safety patterns preserved |
-| `security-and-hardening` | OWASP Top 10 prevention on the client: no dangerouslySetInnerHTML with user data, no auth tokens in localStorage, validate at fetch boundaries |
+| `security-and-hardening` | OWASP Top 10 prevention on the client: no dangerouslySetInnerHTML with user data, strict CSP/textContent rendering in `/wallet-handoff`, no auth tokens in localStorage, validate at fetch boundaries |
+| `verifiable-decision-receipts` | Render verbatim approval `terms` + `terms_digest` on Requests cards, Verifiable Receipt Ledger filters & JSON downloads, and non-custodial `/wallet-handoff` signing UX |
+| `concordium-wallet-integration` | Connect Concordium browser wallet (`window.concordium`) & WebCrypto ES256 fallback cleanly without touching private keys |
 | `code-review-and-quality` | Self-review with five-axis rubric and severity labels before requesting external review |
 | `performance-optimization` | Measure-first: Core Web Vitals (LCP/INP/CLS), bundle budgets, image optimization with width/height, prevent unnecessary re-renders |
 | `documentation-and-adrs` | Capture significant frontend decisions (state management, form patterns, routing) as ADRs in docs/decisions/; add Chesterton-fence comments for required-but-weird patterns |

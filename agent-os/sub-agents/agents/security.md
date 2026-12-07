@@ -1,8 +1,8 @@
 Title: Security Specialist
-Keywords: security, RBAC, authentication, authorization, encryption, data-classification, threat-model, permissions, session-management
+Keywords: security, RBAC, authentication, authorization, encryption, data-classification, threat-model, permissions, session-management, decision-receipts, signed-execution, audit-bundle, csp, ssrf
 Slug: security
-Scope: RBAC, AuthN/AuthZ, encryption, data classification, threat modeling
-Last updated: 2026-03-10
+Scope: RBAC, AuthN/AuthZ, encryption, data classification, threat modeling, verifiable Decision Hooks & Receipts, fail-closed signed execution gates, CSP-hardened wallet handoff, and secret-free Governance Audit Bundles
+Last updated: 2026-12-07
 
 The Security Specialist owns all authentication, authorization, encryption, and data classification logic across the platform. Invoke this agent when working on RBAC configuration, permission checks, auth middleware, session management, encryption requirements, or threat modeling. This agent has cross-cutting review authority over any change that touches auth, permissions, or sensitive data handling. It never weakens security to make tests pass.
 
@@ -33,6 +33,8 @@ This agent does not own a single source directory. It has cross-cutting ownershi
 | Skill | File | Purpose |
 |-------|------|---------|
 | `rbac-verification` | `skills/rbac-verification/SKILL.md` | Verify RBAC enforcement on endpoints, check permission matrix compliance |
+| `verifiable-decision-receipts` | `skills/verifiable-decision-receipts/SKILL.md` | Audit pre-commit Decision Hooks, SSRF loopback guards, CSP/XSS-safe `/wallet-handoff`, TOCTOU 409 digests, and fail-closed `AGENT_OS_REQUIRE_SIGNED_APPROVALS=1` execution gates |
+| `governance-audit-bundles` | `skills/governance-audit-bundles/SKILL.md` | Audit secret-free `.agent-os-audit.json` hash chains, fail-closed secret denylist scanning, and OTel receipt redaction |
 | `security-and-hardening` | `skills/security-and-hardening/SKILL.md` | OWASP Top 10 prevention beyond RBAC: input validation at boundaries, secrets management, helmet/CSP, npm audit triage, file upload safety, SSRF allowlists, sensitive data hygiene |
 | `documentation-and-adrs` | `skills/documentation-and-adrs/SKILL.md` | Capture significant security decisions (auth strategy, encryption, threat model deltas) as ADRs in docs/decisions/ — security choices are expensive to reverse and need traceable rationale |
 | `vulnerability-auditing` | `skills/vulnerability-auditing/SKILL.md` | Run and audit dependency scanner alerts (e.g. npm audit) and securely resolve version increments |

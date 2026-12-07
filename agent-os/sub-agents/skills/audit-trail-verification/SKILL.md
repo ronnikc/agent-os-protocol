@@ -1,9 +1,9 @@
 Title: Audit Trail Verification
-Keywords: audit, events, compliance, state changes, taxonomy, logging
-Agents: compliance, backend
-When to use: When verifying that all state-changing operations emit audit events per the taxonomy, or when reviewing code for missing audit trail coverage.
-Version: 1.0.0
-Last updated: 2026-03-10
+Keywords: audit, events, compliance, state changes, taxonomy, logging, audit-bundle, hash-chain, decision-receipt, otel
+Agents: compliance, backend, security, lobby-architect
+When to use: When verifying that all state-changing operations emit audit events per the taxonomy, exporting/verifying tamper-evident `.agent-os-audit.json` Governance Audit Bundles (`agent-os audit export|verify`), or checking OTel `DecisionReceipt` attribution.
+Version: 1.1.0
+Last updated: 2026-12-07
 
 Verify audit events are emitted for every state-changing operation. Cross-reference service files against the audit-event reference. Check event type, payload structure (actor, org, timestamp), and ensure sensitive fields are excluded from logs.
 
@@ -188,6 +188,7 @@ output:
 - Event types used in code have been cross-referenced against the taxonomy document.
 - Payload structure has been verified for all required fields (eventType, actor, org_id, timestamp, entity_type, entity_id).
 - No sensitive fields (passwords, tokens, PII) appear in audit log payloads.
+- For Agent OS governance exports, `agent-os audit verify <file>` (or `verifyGovernanceAuditBundle()`) passes with zero secret contamination, valid SHA-256 hash chain, valid `bundleSha256`, and verified `DecisionReceipt` signatures, and OTel traces include `agent_os.decision_receipt.payload_digest`, `agent_os.terms_digest`, and `agent_os.mandate_ref`.
 
 ## Chain Metadata
 

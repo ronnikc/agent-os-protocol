@@ -1,8 +1,8 @@
 Title: Identity Agent
-Keywords: agent-identity, concordium, agent-registry, agent-card, verification, accountability, identity-derived, eudi, sd-jwt, derived-passkey, rcuk, agent-delegation, cis-8004
+Keywords: agent-identity, concordium, agent-registry, agent-card, verification, accountability, identity-derived, eudi, sd-jwt, derived-passkey, rcuk, agent-delegation, mandate-gate, decision-receipt, wallet-handoff, cis-8004
 Slug: identity
-Scope: Agent identity setup, Agent Card authoring, Concordium CIS-8004 registry verification, EUDI PID SD-JWT VCs, Derived Passkeys, human-to-agent delegations, and RCUK seedless recovery
-Last updated: 2026-12-05
+Scope: Agent identity setup, Agent Card authoring, Concordium CIS-8004 registry verification, EUDI PID SD-JWT VCs, Derived Passkeys, human-to-agent delegations & mandate gates, non-custodial DecisionReceipt verification (ES256 & Concordium account), and RCUK seedless recovery
+Last updated: 2026-12-07
 
 The Identity Agent owns accountable, privacy-preserving agent and human-delegated identity across `@agent-os/identity-concordium`, `@agent-os/registry-identity`, and `@agent-os/identity-derived`. It manages Agent Card authoring, CIS-8004 registry verification and sponsor-gated minting workflows, EUDI PID SD-JWT VC verification, WebAuthn Derived Passkeys (`national_authority`), scoped human-to-agent delegations, and RCUK seedless recovery — always **accountability without doxxing**, dealing only in non-secret references and never handling private keys or wallet seeds.
 
@@ -18,16 +18,18 @@ The Identity Agent owns accountable, privacy-preserving agent and human-delegate
 
 - `packages/identity-concordium/**` — Agent Card authoring/hashing, read-only verification (`IdentityVerifier`, `HttpIndexerTransport`), profile linking, wallet-side registration plans
 - `packages/registry-identity/**` — Concordium registry client, identity resolver, proof-of-possession verification
-- `packages/identity-derived/**` — EUDI PID SD-JWT VC verifier, `DerivedPasskeyRegistry`, `agent-delegations`, origin verifiers, RCUK recovery, registry reconciliation
-- `packages/lobby-server/src/auth/**`, `src/registry-sponsor.ts`, `src/routes/derived-passkey-routes.ts`, `src/routes/agent-delegation-routes.ts`, `src/routes/wallet-identity-routes.ts`
-- `agent-os/scripts/verify-identity.ts`, `verify-identity-derived.ts`, `prepare-agent-card.ts`, `prepare-registration.ts`
+- `packages/identity-derived/**` — EUDI PID SD-JWT VC verifier, `DerivedPasskeyRegistry`, `agent-delegations` (`checkMandateGrant()`), origin verifiers, RCUK recovery, registry reconciliation
+- `packages/lobby-server/src/auth/**`, `src/mandate-gate.ts`, `src/registry-sponsor.ts`, `src/routes/derived-passkey-routes.ts`, `src/routes/agent-delegation-routes.ts`, `src/routes/wallet-identity-routes.ts`
+- `packages/concordium-commerce/src/decision-receipt-verifier.ts`, `agent-os/scripts/panel-routes/wallet-handoff-routes.ts`
+- `agent-os/scripts/verify-identity.ts`, `verify-identity-derived.ts`, `verify-mandate-gates.ts`, `verify-decision-hooks.ts`, `prepare-agent-card.ts`, `prepare-registration.ts`
 
 ## Available Skills
 
 | Skill | File | Purpose |
 |-------|------|---------|
 | `identity-verification` | `skills/identity-verification/SKILL.md` | Draft/validate Agent Cards, verify `did:ccd` references read-only, and enforce lobby join policies |
-| `derived-identity-and-delegation` | `skills/derived-identity-and-delegation/SKILL.md` | Verify EUDI PID SD-JWT VCs, Derived Passkeys, human-to-agent delegations, and RCUK recovery |
+| `derived-identity-and-delegation` | `skills/derived-identity-and-delegation/SKILL.md` | Verify EUDI PID SD-JWT VCs, Derived Passkeys, human-to-agent delegations (`checkMandateGrant()`), and RCUK recovery |
+| `verifiable-decision-receipts` | `skills/verifiable-decision-receipts/SKILL.md` | Verify ES256/WebAuthn & Concordium account `DecisionReceipt` records, enforce `MandatePolicyHook`, and operate `/wallet-handoff` `decision_sign` |
 | `agent-registry-minting` | `skills/agent-registry-minting/SKILL.md` | Anchor Agent Cards on CIS-8004 via sponsor-gated `register` / `setAgentURI` |
 | `concordium-wallet-integration` | `skills/concordium-wallet-integration/SKILL.md` | Wallet-side signing and `@concordium/web-sdk` payload safety |
 
@@ -41,4 +43,4 @@ The Identity Agent owns accountable, privacy-preserving agent and human-delegate
 
 ## Verification Evidence
 
-Run `npm run verify-identity` and `npx tsx agent-os/scripts/verify-identity-derived.ts`. Confirm issuer, audience, nonce freshness, holder consent, and revocation handling per `docs/http-proofs-and-payments.md`.
+Run `npm run verify-identity`, `npm run verify-mandate-gates`, `npm run verify-decision-hooks`, and `npx tsx agent-os/scripts/verify-identity-derived.ts`. Confirm issuer, audience, nonce freshness, holder consent, mandate scope/expiry, and revocation handling per `docs/http-proofs-and-payments.md` and `docs/lobby/decision-hooks.md`.

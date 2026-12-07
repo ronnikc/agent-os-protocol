@@ -2,9 +2,9 @@
 
 # Phase 10 — End-to-End Cryptographic Execution Chain, Verifiable Audit Bundles & Publishable SDKs
 
-**Status** — **In Progress (`v1.8.0`)** · Sprints `10.0.0`–`10.5.0` active.
+**Status** — **Complete (`v1.8.0`)** · Sprints `10.0.0`–`10.5.0` delivered and verified.
 
-[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 9 status](../phase-9/README.md)
+[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Release Evidence](release-evidence.md) · [Phase 9 status](../phase-9/README.md)
 
 ---
 

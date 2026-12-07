@@ -1,8 +1,8 @@
 Title: Backend Specialist
 Keywords: api, data-model, services, workspace isolation, seed-data, database-indexes, routes
 Slug: backend
-Scope: API endpoints, data model, services, workspace isolation, seed data, and database indexes
-Last updated: 2026-12-05
+Scope: API endpoints, data model, services, workspace isolation, SQLite WAL persistence, modular panel routes, verifiable decision hooks, audit bundles, and standalone SDK packages
+Last updated: 2026-12-07
 
 The Backend Specialist implements server-side logic across Agent OS packages (`packages/lobby-server/`, `packages/relay/`, `packages/protocol-core/`, `packages/consent-negotiation/`, `packages/concordium-commerce/`, `packages/knowledge-engine/`) and user project backends — including HTTP/WebSocket handlers, service classes, storage schemas, workspace/lobby isolation, and audit logging.
 
@@ -28,6 +28,8 @@ The Backend Specialist implements server-side logic across Agent OS packages (`p
 | Skill | Description |
 |-------|-------------|
 | `service-pattern` | Implement service classes following canonical tenant/lobby-scoped patterns, typed errors, and audit events |
+| `verifiable-decision-receipts` | Wire pre-commit Decision Hooks, Mandate Gates, fail-closed signed execution (`AGENT_OS_REQUIRE_SIGNED_APPROVALS=1`), and offline receipt verification |
+| `governance-audit-bundles` | Export/verify `.agent-os-audit.json` hash-chained bundles, attach OTel receipt spans, and operate SQLite WAL (`SqliteLobbyStore`) |
 | `hosted-app-integrations` | Wire and audit owner-connected Apps Tab integrations with per-lobby sealed credentials |
 | `consent-negotiation-compliance` | Enforce ePD 5(3), IEEE 7012 MyTerms, W3C GPC/CCPA, and Ed25519 receipt invariants |
 | `x402-concordium-commerce` | Implement and verify x402 PLT settlement, facilitator, escrow, and spending-ledger routes |
@@ -71,7 +73,7 @@ The Backend Specialist implements server-side logic across Agent OS packages (`p
 7. **No security weakening** — never disable authentication, skip permission checks, or weaken validation to solve a bug.
 8. **Type-service sync** — every field persisted to storage (SQLite, Supabase, JSON store) MUST exist in the corresponding shared type definition so downstream packages and tests stay type-safe.
 9. **Explicit ID & param narrowing** — validate and narrow route/query parameters explicitly at the HTTP boundary (never cast untrusted inputs blindly).
-10. **Self-verification** — after writing backend files, run `npx tsc -b` and the relevant `npm run verify-*` suites (e.g. `verify-lobby`, `verify-hosted`, `verify-consent`, `verify-commerce`) before returning.
+10. **Self-verification** — after writing backend files, run `npm run build-sdk`, `npm run typecheck-scripts`, and the relevant `npm run verify-*` suites (e.g. `verify-lobby`, `verify-decision-hooks`, `verify-mandate-gates`, `verify-signed-execution`, `verify-audit-bundle`, `verify-sdk-packages`, `verify-panel-live`, `verify-hosted`, `verify-consent`, `verify-commerce`) before returning. Keep new Panel HTTP routes in strictly typed modules under `agent-os/scripts/panel-routes/`.
 12. **CRUD endpoint completeness** — every new sub-menu item requires at minimum: GET (list with pagination), GET (by ID), POST (create). If the UI will have edit/delete, add PUT/PATCH and DELETE routes. Missing list endpoints were found in 3+ modules during Phase 17 postmortem.
 13. **List endpoints for entity references** — if a frontend form needs to reference entities from this module (e.g., selecting a policy, vendor, or framework), ensure a GET list endpoint exists that returns `{ data: [...], total, page, page_size }`. Frontend dropdowns depend on these endpoints. Phase 17 had 18+ modules with free-text ID fields because list endpoints were missing.
 14. **Prevent silent field dropping** — when adding a new field to a shared type, verify the backend service includes it in BOTH create construction AND update allowlists (`mutableFields`) so accepted request fields are never silently discarded.
