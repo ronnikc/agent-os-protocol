@@ -9,7 +9,7 @@
 
 import type { ModelProviderAdapter, ProviderId, ProviderConfig, ProviderValidationResult } from '@agent-os/protocol-core';
 import { openAICompatibleProvider } from './openai-compatible.js';
-import { anthropicCompatibleProvider } from './anthropic-compatible.js';
+import { anthropicCompatibleProvider, unslothLocalProvider } from './anthropic-compatible.js';
 import { geminiCompatibleProvider } from './gemini-compatible.js';
 import { ollamaLocalProvider, lmStudioLocalProvider } from './local-offline.js';
 
@@ -52,10 +52,11 @@ export class ProviderRegistry {
   }
 }
 
-/** The default registry — cloud BYOK + zero-key local offline (Ollama, LM Studio) providers. */
+/** The default registry — cloud BYOK + local offline (Unsloth Desktop, Ollama, LM Studio) providers. */
 export const providerRegistry = new ProviderRegistry()
   .register(openAICompatibleProvider)
   .register(anthropicCompatibleProvider)
   .register(geminiCompatibleProvider)
+  .register(unslothLocalProvider)
   .register(ollamaLocalProvider)
   .register(lmStudioLocalProvider);

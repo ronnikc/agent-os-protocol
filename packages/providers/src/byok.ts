@@ -55,6 +55,8 @@ export function redactProviderConfig(config: ProviderConfig): ProviderConfig {
     model: config.model,
     ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
     ...(config.apiKeyEnv ? { apiKeyEnv: config.apiKeyEnv } : {}),
+    ...(config.authScheme ? { authScheme: config.authScheme } : {}),
+    ...(config.allowKeylessLocal ? { allowKeylessLocal: config.allowKeylessLocal } : {}),
   };
 }
 

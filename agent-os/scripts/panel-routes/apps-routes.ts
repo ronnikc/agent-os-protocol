@@ -38,8 +38,9 @@ export async function handleAppsRoutes(
   if (path === '/api/apps/local/status' && method === 'GET') {
     const workflows = discoverWorkspaceWorkflows(activeWorkspaceDir);
     const localModels = await discoverLocalModels().catch(() => ({
-      ollama: { reachable: false, models: [] },
-      lmstudio: { reachable: false, models: [] },
+      ollama: { reachable: false, baseUrl: 'http://127.0.0.1:11434/v1', models: [] },
+      lmstudio: { reachable: false, baseUrl: 'http://127.0.0.1:1234/v1', models: [] },
+      unsloth: { reachable: false, baseUrl: 'http://127.0.0.1:8888', models: [] },
       allModels: [],
     }));
     sendJson(

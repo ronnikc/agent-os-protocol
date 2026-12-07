@@ -110,9 +110,27 @@ export class LocalOfflineProvider implements ModelProviderAdapter {
 
   private buildBody(request: AgentCompletionRequest, stream: boolean): string {
     const config = this.requireConfig();
+    const messages = request.messages.map((m) => {
+      const msg: Record<string, unknown> = { role: m.role, content: m.content };
+      if (m.role === 'assistant' && m.tool_calls && m.tool_calls.length > 0) {
+        msg.tool_calls = m.tool_calls.map((tc) => ({
+          id: tc.id,
+          type: 'function',
+          function: {
+            name: tc.name,
+            arguments: typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments ?? {}),
+          },
+        }));
+      }
+      if (m.role === 'tool') {
+        msg.tool_call_id = m.tool_call_id;
+        if (m.name) msg.name = m.name;
+      }
+      return msg;
+    });
     const body: Record<string, unknown> = {
       model: config.model,
-      messages: request.messages,
+      messages,
       stream,
     };
     if (request.maxOutputTokens) body.max_tokens = request.maxOutputTokens;
@@ -135,18 +153,48 @@ export class LocalOfflineProvider implements ModelProviderAdapter {
     }
     const data = (await res.json()) as {
       model?: string;
-      choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
+      choices?: Array<{
+        message?: {
+          content?: string | null;
+          tool_calls?: Array<{
+            id?: string;
+            function?: { name?: string; arguments?: string | Record<string, unknown> };
+          }>;
+        };
+        finish_reason?: string;
+      }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     };
-    const choice = data.choices?.[0];
+    const msg = data.choices?.[0]?.message;
+    const toolCalls = msg?.tool_calls
+      ?.filter((tc) => tc?.function?.name)
+      .map((tc, idx) => {
+        let parsedArgs: Record<string, unknown> = {};
+        const rawArgs = tc.function?.arguments;
+        if (typeof rawArgs === 'string') {
+          try {
+            parsedArgs = JSON.parse(rawArgs) as Record<string, unknown>;
+          } catch {
+            parsedArgs = {};
+          }
+        } else if (rawArgs && typeof rawArgs === 'object') {
+          parsedArgs = rawArgs;
+        }
+        return {
+          id: tc.id || `call_${idx}`,
+          name: tc.function!.name!,
+          arguments: parsedArgs,
+        };
+      });
     return {
-      content: choice?.message?.content ?? '',
+      content: msg?.content ?? '',
       usage: data.usage
         ? {
             inputTokens: data.usage.prompt_tokens,
             outputTokens: data.usage.completion_tokens,
           }
         : undefined,
+      ...(toolCalls && toolCalls.length > 0 ? { toolCalls } : {}),
     };
   }
 
@@ -198,31 +246,44 @@ export const lmStudioLocalProvider = new LocalOfflineProvider({
 export interface LocalModelDiscoveryResult {
   ollama: { reachable: boolean; baseUrl: string; models: string[] };
   lmstudio: { reachable: boolean; baseUrl: string; models: string[] };
-  allModels: Array<{ provider: 'ollama-local' | 'lmstudio-local'; model: string }>;
+  unsloth: { reachable: boolean; baseUrl: string; models: string[] };
+  allModels: Array<{ provider: 'ollama-local' | 'lmstudio-local' | 'unsloth-local'; model: string }>;
 }
 
 /**
- * Offline-safe probe for running local Ollama & LM Studio servers on loopback.
+ * Offline-safe probe for running local Ollama, LM Studio, and Unsloth Desktop servers on loopback.
  * Never throws if local daemons are stopped.
  */
 export async function discoverLocalModels(opts: {
   ollamaBaseUrl?: string;
   lmstudioBaseUrl?: string;
+  unslothBaseUrl?: string;
+  unslothAuthToken?: string;
   timeoutMs?: number;
   fetchFn?: typeof fetch;
 } = {}): Promise<LocalModelDiscoveryResult> {
   const fetchFn = opts.fetchFn ?? globalThis.fetch;
   const timeoutMs = opts.timeoutMs ?? 1200;
-  const ollamaRoot = (opts.ollamaBaseUrl ?? 'http://127.0.0.1:11434').replace(/\/v1\/?$/, '').replace(/\/$/, '');
-  const lmBase = (opts.lmstudioBaseUrl ?? DEFAULT_LMSTUDIO_BASE_URL).replace(/\/$/, '');
+  const ollamaRoot = (opts.ollamaBaseUrl ?? process.env.OLLAMA_BASE_URL ?? 'http://127.0.0.1:11434')
+    .replace(/\/v1\/?$/, '')
+    .replace(/\/$/, '');
+  const lmBase = (opts.lmstudioBaseUrl ?? process.env.LMSTUDIO_BASE_URL ?? DEFAULT_LMSTUDIO_BASE_URL).replace(/\/$/, '');
+  const unslothRoot = (opts.unslothBaseUrl ?? process.env.UNSLOTH_BASE_URL ?? 'http://127.0.0.1:8888')
+    .replace(/\/v1(?:\/messages)?\/?$/, '')
+    .replace(/\/$/, '');
+  const unslothToken =
+    opts.unslothAuthToken ?? process.env.UNSLOTH_AUTH_TOKEN ?? process.env.ANTHROPIC_AUTH_TOKEN;
 
-  const fetchJsonQuick = async (url: string): Promise<Record<string, unknown> | null> => {
+  const fetchJsonQuick = async (
+    url: string,
+    headers?: Record<string, string>,
+  ): Promise<Record<string, unknown> | null> => {
     const safe = isSafeLocalBaseUrl(url);
     if (!safe.ok) return null;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const res = await fetchFn(url, { signal: ctrl.signal });
+      const res = await fetchFn(url, { signal: ctrl.signal, ...(headers ? { headers } : {}) });
       if (!res.ok) return null;
       return (await res.json()) as Record<string, unknown>;
     } catch {
@@ -232,9 +293,12 @@ export async function discoverLocalModels(opts: {
     }
   };
 
-  const [ollamaJson, lmJson] = await Promise.all([
+  const unslothHeaders = unslothToken ? { authorization: `Bearer ${unslothToken}` } : undefined;
+
+  const [ollamaJson, lmJson, unslothJson] = await Promise.all([
     fetchJsonQuick(`${ollamaRoot}/api/tags`),
     fetchJsonQuick(`${lmBase}/models`),
+    fetchJsonQuick(`${unslothRoot}/v1/models`, unslothHeaders),
   ]);
 
   const ollamaModels = Array.isArray(ollamaJson?.models)
@@ -243,11 +307,19 @@ export async function discoverLocalModels(opts: {
   const lmModels = Array.isArray(lmJson?.data)
     ? (lmJson.data as Array<{ id?: string }>).map((m) => String(m.id ?? '')).filter(Boolean)
     : [];
+  const unslothRaw = Array.isArray(unslothJson?.data)
+    ? (unslothJson.data as Array<{ id?: string; name?: string }>)
+    : Array.isArray(unslothJson?.models)
+      ? (unslothJson.models as Array<{ id?: string; name?: string }>)
+      : [];
+  const unslothModels = unslothRaw.map((m) => String(m.id ?? m.name ?? '')).filter(Boolean);
 
   return {
     ollama: { reachable: ollamaJson !== null, baseUrl: `${ollamaRoot}/v1`, models: ollamaModels },
     lmstudio: { reachable: lmJson !== null, baseUrl: lmBase, models: lmModels },
+    unsloth: { reachable: unslothJson !== null, baseUrl: unslothRoot, models: unslothModels },
     allModels: [
+      ...unslothModels.map((model) => ({ provider: 'unsloth-local' as const, model })),
       ...ollamaModels.map((model) => ({ provider: 'ollama-local' as const, model })),
       ...lmModels.map((model) => ({ provider: 'lmstudio-local' as const, model })),
     ],

@@ -11,6 +11,7 @@ export type ProviderId =
   | 'openai-compatible'
   | 'anthropic-compatible'
   | 'gemini-compatible'
+  | 'unsloth-local'
   | 'ollama-local'
   | 'lmstudio-local'
   | (string & {});
@@ -33,6 +34,11 @@ const TIER_MODELS: Record<string, Record<ModelTier, string>> = {
     balanced: 'gemini-2.5-pro',
     deep: 'gemini-2.5-pro',
   },
+  'unsloth-local': {
+    fast: 'unsloth/local-model',
+    balanced: 'unsloth/local-model',
+    deep: 'unsloth/local-model',
+  },
   'ollama-local': {
     fast: 'qwen2.5-coder:7b',
     balanced: 'qwen2.5-coder:14b',
@@ -47,15 +53,19 @@ const TIER_MODELS: Record<string, Record<ModelTier, string>> = {
 
 /** Resolve a sensible default model for a capability tier + provider id. */
 export function resolveModelForTier(tier: ModelTier, providerId: string): string {
-  const key = providerId.includes('ollama')
-    ? 'ollama-local'
-    : providerId.includes('lmstudio')
-      ? 'lmstudio-local'
-      : providerId.includes('gemini') || providerId.includes('google')
-        ? 'gemini-compatible'
-        : (providerId.includes('openai') || providerId === 'gpt' ? 'openai-compatible' : 'anthropic-compatible');
+  const key = providerId.includes('unsloth')
+    ? 'unsloth-local'
+    : providerId.includes('ollama')
+      ? 'ollama-local'
+      : providerId.includes('lmstudio')
+        ? 'lmstudio-local'
+        : providerId.includes('gemini') || providerId.includes('google')
+          ? 'gemini-compatible'
+          : (providerId.includes('openai') || providerId === 'gpt' ? 'openai-compatible' : 'anthropic-compatible');
   return TIER_MODELS[key][tier];
 }
+
+export type ProviderAuthScheme = 'x-api-key' | 'bearer' | 'none';
 
 export interface ProviderConfig {
   id: ProviderId;
@@ -63,6 +73,10 @@ export interface ProviderConfig {
   baseUrl?: string;
   /** Name of the env var holding the key — the key itself never leaves the local machine. */
   apiKeyEnv?: string;
+  /** Authentication header convention ('x-api-key' default for Anthropic, 'bearer' for Unsloth/OpenAI, 'none' for keyless loopback). */
+  authScheme?: ProviderAuthScheme;
+  /** When true and `baseUrl` is loopback-safe, allows requests without an API key. Never permitted for remote hosts. */
+  allowKeylessLocal?: boolean;
   model: string;
 }
 
@@ -101,7 +115,7 @@ export interface AgentCompletionRequest {
 
 export interface AgentCompletionResult {
   content: string;
-  usage?: { inputTokens?: number; outputTokens?: number };
+  usage?: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number };
   toolCalls?: ToolCall[];
 }
 
