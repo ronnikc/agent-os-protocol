@@ -102,6 +102,7 @@ export async function refreshOpsCockpit() {
         <div style="display:flex;flex-wrap:wrap;gap:6px;">
           <button type="button" class="btn btn-secondary btn-sm" id="ops-btn-refresh">Refresh</button>
           <button type="button" class="btn btn-secondary btn-sm" id="ops-btn-export-otel">Export OTel JSON</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="ops-btn-export-audit">Export Governance Audit Bundle</button>
           <button type="button" class="btn btn-primary btn-sm" id="ops-btn-export-bundle">Export Workspace Bundle</button>
           <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0;">
             Import Bundle
@@ -245,6 +246,19 @@ function wireOpsCockpitHandlers(root) {
       setStatus(`Exported ${payload?.meta?.spanCount ?? 0} redacted OTLP/JSON span(s).`);
     } catch (err) {
       showAlert(`Failed to export OTel traces: ${err.message}`, 'error');
+    }
+  });
+
+  root.querySelector('#ops-btn-export-audit')?.addEventListener('click', async () => {
+    try {
+      const res = await fetchJson('/api/ops/audit-bundle');
+      const bundle = res?.bundle;
+      downloadJsonFile('governance.agent-os-audit.json', bundle);
+      setStatus(
+        `Exported Governance Audit Bundle (${bundle?.chain?.length ?? 0} chained entries, sha256: ${String(bundle?.bundleSha256 || '').slice(0, 12)}…).`,
+      );
+    } catch (err) {
+      showAlert(`Failed to export governance audit bundle: ${err.message}`, 'error');
     }
   });
 

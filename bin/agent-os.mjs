@@ -18,6 +18,7 @@
  *   agent-os cmp-mcp                Start AesirX CMP MCP server (stdio JSON-RPC 2.0)
  *   agent-os demo-phase4            Start interactive Phase 4 consent & x402 browser sandbox
  *   agent-os verify-receipt <file>  Verify a signed DecisionReceipt offline against expected terms
+ *   agent-os audit <export|verify>  Export or offline-verify a tamper-evident Governance Audit Bundle
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -158,7 +159,10 @@ switch (cmd) {
   case 'verify-receipt':
     delegateTsx('agent-os/scripts/verify-receipt-cli.ts', rest);
     break;
+  case 'audit':
+    delegateTsx('agent-os/scripts/audit-cli.ts', rest);
+    break;
   default:
-    console.log('Usage: agent-os <init|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|demo-phase4|verify-receipt> [options]');
+    console.log('Usage: agent-os <init|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|demo-phase4|verify-receipt|audit> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }
