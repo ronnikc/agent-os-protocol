@@ -89,9 +89,15 @@ import {
   searchWorkspaceFiles,
   validateLobbyMessageContent,
   verifyDesktopSessionRequest,
+  computeRequestTermsDigest,
+  extractRequestMandateRef,
+  extractRequestTerms,
   type AgentToLobbyMessage,
+  type DecisionOutcome,
+  type DecisionReceipt,
   type JogRunnerTier,
   type LocalScaffoldKind,
+  type LobbyRequest,
   type LobbyRoom,
   type RuntimeId,
   type WalletHandoffAction,
@@ -103,11 +109,14 @@ import {
   SmartDispatcher,
   buildTaskRunTrace,
   exportOpenTelemetryTraces,
+  resolveDecisionHookFromEnv,
+  resolveRequestDecisionWithHook,
   type AutomationEventType,
   type AutomationTrigger,
   type CandidateAgentProfile,
   type Connection,
   type Outbound,
+  type RequestDecisionHook,
 } from '@agent-os/lobby-server';
 import { LobbyClient } from '@agent-os/lobby-client';
 import { validateAgentCard, hashAgentCard, prepareRegistration } from '@agent-os/identity-concordium';
@@ -251,6 +260,12 @@ const DEFAULT_LOBBY_URL = lobbyIdx >= 0 ? args[lobbyIdx + 1] : (process.env.AGEN
 const NO_RELAY = args.includes('--no-relay');
 const RELAY_PORT_IDX = args.indexOf('--relay-port');
 const RELAY_PORT = RELAY_PORT_IDX >= 0 ? parseInt(args[RELAY_PORT_IDX + 1], 10) : Number(process.env.AGENT_OS_RELAY_PORT) || 4722;
+const decisionHookUrlIdx = args.indexOf('--decision-hook-url');
+const DECISION_HOOK_URL_ARG = decisionHookUrlIdx >= 0 ? args[decisionHookUrlIdx + 1] : undefined;
+const localRequestDecisionHook: RequestDecisionHook | undefined = resolveDecisionHookFromEnv(
+  process.env,
+  DECISION_HOOK_URL_ARG ? { url: DECISION_HOOK_URL_ARG } : {},
+);
 const PANEL_ID = `${hostname()}-${PORT}`; // Unique identifier for this panel instance
 const AGENTS_DIR = RUNTIME_PATHS.bundledAgentsDir;
 const CUSTOM_AGENTS_DIR = RUNTIME_PATHS.customAgentsDir;
@@ -694,6 +709,7 @@ let activeLobbyUrl = DEFAULT_LOBBY_URL;
 const LOCAL_LOBBY_ID = `local-${PANEL_ID}`;
 const localLobbyStore = new InMemoryLobbyStore(join(SHARED_MEM_DIR, 'state', `local-lobby-store-${PORT}.json`));
 const localLobbyCoordinator = new LobbyCoordinator(localLobbyStore, { autoFailover: true });
+const localCoordinator = localLobbyCoordinator;
 const localLobbyConns = new Map<string, { ws: WebSocket; conn: Connection }>(); // connId → { ws, conn }
 let localLobbyBossId: string | null = null;
 const localLobbyAgents = new Map<string, { agent_id: string; display_name: string; agent_role: string; status: string; current_work: string; cwd?: string; branch?: string; relay_port?: number; pid?: number; last_heartbeat: string; rooms?: string[] }>();
@@ -702,6 +718,87 @@ const localLobbyMessages: Array<Record<string, unknown>> = []; // capped at 500
 const localLobbyTasks: Array<Record<string, unknown>> = [];
 const localLobbyRequests: Array<Record<string, unknown>> = [];
 const LOCAL_LOBBY_STATE_FILE = join(SHARED_MEM_DIR, 'state/local-lobby.json');
+
+async function recordLocalRequestDecision(params: {
+  requestId: string;
+  decision: DecisionOutcome;
+  decidedBy: string;
+  decisionNotes: string;
+  expectedTermsDigest?: string;
+  clientReceipt?: DecisionReceipt;
+}): Promise<
+  | { ok: true; request: LobbyRequest }
+  | { ok: false; status: number; error: string; terms_digest?: string }
+> {
+  const existing = await localLobbyStore.getLobbyRequest(LOCAL_LOBBY_ID, params.requestId);
+  if (!existing) {
+    return { ok: false, status: 404, error: 'Request not found' };
+  }
+
+  const resolved = await resolveRequestDecisionWithHook({
+    lobbyId: LOCAL_LOBBY_ID,
+    request: existing,
+    decision: params.decision,
+    decidedBy: params.decidedBy,
+    decisionNotes: params.decisionNotes,
+    expectedTermsDigest: params.expectedTermsDigest,
+    clientReceipt: params.clientReceipt,
+    hook: localRequestDecisionHook,
+  });
+  if (!resolved.ok) {
+    return {
+      ok: false,
+      status: resolved.status,
+      error: resolved.error,
+      ...(resolved.terms_digest ? { terms_digest: resolved.terms_digest } : {}),
+    };
+  }
+
+  const updated = await localLobbyStore.updateLobbyRequest(LOCAL_LOBBY_ID, params.requestId, resolved.patch);
+  if (!updated) {
+    return { ok: false, status: 500, error: 'Failed to persist request decision' };
+  }
+
+  const mirrorIdx = localLobbyRequests.findIndex(r => r.request_id === updated.request_id);
+  if (mirrorIdx >= 0) {
+    localLobbyRequests[mirrorIdx] = updated as unknown as Record<string, unknown>;
+  } else {
+    localLobbyRequests.push(updated as unknown as Record<string, unknown>);
+  }
+
+  try {
+    const seq = await localLobbyStore.nextSeq(LOCAL_LOBBY_ID);
+    await localLobbyStore.appendEvent({
+      event_id: randomUUID(),
+      lobby_id: LOCAL_LOBBY_ID,
+      seq,
+      type: 'request_decided',
+      actor_id: updated.decided_by || params.decidedBy,
+      at: updated.decided_at || new Date().toISOString(),
+      detail: {
+        request_id: updated.request_id,
+        decision: updated.status,
+        agent_id: updated.agent_id,
+        ...(updated.mandate_ref ? { mandate_ref: updated.mandate_ref } : {}),
+        ...(updated.terms_digest ? { terms_digest: updated.terms_digest } : {}),
+        ...(updated.decision_receipt
+          ? {
+              receipt_payload_digest: updated.decision_receipt.payload_digest,
+              receipt_signer_scheme: updated.decision_receipt.signer.scheme,
+              receipt_signer_id: updated.decision_receipt.signer.id,
+            }
+          : {}),
+      },
+    });
+  } catch { /* non-fatal audit log write */ }
+
+  const conn = localLobbyAgentConns.get(updated.agent_id);
+  if (conn && conn.readyState === WebSocket.OPEN) {
+    conn.send(JSON.stringify({ type: 'lobby-request-decided', request: updated }));
+  }
+  broadcastWs('lobby-request-decided', updated);
+  return { ok: true, request: updated };
+}
 
 // Ensure the canonical local lobby exists in localLobbyStore
 void localLobbyStore.createLobby({
@@ -2898,7 +2995,7 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
       });
     }
     const inbox = buildUnifiedApprovalsInbox({
-      lobbyRequests: await localLobbyStore.listLobbyRequests('local'),
+      lobbyRequests: await localLobbyStore.listLobbyRequests(LOCAL_LOBBY_ID),
       loopRuns: getDurableLoopStore().listRuns(50),
       skillProposals: getLearningStores().learning.listProposals('pending_review'),
       handoffs: localCoordinator.handoffs.list(),
@@ -2948,14 +3045,29 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
       return;
     }
     if (source === 'lobby') {
-      const mapped = decision === 'approved' ? 'approved' : 'rejected';
-      const updated = await localLobbyStore.updateLobbyRequest('local', sourceId, {
-        status: mapped,
-        decision_notes: typeof body.notes === 'string' ? body.notes : '',
-        decided_by: 'panel',
-        decided_at: new Date().toISOString(),
+      const mapped: DecisionOutcome =
+        decision === 'approved' ? 'approved' : decision === 'deferred' ? 'deferred' : 'rejected';
+      const outcome = await recordLocalRequestDecision({
+        requestId: sourceId,
+        decision: mapped,
+        decidedBy: typeof body.decided_by === 'string' && body.decided_by.trim() ? body.decided_by.trim() : 'panel',
+        decisionNotes: typeof body.notes === 'string' ? body.notes : '',
+        expectedTermsDigest: typeof body.expected_terms_digest === 'string' ? body.expected_terms_digest : undefined,
+        clientReceipt: body.decision_receipt as DecisionReceipt | undefined,
       });
-      sendJson(res, updated ? { ok: true, request: updated } : { error: 'Lobby request not found.' }, updated ? 200 : 404, req);
+      if (!outcome.ok) {
+        sendJson(
+          res,
+          {
+            error: outcome.error,
+            ...(outcome.terms_digest ? { terms_digest: outcome.terms_digest } : {}),
+          },
+          outcome.status,
+          req,
+        );
+        return;
+      }
+      sendJson(res, { ok: true, request: outcome.request }, 200, req);
       return;
     }
     sendJson(res, { error: `Unsupported approval source: ${source}` }, 400, req);
@@ -4348,6 +4460,19 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
   }
 
   {
+    const params = matchRoute('/api/lobby/remote/requests/:id/receipt', path);
+    if (params && method === 'GET') {
+      const lobbyId = await resolveLobbyId(req);
+      if (!lobbyId) { sendJson(res, { error: 'No active lobby' }, 400); return; }
+      const data = await proxyToStaging(DEFAULT_LOBBY_URL,
+        `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/requests/${encodeURIComponent(params.id)}/receipt`,
+        'GET', undefined, reqHeaders(req));
+      sendJson(res, data);
+      return;
+    }
+  }
+
+  {
     const params = matchRoute('/api/lobby/remote/requests/:id/decide', path);
     if (params && method === 'POST') {
       const body = await parseBody(req);
@@ -5185,34 +5310,134 @@ h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#9db2d4;line-height:1.6}
 
   // ── Local Lobby Requests (mirrors staging's requests endpoint) ──
   if (path === '/api/v1/agent-lobby/lobbies/local/requests' && method === 'GET') {
-    sendJson(res, { requests: [...localLobbyRequests].reverse() });
+    const stored = await localLobbyStore.listLobbyRequests(LOCAL_LOBBY_ID);
+    const sorted = stored.slice().sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')));
+    sendJson(res, { requests: sorted }, 200, req);
+    return;
+  }
+
+  if (path === '/api/v1/agent-lobby/lobbies/local/requests' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Cross-origin request creation is blocked on the local Panel.' }, 403, req);
+      return;
+    }
+    const body = await parseBody(req);
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    if (!title) {
+      sendJson(res, { error: 'title is required' }, 400, req);
+      return;
+    }
+    const agentId = typeof body.agent_id === 'string' && body.agent_id.trim() ? body.agent_id.trim() : 'local-agent';
+    const agentDisplayName =
+      typeof body.agent_display_name === 'string' && body.agent_display_name.trim()
+        ? body.agent_display_name.trim()
+        : agentId;
+    const category = (typeof body.category === 'string' && body.category.trim() ? body.category.trim() : 'general') as LobbyRequest['category'];
+    const description = typeof body.description === 'string' ? body.description : '';
+    const context = body.context && typeof body.context === 'object' && !Array.isArray(body.context)
+      ? (body.context as Record<string, unknown>)
+      : undefined;
+    const mandateRef = extractRequestMandateRef({
+      mandate_ref: typeof body.mandate_ref === 'string' ? body.mandate_ref : undefined,
+      context,
+    });
+    const terms = extractRequestTerms({
+      terms: body.terms && typeof body.terms === 'object' && !Array.isArray(body.terms)
+        ? (body.terms as Record<string, unknown>)
+        : undefined,
+      context,
+    });
+    const termsDigest = computeRequestTermsDigest({
+      title,
+      category,
+      description,
+      context,
+      mandate_ref: mandateRef,
+      terms,
+    });
+    const nowIso = new Date().toISOString();
+    const created = await localLobbyStore.createLobbyRequest({
+      request_id: `req-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      agent_id: agentId,
+      agent_display_name: agentDisplayName,
+      category,
+      title,
+      description,
+      status: 'pending',
+      context: { ...(context ?? {}), lobby_id: LOCAL_LOBBY_ID },
+      ...(mandateRef ? { mandate_ref: mandateRef } : {}),
+      ...(terms ? { terms } : {}),
+      terms_digest: termsDigest,
+      created_at: nowIso,
+      updated_at: nowIso,
+    });
+    localLobbyRequests.push(created as unknown as Record<string, unknown>);
+    broadcastWs('lobby-request', created);
+    sendJson(res, { ok: true, request: created }, 201, req);
     return;
   }
 
   if (path.match(/^\/api\/v1\/agent-lobby\/lobbies\/[^/]+\/requests\/pending$/) && method === 'GET') {
-    const pending = localLobbyRequests.filter(r => r.status === 'pending');
-    sendJson(res, { requests: pending });
+    const stored = await localLobbyStore.listLobbyRequests(LOCAL_LOBBY_ID);
+    const pending = stored.filter(r => r.status === 'pending');
+    sendJson(res, { requests: pending }, 200, req);
     return;
+  }
+
+  {
+    const receiptParams = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/[^/]+\/requests\/([^/]+)\/receipt$/);
+    if (receiptParams && method === 'GET') {
+      const reqId = decodeURIComponent(receiptParams[1]);
+      const request = await localLobbyStore.getLobbyRequest(LOCAL_LOBBY_ID, reqId);
+      if (!request) { sendJson(res, { error: 'Request not found' }, 404, req); return; }
+      sendJson(res, {
+        ok: true,
+        request_id: request.request_id,
+        status: request.status,
+        agent_id: request.agent_id,
+        ...(request.mandate_ref ? { mandate_ref: request.mandate_ref } : {}),
+        ...(request.terms_digest ? { terms_digest: request.terms_digest } : {}),
+        decision_receipt: request.decision_receipt ?? null,
+      }, 200, req);
+      return;
+    }
   }
 
   {
     const reqParams = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/[^/]+\/requests\/([^/]+)\/decide$/);
     if (reqParams && method === 'POST') {
-      const body = await parseBody(req);
-      const reqId = reqParams[1];
-      const request = localLobbyRequests.find(r => r.request_id === reqId);
-      if (!request) { sendJson(res, { error: 'Request not found' }, 404); return; }
-      request.status = body.decision || 'approved';
-      request.decided_by = body.decided_by || 'panel';
-      request.decision_notes = body.decision_notes || '';
-      request.decided_at = new Date().toISOString();
-      // Notify the requesting agent
-      const conn = localLobbyAgentConns.get(request.agent_id as string);
-      if (conn && conn.readyState === WebSocket.OPEN) {
-        conn.send(JSON.stringify({ type: 'lobby-request-decided', request }));
+      if (!isAllowedLocalMutation(req)) {
+        sendJson(res, { error: 'Cross-origin approval decisions are blocked on the local Panel.' }, 403, req);
+        return;
       }
-      broadcastWs('lobby-request-decided', request);
-      sendJson(res, { ok: true, request });
+      const body = await parseBody(req);
+      const reqId = decodeURIComponent(reqParams[1]);
+      const decision = (typeof body.decision === 'string' ? body.decision : 'approved') as DecisionOutcome;
+      if (!['approved', 'rejected', 'deferred'].includes(decision)) {
+        sendJson(res, { error: 'decision must be approved, rejected, or deferred' }, 400, req);
+        return;
+      }
+      const outcome = await recordLocalRequestDecision({
+        requestId: reqId,
+        decision,
+        decidedBy: typeof body.decided_by === 'string' && body.decided_by.trim() ? body.decided_by.trim() : 'panel',
+        decisionNotes: typeof body.decision_notes === 'string' ? body.decision_notes : '',
+        expectedTermsDigest: typeof body.expected_terms_digest === 'string' ? body.expected_terms_digest : undefined,
+        clientReceipt: body.decision_receipt as DecisionReceipt | undefined,
+      });
+      if (!outcome.ok) {
+        sendJson(
+          res,
+          {
+            error: outcome.error,
+            ...(outcome.terms_digest ? { terms_digest: outcome.terms_digest } : {}),
+          },
+          outcome.status,
+          req,
+        );
+        return;
+      }
+      sendJson(res, { ok: true, request: outcome.request }, 200, req);
       return;
     }
   }

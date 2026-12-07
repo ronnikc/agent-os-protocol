@@ -166,6 +166,8 @@ export interface LobbyMessageAttachment {
 
 // ── Lobby Requests (human approval workflow) ──
 
+import type { DecisionReceipt } from './decision-receipts.js';
+
 /** Categories of actions that require human approval. */
 export type LobbyRequestCategory =
   | 'commit_approval' // Agent wants to commit code
@@ -198,6 +200,12 @@ export interface LobbyRequest {
   status: LobbyRequestStatus;
   /** Optional structured context (files changed, branch, diff summary, etc.). */
   context?: Record<string, unknown>;
+  /** Optional reference to the governing mandate / delegation policy. */
+  mandate_ref?: string;
+  /** Optional structured terms shown verbatim to the operator before deciding. */
+  terms?: Record<string, unknown>;
+  /** Deterministic SHA-256 hex digest of the canonical shown terms. */
+  terms_digest?: string;
   /** ISO timestamp of creation. */
   created_at: string;
   /** ISO timestamp of last status change. */
@@ -208,6 +216,8 @@ export interface LobbyRequest {
   decided_at?: string;
   /** Human reviewer's notes on the decision. */
   decision_notes?: string;
+  /** Optional operator-signed receipt binding request, decision, agent, mandate, and terms_digest. */
+  decision_receipt?: DecisionReceipt;
 }
 
 // ── Lobby Session (top-level lobby state persisted in MongoDB) ──
@@ -295,6 +305,8 @@ export type AgentToLobbyMessage =
       title: string;
       description: string;
       context?: Record<string, unknown>;
+      mandate_ref?: string;
+      terms?: Record<string, unknown>;
     }
   | { type: 'lobby-unregister' }
   | { type: 'lobby-human-join'; display_name: string; role: string }
@@ -494,6 +506,10 @@ export interface CreateLobbyPayload {
 export interface DecideLobbyRequestPayload {
   status: 'approved' | 'rejected' | 'deferred';
   decision_notes?: string;
+  /** Optional TOCTOU guard: server rejects with 409 if the request's terms_digest differs. */
+  expected_terms_digest?: string;
+  /** Optional operator-signed receipt covering the decision and terms_digest. */
+  decision_receipt?: DecisionReceipt;
 }
 
 /** Payload for appointing a Boss Agent. */
@@ -570,7 +586,8 @@ export type LobbyEventType =
   | 'room_joined'
   | 'room_left'
   | 'capability_denied'
-  | 'webhook_message_received';
+  | 'webhook_message_received'
+  | 'request_decided';
 
 /** One append-only entry in a lobby's event log. */
 export interface LobbyEvent {

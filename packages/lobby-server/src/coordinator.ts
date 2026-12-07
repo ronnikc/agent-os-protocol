@@ -39,6 +39,9 @@ import type {
 } from '@agent-os/protocol-core';
 import {
   DEFAULT_ROOM_ID,
+  computeRequestTermsDigest,
+  extractRequestMandateRef,
+  extractRequestTerms,
   isRegistryResolved,
   validateLobbyMessageContent,
   redactSensitiveText,
@@ -854,6 +857,16 @@ export class LobbyCoordinator {
   // ── Requests ──
   private async onRequest(conn: Connection, msg: Extract<AgentToLobbyMessage, { type: 'lobby-request' }>): Promise<HandleResult> {
     const agent = await this.store.getAgent(conn.lobbyId, conn.agentId || '');
+    const mandateRef = extractRequestMandateRef(msg);
+    const terms = extractRequestTerms(msg);
+    const termsDigest = computeRequestTermsDigest({
+      title: msg.title,
+      category: msg.category,
+      description: msg.description,
+      context: msg.context,
+      mandate_ref: mandateRef,
+      terms,
+    });
     const req = await this.store.createLobbyRequest({
       request_id: `req-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       agent_id: conn.agentId || 'anonymous',
@@ -863,6 +876,9 @@ export class LobbyCoordinator {
       description: msg.description,
       status: 'pending',
       context: { ...msg.context, lobby_id: conn.lobbyId },
+      ...(mandateRef ? { mandate_ref: mandateRef } : {}),
+      ...(terms ? { terms } : {}),
+      terms_digest: termsDigest,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     });

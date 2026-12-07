@@ -43,6 +43,12 @@ import { loadEnv, isRegistryResolved, DEFAULT_ROOM_ID, MAX_WS_PAYLOAD_BYTES, val
 import { InMemoryLobbyStore, type LobbyStore, type HostedAgentSpec, type LobbyWorkSession } from './store.js';
 import { createLobbyStore } from './sqlite-store.js';
 import { LobbyCoordinator, type Connection, type Outbound } from './coordinator.js';
+import {
+  createHttpDecisionHook,
+  resolveDecisionHookFromEnv,
+  resolveRequestDecisionWithHook,
+  type RequestDecisionHook,
+} from './decision-hooks.js';
 import { HttpIndexerTransport, IdentityVerifier, makeVerifyIdentityFn } from '@agent-os/identity-concordium';
 import { RegistryMcpClient, REGISTRY_TOOL_ALLOWLIST } from './registry-mcp.js';
 import { createRegistryRosterVerifier } from './hosted/registry-roster-verifier.js';
@@ -441,6 +447,10 @@ export interface LobbyServerOptions {
   registryOperationTracker?: RegistryOperationTracker;
   readFinalizedRegistryOp?: (op: Readonly<RegistryOperationRecord>) => Promise<FinalizedRegistryChainRecord>;
   crossChainHooks?: CrossChainVerifierHooks;
+  /** Optional pre-commit hook invoked at the point Agent OS records a `LobbyRequest` decision. */
+  onRequestDecision?: RequestDecisionHook;
+  /** Optional out-of-process HTTP decision hook URL (loopback-only unless `AGENT_OS_DECISION_HOOK_ALLOW_REMOTE=1`). */
+  decisionHookUrl?: string;
 }
 
 export interface RunningLobbyServer {
@@ -482,6 +492,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   // Auto-failover: opt-in appointment of a successor Boss on Boss loss (unattended swarms).
   const autoFailover = (process.env.AGENT_OS_LOBBY_AUTO_FAILOVER ?? '').toLowerCase() === 'true';
   const autoDefault = options.autoDefaultLobby ?? true;
+  const requestDecisionHook: RequestDecisionHook | undefined =
+    options.onRequestDecision ??
+    (options.decisionHookUrl
+      ? createHttpDecisionHook({
+          url: options.decisionHookUrl,
+          allowRemote:
+            process.env.AGENT_OS_DECISION_HOOK_ALLOW_REMOTE === '1' ||
+            process.env.AGENT_OS_DECISION_HOOK_ALLOW_REMOTE === 'true',
+        })
+      : resolveDecisionHookFromEnv());
 
   // Stale-heartbeat reaping: agents that stop heartbeating (freeze, SIGKILL, network partition)
   // are removed after AGENT_OS_LOBBY_STALE_MS, freeing floor control if the Boss was the one lost.
@@ -1216,17 +1236,53 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
    * "go ahead" direct message to the requester (whose reply routes to the Boss). Shared by the
    * HTTP decide endpoint (human) and Boss triage. Returns 'not-found' | undefined | the request.
    */
-  async function applyRequestDecision(lobbyId: string, requestId: string, decision: string, decidedBy: string, decisionNotes: string) {
+  async function applyRequestDecision(
+    lobbyId: string,
+    requestId: string,
+    decision: 'approved' | 'rejected' | 'deferred',
+    decidedBy: string,
+    decisionNotes: string,
+    extra: { expectedTermsDigest?: string; clientReceipt?: any } = {},
+  ) {
     const request = await store.getLobbyRequest(lobbyId, requestId);
-    if (!request) return 'not-found' as const;
-    const updated = await store.updateLobbyRequest(lobbyId, requestId, {
-      status: decision as any,
-      decided_by: decidedBy,
-      decision_notes: decisionNotes,
-      decided_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+    if (!request) return { ok: false as const, status: 404, error: 'request not found' };
+
+    const resolved = await resolveRequestDecisionWithHook({
+      lobbyId,
+      request,
+      decision,
+      decidedBy,
+      decisionNotes,
+      expectedTermsDigest: extra.expectedTermsDigest,
+      clientReceipt: extra.clientReceipt,
+      hook: requestDecisionHook,
     });
-    if (!updated) return undefined;
+    if (!resolved.ok) {
+      return {
+        ok: false as const,
+        status: resolved.status,
+        error: resolved.error,
+        ...(resolved.terms_digest ? { terms_digest: resolved.terms_digest } : {}),
+      };
+    }
+
+    const updated = await store.updateLobbyRequest(lobbyId, requestId, resolved.patch);
+    if (!updated) return { ok: false as const, status: 500, error: 'failed to update request' };
+
+    await recordEvent(lobbyId, 'request_decided', updated.decided_by || decidedBy, {
+      request_id: updated.request_id,
+      decision: updated.status,
+      agent_id: updated.agent_id,
+      ...(updated.mandate_ref ? { mandate_ref: updated.mandate_ref } : {}),
+      ...(updated.terms_digest ? { terms_digest: updated.terms_digest } : {}),
+      ...(updated.decision_receipt
+        ? {
+            receipt_payload_digest: updated.decision_receipt.payload_digest,
+            receipt_signer_scheme: updated.decision_receipt.signer.scheme,
+            receipt_signer_id: updated.decision_receipt.signer.id,
+          }
+        : {}),
+    });
 
     const out: LobbyToAgentMessage = { type: 'lobby-request-decided', request: updated };
     for (const cid of lobbyConns.get(lobbyId) ?? []) send(cid, out);
@@ -1239,7 +1295,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         ? `Your request "${updated.title}" was APPROVED${by}${notes}. Go ahead — share your contribution or proceed with what you proposed. Your reply will be routed to the Boss.`
         : `Your request "${updated.title}" was ${String(updated.status).toUpperCase()}${by}${notes}.`);
     }
-    return updated;
+    return { ok: true as const, request: updated };
   }
 
   async function announceSystem(lobbyId: string, to: string, content: string): Promise<void> {
@@ -4619,6 +4675,24 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return json({ requests });
     }
 
+    // GET /api/v1/agent-lobby/lobbies/:id/requests/:requestId/receipt
+    const requestReceiptMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/requests\/([^/]+)\/receipt$/);
+    if (requestReceiptMatch && req.method === 'GET') {
+      const lobbyId = requestReceiptMatch[1];
+      const requestId = requestReceiptMatch[2];
+      const request = await store.getLobbyRequest(lobbyId, requestId);
+      if (!request) return json({ error: 'request not found' }, 404);
+      return json({
+        ok: true,
+        request_id: request.request_id,
+        status: request.status,
+        agent_id: request.agent_id,
+        ...(request.mandate_ref ? { mandate_ref: request.mandate_ref } : {}),
+        ...(request.terms_digest ? { terms_digest: request.terms_digest } : {}),
+        decision_receipt: request.decision_receipt ?? null,
+      });
+    }
+
     // POST /api/v1/agent-lobby/lobbies/:id/requests/:requestId/decide
     const decideRequestMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/requests\/([^/]+)\/decide$/);
     if (decideRequestMatch && req.method === 'POST') {
@@ -4634,11 +4708,27 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (!['approved', 'rejected', 'deferred'].includes(body.decision)) {
         return json({ error: 'decision must be approved, rejected, or deferred' }, 400);
       }
-      const updated = await applyRequestDecision(lobbyId, requestId, body.decision, 'Lobby manager',
-        typeof body.decision_notes === 'string' ? body.decision_notes : '');
-      if (updated === 'not-found') return json({ error: 'request not found' }, 404);
-      if (!updated) return json({ error: 'failed to update request' }, 500);
-      return json({ ok: true, request: updated });
+      const outcome = await applyRequestDecision(
+        lobbyId,
+        requestId,
+        body.decision,
+        typeof body.decided_by === 'string' && body.decided_by.trim() ? body.decided_by.trim() : 'Lobby manager',
+        typeof body.decision_notes === 'string' ? body.decision_notes : '',
+        {
+          expectedTermsDigest: typeof body.expected_terms_digest === 'string' ? body.expected_terms_digest : undefined,
+          clientReceipt: body.decision_receipt,
+        },
+      );
+      if (!outcome.ok) {
+        return json(
+          {
+            error: outcome.error,
+            ...(outcome.terms_digest ? { terms_digest: outcome.terms_digest } : {}),
+          },
+          outcome.status,
+        );
+      }
+      return json({ ok: true, request: outcome.request });
     }
 
     // GET /api/v1/agent-lobby/lobbies/:id/providers/:provider/models
