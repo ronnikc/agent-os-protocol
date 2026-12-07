@@ -125,6 +125,11 @@ npm run verify-local-agent-tools   # Phase 11.1 cross-platform local tools, scru
 npm run verify-adaptive-harness    # Phase 11.2 structured/minimal-shell/auto profiles, ResourceMeter & context_manage
 npm run verify-onboarding-setup    # Phase 11.3 cross-platform doctor v2, live tool probe, bridge & non-dev UX
 npm run verify-phase11-e2e         # full Phase 11 local-API, adaptive harness & onboarding E2E gate
+npm run verify-local-wallet        # Phase 12.0 encrypted local Concordium HD vault, OS keychain & DecisionReceipt signing
+npm run verify-identity-ceremony   # Phase 12.1 zero-Chrome Concordium Human ID, zero-PII account & 24-word recovery
+npm run verify-passkey-ceremony    # Phase 12.2 Device Passkey binding, WebAuthn PRF recovery & lost-device revocation
+npm run verify-agent-id-flow       # Phase 12.3 1-click gasless Agent ID minting & 4-step Identity & Wallet Wizard
+npm run verify-phase12-e2e         # full Phase 12 zero-Chrome sovereign identity, wallet, Passkey & audit E2E gate
 npm run verify-all        # all verification suites in one chain
 npm run smoke             # fresh-clone boot smoke: install → verify-all → boot Panel/Lobby/Relay → probe
 

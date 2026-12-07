@@ -41,6 +41,7 @@ The Frontend Specialist implements the React-based user interface including page
 | `security-and-hardening` | OWASP Top 10 prevention on the client: no dangerouslySetInnerHTML with user data, strict CSP/textContent rendering in `/wallet-handoff`, no auth tokens in localStorage, validate at fetch boundaries |
 | `verifiable-decision-receipts` | Render verbatim approval `terms` + `terms_digest` on Requests cards, Verifiable Receipt Ledger filters & JSON downloads, and non-custodial `/wallet-handoff` signing UX |
 | `concordium-wallet-integration` | Connect Concordium browser wallet (`window.concordium`) & WebCrypto ES256 fallback cleanly without touching private keys |
+| `embedded-concordium-wallet-and-passkeys` | Build and maintain the 4-step Zero-Chrome Identity & Wallet Wizard (`agent-os-panel/tabs/identity-wallet.js`), Passkey WebAuthn PRF binding/recovery UX, and Tauri deep-link callback listeners without storing secrets in WebView storage |
 | `code-review-and-quality` | Self-review with five-axis rubric and severity labels before requesting external review |
 | `performance-optimization` | Measure-first: Core Web Vitals (LCP/INP/CLS), bundle budgets, image optimization with width/height, prevent unnecessary re-renders |
 | `documentation-and-adrs` | Capture significant frontend decisions (state management, form patterns, routing) as ADRs in docs/decisions/; add Chesterton-fence comments for required-but-weird patterns |

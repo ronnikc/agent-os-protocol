@@ -39,7 +39,7 @@ jobs:
       - name: Pack standalone SDK tarballs (.tgz)
         run: |
           mkdir -p sdk-dist
-          for pkg in packages/protocol-core packages/lobby-client packages/concordium-commerce; do
+          for pkg in packages/protocol-core packages/lobby-client packages/concordium-commerce packages/local-wallet; do
             (cd "$pkg" && npm pack --pack-destination ../../sdk-dist)
           done
           ls -la sdk-dist
@@ -71,6 +71,6 @@ jobs:
             echo "NPM_TOKEN secret is not configured — skipping npm publish (SDK .tgz tarballs are attached to the GitHub Release)."
             exit 0
           fi
-          for pkg in packages/protocol-core packages/lobby-client packages/concordium-commerce; do
+          for pkg in packages/protocol-core packages/lobby-client packages/concordium-commerce packages/local-wallet; do
             npm publish "./$pkg" --access public --provenance
           done

@@ -36,6 +36,7 @@ const SDK_PACKAGES = [
   { name: '@agent-os/protocol-core', dir: 'packages/protocol-core' },
   { name: '@agent-os/lobby-client', dir: 'packages/lobby-client' },
   { name: '@agent-os/concordium-commerce', dir: 'packages/concordium-commerce' },
+  { name: '@agent-os/local-wallet', dir: 'packages/local-wallet' },
 ] as const;
 
 async function main(): Promise<void> {
@@ -84,6 +85,7 @@ async function main(): Promise<void> {
       const coreUrl = pathToFileURL(join(repoRoot, 'packages/protocol-core/dist/index.js')).href;
       const clientUrl = pathToFileURL(join(repoRoot, 'packages/lobby-client/dist/index.js')).href;
       const commerceUrl = pathToFileURL(join(repoRoot, 'packages/concordium-commerce/dist/index.js')).href;
+      const walletUrl = pathToFileURL(join(repoRoot, 'packages/local-wallet/dist/index.js')).href;
 
       const script = `
         import assert from 'node:assert/strict';
@@ -91,6 +93,7 @@ async function main(): Promise<void> {
         const core = await import(${JSON.stringify(coreUrl)});
         const client = await import(${JSON.stringify(clientUrl)});
         const commerce = await import(${JSON.stringify(commerceUrl)});
+        const wallet = await import(${JSON.stringify(walletUrl)});
 
         const { publicKey, privateKey } = generateKeyPairSync('ed25519');
         const digest = core.computeRequestTermsDigest({
@@ -122,6 +125,9 @@ async function main(): Promise<void> {
         assert.equal(typeof commerce.createReceiptGatedAuthorization, 'function');
         assert.equal(typeof commerce.verifyDecisionReceiptConcordium, 'function');
         assert.equal(typeof commerce.hashPaymentReceipt, 'function');
+        assert.equal(typeof wallet.LocalConcordiumVault, 'function');
+        assert.equal(typeof wallet.bindPasskeyToConcordiumAccount, 'function');
+        assert.equal(typeof wallet.mintAgentIdsWithEmbeddedWallet, 'function');
         console.log(JSON.stringify({ ok: true, digest, bundleSha256: bundle.bundleSha256 }));
       `;
 
@@ -138,7 +144,7 @@ async function main(): Promise<void> {
     }
   });
 
-  await test('3. All 3 public SDKs pass npm pack --dry-run with dist/index.js & dist/index.d.ts included', () => {
+  await test('3. All 4 public SDKs pass npm pack --dry-run with dist/index.js & dist/index.d.ts included', () => {
     const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
     for (const pkg of SDK_PACKAGES) {
       const pkgDir = join(repoRoot, pkg.dir);

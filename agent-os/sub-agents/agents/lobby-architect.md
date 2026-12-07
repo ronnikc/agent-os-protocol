@@ -33,6 +33,7 @@ The Lobby Architect owns the Agent Lobby coordination layer (`packages/lobby-ser
 | `identity-verification` | `skills/identity-verification/SKILL.md` | Enforce server-side private-lobby join policies via `did:ccd` verification |
 | `mcp-server-config` | `skills/mcp-server-config/SKILL.md` | Maintain `lobby-mcp-server` and `registry-mcp` tool bridges |
 | `local-api-and-adaptive-harness` | `skills/local-api-and-adaptive-harness/SKILL.md` | Maintain hosted adaptive harness parity (`structured`/`minimal-shell`/`auto`), `ResourceMeter`, `context_manage`, and optional Remote Lobby Bridge safety defaults |
+| `embedded-concordium-wallet-and-passkeys` | `skills/embedded-concordium-wallet-and-passkeys/SKILL.md` | Integrate loopback `/api/wallet/*` signing, Passkey-backed account recovery, and zero-Chrome gasless Agent ID minting into local & bridged Lobbies without custodying user keys |
 
 ## Constraints
 
@@ -42,4 +43,4 @@ The Lobby Architect owns the Agent Lobby coordination layer (`packages/lobby-ser
 
 ## Verification Evidence
 
-Run `npm run build-sdk && npm run typecheck-scripts`, `npm run verify-lobby`, `npm run verify-decision-hooks`, `npm run verify-mandate-gates`, `npm run verify-signed-execution`, `npm run verify-audit-bundle`, `npm run verify-adaptive-harness`, `npm run verify-onboarding-setup`, `npm run verify-phase11-e2e`, `npm run verify-panel-live`, and `npm run verify-hosted`.
+Run `npm run build-sdk && npm run typecheck-scripts`, `npm run verify-lobby`, `npm run verify-decision-hooks`, `npm run verify-mandate-gates`, `npm run verify-signed-execution`, `npm run verify-audit-bundle`, `npm run verify-adaptive-harness`, `npm run verify-onboarding-setup`, `npm run verify-phase11-e2e`, `npm run verify-phase12-e2e`, `npm run verify-panel-live`, and `npm run verify-hosted`.

@@ -25,6 +25,7 @@
     "agent-os/scripts/verify-identity-ceremony.ts",
     "agent-os/scripts/verify-passkey-ceremony.ts",
     "agent-os/scripts/verify-agent-id-flow.ts",
+    "agent-os/scripts/verify-phase12-e2e.ts",
     "agent-os/scripts/verify-local-api-providers.ts",
     "agent-os/scripts/verify-local-agent-tools.ts",
     "agent-os/scripts/verify-adaptive-harness.ts",
