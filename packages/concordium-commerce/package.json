@@ -10,6 +10,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@agent-os/protocol-core": "*",
     "@concordium/web-sdk": "^12.0.2",
     "@proof.com/x401-node": "0.3.3",
     "@x402/concordium": "2.31.0",

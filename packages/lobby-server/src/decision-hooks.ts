@@ -21,6 +21,7 @@ import {
   extractRequestTerms,
   validateDecisionReceiptBinding,
   verifyDecisionReceiptEd25519,
+  verifyDecisionReceiptEs256,
   type DecisionOutcome,
   type DecisionReceipt,
   type DecisionReceiptPayload,
@@ -300,6 +301,13 @@ function verifyCandidateReceipt(
     });
     if (!sigCheck.valid) {
       return { ok: false, error: `Invalid Ed25519 decision_receipt signature: ${sigCheck.reason}` };
+    }
+  } else if (typed.signer.scheme === 'es256') {
+    const sigCheck = verifyDecisionReceiptEs256(typed, {
+      expectedTermsDigest: expected.terms_digest,
+    });
+    if (!sigCheck.valid) {
+      return { ok: false, error: `Invalid ES256 decision_receipt signature: ${sigCheck.reason}` };
     }
   }
   return { ok: true, receipt: typed };

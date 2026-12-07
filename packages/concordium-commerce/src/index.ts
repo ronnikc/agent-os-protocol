@@ -62,3 +62,7 @@ export {
   type X402PreflightReport,
   type X402QuotePreflight,
 } from './x402-preflight.js';
+export {
+  verifyDecisionReceiptConcordium,
+  type VerifyConcordiumDecisionReceiptOptions,
+} from './decision-receipt-verifier.js';

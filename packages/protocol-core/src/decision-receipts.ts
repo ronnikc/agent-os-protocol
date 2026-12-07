@@ -423,3 +423,116 @@ export function verifyDecisionReceiptEd25519(
     return { valid: false, reason: 'PUBLIC_KEY_OR_VERIFY_ERROR' };
   }
 }
+
+function resolveEs256PublicKey(raw: KeyObject | string): KeyObject {
+  if (typeof raw !== 'string') return raw;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{')) {
+    const jwk = JSON.parse(trimmed) as Record<string, unknown>;
+    return createPublicKey({ key: jwk, format: 'jwk' });
+  }
+  return createPublicKey(trimmed);
+}
+
+/** Sign a `DecisionReceiptPayload` using an ECDSA P-256 (`ES256`) private key (IEEE P1363 base64url). */
+export function signDecisionReceiptEs256(
+  payload: DecisionReceiptPayload,
+  params: {
+    privateKey: KeyObject | string;
+    publicKey?: KeyObject | string;
+    signerId: string;
+    metadata?: Record<string, unknown>;
+  },
+): DecisionReceipt {
+  const normalized = buildDecisionReceiptPayload(payload);
+  const privKey = typeof params.privateKey === 'string'
+    ? createPrivateKey(params.privateKey)
+    : params.privateKey;
+  const pubKey = params.publicKey
+    ? resolveEs256PublicKey(params.publicKey)
+    : createPublicKey(privKey);
+  const bytes = canonicalDecisionReceiptBytes(normalized);
+  const signature = cryptoSign('sha256', bytes, {
+    key: privKey,
+    dsaEncoding: 'ieee-p1363',
+  }).toString('base64url');
+  const publicKeyPem = pubKey.export({ type: 'spki', format: 'pem' }).toString();
+
+  return {
+    payload: normalized,
+    payload_digest: sha256Hex(bytes),
+    signer: {
+      scheme: 'es256',
+      id: params.signerId,
+      public_key: publicKeyPem,
+    },
+    signature,
+    ...(params.metadata ? { metadata: params.metadata } : {}),
+  };
+}
+
+/**
+ * Cryptographically verify an ECDSA P-256 (`ES256`) `DecisionReceipt` (WebAuthn / Derived Passkey
+ * or raw P-256 key). Supports SPKI PEM or JWK public keys and both IEEE P1363 and DER signatures.
+ */
+export function verifyDecisionReceiptEs256(
+  receipt: DecisionReceipt,
+  options: {
+    expectedPublicKey?: KeyObject | string;
+    expectedTermsDigest?: string;
+  } = {},
+): DecisionReceiptValidationResult {
+  if (!receipt || receipt.signer?.scheme !== 'es256') {
+    return { valid: false, reason: 'NOT_ES256_RECEIPT' };
+  }
+  if (options.expectedTermsDigest && receipt.payload.terms_digest !== options.expectedTermsDigest.toLowerCase()) {
+    return { valid: false, reason: 'TERMS_DIGEST_MISMATCH' };
+  }
+  const bytes = canonicalDecisionReceiptBytes(receipt.payload);
+  if (receipt.payload_digest !== sha256Hex(bytes)) {
+    return { valid: false, reason: 'PAYLOAD_DIGEST_MISMATCH' };
+  }
+  const keyInput = options.expectedPublicKey ?? receipt.signer.public_key;
+  if (!keyInput) {
+    return { valid: false, reason: 'MISSING_PUBLIC_KEY' };
+  }
+  const trimmedSig = receipt.signature.trim();
+  if (!trimmedSig) {
+    return { valid: false, reason: 'MISSING_SIGNATURE' };
+  }
+  const sigBytes = /^[a-fA-F0-9]{128,}$/.test(trimmedSig) && trimmedSig.length % 2 === 0
+    ? Buffer.from(trimmedSig, 'hex')
+    : Buffer.from(trimmedSig, 'base64url');
+  if (sigBytes.length < 64) {
+    return { valid: false, reason: 'INVALID_ES256_SIGNATURE_FORMAT' };
+  }
+  try {
+    const pubKey = resolveEs256PublicKey(keyInput);
+    const okP1363 = cryptoVerify('sha256', bytes, { key: pubKey, dsaEncoding: 'ieee-p1363' }, sigBytes);
+    if (okP1363) return { valid: true };
+    const okDer = cryptoVerify('sha256', bytes, pubKey, sigBytes);
+    return okDer ? { valid: true } : { valid: false, reason: 'INVALID_SIGNATURE' };
+  } catch {
+    return { valid: false, reason: 'PUBLIC_KEY_OR_VERIFY_ERROR' };
+  }
+}
+
+/** Dispatch built-in cryptographic verification (`ed25519` or `es256`) on a `DecisionReceipt`. */
+export function verifyDecisionReceipt(
+  receipt: DecisionReceipt,
+  options: {
+    expectedPublicKey?: KeyObject | string;
+    expectedTermsDigest?: string;
+  } = {},
+): DecisionReceiptValidationResult {
+  if (!receipt || !receipt.signer) {
+    return { valid: false, reason: 'MISSING_SIGNER' };
+  }
+  if (receipt.signer.scheme === 'ed25519') {
+    return verifyDecisionReceiptEd25519(receipt, options);
+  }
+  if (receipt.signer.scheme === 'es256') {
+    return verifyDecisionReceiptEs256(receipt, options);
+  }
+  return { valid: false, reason: `EXTERNAL_VERIFIER_REQUIRED:${receipt.signer.scheme}` };
+}

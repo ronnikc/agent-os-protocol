@@ -8,7 +8,9 @@ let requests = [];
 let unifiedInbox = { items: [], totalPending: 0, countsBySource: {} };
 let activeSourceFilter = 'all';
 let error = '';
+let statusBanner = '';
 let refreshVersion = 0;
+const pendingWalletDecisions = new Map();
 
 function requestsPath() {
   return state.mode === 'swarm'
@@ -123,6 +125,7 @@ function renderRequests() {
 
   el.innerHTML = `<div style="padding:12px;">
     ${error ? `<p role="alert">${escapeHtml(error)}</p>` : ''}
+    ${statusBanner ? `<div role="status" style="margin-bottom:10px;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg-surface);font-size:12px;">${statusBanner}</div>` : ''}
     ${unifiedSection}
     ${pending.length ? `
       <div style="font-size:12px;font-weight:600;color:var(--text-muted);text-transform:uppercase;margin-bottom:8px;">Pending (${pending.length})</div>
@@ -145,8 +148,9 @@ function renderRequests() {
           ${r.decision_notes ? `<div style="font-size:11px;color:var(--color-cyan,#38bdf8);margin-top:6px;">🧭 ${escapeHtml(r.decision_notes)}</div>` : ''}
           <div style="margin-top:10px;">
             <input type="text" id="request-notes-${r.request_id || r.id}" placeholder="Decision notes (optional)" style="width:100%;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);padding:8px 10px;border-radius:4px;font-size:12px;margin-bottom:8px;" />
-            <div style="display:flex;gap:8px;">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button class="btn btn-success btn-sm" data-action="decide" data-id="${r.request_id || r.id}" data-decision="approved" data-terms-digest="${escapeHtml(r.terms_digest || '')}">Approve</button>
+              <button class="btn btn-primary btn-sm" data-action="wallet-sign-decide" data-id="${r.request_id || r.id}" data-decision="approved" data-terms-digest="${escapeHtml(r.terms_digest || '')}" data-mandate-ref="${escapeHtml(r.mandate_ref || '')}">Sign &amp; Approve (Wallet)</button>
               <button class="btn btn-danger btn-sm" data-action="decide" data-id="${r.request_id || r.id}" data-decision="rejected" data-terms-digest="${escapeHtml(r.terms_digest || '')}">Reject</button>
               <button class="btn btn-secondary btn-sm" data-action="decide" data-id="${r.request_id || r.id}" data-decision="deferred" data-terms-digest="${escapeHtml(r.terms_digest || '')}">Defer</button>
             </div>
@@ -219,6 +223,35 @@ function init() {
       return;
     }
 
+    const walletBtn = e.target.closest('[data-action="wallet-sign-decide"]');
+    if (walletBtn) {
+      const id = walletBtn.dataset.id;
+      const decision = walletBtn.dataset.decision || 'approved';
+      const termsDigest = walletBtn.dataset.termsDigest || '';
+      const mandateRef = walletBtn.dataset.mandateRef || '';
+      const notesEl = document.getElementById(`request-notes-${id}`);
+      const notes = notesEl?.value || '';
+      walletBtn.disabled = true;
+      const handoff = await postJson('/api/wallet-handoff/start', {
+        action: 'decision_sign',
+        payload: {
+          request_id: id,
+          decision,
+          terms_digest: termsDigest,
+          ...(mandateRef ? { mandate_ref: mandateRef } : {}),
+        },
+      });
+      if (!handoff?.ok || !handoff.nonce) {
+        error = handoff?.error || 'Could not start wallet signing handoff.';
+        renderRequests();
+        return;
+      }
+      pendingWalletDecisions.set(handoff.nonce, { id, decision, termsDigest, notes });
+      statusBanner = `Wallet signing handoff started (<code>${escapeHtml(handoff.nonce.slice(0, 12))}…</code>). Complete signing in your browser wallet: <a href="${escapeHtml(handoff.browserUrl)}" target="_blank" rel="noopener">Open Wallet Handoff</a>`;
+      renderRequests();
+      return;
+    }
+
     const btn = e.target.closest('[data-action="decide"]');
     if (!btn) return;
     const id = btn.dataset.id;
@@ -248,6 +281,31 @@ function init() {
   onWsMessage('lobby-request-created', () => { refresh(); });
   onWsMessage('lobby-request-updated', () => { refresh(); }); // boss recommendation attached
   onWsMessage('lobby-request-decided', () => { refresh(); });
+  onWsMessage('wallet-handoff-complete', async (msg) => {
+    const nonce = msg?.nonce;
+    if (!nonce || !pendingWalletDecisions.has(nonce)) return;
+    const pending = pendingWalletDecisions.get(nonce);
+    pendingWalletDecisions.delete(nonce);
+    const receipt = msg?.result?.decision_receipt;
+    if (!receipt) {
+      error = 'Wallet handoff completed without a decision_receipt.';
+      renderRequests();
+      return;
+    }
+    const result = await postJson(`${requestsPath()}/${encodeURIComponent(pending.id)}/decide`, {
+      decision: pending.decision,
+      decision_notes: pending.notes,
+      ...(pending.termsDigest ? { expected_terms_digest: pending.termsDigest } : {}),
+      decision_receipt: receipt,
+    });
+    if (!result?.ok) {
+      error = result?.error || 'Could not record wallet-signed decision.';
+      renderRequests();
+      return;
+    }
+    statusBanner = `Wallet-signed receipt recorded for <code>${escapeHtml(pending.id)}</code>.`;
+    await refresh();
+  });
 
   // Auto-refresh every 10s
   setInterval(refresh, 10000);

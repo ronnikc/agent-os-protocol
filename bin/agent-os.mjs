@@ -17,6 +17,7 @@
  *   agent-os wallet statement ...   Inspect chain/facilitator agent spend statements
  *   agent-os cmp-mcp                Start AesirX CMP MCP server (stdio JSON-RPC 2.0)
  *   agent-os demo-phase4            Start interactive Phase 4 consent & x402 browser sandbox
+ *   agent-os verify-receipt <file>  Verify a signed DecisionReceipt offline against expected terms
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -154,7 +155,10 @@ switch (cmd) {
   case 'demo-phase4':
     delegateTsx('examples/phase4-cmp-showcase/server.ts', rest);
     break;
+  case 'verify-receipt':
+    delegateTsx('agent-os/scripts/verify-receipt-cli.ts', rest);
+    break;
   default:
-    console.log('Usage: agent-os <init|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|demo-phase4> [options]');
+    console.log('Usage: agent-os <init|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|demo-phase4|verify-receipt> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }
