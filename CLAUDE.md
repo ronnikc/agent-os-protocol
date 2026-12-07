@@ -42,7 +42,7 @@ agent-os-protocol/
     ui-assist-core/src/           # neutral UI Assist engine: event contract, transport seam, session, permission gate, integration
     ui-assist-embed/              # repo-local embeddable overlay <script> (embed.js) + demo page
     loop/src/                     # Loop Mode engine (LoopOrchestrator + presets) — npm run loop
-    relay/src/                    # relay-server.ts, agent-host.ts (MultiplexedAgentHost), lobby-mcp-server.ts (11-tool JSON-RPC 2.0 MCP), worktree-manager.ts, eval-harness.ts, skill-refiner.ts, spawn-prompt-context.ts, local-task-runs.ts, local-training.ts
+    relay/src/                    # relay-server.ts, agent-host.ts (MultiplexedAgentHost), lobby-mcp-server.ts (13-tool JSON-RPC 2.0 MCP incl. request_approval & get_decision_receipt), worktree-manager.ts, eval-harness.ts, skill-refiner.ts, spawn-prompt-context.ts, local-task-runs.ts, local-training.ts
   bin/agent-os.mjs                # standalone CLI entrypoint (init, doctor [--x402], panel, lobby, relay, eval, facilitator, wallet)
   apps/lobby-web/                 # hosted swarm lobby (Vercel + Upstash) — planned increment
   apps/website/                   # Layer 2 cont. — public landing site (vanilla HTML/CSS)
@@ -90,6 +90,7 @@ node bin/agent-os.mjs doctor --x402 <url>         # preflight a paid x402/x401 e
 node bin/agent-os.mjs init /path/to/repo          # bootstrap .env, training dirs & .gitignore in any repo
 node bin/agent-os.mjs facilitator --port 4739     # run self-hosted Concordium x402 facilitator (CCD & PLT)
 node bin/agent-os.mjs wallet statement <acct> --facilitator <url>  # audit agent spend statement by asset & payee
+node bin/agent-os.mjs verify-receipt <receipt.json> --terms <terms.json>  # verify a signed DecisionReceipt offline
 npm run eval -- --demo                            # dry-run Skill & Model A/B eval comparison table
 
 # Public Landing Website — static preview server
@@ -107,6 +108,12 @@ npm run verify-launch     # launch-readiness invariants (docs, scripts, gates, r
 npm run verify-memory     # self-learning system wiring: memory write path, graph, hooks, PR review, local custom agents, skills & recall simulator
 npm run verify-hosted     # hosted execution controls, workspace adapters, roster drafts & recall
 npm run verify-commerce   # x401 credential proof & x402 payment rails
+npm run verify-decision-hooks  # pre-commit decision hooks, Ed25519/ES256/Concordium receipts & verify-receipt CLI
+npm run verify-mandate-gates   # mandate policy gate & deterministic terms_digest across all 6 Unified Approval gates
+npm run verify-interop         # 13-tool Lobby MCP approval tools, signed outbound webhooks & replay kit
+npm run verify-panel-live      # live Local Panel HTTP smoke gate across all Phase 6-9 routes
+npm run typecheck-scripts      # strict TypeScript check on panel-routes/* and Phase 9 scripts
+npm run verify-phase9-e2e      # full Phase 9 verifiable governance & external agent kit interop E2E gate
 npm run verify-all        # all verification suites in one chain
 npm run smoke             # fresh-clone boot smoke: install → verify-all → boot Panel/Lobby/Relay → probe
 
