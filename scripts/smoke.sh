@@ -71,6 +71,13 @@ if [ -d node_modules ]; then ok "node_modules present"; else
   printf '  installing dependencies…\n'; npm install >"$TMP/install.log" 2>&1 && ok "npm install" || bad "npm install failed"
 fi
 
+log "Build SDK packages (build-sdk)"
+if npm run --silent build-sdk >"$TMP/build-sdk.log" 2>&1; then
+  ok "build-sdk passed"
+else
+  bad "build-sdk failed"; tail -20 "$TMP/build-sdk.log" | sed 's/^/      /'
+fi
+
 log "Verification suites (verify-all)"
 if npm run --silent verify-all >"$TMP/verify.log" 2>&1; then
   ok "verify-all passed"
