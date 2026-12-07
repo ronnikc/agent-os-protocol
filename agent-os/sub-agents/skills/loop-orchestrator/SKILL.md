@@ -1,9 +1,9 @@
 Title: Loop Orchestrator
-Keywords: loop-mode, boss, control-loop, iterate, exit-criteria, convergence, budget, checkpoint, autonomous
+Keywords: loop-mode, boss, control-loop, iterate, exit-criteria, convergence, budget, checkpoint, autonomous, signed-execution, decision-receipt
 Agents: boss-agent
-When to use: When the Boss runs a work item in **Loop Mode** — iterating plan→build→verify→reflect→fix until the loop's measurable exit criteria pass or a cap/budget is reached. Attended or (explicitly opted-in) unattended; local or swarm.
+When to use: When the Boss runs a work item in **Loop Mode** — iterating plan→build→verify→reflect→fix until the loop's measurable exit criteria pass or a cap/budget is reached. Attended or (explicitly opted-in) unattended; local or swarm. Supports optional fail-closed signed checkpoint approvals (`AGENT_OS_REQUIRE_SIGNED_APPROVALS=1`).
 Slug: loop-orchestrator
-Last updated: Phase 11
+Last updated: 2026-12-07
 
 The Boss's capability for **Loop Mode** (§12B): drive a control loop over a work item that carries
 a `LoopSpec` (authored via `create-loop`), using the `@agent-os/loop` engine. Loop Mode
@@ -52,7 +52,10 @@ the existing five lobby phases so no new coordination protocol is needed.
 - **Stall guard:** stop when N iterations make no progress (anti-churn).
 - **Approval checkpoints:** `commit` / `merge` / `deploy` / `scope-change` stay **human-gated by
   default** (the engine pauses `awaiting_checkpoint` until approved — consistent with the Boss's
-  "no autonomous approvals" rule).
+  "no autonomous approvals" rule). When `AGENT_OS_REQUIRE_SIGNED_APPROVALS=1` is enabled (Phase 10),
+  `/api/loop/v2/runs/:id/approve` and Unified Approvals `loop` decisions fail closed (`403`/`409`/`400`)
+  unless an operator-signed Ed25519 or ES256 `DecisionReceipt` matches `computeLoopCheckpointTermsDigest()`.
+- **Verifiable approvals via MCP:** Agents can request structured approvals via `lobby-mcp-server` `request_approval` and retrieve signed proof via `get_decision_receipt`.
 - **Unattended is OFF by default (Ronni-locked).** It runs unattended only when an operator opted
   in for this loop; even then, only **allowlisted** actions auto-approve — everything else pauses.
   Always surface whether a loop is running attended or unattended.

@@ -2,7 +2,7 @@ Title: Skills Index
 Keywords: skills, index, capabilities, retrieval
 Scope: all agents
 Version: 1.1.0
-Last updated: 2026-12-05
+Last updated: 2026-12-07
 
 Scan this index to find the right skill for a task. Each skill has a summary line — read only the skills relevant to the current task.
 
@@ -10,7 +10,7 @@ Scan this index to find the right skill for a task. Each skill has a summary lin
 
 ## Skill Format (v1.1.0)
 
-All 79 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
+All 81 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
 
 | Section | Purpose |
 |---------|---------|
@@ -142,6 +142,8 @@ agent-os/sub-agents/skills/<slug>/
 | Derived Identity & Agent Delegation | [derived-identity-and-delegation/SKILL.md](derived-identity-and-delegation/SKILL.md) | Verify EUDI PID SD-JWT VCs, Derived Passkeys (`national_authority`), human-to-agent delegations, and RCUK seedless recovery | identity, security, backend, api, commerce-payments |
 | AesirX CMP Compliant Site Setup | [aesirx-cmp-setup/SKILL.md](aesirx-cmp-setup/SKILL.md) | Audit web repos (Next.js, React, HTML, WordPress) and install fail-closed AesirX CMP, ePD 5(3) manifests, GPC/CCPA, Verify & Access, and IEEE 7012 negotiation via `aesirx-cmp-mcp` | privacy-engineer, frontend, wordpress-specialist, security, client-onboarder |
 | Consent Negotiation Compliance | [consent-negotiation-compliance/SKILL.md](consent-negotiation-compliance/SKILL.md) | Enforce ePD Art. 5(3) disclosure specificity, IEEE 7012 MyTerms, W3C GPC/CCPA precedence, bounded coarse interests, Ed25519 receipts, and x402 consent isolation | privacy-engineer, backend, api, security, code-review, test |
+| Verifiable Operator Decision Hooks & Receipts | [verifiable-decision-receipts/SKILL.md](verifiable-decision-receipts/SKILL.md) | Wire pre-commit Decision Hooks, canonical `terms_digest`, Ed25519/ES256/Concordium `/wallet-handoff` signing, Mandate Gates, signed Loop/Sandbox gates, and offline `agent-os verify-receipt` | security, lobby-architect, backend, frontend, commerce-payments, identity, mcp-architect, boss-agent |
+| Governance Audit Bundles & OTel Receipt Attribution | [governance-audit-bundles/SKILL.md](governance-audit-bundles/SKILL.md) | Export/verify secret-free SHA-256 hash-chained `.agent-os-audit.json` bundles (`agent-os audit export|verify`), OTel receipt spans, and SQLite WAL Local Lobby migration | security, backend, lobby-architect, release, incident-responder, finops-steward |
 
 ### Product & Validation Skills
 
@@ -189,6 +191,8 @@ See [`skill-maintenance/SKILL.md`](skill-maintenance/SKILL.md) → Skill Authori
 
 ---
 
-*Last updated: 2026-12-05 — added 7 app/integration skills (`aesirx-cmp-setup`, `consent-negotiation-compliance`, `x402-concordium-commerce`, `derived-identity-and-delegation`, `hosted-app-integrations`, `hosted-sandbox-workspaces`, `knowledge-base-ingestion`), revised 3 skills (`identity-verification`, `mcp-server-config`, `database-migration-audit`), indexed 10 previously unlisted skills (79 bundled skills total), and fixed the `pattern-compliance` link.*
+*Last updated: 2026-12-07 — added 2 Phase 9–10 verifiable governance skills (`verifiable-decision-receipts`, `governance-audit-bundles`) and updated `x402-concordium-commerce`, `mcp-server-config`, `concordium-wallet-integration`, `audit-trail-verification`, and `loop-orchestrator` (81 bundled skills total).*
+
+*2026-12-05 — added 7 app/integration skills (`aesirx-cmp-setup`, `consent-negotiation-compliance`, `x402-concordium-commerce`, `derived-identity-and-delegation`, `hosted-app-integrations`, `hosted-sandbox-workspaces`, `knowledge-base-ingestion`), revised 3 skills (`identity-verification`, `mcp-server-config`, `database-migration-audit`), indexed 10 previously unlisted skills (79 bundled skills total), and fixed the `pattern-compliance` link.*
 
 *2026-04-27 — added 8 skills adapted from addyosmani/agent-skills: source-driven-development, incremental-implementation, code-simplification, code-review-and-quality, security-and-hardening, performance-optimization, documentation-and-adrs, deprecation-and-migration.*

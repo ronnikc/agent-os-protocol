@@ -1,9 +1,9 @@
 Title: Concordium Wallet Integration
-Keywords: concordium, wallet, browser-wallet, web-sdk, ccd, balance, account-transaction, sponsored-transaction, cis-3, did-ccd
-Agents: frontend, backend, api, infrastructure
-When to use: When a browser app must detect a Concordium wallet, read an account balance, or build and submit an Update (smart-contract) transaction through the user's wallet — including sponsored (gasless) transactions.
-Version: 1.0.0
-Last updated: 2026-07-04
+Keywords: concordium, wallet, browser-wallet, web-sdk, ccd, balance, account-transaction, sponsored-transaction, cis-3, did-ccd, wallet-handoff, decision-sign, decision-receipt
+Agents: frontend, backend, api, infrastructure, identity, commerce-payments
+When to use: When a browser app must detect a Concordium wallet, read an account balance, sign a non-custodial `decision_sign` approval receipt via `/wallet-handoff`, or build and submit an Update (smart-contract) transaction through the user's wallet — including sponsored (gasless) transactions.
+Version: 1.1.0
+Last updated: 2026-12-07
 
 Integrate a Concordium browser wallet the right way: detect the provider, read balances without NaN, and build **real SDK-typed** transaction payloads so `sendTransaction` serializes correctly. Encodes the hard-won failure modes from the Agent OS lobby wallet work (NaN balance, `A.mod is not a function`, gas paid by the user instead of the sponsor). Keys never leave the wallet — the app only ever assembles payloads and calls the wallet to sign.
 
@@ -40,6 +40,12 @@ Log the exact payload (contract, entrypoint, hex, energy) before submit so a con
 
 ### Step 5 — Prefer sponsored (gasless) transactions when the contract supports them
 If the target contract implements CIS-3 sponsored transactions / a `permit` entrypoint (the hosted Concordium registries do), the user signs a **message** and a sponsor account submits + pays the energy. Build the CIS-3 `permit` message (nonce from the contract's `nonceOf`, signature over the message), call the sponsor's submit endpoint with `{ signature, signer, message }` instead of `sendTransaction`. This spends 0 CCD from the user's wallet. Only fall back to a direct `AccountTransactionType.Update` (user pays energy) when no sponsor/permit path exists.
+
+### Step 6 — Non-custodial `DecisionReceipt` signing via `/wallet-handoff` (Phase 9–10)
+- Start a handoff session via `POST /api/wallet-handoff/start` with `action: 'decision_sign'`, `request_id`, `decision`, `terms`, and `terms_digest`.
+- Open `/wallet-handoff?nonce=<nonce>` — the page enforces a strict nonce-based CSP, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and XSS-safe DOM `textContent` rendering of the verbatim terms.
+- Sign `canonicalDecisionReceiptBytes(receipt_payload)` using `window.concordium.signMessage(...)` (or browser WebCrypto ES256 passkey fallback) and submit the non-custodial `DecisionReceipt` back to `POST /api/wallet-handoff/complete`.
+- Verify Concordium account receipts server-side or offline via `verifyDecisionReceiptConcordium(receipt, accountInfo, { expectedTermsDigest })` (`@agent-os/concordium-commerce`) or `agent-os verify-receipt`. Remember under `@concordium/web-sdk@12` to pass `ArrayBuffer` (not Node `Buffer`) to `AccountAddress.fromBuffer()` and `AccountSigner.sign()`.
 
 ---
 

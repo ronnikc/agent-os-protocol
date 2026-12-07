@@ -1,9 +1,9 @@
 Title: MCP Server Configuration
-Keywords: mcp-config, model-context-protocol, json-rpc, tool-registry, json-schemas, connector-setup, lobby-mcp-server, registry-mcp, aesirx-cmp-mcp, stdio
+Keywords: mcp-config, model-context-protocol, json-rpc, tool-registry, json-schemas, connector-setup, lobby-mcp-server, registry-mcp, aesirx-cmp-mcp, stdio, request-approval, get-decision-receipt
 Agents: mcp-architect, backend, api, runtime-adapter, developer-experience-engineer, wordpress-specialist, drupal-specialist, joomla-specialist, umbraco-specialist, infrastructure
-When to use: When building, auditing, or configuring Model Context Protocol (MCP) servers (`lobby-mcp-server`, `registry-mcp`, `@agent-os/aesirx-cmp-mcp`, or CMS connectors), JSON-RPC 2.0 tool schemas, preview-first write safety, or multi-IDE client configs (Antigravity, Cursor, Claude Code, Codex CLI, Gemini CLI).
-Version: 1.1.0
-Last updated: 2026-12-05
+When to use: When building, auditing, or configuring Model Context Protocol (MCP) servers (`lobby-mcp-server` 13-tool server including `request_approval` & `get_decision_receipt`, `registry-mcp`, `@agent-os/aesirx-cmp-mcp`, or CMS connectors), JSON-RPC 2.0 tool schemas, preview-first write safety, or multi-IDE client configs (Antigravity, Cursor, Claude Code, Codex CLI, Gemini CLI).
+Version: 1.2.0
+Last updated: 2026-12-07
 
 Build, audit, and configure Model Context Protocol (MCP `2024-11-05`) servers, JSON-RPC 2.0 stdio/HTTP transports, tool input schemas, preview-first write safety, secret rejection, and multi-IDE client connector configurations across Agent OS (`lobby-mcp-server`, `registry-mcp`, `aesirx-cmp-mcp`) and CMS integrations.
 
@@ -24,9 +24,10 @@ Build, audit, and configure Model Context Protocol (MCP `2024-11-05`) servers, J
 - Reject private keys, API secrets, wallet seeds, or credential-like payloads passed into tool arguments or written into generated configs.
 - Wrap every tool execution handler in deterministic error handling returning valid JSON-RPC error objects or `isError: true` tool results — never crash the stdio loop on bad input.
 
-### Step 4 — Verify client configs & end-to-end stdio/HTTP invocation
+### Step 4 — Verify client configs, approval interop & end-to-end stdio/HTTP invocation
 - Check client configuration snippets for Antigravity, Cursor, Claude Code, Codex CLI, and Gemini CLI (see `docs/cmp-mcp-quickstart.md`).
-- Execute live `initialize` → `tools/list` → `tools/call` smoke checks (e.g. `npm run verify-cmp-mcp`, `npm run verify-lobby`).
+- When using `lobby-mcp-server` (13 tools), external agent kits submit verbatim approval terms via `request_approval` (receiving `request_id` and canonical `terms_digest`) and fetch operator-signed `DecisionReceipt` records via `get_decision_receipt` (see `examples/verifiable-approvals/`).
+- Execute live `initialize` → `tools/list` → `tools/call` smoke checks (`npm run verify-cmp-mcp`, `npm run verify-interop`, `npm run verify-lobby`).
 
 ---
 

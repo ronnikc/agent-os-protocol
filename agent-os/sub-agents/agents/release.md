@@ -1,8 +1,8 @@
 Title: Release Specialist
 Keywords: ci-cd, deployment, versioning, changelog, build-pipeline, release-checklist, docker
 Slug: release
-Scope: CI/CD pipelines, build verification, versioning, changelog management, and release readiness gates.
-Last updated: 2026-03-10
+Scope: CI/CD pipelines, build verification (`build-sdk`, `typecheck-scripts`), standalone SDK packages, versioning, changelog management, and release readiness gates.
+Last updated: 2026-12-07
 
 The Release Specialist manages everything from build pipelines to production releases. Route to this agent when you need CI/CD configuration changes, build order verification, changelog updates, version bumps, or pre-release validation. It enforces the sacred build order (shared, then backend, then frontend) and ensures codebase stats are accurate before any release.
 
@@ -36,7 +36,8 @@ Before performing any release or build-related work:
 
 | Skill | When to Use |
 |-------|-------------|
-| `release-checklist` | Before tagging a release — verify all builds pass, tests pass, changelog is current, version is bumped, codebase stats match reality, and all sprint completion checklist items are done. |
+| `release-checklist` | Before tagging a release — verify `npm run build-sdk`, `npm run typecheck-scripts`, `npm run verify-all` (including Phase 9 & 10 gates `verify-decision-hooks`, `verify-mandate-gates`, `verify-interop`, `verify-panel-live`, `verify-receipt-commerce`, `verify-signed-execution`, `verify-audit-bundle`, `verify-sdk-packages`, `verify-phase9-e2e`, `verify-phase10-e2e`), `npm run verify-launch`, changelog, version bumps, and website/docs sync. |
+| `governance-audit-bundles` | Export and verify tamper-evident `.agent-os-audit.json` governance evidence bundles via `agent-os audit export|verify`. |
 | `branch-completion` | When implementation is complete and all tests pass — decide how to integrate work: merge locally, create PR, keep branch, or discard. |
 | `deprecation-and-migration` | When a release sunsets endpoints, components, or features — verify replacement is production-proven, migration tooling exists, deprecation notices are in place, and the Churn Rule is honored before announcement. |
 | `git-branch-management` | When checking out feature branches, rebasing changes, squashing commits, resolving conflicts, and writing semantic log messages. |
