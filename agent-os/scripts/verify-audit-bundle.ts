@@ -302,7 +302,8 @@ async function main(): Promise<void> {
         const otelRes = await fetch(`http://127.0.0.1:${port}/api/ops/otel`);
         assert.equal(otelRes.status, 200);
         const otelJson = (await otelRes.json()) as { meta: { serviceVersion: string } };
-        assert.equal(otelJson.meta.serviceVersion, '1.8.0');
+        const expectedVersion = (JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { version: string }).version;
+        assert.equal(otelJson.meta.serviceVersion, expectedVersion);
       } finally {
         child.kill('SIGTERM');
         await new Promise((r) => setTimeout(r, 250));
