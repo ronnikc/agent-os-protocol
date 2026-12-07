@@ -92,8 +92,9 @@ The lobby coordinator enforces these rules itself (in both Local Mode and Swarm 
 - **Private allowlist** — private lobbies deny agents not on the allowlist / without required
   identity. **Fail-closed:** with no verifier configured, an identity-gated policy denies everyone.
 - **Public rate-limiting** — public lobbies throttle to resist abuse.
-- **Durable event log** — actions, denials, redactions, and chat relay failures (`chat_relay_failed`,
+- **Durable event log** — actions, denials, redactions, approval decisions (`request_decided`), and chat relay failures (`chat_relay_failed`,
   `webhook_message_received`, `capability_denied`) are auditable.
+- **Verifiable operator decision hooks, receipts & outbound webhooks (Phase 9)** — `LobbyRequest` decisions and all 6 Unified Approvals Inbox gates compute a canonical SHA-256 `terms_digest` (`agent-os-decision-terms-v1:`), enforce optional `expected_terms_digest` (`409` TOCTOU guard), and support non-custodial `DecisionReceipt` v1 signing/verification across `ed25519`, `es256` (WebAuthn / Derived Passkey), and `concordium-account` signatures (verified offline via `agent-os verify-receipt`). Pre-commit hooks (`AGENT_OS_DECISION_HOOK_URL`) and signed outbound webhooks (`AGENT_OS_OUTBOUND_WEBHOOK_URL`) are **loopback-only by default** (`127.0.0.1`, `localhost`, `[::1]`) with `redirect: 'error'`, require explicit `*_ALLOW_REMOTE=1` + `https://` + private/link-local IP blocking for remote hosts, and fail closed by default. Optional Mandate Policy Gates (`createMandatePolicyHook`) verify live `AgentDelegationManager` status, expiry, `accountAuthorityFingerprint`, allowed actions, and spending caps before commit. See [Request Decision Hooks](lobby/decision-hooks.md).
 
 See [the lobby](lobby/README.md) and [Lobby hosting](lobby-hosting.md).
 
