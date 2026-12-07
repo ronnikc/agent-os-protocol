@@ -63,10 +63,14 @@ jobs:
           fi
 
       - name: Publish SDK packages to npm (when NPM_TOKEN is configured)
-        if: ${{ secrets.NPM_TOKEN != '' && (startsWith(github.ref, 'refs/tags/v') || github.event.inputs.dry_run != 'true') }}
+        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.dry_run != 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN secret is not configured — skipping npm publish (SDK .tgz tarballs are attached to the GitHub Release)."
+            exit 0
+          fi
           for pkg in packages/protocol-core packages/lobby-client packages/concordium-commerce; do
             npm publish "./$pkg" --access public --provenance
           done
