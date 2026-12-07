@@ -11,7 +11,10 @@ use keychain::{
     clear_wallet_unlock_key, delete_os_secret, get_os_secret_status, seal_wallet_unlock_key,
     set_os_secret, unseal_wallet_unlock_key, KeychainStatus,
 };
-use sidecar::{parse_handoff_deep_link, spawn_sidecar, SidecarReadyInfo, SidecarState};
+use sidecar::{
+    parse_handoff_deep_link, parse_identity_callback_deep_link, spawn_sidecar, SidecarReadyInfo,
+    SidecarState,
+};
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -109,12 +112,18 @@ pub fn run() {
             let handle = app.handle().clone();
             let _ = tray::setup_tray(&handle);
 
-            // Listen for agent-os://handoff-complete?nonce=... callbacks from system browser
+            // Listen for agent-os://handoff-complete and agent-os://identity-callback deep links
             let deep_handle = handle.clone();
             app.deep_link().on_open_url(move |event| {
                 for url in event.urls() {
                     if let Some(nonce) = parse_handoff_deep_link(url.as_str()) {
                         let _ = deep_handle.emit("wallet-handoff-return", nonce);
+                        if let Some(window) = deep_handle.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    } else if let Some(code_uri) = parse_identity_callback_deep_link(url.as_str()) {
+                        let _ = deep_handle.emit("identity-callback-return", code_uri);
                         if let Some(window) = deep_handle.get_webview_window("main") {
                             let _ = window.show();
                             let _ = window.set_focus();

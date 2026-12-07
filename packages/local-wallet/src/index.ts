@@ -7,3 +7,4 @@
  */
 
 export * from './vault.js';
+export * from './identity-ceremony.js';

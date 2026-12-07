@@ -10,11 +10,24 @@
  */
 
 import type { DecisionReceiptPayload } from '@agent-os/protocol-core';
-import type { ConcordiumNetwork, LocalConcordiumVault } from '@agent-os/local-wallet';
+import {
+  completeIdentityIssuance,
+  deployConcordiumAccount,
+  listIdentityProviders,
+  recoverIdentitiesAndAccounts,
+  startIdentityIssuance,
+  type ConcordiumNetwork,
+  type IdentityProviderEntry,
+  type LocalConcordiumVault,
+} from '@agent-os/local-wallet';
 import type { PanelRouteContext } from './types.js';
 
 export interface WalletVaultRouteDeps {
   getVault: () => LocalConcordiumVault;
+  fetchFn?: typeof fetch;
+  buildIdentityRequest?: Parameters<typeof startIdentityIssuance>[1]['buildIdentityRequest'];
+  buildRecoveryRequest?: Parameters<typeof recoverIdentitiesAndAccounts>[1]['buildRecoveryRequest'];
+  submitCredentialDeployment?: Parameters<typeof deployConcordiumAccount>[1]['submitCredentialDeployment'];
 }
 
 export async function handleWalletVaultRoutes(
@@ -28,6 +41,37 @@ export async function handleWalletVaultRoutes(
 
   if (path === '/api/wallet/status' && method === 'GET') {
     sendJson(res, { ok: true, wallet: vault.getStatus() }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/wallet/identity-providers' && method === 'GET') {
+    const netParam = ctx.url.searchParams.get('network');
+    const network: ConcordiumNetwork = netParam === 'testnet' ? 'testnet' : (netParam === 'mainnet' ? 'mainnet' : vault.getStatus().network);
+    try {
+      const providers = await listIdentityProviders(network, {
+        ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+      });
+      sendJson(
+        res,
+        {
+          ok: true,
+          network,
+          providers: providers.map((p) => ({
+            ipIdentity: p.ipInfo.ipIdentity,
+            name: p.ipInfo.ipDescription?.name || `Provider #${p.ipInfo.ipIdentity}`,
+            description: p.ipInfo.ipDescription?.description || '',
+            url: p.ipInfo.ipDescription?.url || '',
+            issuanceStart: p.metadata.issuanceStart,
+            recoveryStart: p.metadata.recoveryStart || null,
+            provider: p,
+          })),
+        },
+        200,
+        req,
+      );
+    } catch (err) {
+      sendJson(res, { ok: false, error: err instanceof Error ? err.message : 'Failed to list identity providers' }, 502, req);
+    }
     return true;
   }
 
@@ -132,6 +176,89 @@ export async function handleWalletVaultRoutes(
       }
       const signed = await vault.signDecisionReceipt({ payload, accountAddress, confirmationToken });
       sendJson(res, { ok: true, ...signed }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/identity/start' && method === 'POST') {
+      const body = await parseBody(req);
+      const provider = body.provider as IdentityProviderEntry;
+      if (!provider?.ipInfo || !provider?.metadata?.issuanceStart) {
+        sendJson(res, { ok: false, error: 'Valid Identity Provider entry is required.' }, 400, req);
+        return true;
+      }
+      const network: ConcordiumNetwork | undefined =
+        body.network === 'testnet' ? 'testnet' : body.network === 'mainnet' ? 'mainnet' : undefined;
+      const session = startIdentityIssuance(vault, {
+        provider,
+        network,
+        identityIndex: typeof body.identityIndex === 'number' ? body.identityIndex : 0,
+        redirectUri: typeof body.redirectUri === 'string' && body.redirectUri.trim() ? body.redirectUri.trim() : undefined,
+        globalContext: body.globalContext as any,
+        ...(deps.buildIdentityRequest ? { buildIdentityRequest: deps.buildIdentityRequest } : {}),
+      });
+      sendJson(res, { ok: true, session, wallet: vault.getStatus() }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/identity/complete' && method === 'POST') {
+      const body = await parseBody(req);
+      const callbackOrCodeUri = String(body.callbackOrCodeUri ?? body.codeUri ?? '').trim();
+      const ipIdentity = Number(body.ipIdentity ?? 0);
+      const identityIndex = Number(body.identityIndex ?? 0);
+      const network: ConcordiumNetwork | undefined =
+        body.network === 'testnet' ? 'testnet' : body.network === 'mainnet' ? 'mainnet' : undefined;
+      const result = await completeIdentityIssuance(vault, {
+        callbackOrCodeUri,
+        ipIdentity,
+        ipName: typeof body.ipName === 'string' ? body.ipName : undefined,
+        identityIndex,
+        network,
+        ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+      });
+      sendJson(res, { ok: true, result, wallet: vault.getStatus() }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/account/deploy' && method === 'POST') {
+      const body = await parseBody(req);
+      const ipIdentity = Number(body.ipIdentity ?? 0);
+      const identityIndex = Number(body.identityIndex ?? 0);
+      const credNumber = Number(body.credNumber ?? 0);
+      const network: ConcordiumNetwork | undefined =
+        body.network === 'testnet' ? 'testnet' : body.network === 'mainnet' ? 'mainnet' : undefined;
+      const submitFn =
+        deps.submitCredentialDeployment ??
+        (async () => {
+          throw new Error('Concordium gRPC credential submission transport is not configured.');
+        });
+      const deployed = await deployConcordiumAccount(vault, {
+        ipIdentity,
+        identityIndex,
+        credNumber,
+        network,
+        revealedAttributes: Array.isArray(body.revealedAttributes) ? (body.revealedAttributes as any) : [],
+        provider: body.provider as any,
+        globalContext: body.globalContext as any,
+        label: typeof body.label === 'string' ? body.label : undefined,
+        submitCredentialDeployment: submitFn,
+      });
+      sendJson(res, { ok: true, deployed, wallet: vault.getStatus() }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/recover' && method === 'POST') {
+      const body = await parseBody(req);
+      const providers = Array.isArray(body.providers) ? (body.providers as IdentityProviderEntry[]) : [];
+      const network: ConcordiumNetwork | undefined =
+        body.network === 'testnet' ? 'testnet' : body.network === 'mainnet' ? 'mainnet' : undefined;
+      const recovered = await recoverIdentitiesAndAccounts(vault, {
+        providers,
+        network,
+        globalContext: body.globalContext as any,
+        ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+        ...(deps.buildRecoveryRequest ? { buildRecoveryRequest: deps.buildRecoveryRequest } : {}),
+      });
+      sendJson(res, { ok: true, recovered, wallet: vault.getStatus() }, 200, req);
       return true;
     }
 
