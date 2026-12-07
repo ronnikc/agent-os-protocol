@@ -9,6 +9,20 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [2.0.0] — 2026-12-07
+
+Major release shipping **Phase 12 — Embedded Non-Custodial Concordium Identity Wallet, Zero-Chrome Human ID → Passkey → Gasless Agent ID Onboarding, Dual-Path Passkey Account Recovery & Truly Self-Contained Multi-OS Desktop Installers (Bundled Node.js 22 Runtime)** across Windows, macOS (Apple Silicon & Intel), Linux, and 4 public standalone SDK packages.
+
+### Added
+
+#### Phase 12 — Embedded Concordium Wallet, Passkey Recovery & Self-Contained Desktop Runtime (Sprints 12.0.0–12.5.0, PRs #402–#408)
+- **Embedded Non-Custodial Local Concordium Wallet Core (`@agent-os/local-wallet`, `AO-12A`, #403):** Created the 4th public standalone SDK (`@agent-os/local-wallet`) implementing standard BIP-39 24-word seed generation/validation (`@scure/bip39`), `ConcordiumHdWallet` derivation (`Mainnet` default + `Testnet` toggle), `AES-256-GCM` + `scrypt` (`N=32768`) encrypted vault (`agent-os-concordium-vault/v1`), portable `.ccd-wallet` encrypted export/import, Rust OS Keychain unlock-key sealing (`wallet_seal_unlock_key` / `wallet_unseal_unlock_key` / `wallet_clear_unlock_key`), single-use signing confirmation tokens, loopback `/api/wallet/*` routes, and offline-verifiable Concordium `DecisionReceipt` signing (`npm run verify-local-wallet`, 5/5).
+- **Zero-Chrome Human ID Issuance, Zero-PII On-Chain Account Creation & 24-Word Recovery (`AO-12B`, #404):** Implemented protocol-level Concordium Human ID issuance (`listIdentityProviders`, `startIdentityIssuance`, `completeIdentityIssuance` keeping raw `identityObject` strictly encrypted), zero-PII account deployment (`deployConcordiumAccount` with default `revealedAttributes: []`), 24-word identity/account recovery (`recoverIdentitiesAndAccounts`), strict-CSP static fragment relay (`apps/website/wallet-callback.html` → `agent-os://identity-callback?code_uri=...`), and SSRF-guarded callback parsers in TypeScript & Rust (`npm run verify-identity-ceremony`, 4/4).
+- **Device Passkey Cross-Binding, 1-Tap WebAuthn PRF Recovery & Lost-Device Passkey Revocation (`AO-12C`, #405):** Added `bindPasskeyToConcordiumAccount()` (RFC 7638 JWK thumbprint + Concordium-signed `agent-os-passkey-binding-v1` + HKDF-SHA256 WebAuthn PRF master-key wrapping), `.agent-os-recovery.json` export & 1-tap `recoverVaultWithPasskey()` (with seamless passphrase fallback on non-PRF authenticators), and `rotatePasskeyAfterSeedRecovery()` atomically revoking lost-device Passkeys in `DerivedPasskeyRegistry` (`npm run verify-passkey-ceremony`, 5/5).
+- **1-Click Gasless Human → Agent ID Minting & Unified 4-Step Identity Wizard (`AO-12D`, #406):** Added `mintAgentIdsWithEmbeddedWallet()` and plain-English mandate presets (`read-only`, `workspace-builder`, `commerce-capped`), `/api/wallet/presets` & `/api/wallet/agents/mint-batch` routes, and the unified 4-step **Identity & Wallet Wizard** (`#btn-open-identity-wallet` / `agent-os-panel/tabs/identity-wallet.js`) wired to Tauri `identity-callback-return` deep-link events (`npm run verify-agent-id-flow`, 3/3; `verify-panel-live`, 15/15; `verify-ui`, 24/24).
+- **Truly Self-Contained Desktop Installers with SHA-256-Verified Bundled Node.js 22 Runtime (`AO-12E`, #407):** Added `scripts/fetch-bundled-node.mjs` downloading pinned Node.js `v22.19.0` for `win-x64`, `darwin-arm64`, `darwin-x64`, and `linux-x64` with fail-closed `SHASUMS256.txt` verification into Tauri `externalBin: ["binaries/agent-os-node"]` (avoiding Linux `.deb` `/usr/bin/node` collisions); updated Rust `resolve_node_binary()` precedence (`AGENT_OS_NODE_BIN` → bundled executable dir → bundled resource dir → system `node`) with unit tests and CI/release pipeline wiring (`npm run verify-desktop-packaging`, 6/6; `verify-desktop-runtime`, 9/9; dual-OS `rust-check` green).
+- **Phase 12 E2E Gate, 4th Public SDK Packaging, 83rd Bundled Skill & Docs/Website Sync (`AO-12F`, #408):** Added `npm run verify-phase12-e2e` (6/6, in `verify-all`), added `@agent-os/local-wallet` to `verify-sdk-packages` and `.github/workflows/publish-sdk.yml` (4 public standalone SDKs), added `embedded-concordium-wallet-and-passkeys` v1.1.0 skill (**83 bundled skills**), upgraded 6 specialist agents, published `docs/desktop-identity-wallet.md` & `docs/phase-12/release-evidence.md`, and synced all docs & website (`npm run verify-launch`, 58/58).
+
 ## [1.9.0] — 2026-12-07
 
 Major release shipping **Phase 11 — Local-First Native API Agent Harness, Local LLM Turnkey Setup (Unsloth Desktop / Ollama / LM Studio), Adaptive Execution Profiles, Non-Developer Agent & Skill Deployment UX, and Public Standalone SDK Packaging** across Windows, macOS, Linux, and the Swarm Lobby.
@@ -277,7 +291,8 @@ Mode, connects to a configured lobby, and passes every verification suite — pr
 - Routing the relay's turn loop through the runtime adapter so `AGENT_OS_RUNTIME` selects the
   driver (and a panel provider/runtime selector).
 
-[Unreleased]: https://github.com/ronnikc/agent-os-protocol/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/ronnikc/agent-os-protocol/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.9.0...v2.0.0
 [1.9.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.6.0...v1.7.0
