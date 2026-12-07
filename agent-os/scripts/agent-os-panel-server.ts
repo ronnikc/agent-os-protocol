@@ -115,10 +115,14 @@ import {
   SmartDispatcher,
   UnifiedDecisionReceiptStore,
   buildTaskRunTrace,
+  computeLoopCheckpointTermsDigest,
+  computeSandboxApplyTermsDigest,
+  createResilientLocalLobbyStore,
   exportOpenTelemetryTraces,
   resolveDecisionHookFromEnv,
   resolveOutboundWebhookFromEnv,
   resolveRequestDecisionWithHook,
+  verifySignedExecutionGate,
   type AutomationEventType,
   type AutomationTrigger,
   type CandidateAgentProfile,
@@ -716,7 +720,12 @@ const stagingAgentRoster = new Map<string, Record<string, unknown>>();
 // Active lobby URL: empty = local mode, filled = swarm mode
 let activeLobbyUrl = DEFAULT_LOBBY_URL;
 const LOCAL_LOBBY_ID = `local-${PANEL_ID}`;
-const localLobbyStore = new InMemoryLobbyStore(join(SHARED_MEM_DIR, 'state', `local-lobby-store-${PORT}.json`));
+const localLobbyStoreHandle = createResilientLocalLobbyStore({
+  sqlitePath: join(SHARED_MEM_DIR, 'state', `local-lobby-store-${PORT}.sqlite`),
+  legacyJsonPath: join(SHARED_MEM_DIR, 'state', `local-lobby-store-${PORT}.json`),
+  preferJson: process.env.AGENT_OS_LOBBY_STORE?.trim().toLowerCase() === 'json',
+});
+const localLobbyStore = localLobbyStoreHandle.store;
 const localLobbyCoordinator = new LobbyCoordinator(localLobbyStore, { autoFailover: true });
 const localCoordinator = localLobbyCoordinator;
 const localLobbyConns = new Map<string, { ws: WebSocket; conn: Connection }>(); // connId → { ws, conn }
@@ -2306,9 +2315,46 @@ const server = createServer(async (req, res) => {
     if (!sbx) { sendJson(res, { error: 'Sandbox not found.' }, 404, req); return; }
     const body = await parseBody(req);
     const selected = Array.isArray(body.paths) ? body.paths.map(String) : undefined;
+    const diffSummary = sbx.diff();
+    const allowSet = selected ? new Set(selected.map((p) => p.replace(/\\/g, '/'))) : null;
+    const changedFiles = diffSummary.changes
+      .map((c) => c.relPath)
+      .filter((relPath) => !allowSet || allowSet.has(relPath));
+    const expectedTermsDigest = computeSandboxApplyTermsDigest({
+      taskId: sbx.taskId,
+      changedFiles,
+      ...(typeof body.mandate_ref === 'string' && body.mandate_ref.trim()
+        ? { mandateRef: body.mandate_ref.trim() }
+        : {}),
+    });
+    const storedReceipt = unifiedReceiptStore.get(`sandbox:${sbx.taskId}`)?.decision_receipt;
+    const suppliedReceipt = (body.decision_receipt as DecisionReceipt | undefined) ?? storedReceipt;
+    const gate = verifySignedExecutionGate({
+      actionKind: 'sandbox_apply',
+      sourceId: sbx.taskId,
+      expectedTermsDigest,
+      receipt: suppliedReceipt,
+    });
+    if (!gate.ok) {
+      sendJson(res, { error: gate.error, terms_digest: gate.expected_terms_digest }, gate.status, req);
+      return;
+    }
+    if (gate.receipt) {
+      unifiedReceiptStore.record({
+        id: `sandbox:${sbx.taskId}`,
+        source: 'sandbox',
+        sourceId: sbx.taskId,
+        decision: gate.receipt.payload.decision,
+        decided_by: gate.receipt.payload.decided_by,
+        decided_at: gate.receipt.payload.decided_at,
+        terms_digest: gate.terms_digest,
+        ...(gate.receipt.payload.mandate_ref ? { mandate_ref: gate.receipt.payload.mandate_ref } : {}),
+        decision_receipt: gate.receipt,
+      });
+    }
     try {
       const result = sbx.apply(selected);
-      sendJson(res, result, 200, req);
+      sendJson(res, { ...result, ...(gate.receipt ? { decision_receipt: gate.receipt } : {}) }, 200, req);
     } catch (err) {
       sendJson(res, { error: err instanceof Error ? err.message : 'Apply failed.' }, 400, req);
     }
@@ -2520,9 +2566,45 @@ const server = createServer(async (req, res) => {
       sendJson(res, { error: 'Valid checkpoint action is required.' }, 400, req);
       return;
     }
-    const updated = getDurableLoopStore().grantCheckpointApproval(loopV2ApproveMatch.id, action);
+    const loopStore = getDurableLoopStore();
+    const existingRun = loopStore.getRun(loopV2ApproveMatch.id);
+    if (!existingRun) { sendJson(res, { error: 'Loop run not found.' }, 404, req); return; }
+    const expectedTermsDigest = computeLoopCheckpointTermsDigest({
+      runId: loopV2ApproveMatch.id,
+      action,
+      goal: existingRun.spec?.goal,
+      ...(typeof body.mandate_ref === 'string' && body.mandate_ref.trim()
+        ? { mandateRef: body.mandate_ref.trim() }
+        : {}),
+    });
+    const storedReceipt = unifiedReceiptStore.get(`loop:${loopV2ApproveMatch.id}`)?.decision_receipt;
+    const suppliedReceipt = (body.decision_receipt as DecisionReceipt | undefined) ?? storedReceipt;
+    const gate = verifySignedExecutionGate({
+      actionKind: 'loop_checkpoint',
+      sourceId: loopV2ApproveMatch.id,
+      expectedTermsDigest,
+      receipt: suppliedReceipt,
+    });
+    if (!gate.ok) {
+      sendJson(res, { error: gate.error, terms_digest: gate.expected_terms_digest }, gate.status, req);
+      return;
+    }
+    if (gate.receipt) {
+      unifiedReceiptStore.record({
+        id: `loop:${loopV2ApproveMatch.id}`,
+        source: 'loop',
+        sourceId: loopV2ApproveMatch.id,
+        decision: gate.receipt.payload.decision,
+        decided_by: gate.receipt.payload.decided_by,
+        decided_at: gate.receipt.payload.decided_at,
+        terms_digest: gate.terms_digest,
+        ...(gate.receipt.payload.mandate_ref ? { mandate_ref: gate.receipt.payload.mandate_ref } : {}),
+        decision_receipt: gate.receipt,
+      });
+    }
+    const updated = loopStore.grantCheckpointApproval(loopV2ApproveMatch.id, action);
     if (!updated) { sendJson(res, { error: 'Loop run not found.' }, 404, req); return; }
-    sendJson(res, { ok: true, run: updated }, 200, req);
+    sendJson(res, { ok: true, run: updated, ...(gate.receipt ? { decision_receipt: gate.receipt } : {}) }, 200, req);
     return;
   }
 
