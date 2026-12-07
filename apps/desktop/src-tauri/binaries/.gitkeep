@@ -1,0 +1,2 @@
+# Bundled Node.js 22 sidecar binaries (`agent-os-node-<target-triple>[.exe]`)
+# are fetched at build time via `node scripts/fetch-bundled-node.mjs` and never committed.

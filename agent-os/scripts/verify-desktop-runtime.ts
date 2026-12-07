@@ -10,7 +10,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -263,6 +263,24 @@ async function main() {
       });
       sidecar = null;
       assert.equal(exitCode, 0, `expected clean exit code 0, got ${exitCode}`);
+    });
+
+    await check('Sprint 12.4.0: Rust sidecar launcher resolves bundled Node 22 before system PATH', () => {
+      const sidecarRs = readFileSync(join(REPO_ROOT, 'apps', 'desktop', 'src-tauri', 'src', 'sidecar.rs'), 'utf8');
+      for (const token of [
+        'pub fn resolve_node_binary(',
+        'bundled-exe-dir',
+        'bundled-resource-dir',
+        'env-override',
+        'system-path',
+        'AGENT_OS_NODE_RUNTIME_SOURCE',
+        'agent-os-node',
+      ]) {
+        assert.ok(sidecarRs.includes(token), `sidecar.rs missing ${token}`);
+      }
+      const libRs = readFileSync(join(REPO_ROOT, 'apps', 'desktop', 'src-tauri', 'src', 'lib.rs'), 'utf8');
+      assert.ok(libRs.includes('resolve_node_binary('), 'lib.rs must call resolve_node_binary');
+      assert.ok(libRs.includes('get_node_runtime_info'), 'lib.rs must expose get_node_runtime_info');
     });
   } finally {
     if (sidecar) { try { sidecar.kill(); } catch { /* ignore */ } }

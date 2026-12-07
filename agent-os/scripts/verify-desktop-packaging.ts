@@ -104,7 +104,7 @@ async function main() {
       assert.equal(mod.verifyUpdaterManifest({ ...payload, version: '9.9.9' }, sig, publicKey), false);
     });
 
-    await check('.github/workflows/release-desktop.yml covers Win/Mac(arm64+x64)/Linux, ad-hoc signing, SLSA, and optional paid hooks', () => {
+    await check('.github/workflows/release-desktop.yml covers Win/Mac(arm64+x64)/Linux, bundled Node 22, ad-hoc signing, SLSA, and optional paid hooks', () => {
       const wfPath = join(REPO_ROOT, '.github', 'workflows', 'release-desktop.yml');
       assert.ok(existsSync(wfPath), 'release-desktop.yml missing');
       const wf = readFileSync(wfPath, 'utf8');
@@ -113,6 +113,7 @@ async function main() {
         'aarch64-apple-darwin',
         'x86_64-apple-darwin',
         'x86_64-unknown-linux-gnu',
+        'fetch-bundled-node.mjs',
         'codesign --force --deep --sign -',
         'APPLE_CERTIFICATE',
         'attest-build-provenance',
@@ -120,6 +121,55 @@ async function main() {
       ]) {
         assert.ok(wf.includes(token), `release-desktop.yml missing ${token}`);
       }
+    });
+
+    await check('Sprint 12.4.0: fetch-bundled-node.mjs enforces fail-closed SHA-256 verification and target-triple mapping', async () => {
+      const bundlerMod = await import(pathToFileURL(join(REPO_ROOT, 'scripts', 'fetch-bundled-node.mjs')).href) as {
+        NODE_VERSION: string;
+        targetTripleToNodeSpec: (triple: string) => { archiveName: string; outBinaryName: string; downloadUrl: string };
+        parseShasums256: (text: string) => Map<string, string>;
+        verifyNodeArchiveSha256: (buf: Buffer, expected: string) => { ok: boolean; actualHex: string };
+        assertNodeArchiveSha256: (buf: Buffer, expected: string) => { ok: boolean };
+        writeStubForCheck: (opts: { target: string; outDir: string }) => string;
+      };
+
+      assert.ok(bundlerMod.NODE_VERSION.startsWith('22.'), `expected Node 22.x pin, got ${bundlerMod.NODE_VERSION}`);
+      for (const triple of [
+        'x86_64-pc-windows-msvc',
+        'aarch64-apple-darwin',
+        'x86_64-apple-darwin',
+        'x86_64-unknown-linux-gnu',
+      ]) {
+        const spec = bundlerMod.targetTripleToNodeSpec(triple);
+        assert.ok(spec.outBinaryName.startsWith(`agent-os-node-${triple}`), `unexpected binary name ${spec.outBinaryName}`);
+        assert.ok(spec.downloadUrl.includes(`https://nodejs.org/dist/v${bundlerMod.NODE_VERSION}/`));
+      }
+      assert.throws(() => bundlerMod.targetTripleToNodeSpec('mips64-unknown-none'));
+
+      const payload = Buffer.from('synthetic-node-22-archive-payload', 'utf8');
+      const { createHash } = await import('node:crypto');
+      const digest = createHash('sha256').update(payload).digest('hex');
+      const parsed = bundlerMod.parseShasums256(`${digest}  node-v22.19.0-linux-x64.tar.gz\n`);
+      assert.equal(parsed.get('node-v22.19.0-linux-x64.tar.gz'), digest);
+      assert.equal(bundlerMod.verifyNodeArchiveSha256(payload, digest).ok, true);
+      assert.equal(bundlerMod.verifyNodeArchiveSha256(Buffer.from('tampered'), digest).ok, false);
+      assert.throws(() => bundlerMod.assertNodeArchiveSha256(Buffer.from('tampered'), digest));
+
+      const stubDir = join(scratch, 'stubs');
+      const stubPath = bundlerMod.writeStubForCheck({ target: 'x86_64-unknown-linux-gnu', outDir: stubDir });
+      assert.ok(existsSync(stubPath), 'stub binary must be written');
+    });
+
+    await check('Sprint 12.4.0: tauri.conf.json registers externalBin binaries/agent-os-node and verify-desktop-rust.yml prepares stub', () => {
+      const conf = JSON.parse(readFileSync(join(REPO_ROOT, 'apps', 'desktop', 'src-tauri', 'tauri.conf.json'), 'utf8')) as {
+        bundle?: { externalBin?: string[] };
+      };
+      assert.ok(
+        Array.isArray(conf.bundle?.externalBin) && conf.bundle!.externalBin!.includes('binaries/agent-os-node'),
+        'tauri.conf.json missing bundle.externalBin binaries/agent-os-node',
+      );
+      const rustWf = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'verify-desktop-rust.yml'), 'utf8');
+      assert.ok(rustWf.includes('fetch-bundled-node.mjs --stub-for-check'), 'verify-desktop-rust.yml missing --stub-for-check step');
     });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
