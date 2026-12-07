@@ -11,10 +11,14 @@
 
 import type { DecisionReceiptPayload } from '@agent-os/protocol-core';
 import {
+  bindPasskeyToConcordiumAccount,
   completeIdentityIssuance,
   deployConcordiumAccount,
+  exportPasskeyRecoveryEnvelope,
   listIdentityProviders,
   recoverIdentitiesAndAccounts,
+  recoverVaultWithPasskey,
+  rotatePasskeyAfterSeedRecovery,
   startIdentityIssuance,
   type ConcordiumNetwork,
   type IdentityProviderEntry,
@@ -24,6 +28,9 @@ import type { PanelRouteContext } from './types.js';
 
 export interface WalletVaultRouteDeps {
   getVault: () => LocalConcordiumVault;
+  setVault?: (next: LocalConcordiumVault) => void;
+  getVaultPath?: () => string | undefined;
+  revokeLostCredentials?: (credentialIds: string[]) => Promise<void> | void;
   fetchFn?: typeof fetch;
   buildIdentityRequest?: Parameters<typeof startIdentityIssuance>[1]['buildIdentityRequest'];
   buildRecoveryRequest?: Parameters<typeof recoverIdentitiesAndAccounts>[1]['buildRecoveryRequest'];
@@ -259,6 +266,63 @@ export async function handleWalletVaultRoutes(
         ...(deps.buildRecoveryRequest ? { buildRecoveryRequest: deps.buildRecoveryRequest } : {}),
       });
       sendJson(res, { ok: true, recovered, wallet: vault.getStatus() }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/passkey/bind' && method === 'POST') {
+      const body = await parseBody(req);
+      const bound = await bindPasskeyToConcordiumAccount(vault, {
+        credentialId: String(body.credentialId ?? ''),
+        publicKeyJwk: (body.publicKeyJwk ?? {}) as Record<string, unknown>,
+        prfOutput: typeof body.prfOutputHex === 'string' && body.prfOutputHex ? body.prfOutputHex : undefined,
+        accountAddress: typeof body.accountAddress === 'string' ? body.accountAddress : undefined,
+      });
+      sendJson(res, { ok: true, bound, wallet: vault.getStatus() }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/passkey/export-recovery' && method === 'POST') {
+      const envelope = exportPasskeyRecoveryEnvelope(vault);
+      sendJson(res, { ok: true, recoveryEnvelope: envelope }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/passkey/recover' && method === 'POST') {
+      const body = await parseBody(req);
+      const recovered = recoverVaultWithPasskey({
+        recoveryEnvelope: body.recoveryEnvelope as any,
+        prfOutput: typeof body.prfOutputHex === 'string' && body.prfOutputHex ? body.prfOutputHex : undefined,
+        passphraseFallback: typeof body.passphrase === 'string' && body.passphrase ? body.passphrase : undefined,
+        vaultPath: deps.getVaultPath?.(),
+      });
+      deps.setVault?.(recovered.vault);
+      sendJson(
+        res,
+        {
+          ok: true,
+          recoveredVia: recovered.recoveredVia,
+          credentialId: recovered.credentialId,
+          wallet: recovered.status,
+        },
+        200,
+        req,
+      );
+      return true;
+    }
+
+    if (path === '/api/wallet/passkey/rotate' && method === 'POST') {
+      const body = await parseBody(req);
+      const previousIds = Array.isArray(body.previousCredentialIds)
+        ? body.previousCredentialIds.map(String)
+        : (vault.getStatus().passkeyCredentialId ? [vault.getStatus().passkeyCredentialId!] : []);
+      const rotated = await rotatePasskeyAfterSeedRecovery(vault, {
+        previousCredentialIds: previousIds,
+        newCredentialId: String(body.newCredentialId ?? ''),
+        newPublicKeyJwk: (body.newPublicKeyJwk ?? {}) as Record<string, unknown>,
+        newPrfOutput: typeof body.newPrfOutputHex === 'string' && body.newPrfOutputHex ? body.newPrfOutputHex : undefined,
+        revokeLostCredentials: deps.revokeLostCredentials,
+      });
+      sendJson(res, { ok: true, rotated, wallet: vault.getStatus() }, 200, req);
       return true;
     }
 
