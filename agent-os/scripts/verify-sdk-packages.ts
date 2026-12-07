@@ -48,12 +48,24 @@ async function main(): Promise<void> {
       const pkgDir = join(repoRoot, pkg.dir);
       const manifest = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')) as {
         name: string;
+        private?: boolean;
+        publishConfig?: { access?: string };
+        dependencies?: Record<string, string>;
         main?: string;
         types?: string;
         files?: string[];
         exports?: { '.'?: { types?: string; import?: string; default?: string } };
       };
       assert.equal(manifest.name, pkg.name);
+      assert.notEqual(manifest.private, true, `${pkg.name} must not be marked private: true`);
+      assert.equal(manifest.publishConfig?.access, 'public', `${pkg.name} must declare publishConfig.access = "public"`);
+      if (manifest.dependencies?.['@agent-os/protocol-core']) {
+        assert.notEqual(
+          manifest.dependencies['@agent-os/protocol-core'],
+          '*',
+          `${pkg.name} must pin @agent-os/protocol-core to a semver range, not "*"`,
+        );
+      }
       assert.equal(manifest.main, './dist/index.js');
       assert.equal(manifest.types, './dist/index.d.ts');
       assert.ok(Array.isArray(manifest.files) && manifest.files.includes('dist'));
@@ -123,6 +135,24 @@ async function main(): Promise<void> {
       assert.match(parsed.bundleSha256, /^[a-f0-9]{64}$/);
     } finally {
       rmSync(isolatedDir, { recursive: true, force: true });
+    }
+  });
+
+  await test('3. All 3 public SDKs pass npm pack --dry-run with dist/index.js & dist/index.d.ts included', () => {
+    const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    for (const pkg of SDK_PACKAGES) {
+      const pkgDir = join(repoRoot, pkg.dir);
+      const raw = execFileSync(npmCmd, ['pack', '--dry-run', '--json'], {
+        cwd: pkgDir,
+        encoding: 'utf8',
+        windowsHide: true,
+        shell: process.platform === 'win32',
+      });
+      const packed = JSON.parse(raw) as Array<{ name: string; files: Array<{ path: string }> }>;
+      assert.equal(packed[0]?.name, pkg.name);
+      const paths = new Set((packed[0]?.files ?? []).map((f) => f.path));
+      assert.ok(paths.has('dist/index.js'), `${pkg.name} tarball missing dist/index.js`);
+      assert.ok(paths.has('dist/index.d.ts'), `${pkg.name} tarball missing dist/index.d.ts`);
     }
   });
 

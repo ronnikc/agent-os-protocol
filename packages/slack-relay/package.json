@@ -1,6 +1,7 @@
 {
   "name": "@agent-os/slack-relay",
   "version": "0.2.0",
+  "private": true,
   "type": "module",
   "main": "dist/server.js",
   "types": "dist/server.d.ts",

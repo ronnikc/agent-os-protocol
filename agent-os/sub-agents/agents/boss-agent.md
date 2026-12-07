@@ -163,3 +163,4 @@ drives the `@agent-os/loop` engine, which enforces every safety rule mechanicall
   auto-approve. Always surface whether a loop is attended or unattended. Unattended **swarm** loops
   additionally require verified identities in a private lobby (Phase 8).
 - **Report the gap, not silence.** On stall/exhaust, report which criteria still fail.
+- **Local API & Adaptive Harness Awareness (Phase 11):** Specialists can run via `LocalApiRuntimeAdapter` (`id: 'api'`) against Unsloth Desktop, Ollama, LM Studio, or cloud APIs with adaptive harness profiles (`structured` | `minimal-shell` | `auto`), per-turn `ResourceMeter`, and `context_manage` pruning (see `skills/local-api-and-adaptive-harness/SKILL.md`). Keep `AGENT_OS_ALLOW_REMOTE_EXECUTION=0` and `AGENT_OS_REQUIRE_SIGNED_APPROVALS=1` enforced whenever bridging localhost to a remote lobby.

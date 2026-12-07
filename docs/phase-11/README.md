@@ -2,9 +2,9 @@
 
 # Phase 11 — Local-First Native API Agent Harness, Local LLM Turnkey Setup & Adaptive Execution Profiles
 
-**Status** — **Planned (`v1.9.0`)** · Sprints `11.0.0`–`11.4.0` ready for review.
+**Status** — **Complete (`v1.9.0`)** · Sprints `11.0.0`–`11.4.0` delivered and verified.
 
-[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 10 status](../phase-10/README.md)
+[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Release Evidence](release-evidence.md) · [Local LLM Quickstart](../local-llm-quickstart.md) · [Phase 10 status](../phase-10/README.md)
 
 ---
 

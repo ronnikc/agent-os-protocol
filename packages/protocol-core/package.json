@@ -1,7 +1,9 @@
 {
   "name": "@agent-os/protocol-core",
   "version": "1.8.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "Agent OS Protocol — shared protocol types, verifiable DecisionReceipts, governance audit bundles, work items, and lobby protocol.",
   "license": "Apache-2.0",
   "author": "Gothard.dk // Ronni K. Gothard Christiansen",

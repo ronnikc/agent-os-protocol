@@ -10,7 +10,7 @@ Scan this index to find the right skill for a task. Each skill has a summary lin
 
 ## Skill Format (v1.1.0)
 
-All 81 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
+All 82 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
 
 | Section | Purpose |
 |---------|---------|
@@ -85,6 +85,7 @@ agent-os/sub-agents/skills/<slug>/
 | Hosted App & Owner-Connected Integrations | [hosted-app-integrations/SKILL.md](hosted-app-integrations/SKILL.md) | Wire and audit Apps Tab integrations (Slack, Discord, Telegram, Supabase, dreambase.io, Vercel, GitHub App/CI) with per-lobby sealed secrets | lobby-architect, backend, infrastructure, security, integration-reliability-engineer |
 | Hosted Sandbox Workspace Conformance | [hosted-sandbox-workspaces/SKILL.md](hosted-sandbox-workspaces/SKILL.md) | Enforce crash-safe provisioning, lost-create discovery, credential rotation, and confirmed cleanup across Vercel Sandbox, Daytona, E2B, Modal, Agent37, and Upstash | integration-reliability-engineer, infrastructure, lobby-architect, finops-steward |
 | Knowledge Base Ingestion & Provenance | [knowledge-base-ingestion/SKILL.md](knowledge-base-ingestion/SKILL.md) | Convert, sanitize, chunk, graphify, and sync docs and Google Drive Picker inputs via `@agent-os/knowledge-engine` with deterministic provenance | data-pipeline-engineer, backend, privacy-engineer, security |
+| Local API Runtime, Cross-Platform Tools & Adaptive Harness | [local-api-and-adaptive-harness/SKILL.md](local-api-and-adaptive-harness/SKILL.md) | Configure and verify zero-CLI local API LLMs (Unsloth Desktop, Ollama, LM Studio), cross-platform workspace tools & MCP bridge, adaptive harness (`structured`/`minimal-shell`/`auto`), `ResourceMeter`, `context_manage`, and fresh-machine onboarding | runtime-adapter, backend, developer-experience-engineer, finops-steward, lobby-architect, boss-agent |
 
 ### Process & Orchestration Skills
 
