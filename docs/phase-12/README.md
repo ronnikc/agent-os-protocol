@@ -2,9 +2,9 @@
 
 # Phase 12 — Embedded Non-Custodial Concordium Identity Wallet, Zero-Chrome Human→Passkey→Agent ID & Self-Contained Desktop Runtime (`v2.0.0`)
 
-**Status** — **Planned (`v2.0.0`)** · Sprints `12.0.0`–`12.5.0` ready for review.
+**Status** — **Complete (`v2.0.0`)** · Sprints `12.0.0`–`12.5.0` delivered and verified across Ubuntu & Windows CI.
 
-[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 11 status](../phase-11/README.md)
+[User Guide](../desktop-identity-wallet.md) · [Release Evidence](release-evidence.md) · [Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 11 status](../phase-11/README.md)
 
 ---
 

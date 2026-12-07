@@ -10,7 +10,7 @@ Scan this index to find the right skill for a task. Each skill has a summary lin
 
 ## Skill Format (v1.1.0)
 
-All 82 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
+All 83 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
 
 | Section | Purpose |
 |---------|---------|
@@ -145,6 +145,7 @@ agent-os/sub-agents/skills/<slug>/
 | Consent Negotiation Compliance | [consent-negotiation-compliance/SKILL.md](consent-negotiation-compliance/SKILL.md) | Enforce ePD Art. 5(3) disclosure specificity, IEEE 7012 MyTerms, W3C GPC/CCPA precedence, bounded coarse interests, Ed25519 receipts, and x402 consent isolation | privacy-engineer, backend, api, security, code-review, test |
 | Verifiable Operator Decision Hooks & Receipts | [verifiable-decision-receipts/SKILL.md](verifiable-decision-receipts/SKILL.md) | Wire pre-commit Decision Hooks, canonical `terms_digest`, Ed25519/ES256/Concordium `/wallet-handoff` signing, Mandate Gates, signed Loop/Sandbox gates, and offline `agent-os verify-receipt` | security, lobby-architect, backend, frontend, commerce-payments, identity, mcp-architect, boss-agent |
 | Governance Audit Bundles & OTel Receipt Attribution | [governance-audit-bundles/SKILL.md](governance-audit-bundles/SKILL.md) | Export/verify secret-free SHA-256 hash-chained `.agent-os-audit.json` bundles (`agent-os audit export|verify`), OTel receipt spans, and SQLite WAL Local Lobby migration | security, backend, lobby-architect, release, incident-responder, finops-steward |
+| Embedded Concordium Wallet, Zero-Chrome Identity & Passkey Recovery | [embedded-concordium-wallet-and-passkeys/SKILL.md](embedded-concordium-wallet-and-passkeys/SKILL.md) | Operate non-custodial `@agent-os/local-wallet` (24-word vault + OS Keychain), zero-Chrome Human ID & zero-PII account deployment, WebAuthn PRF Passkey binding & dual recovery, gasless Agent ID minting, and bundled Node.js 22 Desktop runtime | identity, security, frontend, developer-experience-engineer, lobby-architect, boss-agent |
 
 ### Product & Validation Skills
 
@@ -192,7 +193,7 @@ See [`skill-maintenance/SKILL.md`](skill-maintenance/SKILL.md) → Skill Authori
 
 ---
 
-*Last updated: 2026-12-07 — added 2 Phase 9–10 verifiable governance skills (`verifiable-decision-receipts`, `governance-audit-bundles`) and updated `x402-concordium-commerce`, `mcp-server-config`, `concordium-wallet-integration`, `audit-trail-verification`, and `loop-orchestrator` (81 bundled skills total).*
+*Last updated: 2026-12-07 — added Phase 12 skill `embedded-concordium-wallet-and-passkeys` (83 bundled skills total) and Phase 11 skill `local-api-and-adaptive-harness` (82 bundled skills).*
 
 *2026-12-05 — added 7 app/integration skills (`aesirx-cmp-setup`, `consent-negotiation-compliance`, `x402-concordium-commerce`, `derived-identity-and-delegation`, `hosted-app-integrations`, `hosted-sandbox-workspaces`, `knowledge-base-ingestion`), revised 3 skills (`identity-verification`, `mcp-server-config`, `database-migration-audit`), indexed 10 previously unlisted skills (79 bundled skills total), and fixed the `pattern-compliance` link.*
 

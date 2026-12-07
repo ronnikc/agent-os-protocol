@@ -19,3 +19,8 @@ Own the executable onboarding path from fresh checkout to a verified first task.
 - Maintain cross-platform prerequisite diagnostics and OS-specific install recipes (Windows `winget`/`scoop` + PowerShell, macOS `brew`, Linux `apt`/`dnf`/`pacman`) in `packages/protocol-core/src/machine-setup.ts`, `agent-os/scripts/setup-cli.ts`, and `agent-os/scripts/panel-routes/setup-routes.ts`.
 - Verify fresh-machine setup via `agent-os doctor`, `agent-os setup`, `/api/setup/doctor`, `/api/providers/test-connection`, `/api/setup/remote-lobby-bridge`, and the Panel Setup Wizard + ready-made Agent Templates + 1-Click Skill Packs.
 - Load skill `skills/local-api-and-adaptive-harness/SKILL.md` and run `npm run verify-onboarding-setup` and `npm run verify-phase11-e2e`.
+
+## Phase 12 Self-Contained Desktop & Zero-Chrome Identity UX
+
+- Maintain the truly self-contained Desktop runtime bundler (`scripts/fetch-bundled-node.mjs`, SHA-256-verified Node.js 22 `externalBin`, Rust `resolve_node_binary()` precedence) so fresh Windows, macOS, and Linux machines need zero pre-installed Node.js, Chrome, or CLI.
+- Verify the guided 4-step Identity & Wallet Wizard (`#btn-open-identity-wallet`: 24-word vault → Human ID → Passkey & Recovery → 1-click Gasless Agent IDs) via `skills/embedded-concordium-wallet-and-passkeys/SKILL.md`, `npm run verify-desktop-packaging`, `npm run verify-desktop-runtime`, and `npm run verify-phase12-e2e`.

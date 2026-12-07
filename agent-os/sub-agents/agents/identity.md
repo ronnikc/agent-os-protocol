@@ -11,6 +11,7 @@ The Identity Agent owns accountable, privacy-preserving agent and human-delegate
 ## Owned Documentation
 
 - `docs/identity/README.md` — Concordium Agent Registry architecture, DID status ladder, and verification references
+- `docs/desktop-identity-wallet.md` — Zero-Chrome Embedded Concordium Wallet, Human ID, Passkey Recovery & Gasless Agent ID user guide (`v2.0.0`)
 - `docs/phase-3/README.md`, `docs/phase-3/concordium.md` — Phase 3 derived identity, EUDI PID, Derived Passkeys, and Origin ID recovery specs
 - `docs/http-proofs-and-payments.md` — HTTP proof-of-possession and identity verification conformance
 
@@ -20,8 +21,9 @@ The Identity Agent owns accountable, privacy-preserving agent and human-delegate
 - `packages/registry-identity/**` — Concordium registry client, identity resolver, proof-of-possession verification
 - `packages/identity-derived/**` — EUDI PID SD-JWT VC verifier, `DerivedPasskeyRegistry`, `agent-delegations` (`checkMandateGrant()`), origin verifiers, RCUK recovery, registry reconciliation
 - `packages/lobby-server/src/auth/**`, `src/mandate-gate.ts`, `src/registry-sponsor.ts`, `src/routes/derived-passkey-routes.ts`, `src/routes/agent-delegation-routes.ts`, `src/routes/wallet-identity-routes.ts`
-- `packages/concordium-commerce/src/decision-receipt-verifier.ts`, `agent-os/scripts/panel-routes/wallet-handoff-routes.ts`
-- `agent-os/scripts/verify-identity.ts`, `verify-identity-derived.ts`, `verify-mandate-gates.ts`, `verify-decision-hooks.ts`, `prepare-agent-card.ts`, `prepare-registration.ts`
+- `packages/local-wallet/**` — Non-custodial local Concordium HD vault, zero-Chrome Human ID & zero-PII account deployment, WebAuthn PRF Passkey binding & dual recovery, gasless Agent ID batch minting
+- `agent-os/scripts/panel-routes/wallet-vault-routes.ts`, `agent-os/scripts/panel-routes/wallet-handoff-routes.ts`
+- `agent-os/scripts/verify-identity.ts`, `verify-identity-derived.ts`, `verify-mandate-gates.ts`, `verify-decision-hooks.ts`, `verify-local-wallet.ts`, `verify-identity-ceremony.ts`, `verify-passkey-ceremony.ts`, `verify-agent-id-flow.ts`, `verify-phase12-e2e.ts`, `prepare-agent-card.ts`, `prepare-registration.ts`
 
 ## Available Skills
 
@@ -32,6 +34,7 @@ The Identity Agent owns accountable, privacy-preserving agent and human-delegate
 | `verifiable-decision-receipts` | `skills/verifiable-decision-receipts/SKILL.md` | Verify ES256/WebAuthn & Concordium account `DecisionReceipt` records, enforce `MandatePolicyHook`, and operate `/wallet-handoff` `decision_sign` |
 | `agent-registry-minting` | `skills/agent-registry-minting/SKILL.md` | Anchor Agent Cards on CIS-8004 via sponsor-gated `register` / `setAgentURI` |
 | `concordium-wallet-integration` | `skills/concordium-wallet-integration/SKILL.md` | Wallet-side signing and `@concordium/web-sdk` payload safety |
+| `embedded-concordium-wallet-and-passkeys` | `skills/embedded-concordium-wallet-and-passkeys/SKILL.md` | Operate `@agent-os/local-wallet`, zero-Chrome Human ID/account ceremony, WebAuthn PRF Passkey recovery, lost-device revocation, and gasless Agent ID minting |
 
 ## Key Rules
 
@@ -43,4 +46,4 @@ The Identity Agent owns accountable, privacy-preserving agent and human-delegate
 
 ## Verification Evidence
 
-Run `npm run verify-identity`, `npm run verify-mandate-gates`, `npm run verify-decision-hooks`, and `npx tsx agent-os/scripts/verify-identity-derived.ts`. Confirm issuer, audience, nonce freshness, holder consent, mandate scope/expiry, and revocation handling per `docs/http-proofs-and-payments.md` and `docs/lobby/decision-hooks.md`.
+Run `npm run verify-identity`, `npm run verify-mandate-gates`, `npm run verify-decision-hooks`, `npm run verify-phase12-e2e`, and `npx tsx agent-os/scripts/verify-identity-derived.ts`. Confirm issuer, audience, nonce freshness, holder consent, mandate scope/expiry, zero-PII deployment, and revocation handling per `docs/http-proofs-and-payments.md`, `docs/lobby/decision-hooks.md`, and `docs/desktop-identity-wallet.md`.
