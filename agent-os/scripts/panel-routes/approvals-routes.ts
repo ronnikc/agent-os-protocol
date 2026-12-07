@@ -16,6 +16,7 @@ import {
 } from '@agent-os/protocol-core';
 import {
   resolveRequestDecisionWithHook,
+  verifySignedExecutionGate,
   type LobbyCoordinator,
   type LobbyStore,
   type RequestDecisionHook,
@@ -205,6 +206,18 @@ export async function handleApprovalsRoutes(
         sendJson(res, { error: gate.error, ...(gate.terms_digest ? { terms_digest: gate.terms_digest } : {}) }, gate.status, req);
         return true;
       }
+      if (decision === 'approved') {
+        const signedCheck = verifySignedExecutionGate({
+          actionKind: 'loop_checkpoint',
+          sourceId,
+          expectedTermsDigest: gate.terms_digest,
+          receipt: gate.decision_receipt ?? clientReceipt,
+        });
+        if (!signedCheck.ok) {
+          sendJson(res, { error: signedCheck.error, terms_digest: signedCheck.expected_terms_digest }, signedCheck.status, req);
+          return true;
+        }
+      }
       const receiptRecord = unifiedReceiptStore.record({
         id: `loop:${sourceId}`,
         source: 'loop',
@@ -313,6 +326,18 @@ export async function handleApprovalsRoutes(
       if (!gate.ok) {
         sendJson(res, { error: gate.error, ...(gate.terms_digest ? { terms_digest: gate.terms_digest } : {}) }, gate.status, req);
         return true;
+      }
+      if (source === 'sandbox' && decision === 'approved') {
+        const signedCheck = verifySignedExecutionGate({
+          actionKind: 'sandbox_apply',
+          sourceId,
+          expectedTermsDigest: gate.terms_digest,
+          receipt: gate.decision_receipt ?? clientReceipt,
+        });
+        if (!signedCheck.ok) {
+          sendJson(res, { error: signedCheck.error, terms_digest: signedCheck.expected_terms_digest }, signedCheck.status, req);
+          return true;
+        }
       }
       const receiptRecord = unifiedReceiptStore.record({
         id: `${source}:${sourceId}`,

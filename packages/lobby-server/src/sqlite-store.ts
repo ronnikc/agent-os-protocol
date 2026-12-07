@@ -10,10 +10,16 @@
  * metadata, hosted controls, and marketplace transactions persist atomically inside SQLite WAL.
  */
 
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
-import { DEFAULT_ROOM_ID, type LobbyEvent, type LobbyMessage, type LobbyTask } from '@agent-os/protocol-core';
+import {
+  DEFAULT_ROOM_ID,
+  type LobbyEvent,
+  type LobbyMessage,
+  type LobbyRequest,
+  type LobbyTask,
+} from '@agent-os/protocol-core';
 import { InMemoryLobbyStore, type LobbyStore } from './store.js';
 
 interface SqliteStatementLike {
@@ -89,6 +95,17 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
         payload TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_events_lobby_type_seq ON events(lobby_id, type, seq);
+
+      CREATE TABLE IF NOT EXISTS lobby_requests (
+        request_id TEXT PRIMARY KEY,
+        lobby_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        terms_digest TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_lobby_requests_lobby_status ON lobby_requests(lobby_id, status);
     `);
     this.loadFromSqlite();
   }
@@ -140,6 +157,13 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
         if (!existingEventIds.has(ev.event_id)) {
           void super.appendEvent(ev);
         }
+      } catch {}
+    }
+    const reqRows = this.db.prepare('SELECT payload FROM lobby_requests ORDER BY updated_at ASC').all();
+    for (const row of reqRows) {
+      try {
+        const reqItem = JSON.parse(String(row.payload)) as LobbyRequest;
+        void super.createLobbyRequest(reqItem);
       } catch {}
     }
   }
@@ -213,6 +237,110 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     ).run(event.event_id, event.lobby_id, event.seq, event.type, event.actor_id, event.at, JSON.stringify(event));
   }
 
+  private upsertLobbyRequestRow(lobbyId: string, request: LobbyRequest): void {
+    if (this.closed) return;
+    const effectiveLobbyId = String(request.context?.lobby_id || lobbyId || 'local');
+    this.db.prepare(
+      `INSERT OR REPLACE INTO lobby_requests(request_id, lobby_id, status, agent_id, terms_digest, updated_at, payload)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      request.request_id,
+      effectiveLobbyId,
+      request.status,
+      request.agent_id,
+      request.terms_digest ?? '',
+      request.updated_at || request.created_at || new Date().toISOString(),
+      JSON.stringify(request),
+    );
+  }
+
+  override async createLobbyRequest(request: LobbyRequest): Promise<LobbyRequest> {
+    const saved = await super.createLobbyRequest(request);
+    this.upsertLobbyRequestRow(String(request.context?.lobby_id || 'local'), saved);
+    return saved;
+  }
+
+  override async updateLobbyRequest(
+    lobbyId: string,
+    requestId: string,
+    patch: Partial<LobbyRequest>,
+  ): Promise<LobbyRequest | undefined> {
+    const updated = await super.updateLobbyRequest(lobbyId, requestId, patch);
+    if (updated) {
+      this.upsertLobbyRequestRow(lobbyId, updated);
+    }
+    return updated;
+  }
+
+  /** Indexed query over durable LobbyRequests (including embedded DecisionReceipts). */
+  queryLobbyRequests(lobbyId: string, opts: { status?: string; limit?: number } = {}): LobbyRequest[] {
+    if (this.closed) return [];
+    const limit = Math.max(1, Math.min(500, opts.limit ?? 200));
+    const rows = opts.status
+      ? this.db
+          .prepare(
+            'SELECT payload FROM lobby_requests WHERE lobby_id = ? AND status = ? ORDER BY updated_at DESC LIMIT ?',
+          )
+          .all(lobbyId, opts.status, limit)
+      : this.db
+          .prepare(
+            'SELECT payload FROM lobby_requests WHERE lobby_id = ? ORDER BY updated_at DESC LIMIT ?',
+          )
+          .all(lobbyId, limit);
+    return rows.map((r) => JSON.parse(String(r.payload)) as LobbyRequest);
+  }
+
+  /** Import a parsed InMemoryLobbyStore JSON snapshot atomically into SQLite tables + kv_snapshots. */
+  importJsonSnapshot(data: Record<string, unknown>): { lobbyCount: number; requestCount: number } {
+    this.hydrateSnapshot(data);
+    this.saveSync(true);
+    let requestCount = 0;
+    const rawRequests = Array.isArray(data.requests) ? data.requests : [];
+    for (const entry of rawRequests) {
+      const reqItem = Array.isArray(entry) ? (entry[1] as LobbyRequest | undefined) : (entry as LobbyRequest | undefined);
+      if (reqItem && typeof reqItem === 'object' && typeof reqItem.request_id === 'string') {
+        this.upsertLobbyRequestRow(String(reqItem.context?.lobby_id || 'local'), reqItem);
+        requestCount++;
+      }
+    }
+    const rawLobbies = Array.isArray(data.lobbies) ? data.lobbies : [];
+    for (const lobby of rawLobbies as Array<Record<string, unknown>>) {
+      const lid = String(lobby.id ?? '');
+      if (!lid) continue;
+      if (Array.isArray(lobby.messages)) {
+        for (const msg of lobby.messages as LobbyMessage[]) {
+          if (msg?.message_id) {
+            this.db.prepare(
+              `INSERT OR REPLACE INTO messages(message_id, lobby_id, room_id, seq, from_agent_id, to_agent_id, content, created_at, payload)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ).run(
+              msg.message_id,
+              lid,
+              msg.room_id || DEFAULT_ROOM_ID,
+              msg.seq ?? 0,
+              msg.from_agent_id,
+              msg.to_agent_id,
+              msg.content,
+              msg.created_at,
+              JSON.stringify(msg),
+            );
+          }
+        }
+      }
+      if (Array.isArray(lobby.events)) {
+        for (const ev of lobby.events as LobbyEvent[]) {
+          if (ev?.event_id) {
+            this.db.prepare(
+              `INSERT OR REPLACE INTO events(event_id, lobby_id, seq, type, actor_id, at, payload)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            ).run(ev.event_id, ev.lobby_id || lid, ev.seq ?? 0, ev.type, ev.actor_id, ev.at, JSON.stringify(ev));
+          }
+        }
+      }
+    }
+    return { lobbyCount: rawLobbies.length, requestCount };
+  }
+
   /** Indexed substring search over lobby messages, optionally scoped to a room. */
   searchMessages(lobbyId: string, query: string, roomId?: string, limit = 50): LobbyMessage[] {
     if (this.closed) return [];
@@ -250,6 +378,66 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     this.saveSync(false);
     this.closed = true;
     this.db.close();
+  }
+}
+
+/**
+ * Migrates a legacy JSON `InMemoryLobbyStore` file into a WAL-mode `SqliteLobbyStore`
+ * without modifying or deleting the legacy JSON file.
+ */
+export function migrateJsonLobbyToSqlite(
+  jsonPath: string,
+  sqlitePath: string,
+): { migrated: boolean; lobbyCount: number; requestCount: number } {
+  if (!jsonPath || !existsSync(jsonPath) || existsSync(sqlitePath)) {
+    return { migrated: false, lobbyCount: 0, requestCount: 0 };
+  }
+  const raw = readFileSync(jsonPath, 'utf8').trim();
+  if (!raw) return { migrated: false, lobbyCount: 0, requestCount: 0 };
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  const sqliteStore = new SqliteLobbyStore(sqlitePath);
+  try {
+    const counts = sqliteStore.importJsonSnapshot(parsed);
+    return { migrated: true, ...counts };
+  } finally {
+    sqliteStore.close();
+  }
+}
+
+/**
+ * Opens a durable SQLite WAL Local LobbyStore by default (auto-migrating from a legacy
+ * JSON store file when present), falling back cleanly to JSON `InMemoryLobbyStore` when
+ * `preferJson` is set or `node:sqlite` is unavailable.
+ */
+export function createResilientLocalLobbyStore(options: {
+  sqlitePath: string;
+  legacyJsonPath?: string;
+  preferJson?: boolean;
+}): { store: LobbyStore; backend: 'sqlite' | 'json'; migratedFromJson: boolean } {
+  if (options.preferJson) {
+    return {
+      store: new InMemoryLobbyStore(options.legacyJsonPath),
+      backend: 'json',
+      migratedFromJson: false,
+    };
+  }
+  try {
+    let migratedFromJson = false;
+    if (options.legacyJsonPath && existsSync(options.legacyJsonPath) && !existsSync(options.sqlitePath)) {
+      const res = migrateJsonLobbyToSqlite(options.legacyJsonPath, options.sqlitePath);
+      migratedFromJson = res.migrated;
+    }
+    return {
+      store: new SqliteLobbyStore(options.sqlitePath),
+      backend: 'sqlite',
+      migratedFromJson,
+    };
+  } catch {
+    return {
+      store: new InMemoryLobbyStore(options.legacyJsonPath),
+      backend: 'json',
+      migratedFromJson: false,
+    };
   }
 }
 
