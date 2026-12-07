@@ -49,6 +49,7 @@ import {
   resolveRequestDecisionWithHook,
   type RequestDecisionHook,
 } from './decision-hooks.js';
+import { createMandatePolicyHook } from './mandate-gate.js';
 import { HttpIndexerTransport, IdentityVerifier, makeVerifyIdentityFn } from '@agent-os/identity-concordium';
 import { RegistryMcpClient, REGISTRY_TOOL_ALLOWLIST } from './registry-mcp.js';
 import { createRegistryRosterVerifier } from './hosted/registry-roster-verifier.js';
@@ -451,6 +452,8 @@ export interface LobbyServerOptions {
   onRequestDecision?: RequestDecisionHook;
   /** Optional out-of-process HTTP decision hook URL (loopback-only unless `AGENT_OS_DECISION_HOOK_ALLOW_REMOTE=1`). */
   decisionHookUrl?: string;
+  /** When true, enforces live `AgentDelegationManager` mandate checks before committing approvals. */
+  enforceMandatePolicy?: boolean;
 }
 
 export interface RunningLobbyServer {
@@ -1247,6 +1250,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const request = await store.getLobbyRequest(lobbyId, requestId);
     if (!request) return { ok: false as const, status: 404, error: 'request not found' };
 
+    const effectiveHook: RequestDecisionHook | undefined =
+      options.enforceMandatePolicy || process.env.AGENT_OS_ENFORCE_MANDATE_POLICY === '1'
+        ? createMandatePolicyHook({
+            delegationManager: agentDelegationManager,
+            innerHook: requestDecisionHook,
+          })
+        : requestDecisionHook;
+
     const resolved = await resolveRequestDecisionWithHook({
       lobbyId,
       request,
@@ -1255,7 +1266,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       decisionNotes,
       expectedTermsDigest: extra.expectedTermsDigest,
       clientReceipt: extra.clientReceipt,
-      hook: requestDecisionHook,
+      hook: effectiveHook,
     });
     if (!resolved.ok) {
       return {
