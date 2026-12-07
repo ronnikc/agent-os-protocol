@@ -24,6 +24,8 @@ export interface PaymentReceipt {
   amount: string;
   network: ConcordiumCaip2Network;
   taskId?: string;
+  /** Optional SHA-256 hex payload_digest of the operator-signed DecisionReceipt approving this payment. */
+  decisionReceiptDigest?: string;
   issuedAt: string;
   nonce: string;
 }
@@ -95,6 +97,12 @@ export function validatePaymentReceipt(receipt: PaymentReceipt): void {
   if (!receipt.nonce || receipt.nonce.length > 128) {
     throw new Error('Invalid receipt nonce');
   }
+  if (
+    receipt.decisionReceiptDigest !== undefined &&
+    !/^[a-f0-9]{64}$/.test(receipt.decisionReceiptDigest)
+  ) {
+    throw new Error('Invalid receipt decisionReceiptDigest (expected 64-char lowercase hex)');
+  }
   AccountAddress.fromBase58(receipt.payTo);
 }
 
@@ -111,6 +119,9 @@ export function canonicalReceiptJson(receipt: PaymentReceipt): string {
     amount: receipt.amount,
     network: receipt.network,
     ...(receipt.taskId ? { taskId: receipt.taskId } : {}),
+    ...(receipt.decisionReceiptDigest
+      ? { decisionReceiptDigest: receipt.decisionReceiptDigest }
+      : {}),
     issuedAt: receipt.issuedAt,
     nonce: receipt.nonce,
   });
