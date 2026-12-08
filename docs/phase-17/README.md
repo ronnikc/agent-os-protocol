@@ -3,9 +3,9 @@
 
 # Phase 17 — Unified Control-Plane UI, Universal Agent Governance Bridge (TS + Python), Policy-Scoped Browser Sandbox, Live Concordium Escrow/Fizzl Rehearsal & Supply-Chain/Chaos Hardening (`v2.5.0`)
 
-**Status** — **Planned (`v2.5.0`)** · Sprints `17.0.0`–`17.5.0` ready for execution.
+**Status** — **Complete (`v2.5.0`)** · Sprints `17.0.0`–`17.5.0` implemented and verified.
 
-[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 16 plan](../phase-16/README.md)
+[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Release Evidence](release-evidence.md) · [External Bridge & Browser Guide](../external-agent-bridge-and-browser-sandbox.md) · [Phase 16 plan](../phase-16/README.md)
 
 ---
 

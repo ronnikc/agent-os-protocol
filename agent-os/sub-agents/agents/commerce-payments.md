@@ -31,6 +31,7 @@ The Commerce & x402 Specialist owns sovereign agent payments and HTTP proof-gate
 | `security-and-hardening` | `skills/security-and-hardening/SKILL.md` | Enforce `no-store` headers, nonce anti-replay, and secret hygiene |
 | `federated-a2a-escrow-and-compliance-packs` | `skills/federated-a2a-escrow-and-compliance-packs/SKILL.md` | Operate verifier-gated CCD/PLT escrow (`VerifierGatedEscrowEngine`), immutable `verifierContractSha256` locking, independent auto-release, and M-of-N arbitrator dispute settlement |
 | `production-scale-sandbox-marketplace-and-mobile-signing` | `skills/production-scale-sandbox-marketplace-and-mobile-signing/SKILL.md` | Operate the Pluggable x402 Facilitator Registry (`self-hosted` default + opt-in Fizzl Mainnet `checkout.fizzl.eu` & Testnet `ccd-facilitator.fizzl.eu` presets), `/supported` operator metadata, `/transactions.json` memo reconciliation & `429` sponsored cap fallback |
+| `universal-governance-bridge-browser-sandbox-and-live-cockpit` | `skills/universal-governance-bridge-browser-sandbox-and-live-cockpit/SKILL.md` | Encode Concordium CIS-2/PLT + CCD escrow smart-contract parameters (`escrow-contract-spec.ts`), handle HTTP 200 structured `errorReason` (`seller_fee_credit_needed` / `*_limit`) & `items[]` facilitator reconciliation, and wire external agents via `@agent-os/governance-bridge` |
 
 ## Startup Protocol
 

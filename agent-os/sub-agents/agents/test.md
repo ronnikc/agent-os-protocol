@@ -37,6 +37,7 @@ The Test Specialist designs and implements automated tests across the backend, f
 | `memory-profiling` | Analyze Node/browser heap allocations, locate memory leaks, and profile connection cycles |
 | `live-wallet-and-verifier-gated-execution` | Author & verify deterministic `TaskVerifierContract` gates (`VerificationVerdict`), recomputed mandate refusal suites (`verify-verifier-gate`), and opt-in live Testnet smoke gates (`verify-testnet-live`) |
 | `production-scale-sandbox-marketplace-and-mobile-signing` | Author & run secret-scrubbed `.agent-os-eval.json` Trace-to-Eval golden fixtures (`agent-os eval replay`), deterministic multi-model benchmark matrices, and human-approved evidence-based routing diff checks |
+| `universal-governance-bridge-browser-sandbox-and-live-cockpit` | Author & run `browser-assert` visual verifier contracts (`@agent-os/browser-tools`), TS+Python governance bridge verification (`verify-governance-bridge`), Concordium escrow contract encoder tests (`verify-escrow-contract-spec`), and chaos fault-injection tests (`verify-chaos-resilience`) |
 
 ## Startup Protocol
 
