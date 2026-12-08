@@ -130,6 +130,13 @@ npm run verify-identity-ceremony   # Phase 12.1 zero-Chrome Concordium Human ID,
 npm run verify-passkey-ceremony    # Phase 12.2 Device Passkey binding, WebAuthn PRF recovery & lost-device revocation
 npm run verify-agent-id-flow       # Phase 12.3 1-click gasless Agent ID minting & 4-step Identity & Wallet Wizard
 npm run verify-phase12-e2e         # full Phase 12 zero-Chrome sovereign identity, wallet, Passkey & audit E2E gate
+npm run verify-live-wallet-transport # Phase 13.0 live Concordium transport, CCD/PLT balances, Testnet faucet & sponsor SSRF
+npm run verify-in-app-signing      # Phase 13.1 configurable multi-wallet signing (Embedded / Chrome fallback / Remote Lobby)
+npm run verify-wallet-pairing      # Phase 13.2 Desktop OS Keychain auto-unlock, WalletConnect v2 & multi-account switching
+npm run verify-verifier-gate       # Phase 13.3 TaskVerifierContract gate, recomputed mandate check & refusal ledger
+npm run verify-setup-blueprints    # Phase 13.4 Ed25519 verified auto-updater, .agent-os-setup.json Blueprints & Explore Demo
+npm run verify-phase13-e2e         # full Phase 13 integrated E2E gate
+npm run verify-testnet-live        # opt-in live Concordium Testnet smoke suite (manual / not in verify-all)
 npm run verify-all        # all verification suites in one chain
 npm run smoke             # fresh-clone boot smoke: install → verify-all → boot Panel/Lobby/Relay → probe
 

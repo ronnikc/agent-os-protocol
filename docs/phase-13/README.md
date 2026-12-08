@@ -3,9 +3,9 @@
 
 # Phase 13 — Live Concordium Network Execution, Configurable Multi-Wallet Signing, Verifier-Gated Autonomy & Turnkey First-Run UX (`v2.1.0`)
 
-**Status** — **Planned (`v2.1.0`)** · Sprints `13.0.0`–`13.5.0` ready for review.
+**Status** — **Complete (`v2.1.0`)** · Sprints `13.0.0`–`13.5.0` delivered and verified across Ubuntu & Windows CI.
 
-[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 12 status](../phase-12/README.md)
+[Release Evidence](release-evidence.md) · [Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 12 status](../phase-12/README.md)
 
 ---
 

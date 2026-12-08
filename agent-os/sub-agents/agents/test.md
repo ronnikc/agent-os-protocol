@@ -35,6 +35,7 @@ The Test Specialist designs and implements automated tests across the backend, f
 | `incremental-implementation` | Add tests in thin slices alongside the feature increments; never accumulate untested code across slices |
 | `mock-api-specification` | Build mock API servers, MSW handlers, and client interceptors to decouple frontend tests |
 | `memory-profiling` | Analyze Node/browser heap allocations, locate memory leaks, and profile connection cycles |
+| `live-wallet-and-verifier-gated-execution` | Author & verify deterministic `TaskVerifierContract` gates (`VerificationVerdict`), recomputed mandate refusal suites (`verify-verifier-gate`), and opt-in live Testnet smoke gates (`verify-testnet-live`) |
 
 ## Startup Protocol
 
