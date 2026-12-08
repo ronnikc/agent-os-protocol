@@ -23,7 +23,7 @@ import type { LobbyRequestCategory, LobbyRequestStatus } from './lobby-protocol.
 export const DECISION_TERMS_DOMAIN_PREFIX = 'agent-os-decision-terms-v1:';
 export const DECISION_RECEIPT_DOMAIN_PREFIX = 'agent-os-decision-receipt-v1:';
 
-export type DecisionOutcome = Exclude<LobbyRequestStatus, 'pending'>;
+export type DecisionOutcome = Exclude<LobbyRequestStatus, 'pending' | 'quorum_pending'>;
 
 export type DecisionReceiptSignerScheme =
   | 'ed25519'

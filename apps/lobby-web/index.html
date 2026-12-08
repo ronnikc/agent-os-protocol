@@ -194,6 +194,45 @@
         </div>
       </div>
     </div>
+
+    <!-- Phase 14 (AO-14A): Team Members, Invites, Org FinOps Budget & M-of-N Approvals -->
+    <div class="card" id="org-governance-card" style="margin-top: 12px;">
+      <div class="card-header flex-row">
+        <h2 class="card-title">Team, Invites &amp; M-of-N Governance</h2>
+        <span class="badge" id="org-quorum-badge">1-of-1 Standard</span>
+      </div>
+      <div style="padding: 12px; display: flex; flex-direction: column; gap: 10px; font-size: 12px;">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+          <span style="color: var(--text-muted);">Org FinOps Budget</span>
+          <span id="org-budget-label">No cap configured</span>
+        </div>
+        <div style="height: 6px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden;">
+          <div id="org-budget-bar" style="height: 100%; width: 0%; background: linear-gradient(90deg, #00E5D4, #318CFF); transition: width 0.2s ease;"></div>
+        </div>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+          <select id="org-invite-role" aria-label="Invite Member Role" style="flex: 1; min-width: 110px;">
+            <option value="approver">approver (can co-sign M-of-N)</option>
+            <option value="operator" selected>operator (dispatch tasks)</option>
+            <option value="viewer">viewer (read-only)</option>
+            <option value="owner">owner (full admin)</option>
+          </select>
+          <button class="btn btn-secondary btn-sm" id="btn-create-org-invite" type="button">Create Invite Link</button>
+        </div>
+        <div id="org-invite-output" style="display:none; padding: 6px 8px; border-radius: 6px; background: rgba(0,229,212,0.08); border: 1px solid rgba(0,229,212,0.25); font-family: monospace; word-break: break-all;"></div>
+        <div>
+          <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Team Members &amp; Live Presence</div>
+          <div id="org-members-list" class="scroll-list" style="max-height: 110px;">
+            <div class="empty-state">Select a lobby to load team members.</div>
+          </div>
+        </div>
+        <div>
+          <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Pending Approvals &amp; M-of-N Co-Signing</div>
+          <div id="org-quorum-requests-list" class="scroll-list" style="max-height: 130px;">
+            <div class="empty-state">No pending approvals.</div>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Right Column: Message Board & Events -->
