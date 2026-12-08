@@ -56,6 +56,7 @@
     "agent-os/scripts/verify-browser-sandbox.ts",
     "agent-os/scripts/verify-escrow-contract-spec.ts",
     "agent-os/scripts/verify-testnet-escrow-live.ts",
+    "agent-os/scripts/verify-chaos-resilience.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",
