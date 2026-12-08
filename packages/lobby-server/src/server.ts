@@ -49,6 +49,7 @@ import {
   extractRequestMandateRef,
   evaluateQuorumRequirement,
   evaluateQuorumCoSignature,
+  exportOrgGovernanceAuditBundle,
   isValidOrgMemberRole,
   normalizeOrgMemberRole,
   type AgentToLobbyMessage,
@@ -60,8 +61,11 @@ import {
   type LobbyTask,
   type LobbyRoom,
   type QuorumApprovalPolicy,
+  type VerificationVerdict,
+  type CapabilityRefusalRecord,
 } from '@agent-os/protocol-core';
 import { OrgRbacManager } from './org-rbac.js';
+import { WorkstationBridgeManager } from './workstation-bridge.js';
 import { InMemoryLobbyStore, type LobbyStore, type HostedAgentSpec, type LobbyWorkSession } from './store.js';
 import { createLobbyStore } from './sqlite-store.js';
 import { LobbyCoordinator, type Connection, type Outbound } from './coordinator.js';
@@ -488,6 +492,13 @@ export interface LobbyServerOptions {
   outboundWebhookDispatcher?: OutboundWebhookDispatcher;
   /** Optional multi-user Org RBAC, invite, quorum policy, and budget manager (Phase 14). */
   orgRbac?: OrgRbacManager;
+  /** Optional cross-machine workstation bridge, distributed lease & blackboard manager (Phase 14). */
+  workstationBridge?: WorkstationBridgeManager;
+  /** Optional refusal/verdict provider for org-wide governance audit exports. */
+  orgAuditEvidenceProvider?: (lobbyId: string) => {
+    verificationVerdicts?: VerificationVerdict[];
+    capabilityRefusals?: CapabilityRefusalRecord[];
+  };
 }
 
 export interface RunningLobbyServer {
@@ -531,6 +542,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const autoDefault = options.autoDefaultLobby ?? true;
   const outboundWebhookDispatcher = options.outboundWebhookDispatcher ?? resolveOutboundWebhookFromEnv();
   const orgRbac = options.orgRbac ?? new OrgRbacManager();
+  const workstationBridge = options.workstationBridge ?? new WorkstationBridgeManager();
   const requestDecisionHook: RequestDecisionHook | undefined =
     options.onRequestDecision ??
     (options.decisionHookUrl
@@ -4498,6 +4510,212 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         return json({ error: check.error, code: check.code, budget: check.budget }, check.status);
       }
       return json({ ok: true, budget: check.budget, alert_triggered: check.alertTriggered });
+    }
+
+    // ── Phase 14 (AO-14B): Cross-Machine Workstation Bridges, Distributed Leases, Blackboards & Org Audit Export ──
+
+    // POST /api/v1/agent-lobby/lobbies/:id/bridges/register
+    const bridgeRegisterMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/bridges\/register$/);
+    if (bridgeRegisterMatch && req.method === 'POST') {
+      const lobbyId = bridgeRegisterMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      const perm = await orgRbac.assertPermission(store, lobbyId, actor, 'dispatch_task');
+      if (!perm.ok) return json({ error: perm.error }, perm.status);
+      const body = await readBody(req);
+      const reg = workstationBridge.registerNode(lobbyId, actor!, body);
+      if (!reg.ok) return json({ error: reg.error, code: reg.code }, reg.status);
+      await recordEvent(lobbyId, 'bridge_node_registered', actor!, {
+        node_id: reg.node.node_id,
+        platform: reg.node.platform,
+        room_ids: reg.node.room_ids,
+        allow_remote_execution: reg.node.allow_remote_execution,
+      });
+      return json({ ok: true, node: reg.node }, 201);
+    }
+
+    // GET /api/v1/agent-lobby/lobbies/:id/bridges
+    const bridgesListMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/bridges$/);
+    if (bridgesListMatch && req.method === 'GET') {
+      const lobbyId = bridgesListMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      return json({ ok: true, nodes: workstationBridge.listNodes(lobbyId) });
+    }
+
+    // POST / GET /api/v1/agent-lobby/lobbies/:id/bridges/:nodeId/proposals
+    const bridgeProposalsMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/bridges\/([^/]+)\/proposals$/);
+    if (bridgeProposalsMatch && req.method === 'POST') {
+      const [, lobbyId, nodeId] = bridgeProposalsMatch;
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      const perm = await orgRbac.assertPermission(store, lobbyId, actor, 'dispatch_task');
+      if (!perm.ok) return json({ error: perm.error }, perm.status);
+      const body = await readBody(req);
+      const res = workstationBridge.proposeHandoff(lobbyId, nodeId, actor!, body);
+      if (!res.ok) {
+        if (res.code === 'REMOTE_EXECUTION_DISABLED') {
+          await recordEvent(lobbyId, 'bridge_proposal_blocked', actor!, {
+            target_node_id: nodeId,
+            reason: res.code,
+          });
+        }
+        return json({ error: res.error, code: res.code }, res.status);
+      }
+      await recordEvent(lobbyId, 'bridge_proposal_queued', actor!, {
+        proposal_id: res.proposal.proposal_id,
+        target_node_id: nodeId,
+        room_id: res.proposal.room_id,
+        title: res.proposal.title,
+      });
+      return json({ ok: true, proposal: res.proposal }, 201);
+    }
+    if (bridgeProposalsMatch && req.method === 'GET') {
+      const [, lobbyId, nodeId] = bridgeProposalsMatch;
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      return json({ ok: true, proposals: workstationBridge.listProposals(lobbyId, nodeId) });
+    }
+
+    // POST /api/v1/agent-lobby/lobbies/:id/bridges/:nodeId/proposals/:proposalId/local-approve
+    const bridgeApproveMatch = path.match(
+      /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/bridges\/([^/]+)\/proposals\/([^/]+)\/local-approve$/,
+    );
+    if (bridgeApproveMatch && req.method === 'POST') {
+      const [, lobbyId, nodeId, proposalId] = bridgeApproveMatch;
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      if (!actor) return json({ error: 'authentication required' }, 401);
+      const body = await readBody(req);
+      const decision = body.decision === 'reject' ? 'reject' : 'approve';
+      const decided = workstationBridge.decideProposalLocally(lobbyId, nodeId, proposalId, actor, {
+        decision,
+        notes: typeof body.notes === 'string' ? body.notes : undefined,
+        verifierVerdict: body.verifier_verdict,
+      });
+      if (!decided.ok) {
+        return json({ error: decided.error, code: decided.code }, decided.status);
+      }
+      return json({ ok: true, proposal: decided.proposal });
+    }
+
+    // Distributed File Leases: POST /team/leases/acquire, POST /team/leases/release, GET /team/leases
+    const leaseAcquireMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/team\/leases\/acquire$/);
+    if (leaseAcquireMatch && req.method === 'POST') {
+      const lobbyId = leaseAcquireMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      const perm = await orgRbac.assertPermission(store, lobbyId, actor, 'dispatch_task');
+      if (!perm.ok) return json({ error: perm.error }, perm.status);
+      const body = await readBody(req);
+      const scopes = Array.isArray(body.scopes) ? body.scopes.map((s: unknown) => String(s)) : [];
+      if (scopes.length === 0) return json({ error: 'scopes array is required' }, 400);
+      const acquired = workstationBridge.acquireFileLease(
+        lobbyId,
+        typeof body.agent_id === 'string' && body.agent_id.trim() ? body.agent_id.trim() : actor!,
+        typeof body.task_id === 'string' && body.task_id.trim() ? body.task_id.trim() : `task_${randomUUID().slice(0, 8)}`,
+        scopes,
+        typeof body.ttl_ms === 'number' ? body.ttl_ms : undefined,
+      );
+      if (!acquired.ok) {
+        return json({ ok: false, code: 'FILE_LEASE_CONFLICT', conflicts: acquired.conflicts }, 409);
+      }
+      return json({ ok: true, lease: acquired.lease }, 201);
+    }
+
+    const leaseReleaseMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/team\/leases\/release$/);
+    if (leaseReleaseMatch && req.method === 'POST') {
+      const lobbyId = leaseReleaseMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      const perm = await orgRbac.assertPermission(store, lobbyId, actor, 'dispatch_task');
+      if (!perm.ok) return json({ error: perm.error }, perm.status);
+      const body = await readBody(req);
+      const released = workstationBridge.releaseFileLease(lobbyId, String(body.lease_id ?? ''));
+      return json({ ok: released, released });
+    }
+
+    const leaseListMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/team\/leases$/);
+    if (leaseListMatch && req.method === 'GET') {
+      const lobbyId = leaseListMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      return json({ ok: true, leases: workstationBridge.listFileLeases(lobbyId) });
+    }
+
+    // Shared Team Goal Blackboards: POST/GET /team/blackboards, PATCH /team/blackboards/:goalId
+    const blackboardsMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/team\/blackboards$/);
+    if (blackboardsMatch && req.method === 'POST') {
+      const lobbyId = blackboardsMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      const perm = await orgRbac.assertPermission(store, lobbyId, actor, 'dispatch_task');
+      if (!perm.ok) return json({ error: perm.error }, perm.status);
+      const body = await readBody(req);
+      if (!body.title || typeof body.title !== 'string') return json({ error: 'title is required' }, 400);
+      const board = workstationBridge.createBlackboard(lobbyId, {
+        goalId: typeof body.goal_id === 'string' ? body.goal_id : undefined,
+        title: body.title,
+        actor: actor!,
+        planSteps: Array.isArray(body.plan_steps) ? body.plan_steps : undefined,
+        constraints: Array.isArray(body.constraints) ? body.constraints : undefined,
+        decisions: Array.isArray(body.decisions) ? body.decisions : undefined,
+      });
+      return json({ ok: true, blackboard: board }, 201);
+    }
+    if (blackboardsMatch && req.method === 'GET') {
+      const lobbyId = blackboardsMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      return json({ ok: true, blackboards: workstationBridge.listBlackboards(lobbyId) });
+    }
+
+    const blackboardPatchMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/team\/blackboards\/([^/]+)$/);
+    if (blackboardPatchMatch && req.method === 'PATCH') {
+      const [, lobbyId, goalId] = blackboardPatchMatch;
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      const perm = await orgRbac.assertPermission(store, lobbyId, actor, 'dispatch_task');
+      if (!perm.ok) return json({ error: perm.error }, perm.status);
+      const body = await readBody(req);
+      const updated = workstationBridge.updateBlackboard(lobbyId, goalId, {
+        expectedRevision: Number(body.expected_revision ?? 0),
+        actor: actor!,
+        patch: body.patch && typeof body.patch === 'object' ? body.patch : {},
+      });
+      if (!updated.ok) {
+        return json(
+          { error: updated.error, ...(updated.currentRevision ? { current_revision: updated.currentRevision } : {}) },
+          updated.status,
+        );
+      }
+      return json({ ok: true, blackboard: updated.blackboard });
+    }
+
+    // GET /api/v1/agent-lobby/lobbies/:id/org/audit-export — Org-wide tamper-evident .agent-os-audit.json
+    const orgAuditExportMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/org\/audit-export$/);
+    if (orgAuditExportMatch && req.method === 'GET') {
+      const lobbyId = orgAuditExportMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      const perm = await orgRbac.assertPermission(store, lobbyId, actor, 'view_lobby');
+      if (!perm.ok) return json({ error: perm.error }, perm.status);
+      const [events, requests] = await Promise.all([
+        store.listEvents(lobbyId),
+        store.listLobbyRequests(lobbyId),
+      ]);
+      const proposals = workstationBridge.listProposals(lobbyId);
+      const proposalVerdicts = proposals
+        .map((p) => p.verifier_verdict)
+        .filter((v): v is VerificationVerdict => Boolean(v));
+      const extraEvidence = options.orgAuditEvidenceProvider?.(lobbyId) ?? {};
+      const bundle = exportOrgGovernanceAuditBundle({
+        orgId: scopedLobby.org_id || lobbyId,
+        workspaceName: scopedLobby.name || lobbyId,
+        lobbyId,
+        events,
+        requests,
+        verificationVerdicts: [...proposalVerdicts, ...(extraEvidence.verificationVerdicts ?? [])],
+        capabilityRefusals: extraEvidence.capabilityRefusals ?? [],
+        bridgeHandoffs: workstationBridge.exportBridgeHandoffTraces(lobbyId),
+      });
+      return json({ ok: true, bundle });
     }
 
     // DELETE /api/v1/agent-lobby/lobbies/:id/rooms/:roomId

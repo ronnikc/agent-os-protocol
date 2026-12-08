@@ -13,6 +13,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import {
   exportGovernanceAuditBundle,
+  exportOrgGovernanceAuditBundle,
   verifyGovernanceAuditBundle,
   type DecisionReceipt,
   type GovernanceAuditBundle,
@@ -56,7 +57,8 @@ async function runExport(args: string[]): Promise<void> {
   const storePath = argValue(args, '--store');
   const receiptsPath = argValue(args, '--receipts');
   const outPath = argValue(args, '--out');
-  const lobbyId = argValue(args, '--lobby') || 'local';
+  const orgLobbyId = argValue(args, '--org');
+  const lobbyId = orgLobbyId || argValue(args, '--lobby') || 'local';
   const workspaceName = argValue(args, '--workspace') || basename(process.cwd()) || 'agent-os-workspace';
 
   let events: LobbyEvent[] = [];
@@ -72,6 +74,9 @@ async function runExport(args: string[]): Promise<void> {
         if (reqItem.decision_receipt) {
           receiptsByDigest.set(reqItem.decision_receipt.payload_digest, reqItem.decision_receipt);
         }
+        for (const coReceipt of reqItem.decision_receipts ?? []) {
+          receiptsByDigest.set(coReceipt.payload_digest, coReceipt);
+        }
       }
     } finally {
       if (store instanceof SqliteLobbyStore) {
@@ -86,12 +91,20 @@ async function runExport(args: string[]): Promise<void> {
     }
   }
 
-  const bundle = exportGovernanceAuditBundle({
-    workspaceName,
-    lobbyId,
-    events,
-    decisionReceipts: [...receiptsByDigest.values()],
-  });
+  const bundle = orgLobbyId
+    ? exportOrgGovernanceAuditBundle({
+        orgId: orgLobbyId,
+        workspaceName,
+        lobbyId,
+        events,
+        decisionReceipts: [...receiptsByDigest.values()],
+      })
+    : exportGovernanceAuditBundle({
+        workspaceName,
+        lobbyId,
+        events,
+        decisionReceipts: [...receiptsByDigest.values()],
+      });
 
   const jsonText = JSON.stringify(bundle, null, 2);
   if (outPath) {
