@@ -13,6 +13,7 @@ import {
   type DecisionReceipt,
   type LobbyRequest,
 } from '@agent-os/protocol-core';
+import { assertNotVoiceSigned } from '@agent-os/adapters';
 import type { LobbyStore } from '@agent-os/lobby-server';
 import type { PanelRouteContext, RecordLocalRequestDecisionFn } from './types.js';
 
@@ -139,6 +140,15 @@ export async function handleLocalRequestsRoutes(
       return true;
     }
     const body = await parseBody(req);
+    const voiceGuard = assertNotVoiceSigned({
+      body,
+      headers: req.headers,
+      actionDescription: 'local approval decision commit',
+    });
+    if (!voiceGuard.allowed) {
+      sendJson(res, { ok: false, code: voiceGuard.code, error: voiceGuard.error }, voiceGuard.status, req);
+      return true;
+    }
     const reqId = decodeURIComponent(reqParams[1]);
     const decision = (typeof body.decision === 'string' ? body.decision : 'approved') as DecisionOutcome;
     if (!['approved', 'rejected', 'deferred'].includes(decision)) {
