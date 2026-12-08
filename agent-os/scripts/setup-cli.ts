@@ -23,6 +23,7 @@ import {
   probeRemoteLobbyBridge,
   testProviderConnection,
 } from '@agent-os/protocol-core';
+import { probeOsSandboxCapabilities } from '@agent-os/adapters';
 import { discoverLocalModels } from '@agent-os/providers';
 
 function argValue(args: string[], flag: string): string | undefined {
@@ -70,6 +71,7 @@ async function runDoctor(args: string[]): Promise<void> {
 
   const gitCheck = machine.prerequisites.find((p) => p.id === 'git');
   const sqliteCheck = machine.prerequisites.find((p) => p.id === 'sqlite');
+  const sandbox = probeOsSandboxCapabilities();
 
   // Preserve all legacy v1 JSON keys while adding full v2 cross-platform diagnostics
   const report = {
@@ -82,6 +84,7 @@ async function runDoctor(args: string[]): Promise<void> {
     readyForGitWorkflow: machine.readyForGitWorkflow,
     readyForShellTools: machine.readyForShellTools,
     recommendedShell: machine.recommendedShell,
+    sandbox,
     prerequisites: machine.prerequisites,
     missingRecipes: machine.missingRecipes,
     runtimes: machine.runtimes,
@@ -97,6 +100,9 @@ async function runDoctor(args: string[]): Promise<void> {
   console.log('Agent OS Protocol — Cross-Platform Environment Doctor v2\n');
   console.log(`  OS / Arch:         ${machine.platform} (${machine.arch})`);
   console.log(`  Recommended Shell: ${machine.recommendedShell}`);
+  console.log(
+    `  Sandbox Tier:      ${sandbox.activeTier} (backend=${sandbox.nativeBackend}, native=${sandbox.nativeAvailable ? 'ready' : 'unavailable'}, rootless=${sandbox.rootless})`,
+  );
   console.log(`  Local Mode Ready:  ${machine.readyForLocalMode ? 'YES' : 'NO (install required tools below)'}\n`);
 
   console.log('System Prerequisites:');
