@@ -64,6 +64,8 @@ export interface BackgroundJobDefinition {
   spentUsd: number;
   allowedTools: string[];
   cooldownMs: number;
+  sandboxTier?: 'snapshot' | 'os-native' | 'os-native-strict' | 'container';
+  allowedEgressDomains?: string[];
   verifierContract?: TaskVerifierContract;
   lastTriggeredAt?: number;
   createdAt: string;
@@ -118,6 +120,8 @@ export interface CreateBackgroundJobInput {
   spendCapUsd: number;
   allowedTools: string[];
   cooldownMs?: number;
+  sandboxTier?: 'snapshot' | 'os-native' | 'os-native-strict' | 'container';
+  allowedEgressDomains?: string[];
   verifierContract?: TaskVerifierContract;
 }
 
@@ -252,6 +256,10 @@ export class BackgroundAgentRunner {
       spentUsd: 0,
       allowedTools: input.allowedTools.map((t) => t.trim()).filter(Boolean),
       cooldownMs: Math.max(0, Math.floor(input.cooldownMs ?? 30_000)),
+      ...(input.sandboxTier ? { sandboxTier: input.sandboxTier } : {}),
+      ...(input.allowedEgressDomains?.length
+        ? { allowedEgressDomains: input.allowedEgressDomains.map((d) => d.trim().toLowerCase()).filter(Boolean) }
+        : {}),
       ...(input.verifierContract ? { verifierContract: structuredClone(input.verifierContract) } : {}),
       createdAt: nowIso,
       updatedAt: nowIso,

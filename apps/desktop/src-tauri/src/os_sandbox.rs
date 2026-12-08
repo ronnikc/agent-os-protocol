@@ -234,9 +234,126 @@ pub fn detect_host_sandbox_status() -> OsSandboxStatus {
     resolve_sandbox_status(platform, configured_tier, native_available)
 }
 
+/// Real Win32 Job Object kernel confinement (`CreateJobObjectW` + `SetInformationJobObject`
+/// with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `JOB_OBJECT_LIMIT_ACTIVE_PROCESS`, and
+/// `JOB_OBJECT_LIMIT_JOB_MEMORY`), zero external crate dependencies.
+#[cfg(windows)]
+pub mod win32_job {
+    use super::WindowsJobLimits;
+    use std::ffi::c_void;
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: u32 = 0x0000_0008;
+    const JOB_OBJECT_LIMIT_JOB_MEMORY: u32 = 0x0000_0200;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            h_job: *mut c_void,
+            job_object_info_class: u32,
+            lp_job_object_info: *const c_void,
+            cb_job_object_info_length: u32,
+        ) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    pub struct LiveWindowsJob {
+        handle: *mut c_void,
+    }
+
+    impl LiveWindowsJob {
+        pub fn create(limits: &WindowsJobLimits) -> Result<Self, String> {
+            unsafe {
+                let handle = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+                if handle.is_null() {
+                    return Err("CreateJobObjectW returned NULL handle".to_string());
+                }
+                let mut info = JobObjectExtendedLimitInformation::default();
+                let mut flags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_JOB_MEMORY;
+                if limits.kill_on_job_close {
+                    flags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                }
+                info.basic_limit_information.limit_flags = flags;
+                info.basic_limit_information.active_process_limit = limits.active_process_limit;
+                info.job_memory_limit = limits.memory_limit_bytes as usize;
+
+                let ok = SetInformationJobObject(
+                    handle,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    (&info as *const JobObjectExtendedLimitInformation).cast::<c_void>(),
+                    std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+                );
+                if ok == 0 {
+                    let _ = CloseHandle(handle);
+                    return Err("SetInformationJobObject failed".to_string());
+                }
+                Ok(Self { handle })
+            }
+        }
+    }
+
+    impl Drop for LiveWindowsJob {
+        fn drop(&mut self) {
+            if !self.handle.is_null() {
+                unsafe {
+                    let _ = CloseHandle(self.handle);
+                }
+                self.handle = std::ptr::null_mut();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_kernel_job_object_creates_and_sets_limits() {
+        let limits = build_windows_job_limits(256, 4, false);
+        let job = win32_job::LiveWindowsJob::create(&limits)
+            .expect("Win32 CreateJobObjectW + SetInformationJobObject must succeed");
+        drop(job);
+    }
 
     #[test]
     fn macos_seatbelt_denies_vaults_and_toggles_network() {

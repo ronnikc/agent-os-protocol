@@ -13,9 +13,9 @@
  * - Outbound credential header injection strictly in host memory
  */
 
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { redactSensitiveText } from '@agent-os/protocol-core';
+import { redactSensitiveText, type CapabilityRefusalRecord } from '@agent-os/protocol-core';
 
 export interface EgressRoutePolicy {
   /** Allowed destination hostnames (exact or leading dot suffix, e.g. 'api.openai.com'). */
@@ -26,6 +26,12 @@ export interface EgressRoutePolicy {
   maxRequests?: number;
   /** Optional custom fetch implementation for deterministic fixture tests. */
   fetchImpl?: typeof fetch;
+  /** Optional agent identifier attached to emitted SANDBOX_EGRESS_DENIED refusal records. */
+  agentId?: string;
+  /** Optional mandate grant reference attached to emitted refusal records. */
+  mandateGrantId?: string;
+  /** Optional callback receiving structured CapabilityRefusalRecords on egress denial. */
+  onRefusal?: (refusal: CapabilityRefusalRecord) => void;
 }
 
 const PRIVATE_IP_RE = /^(?:127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.|::1$|fc00:|fd00:|fe80:)/i;
@@ -62,6 +68,7 @@ export class LocalEgressProxy {
   private port = 0;
   private requestCount = 0;
   private readonly auditLog: EgressAuditEntry[] = [];
+  private readonly refusals: CapabilityRefusalRecord[] = [];
 
   constructor(private readonly policy: EgressRoutePolicy) {
     this.taskToken = randomBytes(24).toString('hex');
@@ -71,11 +78,16 @@ export class LocalEgressProxy {
     return `http://127.0.0.1:${this.port}`;
   }
 
-  getStats(): { requests: number; maxRequests: number; audit: EgressAuditEntry[] } {
+  getRefusals(): CapabilityRefusalRecord[] {
+    return [...this.refusals];
+  }
+
+  getStats(): { requests: number; maxRequests: number; audit: EgressAuditEntry[]; refusals: CapabilityRefusalRecord[] } {
     return {
       requests: this.requestCount,
       maxRequests: this.policy.maxRequests ?? 100,
       audit: [...this.auditLog],
+      refusals: [...this.refusals],
     };
   }
 
@@ -136,7 +148,19 @@ export class LocalEgressProxy {
 
     if (!isHostAllowlisted(targetUrl.hostname, this.policy.allowedHosts)) {
       this.auditLog.push({ ts: new Date().toISOString(), target: targetUrl.hostname, status: 403, blocked: 'host_denied' });
-      send(403, { error: `Egress host not allowlisted: ${targetUrl.hostname}` });
+      const refusal: CapabilityRefusalRecord = {
+        refusalId: `ref_egr_${randomUUID().slice(0, 8)}`,
+        agentId: this.policy.agentId ?? 'sandbox-child',
+        action: 'network_egress',
+        resource: targetUrl.hostname,
+        reasonCode: 'SANDBOX_EGRESS_DENIED',
+        reason: `Per-mandate egress allowlist denied host: ${targetUrl.hostname}`,
+        ...(this.policy.mandateGrantId ? { mandateGrantId: this.policy.mandateGrantId } : {}),
+        recordedAt: new Date().toISOString(),
+      };
+      this.refusals.push(refusal);
+      this.policy.onRefusal?.(refusal);
+      send(403, { error: `Egress host not allowlisted: ${targetUrl.hostname}`, refusalId: refusal.refusalId });
       return;
     }
 
