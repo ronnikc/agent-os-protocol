@@ -53,5 +53,10 @@
     "name": "Hosted Apps & Sandboxes",
     "agents": ["lobby-architect", "infrastructure", "integration-reliability-engineer", "finops-steward"],
     "description": "Apps Tab integrations (Vercel, CI, Slack/Discord/Telegram, Supabase, dreambase) and cloud sandbox recovery (4 agents)"
+  },
+  "age-of-jarls-arena": {
+    "name": "Age of Jarls Agent Arena",
+    "agents": ["age-of-jarls-player", "identity", "product-qa"],
+    "description": "Deploy Concordium-verified BYOK AI Jarls to play Vikinghold: Age of Jarls against humans & rival agents and run automated MCP QA audits (3 agents)"
   }
 }
