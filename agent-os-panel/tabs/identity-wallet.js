@@ -16,6 +16,7 @@ import { closeModal, escapeHtml, fetchJson, postJson, showModal, state } from '.
 
 let cachedWallet = null;
 let cachedPresets = [];
+let cachedBalance = null;
 let activeStep = 1; // 1 | 2 | 3 | 4
 let oneTimeSeedDisplay = '';
 let pendingCallbackCodeUri = '';
@@ -89,6 +90,9 @@ async function renderWizardModal() {
               <div><strong>Network:</strong> <span class="badge ${w.network === 'mainnet' ? 'badge-success' : 'badge-warning'}">${escapeHtml(w.network.toUpperCase())}</span></div>
               <div><strong>Status:</strong> ${w.locked ? '🔒 Locked' : '🔓 Unlocked'}</div>
               ${activeAcct ? `<div style="margin-top:4px;word-break:break-all;"><strong>Account:</strong> <code>${escapeHtml(activeAcct.address)}</code></div>` : ''}
+              ${cachedBalance && activeAcct && cachedBalance.address === activeAcct.address ? `
+                <div style="margin-top:4px;"><strong>Balance:</strong> <code>${escapeHtml(cachedBalance.ccdBalanceFormatted)} CCD</code> ${cachedBalance.exists ? '' : '<span class="badge badge-warning">Not yet on-chain</span>'}${Array.isArray(cachedBalance.pltBalances) && cachedBalance.pltBalances.length ? ` · ${cachedBalance.pltBalances.map(p => `${escapeHtml(p.amount)} ${escapeHtml(p.symbol || p.tokenId)}`).join(', ')}` : ''}</div>
+              ` : ''}
             </div>
             ${w.locked ? `
               <label class="form-label">Unlock Passphrase<input class="form-input" id="iw-unlock-pass" type="password" placeholder="Enter your vault passphrase" /></label>
@@ -97,6 +101,8 @@ async function renderWizardModal() {
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 <button type="button" class="btn btn-secondary btn-sm" id="iw-btn-lock">Lock Vault</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="iw-btn-export-ccd">Export .ccd-wallet Backup</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="iw-btn-refresh-balance">Refresh Balance</button>
+                ${w.network === 'testnet' ? '<button type="button" class="btn btn-primary btn-sm" id="iw-btn-testnet-faucet">Get Free Testnet CCD</button>' : ''}
               </div>
             `}
           ` : `
@@ -273,6 +279,22 @@ async function renderWizardModal() {
     if (!res?.ok) { setStatus(res?.error || 'Export failed', true); return; }
     downloadJsonFile(`agent-os-${res.backup.network}.ccd-wallet`, res.backup);
     setStatus('✓ Downloaded encrypted .ccd-wallet backup (zero plaintext secrets).');
+  });
+
+  document.getElementById('iw-btn-refresh-balance')?.addEventListener('click', async () => {
+    setStatus('Fetching live Concordium balance…');
+    const res = await fetchJson('/api/wallet/balances');
+    if (!res?.ok) { setStatus(res?.error || 'Could not fetch balance', true); return; }
+    cachedBalance = res.balance;
+    void renderWizardModal();
+    setStatus(`✓ Balance: ${res.balance.ccdBalanceFormatted} CCD (${res.balance.network.toUpperCase()}).`);
+  });
+
+  document.getElementById('iw-btn-testnet-faucet')?.addEventListener('click', async () => {
+    setStatus('Requesting free Concordium Testnet CCD drop…');
+    const res = await postJson('/api/wallet/faucet', { network: 'testnet' });
+    if (!res?.ok) { setStatus(res?.error || 'Testnet faucet failed', true); return; }
+    setStatus(`✓ ${res.faucet?.message || 'Testnet CCD drop requested.'}`);
   });
 
   document.getElementById('iw-btn-import-backup')?.addEventListener('click', async () => {
