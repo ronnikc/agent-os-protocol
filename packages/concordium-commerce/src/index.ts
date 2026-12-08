@@ -83,3 +83,22 @@ export {
   type EscrowSettlementRecord,
   type EscrowState,
 } from './verifier-escrow.js';
+export {
+  BUILTIN_FACILITATOR_PRESETS,
+  evaluateFacilitatorCapFallback,
+  probeFacilitatorSupported,
+  reconcileFacilitatorTransactions,
+  resolveFacilitatorSelection,
+  validateFacilitatorUrl,
+  type FacilitatorCapFallbackAdvice,
+  type FacilitatorOperatorMetadata,
+  type FacilitatorPresetDefinition,
+  type FacilitatorPresetId,
+  type FacilitatorProbeResult,
+  type FacilitatorSponsorshipCaps,
+  type FacilitatorSupportedKind,
+  type FacilitatorTransactionRecord,
+  type FacilitatorTrustTier,
+  type ReconcileFacilitatorTransactionsResult,
+  type ResolvedFacilitatorSelection,
+} from './facilitator-registry.js';

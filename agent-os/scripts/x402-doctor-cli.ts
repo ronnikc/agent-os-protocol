@@ -17,7 +17,12 @@ import {
   getConcordiumGrpcUrl,
   parseGrpcUrl,
 } from '@x402/concordium';
-import { inspectX402Endpoint } from '@agent-os/concordium-commerce';
+import {
+  BUILTIN_FACILITATOR_PRESETS,
+  inspectX402Endpoint,
+  probeFacilitatorSupported,
+  resolveFacilitatorSelection,
+} from '@agent-os/concordium-commerce';
 
 function parseFlag(args: string[], name: string): string | undefined {
   const idx = args.indexOf(name);
@@ -27,15 +32,58 @@ function parseFlag(args: string[], name: string): string | undefined {
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
+  if (args.includes('--list-facilitators')) {
+    if (args.includes('--json')) {
+      console.log(JSON.stringify({ presets: BUILTIN_FACILITATOR_PRESETS }, null, 2));
+    } else {
+      console.log('Agent OS Protocol — x402 Facilitator Presets\n');
+      for (const p of BUILTIN_FACILITATOR_PRESETS) {
+        console.log(`  - ${p.id} [${p.trustTier}]${p.baseUrl ? ` -> ${p.baseUrl}` : ''}`);
+        console.log(`      ${p.description}`);
+      }
+    }
+    return;
+  }
+
   const url = parseFlag(args, '--x402');
-  const facilitatorUrl = parseFlag(args, '--facilitator');
+  const facilitatorArg = parseFlag(args, '--facilitator');
   const asJson = args.includes('--json');
   const allowLoopback = args.includes('--allow-loopback');
   const skipChain = args.includes('--offline') || args.includes('--skip-chain');
   const networkFlag = parseFlag(args, '--network');
 
+  let facilitatorUrl: string | undefined = facilitatorArg;
+  let resolvedPresetLabel: string | undefined;
+  if (facilitatorArg) {
+    const resolved = resolveFacilitatorSelection(facilitatorArg, { allowLoopback });
+    if (!resolved.ok) {
+      console.error(`Invalid facilitator selection: ${resolved.error}`);
+      process.exitCode = 1;
+      return;
+    }
+    facilitatorUrl = resolved.baseUrl;
+    resolvedPresetLabel = `${resolved.presetId} (${resolved.trustTier})`;
+    if (!url && resolved.baseUrl) {
+      const probe = await probeFacilitatorSupported(resolved.baseUrl, { allowLoopback });
+      if (asJson) {
+        console.log(JSON.stringify({ selection: resolved, probe }, null, 2));
+      } else {
+        console.log(`Agent OS Protocol — Facilitator Probe (${resolvedPresetLabel})\n`);
+        console.log(`  Supported URL: ${probe.supportedUrl}`);
+        console.log(`  Status:        ${probe.ok ? 'OK' : `FAILED (${probe.error})`}`);
+        if (probe.operator) {
+          console.log(`  Operator:      ${probe.operator.name}`);
+          if (probe.operator.transactionsUrl) console.log(`  Transactions:  ${probe.operator.transactionsUrl}`);
+          if (probe.operator.sponsorshipCaps?.feesUrl) console.log(`  Seller Fees:   ${probe.operator.sponsorshipCaps.feesUrl}`);
+        }
+      }
+      if (!probe.ok) process.exitCode = 1;
+      return;
+    }
+  }
+
   if (!url) {
-    console.error('Usage: agent-os doctor --x402 <https-url> [--facilitator <url>] [--network mainnet|testnet] [--skip-chain] [--json]');
+    console.error('Usage: agent-os doctor --x402 <https-url> [--facilitator self-hosted|fizzl-mainnet-sponsored|fizzl-testnet-sponsored|<url>] [--list-facilitators] [--network mainnet|testnet] [--skip-chain] [--json]');
     process.exitCode = 1;
     return;
   }

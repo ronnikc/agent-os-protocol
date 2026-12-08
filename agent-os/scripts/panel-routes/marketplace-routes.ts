@@ -11,9 +11,12 @@
  */
 
 import {
+  computeProofBackedReputation,
   verifyMarketplacePackage,
   type SignedMarketplaceManifest,
+  type VerifiedReputationProof,
 } from '@agent-os/protocol-core';
+import { BUILTIN_FACILITATOR_PRESETS } from '@agent-os/concordium-commerce';
 import { assertNotVoiceSigned } from '@agent-os/adapters';
 import type { PanelRouteContext } from './types.js';
 
@@ -35,6 +38,33 @@ export async function handleMarketplaceRoutes(
 ): Promise<boolean> {
   const { req, res, path, method, parseBody, sendJson, isAllowedLocalMutation } = ctx;
   if (!path.startsWith('/api/marketplace/')) return false;
+
+  if (path === '/api/marketplace/facilitators' && method === 'GET') {
+    sendJson(
+      res,
+      {
+        ok: true,
+        defaultPresetId: 'self-hosted',
+        presets: BUILTIN_FACILITATOR_PRESETS,
+      },
+      200,
+      req,
+    );
+    return true;
+  }
+
+  if (path === '/api/marketplace/reputation' && method === 'POST') {
+    const body = (await parseBody(req)) as Record<string, any>;
+    const packageId = String(body.packageId ?? '').trim();
+    const proofs = Array.isArray(body.proofs) ? (body.proofs as VerifiedReputationProof[]) : [];
+    if (!packageId) {
+      sendJson(res, { ok: false, error: 'packageId is required.' }, 400, req);
+      return true;
+    }
+    const summary = await computeProofBackedReputation(packageId, proofs);
+    sendJson(res, { ok: true, reputation: summary }, 200, req);
+    return true;
+  }
 
   if (path === '/api/marketplace/catalog' && method === 'GET') {
     const listings = (deps.getCatalog?.() ?? []).map((item) => ({
