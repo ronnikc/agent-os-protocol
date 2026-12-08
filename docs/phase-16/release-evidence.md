@@ -17,7 +17,7 @@
 | **16.2.0 (`AO-16C`)** | HA Multi-Instance Postgres Lobby (`PostgresStateCoordinator` Advisory Fence + OCC), Pub/Sub Fanout & Enterprise OIDC/SAML SSO | [#438](https://github.com/ronnikc/agent-os-protocol/pull/438) | `4d8c54f` | `verify-ha-lobby-sso` (4/4), `verify-multi-user-lobby` (4/4) |
 | **16.3.0 (`AO-16D`)** | Deterministic Trace-to-Eval Replay Lab (`agent-os eval replay`) & Evidence-Based Model Router | [#439](https://github.com/ronnikc/agent-os-protocol/pull/439) | `f6bc758` | `verify-eval-replay` (4/4), `verify-self-learning` (4/4), `verify-adaptive-harness` (5/5) |
 | **16.4.0 (`AO-16E`)** | Built-In Mobile Companion PWA (`apps/lobby-web`), Short-Lived QR Pairing & Remote M-of-N Push-to-Sign Approvals | [#440](https://github.com/ronnikc/agent-os-protocol/pull/440) | `812938f` | `verify-mobile-companion` (4/4), `verify-ui` (24/24), `verify-in-app-signing` (4/4) |
-| **16.5.0 (`AO-16F`)** | Integrated `verify-phase16-e2e`, 87th Bundled Skill, 7 Specialist Agent Upgrades & Website/Docs Catalog Sync | PR #441 | pending merge | `verify-phase16-e2e` (5/5), `verify-launch` (58/58), `verify-ui` (24/24), `verify-sdk-packages` (3/3) |
+| **16.5.0 (`AO-16F`)** | Integrated `verify-phase16-e2e`, 87th Bundled Skill, 7 Specialist Agent Upgrades & Website/Docs Catalog Sync | [#441](https://github.com/ronnikc/agent-os-protocol/pull/441) | `5fb7375` | `verify-phase16-e2e` (5/5), `verify-launch` (58/58), `verify-ui` (24/24), `verify-sdk-packages` (3/3) |
 
 ---
 
