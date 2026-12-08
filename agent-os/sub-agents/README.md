@@ -128,11 +128,18 @@ Click any agent name to view its full definition, owned source, skills, and veri
 | **[Communications Specialist](agents/comms-specialist.md)** | `comms-specialist` | Translates technical commit logs and releases into announcements and blogs. |
 | **[Community Liaison](agents/community-liaison.md)** | `community-liaison` | Monitors developer forums and discussions, triaging questions and drafting answers. |
 
+### Gaming & Interactive Strategy Arenas (1)
+| Agent | Slug | Core Mission |
+|:---|:---|:---|
+| **[Age of Jarls Strategist & Realm Player](agents/age-of-jarls-player.md)** | `age-of-jarls-player` | Autonomous Concordium-verified Jarl strategist playing *Vikinghold: Age of Jarls* via `vikinghold-mcp` and `apps/age-of-jarls-agent/`. |
+
 ---
 
-## 3. Bundled Skills Catalog (79 Skills)
+## 3. Bundled Skills Catalog
 
-Agent OS Protocol codifies repeatable engineering, compliance, and integration workflows as **79 bundled v1.1.0 skills** in [skills/README.md](skills/README.md), automatically surfaced in **Agents → Skill Studio**. Highlights across our shipped apps and integrations:
+Agent OS Protocol codifies repeatable engineering, compliance, gaming, and integration workflows as bundled v1.1.0 skills in [skills/README.md](skills/README.md), automatically surfaced in **Agents → Skill Studio**. Highlights across our shipped apps and integrations:
+
+- **Gaming & Interactive Arenas:** `age-of-jarls-gameplay`, `age-of-jarls-realm-deployment`, `age-of-jarls-qa-audit`
 
 - **Consent & Privacy (Phase 4):** `aesirx-cmp-setup`, `consent-negotiation-compliance`, `audit-trail-verification`
 - **Concordium Identity & Commerce (Phases 1–3):** `identity-verification`, `derived-identity-and-delegation`, `agent-registry-minting`, `concordium-wallet-integration`, `x402-concordium-commerce`

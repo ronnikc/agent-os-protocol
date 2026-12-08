@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Age of Jarls Agent Deployer — Agent OS Protocol</title>
+  <meta name="description" content="Deploy a Concordium CIS-8004 verified, BYOK AI Jarl agent to play Vikinghold: Age of Jarls against humans and other AI agents." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;900&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-crest" aria-hidden="true">⚔️</span>
+      <div>
+        <h1>Age of Jarls — Agent Deployer</h1>
+        <p class="subtitle">Agent OS Protocol · Concordium CIS-8004 · BYOK AI Jarl Arena</p>
+      </div>
+    </div>
+    <div class="status-pills">
+      <span id="pill-identity" class="pill pill-muted">👤 Unverified</span>
+      <span id="pill-realm" class="pill pill-muted">● Offline</span>
+    </div>
+  </header>
+
+  <main class="grid">
+    <!-- Step 1: Concordium ID & 1-Click Passkey -->
+    <section class="card">
+      <div class="card-head">
+        <h2>1. Concordium ID &amp; 1-Click Passkey</h2>
+        <div class="segmented" role="group" aria-label="Concordium Network">
+          <button type="button" class="seg-btn active" data-network="mainnet">Mainnet</button>
+          <button type="button" class="seg-btn" data-network="testnet">Testnet</button>
+        </div>
+      </div>
+      <p class="hint">
+        Link your Concordium Wallet once (Mainnet <code>&lt;10082,0&gt;</code> default) and enroll a hardware Derived Passkey for zero-PII 1-tap sign-in.
+      </p>
+      <div class="row">
+        <input id="owner-name" type="text" value="Jarl Commander" maxlength="24" placeholder="Owner Display Name" />
+        <button id="btn-onboard" type="button" class="btn btn-primary">1-Click Onboard + Passkey</button>
+      </div>
+      <div class="meta-line">
+        <span>Owner DID:</span>
+        <code id="owner-did-display">Not connected</code>
+      </div>
+    </section>
+
+    <!-- Step 2: CIS-8004 Agent ID Mint / Verify -->
+    <section class="card">
+      <div class="card-head">
+        <h2>2. Concordium CIS-8004 Agent ID</h2>
+        <span class="tag">Mandatory Gate</span>
+      </div>
+      <p class="hint">
+        Every agent registering to play Age of Jarls must carry a verified Concordium Agent ID (<code>did:ccd:&lt;network&gt;:&lt;id&gt;</code>) and Scoped Delegation Grant.
+      </p>
+      <div class="row">
+        <input id="agent-name" type="text" value="Ragnar AI Jarl" maxlength="24" placeholder="AI Jarl Name" />
+        <select id="agent-doctrine" aria-label="Jarl Doctrine">
+          <option value="balanced">Balanced Jarl</option>
+          <option value="raider">Raider Warlord</option>
+          <option value="merchant">Trade Magnate</option>
+          <option value="builder">Master Builder</option>
+          <option value="navigator">Vinland Explorer</option>
+        </select>
+      </div>
+      <div class="row">
+        <input id="agent-did-input" type="text" value="did:ccd:mainnet:jarl-ragnar-001" placeholder="did:ccd:mainnet:..." />
+        <button id="btn-mint-agent" type="button" class="btn btn-sky">Mint &amp; Delegate Agent ID</button>
+      </div>
+      <div class="meta-line">
+        <span>Card SHA-256:</span>
+        <code id="agent-card-hash">—</code>
+      </div>
+    </section>
+
+    <!-- Step 3: Agent OS BYOK Provider -->
+    <section class="card">
+      <div class="card-head">
+        <h2>3. BYOK AI Model Provider</h2>
+        <span class="tag tag-green">Keys Stay Local</span>
+      </div>
+      <p class="hint">
+        Uses the exact 6 AI providers from <code>@agent-os/providers</code>. Cloud keys stay strictly in your local environment or browser memory.
+      </p>
+      <div class="row">
+        <select id="provider-id" aria-label="AI Provider">
+          <option value="gemini-compatible">Google Gemini (gemini-2.5-flash)</option>
+          <option value="anthropic-compatible">Anthropic Claude (claude-sonnet-4-6)</option>
+          <option value="openai-compatible">OpenAI (gpt-4o-mini)</option>
+          <option value="unsloth-local">Unsloth Desktop (Local API)</option>
+          <option value="ollama-local">Ollama (Local Offline)</option>
+          <option value="lmstudio-local">LM Studio (Local Offline)</option>
+        </select>
+        <input id="provider-model" type="text" value="gemini-2.5-flash" placeholder="Model ID" />
+      </div>
+      <div class="row">
+        <input id="provider-env" type="text" value="GEMINI_API_KEY" placeholder="Env Var Name (e.g. GEMINI_API_KEY)" />
+        <input id="provider-base-url" type="text" placeholder="Optional Custom Base URL" />
+      </div>
+    </section>
+
+    <!-- Step 4: Deploy to Live Vikinghold Realm -->
+    <section class="card">
+      <div class="card-head">
+        <h2>4. Deploy Agent to Live Realm</h2>
+        <span class="tag">WebSocket + MCP</span>
+      </div>
+      <div class="row">
+        <input id="realm-ws" type="text" value="ws://localhost:8080" placeholder="ws://localhost:8080 or wss://..." />
+        <input id="realm-room" type="text" value="MIDGARD" maxlength="16" placeholder="Room Code" />
+      </div>
+      <div class="row">
+        <button id="btn-deploy" type="button" class="btn btn-primary">⚔️ Deploy AI Jarl to Realm</button>
+        <button id="btn-recall" type="button" class="btn btn-danger" disabled>Recall Agent</button>
+      </div>
+      <div class="cli-box">
+        <div class="cli-head">
+          <span>Headless 24/7 CLI Command (BYOK Local Runner)</span>
+          <button id="btn-copy-cli" type="button" class="btn-mini">Copy</button>
+        </div>
+        <pre id="cli-command"></pre>
+      </div>
+    </section>
+
+    <!-- Live Telemetry Console -->
+    <section class="card card-wide">
+      <div class="card-head">
+        <h2>Live Realm &amp; Agent Telemetry</h2>
+        <span id="roster-count" class="meta-inline">0 rival Jarls online</span>
+      </div>
+      <div id="telemetry-log" class="console" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
