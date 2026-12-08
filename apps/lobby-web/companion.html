@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agent OS — Mobile Companion Approvals</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#00d4ff" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0b1020; color: #e6eefc; }
+    .companion-shell { max-width: 540px; margin: 0 auto; padding: 20px 16px 48px; }
+    .companion-card { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 16px; margin-bottom: 16px; }
+    .companion-badge { display: inline-block; font-size: 12px; padding: 3px 8px; border-radius: 999px; background: rgba(0,212,255,0.15); color: #7ce8ff; }
+    .digest-box { font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; background: rgba(0,0,0,0.35); padding: 8px 10px; border-radius: 8px; margin: 8px 0; }
+    .companion-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+    .btn-cosign { flex: 1; min-width: 140px; padding: 11px 14px; border-radius: 10px; border: none; font-weight: 600; cursor: pointer; background: #00d4ff; color: #08101c; }
+    .btn-wc2 { flex: 1; min-width: 140px; padding: 11px 14px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.22); font-weight: 600; cursor: pointer; background: transparent; color: #e6eefc; }
+  </style>
+</head>
+<body>
+  <main class="companion-shell">
+    <header style="margin-bottom: 20px;">
+      <span class="companion-badge">Non-Custodial Mobile Companion PWA</span>
+      <h1 style="margin: 8px 0 4px; font-size: 22px;">Agent OS Approvals</h1>
+      <p style="margin: 0; font-size: 14px; color: #9eb0d0;">
+        Inspect exact canonical <code>terms_digest</code>, verifier status, and quorum progress, then physically co-sign via Passkey (ES256) or WalletConnect v2.
+      </p>
+    </header>
+
+    <section id="companion-pairing-card" class="companion-card" aria-live="polite">
+      <h2 style="margin: 0 0 8px; font-size: 16px;">Device Pairing</h2>
+      <p id="companion-status" style="margin: 0; font-size: 14px; color: #b7c8e6;">
+        Scan the short-lived QR code from your Agent OS Desktop Panel or Remote Lobby to pair this phone.
+      </p>
+    </section>
+
+    <section id="companion-approvals" class="companion-card">
+      <h2 style="margin: 0 0 8px; font-size: 16px;">Pending M-of-N Approvals</h2>
+      <p style="margin: 0 0 8px; font-size: 13px; color: #9eb0d0;">
+        No private keys ever leave your device. Voice signing and direct remote workstation execution remain blocked fail-closed.
+      </p>
+      <div id="companion-approval-list">
+        <div class="digest-box" id="companion-terms-preview">Waiting for paired lobby session…</div>
+      </div>
+      <div class="companion-actions">
+        <button id="btn-cosign-passkey" class="btn-cosign" type="button" disabled>Sign with Passkey (ES256)</button>
+        <button id="btn-cosign-wc2" class="btn-wc2" type="button" disabled>Sign with WalletConnect v2</button>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+    (function initCompanion() {
+      const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      const pairToken = hash.get('pair');
+      const lobbyId = hash.get('lobby');
+      const statusEl = document.getElementById('companion-status');
+      if (pairToken && lobbyId && statusEl) {
+        statusEl.textContent = 'Pairing token detected for lobby ' + lobbyId + '. Ready to claim single-use session.';
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+{
+  "name": "Agent OS Mobile Companion",
+  "short_name": "Agent OS",
+  "description": "Zero-install non-custodial Mobile Companion PWA for inspecting approvals, terms digests, and co-signing M-of-N DecisionReceipts via Passkey or WalletConnect v2.",
+  "start_url": "/companion.html",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#00d4ff",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
