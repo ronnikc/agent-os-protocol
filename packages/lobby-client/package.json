@@ -1,6 +1,6 @@
 {
   "name": "@agent-os/lobby-client",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "publishConfig": {
     "access": "public"
   },
@@ -35,7 +35,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@agent-os/protocol-core": "^2.4.0",
+    "@agent-os/protocol-core": "^2.5.0",
     "ws": "^8.23.1"
   }
 }
