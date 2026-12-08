@@ -2,7 +2,7 @@ Title: Frontend Specialist
 Keywords: ui-components, user-flows, react, pages, state-management, accessibility, i18n
 Slug: frontend
 Scope: UI components, user flows, page layouts, state management, Local Panel tabs (Requests Receipt Ledger, CSP-hardened /wallet-handoff signing UX, Ops Cockpit Audit Bundle export), and React application code
-Last updated: 2026-12-07
+Last updated: 2026-12-08
 
 The Frontend Specialist implements the React-based user interface including pages, components, forms, navigation, and client-side state management. Use this agent for any task involving UI rendering, user interactions, accessibility, or frontend routing. It follows established component patterns and ensures all user-facing text goes through the i18n system.
 
@@ -44,6 +44,7 @@ The Frontend Specialist implements the React-based user interface including page
 | `embedded-concordium-wallet-and-passkeys` | Build and maintain the 4-step Zero-Chrome Identity & Wallet Wizard (`agent-os-panel/tabs/identity-wallet.js`), Passkey WebAuthn PRF binding/recovery UX, and Tauri deep-link callback listeners without storing secrets in WebView storage |
 | `live-wallet-and-verifier-gated-execution` | Maintain unified in-app signing confirmation modals (`window.agentOsSignDecision`) with Chrome Wallet fallback, Remote Lobby `#remote-signer-provider`, OS Keychain auto-unseal UX, WalletConnect v2 pairing, and Welcome/Setup Blueprints/Explore Demo modals |
 | `multi-user-swarm-eudi-and-background-agents` | Maintain Remote Lobby Team/Invites/Org Budget/M-of-N Co-Signing cards (`apps/lobby-web`), EUDI Wallet QR trigger in Identity & Wallet Drawer, Always-On Background Agents kill-switch controls (`scheduled.js`), and the Local-First Voice Control Bar (`voice-bar.js`, `VOICE_CANNOT_SIGN`) |
+| `production-scale-sandbox-marketplace-and-mobile-signing` | Maintain the built-in `apps/lobby-web` Mobile Companion PWA (`companion.html`, `manifest.webmanifest`, `sw.js` with zero `/api/` caching), Marketplace facilitator/reputation selectors, and remote M-of-N Passkey/WalletConnect co-signing UX |
 | `code-review-and-quality` | Self-review with five-axis rubric and severity labels before requesting external review |
 | `performance-optimization` | Measure-first: Core Web Vitals (LCP/INP/CLS), bundle budgets, image optimization with width/height, prevent unnecessary re-renders |
 | `documentation-and-adrs` | Capture significant frontend decisions (state management, form patterns, routing) as ADRs in docs/decisions/; add Chesterton-fence comments for required-but-weird patterns |

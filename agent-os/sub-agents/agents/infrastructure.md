@@ -54,6 +54,7 @@ Before making any infrastructure changes:
 | `hosted-sandbox-workspaces` | Enforce crash-safe allocation journaling and confirmed cleanup across Vercel Sandbox, Daytona, E2B, Modal, Agent37, and Upstash |
 | `vulnerability-auditing` | Run and audit dependency scanner alerts (e.g. npm audit) and securely resolve version increments |
 | `federated-a2a-escrow-and-compliance-packs` | Configure rootless cross-platform OS process confinement (`os-native` / `os-native-strict` via macOS Seatbelt, Linux `bubblewrap`, Windows Job Objects), Policy-as-Code OPA hooks, and redacted OTLP/SIEM streaming sinks |
+| `production-scale-sandbox-marketplace-and-mobile-signing` | Operate live rootless kernel confinement (`execConfinedProcess`, Win32 `CreateJobObjectW` Rust FFI, per-mandate egress allowlist), HA PostgreSQL (`PostgresStateCoordinator` advisory-lock fencing) + Redis/Upstash Pub/Sub fanout, and Enterprise OIDC/SAML SSO |
 
 ## Key Rules
 

@@ -37,6 +37,7 @@ The Lobby Architect owns the Agent Lobby coordination layer (`packages/lobby-ser
 | `live-wallet-and-verifier-gated-execution` | `skills/live-wallet-and-verifier-gated-execution/SKILL.md` | Coordinate configurable Local/Remote Lobby signing preferences, `TaskVerifierContract` completion gates, recomputed mandate checks, and hash-chained refusal/verdict audit bundles |
 | `multi-user-swarm-eudi-and-background-agents` | `skills/multi-user-swarm-eudi-and-background-agents/SKILL.md` | Coordinate multi-user Org RBAC, signed invite links, M-of-N `DecisionReceipt` quorums, cross-machine Workstation Bridges (`AGENT_OS_ALLOW_REMOTE_EXECUTION=0`), distributed File Leases, org-wide `.agent-os-audit.json` exports, and SQLite WAL background tray agents |
 | `federated-a2a-escrow-and-compliance-packs` | `skills/federated-a2a-escrow-and-compliance-packs/SKILL.md` | Operate cross-org Lobby federation (`FederationRegistry` + signed CIS-8004 Agent Cards + SSRF-guarded HTTPS handoffs), Policy-as-Code (`PolicyRuleSet` / OPA), and secret-redacted SIEM streaming (`EnterpriseSiemDispatcher`) |
+| `production-scale-sandbox-marketplace-and-mobile-signing` | `skills/production-scale-sandbox-marketplace-and-mobile-signing/SKILL.md` | Operate HA PostgreSQL + advisory-lock fencing (`PostgresStateCoordinator`), multi-pod Pub/Sub WS fanout, Enterprise OIDC/SAML SSO -> Org RBAC mapping, and Mobile Companion PWA QR pairing & remote M-of-N co-signing |
 
 ## Constraints
 
