@@ -10,3 +10,4 @@ export * from './vault.js';
 export * from './identity-ceremony.js';
 export * from './passkey-recovery.js';
 export * from './agent-mint.js';
+export * from './network-client.js';

@@ -14,6 +14,8 @@ import {
   AGENT_MANDATE_PRESETS,
   bindPasskeyToConcordiumAccount,
   completeIdentityIssuance,
+  createConcordiumNetworkTransport,
+  createSponsoredAgentMintTransport,
   deployConcordiumAccount,
   exportPasskeyRecoveryEnvelope,
   listIdentityProviders,
@@ -25,6 +27,7 @@ import {
   type AgentMandatePresetId,
   type AgentMintCandidate,
   type ConcordiumNetwork,
+  type ConcordiumNetworkTransport,
   type IdentityProviderEntry,
   type LocalConcordiumVault,
 } from '@agent-os/local-wallet';
@@ -36,6 +39,7 @@ export interface WalletVaultRouteDeps {
   getVaultPath?: () => string | undefined;
   revokeLostCredentials?: (credentialIds: string[]) => Promise<void> | void;
   fetchFn?: typeof fetch;
+  networkTransport?: ConcordiumNetworkTransport;
   buildIdentityRequest?: Parameters<typeof startIdentityIssuance>[1]['buildIdentityRequest'];
   buildRecoveryRequest?: Parameters<typeof recoverIdentitiesAndAccounts>[1]['buildRecoveryRequest'];
   submitCredentialDeployment?: Parameters<typeof deployConcordiumAccount>[1]['submitCredentialDeployment'];
@@ -50,6 +54,8 @@ export async function handleWalletVaultRoutes(
   if (!path.startsWith('/api/wallet/') && path !== '/api/wallet') return false;
 
   const vault = deps.getVault();
+  const networkTransport =
+    deps.networkTransport ?? createConcordiumNetworkTransport({ ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}) });
 
   if (path === '/api/wallet/status' && method === 'GET') {
     sendJson(res, { ok: true, wallet: vault.getStatus(), presets: AGENT_MANDATE_PRESETS }, 200, req);
@@ -58,6 +64,24 @@ export async function handleWalletVaultRoutes(
 
   if (path === '/api/wallet/presets' && method === 'GET') {
     sendJson(res, { ok: true, presets: AGENT_MANDATE_PRESETS }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/wallet/balances' && method === 'GET') {
+    const status = vault.getStatus();
+    const netParam = ctx.url.searchParams.get('network');
+    const network: ConcordiumNetwork = netParam === 'testnet' ? 'testnet' : (netParam === 'mainnet' ? 'mainnet' : status.network);
+    const address = String(ctx.url.searchParams.get('address') || status.activeAccountAddress || status.accounts[0]?.address || '').trim();
+    if (!address) {
+      sendJson(res, { ok: false, error: 'No active Concordium account address available.' }, 400, req);
+      return true;
+    }
+    try {
+      const balance = await networkTransport.getAccountBalanceAndStatus(network, address);
+      sendJson(res, { ok: true, balance }, 200, req);
+    } catch (err) {
+      sendJson(res, { ok: false, error: err instanceof Error ? err.message : 'Failed to fetch account balance' }, 502, req);
+    }
     return true;
   }
 
@@ -196,6 +220,17 @@ export async function handleWalletVaultRoutes(
       return true;
     }
 
+    if (path === '/api/wallet/faucet' && method === 'POST') {
+      const body = await parseBody(req);
+      const status = vault.getStatus();
+      const network: ConcordiumNetwork =
+        body.network === 'testnet' ? 'testnet' : (body.network === 'mainnet' ? 'mainnet' : status.network);
+      const address = String(body.address || status.activeAccountAddress || status.accounts[0]?.address || '').trim();
+      const faucet = await networkTransport.requestTestnetFaucetDrop(network, address);
+      sendJson(res, { ok: true, faucet }, 200, req);
+      return true;
+    }
+
     if (path === '/api/wallet/identity/start' && method === 'POST') {
       const body = await parseBody(req);
       const provider = body.provider as IdentityProviderEntry;
@@ -205,12 +240,17 @@ export async function handleWalletVaultRoutes(
       }
       const network: ConcordiumNetwork | undefined =
         body.network === 'testnet' ? 'testnet' : body.network === 'mainnet' ? 'mainnet' : undefined;
+      const targetNet = network ?? vault.getStatus().network;
+      let globalContext = body.globalContext as any;
+      if (!globalContext && !deps.buildIdentityRequest) {
+        globalContext = await networkTransport.getGlobalContext(targetNet);
+      }
       const session = startIdentityIssuance(vault, {
         provider,
         network,
         identityIndex: typeof body.identityIndex === 'number' ? body.identityIndex : 0,
         redirectUri: typeof body.redirectUri === 'string' && body.redirectUri.trim() ? body.redirectUri.trim() : undefined,
-        globalContext: body.globalContext as any,
+        globalContext,
         ...(deps.buildIdentityRequest ? { buildIdentityRequest: deps.buildIdentityRequest } : {}),
       });
       sendJson(res, { ok: true, session, wallet: vault.getStatus() }, 200, req);
@@ -245,9 +285,7 @@ export async function handleWalletVaultRoutes(
         body.network === 'testnet' ? 'testnet' : body.network === 'mainnet' ? 'mainnet' : undefined;
       const submitFn =
         deps.submitCredentialDeployment ??
-        (async () => {
-          throw new Error('Concordium gRPC credential submission transport is not configured.');
-        });
+        ((payload: any) => networkTransport.submitCredentialDeployment(payload.network, payload));
       const deployed = await deployConcordiumAccount(vault, {
         ipIdentity,
         identityIndex,
@@ -342,13 +380,18 @@ export async function handleWalletVaultRoutes(
       const mandatePreset = (typeof body.mandatePreset === 'string' ? body.mandatePreset : 'workspace-builder') as AgentMandatePresetId;
       const spendingCapUsd = typeof body.spendingCapUsd === 'number' ? body.spendingCapUsd : undefined;
       const confirmationToken = String(body.confirmationToken ?? '');
+      const sponsorSubmitFn =
+        deps.submitSponsoredMint ??
+        (process.env.AGENT_OS_REGISTRY_SPONSOR_URL || process.env.AGENT_OS_AGENT_REGISTRY_MCP_URL
+          ? createSponsoredAgentMintTransport({ ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}) })
+          : undefined);
       const result = await mintAgentIdsWithEmbeddedWallet(vault, {
         agents,
         mandatePreset,
         spendingCapUsd,
         confirmationToken,
         accountAddress: typeof body.accountAddress === 'string' ? body.accountAddress : undefined,
-        ...(deps.submitSponsoredMint ? { submitSponsoredMint: deps.submitSponsoredMint } : {}),
+        ...(sponsorSubmitFn ? { submitSponsoredMint: sponsorSubmitFn } : {}),
       });
       sendJson(res, { ...result, wallet: vault.getStatus() }, 200, req);
       return true;
