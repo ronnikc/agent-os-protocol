@@ -9,6 +9,20 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [2.1.0] — 2026-12-08
+
+Major release shipping **Phase 13 — Live Concordium Mainnet/Testnet Network Execution, Configurable Multi-Wallet Signing (Embedded / Passkey / Chrome Wallet Fallback / WalletConnect v2), OS Keychain Auto-Unlock, Verifier-Gated Task Completion, Recomputed Mandate Refusal Ledger, Ed25519-Verified Desktop Auto-Updater & Secret-Free Setup Blueprints** across Windows, macOS (Apple Silicon & Intel), Linux, Remote Lobby, and all 4 public standalone SDKs.
+
+### Added
+
+#### Phase 13 — Live Concordium Execution, Configurable Multi-Wallet Signing, Verifier-Gated Autonomy & Turnkey Blueprints (Sprints 13.0.0–13.5.0, PRs #411, #414–#419)
+- **Live Concordium Mainnet/Testnet Network Transport (`@agent-os/local-wallet`, `AO-13A`, #414):** Added `createConcordiumNetworkTransport()` (`packages/local-wallet/src/network-client.ts`) wrapping `@concordium/web-sdk` `ConcordiumGRPCWebClient` and `wallet-proxy` (`/v1/global`, credential deployment, live CCD+PLT balances via exact BigInt `formatMicroCcdToCcd`, tx status polling, Testnet-only `requestTestnetFaucetDrop` failing closed `TESTNET_ONLY` on Mainnet), SSRF-validated `createSponsoredAgentMintTransport()`, `/api/wallet/balances` & `/api/wallet/faucet` routes, and live Drawer balance/faucet controls (`npm run verify-live-wallet-transport`, 4/4).
+- **Configurable Multi-Wallet Signing Across Local, Desktop & Remote Lobby (`@agent-os/protocol-core`, Panel, Lobby Web, `AO-13B`, #415):** Added `SigningProviderPreference` (`auto` | `embedded-wallet` | `passkey` | `chrome-wallet` | `walletconnect`) and `resolveEffectiveSigningProvider()` (`packages/protocol-core/src/signing-providers.ts`): instant in-app signing when embedded wallet is configured, seamless automatic fallback to Chrome Browser Wallet (`/wallet-handoff`) when no local wallet is set up or when explicitly chosen, and native Chrome/Passkey/WalletConnect defaults on Remote Lobby (`apps/lobby-web/index.html` `#remote-signer-provider`); added unified `window.agentOsSignDecision()` confirmation modal (`npm run verify-in-app-signing`, 4/4).
+- **Desktop OS Keychain Auto-Unlock, Optional WalletConnect v2 & Multi-Account Basics (`AO-13C`, #416):** Wired Rust OS Keychain seal/unseal (`/api/wallet/keychain/export-key`, `/api/wallet/unlock-with-key`) into `identity-wallet.js` while keeping mandatory single-use signing confirmations; added `WalletConnectPairingBridge` (dormant when `AGENT_OS_WALLETCONNECT_PROJECT_ID` is unset, `wc:<topic>@2` pairing for `ccd:mainnet`/`ccd:testnet` when configured); added Concordium HD `deriveAdditionalAccount()` and `setActiveAccount()` (`npm run verify-wallet-pairing`, 3/3).
+- **Verifier-Gated Task Completion, Recomputed Mandate Gate & Typed Refusal Ledger (`@agent-os/protocol-core`, `AO-13D`, #417):** Added `TaskVerifierContract` (`command` | `file-exists` | `json-schema` | `skill-verifier`), `VerificationVerdict`, scrubbed-env `runTaskVerifier()`, fail-closed `enforceTaskCompletionGate()` (`409 VERIFICATION_REQUIRED`), review-gated Skill Studio `validateSkillVerifierDescriptor()`, `evaluateRecomputedActionGrant()` emitting typed `CapabilityRefusalRecord`s, `RefusalAndVerdictLedger`, and hash-chained `verification_verdict` + `capability_refused` entries inside `.agent-os-audit.json` (`npm run verify-verifier-gate`, 4/4; `verify-audit-bundle`, 5/5).
+- **Ed25519-Verified Desktop Auto-Updater, Setup Blueprints & Explore Demo Mode (`@agent-os/protocol-core`, Panel, `AO-13E`, #418):** Added `exportSetupBlueprint()` & `validateAndParseSetupBlueprint()` (`.agent-os-setup.json` with deterministic SHA-256 and fail-closed secret & 24-word seed scanner), `checkForVerifiedDesktopUpdate()` verifying Ed25519 signatures over `latest.json` fail-closed, `EXPLORE_DEMO_WORKSPACE_SNAPSHOT`, `/api/setup/{blueprint/export,blueprint/import,update-check,demo-mode}` routes, and Panel **Blueprints & Demo** welcome modal (`npm run verify-setup-blueprints`, 3/3).
+- **Phase 13 E2E Gate, Live Testnet Smoke Script, npm OIDC & 84th Bundled Skill (`AO-13F`, #419):** Added `npm run verify-phase13-e2e` (5/5, in `verify-all`), opt-in `npm run verify-testnet-live`, npm OIDC Trusted Publishing (`vars.NPM_TRUSTED_PUBLISHING == 'true'` + `NPM_TOKEN` fallback) in `.github/workflows/publish-sdk.yml`, added `live-wallet-and-verifier-gated-execution` v1.1.0 skill (**84 bundled skills**), upgraded 7 specialist agents, published `docs/phase-13/release-evidence.md`, and synced all docs & website (`npm run verify-launch`, 58/58).
+
 ## [2.0.0] — 2026-12-07
 
 Major release shipping **Phase 12 — Embedded Non-Custodial Concordium Identity Wallet, Zero-Chrome Human ID → Passkey → Gasless Agent ID Onboarding, Dual-Path Passkey Account Recovery & Truly Self-Contained Multi-OS Desktop Installers (Bundled Node.js 22 Runtime)** across Windows, macOS (Apple Silicon & Intel), Linux, and 4 public standalone SDK packages.
@@ -291,7 +305,8 @@ Mode, connects to a configured lobby, and passes every verification suite — pr
 - Routing the relay's turn loop through the runtime adapter so `AGENT_OS_RUNTIME` selects the
   driver (and a panel provider/runtime selector).
 
-[Unreleased]: https://github.com/ronnikc/agent-os-protocol/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/ronnikc/agent-os-protocol/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/ronnikc/agent-os-protocol/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.9.0...v2.0.0
 [1.9.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/ronnikc/agent-os-protocol/compare/v1.7.0...v1.8.0

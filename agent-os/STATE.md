@@ -7,7 +7,7 @@
 
 ## Status Summary
 
-Agent OS Protocol is at **v2.0.0** (Phase 12 complete) with:
+Agent OS Protocol is at **v2.1.0** (Phase 13 complete) with:
 - **Multi-Runtime & Hybrid Local/Cloud AI:** Claude CLI, Codex CLI, Gemini CLI, native API runtimes with failover, plus zero-API-key local Ollama / LM Studio providers (`HybridModelTierRouter`).
 - **Desktop App & Tiered Local Sandbox (Phase 5):** Cross-platform Tauri v2 desktop app (Windows/macOS/Linux), OS Keychain + AES-256-GCM secret vault, non-custodial Browser Wallet Handoff, `LocalSnapshotSandbox` diff/apply/undo, and egress proxy.
 - **Living Memory, Durable Loops, Self-Learning & Precision Coordination (Phase 6):** Pure-Node `node:sqlite` WAL + FTS5 hybrid recall & blast-radius graph, durable live loops with auto-rollback, review-gated Skill Studio proposals & A/B evals, Goal Blackboards, File Leases, Maker-Checker Handoffs, and `SmartDispatcher`.
