@@ -39,7 +39,7 @@ jobs:
       - name: Pack standalone SDK tarballs (.tgz)
         run: |
           mkdir -p sdk-dist
-          for pkg in packages/protocol-core packages/lobby-client packages/concordium-commerce packages/local-wallet; do
+          for pkg in packages/protocol-core packages/lobby-client packages/concordium-commerce packages/local-wallet packages/governance-bridge; do
             (cd "$pkg" && npm pack --pack-destination ../../sdk-dist)
           done
           ls -la sdk-dist
@@ -69,13 +69,13 @@ jobs:
           NPM_TRUSTED_PUBLISHING: ${{ vars.NPM_TRUSTED_PUBLISHING }}
         run: |
           if [ "${NPM_TRUSTED_PUBLISHING:-}" != "true" ] && [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "Neither vars.NPM_TRUSTED_PUBLISHING=true (OIDC) nor secrets.NPM_TOKEN is configured — skipping npm publish (all 4 SDK .tgz tarballs are attached to the GitHub Release)."
+            echo "Neither vars.NPM_TRUSTED_PUBLISHING=true (OIDC) nor secrets.NPM_TOKEN is configured — skipping npm publish (all 5 SDK .tgz tarballs are attached to the GitHub Release)."
             exit 0
           fi
           if [ "${NPM_TRUSTED_PUBLISHING:-}" = "true" ]; then
             npm install -g npm@latest
             unset NODE_AUTH_TOKEN
           fi
-          for pkg in packages/protocol-core packages/lobby-client packages/concordium-commerce packages/local-wallet; do
+          for pkg in packages/protocol-core packages/lobby-client packages/concordium-commerce packages/local-wallet packages/governance-bridge; do
             npm publish "./$pkg" --access public --provenance
           done
