@@ -55,13 +55,48 @@
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').catch(() => {});
     }
-    (function initCompanion() {
+    (async function initCompanion() {
       const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
       const pairToken = hash.get('pair');
       const lobbyId = hash.get('lobby');
       const statusEl = document.getElementById('companion-status');
-      if (pairToken && lobbyId && statusEl) {
-        statusEl.textContent = 'Pairing token detected for lobby ' + lobbyId + '. Ready to claim single-use session.';
+      const previewEl = document.getElementById('companion-terms-preview');
+      const btnPasskey = document.getElementById('btn-cosign-passkey');
+      const btnWc2 = document.getElementById('btn-cosign-wc2');
+      if (!pairToken || !lobbyId || !statusEl) return;
+
+      statusEl.textContent = 'Claiming single-use QR pairing token for lobby ' + lobbyId + '…';
+      try {
+        const claimRes = await fetch('/api/v1/agent-lobby/' + encodeURIComponent(lobbyId) + '/companion/claim', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: pairToken, deviceLabel: navigator.userAgent.slice(0, 60) }),
+        });
+        const claimData = await claimRes.json();
+        if (!claimRes.ok || !claimData.ok) {
+          statusEl.textContent = 'Pairing rejected: ' + (claimData.error || claimRes.status);
+          return;
+        }
+        const sessionToken = claimData.session.sessionToken;
+        statusEl.textContent = 'Paired as ' + claimData.session.memberRole + ' (' + claimData.session.memberDid + ').';
+
+        const appRes = await fetch('/api/v1/agent-lobby/' + encodeURIComponent(lobbyId) + '/companion/approvals', {
+          headers: { 'X-Companion-Session': sessionToken },
+        });
+        const appData = await appRes.json();
+        if (previewEl) {
+          const count = Array.isArray(appData.approvals) ? appData.approvals.length : 0;
+          previewEl.textContent = count > 0
+            ? 'Pending approvals (' + count + '): ' + appData.approvals.map((a) => a.title || a.id).join(', ')
+            : 'No pending approvals in lobby ' + lobbyId + '.';
+        }
+        if (claimData.session.canSign && btnPasskey && btnWc2) {
+          btnPasskey.disabled = false;
+          btnWc2.disabled = false;
+          btnPasskey.dataset.cosignEndpoint = '/api/v1/agent-lobby/' + encodeURIComponent(lobbyId) + '/companion/cosign';
+        }
+      } catch (err) {
+        statusEl.textContent = 'Companion pairing offline: ' + String(err);
       }
     })();
   </script>

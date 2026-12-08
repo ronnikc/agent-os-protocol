@@ -439,4 +439,8 @@ export class VerifierGatedEscrowEngine {
     escrow.updatedAt = nowIso;
     return { ok: true, escrow: structuredClone(escrow) };
   }
+
+  listEscrows(): EscrowSettlementRecord[] {
+    return [...this.escrows.values()].map((e) => structuredClone(e));
+  }
 }

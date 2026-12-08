@@ -32,3 +32,4 @@ export * from './siem-sink.js';
 export * from './routes/observability-routes.js';
 export * from './routes/provider-models-route.js';
 export * from './routes/eudi-oid4vp-routes.js';
+export * from './routes/companion-routes.js';
