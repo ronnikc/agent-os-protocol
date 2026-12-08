@@ -2,23 +2,25 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Concordium Escrow Smart-Contract Parameter Schema & Deterministic 32-Byte Commitment
+ * Concordium Protocol-Level Escrow Commitment & Memo Schema (PLL-Ready — Zero Custom Smart Contracts)
  * (`@agent-os/concordium-commerce` — Phase 17 / AO-17D).
  *
- * Pairs `VerifierGatedEscrowEngine` with a canonical Concordium CIS-2 / PLT + native CCD
- * smart-contract parameter specification for:
- *  - `agent_os_escrow.lock`
- *  - `agent_os_escrow.release_with_verdict`
- *  - `agent_os_escrow.open_dispute`
- *  - `agent_os_escrow.settle_arbitration`
+ * Architectural stance:
+ *  Agent OS Protocol intentionally avoids writing or deploying custom Rust/WASM smart contracts
+ *  and is waiting for Concordium's Protocol-Level Locking (PLL) upgrade for native on-chain locks.
+ *  Today, this module standardizes the deterministic 32-byte commitment hash, 34-byte `a0e5`
+ *  Concordium transfer memo, and canonical JSON/hex parameter payloads paired with
+ *  `VerifierGatedEscrowEngine` (`CCD`, `PLT`, `CIS2`) so commitments bind cleanly onto native
+ *  transfers today and drop directly into Concordium PLL once released.
  *
- * Non-custodial & offline-verifiable: builds canonical deterministic parameter payloads and
- * 32-byte commitment hashes without ever touching private keys.
+ * Non-custodial & offline-verifiable: builds canonical deterministic payloads and 32-byte
+ * commitment hashes locally without touching private keys or submitting on-chain transactions.
  */
 
 import { createHash } from 'node:crypto';
 import { canonicalDecisionJson } from '@agent-os/protocol-core';
 
+export const PROTOCOL_LEVEL_ESCROW_MODE = 'pll-ready-no-custom-contract';
 export const CONCORDIUM_ESCROW_SCHEMA_VERSION = 'agent-os-ccd-escrow-v1';
 export const CONCORDIUM_ESCROW_CONTRACT_NAME = 'agent_os_escrow';
 

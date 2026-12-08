@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
   CONCORDIUM_ESCROW_SCHEMA_VERSION,
+  PROTOCOL_LEVEL_ESCROW_MODE,
   computeEscrowOnChainCommitment,
   encodeEscrowArbitrationParams,
   encodeEscrowLockParams,
@@ -34,6 +35,7 @@ async function run(): Promise<void> {
   let passed = 0;
 
   // ── Check 1: Canonical CCD & PLT escrow lock encoders + 32-byte commitment determinism & tamper sensitivity ──
+  assert.equal(PROTOCOL_LEVEL_ESCROW_MODE, 'pll-ready-no-custom-contract');
   assert.equal(isValidConcordiumAddress(BUYER_ADDR), true);
   assert.equal(isValidConcordiumAddress('not-a-ccd-address'), false);
 

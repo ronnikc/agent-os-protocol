@@ -2,11 +2,13 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Opt-in Live Concordium Testnet & Fizzl Facilitator Escrow Rehearsal (`npm run verify-testnet-escrow-live`).
+ * Opt-in Read-Only Fizzl Testnet Facilitator Probe & Offline Escrow Commitment Dry-Run
+ * (`npm run verify-testnet-escrow-live`).
  *
- * NOT part of offline `verify-all` (makes live HTTPS requests to `ccd-facilitator.fizzl.eu`).
- * Probes Fizzl Testnet `/supported` + `/transactions.json` and builds a sample Concordium Testnet
- * CCD & PLT escrow lock commitment matching `VerifierGatedEscrowEngine`.
+ * NOT part of offline `verify-all` (sends a read-only `GET /supported` to `ccd-facilitator.fizzl.eu`).
+ * Does NOT submit on-chain transactions or invoke `/settle` — parses live Testnet facilitator
+ * metadata and encodes a deterministic 32-byte PLL-ready commitment & `a0e5` transfer memo locally
+ * using synthetic sample Concordium addresses.
  */
 
 import assert from 'node:assert/strict';
@@ -53,10 +55,12 @@ async function run(): Promise<void> {
     JSON.stringify(
       {
         ok: true,
+        mode: 'read-only-probe-and-offline-commitment-dry-run',
+        onChainTxSubmitted: false,
         facilitator: sel.baseUrl,
         feePayer: testnetKind.feePayer,
         operator: probe.operator,
-        escrowEntrypoint: lockPayload.entrypoint,
+        escrowSchemaAction: lockPayload.entrypoint,
         commitmentHex: lockPayload.commitmentHex,
         memoHex: lockPayload.memoHex,
       },

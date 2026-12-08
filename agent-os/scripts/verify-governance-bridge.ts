@@ -162,13 +162,39 @@ async function run(): Promise<void> {
       const pyTest = `
 import sys
 sys.path.insert(0, ${JSON.stringify(pyDir)})
-from agent_os_bridge import AgentOsGovernanceClient
-c = AgentOsGovernanceClient('http://127.0.0.1:4720', 'local', 'py-langgraph')
-wrapped = c.wrap_governed_callable('deploy', 'merge_readiness', lambda a: {'ok': True, 'env': a['env']})
+from agent_os_bridge import AgentOsGovernanceClient, LocalGovernanceBridge
+
+# Zero-server in-process mode (no Agent OS server required)
+local = LocalGovernanceBridge(agent_id='py-langgraph-local', max_spend_usd=20.0)
+wrapped = local.wrap_governed_callable('deploy', 'merge_readiness', lambda a: {'ok': True, 'env': a['env']})
 r1 = wrapped({'env': 'prod'})
 assert r1['ok'] is False and r1['code'] == 'APPROVAL_REQUIRED'
 r2 = wrapped({'env': 'prod'}, {'payload': {'terms_digest': r1['terms_digest'], 'decision': 'approved'}})
 assert r2['ok'] is True and r2['result']['env'] == 'prod'
+
+# Local spend-cap guard
+assert local.enforce_spend_cap(12.5, 'api://vendor')['ok'] is True
+over = local.enforce_spend_cap(10.0, 'api://vendor')
+assert over['ok'] is False and over['code'] == 'SPEND_CAP_EXCEEDED'
+
+# Tamper-evident offline audit bundle
+bundle = local.export_offline_audit_bundle()
+assert LocalGovernanceBridge.verify_offline_audit_bundle(bundle) is True
+assert len(bundle['receipts']) == 1 and len(bundle['refusals']) == 2
+tampered = dict(bundle, spentUsd=0.0)
+assert LocalGovernanceBridge.verify_offline_audit_bundle(tampered) is False
+
+# Calling remote HTTP method without base_url fails clearly
+raised = False
+try:
+    local.list_x402_facilitators()
+except ValueError:
+    raised = True
+assert raised is True
+
+# Backwards-compatible HTTP client construction
+remote = AgentOsGovernanceClient('http://127.0.0.1:4720', 'local', 'py-langgraph')
+assert remote.base_url == 'http://127.0.0.1:4720'
 print('PY_OK')
 `;
       const out = execFileSync(pythonBin, ['-c', pyTest], { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] });

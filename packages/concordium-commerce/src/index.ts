@@ -105,6 +105,7 @@ export {
 export {
   CONCORDIUM_ESCROW_CONTRACT_NAME,
   CONCORDIUM_ESCROW_SCHEMA_VERSION,
+  PROTOCOL_LEVEL_ESCROW_MODE,
   computeEscrowOnChainCommitment,
   encodeEscrowArbitrationParams,
   encodeEscrowLockParams,
