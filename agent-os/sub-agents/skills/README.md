@@ -10,7 +10,7 @@ Scan this index to find the right skill for a task. Each skill has a summary lin
 
 ## Skill Format (v1.1.0)
 
-All 88 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
+All 91 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
 
 | Section | Purpose |
 |---------|---------|
@@ -201,7 +201,7 @@ See [`skill-maintenance/SKILL.md`](skill-maintenance/SKILL.md) → Skill Authori
 
 ---
 
-*Last updated: 2026-12-08 — added Phase 17 skill `universal-governance-bridge-browser-sandbox-and-live-cockpit` (88 bundled skills total), Phase 16 skill `production-scale-sandbox-marketplace-and-mobile-signing` (87 bundled skills total), Phase 15 skill `federated-a2a-escrow-and-compliance-packs` (86 bundled skills total), Phase 14 skill `multi-user-swarm-eudi-and-background-agents` (85 bundled skills total), Phase 13 skill `live-wallet-and-verifier-gated-execution` (84 bundled skills), and Phase 12 skill `embedded-concordium-wallet-and-passkeys` (83 bundled skills).*
+*Last updated: 2026-12-09 — added 3 Age of Jarls v1.1.0 skills (`age-of-jarls-gameplay`, `age-of-jarls-realm-deployment`, `age-of-jarls-qa-audit` — 91 bundled skills total), Phase 17 skill `universal-governance-bridge-browser-sandbox-and-live-cockpit` (88 bundled skills total), Phase 16 skill `production-scale-sandbox-marketplace-and-mobile-signing` (87 bundled skills total), Phase 15 skill `federated-a2a-escrow-and-compliance-packs` (86 bundled skills total), Phase 14 skill `multi-user-swarm-eudi-and-background-agents` (85 bundled skills total), Phase 13 skill `live-wallet-and-verifier-gated-execution` (84 bundled skills), and Phase 12 skill `embedded-concordium-wallet-and-passkeys` (83 bundled skills).*
 
 *2026-12-05 — added 7 app/integration skills (`aesirx-cmp-setup`, `consent-negotiation-compliance`, `x402-concordium-commerce`, `derived-identity-and-delegation`, `hosted-app-integrations`, `hosted-sandbox-workspaces`, `knowledge-base-ingestion`), revised 3 skills (`identity-verification`, `mcp-server-config`, `database-migration-audit`), indexed 10 previously unlisted skills (79 bundled skills total), and fixed the `pattern-compliance` link.*
 
