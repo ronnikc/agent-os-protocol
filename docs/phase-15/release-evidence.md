@@ -17,7 +17,7 @@
 | **15.2.0 (`AO-15C`)** | Verifier-Gated x402 Escrow & M-of-N Dispute Settlement | [#430](https://github.com/ronnikc/agent-os-protocol/pull/430) | `7756648` | `verify-escrow-settlement` (3/3), `verify-receipt-commerce` (5/5), `verify-verifier-gate` (4/4) |
 | **15.3.0 (`AO-15D`)** | Enterprise Compliance Packs (EU AI Act / ISO 27001 / SOC 2), Policy-as-Code & Redacted SIEM | [#431](https://github.com/ronnikc/agent-os-protocol/pull/431) | `c49f87d` | `verify-compliance-packs` (4/4), `verify-audit-bundle` (5/5), `verify-security-firewall` (4/4) |
 | **15.4.0 (`AO-15E`)** | Rootless Cross-Platform OS Process Sandbox Tier (Seatbelt, `bubblewrap`, Win32 Job Object + Rust unit tests) | [#432](https://github.com/ronnikc/agent-os-protocol/pull/432) | `13eb9da` | `verify-os-sandbox` (4/4), `verify-local-sandbox-security` (6/6), `verify-onboarding-setup` (6/6), dual-OS `rust-check` |
-| **15.5.0 (`AO-15F`)** | Integrated `verify-phase15-e2e`, 86th bundled skill, 7 specialist agent upgrades, docs & website catalog sync | PR #433 | pending merge | `verify-phase15-e2e` (5/5), `verify-launch` (58/58), `verify-ui` (24/24), `verify-sdk-packages` (3/3) |
+| **15.5.0 (`AO-15F`)** | Integrated `verify-phase15-e2e`, 86th bundled skill, 7 specialist agent upgrades, docs & website catalog sync | [#433](https://github.com/ronnikc/agent-os-protocol/pull/433) | `a86ba8f` | `verify-phase15-e2e` (5/5), `verify-launch` (58/58), `verify-ui` (24/24), `verify-sdk-packages` (3/3) |
 
 ---
 
