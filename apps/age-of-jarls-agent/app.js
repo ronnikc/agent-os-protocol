@@ -40,14 +40,25 @@ async function sha256Hex(message) {
     .join('');
 }
 
+function randomHex(byteLength = 4) {
+  const bytes = crypto.getRandomValues(new Uint8Array(byteLength));
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function shellSafeValue(raw) {
+  return String(raw ?? '').replace(/["`$\\\r\n]/g, '').trim();
+}
+
 function updateCliPreview() {
-  const did = $('agent-did-input').value.trim() || state.agentDid;
-  const name = $('agent-name').value.trim() || 'Ragnar AI Jarl';
-  const doctrine = $('agent-doctrine').value;
-  const provider = $('provider-id').value;
-  const wsUrl = $('realm-ws').value.trim() || 'ws://localhost:8080';
-  const room = ($('realm-room').value.trim() || 'MIDGARD').toUpperCase();
-  const envVar = $('provider-env').value.trim();
+  const did = shellSafeValue($('agent-did-input').value.trim() || state.agentDid);
+  const name = shellSafeValue($('agent-name').value.trim() || 'Ragnar AI Jarl');
+  const doctrine = shellSafeValue($('agent-doctrine').value);
+  const provider = shellSafeValue($('provider-id').value);
+  const wsUrl = shellSafeValue($('realm-ws').value.trim() || 'ws://localhost:8080');
+  const room = shellSafeValue(($('realm-room').value.trim() || 'MIDGARD').toUpperCase());
+  const envVar = $('provider-env').value.trim().replace(/[^A-Za-z0-9_]/g, '');
 
   const envPrefix = envVar ? `${envVar}=<YOUR_LOCAL_KEY> ` : '';
   $('cli-command').textContent =
@@ -142,7 +153,7 @@ $('btn-onboard').addEventListener('click', async () => {
 $('btn-mint-agent').addEventListener('click', async () => {
   const name = $('agent-name').value.trim() || 'Ragnar AI Jarl';
   const doctrine = $('agent-doctrine').value;
-  const did = `did:ccd:${state.network}:jarl-${Math.random().toString(36).slice(2, 8)}`;
+  const did = `did:ccd:${state.network}:jarl-${randomHex(4)}`;
 
   const card = {
     allowedScopes: ['play:vikinghold', 'scout', 'raid', 'trade', 'diplomacy'],
