@@ -9,7 +9,13 @@ Agent OS Protocol `v2.5.0` lets **any external AI agent framework** (LangGraph, 
 
 ## 1. Universal External Agent Governance Bridge (5th Standalone SDK + Python Client)
 
-### TypeScript / JavaScript (`@agent-os/governance-bridge`)
+### Operating Modes & Registry Status
+
+- **Zero-server in-process:** Both the TypeScript SDK (`@agent-os/governance-bridge`) and Python's `LocalGovernanceBridge` run **100% locally in-process with no Agent OS server required** (canonical `terms_digest` hashing, fail-closed `DecisionReceipt` tool gating, spend-cap enforcement, and tamper-evident offline audit bundles).
+- **Optional hosted/local server:** Connect to `https://lobby.agent-os-protocol.com` or your local Desktop Panel (`http://127.0.0.1:4720`) only when you need live multi-human / Mobile Companion PWA approvals or server-side Policy-as-Code / Compliance Pack endpoints.
+- **Installation today:** Pre-built `.tgz` tarballs for all 5 JS/TS SDKs are attached to every [GitHub Release](https://github.com/ronnikc/agent-os-protocol/releases) and the Python package installs via `pip install "git+https://github.com/ronnikc/agent-os-protocol.git#subdirectory=sdks/python/agent_os_bridge"`. Publishing to npmjs (`@agent-os-protocol/*`) and PyPI (`agent-os-bridge`) is in progress.
+
+### TypeScript / JavaScript (`@agent-os/governance-bridge`, zero-server in-process)
 
 ```ts
 import { AgentOsGovernanceBridge, wrapGovernedTool } from '@agent-os/governance-bridge';
@@ -38,23 +44,18 @@ const { auditBundle, compliancePack } = bridge.exportAuditAndCompliance('eu-ai-a
 
 ### Zero-Dependency Python 3.10+ Client (`sdks/python/agent_os_bridge/`)
 
-Pure Python standard library (`dependencies = []`, `urllib.request`, `json`, `hashlib`):
+Pure Python standard library (`dependencies = []`, `urllib.request`, `json`, `hashlib`) supporting both **zero-server in-process** (`LocalGovernanceBridge`) and **remote/hosted Lobby** (`AgentOsGovernanceClient(base_url=...)`):
 
 ```python
-from agent_os_bridge import AgentOsGovernanceClient
+from agent_os_bridge import LocalGovernanceBridge
 
-client = AgentOsGovernanceClient(
-    base_url="http://127.0.0.1:4730",
-    lobby_id="lob-prod-01",
-    agent_id="crewai-researcher",
-    mandate_ref="mnd_research_01",
+# Zero-server local governance (no Agent OS server required):
+bridge = LocalGovernanceBridge(agent_id="crewai-researcher", max_spend_usd=25.0)
+safe_publish = bridge.wrap_governed_callable(
+    "publish_report", "deliverable_signoff", lambda args: {"published": args["id"]}
 )
-
-req = client.request_approval(
-    title="Publish quarterly report",
-    category="deliverable_signoff",
-    terms={"artifact_sha256": "..."},
-)
+blocked = safe_publish({"id": "q4"})        # fails closed: APPROVAL_REQUIRED
+audit = bridge.export_offline_audit_bundle() # SHA-256 verified JSON
 ```
 
 ---
@@ -70,16 +71,18 @@ req = client.request_approval(
 
 ---
 
-## 3. Concordium Escrow Smart-Contract Spec & Live Fizzl Rehearsal
+## 3. Protocol-Level Concordium Escrow Commitment & Memo Schema (PLL-Ready) & Read-Only Fizzl Probes
 
-- **`encodeEscrowLockParams()`, `encodeEscrowReleaseParams()`, `encodeEscrowOpenDisputeParams()`, `encodeEscrowArbitrationParams()`** produce deterministic 32-byte commitments (`computeEscrowOnChainCommitment()`, 34-byte `a0e5` Concordium transfer memo hex) for both native `CCD` and `PLT` / `CIS2` tokens.
+> **No custom smart contracts:** Agent OS Protocol intentionally avoids deploying custom Rust/WASM smart contracts and is waiting for Concordium's **Protocol-Level Locking (PLL)** upgrade for native on-chain locks. Today, `escrow-contract-spec.ts` standardizes the deterministic 32-byte commitment hash and 34-byte `a0e5` Concordium transfer memo used by `VerifierGatedEscrowEngine` and designed to bind onto PLL once released.
+
+- **`encodeEscrowLockParams()`, `encodeEscrowReleaseParams()`, `encodeEscrowOpenDisputeParams()`, `encodeEscrowArbitrationParams()`** produce deterministic 32-byte commitments (`computeEscrowOnChainCommitment()`, 34-byte `a0e5` Concordium transfer memo hex) for both native `CCD` and `PLT` / `CIS2` tokens offline.
 - **`evaluateFacilitatorCapFallback()`** detects both HTTP `429` and x402 HTTP `200` structured `errorReason` refusals (`seller_fee_credit_needed` -> `seller-prepaid-fees` with `feesUrl`; `facilitator_daily_limit` / `buyer_daily_limit` / `*_limit` -> `self-hosted`).
 - **`reconcileFacilitatorTransactions()`** matches both `transactions[]` (`txHash`/`payTo`/`timestamp`) and `items[]` (`tx`/`to`/`time`) feeds.
-- **Live opt-in rehearsal (never run in offline CI):**
+- **Strictly read-only reachability probes (never run in offline CI; never call `/settle`; 0 CCD spent):**
   ```bash
   node scripts/probe-public-services.mjs fizzl-testnet
   node scripts/probe-public-services.mjs fizzl-mainnet
-  npm run verify-testnet-escrow-live
+  npm run verify-testnet-escrow-live  # read-only Testnet /supported probe + offline commitment dry-run
   ```
 
 ---
