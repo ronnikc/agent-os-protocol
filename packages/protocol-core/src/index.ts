@@ -26,3 +26,4 @@ export * from './approvals-inbox.js';
 export * from './decision-receipts.js';
 export * from './audit-bundle.js';
 export * from './machine-setup.js';
+export * from './signing-providers.js';

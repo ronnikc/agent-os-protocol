@@ -75,6 +75,11 @@
         <div class="wallet-label">Concordium Wallet</div>
         <div id="wallet-status-text" class="wallet-status">Disconnected</div>
       </div>
+      <select id="remote-signer-provider" class="btn btn-secondary btn-sm" aria-label="Remote Lobby Signing Provider" title="Choose how you sign approvals in this Remote Lobby">
+        <option value="chrome-wallet" selected>Chrome Wallet (Default)</option>
+        <option value="passkey">Device Passkey (ES256)</option>
+        <option value="walletconnect">WalletConnect Mobile QR</option>
+      </select>
       <button class="btn btn-secondary btn-sm" id="btn-connect-wallet" style="white-space:nowrap;">Connect Wallet</button>
     </div>
     <span class="status-pill connected" id="lobby-status-pill">

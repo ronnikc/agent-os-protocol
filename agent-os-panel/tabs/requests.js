@@ -294,6 +294,41 @@ function init() {
       const notesEl = document.getElementById(`request-notes-${id}`);
       const notes = notesEl?.value || '';
       walletBtn.disabled = true;
+
+      // Sprint 13.1.0: Route through configurable in-app signer modal when available
+      // (uses Embedded Concordium Wallet in-app if configured, or hands off cleanly to Chrome Wallet)
+      if (typeof window.agentOsSignDecision === 'function') {
+        const signResult = await window.agentOsSignDecision({
+          requestId: id,
+          lobbyId: state.lobbyId || 'local',
+          agentId: walletBtn.dataset.agentId || 'operator',
+          decision,
+          termsDigest,
+          mandateRef,
+          summary: `${decision === 'rejected' ? 'Reject' : 'Approve'} request ${id}`,
+        });
+        if (!signResult || signResult.cancelled) {
+          walletBtn.disabled = false;
+          renderRequests();
+          return;
+        }
+        if (signResult.ok && !signResult.handoffRequired && signResult.receipt) {
+          const decided = await postJson(`${requestsPath()}/${encodeURIComponent(id)}/decide`, {
+            decision,
+            decision_notes: notes,
+            ...(termsDigest ? { expected_terms_digest: termsDigest } : {}),
+            receipt: signResult.receipt,
+          });
+          if (!decided?.ok) {
+            error = decided?.error || 'Could not commit in-app signed approval.';
+          } else {
+            statusBanner = `✓ Signed in-app via ${escapeHtml(signResult.provider)} (zero browser tabs).`;
+          }
+          await refresh();
+          return;
+        }
+      }
+
       const handoff = await postJson('/api/wallet-handoff/start', {
         action: 'decision_sign',
         payload: {
