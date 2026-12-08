@@ -30,6 +30,16 @@ export {
 } from './sd-jwt-verifier.js';
 
 export {
+  ALLOWED_EUDI_PREDICATES,
+  EudiOid4vpVerifier,
+  type EudiOid4vpCallbackResult,
+  type EudiOid4vpPresentationRequest,
+  type EudiOid4vpRequestResult,
+  type EudiOid4vpVerifierOptions,
+  type EudiPredicateAttestation,
+} from './oid4vp-verifier.js';
+
+export {
   PresentationSessionManager,
   createConcordiumIdpAdapter,
   createEudiAgeAdapter,

@@ -207,6 +207,14 @@ async function renderWizardModal() {
           <input class="form-input" id="iw-callback-uri" value="${escapeHtml(pendingCallbackCodeUri)}" placeholder="https://agentosprotocol.com/wallet-callback#code_uri=..." />
         </label>
         <button type="button" class="btn btn-secondary btn-sm" id="iw-btn-complete-id">Complete Human Identity Verification</button>
+        <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+          <div style="font-size:12px;font-weight:600;margin-bottom:4px;">EUDI Wallet (OpenID4VP · dc+sd-jwt · Zero Raw PID)</div>
+          <p style="font-size:11px;color:var(--text-muted);margin:0 0 8px 0;">Verify minimal predicates (age_over_18, issuing_country) via an EU Digital Identity Wallet and bridge directly into a Derived Passkey + scoped AgentDelegationGrant.</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" id="iw-btn-eudi-qr">Generate EUDI Wallet QR / Deep-Link</button>
+          </div>
+          <div id="iw-eudi-qr-output" style="margin-top:8px;font-size:11px;word-break:break-all;color:var(--color-cyan);"></div>
+        </div>
       </div>
     `;
   } else if (activeStep === 3) {
@@ -282,6 +290,23 @@ async function renderWizardModal() {
   document.getElementById('iw-btn-hide-seed')?.addEventListener('click', () => {
     oneTimeSeedDisplay = '';
     void renderWizardModal();
+  });
+
+  document.getElementById('iw-btn-eudi-qr')?.addEventListener('click', async () => {
+    const out = document.getElementById('iw-eudi-qr-output');
+    if (out) out.textContent = 'Generating OpenID4VP presentation request...';
+    const res = await postJson('/api/eudi/oid4vp/request', {
+      requestedPredicates: ['age_over_18', 'issuing_country'],
+      purpose: 'eudi-human-verification',
+    });
+    if (!res?.ok) {
+      if (out) out.textContent = `EUDI request failed: ${res?.error || 'verifier endpoint unavailable'}`;
+      return;
+    }
+    if (out) {
+      out.innerHTML = `<strong>Session:</strong> ${escapeHtml(res.sessionId)}<br/><strong>Deep-Link / QR URI:</strong> <code>${escapeHtml(res.openid4vpUri || '')}</code>`;
+    }
+    setStatus('✓ EUDI OpenID4VP presentation request ready (minimal disclosure, zero raw PID).');
   });
 
   document.getElementById('iw-signer-preference')?.addEventListener('change', async (ev) => {
