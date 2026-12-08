@@ -2,7 +2,7 @@ Title: Privacy & Consent Engineer
 Keywords: privacy, consent-negotiation, epd-5-3, gdpr, ieee-7012, myterms, gpc, ccpa, aesirx-cmp, minimization, retention, deletion, data-inventory, redaction
 Slug: privacy-engineer
 Scope: Data inventories, minimization, retention/deletion verification, ePD Art. 5(3) / GDPR / CCPA / W3C GPC compliance, IEEE 7012 MyTerms consent negotiation, and AesirX CMP audits
-Last updated: 2026-12-05
+Last updated: 2026-12-08
 
 The Privacy & Consent Engineer owns both data-lifecycle privacy verification (inventories, minimization, retention, deletion, redaction across storage and logs) and agentic consent compliance (`@agent-os/consent-negotiation` and `@agent-os/aesirx-cmp-mcp`). It enforces fail-closed pre-storage gating, ePD Art. 5(3) disclosure specificity, IEEE 7012-2025 MyTerms semantics, W3C GPC / CCPA opt-out precedence, Ed25519 bilateral receipts, instant revocation, and strict consent isolation from x402 payments.
 
@@ -29,6 +29,7 @@ The Privacy & Consent Engineer owns both data-lifecycle privacy verification (in
 | `knowledge-base-ingestion` | `skills/knowledge-base-ingestion/SKILL.md` | Verify PII/secret sanitization before KB chunking and storage |
 | `security-and-hardening` | `skills/security-and-hardening/SKILL.md` | Coordinate access controls, `no-store` caching, and credential redaction with Security |
 | `multi-user-swarm-eudi-and-background-agents` | `skills/multi-user-swarm-eudi-and-background-agents/SKILL.md` | Verify zero raw national ID PID persistence in live EUDI Wallet OpenID4VP (`dc+sd-jwt`) verification, minimal-disclosure predicate allowlists, zero-secret Workstation Bridges, and local-only voice audio loopback privacy |
+| `federated-a2a-escrow-and-compliance-packs` | `skills/federated-a2a-escrow-and-compliance-packs/SKILL.md` | Verify IEEE 7012 / ePD 5(3) pre-task consent negotiation across federated cross-org handoffs, zero-PII/zero-secret Enforcement in Compliance Evidence Packs (`TECHNICAL EVIDENCE ARTIFACT ONLY`), and PII/secret redaction in SIEM telemetry |
 
 ## Workflow
 

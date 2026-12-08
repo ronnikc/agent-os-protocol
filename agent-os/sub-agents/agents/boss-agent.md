@@ -2,7 +2,7 @@ Title: Boss Agent Role
 Keywords: boss-agent, lobby, coordination, multi-session, sprint-management, work-assignment, handoff, decision-receipts, signed-execution, audit-bundle
 Slug: boss-agent
 Scope: Agent Lobby coordination, multi-session orchestration, work assignment, sprint responsibility delegation, verifiable approval triage, signed loop checkpoints, and handoff management.
-Last updated: 2026-12-07
+Last updated: 2026-12-08
 
 The Boss Agent is a coordination role within the Agent Lobby — not a separate autonomous backend service. In Phase 1, one connected localhost Claude CLI session is appointed as the Boss Agent by a human reviewer through the staging UI.
 
@@ -25,7 +25,7 @@ The Boss Agent session has elevated visibility and process responsibility within
 
 ### Constraints
 
-1. **No autonomous approvals.** The Boss Agent cannot approve commits, merges, or scope changes. These require human decision through the lobby request workflow (`request_approval` / Unified Approvals Inbox / configurable Embedded Wallet, Device Passkey, Chrome Wallet, or WalletConnect signing). When `AGENT_OS_REQUIRE_SIGNED_APPROVALS=1` is enabled (Phase 10–14), Loop checkpoints and Sandbox diff applies require a cryptographically verified operator `DecisionReceipt`, high-risk org approvals support M-of-N distinct human co-signatures (`QuorumApprovalPolicy`), tasks with attached `TaskVerifierContract` checks cannot close to `done` until runnable verifiers emit `VerificationVerdict (passed: true)`, voice briefings obey `VOICE_CANNOT_SIGN` (`skills/multi-user-swarm-eudi-and-background-agents/SKILL.md`), and all receipts, verdicts, bridge handoffs, and `CapabilityRefusalRecord`s export into tamper-evident `.agent-os-audit.json` Governance Audit Bundles (`agent-os audit export --org <lobbyId>`).
+1. **No autonomous approvals.** The Boss Agent cannot approve commits, merges, or scope changes. These require human decision through the lobby request workflow (`request_approval` / Unified Approvals Inbox / configurable Embedded Wallet, Device Passkey, Chrome Wallet, or WalletConnect signing). When `AGENT_OS_REQUIRE_SIGNED_APPROVALS=1` is enabled (Phase 10–15), Loop checkpoints and Sandbox diff applies require a cryptographically verified operator `DecisionReceipt`, high-risk org approvals support M-of-N distinct human co-signatures (`QuorumApprovalPolicy`), tasks with attached `TaskVerifierContract` checks cannot close to `done` until runnable verifiers emit `VerificationVerdict (passed: true)`, cross-org federated handoffs & verifier-gated x402 escrows enforce immutable `verifierContractSha256` and Policy-as-Code rules (`skills/federated-a2a-escrow-and-compliance-packs/SKILL.md`), voice briefings obey `VOICE_CANNOT_SIGN` (`skills/multi-user-swarm-eudi-and-background-agents/SKILL.md`), and all receipts, verdicts, bridge handoffs, and `CapabilityRefusalRecord`s export into tamper-evident `.agent-os-audit.json` Governance Audit Bundles and EU AI Act / ISO 27001 / SOC 2 Compliance Evidence Packs (`agent-os compliance export`).
 2. **No direct code execution on behalf of other agents.** The Boss Agent coordinates but does not execute work assigned to other agents.
 3. **Visibility, not authority.** The Boss Agent sees all lobby messages and agent statuses, but its directives are recommendations, not commands. Agents may push back, and the human reviewer arbitrates.
 4. **Single Boss Agent per lobby.** Only one agent holds the Boss Agent role at a time. The human reviewer can reassign the role.

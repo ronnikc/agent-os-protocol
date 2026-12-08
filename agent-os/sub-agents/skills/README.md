@@ -10,7 +10,7 @@ Scan this index to find the right skill for a task. Each skill has a summary lin
 
 ## Skill Format (v1.1.0)
 
-All 85 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
+All 86 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
 
 | Section | Purpose |
 |---------|---------|
@@ -148,6 +148,7 @@ agent-os/sub-agents/skills/<slug>/
 | Embedded Concordium Wallet, Zero-Chrome Identity & Passkey Recovery | [embedded-concordium-wallet-and-passkeys/SKILL.md](embedded-concordium-wallet-and-passkeys/SKILL.md) | Operate non-custodial `@agent-os/local-wallet` (24-word vault + OS Keychain), zero-Chrome Human ID & zero-PII account deployment, WebAuthn PRF Passkey binding & dual recovery, gasless Agent ID minting, and bundled Node.js 22 Desktop runtime | identity, security, frontend, developer-experience-engineer, lobby-architect, boss-agent |
 | Live Concordium Wallet Transport, Configurable Signing & Verifier-Gated Execution | [live-wallet-and-verifier-gated-execution/SKILL.md](live-wallet-and-verifier-gated-execution/SKILL.md) | Operate live Mainnet/Testnet Concordium transport, configurable multi-wallet signing (Embedded/Passkey/Chrome fallback/WalletConnect v2), OS Keychain unlock, `TaskVerifierContract` gates, recomputed mandate refusal ledger, verified auto-updater & `.agent-os-setup.json` Blueprints | identity, security, frontend, developer-experience-engineer, lobby-architect, boss-agent, test |
 | Multi-User Remote Swarm Lobby, Live EUDI OID4VP Verifier, Background Tray Agents & Local Voice Control | [multi-user-swarm-eudi-and-background-agents/SKILL.md](multi-user-swarm-eudi-and-background-agents/SKILL.md) | Operate multi-user Org RBAC & M-of-N `DecisionReceipt` quorums, cross-machine Workstation Bridges (`AGENT_OS_ALLOW_REMOTE_EXECUTION=0`, File Leases, org `.agent-os-audit.json`), live EUDI Wallet OpenID4VP (`dc+sd-jwt`, zero raw PID), SQLite WAL background tray agents & local-first voice (`VOICE_CANNOT_SIGN`) | lobby-architect, identity, security, boss-agent, frontend, developer-experience-engineer, privacy-engineer |
+| Federated Cross-Org A2A Economy, Signed Marketplace, Verifier-Gated Escrow, Enterprise Compliance Packs & Rootless OS Sandbox | [federated-a2a-escrow-and-compliance-packs/SKILL.md](federated-a2a-escrow-and-compliance-packs/SKILL.md) | Connect cross-org Lobbies via signed CIS-8004 Agent Cards + x402/IEEE 7012 negotiation, verify signed `agent-os-package/v1` Marketplace packs offline, lock/settle verifier-gated CCD/PLT escrow & M-of-N disputes, export EU AI Act / ISO 27001 / SOC 2 Compliance Evidence Packs + Policy-as-Code / redacted SIEM, and confine tools in rootless OS sandboxes (`os-native-strict`) | commerce-payments, lobby-architect, security, identity, privacy-engineer, infrastructure, boss-agent |
 
 ### Product & Validation Skills
 
@@ -195,7 +196,7 @@ See [`skill-maintenance/SKILL.md`](skill-maintenance/SKILL.md) → Skill Authori
 
 ---
 
-*Last updated: 2026-12-08 — added Phase 14 skill `multi-user-swarm-eudi-and-background-agents` (85 bundled skills total), Phase 13 skill `live-wallet-and-verifier-gated-execution` (84 bundled skills), and Phase 12 skill `embedded-concordium-wallet-and-passkeys` (83 bundled skills).*
+*Last updated: 2026-12-08 — added Phase 15 skill `federated-a2a-escrow-and-compliance-packs` (86 bundled skills total), Phase 14 skill `multi-user-swarm-eudi-and-background-agents` (85 bundled skills total), Phase 13 skill `live-wallet-and-verifier-gated-execution` (84 bundled skills), and Phase 12 skill `embedded-concordium-wallet-and-passkeys` (83 bundled skills).*
 
 *2026-12-05 — added 7 app/integration skills (`aesirx-cmp-setup`, `consent-negotiation-compliance`, `x402-concordium-commerce`, `derived-identity-and-delegation`, `hosted-app-integrations`, `hosted-sandbox-workspaces`, `knowledge-base-ingestion`), revised 3 skills (`identity-verification`, `mcp-server-config`, `database-migration-audit`), indexed 10 previously unlisted skills (79 bundled skills total), and fixed the `pattern-compliance` link.*
 

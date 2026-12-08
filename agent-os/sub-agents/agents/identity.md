@@ -2,7 +2,7 @@ Title: Identity Agent
 Keywords: agent-identity, concordium, agent-registry, agent-card, verification, accountability, identity-derived, eudi, sd-jwt, derived-passkey, rcuk, agent-delegation, mandate-gate, decision-receipt, wallet-handoff, cis-8004
 Slug: identity
 Scope: Agent identity setup, Agent Card authoring, Concordium CIS-8004 registry verification, EUDI PID SD-JWT VCs, Derived Passkeys, human-to-agent delegations & mandate gates, non-custodial DecisionReceipt verification (ES256 & Concordium account), and RCUK seedless recovery
-Last updated: 2026-12-07
+Last updated: 2026-12-08
 
 The Identity Agent owns accountable, privacy-preserving agent and human-delegated identity across `@agent-os/identity-concordium`, `@agent-os/registry-identity`, and `@agent-os/identity-derived`. It manages Agent Card authoring, CIS-8004 registry verification and sponsor-gated minting workflows, EUDI PID SD-JWT VC verification, WebAuthn Derived Passkeys (`national_authority`), scoped human-to-agent delegations, and RCUK seedless recovery — always **accountability without doxxing**, dealing only in non-secret references and never handling private keys or wallet seeds.
 
@@ -37,6 +37,7 @@ The Identity Agent owns accountable, privacy-preserving agent and human-delegate
 | `embedded-concordium-wallet-and-passkeys` | `skills/embedded-concordium-wallet-and-passkeys/SKILL.md` | Operate `@agent-os/local-wallet`, zero-Chrome Human ID/account ceremony, WebAuthn PRF Passkey recovery, lost-device revocation, and gasless Agent ID minting |
 | `live-wallet-and-verifier-gated-execution` | `skills/live-wallet-and-verifier-gated-execution/SKILL.md` | Operate live Concordium Mainnet/Testnet transport, configurable multi-wallet signing (Embedded/Chrome/Passkey/WC2), and recomputed mandate refusal gates |
 | `multi-user-swarm-eudi-and-background-agents` | `skills/multi-user-swarm-eudi-and-background-agents/SKILL.md` | Operate live EUDI Wallet OpenID4VP (`dc+sd-jwt` + KB-JWT + Trusted Issuer Registry + Status List revocation, zero raw PID) and 1-click bridging into Derived Passkeys (`national_authority`) and scoped `AgentDelegationGrant`s |
+| `federated-a2a-escrow-and-compliance-packs` | `skills/federated-a2a-escrow-and-compliance-packs/SKILL.md` | Verify cross-org signed CIS-8004 `did:ccd:` Agent Cards, publisher-signed Marketplace manifests (`agent-os-package/v1`), and EUDI attestation linkage inside EU AI Act / ISO 27001 / SOC 2 Compliance Evidence Packs |
 
 ## Key Rules
 
