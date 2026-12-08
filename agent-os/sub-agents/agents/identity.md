@@ -36,6 +36,7 @@ The Identity Agent owns accountable, privacy-preserving agent and human-delegate
 | `concordium-wallet-integration` | `skills/concordium-wallet-integration/SKILL.md` | Wallet-side signing and `@concordium/web-sdk` payload safety |
 | `embedded-concordium-wallet-and-passkeys` | `skills/embedded-concordium-wallet-and-passkeys/SKILL.md` | Operate `@agent-os/local-wallet`, zero-Chrome Human ID/account ceremony, WebAuthn PRF Passkey recovery, lost-device revocation, and gasless Agent ID minting |
 | `live-wallet-and-verifier-gated-execution` | `skills/live-wallet-and-verifier-gated-execution/SKILL.md` | Operate live Concordium Mainnet/Testnet transport, configurable multi-wallet signing (Embedded/Chrome/Passkey/WC2), and recomputed mandate refusal gates |
+| `multi-user-swarm-eudi-and-background-agents` | `skills/multi-user-swarm-eudi-and-background-agents/SKILL.md` | Operate live EUDI Wallet OpenID4VP (`dc+sd-jwt` + KB-JWT + Trusted Issuer Registry + Status List revocation, zero raw PID) and 1-click bridging into Derived Passkeys (`national_authority`) and scoped `AgentDelegationGrant`s |
 
 ## Key Rules
 
