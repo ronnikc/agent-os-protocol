@@ -53,6 +53,7 @@
     "agent-os/scripts/verify-phase16-e2e.ts",
     "agent-os/scripts/verify-phase17-ui-wiring.ts",
     "agent-os/scripts/verify-governance-bridge.ts",
+    "agent-os/scripts/verify-browser-sandbox.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",

@@ -20,6 +20,7 @@
     { "path": "packages/local-sandbox" },
     { "path": "packages/memory" },
     { "path": "packages/local-wallet" },
-    { "path": "packages/governance-bridge" }
+    { "path": "packages/governance-bridge" },
+    { "path": "packages/browser-tools" }
   ]
 }
