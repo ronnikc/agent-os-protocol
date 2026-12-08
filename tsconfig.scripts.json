@@ -46,6 +46,7 @@
     "agent-os/scripts/verify-phase15-e2e.ts",
     "agent-os/scripts/verify-live-os-sandbox.ts",
     "agent-os/scripts/verify-marketplace-reputation.ts",
+    "agent-os/scripts/verify-ha-lobby-sso.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",
