@@ -64,7 +64,23 @@ export type GovernanceAuditEntryKind =
   | 'mandate_summary'
   | 'payment_receipt'
   | 'verification_verdict'
-  | 'capability_refused';
+  | 'capability_refused'
+  | 'bridge_handoff';
+
+export interface GovernanceBridgeHandoffTrace {
+  proposalId: string;
+  lobbyId: string;
+  fromIdentityRef: string;
+  targetNodeId: string;
+  targetOwnerRef: string;
+  roomId: string;
+  title: string;
+  status: string;
+  localApprovedBy?: string;
+  localApprovedAt?: string;
+  verifierPassed?: boolean;
+  createdAt: string;
+}
 
 export interface GovernanceAuditChainEntry {
   index: number;
@@ -89,6 +105,8 @@ export interface GovernanceAuditBundle {
   paymentReceipts: GovernancePaymentReceiptSummary[];
   verificationVerdicts?: VerificationVerdict[];
   capabilityRefusals?: CapabilityRefusalRecord[];
+  bridgeHandoffs?: GovernanceBridgeHandoffTrace[];
+  orgId?: string;
   redactionStats: {
     strippedFields: number;
     redactedStrings: number;
@@ -108,6 +126,8 @@ export interface ExportGovernanceAuditBundleInput {
   paymentReceipts?: readonly GovernancePaymentReceiptSummary[];
   verificationVerdicts?: readonly VerificationVerdict[];
   capabilityRefusals?: readonly CapabilityRefusalRecord[];
+  bridgeHandoffs?: readonly GovernanceBridgeHandoffTrace[];
+  orgId?: string;
 }
 
 export interface VerifyGovernanceAuditBundleOptions {
@@ -250,6 +270,9 @@ export function exportGovernanceAuditBundle(
   const sanitizedRefusals = (input.capabilityRefusals ?? []).map(
     (r) => sanitizeValue(r, stats) as CapabilityRefusalRecord,
   );
+  const sanitizedBridgeHandoffs = (input.bridgeHandoffs ?? []).map(
+    (h) => sanitizeValue(h, stats) as GovernanceBridgeHandoffTrace,
+  );
 
   // Preserve DecisionReceipt cryptographic fields intact while stripping any forbidden metadata keys.
   const cleanReceipts: DecisionReceipt[] = (input.decisionReceipts ?? []).map((receipt) => {
@@ -354,18 +377,30 @@ export function exportGovernanceAuditBundle(
     );
   }
 
+  for (const handoff of sanitizedBridgeHandoffs) {
+    pushEntry(
+      'bridge_handoff',
+      handoff.localApprovedAt || handoff.createdAt || exportedAt,
+      handoff.proposalId,
+      `bridge handoff ${handoff.proposalId} (${handoff.status}) -> ${handoff.targetNodeId}`,
+      handoff as unknown as Record<string, unknown>,
+    );
+  }
+
   const unsignedBundle: Omit<GovernanceAuditBundle, 'bundleSha256'> = {
     schemaVersion: GOVERNANCE_AUDIT_BUNDLE_SCHEMA_VERSION,
     exportedAt,
     workspaceName,
     protocolVersion,
     lobbyId,
+    ...(input.orgId ? { orgId: sanitizeString(input.orgId, stats) } : {}),
     chain,
     decisionReceipts: cleanReceipts,
     mandateSummaries: sanitizedMandates,
     paymentReceipts: sanitizedPayments,
     ...(sanitizedVerdicts.length > 0 ? { verificationVerdicts: sanitizedVerdicts } : {}),
     ...(sanitizedRefusals.length > 0 ? { capabilityRefusals: sanitizedRefusals } : {}),
+    ...(sanitizedBridgeHandoffs.length > 0 ? { bridgeHandoffs: sanitizedBridgeHandoffs } : {}),
     redactionStats: stats,
     chainHeadHash: prevHash,
   };
@@ -374,6 +409,42 @@ export function exportGovernanceAuditBundle(
     ...unsignedBundle,
     bundleSha256: computeBundleSha256(unsignedBundle),
   };
+}
+
+export interface ExportOrgGovernanceAuditBundleInput extends ExportGovernanceAuditBundleInput {
+  orgId: string;
+  /** Optional lobby requests whose M-of-N `decision_receipts` and `decision_receipt` are aggregated automatically. */
+  requests?: ReadonlyArray<{
+    decision_receipt?: DecisionReceipt;
+    decision_receipts?: readonly DecisionReceipt[];
+  }>;
+}
+
+/**
+ * Exports an org-wide, tamper-evident `.agent-os-audit.json` archive aggregating M-of-N
+ * `DecisionReceipt` quorums, `VerificationVerdict` records, `CapabilityRefusalRecord` events,
+ * and cross-machine workstation bridge handoff traces with zero secret material.
+ */
+export function exportOrgGovernanceAuditBundle(
+  input: ExportOrgGovernanceAuditBundleInput,
+): GovernanceAuditBundle {
+  const byDigest = new Map<string, DecisionReceipt>();
+  for (const rcpt of input.decisionReceipts ?? []) {
+    byDigest.set(rcpt.payload_digest, rcpt);
+  }
+  for (const req of input.requests ?? []) {
+    if (req.decision_receipt) {
+      byDigest.set(req.decision_receipt.payload_digest, req.decision_receipt);
+    }
+    for (const rcpt of req.decision_receipts ?? []) {
+      byDigest.set(rcpt.payload_digest, rcpt);
+    }
+  }
+  return exportGovernanceAuditBundle({
+    ...input,
+    protocolVersion: input.protocolVersion || '2.2.0',
+    decisionReceipts: [...byDigest.values()],
+  });
 }
 
 /**
