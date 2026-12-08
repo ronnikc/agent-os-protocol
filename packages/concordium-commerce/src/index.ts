@@ -75,3 +75,11 @@ export {
   type ReceiptGatedCommerceAuthorization,
   type VerifiedCommerceReceipt,
 } from './receipt-gated-commerce.js';
+export {
+  VerifierGatedEscrowEngine,
+  computeDisputeTermsDigest,
+  type CreateEscrowDraftInput,
+  type DisputeResolutionDecision,
+  type EscrowSettlementRecord,
+  type EscrowState,
+} from './verifier-escrow.js';

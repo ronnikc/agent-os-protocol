@@ -40,6 +40,7 @@
     "agent-os/scripts/verify-phase14-e2e.ts",
     "agent-os/scripts/verify-federated-a2a.ts",
     "agent-os/scripts/verify-signed-marketplace.ts",
+    "agent-os/scripts/verify-escrow-settlement.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",
     "agent-os/scripts/verify-local-api-providers.ts",
