@@ -8,6 +8,8 @@ dist/
 build/
 out/
 *.tsbuildinfo
+__pycache__/
+*.py[cod]
 apps/desktop/src-tauri/binaries/*
 !apps/desktop/src-tauri/binaries/.gitkeep
 

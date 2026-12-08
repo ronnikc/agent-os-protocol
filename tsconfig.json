@@ -19,6 +19,7 @@
     { "path": "packages/aesirx-cmp-mcp" },
     { "path": "packages/local-sandbox" },
     { "path": "packages/memory" },
-    { "path": "packages/local-wallet" }
+    { "path": "packages/local-wallet" },
+    { "path": "packages/governance-bridge" }
   ]
 }
