@@ -102,3 +102,22 @@ export {
   type ReconcileFacilitatorTransactionsResult,
   type ResolvedFacilitatorSelection,
 } from './facilitator-registry.js';
+export {
+  CONCORDIUM_ESCROW_CONTRACT_NAME,
+  CONCORDIUM_ESCROW_SCHEMA_VERSION,
+  computeEscrowOnChainCommitment,
+  encodeEscrowArbitrationParams,
+  encodeEscrowLockParams,
+  encodeEscrowOpenDisputeParams,
+  encodeEscrowReleaseParams,
+  isValidConcordiumAddress,
+  type ConcordiumEscrowAssetKind,
+  type ConcordiumEscrowCallPayload,
+  type ConcordiumEscrowCommitment,
+  type ConcordiumEscrowCommitmentInput,
+  type ConcordiumEscrowEntrypoint,
+  type ConcordiumEscrowNetwork,
+  type EncodeEscrowArbitrationInput,
+  type EncodeEscrowOpenDisputeInput,
+  type EncodeEscrowReleaseInput,
+} from './escrow-contract-spec.js';

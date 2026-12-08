@@ -372,20 +372,36 @@ export async function reconcileFacilitatorTransactions(
       };
     }
     const raw = (await res.json()) as unknown;
+    const rawObj = raw && typeof raw === 'object' ? (raw as { transactions?: unknown[]; items?: unknown[] }) : undefined;
     const list: Array<Record<string, unknown>> = Array.isArray(raw)
       ? raw
-      : raw && typeof raw === 'object' && Array.isArray((raw as { transactions?: unknown[] }).transactions)
-        ? ((raw as { transactions: Array<Record<string, unknown>> }).transactions)
-        : [];
+      : rawObj && Array.isArray(rawObj.transactions)
+        ? (rawObj.transactions as Array<Record<string, unknown>>)
+        : rawObj && Array.isArray(rawObj.items)
+          ? (rawObj.items as Array<Record<string, unknown>>)
+          : [];
 
     const wantHash = match.txHash?.trim().toLowerCase();
     const wantMemo = match.memoDigest?.trim().toLowerCase();
     const wantPayTo = match.payTo?.trim();
 
     for (const item of list) {
-      const txHash = String(item.txHash ?? item.hash ?? item.transactionHash ?? '').trim();
+      const txHash = String(item.txHash ?? item.tx ?? item.hash ?? item.transactionHash ?? '').trim();
       const memo = typeof item.memo === 'string' ? item.memo : undefined;
-      const payTo = typeof item.payTo === 'string' ? item.payTo : typeof item.recipient === 'string' ? item.recipient : undefined;
+      const payTo =
+        typeof item.payTo === 'string'
+          ? item.payTo
+          : typeof item.to === 'string'
+            ? item.to
+            : typeof item.recipient === 'string'
+              ? item.recipient
+              : undefined;
+      const timestamp =
+        typeof item.timestamp === 'string'
+          ? item.timestamp
+          : typeof item.time === 'string'
+            ? item.time
+            : undefined;
 
       const hashMatches = wantHash ? txHash.toLowerCase() === wantHash : true;
       const memoMatches = wantMemo ? Boolean(memo && memo.toLowerCase().includes(wantMemo)) : true;
@@ -411,7 +427,7 @@ export async function reconcileFacilitatorTransactions(
             ...(typeof item.network === 'string' ? { network: item.network } : {}),
             explorerUrl:
               typeof item.url === 'string' ? item.url : txHash ? `${baseExplorer}/${txHash}` : baseExplorer,
-            ...(typeof item.timestamp === 'string' ? { timestamp: item.timestamp } : {}),
+            ...(timestamp ? { timestamp } : {}),
           },
         };
       }
@@ -442,12 +458,23 @@ export interface FacilitatorCapFallbackAdvice {
 export function evaluateFacilitatorCapFallback(params: {
   httpStatus: number;
   errorText: string;
+  /** Structured x402 /settle refusal code (may be returned on HTTP 200 per x402 spec). */
+  errorReason?: string;
   presetId: FacilitatorPresetId;
   operator?: FacilitatorOperatorMetadata;
 }): FacilitatorCapFallbackAdvice {
-  const lower = params.errorText.toLowerCase();
+  const lower = (params.errorText ?? '').toLowerCase();
+  const reasonLower = (params.errorReason ?? '').trim().toLowerCase();
+
+  const isSellerFeeCreditNeeded =
+    reasonLower === 'seller_fee_credit_needed' || lower.includes('seller_fee_credit_needed');
+  const isStructuredLimit =
+    reasonLower.endsWith('_limit') || /\b[a-z0-9_]+_limit\b/.test(lower);
+
   const isCap =
     params.httpStatus === 429 ||
+    isSellerFeeCreditNeeded ||
+    isStructuredLimit ||
     lower.includes('cap') ||
     lower.includes('quota') ||
     lower.includes('daily limit') ||
@@ -463,12 +490,17 @@ export function evaluateFacilitatorCapFallback(params: {
   }
 
   const feesUrl = params.operator?.sponsorshipCaps?.feesUrl;
-  if (feesUrl && (lower.includes('seller') || lower.includes('prepay') || lower.includes('deposit'))) {
+  if (
+    isSellerFeeCreditNeeded ||
+    (feesUrl && (lower.includes('seller') || lower.includes('prepay') || lower.includes('deposit')))
+  ) {
     return {
       capReached: true,
       recommendedFallback: 'seller-prepaid-fees',
-      feesUrl,
-      message: `Free daily seller sponsorship cap reached on ${params.presetId}. Seller can top up prepaid fees at ${feesUrl}, or switch to the self-hosted facilitator.`,
+      ...(feesUrl ? { feesUrl } : {}),
+      message: feesUrl
+        ? `Free daily seller sponsorship cap reached on ${params.presetId}. Seller can top up prepaid fees at ${feesUrl}, or switch to the self-hosted facilitator.`
+        : `Free daily seller sponsorship cap reached on ${params.presetId} (seller_fee_credit_needed). Seller should top up prepaid fees with the facilitator or switch to the self-hosted facilitator.`,
     };
   }
 
@@ -476,6 +508,6 @@ export function evaluateFacilitatorCapFallback(params: {
     capReached: true,
     recommendedFallback: 'self-hosted',
     ...(feesUrl ? { feesUrl } : {}),
-    message: `Daily sponsorship cap reached on ${params.presetId}. Switch to the self-hosted facilitator (\`--facilitator self-hosted\`) or settle with user-paid CCD gas.`,
+    message: `Daily sponsorship cap reached on ${params.presetId}${reasonLower ? ` (${reasonLower})` : ''}. Switch to the self-hosted facilitator (\`--facilitator self-hosted\`) or settle with user-paid CCD gas.`,
   };
 }

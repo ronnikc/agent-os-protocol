@@ -17,10 +17,99 @@ const routes = {
   'x402-testnet': '/api/v1/agent-lobby/x402/testnet-resource',
   'x402-mainnet-gate': '/api/v1/agent-lobby/x402/test-resource',
 };
+const fizzlFacilitators = {
+  'fizzl-testnet': {
+    baseUrl: 'https://ccd-facilitator.fizzl.eu',
+    expectedNetwork: 'ccd:testnet',
+    acceptedNetworks: ['ccd:testnet', 'ccd:4221332d34e1694168c2a0c0b3fd0f27'],
+  },
+  'fizzl-mainnet': {
+    baseUrl: 'https://checkout.fizzl.eu',
+    expectedNetwork: 'ccd:mainnet',
+    acceptedNetworks: ['ccd:mainnet', 'ccd:9dd9ca4d19e9393877d2c44b70f89acb'],
+  },
+};
+
+export const PUBLIC_SERVICE_TARGETS = [...Object.keys(routes), ...Object.keys(fizzlFacilitators)];
 
 export async function probePublicService(service, fetchService = fetch) {
-  if (!Object.hasOwn(routes, service)) throw new Error('Choose ' + Object.keys(routes).join(', ') + '.');
+  const isFizzl = Object.hasOwn(fizzlFacilitators, service);
+  if (!Object.hasOwn(routes, service) && !isFizzl) {
+    throw new Error('Choose ' + PUBLIC_SERVICE_TARGETS.join(', ') + '.');
+  }
   const timestamp = new Date().toISOString();
+  if (isFizzl) {
+    const target = fizzlFacilitators[service];
+    try {
+      const supportedRes = await fetchService(`${target.baseUrl}/supported`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        redirect: 'error',
+        credentials: 'omit',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!supportedRes.ok) {
+        return {
+          service,
+          timestamp,
+          status: supportedRes.status,
+          diagnostic: `Fizzl /supported returned HTTP ${supportedRes.status}`,
+          ok: false,
+        };
+      }
+      const supported = await supportedRes.json().catch(() => null);
+      const kinds = Array.isArray(supported?.kinds) ? supported.kinds : [];
+      const matchingKind = kinds.find((k) => target.acceptedNetworks.includes(k?.network));
+      const feePayer = matchingKind?.extra?.feePayer;
+      const operatorName = supported?.operator?.name;
+
+      let transactionsCount = null;
+      try {
+        const txUrl = supported?.operator?.transactionsJsonUrl || `${target.baseUrl}/transactions.json`;
+        const txRes = await fetchService(txUrl, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          redirect: 'error',
+          credentials: 'omit',
+          cache: 'no-store',
+          signal: AbortSignal.timeout(8000),
+        });
+        if (txRes.ok) {
+          const txPayload = await txRes.json().catch(() => null);
+          const txList = Array.isArray(txPayload)
+            ? txPayload
+            : Array.isArray(txPayload?.transactions)
+              ? txPayload.transactions
+              : Array.isArray(txPayload?.items)
+                ? txPayload.items
+                : [];
+          transactionsCount = txList.length;
+        }
+      } catch {
+        // Optional transactions.json probe failure does not mask /supported reachability
+      }
+
+      const ok = kinds.length > 0 && Boolean(matchingKind);
+      return {
+        service,
+        timestamp,
+        status: supportedRes.status,
+        baseUrl: target.baseUrl,
+        expectedNetwork: target.expectedNetwork,
+        kindsCount: kinds.length,
+        feePayer: typeof feePayer === 'string' ? feePayer : undefined,
+        operatorName: typeof operatorName === 'string' ? operatorName : undefined,
+        transactionsCount,
+        diagnostic: ok
+          ? `Fizzl ${target.expectedNetwork} facilitator reachable (${kinds.length} kind(s))`
+          : `Fizzl /supported missing expected network ${target.expectedNetwork}`,
+        ok,
+      };
+    } catch {
+      return { service, timestamp, status: null, diagnostic: 'No usable Fizzl probe response', ok: false };
+    }
+  }
   try {
     const proofCheck = service === 'x401-proof';
     const response = await fetchService(origin + routes[service], {
