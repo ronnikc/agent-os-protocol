@@ -138,6 +138,14 @@ irreversible actions stay human-gated via single-use, expiring checkpoints; ever
 task is budget-capped (tokens, cost, wall-clock), convergence/regression-guarded, audited, and
 stoppable. See [Loop Mode](loop-mode.md).
 
+## Federated Cross-Org A2A, Signed Marketplace, Compliance Packs & Rootless OS Sandbox (Phase 15)
+
+- **Federated Cross-Org A2A (`AO-15A`):** Cross-org discovery and handoffs enforce SSRF-guarded HTTPS (`validateFederationEndpointUrl` blocks private RFC1918/link-local/cloud metadata IPs), verify signed CIS-8004 Agent Cards offline, and reject any secret-bearing payload (`SECRET_MATERIAL_FORBIDDEN`).
+- **Signed Marketplace (`AO-15B`):** Community skills, agents, verifiers, and `.agent-os-setup.json` blueprints (`agent-os-package/v1`) require verified publisher signatures, matching SHA-256 digests, and clean static safety analysis (`analyzeMarketplaceArtifactSafety`) before installation.
+- **Verifier-Gated Escrow (`AO-15C`):** Escrow locks funds to an immutable `verifierContractSha256`; self-claimed verdicts and swapped contracts fail closed (`VERIFIER_CONTRACT_MISMATCH`, `FORGED_VERDICT`), and disputes require M-of-N distinct arbitrators.
+- **Compliance Packs & Redacted SIEM (`AO-15D`):** Compliance Evidence Packs (`agent-os compliance export|verify`) are strictly **technical evidence artifacts** (not automated legal certification), fail closed on secret/raw-PII leaks, and SIEM dispatchers redact secrets prior to egress.
+- **Rootless OS Process Sandbox (`AO-15E`):** Opt-in confinement (`macOS` Seatbelt, `Linux` rootless `bubblewrap`, `Windows` Job Objects + Restricted Tokens) strips host secret environment variables and fails closed under `AGENT_OS_SANDBOX_TIER=os-native-strict` (`OS_SANDBOX_BACKEND_UNAVAILABLE`) when the native backend is absent. See [Federated A2A & Compliance Guide](federated-a2a-and-compliance.md).
+
 ## Reporting a vulnerability
 
 This is an early-stage, Apache-2.0 project. If you find a security issue, please open a GitHub

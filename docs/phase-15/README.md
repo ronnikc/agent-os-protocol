@@ -3,7 +3,7 @@
 
 # Phase 15 — Federated Cross-Org A2A Economy, Signed Skill Marketplace, Verifier-Gated Escrow & Enterprise Compliance Packs (`v2.3.0`)
 
-**Status** — **Planned (`v2.3.0`)** · Sprints `15.0.0`–`15.5.0` ready for review.
+**Status** — **Complete (`v2.3.0`)** · Sprints `15.0.0`–`15.5.0` verified and documented ([Release Evidence](release-evidence.md) · [User Guide](../federated-a2a-and-compliance.md)).
 
 [Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 14 plan](../phase-14/README.md)
 

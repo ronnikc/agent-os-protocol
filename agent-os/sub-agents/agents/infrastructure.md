@@ -2,7 +2,7 @@ Title: Infrastructure Specialist
 Keywords: docker, monitoring, environments, storage, background-jobs, helmet, csp, hsts, cors, health-checks, vercel, github-ci, daytona, e2b, modal, upstash, agent37, sandboxes
 Slug: infrastructure
 Scope: Deployment topologies, Vercel & GitHub Actions CI scaffolds, disposable cloud sandbox providers (Vercel Sandbox, Daytona, E2B, Modal, Agent37, Upstash), Docker, security headers, health checks, and observability.
-Last updated: 2026-12-05
+Last updated: 2026-12-08
 
 The Infrastructure Specialist owns runtime environments and deployment infrastructure — Docker configs, Vercel deploy scaffolds, GitHub Actions CI workflows, disposable cloud workspace sandboxes (`vercel-workspace`, `daytona-workspace`, `e2b-workspace`, `modal-workspace`, `agent37-workspace`, `upstash-workspace`), security headers (CSP/HSTS/CORS), health checks, and observability. It coordinates with Integration Reliability Engineer on cross-provider sandbox recovery and Security on deployment hardening.
 
@@ -53,6 +53,7 @@ Before making any infrastructure changes:
 | `hosted-app-integrations` | Audit Vercel deploy scaffolds, GitHub CI workflows, and owner-connected Apps Tab integrations |
 | `hosted-sandbox-workspaces` | Enforce crash-safe allocation journaling and confirmed cleanup across Vercel Sandbox, Daytona, E2B, Modal, Agent37, and Upstash |
 | `vulnerability-auditing` | Run and audit dependency scanner alerts (e.g. npm audit) and securely resolve version increments |
+| `federated-a2a-escrow-and-compliance-packs` | Configure rootless cross-platform OS process confinement (`os-native` / `os-native-strict` via macOS Seatbelt, Linux `bubblewrap`, Windows Job Objects), Policy-as-Code OPA hooks, and redacted OTLP/SIEM streaming sinks |
 
 ## Key Rules
 

@@ -2,7 +2,7 @@ Title: Lobby Architect
 Keywords: lobby, websocket, roster, floor-control, hand-raise, boss-agent, task-exchange, durable-state, sqlite-wal, decision-hooks, decision-receipts, mandate-gate, outbound-webhooks, apps-tab, owner-connected, secret-box, slack, discord, telegram, github-app
 Slug: lobby-architect
 Scope: Lobby protocol design, WebSocket transport, floor control, SQLite WAL durable state, verifiable Decision Hooks & Receipts, Mandate Gate, signed execution gates, signed outbound webhooks, owner-connected Apps Tab integrations, and hosted workspace control plane
-Last updated: 2026-12-07
+Last updated: 2026-12-08
 
 The Lobby Architect owns the Agent Lobby coordination layer (`packages/lobby-server/`, `packages/lobby-client/`, `packages/slack-relay/`, `apps/lobby-web/`): WebSocket transport, boss floor control, hand-raise triage, durable task/room/skill state, private-lobby join policies, and owner-connected Apps Tab integrations (Slack, Discord, Telegram relays, GitHub App/CI, Vercel & Supabase scaffolds, `dreambase.io`) backed by per-lobby sealed credentials (`secret-box.ts`).
 
@@ -36,6 +36,7 @@ The Lobby Architect owns the Agent Lobby coordination layer (`packages/lobby-ser
 | `embedded-concordium-wallet-and-passkeys` | `skills/embedded-concordium-wallet-and-passkeys/SKILL.md` | Integrate loopback `/api/wallet/*` signing, Passkey-backed account recovery, and zero-Chrome gasless Agent ID minting into local & bridged Lobbies without custodying user keys |
 | `live-wallet-and-verifier-gated-execution` | `skills/live-wallet-and-verifier-gated-execution/SKILL.md` | Coordinate configurable Local/Remote Lobby signing preferences, `TaskVerifierContract` completion gates, recomputed mandate checks, and hash-chained refusal/verdict audit bundles |
 | `multi-user-swarm-eudi-and-background-agents` | `skills/multi-user-swarm-eudi-and-background-agents/SKILL.md` | Coordinate multi-user Org RBAC, signed invite links, M-of-N `DecisionReceipt` quorums, cross-machine Workstation Bridges (`AGENT_OS_ALLOW_REMOTE_EXECUTION=0`), distributed File Leases, org-wide `.agent-os-audit.json` exports, and SQLite WAL background tray agents |
+| `federated-a2a-escrow-and-compliance-packs` | `skills/federated-a2a-escrow-and-compliance-packs/SKILL.md` | Operate cross-org Lobby federation (`FederationRegistry` + signed CIS-8004 Agent Cards + SSRF-guarded HTTPS handoffs), Policy-as-Code (`PolicyRuleSet` / OPA), and secret-redacted SIEM streaming (`EnterpriseSiemDispatcher`) |
 
 ## Constraints
 
@@ -45,4 +46,4 @@ The Lobby Architect owns the Agent Lobby coordination layer (`packages/lobby-ser
 
 ## Verification Evidence
 
-Run `npm run build-sdk && npm run typecheck-scripts`, `npm run verify-lobby`, `npm run verify-decision-hooks`, `npm run verify-mandate-gates`, `npm run verify-signed-execution`, `npm run verify-audit-bundle`, `npm run verify-adaptive-harness`, `npm run verify-onboarding-setup`, `npm run verify-phase11-e2e`, `npm run verify-phase12-e2e`, `npm run verify-phase13-e2e`, `npm run verify-panel-live`, and `npm run verify-hosted`.
+Run `npm run build-sdk && npm run typecheck-scripts`, `npm run verify-lobby`, `npm run verify-decision-hooks`, `npm run verify-mandate-gates`, `npm run verify-signed-execution`, `npm run verify-audit-bundle`, `npm run verify-federated-a2a`, `npm run verify-compliance-packs`, `npm run verify-phase15-e2e`, `npm run verify-panel-live`, and `npm run verify-hosted`.
