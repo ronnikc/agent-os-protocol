@@ -9,7 +9,16 @@
  * (except the one-time `recoverySeedPhraseOnce` returned strictly on `/api/wallet/create`).
  */
 
-import type { DecisionReceiptPayload } from '@agent-os/protocol-core';
+import {
+  isSigningProviderPreference,
+  readSignerPreferenceFile,
+  resolveEffectiveSigningProvider,
+  SIGNING_PROVIDER_LABELS,
+  writeSignerPreferenceFile,
+  type DecisionReceiptPayload,
+  type SigningProviderPreference,
+} from '@agent-os/protocol-core';
+import { dirname, join } from 'node:path';
 import {
   AGENT_MANDATE_PRESETS,
   bindPasskeyToConcordiumAccount,
@@ -37,6 +46,7 @@ export interface WalletVaultRouteDeps {
   getVault: () => LocalConcordiumVault;
   setVault?: (next: LocalConcordiumVault) => void;
   getVaultPath?: () => string | undefined;
+  getSignerPreferencePath?: () => string | undefined;
   revokeLostCredentials?: (credentialIds: string[]) => Promise<void> | void;
   fetchFn?: typeof fetch;
   networkTransport?: ConcordiumNetworkTransport;
@@ -44,6 +54,14 @@ export interface WalletVaultRouteDeps {
   buildRecoveryRequest?: Parameters<typeof recoverIdentitiesAndAccounts>[1]['buildRecoveryRequest'];
   submitCredentialDeployment?: Parameters<typeof deployConcordiumAccount>[1]['submitCredentialDeployment'];
   submitSponsoredMint?: Parameters<typeof mintAgentIdsWithEmbeddedWallet>[1]['submitSponsoredMint'];
+}
+
+const inMemorySignerPreferences = new WeakMap<LocalConcordiumVault, SigningProviderPreference>();
+
+function resolvePrefPath(deps: WalletVaultRouteDeps): string | undefined {
+  if (deps.getSignerPreferencePath) return deps.getSignerPreferencePath();
+  const vp = deps.getVaultPath?.();
+  return vp ? join(dirname(vp), 'signer-preferences.json') : undefined;
 }
 
 export async function handleWalletVaultRoutes(
@@ -54,11 +72,49 @@ export async function handleWalletVaultRoutes(
   if (!path.startsWith('/api/wallet/') && path !== '/api/wallet') return false;
 
   const vault = deps.getVault();
+  const prefPath = resolvePrefPath(deps);
+  const getSignerPref = (): SigningProviderPreference => {
+    if (prefPath) return readSignerPreferenceFile(prefPath).preference;
+    return inMemorySignerPreferences.get(vault) ?? 'auto';
+  };
+  const resolveSignerForStatus = () => {
+    const st = vault.getStatus();
+    const pref = getSignerPref();
+    return {
+      preference: pref,
+      labels: SIGNING_PROVIDER_LABELS,
+      resolved: resolveEffectiveSigningProvider({
+        preference: pref,
+        surface: process.env.AGENT_OS_DESKTOP_MODE === '1' ? 'desktop' : 'local-browser',
+        embeddedWalletReady: Boolean(st.initialized && !st.locked),
+        passkeyBound: Boolean(st.passkeyBound),
+      }),
+    };
+  };
   const networkTransport =
     deps.networkTransport ?? createConcordiumNetworkTransport({ ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}) });
 
   if (path === '/api/wallet/status' && method === 'GET') {
-    sendJson(res, { ok: true, wallet: vault.getStatus(), presets: AGENT_MANDATE_PRESETS }, 200, req);
+    const signer = resolveSignerForStatus();
+    sendJson(
+      res,
+      {
+        ok: true,
+        wallet: vault.getStatus(),
+        presets: AGENT_MANDATE_PRESETS,
+        signerPreference: signer.preference,
+        resolvedSigner: signer.resolved,
+        signerLabels: signer.labels,
+      },
+      200,
+      req,
+    );
+    return true;
+  }
+
+  if (path === '/api/wallet/signer-preference' && method === 'GET') {
+    const signer = resolveSignerForStatus();
+    sendJson(res, { ok: true, ...signer }, 200, req);
     return true;
   }
 
@@ -122,6 +178,23 @@ export async function handleWalletVaultRoutes(
   }
 
   try {
+    if (path === '/api/wallet/signer-preference' && method === 'POST') {
+      const body = await parseBody(req);
+      const pref = body.preference;
+      if (!isSigningProviderPreference(pref)) {
+        sendJson(res, { ok: false, error: 'Invalid signing provider preference.' }, 400, req);
+        return true;
+      }
+      if (prefPath) {
+        writeSignerPreferenceFile(prefPath, pref);
+      } else {
+        inMemorySignerPreferences.set(vault, pref);
+      }
+      const signer = resolveSignerForStatus();
+      sendJson(res, { ok: true, ...signer }, 200, req);
+      return true;
+    }
+
     if (path === '/api/wallet/create' && method === 'POST') {
       const body = await parseBody(req);
       const passphrase = String(body.passphrase ?? '');

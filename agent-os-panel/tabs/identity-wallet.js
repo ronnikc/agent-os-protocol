@@ -17,6 +17,8 @@ import { closeModal, escapeHtml, fetchJson, postJson, showModal, state } from '.
 let cachedWallet = null;
 let cachedPresets = [];
 let cachedBalance = null;
+let cachedSignerPreference = 'auto';
+let cachedResolvedSigner = { provider: 'chrome-wallet', fallbackToHandoff: true, reason: '' };
 let activeStep = 1; // 1 | 2 | 3 | 4
 let oneTimeSeedDisplay = '';
 let pendingCallbackCodeUri = '';
@@ -44,6 +46,8 @@ async function refreshWalletStatus() {
     if (res?.ok) {
       cachedWallet = res.wallet;
       if (Array.isArray(res.presets)) cachedPresets = res.presets;
+      if (typeof res.signerPreference === 'string') cachedSignerPreference = res.signerPreference;
+      if (res.resolvedSigner) cachedResolvedSigner = res.resolvedSigner;
       updateHeaderPill(cachedWallet);
     }
   } catch {
@@ -124,6 +128,18 @@ async function renderWizardModal() {
               <button type="button" class="btn btn-secondary btn-sm" id="iw-btn-hide-seed" style="margin-top:6px;">I Saved My 24 Words</button>
             </div>
           ` : ''}
+          <div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border);">
+            <label class="form-label">Preferred Signing Provider
+              <select class="form-input" id="iw-signer-preference">
+                <option value="auto" ${cachedSignerPreference === 'auto' ? 'selected' : ''}>Auto (In-App Wallet if configured, else Chrome Wallet)</option>
+                <option value="embedded-wallet" ${cachedSignerPreference === 'embedded-wallet' ? 'selected' : ''}>Embedded Concordium Wallet (In-App)</option>
+                <option value="passkey" ${cachedSignerPreference === 'passkey' ? 'selected' : ''}>Device Passkey (WebAuthn ES256)</option>
+                <option value="chrome-wallet" ${cachedSignerPreference === 'chrome-wallet' ? 'selected' : ''}>Chrome Browser Wallet (/wallet-handoff)</option>
+                <option value="walletconnect" ${cachedSignerPreference === 'walletconnect' ? 'selected' : ''}>WalletConnect v2 (Concordium Mobile QR)</option>
+              </select>
+            </label>
+            <div style="font-size:11px;color:var(--text-muted);">Active signer: <strong>${escapeHtml(cachedResolvedSigner?.provider || 'chrome-wallet')}</strong>${cachedResolvedSigner?.reason ? ` — ${escapeHtml(cachedResolvedSigner.reason)}` : ''}</div>
+          </div>
         </div>
         <div class="skill-subcard">
           <h3 style="margin:0 0 6px 0;font-size:13px;">Recover Existing Wallet</h3>
@@ -240,6 +256,16 @@ async function renderWizardModal() {
   document.getElementById('iw-btn-hide-seed')?.addEventListener('click', () => {
     oneTimeSeedDisplay = '';
     void renderWizardModal();
+  });
+
+  document.getElementById('iw-signer-preference')?.addEventListener('change', async (ev) => {
+    const preference = ev.target?.value || 'auto';
+    const res = await postJson('/api/wallet/signer-preference', { preference });
+    if (!res?.ok) { setStatus(res?.error || 'Could not save signer preference', true); return; }
+    cachedSignerPreference = res.preference;
+    cachedResolvedSigner = res.resolved;
+    void renderWizardModal();
+    setStatus(`✓ Signing provider preference set to "${res.preference}" (active: ${res.resolved?.provider}).`);
   });
 
   document.getElementById('iw-btn-create')?.addEventListener('click', async () => {
@@ -448,6 +474,110 @@ export async function openIdentityWalletWizard(step = 1) {
   activeStep = step;
   await refreshWalletStatus();
   await renderWizardModal();
+}
+
+/**
+ * Unified Configurable In-App Signing Confirmation Modal (Sprint 13.1.0 / AO-13B).
+ * Routes signing through Embedded Concordium Wallet (in-app, zero browser tabs) when
+ * configured & unlocked, or cleanly hands off to Chrome Browser Wallet (`/wallet-handoff`)
+ * whenever no local embedded wallet is set up or when the user chooses Chrome Wallet.
+ */
+export async function signDecisionInApp(opts) {
+  await refreshWalletStatus();
+  const w = cachedWallet || { initialized: false, locked: true, network: 'mainnet', accounts: [] };
+  const activeAcct = w.accounts?.find(a => a.address === w.activeAccountAddress) || w.accounts?.[0];
+  const initialProvider = cachedResolvedSigner?.provider || 'chrome-wallet';
+
+  return new Promise((resolveSign) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      closeModal();
+      resolveSign(val);
+    };
+
+    const netLabel = (w.network || 'mainnet').toUpperCase();
+    const netBadgeClass = w.network === 'testnet' ? 'badge-warning' : 'badge-success';
+
+    showModal(
+      'Confirm & Sign Approval',
+      `
+        <div style="display:flex;flex-direction:column;gap:10px;font-size:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span><strong>Action:</strong> ${escapeHtml(opts.summary || `${opts.decision || 'approved'} request ${opts.requestId || ''}`)}</span>
+            <span class="badge ${netBadgeClass}">${escapeHtml(netLabel)}</span>
+          </div>
+          ${opts.spendPreview ? `<div class="skill-subcard" style="padding:8px;"><strong>Spend / Cap Preview:</strong> ${escapeHtml(opts.spendPreview)}</div>` : ''}
+          <div style="font-family:var(--mono);font-size:11px;word-break:break-all;padding:8px;border:1px solid var(--border);border-radius:6px;">
+            <div><strong>terms_digest:</strong> ${escapeHtml(opts.termsDigest || '')}</div>
+            ${activeAcct ? `<div><strong>Embedded Account:</strong> ${escapeHtml(activeAcct.address)}</div>` : ''}
+          </div>
+          <label class="form-label">Signing Provider
+            <select class="form-input" id="iw-modal-signer">
+              <option value="embedded-wallet" ${initialProvider === 'embedded-wallet' ? 'selected' : ''}>Embedded Concordium Wallet (In-App${w.initialized && !w.locked ? ' — Ready' : ' — Locked/Not Set Up'})</option>
+              <option value="chrome-wallet" ${initialProvider === 'chrome-wallet' ? 'selected' : ''}>Chrome Browser Wallet (/wallet-handoff)</option>
+              <option value="passkey" ${initialProvider === 'passkey' ? 'selected' : ''}>Device Passkey (WebAuthn ES256)</option>
+              <option value="walletconnect" ${initialProvider === 'walletconnect' ? 'selected' : ''}>WalletConnect v2 (Concordium Mobile QR)</option>
+            </select>
+          </label>
+          <div id="iw-modal-sign-err" style="color:var(--color-danger,#ff6b81);font-size:11px;"></div>
+          <div style="display:flex;gap:8px;justify-content:flex-end;">
+            <button type="button" class="btn btn-secondary btn-sm" id="iw-modal-cancel">Cancel</button>
+            <button type="button" class="btn btn-primary btn-sm" id="iw-modal-confirm-sign">Sign &amp; Confirm</button>
+          </div>
+        </div>
+      `,
+    );
+
+    document.getElementById('iw-modal-cancel')?.addEventListener('click', () => finish({ ok: false, cancelled: true }));
+    document.getElementById('iw-modal-confirm-sign')?.addEventListener('click', async () => {
+      const chosen = document.getElementById('iw-modal-signer')?.value || initialProvider;
+      const errEl = document.getElementById('iw-modal-sign-err');
+      if (chosen === 'chrome-wallet' || chosen === 'passkey' || chosen === 'walletconnect') {
+        finish({ ok: true, provider: chosen, handoffRequired: true });
+        return;
+      }
+      if (!w.initialized || w.locked || !activeAcct) {
+        if (errEl) errEl.textContent = 'Embedded wallet is locked or not configured. Unlock it in Identity & Wallet, or switch Signing Provider to Chrome Browser Wallet above.';
+        return;
+      }
+      const prep = await postJson('/api/wallet/sign/prepare', {
+        action: 'decision_receipt',
+        summary: opts.summary || `Approve request ${opts.requestId}`,
+        termsDigest: opts.termsDigest,
+        accountAddress: activeAcct.address,
+      });
+      if (!prep?.ok || !prep.challenge?.confirmationToken) {
+        if (errEl) errEl.textContent = prep?.error || 'Could not obtain signing confirmation token.';
+        return;
+      }
+      const payload = {
+        request_id: String(opts.requestId || ''),
+        lobby_id: String(opts.lobbyId || 'local'),
+        agent_id: String(opts.agentId || 'operator'),
+        decision: opts.decision === 'rejected' ? 'rejected' : 'approved',
+        terms_digest: String(opts.termsDigest || ''),
+        decided_by: activeAcct.address,
+        decided_at: new Date().toISOString(),
+        ...(opts.mandateRef ? { mandate_ref: String(opts.mandateRef) } : {}),
+      };
+      const signed = await postJson('/api/wallet/sign/decision-receipt', {
+        payload,
+        confirmationToken: prep.challenge.confirmationToken,
+        accountAddress: activeAcct.address,
+      });
+      if (!signed?.ok || !signed.receipt) {
+        if (errEl) errEl.textContent = signed?.error || 'In-app embedded wallet signing failed.';
+        return;
+      }
+      finish({ ok: true, provider: 'embedded-wallet', handoffRequired: false, receipt: signed.receipt });
+    });
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.agentOsSignDecision = signDecisionInApp;
 }
 
 function initIdentityWalletDrawer() {
