@@ -1,6 +1,6 @@
 [package]
 name = "agent-os-desktop"
-version = "2.0.0"
+version = "2.1.0"
 description = "Agent OS Protocol — Cross-platform Tauri v2 Desktop Shell"
 authors = ["Gothard.dk // Ronni K. Gothard Christiansen"]
 license = "Apache-2.0"
