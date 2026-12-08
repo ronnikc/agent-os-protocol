@@ -4,6 +4,7 @@
 //! Tauri v2 Desktop Application entrypoint for Agent OS Protocol.
 
 pub mod keychain;
+pub mod os_sandbox;
 pub mod sidecar;
 pub mod tray;
 
@@ -11,6 +12,7 @@ use keychain::{
     clear_wallet_unlock_key, delete_os_secret, get_os_secret_status, seal_wallet_unlock_key,
     set_os_secret, unseal_wallet_unlock_key, KeychainStatus,
 };
+use os_sandbox::{detect_host_sandbox_status, OsSandboxStatus};
 use sidecar::{
     parse_handoff_deep_link, parse_identity_callback_deep_link, resolve_node_binary,
     spawn_sidecar, ResolvedNodeBinary, SidecarReadyInfo, SidecarState,
@@ -30,6 +32,11 @@ fn get_sidecar_info(state: State<'_, SidecarState>) -> Option<SidecarReadyInfo> 
 #[tauri::command]
 fn get_node_runtime_info(state: State<'_, SidecarState>) -> Option<ResolvedNodeBinary> {
     state.get_node_runtime()
+}
+
+#[tauri::command]
+fn get_os_sandbox_status() -> OsSandboxStatus {
+    detect_host_sandbox_status()
 }
 
 #[tauri::command]
@@ -138,6 +145,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_sidecar_info,
             get_node_runtime_info,
+            get_os_sandbox_status,
             keychain_set_secret,
             keychain_get_status,
             keychain_delete_secret,

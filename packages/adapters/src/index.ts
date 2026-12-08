@@ -13,3 +13,4 @@ export * from './resource-meter.js';
 export * from './harness-profiles.js';
 export * from './local-api-runtime.js';
 export * from './voice-provider.js';
+export * from './os-process-sandbox.js';

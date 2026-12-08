@@ -42,6 +42,7 @@
     "agent-os/scripts/verify-signed-marketplace.ts",
     "agent-os/scripts/verify-escrow-settlement.ts",
     "agent-os/scripts/verify-compliance-packs.ts",
+    "agent-os/scripts/verify-os-sandbox.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",

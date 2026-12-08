@@ -22,6 +22,7 @@ import {
   type UnifiedDecisionReceiptStore,
 } from '@agent-os/lobby-server';
 import type { MemoryStore, OutcomeTelemetryStore } from '@agent-os/memory';
+import { probeOsSandboxCapabilities } from '@agent-os/adapters';
 import type { PanelRouteContext } from './types.js';
 
 export interface OpsRouteDeps {
@@ -54,6 +55,21 @@ export async function handleOpsRoutes(
   } = deps;
   const activeWorkspaceDir = getActiveWorkspaceDir();
   const workspaceName = activeWorkspaceDir.split(/[\\/]/).filter(Boolean).pop() || 'agent-os-workspace';
+
+  if (path === '/api/ops/sandbox-status' && method === 'GET') {
+    const sandbox = probeOsSandboxCapabilities();
+    sendJson(
+      res,
+      {
+        ok: true,
+        sandbox,
+        workspaceRoot: activeWorkspaceDir,
+      },
+      200,
+      req,
+    );
+    return true;
+  }
 
   if (path === '/api/ops/otel' && method === 'GET') {
     const telemetry = getTelemetryStore();
