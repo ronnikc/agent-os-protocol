@@ -62,14 +62,19 @@ jobs:
             gh release create "$TAG" sdk-dist/*.tgz --title "Agent OS Protocol $TAG" --generate-notes
           fi
 
-      - name: Publish SDK packages to npm (when NPM_TOKEN is configured)
+      - name: Publish SDK packages to npm (OIDC Trusted Publishing or NPM_TOKEN)
         if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.dry_run != 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TRUSTED_PUBLISHING: ${{ vars.NPM_TRUSTED_PUBLISHING }}
         run: |
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "NPM_TOKEN secret is not configured — skipping npm publish (SDK .tgz tarballs are attached to the GitHub Release)."
+          if [ "${NPM_TRUSTED_PUBLISHING:-}" != "true" ] && [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "Neither vars.NPM_TRUSTED_PUBLISHING=true (OIDC) nor secrets.NPM_TOKEN is configured — skipping npm publish (all 4 SDK .tgz tarballs are attached to the GitHub Release)."
             exit 0
+          fi
+          if [ "${NPM_TRUSTED_PUBLISHING:-}" = "true" ]; then
+            npm install -g npm@latest
+            unset NODE_AUTH_TOKEN
           fi
           for pkg in packages/protocol-core packages/lobby-client packages/concordium-commerce packages/local-wallet; do
             npm publish "./$pkg" --access public --provenance

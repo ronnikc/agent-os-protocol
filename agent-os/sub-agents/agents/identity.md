@@ -35,6 +35,7 @@ The Identity Agent owns accountable, privacy-preserving agent and human-delegate
 | `agent-registry-minting` | `skills/agent-registry-minting/SKILL.md` | Anchor Agent Cards on CIS-8004 via sponsor-gated `register` / `setAgentURI` |
 | `concordium-wallet-integration` | `skills/concordium-wallet-integration/SKILL.md` | Wallet-side signing and `@concordium/web-sdk` payload safety |
 | `embedded-concordium-wallet-and-passkeys` | `skills/embedded-concordium-wallet-and-passkeys/SKILL.md` | Operate `@agent-os/local-wallet`, zero-Chrome Human ID/account ceremony, WebAuthn PRF Passkey recovery, lost-device revocation, and gasless Agent ID minting |
+| `live-wallet-and-verifier-gated-execution` | `skills/live-wallet-and-verifier-gated-execution/SKILL.md` | Operate live Concordium Mainnet/Testnet transport, configurable multi-wallet signing (Embedded/Chrome/Passkey/WC2), and recomputed mandate refusal gates |
 
 ## Key Rules
 

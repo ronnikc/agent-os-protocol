@@ -31,6 +31,8 @@
     "agent-os/scripts/verify-wallet-pairing.ts",
     "agent-os/scripts/verify-verifier-gate.ts",
     "agent-os/scripts/verify-setup-blueprints.ts",
+    "agent-os/scripts/verify-phase13-e2e.ts",
+    "agent-os/scripts/verify-testnet-live.ts",
     "agent-os/scripts/verify-local-api-providers.ts",
     "agent-os/scripts/verify-local-agent-tools.ts",
     "agent-os/scripts/verify-adaptive-harness.ts",
