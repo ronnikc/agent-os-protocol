@@ -148,7 +148,11 @@ switch (cmd) {
     delegateTsx('packages/relay/src/relay-server.ts', rest);
     break;
   case 'eval':
-    delegateTsx('agent-os/scripts/eval-runner.ts', rest);
+    if (rest[0] === 'replay') {
+      delegateTsx('agent-os/scripts/eval-replay-cli.ts', rest.slice(1));
+    } else {
+      delegateTsx('agent-os/scripts/eval-runner.ts', rest);
+    }
     break;
   case 'facilitator':
     delegateTsx('agent-os/scripts/x402-facilitator-cli.ts', rest);
