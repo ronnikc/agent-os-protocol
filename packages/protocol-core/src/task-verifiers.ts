@@ -19,7 +19,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 
-export type TaskVerifierKind = 'command' | 'file-exists' | 'json-schema' | 'skill-verifier';
+export type TaskVerifierKind = 'command' | 'file-exists' | 'json-schema' | 'skill-verifier' | 'browser-assert';
 
 export interface TaskVerifierContract {
   id: string;
@@ -63,7 +63,11 @@ export type CapabilityRefusalReasonCode =
   | 'VERIFICATION_FAILED'
   | 'POLICY_DENIED'
   | 'SANDBOX_EGRESS_DENIED'
-  | 'SANDBOX_BACKEND_UNAVAILABLE';
+  | 'SANDBOX_BACKEND_UNAVAILABLE'
+  | 'BROWSER_ORIGIN_DENIED'
+  | 'BROWSER_SSRF_BLOCKED'
+  | 'BROWSER_ACTION_BUDGET_EXCEEDED'
+  | 'BROWSER_MUTATION_RECEIPT_REQUIRED';
 
 export interface CapabilityRefusalRecord {
   refusalId: string;
