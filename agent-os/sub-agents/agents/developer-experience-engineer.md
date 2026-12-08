@@ -28,3 +28,4 @@ Own the executable onboarding path from fresh checkout to a verified first task.
 ## Phase 13 First-Run Welcome, Setup Blueprints & Verified Auto-Updater
 
 - Maintain secret-free portable Setup Blueprints (`.agent-os-setup.json`), zero-account Explore Demo Mode, Ed25519-verified Desktop auto-update checks (`latest.json`), and configurable multi-wallet signing (`auto` / Embedded / Chrome fallback) via `skills/live-wallet-and-verifier-gated-execution/SKILL.md`, `npm run verify-setup-blueprints`, and `npm run verify-phase13-e2e`.
+- Maintain Always-On Background Tray Agents (`--minimized` autostart, SQLite WAL resume, Pause-All kill switch), Local-First Voice Control (`local-whisper-piper` / Web Speech fallback, graceful unconfigured UX), and multi-user Team Swarm onboarding via `skills/multi-user-swarm-eudi-and-background-agents/SKILL.md` and `npm run verify-phase14-e2e`.

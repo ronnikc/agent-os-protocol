@@ -37,6 +37,7 @@
     "agent-os/scripts/verify-eudi-oid4vp.ts",
     "agent-os/scripts/verify-background-agents.ts",
     "agent-os/scripts/verify-voice-interface.ts",
+    "agent-os/scripts/verify-phase14-e2e.ts",
     "agent-os/scripts/verify-testnet-live.ts",
     "agent-os/scripts/verify-local-api-providers.ts",
     "agent-os/scripts/verify-local-agent-tools.ts",

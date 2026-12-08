@@ -28,6 +28,7 @@ The Privacy & Consent Engineer owns both data-lifecycle privacy verification (in
 | `aesirx-cmp-setup` | `skills/aesirx-cmp-setup/SKILL.md` | Scan repos for unblocked trackers and install fail-closed AesirX CMP via `aesirx-cmp-mcp` |
 | `knowledge-base-ingestion` | `skills/knowledge-base-ingestion/SKILL.md` | Verify PII/secret sanitization before KB chunking and storage |
 | `security-and-hardening` | `skills/security-and-hardening/SKILL.md` | Coordinate access controls, `no-store` caching, and credential redaction with Security |
+| `multi-user-swarm-eudi-and-background-agents` | `skills/multi-user-swarm-eudi-and-background-agents/SKILL.md` | Verify zero raw national ID PID persistence in live EUDI Wallet OpenID4VP (`dc+sd-jwt`) verification, minimal-disclosure predicate allowlists, zero-secret Workstation Bridges, and local-only voice audio loopback privacy |
 
 ## Workflow
 

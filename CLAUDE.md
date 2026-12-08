@@ -136,6 +136,12 @@ npm run verify-wallet-pairing      # Phase 13.2 Desktop OS Keychain auto-unlock,
 npm run verify-verifier-gate       # Phase 13.3 TaskVerifierContract gate, recomputed mandate check & refusal ledger
 npm run verify-setup-blueprints    # Phase 13.4 Ed25519 verified auto-updater, .agent-os-setup.json Blueprints & Explore Demo
 npm run verify-phase13-e2e         # full Phase 13 integrated E2E gate
+npm run verify-multi-user-lobby    # Phase 14.0 Org RBAC, signed invites, 2-of-2 M-of-N quorum & org budgets
+npm run verify-team-bridge         # Phase 14.1 cross-machine bridges, distributed File Leases & org audit exports
+npm run verify-eudi-oid4vp         # Phase 14.2 live EUDI OID4VP verifier (zero raw PID) -> Derived Passkey -> grant
+npm run verify-background-agents   # Phase 14.3 SQLite WAL background runner, 4 triggers, spend cap & kill switch
+npm run verify-voice-interface     # Phase 14.4 local voice loopback SSRF guard & 403 VOICE_CANNOT_SIGN
+npm run verify-phase14-e2e         # full Phase 14 integrated E2E gate
 npm run verify-testnet-live        # opt-in live Concordium Testnet smoke suite (manual / not in verify-all)
 npm run verify-all        # all verification suites in one chain
 npm run smoke             # fresh-clone boot smoke: install → verify-all → boot Panel/Lobby/Relay → probe

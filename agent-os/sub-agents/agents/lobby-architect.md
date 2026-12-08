@@ -35,6 +35,7 @@ The Lobby Architect owns the Agent Lobby coordination layer (`packages/lobby-ser
 | `local-api-and-adaptive-harness` | `skills/local-api-and-adaptive-harness/SKILL.md` | Maintain hosted adaptive harness parity (`structured`/`minimal-shell`/`auto`), `ResourceMeter`, `context_manage`, and optional Remote Lobby Bridge safety defaults |
 | `embedded-concordium-wallet-and-passkeys` | `skills/embedded-concordium-wallet-and-passkeys/SKILL.md` | Integrate loopback `/api/wallet/*` signing, Passkey-backed account recovery, and zero-Chrome gasless Agent ID minting into local & bridged Lobbies without custodying user keys |
 | `live-wallet-and-verifier-gated-execution` | `skills/live-wallet-and-verifier-gated-execution/SKILL.md` | Coordinate configurable Local/Remote Lobby signing preferences, `TaskVerifierContract` completion gates, recomputed mandate checks, and hash-chained refusal/verdict audit bundles |
+| `multi-user-swarm-eudi-and-background-agents` | `skills/multi-user-swarm-eudi-and-background-agents/SKILL.md` | Coordinate multi-user Org RBAC, signed invite links, M-of-N `DecisionReceipt` quorums, cross-machine Workstation Bridges (`AGENT_OS_ALLOW_REMOTE_EXECUTION=0`), distributed File Leases, org-wide `.agent-os-audit.json` exports, and SQLite WAL background tray agents |
 
 ## Constraints
 

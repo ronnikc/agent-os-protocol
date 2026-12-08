@@ -44,7 +44,7 @@
     },
     "license": "Apache-2.0",
     "shortDescription": "Local-first operating system for accountable AI agent teams",
-    "longDescription": "Self-contained desktop workstation with bundled Node.js 22 runtime, live Concordium Mainnet/Testnet embedded wallet, configurable multi-wallet signing (Embedded/Passkey/Chrome fallback/WalletConnect v2), Ed25519-verified auto-updates, and secret-free Setup Blueprints. Orchestrate 68 specialist AI agents and 84 bundled skills locally with verifier-gated task completion, recomputed mandate refusal ledger, zero-CLI local LLM support (Unsloth Desktop, Ollama, LM Studio), adaptive execution profiles, built-in sandboxes, OS Keychain security, receipt-gated x402 payments, tamper-evident governance audit bundles, and AesirX CMP compliance."
+    "longDescription": "Self-contained desktop workstation with bundled Node.js 22 runtime, live Concordium Mainnet/Testnet embedded wallet, configurable multi-wallet signing (Embedded/Passkey/Chrome fallback/WalletConnect v2), multi-user M-of-N Remote Swarm Lobbies, live EUDI Wallet OpenID4VP verification, always-on SQLite WAL background tray agents, local-first voice control (VOICE_CANNOT_SIGN), Ed25519-verified auto-updates, and secret-free Setup Blueprints. Orchestrate 68 specialist AI agents and 85 bundled skills locally with verifier-gated task completion, recomputed mandate refusal ledger, zero-CLI local LLM support (Unsloth Desktop, Ollama, LM Studio), adaptive execution profiles, built-in sandboxes, OS Keychain security, receipt-gated x402 payments, tamper-evident governance audit bundles, and AesirX CMP compliance."
   },
   "plugins": {
     "deep-link": {

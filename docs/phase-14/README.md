@@ -3,7 +3,7 @@
 
 # Phase 14 — Multi-User Remote Swarm Lobby, Live EUDI Wallet Verifier & Voice / Always-On Background Agents (`v2.2.0`)
 
-**Status** — **Planned (`v2.2.0`)** · Sprints `14.0.0`–`14.5.0` ready for review.
+**Status** — **Complete (`v2.2.0`)** · Sprints `14.0.0`–`14.5.0` delivered and verified · [Release Evidence](release-evidence.md).
 
 [Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 13 plan](../phase-13/README.md)
 
