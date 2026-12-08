@@ -123,6 +123,7 @@ import { handleProviderModelsRoute } from './routes/provider-models-route.js';
 import { createDefaultPresentationManager, handleWalletIdentityRoutes } from './routes/wallet-identity-routes.js';
 import { handleDerivedPasskeyRoutes } from './routes/derived-passkey-routes.js';
 import { handleEudiOid4vpRoutes } from './routes/eudi-oid4vp-routes.js';
+import { FederationRegistry, handleFederationRoutes } from './federation-routes.js';
 import { handleAgentDelegationRoutes } from './routes/agent-delegation-routes.js';
 import { handleRegistryOpsRoutes } from './routes/registry-ops-routes.js';
 import {
@@ -499,6 +500,8 @@ export interface LobbyServerOptions {
   orgRbac?: OrgRbacManager;
   /** Optional cross-machine workstation bridge, distributed lease & blackboard manager (Phase 14). */
   workstationBridge?: WorkstationBridgeManager;
+  /** Optional Federated Cross-Org A2A registry & handoff handler (Phase 15). */
+  federationRegistry?: FederationRegistry;
   /** Optional refusal/verdict provider for org-wide governance audit exports. */
   orgAuditEvidenceProvider?: (lobbyId: string) => {
     verificationVerdicts?: VerificationVerdict[];
@@ -1925,6 +1928,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return;
     }
     if (await handleEudiOid4vpRoutes({ req, res, path, verifier: eudiOid4vpVerifier, passkeyRegistry: derivedPasskeyRegistry })) {
+      return;
+    }
+    if (await handleFederationRoutes({ req, res, path, registry: options.federationRegistry })) {
       return;
     }
     if (await handleAgentDelegationRoutes({ req, res, path, url, manager: agentDelegationManager })) {

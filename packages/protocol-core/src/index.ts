@@ -31,3 +31,4 @@ export * from './task-verifiers.js';
 export * from './setup-blueprints.js';
 export * from './update-checker.js';
 export * from './quorum-receipts.js';
+export * from './federation.js';
