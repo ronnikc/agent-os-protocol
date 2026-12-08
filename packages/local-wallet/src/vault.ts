@@ -431,6 +431,51 @@ export class LocalConcordiumVault {
     return Buffer.from(this.unlockedKey!);
   }
 
+  /** Switch active Concordium account within this wallet (Sprint 13.2.0). */
+  setActiveAccount(address: string): LocalWalletPublicStatus {
+    const secret = this.requireUnlocked();
+    const target = secret.accounts.find((a) => a.address === address);
+    if (!target) {
+      throw new Error(`Account not found in local Concordium wallet: ${address}`);
+    }
+    secret.activeAccountAddress = target.address;
+    this.reencryptAndPersist();
+    return this.getStatus();
+  }
+
+  /** Derive an additional Concordium HD account from the same 24-word seed (Sprint 13.2.0). */
+  deriveAdditionalAccount(opts: { label?: string; ipIdentity?: number; identityIndex?: number } = {}): StoredAccountRecord {
+    const secret = this.requireUnlocked();
+    const network = this.envelope!.network;
+    const ipIdentity = opts.ipIdentity ?? 0;
+    const identityIndex = opts.identityIndex ?? 0;
+    const nextCred =
+      secret.accounts.reduce((max, a) => Math.max(max, a.credNumber), -1) + 1;
+
+    const hd = ConcordiumHdWallet.fromSeedPhrase(
+      secret.seedPhrase,
+      network === 'mainnet' ? 'Mainnet' : 'Testnet',
+    );
+    const publicKeyHex = hd.getAccountPublicKey(ipIdentity, identityIndex, nextCred).toString('hex');
+    const previewAddr = derivePreviewAccountAddress(publicKeyHex, network);
+    const record: StoredAccountRecord = {
+      address: previewAddr,
+      did: `did:ccd:${network}:${previewAddr}`,
+      network,
+      ipIdentity,
+      identityIndex,
+      credNumber: nextCred,
+      publicKeyHex,
+      status: 'preview',
+      label: opts.label?.trim().slice(0, 80) || `Account #${nextCred + 1}`,
+      createdAt: new Date().toISOString(),
+    };
+    secret.accounts.push(record);
+    secret.activeAccountAddress = record.address;
+    this.reencryptAndPersist();
+    return { ...record };
+  }
+
   lock(): LocalWalletPublicStatus {
     if (this.unlockedKey) {
       this.unlockedKey.fill(0);

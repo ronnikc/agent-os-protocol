@@ -19,6 +19,7 @@ let cachedPresets = [];
 let cachedBalance = null;
 let cachedSignerPreference = 'auto';
 let cachedResolvedSigner = { provider: 'chrome-wallet', fallbackToHandoff: true, reason: '' };
+let cachedWalletConnect = { configured: false, paired: false };
 let activeStep = 1; // 1 | 2 | 3 | 4
 let oneTimeSeedDisplay = '';
 let pendingCallbackCodeUri = '';
@@ -48,6 +49,7 @@ async function refreshWalletStatus() {
       if (Array.isArray(res.presets)) cachedPresets = res.presets;
       if (typeof res.signerPreference === 'string') cachedSignerPreference = res.signerPreference;
       if (res.resolvedSigner) cachedResolvedSigner = res.resolvedSigner;
+      if (res.walletConnect) cachedWalletConnect = res.walletConnect;
       updateHeaderPill(cachedWallet);
     }
   } catch {
@@ -100,11 +102,21 @@ async function renderWizardModal() {
             </div>
             ${w.locked ? `
               <label class="form-label">Unlock Passphrase<input class="form-input" id="iw-unlock-pass" type="password" placeholder="Enter your vault passphrase" /></label>
+              <label style="display:flex;align-items:center;gap:6px;font-size:11px;margin:6px 0;"><input type="checkbox" id="iw-opt-keychain-seal" checked /> Remember unlock key in OS Keychain (Desktop)</label>
               <button type="button" class="btn btn-primary btn-sm" id="iw-btn-unlock">Unlock Vault</button>
             ` : `
+              ${Array.isArray(w.accounts) && w.accounts.length > 0 ? `
+                <label class="form-label" style="margin-bottom:6px;">Active Account (${w.accounts.length})
+                  <select class="form-input" id="iw-account-select">
+                    ${w.accounts.map(a => `<option value="${escapeHtml(a.address)}" ${a.address === activeAcct?.address ? 'selected' : ''}>${escapeHtml(a.label || 'Account')} — ${escapeHtml(a.address.slice(0, 12))}…${escapeHtml(a.address.slice(-6))}</option>`).join('')}
+                  </select>
+                </label>
+              ` : ''}
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 <button type="button" class="btn btn-secondary btn-sm" id="iw-btn-lock">Lock Vault</button>
-                <button type="button" class="btn btn-secondary btn-sm" id="iw-btn-export-ccd">Export .ccd-wallet Backup</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="iw-btn-derive-account">+ Derive Account</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="iw-btn-copy-address">Copy Address</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="iw-btn-export-ccd">Export .ccd-wallet</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="iw-btn-refresh-balance">Refresh Balance</button>
                 ${w.network === 'testnet' ? '<button type="button" class="btn btn-primary btn-sm" id="iw-btn-testnet-faucet">Get Free Testnet CCD</button>' : ''}
               </div>
@@ -139,6 +151,20 @@ async function renderWizardModal() {
               </select>
             </label>
             <div style="font-size:11px;color:var(--text-muted);">Active signer: <strong>${escapeHtml(cachedResolvedSigner?.provider || 'chrome-wallet')}</strong>${cachedResolvedSigner?.reason ? ` — ${escapeHtml(cachedResolvedSigner.reason)}` : ''}</div>
+            <div id="iw-wc-section" style="margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:6px;font-size:11px;">
+              <strong>Concordium Mobile (WalletConnect v2):</strong>
+              ${cachedWalletConnect?.configured ? `
+                ${cachedWalletConnect.paired && cachedWalletConnect.session ? `
+                  <div>✓ Paired with <strong>${escapeHtml(cachedWalletConnect.session.peerName)}</strong> (<code>${escapeHtml(cachedWalletConnect.session.accountAddress.slice(0, 12))}…</code>)</div>
+                  <button type="button" class="btn btn-secondary btn-sm" id="iw-btn-wc-disconnect" style="margin-top:4px;">Disconnect Mobile</button>
+                ` : `
+                  <button type="button" class="btn btn-secondary btn-sm" id="iw-btn-wc-pair" style="margin-top:4px;">Generate Mobile Pairing URI</button>
+                  ${cachedWalletConnect.pendingPairing ? `<div style="margin-top:4px;font-family:var(--mono);word-break:break-all;">${escapeHtml(cachedWalletConnect.pendingPairing.uri)}</div>` : ''}
+                `}
+              ` : `
+                <span style="color:var(--text-muted);">${escapeHtml(cachedWalletConnect?.reason || 'Optional: set AGENT_OS_WALLETCONNECT_PROJECT_ID to pair Concordium Mobile.')}</span>
+              `}
+            </div>
           </div>
         </div>
         <div class="skill-subcard">
@@ -283,20 +309,87 @@ async function renderWizardModal() {
 
   document.getElementById('iw-btn-unlock')?.addEventListener('click', async () => {
     const passphrase = document.getElementById('iw-unlock-pass')?.value || '';
+    const saveKeychain = Boolean(document.getElementById('iw-opt-keychain-seal')?.checked);
     const res = await postJson('/api/wallet/unlock', { passphrase });
     if (!res?.ok) { setStatus(res?.error || 'Failed to unlock wallet', true); return; }
     cachedWallet = res.wallet;
+    if (saveKeychain && window.__TAURI__?.core?.invoke && cachedWallet?.walletId) {
+      try {
+        const exp = await fetch('/api/wallet/keychain/export-key', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Agent-OS-Desktop': '1' },
+          body: '{}',
+        }).then(r => r.json());
+        if (exp?.ok && exp.unlockKeyHex) {
+          await window.__TAURI__.core.invoke('wallet_seal_unlock_key', {
+            walletId: cachedWallet.walletId,
+            keyHex: exp.unlockKeyHex,
+          });
+        }
+      } catch {}
+    }
     updateHeaderPill(cachedWallet);
     void renderWizardModal();
     setStatus('✓ Wallet unlocked.');
   });
 
   document.getElementById('iw-btn-lock')?.addEventListener('click', async () => {
+    const prevId = cachedWallet?.walletId;
     const res = await postJson('/api/wallet/lock', {});
+    if (prevId && window.__TAURI__?.core?.invoke) {
+      try { await window.__TAURI__.core.invoke('wallet_clear_unlock_key', { walletId: prevId }); } catch {}
+    }
     if (res?.ok) {
       cachedWallet = res.wallet;
       updateHeaderPill(cachedWallet);
       void renderWizardModal();
+    }
+  });
+
+  document.getElementById('iw-account-select')?.addEventListener('change', async (ev) => {
+    const address = ev.target?.value || '';
+    const res = await postJson('/api/wallet/accounts/select', { address });
+    if (!res?.ok) { setStatus(res?.error || 'Could not switch account', true); return; }
+    cachedWallet = res.wallet;
+    cachedBalance = null;
+    updateHeaderPill(cachedWallet);
+    void renderWizardModal();
+    setStatus(`✓ Switched active account to ${address.slice(0, 12)}…`);
+  });
+
+  document.getElementById('iw-btn-derive-account')?.addEventListener('click', async () => {
+    const res = await postJson('/api/wallet/accounts/derive', {});
+    if (!res?.ok) { setStatus(res?.error || 'Could not derive account', true); return; }
+    cachedWallet = res.wallet;
+    cachedBalance = null;
+    updateHeaderPill(cachedWallet);
+    void renderWizardModal();
+    setStatus(`✓ Derived ${res.account?.label || 'new account'} (${res.account?.address?.slice(0, 12)}…).`);
+  });
+
+  document.getElementById('iw-btn-copy-address')?.addEventListener('click', async () => {
+    const addr = cachedWallet?.activeAccountAddress || cachedWallet?.accounts?.[0]?.address;
+    if (addr && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(addr);
+      setStatus(`✓ Copied Concordium address ${addr.slice(0, 12)}… to clipboard.`);
+    }
+  });
+
+  document.getElementById('iw-btn-wc-pair')?.addEventListener('click', async () => {
+    const res = await postJson('/api/wallet/walletconnect/pair', { network: cachedWallet?.network || 'mainnet' });
+    if (!res?.ok) { setStatus(res?.error || 'WalletConnect pairing failed', true); return; }
+    cachedWalletConnect = res.walletConnect;
+    void renderWizardModal();
+    setStatus('✓ Generated WalletConnect v2 pairing URI for Concordium Mobile.');
+  });
+
+  document.getElementById('iw-btn-wc-disconnect')?.addEventListener('click', async () => {
+    const res = await postJson('/api/wallet/walletconnect/disconnect', {});
+    if (res?.ok) {
+      cachedWalletConnect = res.walletConnect;
+      if (res.resolvedSigner) cachedResolvedSigner = res.resolvedSigner;
+      void renderWizardModal();
+      setStatus('Disconnected Concordium Mobile WalletConnect session.');
     }
   });
 
@@ -585,7 +678,22 @@ function initIdentityWalletDrawer() {
   if (btn) {
     btn.addEventListener('click', () => { void openIdentityWalletWizard(1); });
   }
-  void refreshWalletStatus();
+  void (async () => {
+    const w = await refreshWalletStatus();
+    // Desktop OS Keychain auto-unseal on launch (Sprint 13.2.0) — signing still enforces per-action confirmation
+    if (w?.initialized && w.locked && w.walletId && window.__TAURI__?.core?.invoke) {
+      try {
+        const keyHex = await window.__TAURI__.core.invoke('wallet_unseal_unlock_key', { walletId: w.walletId });
+        if (typeof keyHex === 'string' && keyHex.length === 64) {
+          const res = await postJson('/api/wallet/unlock-with-key', { unlockKeyHex: keyHex });
+          if (res?.ok) {
+            cachedWallet = res.wallet;
+            updateHeaderPill(cachedWallet);
+          }
+        }
+      } catch {}
+    }
+  })();
 
   // Auto-receive agent-os://identity-callback deep links inside Tauri Desktop
   try {
