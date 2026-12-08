@@ -34,6 +34,7 @@ import { handleFilesRoutes } from './panel-routes/files-routes.js';
 import { handleSetupRoutes } from './panel-routes/setup-routes.js';
 import { handleBackgroundRoutes } from './panel-routes/background-routes.js';
 import { handleVoiceRoutes } from './panel-routes/voice-routes.js';
+import { handleMarketplaceRoutes } from './panel-routes/marketplace-routes.js';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 import { BackgroundAgentRunner } from '@agent-os/lobby-server';
 import { LocalConcordiumVault } from '@agent-os/local-wallet';
@@ -2982,6 +2983,11 @@ const server = createServer(async (req, res) => {
 
   // Local-First Voice Control (Phase 14 Sprint 14.4.0 — VOICE_CANNOT_SIGN enforced on approval/signing routes)
   if (await handleVoiceRoutes(wave2RouteCtx)) {
+    return;
+  }
+
+  // Cryptographically Signed Marketplace Browser & Verified Install (Phase 15 Sprint 15.1.0)
+  if (await handleMarketplaceRoutes(wave2RouteCtx)) {
     return;
   }
 
