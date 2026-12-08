@@ -2622,3 +2622,105 @@ function openLinkedView() {
 }
 document.addEventListener('DOMContentLoaded', openLinkedView);
 window.addEventListener('hashchange', openLinkedView);
+
+// ── Phase 14 (AO-14A): Multi-User Org Governance, Invites, Budget & M-of-N Co-Signing UI ──
+async function refreshOrgGovernancePanel() {
+  const lobbyId = typeof selectedLobbyId === 'string' ? selectedLobbyId : '';
+  if (!lobbyId) return;
+  const headers = {};
+  const token = typeof lobbySessionTokens === 'object' && lobbySessionTokens ? lobbySessionTokens[lobbyId] : '';
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+
+  try {
+    const [membersRes, policyRes, budgetRes, pendingRes] = await Promise.all([
+      fetch(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/org/members`, { headers }),
+      fetch(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/org/quorum-policy`, { headers }),
+      fetch(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/org/budget`, { headers }),
+      fetch(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/requests/pending`, { headers }),
+    ]);
+
+    const quorumBadge = document.getElementById('org-quorum-badge');
+    if (policyRes.ok && quorumBadge) {
+      const { policy } = await policyRes.json();
+      quorumBadge.textContent = policy && policy.enabled && policy.requiredSignatures >= 2
+        ? `${policy.requiredSignatures}-of-N Quorum Active`
+        : '1-of-1 Standard';
+    }
+
+    const budgetLabel = document.getElementById('org-budget-label');
+    const budgetBar = document.getElementById('org-budget-bar');
+    if (budgetRes.ok && budgetLabel && budgetBar) {
+      const { budget } = await budgetRes.json();
+      if (budget) {
+        const pct = budget.monthly_limit_usd > 0 ? Math.min(100, (budget.spent_usd / budget.monthly_limit_usd) * 100) : 0;
+        budgetLabel.textContent = `$${Number(budget.spent_usd).toFixed(2)} / $${Number(budget.monthly_limit_usd).toFixed(2)} (${Math.round(pct)}%)`;
+        budgetBar.style.width = `${pct}%`;
+      } else {
+        budgetLabel.textContent = 'No cap configured';
+        budgetBar.style.width = '0%';
+      }
+    }
+
+    const membersEl = document.getElementById('org-members-list');
+    if (membersRes.ok && membersEl) {
+      const data = await membersRes.json();
+      const presenceMap = new Map((data.presence || []).map((p) => [p.identity_ref, p]));
+      const rows = (data.members || []).map((m) => {
+        const p = presenceMap.get(m.identity_ref);
+        const dot = p && p.online ? '🟢' : '⚪';
+        const role = m.org_role || m.role || 'viewer';
+        const id = String(m.identity_ref || '').replace(/</g, '&lt;');
+        return `<div style="display:flex;justify-content:space-between;padding:4px 6px;border-bottom:1px solid rgba(255,255,255,0.06);"><span>${dot} ${id}</span><span class="badge">${role}</span></div>`;
+      });
+      membersEl.innerHTML = rows.length ? rows.join('') : '<div class="empty-state">No org members yet.</div>';
+    }
+
+    const reqEl = document.getElementById('org-quorum-requests-list');
+    if (pendingRes.ok && reqEl) {
+      const { requests } = await pendingRes.json();
+      const providerLabel = (document.getElementById('remote-signer-provider')?.value || 'chrome-wallet').replace(/-/g, ' ');
+      const items = (requests || []).map((r) => {
+        const q = r.quorum;
+        const progress = q
+          ? `${q.collected_signatures}/${q.required_signatures} Approved — Co-sign with ${providerLabel}`
+          : `Pending — Sign with ${providerLabel}`;
+        const title = String(r.title || r.request_id).replace(/</g, '&lt;');
+        return `<div style="display:flex;flex-direction:column;gap:3px;padding:6px;border-bottom:1px solid rgba(255,255,255,0.06);"><strong>${title}</strong><span style="color:#00E5D4;font-size:11px;">${progress}</span></div>`;
+      });
+      reqEl.innerHTML = items.length ? items.join('') : '<div class="empty-state">No pending approvals.</div>';
+    }
+  } catch {
+    // Non-blocking progressive enhancement
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const inviteBtn = document.getElementById('btn-create-org-invite');
+  if (inviteBtn) {
+    inviteBtn.addEventListener('click', async () => {
+      const lobbyId = typeof selectedLobbyId === 'string' ? selectedLobbyId : '';
+      const role = document.getElementById('org-invite-role')?.value || 'operator';
+      const outEl = document.getElementById('org-invite-output');
+      if (!lobbyId || !outEl) return;
+      const headers = { 'Content-Type': 'application/json' };
+      const token = typeof lobbySessionTokens === 'object' && lobbySessionTokens ? lobbySessionTokens[lobbyId] : '';
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      try {
+        const res = await fetch(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/invites`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ role, single_use: true }),
+        });
+        const data = await res.json();
+        outEl.style.display = 'block';
+        outEl.textContent = res.ok && data.invite_token
+          ? `Invite (${role}, single-use): ${data.invite_token}`
+          : `Error: ${data.error || res.status}`;
+      } catch (err) {
+        outEl.style.display = 'block';
+        outEl.textContent = `Invite failed: ${err.message}`;
+      }
+    });
+  }
+  setInterval(() => { void refreshOrgGovernancePanel(); }, 8000);
+});

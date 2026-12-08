@@ -39,7 +39,29 @@ import { fileURLToPath } from 'node:url';
 import { resolve, join, extname, sep } from 'node:path';
 import { existsSync, statSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { WebSocketServer, WebSocket } from 'ws';
-import { loadEnv, isRegistryResolved, DEFAULT_ROOM_ID, MAX_WS_PAYLOAD_BYTES, validateLobbyMessageContent, type AgentToLobbyMessage, type LobbyToAgentMessage, type LobbyAgent, type LobbySession, type LobbyMessage, type LobbyEventType, type LobbyTask, type LobbyRoom } from '@agent-os/protocol-core';
+import {
+  loadEnv,
+  isRegistryResolved,
+  DEFAULT_ROOM_ID,
+  MAX_WS_PAYLOAD_BYTES,
+  validateLobbyMessageContent,
+  computeRequestTermsDigest,
+  extractRequestMandateRef,
+  evaluateQuorumRequirement,
+  evaluateQuorumCoSignature,
+  isValidOrgMemberRole,
+  normalizeOrgMemberRole,
+  type AgentToLobbyMessage,
+  type LobbyToAgentMessage,
+  type LobbyAgent,
+  type LobbySession,
+  type LobbyMessage,
+  type LobbyEventType,
+  type LobbyTask,
+  type LobbyRoom,
+  type QuorumApprovalPolicy,
+} from '@agent-os/protocol-core';
+import { OrgRbacManager } from './org-rbac.js';
 import { InMemoryLobbyStore, type LobbyStore, type HostedAgentSpec, type LobbyWorkSession } from './store.js';
 import { createLobbyStore } from './sqlite-store.js';
 import { LobbyCoordinator, type Connection, type Outbound } from './coordinator.js';
@@ -464,6 +486,8 @@ export interface LobbyServerOptions {
   enforceMandatePolicy?: boolean;
   /** Optional signed outbound event webhook dispatcher (`request.decided`, etc.). */
   outboundWebhookDispatcher?: OutboundWebhookDispatcher;
+  /** Optional multi-user Org RBAC, invite, quorum policy, and budget manager (Phase 14). */
+  orgRbac?: OrgRbacManager;
 }
 
 export interface RunningLobbyServer {
@@ -506,6 +530,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const autoFailover = (process.env.AGENT_OS_LOBBY_AUTO_FAILOVER ?? '').toLowerCase() === 'true';
   const autoDefault = options.autoDefaultLobby ?? true;
   const outboundWebhookDispatcher = options.outboundWebhookDispatcher ?? resolveOutboundWebhookFromEnv();
+  const orgRbac = options.orgRbac ?? new OrgRbacManager();
   const requestDecisionHook: RequestDecisionHook | undefined =
     options.onRequestDecision ??
     (options.decisionHookUrl
@@ -1934,7 +1959,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
     const scopedLobbyId = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)/)?.[1];
     const scopedLobby = scopedLobbyId ? await store.getLobby(scopedLobbyId) : undefined;
-    if (scopedLobby?.visibility === 'private') {
+    const isJoinInviteRoute = req.method === 'POST' && /^\/api\/v1\/agent-lobby\/lobbies\/[^/]+\/join-invite$/.test(path);
+    if (scopedLobby?.visibility === 'private' && !isJoinInviteRoute) {
       const identity = sessionIdentity(scopedLobby.lobby_id);
       if (!identity) return json({ error: 'authentication required' }, 401);
       if (!(await hasPrivateMembership(scopedLobby, identity)) && !(await isLobbyManager(store, scopedLobby.lobby_id, identity))) {
@@ -4189,7 +4215,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       const body = await readBody(req);
       const identityRef = typeof body.identity_ref === 'string' ? body.identity_ref.trim() : '';
       if (!identityRef) return json({ error: 'identity_ref is required' }, 400);
-      const ROLES = new Set(['admin', 'boss', 'contributor', 'observer', 'agent']);
+      const ROLES = new Set(['admin', 'approver', 'operator', 'viewer', 'boss', 'contributor', 'observer', 'agent']);
       if (body.role !== undefined && !ROLES.has(body.role)) return json({ error: 'invalid member role' }, 400);
       const role = ROLES.has(body.role) ? body.role : 'contributor';
       const existing = await store.getMember(lobbyId, identityRef);
@@ -4256,6 +4282,222 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         identity_ref: updated.identity_ref, status,
       });
       return json({ member: updated });
+    }
+
+    // ── Phase 14 (AO-14A): Multi-User Org Invites, RBAC, Presence, Quorum Policy & Org FinOps Budget ──
+
+    // POST /api/v1/agent-lobby/lobbies/:id/invites — issue time-bounded, signed invite token
+    const invitesMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/invites$/);
+    if (invitesMatch && req.method === 'POST') {
+      const lobbyId = invitesMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      const perm = await orgRbac.assertPermission(store, lobbyId, actor, 'manage_org');
+      if (!perm.ok) return json({ error: perm.error }, perm.status);
+      const body = await readBody(req);
+      const role = body.role ?? 'operator';
+      if (!isValidOrgMemberRole(role)) {
+        return json({ error: 'role must be owner, approver, operator, or viewer' }, 400);
+      }
+      const issued = orgRbac.createInvite({
+        lobbyId,
+        role,
+        createdBy: actor!,
+        ttlMs: typeof body.ttl_ms === 'number' ? body.ttl_ms : undefined,
+        singleUse: body.single_use !== false,
+        label: typeof body.label === 'string' ? body.label : undefined,
+      });
+      await recordEvent(lobbyId, 'invite_created', actor!, {
+        invite_id: issued.invite.invite_id,
+        role: issued.invite.role,
+        expires_at: issued.invite.expires_at,
+        single_use: issued.invite.single_use,
+      });
+      return json({ ok: true, invite: issued.invite, invite_token: issued.invite_token }, 201);
+    }
+
+    // GET /api/v1/agent-lobby/lobbies/:id/invites — list issued invites (hashes only, never raw token)
+    if (invitesMatch && req.method === 'GET') {
+      const lobbyId = invitesMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      const perm = await orgRbac.assertPermission(store, lobbyId, actor, 'manage_org');
+      if (!perm.ok) return json({ error: perm.error }, perm.status);
+      return json({ ok: true, invites: orgRbac.listInvites(lobbyId) });
+    }
+
+    // POST /api/v1/agent-lobby/lobbies/:id/invites/:inviteId/revoke
+    const revokeInviteMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/invites\/([^/]+)\/revoke$/);
+    if (revokeInviteMatch && req.method === 'POST') {
+      const [, lobbyId, inviteId] = revokeInviteMatch;
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      const perm = await orgRbac.assertPermission(store, lobbyId, actor, 'manage_org');
+      if (!perm.ok) return json({ error: perm.error }, perm.status);
+      const revoked = orgRbac.revokeInvite(lobbyId, inviteId, actor!);
+      if (!revoked) return json({ error: 'invite not found' }, 404);
+      await recordEvent(lobbyId, 'invite_revoked', actor!, { invite_id: inviteId });
+      return json({ ok: true, invite: revoked });
+    }
+
+    // POST /api/v1/agent-lobby/lobbies/:id/join-invite — redeem a signed invite token
+    const joinInviteMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/join-invite$/);
+    if (joinInviteMatch && req.method === 'POST') {
+      const lobbyId = joinInviteMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const body = await readBody(req);
+      const authed = sessionIdentity(lobbyId);
+      const identityRef = authed || (typeof body.identity_ref === 'string' ? body.identity_ref.trim() : '');
+      const inviteToken = typeof body.invite_token === 'string' ? body.invite_token.trim() : '';
+      const redeemed = await orgRbac.redeemInvite(store, { lobbyId, inviteToken, identityRef });
+      if (!redeemed.ok) {
+        return json({ error: redeemed.error, code: redeemed.code }, redeemed.status);
+      }
+      await recordEvent(lobbyId, 'member_joined_via_invite', identityRef, {
+        invite_id: redeemed.invite.invite_id,
+        role: redeemed.role,
+        member_id: redeemed.memberId,
+      });
+      return json({
+        ok: true,
+        lobby_id: lobbyId,
+        identity_ref: identityRef,
+        role: redeemed.role,
+        member_id: redeemed.memberId,
+        invite_id: redeemed.invite.invite_id,
+      });
+    }
+
+    // GET /api/v1/agent-lobby/lobbies/:id/org/members — org members with canonical roles + live presence
+    const orgMembersMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/org\/members$/);
+    if (orgMembersMatch && req.method === 'GET') {
+      const lobbyId = orgMembersMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      if (actor) {
+        const actorRole = await orgRbac.resolveMemberRole(store, lobbyId, actor);
+        if (actorRole) orgRbac.touchPresence(lobbyId, actor, actorRole);
+      }
+      const rawMembers = await store.listMembers(lobbyId);
+      const members = rawMembers.map((m) => ({
+        ...m,
+        org_role: normalizeOrgMemberRole(m.role),
+      }));
+      const owner = lobbyOwnerRef(scopedLobby);
+      if (owner && !members.some((m) => m.identity_ref === owner)) {
+        members.unshift({
+          id: `owner_${lobbyId}`,
+          lobby_id: lobbyId,
+          identity_ref: owner,
+          role: 'owner',
+          org_role: 'owner',
+          status: 'active',
+        });
+      }
+      return json({
+        ok: true,
+        members,
+        presence: orgRbac.listPresence(lobbyId),
+      });
+    }
+
+    // POST /api/v1/agent-lobby/lobbies/:id/org/presence — heartbeat for live member presence
+    const orgPresenceMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/org\/presence$/);
+    if (orgPresenceMatch && req.method === 'POST') {
+      const lobbyId = orgPresenceMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      const perm = await orgRbac.assertPermission(store, lobbyId, actor, 'view_lobby');
+      if (!perm.ok) return json({ error: perm.error }, perm.status);
+      const body = await readBody(req);
+      const signerProvider = typeof body.signer_provider === 'string' ? body.signer_provider.trim() : undefined;
+      orgRbac.touchPresence(lobbyId, actor!, perm.role, signerProvider);
+      return json({ ok: true, presence: orgRbac.listPresence(lobbyId) });
+    }
+
+    // GET / POST /api/v1/agent-lobby/lobbies/:id/org/quorum-policy
+    const quorumPolicyMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/org\/quorum-policy$/);
+    if (quorumPolicyMatch && req.method === 'GET') {
+      const lobbyId = quorumPolicyMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      return json({ ok: true, policy: orgRbac.getQuorumPolicy(lobbyId) ?? null });
+    }
+    if (quorumPolicyMatch && req.method === 'POST') {
+      const lobbyId = quorumPolicyMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      const perm = await orgRbac.assertPermission(store, lobbyId, actor, 'manage_org');
+      if (!perm.ok) return json({ error: perm.error }, perm.status);
+      const body = await readBody(req);
+      const policyInput: QuorumApprovalPolicy = {
+        enabled: body.enabled !== false,
+        requiredSignatures: Number(body.requiredSignatures ?? body.required_signatures ?? 2),
+        allowedRoles: Array.isArray(body.allowedRoles ?? body.allowed_roles)
+          ? (body.allowedRoles ?? body.allowed_roles)
+          : ['owner', 'approver'],
+        categories: Array.isArray(body.categories) ? body.categories : undefined,
+        amountThresholdUsd:
+          typeof (body.amountThresholdUsd ?? body.amount_threshold_usd) === 'number'
+            ? Number(body.amountThresholdUsd ?? body.amount_threshold_usd)
+            : undefined,
+        label: typeof body.label === 'string' ? body.label : undefined,
+      };
+      const saved = orgRbac.setQuorumPolicy(lobbyId, policyInput);
+      await recordEvent(lobbyId, 'quorum_policy_updated', actor!, {
+        enabled: saved.enabled,
+        required_signatures: saved.requiredSignatures,
+        categories: saved.categories ?? [],
+      });
+      return json({ ok: true, policy: saved });
+    }
+
+    // GET / POST /api/v1/agent-lobby/lobbies/:id/org/budget & /org/budget/spend
+    const orgBudgetMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/org\/budget$/);
+    if (orgBudgetMatch && req.method === 'GET') {
+      const lobbyId = orgBudgetMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      return json({ ok: true, budget: orgRbac.getOrgBudget(lobbyId) ?? null });
+    }
+    if (orgBudgetMatch && req.method === 'POST') {
+      const lobbyId = orgBudgetMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      const perm = await orgRbac.assertPermission(store, lobbyId, actor, 'manage_org');
+      if (!perm.ok) return json({ error: perm.error }, perm.status);
+      const body = await readBody(req);
+      const budget = orgRbac.setOrgBudget(lobbyId, {
+        monthly_limit_usd: Number(body.monthly_limit_usd ?? body.monthlyLimitUsd ?? 0),
+        alert_threshold_pct: typeof body.alert_threshold_pct === 'number' ? body.alert_threshold_pct : undefined,
+        hard_stop: body.hard_stop !== false,
+        updated_by: actor!,
+        reset_spent: body.reset_spent === true,
+      });
+      await recordEvent(lobbyId, 'org_budget_updated', actor!, {
+        monthly_limit_usd: budget.monthly_limit_usd,
+        hard_stop: budget.hard_stop,
+      });
+      return json({ ok: true, budget });
+    }
+
+    const orgBudgetSpendMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/org\/budget\/spend$/);
+    if (orgBudgetSpendMatch && req.method === 'POST') {
+      const lobbyId = orgBudgetSpendMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      const perm = await orgRbac.assertPermission(store, lobbyId, actor, 'dispatch_task');
+      if (!perm.ok) return json({ error: perm.error }, perm.status);
+      const body = await readBody(req);
+      const amountUsd = Number(body.amount_usd ?? body.amountUsd ?? 0);
+      const check = orgRbac.checkAndRecordOrgSpend(lobbyId, amountUsd);
+      if (!check.allowed) {
+        await recordEvent(lobbyId, 'org_budget_exceeded', actor!, {
+          requested_usd: amountUsd,
+          spent_usd: check.budget.spent_usd,
+          monthly_limit_usd: check.budget.monthly_limit_usd,
+        });
+        return json({ error: check.error, code: check.code, budget: check.budget }, check.status);
+      }
+      return json({ ok: true, budget: check.budget, alert_triggered: check.alertTriggered });
     }
 
     // DELETE /api/v1/agent-lobby/lobbies/:id/rooms/:roomId
@@ -4698,7 +4940,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     if (pendingRequestsMatch && req.method === 'GET') {
       const lobbyId = pendingRequestsMatch[1];
       const requests = await store.listLobbyRequests(lobbyId);
-      const pending = requests.filter((r) => r.status === 'pending');
+      const pending = requests.filter((r) => r.status === 'pending' || r.status === 'quorum_pending');
       return json({ requests: pending });
     }
 
@@ -4729,6 +4971,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         ...(request.mandate_ref ? { mandate_ref: request.mandate_ref } : {}),
         ...(request.terms_digest ? { terms_digest: request.terms_digest } : {}),
         decision_receipt: request.decision_receipt ?? null,
+        decision_receipts: request.decision_receipts ?? (request.decision_receipt ? [request.decision_receipt] : []),
+        quorum: request.quorum ?? null,
       });
     }
 
@@ -4740,13 +4984,148 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
       const identity = sessionIdentity(lobbyId);
       if (!identity) return json({ error: 'authentication required' }, 401);
-      if (!(await isLobbyManager(store, lobbyId, identity))) {
-        return json({ error: 'lobby manager required to decide requests' }, 403);
+      const signerRole = await orgRbac.resolveMemberRole(store, lobbyId, identity);
+      const canSign = signerRole === 'owner' || signerRole === 'approver' || (await isLobbyManager(store, lobbyId, identity));
+      if (!canSign) {
+        return json(
+          {
+            error: signerRole
+              ? `role "${signerRole}" is not authorized to sign approvals (owner or approver required)`
+              : 'lobby manager or approver required to decide requests',
+            code: 'ROLE_CANNOT_SIGN',
+          },
+          403,
+        );
       }
+      const effectiveRole = signerRole ?? 'owner';
+      orgRbac.touchPresence(lobbyId, identity, effectiveRole);
+
       const body = await readBody(req);
       if (!['approved', 'rejected', 'deferred'].includes(body.decision)) {
         return json({ error: 'decision must be approved, rejected, or deferred' }, 400);
       }
+
+      // Check M-of-N Quorum Policy for high-risk approvals
+      const existingRequest = await store.getLobbyRequest(lobbyId, requestId);
+      if (!existingRequest) return json({ error: 'request not found' }, 404);
+      const quorumPolicy = orgRbac.getQuorumPolicy(lobbyId);
+      const quorumReq = evaluateQuorumRequirement(quorumPolicy, existingRequest);
+
+      if (quorumReq.required && body.decision === 'approved') {
+        const incomingReceipt = body.decision_receipt;
+        if (!incomingReceipt || typeof incomingReceipt !== 'object') {
+          return json(
+            {
+              error: `M-of-N quorum approval (${quorumReq.requiredSignatures} distinct signers) requires a cryptographically signed decision_receipt.`,
+              code: 'QUORUM_RECEIPT_REQUIRED',
+            },
+            400,
+          );
+        }
+        const authoritativeDigest = existingRequest.terms_digest || computeRequestTermsDigest(existingRequest);
+        if (
+          typeof body.expected_terms_digest === 'string' &&
+          body.expected_terms_digest.trim().toLowerCase() !== authoritativeDigest.toLowerCase()
+        ) {
+          return json(
+            {
+              error: 'expected_terms_digest does not match authoritative request terms_digest',
+              code: 'TERMS_DIGEST_MISMATCH',
+              terms_digest: authoritativeDigest,
+            },
+            409,
+          );
+        }
+
+        const evalResult = evaluateQuorumCoSignature({
+          policy: quorumPolicy!,
+          existingSignatures: existingRequest.quorum?.signatures ?? [],
+          incomingReceipt,
+          signerRole: effectiveRole,
+          expectedRequestId: existingRequest.request_id,
+          expectedLobbyId: lobbyId,
+          expectedAgentId: existingRequest.agent_id,
+          expectedTermsDigest: authoritativeDigest,
+          expectedMandateRef: extractRequestMandateRef(existingRequest),
+          expectedDecision: 'approved',
+        });
+
+        if (!evalResult.ok) {
+          return json(
+            {
+              error: evalResult.error,
+              code: evalResult.code,
+              terms_digest: authoritativeDigest,
+            },
+            evalResult.status,
+          );
+        }
+
+        const allReceipts = evalResult.quorumState.signatures.map((s) => s.receipt);
+        if (!evalResult.committed) {
+          const partialUpdated = await store.updateLobbyRequest(lobbyId, requestId, {
+            status: 'quorum_pending',
+            terms_digest: authoritativeDigest,
+            quorum: evalResult.quorumState,
+            decision_receipts: allReceipts,
+            updated_at: new Date().toISOString(),
+          });
+          await recordEvent(lobbyId, 'request_quorum_cosigned', identity, {
+            request_id: requestId,
+            signer_id: evalResult.addedSignature.signer_id,
+            signer_role: effectiveRole,
+            collected_signatures: evalResult.quorumState.collected_signatures,
+            required_signatures: evalResult.quorumState.required_signatures,
+            terms_digest: authoritativeDigest,
+          });
+          return json(
+            {
+              ok: true,
+              quorum_pending: true,
+              collected_signatures: evalResult.quorumState.collected_signatures,
+              required_signatures: evalResult.quorumState.required_signatures,
+              request: partialUpdated,
+            },
+            202,
+          );
+        }
+
+        // Quorum met! Commit via standard pipeline (so hooks, events, WS broadcasts, webhooks fire),
+        // then attach full quorum + all M distinct receipts onto the committed request.
+        const outcome = await applyRequestDecision(
+          lobbyId,
+          requestId,
+          'approved',
+          typeof body.decided_by === 'string' && body.decided_by.trim() ? body.decided_by.trim() : identity,
+          typeof body.decision_notes === 'string' ? body.decision_notes : '',
+          {
+            expectedTermsDigest: authoritativeDigest,
+            clientReceipt: incomingReceipt,
+          },
+        );
+        if (!outcome.ok) {
+          return json(
+            {
+              error: outcome.error,
+              ...(outcome.terms_digest ? { terms_digest: outcome.terms_digest } : {}),
+            },
+            outcome.status,
+          );
+        }
+        const finalRequest =
+          (await store.updateLobbyRequest(lobbyId, requestId, {
+            quorum: evalResult.quorumState,
+            decision_receipts: allReceipts,
+          })) ?? outcome.request;
+        return json({
+          ok: true,
+          quorum_pending: false,
+          collected_signatures: evalResult.quorumState.collected_signatures,
+          required_signatures: evalResult.quorumState.required_signatures,
+          request: finalRequest,
+        });
+      }
+
       const outcome = await applyRequestDecision(
         lobbyId,
         requestId,
@@ -5126,8 +5505,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   }, 120_000);
   if (typeof memorySweep.unref === 'function') memorySweep.unref();
 
-  const port = options.port ?? DEFAULT_PORT;
-  await new Promise<void>((resolve) => httpServer.listen(port, resolve));
+  const requestedPort = options.port ?? DEFAULT_PORT;
+  await new Promise<void>((resolve) => httpServer.listen(requestedPort, resolve));
+  const addr = httpServer.address();
+  const port = typeof addr === 'object' && addr && 'port' in addr ? addr.port : requestedPort;
 
   return {
     port,

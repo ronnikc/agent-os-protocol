@@ -20,7 +20,7 @@ export interface LobbyMember {
   lobby_id: string;
   identity_ref: string;
   agent_registry_id?: string;
-  role: 'owner' | 'admin' | 'boss' | 'contributor' | 'observer' | 'agent';
+  role: 'owner' | 'admin' | 'approver' | 'operator' | 'viewer' | 'boss' | 'contributor' | 'observer' | 'agent';
   status: 'invited' | 'active' | 'revoked';
   invited_by_identity_ref?: string;
   expires_at?: string;

@@ -167,6 +167,7 @@ export interface LobbyMessageAttachment {
 // ── Lobby Requests (human approval workflow) ──
 
 import type { DecisionReceipt } from './decision-receipts.js';
+import type { QuorumState } from './quorum-receipts.js';
 
 /** Categories of actions that require human approval. */
 export type LobbyRequestCategory =
@@ -180,7 +181,7 @@ export type LobbyRequestCategory =
   | 'hand_raise'; // Agent raised hand — needs attention (blocker/risk/assignment/completion/clarification)
 
 /** Status of a human approval request. */
-export type LobbyRequestStatus = 'pending' | 'approved' | 'rejected' | 'deferred';
+export type LobbyRequestStatus = 'pending' | 'quorum_pending' | 'approved' | 'rejected' | 'deferred';
 
 /** A request from an agent session to the human reviewer. */
 export interface LobbyRequest {
@@ -218,6 +219,10 @@ export interface LobbyRequest {
   decision_notes?: string;
   /** Optional operator-signed receipt binding request, decision, agent, mandate, and terms_digest. */
   decision_receipt?: DecisionReceipt;
+  /** All distinct verified co-signer receipts when M-of-N quorum approval is active. */
+  decision_receipts?: DecisionReceipt[];
+  /** Live M-of-N quorum state (`quorum_pending` -> `quorum_met`). */
+  quorum?: QuorumState;
 }
 
 // ── Lobby Session (top-level lobby state persisted in MongoDB) ──
@@ -587,7 +592,18 @@ export type LobbyEventType =
   | 'room_left'
   | 'capability_denied'
   | 'webhook_message_received'
-  | 'request_decided';
+  | 'request_decided'
+  | 'invite_created'
+  | 'invite_revoked'
+  | 'member_joined_via_invite'
+  | 'quorum_policy_updated'
+  | 'request_quorum_cosigned'
+  | 'org_budget_updated'
+  | 'org_budget_exceeded'
+  | 'bridge_node_registered'
+  | 'bridge_proposal_queued'
+  | 'bridge_proposal_blocked'
+  | 'eudi_presentation_verified';
 
 /** One append-only entry in a lobby's event log. */
 export interface LobbyEvent {
