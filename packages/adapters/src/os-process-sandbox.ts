@@ -17,9 +17,11 @@
  *    are stripped before spawning sandboxed child processes.
  */
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { isAbsolute, normalize, posix, resolve, win32 } from 'node:path';
+import type { CapabilityRefusalRecord } from '@agent-os/protocol-core';
 
 export type SandboxTier = 'snapshot' | 'os-native' | 'os-native-strict' | 'container';
 export type OsSandboxPlatform = 'darwin' | 'linux' | 'win32';
@@ -555,4 +557,128 @@ export function resolveOsSandboxExecution(req: OsSandboxRequest): OsSandboxExecu
       `Windows Job Object (KILL_ON_JOB_CLOSE, mem=${windowsJobSpec.memoryLimitBytes}B, maxProcs=${windowsJobSpec.activeProcessLimit}) + Restricted Token confinement active (strippedEnvKeys=${strippedKeys.length}).`,
     ],
   };
+}
+
+export interface LiveConfinedExecResult {
+  ok: boolean;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  effectiveTier: SandboxTier;
+  backend?: OsSandboxBackend;
+  refusal?: CapabilityRefusalRecord;
+  error?: string;
+}
+
+/**
+ * Spawn a live child process using the resolved rootless OS sandbox execution plan.
+ * Fails closed with a structured `CapabilityRefusalRecord` (`SANDBOX_BACKEND_UNAVAILABLE`)
+ * when `tier === 'os-native-strict'` and the native backend is missing.
+ */
+export function spawnConfinedProcess(
+  req: OsSandboxRequest & { agentId?: string; mandateGrantId?: string },
+):
+  | { ok: true; child: ChildProcess; plan: Extract<OsSandboxExecutionPlan, { ok: true }> }
+  | { ok: false; plan: Extract<OsSandboxExecutionPlan, { ok: false }>; refusal: CapabilityRefusalRecord } {
+  const plan = resolveOsSandboxExecution(req);
+  if (!plan.ok) {
+    const refusal: CapabilityRefusalRecord = {
+      refusalId: `ref_sbx_${randomUUID().slice(0, 8)}`,
+      agentId: req.agentId ?? 'local-agent',
+      action: 'run_shell',
+      resource: req.command,
+      reasonCode: 'SANDBOX_BACKEND_UNAVAILABLE',
+      reason: plan.error,
+      ...(req.mandateGrantId ? { mandateGrantId: req.mandateGrantId } : {}),
+      recordedAt: new Date().toISOString(),
+    };
+    return { ok: false, plan, refusal };
+  }
+
+  const child = spawn(plan.executable, plan.args, {
+    cwd: plan.cwd,
+    env: plan.env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  return { ok: true, child, plan };
+}
+
+/**
+ * Execute a short-lived command inside the resolved rootless OS sandbox and capture
+ * bounded stdout/stderr with hard timeout enforcement.
+ */
+export async function execConfinedProcess(
+  req: OsSandboxRequest & { agentId?: string; mandateGrantId?: string; maxOutputBytes?: number },
+): Promise<LiveConfinedExecResult> {
+  const spawned = spawnConfinedProcess(req);
+  if (!spawned.ok) {
+    return {
+      ok: false,
+      exitCode: null,
+      stdout: '',
+      stderr: spawned.plan.error,
+      timedOut: false,
+      effectiveTier: spawned.plan.effectiveTier,
+      refusal: spawned.refusal,
+      error: spawned.plan.error,
+    };
+  }
+
+  const maxBytes = Math.max(1_024, req.maxOutputBytes ?? 64 * 1024);
+  const timeoutMs = Math.max(500, req.timeoutMs ?? 30_000);
+  const { child, plan } = spawned;
+
+  return new Promise<LiveConfinedExecResult>((resolvePromise) => {
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let settled = false;
+
+    const append = (cur: string, chunk: Buffer) => {
+      const next = cur + chunk.toString('utf8');
+      return next.length > maxBytes ? next.slice(0, maxBytes) : next;
+    };
+
+    child.stdout?.on('data', (c: Buffer) => { stdout = append(stdout, c); });
+    child.stderr?.on('data', (c: Buffer) => { stderr = append(stderr, c); });
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill('SIGTERM'); } catch {}
+      setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 500);
+    }, timeoutMs);
+
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise({
+        ok: false,
+        exitCode: null,
+        stdout,
+        stderr: stderr || err.message,
+        timedOut,
+        effectiveTier: plan.effectiveTier,
+        backend: plan.backend,
+        error: err.message,
+      });
+    });
+
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise({
+        ok: !timedOut && code === 0,
+        exitCode: code,
+        stdout,
+        stderr,
+        timedOut,
+        effectiveTier: plan.effectiveTier,
+        backend: plan.backend,
+      });
+    });
+  });
 }

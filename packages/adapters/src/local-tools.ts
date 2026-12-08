@@ -20,7 +20,13 @@ import {
   redactSensitiveText,
   resolveWorkspaceSafePath,
   searchWorkspaceFiles,
+  type CapabilityRefusalRecord,
 } from '@agent-os/protocol-core';
+import {
+  resolveOsSandboxExecution,
+  type OsSandboxCapabilities,
+  type SandboxTier,
+} from './os-process-sandbox.js';
 
 export interface LocalToolDefinition {
   name: string;
@@ -57,6 +63,14 @@ export interface LocalWorkspaceToolOptions {
   mcpBridge?: McpToolBridgeProvider;
   /** Optional non-secret extra env vars injected into shell commands. */
   extraEnv?: Record<string, string>;
+  /** Opt-in rootless OS process sandbox tier (`snapshot` | `os-native` | `os-native-strict` | `container`). */
+  sandboxTier?: SandboxTier;
+  /** Whether child shell commands may access outbound network when OS sandbox is active (default false). */
+  allowNetwork?: boolean;
+  /** Optional diagnostic probe override for deterministic sandbox testing. */
+  sandboxProbeOverride?: Partial<Pick<OsSandboxCapabilities, 'nativeAvailable' | 'binaryPath'>>;
+  /** Optional callback receiving structured refusal records when strict sandbox blocks execution. */
+  onRefusal?: (refusal: CapabilityRefusalRecord) => void;
 }
 
 const SECRET_ENV_KEY_PATTERN =
@@ -305,6 +319,10 @@ export class LocalWorkspaceToolExecutor {
   private readonly maxOutputBytes: number;
   private readonly mcpBridge?: McpToolBridgeProvider;
   private readonly extraEnv?: Record<string, string>;
+  private readonly sandboxTier?: SandboxTier;
+  private readonly allowNetwork: boolean;
+  private readonly sandboxProbeOverride?: Partial<Pick<OsSandboxCapabilities, 'nativeAvailable' | 'binaryPath'>>;
+  private readonly onRefusal?: (refusal: CapabilityRefusalRecord) => void;
   private readonly jobs = new Map<string, BackgroundJob>();
   private mcpToolNames = new Set<string>();
 
@@ -316,6 +334,10 @@ export class LocalWorkspaceToolExecutor {
     this.shell = resolveLocalShell({ preferredShell: opts.preferredShell });
     this.mcpBridge = opts.mcpBridge;
     this.extraEnv = opts.extraEnv;
+    this.sandboxTier = opts.sandboxTier;
+    this.allowNetwork = opts.allowNetwork ?? false;
+    this.sandboxProbeOverride = opts.sandboxProbeOverride;
+    this.onRefusal = opts.onRefusal;
   }
 
   async getToolDefinitions(mode: 'structured' | 'minimal-shell' = 'structured'): Promise<LocalToolDefinition[]> {
@@ -591,8 +613,38 @@ export class LocalWorkspaceToolExecutor {
     const timeoutMs = Math.min(this.maxTimeoutMs, Math.max(1_000, Number.isFinite(requestedTimeout) ? requestedTimeout : 30_000));
     const background = Boolean(args.background);
 
-    const env = buildSanitizedToolEnv(process.env, this.extraEnv);
-    const proc = spawn(this.shell.command, this.shell.argsFor(command), {
+    let spawnCmd = this.shell.command;
+    let spawnArgs = this.shell.argsFor(command);
+    let env = buildSanitizedToolEnv(process.env, this.extraEnv);
+
+    if (this.sandboxTier && this.sandboxTier !== 'snapshot') {
+      const plan = resolveOsSandboxExecution({
+        workspaceRoot: this.workspaceDir,
+        command: spawnCmd,
+        args: spawnArgs,
+        tier: this.sandboxTier,
+        allowNetwork: this.allowNetwork,
+        env,
+        probeOverride: this.sandboxProbeOverride,
+      });
+      if (!plan.ok) {
+        this.onRefusal?.({
+          refusalId: `ref_sbx_${randomUUID().slice(0, 8)}`,
+          agentId: 'local-workspace-tools',
+          action: 'run_shell',
+          resource: command.slice(0, 120),
+          reasonCode: 'SANDBOX_BACKEND_UNAVAILABLE',
+          reason: plan.error,
+          recordedAt: new Date().toISOString(),
+        });
+        return Promise.resolve(`Error [${plan.errorCode}]: ${plan.error}`);
+      }
+      spawnCmd = plan.executable;
+      spawnArgs = plan.args;
+      env = plan.env;
+    }
+
+    const proc = spawn(spawnCmd, spawnArgs, {
       cwd: this.workspaceDir,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],

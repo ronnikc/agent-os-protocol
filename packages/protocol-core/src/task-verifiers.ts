@@ -61,7 +61,9 @@ export type CapabilityRefusalReasonCode =
   | 'PATH_SCOPE_DENIED'
   | 'VERIFIER_UNAPPROVED'
   | 'VERIFICATION_FAILED'
-  | 'POLICY_DENIED';
+  | 'POLICY_DENIED'
+  | 'SANDBOX_EGRESS_DENIED'
+  | 'SANDBOX_BACKEND_UNAVAILABLE';
 
 export interface CapabilityRefusalRecord {
   refusalId: string;
