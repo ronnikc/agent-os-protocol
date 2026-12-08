@@ -22,6 +22,7 @@ import {
   type RequestDecisionHook,
   type UnifiedDecisionReceiptStore,
 } from '@agent-os/lobby-server';
+import { assertNotVoiceSigned } from '@agent-os/adapters';
 import type { CheckpointAction, LoopRunStore } from '@agent-os/loop';
 import type { SelfLearningEngine } from '@agent-os/memory';
 import type { PanelRouteContext, RecordLocalRequestDecisionFn } from './types.js';
@@ -103,6 +104,15 @@ export async function handleApprovalsRoutes(
       return true;
     }
     const body = await parseBody(req);
+    const voiceGuard = assertNotVoiceSigned({
+      body,
+      headers: req.headers,
+      actionDescription: 'unified approval decision commit',
+    });
+    if (!voiceGuard.allowed) {
+      sendJson(res, { ok: false, code: voiceGuard.code, error: voiceGuard.error }, voiceGuard.status, req);
+      return true;
+    }
     const source = String(body.source || '') as UnifiedApprovalSource;
     const sourceId = String(body.sourceId || '');
     const decision = String(body.decision || '');

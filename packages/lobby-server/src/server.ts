@@ -95,6 +95,7 @@ import { TEST_ADMIN_IDENTITY, TEST_ADMIN_LOBBY_ID, liveTestAdminConfig, testAdmi
 import { signInTestAdmin } from './auth/testAdmin.js';
 import { setProviderKey, listProviderKeys, revokeProviderKey, resolveProviderKey } from './providers/key-custody.js';
 import {
+  assertNotVoiceSigned,
   createApiRuntimeAdapter,
   LocalWorkspaceToolExecutor,
   parseHarnessProfile,
@@ -5232,6 +5233,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       orgRbac.touchPresence(lobbyId, identity, effectiveRole);
 
       const body = await readBody(req);
+      const voiceGuard = assertNotVoiceSigned({
+        body,
+        headers: req.headers,
+        actionDescription: 'lobby approval decision commit',
+      });
+      if (!voiceGuard.allowed) {
+        return json({ ok: false, code: voiceGuard.code, error: voiceGuard.error }, voiceGuard.status);
+      }
       if (!['approved', 'rejected', 'deferred'].includes(body.decision)) {
         return json({ error: 'decision must be approved, rejected, or deferred' }, 400);
       }

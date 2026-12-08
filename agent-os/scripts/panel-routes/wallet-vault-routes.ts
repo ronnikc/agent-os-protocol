@@ -41,6 +41,7 @@ import {
   type IdentityProviderEntry,
   type LocalConcordiumVault,
 } from '@agent-os/local-wallet';
+import { assertNotVoiceSigned } from '@agent-os/adapters';
 import type { PanelRouteContext } from './types.js';
 
 export interface WalletVaultRouteDeps {
@@ -81,7 +82,7 @@ export async function handleWalletVaultRoutes(
   ctx: PanelRouteContext,
   deps: WalletVaultRouteDeps,
 ): Promise<boolean> {
-  const { req, res, path, method, parseBody, sendJson, isAllowedLocalMutation } = ctx;
+  const { req, res, path, method, parseBody: rawParseBody, sendJson, isAllowedLocalMutation } = ctx;
   if (!path.startsWith('/api/wallet/') && path !== '/api/wallet') return false;
 
   const vault = deps.getVault();
@@ -197,6 +198,45 @@ export async function handleWalletVaultRoutes(
     sendJson(res, { ok: false, error: 'Forbidden origin for local wallet operation.' }, 403, req);
     return true;
   }
+
+  // Phase 14 (AO-14E): Fail-closed VOICE_CANNOT_SIGN guard on all signing, minting, deploy, faucet & passkey routes.
+  const isVoiceRestrictedWalletPath =
+    method === 'POST' &&
+    (path.startsWith('/api/wallet/sign/') ||
+      path.startsWith('/api/wallet/agents/mint') ||
+      path === '/api/wallet/account/deploy' ||
+      path === '/api/wallet/faucet' ||
+      path === '/api/wallet/export-backup' ||
+      path.startsWith('/api/wallet/passkey/'));
+
+  if (isVoiceRestrictedWalletPath) {
+    const headerGuard = assertNotVoiceSigned({
+      headers: req.headers,
+      actionDescription: `wallet operation (${path})`,
+    });
+    if (!headerGuard.allowed) {
+      sendJson(res, { ok: false, code: headerGuard.code, error: headerGuard.error }, headerGuard.status, req);
+      return true;
+    }
+  }
+
+  const parseBody = async (incomingReq: typeof req) => {
+    const parsed = await rawParseBody(incomingReq);
+    if (isVoiceRestrictedWalletPath) {
+      const bodyGuard = assertNotVoiceSigned({
+        body: parsed,
+        headers: incomingReq.headers,
+        actionDescription: `wallet operation (${path})`,
+      });
+      if (!bodyGuard.allowed) {
+        const err = new Error(bodyGuard.error) as Error & { statusCode?: number; code?: string };
+        err.statusCode = bodyGuard.status;
+        err.code = bodyGuard.code;
+        throw err;
+      }
+    }
+    return parsed;
+  };
 
   try {
     if (path === '/api/wallet/signer-preference' && method === 'POST') {
@@ -568,11 +608,16 @@ export async function handleWalletVaultRoutes(
     }
 
     return false;
-  } catch (err) {
+  } catch (err: any) {
+    const statusCode = typeof err?.statusCode === 'number' ? err.statusCode : 400;
     sendJson(
       res,
-      { ok: false, error: err instanceof Error ? err.message : 'Local wallet error' },
-      400,
+      {
+        ok: false,
+        ...(err?.code ? { code: err.code } : {}),
+        error: err instanceof Error ? err.message : 'Local wallet error',
+      },
+      statusCode,
       req,
     );
     return true;
