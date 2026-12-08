@@ -41,9 +41,9 @@ jobs:
             artifact_name: desktop-linux-x64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
@@ -120,7 +120,7 @@ jobs:
           done
           ls -la release-artifacts/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact_name }}
           path: release-artifacts/*
@@ -129,11 +129,11 @@ jobs:
     needs: build-installers
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: collected-artifacts
           merge-multiple: true
@@ -152,14 +152,17 @@ jobs:
             --artifacts-dir collected-artifacts \
             --out-dir release-manifests
 
+      - name: Generate CycloneDX 1.5 SBOM (agent-os-sbom.cdx.json)
+        run: node scripts/generate-sbom.mjs --out release-manifests/agent-os-sbom.cdx.json
+
       - name: Generate SLSA build provenance attestation (free on public repos)
         if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: 'collected-artifacts/*'
 
       - name: Upload release bundle + package-manager manifests
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: desktop-release-complete
           path: |
@@ -175,6 +178,7 @@ jobs:
           cp collected-artifacts/* release-upload/
           cp release-manifests/SHA256SUMS.txt release-upload/
           cp release-manifests/latest.json release-upload/
+          cp release-manifests/agent-os-sbom.cdx.json release-upload/
           cp release-manifests/homebrew/Casks/agent-os.rb release-upload/
           cp release-manifests/winget/RonniKC.AgentOSProtocol.yaml release-upload/
           cp release-manifests/scoop/agent-os.json release-upload/

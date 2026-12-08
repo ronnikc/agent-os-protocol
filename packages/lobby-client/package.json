@@ -36,6 +36,6 @@
   },
   "dependencies": {
     "@agent-os/protocol-core": "^2.4.0",
-    "ws": "^8.21.0"
+    "ws": "^8.23.1"
   }
 }
