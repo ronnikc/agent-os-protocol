@@ -121,11 +121,13 @@ import { handleObservabilityRoutes } from './routes/observability-routes.js';
 import { handleProviderModelsRoute } from './routes/provider-models-route.js';
 import { createDefaultPresentationManager, handleWalletIdentityRoutes } from './routes/wallet-identity-routes.js';
 import { handleDerivedPasskeyRoutes } from './routes/derived-passkey-routes.js';
+import { handleEudiOid4vpRoutes } from './routes/eudi-oid4vp-routes.js';
 import { handleAgentDelegationRoutes } from './routes/agent-delegation-routes.js';
 import { handleRegistryOpsRoutes } from './routes/registry-ops-routes.js';
 import {
   AgentDelegationManager,
   DerivedPasskeyRegistry,
+  EudiOid4vpVerifier,
   RegistryOperationTracker,
   type CrossChainVerifierHooks,
   type FinalizedRegistryChainRecord,
@@ -474,6 +476,8 @@ export interface LobbyServerOptions {
   walletBindingReader?: ReadFinalWallet;
   /** Optional Origin Wallet presentation manager (Concordium ID, EUDI, Google/Apple mDL). */
   presentationManager?: PresentationSessionManager;
+  /** Optional Live EUDI Wallet OpenID4VP verifier (`dc+sd-jwt` + Status List). */
+  eudiOid4vpVerifier?: EudiOid4vpVerifier;
   /** Optional Trust-Inherited Derived Passkey registry. */
   derivedPasskeyRegistry?: DerivedPasskeyRegistry;
   /** Optional Scoped Agent Delegation & Consent Relay manager. */
@@ -1873,6 +1877,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const testnetMerchant = loadTestMerchant(process.env.AGENT_OS_X402_TESTNET_MERCHANT_FILE, 'testnet');
   const x401Test = createX401TestFacility(process.env.AGENT_OS_X401_TEST_ORIGIN || 'https://lobby.agent-os-protocol.com');
   const presentationManager = options.presentationManager ?? createDefaultPresentationManager();
+  const eudiOid4vpVerifier =
+    options.eudiOid4vpVerifier ??
+    new EudiOid4vpVerifier({
+      clientId: process.env.AGENT_OS_EUDI_CLIENT_ID?.trim() || 'https://lobby.agent-os-protocol.com',
+      responseUri: process.env.AGENT_OS_EUDI_RESPONSE_URI?.trim() || 'https://lobby.agent-os-protocol.com/api/eudi/oid4vp/callback',
+    });
   const derivedPasskeyRegistry = options.derivedPasskeyRegistry ?? new DerivedPasskeyRegistry();
   const agentDelegationManager =
     options.agentDelegationManager ?? new AgentDelegationManager({ passkeyRegistry: derivedPasskeyRegistry });
@@ -1911,6 +1921,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return;
     }
     if (await handleDerivedPasskeyRoutes({ req, res, path, url, registry: derivedPasskeyRegistry, presentationManager })) {
+      return;
+    }
+    if (await handleEudiOid4vpRoutes({ req, res, path, verifier: eudiOid4vpVerifier, passkeyRegistry: derivedPasskeyRegistry })) {
       return;
     }
     if (await handleAgentDelegationRoutes({ req, res, path, url, manager: agentDelegationManager })) {

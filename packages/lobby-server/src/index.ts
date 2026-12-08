@@ -23,3 +23,4 @@ export * from './org-rbac.js';
 export * from './workstation-bridge.js';
 export * from './routes/observability-routes.js';
 export * from './routes/provider-models-route.js';
+export * from './routes/eudi-oid4vp-routes.js';

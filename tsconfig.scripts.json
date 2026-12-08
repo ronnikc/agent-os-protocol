@@ -34,6 +34,7 @@
     "agent-os/scripts/verify-phase13-e2e.ts",
     "agent-os/scripts/verify-multi-user-lobby.ts",
     "agent-os/scripts/verify-team-bridge.ts",
+    "agent-os/scripts/verify-eudi-oid4vp.ts",
     "agent-os/scripts/verify-testnet-live.ts",
     "agent-os/scripts/verify-local-api-providers.ts",
     "agent-os/scripts/verify-local-agent-tools.ts",
