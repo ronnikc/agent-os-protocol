@@ -35,6 +35,7 @@ The API Specialist ensures consistency and correctness of API contracts between 
 | `code-review-and-quality` | Self-review API contracts with five-axis rubric and severity labels before requesting external review |
 | `deprecation-and-migration` | Sunset old endpoints with strangler/adapter pattern; document migration in api-contracts.md; honor Churn Rule for consumer migration |
 | `mock-api-specification` | Design mock API handlers, MSW route stubs, and network interceptors for testing |
+| `universal-governance-bridge-browser-sandbox-and-live-cockpit` | Operate live Panel `/api/compliance/*` & `/api/escrow/*` routes, Remote Lobby `/companion/{pair,claim,approvals,cosign}` routes, the 5th standalone SDK `@agent-os/governance-bridge`, and zero-dependency Python client `sdks/python/agent_os_bridge` |
 
 ## Startup Protocol
 
