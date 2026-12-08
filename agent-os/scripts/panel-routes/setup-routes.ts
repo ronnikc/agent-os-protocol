@@ -7,9 +7,13 @@
  */
 
 import {
+  EXPLORE_DEMO_WORKSPACE_SNAPSHOT,
+  checkForVerifiedDesktopUpdate,
+  exportSetupBlueprint,
   inspectMachinePrerequisites,
   probeRemoteLobbyBridge,
   testProviderConnection,
+  validateAndParseSetupBlueprint,
 } from '@agent-os/protocol-core';
 import { discoverLocalModels } from '@agent-os/providers';
 import type { PanelRouteContext } from './types.js';
@@ -62,6 +66,8 @@ export interface SetupRouteDeps {
   getLobbyUrl: () => string;
   getDefaultRuntime: () => string;
   getDefaultHarnessProfile: () => string;
+  getCurrentVersion?: () => string;
+  updaterPublicKeyPem?: string;
   fetchFn?: typeof fetch;
 }
 
@@ -107,6 +113,52 @@ export async function handleSetupRoutes(
 
   if (path === '/api/setup/skill-packs' && method === 'GET') {
     sendJson(res, { ok: true, packs: CURATED_SKILL_PACKS }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/setup/demo-mode' && method === 'GET') {
+    sendJson(res, { ok: true, readOnly: true, demo: EXPLORE_DEMO_WORKSPACE_SNAPSHOT }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/setup/blueprint/export' && method === 'GET') {
+    const rt = deps.getDefaultRuntime();
+    const hp = deps.getDefaultHarnessProfile();
+    const blueprint = exportSetupBlueprint({
+      name: ctx.url.searchParams.get('name') || 'Agent OS Workstation Blueprint',
+      runtime: rt === 'claude-cli' || rt === 'codex-cli' || rt === 'gemini-cli' ? rt : 'api',
+      harnessProfile: hp === 'structured' || hp === 'minimal-shell' ? hp : 'auto',
+      providerPreset: ctx.url.searchParams.get('providerPreset') || 'unsloth-local',
+    });
+    sendJson(res, { ok: true, blueprint }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/setup/blueprint/import' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden origin' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as Record<string, unknown>;
+    const checked = validateAndParseSetupBlueprint(body.blueprint ?? body);
+    if (!checked.valid || !checked.blueprint) {
+      sendJson(res, { ok: false, errors: checked.errors, error: checked.errors[0] || 'Invalid setup blueprint' }, 400, req);
+      return true;
+    }
+    sendJson(res, { ok: true, applied: true, blueprint: checked.blueprint }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/setup/update-check' && method === 'GET') {
+    const currentVersion = deps.getCurrentVersion?.() || '2.0.0';
+    const feedUrl = ctx.url.searchParams.get('feedUrl') || undefined;
+    const result = await checkForVerifiedDesktopUpdate({
+      currentVersion,
+      ...(feedUrl ? { feedUrl } : {}),
+      ...(deps.updaterPublicKeyPem ? { publicKeyPem: deps.updaterPublicKeyPem, requireSignature: true } : {}),
+      ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+    });
+    sendJson(res, result, result.ok ? 200 : 400, req);
     return true;
   }
 

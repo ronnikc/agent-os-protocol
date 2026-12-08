@@ -28,3 +28,5 @@ export * from './audit-bundle.js';
 export * from './machine-setup.js';
 export * from './signing-providers.js';
 export * from './task-verifiers.js';
+export * from './setup-blueprints.js';
+export * from './update-checker.js';

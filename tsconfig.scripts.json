@@ -30,6 +30,7 @@
     "agent-os/scripts/verify-in-app-signing.ts",
     "agent-os/scripts/verify-wallet-pairing.ts",
     "agent-os/scripts/verify-verifier-gate.ts",
+    "agent-os/scripts/verify-setup-blueprints.ts",
     "agent-os/scripts/verify-local-api-providers.ts",
     "agent-os/scripts/verify-local-agent-tools.ts",
     "agent-os/scripts/verify-adaptive-harness.ts",
