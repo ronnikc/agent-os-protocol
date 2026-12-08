@@ -8,6 +8,7 @@ export * from './sqlite-store.js';
 export * from './coordinator.js';
 export * from './coordination.js';
 export * from './automations.js';
+export * from './background-runner.js';
 export * from './decision-hooks.js';
 export * from './mandate-gate.js';
 export * from './signed-execution-gate.js';

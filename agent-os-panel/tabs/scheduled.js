@@ -7,6 +7,7 @@ import { fetchJson, postJson, putJson, registerTab, formatDate, escapeHtml, show
 let tasks = [];
 let customRules = [];
 let automationHistory = [];
+let backgroundState = { pausedAll: false, pendingApprovals: 0, jobs: [], runs: [] };
 let lobbyMode = 'local';
 let repoConfigured = true;
 let workingRepo = ''; // owner/repo of the lobby's connected GitHub integration (hosted mode)
@@ -61,6 +62,44 @@ function renderTasks() {
     `;
   }
 
+  const backgroundAgentsHtml = lobbyMode === 'local' ? `
+    <div style="padding:12px 12px 0;">
+      <div class="card" id="background-agents-card" style="padding:14px;border-left:3px solid ${backgroundState.pausedAll ? 'var(--color-red)' : 'var(--color-green)'};">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <strong style="font-size:14px;">Always-On Background Agents (${(backgroundState.jobs || []).length})</strong>
+            <span class="badge ${backgroundState.pausedAll ? 'badge-danger' : 'badge-success'}" style="margin-left:6px;font-size:10px;">${backgroundState.pausedAll ? 'PAUSED ALL (KILL SWITCH)' : 'ACTIVE'}</span>
+            ${backgroundState.pendingApprovals > 0 ? `<span class="badge badge-warning" style="margin-left:4px;font-size:10px;">Pending Approvals: ${backgroundState.pendingApprovals}</span>` : ''}
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn ${backgroundState.pausedAll ? 'btn-primary' : 'btn-danger'} btn-sm" id="btn-bg-kill-switch">
+              ${backgroundState.pausedAll ? 'Resume All Background Agents' : 'Pause All Background Agents'}
+            </button>
+          </div>
+        </div>
+        ${(backgroundState.jobs || []).length ? (backgroundState.jobs || []).map((j) => {
+          const pct = j.spendCapUsd > 0 ? Math.min(100, Math.round((j.spentUsd / j.spendCapUsd) * 100)) : 0;
+          return `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--border);font-size:12px;">
+              <div>
+                <strong>${escapeHtml(j.name)}</strong>
+                <span class="badge ${j.enabled ? 'badge-success' : 'badge-muted'}" style="margin-left:4px;font-size:10px;">${j.enabled ? 'Enabled' : 'Paused'}</span>
+                <span class="badge badge-info" style="margin-left:4px;font-size:10px;">${escapeHtml(j.trigger?.kind || 'cron')}</span>
+                <span style="margin-left:6px;color:var(--text-muted);font-size:11px;">Spend: $${Number(j.spentUsd || 0).toFixed(2)} / $${Number(j.spendCapUsd || 0).toFixed(2)} (${pct}%)</span>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm bg-job-toggle" data-job-id="${escapeHtml(j.jobId)}">${j.enabled ? 'Pause' : 'Resume'}</button>
+            </div>
+          `;
+        }).join('') : '<div style="font-size:11px;color:var(--text-muted);">No persistent background agents configured yet. Jobs persist checkpoints in SQLite WAL and enforce spend caps + verifier gates.</div>'}
+        ${(backgroundState.runs || []).length ? `
+          <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);font-size:11px;color:var(--text-muted);">
+            Recent checkpoints: ${(backgroundState.runs || []).slice(0, 4).map((r) => `<code>${escapeHtml(r.jobName)} · step ${r.checkpointStep} · ${escapeHtml(r.status)}${r.verdict ? (r.verdict.passed ? ' ✓' : ' ✗') : ''}</code>`).join(' · ')}
+          </div>
+        ` : ''}
+      </div>
+    </div>
+  ` : '';
+
   const customAutomationsHtml = lobbyMode === 'local' ? `
     <div style="padding:12px 12px 0;">
       <div class="card" style="padding:14px;border-left:3px solid var(--color-cyan);">
@@ -103,12 +142,13 @@ function renderTasks() {
   ` : '';
 
   if (!tasks.length) {
-    el.innerHTML = bannerHtml + customAutomationsHtml + '<div class="empty-state">No legacy daily scheduled tasks configured</div>';
+    el.innerHTML = bannerHtml + backgroundAgentsHtml + customAutomationsHtml + '<div class="empty-state">No legacy daily scheduled tasks configured</div>';
     wireCustomAutomations(el);
+    wireBackgroundControls(el);
     return;
   }
 
-  el.innerHTML = bannerHtml + customAutomationsHtml + `<div style="padding:12px;display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:12px;">
+  el.innerHTML = bannerHtml + backgroundAgentsHtml + customAutomationsHtml + `<div style="padding:12px;display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:12px;">
     ${tasks.map(t => {
       const cfg = t.config || {};
       const st = t.state || {};
@@ -414,3 +454,40 @@ function init() {
 }
 
 registerTab('scheduled', { init, onActivate: refresh });
+
+function wireBackgroundControls(container) {
+  container.querySelector('#btn-bg-kill-switch')?.addEventListener('click', async () => {
+    const endpoint = backgroundState.pausedAll ? '/api/background/resume-all' : '/api/background/pause-all';
+    await postJson(endpoint, {});
+    await loadBackgroundState();
+    renderTasks();
+  });
+  container.querySelectorAll('.bg-job-toggle').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.jobId;
+      if (!id) return;
+      await postJson(`/api/background/jobs/${encodeURIComponent(id)}/toggle`, {});
+      await loadBackgroundState();
+      renderTasks();
+    });
+  });
+}
+
+async function loadBackgroundState() {
+  try {
+    const data = await fetchJson('/api/background/jobs');
+    if (data?.ok) {
+      backgroundState = data;
+      if (window.__TAURI__?.core?.invoke) {
+        void window.__TAURI__.core.invoke('set_tray_daemon_status', {
+          backgroundPaused: Boolean(data.pausedAll),
+          pendingApprovals: Number(data.pendingApprovals || 0),
+        }).catch(() => {});
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
+void loadBackgroundState();
