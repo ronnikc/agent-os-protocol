@@ -33,3 +33,4 @@ export * from './update-checker.js';
 export * from './quorum-receipts.js';
 export * from './federation.js';
 export * from './marketplace-manifest.js';
+export * from './compliance-packs.js';
