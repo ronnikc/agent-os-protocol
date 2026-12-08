@@ -19,6 +19,7 @@ import {
 } from './decision-receipts.js';
 import { redactSensitiveText } from './guardrails.js';
 import type { LobbyEvent } from './lobby-protocol.js';
+import type { CapabilityRefusalRecord, VerificationVerdict } from './task-verifiers.js';
 
 export const GOVERNANCE_AUDIT_BUNDLE_SCHEMA_VERSION = '1.0' as const;
 export const AUDIT_CHAIN_GENESIS_HASH = '0'.repeat(64);
@@ -61,7 +62,9 @@ export type GovernanceAuditEntryKind =
   | 'lobby_event'
   | 'decision_receipt'
   | 'mandate_summary'
-  | 'payment_receipt';
+  | 'payment_receipt'
+  | 'verification_verdict'
+  | 'capability_refused';
 
 export interface GovernanceAuditChainEntry {
   index: number;
@@ -84,6 +87,8 @@ export interface GovernanceAuditBundle {
   decisionReceipts: DecisionReceipt[];
   mandateSummaries: GovernanceMandateSummary[];
   paymentReceipts: GovernancePaymentReceiptSummary[];
+  verificationVerdicts?: VerificationVerdict[];
+  capabilityRefusals?: CapabilityRefusalRecord[];
   redactionStats: {
     strippedFields: number;
     redactedStrings: number;
@@ -101,6 +106,8 @@ export interface ExportGovernanceAuditBundleInput {
   decisionReceipts?: readonly DecisionReceipt[];
   mandateSummaries?: readonly GovernanceMandateSummary[];
   paymentReceipts?: readonly GovernancePaymentReceiptSummary[];
+  verificationVerdicts?: readonly VerificationVerdict[];
+  capabilityRefusals?: readonly CapabilityRefusalRecord[];
 }
 
 export interface VerifyGovernanceAuditBundleOptions {
@@ -237,6 +244,12 @@ export function exportGovernanceAuditBundle(
   const sanitizedPayments = (input.paymentReceipts ?? []).map(
     (p) => sanitizeValue(p, stats) as GovernancePaymentReceiptSummary,
   );
+  const sanitizedVerdicts = (input.verificationVerdicts ?? []).map(
+    (v) => sanitizeValue(v, stats) as VerificationVerdict,
+  );
+  const sanitizedRefusals = (input.capabilityRefusals ?? []).map(
+    (r) => sanitizeValue(r, stats) as CapabilityRefusalRecord,
+  );
 
   // Preserve DecisionReceipt cryptographic fields intact while stripping any forbidden metadata keys.
   const cleanReceipts: DecisionReceipt[] = (input.decisionReceipts ?? []).map((receipt) => {
@@ -321,6 +334,26 @@ export function exportGovernanceAuditBundle(
     );
   }
 
+  for (const verdict of sanitizedVerdicts) {
+    pushEntry(
+      'verification_verdict',
+      verdict.executedAt || exportedAt,
+      verdict.verdictId,
+      `verifier ${verdict.verifierId} ${verdict.passed ? 'passed' : 'failed'} (${verdict.taskId})`,
+      verdict as unknown as Record<string, unknown>,
+    );
+  }
+
+  for (const refusal of sanitizedRefusals) {
+    pushEntry(
+      'capability_refused',
+      refusal.recordedAt || exportedAt,
+      refusal.refusalId,
+      `refused ${refusal.action} for ${refusal.agentId}: ${refusal.reasonCode}`,
+      refusal as unknown as Record<string, unknown>,
+    );
+  }
+
   const unsignedBundle: Omit<GovernanceAuditBundle, 'bundleSha256'> = {
     schemaVersion: GOVERNANCE_AUDIT_BUNDLE_SCHEMA_VERSION,
     exportedAt,
@@ -331,6 +364,8 @@ export function exportGovernanceAuditBundle(
     decisionReceipts: cleanReceipts,
     mandateSummaries: sanitizedMandates,
     paymentReceipts: sanitizedPayments,
+    ...(sanitizedVerdicts.length > 0 ? { verificationVerdicts: sanitizedVerdicts } : {}),
+    ...(sanitizedRefusals.length > 0 ? { capabilityRefusals: sanitizedRefusals } : {}),
     redactionStats: stats,
     chainHeadHash: prevHash,
   };

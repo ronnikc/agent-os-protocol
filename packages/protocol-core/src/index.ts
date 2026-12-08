@@ -27,3 +27,4 @@ export * from './decision-receipts.js';
 export * from './audit-bundle.js';
 export * from './machine-setup.js';
 export * from './signing-providers.js';
+export * from './task-verifiers.js';
