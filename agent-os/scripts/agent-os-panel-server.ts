@@ -32,7 +32,9 @@ import { handleAppsRoutes } from './panel-routes/apps-routes.js';
 import { handleOpsRoutes } from './panel-routes/ops-routes.js';
 import { handleFilesRoutes } from './panel-routes/files-routes.js';
 import { handleSetupRoutes } from './panel-routes/setup-routes.js';
+import { handleBackgroundRoutes } from './panel-routes/background-routes.js';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
+import { BackgroundAgentRunner } from '@agent-os/lobby-server';
 import { LocalConcordiumVault } from '@agent-os/local-wallet';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
@@ -205,6 +207,7 @@ const localWalletVaultPath = join(process.env.AGENT_OS_DATA_DIR || join(REPO_ROO
 let localConcordiumVault = new LocalConcordiumVault({
   vaultPath: localWalletVaultPath,
 });
+let backgroundAgentRunner: BackgroundAgentRunner | null = null;
 
 let livingMemoryStore: MemoryStore | null = null;
 function getLivingMemoryStore(): MemoryStore {
@@ -2956,6 +2959,21 @@ const server = createServer(async (req, res) => {
       getLobbyUrl: () => DEFAULT_LOBBY_URL,
       getDefaultRuntime: () => process.env.AGENT_OS_RUNTIME || 'api',
       getDefaultHarnessProfile: () => process.env.AGENT_OS_HARNESS_PROFILE || 'auto',
+    })
+  ) {
+    return;
+  }
+
+  // Always-On Background Agents & Kill Switch (Phase 14 Sprint 14.3.0)
+  if (
+    await handleBackgroundRoutes(wave2RouteCtx, {
+      getRunner: () => {
+        if (!backgroundAgentRunner) {
+          const bgDbPath = join(process.env.AGENT_OS_DATA_DIR || join(REPO_ROOT, 'agent-os'), '.background-agents.sqlite');
+          backgroundAgentRunner = new BackgroundAgentRunner(bgDbPath);
+        }
+        return backgroundAgentRunner;
+      },
     })
   ) {
     return;

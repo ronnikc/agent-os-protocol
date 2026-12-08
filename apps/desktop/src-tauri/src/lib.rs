@@ -18,7 +18,9 @@ use sidecar::{
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_deep_link::DeepLinkExt;
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
+use tray::{parse_approval_deep_link, should_start_minimized, TrayDaemonState, TrayDaemonStatus};
 
 #[tauri::command]
 fn get_sidecar_info(state: State<'_, SidecarState>) -> Option<SidecarReadyInfo> {
@@ -70,6 +72,34 @@ fn open_wallet_handoff_in_browser(app: AppHandle, url: String) -> Result<(), Str
         .map_err(|e| format!("Failed to launch system browser: {e}"))
 }
 
+#[tauri::command]
+fn set_tray_daemon_status(
+    state: State<'_, TrayDaemonState>,
+    background_paused: bool,
+    pending_approvals: usize,
+) -> TrayDaemonStatus {
+    state.set_status(background_paused, pending_approvals)
+}
+
+#[tauri::command]
+fn send_background_notification(
+    app: AppHandle,
+    title: String,
+    body: String,
+    request_id: Option<String>,
+) -> Result<(), String> {
+    app.notification()
+        .builder()
+        .title(&title)
+        .body(&body)
+        .show()
+        .map_err(|e| format!("Failed to show OS notification: {e}"))?;
+    if let Some(req_id) = request_id {
+        let _ = app.emit("background-approval-alert", req_id);
+    }
+    Ok(())
+}
+
 fn resolve_sidecar_paths(app: &AppHandle) -> (PathBuf, PathBuf, PathBuf) {
     let resource_dir = app
         .path()
@@ -92,6 +122,7 @@ fn resolve_sidecar_paths(app: &AppHandle) -> (PathBuf, PathBuf, PathBuf) {
 
 pub fn run() {
     let sidecar_state = SidecarState::default();
+    let tray_state = TrayDaemonState::default();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -103,6 +134,7 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_deep_link::init())
         .manage(sidecar_state)
+        .manage(tray_state)
         .invoke_handler(tauri::generate_handler![
             get_sidecar_info,
             get_node_runtime_info,
@@ -112,13 +144,23 @@ pub fn run() {
             wallet_seal_unlock_key,
             wallet_unseal_unlock_key,
             wallet_clear_unlock_key,
-            open_wallet_handoff_in_browser
+            open_wallet_handoff_in_browser,
+            set_tray_daemon_status,
+            send_background_notification
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             let _ = tray::setup_tray(&handle);
 
-            // Listen for agent-os://handoff-complete and agent-os://identity-callback deep links
+            // Launch minimized to system tray when autostart passes --minimized
+            let launch_args: Vec<String> = std::env::args().collect();
+            if should_start_minimized(&launch_args) {
+                if let Some(window) = handle.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
+
+            // Listen for agent-os://handoff-complete, identity-callback, and open-approval deep links
             let deep_handle = handle.clone();
             app.deep_link().on_open_url(move |event| {
                 for url in event.urls() {
@@ -130,6 +172,12 @@ pub fn run() {
                         }
                     } else if let Some(code_uri) = parse_identity_callback_deep_link(url.as_str()) {
                         let _ = deep_handle.emit("identity-callback-return", code_uri);
+                        if let Some(window) = deep_handle.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    } else if let Some(req_id) = parse_approval_deep_link(url.as_str()) {
+                        let _ = deep_handle.emit("open-approvals-modal", req_id);
                         if let Some(window) = deep_handle.get_webview_window("main") {
                             let _ = window.show();
                             let _ = window.set_focus();
