@@ -21,6 +21,7 @@ import {
 import { dirname, join } from 'node:path';
 import {
   AGENT_MANDATE_PRESETS,
+  WalletConnectPairingBridge,
   bindPasskeyToConcordiumAccount,
   completeIdentityIssuance,
   createConcordiumNetworkTransport,
@@ -50,6 +51,7 @@ export interface WalletVaultRouteDeps {
   revokeLostCredentials?: (credentialIds: string[]) => Promise<void> | void;
   fetchFn?: typeof fetch;
   networkTransport?: ConcordiumNetworkTransport;
+  walletConnectBridge?: WalletConnectPairingBridge;
   buildIdentityRequest?: Parameters<typeof startIdentityIssuance>[1]['buildIdentityRequest'];
   buildRecoveryRequest?: Parameters<typeof recoverIdentitiesAndAccounts>[1]['buildRecoveryRequest'];
   submitCredentialDeployment?: Parameters<typeof deployConcordiumAccount>[1]['submitCredentialDeployment'];
@@ -57,6 +59,17 @@ export interface WalletVaultRouteDeps {
 }
 
 const inMemorySignerPreferences = new WeakMap<LocalConcordiumVault, SigningProviderPreference>();
+const inMemoryWcBridges = new WeakMap<LocalConcordiumVault, WalletConnectPairingBridge>();
+
+function resolveWcBridge(vault: LocalConcordiumVault, deps: WalletVaultRouteDeps): WalletConnectPairingBridge {
+  if (deps.walletConnectBridge) return deps.walletConnectBridge;
+  let existing = inMemoryWcBridges.get(vault);
+  if (!existing) {
+    existing = new WalletConnectPairingBridge();
+    inMemoryWcBridges.set(vault, existing);
+  }
+  return existing;
+}
 
 function resolvePrefPath(deps: WalletVaultRouteDeps): string | undefined {
   if (deps.getSignerPreferencePath) return deps.getSignerPreferencePath();
@@ -72,6 +85,7 @@ export async function handleWalletVaultRoutes(
   if (!path.startsWith('/api/wallet/') && path !== '/api/wallet') return false;
 
   const vault = deps.getVault();
+  const wcBridge = resolveWcBridge(vault, deps);
   const prefPath = resolvePrefPath(deps);
   const getSignerPref = (): SigningProviderPreference => {
     if (prefPath) return readSignerPreferenceFile(prefPath).preference;
@@ -88,6 +102,7 @@ export async function handleWalletVaultRoutes(
         surface: process.env.AGENT_OS_DESKTOP_MODE === '1' ? 'desktop' : 'local-browser',
         embeddedWalletReady: Boolean(st.initialized && !st.locked),
         passkeyBound: Boolean(st.passkeyBound),
+        walletConnectPaired: wcBridge.isPaired(),
       }),
     };
   };
@@ -105,10 +120,16 @@ export async function handleWalletVaultRoutes(
         signerPreference: signer.preference,
         resolvedSigner: signer.resolved,
         signerLabels: signer.labels,
+        walletConnect: wcBridge.getStatus(),
       },
       200,
       req,
     );
+    return true;
+  }
+
+  if (path === '/api/wallet/walletconnect/status' && method === 'GET') {
+    sendJson(res, { ok: true, walletConnect: wcBridge.getStatus() }, 200, req);
     return true;
   }
 
@@ -220,6 +241,82 @@ export async function handleWalletVaultRoutes(
       const passphrase = String(body.passphrase ?? '');
       const status = vault.unlock(passphrase);
       sendJson(res, { ok: true, wallet: status }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/keychain/export-key' && method === 'POST') {
+      const isDesktopHeader = String(req.headers?.['x-agent-os-desktop'] ?? '') === '1';
+      if (!isDesktopHeader && process.env.AGENT_OS_DESKTOP_MODE !== '1') {
+        sendJson(res, { ok: false, error: 'OS Keychain sealing is strictly restricted to Desktop IPC.' }, 403, req);
+        return true;
+      }
+      const keyBuf = vault.getMasterKeyCopy();
+      const unlockKeyHex = keyBuf.toString('hex');
+      keyBuf.fill(0);
+      sendJson(res, { ok: true, walletId: vault.getStatus().walletId, unlockKeyHex }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/unlock-with-key' && method === 'POST') {
+      const body = await parseBody(req);
+      const unlockKeyHex = String(body.unlockKeyHex ?? '').trim();
+      if (!/^[a-fA-F0-9]{64}$/.test(unlockKeyHex)) {
+        sendJson(res, { ok: false, error: 'Valid 256-bit hex unlock key is required.' }, 400, req);
+        return true;
+      }
+      const keyBuf = Buffer.from(unlockKeyHex, 'hex');
+      try {
+        const status = vault.unlockWithMasterKey(keyBuf);
+        sendJson(res, { ok: true, wallet: status }, 200, req);
+      } finally {
+        keyBuf.fill(0);
+      }
+      return true;
+    }
+
+    if (path === '/api/wallet/accounts/derive' && method === 'POST') {
+      const body = await parseBody(req);
+      const account = vault.deriveAdditionalAccount({
+        label: typeof body.label === 'string' ? body.label : undefined,
+      });
+      sendJson(res, { ok: true, account, wallet: vault.getStatus() }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/accounts/select' && method === 'POST') {
+      const body = await parseBody(req);
+      const address = String(body.address ?? '').trim();
+      const status = vault.setActiveAccount(address);
+      sendJson(res, { ok: true, wallet: status }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/walletconnect/pair' && method === 'POST') {
+      const body = await parseBody(req);
+      const network: ConcordiumNetwork =
+        body.network === 'testnet' ? 'testnet' : (body.network === 'mainnet' ? 'mainnet' : vault.getStatus().network);
+      const proposal = wcBridge.createPairingProposal(network);
+      sendJson(res, { ok: true, proposal, walletConnect: wcBridge.getStatus() }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/walletconnect/connect' && method === 'POST') {
+      const body = await parseBody(req);
+      const session = wcBridge.approvePairingSession({
+        topic: typeof body.topic === 'string' ? body.topic : undefined,
+        accountAddress: String(body.accountAddress ?? ''),
+        network: body.network === 'testnet' ? 'testnet' : (body.network === 'mainnet' ? 'mainnet' : undefined),
+        peerName: typeof body.peerName === 'string' ? body.peerName : undefined,
+      });
+      const signer = resolveSignerForStatus();
+      sendJson(res, { ok: true, session, walletConnect: wcBridge.getStatus(), resolvedSigner: signer.resolved }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/walletconnect/disconnect' && method === 'POST') {
+      const wc = wcBridge.disconnect();
+      const signer = resolveSignerForStatus();
+      sendJson(res, { ok: true, walletConnect: wc, resolvedSigner: signer.resolved }, 200, req);
       return true;
     }
 
