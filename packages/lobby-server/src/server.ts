@@ -124,6 +124,8 @@ import { createDefaultPresentationManager, handleWalletIdentityRoutes } from './
 import { handleDerivedPasskeyRoutes } from './routes/derived-passkey-routes.js';
 import { handleEudiOid4vpRoutes } from './routes/eudi-oid4vp-routes.js';
 import { FederationRegistry, handleFederationRoutes } from './federation-routes.js';
+import { CompanionPairingManager } from './companion-pairing.js';
+import { handleCompanionRoutes } from './routes/companion-routes.js';
 import { handleAgentDelegationRoutes } from './routes/agent-delegation-routes.js';
 import { handleRegistryOpsRoutes } from './routes/registry-ops-routes.js';
 import {
@@ -502,6 +504,7 @@ export interface LobbyServerOptions {
   workstationBridge?: WorkstationBridgeManager;
   /** Optional Federated Cross-Org A2A registry & handoff handler (Phase 15). */
   federationRegistry?: FederationRegistry;
+  companionPairingManager?: CompanionPairingManager;
   /** Optional refusal/verdict provider for org-wide governance audit exports. */
   orgAuditEvidenceProvider?: (lobbyId: string) => {
     verificationVerdicts?: VerificationVerdict[];
@@ -1888,6 +1891,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       responseUri: process.env.AGENT_OS_EUDI_RESPONSE_URI?.trim() || 'https://lobby.agent-os-protocol.com/api/eudi/oid4vp/callback',
     });
   const derivedPasskeyRegistry = options.derivedPasskeyRegistry ?? new DerivedPasskeyRegistry();
+  const companionPairingManager = options.companionPairingManager ?? new CompanionPairingManager();
   const agentDelegationManager =
     options.agentDelegationManager ?? new AgentDelegationManager({ passkeyRegistry: derivedPasskeyRegistry });
   const registryOperationTracker =
@@ -1931,6 +1935,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return;
     }
     if (await handleFederationRoutes({ req, res, path, registry: options.federationRegistry })) {
+      return;
+    }
+    if (
+      await handleCompanionRoutes({
+        req,
+        res,
+        path,
+        manager: companionPairingManager,
+        store,
+      })
+    ) {
       return;
     }
     if (await handleAgentDelegationRoutes({ req, res, path, url, manager: agentDelegationManager })) {

@@ -35,6 +35,8 @@ import { handleSetupRoutes } from './panel-routes/setup-routes.js';
 import { handleBackgroundRoutes } from './panel-routes/background-routes.js';
 import { handleVoiceRoutes } from './panel-routes/voice-routes.js';
 import { handleMarketplaceRoutes } from './panel-routes/marketplace-routes.js';
+import { handleComplianceRoutes } from './panel-routes/compliance-routes.js';
+import { handleEscrowRoutes } from './panel-routes/escrow-routes.js';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 import { BackgroundAgentRunner } from '@agent-os/lobby-server';
 import { LocalConcordiumVault } from '@agent-os/local-wallet';
@@ -2988,6 +2990,26 @@ const server = createServer(async (req, res) => {
 
   // Cryptographically Signed Marketplace Browser & Verified Install (Phase 15 Sprint 15.1.0)
   if (await handleMarketplaceRoutes(wave2RouteCtx)) {
+    return;
+  }
+
+  // Enterprise Compliance Packs & Policy-as-Code (Phase 17 Sprint 17.0.0)
+  if (
+    await handleComplianceRoutes(wave2RouteCtx, {
+      localLobbyId: LOCAL_LOBBY_ID,
+      unifiedReceiptStore,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+    })
+  ) {
+    return;
+  }
+
+  // Verifier-Gated x402 Escrow & Pluggable Facilitator Registry (Phase 17 Sprint 17.0.0)
+  if (
+    await handleEscrowRoutes(wave2RouteCtx, {
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+    })
+  ) {
     return;
   }
 
