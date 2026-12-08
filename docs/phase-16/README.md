@@ -3,7 +3,7 @@
 
 # Phase 16 — Live Kernel Sandbox Confinement, Federated Marketplace & Pluggable x402 Facilitators, HA Enterprise Lobby + SSO, Eval Replay & Mobile Companion PWA (`v2.4.0`)
 
-**Status** — **Planned (`v2.4.0`)** · Sprints `16.0.0`–`16.5.0` ready for execution.
+**Status** — **Complete (`v2.4.0`)** · Sprints `16.0.0`–`16.5.0` verified and documented ([Release Evidence](release-evidence.md) · [User Guide](../enterprise-scale-and-mobile-approvals.md)).
 
 [Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 15 plan](../phase-15/README.md)
 

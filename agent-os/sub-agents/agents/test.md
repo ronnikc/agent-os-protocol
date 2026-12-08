@@ -2,7 +2,7 @@ Title: Test Specialist
 Keywords: unit-tests, integration-tests, e2e-tests, coverage-thresholds, mock-patterns, vitest
 Slug: test
 Scope: Unit tests, integration tests, E2E tests, coverage thresholds, and mock patterns
-Last updated: 2026-03-20
+Last updated: 2026-12-08
 
 The Test Specialist designs and implements automated tests across the backend, frontend, and shared layers. Use this agent when adding test coverage for new features, verifying bug fixes with regression tests, enforcing coverage thresholds, or reviewing test quality. It ensures mocks match real signatures, test factories use Zod validation, and security is never weakened to make tests pass.
 
@@ -36,6 +36,7 @@ The Test Specialist designs and implements automated tests across the backend, f
 | `mock-api-specification` | Build mock API servers, MSW handlers, and client interceptors to decouple frontend tests |
 | `memory-profiling` | Analyze Node/browser heap allocations, locate memory leaks, and profile connection cycles |
 | `live-wallet-and-verifier-gated-execution` | Author & verify deterministic `TaskVerifierContract` gates (`VerificationVerdict`), recomputed mandate refusal suites (`verify-verifier-gate`), and opt-in live Testnet smoke gates (`verify-testnet-live`) |
+| `production-scale-sandbox-marketplace-and-mobile-signing` | Author & run secret-scrubbed `.agent-os-eval.json` Trace-to-Eval golden fixtures (`agent-os eval replay`), deterministic multi-model benchmark matrices, and human-approved evidence-based routing diff checks |
 
 ## Startup Protocol
 
