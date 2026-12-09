@@ -73,6 +73,7 @@
     "agent-os/scripts/verify-phase19-e2e.ts",
     "agent-os/scripts/verify-protocol-conformance.ts",
     "agent-os/scripts/verify-delegation-chains.ts",
+    "agent-os/scripts/verify-enterprise-fleet.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",

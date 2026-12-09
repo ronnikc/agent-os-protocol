@@ -1,0 +1,67 @@
+replicaCount: 2
+
+image:
+  repository: ghcr.io/ronnikc/agent-os-lobby
+  tag: "3.0.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 4730
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/path: "/metrics"
+  prometheus.io/port: "4730"
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: 1000m
+    memory: 1Gi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+
+pdb:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+  allowIngressNamespaces:
+    - ingress-nginx
+  allowMetricsNamespaces:
+    - monitoring
+
+ingress:
+  enabled: false
+  className: nginx
+  host: lobby.example.com
+  tlsSecretName: agent-os-lobby-tls
+
+env:
+  NODE_ENV: production
+  AGENT_OS_LOBBY_PORT: "4730"
+  AGENT_OS_LOBBY_STORE_BACKEND: postgres
+  existingSecretName: agent-os-lobby-secrets

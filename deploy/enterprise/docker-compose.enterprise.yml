@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 R Digital
+# Enterprise Self-Hosted Stack: Lobby Server + PostgreSQL + Redis + OTel Collector + Website
+
+services:
+  lobby-server:
+    build:
+      context: ../..
+      dockerfile: deploy/enterprise/Dockerfile.lobby
+    restart: unless-stopped
+    read_only: true
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    volumes:
+      - lobby-data:/var/lib/agent-os
+    ports:
+      - "127.0.0.1:4730:4730"
+    environment:
+      NODE_ENV: production
+      AGENT_OS_LOBBY_PORT: "4730"
+      AGENT_OS_LOBBY_STORE_BACKEND: postgres
+      AGENT_OS_DATABASE_URL: "${AGENT_OS_DATABASE_URL:?Set AGENT_OS_DATABASE_URL in .env}"
+      AGENT_OS_REDIS_URL: "${AGENT_OS_REDIS_URL:-redis://redis:6379}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector:4318"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4730/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-agent_os_lobby}"
+      POSTGRES_USER: "${POSTGRES_USER:-agent_os}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agent_os} -d ${POSTGRES_DB:-agent_os_lobby}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.114.0
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command: ["--config=/etc/otel/config.yaml"]
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otel/config.yaml:ro
+    ports:
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:8889:8889"
+
+  website:
+    build:
+      context: ../..
+      dockerfile: deploy/enterprise/Dockerfile.website
+    restart: unless-stopped
+    read_only: true
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:4174:4174"
+
+volumes:
+  lobby-data:
+  postgres-data:

@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 R Digital
+# Hardened multi-stage rootless Dockerfile for Agent OS Website & Static Portal
+
+FROM node:22.19-slim AS builder
+WORKDIR /build
+COPY apps/website ./apps/website
+
+FROM node:22.19-slim AS runtime
+ENV NODE_ENV=production \
+    PORT=4174 \
+    TMPDIR=/tmp
+WORKDIR /app
+
+RUN groupadd -g 10001 agentos \
+ && useradd -u 10001 -g 10001 -s /usr/sbin/nologin -M agentos
+
+COPY --from=builder --chown=10001:10001 /build/apps/website ./public
+
+USER 10001:10001
+EXPOSE 4174
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:4174/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+
+CMD ["node", "-e", "import('node:http').then(({createServer})=>import('node:fs').then(({readFileSync,existsSync})=>import('node:path').then(({join,extname})=>{const mime={'.html':'text/html','.css':'text/css','.js':'application/javascript','.svg':'image/svg+xml','.png':'image/png','.json':'application/json'};createServer((req,res)=>{const clean=(req.url||'/').split('?')[0];const rel=clean==='/'?'index.html':clean.replace(/^\\/+/, '');const p=join('/app/public',rel);if(!p.startsWith('/app/public')||!existsSync(p)){res.writeHead(404);res.end('Not found');return;}res.writeHead(200,{'Content-Type':mime[extname(p)]||'application/octet-stream','X-Content-Type-Options':'nosniff'});res.end(readFileSync(p));}).listen(4174,'0.0.0.0');})))"]
