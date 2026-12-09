@@ -16,7 +16,11 @@ import { redactSensitiveText } from './guardrails.js';
 
 export const COST_LEDGER_SCHEMA = 'agent-os-cost-ledger/v1' as const;
 
-export type CostLedgerCategory = 'llm_inference' | 'x402_settlement' | 'facilitator_sponsored';
+export type CostLedgerCategory =
+  | 'llm_inference'
+  | 'x402_settlement'
+  | 'facilitator_sponsored'
+  | 'reactive_zero_token';
 
 export interface CostLedgerEntry {
   entryId: string;
@@ -84,6 +88,8 @@ export interface CostLedgerSummary {
   totalCcdAtomicCost: string;
   totalPltByTokenId: Record<string, string>;
   totalSponsoredSavingsUsd: number;
+  savedLlmCalls: number;
+  estimatedReactiveSavingsUsd: number;
   byOrganization: Record<string, CostGroupSummary>;
   byLobby: Record<string, CostGroupSummary>;
   byAgent: Record<string, CostGroupSummary>;
@@ -186,6 +192,8 @@ export class UnifiedFinOpsCostLedger {
     let totalUsdCost = 0;
     let totalCcd = 0n;
     let totalSponsoredSavingsUsd = 0;
+    let savedLlmCalls = 0;
+    let estimatedReactiveSavingsUsd = 0;
     const pltTotals = new Map<string, bigint>();
 
     const accGroup = (
@@ -214,6 +222,10 @@ export class UnifiedFinOpsCostLedger {
       totalUsdCost = roundUsd(totalUsdCost + e.usdCost);
       totalCcd += parseAtomicBigInt(e.ccdAtomicCost);
       totalSponsoredSavingsUsd = roundUsd(totalSponsoredSavingsUsd + e.sponsoredSavingsUsd);
+      if (e.category === 'reactive_zero_token') {
+        savedLlmCalls += 1;
+        estimatedReactiveSavingsUsd = roundUsd(estimatedReactiveSavingsUsd + e.sponsoredSavingsUsd);
+      }
       if (e.pltTokenId && e.pltAtomicCost) {
         pltTotals.set(e.pltTokenId, (pltTotals.get(e.pltTokenId) ?? 0n) + parseAtomicBigInt(e.pltAtomicCost));
       }
@@ -253,6 +265,8 @@ export class UnifiedFinOpsCostLedger {
       totalCcdAtomicCost: totalCcd.toString(),
       totalPltByTokenId,
       totalSponsoredSavingsUsd,
+      savedLlmCalls,
+      estimatedReactiveSavingsUsd,
       byOrganization: finalize(orgMap),
       byLobby: finalize(lobbyMap),
       byAgent: finalize(agentMap),

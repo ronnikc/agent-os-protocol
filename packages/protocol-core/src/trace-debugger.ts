@@ -29,6 +29,8 @@ export interface ExecutionStepTokenUsage {
   outputTokens: number;
 }
 
+export type ExecutionTier = 'reactive-zero-token' | 'compiled-skill' | 'llm-decision';
+
 export interface ExecutionStepFrame {
   frameId: string;
   sessionId: string;
@@ -36,6 +38,7 @@ export interface ExecutionStepFrame {
   stepIndex: number;
   stage: ExecutionStageName;
   callerKind: ExecutionCallerKind;
+  executionTier?: ExecutionTier;
   actorId: string;
   action: string;
   resource: string;
@@ -64,6 +67,7 @@ export interface RecordExecutionStepInput {
   traceId?: string;
   stage: ExecutionStageName;
   callerKind: ExecutionCallerKind;
+  executionTier?: ExecutionTier;
   actorId?: string;
   action: string;
   resource: string;
@@ -279,6 +283,7 @@ export class ExecutionTraceDebugger {
       stepIndex,
       stage: input.stage,
       callerKind: input.callerKind,
+      ...(input.executionTier ? { executionTier: input.executionTier } : {}),
       actorId: redactSensitiveText(input.actorId ?? input.agentId).text,
       action: redactSensitiveText(input.action).text,
       resource: redactSensitiveText(input.resource).text,
