@@ -9,6 +9,43 @@
 
 export const NEWS_POSTS = [
   {
+    version: '3.1.0',
+    slug: 'v3.1.0',
+    date: '2026-12-09',
+    phase: 'Phase 21',
+    category: 'milestones',
+    badge: 'Phase 21',
+    headline: 'Agent OS Protocol v3.1.0: Zero-Token Reactive Behavior Trees, Fixture-Tested Skill Compilation, Native ACP, Cooperative Yield & 4-Language Offline Ed25519 Verification',
+    summary:
+      'v3.1.0 introduces a four-tier automatic-control runtime cutting recurring LLM calls by 85% at sub-millisecond latency, fixture-tested Skill Compilation with Test-Before-Admit, native ACP editor & headless CLI/RPC integration, <100 ms cooperative human yield & live mid-turn steering, signed on-demand capability packs, a loopback Local Model Service Manager, and real offline RFC 8032 Ed25519 verification across Python and Rust.',
+    whyItMatters:
+      'Most agentic workflows burn frontier tokens on routine, deterministic events while struggling to coexist smoothly with humans sharing the same workspace or browser. v3.1.0 keeps every recurring reflex inside the cryptographic governance spine at 0 LLM tokens, prevents unsafe skill drift via mandatory fixture replay and signed human promotion, brings Agent OS directly into ACP-compatible editors, and delivers full four-language offline Ed25519 signature verification across TypeScript, Python, Go, and Rust.',
+    highlights: [
+      {
+        title: 'Zero-Token Reactive Behavior Tree Engine (0.09 ms p95, 85% LLM Reduction)',
+        body: 'ReactiveBehaviorEngine evaluates Git-backed priority behavior trees strictly inside ExecutionGovernancePipeline at 0 LLM tokens, escalating only novel events to models while logging savedLlmCalls and estimatedReactiveSavingsUsd in UnifiedFinOpsCostLedger.',
+      },
+      {
+        title: 'Fixture-Tested Skill Compilation & Locked Self-Improvement Eval Loop',
+        body: 'compileSkillCandidateFromTraces() distills recurring traces into bounded candidates paired with positive and regression fixtures; evaluateSkillAdmission() enforces fail-closed static safety lint (SKILL_SAFETY_LINT_FAILED), 100% sandbox fixture pass, human + Ed25519 receipt promotion, and regression blocking (EVAL_REGRESSION_BLOCKED).',
+      },
+      {
+        title: 'Native ACP Editor Server/Client & Headless CLI / JSONL RPC',
+        body: 'Added AcpGovernanceServer (agent-os acp, JSON-RPC 2.0 2025-03-01, fail-closed -32001 APPROVAL_REQUIRED with canonical termsDigest), DelegationChain-bounded AcpClientRuntimeAdapter with env scrubbing and InboundPromptFirewall, and developer-first agent-os run, agent-os run rpc, and agent-os replay.',
+      },
+      {
+        title: '<100 ms Cooperative Human Input Yield, Live Mid-Turn Steering & Worker Boundaries',
+        body: 'TaskRunCoordinator yields in under 100 ms (HUMAN_INPUT_YIELD) on human pointer/keyboard/file-claim/focus signals with LIFO mutation rollback and checkpoints, enforces one-way scope narrowing (STEERING_SCOPE_WIDENING_FORBIDDEN) hash-chained into .agent-os-audit.json, and isolates controllers from workspace/browser/desktop-surface workers via EnvironmentWorkerBoundary.',
+      },
+      {
+        title: 'Signed Capability Packs, Local Model Service Manager & 4-Language Offline Ed25519',
+        body: 'Shipped agent-os install|list|remove (signed agent-os-package/v1 packs), loopback-guarded LocalModelServiceManager (agent-os models status|up|down|health with VRAM ceilings), live Panel /api/ops/* Control Plane cards, pure-stdlib Python (ed25519.py) & Rust (ed25519-dalek) offline Ed25519 signature verification, @agent-os-protocol/conformance release packaging, and the 95th bundled skill.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase21-e2e && npm run verify-phase-21-benchmark',
+    tags: ['v3.1.0', 'Zero-Token Reactive', 'Skill Compiler', 'Native ACP', 'Human Yield', 'Ed25519 Python/Rust'],
+  },
+  {
     version: '3.0.0',
     slug: 'v3.0.0',
     date: '2026-12-09',

@@ -3,7 +3,7 @@ name: agent-os-lobby
 description: Security-hardened Agent OS Protocol Enterprise Lobby Server (restricted PodSecurity, HPA, PDB, NetworkPolicy, /health & /metrics)
 type: application
 version: 1.0.0
-appVersion: "3.0.0"
+appVersion: "3.1.0"
 home: https://agent-os-protocol.com
 sources:
   - https://github.com/ronnikc/agent-os-protocol
