@@ -16,14 +16,15 @@
 import { randomUUID } from 'node:crypto';
 import {
   computeRequestTermsDigest,
-  exportComplianceEvidencePack,
-  exportOrgGovernanceAuditBundle,
+  ExecutionGovernancePipeline,
   runTaskVerifier,
   verifyDecisionReceipt,
   type CapabilityRefusalRecord,
   type ComplianceEvidencePack,
   type ComplianceFramework,
   type DecisionReceipt,
+  type ExecutionInvocation,
+  type ExecutionPipelineResult,
   type GovernanceAuditBundle,
   type TaskVerifierContract,
   type VerificationVerdict,
@@ -45,6 +46,8 @@ export interface GovernanceBridgeConfig {
   facilitatorPreset?: FacilitatorPresetId | string;
   /** Optional per-action USD spending cap enforced fail-closed before payment authorization. */
   maxSpendUsd?: number;
+  /** Optional shared `ExecutionGovernancePipeline` unifying evidence across local tools, background agents, and bridge callers. */
+  pipeline?: ExecutionGovernancePipeline;
 }
 
 export interface ApprovalGateRequest {
@@ -101,9 +104,7 @@ export class AgentOsGovernanceBridge {
   readonly facilitatorPreset: string;
   readonly maxSpendUsd: number;
 
-  private readonly receipts: DecisionReceipt[] = [];
-  private readonly verdicts: VerificationVerdict[] = [];
-  private readonly refusals: CapabilityRefusalRecord[] = [];
+  private readonly pipeline: ExecutionGovernancePipeline;
 
   constructor(config: GovernanceBridgeConfig) {
     this.organizationId = config.organizationId.trim();
@@ -113,6 +114,29 @@ export class AgentOsGovernanceBridge {
     this.lobbyUrl = config.lobbyUrl?.trim() || undefined;
     this.facilitatorPreset = config.facilitatorPreset?.trim() || 'self-hosted';
     this.maxSpendUsd = typeof config.maxSpendUsd === 'number' ? config.maxSpendUsd : 100;
+    this.pipeline =
+      config.pipeline ??
+      new ExecutionGovernancePipeline({
+        organizationId: this.organizationId,
+        lobbyId: this.lobbyId,
+        agentId: this.agentId,
+        workspaceName: this.workspaceName,
+      });
+  }
+
+  getPipeline(): ExecutionGovernancePipeline {
+    return this.pipeline;
+  }
+
+  async executeGoverned<TResult>(
+    invocation: Omit<ExecutionInvocation<TResult>, 'callerKind'> & {
+      callerKind?: ExecutionInvocation<TResult>['callerKind'];
+    },
+  ): Promise<ExecutionPipelineResult<TResult>> {
+    return this.pipeline.execute<TResult>({
+      ...invocation,
+      callerKind: invocation.callerKind ?? 'governance-bridge',
+    });
   }
 
   private recordRefusal(params: {
@@ -121,17 +145,7 @@ export class AgentOsGovernanceBridge {
     reasonCode: CapabilityRefusalRecord['reasonCode'];
     reason: string;
   }): CapabilityRefusalRecord {
-    const rec: CapabilityRefusalRecord = {
-      refusalId: `ref_brg_${randomUUID().slice(0, 8)}`,
-      agentId: this.agentId,
-      action: params.action,
-      resource: params.resource,
-      reasonCode: params.reasonCode,
-      reason: params.reason,
-      recordedAt: new Date().toISOString(),
-    };
-    this.refusals.push(rec);
-    return rec;
+    return this.pipeline.recordRefusal(params);
   }
 
   /**
@@ -216,7 +230,7 @@ export class AgentOsGovernanceBridge {
       };
     }
 
-    this.receipts.push(req.decisionReceipt);
+    this.pipeline.recordReceipt(req.decisionReceipt);
     return { ok: true, requestId, termsDigest, receipt: req.decisionReceipt };
   }
 
@@ -230,7 +244,7 @@ export class AgentOsGovernanceBridge {
     workspaceDir: string,
   ): Promise<VerificationVerdict> {
     const verdict = await runTaskVerifier(contract, { taskId, workspaceDir });
-    this.verdicts.push(verdict);
+    this.pipeline.recordVerdict(verdict);
     if (!verdict.passed) {
       this.recordRefusal({
         action: 'verify_deliverable',
@@ -308,19 +322,7 @@ export class AgentOsGovernanceBridge {
     auditBundle: GovernanceAuditBundle;
     compliancePack: ComplianceEvidencePack;
   } {
-    const auditBundle = exportOrgGovernanceAuditBundle({
-      orgId: this.organizationId,
-      workspaceName: this.workspaceName,
-      lobbyId: this.lobbyId,
-      decisionReceipts: [...this.receipts],
-      verificationVerdicts: [...this.verdicts],
-      capabilityRefusals: [...this.refusals],
-    });
-    const compliancePack = exportComplianceEvidencePack({
-      framework,
-      organizationId: this.organizationId,
-      auditBundle,
-    });
+    const { auditBundle, compliancePack } = this.pipeline.exportEvidence(framework);
     return { auditBundle, compliancePack };
   }
 
@@ -338,10 +340,11 @@ export class AgentOsGovernanceBridge {
     verdicts: VerificationVerdict[];
     refusals: CapabilityRefusalRecord[];
   } {
+    const snap = this.pipeline.getLedgerSnapshot();
     return {
-      receipts: [...this.receipts],
-      verdicts: [...this.verdicts],
-      refusals: [...this.refusals],
+      receipts: snap.receipts,
+      verdicts: snap.verdicts,
+      refusals: snap.refusals,
     };
   }
 }

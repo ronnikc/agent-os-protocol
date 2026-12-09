@@ -12,6 +12,7 @@
 import type {
   AgentProcessHandle,
   AgentRuntimeAdapter,
+  ExecutionGovernancePipeline,
   ProviderConfig,
   RuntimeDetectionResult,
   RuntimeEvent,
@@ -46,6 +47,10 @@ export interface LocalApiRuntimeOptions {
   ) => Partial<ApiRuntimeConfig>;
   /** Allow probing localhost daemons (Unsloth/Ollama/LM Studio) during detect() when no env var is set. */
   probeLocalDaemons?: boolean;
+  /** Optional unified ExecutionGovernancePipeline wired into attached LocalWorkspaceToolExecutor instances. */
+  governancePipeline?: ExecutionGovernancePipeline;
+  /** When true and `governancePipeline` is set, mutating workspace tools require verified DecisionReceipts. */
+  mutatingToolsRequireApproval?: boolean;
 }
 
 export interface ResolvedLocalApiProvider {
@@ -236,6 +241,8 @@ export class LocalApiRuntimeAdapter implements AgentRuntimeAdapter {
             workspaceDir: config.cwd || process.cwd(),
             preferredShell: env.AGENT_OS_SHELL,
             mcpBridge: this.opts.mcpBridge,
+            governancePipeline: this.opts.governancePipeline,
+            mutatingToolsRequireApproval: this.opts.mutatingToolsRequireApproval,
           }));
     const harnessProfile =
       extraCfg.harnessProfile ??

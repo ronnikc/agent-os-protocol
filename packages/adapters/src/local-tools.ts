@@ -16,11 +16,15 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
+  ExecutionGovernancePipeline,
   isBlockedWorkspacePath,
   redactSensitiveText,
   resolveWorkspaceSafePath,
   searchWorkspaceFiles,
   type CapabilityRefusalRecord,
+  type DecisionReceipt,
+  type OrgMemberRole,
+  type TaskVerifierContract,
 } from '@agent-os-protocol/protocol-core';
 import {
   resolveOsSandboxExecution,
@@ -71,6 +75,10 @@ export interface LocalWorkspaceToolOptions {
   sandboxProbeOverride?: Partial<Pick<OsSandboxCapabilities, 'nativeAvailable' | 'binaryPath'>>;
   /** Optional callback receiving structured refusal records when strict sandbox blocks execution. */
   onRefusal?: (refusal: CapabilityRefusalRecord) => void;
+  /** Optional unified ExecutionGovernancePipeline enforcing mandate, policy, firewall, and DecisionReceipt gates. */
+  governancePipeline?: ExecutionGovernancePipeline;
+  /** When true and `governancePipeline` is set, mutating workspace tools require a verified DecisionReceipt. */
+  mutatingToolsRequireApproval?: boolean;
 }
 
 const SECRET_ENV_KEY_PATTERN =
@@ -323,6 +331,8 @@ export class LocalWorkspaceToolExecutor {
   private readonly allowNetwork: boolean;
   private readonly sandboxProbeOverride?: Partial<Pick<OsSandboxCapabilities, 'nativeAvailable' | 'binaryPath'>>;
   private readonly onRefusal?: (refusal: CapabilityRefusalRecord) => void;
+  private readonly governancePipeline?: ExecutionGovernancePipeline;
+  private readonly mutatingToolsRequireApproval: boolean;
   private readonly jobs = new Map<string, BackgroundJob>();
   private mcpToolNames = new Set<string>();
 
@@ -338,6 +348,8 @@ export class LocalWorkspaceToolExecutor {
     this.allowNetwork = opts.allowNetwork ?? false;
     this.sandboxProbeOverride = opts.sandboxProbeOverride;
     this.onRefusal = opts.onRefusal;
+    this.governancePipeline = opts.governancePipeline;
+    this.mutatingToolsRequireApproval = opts.mutatingToolsRequireApproval ?? false;
   }
 
   async getToolDefinitions(mode: 'structured' | 'minimal-shell' = 'structured'): Promise<LocalToolDefinition[]> {
@@ -466,43 +478,93 @@ export class LocalWorkspaceToolExecutor {
     );
   }
 
-  async execute(name: string, args: Record<string, unknown> = {}): Promise<string> {
-    if (this.mcpBridge && this.mcpToolNames.has(name)) {
-      return this.mcpBridge.callTool(name, args);
-    }
-    if (this.readOnly && ['write_file', 'edit_file', 'run_shell', 'poll_shell_job'].includes(name)) {
-      return `Error: tool "${name}" is disabled in read-only mode.`;
+  async execute(
+    name: string,
+    args: Record<string, unknown> = {},
+    meta?: {
+      decisionReceipt?: DecisionReceipt;
+      quorumReceipts?: Array<{ receipt: DecisionReceipt; signerRole: OrgMemberRole }>;
+      inputSource?: string;
+      untrustedText?: string;
+      verifierContract?: TaskVerifierContract;
+      requestId?: string;
+    },
+  ): Promise<string> {
+    const runDirect = async (): Promise<string> => {
+      if (this.mcpBridge && this.mcpToolNames.has(name)) {
+        return this.mcpBridge.callTool(name, args);
+      }
+      if (this.readOnly && ['write_file', 'edit_file', 'run_shell', 'poll_shell_job'].includes(name)) {
+        return `Error: tool "${name}" is disabled in read-only mode.`;
+      }
+
+      switch (name) {
+        case 'read_file':
+          return this.execReadFile(args);
+        case 'write_file':
+          return this.execWriteFile(args);
+        case 'edit_file':
+          return this.execEditFile(args);
+        case 'list_files':
+          return this.execListFiles(args);
+        case 'search_files':
+          return this.execSearchFiles(args);
+        case 'git_status':
+          return this.execGit(['status', '-sb']);
+        case 'git_diff': {
+          const rel = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : '';
+          if (rel) {
+            const safe = resolveWorkspaceSafePath(this.workspaceDir, rel);
+            if (!safe.ok) return `Error: ${safe.error}`;
+            return this.execGit(['diff', '--', safe.relPath]);
+          }
+          return this.execGit(['diff']);
+        }
+        case 'run_shell':
+          return this.execRunShell(args);
+        case 'poll_shell_job':
+          return this.execPollJob(args);
+        default:
+          throw new Error(`Unknown local workspace tool: ${name}`);
+      }
+    };
+
+    if (!this.governancePipeline) {
+      return runDirect();
     }
 
-    switch (name) {
-      case 'read_file':
-        return this.execReadFile(args);
-      case 'write_file':
-        return this.execWriteFile(args);
-      case 'edit_file':
-        return this.execEditFile(args);
-      case 'list_files':
-        return this.execListFiles(args);
-      case 'search_files':
-        return this.execSearchFiles(args);
-      case 'git_status':
-        return this.execGit(['status', '-sb']);
-      case 'git_diff': {
-        const rel = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : '';
-        if (rel) {
-          const safe = resolveWorkspaceSafePath(this.workspaceDir, rel);
-          if (!safe.ok) return `Error: ${safe.error}`;
-          return this.execGit(['diff', '--', safe.relPath]);
-        }
-        return this.execGit(['diff']);
-      }
-      case 'run_shell':
-        return this.execRunShell(args);
-      case 'poll_shell_job':
-        return this.execPollJob(args);
-      default:
-        throw new Error(`Unknown local workspace tool: ${name}`);
+    const isMutating =
+      ['write_file', 'edit_file', 'run_shell', 'poll_shell_job'].includes(name) || this.mcpToolNames.has(name);
+    const resource =
+      typeof args.path === 'string' && args.path.trim()
+        ? args.path.trim()
+        : typeof args.command === 'string' && args.command.trim()
+          ? args.command.trim().slice(0, 120)
+          : `workspace://${name}`;
+
+    const outcome = await this.governancePipeline.execute<string>({
+      callerKind: 'local-tool',
+      action: name,
+      resource,
+      title: `Workspace tool ${name}`,
+      category: isMutating ? 'workspace_mutation' : 'workspace_read',
+      requestId: meta?.requestId,
+      inputSource: meta?.inputSource,
+      untrustedText: meta?.untrustedText,
+      terms: { tool: name, args },
+      requireApproval: isMutating && this.mutatingToolsRequireApproval,
+      decisionReceipt: meta?.decisionReceipt,
+      quorumReceipts: meta?.quorumReceipts,
+      verifierContract: meta?.verifierContract,
+      workspaceDir: this.workspaceDir,
+      execute: () => runDirect(),
+    });
+
+    if (!outcome.ok) {
+      if (outcome.refusal) this.onRefusal?.(outcome.refusal);
+      return `Error [${outcome.code}]: ${outcome.error} (terms_digest=${outcome.termsDigest})`;
     }
+    return outcome.result;
   }
 
   private execReadFile(args: Record<string, unknown>): string {

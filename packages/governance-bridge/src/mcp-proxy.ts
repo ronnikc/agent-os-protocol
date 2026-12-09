@@ -22,6 +22,7 @@ import {
   scanAndSanitizeUntrustedInput,
   type CapabilityRefusalRecord,
   type DecisionReceipt,
+  type ExecutionGovernancePipeline,
   type InjectionRiskLevel,
 } from '@agent-os-protocol/protocol-core';
 import type { AgentOsGovernanceBridge } from './index.js';
@@ -118,6 +119,8 @@ export interface McpGovernanceProxyConfig {
   firewallBlockThreshold?: 'medium' | 'high';
   /** Optional file path to auto-write tamper-evident `.agent-os-audit.json` after tool calls. */
   auditOutputPath?: string;
+  /** Optional shared `ExecutionGovernancePipeline` (defaults to `bridge.getPipeline()`). */
+  pipeline?: ExecutionGovernancePipeline;
 }
 
 /**
@@ -507,6 +510,7 @@ function sanitizeJsonValue(
 
 export class McpGovernanceProxy {
   private readonly bridge: AgentOsGovernanceBridge;
+  private readonly pipeline: ExecutionGovernancePipeline;
   private readonly upstream: McpUpstreamTransport;
   private readonly readOnlyTools: Set<string>;
   private readonly paymentTools: Set<string>;
@@ -521,6 +525,7 @@ export class McpGovernanceProxy {
 
   constructor(config: McpGovernanceProxyConfig) {
     this.bridge = config.bridge;
+    this.pipeline = config.pipeline ?? config.bridge.getPipeline();
     this.upstream = config.upstream;
     this.readOnlyTools = new Set((config.readOnlyTools ?? []).map((t) => t.trim()).filter(Boolean));
     this.paymentTools = new Set((config.paymentTools ?? []).map((t) => t.trim()).filter(Boolean));
@@ -529,6 +534,10 @@ export class McpGovernanceProxy {
     this.firewallMode = config.firewallMode ?? 'sanitize';
     this.firewallBlockThreshold = config.firewallBlockThreshold ?? 'high';
     this.auditOutputPath = config.auditOutputPath;
+  }
+
+  getPipeline(): ExecutionGovernancePipeline {
+    return this.pipeline;
   }
 
   /**
@@ -700,10 +709,7 @@ export class McpGovernanceProxy {
       }
     }
 
-    // 3. Payment spend cap + cryptographic DecisionReceipt gate for non-readOnly tools
-    let termsDigest: string | undefined;
-    let receiptDigest: string | undefined;
-
+    // 3. Payment spend cap + unified ExecutionGovernancePipeline (mandate, policy, OPA, DecisionReceipt, upstream dispatch)
     if (classification === 'payment' && typeof amountUsd === 'number' && amountUsd > this.bridge.maxSpendUsd) {
       const refusal = this.bridge.recordExternalRefusal({
         action: `mcp:${toolName}`,
@@ -724,37 +730,6 @@ export class McpGovernanceProxy {
       };
     }
 
-    if (classification !== 'readOnly') {
-      const approval = await this.bridge.requireApproval({
-        title: `MCP tool ${toolName}`,
-        category: classification === 'payment' ? 'payment' : 'mcp_tool_call',
-        terms: { tool: toolName, arguments: cleanArgs },
-        decisionReceipt: receipt,
-      });
-      if (!approval.ok) {
-        this.totalRefusals += 1;
-        this.flushAuditFile();
-        return {
-          jsonrpc: '2.0',
-          id,
-          error: {
-            code: MCP_PROXY_ERROR_CODES.APPROVAL_REQUIRED,
-            message: approval.error,
-            data: {
-              code: approval.code,
-              requestId: approval.requestId,
-              termsDigest: approval.termsDigest,
-              classification,
-              refusal: approval.refusal,
-            },
-          },
-        };
-      }
-      termsDigest = approval.termsDigest;
-      receiptDigest = approval.receipt.payload_digest;
-    }
-
-    // 4. Forward clean tool call to upstream MCP server
     const upstreamReq: McpJsonRpcRequest = {
       jsonrpc: '2.0',
       id: request.id,
@@ -764,7 +739,56 @@ export class McpGovernanceProxy {
         arguments: cleanArgs,
       },
     };
-    const upstreamRes = await this.upstream.send(upstreamReq);
+
+    const pipeOutcome = await this.pipeline.execute<McpJsonRpcResponse | null>({
+      callerKind: 'mcp-proxy',
+      action: toolName,
+      resource: `mcp://${toolName}`,
+      title: `MCP tool ${toolName}`,
+      category: classification === 'payment' ? 'payment' : 'mcp_tool_call',
+      amountUsd,
+      inputSource,
+      terms: { tool: toolName, arguments: cleanArgs },
+      requireApproval: classification !== 'readOnly',
+      decisionReceipt: receipt,
+      execute: () => this.upstream.send(upstreamReq),
+    });
+
+    if (!pipeOutcome.ok) {
+      this.totalRefusals += 1;
+      this.flushAuditFile();
+      const errCode =
+        pipeOutcome.code === 'MANDATE_REVOKED' ||
+        pipeOutcome.code === 'MANDATE_EXPIRED' ||
+        pipeOutcome.code === 'ACTION_NOT_ALLOWED'
+          ? MCP_PROXY_ERROR_CODES.MANDATE_DENIED
+          : pipeOutcome.code === 'SPEND_CAP_EXCEEDED'
+            ? MCP_PROXY_ERROR_CODES.SPEND_CAP_EXCEEDED
+            : pipeOutcome.code === 'POLICY_DENIED' || pipeOutcome.code === 'OPA_DENIED'
+              ? MCP_PROXY_ERROR_CODES.POLICY_DENIED
+              : pipeOutcome.code === 'EXECUTION_ERROR'
+                ? MCP_PROXY_ERROR_CODES.UPSTREAM_ERROR
+                : MCP_PROXY_ERROR_CODES.APPROVAL_REQUIRED;
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: {
+          code: errCode,
+          message: pipeOutcome.error,
+          data: {
+            code: pipeOutcome.code,
+            requestId: pipeOutcome.requestId,
+            termsDigest: pipeOutcome.termsDigest,
+            classification,
+            refusal: pipeOutcome.refusal,
+          },
+        },
+      };
+    }
+
+    const termsDigest = classification !== 'readOnly' ? pipeOutcome.termsDigest : undefined;
+    const receiptDigest = pipeOutcome.receipt?.payload_digest;
+    const upstreamRes = pipeOutcome.result;
     if (!upstreamRes) return null;
     if (upstreamRes.error) {
       this.flushAuditFile();
