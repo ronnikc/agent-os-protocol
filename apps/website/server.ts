@@ -16,6 +16,8 @@ const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml; charset=utf-8',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
@@ -29,7 +31,11 @@ const server = createServer((req, res) => {
     res.writeHead(302, { location: 'https://lobby.agent-os-protocol.com/panel/mainnet-proof.html' }).end();
     return;
   }
-  if (extname(urlPath) === '.ts') {
+  if (urlPath === '/news') {
+    res.writeHead(301, { location: '/news/' }).end();
+    return;
+  }
+  if (extname(urlPath) === '.ts' || urlPath === '/news-posts.mjs') {
     res.writeHead(404).end('404 Not Found');
     return;
   }
@@ -38,9 +44,21 @@ const server = createServer((req, res) => {
     res.end(JSON.stringify({ ok: true, revision: process.env.AGENT_OS_REVISION }));
     return;
   }
-  if (urlPath === '/') urlPath = '/index.html';
+  if (urlPath === '/') {
+    urlPath = '/index.html';
+  } else if (urlPath.endsWith('/')) {
+    urlPath = `${urlPath}index.html`;
+  }
 
-  const file = join(DIR, urlPath);
+  let file = join(DIR, urlPath);
+
+  // Support extensionless HTML routes such as /news/v3.0.0 -> /news/v3.0.0.html
+  if (file.startsWith(SAFE_DIR) && !existsSync(file) && !urlPath.endsWith('.html')) {
+    const htmlCandidate = `${file}.html`;
+    if (htmlCandidate.startsWith(SAFE_DIR) && existsSync(htmlCandidate) && statSync(htmlCandidate).isFile()) {
+      file = htmlCandidate;
+    }
+  }
   
   // Protect against sibling path traversal, non-existent files, and directory reads (EISDIR)
   if (!file.startsWith(SAFE_DIR) || !existsSync(file) || !statSync(file).isFile()) {

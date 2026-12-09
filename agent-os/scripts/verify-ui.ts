@@ -223,6 +223,22 @@ async function main(): Promise<void> {
     assert.ok(css.includes('backdrop-filter'), 'website styles.css does not implement glassmorphism blur');
   });
 
+  await check('website News blog index, RSS feed, sitemap, and all v1.0.0..v3.0.0 release posts exist', () => {
+    const mainHtml = read('apps/website/index.html');
+    assert.ok(mainHtml.includes('href="/news/"'), 'website index.html missing News menu link');
+    assert.ok(existsSync(R('apps/website/news/index.html')), 'apps/website/news/index.html missing');
+    assert.ok(existsSync(R('apps/website/news/rss.xml')), 'apps/website/news/rss.xml missing');
+    const newsIndex = read('apps/website/news/index.html');
+    const rss = read('apps/website/news/rss.xml');
+    const sitemap = read('apps/website/sitemap.xml');
+    assert.ok(rss.includes('<rss version="2.0"'), 'rss.xml must be valid RSS 2.0');
+    for (const ver of ['v1.0.0', 'v1.5.0', 'v2.0.0', 'v2.5.0', 'v2.6.0', 'v2.7.0', 'v3.0.0']) {
+      assert.ok(existsSync(R(`apps/website/news/${ver}.html`)), `Missing release post ${ver}.html`);
+      assert.ok(newsIndex.includes(`/news/${ver}.html`), `News index missing link to ${ver}`);
+      assert.ok(sitemap.includes(`/news/${ver}.html`), `sitemap.xml missing ${ver}`);
+    }
+  });
+
   await check('panel implements progressive disclosure, Day-1 quickstart, room switcher, and local custom agents', () => {
     const html = read('agent-os-panel/index.html');
     const css = read('agent-os-panel/styles.css');
