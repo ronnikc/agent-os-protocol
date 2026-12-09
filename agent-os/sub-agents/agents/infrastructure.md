@@ -57,6 +57,7 @@ Before making any infrastructure changes:
 | `production-scale-sandbox-marketplace-and-mobile-signing` | Operate live rootless kernel confinement (`execConfinedProcess`, Win32 `CreateJobObjectW` Rust FFI, per-mandate egress allowlist), HA PostgreSQL (`PostgresStateCoordinator` advisory-lock fencing) + Redis/Upstash Pub/Sub fanout, and Enterprise OIDC/SAML SSO |
 | `universal-governance-bridge-browser-sandbox-and-live-cockpit` | Maintain Node 24-native GitHub Actions pipelines, deterministic CycloneDX 1.5 SBOM release generation (`scripts/generate-sbom.mjs`), live Fizzl/Lobby public service probes (`scripts/probe-public-services.mjs`), and chaos resilience fault-injection gates (`verify-chaos-resilience`) |
 | `unified-execution-spine-mcp-proxy-and-live-control-plane` | Operate SQLite WAL production `lobby-server` deployments (`deploy/ecosystem.config.cjs`, `/health` store telemetry, lossless `.migrated.bak` upgrades), live npm `@agent-os-protocol/*` & PyPI `agent-os-bridge` OIDC publishing, and `agent-os doctor --full` |
+| `observability-e2ee-sync-live-marketplace-and-facilitator-routing` | Scrape zero-PII OpenMetrics `GET /metrics` across Lobby & Panel, operate Node 20/22-compatible ciphertext-only E2EE sync (`/api/v1/sync/*`) & hosted signed Marketplace (`/api/v1/marketplace/*`) routes, and monitor 500-turn governance overhead benchmarks |
 
 ## Key Rules
 
