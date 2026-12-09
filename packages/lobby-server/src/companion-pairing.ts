@@ -195,6 +195,16 @@ export class CompanionPairingManager {
     return this.sessions.get(sessionToken);
   }
 
+  listSessions(lobbyId?: string): Array<Omit<CompanionSession, 'sessionToken'>> {
+    const out: Array<Omit<CompanionSession, 'sessionToken'>> = [];
+    for (const s of this.sessions.values()) {
+      if (lobbyId && s.lobbyId !== lobbyId) continue;
+      const { sessionToken: _secret, ...safe } = s;
+      out.push(safe);
+    }
+    return out;
+  }
+
   async verifyCoSignSubmission(req: CompanionCoSignRequest): Promise<CompanionCoSignResult> {
     const session = this.sessions.get(req.sessionToken);
     if (!session) {
