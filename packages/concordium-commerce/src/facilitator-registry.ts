@@ -444,9 +444,37 @@ export async function reconcileFacilitatorTransactions(
   }
 }
 
+export const OPEN_PROTOCOL_MANDATE_REFUSAL_CODES = [
+  'MANDATE_REVOKED',
+  'SPEND_CAP_EXCEEDED',
+  'APPROVAL_REQUIRED',
+  'DELEGATION_CHAIN_REVOKED',
+  'DELEGATION_ATTENUATION_VIOLATION',
+] as const;
+
+export type OpenProtocolMandateRefusalCode = (typeof OPEN_PROTOCOL_MANDATE_REFUSAL_CODES)[number];
+
+const OPEN_PROTOCOL_MANDATE_REFUSAL_SET = new Set<string>(OPEN_PROTOCOL_MANDATE_REFUSAL_CODES);
+
+/**
+ * Normalizes a structured facilitator `reasonCode` (Open Protocol v1.0) into a canonical
+ * mandate refusal code when present, avoiding brittle free-text error parsing.
+ */
+export function normalizeOpenProtocolMandateRefusalCode(
+  code?: string,
+): OpenProtocolMandateRefusalCode | undefined {
+  const normalized = (code ?? '').trim().toUpperCase();
+  if (!normalized || !OPEN_PROTOCOL_MANDATE_REFUSAL_SET.has(normalized)) {
+    return undefined;
+  }
+  return normalized as OpenProtocolMandateRefusalCode;
+}
+
 export interface FacilitatorCapFallbackAdvice {
   capReached: boolean;
   recommendedFallback: 'self-hosted' | 'seller-prepaid-fees' | 'none';
+  /** Canonical Open Protocol v1.0 mandate refusal code when the facilitator refused due to operator policy/mandate rather than sponsorship cap. */
+  mandateRefusalCode?: OpenProtocolMandateRefusalCode;
   message: string;
   feesUrl?: string;
 }
@@ -460,9 +488,23 @@ export function evaluateFacilitatorCapFallback(params: {
   errorText: string;
   /** Structured x402 /settle refusal code (may be returned on HTTP 200 per x402 spec). */
   errorReason?: string;
+  /** Canonical Open Protocol v1.0 `reasonCode` (e.g. `MANDATE_REVOKED`, `SPEND_CAP_EXCEEDED`, `APPROVAL_REQUIRED`). */
+  reasonCode?: string;
   presetId: FacilitatorPresetId;
   operator?: FacilitatorOperatorMetadata;
 }): FacilitatorCapFallbackAdvice {
+  const mandateRefusalCode =
+    normalizeOpenProtocolMandateRefusalCode(params.reasonCode) ??
+    normalizeOpenProtocolMandateRefusalCode(params.errorReason);
+  if (mandateRefusalCode) {
+    return {
+      capReached: false,
+      recommendedFallback: 'none',
+      mandateRefusalCode,
+      message: `Facilitator refused settlement under Open Protocol v1.0 mandate policy (${mandateRefusalCode}); do not fail over to another facilitator.`,
+    };
+  }
+
   const lower = (params.errorText ?? '').toLowerCase();
   const reasonLower = (params.errorReason ?? '').trim().toLowerCase();
 

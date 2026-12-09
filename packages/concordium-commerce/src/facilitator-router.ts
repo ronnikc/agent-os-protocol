@@ -19,15 +19,18 @@
 
 import {
   evaluateFacilitatorCapFallback,
+  normalizeOpenProtocolMandateRefusalCode,
   reconcileFacilitatorTransactions,
   resolveFacilitatorSelection,
   type FacilitatorCapFallbackAdvice,
   type FacilitatorOperatorMetadata,
   type FacilitatorPresetId,
   type FacilitatorTransactionRecord,
+  type OpenProtocolMandateRefusalCode,
 } from './facilitator-registry.js';
 
 export const REQUIRES_RESIGN_FOR_FEE_PAYER_CODE = 'REQUIRES_RESIGN_FOR_FEE_PAYER' as const;
+export const MANDATE_REFUSED_CODE = 'MANDATE_REFUSED' as const;
 
 export interface FacilitatorRouterTarget {
   id: string;
@@ -46,7 +49,9 @@ export interface FacilitatorRouteAttempt {
   feePayer?: string;
   httpStatus?: number;
   errorReason?: string;
-  outcome: 'settled' | 'cap_refused' | 'http_error' | 'network_error' | 'requires_resign';
+  /** Canonical Open Protocol v1.0 refusal code (`MANDATE_REVOKED`, `SPEND_CAP_EXCEEDED`, `APPROVAL_REQUIRED`, etc.). */
+  reasonCode?: string;
+  outcome: 'settled' | 'cap_refused' | 'mandate_refused' | 'http_error' | 'network_error' | 'requires_resign';
   fallbackAdvice?: FacilitatorCapFallbackAdvice;
   error?: string;
 }
@@ -56,6 +61,8 @@ export interface FacilitatorSettleResponse {
   success: boolean;
   txHash?: string;
   errorReason?: string;
+  /** Canonical Open Protocol v1.0 refusal code returned natively by conforming facilitators (e.g. Fizzl). */
+  reasonCode?: string;
   error?: string;
   feesUrl?: string;
 }
@@ -109,6 +116,14 @@ export type RouteSettlementResult =
       nextFeePayer?: string;
       fallbackAdvice?: FacilitatorCapFallbackAdvice;
       sellerGuidance?: FacilitatorCapFallbackAdvice;
+      attempts: FacilitatorRouteAttempt[];
+      error: string;
+    }
+  | {
+      ok: false;
+      code: typeof MANDATE_REFUSED_CODE;
+      reasonCode: OpenProtocolMandateRefusalCode;
+      target: FacilitatorRouterTarget;
       attempts: FacilitatorRouteAttempt[];
       error: string;
     }
@@ -315,6 +330,36 @@ export class FacilitatorRouter {
         };
       }
 
+      // Fail closed immediately on canonical Open Protocol v1.0 mandate refusals
+      // (`MANDATE_REVOKED`, `SPEND_CAP_EXCEEDED`, `APPROVAL_REQUIRED`, etc.) — never mask with failover.
+      const mandateRefusalCode =
+        normalizeOpenProtocolMandateRefusalCode(response.reasonCode) ??
+        normalizeOpenProtocolMandateRefusalCode(response.errorReason);
+      if (mandateRefusalCode) {
+        const errMsg =
+          response.error ||
+          `Facilitator '${target.id}' refused settlement under Open Protocol v1.0 policy (${mandateRefusalCode}).`;
+        attempts.push({
+          targetId: target.id,
+          presetId: target.presetId,
+          baseUrl: target.baseUrl,
+          feePayer: targetFeePayer,
+          httpStatus: response.httpStatus,
+          ...(response.errorReason ? { errorReason: response.errorReason } : {}),
+          reasonCode: mandateRefusalCode,
+          outcome: 'mandate_refused',
+          error: errMsg,
+        });
+        return {
+          ok: false,
+          code: MANDATE_REFUSED_CODE,
+          reasonCode: mandateRefusalCode,
+          target,
+          attempts,
+          error: errMsg,
+        };
+      }
+
       // Inspect structured HTTP 200 cap refusals (`*_limit`, `seller_fee_credit_needed`) and 429/5xx
       const mergedOperator: FacilitatorOperatorMetadata | undefined = response.feesUrl
         ? {
@@ -331,6 +376,7 @@ export class FacilitatorRouter {
         httpStatus: response.httpStatus,
         errorText: response.error ?? response.errorReason ?? '',
         errorReason: response.errorReason,
+        reasonCode: response.reasonCode,
         presetId: target.presetId,
         operator: mergedOperator,
       });
@@ -391,12 +437,15 @@ export class FacilitatorRouter {
       signal: AbortSignal.timeout(timeoutMs),
     });
     const body = (await res.json().catch(() => ({}))) as Record<string, any>;
-    const success = res.ok && body.success !== false && !body.errorReason;
+    const reasonCode = typeof body.reasonCode === 'string' && body.reasonCode.trim() ? body.reasonCode.trim() : undefined;
+    const errorReason = typeof body.errorReason === 'string' && body.errorReason.trim() ? body.errorReason.trim() : undefined;
+    const success = res.ok && body.success !== false && !errorReason && !reasonCode;
     return {
       httpStatus: res.status,
       success,
       txHash: typeof body.txHash === 'string' ? body.txHash : typeof body.transaction === 'string' ? body.transaction : undefined,
-      errorReason: typeof body.errorReason === 'string' ? body.errorReason : undefined,
+      errorReason,
+      reasonCode,
       error: typeof body.error === 'string' ? body.error : undefined,
       feesUrl: typeof body.feesUrl === 'string' ? body.feesUrl : undefined,
     };
