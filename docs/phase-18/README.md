@@ -3,9 +3,9 @@
 
 # Phase 18 — Unified Execution Spine, Official npm/PyPI Launch, Zero-Code MCP Governance Proxy, Real CDP Browser Engine, Cohesive Live Panel UI & SQLite WAL Production Lobby (`v2.6.0`)
 
-**Status** — **Planned (`v2.6.0`)** · Sprints `18.0.0`–`18.5.0` ready for execution (awaiting `@agent-os-protocol` npm + `agent-os-bridge` PyPI publisher credentials from team).
+**Status** — **Implemented (`v2.6.0` ready)** · Sprints `18.0.0`–`18.5.0` delivered and verified across Ubuntu & Windows CI.
 
-[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 17 plan](../phase-17/README.md)
+[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Release Evidence](release-evidence.md) · [Adopt in 30 Seconds](../adopt-in-30-seconds.md) · [Phase 17 plan](../phase-17/README.md)
 
 ---
 
