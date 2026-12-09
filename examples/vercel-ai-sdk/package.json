@@ -1,0 +1,13 @@
+{
+  "name": "agent-os-vercel-ai-sdk-starter",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node governed-tools.mjs"
+  },
+  "dependencies": {
+    "@agent-os-protocol/governance-bridge": "^2.5.1",
+    "@agent-os-protocol/protocol-core": "^2.5.1"
+  }
+}

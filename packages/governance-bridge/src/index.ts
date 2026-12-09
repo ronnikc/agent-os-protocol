@@ -324,6 +324,15 @@ export class AgentOsGovernanceBridge {
     return { auditBundle, compliancePack };
   }
 
+  recordExternalRefusal(params: {
+    action: string;
+    resource: string;
+    reasonCode: CapabilityRefusalRecord['reasonCode'];
+    reason: string;
+  }): CapabilityRefusalRecord {
+    return this.recordRefusal(params);
+  }
+
   getLedgerSnapshot(): {
     receipts: DecisionReceipt[];
     verdicts: VerificationVerdict[];
@@ -376,3 +385,5 @@ export function wrapGovernedTool<TArgs extends Record<string, unknown>, TResult>
     };
   };
 }
+
+export * from './mcp-proxy.js';

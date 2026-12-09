@@ -1,0 +1,1 @@
+agent-os-bridge>=2.5.1
