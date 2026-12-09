@@ -12,7 +12,8 @@
 
 import {
   computeProofBackedReputation,
-  verifyMarketplacePackage,
+  verifyMarketplacePackageWithRevocation,
+  type PublisherRevocationList,
   type SignedMarketplaceManifest,
   type VerifiedReputationProof,
 } from '@agent-os-protocol/protocol-core';
@@ -28,6 +29,8 @@ export interface MarketplaceCatalogListing {
 export interface MarketplaceRouteDeps {
   getCatalog?: () => MarketplaceCatalogListing[];
   onInstall?: (listing: MarketplaceCatalogListing) => Promise<void> | void;
+  getRegistryUrl?: () => string;
+  fetchImpl?: typeof fetch;
 }
 
 const installedPackages = new Map<string, { manifest: SignedMarketplaceManifest; installedAt: string }>();
@@ -36,8 +39,126 @@ export async function handleMarketplaceRoutes(
   ctx: PanelRouteContext,
   deps: MarketplaceRouteDeps = {},
 ): Promise<boolean> {
-  const { req, res, path, method, parseBody, sendJson, isAllowedLocalMutation } = ctx;
+  const { req, res, url, path, method, parseBody, sendJson, isAllowedLocalMutation } = ctx;
   if (!path.startsWith('/api/marketplace/')) return false;
+  const fetchFn = deps.fetchImpl ?? fetch;
+  const resolveRegistryUrl = (override?: string): string =>
+    (override || deps.getRegistryUrl?.() || process.env.AGENT_OS_MARKETPLACE_REGISTRY_URL || process.env.AGENT_OS_LOBBY_URL || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
+
+  if (path === '/api/marketplace/live-search' && method === 'GET') {
+    const registryUrl = resolveRegistryUrl(url.searchParams.get('registry') || undefined);
+    const qs = new URLSearchParams();
+    if (url.searchParams.get('q')) qs.set('q', url.searchParams.get('q')!);
+    if (url.searchParams.get('kind')) qs.set('kind', url.searchParams.get('kind')!);
+    try {
+      const [searchResp, revResp] = await Promise.all([
+        fetchFn(`${registryUrl}/api/v1/marketplace/search${qs.toString() ? `?${qs.toString()}` : ''}`),
+        fetchFn(`${registryUrl}/api/v1/marketplace/revocations`),
+      ]);
+      const searchJson = (await searchResp.json()) as Record<string, any>;
+      const revJson = revResp.ok ? ((await revResp.json()) as Record<string, any>) : {};
+      sendJson(
+        res,
+        {
+          ok: searchResp.ok,
+          registryUrl,
+          packages: Array.isArray(searchJson.packages) ? searchJson.packages : [],
+          revocationList: revJson.revocationList ?? null,
+        },
+        searchResp.ok ? 200 : 502,
+        req,
+      );
+    } catch (err) {
+      sendJson(
+        res,
+        { ok: false, registryUrl, packages: [], error: err instanceof Error ? err.message : String(err) },
+        502,
+        req,
+      );
+    }
+    return true;
+  }
+
+  if (path === '/api/marketplace/install-from-registry' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Cross-origin marketplace install blocked.' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as Record<string, any>;
+    const voiceGuard = assertNotVoiceSigned({
+      body,
+      headers: req.headers,
+      actionDescription: 'Marketplace live registry installation',
+    });
+    if (!voiceGuard.allowed) {
+      sendJson(res, { ok: false, code: voiceGuard.code, error: voiceGuard.error }, voiceGuard.status, req);
+      return true;
+    }
+    if (body.humanConfirmed !== true) {
+      sendJson(
+        res,
+        {
+          ok: false,
+          code: 'HUMAN_CONFIRMATION_REQUIRED',
+          error: 'Explicit human confirmation reviewing publisher DID, safety score, and permissions is required before install.',
+        },
+        409,
+        req,
+      );
+      return true;
+    }
+    const slug = String(body.slug ?? '').trim();
+    if (!slug) {
+      sendJson(res, { ok: false, error: 'slug is required.' }, 400, req);
+      return true;
+    }
+    const registryUrl = resolveRegistryUrl(typeof body.registryUrl === 'string' ? body.registryUrl : undefined);
+    try {
+      const [pkgResp, revResp] = await Promise.all([
+        fetchFn(`${registryUrl}/api/v1/marketplace/packages/${encodeURIComponent(slug)}`),
+        fetchFn(`${registryUrl}/api/v1/marketplace/revocations`),
+      ]);
+      if (!pkgResp.ok) {
+        sendJson(res, { ok: false, code: 'PACKAGE_NOT_FOUND', error: `Package '${slug}' not found in registry.` }, 404, req);
+        return true;
+      }
+      const pkgJson = (await pkgResp.json()) as { package?: { manifest: SignedMarketplaceManifest; artifactContent: string } };
+      const revJson = revResp.ok ? ((await revResp.json()) as { revocationList?: PublisherRevocationList }) : {};
+      const manifest = pkgJson.package?.manifest;
+      const artifactContent = String(pkgJson.package?.artifactContent ?? '');
+      if (!manifest) {
+        sendJson(res, { ok: false, code: 'INVALID_REGISTRY_RESPONSE', error: 'Registry response missing signed manifest.' }, 502, req);
+        return true;
+      }
+
+      // Offline client-side signature + SHA-256 + revocation + static safety re-verification (fail-closed)
+      const verified = verifyMarketplacePackageWithRevocation(manifest, artifactContent, revJson.revocationList);
+      if (!verified.valid) {
+        sendJson(
+          res,
+          {
+            ok: false,
+            code: verified.code ?? 'MARKETPLACE_VERIFICATION_FAILED',
+            errors: verified.errors,
+            safetyReport: verified.safetyReport,
+          },
+          403,
+          req,
+        );
+        return true;
+      }
+
+      if (deps.onInstall) {
+        await deps.onInstall({ manifest, artifactContent });
+      }
+      const record = { manifest, installedAt: new Date().toISOString() };
+      installedPackages.set(manifest.packageId, record);
+      sendJson(res, { ok: true, installed: record, safetyReport: verified.safetyReport }, 200, req);
+    } catch (err) {
+      sendJson(res, { ok: false, code: 'REGISTRY_FETCH_FAILED', error: err instanceof Error ? err.message : String(err) }, 502, req);
+    }
+    return true;
+  }
 
   if (path === '/api/marketplace/facilitators' && method === 'GET') {
     sendJson(
@@ -88,7 +209,8 @@ export async function handleMarketplaceRoutes(
     const body = (await parseBody(req)) as Record<string, any>;
     const manifest = body.manifest as SignedMarketplaceManifest;
     const artifactContent = String(body.artifactContent ?? '');
-    const result = verifyMarketplacePackage(manifest, artifactContent);
+    const revocationList = body.revocationList as PublisherRevocationList | undefined;
+    const result = verifyMarketplacePackageWithRevocation(manifest, artifactContent, revocationList);
     sendJson(res, { ok: result.valid, ...result }, result.valid ? 200 : 400, req);
     return true;
   }
@@ -124,7 +246,8 @@ export async function handleMarketplaceRoutes(
 
     const manifest = body.manifest as SignedMarketplaceManifest;
     const artifactContent = String(body.artifactContent ?? '');
-    const verified = verifyMarketplacePackage(manifest, artifactContent);
+    const revocationList = body.revocationList as PublisherRevocationList | undefined;
+    const verified = verifyMarketplacePackageWithRevocation(manifest, artifactContent, revocationList);
     if (!verified.valid) {
       sendJson(
         res,
