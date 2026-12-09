@@ -22,6 +22,7 @@
  *   agent-os audit <export|verify>  Export or offline-verify a tamper-evident Governance Audit Bundle
  *   agent-os marketplace <sign|verify> Sign or offline-verify a Marketplace package manifest
  *   agent-os compliance <export|verify> Export or offline-verify EU AI Act / ISO 27001 / SOC 2 Evidence Packs
+ *   agent-os mcp-proxy [options] -- <cmd> Zero-code governance proxy wrapping any stdio or HTTP MCP server
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -178,7 +179,10 @@ switch (cmd) {
   case 'compliance':
     delegateTsx('agent-os/scripts/compliance-cli.ts', rest);
     break;
+  case 'mcp-proxy':
+    delegateTsx('agent-os/scripts/mcp-proxy-cli.ts', rest);
+    break;
   default:
-    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
+    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|mcp-proxy|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }

@@ -58,6 +58,8 @@
     "agent-os/scripts/verify-testnet-escrow-live.ts",
     "agent-os/scripts/verify-chaos-resilience.ts",
     "agent-os/scripts/verify-phase17-e2e.ts",
+    "agent-os/scripts/mcp-proxy-cli.ts",
+    "agent-os/scripts/verify-mcp-proxy.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",
