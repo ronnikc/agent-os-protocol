@@ -59,6 +59,7 @@ Before making any infrastructure changes:
 | `unified-execution-spine-mcp-proxy-and-live-control-plane` | Operate SQLite WAL production `lobby-server` deployments (`deploy/ecosystem.config.cjs`, `/health` store telemetry, lossless `.migrated.bak` upgrades), live npm `@agent-os-protocol/*` & PyPI `agent-os-bridge` OIDC publishing, and `agent-os doctor --full` |
 | `observability-e2ee-sync-live-marketplace-and-facilitator-routing` | Scrape zero-PII OpenMetrics `GET /metrics` across Lobby & Panel, operate Node 20/22-compatible ciphertext-only E2EE sync (`/api/v1/sync/*`) & hosted signed Marketplace (`/api/v1/marketplace/*`) routes, and monitor 500-turn governance overhead benchmarks |
 | `open-protocol-conformance-delegation-chains-and-enterprise-fleet` | Deploy hardened rootless (`USER 10001:10001`) Enterprise Dockerfiles/Compose (`deploy/enterprise/`), production Kubernetes Helm Chart (`deploy/helm/agent-os-lobby/` with `restricted` PodSecurity, HPA, PDB, NetworkPolicy), signed `FLEET_EMERGENCY_HALT` policy rollouts, and zero-egress `agent-os airgap bundle\|verify` packages |
+| `reactive-behavior-trees-acp-and-cooperative-steering` | Operate modular signed capability packs (`agent-os install\|list\|remove`), loopback-guarded local model runtimes (`agent-os models status\|up\|down\|health` with VRAM ceilings), headless CI automation (`agent-os run --json`, `agent-os replay`), and `@agent-os-protocol/conformance` release packaging |
 
 ## Key Rules
 

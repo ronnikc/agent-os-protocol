@@ -41,6 +41,7 @@ The Test Specialist designs and implements automated tests across the backend, f
 | `unified-execution-spine-mcp-proxy-and-live-control-plane` | Author & run `verify-mcp-proxy`, `verify-execution-spine`, `verify-browser-cdp` (mock CDP WebSocket + masked screenshot + DOM drift), `verify-panel-cockpit-live` (SSE + Pair-Phone QR), `verify-lobby-sqlite-migration`, and `verify-phase18-e2e` |
 | `observability-e2ee-sync-live-marketplace-and-facilitator-routing` | Author & run `verify-time-travel-debugger`, `verify-governed-connectors`, `verify-e2ee-sync`, `verify-live-marketplace-registry`, `verify-facilitator-router-pll`, `verify-phase19-e2e`, and the 500-turn `verify-phase-19-benchmark` suite |
 | `open-protocol-conformance-delegation-chains-and-enterprise-fleet` | Author & run `verify-protocol-conformance`, `verify-delegation-chains`, `verify-enterprise-fleet`, `verify-auditor-portal-airgap`, `verify-polyglot-conformance` (TS + Python + Go + Rust CI), and `verify-phase20-e2e` |
+| `reactive-behavior-trees-acp-and-cooperative-steering` | Author & run `verify-reactive-engine`, `verify-skill-compiler`, `verify-acp-and-cli`, `verify-steering-and-yield`, `verify-capability-packs-and-models`, `verify-phase21-e2e`, and the 500-event `verify-phase-21-benchmark` zero-token savings suite |
 
 ## Startup Protocol
 

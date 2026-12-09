@@ -39,7 +39,7 @@ jobs:
       - name: Pack standalone SDK tarballs (.tgz)
         run: |
           mkdir -p sdk-dist
-          for pkg in packages/protocol-core packages/lobby-client packages/concordium-commerce packages/local-wallet packages/governance-bridge; do
+          for pkg in packages/protocol-core packages/lobby-client packages/concordium-commerce packages/local-wallet packages/governance-bridge packages/conformance; do
             (cd "$pkg" && npm pack --pack-destination ../../sdk-dist)
           done
           ls -la sdk-dist
@@ -69,7 +69,7 @@ jobs:
           NPM_TRUSTED_PUBLISHING: ${{ vars.NPM_TRUSTED_PUBLISHING }}
         run: |
           if [ "${NPM_TRUSTED_PUBLISHING:-}" != "true" ] && [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "Neither vars.NPM_TRUSTED_PUBLISHING=true (OIDC) nor secrets.NPM_TOKEN is configured — skipping npm publish (all 5 SDK .tgz tarballs are attached to the GitHub Release)."
+            echo "Neither vars.NPM_TRUSTED_PUBLISHING=true (OIDC) nor secrets.NPM_TOKEN is configured — skipping npm publish (all 6 SDK .tgz tarballs are attached to the GitHub Release)."
             exit 0
           fi
           if [ "${NPM_TRUSTED_PUBLISHING:-}" = "true" ]; then
@@ -86,6 +86,17 @@ jobs:
             fi
             npm publish "./$pkg" --access public --provenance
           done
+          # Publish @agent-os-protocol/conformance when npm OIDC Trusted Publishing (or NPM_TOKEN) is authorized for it;
+          # if OIDC has not yet been registered for this 6th package on npmjs.com, log a clear warning while keeping the tarball attached to the GitHub Release.
+          CONF_NAME=$(node -p "require('./packages/conformance/package.json').name")
+          CONF_VER=$(node -p "require('./packages/conformance/package.json').version")
+          if npm view "$CONF_NAME@$CONF_VER" version >/dev/null 2>&1; then
+            echo "$CONF_NAME@$CONF_VER is already published — skipping."
+          else
+            if ! npm publish "./packages/conformance" --access public --provenance; then
+              echo "::warning::Could not publish $CONF_NAME@$CONF_VER to npm (ensure npm OIDC Trusted Publishing is enabled for $CONF_NAME on npmjs.com). The .tgz tarball is attached to the GitHub Release."
+            fi
+          fi
 
   publish-python:
     # PyPI Trusted Publishing (OIDC) for agent-os-bridge — no API token. The trusted (or pending)

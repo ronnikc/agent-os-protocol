@@ -39,6 +39,7 @@ The API Specialist ensures consistency and correctness of API contracts between 
 | `unified-execution-spine-mcp-proxy-and-live-control-plane` | Wrap any stdio or Streamable-HTTP MCP server via `agent-os mcp-proxy`, integrate the unified 6-stage `ExecutionGovernancePipeline`, and operate live loopback Panel SSE (`/api/events`) and Pair-Phone SVG QR endpoints |
 | `observability-e2ee-sync-live-marketplace-and-facilitator-routing` | Operate Time-Travel Trace Debugger (`/api/ops/traces`), FinOps Cost Ledger (`/api/ops/cost-ledger`), GitHub/Slack/Discord governed connectors, zero-PII `/metrics`, ciphertext-only E2EE sync (`/api/v1/sync/*`), and hosted `did:ccd:` signed Marketplace endpoints (`/api/v1/marketplace/*`) |
 | `open-protocol-conformance-delegation-chains-and-enterprise-fleet` | Validate Open Protocol v1.0 wire contracts against `spec/v1/schemas/*.schema.json` & `@agent-os-protocol/conformance`, enforce signed `PUT/GET /api/v1/fleet/policy` endpoints (`OrgPolicyDistributor`), and preserve polyglot TS/Python/Go/Rust canonical digest parity |
+| `reactive-behavior-trees-acp-and-cooperative-steering` | Operate native ACP JSON-RPC 2.0 (`agent-os acp` / `AcpGovernanceServer`), headless `agent-os run rpc` JSONL streams, loopback Panel `/api/ops/{reactive-rules,compiled-skills,local-models}` routes, and four-language offline Ed25519 `DecisionReceipt` verification |
 
 ## Startup Protocol
 

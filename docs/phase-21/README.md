@@ -3,9 +3,9 @@
 
 # Phase 21 — Zero-Token Reactive Control, Fixture-Tested Skill Compilation, Native ACP, Cooperative Steering & On-Demand Capability Packs (`v3.1.0`)
 
-**Status** — **Planned (`v3.1.0`)** · Sprints `21.0.0`–`21.5.0` ready for execution following Phase 20 (`v3.0.0`) and the polyglot offline Ed25519 signature verification security upgrade (`d3c761c`, folded into `v3.1.0`).
+**Status** — **Shipped (`v3.1.0`)** · Sprints `21.0.0`–`21.5.0` shipped alongside the polyglot offline Ed25519 signature verification security upgrade (`d3c761c`) and `@agent-os-protocol/conformance` release packaging.
 
-[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 20 plan](../phase-20/README.md) · [Phase 19 plan](../phase-19/README.md)
+[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Release Evidence](release-evidence.md) · [Reactive Control & ACP Guide](../reactive-control-and-acp.md) · [Phase 20 plan](../phase-20/README.md)
 
 ---
 
