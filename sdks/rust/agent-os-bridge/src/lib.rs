@@ -3,6 +3,8 @@
 
 //! Minimal Rust Governance Bridge implementing Agent OS Open Protocol v1.0.
 
+use base64::{engine::general_purpose, Engine as _};
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -122,8 +124,8 @@ pub fn compute_terms_digest(request: &Value) -> String {
     sha256_hex(&prefixed)
 }
 
-/// Computes the Open Protocol v1.0 canonical `DecisionReceipt.payload_digest`.
-pub fn compute_receipt_payload_digest(payload: &Value) -> String {
+/// Returns the exact domain-separated UTF-8 bytes signed by the operator for `DecisionReceipt` v1.
+pub fn canonical_receipt_bytes(payload: &Value) -> Vec<u8> {
     let mut normalized = Map::new();
     if let Some(obj) = payload.as_object() {
         normalized.insert("version".to_string(), Value::from(1));
@@ -144,12 +146,116 @@ pub fn compute_receipt_payload_digest(payload: &Value) -> String {
             normalized.insert("mandate_ref".to_string(), Value::String(mref.to_string()));
         }
     }
-    let prefixed = format!(
+    format!(
         "{}{}",
         DECISION_RECEIPT_DOMAIN_PREFIX,
         canonical_json(&Value::Object(normalized))
-    );
-    sha256_hex(&prefixed)
+    )
+    .into_bytes()
+}
+
+/// Computes the Open Protocol v1.0 canonical `DecisionReceipt.payload_digest`.
+pub fn compute_receipt_payload_digest(payload: &Value) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(canonical_receipt_bytes(payload));
+    hex::encode(hasher.finalize())
+}
+
+const ED25519_SPKI_PREFIX: [u8; 12] = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
+
+fn decode_ed25519_public_key(raw: &str) -> Result<VerifyingKey, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("MISSING_SIGNER_PUBLIC_KEY".to_string());
+    }
+    let key_bytes: Vec<u8> = if trimmed.contains("BEGIN PUBLIC KEY") {
+        let body: String = trimmed
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with("-----"))
+            .collect();
+        let der = general_purpose::STANDARD
+            .decode(body.as_bytes())
+            .map_err(|_| "INVALID_ED25519_SPKI_PEM".to_string())?;
+        if der.len() == 44 && der.starts_with(&ED25519_SPKI_PREFIX) {
+            der[12..].to_vec()
+        } else {
+            return Err("INVALID_ED25519_SPKI_PEM".to_string());
+        }
+    } else if trimmed.len() == 64 {
+        hex::decode(trimmed).map_err(|_| "INVALID_ED25519_PUBLIC_KEY_FORMAT".to_string())?
+    } else {
+        let decoded = general_purpose::URL_SAFE_NO_PAD
+            .decode(trimmed.as_bytes())
+            .or_else(|_| general_purpose::URL_SAFE.decode(trimmed.as_bytes()))
+            .or_else(|_| general_purpose::STANDARD.decode(trimmed.as_bytes()))
+            .map_err(|_| "INVALID_ED25519_PUBLIC_KEY_FORMAT".to_string())?;
+        if decoded.len() == 32 {
+            decoded
+        } else if decoded.len() == 44 && decoded.starts_with(&ED25519_SPKI_PREFIX) {
+            decoded[12..].to_vec()
+        } else {
+            return Err("INVALID_ED25519_PUBLIC_KEY_FORMAT".to_string());
+        }
+    };
+    let arr: [u8; 32] = key_bytes
+        .try_into()
+        .map_err(|_| "INVALID_ED25519_PUBLIC_KEY_FORMAT".to_string())?;
+    VerifyingKey::from_bytes(&arr).map_err(|_| "INVALID_ED25519_PUBLIC_KEY_FORMAT".to_string())
+}
+
+fn decode_ed25519_signature(raw: &str) -> Result<Signature, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("INVALID_RECEIPT_SIGNATURE".to_string());
+    }
+    let sig_bytes: Vec<u8> = if trimmed.len() == 128 {
+        hex::decode(trimmed).map_err(|_| "INVALID_RECEIPT_SIGNATURE".to_string())?
+    } else {
+        general_purpose::URL_SAFE_NO_PAD
+            .decode(trimmed.as_bytes())
+            .or_else(|_| general_purpose::URL_SAFE.decode(trimmed.as_bytes()))
+            .or_else(|_| general_purpose::STANDARD.decode(trimmed.as_bytes()))
+            .map_err(|_| "INVALID_RECEIPT_SIGNATURE".to_string())?
+    };
+    let arr: [u8; 64] = sig_bytes
+        .try_into()
+        .map_err(|_| "INVALID_RECEIPT_SIGNATURE".to_string())?;
+    Ok(Signature::from_bytes(&arr))
+}
+
+/// Cryptographically verifies an Open Protocol v1.0 Ed25519 `DecisionReceipt` offline.
+pub fn verify_decision_receipt_ed25519(receipt: &Value, expected_terms_digest: Option<&str>) -> Result<(), String> {
+    let payload = receipt.get("payload").ok_or_else(|| "INVALID_DECISION_RECEIPT".to_string())?;
+    if payload.get("version").and_then(|v| v.as_i64()) != Some(1) {
+        return Err("UNSUPPORTED_RECEIPT_VERSION".to_string());
+    }
+    if let Some(expected_td) = expected_terms_digest {
+        let rec_td = payload.get("terms_digest").and_then(|v| v.as_str()).unwrap_or("");
+        if rec_td.to_lowercase() != expected_td.to_lowercase() {
+            return Err("TERMS_DIGEST_MISMATCH".to_string());
+        }
+    }
+    let bytes_to_sign = canonical_receipt_bytes(payload);
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes_to_sign);
+    let expected_pd = hex::encode(hasher.finalize());
+    let actual_pd = receipt.get("payload_digest").and_then(|v| v.as_str()).unwrap_or("");
+    if actual_pd.to_lowercase() != expected_pd {
+        return Err("PAYLOAD_DIGEST_MISMATCH".to_string());
+    }
+    let signer = receipt.get("signer").ok_or_else(|| "INVALID_RECEIPT_SIGNATURE".to_string())?;
+    let scheme = signer.get("scheme").and_then(|v| v.as_str()).unwrap_or("");
+    if scheme != "ed25519" {
+        return Err("NOT_ED25519_RECEIPT".to_string());
+    }
+    let pub_key_str = signer.get("public_key").and_then(|v| v.as_str()).unwrap_or("");
+    let sig_str = receipt.get("signature").and_then(|v| v.as_str()).unwrap_or("");
+    let verifying_key = decode_ed25519_public_key(pub_key_str)?;
+    let signature = decode_ed25519_signature(sig_str)?;
+    verifying_key
+        .verify(&bytes_to_sign, &signature)
+        .map_err(|_| "INVALID_RECEIPT_SIGNATURE".to_string())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,25 +342,30 @@ impl LocalGovernanceBridge {
             });
             return Err("APPROVAL_REQUIRED".to_string());
         };
-        let payload = rec.get("payload").ok_or_else(|| "INVALID_DECISION_RECEIPT".to_string())?;
-        let rec_terms = payload
-            .get("terms_digest")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if rec_terms.to_lowercase() != terms_digest {
+        if let Err(code) = verify_decision_receipt_ed25519(rec, Some(&terms_digest)) {
             self.refusals.push(RefusalRecord {
                 agent_id: self.agent_id.clone(),
                 action: action.to_string(),
                 resource: resource.to_string(),
-                reason_code: "TERMS_DIGEST_MISMATCH".to_string(),
-                reason: "DecisionReceipt terms_digest mismatch.".to_string(),
+                reason_code: code.clone(),
+                reason: format!("DecisionReceipt cryptographic verification failed: {}", code),
             });
-            return Err("TERMS_DIGEST_MISMATCH".to_string());
+            return Err(code);
         }
-        let expected_pd = compute_receipt_payload_digest(payload);
-        let actual_pd = rec.get("payload_digest").and_then(|v| v.as_str()).unwrap_or("");
-        if actual_pd != expected_pd {
-            return Err("PAYLOAD_DIGEST_MISMATCH".to_string());
+        let decision = rec
+            .get("payload")
+            .and_then(|p| p.get("decision"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if decision != "approved" {
+            self.refusals.push(RefusalRecord {
+                agent_id: self.agent_id.clone(),
+                action: action.to_string(),
+                resource: resource.to_string(),
+                reason_code: "DECISION_DENIED".to_string(),
+                reason: "DecisionReceipt decision was not approved.".to_string(),
+            });
+            return Err("DECISION_DENIED".to_string());
         }
         Ok(terms_digest)
     }
@@ -313,8 +424,20 @@ mod tests {
                     checked += 1;
                 }
                 "decision-receipt" => {
-                    if expect_valid {
-                        let receipt = &input["receipt"];
+                    let receipt = &input["receipt"];
+                    let scheme = receipt["signer"]["scheme"].as_str().unwrap_or("");
+                    if scheme == "ed25519" {
+                        let expected_td = input.get("expectedTermsDigest").and_then(|v| v.as_str());
+                        let res = verify_decision_receipt_ed25519(receipt, expected_td);
+                        assert_eq!(
+                            res.is_ok(),
+                            expect_valid,
+                            "vector {} Ed25519 verification mismatch: {:?}",
+                            id,
+                            res
+                        );
+                        checked += 1;
+                    } else if expect_valid {
                         let got_pd = compute_receipt_payload_digest(&receipt["payload"]);
                         let want_pd = receipt["payload_digest"].as_str().unwrap_or("");
                         assert_eq!(got_pd, want_pd, "vector {} payload_digest mismatch", id);

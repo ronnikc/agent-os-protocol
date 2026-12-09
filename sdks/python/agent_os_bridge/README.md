@@ -1,10 +1,16 @@
 # `agent-os-bridge` (Python 3.10+ Zero-Dependency Client)
 
-Pure Python standard-library governance bridge (`urllib.request`, `json`, `hashlib`, `dataclasses` — **zero third-party pip dependencies**) for LangGraph, CrewAI, AutoGen, and OpenAI Agents SDK.
+Pure Python standard-library governance bridge (`urllib.request`, `json`, `hashlib`, `base64`, `dataclasses` — **zero third-party pip dependencies**) for LangGraph, CrewAI, AutoGen, and OpenAI Agents SDK.
+
+## Cryptographic Verification Guarantees (Offline & Online)
+
+- **Ed25519 (`ed25519`) offline verification — zero dependencies:** `wrap_governed_callable()` and `verify_decision_receipt()` cryptographically verify Open Protocol v1.0 `terms_digest`, `payload_digest`, and **RFC 8032 Ed25519 signatures** directly in pure Python stdlib (`agent_os_bridge.ed25519`). Unsigned, forged, or tampered receipts always fail closed (`APPROVAL_REQUIRED`, `PAYLOAD_DIGEST_MISMATCH`, `INVALID_RECEIPT_SIGNATURE`).
+- **Operator key pinning (`trusted_public_keys`):** Pass `trusted_public_keys=[...]` (SPKI PEM, 64-char hex, or base64url 32-byte Ed25519 keys) to `LocalGovernanceBridge(...)` or `wrap_governed_callable(...)` to reject any receipt signed by an unknown key (`UNTRUSTED_RECEIPT_SIGNER`).
+- **ES256 (`es256` / WebAuthn Passkey) receipts:** Supported offline when the optional `cryptography` package is installed (`pip install cryptography`); fails closed with `ES256_VERIFIER_UNAVAILABLE` if absent.
 
 ## Operating Modes
 
-1. **Zero-Server In-Process Mode (`LocalGovernanceBridge`):** Gate Python tools on `DecisionReceipt`s, enforce `max_spend_usd` caps, and export SHA-256 tamper-evident offline audit bundles with **no Agent OS server running**.
+1. **Zero-Server In-Process Mode (`LocalGovernanceBridge`):** Gate Python tools on cryptographically verified Ed25519 `DecisionReceipt`s, enforce `max_spend_usd` caps, and export SHA-256 tamper-evident offline audit bundles with **no Agent OS server running**.
 2. **Remote / Hosted Lobby Mode (`AgentOsGovernanceClient(base_url=...)`):** Point at the hosted Lobby (`https://lobby.agent-os-protocol.com`) or your self-hosted Agent OS Panel (`http://127.0.0.1:4720`) to evaluate remote `PolicyRuleSet`s, query x402 facilitators, and export EU AI Act / ISO 27001 / SOC 2 Compliance Evidence Packs.
 
 ## Installation
@@ -19,18 +25,23 @@ Or install the latest source directly from GitHub:
 pip install "git+https://github.com/ronnikc/agent-os-protocol.git#subdirectory=sdks/python/agent_os_bridge"
 ```
 
-## Quickstart — Zero-Server In-Process
+## Quickstart — Zero-Server In-Process (With Offline Ed25519 Verification)
 
 ```python
 from agent_os_bridge import LocalGovernanceBridge
 
-bridge = LocalGovernanceBridge(agent_id="crewai-billing", max_spend_usd=25.0)
+bridge = LocalGovernanceBridge(
+    agent_id="crewai-billing",
+    max_spend_usd=25.0,
+    trusted_public_keys=[OPERATOR_ED25519_PUBLIC_KEY_PEM],  # optional key pinning
+)
 safe_deploy = bridge.wrap_governed_callable(
     "deploy_release", "merge_readiness", lambda args: {"deployed": args["version"]}
 )
 
-blocked = safe_deploy({"version": "2.5.0"})  # fails closed: APPROVAL_REQUIRED
-audit = bridge.export_offline_audit_bundle() # tamper-evident JSON, zero server needed
+blocked = safe_deploy({"version": "3.0.0"})        # fails closed: APPROVAL_REQUIRED
+allowed = safe_deploy({"version": "3.0.0"}, signed_ed25519_receipt)  # verified offline via RFC 8032
+audit = bridge.export_offline_audit_bundle()       # tamper-evident JSON, zero server needed
 ```
 
 ## Quickstart — Connected to Hosted or Local Agent OS Server
