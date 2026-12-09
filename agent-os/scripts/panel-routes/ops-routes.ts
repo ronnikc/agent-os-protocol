@@ -18,7 +18,9 @@ import {
   type WorkspaceFinOpsGuard,
 } from '@agent-os-protocol/protocol-core';
 import {
+  AgentOsMetricsRegistry,
   exportOpenTelemetryTraces,
+  PROMETHEUS_CONTENT_TYPE,
   type AutomationRuleEngine,
   type AutomationTrigger,
   type LobbyCoordinator,
@@ -41,10 +43,12 @@ export interface OpsRouteDeps {
   getLivingMemoryStore: () => MemoryStore;
   traceDebugger?: ExecutionTraceDebugger;
   costLedger?: UnifiedFinOpsCostLedger;
+  metricsRegistry?: AgentOsMetricsRegistry;
 }
 
 const defaultTraceDebugger = new ExecutionTraceDebugger();
 const defaultCostLedger = new UnifiedFinOpsCostLedger();
+const defaultMetricsRegistry = new AgentOsMetricsRegistry();
 
 export async function handleOpsRoutes(
   ctx: PanelRouteContext,
@@ -64,6 +68,16 @@ export async function handleOpsRoutes(
   } = deps;
   const activeWorkspaceDir = getActiveWorkspaceDir();
   const workspaceName = activeWorkspaceDir.split(/[\\/]/).filter(Boolean).pop() || 'agent-os-workspace';
+
+  if ((path === '/metrics' || path === '/api/ops/metrics') && method === 'GET') {
+    const registry = deps.metricsRegistry ?? defaultMetricsRegistry;
+    res.writeHead(200, {
+      'Content-Type': PROMETHEUS_CONTENT_TYPE,
+      'Cache-Control': 'no-store',
+    });
+    res.end(registry.renderPrometheusMetrics());
+    return true;
+  }
 
   if (path === '/api/ops/sandbox-status' && method === 'GET') {
     const sandbox = probeOsSandboxCapabilities();
