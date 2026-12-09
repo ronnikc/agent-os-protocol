@@ -122,3 +122,26 @@ export {
   type EncodeEscrowOpenDisputeInput,
   type EncodeEscrowReleaseInput,
 } from './escrow-contract-spec.js';
+export {
+  FacilitatorRouter,
+  REQUIRES_RESIGN_FOR_FEE_PAYER_CODE,
+  type FacilitatorResignContext,
+  type FacilitatorRouteAttempt,
+  type FacilitatorRouterOptions,
+  type FacilitatorRouterTarget,
+  type FacilitatorSettleResponse,
+  type MultiFeedReconcileResult,
+  type RouteSettlementInput,
+  type RouteSettlementResult,
+} from './facilitator-router.js';
+export {
+  InMemoryPllEscrowTransport,
+  type PllArbitrationInput,
+  type PllEscrowTransport,
+  type PllFinalityStatus,
+  type PllLockLifecycleState,
+  type PllPrepareLockInput,
+  type PllPreparedLock,
+  type PllReleaseInput,
+  type PllSettlementReceipt,
+} from './pll-escrow-transport.js';
