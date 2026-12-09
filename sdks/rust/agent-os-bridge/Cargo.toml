@@ -1,6 +1,6 @@
 [package]
 name = "agent-os-bridge"
-version = "2.7.0"
+version = "3.0.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Minimal Rust governance bridge implementing Agent OS Open Protocol v1.0 canonical JSON, terms_digest, spend-cap refusals, and offline audit bundles."
