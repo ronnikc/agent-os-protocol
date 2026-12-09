@@ -3,9 +3,9 @@
 
 # Phase 20 — Open Protocol v1.0 Conformance Standard, Hierarchical Delegation Chains, Enterprise Fleet Kit, Browser Auditor Portal & Polyglot Bridges (`v3.0.0`)
 
-**Status** — **Planned (`v3.0.0` Milestone)** · Sprints `20.0.0`–`20.5.0` ready for execution following Phase 18 (`v2.6.0`) and Phase 19 (`v2.7.0`).
+**Status** — **Shipped (`v3.0.0` Milestone)** · Sprints `20.0.0`–`20.5.0` implemented, verified on dual-OS CI (Node + Python + Go + Rust), and merged to `main`.
 
-[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 19 plan](../phase-19/README.md) · [Phase 18 plan](../phase-18/README.md)
+[Architecture Spec](architecture-spec.md) · [Release Evidence](release-evidence.md) · [Open Protocol & Enterprise Fleet Guide](../open-protocol-and-enterprise-fleet.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 19 plan](../phase-19/README.md) · [Phase 18 plan](../phase-18/README.md)
 
 ---
 

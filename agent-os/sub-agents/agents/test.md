@@ -40,6 +40,7 @@ The Test Specialist designs and implements automated tests across the backend, f
 | `universal-governance-bridge-browser-sandbox-and-live-cockpit` | Author & run `browser-assert` visual verifier contracts (`@agent-os/browser-tools`), TS+Python governance bridge verification (`verify-governance-bridge`), Concordium escrow contract encoder tests (`verify-escrow-contract-spec`), and chaos fault-injection tests (`verify-chaos-resilience`) |
 | `unified-execution-spine-mcp-proxy-and-live-control-plane` | Author & run `verify-mcp-proxy`, `verify-execution-spine`, `verify-browser-cdp` (mock CDP WebSocket + masked screenshot + DOM drift), `verify-panel-cockpit-live` (SSE + Pair-Phone QR), `verify-lobby-sqlite-migration`, and `verify-phase18-e2e` |
 | `observability-e2ee-sync-live-marketplace-and-facilitator-routing` | Author & run `verify-time-travel-debugger`, `verify-governed-connectors`, `verify-e2ee-sync`, `verify-live-marketplace-registry`, `verify-facilitator-router-pll`, `verify-phase19-e2e`, and the 500-turn `verify-phase-19-benchmark` suite |
+| `open-protocol-conformance-delegation-chains-and-enterprise-fleet` | Author & run `verify-protocol-conformance`, `verify-delegation-chains`, `verify-enterprise-fleet`, `verify-auditor-portal-airgap`, `verify-polyglot-conformance` (TS + Python + Go + Rust CI), and `verify-phase20-e2e` |
 
 ## Startup Protocol
 

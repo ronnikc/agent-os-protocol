@@ -46,6 +46,7 @@ The Backend Specialist implements server-side logic across Agent OS packages (`p
 | `documentation-and-adrs` | Capture significant backend decisions (data model, auth, transactions) as ADRs in docs/decisions/; add Chesterton-fence comments for required-but-weird patterns |
 | `deprecation-and-migration` | Sunset old services using strangler/adapter/feature-flag patterns; honor Churn Rule (deprecating team migrates consumers) |
 | `unified-execution-spine-mcp-proxy-and-live-control-plane` | Wire runtime executors through the unified 6-stage `ExecutionGovernancePipeline` and maintain atomic lossless SQLite WAL Lobby store migrations (`resolveHostedLobbyStore`, `SqliteLobbyStore`) |
+| `open-protocol-conformance-delegation-chains-and-enterprise-fleet` | Implement and enforce hierarchical `DelegationChain` strict attenuation, `maxDelegationDepth` caps, cascading revocation (`DELEGATION_CHAIN_REVOKED`) with `rootHumanDid` attribution in `ExecutionGovernancePipeline`, signed `OrgPolicyDistributor`, and polyglot Go/Rust/Python governance bridges |
 
 ## Startup Protocol
 
