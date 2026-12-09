@@ -82,6 +82,7 @@
     "agent-os/scripts/verify-skill-compiler.ts",
     "agent-os/scripts/run-cli.ts",
     "agent-os/scripts/verify-acp-and-cli.ts",
+    "agent-os/scripts/verify-steering-and-yield.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",
