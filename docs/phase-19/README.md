@@ -3,9 +3,9 @@
 
 # Phase 19 — Time-Travel Observability, Governed Event Connectors, Zero-Knowledge E2EE Multi-Device Sync, Live Signed Marketplace & Autonomous Multi-Facilitator Routing (`v2.7.0`)
 
-**Status** — **Planned (`v2.7.0`)** · Sprints `19.0.0`–`19.5.0` ready for execution following Phase 18 (`v2.6.0`).
+**Status** — **Shipped (`v2.7.0`)** · Sprints `19.0.0`–`19.5.0` implemented, verified on dual-OS CI, and documented in [Release Evidence](release-evidence.md).
 
-[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 18 plan](../phase-18/README.md)
+[Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Release Evidence](release-evidence.md) · [Phase 18 plan](../phase-18/README.md)
 
 ---
 

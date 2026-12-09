@@ -25,7 +25,7 @@ agent-os-protocol/
     LOBBY-PROTOCOL.md UI-ASSIST.md UI-ASSIST-GUIDE.md ETHICS.md SOUL.md
     HOUSEKEEPING.md sprints-reference.md whisper-rules.md STATE.md
     scripts/                      # panel server, panel-local-skills.ts, panel-local-training.ts, tray, verify-* suites
-    sub-agents/                   # generic agent roster (69 bundled roles + 92 bundled skills)
+    sub-agents/                   # generic agent roster (69 bundled roles + 93 bundled skills)
     scheduled/                    # recurring-task engine (budget-metered)
     observations/ shared-memory/ logs/ training/   # runtime state (regenerated; training/skills/ & training/agents/ gitignored)
   agent-os-panel/                 # Layer 2 — local control-plane UI (vanilla JS SPA)
