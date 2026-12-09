@@ -1,0 +1,13 @@
+[package]
+name = "agent-os-bridge"
+version = "2.7.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Minimal Rust governance bridge implementing Agent OS Open Protocol v1.0 canonical JSON, terms_digest, spend-cap refusals, and offline audit bundles."
+repository = "https://github.com/ronnikc/agent-os-protocol"
+
+[dependencies]
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

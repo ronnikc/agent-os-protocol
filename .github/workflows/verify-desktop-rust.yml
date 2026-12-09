@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'apps/desktop/**'
+      - 'sdks/rust/**'
+      - 'spec/v1/**'
       - 'scripts/fetch-bundled-node.mjs'
       - '.github/workflows/verify-desktop-rust.yml'
   workflow_dispatch:
@@ -36,4 +38,7 @@ jobs:
         run: node scripts/fetch-bundled-node.mjs --stub-for-check
       - name: Cargo test & check (apps/desktop/src-tauri)
         working-directory: apps/desktop/src-tauri
+        run: cargo test --verbose
+      - name: Cargo test (sdks/rust/agent-os-bridge)
+        working-directory: sdks/rust/agent-os-bridge
         run: cargo test --verbose

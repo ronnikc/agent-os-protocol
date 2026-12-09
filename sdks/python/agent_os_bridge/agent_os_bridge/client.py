@@ -71,6 +71,62 @@ class AgentOsGovernanceClient:
         payload = canonical_json({"category": category, "terms": terms, "title": title})
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def compute_protocol_terms_digest(request: Dict[str, Any]) -> str:
+        """Open Protocol v1.0 canonical terms_digest matching @agent-os-protocol/protocol-core."""
+        mandate_ref = str(request.get("mandate_ref") or "").strip()
+        if not mandate_ref and isinstance(request.get("context"), dict):
+            mandate_ref = str(request["context"].get("mandate_ref") or "").strip()
+
+        terms = request.get("terms") if isinstance(request.get("terms"), dict) else None
+        if terms is None and isinstance(request.get("context"), dict) and isinstance(request["context"].get("terms"), dict):
+            terms = request["context"]["terms"]
+
+        if terms is not None:
+            envelope: Dict[str, Any] = {
+                "mode": "structured-terms",
+                "title": str(request.get("title") or ""),
+                "category": str(request.get("category") or "general"),
+                "terms": terms,
+            }
+            if mandate_ref:
+                envelope["mandate_ref"] = mandate_ref
+        else:
+            envelope = {
+                "mode": "request-summary",
+                "title": str(request.get("title") or ""),
+                "category": str(request.get("category") or "general"),
+                "description": str(request.get("description") or ""),
+            }
+            if mandate_ref:
+                envelope["mandate_ref"] = mandate_ref
+            if isinstance(request.get("context"), dict):
+                ctx = {k: v for k, v in request["context"].items() if k != "lobby_id" and v is not None}
+                if ctx:
+                    envelope["context"] = ctx
+
+        prefixed = f"agent-os-decision-terms-v1:{canonical_json(envelope)}"
+        return hashlib.sha256(prefixed.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def compute_receipt_payload_digest(payload: Dict[str, Any]) -> str:
+        """Open Protocol v1.0 canonical DecisionReceipt payload_digest."""
+        normalized: Dict[str, Any] = {
+            "version": 1,
+            "request_id": payload["request_id"],
+            "lobby_id": payload["lobby_id"],
+            "decision": payload["decision"],
+            "agent_id": payload["agent_id"],
+            "terms_digest": str(payload["terms_digest"]).lower(),
+            "decided_by": payload["decided_by"],
+            "decided_at": payload["decided_at"],
+        }
+        mandate_ref = str(payload.get("mandate_ref") or "").strip()
+        if mandate_ref:
+            normalized["mandate_ref"] = mandate_ref
+        prefixed = f"agent-os-decision-receipt-v1:{canonical_json(normalized)}"
+        return hashlib.sha256(prefixed.encode("utf-8")).hexdigest()
+
     def _record_refusal(self, action: str, resource: str, reason_code: str, reason: str) -> Dict[str, Any]:
         entry = {
             "agentId": self.agent_id,
