@@ -24,8 +24,10 @@ import {
 } from '@agent-os-protocol/protocol-core';
 import {
   computeDisputeTermsDigest,
+  evaluateFacilitatorCapFallback,
   FacilitatorRouter,
   InMemoryPllEscrowTransport,
+  MANDATE_REFUSED_CODE,
   PROTOCOL_LEVEL_ESCROW_MODE,
   REQUIRES_RESIGN_FOR_FEE_PAYER_CODE,
 } from '@agent-os-protocol/concordium-commerce';
@@ -391,6 +393,74 @@ async function main(): Promise<void> {
     assert.equal(settled.sellerShareBps, 6000);
     assert.equal(settled.buyerRefundBps, 4000);
     assert.ok(settled.settlementTxHash);
+  });
+
+  // 5. Open Protocol v1.0 facilitator mandate refusal reasonCodes (`MANDATE_REVOKED`, `SPEND_CAP_EXCEEDED`, `APPROVAL_REQUIRED`)
+  await check('5. Open Protocol v1.0 facilitator reasonCodes short-circuit fail-closed without cap failover', async () => {
+    let activeCode: 'MANDATE_REVOKED' | 'SPEND_CAP_EXCEEDED' | 'APPROVAL_REQUIRED' = 'MANDATE_REVOKED';
+    let fallbackCalled = false;
+
+    const mockFacilitator = createServer((req, res) => {
+      if (req.url === '/primary/settle' && req.method === 'POST') {
+        res.writeHead(activeCode === 'SPEND_CAP_EXCEEDED' ? 200 : 403, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            success: false,
+            reasonCode: activeCode,
+            error: `Refused by facilitator policy (${activeCode})`,
+          }),
+        );
+        return;
+      }
+      if (req.url === '/fallback/settle') {
+        fallbackCalled = true;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: true, txHash: 'should_never_run' }));
+    });
+
+    await new Promise<void>((resolve) => mockFacilitator.listen(0, '127.0.0.1', resolve));
+    const addr = mockFacilitator.address();
+    assert.ok(addr && typeof addr === 'object');
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const router = new FacilitatorRouter({
+        allowLoopback: true,
+        chain: [
+          { id: 'fizzl-primary', presetId: 'fizzl-testnet-sponsored', baseUrl: `${base}/primary` },
+          { id: 'self-hosted-fallback', presetId: 'self-hosted', baseUrl: `${base}/fallback` },
+        ],
+      });
+
+      for (const code of ['MANDATE_REVOKED', 'SPEND_CAP_EXCEEDED', 'APPROVAL_REQUIRED'] as const) {
+        activeCode = code;
+        // Verify evaluateFacilitatorCapFallback never misclassifies SPEND_CAP_EXCEEDED as a sponsorship cap
+        const advice = evaluateFacilitatorCapFallback({
+          httpStatus: 200,
+          errorText: `Mandate refusal: ${code}`,
+          reasonCode: code,
+          presetId: 'fizzl-testnet-sponsored',
+        });
+        assert.equal(advice.capReached, false);
+        assert.equal(advice.recommendedFallback, 'none');
+        assert.equal(advice.mandateRefusalCode, code);
+
+        // Verify live HTTP /settle reads body.reasonCode directly and short-circuits failover
+        const res = await router.routeSettlement({ payload: { amount: '1000000' } });
+        assert.equal(res.ok, false);
+        assert.equal(res.code, MANDATE_REFUSED_CODE);
+        if (!res.ok && res.code === MANDATE_REFUSED_CODE) {
+          assert.equal(res.reasonCode, code);
+          assert.equal(res.attempts.length, 1);
+          assert.equal(res.attempts[0]?.outcome, 'mandate_refused');
+          assert.equal(res.attempts[0]?.reasonCode, code);
+        }
+      }
+      assert.equal(fallbackCalled, false, 'Mandate refusal must NEVER fail over to downstream facilitator');
+    } finally {
+      await new Promise<void>((resolve) => mockFacilitator.close(() => resolve()));
+    }
   });
 
   console.log(`\nALL ${passed}/${passed} SPRINT 19.4.0 FACILITATOR ROUTER & PLL TRANSPORT CHECKS PASSED.`);

@@ -85,7 +85,9 @@ export {
 } from './verifier-escrow.js';
 export {
   BUILTIN_FACILITATOR_PRESETS,
+  OPEN_PROTOCOL_MANDATE_REFUSAL_CODES,
   evaluateFacilitatorCapFallback,
+  normalizeOpenProtocolMandateRefusalCode,
   probeFacilitatorSupported,
   reconcileFacilitatorTransactions,
   resolveFacilitatorSelection,
@@ -99,6 +101,7 @@ export {
   type FacilitatorSupportedKind,
   type FacilitatorTransactionRecord,
   type FacilitatorTrustTier,
+  type OpenProtocolMandateRefusalCode,
   type ReconcileFacilitatorTransactionsResult,
   type ResolvedFacilitatorSelection,
 } from './facilitator-registry.js';
@@ -124,6 +127,7 @@ export {
 } from './escrow-contract-spec.js';
 export {
   FacilitatorRouter,
+  MANDATE_REFUSED_CODE,
   REQUIRES_RESIGN_FOR_FEE_PAYER_CODE,
   type FacilitatorResignContext,
   type FacilitatorRouteAttempt,
