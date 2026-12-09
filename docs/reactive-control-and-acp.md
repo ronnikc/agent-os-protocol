@@ -93,3 +93,11 @@ In `v3.1.0`, offline cryptographic verification of operator-signed `DecisionRece
 - **Python (`agent-os-bridge`):** Pure zero-dependency Python 3.10+ stdlib RFC 8032 Ed25519 implementation (`agent_os_bridge/ed25519.py`) + fail-closed `verify_decision_receipt()` & optional `trusted_public_keys` pinning.
 - **Go (`sdks/go/agentosbridge`):** Go 1.22+ `crypto/ed25519` stdlib verifier.
 - **Rust (`sdks/rust/agent-os-bridge`):** `ed25519-dalek` + `base64` offline verifier (`verify_decision_receipt_ed25519`) validated on Linux and Windows CI against `spec/v1/vectors/conformance-vectors-v1.json`.
+
+---
+
+## 7. Open Protocol v1.0 x402 Facilitator Interop (`@agent-os-protocol/concordium-commerce`)
+
+- **Normative `terms_digest` Spec Clarity:** `spec/v1/canonical-json-and-digests.md` §4–§5 explicitly specifies the `agent-os-decision-terms-v1:` domain-separation prefix and both `structured-terms` and `request-summary` modes matching the golden vectors byte-for-byte.
+- **Native Facilitator Refusal `reasonCode`s:** `FacilitatorRouter` reads `body.reasonCode` directly and fails closed immediately (`code: 'MANDATE_REFUSED'`, never triggering sponsorship-cap failover) on `MANDATE_REVOKED`, `SPEND_CAP_EXCEEDED`, `APPROVAL_REQUIRED`, `TERMS_DIGEST_MISMATCH`, `INVALID_DECISION_RECEIPT`, `DELEGATION_CHAIN_REVOKED`, and `DELEGATION_ATTENUATION_VIOLATION`.
+- **Owner-Approved x402 `/prepare` Extension:** `buildX402DecisionReceiptTerms()` and `buildFacilitatorDecisionReceiptExtension()` construct the canonical `{ title: 'x402 payment', category: 'payment', terms: { network, payer, payTo, asset, amount, ticket } }` `terms_digest` and `extensions["agent-os-decision-receipt"] = { receipt, ownerProof }` payload for conforming Concordium x402 facilitators.

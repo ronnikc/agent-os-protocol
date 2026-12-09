@@ -86,6 +86,9 @@ export {
 export {
   BUILTIN_FACILITATOR_PRESETS,
   OPEN_PROTOCOL_MANDATE_REFUSAL_CODES,
+  X402_DECISION_RECEIPT_EXTENSION_KEY,
+  buildFacilitatorDecisionReceiptExtension,
+  buildX402DecisionReceiptTerms,
   evaluateFacilitatorCapFallback,
   normalizeOpenProtocolMandateRefusalCode,
   probeFacilitatorSupported,
@@ -93,6 +96,7 @@ export {
   resolveFacilitatorSelection,
   validateFacilitatorUrl,
   type FacilitatorCapFallbackAdvice,
+  type FacilitatorDecisionReceiptExtensionPayload,
   type FacilitatorOperatorMetadata,
   type FacilitatorPresetDefinition,
   type FacilitatorPresetId,
@@ -104,6 +108,8 @@ export {
   type OpenProtocolMandateRefusalCode,
   type ReconcileFacilitatorTransactionsResult,
   type ResolvedFacilitatorSelection,
+  type X402DecisionReceiptTermsEnvelope,
+  type X402PaymentApprovalTermsInput,
 } from './facilitator-registry.js';
 export {
   CONCORDIUM_ESCROW_CONTRACT_NAME,
