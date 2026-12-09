@@ -42,9 +42,9 @@
 <body>
   <a href="#main-content" class="skip-link">Skip to content</a>
 
-  <header class="navbar">
-    <a class="brand" href="/" style="text-decoration: none; color: inherit;">
-      <svg class="brand-logo" viewBox="0 0 24 24" aria-hidden="true">
+  <header>
+    <a class="header-left" href="/" style="text-decoration: none; color: inherit;">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28" style="vertical-align: middle;">
         <defs>
           <linearGradient id="grad-cyan-blue" x1="0%" y1="100%" x2="100%" y2="0%">
             <stop offset="0%" stop-color="#00E5D4" />
@@ -113,7 +113,7 @@
     </nav>
 
     <article class="news-article glass-panel">
-      <header class="news-article-header">
+      <div class="news-article-header">
         <div class="news-card-meta">
           <span class="news-version-pill featured">v2.4.0</span>
           <span class="news-phase-pill">Phase 16</span>
@@ -123,14 +123,14 @@
         <h1>Agent OS Protocol v2.4.0: Live Kernel OS Sandbox, Pluggable x402 Facilitators, HA Postgres + SSO &amp; Mobile Companion PWA</h1>
         <p class="news-article-lead">v2.4.0 brings real OS-level kernel confinement (including native Win32 Job Objects), proof-backed anti-Sybil Marketplace reputation, a pluggable x402 Facilitator Registry with opt-in Fizzl presets, HA Postgres + Enterprise OIDC/SAML SSO Lobbies, Trace-to-Eval replay, and a zero-install Mobile Companion PWA.</p>
         <div class="skills-tags"><span>v2.4.0</span><span>Kernel Sandbox</span><span>x402 Facilitators</span><span>HA Postgres</span><span>SSO</span><span>Mobile PWA</span></div>
-      </header>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section">
         <h2>Why It Matters</h2>
         <p>Scaling autonomous agent teams into production organizations demands kernel-enforced process isolation, multi-pod high availability, enterprise identity integration without custodial key compromises, and instant mobile co-signing.</p>
-      </section>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section">
         <h2>What Shipped in v2.4.0</h2>
         <div class="news-highlights-list">
           <div class="news-highlight-item">
@@ -150,9 +150,9 @@
             <p>Zero-install companion.html PWA with single-use 5-minute QR pairing and remote ES256/WalletConnect M-of-N co-signing, plus deterministic agent-os eval replay.</p>
           </div>
         </div>
-      </section>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section" style="margin-bottom: 0;">
         <h2>Verify &amp; Explore</h2>
         <p>Every capability in <strong>v2.4.0</strong> is backed by automated deterministic verification gates:</p>
         <pre class="news-code-block"><code>npm run verify-live-os-sandbox &amp;&amp; npm run verify-phase16-e2e</code></pre>
@@ -161,7 +161,7 @@
           <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/CHANGELOG.md" class="btn-secondary" target="_blank" rel="noopener noreferrer">Full Changelog</a>
           <a href="/news/" class="btn-secondary">← All Release News</a>
         </div>
-      </section>
+      </div>
     </article>
 
     <nav class="news-pager" aria-label="Release navigation">

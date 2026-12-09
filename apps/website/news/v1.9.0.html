@@ -42,9 +42,9 @@
 <body>
   <a href="#main-content" class="skip-link">Skip to content</a>
 
-  <header class="navbar">
-    <a class="brand" href="/" style="text-decoration: none; color: inherit;">
-      <svg class="brand-logo" viewBox="0 0 24 24" aria-hidden="true">
+  <header>
+    <a class="header-left" href="/" style="text-decoration: none; color: inherit;">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28" style="vertical-align: middle;">
         <defs>
           <linearGradient id="grad-cyan-blue" x1="0%" y1="100%" x2="100%" y2="0%">
             <stop offset="0%" stop-color="#00E5D4" />
@@ -113,7 +113,7 @@
     </nav>
 
     <article class="news-article glass-panel">
-      <header class="news-article-header">
+      <div class="news-article-header">
         <div class="news-card-meta">
           <span class="news-version-pill featured">v1.9.0</span>
           <span class="news-phase-pill">Phase 11</span>
@@ -123,14 +123,14 @@
         <h1>Agent OS Protocol v1.9.0: Zero-CLI Local API Agent Harness (Unsloth / Ollama / LM Studio) &amp; Adaptive Execution Profiles</h1>
         <p class="news-article-lead">v1.9.0 introduces LocalApiRuntimeAdapter so teams can run full multi-agent coding and research squads on local open-weights models (Unsloth Desktop, Ollama, LM Studio) or cloud APIs with zero vendor CLI required, backed by cross-platform workspace tools, adaptive harness profiles, and a fresh-machine Setup Wizard.</p>
         <div class="skills-tags"><span>v1.9.0</span><span>Local LLM</span><span>Unsloth</span><span>Ollama</span><span>Adaptive Harness</span><span>Onboarding</span></div>
-      </header>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section">
         <h2>Why It Matters</h2>
         <p>Local open-weights models and frontier cloud models respond best to different tool-calling harnesses. v1.9.0 automatically selects structured typed tools for local models and compact shell harnesses for frontier cloud models while tracking per-turn resource budgets and context pruning.</p>
-      </section>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section">
         <h2>What Shipped in v1.9.0</h2>
         <div class="news-highlights-list">
           <div class="news-highlight-item">
@@ -146,9 +146,9 @@
             <p>OS-specific prerequisite diagnostics (agent-os doctor v2 / agent-os setup), 5 ready-made agent templates, 1-click Skill Packs, and promotion of core SDK packages to public npm packaging.</p>
           </div>
         </div>
-      </section>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section" style="margin-bottom: 0;">
         <h2>Verify &amp; Explore</h2>
         <p>Every capability in <strong>v1.9.0</strong> is backed by automated deterministic verification gates:</p>
         <pre class="news-code-block"><code>npm run verify-adaptive-harness &amp;&amp; npm run verify-phase11-e2e</code></pre>
@@ -157,7 +157,7 @@
           <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/CHANGELOG.md" class="btn-secondary" target="_blank" rel="noopener noreferrer">Full Changelog</a>
           <a href="/news/" class="btn-secondary">← All Release News</a>
         </div>
-      </section>
+      </div>
     </article>
 
     <nav class="news-pager" aria-label="Release navigation">
