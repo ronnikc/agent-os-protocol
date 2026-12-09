@@ -160,7 +160,7 @@ Hosted merchants configured via `AGENT_OS_X402_TESTNET_MERCHANT_FILE` or `AGENT_
 
 ### Counterparty identity & zero-knowledge proof policies
 
-Self-hosted facilitators and `@agent-os/concordium-commerce` integrators can attach `createCounterpartyPolicyHook()` to report or enforce:
+Self-hosted facilitators and `@agent-os-protocol/concordium-commerce` integrators can attach `createCounterpartyPolicyHook()` to report or enforce:
 
 - **Seller trust (`CCD_FACILITATOR_SELLER_POLICY`):** `report` (attaches `extensions["concordium-identity"]` without blocking), `identity` (requires a non-expired Concordium account credential), `verified-agent` (requires an active Concordium Agent Registry binding), or `proof` (verifies a domain- and `payTo`-bound zero-knowledge proof served at `/.well-known/concordium-proof.json`).
 - **Buyer ZK proofs:** When a `402` quote includes `extra.buyerProof` (for example `["adult"]` or `["eu"]`), the facilitator verifies the attached `extensions["concordium-buyer-proof"]` against the payer account and requested predicates before sponsoring, rejecting missing or invalid proofs (`buyer_proof_required` / `buyer_proof_invalid`).

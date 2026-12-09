@@ -15,7 +15,7 @@ import {
   type AgentSpendStatement,
   type ChainTransferEntry,
   type SponsoredSettlementRecord,
-} from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/concordium-commerce';
 
 function parseFlag(args: string[], name: string): string | undefined {
   const idx = args.indexOf(name);

@@ -19,7 +19,7 @@ import {
   verifyDecisionReceipt,
   type DecisionReceipt,
   type OrgMemberRole,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 export interface CompanionPairingTokenRecord {
   pairingId: string;

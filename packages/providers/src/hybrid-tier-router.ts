@@ -9,7 +9,7 @@
  * tracking estimated cloud spend saved.
  */
 
-import { resolveModelForTier, type ModelTier } from '@agent-os/protocol-core';
+import { resolveModelForTier, type ModelTier } from '@agent-os-protocol/protocol-core';
 
 export type HybridExecutionTier = 'local_fast' | 'cloud_standard' | 'cloud_frontier';
 

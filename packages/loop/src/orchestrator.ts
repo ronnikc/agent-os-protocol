@@ -25,7 +25,7 @@
  *  - durable audit via `emit` + a `isKilled` kill switch checked every iteration.
  */
 
-import type { LoopSpec, ExitCriterion } from '@agent-os/protocol-core';
+import type { LoopSpec, ExitCriterion } from '@agent-os-protocol/protocol-core';
 import type { LoopRunStore } from './loop-store.js';
 
 /** Irreversible actions that may require human approval. */

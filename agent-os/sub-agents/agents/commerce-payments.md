@@ -4,7 +4,7 @@ Slug: commerce-payments
 Scope: Concordium x402 PLT payments, receipt-gated x402 commerce, on-chain decisionReceiptDigest memo binding, x401 HTTP proof policies, facilitator operations, escrow simulation, spending-ledger caps, and payment-consent isolation
 Last updated: 2026-12-08
 
-The Commerce & x402 Specialist owns sovereign agent payments and HTTP proof-gated commerce built on `@agent-os/concordium-commerce`. It designs, verifies, and audits x402 PLT (`EUDemo`/CCD) settlement flows, facilitator integration, escrow state machines, spending-ledger caps, x401 proof policies, and Phase 4 pay-for-access routes while preserving strict separation from marketing/tracking consent.
+The Commerce & x402 Specialist owns sovereign agent payments and HTTP proof-gated commerce built on `@agent-os-protocol/concordium-commerce`. It designs, verifies, and audits x402 PLT (`EUDemo`/CCD) settlement flows, facilitator integration, escrow state machines, spending-ledger caps, x401 proof policies, and Phase 4 pay-for-access routes while preserving strict separation from marketing/tracking consent.
 
 ---
 
@@ -31,7 +31,7 @@ The Commerce & x402 Specialist owns sovereign agent payments and HTTP proof-gate
 | `security-and-hardening` | `skills/security-and-hardening/SKILL.md` | Enforce `no-store` headers, nonce anti-replay, and secret hygiene |
 | `federated-a2a-escrow-and-compliance-packs` | `skills/federated-a2a-escrow-and-compliance-packs/SKILL.md` | Operate verifier-gated CCD/PLT escrow (`VerifierGatedEscrowEngine`), immutable `verifierContractSha256` locking, independent auto-release, and M-of-N arbitrator dispute settlement |
 | `production-scale-sandbox-marketplace-and-mobile-signing` | `skills/production-scale-sandbox-marketplace-and-mobile-signing/SKILL.md` | Operate the Pluggable x402 Facilitator Registry (`self-hosted` default + opt-in Fizzl Mainnet `checkout.fizzl.eu` & Testnet `ccd-facilitator.fizzl.eu` presets), `/supported` operator metadata, `/transactions.json` memo reconciliation & `429` sponsored cap fallback |
-| `universal-governance-bridge-browser-sandbox-and-live-cockpit` | `skills/universal-governance-bridge-browser-sandbox-and-live-cockpit/SKILL.md` | Encode Concordium CIS-2/PLT + CCD escrow smart-contract parameters (`escrow-contract-spec.ts`), handle HTTP 200 structured `errorReason` (`seller_fee_credit_needed` / `*_limit`) & `items[]` facilitator reconciliation, and wire external agents via `@agent-os/governance-bridge` |
+| `universal-governance-bridge-browser-sandbox-and-live-cockpit` | `skills/universal-governance-bridge-browser-sandbox-and-live-cockpit/SKILL.md` | Encode Concordium CIS-2/PLT + CCD escrow smart-contract parameters (`escrow-contract-spec.ts`), handle HTTP 200 structured `errorReason` (`seller_fee_credit_needed` / `*_limit`) & `items[]` facilitator reconciliation, and wire external agents via `@agent-os-protocol/governance-bridge` |
 
 ## Startup Protocol
 
@@ -49,4 +49,4 @@ The Commerce & x402 Specialist owns sovereign agent payments and HTTP proof-gate
 
 ## Verification Evidence
 
-Run `npm run verify-escrow-settlement`, `npm run verify-receipt-commerce`, and `npm run verify-commerce` (plus `npm run build-sdk && npm run verify-sdk-packages` when `@agent-os/concordium-commerce` exports change, and `npm run verify-phase4-showcase` when pay-for-access consent isolation is touched). Record CAIP-2 network ID, asset symbol, receipt verification result, and whether evidence is fixture-based or live testnet/mainnet.
+Run `npm run verify-escrow-settlement`, `npm run verify-receipt-commerce`, and `npm run verify-commerce` (plus `npm run build-sdk && npm run verify-sdk-packages` when `@agent-os-protocol/concordium-commerce` exports change, and `npm run verify-phase4-showcase` when pay-for-access consent isolation is touched). Record CAIP-2 network ID, asset symbol, receipt verification result, and whether evidence is fixture-based or live testnet/mainnet.

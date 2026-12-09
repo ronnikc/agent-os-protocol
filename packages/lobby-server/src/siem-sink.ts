@@ -15,7 +15,7 @@ import { createHmac } from 'node:crypto';
 import {
   redactSensitiveText,
   validateFederationEndpointUrl,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 export type SiemSinkFormat = 'otlp-http' | 'splunk-hec' | 'datadog-logs' | 'signed-webhook';
 

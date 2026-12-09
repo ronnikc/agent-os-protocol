@@ -18,7 +18,7 @@ import {
   exportSetupBlueprint,
   signMarketplaceManifest,
   verifyMarketplacePackage,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { handleMarketplaceRoutes } from './panel-routes/marketplace-routes.js';
 import type { PanelRouteContext } from './panel-routes/types.js';
 

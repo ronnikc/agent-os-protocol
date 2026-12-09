@@ -37,14 +37,14 @@ import {
   verifyMarketplacePackageWithRevocation,
   type CapabilityRefusalRecord,
   type TaskVerifierContract,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { execConfinedProcess } from '@agent-os/adapters';
 import { LocalEgressProxy } from '@agent-os/local-sandbox';
 import {
   probeFacilitatorSupported,
   reconcileFacilitatorTransactions,
   resolveFacilitatorSelection,
-} from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/concordium-commerce';
 import {
   CompanionPairingManager,
   InMemoryPgCluster,

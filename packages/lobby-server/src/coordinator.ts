@@ -36,7 +36,7 @@ import type {
   LobbySession,
   LobbyJoinPolicy,
   IdentityVerificationResult,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   DEFAULT_ROOM_ID,
   computeRequestTermsDigest,
@@ -47,7 +47,7 @@ import {
   redactSensitiveText,
   type AgentCapabilityGrant,
   type LobbyRoom,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import type { LobbyStore } from './store.js';
 import { verifyLobbyJoinPolicy } from './auth/joinPolicy.js';
 import { isProduction, validateSessionToken, liveTestAdminAllowsLobby, testAdminKeyDigest, TEST_ADMIN_IDENTITY, type SessionTokenPayload } from './auth/identityProof.js';

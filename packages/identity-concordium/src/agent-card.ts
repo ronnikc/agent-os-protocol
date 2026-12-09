@@ -18,7 +18,7 @@ import {
   type AgentCardDraftInput,
   type AgentCardValidation,
   type AgentOwnerPolicy,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 const OWNER_POLICIES: AgentOwnerPolicy[] = ['self', 'organization', 'delegated'];
 

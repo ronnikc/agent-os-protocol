@@ -36,7 +36,7 @@ import {
   type SkillRefinePreset,
   type SkillRefinementProposal,
   type SkillStatus,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { refineSkillDraft, runAdapterRefinement } from '../../packages/relay/src/skill-refiner.js';
 import { runtimeRegistry } from '@agent-os/adapters';
 

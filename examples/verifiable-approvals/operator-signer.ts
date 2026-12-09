@@ -12,7 +12,7 @@
 
 import { createServer } from 'node:http';
 import { generateKeyPairSync } from 'node:crypto';
-import { signDecisionReceiptEd25519, type DecisionReceiptPayload } from '@agent-os/protocol-core';
+import { signDecisionReceiptEd25519, type DecisionReceiptPayload } from '@agent-os-protocol/protocol-core';
 
 const port = Number(process.env.SIGNER_PORT) || 4999;
 const token = (process.env.AGENT_OS_DECISION_HOOK_TOKEN ?? '').trim();

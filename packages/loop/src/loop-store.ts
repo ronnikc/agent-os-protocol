@@ -13,7 +13,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
-import type { LoopSpec } from '@agent-os/protocol-core';
+import type { LoopSpec } from '@agent-os-protocol/protocol-core';
 import type { BudgetUsed, CheckpointAction, CriterionResult, LoopEvent, LoopStatus } from './orchestrator.js';
 
 interface SqliteStatementLike {

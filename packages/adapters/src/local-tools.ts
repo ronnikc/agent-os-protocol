@@ -21,7 +21,7 @@ import {
   resolveWorkspaceSafePath,
   searchWorkspaceFiles,
   type CapabilityRefusalRecord,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   resolveOsSandboxExecution,
   type OsSandboxCapabilities,

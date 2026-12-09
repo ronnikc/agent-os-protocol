@@ -130,4 +130,4 @@ Return results in this format:
 
 ## Phase 11 Local API & Onboarding Reference
 
-When modifying local API providers, cross-platform workspace tool executors, setup routes (`agent-os/scripts/panel-routes/setup-routes.ts`), or public standalone SDK manifests (`@agent-os/protocol-core`, `@agent-os/lobby-client`, `@agent-os/concordium-commerce`), load `skills/local-api-and-adaptive-harness/SKILL.md` and run `npm run build-sdk && npm run verify-sdk-packages && npm run verify-phase11-e2e`.
+When modifying local API providers, cross-platform workspace tool executors, setup routes (`agent-os/scripts/panel-routes/setup-routes.ts`), or public standalone SDK manifests (`@agent-os-protocol/protocol-core`, `@agent-os-protocol/lobby-client`, `@agent-os-protocol/concordium-commerce`), load `skills/local-api-and-adaptive-harness/SKILL.md` and run `npm run build-sdk && npm run verify-sdk-packages && npm run verify-phase11-e2e`.

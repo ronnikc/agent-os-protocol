@@ -20,4 +20,4 @@ export * from './integration.js';
 export * from './diagnostics.js';
 
 // Re-export the canonical work-item types the overlay reads/writes (the "add to sprint plan" path).
-export type { Task, Sprint, Phase, WorkItemStatus, Priority } from '@agent-os/protocol-core';
+export type { Task, Sprint, Phase, WorkItemStatus, Priority } from '@agent-os-protocol/protocol-core';

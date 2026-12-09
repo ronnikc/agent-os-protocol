@@ -9,7 +9,7 @@
  */
 
 import type { LobbyStore } from '../store.js';
-import type { LobbySession } from '@agent-os/protocol-core';
+import type { LobbySession } from '@agent-os-protocol/protocol-core';
 import { randomUUID } from 'node:crypto';
 import { isProduction, liveTestAdminAllowsLobby, TEST_ADMIN_IDENTITY } from './identityProof.js';
 

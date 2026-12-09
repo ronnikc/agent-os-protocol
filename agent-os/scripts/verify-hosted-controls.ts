@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { LobbyTask, WorkspaceAdapter } from '@agent-os/protocol-core';
+import type { LobbyTask, WorkspaceAdapter } from '@agent-os-protocol/protocol-core';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
 import { HostedControls } from '../../packages/lobby-server/src/hosted/hosted-controls.js';
 import { hostedModelBudget } from '../../packages/lobby-server/src/hosted/model-budget.js';

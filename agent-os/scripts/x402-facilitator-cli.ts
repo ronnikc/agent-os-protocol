@@ -51,7 +51,7 @@ import {
   inspectSellerIdentity,
   type ConcordiumCaip2Network,
   type SellerPolicyMode,
-} from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/concordium-commerce';
 
 interface FacilitatorFileConfig {
   network?: 'mainnet' | 'testnet' | ConcordiumCaip2Network;

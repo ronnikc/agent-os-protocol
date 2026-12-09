@@ -8,7 +8,7 @@
  * See IMPLEMENTATION-PLAN.md §6 / charter §13/§19.
  */
 
-import type { ProviderConfig } from '@agent-os/protocol-core';
+import type { ProviderConfig } from '@agent-os-protocol/protocol-core';
 
 /** Raised when a provider needs a key but the named env var is unset locally. */
 export class MissingApiKeyError extends Error {

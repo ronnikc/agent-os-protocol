@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Concordium Account Signature Verification for `DecisionReceipt` (`@agent-os/concordium-commerce`).
+ * Concordium Account Signature Verification for `DecisionReceipt` (`@agent-os-protocol/concordium-commerce`).
  *
  * Verifies non-custodial Concordium Browser Wallet / AccountSigner signatures over
  * `canonicalDecisionReceiptBytes(receipt.payload)` against on-chain or offline-cached
@@ -20,7 +20,7 @@ import {
   computeDecisionReceiptPayloadDigest,
   type DecisionReceipt,
   type DecisionReceiptValidationResult,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 export interface VerifyConcordiumDecisionReceiptOptions {
   /** Optional expected SHA-256 hex digest of the canonical terms shown before signing. */

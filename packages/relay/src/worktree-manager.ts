@@ -14,7 +14,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
-import { redactSensitiveText } from '@agent-os/protocol-core';
+import { redactSensitiveText } from '@agent-os-protocol/protocol-core';
 
 const execFileAsync = promisify(execFile);
 

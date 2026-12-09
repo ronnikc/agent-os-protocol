@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { LobbyStore } from '../store.js';
-import { selectSkillsForContext, type LobbyTask } from '@agent-os/protocol-core';
+import { selectSkillsForContext, type LobbyTask } from '@agent-os-protocol/protocol-core';
 
 export interface RosterDraft {
   id: string;

@@ -17,7 +17,7 @@ import {
   type ComplianceEvidencePack,
   type ComplianceFramework,
   type GovernanceAuditBundle,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 function argValue(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);

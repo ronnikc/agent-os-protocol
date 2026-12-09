@@ -90,7 +90,7 @@ The signed bytes are always:
 utf8("agent-os-decision-receipt-v1:" + canonicalJson(payload))
 ```
 
-Supported `signer.scheme` values are `'ed25519'`, `'es256'`, `'concordium-account'`, and `'custom'`. Built-in helpers in `@agent-os/protocol-core`:
+Supported `signer.scheme` values are `'ed25519'`, `'es256'`, `'concordium-account'`, and `'custom'`. Built-in helpers in `@agent-os-protocol/protocol-core`:
 
 - `computeRequestTermsDigest(request)`
 - `buildDecisionReceiptPayload(input)`
@@ -150,7 +150,7 @@ When embedding `@agent-os/lobby-server`:
 
 ```ts
 import { startLobbyServer } from '@agent-os/lobby-server';
-import { signDecisionReceiptEd25519 } from '@agent-os/protocol-core';
+import { signDecisionReceiptEd25519 } from '@agent-os-protocol/protocol-core';
 
 await startLobbyServer({
   onRequestDecision: async (ctx) => ({

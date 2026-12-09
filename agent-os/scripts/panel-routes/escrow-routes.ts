@@ -17,9 +17,9 @@ import {
   VerifierGatedEscrowEngine,
   resolveFacilitatorSelection,
   type CreateEscrowDraftInput,
-} from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/concordium-commerce';
 import { assertNotVoiceSigned } from '@agent-os/adapters';
-import type { DecisionReceipt } from '@agent-os/protocol-core';
+import type { DecisionReceipt } from '@agent-os-protocol/protocol-core';
 import type { PanelRouteContext } from './types.js';
 
 export interface EscrowRouteDeps {

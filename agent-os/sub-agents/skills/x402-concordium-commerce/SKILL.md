@@ -1,11 +1,11 @@
 Title: x402 Concordium Commerce & HTTP Proofs
 Keywords: x402, x401, concordium-commerce, plt, eudemo, facilitator, escrow, spending-ledger, payment-receipt, decision-receipt, memo-binding, receipt-gated, verify-commerce, verify-receipt-commerce, x402-doctor, mainnet-proof
 Agents: commerce-payments, backend, api, integration-reliability-engineer, incident-responder, finops-steward
-When to use: When implementing, configuring, debugging, or auditing x402 PLT payments, receipt-gated x402 commerce (`createReceiptGatedAuthorization`), on-chain `decisionReceiptDigest` memo binding, x401 HTTP proof-gated routes, payment facilitators, escrow simulation, spending-ledger caps, or Concordium payment receipts in `@agent-os/concordium-commerce`.
+When to use: When implementing, configuring, debugging, or auditing x402 PLT payments, receipt-gated x402 commerce (`createReceiptGatedAuthorization`), on-chain `decisionReceiptDigest` memo binding, x401 HTTP proof-gated routes, payment facilitators, escrow simulation, spending-ledger caps, or Concordium payment receipts in `@agent-os-protocol/concordium-commerce`.
 Version: 1.2.0
 Last updated: 2026-12-07
 
-Implement, verify, and troubleshoot sovereign agent commerce on Concordium using `@agent-os/concordium-commerce`: x402 preflight, PLT (`EUDemo`/CCD) settlement via facilitator, spending-ledger limits, escrow state machines, x401 proof policies, and cryptographic payment receipts.
+Implement, verify, and troubleshoot sovereign agent commerce on Concordium using `@agent-os-protocol/concordium-commerce`: x402 preflight, PLT (`EUDemo`/CCD) settlement via facilitator, spending-ledger limits, escrow state machines, x401 proof policies, and cryptographic payment receipts.
 
 ---
 

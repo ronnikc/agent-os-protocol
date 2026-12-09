@@ -12,7 +12,7 @@ import type {
   AgentIdentity,
   ConcordiumAgentRef,
   IdentityVerificationResult,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { cardHasInlineSecret } from './agent-card.js';
 
 /** Bind a local profile to a registry reference (and optionally a card). */

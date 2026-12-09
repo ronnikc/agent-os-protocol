@@ -17,7 +17,7 @@ import {
   signDecisionReceiptEd25519,
   verifyDecisionReceiptEd25519,
   type LobbyRequest,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { AgentDelegationManager } from '@agent-os/identity-derived';
 import {
   UnifiedDecisionReceiptStore,

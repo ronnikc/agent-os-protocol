@@ -24,7 +24,7 @@ import {
   createSelfHostedFacilitator,
   verifyFinalizedTransferSummary,
   type PltNodeReader,
-} from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/concordium-commerce';
 
 const acct = (fill: number) => AccountAddress.fromBuffer(Buffer.alloc(32, fill));
 

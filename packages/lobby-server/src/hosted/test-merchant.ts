@@ -12,7 +12,7 @@ import { ExactConcordiumScheme } from '@x402/concordium/exact/facilitator';
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from '@x402/core/http';
 import { HTTPFacilitatorClient, type FacilitatorClient } from '@x402/core/server';
 import type { PaymentRequirements, SettleResponse } from '@x402/core/types';
-import { verifyFinalizedTransferSummary } from '@agent-os/concordium-commerce';
+import { verifyFinalizedTransferSummary } from '@agent-os-protocol/concordium-commerce';
 
 export const TEST_MERCHANT_PATH = '/api/v1/agent-lobby/x402/test-resource';
 export const TESTNET_MERCHANT_PATH = '/api/v1/agent-lobby/x402/testnet-resource';

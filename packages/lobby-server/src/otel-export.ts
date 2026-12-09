@@ -11,7 +11,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { redactSensitiveText, type DecisionReceipt } from '@agent-os/protocol-core';
+import { redactSensitiveText, type DecisionReceipt } from '@agent-os-protocol/protocol-core';
 import type { TaskRunTrace } from './hosted/run-trace.js';
 import type { AutomationExecutionRecord } from './automations.js';
 

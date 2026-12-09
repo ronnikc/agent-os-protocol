@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Inbound Prompt-Injection Firewall & Untrusted-Content Sanitizer (`@agent-os/protocol-core`).
+ * Inbound Prompt-Injection Firewall & Untrusted-Content Sanitizer (`@agent-os-protocol/protocol-core`).
  *
  * Defends agents reading untrusted external inputs (uploaded KB documents, inbound Slack/Telegram/
  * Discord webhooks, PR comments, browser diagnostics) against indirect prompt injection:

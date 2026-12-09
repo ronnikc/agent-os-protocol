@@ -10,7 +10,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { redactSensitiveText } from '@agent-os/protocol-core';
+import { redactSensitiveText } from '@agent-os-protocol/protocol-core';
 
 export type AutomationEventType =
   | 'loop_paused'

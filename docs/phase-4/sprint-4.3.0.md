@@ -10,7 +10,7 @@ Deliver an opt-in **Unified First-Layer CMP UI component** (`AX-4B` in `aesirxio
 
 ## Dependencies and affected modules
 
-Requires [Sprint 4.1.0](sprint-4.1.0.md), [Sprint 4.2.0](sprint-4.2.0.md), and Phase 2/3 `@agent-os/concordium-commerce` (self-hosted x402 facilitator + PLT + memo-hash receipts). Candidate surfaces: `examples/phase4-cmp-showcase/` in Agent OS Protocol, opt-in React UI component under `src/phase4/` in `aesirxio/consent`, and opt-in REST routes under `includes/phase4-negotiation.php` in `aesirxio/wordpress-consent-plugin`.
+Requires [Sprint 4.1.0](sprint-4.1.0.md), [Sprint 4.2.0](sprint-4.2.0.md), and Phase 2/3 `@agent-os-protocol/concordium-commerce` (self-hosted x402 facilitator + PLT + memo-hash receipts). Candidate surfaces: `examples/phase4-cmp-showcase/` in Agent OS Protocol, opt-in React UI component under `src/phase4/` in `aesirxio/consent`, and opt-in REST routes under `includes/phase4-negotiation.php` in `aesirxio/wordpress-consent-plugin`.
 
 ## Work breakdown
 

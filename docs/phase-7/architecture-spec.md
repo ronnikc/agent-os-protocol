@@ -25,7 +25,7 @@
   - Incremental sync skips unchanged files via `sha256`.
   - `queryWithCitations(query, opts)` returns ranked chunks with stable citations `[<title>#chunk-<n>]` and provenance metadata.
 
-## 3. Inbound Prompt-Injection Firewall & Workspace FinOps Policy Guard (`@agent-os/protocol-core`)
+## 3. Inbound Prompt-Injection Firewall & Workspace FinOps Policy Guard (`@agent-os-protocol/protocol-core`)
 - **`scanAndSanitizeUntrustedInput(text, source)`**:
   - Strips zero-width / bidi Unicode obfuscation (`\u200B-\u200F`, `\u202A-\u202E`, `\uFEFF`).
   - Detects and scores prompt-injection patterns (`ignore previous instructions`, `system prompt override`, fake `<|im_start|>system`, unauthorized tool-call smuggling, exfiltration URLs).
@@ -49,5 +49,5 @@
 
 ## 6. Operations & FinOps Cockpit, OTel Export & Portable Workspace Backup
 - **`exportOpenTelemetryTraces(runs)`** in `@agent-os/lobby-server` emitting standards-compliant OTLP/JSON `resourceSpans` (`traceId`, `spanId`, `attributes`, `startTimeUnixNano`, `endTimeUnixNano`) for Grafana/Jaeger/Datadog/Honeycomb.
-- **`exportWorkspaceBundle()` / `importWorkspaceBundle()`** in `@agent-os/protocol-core` producing deterministic, secret-redacted `.agent-os-bundle.json` snapshots (custom agents, skills, pinned memories, blackboards, automation rules — guaranteed zero API keys/vault secrets).
+- **`exportWorkspaceBundle()` / `importWorkspaceBundle()`** in `@agent-os-protocol/protocol-core` producing deterministic, secret-redacted `.agent-os-bundle.json` snapshots (custom agents, skills, pinned memories, blackboards, automation rules — guaranteed zero API keys/vault secrets).
 - **Panel Ops & FinOps Cockpit (`agent-os-panel/tabs/ops-cockpit.js`)**: unified live view of Learning Scorecards, Pending Skill Proposals (with 1-click A/B Eval & Approve/Dismiss), Goal Blackboard, Active File Leases, Durable Loops, Local-vs-Cloud Savings, FinOps Cap Status, OTel download, and Workspace Backup/Restore.

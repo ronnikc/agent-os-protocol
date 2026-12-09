@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Ed25519-Verified Desktop Auto-Updater Checker (`@agent-os/protocol-core`, Sprint 13.4.0 / AO-13E).
+ * Ed25519-Verified Desktop Auto-Updater Checker (`@agent-os-protocol/protocol-core`, Sprint 13.4.0 / AO-13E).
  *
  * Fetches `latest.json` from GitHub Releases, verifies the Ed25519 signature over the
  * canonical sorted-key payload (`scripts/generate-desktop-release-manifests.mjs`),

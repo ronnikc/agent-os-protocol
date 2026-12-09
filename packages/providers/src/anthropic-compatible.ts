@@ -19,7 +19,7 @@ import type {
   AgentCompletionEvent,
   ProviderValidationResult,
   ModelCapabilities,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { resolveApiKey, hasApiKey } from './byok.js';
 import { isSafeLocalBaseUrl } from './local-offline.js';
 import { readSseData } from './sse.js';

@@ -4,7 +4,7 @@
 /**
  * Portable Secret-Free Setup Blueprints (`.agent-os-setup.json`) &
  * Zero-Account Read-Only Explore Demo Workspace Snapshot
- * (`@agent-os/protocol-core`, Sprint 13.4.0 / AO-13E).
+ * (`@agent-os-protocol/protocol-core`, Sprint 13.4.0 / AO-13E).
  *
  * Allows teams and power users to export/import a complete Agent OS setup
  * (starter squad, local/cloud provider preset, adaptive harness profile,

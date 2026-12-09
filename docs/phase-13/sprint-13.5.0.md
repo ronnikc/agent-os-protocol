@@ -13,7 +13,7 @@ Prove the entire Phase 13 stack end-to-end offline and against live Concordium T
 2. **Opt-In Live Concordium Testnet Smoke Suite (`agent-os/scripts/verify-testnet-live.ts`, manual / `workflow_dispatch`):**
    - Strictly targets **Concordium Testnet** (`wallet-proxy.testnet.concordium.com` + `grpc.testnet.concordium.com:20000`), verifying live `/v1/ip_info`, `/v1/global`, live gRPC cryptographic parameters, and read-only account query health (never runs in offline `verify-all` so PR CI stays 100% deterministic).
 3. **npm OIDC Trusted Publishing (`.github/workflows/publish-sdk.yml`):**
-   - Enable npm Trusted Publishing via GitHub OIDC (`id-token: write`, `--provenance --access public`) with automatic fallback to `NPM_TOKEN` when configured, while continuing to attach all 4 `.tgz` tarballs (`@agent-os/protocol-core`, `@agent-os/lobby-client`, `@agent-os/concordium-commerce`, `@agent-os/local-wallet`) to every GitHub Release.
+   - Enable npm Trusted Publishing via GitHub OIDC (`id-token: write`, `--provenance --access public`) with automatic fallback to `NPM_TOKEN` when configured, while continuing to attach all 4 `.tgz` tarballs (`@agent-os-protocol/protocol-core`, `@agent-os-protocol/lobby-client`, `@agent-os-protocol/concordium-commerce`, `@agent-os-protocol/local-wallet`) to every GitHub Release.
 4. **84th Bundled Skill, Specialist Agent Upgrades & Docs/Website Sync:**
    - Add v1.1.0 skill `agent-os/sub-agents/skills/live-wallet-and-verifier-gated-execution/SKILL.md` (**84 bundled skills** total), registered in `agent-os/sub-agents/skills/README.md` and `apps/website/index.html`.
    - Upgrade specialist agents (`identity.md`, `security.md`, `frontend.md`, `developer-experience-engineer.md`, `lobby-architect.md`, `boss-agent.md`, `test.md`).

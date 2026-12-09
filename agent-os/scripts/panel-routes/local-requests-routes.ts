@@ -12,7 +12,7 @@ import {
   type DecisionOutcome,
   type DecisionReceipt,
   type LobbyRequest,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { assertNotVoiceSigned } from '@agent-os/adapters';
 import type { LobbyStore } from '@agent-os/lobby-server';
 import type { PanelRouteContext, RecordLocalRequestDecisionFn } from './types.js';

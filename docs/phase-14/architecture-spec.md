@@ -3,7 +3,7 @@
 
 # Phase 14 Architecture Specification (`v2.2.0`)
 
-## 1. Multi-User Org RBAC & M-of-N Cryptographic Quorum (`@agent-os/protocol-core`, `@agent-os/lobby-server`)
+## 1. Multi-User Org RBAC & M-of-N Cryptographic Quorum (`@agent-os-protocol/protocol-core`, `@agent-os/lobby-server`)
 
 ### 1.1 Organization & Lobby Roles
 Every hosted/remote lobby supports explicit role assignments anchored to verified human identities (`did:ccd:` Concordium account, Derived Passkey thumbprint, or verified EUDI credential):

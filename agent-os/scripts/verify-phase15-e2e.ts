@@ -42,11 +42,11 @@ import {
   verifyMarketplacePackage,
   type FederatedHandoffOffer,
   type TaskVerifierContract,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   VerifierGatedEscrowEngine,
   computeCommerceQuoteTermsDigest,
-} from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/concordium-commerce';
 import {
   buildValidFirstPartyManifestInput,
   buildValidPreferenceProfile,

@@ -24,7 +24,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execConfinedProcess } from '@agent-os/adapters';
-import { evaluateFacilitatorCapFallback } from '@agent-os/concordium-commerce';
+import { evaluateFacilitatorCapFallback } from '@agent-os-protocol/concordium-commerce';
 import {
   BackgroundAgentRunner,
   EnterpriseSiemDispatcher,

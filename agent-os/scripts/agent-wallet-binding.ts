@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { AccountAddress, Parameter, buildAccountSigner, parseWallet } from '@concordium/web-sdk';
 import { ConcordiumGRPCNodeClient } from '@concordium/web-sdk/nodejs';
 import { credentials } from '@grpc/grpc-js';
-import { preflightMainnetWalletBinding, readMainnetWalletBinding } from '@agent-os/concordium-commerce';
+import { preflightMainnetWalletBinding, readMainnetWalletBinding } from '@agent-os-protocol/concordium-commerce';
 
 const [operation, token, ownerAddress, expectedAddress, payerAddress, output] = process.argv.slice(2);
 const read = operation === 'read' && process.argv.length === 4;

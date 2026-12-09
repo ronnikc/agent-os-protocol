@@ -10,7 +10,7 @@
  *   mutates host project files without an explicit diff preview step.
  */
 
-import { redactSensitiveText, scanAndSanitizeUntrustedInput } from '@agent-os/protocol-core';
+import { redactSensitiveText, scanAndSanitizeUntrustedInput } from '@agent-os-protocol/protocol-core';
 
 export interface UiAssistConsoleError {
   level: 'error' | 'warn';

@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { computeSimpleDiff, redactSensitiveText } from '@agent-os/protocol-core';
+import { computeSimpleDiff, redactSensitiveText } from '@agent-os-protocol/protocol-core';
 
 export const DEFAULT_IGNORED_DIRS = new Set([
   'node_modules',

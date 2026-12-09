@@ -25,7 +25,7 @@ import {
   runBrowserAssertVerifier,
   type BrowserTransport,
 } from '@agent-os/browser-tools';
-import { signDecisionReceiptEd25519 } from '@agent-os/protocol-core';
+import { signDecisionReceiptEd25519 } from '@agent-os-protocol/protocol-core';
 
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
 const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();

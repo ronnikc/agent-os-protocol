@@ -24,7 +24,7 @@ import {
   type DecisionOutcome,
   type WalletHandoffAction,
   type WalletHandoffManager,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import type { LobbyStore } from '@agent-os/lobby-server';
 import type { PanelRouteContext } from './types.js';
 

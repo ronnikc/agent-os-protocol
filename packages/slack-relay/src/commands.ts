@@ -3,7 +3,7 @@
 
 import type { LobbyStore } from '../../lobby-server/src/store.js';
 import { verifySlackUserAuthorization } from '../../lobby-server/src/auth/slackAuthorization.js';
-import type { LobbyMessage } from '@agent-os/protocol-core';
+import type { LobbyMessage } from '@agent-os-protocol/protocol-core';
 import { renderSlackBlocks } from './blocks.js';
 
 export interface SlackCommandPayload {

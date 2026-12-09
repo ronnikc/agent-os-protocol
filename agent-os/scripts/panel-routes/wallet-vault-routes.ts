@@ -17,7 +17,7 @@ import {
   writeSignerPreferenceFile,
   type DecisionReceiptPayload,
   type SigningProviderPreference,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { dirname, join } from 'node:path';
 import {
   AGENT_MANDATE_PRESETS,
@@ -40,7 +40,7 @@ import {
   type ConcordiumNetworkTransport,
   type IdentityProviderEntry,
   type LocalConcordiumVault,
-} from '@agent-os/local-wallet';
+} from '@agent-os-protocol/local-wallet';
 import { assertNotVoiceSigned } from '@agent-os/adapters';
 import type { PanelRouteContext } from './types.js';
 

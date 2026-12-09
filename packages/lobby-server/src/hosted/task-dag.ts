@@ -7,7 +7,7 @@
  * dispatch after an upstream task completes, and propagates upstream failures cleanly.
  */
 
-import type { LobbyTask } from '@agent-os/protocol-core';
+import type { LobbyTask } from '@agent-os-protocol/protocol-core';
 
 export interface DagValidationResult {
   ok: boolean;

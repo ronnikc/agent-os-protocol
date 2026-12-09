@@ -3,7 +3,7 @@
 
 /**
  * Cross-Platform Fresh-Machine Setup Doctor, Provider Connection & Tool-Calling Probe,
- * and Optional Remote Lobby Bridge Probe (`@agent-os/protocol-core`).
+ * and Optional Remote Lobby Bridge Probe (`@agent-os-protocol/protocol-core`).
  *
  * Works identically across Windows (`winget`/`scoop` + PowerShell), macOS (`brew` + Zsh/Bash),
  * and Linux (`apt`/`dnf`/`pacman` + Bash/sh). Never stores or logs raw API keys.

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Per-Workspace FinOps Spend Cap & Tool Policy Guard (`@agent-os/protocol-core`).
+ * Per-Workspace FinOps Spend Cap & Tool Policy Guard (`@agent-os-protocol/protocol-core`).
  *
  * Enforces hard daily/monthly USD caps, single-call anomaly ceilings, privacy-local rules,
  * and tool allow/deny lists with deterministic actions (`allow`, `downgrade_to_local`,

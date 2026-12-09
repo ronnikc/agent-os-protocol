@@ -30,7 +30,7 @@ import {
   type CapabilityRefusalRecord,
   type LobbyRequest,
   type VerificationVerdict,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   AgentDelegationManager,
   DerivedPasskeyRegistry,
@@ -46,7 +46,7 @@ import {
   InMemoryLobbyStore,
   startLobbyServer,
 } from '@agent-os/lobby-server';
-import { WorkstationBridgeClient } from '@agent-os/lobby-client';
+import { WorkstationBridgeClient } from '@agent-os-protocol/lobby-client';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
 
 async function reqJson(

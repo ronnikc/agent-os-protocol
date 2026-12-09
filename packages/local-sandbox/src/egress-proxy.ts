@@ -15,7 +15,7 @@
 
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { redactSensitiveText, type CapabilityRefusalRecord } from '@agent-os/protocol-core';
+import { redactSensitiveText, type CapabilityRefusalRecord } from '@agent-os-protocol/protocol-core';
 
 export interface EgressRoutePolicy {
   /** Allowed destination hostnames (exact or leading dot suffix, e.g. 'api.openai.com'). */

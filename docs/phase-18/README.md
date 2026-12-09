@@ -11,7 +11,7 @@
 
 ## Release objective
 
-Phases 1–17 (`v2.5.0`) built every major building block: self-contained Desktop installers, non-custodial Concordium embedded wallet + passkeys, multi-user M-of-N Remote Swarm Lobbies, live EUDI OID4VP verification, federated A2A, signed Marketplace with proof-backed reputation, pluggable x402 facilitators (self-hosted + Fizzl Mainnet/Testnet verified live), verifier-gated escrow (PLL-ready commitment schema), Compliance Evidence Packs + redacted SIEM, rootless kernel OS sandboxes, Mobile Companion PWA, `@agent-os/governance-bridge` + zero-dependency Python `LocalGovernanceBridge`, `@agent-os/browser-tools`, CycloneDX 1.5 SBOMs, and 69 specialist agents / 91 bundled skills.
+Phases 1–17 (`v2.5.0`) built every major building block: self-contained Desktop installers, non-custodial Concordium embedded wallet + passkeys, multi-user M-of-N Remote Swarm Lobbies, live EUDI OID4VP verification, federated A2A, signed Marketplace with proof-backed reputation, pluggable x402 facilitators (self-hosted + Fizzl Mainnet/Testnet verified live), verifier-gated escrow (PLL-ready commitment schema), Compliance Evidence Packs + redacted SIEM, rootless kernel OS sandboxes, Mobile Companion PWA, `@agent-os-protocol/governance-bridge` + zero-dependency Python `LocalGovernanceBridge`, `@agent-os/browser-tools`, CycloneDX 1.5 SBOMs, and 69 specialist agents / 91 bundled skills.
 
 **Phase 18 (`v2.6.0`) unifies the entire platform so every subsystem plays together through one spine — and removes the final distribution, browser, UI, and persistence friction for real-world adoption:**
 

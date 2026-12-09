@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ExitCriterion, LoopSpec } from '@agent-os/protocol-core';
+import type { ExitCriterion, LoopSpec } from '@agent-os-protocol/protocol-core';
 import { LocalSnapshotSandbox } from '@agent-os/local-sandbox';
 import {
   createLobbyLoopSeams,

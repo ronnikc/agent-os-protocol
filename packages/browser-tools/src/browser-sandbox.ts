@@ -8,7 +8,7 @@
  *  - Per-mandate origin allowlist + SSRF/scheme guard (blocks `file:`, `javascript:`, `data:`,
  *    RFC1918, loopback unless opted in, link-local / cloud metadata `169.254.169.254`).
  *  - Action budget enforcement (`maxActionsPerRun`).
- *  - Automatic DOM sanitization via `@agent-os/protocol-core` Inbound Prompt Firewall plus
+ *  - Automatic DOM sanitization via `@agent-os-protocol/protocol-core` Inbound Prompt Firewall plus
  *    password input, API key, payment card PAN, and SSN redaction before an agent reads page text.
  *  - Mandatory human `DecisionReceipt` gate (`BROWSER_MUTATION_RECEIPT_REQUIRED`) on
  *    `submitForm()`, `clickPaymentOrSubmit()`, and `mutateDom()` verified against canonical
@@ -27,7 +27,7 @@ import {
   type DecisionReceipt,
   type PromptFirewallResult,
   type VerificationVerdict,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 export interface BrowserSandboxPolicy {
   agentId: string;

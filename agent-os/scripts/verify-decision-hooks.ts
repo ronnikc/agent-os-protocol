@@ -39,8 +39,8 @@ import {
   verifyDecisionReceiptEs256,
   type DecisionReceipt,
   type LobbyToAgentMessage,
-} from '@agent-os/protocol-core';
-import { verifyDecisionReceiptConcordium } from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/protocol-core';
+import { verifyDecisionReceiptConcordium } from '@agent-os-protocol/concordium-commerce';
 import {
   InMemoryLobbyStore,
   createHttpDecisionHook,
@@ -48,7 +48,7 @@ import {
   startLobbyServer,
   validateDecisionHookUrl,
 } from '@agent-os/lobby-server';
-import { LobbyClient } from '@agent-os/lobby-client';
+import { LobbyClient } from '@agent-os-protocol/lobby-client';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
 
 let passed = 0;

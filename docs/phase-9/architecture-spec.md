@@ -10,9 +10,9 @@
 
 ## 2. Subsystem Architecture
 
-### 2.1 Verifiable Decision Receipts (`@agent-os/protocol-core` & `@agent-os/concordium-commerce`)
+### 2.1 Verifiable Decision Receipts (`@agent-os-protocol/protocol-core` & `@agent-os-protocol/concordium-commerce`)
 - `decision-receipts.ts` provides canonical JSON serialization, `computeRequestTermsDigest()`, `buildDecisionReceiptPayload()`, `validateDecisionReceiptBinding()`, `signDecisionReceiptEd25519()`, `verifyDecisionReceiptEd25519()`, `signDecisionReceiptEs256()`, and `verifyDecisionReceiptEs256()` (supporting raw P-256 SPKI PEM / JWK and WebAuthn authenticatorData+clientDataJSON assertions).
-- `@agent-os/concordium-commerce` provides `verifyDecisionReceiptConcordium()` verifying Concordium account signature maps (`AccountTransactionSignature`) against on-chain/injected `AccountInfo` over `canonicalDecisionReceiptBytes(payload)`.
+- `@agent-os-protocol/concordium-commerce` provides `verifyDecisionReceiptConcordium()` verifying Concordium account signature maps (`AccountTransactionSignature`) against on-chain/injected `AccountInfo` over `canonicalDecisionReceiptBytes(payload)`.
 - `bin/agent-os.mjs verify-receipt` exposes zero-network offline receipt verification against expected terms JSON and public key / Concordium account JSON.
 
 ### 2.2 Mandate-Aware Unified Approval Gate (`@agent-os/lobby-server`)

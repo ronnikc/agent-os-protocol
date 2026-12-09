@@ -106,7 +106,7 @@ Beyond Concordium Agent Registry DIDs, `@agent-os/identity-derived` enables **Tr
   - Principals with an active Derived Passkey ID or Concordium owner identity issue short-lived, scope-bound `AgentDelegationGrant` records pinned to `accountAuthorityFingerprint`, `allowedResources`, `allowedActions`, `purpose`, and `policyVersion`.
   - Revoking a passkey or transferring an Agent ID immediately invalidates dependent agent grants without affecting other developers in the same shared lobby.
   - Human consent decisions stay separated from agent relay execution (rejecting cross-principal access, changed purposes/policy versions, and withdrawn choices while guaranteeing idempotent execution receipts).
-  - `createDerivedPasskeyBuyerVerifier()` bridges verified Derived Passkey predicates (`adult`, `eu`) directly into `@agent-os/concordium-commerce`'s x402 `createCounterpartyPolicyHook()`.
+  - `createDerivedPasskeyBuyerVerifier()` bridges verified Derived Passkey predicates (`adult`, `eu`) directly into `@agent-os-protocol/concordium-commerce`'s x402 `createCounterpartyPolicyHook()`.
 - **Idempotent Agent ID Reconciliation & Cross-Chain Proofs (`/api/v1/agent-lobby/registry/operations`, `/registry/cross-chain/verify`):**
   - Genesis-bound canonical coordinates (`validateGenesisNetworkRef`, `createCanonicalRegistryCoordinates`), exact immutable Agent Card byte-hash checks (`verifyAgentCardExactBytes`), idempotent mint/badge-update reconciliation, automatic delegation freeze on ownership transfer, and Solana (Ed25519) + Ethereum (EIP-191 / Safe smart-wallet) key-control verification.
 

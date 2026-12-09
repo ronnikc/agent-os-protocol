@@ -23,7 +23,7 @@ import {
   verifyComplianceEvidencePack,
   type CapabilityRefusalRecord,
   type VerificationVerdict,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   EnterpriseSiemDispatcher,
   evaluateExternalOpaPolicy,

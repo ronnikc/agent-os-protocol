@@ -21,8 +21,8 @@ import {
   verifyDecisionReceiptEs256,
   type DecisionReceipt,
   type RequestTermsDigestInput,
-} from '@agent-os/protocol-core';
-import { verifyDecisionReceiptConcordium } from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/protocol-core';
+import { verifyDecisionReceiptConcordium } from '@agent-os-protocol/concordium-commerce';
 
 function getArg(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);

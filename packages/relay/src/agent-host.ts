@@ -22,7 +22,7 @@ import {
   type AgentRuntimeAdapter,
   type McpServerConfig,
   type RuntimeId,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 export interface AgentHostSessionSpec {
   slug: string;

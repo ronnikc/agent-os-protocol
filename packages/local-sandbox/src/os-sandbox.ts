@@ -15,7 +15,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir, platform, tmpdir } from 'node:os';
 import { join, posix, resolve } from 'node:path';
-import { redactSensitiveText } from '@agent-os/protocol-core';
+import { redactSensitiveText } from '@agent-os-protocol/protocol-core';
 
 const SECRET_ENV_NAME_RE = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|PRIVATE|SEED|MNEMONIC|APIKEY|SIGNING)/i;
 const SENSITIVE_ENV_PREFIX_RE = /^(?:ANTHROPIC_|OPENAI_|GEMINI_|GOOGLE_API|AWS_|AZURE_|GCP_|GH_|GITHUB_|SLACK_|DISCORD_|TELEGRAM_|SUPABASE_|DREAMBASE_|CONCORDIUM_|VERCEL_|DAYTONA_|E2B_|MODAL_|UPSTASH_|AGENT37_|NPM_TOKEN)/i;

@@ -11,7 +11,7 @@ Build and verify non-custodial, cryptographically verifiable operator approvals 
 
 ## Core Architecture
 
-1. **Canonical Terms Digest (`@agent-os/protocol-core`)**
+1. **Canonical Terms Digest (`@agent-os-protocol/protocol-core`)**
    - `computeRequestTermsDigest(input)` hashes canonical JSON of `{ category, title, description, mandate_ref, terms, metadata }` into a deterministic 64-char hex SHA-256 `terms_digest`.
    - `computeUnifiedApprovalTermsDigest(input)` covers all 6 Unified Approvals Inbox sources (`lobby`, `loop`, `skill`, `handoff`, `sandbox`, `finops`).
    - Any mutation to displayed terms (e.g., flipping `refundable: true` → `refundable: false` on an identical €450 quote) invalidates `terms_digest` and rejects fail-closed (`409` TOCTOU / `422` digest mismatch).
@@ -22,9 +22,9 @@ Build and verify non-custodial, cryptographically verifiable operator approvals 
    - Mandate enforcement: `createMandatePolicyHook()` backed by `AgentDelegationManager.checkMandateGrant()`.
 
 3. **Multi-Scheme Non-Custodial Verification**
-   - **Ed25519**: `signDecisionReceiptEd25519` / `verifyDecisionReceipt` (`@agent-os/protocol-core`).
+   - **Ed25519**: `signDecisionReceiptEd25519` / `verifyDecisionReceipt` (`@agent-os-protocol/protocol-core`).
    - **ES256 (WebAuthn / Derived Passkey P-256)**: `signDecisionReceiptEs256` / `verifyDecisionReceipt`.
-   - **Concordium Account**: `verifyDecisionReceiptConcordium` (`@agent-os/concordium-commerce`) against on-chain or cached `AccountInfo`.
+   - **Concordium Account**: `verifyDecisionReceiptConcordium` (`@agent-os-protocol/concordium-commerce`) against on-chain or cached `AccountInfo`.
    - **Interactive Browser Handoff**: `POST /api/wallet-handoff/start` (`action: 'decision_sign'`) → CSP-hardened `/wallet-handoff?nonce=...` (`X-Frame-Options: DENY`, nonce CSP, DOM `textContent` rendering) supporting **Concordium Wallet** (`window.concordium`) and **Browser Passkey (ES256)**.
 
 4. **Fail-Closed Signed Execution (`AGENT_OS_REQUIRE_SIGNED_APPROVALS=1`)**

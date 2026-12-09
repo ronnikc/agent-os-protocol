@@ -7,7 +7,7 @@
 Deliver instant 1-click in-app signing with the Embedded Concordium Wallet & Device Passkey across **Requests**, **Sandbox Apply**, **Loop Checkpoints**, and **x402 Payment Prompts** while keeping **Chrome Browser Wallet (`/wallet-handoff` / `window.concordium`)** and **WalletConnect v2** first-class configurable options — automatically falling back to Chrome Wallet when no local wallet is configured and defaulting cleanly to Chrome/Passkey on Remote Lobbies.
 
 ## Deliverables
-1. **Configurable Signing Provider Preference (`@agent-os/protocol-core` & `/api/wallet/signer-preference`):**
+1. **Configurable Signing Provider Preference (`@agent-os-protocol/protocol-core` & `/api/wallet/signer-preference`):**
    - Add `SigningProviderPreference` (`'auto' | 'embedded-wallet' | 'passkey' | 'chrome-wallet' | 'walletconnect'`) and `resolveEffectiveSigningProvider({ preference, surface: 'desktop' | 'local-browser' | 'remote-lobby', embeddedWalletReady, passkeyBound, walletConnectPaired, chromeWalletAvailable })`.
    - Persist non-secret preference in `USER_DATA_DIR/signer-preferences.json` via `GET/POST /api/wallet/signer-preference`.
    - **Resolution Rules:**

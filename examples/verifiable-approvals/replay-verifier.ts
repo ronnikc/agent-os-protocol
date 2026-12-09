@@ -16,7 +16,7 @@ import {
   computeRequestTermsDigest,
   signDecisionReceiptEd25519,
   verifyDecisionReceiptEd25519,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 const { publicKey, privateKey } = generateKeyPairSync('ed25519');
 

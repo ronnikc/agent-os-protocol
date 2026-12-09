@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 import { randomUUID } from 'node:crypto';
-import { workspaceProviders, type WorkspaceAdapter, type WorkspaceAllocationJournal, type WorkspaceAttempt, type WorkspaceFileTools, type WorkspaceProvider } from '@agent-os/protocol-core';
+import { workspaceProviders, type WorkspaceAdapter, type WorkspaceAllocationJournal, type WorkspaceAttempt, type WorkspaceFileTools, type WorkspaceProvider } from '@agent-os-protocol/protocol-core';
 import { hasConfiguredKey, keyHint, open, seal, sealedKeyId } from '../crypto/secret-box.js';
 import type { LobbyStore } from '../store.js';
 import { terminal, type HostedPolicy, type HostedRun, type HostedState } from './hosted-state.js';

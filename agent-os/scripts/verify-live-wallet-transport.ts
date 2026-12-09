@@ -15,7 +15,7 @@ import {
   isSafeNetworkEndpointUrl,
   resolveGrpcEndpoint,
   resolveWalletProxyUrl,
-} from '@agent-os/local-wallet';
+} from '@agent-os-protocol/local-wallet';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 
 let passed = 0;

@@ -12,7 +12,7 @@ import {
   importWorkspaceBundle,
   type DecisionReceipt,
   type WorkspaceFinOpsGuard,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   exportOpenTelemetryTraces,
   type AutomationRuleEngine,
@@ -92,7 +92,7 @@ export async function handleOpsRoutes(
       .filter((r): r is DecisionReceipt => Boolean(r));
     const payload = exportOpenTelemetryTraces({
       serviceName: 'agent-os-protocol',
-      serviceVersion: '2.5.0',
+      serviceVersion: '2.5.1',
       workspaceName,
       outcomes,
       automations: automationEngine.listHistory(100),
@@ -120,7 +120,7 @@ export async function handleOpsRoutes(
     }
     const bundle = exportGovernanceAuditBundle({
       workspaceName,
-      protocolVersion: '2.5.0',
+      protocolVersion: '2.5.1',
       lobbyId: localLobbyId,
       events,
       decisionReceipts: [...receiptsByDigest.values()],
@@ -163,7 +163,7 @@ export async function handleOpsRoutes(
     const finopsSummary = workspaceFinOpsGuard.getSummary();
     const exported = exportWorkspaceBundle({
       workspaceName,
-      protocolVersion: '2.5.0',
+      protocolVersion: '2.5.1',
       pinnedMemories,
       blackboards,
       automationRules,

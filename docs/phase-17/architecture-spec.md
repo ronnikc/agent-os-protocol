@@ -14,7 +14,7 @@
   - Wires `CompanionPairingManager` directly onto `POST /api/v1/agent-lobby/:id/companion/pair`, `POST /api/v1/agent-lobby/:id/companion/claim`, `GET /api/v1/agent-lobby/:id/companion/approvals`, and `POST /api/v1/agent-lobby/:id/companion/cosign` with full `409 PAIRING_TOKEN_REPLAYED`, `410 PAIRING_TOKEN_EXPIRED`, `403 VOICE_CANNOT_SIGN`, `403 REMOTE_EXECUTION_DISABLED`, and `409 TERMS_DIGEST_MISMATCH` enforcement.
 
 ## 2. Universal External Agent Governance Bridge — TS + Python (`AO-17B`)
-- **5th Public Standalone SDK (`packages/governance-bridge/`, `@agent-os/governance-bridge`):**
+- **5th Public Standalone SDK (`packages/governance-bridge/`, `@agent-os-protocol/governance-bridge`):**
   - Compiled ESM (`dist/index.js`) + TypeScript declarations (`dist/index.d.ts`), packed into `agent-os-governance-bridge-<version>.tgz` in `.github/workflows/publish-sdk.yml` and verified by `npm run verify-sdk-packages`.
   - Exposes `AgentOsGovernanceBridge` with 4 universal primitives for any external framework:
     1. `requireApproval(params)` — computes canonical `terms_digest`, posts approval request to Local Panel or Remote Lobby, verifies returned `DecisionReceipt` (supports M-of-N & Mobile Companion co-signing), fails closed on denial or mismatch.

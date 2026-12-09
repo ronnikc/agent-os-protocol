@@ -17,7 +17,7 @@ import { HEADER, verifier } from '@proof.com/x401-node';
 import { CONCORDIUM_TESTNET_CAIP2 } from '@x402/concordium';
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from '@x402/core/http';
 import type { PaymentRequirements } from '@x402/core/types';
-import { preflightMainnetWalletBinding, requestCommerceResource, requestWithSpendingLimit, spendingScope, SpendingLedger, type CommerceAuthorization, type CommercePolicy } from '@agent-os/concordium-commerce';
+import { preflightMainnetWalletBinding, requestCommerceResource, requestWithSpendingLimit, spendingScope, SpendingLedger, type CommerceAuthorization, type CommercePolicy } from '@agent-os-protocol/concordium-commerce';
 
 const account = (fill: number) => AccountAddress.fromBuffer(Buffer.alloc(32, fill));
 const policy: CommercePolicy = {

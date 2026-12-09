@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 import { createHash, timingSafeEqual } from 'node:crypto';
-import type { LobbySession } from '@agent-os/protocol-core';
+import type { LobbySession } from '@agent-os-protocol/protocol-core';
 import type { LobbyStore } from '../store.js';
 import { issueSessionToken, liveTestAdminConfig, testAdminKeyDigest, TEST_ADMIN_IDENTITY, TEST_ADMIN_LOBBY_ID } from './identityProof.js';
 

@@ -12,7 +12,7 @@ import {
   verifyMarketplacePackage,
   type MarketplacePackageKind,
   type SignedMarketplaceManifest,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 function argValue(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);

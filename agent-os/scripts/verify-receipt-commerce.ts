@@ -34,7 +34,7 @@ import {
   signDecisionReceiptEd25519,
   signDecisionReceiptEs256,
   type DecisionReceipt,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   computeCommerceQuoteTermsDigest,
   createReceiptGatedAuthorization,
@@ -45,7 +45,7 @@ import {
   type CommerceAuthorization,
   type CommercePolicy,
   type PaymentReceipt,
-} from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/concordium-commerce';
 
 let passed = 0;
 let failed = 0;

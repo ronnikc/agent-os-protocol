@@ -590,7 +590,7 @@ export class AgentDelegationManager {
 
 /**
  * Produces a `verifyBuyerZkProof` callback compatible with
- * `@agent-os/concordium-commerce`'s `createCounterpartyPolicyHook()`.
+ * `@agent-os-protocol/concordium-commerce`'s `createCounterpartyPolicyHook()`.
  *
  * When a paid x402 resource requests `extra.buyerProof` (e.g. `["adult", "eu"]`),
  * a buyer presenting a verified Trust-Inherited Derived Passkey Attestation satisfies

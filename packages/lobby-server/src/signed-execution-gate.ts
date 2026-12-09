@@ -14,7 +14,7 @@ import {
   computeUnifiedApprovalTermsDigest,
   verifyDecisionReceipt,
   type DecisionReceipt,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 export type SignedExecutionActionKind = 'loop_checkpoint' | 'sandbox_apply';
 

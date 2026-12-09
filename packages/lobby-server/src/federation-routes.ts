@@ -21,7 +21,7 @@ import {
   type FederationDiscoveryDocument,
   type SignedFederatedAgentCard,
   type VerificationVerdict,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 export type ExecuteFederatedHandoffFn = (
   offer: FederatedHandoffOffer,

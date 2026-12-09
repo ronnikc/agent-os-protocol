@@ -12,7 +12,7 @@
  * **reads only** — it never signs or submits anything, and it carries no credentials.
  */
 
-import type { ConcordiumAgentRef, RegistryAgentRecord } from '@agent-os/protocol-core';
+import type { ConcordiumAgentRef, RegistryAgentRecord } from '@agent-os-protocol/protocol-core';
 
 /** Minimal `fetch` shape — lets a fake be injected for verification. */
 export type FetchFn = (input: string, init?: { method?: string; headers?: Record<string, string>; signal?: AbortSignal }) => Promise<{

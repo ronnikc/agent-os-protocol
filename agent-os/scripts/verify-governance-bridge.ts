@@ -3,7 +3,7 @@
 
 /**
  * Sprint 17.1.0 (`AO-17B`) Verification Gate — Universal External Agent Governance Bridge
- * (5th Public Standalone SDK `@agent-os/governance-bridge` + Zero-Dependency Python 3.10+ Client).
+ * (5th Public Standalone SDK `@agent-os-protocol/governance-bridge` + Zero-Dependency Python 3.10+ Client).
  */
 
 import assert from 'node:assert/strict';
@@ -19,11 +19,11 @@ import {
   verifyComplianceEvidencePack,
   verifyGovernanceAuditBundle,
   type TaskVerifierContract,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   AgentOsGovernanceBridge,
   wrapGovernedTool,
-} from '@agent-os/governance-bridge';
+} from '@agent-os-protocol/governance-bridge';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
 

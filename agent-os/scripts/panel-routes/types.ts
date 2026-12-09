@@ -4,7 +4,7 @@
 /** Shared typed context for modular Local Panel HTTP route handlers. */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { DecisionOutcome, DecisionReceipt, LobbyRequest } from '@agent-os/protocol-core';
+import type { DecisionOutcome, DecisionReceipt, LobbyRequest } from '@agent-os-protocol/protocol-core';
 
 export interface PanelRouteContext {
   req: IncomingMessage;

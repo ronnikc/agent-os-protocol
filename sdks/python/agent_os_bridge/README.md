@@ -9,7 +9,11 @@ Pure Python standard-library governance bridge (`urllib.request`, `json`, `hashl
 
 ## Installation
 
-> **Registry status:** PyPI publishing (`agent-os-bridge`) is in progress. Install directly from GitHub today:
+```bash
+pip install agent-os-bridge
+```
+
+Or install the latest source directly from GitHub:
 
 ```bash
 pip install "git+https://github.com/ronnikc/agent-os-protocol.git#subdirectory=sdks/python/agent_os_bridge"

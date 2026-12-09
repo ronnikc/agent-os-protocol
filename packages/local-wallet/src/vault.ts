@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Embedded Non-Custodial Concordium Local Wallet Vault (`@agent-os/local-wallet`).
+ * Embedded Non-Custodial Concordium Local Wallet Vault (`@agent-os-protocol/local-wallet`).
  *
  * Security invariants:
  * - Standard 24-word BIP-39 seed phrase compatible with official Concordium Browser & Mobile Wallets.
@@ -40,7 +40,7 @@ import {
   computeDecisionReceiptPayloadDigest,
   type DecisionReceipt,
   type DecisionReceiptPayload,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 export type ConcordiumNetwork = 'mainnet' | 'testnet';
 

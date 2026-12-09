@@ -20,7 +20,7 @@ import {
   type SkillOrigin,
   type SkillRecord,
   type SkillReferenceFile,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 export const MAX_HOSTED_SKILLS = 100;
 const MAX_REVISIONS = 25;

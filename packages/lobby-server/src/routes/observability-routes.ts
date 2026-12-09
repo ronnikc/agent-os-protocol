@@ -6,7 +6,7 @@
  */
 
 import type { IncomingMessage } from 'node:http';
-import type { LobbySession } from '@agent-os/protocol-core';
+import type { LobbySession } from '@agent-os-protocol/protocol-core';
 import type { LobbyStore } from '../store.js';
 import { computeDagSummary } from '../hosted/task-dag.js';
 import { buildLobbyBudgetSummary, buildTaskRunTrace } from '../hosted/run-trace.js';

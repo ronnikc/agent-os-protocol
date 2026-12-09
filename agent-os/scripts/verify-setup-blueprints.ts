@@ -16,7 +16,7 @@ import {
   exportSetupBlueprint,
   validateAndParseSetupBlueprint,
   verifySignedUpdateManifest,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { handleSetupRoutes } from './panel-routes/setup-routes.js';
 
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');

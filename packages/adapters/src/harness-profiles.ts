@@ -15,7 +15,7 @@
  *   cloud providers (`anthropic-compatible`, `openai-compatible`, `gemini-compatible`).
  */
 
-import type { CompletionMessage } from '@agent-os/protocol-core';
+import type { CompletionMessage } from '@agent-os-protocol/protocol-core';
 import type { LocalToolDefinition } from './local-tools.js';
 import { LOCAL_OFFLINE_PROVIDER_IDS } from './resource-meter.js';
 

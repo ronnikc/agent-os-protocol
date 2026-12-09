@@ -14,4 +14,4 @@ Prove the complete zero-Chrome, zero-prerequisite `v2.0.0` sovereign identity & 
 3. **Documentation, Website & `v2.0.0` Release:**
    - Publish `docs/desktop-identity-wallet.md` (plain-English user guide for creating Human ID, Passkey, Recovery Backup, and Agent IDs without Chrome) and `docs/phase-12/release-evidence.md`.
    - Sync `README.md`, `docs/README.md`, `docs/security.md`, `CLAUDE.md`, `agent-os/STATE.md`, `apps/website/index.html`, and `CHANGELOG.md` → `chore/release-v2.0.0` PR (all dual-OS `verify` + `rust-check` green).
-   - Tag `v2.0.0` (only upon explicit operator approval) to publish self-contained Desktop installers + public standalone SDKs (`@agent-os/protocol-core`, `@agent-os/lobby-client`, `@agent-os/concordium-commerce`, `@agent-os/local-wallet`).
+   - Tag `v2.0.0` (only upon explicit operator approval) to publish self-contained Desktop installers + public standalone SDKs (`@agent-os-protocol/protocol-core`, `@agent-os-protocol/lobby-client`, `@agent-os-protocol/concordium-commerce`, `@agent-os-protocol/local-wallet`).

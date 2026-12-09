@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
-import type { WorkspaceAllocationJournal } from '@agent-os/protocol-core';
+import type { WorkspaceAllocationJournal } from '@agent-os-protocol/protocol-core';
 import { WorkspaceAllocationRecovery } from './workspace-allocation.js';
 
 interface Instance {

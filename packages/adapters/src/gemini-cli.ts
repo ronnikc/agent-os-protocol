@@ -4,7 +4,7 @@
 /**
  * Gemini CLI runtime adapter — drives Google's official Gemini CLI (`@google/gemini-cli`) in
  * non-interactive streaming JSON mode (`gemini -p "" --output-format stream-json`). Implements
- * the AgentRuntimeAdapter contract from @agent-os/protocol-core so the panel, relay, and
+ * the AgentRuntimeAdapter contract from @agent-os-protocol/protocol-core so the panel, relay, and
  * MultiplexedAgentHost drive Gemini alongside Claude CLI and Codex CLI through one interface.
  */
 
@@ -19,7 +19,7 @@ import type {
   RuntimeMessage,
   RuntimeEvent,
   McpServerConfig,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import type { ChildLike, SpawnFn } from './codex-cli.js';
 
 /** Resolve the `gemini` executable (or fall back to the bare command on PATH). */

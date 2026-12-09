@@ -1,11 +1,11 @@
 Title: Universal Governance Bridge, Policy-Scoped Browser Sandbox, Live Control-Plane UI & Supply-Chain Hardening
 Keywords: governance-bridge, python-sdk, wrap-governed-tool, browser-tools, browser-sandbox, browser-assert, concordium-escrow-spec, fizzl-facilitator, error-reason-fallback, live-panel-routes, mobile-companion-api, cyclonedx-sbom, chaos-resilience, node24-actions
 Agents: api, commerce-payments, frontend, security, infrastructure, test, boss-agent
-When to use: When wiring external TypeScript or Python AI agents (LangGraph, CrewAI, AutoGen, Claude Agent SDK, OpenAI Agents SDK, Vercel AI SDK) into Agent OS approvals, x402 payments & compliance packs via `@agent-os/governance-bridge` or `sdks/python/agent_os_bridge`, running policy-scoped agent browser sessions with `@agent-os/browser-tools`, encoding Concordium CIS-2/PLT + CCD escrow smart-contract parameters, operating live Panel/Lobby compliance, escrow & Mobile Companion routes, or validating CycloneDX 1.5 SBOMs and chaos resilience gates.
+When to use: When wiring external TypeScript or Python AI agents (LangGraph, CrewAI, AutoGen, Claude Agent SDK, OpenAI Agents SDK, Vercel AI SDK) into Agent OS approvals, x402 payments & compliance packs via `@agent-os-protocol/governance-bridge` or `sdks/python/agent_os_bridge`, running policy-scoped agent browser sessions with `@agent-os/browser-tools`, encoding Concordium CIS-2/PLT + CCD escrow smart-contract parameters, operating live Panel/Lobby compliance, escrow & Mobile Companion routes, or validating CycloneDX 1.5 SBOMs and chaos resilience gates.
 Version: 1.1.0
 Last updated: 2026-12-08
 
-Operate and verify the Phase 17 unified control-plane UI, 5th standalone SDK (`@agent-os/governance-bridge`) + zero-dependency Python 3.10+ thin client, policy-scoped `@agent-os/browser-tools` sandbox & `browser-assert` verifier, Concordium escrow contract parameter spec + Fizzl HTTP-200 `errorReason` hardening, CycloneDX 1.5 SBOM generation, and chaos fault-injection suite.
+Operate and verify the Phase 17 unified control-plane UI, 5th standalone SDK (`@agent-os-protocol/governance-bridge`) + zero-dependency Python 3.10+ thin client, policy-scoped `@agent-os/browser-tools` sandbox & `browser-assert` verifier, Concordium escrow contract parameter spec + Fizzl HTTP-200 `errorReason` hardening, CycloneDX 1.5 SBOM generation, and chaos fault-injection suite.
 
 ---
 
@@ -16,7 +16,7 @@ Operate and verify the Phase 17 unified control-plane UI, 5th standalone SDK (`@
    - Remote Lobby exposes `/api/v1/agent-lobby/:id/companion/{pair,claim,approvals,cosign}` with strict single-use QR tokens (`409` replay, `410` expiry), `VOICE_CANNOT_SIGN` (`403`), and `AGENT_OS_ALLOW_REMOTE_EXECUTION=0`.
 
 2. **Universal External Agent Governance Bridge — TS + Python (`packages/governance-bridge/`, `sdks/python/agent_os_bridge/`)**
-   - **5th public standalone npm SDK** (`@agent-os/governance-bridge`): `AgentOsGovernanceBridge` + `wrapGovernedTool()` add deterministic `DecisionReceipt` approval gates, spend-capped x402 authorization with `FacilitatorRegistry` routing, deliverable verification, and offline-verifiable `.agent-os-audit.json` + EU AI Act / ISO 27001 / SOC 2 Compliance Pack export to any external JS/TS agent framework.
+   - **5th public standalone npm SDK** (`@agent-os-protocol/governance-bridge`): `AgentOsGovernanceBridge` + `wrapGovernedTool()` add deterministic `DecisionReceipt` approval gates, spend-capped x402 authorization with `FacilitatorRegistry` routing, deliverable verification, and offline-verifiable `.agent-os-audit.json` + EU AI Act / ISO 27001 / SOC 2 Compliance Pack export to any external JS/TS agent framework.
    - **Zero-dependency Python 3.10+ client** (`dependencies = []`): `AgentOsGovernanceClient` talks over stdlib `urllib.request` + `canonical_json` to live Agent OS Lobby/Panel approval, payment, and compliance endpoints.
 
 3. **Policy-Scoped Agent Browser Sandbox & `browser-assert` Verifier (`packages/browser-tools/`)**
@@ -48,7 +48,7 @@ Operate and verify the Phase 17 unified control-plane UI, 5th standalone SDK (`@
 ## Input Schema
 
 ```yaml
-bridge_runtime: "typescript (@agent-os/governance-bridge) | python (agent_os_bridge)"
+bridge_runtime: "typescript (@agent-os-protocol/governance-bridge) | python (agent_os_bridge)"
 allowed_origins: ["https://staging.example.com"]
 escrow_asset_kind: "CCD | PLT | CIS2"
 facilitator_preset: "self-hosted | fizzl-mainnet-sponsored | fizzl-testnet-sponsored | https://..."

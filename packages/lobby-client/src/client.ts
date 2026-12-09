@@ -14,7 +14,7 @@ import type {
   LobbyToAgentMessage,
   LobbyDiscoverResponse,
   LobbyAgentStatus,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 const WS_PATH = '/api/v1/agent-lobby/ws/agent';
 

@@ -3,7 +3,7 @@
 
 /**
  * 1-Click Gasless Human -> Agent ID Minting & Scoped Delegation Mandates
- * (`@agent-os/local-wallet`, Sprint 12.3.0 / AO-12D).
+ * (`@agent-os-protocol/local-wallet`, Sprint 12.3.0 / AO-12D).
  */
 
 import { createHash, randomUUID } from 'node:crypto';

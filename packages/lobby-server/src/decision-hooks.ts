@@ -26,7 +26,7 @@ import {
   type DecisionReceipt,
   type DecisionReceiptPayload,
   type LobbyRequest,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 export interface RequestDecisionHookContext {
   lobby_id: string;

@@ -20,7 +20,7 @@ import {
   isValidConcordiumAddress,
   reconcileFacilitatorTransactions,
   type ConcordiumEscrowCommitmentInput,
-} from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/concordium-commerce';
 // @ts-expect-error ESM .mjs probe helper without ambient .d.ts
 import { PUBLIC_SERVICE_TARGETS, probePublicService } from '../../scripts/probe-public-services.mjs';
 

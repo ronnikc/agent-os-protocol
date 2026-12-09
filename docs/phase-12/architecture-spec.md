@@ -6,7 +6,7 @@
 
 Agent OS Protocol's core security invariant (`CLAUDE.md`, `docs/security.md`) **never changes**:
 - **Lobbies, websites, and cloud services NEVER receive, store, or log raw seed phrases, private keys, identity objects, or PII.**
-- All wallet cryptography executes strictly on the user's own local device inside `@agent-os/local-wallet` (and the Tauri v2 Rust OS Keychain boundary on Desktop).
+- All wallet cryptography executes strictly on the user's own local device inside `@agent-os-protocol/local-wallet` (and the Tauri v2 Rust OS Keychain boundary on Desktop).
 - WebView UI JavaScript (`agent-os-panel/`) NEVER holds the unlocked 24-word seed phrase in memory or `localStorage`. It communicates with local loopback wallet routes (`/api/wallet/*`) authenticated by a per-launch ephemeral IPC/session nonce and triggers an explicit human-readable **Signing Consent Modal** before any signature is produced.
 
 ### 1.1 Vault Encryption Envelope (`v1`)

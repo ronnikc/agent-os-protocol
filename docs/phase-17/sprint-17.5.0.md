@@ -9,7 +9,7 @@ Prove the complete Phase 17 stack end-to-end, add the 88th bundled v1.1.0 skill 
 ## Deliverables
 1. **Integrated Phase 17 E2E Gate (`agent-os/scripts/verify-phase17-e2e.ts`, wired into `verify-all` & `tsconfig.scripts.json`):**
    - Runs deterministically offline across Ubuntu & Windows:
-     - External agent using `@agent-os/governance-bridge` requests approval → live Lobby Mobile Companion QR pairing + remote `ES256` co-sign completes M-of-N approval → policy-scoped `@agent-os/browser-tools` session inspects an allowed origin (defanging prompt injection + redacting secrets), executes a receipt-gated form submit, and passes `browser-assert` verifier → encodes Concordium escrow commitment + reconciles Fizzl facilitator preset → exports Compliance Evidence Pack & CycloneDX SBOM offline.
+     - External agent using `@agent-os-protocol/governance-bridge` requests approval → live Lobby Mobile Companion QR pairing + remote `ES256` co-sign completes M-of-N approval → policy-scoped `@agent-os/browser-tools` session inspects an allowed origin (defanging prompt injection + redacting secrets), executes a receipt-gated form submit, and passes `browser-assert` verifier → encodes Concordium escrow commitment + reconciles Fizzl facilitator preset → exports Compliance Evidence Pack & CycloneDX SBOM offline.
 2. **88th Bundled Skill & Specialist Agent Upgrades:**
    - Add v1.1.0 skill `agent-os/sub-agents/skills/universal-governance-bridge-browser-sandbox-and-live-cockpit/SKILL.md` (**88 bundled skills** total), registered in `agent-os/sub-agents/skills/README.md` and `apps/website/index.html`.
    - Upgrade 7 specialist agents (`api.md`, `commerce-payments.md`, `frontend.md`, `security.md`, `infrastructure.md`, `test.md`, `boss-agent.md`).

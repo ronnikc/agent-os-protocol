@@ -8,7 +8,7 @@
  * its sprint in the Gantt, identical to one created in the Tasks tab or the Sprint planner.
  */
 
-import type { Task, Priority } from '@agent-os/protocol-core';
+import type { Task, Priority } from '@agent-os-protocol/protocol-core';
 
 export interface DraftTaskInput {
   id: string;

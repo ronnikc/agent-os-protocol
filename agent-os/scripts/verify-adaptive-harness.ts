@@ -23,7 +23,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { CompletionMessage } from '@agent-os/protocol-core';
+import type { CompletionMessage } from '@agent-os-protocol/protocol-core';
 import {
   LocalWorkspaceToolExecutor,
   ResourceMeter,

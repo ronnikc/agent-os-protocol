@@ -17,7 +17,7 @@
  * Node with a fake lobby — no LLM, agents, or network — exactly like the rest of the loop engine.
  */
 
-import type { ExitCriterion } from '@agent-os/protocol-core';
+import type { ExitCriterion } from '@agent-os-protocol/protocol-core';
 import type { LoopContext, LoopSeams, IterationWork, CriterionResult, CheckpointAction, ReflectInfo } from './orchestrator.js';
 import { createSelfLearningReflect } from './orchestrator.js';
 

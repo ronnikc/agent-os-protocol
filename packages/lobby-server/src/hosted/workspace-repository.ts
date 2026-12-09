@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 import { posix } from 'node:path';
-import type { WorkspaceFileTools } from '@agent-os/protocol-core';
+import type { WorkspaceFileTools } from '@agent-os-protocol/protocol-core';
 
 /** Restrict model-facing file operations to the staged source tree. */
 export function workspaceRelativePath(path: unknown, allowRoot = false): string {

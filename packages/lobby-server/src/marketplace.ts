@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 import { createHash, randomUUID } from 'node:crypto';
-import type { LobbyTask } from '@agent-os/protocol-core';
+import type { LobbyTask } from '@agent-os-protocol/protocol-core';
 import type { LobbyStore } from './store.js';
 import type { MarketplaceAgreement, MarketplaceBid, MarketplaceListing, MarketplaceState, SpecialistProfile } from './marketplace-state.js';
 

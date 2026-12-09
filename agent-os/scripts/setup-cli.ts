@@ -22,7 +22,7 @@ import {
   inspectMachinePrerequisites,
   probeRemoteLobbyBridge,
   testProviderConnection,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { probeOsSandboxCapabilities } from '@agent-os/adapters';
 import { discoverLocalModels } from '@agent-os/providers';
 

@@ -10,9 +10,9 @@
     ".": "./src/relay-server.ts"
   },
   "dependencies": {
-    "@agent-os/protocol-core": "*",
+    "@agent-os-protocol/protocol-core": "*",
     "@agent-os/adapters": "*",
-    "@agent-os/lobby-client": "*",
+    "@agent-os-protocol/lobby-client": "*",
     "@agent-os/providers": "*",
     "@agent-os/memory": "*",
     "@agent-os/ui-assist-core": "*",

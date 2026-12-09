@@ -17,7 +17,7 @@ import {
   type ComplianceFramework,
   type ComplianceEvidencePack,
   type DecisionReceipt,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   evaluateLocalPolicyRuleSet,
   type PolicyEvaluationInput,

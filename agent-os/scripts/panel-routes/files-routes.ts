@@ -11,7 +11,7 @@ import {
   isBlockedWorkspacePath,
   resolveWorkspaceSafePath,
   searchWorkspaceFiles,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import type { LobbyCoordinator } from '@agent-os/lobby-server';
 import type { PanelRouteContext } from './types.js';
 

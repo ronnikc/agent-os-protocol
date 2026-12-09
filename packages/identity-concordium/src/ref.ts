@@ -8,7 +8,7 @@
  * and never touches a key.
  */
 
-import type { ConcordiumAgentRef, ConcordiumNetwork } from '@agent-os/protocol-core';
+import type { ConcordiumAgentRef, ConcordiumNetwork } from '@agent-os-protocol/protocol-core';
 
 const NETWORKS: ConcordiumNetwork[] = ['mainnet', 'testnet', 'devnet'];
 

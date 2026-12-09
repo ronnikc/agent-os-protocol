@@ -7,7 +7,7 @@
  * failure never breaks the others.
  */
 
-import type { AgentRuntimeAdapter, RuntimeId, RuntimeDetectionResult } from '@agent-os/protocol-core';
+import type { AgentRuntimeAdapter, RuntimeId, RuntimeDetectionResult } from '@agent-os-protocol/protocol-core';
 import { claudeCliAdapter } from './claude-cli.js';
 import { codexCliAdapter } from './codex-cli.js';
 import { geminiCliAdapter } from './gemini-cli.js';

@@ -20,7 +20,7 @@ import type {
   ProviderValidationResult,
   ModelCapabilities,
   ToolCall,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { randomUUID } from 'node:crypto';
 import { resolveApiKey, hasApiKey } from './byok.js';
 import { readSseData } from './sse.js';

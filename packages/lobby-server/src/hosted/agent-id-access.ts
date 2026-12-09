@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createPrivateKey } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { accessAgentIdResource } from '@agent-os/concordium-commerce';
+import { accessAgentIdResource } from '@agent-os-protocol/concordium-commerce';
 
 interface HostedProofConfig {
   lobbyId: string;

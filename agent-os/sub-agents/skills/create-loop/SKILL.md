@@ -8,7 +8,7 @@ Owns the rules for attaching a **Loop Mode** spec to a work item (§12B). Pairs 
 `create-phase` / `create-sprint` / `create-task`: those define *what* the work is; this defines
 *how to iterate to done* — the machine-checkable conditions under which the Boss's control loop
 (`loop-orchestrator`, engine `@agent-os/loop`) is allowed to stop. The canonical type is
-`LoopSpec` in `@agent-os/protocol-core`; a loop attaches to a `Sprint` via `Sprint.loop`.
+`LoopSpec` in `@agent-os-protocol/protocol-core`; a loop attaches to a `Sprint` via `Sprint.loop`.
 
 > **"Until perfection" must be operationalized.** A loop with vague success ("make it perfect")
 > never converges and burns budget. This skill's central job is to force **measurable**

@@ -17,7 +17,7 @@ import {
   computeRequestTermsDigest,
   signDecisionReceiptEd25519,
   type TaskVerifierContract,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   applyEvidenceRoutingProposal,
   exportEvalReplayFixture,

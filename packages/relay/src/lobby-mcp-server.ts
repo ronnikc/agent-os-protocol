@@ -42,7 +42,7 @@ import {
   type LobbyTask,
   type LobbyTaskStatus,
   type SkillRecord,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { renderDiaryContext } from './spawn-prompt-context.js';
 import { localTrainingContext } from './local-training.js';
 

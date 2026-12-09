@@ -26,7 +26,7 @@
 
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { LoopSpec, ExitCriterion } from '@agent-os/protocol-core';
+import type { LoopSpec, ExitCriterion } from '@agent-os-protocol/protocol-core';
 import {
   LoopOrchestrator,
   CheckpointApprovals,

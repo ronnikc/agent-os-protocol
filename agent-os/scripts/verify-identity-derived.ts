@@ -34,7 +34,7 @@ import {
 } from '@agent-os/identity-derived';
 import { AccountAddress } from '@concordium/web-sdk';
 import { CONCORDIUM_TESTNET_CAIP2 } from '@x402/concordium';
-import { createCounterpartyPolicyHook, createSelfHostedFacilitator } from '@agent-os/concordium-commerce';
+import { createCounterpartyPolicyHook, createSelfHostedFacilitator } from '@agent-os-protocol/concordium-commerce';
 import { InMemoryLobbyStore, startLobbyServer } from '@agent-os/lobby-server';
 
 export async function verifyOriginWalletsAndEudi(

@@ -2,8 +2,8 @@
 // Copyright (c) 2026 R Digital
 
 import { AccountAddress } from '@concordium/web-sdk';
-import { SpendingLedger, readMainnetWalletBinding, spendingScope } from '@agent-os/concordium-commerce';
-import type { IdentityVerificationResult } from '@agent-os/protocol-core';
+import { SpendingLedger, readMainnetWalletBinding, spendingScope } from '@agent-os-protocol/concordium-commerce';
+import type { IdentityVerificationResult } from '@agent-os-protocol/protocol-core';
 import type { LobbyStore } from '../store.js';
 import { nodeEndpoint } from '../auth/concordium-verifier.js';
 import { HostedControlError } from './hosted-controls.js';

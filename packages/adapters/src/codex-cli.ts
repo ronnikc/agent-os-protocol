@@ -4,7 +4,7 @@
 /**
  * Codex CLI runtime adapter — the second first-class adapter, driving OpenAI's Codex CLI
  * (`@openai/codex`) in non-interactive ("exec") mode. Implements the AgentRuntimeAdapter
- * contract from @agent-os/protocol-core, so the relay/lobby/panel drive it through the same
+ * contract from @agent-os-protocol/protocol-core, so the relay/lobby/panel drive it through the same
  * stable interface as Claude CLI.
  *
  * Unlike the Claude adapter (which embeds the Claude Agent SDK in-process), Codex ships no
@@ -27,7 +27,7 @@ import type {
   RuntimeMessage,
   RuntimeEvent,
   McpServerConfig,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 /** Resolve the `codex` executable (or fall back to the bare command on PATH). */
 export function resolveCodexPath(): string {
