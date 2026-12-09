@@ -4,8 +4,14 @@
 import express, { type Request, type Response } from 'express';
 import { verifySlackSignature } from './verifier.js';
 import { handleSlackCommand, type SlackCommandPayload } from './commands.js';
+import { handleInteractiveApprovalCallback } from './approval-cards.js';
 import type { LobbyStore } from '../../lobby-server/src/store.js';
-import type { LobbyMessage } from '@agent-os-protocol/protocol-core';
+import type { DecisionReceipt, LobbyMessage } from '@agent-os-protocol/protocol-core';
+
+export * from './blocks.js';
+export * from './approval-cards.js';
+export * from './commands.js';
+export * from './verifier.js';
 
 export interface SlackRelayOptions {
   port: number;
@@ -22,6 +28,13 @@ export function startSlackRelayServer(options: SlackRelayOptions) {
   app.use(
     express.urlencoded({
       extended: true,
+      verify: (req: any, _res: any, buf: Buffer) => {
+        req.rawBody = buf.toString('utf8');
+      }
+    })
+  );
+  app.use(
+    express.json({
       verify: (req: any, _res: any, buf: Buffer) => {
         req.rawBody = buf.toString('utf8');
       }
@@ -88,6 +101,58 @@ export function startSlackRelayServer(options: SlackRelayOptions) {
         text: `Internal processing error: ${(err as Error).message}`
       });
     }
+  });
+
+  app.post('/api/v1/slack/interactions', (req: Request, res: Response) => {
+    const rawBody = (req as any).rawBody || '';
+    const timestamp = req.headers['x-slack-request-timestamp'] as string;
+    const signature = req.headers['x-slack-signature'] as string;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const requestSec = parseInt(timestamp, 10);
+    if (isNaN(requestSec) || Math.abs(nowSec - requestSec) > 300) {
+      return res.status(401).json({ error: 'Slack request timestamp outside of tolerable window' });
+    }
+    if (!verifySlackSignature(options.signingSecret, rawBody, timestamp, signature)) {
+      return res.status(401).json({ error: 'Invalid Slack request signature verification' });
+    }
+
+    let interactivePayload: Record<string, any> = {};
+    try {
+      interactivePayload =
+        typeof req.body?.payload === 'string'
+          ? JSON.parse(req.body.payload)
+          : (req.body as Record<string, any>) || {};
+    } catch {
+      return res.status(400).json({ ok: false, error: 'Malformed Slack interactive payload.' });
+    }
+
+    const firstAction = Array.isArray(interactivePayload.actions) ? interactivePayload.actions[0] : undefined;
+    const result = handleInteractiveApprovalCallback({
+      platform: 'slack',
+      actionId: String(firstAction?.action_id || interactivePayload.action_id || 'approve'),
+      requestId: String(firstAction?.value || interactivePayload.request_id || 'unknown-request'),
+      expectedTermsDigest: String(interactivePayload.terms_digest || ''),
+      actorId: String(interactivePayload.user?.id || 'unknown'),
+      decisionReceipt: (interactivePayload.decision_receipt as DecisionReceipt | undefined) ?? null,
+    });
+    return res.status(result.status).json(result);
+  });
+
+  app.post('/api/v1/discord/interactions', (req: Request, res: Response) => {
+    const body = (req.body as Record<string, any>) || {};
+    if (body.type === 1) {
+      return res.status(200).json({ type: 1 });
+    }
+    const result = handleInteractiveApprovalCallback({
+      platform: 'discord',
+      actionId: String(body.data?.custom_id || body.action_id || 'approve'),
+      requestId: String(body.request_id || body.data?.request_id || 'unknown-request'),
+      expectedTermsDigest: String(body.terms_digest || body.data?.terms_digest || ''),
+      actorId: String(body.member?.user?.id || body.user?.id || 'unknown'),
+      decisionReceipt: (body.decision_receipt as DecisionReceipt | undefined) ?? null,
+    });
+    return res.status(result.status).json(result);
   });
 
   const server = app.listen(options.port);

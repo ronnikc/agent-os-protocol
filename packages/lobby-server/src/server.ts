@@ -133,6 +133,8 @@ import { CompanionPairingManager } from './companion-pairing.js';
 import { handleCompanionRoutes } from './routes/companion-routes.js';
 import { handleAgentDelegationRoutes } from './routes/agent-delegation-routes.js';
 import { handleRegistryOpsRoutes } from './routes/registry-ops-routes.js';
+import { AgentOsMetricsRegistry, PROMETHEUS_CONTENT_TYPE } from './metrics-exporter.js';
+import { GitHubGovernanceConnector } from './connectors/github-connector.js';
 import {
   AgentDelegationManager,
   DerivedPasskeyRegistry,
@@ -510,6 +512,12 @@ export interface LobbyServerOptions {
   /** Optional Federated Cross-Org A2A registry & handoff handler (Phase 15). */
   federationRegistry?: FederationRegistry;
   companionPairingManager?: CompanionPairingManager;
+  /** Optional OpenMetrics / Prometheus registry exposed on `GET /metrics` (Phase 19 / AO-19B). */
+  metricsRegistry?: AgentOsMetricsRegistry;
+  /** Optional GitHub PR & Issue governance connector exposed on `POST /api/v1/connectors/github/webhook`. */
+  githubConnector?: GitHubGovernanceConnector;
+  /** Optional GitHub webhook secret used when `githubConnector` is not explicitly injected. */
+  githubWebhookSecret?: string;
   /** Optional refusal/verdict provider for org-wide governance audit exports. */
   orgAuditEvidenceProvider?: (lobbyId: string) => {
     verificationVerdicts?: VerificationVerdict[];
@@ -536,6 +544,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
     : resolveHostedLobbyStore();
   const store = resolvedStore.store;
+  const metricsRegistry = options.metricsRegistry ?? new AgentOsMetricsRegistry();
+  const resolvedGithubSecret = options.githubWebhookSecret ?? process.env.AGENT_OS_GITHUB_WEBHOOK_SECRET ?? '';
+  const githubConnector =
+    options.githubConnector ??
+    (resolvedGithubSecret
+      ? new GitHubGovernanceConnector({
+          webhookSecret: resolvedGithubSecret,
+          metrics: metricsRegistry,
+        })
+      : undefined);
   const storeTelemetry: HostedLobbyStoreTelemetry = {
     storeBackend: resolvedStore.storeBackend,
     storeSchemaVersion: resolvedStore.storeSchemaVersion,
@@ -2107,6 +2125,35 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       ...(storeTelemetry.journalMode ? { journalMode: storeTelemetry.journalMode } : {}),
       ...(storeTelemetry.fallbackReason ? { fallbackReason: storeTelemetry.fallbackReason } : {}),
     });
+
+    if (path === '/metrics' && req.method === 'GET') {
+      res.writeHead(200, {
+        'Content-Type': PROMETHEUS_CONTENT_TYPE,
+        'Cache-Control': 'no-store',
+      });
+      res.end(metricsRegistry.renderPrometheusMetrics());
+      return;
+    }
+
+    if (path === '/api/v1/connectors/github/webhook' && req.method === 'POST') {
+      if (!githubConnector) {
+        return json({ ok: false, error: 'GitHub governance connector is not configured.' }, 404);
+      }
+      const rawBody = await readRawBody(req);
+      if (rawBody === null) {
+        return json({ ok: false, error: 'Webhook body exceeds size limit.' }, 413);
+      }
+      const result = await githubConnector.handleWebhook({
+        event: String(req.headers['x-github-event'] ?? ''),
+        deliveryId: typeof req.headers['x-github-delivery'] === 'string' ? req.headers['x-github-delivery'] : undefined,
+        signature256:
+          typeof req.headers['x-hub-signature-256'] === 'string'
+            ? req.headers['x-hub-signature-256']
+            : undefined,
+        rawBody,
+      });
+      return json(result, result.status);
+    }
 
     if (path === '/api/v1/agent-lobby/auth/test-admin' && (req.method === 'GET' || req.method === 'POST')) {
       res.setHeader('Cache-Control', 'no-store');
