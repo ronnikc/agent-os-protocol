@@ -67,7 +67,11 @@ export type CapabilityRefusalReasonCode =
   | 'BROWSER_ORIGIN_DENIED'
   | 'BROWSER_SSRF_BLOCKED'
   | 'BROWSER_ACTION_BUDGET_EXCEEDED'
-  | 'BROWSER_MUTATION_RECEIPT_REQUIRED';
+  | 'BROWSER_MUTATION_RECEIPT_REQUIRED'
+  | 'DELEGATION_CHAIN_REVOKED'
+  | 'DELEGATION_ATTENUATION_VIOLATION'
+  | 'DELEGATION_DEPTH_EXCEEDED'
+  | 'INVALID_DELEGATION_CHAIN';
 
 export interface CapabilityRefusalRecord {
   refusalId: string;
@@ -77,6 +81,8 @@ export interface CapabilityRefusalRecord {
   reasonCode: CapabilityRefusalReasonCode;
   reason: string;
   mandateGrantId?: string;
+  rootHumanDid?: string;
+  delegationChainDigest?: string;
   recordedAt: string;
 }
 
