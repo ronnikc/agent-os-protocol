@@ -39,3 +39,4 @@ export * from './execution-pipeline.js';
 export * from './trace-debugger.js';
 export * from './cost-ledger.js';
 export * from './e2ee-sync.js';
+export * from './delegation-chains.js';

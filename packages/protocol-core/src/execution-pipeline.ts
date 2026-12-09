@@ -33,6 +33,11 @@ import {
   verifyDecisionReceipt,
   type DecisionReceipt,
 } from './decision-receipts.js';
+import {
+  verifyDelegationChain,
+  type DelegationChain,
+  type DelegationRevocationRegistry,
+} from './delegation-chains.js';
 import { redactSensitiveText } from './guardrails.js';
 import {
   scanAndSanitizeUntrustedInput,
@@ -136,6 +141,8 @@ export interface ExecutionTraceRecord {
   firewallFindings: number;
   receiptDigest?: string;
   verdictPassed?: boolean;
+  rootHumanDid?: string;
+  delegationChainDigest?: string;
   recordedAt: string;
 }
 
@@ -153,6 +160,8 @@ export interface ExecutionPipelineConfig {
   agentId: string;
   workspaceName?: string;
   mandate?: ExecutionMandatePolicy;
+  delegationChain?: DelegationChain;
+  delegationRevocations?: DelegationRevocationRegistry;
   policyRuleSet?: PipelinePolicyRuleSet;
   opaEvaluator?: PipelineOpaEvaluator;
   quorumPolicy?: QuorumApprovalPolicy;
@@ -176,6 +185,8 @@ export interface ExecutionInvocation<TResult> {
   /** When true (or when quorumPolicy matches), requires verified cryptographic DecisionReceipt(s). */
   requireApproval?: boolean;
   decisionReceipt?: DecisionReceipt;
+  delegationChain?: DelegationChain;
+  delegationRevocations?: DelegationRevocationRegistry;
   quorumReceipts?: Array<{ receipt: DecisionReceipt; signerRole: OrgMemberRole }>;
   verifierContract?: TaskVerifierContract;
   workspaceDir?: string;
@@ -191,6 +202,10 @@ export interface ExecutionInvocation<TResult> {
 export type ExecutionFailureCode =
   | 'MANDATE_REVOKED'
   | 'MANDATE_EXPIRED'
+  | 'DELEGATION_CHAIN_REVOKED'
+  | 'DELEGATION_ATTENUATION_VIOLATION'
+  | 'DELEGATION_DEPTH_EXCEEDED'
+  | 'INVALID_DELEGATION_CHAIN'
   | 'ACTION_NOT_ALLOWED'
   | 'SPEND_CAP_EXCEEDED'
   | 'POLICY_DENIED'
@@ -318,6 +333,8 @@ export class ExecutionGovernancePipeline {
   readonly workspaceName: string;
 
   private mandate?: ExecutionMandatePolicy;
+  private delegationChain?: DelegationChain;
+  private delegationRevocations?: DelegationRevocationRegistry;
   private policyRuleSet?: PipelinePolicyRuleSet;
   private opaEvaluator?: PipelineOpaEvaluator;
   private quorumPolicy?: QuorumApprovalPolicy;
@@ -337,6 +354,8 @@ export class ExecutionGovernancePipeline {
     this.agentId = config.agentId.trim();
     this.workspaceName = config.workspaceName?.trim() || `${this.organizationId}-workspace`;
     this.mandate = config.mandate;
+    this.delegationChain = config.delegationChain;
+    this.delegationRevocations = config.delegationRevocations;
     this.policyRuleSet = config.policyRuleSet;
     this.opaEvaluator = config.opaEvaluator;
     this.quorumPolicy = config.quorumPolicy;
@@ -347,6 +366,14 @@ export class ExecutionGovernancePipeline {
 
   setMandate(mandate: ExecutionMandatePolicy | undefined): void {
     this.mandate = mandate;
+  }
+
+  setDelegationChain(
+    chain: DelegationChain | undefined,
+    revocations?: DelegationRevocationRegistry,
+  ): void {
+    this.delegationChain = chain;
+    if (revocations) this.delegationRevocations = revocations;
   }
 
   setPolicyRuleSet(ruleSet: PipelinePolicyRuleSet | undefined): void {
@@ -372,6 +399,8 @@ export class ExecutionGovernancePipeline {
     resource: string;
     reasonCode: CapabilityRefusalRecord['reasonCode'];
     reason: string;
+    rootHumanDid?: string;
+    delegationChainDigest?: string;
   }): CapabilityRefusalRecord {
     const rec: CapabilityRefusalRecord = {
       refusalId: `ref_pipe_${randomUUID().slice(0, 8)}`,
@@ -380,6 +409,8 @@ export class ExecutionGovernancePipeline {
       resource: params.resource,
       reasonCode: params.reasonCode,
       reason: redactSensitiveText(params.reason).text,
+      ...(params.rootHumanDid ? { rootHumanDid: params.rootHumanDid } : {}),
+      ...(params.delegationChainDigest ? { delegationChainDigest: params.delegationChainDigest } : {}),
       recordedAt: new Date().toISOString(),
     };
     this.refusals.push(rec);
@@ -415,6 +446,12 @@ export class ExecutionGovernancePipeline {
       terms: invocation.terms,
     });
 
+    const activeChain = invocation.delegationChain ?? this.delegationChain;
+    const activeRevocations = invocation.delegationRevocations ?? this.delegationRevocations;
+    const chainAttribution = activeChain
+      ? { rootHumanDid: activeChain.rootHumanDid, delegationChainDigest: activeChain.chainDigest }
+      : {};
+
     const fail = (params: {
       stage: ExecutionStageName;
       code: ExecutionFailureCode;
@@ -432,6 +469,7 @@ export class ExecutionGovernancePipeline {
             resource: invocation.resource,
             reasonCode: params.refusalReasonCode,
             reason: params.error,
+            ...chainAttribution,
           })
         : undefined;
       this.emitSiem({
@@ -463,6 +501,7 @@ export class ExecutionGovernancePipeline {
         firewallRisk: params.firewallRisk ?? 'none',
         firewallFindings: params.firewallFindings ?? 0,
         verdictPassed: params.verdict?.passed,
+        ...chainAttribution,
         recordedAt: new Date().toISOString(),
       });
       return {
@@ -480,7 +519,49 @@ export class ExecutionGovernancePipeline {
       };
     };
 
-    // ── Stage 1: Mandate + PolicyRuleSet + optional OPA preflight ──
+    // ── Stage 1: DelegationChain + Mandate + PolicyRuleSet + optional OPA preflight ──
+    if (activeChain) {
+      let resourceOrigin: string | undefined;
+      if (/^https?:\/\//i.test(invocation.resource)) {
+        try {
+          resourceOrigin = new URL(invocation.resource).origin;
+        } catch {
+          resourceOrigin = undefined;
+        }
+      }
+      const chainRes = verifyDelegationChain(activeChain, {
+        revocations: activeRevocations,
+        action: invocation.action,
+        origin: resourceOrigin,
+        amountUsd: invocation.amountUsd,
+      });
+      if (!chainRes.valid) {
+        const mappedCode: ExecutionFailureCode =
+          chainRes.code === 'DELEGATION_CHAIN_REVOKED'
+            ? 'DELEGATION_CHAIN_REVOKED'
+            : chainRes.code === 'DELEGATION_ATTENUATION_VIOLATION'
+              ? 'DELEGATION_ATTENUATION_VIOLATION'
+              : chainRes.code === 'DELEGATION_DEPTH_EXCEEDED'
+                ? 'DELEGATION_DEPTH_EXCEEDED'
+                : chainRes.code === 'ACTION_NOT_ALLOWED'
+                  ? 'ACTION_NOT_ALLOWED'
+                  : chainRes.code === 'SPEND_CAP_EXCEEDED'
+                    ? 'SPEND_CAP_EXCEEDED'
+                    : chainRes.code === 'DELEGATION_EXPIRED'
+                      ? 'MANDATE_EXPIRED'
+                      : 'INVALID_DELEGATION_CHAIN';
+        const mappedRefusal: CapabilityRefusalRecord['reasonCode'] =
+          chainRes.code === 'ORIGIN_NOT_ALLOWED' ? 'BROWSER_ORIGIN_DENIED' : mappedCode;
+        return fail({
+          stage: 'preflight_mandate_policy',
+          code: mappedCode,
+          refusalReasonCode: mappedRefusal,
+          severity: chainRes.code === 'DELEGATION_CHAIN_REVOKED' ? 'critical' : 'warning',
+          error: chainRes.reason,
+        });
+      }
+    }
+
     const m = this.mandate;
     if (m) {
       if (m.revoked) {
@@ -816,6 +897,7 @@ export class ExecutionGovernancePipeline {
       firewallFindings: firewallFindings.length,
       receiptDigest: verifiedReceipt?.payload_digest,
       verdictPassed: verdict?.passed,
+      ...chainAttribution,
       recordedAt: new Date().toISOString(),
     });
 
