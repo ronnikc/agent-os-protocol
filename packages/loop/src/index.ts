@@ -9,3 +9,4 @@ export * from './lobby-driver.js';
 export * from './checkpoint-approvals.js';
 export * from './loop-store.js';
 export * from './live-sandbox-driver.js';
+export * from './self-improve-eval.js';

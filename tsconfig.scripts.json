@@ -79,6 +79,7 @@
     "agent-os/scripts/verify-polyglot-conformance.ts",
     "agent-os/scripts/verify-phase20-e2e.ts",
     "agent-os/scripts/verify-reactive-engine.ts",
+    "agent-os/scripts/verify-skill-compiler.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",
