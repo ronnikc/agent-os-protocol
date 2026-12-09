@@ -8,6 +8,19 @@
     <language>en-us</language>
     <lastBuildDate>Wed, 09 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v3.1.0: Zero-Token Reactive Behavior Trees, Fixture-Tested Skill Compilation, Native ACP, Cooperative Yield &amp; 4-Language Offline Ed25519 Verification</title>
+      <link>https://agent-os-protocol.com/news/v3.1.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.1.0.html</guid>
+      <pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v3.1.0 introduces a four-tier automatic-control runtime cutting recurring LLM calls by 85% at sub-millisecond latency, fixture-tested Skill Compilation with Test-Before-Admit, native ACP editor &amp; headless CLI/RPC integration, &lt;100 ms cooperative human yield &amp; live mid-turn steering, signed on-demand capability packs, a loopback Local Model Service Manager, and real offline RFC 8032 Ed25519 verification across Python and Rust. Most agentic workflows burn frontier tokens on routine, deterministic events while struggling to coexist smoothly with humans sharing the same workspace or browser. v3.1.0 keeps every recurring reflex inside the cryptographic governance spine at 0 LLM tokens, prevents unsafe skill drift via mandatory fixture replay and signed human promotion, brings Agent OS directly into ACP-compatible editors, and delivers full four-language offline Ed25519 signature verification across TypeScript, Python, Go, and Rust.</description>
+      <category>v3.1.0</category>
+      <category>Zero-Token Reactive</category>
+      <category>Skill Compiler</category>
+      <category>Native ACP</category>
+      <category>Human Yield</category>
+      <category>Ed25519 Python/Rust</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v3.0.0: Open Protocol v1.0 Conformance, Delegation Chains, Enterprise Fleet Kit &amp; Polyglot Go/Rust Bridges</title>
       <link>https://agent-os-protocol.com/news/v3.0.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.0.0.html</guid>
