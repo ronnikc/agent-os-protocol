@@ -312,6 +312,20 @@ async function main(): Promise<void> {
       assert.equal(report.fullStack.sbom.generatorReady, true);
       assert.equal(report.fullStack.networkProbes.skipped, true);
     });
+
+    await test('5. Graceful Node 20 fallback keeps hosted Lobby online in JSON mode when node:sqlite is unavailable', async () => {
+      const degraded = resolveHostedLobbyStore({
+        backend: 'sqlite',
+        storeFile: legacyJsonPath,
+        sqlitePath: join(tmpDir, 'never-created.sqlite'),
+        legacyJsonPath,
+        sqliteAvailableOverride: false,
+      });
+      assert.equal(degraded.storeBackend, 'json');
+      assert.equal(degraded.migratedFromJson, false);
+      assert.equal(degraded.fallbackReason, 'node_sqlite_unavailable');
+      assert.equal((await degraded.store.listLobbies()).length, 1);
+    });
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

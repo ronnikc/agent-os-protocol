@@ -15,8 +15,20 @@
  */
 
 import { copyFileSync, existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { InMemoryLobbyStore, type LobbyStore } from './store.js';
 import { SqliteLobbyStore } from './sqlite-store.js';
+
+const require = createRequire(import.meta.url);
+
+export function isNodeSqliteAvailable(): boolean {
+  try {
+    const mod = require('node:sqlite') as { DatabaseSync?: unknown } | undefined;
+    return typeof mod?.DatabaseSync === 'function';
+  } catch {
+    return false;
+  }
+}
 
 export const LOBBY_STORE_SCHEMA_VERSION = 2 as const;
 
@@ -38,6 +50,7 @@ export interface HostedLobbyStoreTelemetry {
   storeSchemaVersion: number;
   migratedFromJson: boolean;
   journalMode?: string;
+  fallbackReason?: string;
 }
 
 export interface HostedLobbyStoreResolution extends HostedLobbyStoreTelemetry {
@@ -167,6 +180,8 @@ export function resolveHostedLobbyStore(options?: {
   sqlitePath?: string;
   legacyJsonPath?: string;
   env?: NodeJS.ProcessEnv;
+  /** Test hook to simulate hosts without built-in `node:sqlite` (e.g. Node 20.x). */
+  sqliteAvailableOverride?: boolean;
 }): HostedLobbyStoreResolution {
   const env = options?.env ?? process.env;
   const rawBackend = (
@@ -201,28 +216,61 @@ export function resolveHostedLobbyStore(options?: {
       options?.legacyJsonPath?.trim() ||
       (storeFile && /\.json$/i.test(storeFile) ? storeFile : undefined);
 
-    let migratedFromJson = false;
-    let backupJsonPath: string | undefined;
-    let migrationCounts: LobbyMigrationCounts | undefined;
+    const sqliteSupported =
+      typeof options?.sqliteAvailableOverride === 'boolean'
+        ? options.sqliteAvailableOverride
+        : isNodeSqliteAvailable();
 
-    if (legacyJsonPath && existsSync(legacyJsonPath)) {
-      const mig = migrateHostedJsonLobbyToSqlite(legacyJsonPath, sqlitePath);
-      migratedFromJson = mig.migrated;
-      backupJsonPath = mig.backupJsonPath;
-      migrationCounts = mig.counts;
+    if (!sqliteSupported) {
+      const fallbackPath = legacyJsonPath || storeFile;
+      console.warn(
+        `[Lobby Store] Built-in node:sqlite is unavailable on Node ${process.version}; falling back cleanly to JSON store (${fallbackPath || 'default'}). Upgrade host to Node >=22.19.0 to activate automatic SQLite WAL migration.`,
+      );
+      return {
+        store: new InMemoryLobbyStore(fallbackPath),
+        storeBackend: 'json',
+        storeSchemaVersion: LOBBY_STORE_SCHEMA_VERSION,
+        migratedFromJson: false,
+        fallbackReason: 'node_sqlite_unavailable',
+      };
     }
 
-    const sqliteStore = new SqliteLobbyStore(sqlitePath);
-    return {
-      store: sqliteStore,
-      storeBackend: 'sqlite',
-      storeSchemaVersion: LOBBY_STORE_SCHEMA_VERSION,
-      migratedFromJson,
-      journalMode: sqliteStore.journalMode(),
-      sqlitePath,
-      backupJsonPath,
-      migrationCounts,
-    };
+    try {
+      let migratedFromJson = false;
+      let backupJsonPath: string | undefined;
+      let migrationCounts: LobbyMigrationCounts | undefined;
+
+      if (legacyJsonPath && existsSync(legacyJsonPath)) {
+        const mig = migrateHostedJsonLobbyToSqlite(legacyJsonPath, sqlitePath);
+        migratedFromJson = mig.migrated;
+        backupJsonPath = mig.backupJsonPath;
+        migrationCounts = mig.counts;
+      }
+
+      const sqliteStore = new SqliteLobbyStore(sqlitePath);
+      return {
+        store: sqliteStore,
+        storeBackend: 'sqlite',
+        storeSchemaVersion: LOBBY_STORE_SCHEMA_VERSION,
+        migratedFromJson,
+        journalMode: sqliteStore.journalMode(),
+        sqlitePath,
+        backupJsonPath,
+        migrationCounts,
+      };
+    } catch (err) {
+      const fallbackPath = legacyJsonPath || storeFile;
+      console.warn(
+        `[Lobby Store] SQLite WAL initialization failed (${err instanceof Error ? err.message : String(err)}); falling back cleanly to JSON store (${fallbackPath || 'default'}).`,
+      );
+      return {
+        store: new InMemoryLobbyStore(fallbackPath),
+        storeBackend: 'json',
+        storeSchemaVersion: LOBBY_STORE_SCHEMA_VERSION,
+        migratedFromJson: false,
+        fallbackReason: 'sqlite_init_error',
+      };
+    }
   }
 
   if (backend === 'postgres') {
