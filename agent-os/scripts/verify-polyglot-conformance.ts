@@ -64,12 +64,13 @@ async function main(): Promise<void> {
     const pyScript = `
 import json, sys
 sys.path.insert(0, ${JSON.stringify(join(root, 'sdks', 'python', 'agent_os_bridge'))})
-from agent_os_bridge.client import canonical_json, AgentOsGovernanceClient
+from agent_os_bridge.client import canonical_json, AgentOsGovernanceClient, verify_decision_receipt
 
 with open(${JSON.stringify(vectorsPath)}, "r", encoding="utf-8") as f:
     doc = json.load(f)
 
 out = {}
+ed25519_checks = {}
 for v in doc["vectors"]:
     vid = v["id"]
     kind = v["kind"]
@@ -78,14 +79,21 @@ for v in doc["vectors"]:
         out[vid] = canonical_json(inp["value"])
     elif kind == "terms-digest":
         out[vid] = AgentOsGovernanceClient.compute_protocol_terms_digest(inp["request"])
-    elif kind == "decision-receipt" and v["expectValid"]:
-        out[vid] = AgentOsGovernanceClient.compute_receipt_payload_digest(inp["receipt"]["payload"])
-print(json.dumps(out))
+    elif kind == "decision-receipt":
+        rec = inp["receipt"]
+        if v["expectValid"]:
+            out[vid] = AgentOsGovernanceClient.compute_receipt_payload_digest(rec["payload"])
+        if rec.get("signer", {}).get("scheme") == "ed25519":
+            res = verify_decision_receipt(rec, expected_terms_digest=inp.get("expectedTermsDigest"))
+            ed25519_checks[vid] = bool(res.get("valid"))
+print(json.dumps({"digests": out, "ed25519": ed25519_checks}))
 `;
     const pyOut = execFileSync(pyBin, ['-c', pyScript], { encoding: 'utf8' });
-    const pyResults = JSON.parse(pyOut) as Record<string, string>;
+    const pyParsed = JSON.parse(pyOut) as { digests: Record<string, string>; ed25519: Record<string, boolean> };
+    const pyResults = pyParsed.digests;
 
     let compared = 0;
+    let ed25519Verified = 0;
     for (const v of vectorsDoc.vectors) {
       if (v.kind === 'canonical-json') {
         const tsVal = canonicalDecisionJson(v.input.value);
@@ -97,14 +105,25 @@ print(json.dumps(out))
         assert.equal(pyResults[v.id], tsVal, `Python vs TS terms_digest mismatch on ${v.id}`);
         assert.equal(tsVal === v.input.expectedTermsDigest, v.expectValid);
         compared += 1;
-      } else if (v.kind === 'decision-receipt' && v.expectValid) {
-        const tsVal = computeDecisionReceiptPayloadDigest(v.input.receipt.payload as DecisionReceiptPayload);
-        assert.equal(pyResults[v.id], tsVal, `Python vs TS payload_digest mismatch on ${v.id}`);
-        assert.equal(tsVal, v.input.receipt.payload_digest);
-        compared += 1;
+      } else if (v.kind === 'decision-receipt') {
+        if (v.expectValid) {
+          const tsVal = computeDecisionReceiptPayloadDigest(v.input.receipt.payload as DecisionReceiptPayload);
+          assert.equal(pyResults[v.id], tsVal, `Python vs TS payload_digest mismatch on ${v.id}`);
+          assert.equal(tsVal, v.input.receipt.payload_digest);
+          compared += 1;
+        }
+        if (v.input.receipt?.signer?.scheme === 'ed25519') {
+          assert.equal(
+            pyParsed.ed25519[v.id],
+            v.expectValid,
+            `Python offline Ed25519 verification mismatch on ${v.id}: got=${pyParsed.ed25519[v.id]} expected=${v.expectValid}`,
+          );
+          ed25519Verified += 1;
+        }
       }
     }
     assert.ok(compared >= 6, `Expected >= 6 TS <-> Python vectors compared, got ${compared}`);
+    assert.ok(ed25519Verified >= 2, `Expected >= 2 positive/negative Python Ed25519 receipt checks, got ${ed25519Verified}`);
   });
 
   // 2. Static validation of Go & Rust SDKs + CI workflow integration

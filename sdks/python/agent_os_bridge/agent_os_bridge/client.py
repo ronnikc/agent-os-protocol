@@ -1,19 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 R Digital
-"""Zero-dependency Python 3.10+ Governance Bridge client for Agent OS Protocol.
 
-Supports two operating modes with zero third-party pip dependencies:
-1. **Zero-server in-process mode** (`LocalGovernanceBridge` or `AgentOsGovernanceClient()`
-   with `base_url=None`): local canonical `terms_digest` hashing, fail-closed tool gating on
-   `DecisionReceipt`s, local spend-cap enforcement, and tamper-evident offline audit bundles
-   with no Agent OS server running.
-2. **Remote / Hosted Lobby mode** (`AgentOsGovernanceClient(base_url="https://lobby.agent-os-protocol.com")`
-   or local Panel `http://127.0.0.1:4720`): adds remote policy evaluation, facilitator discovery,
-   and EU AI Act / ISO 27001 / SOC 2 Compliance Evidence Pack export.
+"""
+Zero-dependency Python 3.10+ Governance Bridge client for Agent OS Protocol.
+
+Supports two modes:
+  1. Zero-server in-process mode (`LocalGovernanceBridge` / `AgentOsGovernanceClient(base_url=None)`):
+     - Computes Open Protocol v1.0 canonical `terms_digest` & `payload_digest`
+     - Cryptographically verifies Ed25519 `DecisionReceipt` v1 signatures offline using
+       pure Python stdlib RFC 8032 verification (zero third-party pip dependencies!)
+     - Optional `trusted_public_keys` pinning & optional `cryptography` support for ES256 receipts
+     - Enforces in-process `max_spend_usd` caps and records typed refusal ledgers
+     - Exports tamper-evident offline JSON audit bundles with SHA-256 verification
+  2. Remote / Hosted Lobby mode (`AgentOsGovernanceClient(base_url="https://lobby.agent-os-protocol.com")`):
+     - Calls Agent OS Panel / Lobby HTTP routes using Python stdlib `urllib.request`
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import urllib.error
@@ -21,16 +26,67 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
-
-def canonical_json(value: Any) -> str:
-    """Deterministic UTF-8 JSON serialization matching Agent OS Protocol digests."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+from .ed25519 import (
+    decode_ed25519_public_key,
+    decode_ed25519_signature,
+    verify_ed25519_signature,
+)
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def canonical_json(value: Any) -> str:
+    """Deterministic JSON serialization matching Open Protocol v1.0 canonical JSON."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _decode_es256_signature_bytes(sig: str) -> bytes:
+    text = (sig or "").strip()
+    if not text:
+        raise ValueError("MISSING_SIGNATURE")
+    padded = text + ("=" * ((4 - len(text) % 4) % 4))
+    for decoder in (base64.urlsafe_b64decode, base64.b64decode):
+        try:
+            raw = decoder(padded)
+            if raw:
+                return raw
+        except Exception:
+            continue
+    raise ValueError("INVALID_ES256_SIGNATURE_FORMAT")
+
+
+def _verify_es256_optional(public_key_pem: str, message: bytes, signature_str: str) -> Tuple_Bool_Str:
+    """Verify an ES256 (ECDSA P-256 + SHA-256) receipt when optional `cryptography` is installed."""
+    try:
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+    except ImportError:
+        return (False, "ES256_VERIFIER_UNAVAILABLE")
+
+    try:
+        pub = serialization.load_pem_public_key(public_key_pem.encode("utf-8"))
+        if not isinstance(pub, ec.EllipticCurvePublicKey):
+            return (False, "INVALID_ES256_PUBLIC_KEY")
+        raw_sig = _decode_es256_signature_bytes(signature_str)
+        # Accept either IEEE P1363 raw 64-byte (r||s) or ASN.1 DER signatures
+        if len(raw_sig) == 64:
+            r = int.from_bytes(raw_sig[:32], "big")
+            s = int.from_bytes(raw_sig[32:], "big")
+            der_sig = encode_dss_signature(r, s)
+        else:
+            der_sig = raw_sig
+        pub.verify(der_sig, message, ec.ECDSA(hashes.SHA256()))
+        return (True, "")
+    except Exception:
+        return (False, "INVALID_RECEIPT_SIGNATURE")
+
+
+Tuple_Bool_Str = tuple[bool, str]
 
 
 @dataclass(frozen=True)
@@ -41,12 +97,150 @@ class BridgeResponse:
     error: Optional[str] = None
 
 
+def verify_decision_receipt(
+    receipt: Any,
+    expected_terms_digest: Optional[str] = None,
+    trusted_public_keys: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Cryptographically verify an Open Protocol v1.0 DecisionReceipt offline.
+
+    - Enforces `payload.version == 1`, `payload.terms_digest`, and canonical `payload_digest`.
+    - Verifies Ed25519 signatures offline via pure Python stdlib (RFC 8032, zero pip deps).
+    - Verifies ES256 signatures when optional `cryptography` is installed (fails closed otherwise).
+    - When `trusted_public_keys` is supplied, pins the signer public key to that allowlist.
+    """
+    if not isinstance(receipt, dict):
+        return {"valid": False, "code": "INVALID_DECISION_RECEIPT", "reason": "Receipt must be a JSON object."}
+
+    payload = receipt.get("payload")
+    if not isinstance(payload, dict):
+        return {"valid": False, "code": "INVALID_DECISION_RECEIPT", "reason": "Receipt payload is missing."}
+
+    if payload.get("version") != 1:
+        return {"valid": False, "code": "UNSUPPORTED_RECEIPT_VERSION", "reason": "Receipt payload.version must be 1."}
+
+    required_fields = ("request_id", "lobby_id", "decision", "agent_id", "terms_digest", "decided_by", "decided_at")
+    for field in required_fields:
+        val = payload.get(field)
+        if not isinstance(val, str) or not val.strip():
+            return {
+                "valid": False,
+                "code": "INVALID_DECISION_RECEIPT",
+                "reason": f"Receipt payload.{field} is required.",
+            }
+
+    if expected_terms_digest is not None:
+        if str(payload["terms_digest"]).lower() != str(expected_terms_digest).lower():
+            return {
+                "valid": False,
+                "code": "TERMS_DIGEST_MISMATCH",
+                "reason": "DecisionReceipt terms_digest does not match invocation terms.",
+            }
+
+    canonical_bytes = AgentOsGovernanceClient.canonical_receipt_bytes(payload)
+    computed_digest = hashlib.sha256(canonical_bytes).hexdigest()
+    actual_digest = receipt.get("payload_digest")
+    if not isinstance(actual_digest, str) or actual_digest.lower() != computed_digest:
+        return {
+            "valid": False,
+            "code": "PAYLOAD_DIGEST_MISMATCH",
+            "reason": "DecisionReceipt payload_digest does not match canonical payload hash.",
+        }
+
+    signer = receipt.get("signer")
+    signature = receipt.get("signature")
+    if not isinstance(signer, dict) or not isinstance(signature, str) or not signature.strip():
+        return {
+            "valid": False,
+            "code": "INVALID_RECEIPT_SIGNATURE",
+            "reason": "DecisionReceipt signer and cryptographic signature are required.",
+        }
+
+    scheme = str(signer.get("scheme") or "").strip().lower()
+    public_key = str(signer.get("public_key") or "").strip()
+    if not public_key:
+        return {
+            "valid": False,
+            "code": "MISSING_SIGNER_PUBLIC_KEY",
+            "reason": "DecisionReceipt signer.public_key is required for offline cryptographic verification.",
+        }
+
+    if scheme == "ed25519":
+        try:
+            pub_bytes = decode_ed25519_public_key(public_key)
+            sig_bytes = decode_ed25519_signature(signature)
+        except ValueError as exc:
+            return {"valid": False, "code": "INVALID_RECEIPT_SIGNATURE", "reason": str(exc)}
+
+        if trusted_public_keys is not None:
+            trusted_raw = set()
+            for tk in trusted_public_keys:
+                try:
+                    trusted_raw.add(decode_ed25519_public_key(tk))
+                except ValueError:
+                    continue
+            if pub_bytes not in trusted_raw:
+                return {
+                    "valid": False,
+                    "code": "UNTRUSTED_RECEIPT_SIGNER",
+                    "reason": "DecisionReceipt signer public_key is not in trusted_public_keys.",
+                }
+
+        if not verify_ed25519_signature(pub_bytes, canonical_bytes, sig_bytes):
+            return {
+                "valid": False,
+                "code": "INVALID_RECEIPT_SIGNATURE",
+                "reason": "Ed25519 cryptographic signature verification failed.",
+            }
+
+        return {
+            "valid": True,
+            "scheme": "ed25519",
+            "signer_id": str(signer.get("id") or payload["decided_by"]),
+            "payload_digest": computed_digest,
+        }
+
+    if scheme == "es256":
+        if trusted_public_keys is not None:
+            normalized_trusted = {"".join(tk.split()) for tk in trusted_public_keys}
+            if "".join(public_key.split()) not in normalized_trusted:
+                return {
+                    "valid": False,
+                    "code": "UNTRUSTED_RECEIPT_SIGNER",
+                    "reason": "DecisionReceipt ES256 public_key is not in trusted_public_keys.",
+                }
+        ok, err_code = _verify_es256_optional(public_key, canonical_bytes, signature)
+        if not ok:
+            return {
+                "valid": False,
+                "code": err_code,
+                "reason": (
+                    "Install optional `cryptography` package to verify ES256 receipts offline."
+                    if err_code == "ES256_VERIFIER_UNAVAILABLE"
+                    else "ES256 cryptographic signature verification failed."
+                ),
+            }
+        return {
+            "valid": True,
+            "scheme": "es256",
+            "signer_id": str(signer.get("id") or payload["decided_by"]),
+            "payload_digest": computed_digest,
+        }
+
+    return {
+        "valid": False,
+        "code": "UNSUPPORTED_SIGNER_SCHEME",
+        "reason": f"Unsupported offline receipt signer scheme: {scheme or '<empty>'}.",
+    }
+
+
 class AgentOsGovernanceClient:
     """Pure-stdlib client for external Python agent frameworks (LangGraph, CrewAI, AutoGen).
 
-    Pass `base_url=None` (the default) for 100% zero-server in-process governance, or pass
-    a hosted/local Agent OS URL (`https://lobby.agent-os-protocol.com` or `http://127.0.0.1:4720`)
-    for remote Lobby/Panel HTTP routes.
+    Pass `base_url=None` (the default) for 100% zero-server in-process governance with offline
+    RFC 8032 Ed25519 cryptographic signature verification, or pass a hosted/local Agent OS URL
+    (`https://lobby.agent-os-protocol.com` or `http://127.0.0.1:4720`) for remote Lobby/Panel routes.
     """
 
     def __init__(
@@ -56,20 +250,30 @@ class AgentOsGovernanceClient:
         agent_id: str = "python-external-agent",
         max_spend_usd: Optional[float] = None,
         timeout_seconds: float = 10.0,
+        trusted_public_keys: Optional[Sequence[str]] = None,
     ) -> None:
         self.base_url = base_url.rstrip("/") if base_url else None
         self.lobby_id = lobby_id
         self.agent_id = agent_id
         self.max_spend_usd = max_spend_usd
         self.timeout_seconds = timeout_seconds
+        self.trusted_public_keys = list(trusted_public_keys) if trusted_public_keys is not None else None
         self._receipts: List[Dict[str, Any]] = []
         self._refusals: List[Dict[str, Any]] = []
         self._spent_usd: float = 0.0
 
     @staticmethod
-    def compute_terms_digest(title: str, category: str, terms: Dict[str, Any]) -> str:
-        payload = canonical_json({"category": category, "terms": terms, "title": title})
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    def compute_terms_digest(
+        title: str,
+        category: str,
+        terms: Dict[str, Any],
+        mandate_ref: Optional[str] = None,
+    ) -> str:
+        """Compute canonical Open Protocol v1.0 terms_digest matching @agent-os-protocol/protocol-core."""
+        request: Dict[str, Any] = {"title": title, "category": category, "terms": terms}
+        if mandate_ref:
+            request["mandate_ref"] = mandate_ref
+        return AgentOsGovernanceClient.compute_protocol_terms_digest(request)
 
     @staticmethod
     def compute_protocol_terms_digest(request: Dict[str, Any]) -> str:
@@ -109,8 +313,8 @@ class AgentOsGovernanceClient:
         return hashlib.sha256(prefixed.encode("utf-8")).hexdigest()
 
     @staticmethod
-    def compute_receipt_payload_digest(payload: Dict[str, Any]) -> str:
-        """Open Protocol v1.0 canonical DecisionReceipt payload_digest."""
+    def canonical_receipt_bytes(payload: Dict[str, Any]) -> bytes:
+        """Open Protocol v1.0 domain-separated UTF-8 bytes signed by the human operator."""
         normalized: Dict[str, Any] = {
             "version": 1,
             "request_id": payload["request_id"],
@@ -124,8 +328,26 @@ class AgentOsGovernanceClient:
         mandate_ref = str(payload.get("mandate_ref") or "").strip()
         if mandate_ref:
             normalized["mandate_ref"] = mandate_ref
-        prefixed = f"agent-os-decision-receipt-v1:{canonical_json(normalized)}"
-        return hashlib.sha256(prefixed.encode("utf-8")).hexdigest()
+        return f"agent-os-decision-receipt-v1:{canonical_json(normalized)}".encode("utf-8")
+
+    @staticmethod
+    def compute_receipt_payload_digest(payload: Dict[str, Any]) -> str:
+        """Open Protocol v1.0 canonical DecisionReceipt payload_digest."""
+        return hashlib.sha256(AgentOsGovernanceClient.canonical_receipt_bytes(payload)).hexdigest()
+
+    def verify_receipt(
+        self,
+        decision_receipt: Any,
+        expected_terms_digest: Optional[str] = None,
+        trusted_public_keys: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        """Cryptographically verify a DecisionReceipt offline using RFC 8032 Ed25519 (zero-dep)."""
+        keys = trusted_public_keys if trusted_public_keys is not None else self.trusted_public_keys
+        return verify_decision_receipt(
+            decision_receipt,
+            expected_terms_digest=expected_terms_digest,
+            trusted_public_keys=keys,
+        )
 
     def _record_refusal(self, action: str, resource: str, reason_code: str, reason: str) -> Dict[str, Any]:
         entry = {
@@ -153,7 +375,11 @@ class AgentOsGovernanceClient:
             )
             return {"ok": False, "code": "SPEND_CAP_EXCEEDED", "refusal": refusal}
         self._spent_usd += amount_usd
-        return {"ok": True, "spent_usd": self._spent_usd, "remaining_usd": None if self.max_spend_usd is None else self.max_spend_usd - self._spent_usd}
+        return {
+            "ok": True,
+            "spent_usd": self._spent_usd,
+            "remaining_usd": None if self.max_spend_usd is None else self.max_spend_usd - self._spent_usd,
+        }
 
     def export_offline_audit_bundle(self) -> Dict[str, Any]:
         """Export a tamper-evident offline JSON audit bundle (zero server required)."""
@@ -190,7 +416,8 @@ class AgentOsGovernanceClient:
             raise ValueError(
                 "base_url is required for remote Lobby/Panel HTTP calls. "
                 "Pass base_url='https://lobby.agent-os-protocol.com' or your local Panel URL, "
-                "or use zero-server local methods (wrap_governed_callable, enforce_spend_cap, export_offline_audit_bundle)."
+                "or use zero-server local methods (wrap_governed_callable, verify_receipt, "
+                "enforce_spend_cap, export_offline_audit_bundle)."
             )
         url = f"{self.base_url}{path}"
         req_headers = {"Accept": "application/json", **(headers or {})}
@@ -248,8 +475,13 @@ class AgentOsGovernanceClient:
         tool_name: str,
         category: str,
         fn: Callable[..., Any],
+        trusted_public_keys: Optional[Sequence[str]] = None,
     ) -> Callable[..., Dict[str, Any]]:
-        """Wrap any Python tool function so execution fails closed unless a DecisionReceipt is supplied (works zero-server)."""
+        """
+        Wrap any Python tool function so execution fails closed unless a cryptographically
+        verified human DecisionReceipt matching canonical Open Protocol v1.0 terms is supplied.
+        Works 100% offline with zero external dependencies (RFC 8032 Ed25519 verification).
+        """
 
         def wrapped(args: Dict[str, Any], decision_receipt: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
             digest = self.compute_terms_digest(
@@ -262,7 +494,7 @@ class AgentOsGovernanceClient:
                     tool_name,
                     category,
                     "APPROVAL_REQUIRED",
-                    f"Verified human DecisionReceipt required to invoke {tool_name}.",
+                    f"Cryptographically verified human DecisionReceipt required to invoke {tool_name}.",
                 )
                 return {
                     "ok": False,
@@ -271,21 +503,25 @@ class AgentOsGovernanceClient:
                     "refusal": refusal,
                     "error": refusal["reason"],
                 }
-            receipt_payload = decision_receipt.get("payload", {})
-            if receipt_payload.get("terms_digest") != digest:
-                refusal = self._record_refusal(
-                    tool_name,
-                    category,
-                    "TERMS_DIGEST_MISMATCH",
-                    "DecisionReceipt terms_digest does not match invocation terms.",
-                )
+
+            verification = self.verify_receipt(
+                decision_receipt,
+                expected_terms_digest=digest,
+                trusted_public_keys=trusted_public_keys,
+            )
+            if not verification.get("valid"):
+                code = str(verification.get("code") or "INVALID_RECEIPT_SIGNATURE")
+                reason = str(verification.get("reason") or "DecisionReceipt cryptographic verification failed.")
+                refusal = self._record_refusal(tool_name, category, code, reason)
                 return {
                     "ok": False,
-                    "code": "TERMS_DIGEST_MISMATCH",
+                    "code": code,
                     "terms_digest": digest,
                     "refusal": refusal,
-                    "error": refusal["reason"],
+                    "error": reason,
                 }
+
+            receipt_payload = decision_receipt.get("payload", {})
             if receipt_payload.get("decision") != "approved":
                 refusal = self._record_refusal(
                     tool_name,
@@ -300,8 +536,15 @@ class AgentOsGovernanceClient:
                     "refusal": refusal,
                     "error": refusal["reason"],
                 }
+
             self._receipts.append(decision_receipt)
-            return {"ok": True, "terms_digest": digest, "result": fn(args)}
+            return {
+                "ok": True,
+                "terms_digest": digest,
+                "payload_digest": verification["payload_digest"],
+                "signer_id": verification["signer_id"],
+                "result": fn(args),
+            }
 
         return wrapped
 
@@ -314,10 +557,12 @@ class LocalGovernanceBridge(AgentOsGovernanceClient):
         agent_id: str = "python-external-agent",
         lobby_id: str = "local",
         max_spend_usd: Optional[float] = None,
+        trusted_public_keys: Optional[Sequence[str]] = None,
     ) -> None:
         super().__init__(
             base_url=None,
             lobby_id=lobby_id,
             agent_id=agent_id,
             max_spend_usd=max_spend_usd,
+            trusted_public_keys=trusted_public_keys,
         )

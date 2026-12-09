@@ -156,20 +156,70 @@ async function run(): Promise<void> {
     const pyproject = readFileSync(pyProjectPath, 'utf8');
     assert.ok(pyproject.includes('dependencies = []'), 'Python client must remain zero-dependency stdlib');
 
+    // Build a real Node-signed Ed25519 DecisionReceipt for the Python tool invocation
+    const pyTermsDigest = computeRequestTermsDigest({
+      title: 'Invoke tool deploy',
+      category: 'merge_readiness',
+      terms: { tool: 'deploy', args: { env: 'prod' } },
+    });
+    const pyReceiptPayload = buildDecisionReceiptPayload({
+      request_id: 'req-py-ed25519-01',
+      lobby_id: 'local',
+      decision: 'approved',
+      agent_id: 'py-langgraph-local',
+      terms_digest: pyTermsDigest,
+      decided_by: 'did:ccd:mainnet:cred:py-operator',
+      decided_at: new Date().toISOString(),
+    });
+    const pySignedReceipt = signDecisionReceiptEd25519(pyReceiptPayload, {
+      privateKey: operatorKey.privateKey,
+      publicKey: operatorKey.publicKey,
+      signerId: 'did:ccd:mainnet:cred:py-operator',
+    });
+    const otherKey = generateKeyPairSync('ed25519');
+    const otherPubPem = otherKey.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    const operatorPubPem = operatorKey.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+
     const pythonBin = process.platform === 'win32' ? 'python' : 'python3';
     let pyRan = false;
     try {
       const pyTest = `
-import sys
+import json, sys
 sys.path.insert(0, ${JSON.stringify(pyDir)})
-from agent_os_bridge import AgentOsGovernanceClient, LocalGovernanceBridge
+from agent_os_bridge import AgentOsGovernanceClient, LocalGovernanceBridge, verify_decision_receipt
 
-# Zero-server in-process mode (no Agent OS server required)
-local = LocalGovernanceBridge(agent_id='py-langgraph-local', max_spend_usd=20.0)
+signed_receipt = json.loads(${JSON.stringify(JSON.stringify(pySignedReceipt))})
+operator_pub = ${JSON.stringify(operatorPubPem)}
+other_pub = ${JSON.stringify(otherPubPem)}
+
+# Zero-server in-process mode with real offline RFC 8032 Ed25519 verification + key pinning
+local = LocalGovernanceBridge(
+    agent_id='py-langgraph-local',
+    max_spend_usd=20.0,
+    trusted_public_keys=[operator_pub],
+)
 wrapped = local.wrap_governed_callable('deploy', 'merge_readiness', lambda a: {'ok': True, 'env': a['env']})
+
+# 1. Missing receipt fails closed
 r1 = wrapped({'env': 'prod'})
 assert r1['ok'] is False and r1['code'] == 'APPROVAL_REQUIRED'
-r2 = wrapped({'env': 'prod'}, {'payload': {'terms_digest': r1['terms_digest'], 'decision': 'approved'}})
+assert r1['terms_digest'] == ${JSON.stringify(pyTermsDigest)}
+
+# 2. Unsigned dummy dict MUST fail closed (no more trusting terms_digest + approved alone!)
+r_unsigned = wrapped({'env': 'prod'}, {'payload': {'version': 1, 'terms_digest': r1['terms_digest'], 'decision': 'approved'}})
+assert r_unsigned['ok'] is False and r_unsigned['code'] in ('INVALID_DECISION_RECEIPT', 'PAYLOAD_DIGEST_MISMATCH', 'INVALID_RECEIPT_SIGNATURE')
+
+# 3. Tampered Ed25519 signature MUST fail closed
+tampered_sig = dict(signed_receipt, signature='A' * 86)
+r_tampered = wrapped({'env': 'prod'}, tampered_sig)
+assert r_tampered['ok'] is False and r_tampered['code'] == 'INVALID_RECEIPT_SIGNATURE'
+
+# 4. Authentic Ed25519 receipt with untrusted pinned key MUST fail closed
+untrusted_check = verify_decision_receipt(signed_receipt, expected_terms_digest=r1['terms_digest'], trusted_public_keys=[other_pub])
+assert untrusted_check['valid'] is False and untrusted_check['code'] == 'UNTRUSTED_RECEIPT_SIGNER'
+
+# 5. Authentic Node-signed Ed25519 receipt verifies offline and executes tool
+r2 = wrapped({'env': 'prod'}, signed_receipt)
 assert r2['ok'] is True and r2['result']['env'] == 'prod'
 
 # Local spend-cap guard
@@ -180,7 +230,7 @@ assert over['ok'] is False and over['code'] == 'SPEND_CAP_EXCEEDED'
 # Tamper-evident offline audit bundle
 bundle = local.export_offline_audit_bundle()
 assert LocalGovernanceBridge.verify_offline_audit_bundle(bundle) is True
-assert len(bundle['receipts']) == 1 and len(bundle['refusals']) == 2
+assert len(bundle['receipts']) == 1 and len(bundle['refusals']) == 4
 tampered = dict(bundle, spentUsd=0.0)
 assert LocalGovernanceBridge.verify_offline_audit_bundle(tampered) is False
 
@@ -197,11 +247,11 @@ remote = AgentOsGovernanceClient('http://127.0.0.1:4720', 'local', 'py-langgraph
 assert remote.base_url == 'http://127.0.0.1:4720'
 print('PY_OK')
 `;
-      const out = execFileSync(pythonBin, ['-c', pyTest], { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] });
+      const out = execFileSync(pythonBin, ['-c', pyTest], { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] });
       assert.ok(out.includes('PY_OK'));
       pyRan = true;
-    } catch {
-      // Python binary may be unavailable on minimal Node-only hosts; static checks above still enforce contract
+    } catch (err) {
+      throw new Error(`Live Python Ed25519 verification failed: ${err instanceof Error ? err.message : String(err)}`);
     }
     console.log(`  [PASS] Check 4: Zero-dependency Python 3.10+ client verified (${pyRan ? 'live Python runtime PASS' : 'static stdlib check PASS'})`);
 

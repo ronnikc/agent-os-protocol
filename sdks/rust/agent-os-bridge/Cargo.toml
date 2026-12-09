@@ -7,6 +7,8 @@ description = "Minimal Rust governance bridge implementing Agent OS Open Protoco
 repository = "https://github.com/ronnikc/agent-os-protocol"
 
 [dependencies]
+base64 = "0.22"
+ed25519-dalek = "2"
 hex = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
