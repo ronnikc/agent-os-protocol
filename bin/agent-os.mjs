@@ -23,6 +23,10 @@
  *   agent-os marketplace <sign|verify> Sign or offline-verify a Marketplace package manifest
  *   agent-os compliance <export|verify> Export or offline-verify EU AI Act / ISO 27001 / SOC 2 Evidence Packs
  *   agent-os mcp-proxy [options] -- <cmd> Zero-code governance proxy wrapping any stdio or HTTP MCP server
+ *   agent-os airgap <bundle|verify> Package or verify a zero-egress air-gapped enterprise bundle
+ *   agent-os acp                    Start native Agent Client Protocol (ACP) JSON-RPC 2.0 stdio server
+ *   agent-os run "<task>" [--json]  Execute a governed headless task (or `agent-os run rpc` for JSONL RPC)
+ *   agent-os replay <file>          Replay a recorded ExecutionTrace or .agent-os-audit.json timeline
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -182,7 +186,19 @@ switch (cmd) {
   case 'mcp-proxy':
     delegateTsx('agent-os/scripts/mcp-proxy-cli.ts', rest);
     break;
+  case 'airgap':
+    delegateTsx('agent-os/scripts/airgap-cli.ts', rest);
+    break;
+  case 'acp':
+    delegateTsx('agent-os/scripts/run-cli.ts', ['acp', ...rest]);
+    break;
+  case 'run':
+    delegateTsx('agent-os/scripts/run-cli.ts', ['run', ...rest]);
+    break;
+  case 'replay':
+    delegateTsx('agent-os/scripts/run-cli.ts', ['replay', ...rest]);
+    break;
   default:
-    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|mcp-proxy|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
+    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|mcp-proxy|airgap|acp|run|replay|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }
