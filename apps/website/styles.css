@@ -1298,6 +1298,12 @@ footer p {
 .gallery-caption a, .tour-extras a { color: var(--color-cyan); }
 
 /* Bundled Skills Catalog */
+#skills-catalog .section-subtitle {
+  max-width: 100%;
+  margin: 0 0 32px;
+  line-height: 1.65;
+}
+
 .skills-toolbar {
   display: flex;
   flex-wrap: wrap;
