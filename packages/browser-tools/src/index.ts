@@ -2,3 +2,4 @@
 // Copyright (c) 2026 R Digital
 
 export * from './browser-sandbox.js';
+export * from './cdp-transport.js';

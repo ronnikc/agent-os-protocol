@@ -27,6 +27,12 @@ import {
   type TaskVerifierContract,
 } from '@agent-os-protocol/protocol-core';
 import {
+  PolicyScopedBrowserSession,
+  runBrowserAssertVerifier,
+  type BrowserSandboxPolicy,
+  type BrowserTransport,
+} from '@agent-os/browser-tools';
+import {
   resolveOsSandboxExecution,
   type OsSandboxCapabilities,
   type SandboxTier,
@@ -79,6 +85,11 @@ export interface LocalWorkspaceToolOptions {
   governancePipeline?: ExecutionGovernancePipeline;
   /** When true and `governancePipeline` is set, mutating workspace tools require a verified DecisionReceipt. */
   mutatingToolsRequireApproval?: boolean;
+  /** Optional pre-configured PolicyScopedBrowserSession enabling `browser_inspect`, `browser_submit`, and `browser_assert`. */
+  browserSession?: PolicyScopedBrowserSession;
+  /** Optional policy + transport used to construct a PolicyScopedBrowserSession (disabled unless `allowedOrigins` is non-empty). */
+  browserPolicy?: BrowserSandboxPolicy;
+  browserTransport?: BrowserTransport;
 }
 
 const SECRET_ENV_KEY_PATTERN =
@@ -333,6 +344,7 @@ export class LocalWorkspaceToolExecutor {
   private readonly onRefusal?: (refusal: CapabilityRefusalRecord) => void;
   private readonly governancePipeline?: ExecutionGovernancePipeline;
   private readonly mutatingToolsRequireApproval: boolean;
+  private readonly browserSession?: PolicyScopedBrowserSession;
   private readonly jobs = new Map<string, BackgroundJob>();
   private mcpToolNames = new Set<string>();
 
@@ -350,6 +362,11 @@ export class LocalWorkspaceToolExecutor {
     this.onRefusal = opts.onRefusal;
     this.governancePipeline = opts.governancePipeline;
     this.mutatingToolsRequireApproval = opts.mutatingToolsRequireApproval ?? false;
+    if (opts.browserSession) {
+      this.browserSession = opts.browserSession;
+    } else if (opts.browserPolicy && opts.browserPolicy.allowedOrigins.length > 0) {
+      this.browserSession = new PolicyScopedBrowserSession(opts.browserPolicy, opts.browserTransport);
+    }
   }
 
   async getToolDefinitions(mode: 'structured' | 'minimal-shell' = 'structured'): Promise<LocalToolDefinition[]> {
@@ -459,10 +476,58 @@ export class LocalWorkspaceToolExecutor {
       }
     }
 
-    return [...filtered, ...mcpDefs];
+    const browserDefs: LocalToolDefinition[] = this.browserSession
+      ? [
+          {
+            name: 'browser_inspect',
+            description: 'Navigate to an allowed origin and return a prompt-firewall-sanitized DOM snapshot (optionally capturing a password/PII-masked screenshot digest).',
+            properties: {
+              url: { type: 'string', description: 'Allowed target URL' },
+              capture_screenshot: { type: 'boolean', description: 'Optional: capture password/PII-masked PNG screenshot digest' },
+            },
+            required: ['url'],
+          },
+          ...(!this.readOnly
+            ? [
+                {
+                  name: 'browser_submit',
+                  description: 'Submit a form on an allowed origin (fail-closed: requires verified human DecisionReceipt bound to canonical browser mutation terms_digest).',
+                  properties: {
+                    url: { type: 'string', description: 'Allowed target URL' },
+                    selector: { type: 'string', description: 'CSS selector of form to submit' },
+                    fields: { type: 'object', description: 'Key/value fields to submit' },
+                    summary: { type: 'string', description: 'Human-readable summary of submission' },
+                  },
+                  required: ['url', 'selector', 'fields'],
+                },
+              ]
+            : []),
+          {
+            name: 'browser_assert',
+            description: 'Navigate to an allowed origin and run deterministic browser-assert DOM & visual regression checks, returning a VerificationVerdict.',
+            properties: {
+              url: { type: 'string', description: 'Allowed target URL' },
+              id: { type: 'string', description: 'Verifier ID' },
+              description: { type: 'string', description: 'Human-readable assertion description' },
+              expected_selector: { type: 'string', description: 'Expected CSS selector (#id, .class, [data-testid=...], tag)' },
+              expected_text: { type: 'string', description: 'Expected visible text substring' },
+              forbidden_text: { type: 'string', description: 'Forbidden visible text substring' },
+              baseline_snapshot_sha256: { type: 'string', description: 'Optional exact baseline snapshot SHA-256' },
+              baseline_text: { type: 'string', description: 'Optional baseline text for drift comparison' },
+              max_dom_drift_ratio: { type: 'number', description: 'Maximum permitted DOM drift ratio (0..1)' },
+            },
+            required: ['url', 'description'],
+          },
+        ]
+      : [];
+
+    return [...filtered, ...browserDefs, ...mcpDefs];
   }
 
   hasTool(name: string): boolean {
+    if (this.browserSession && ['browser_inspect', 'browser_submit', 'browser_assert'].includes(name)) {
+      return !this.readOnly || name !== 'browser_submit';
+    }
     return (
       [
         'read_file',
@@ -524,6 +589,12 @@ export class LocalWorkspaceToolExecutor {
           return this.execRunShell(args);
         case 'poll_shell_job':
           return this.execPollJob(args);
+        case 'browser_inspect':
+          return this.execBrowserInspect(args);
+        case 'browser_submit':
+          return this.execBrowserSubmit(args, meta?.decisionReceipt);
+        case 'browser_assert':
+          return this.execBrowserAssert(args);
         default:
           throw new Error(`Unknown local workspace tool: ${name}`);
       }
@@ -533,14 +604,18 @@ export class LocalWorkspaceToolExecutor {
       return runDirect();
     }
 
+    const isBrowserTool = ['browser_inspect', 'browser_submit', 'browser_assert'].includes(name);
     const isMutating =
-      ['write_file', 'edit_file', 'run_shell', 'poll_shell_job'].includes(name) || this.mcpToolNames.has(name);
+      ['write_file', 'edit_file', 'run_shell', 'poll_shell_job', 'browser_submit'].includes(name) ||
+      this.mcpToolNames.has(name);
     const resource =
-      typeof args.path === 'string' && args.path.trim()
-        ? args.path.trim()
-        : typeof args.command === 'string' && args.command.trim()
-          ? args.command.trim().slice(0, 120)
-          : `workspace://${name}`;
+      typeof args.url === 'string' && args.url.trim()
+        ? args.url.trim()
+        : typeof args.path === 'string' && args.path.trim()
+          ? args.path.trim()
+          : typeof args.command === 'string' && args.command.trim()
+            ? args.command.trim().slice(0, 120)
+            : `workspace://${name}`;
 
     const outcome = await this.governancePipeline.execute<string>({
       callerKind: 'local-tool',
@@ -552,7 +627,8 @@ export class LocalWorkspaceToolExecutor {
       inputSource: meta?.inputSource,
       untrustedText: meta?.untrustedText,
       terms: { tool: name, args },
-      requireApproval: isMutating && this.mutatingToolsRequireApproval,
+      // `browser_submit` enforces its own canonical `BROWSER_MUTATION_RECEIPT_REQUIRED` check inside PolicyScopedBrowserSession
+      requireApproval: isMutating && !isBrowserTool && this.mutatingToolsRequireApproval,
       decisionReceipt: meta?.decisionReceipt,
       quorumReceipts: meta?.quorumReceipts,
       verifierContract: meta?.verifierContract,
@@ -791,6 +867,126 @@ export class LocalWorkspaceToolExecutor {
     };
     if (job.exited) this.jobs.delete(id);
     return JSON.stringify(summary, null, 2);
+  }
+
+  private async execBrowserInspect(args: Record<string, unknown>): Promise<string> {
+    if (!this.browserSession) {
+      return 'Error [BROWSER_DISABLED]: browser tools are disabled unless allowedOrigins are explicitly configured.';
+    }
+    const url = String(args.url ?? '').trim();
+    const res = await this.browserSession.navigateAndInspect(url);
+    if (!res.ok) {
+      this.onRefusal?.(res.refusal);
+      this.governancePipeline?.recordRefusal({
+        action: 'browser_inspect',
+        resource: url,
+        reasonCode: res.reasonCode,
+        reason: res.error,
+      });
+      return `Error [${res.reasonCode}]: ${res.error}`;
+    }
+    let screenshotSummary: { pngSha256: string; maskedElementsCount: number } | undefined;
+    if (args.capture_screenshot) {
+      const shot = await this.browserSession.captureRedactedScreenshot();
+      if (shot.ok) {
+        screenshotSummary = {
+          pngSha256: shot.screenshot.pngSha256,
+          maskedElementsCount: shot.screenshot.maskedElementsCount,
+        };
+      }
+    }
+    return JSON.stringify(
+      {
+        ok: true,
+        url: res.snapshot.url,
+        title: res.snapshot.title,
+        snapshotSha256: res.snapshot.snapshotSha256,
+        secretsOrPiiRedacted: res.snapshot.secretsOrPiiRedacted,
+        firewallRisk: res.snapshot.promptFirewall.risk,
+        sanitizedText: truncateAndRedact(res.snapshot.sanitizedText, Math.floor(this.maxOutputBytes / 2)),
+        ...(screenshotSummary ? { screenshot: screenshotSummary } : {}),
+      },
+      null,
+      2,
+    );
+  }
+
+  private async execBrowserSubmit(args: Record<string, unknown>, decisionReceipt?: DecisionReceipt): Promise<string> {
+    if (!this.browserSession) {
+      return 'Error [BROWSER_DISABLED]: browser tools are disabled unless allowedOrigins are explicitly configured.';
+    }
+    if (this.readOnly) {
+      return 'Error: tool "browser_submit" is disabled in read-only mode.';
+    }
+    const url = String(args.url ?? '').trim();
+    const selector = String(args.selector ?? '').trim();
+    const fields =
+      args.fields && typeof args.fields === 'object' && !Array.isArray(args.fields)
+        ? Object.fromEntries(Object.entries(args.fields as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')]))
+        : {};
+    const summary = typeof args.summary === 'string' ? args.summary : undefined;
+
+    const res = await this.browserSession.submitForm({
+      url,
+      selector,
+      fields,
+      summary,
+      decisionReceipt,
+    });
+    if (!res.ok) {
+      this.onRefusal?.(res.refusal);
+      this.governancePipeline?.recordRefusal({
+        action: 'browser_submit',
+        resource: `${url}#${selector}`,
+        reasonCode: res.reasonCode,
+        reason: res.error,
+      });
+      return `Error [${res.reasonCode}]: ${res.error}`;
+    }
+    if (decisionReceipt) {
+      this.governancePipeline?.recordReceipt(decisionReceipt);
+    }
+    return JSON.stringify(
+      {
+        ok: true,
+        url: res.snapshot.url,
+        receiptDigest: res.receiptDigest,
+        snapshotSha256: res.snapshot.snapshotSha256,
+        sanitizedText: truncateAndRedact(res.snapshot.sanitizedText, Math.floor(this.maxOutputBytes / 2)),
+      },
+      null,
+      2,
+    );
+  }
+
+  private async execBrowserAssert(args: Record<string, unknown>): Promise<string> {
+    if (!this.browserSession) {
+      return 'Error [BROWSER_DISABLED]: browser tools are disabled unless allowedOrigins are explicitly configured.';
+    }
+    const url = String(args.url ?? '').trim();
+    const res = await this.browserSession.navigateAndInspect(url);
+    if (!res.ok) {
+      this.onRefusal?.(res.refusal);
+      return `Error [${res.reasonCode}]: ${res.error}`;
+    }
+    const verdict = runBrowserAssertVerifier(
+      {
+        id: String(args.id ?? `brw_assert_${randomUUID().slice(0, 6)}`),
+        taskId: String(args.task_id ?? `task_${randomUUID().slice(0, 8)}`),
+        description: String(args.description ?? 'Browser assertion'),
+        ...(typeof args.expected_selector === 'string' ? { expectedSelector: args.expected_selector } : {}),
+        ...(typeof args.expected_text === 'string' ? { expectedText: args.expected_text } : {}),
+        ...(typeof args.forbidden_text === 'string' ? { forbiddenText: args.forbidden_text } : {}),
+        ...(typeof args.baseline_snapshot_sha256 === 'string'
+          ? { baselineSnapshotSha256: args.baseline_snapshot_sha256 }
+          : {}),
+        ...(typeof args.baseline_text === 'string' ? { baselineText: args.baseline_text } : {}),
+        ...(typeof args.max_dom_drift_ratio === 'number' ? { maxDomDriftRatio: args.max_dom_drift_ratio } : {}),
+      },
+      res.snapshot,
+    );
+    this.governancePipeline?.recordVerdict(verdict);
+    return JSON.stringify({ ok: verdict.passed, verdict }, null, 2);
   }
 
   dispose(): void {

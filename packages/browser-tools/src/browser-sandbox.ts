@@ -71,11 +71,19 @@ export interface BrowserTransportResponse {
   html: string;
 }
 
+export interface RedactedScreenshotResult {
+  pngBase64: string;
+  pngSha256: string;
+  maskedElementsCount: number;
+  capturedAt: string;
+}
+
 export interface BrowserTransport {
   navigate(url: string): Promise<BrowserTransportResponse>;
   submitForm?(params: { url: string; selector: string; fields: Record<string, string> }): Promise<BrowserTransportResponse>;
   click?(params: { url: string; selector: string }): Promise<BrowserTransportResponse>;
   mutateDom?(params: { url: string; selector: string; operation: string; value?: string }): Promise<BrowserTransportResponse>;
+  captureRedactedScreenshot?(options?: { extraSecretSelectors?: string[] }): Promise<RedactedScreenshotResult>;
 }
 
 export type BrowserMutationKind = 'submit-form' | 'click-payment-or-submit' | 'mutate-dom';
@@ -93,13 +101,15 @@ export interface BrowserMutationTermsInput {
 
 export interface BrowserActionAuditEntry {
   actionId: string;
-  kind: 'navigate' | BrowserMutationKind;
+  kind: 'navigate' | 'screenshot' | BrowserMutationKind;
   url: string;
   selector?: string;
   allowed: boolean;
   reasonCode?: CapabilityRefusalReasonCode;
   receiptDigest?: string;
   snapshotSha256?: string;
+  screenshotSha256?: string;
+  maskedElementsCount?: number;
   recordedAt: string;
 }
 
@@ -128,6 +138,14 @@ export interface BrowserAssertContract {
   forbiddenText?: string;
   /** Fail verification if the page triggered high-risk indirect prompt injection (default: false). */
   failOnHighRiskInjection?: boolean;
+  /** Optional exact baseline snapshot SHA-256 digest for zero-drift DOM regression checks. */
+  baselineSnapshotSha256?: string;
+  /** Optional baseline visible text used together with `maxDomDriftRatio` (0..1 Jaccard drift). */
+  baselineText?: string;
+  /** Maximum permitted DOM text drift ratio (0..1) compared to `baselineText`. */
+  maxDomDriftRatio?: number;
+  /** Optional exact baseline redacted screenshot PNG SHA-256 digest. */
+  baselineScreenshotSha256?: string;
 }
 
 const PRIVATE_OR_METADATA_HOST_RE =
@@ -547,6 +565,56 @@ export class PolicyScopedBrowserSession {
     return { ok: true, actionId, snapshot };
   }
 
+  async captureRedactedScreenshot(options?: {
+    url?: string;
+    extraSecretSelectors?: string[];
+  }): Promise<
+    | { ok: true; actionId: string; screenshot: RedactedScreenshotResult }
+    | Extract<BrowserSessionResult, { ok: false }>
+  > {
+    const actionId = `brw_${randomUUID().slice(0, 12)}`;
+    const url = options?.url ?? this.policy.allowedOrigins[0] ?? 'about:blank';
+    if (this.actionsUsed >= this.policy.maxActionsPerRun) {
+      return this.recordRefusal(
+        actionId,
+        'screenshot',
+        url,
+        'BROWSER_ACTION_BUDGET_EXCEEDED',
+        `Browser session exceeded maxActionsPerRun (${this.policy.maxActionsPerRun}).`,
+      );
+    }
+    if (!this.transport.captureRedactedScreenshot) {
+      return this.recordRefusal(
+        actionId,
+        'screenshot',
+        url,
+        'POLICY_DENIED',
+        'Configured BrowserTransport does not support captureRedactedScreenshot().',
+      );
+    }
+    if (options?.url) {
+      const check = validateBrowserUrl(options.url, this.policy);
+      if (!check.ok) {
+        return this.recordRefusal(actionId, 'screenshot', options.url, check.reasonCode, check.error);
+      }
+      await this.transport.navigate(check.url);
+    }
+    this.actionsUsed += 1;
+    const screenshot = await this.transport.captureRedactedScreenshot({
+      extraSecretSelectors: options?.extraSecretSelectors,
+    });
+    this.auditLog.push({
+      actionId,
+      kind: 'screenshot',
+      url,
+      allowed: true,
+      screenshotSha256: screenshot.pngSha256,
+      maskedElementsCount: screenshot.maskedElementsCount,
+      recordedAt: screenshot.capturedAt,
+    });
+    return { ok: true, actionId, screenshot };
+  }
+
   async submitForm(params: {
     url: string;
     selector: string;
@@ -702,11 +770,36 @@ function matchesSelector(elements: BrowserDomElementSummary[], selector: string)
 }
 
 /**
+ * Compute deterministic Jaccard token drift ratio (`0` = identical, `1` = disjoint)
+ * between a baseline text snapshot and the current sanitized DOM text.
+ */
+export function computeDomTextDriftRatio(baselineText: string, currentText: string): number {
+  const tokenize = (s: string) =>
+    new Set(
+      s
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .map((t) => t.trim())
+        .filter(Boolean),
+    );
+  const a = tokenize(baselineText);
+  const b = tokenize(currentText);
+  if (a.size === 0 && b.size === 0) return 0;
+  let intersection = 0;
+  for (const tok of a) {
+    if (b.has(tok)) intersection += 1;
+  }
+  const union = a.size + b.size - intersection;
+  return union === 0 ? 0 : Number((1 - intersection / union).toFixed(4));
+}
+
+/**
  * Deterministic `browser-assert` verifier emitting a standard Agent OS `VerificationVerdict`.
  */
 export function runBrowserAssertVerifier(
   contract: BrowserAssertContract,
   snapshot: SanitizedBrowserSnapshot,
+  options?: { screenshot?: RedactedScreenshotResult },
 ): VerificationVerdict {
   const started = Date.now();
   const failures: string[] = [];
@@ -728,6 +821,27 @@ export function runBrowserAssertVerifier(
   }
   if (contract.failOnHighRiskInjection && snapshot.promptFirewall.risk === 'high') {
     failures.push(`page triggered high-risk prompt injection (score=${snapshot.promptFirewall.score})`);
+  }
+  if (contract.baselineSnapshotSha256 && snapshot.snapshotSha256 !== contract.baselineSnapshotSha256) {
+    failures.push(
+      `snapshot SHA-256 drift detected (got ${snapshot.snapshotSha256}, expected ${contract.baselineSnapshotSha256})`,
+    );
+  }
+  if (typeof contract.maxDomDriftRatio === 'number' && typeof contract.baselineText === 'string') {
+    const drift = computeDomTextDriftRatio(contract.baselineText, snapshot.sanitizedText);
+    if (drift > contract.maxDomDriftRatio) {
+      failures.push(`DOM drift ratio ${drift} exceeds maxDomDriftRatio ${contract.maxDomDriftRatio}`);
+    }
+  }
+  if (contract.baselineScreenshotSha256) {
+    const actualShotSha = options?.screenshot?.pngSha256;
+    if (!actualShotSha) {
+      failures.push('baselineScreenshotSha256 specified but no redacted screenshot was provided');
+    } else if (actualShotSha !== contract.baselineScreenshotSha256) {
+      failures.push(
+        `screenshot SHA-256 drift detected (got ${actualShotSha}, expected ${contract.baselineScreenshotSha256})`,
+      );
+    }
   }
 
   const passed = failures.length === 0;
