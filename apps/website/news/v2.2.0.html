@@ -42,9 +42,9 @@
 <body>
   <a href="#main-content" class="skip-link">Skip to content</a>
 
-  <header class="navbar">
-    <a class="brand" href="/" style="text-decoration: none; color: inherit;">
-      <svg class="brand-logo" viewBox="0 0 24 24" aria-hidden="true">
+  <header>
+    <a class="header-left" href="/" style="text-decoration: none; color: inherit;">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28" style="vertical-align: middle;">
         <defs>
           <linearGradient id="grad-cyan-blue" x1="0%" y1="100%" x2="100%" y2="0%">
             <stop offset="0%" stop-color="#00E5D4" />
@@ -113,7 +113,7 @@
     </nav>
 
     <article class="news-article glass-panel">
-      <header class="news-article-header">
+      <div class="news-article-header">
         <div class="news-card-meta">
           <span class="news-version-pill featured">v2.2.0</span>
           <span class="news-phase-pill">Phase 14</span>
@@ -123,14 +123,14 @@
         <h1>Agent OS Protocol v2.2.0: Multi-User Remote Swarms, M-of-N Quorums, Live EUDI OID4VP Verifier &amp; Background Tray Agents</h1>
         <p class="news-article-lead">v2.2.0 transforms Agent OS Protocol into a multi-human team platform featuring 4-tier Org RBAC, M-of-N signed approval quorums, cross-machine Workstation Bridges, a live EUDI Wallet OpenID4VP verifier, crash-safe SQLite WAL background tray agents, and local-first voice control.</p>
         <div class="skills-tags"><span>v2.2.0</span><span>M-of-N Quorums</span><span>EUDI OID4VP</span><span>Workstation Bridges</span><span>Background Agents</span><span>Voice</span></div>
-      </header>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section">
         <h2>Why It Matters</h2>
         <p>High-risk production operations rarely belong to a single approver. v2.2.0 introduces cryptographic M-of-N multi-human co-signing, zero-PII European Digital Identity Wallet verification, and always-on tray agents guarded by hard spend caps and VOICE_CANNOT_SIGN.</p>
-      </section>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section">
         <h2>What Shipped in v2.2.0</h2>
         <div class="news-highlights-list">
           <div class="news-highlight-item">
@@ -150,9 +150,9 @@
             <p>Persistent cron/fs_watch/webhook/inbox background runner with tray Pause-All kill switches and loopback Whisper/Piper voice control that strictly forbids voice-only approval signing (403 VOICE_CANNOT_SIGN).</p>
           </div>
         </div>
-      </section>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section" style="margin-bottom: 0;">
         <h2>Verify &amp; Explore</h2>
         <p>Every capability in <strong>v2.2.0</strong> is backed by automated deterministic verification gates:</p>
         <pre class="news-code-block"><code>npm run verify-multi-user-lobby &amp;&amp; npm run verify-phase14-e2e</code></pre>
@@ -161,7 +161,7 @@
           <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/CHANGELOG.md" class="btn-secondary" target="_blank" rel="noopener noreferrer">Full Changelog</a>
           <a href="/news/" class="btn-secondary">← All Release News</a>
         </div>
-      </section>
+      </div>
     </article>
 
     <nav class="news-pager" aria-label="Release navigation">

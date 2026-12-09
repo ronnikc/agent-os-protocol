@@ -42,9 +42,9 @@
 <body>
   <a href="#main-content" class="skip-link">Skip to content</a>
 
-  <header class="navbar">
-    <a class="brand" href="/" style="text-decoration: none; color: inherit;">
-      <svg class="brand-logo" viewBox="0 0 24 24" aria-hidden="true">
+  <header>
+    <a class="header-left" href="/" style="text-decoration: none; color: inherit;">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28" style="vertical-align: middle;">
         <defs>
           <linearGradient id="grad-cyan-blue" x1="0%" y1="100%" x2="100%" y2="0%">
             <stop offset="0%" stop-color="#00E5D4" />
@@ -113,7 +113,7 @@
     </nav>
 
     <article class="news-article glass-panel">
-      <header class="news-article-header">
+      <div class="news-article-header">
         <div class="news-card-meta">
           <span class="news-version-pill featured">v1.2.0</span>
           <span class="news-phase-pill">Phase 4</span>
@@ -123,14 +123,14 @@
         <h1>Agent OS Protocol v1.2.0: Gemini Support, Self-Hosted x402 Facilitator, Derived Passkey IDs &amp; Agentic Consent Negotiation</h1>
         <p class="news-article-lead">v1.2.0 adds Gemini CLI &amp; BYOK Gemini API support, Git worktree isolation, Task DAGs, the standalone agent-os CLI, a self-hosted Concordium x402 CCD/PLT facilitator, EUDI SD-JWT VC &amp; Derived Passkey IDs, and full ePD Art. 5(3) / IEEE 7012 MyTerms / GPC agentic consent negotiation with @agent-os/aesirx-cmp-mcp.</p>
         <div class="skills-tags"><span>v1.2.0</span><span>Gemini</span><span>x402 Facilitator</span><span>Derived Passkeys</span><span>IEEE 7012</span><span>CMP MCP</span></div>
-      </header>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section">
         <h2>Why It Matters</h2>
         <p>Real-world agents interact with third-party websites, paid APIs, and regulated user data. v1.2.0 gives developers provider neutrality across Claude, Codex, and Gemini alongside sovereign payment rails, privacy-preserving identity delegation, and legally structured consent negotiation.</p>
-      </section>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section">
         <h2>What Shipped in v1.2.0</h2>
         <div class="news-highlights-list">
           <div class="news-highlight-item">
@@ -146,9 +146,9 @@
             <p>Strict ePD Art. 5(3) Disclosure Manifests, IEEE 7012-2025 MyTerms matching, non-overridable W3C GPC/CCPA opt-out precedence, Ed25519 bilateral receipts, and a 6-tool MCP installer for Next.js/React and WordPress.</p>
           </div>
         </div>
-      </section>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section" style="margin-bottom: 0;">
         <h2>Verify &amp; Explore</h2>
         <p>Every capability in <strong>v1.2.0</strong> is backed by automated deterministic verification gates:</p>
         <pre class="news-code-block"><code>npm run verify-consent &amp;&amp; npm run verify-cmp-mcp &amp;&amp; npm run verify-identity</code></pre>
@@ -157,7 +157,7 @@
           <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/CHANGELOG.md" class="btn-secondary" target="_blank" rel="noopener noreferrer">Full Changelog</a>
           <a href="/news/" class="btn-secondary">← All Release News</a>
         </div>
-      </section>
+      </div>
     </article>
 
     <nav class="news-pager" aria-label="Release navigation">

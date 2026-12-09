@@ -42,9 +42,9 @@
 <body>
   <a href="#main-content" class="skip-link">Skip to content</a>
 
-  <header class="navbar">
-    <a class="brand" href="/" style="text-decoration: none; color: inherit;">
-      <svg class="brand-logo" viewBox="0 0 24 24" aria-hidden="true">
+  <header>
+    <a class="header-left" href="/" style="text-decoration: none; color: inherit;">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28" style="vertical-align: middle;">
         <defs>
           <linearGradient id="grad-cyan-blue" x1="0%" y1="100%" x2="100%" y2="0%">
             <stop offset="0%" stop-color="#00E5D4" />
@@ -113,7 +113,7 @@
     </nav>
 
     <article class="news-article glass-panel">
-      <header class="news-article-header">
+      <div class="news-article-header">
         <div class="news-card-meta">
           <span class="news-version-pill featured">v2.5.0</span>
           <span class="news-phase-pill">Phase 17</span>
@@ -123,14 +123,14 @@
         <h1>Agent OS Protocol v2.5.0: Universal Governance Bridge (TS + Python), Policy-Scoped Browser Sandbox &amp; CycloneDX 1.5 SBOM</h1>
         <p class="news-article-lead">v2.5.0 introduces the 5th public SDK (governance-bridge) alongside a zero-dependency Python 3.10+ bridge, a policy-scoped agent browser sandbox, PLL-ready Concordium escrow commitment specs, Node 24 CI, CycloneDX 1.5 SBOMs, and the Age of Jarls autonomous agent integration.</p>
         <div class="skills-tags"><span>v2.5.0</span><span>Governance Bridge</span><span>Python SDK</span><span>Browser Sandbox</span><span>SBOM</span><span>Chaos Testing</span></div>
-      </header>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section">
         <h2>Why It Matters</h2>
         <p>External agent frameworks do not need to rewrite their orchestration loop to adopt cryptographic human approvals and offline audit trails. v2.5.0 makes Agent OS governance a drop-in layer for both TypeScript and Python stacks while hardening web automation and release supply-chain transparency.</p>
-      </section>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section">
         <h2>What Shipped in v2.5.0</h2>
         <div class="news-highlights-list">
           <div class="news-highlight-item">
@@ -150,9 +150,9 @@
             <p>Upgraded CI to Node 24, attached deterministic CycloneDX 1.5 SBOMs to releases, added 5-scenario chaos resilience tests, and merged the Age of Jarls specialist role, 3 skills, and deployer app.</p>
           </div>
         </div>
-      </section>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section" style="margin-bottom: 0;">
         <h2>Verify &amp; Explore</h2>
         <p>Every capability in <strong>v2.5.0</strong> is backed by automated deterministic verification gates:</p>
         <pre class="news-code-block"><code>npm run verify-governance-bridge &amp;&amp; npm run verify-phase17-e2e</code></pre>
@@ -161,7 +161,7 @@
           <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/CHANGELOG.md" class="btn-secondary" target="_blank" rel="noopener noreferrer">Full Changelog</a>
           <a href="/news/" class="btn-secondary">← All Release News</a>
         </div>
-      </section>
+      </div>
     </article>
 
     <nav class="news-pager" aria-label="Release navigation">

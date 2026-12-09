@@ -42,9 +42,9 @@
 <body>
   <a href="#main-content" class="skip-link">Skip to content</a>
 
-  <header class="navbar">
-    <a class="brand" href="/" style="text-decoration: none; color: inherit;">
-      <svg class="brand-logo" viewBox="0 0 24 24" aria-hidden="true">
+  <header>
+    <a class="header-left" href="/" style="text-decoration: none; color: inherit;">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28" style="vertical-align: middle;">
         <defs>
           <linearGradient id="grad-cyan-blue" x1="0%" y1="100%" x2="100%" y2="0%">
             <stop offset="0%" stop-color="#00E5D4" />
@@ -113,7 +113,7 @@
     </nav>
 
     <article class="news-article glass-panel">
-      <header class="news-article-header">
+      <div class="news-article-header">
         <div class="news-card-meta">
           <span class="news-version-pill featured">v2.0.0</span>
           <span class="news-phase-pill">Phase 12</span>
@@ -123,14 +123,14 @@
         <h1>Agent OS Protocol v2.0.0: Self-Contained Desktop App (Bundled Node 22) &amp; Embedded Non-Custodial Concordium Wallet</h1>
         <p class="news-article-lead">v2.0.0 eliminates external prerequisites for non-developers with truly self-contained Windows, macOS, and Linux installers bundling a SHA-256-verified Node.js 22 runtime, an embedded non-custodial Concordium Wallet (@agent-os-protocol/local-wallet), zero-Chrome Human ID onboarding, and WebAuthn PRF Passkey dual recovery.</p>
         <div class="skills-tags"><span>v2.0.0</span><span>Desktop App</span><span>Bundled Node 22</span><span>Local Wallet</span><span>Passkeys</span><span>Zero-Chrome</span></div>
-      </header>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section">
         <h2>Why It Matters</h2>
         <p>Before v2.0.0, onboarding required installing Node.js, Chrome extensions, and CLI tools separately. v2.0.0 delivers a double-click native desktop workstation where your encrypted 24-word vault, OS Keychain unlock key, Passkey binding, and gasless CIS-8004 Agent ID minting live completely on-device.</p>
-      </section>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section">
         <h2>What Shipped in v2.0.0</h2>
         <div class="news-highlights-list">
           <div class="news-highlight-item">
@@ -146,9 +146,9 @@
             <p>SHA-256-verified Node.js v22.19.0 bundled as Tauri externalBin across Windows x64, macOS Apple Silicon/Intel, and Linux x64 alongside the unified 4-Step Identity &amp; Wallet Wizard.</p>
           </div>
         </div>
-      </section>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section" style="margin-bottom: 0;">
         <h2>Verify &amp; Explore</h2>
         <p>Every capability in <strong>v2.0.0</strong> is backed by automated deterministic verification gates:</p>
         <pre class="news-code-block"><code>npm run verify-local-wallet &amp;&amp; npm run verify-phase12-e2e</code></pre>
@@ -157,7 +157,7 @@
           <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/CHANGELOG.md" class="btn-secondary" target="_blank" rel="noopener noreferrer">Full Changelog</a>
           <a href="/news/" class="btn-secondary">← All Release News</a>
         </div>
-      </section>
+      </div>
     </article>
 
     <nav class="news-pager" aria-label="Release navigation">

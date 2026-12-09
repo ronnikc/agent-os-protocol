@@ -68,7 +68,7 @@ function estimateReadMinutes(post) {
 }
 
 function renderBrandSvg() {
-  return `<svg class="brand-logo" viewBox="0 0 24 24" aria-hidden="true">
+  return `<svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28" style="vertical-align: middle;">
         <defs>
           <linearGradient id="grad-cyan-blue" x1="0%" y1="100%" x2="100%" y2="0%">
             <stop offset="0%" stop-color="#00E5D4" />
@@ -100,8 +100,8 @@ function renderBrandSvg() {
 function renderHeader(isNewsIndex) {
   return `  <a href="#main-content" class="skip-link">Skip to content</a>
 
-  <header class="navbar">
-    <a class="brand" href="/" style="text-decoration: none; color: inherit;">
+  <header>
+    <a class="header-left" href="/" style="text-decoration: none; color: inherit;">
       ${renderBrandSvg()}
       <span class="brand-title" style="font-weight: bold; font-size: 20px;">Agent OS Protocol</span>
     </a>
@@ -385,7 +385,7 @@ ${renderHeader(false)}
     </nav>
 
     <article class="news-article glass-panel">
-      <header class="news-article-header">
+      <div class="news-article-header">
         <div class="news-card-meta">
           <span class="news-version-pill featured">v${escHtml(post.version)}</span>
           <span class="news-phase-pill">${escHtml(post.phase)}</span>
@@ -395,21 +395,21 @@ ${renderHeader(false)}
         <h1>${escHtml(post.headline)}</h1>
         <p class="news-article-lead">${escHtml(post.summary)}</p>
         <div class="skills-tags">${post.tags.map((t) => `<span>${escHtml(t)}</span>`).join('')}</div>
-      </header>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section">
         <h2>Why It Matters</h2>
         <p>${escHtml(post.whyItMatters)}</p>
-      </section>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section">
         <h2>What Shipped in v${escHtml(post.version)}</h2>
         <div class="news-highlights-list">
 ${highlightsHtml}
         </div>
-      </section>
+      </div>
 
-      <section class="news-article-section">
+      <div class="news-article-section" style="margin-bottom: 0;">
         <h2>Verify &amp; Explore</h2>
         <p>Every capability in <strong>v${escHtml(post.version)}</strong> is backed by automated deterministic verification gates:</p>
         <pre class="news-code-block"><code>${escHtml(post.verifyCmd)}</code></pre>
@@ -418,7 +418,7 @@ ${highlightsHtml}
           <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/CHANGELOG.md" class="btn-secondary" target="_blank" rel="noopener noreferrer">Full Changelog</a>
           <a href="/news/" class="btn-secondary">← All Release News</a>
         </div>
-      </section>
+      </div>
     </article>
 
     <nav class="news-pager" aria-label="Release navigation">
