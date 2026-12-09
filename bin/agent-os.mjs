@@ -198,7 +198,19 @@ switch (cmd) {
   case 'replay':
     delegateTsx('agent-os/scripts/run-cli.ts', ['replay', ...rest]);
     break;
+  case 'install':
+    delegateTsx('agent-os/scripts/capability-packs-cli.ts', ['install', ...rest]);
+    break;
+  case 'list':
+    delegateTsx('agent-os/scripts/capability-packs-cli.ts', ['list', ...rest]);
+    break;
+  case 'remove':
+    delegateTsx('agent-os/scripts/capability-packs-cli.ts', ['remove', ...rest]);
+    break;
+  case 'models':
+    delegateTsx('agent-os/scripts/capability-packs-cli.ts', ['models', ...rest]);
+    break;
   default:
-    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|mcp-proxy|airgap|acp|run|replay|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
+    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }

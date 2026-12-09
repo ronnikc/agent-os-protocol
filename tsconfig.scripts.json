@@ -83,6 +83,8 @@
     "agent-os/scripts/run-cli.ts",
     "agent-os/scripts/verify-acp-and-cli.ts",
     "agent-os/scripts/verify-steering-and-yield.ts",
+    "agent-os/scripts/capability-packs-cli.ts",
+    "agent-os/scripts/verify-capability-packs-and-models.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",

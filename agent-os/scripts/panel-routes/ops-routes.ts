@@ -7,16 +7,23 @@
  */
 
 import {
+  computeReactiveRuleSetDigest,
   ExecutionTraceDebugger,
   exportGovernanceAuditBundle,
   exportWorkspaceBundle,
   importWorkspaceBundle,
+  REACTIVE_RULESET_SCHEMA,
   UnifiedFinOpsCostLedger,
+  type CompiledSkillCandidate,
   type DecisionReceipt,
+  type ReactiveRuleSet,
   type RecordCostLedgerInput,
   type RecordExecutionStepInput,
   type WorkspaceFinOpsGuard,
 } from '@agent-os-protocol/protocol-core';
+import {
+  LocalModelServiceManager,
+} from '@agent-os/providers';
 import {
   AgentOsMetricsRegistry,
   exportOpenTelemetryTraces,
@@ -44,11 +51,40 @@ export interface OpsRouteDeps {
   traceDebugger?: ExecutionTraceDebugger;
   costLedger?: UnifiedFinOpsCostLedger;
   metricsRegistry?: AgentOsMetricsRegistry;
+  localModelManager?: LocalModelServiceManager;
+  reactiveRuleSets?: ReactiveRuleSet[];
+  compiledSkills?: CompiledSkillCandidate[];
 }
 
 const defaultTraceDebugger = new ExecutionTraceDebugger();
 const defaultCostLedger = new UnifiedFinOpsCostLedger();
 const defaultMetricsRegistry = new AgentOsMetricsRegistry();
+const defaultLocalModelManager = new LocalModelServiceManager();
+const defaultReactiveRuleSets: ReactiveRuleSet[] = [
+  {
+    schema: REACTIVE_RULESET_SCHEMA,
+    name: 'builtin-zero-token-ops',
+    version: 1,
+    maxTicksPerEvent: 64,
+    rules: [
+      {
+        id: 'ci-pass-notify',
+        name: 'Acknowledge green CI webhook events without waking an LLM.',
+        priority: 100,
+        eventTypes: ['ci.passed'],
+        tree: {
+          kind: 'sequence',
+          id: 'seq-ci-pass',
+          children: [
+            { kind: 'condition', id: 'cond-ci', field: 'eventType', op: 'eq', value: 'ci.passed' },
+            { kind: 'action', id: 'act-ack', action: 'lobby:post_status', resource: 'ci-status', handlerId: 'ack-ci' },
+          ],
+        },
+      },
+    ],
+  },
+];
+const defaultCompiledSkills: CompiledSkillCandidate[] = [];
 
 export async function handleOpsRoutes(
   ctx: PanelRouteContext,
@@ -404,6 +440,73 @@ export async function handleOpsRoutes(
       modelOrAsset,
     });
     sendJson(res, { ok: true, entry }, 201, req);
+    return true;
+  }
+
+  if (path === '/api/ops/reactive-rules' && method === 'GET') {
+    const ruleSets = deps.reactiveRuleSets ?? defaultReactiveRuleSets;
+    const summary = costLedger.exportJson().summary;
+    sendJson(
+      res,
+      {
+        ok: true,
+        ruleSets: ruleSets.map((rs) => ({
+          ruleSetId: rs.name,
+          version: rs.version,
+          ruleCount: rs.rules.length,
+          maxTicksPerEvent: rs.maxTicksPerEvent ?? 64,
+          digestSha256: computeReactiveRuleSetDigest(rs),
+          rules: rs.rules.map((r) => ({
+            ruleId: r.id,
+            priority: r.priority,
+            description: r.name,
+          })),
+        })),
+        finOpsSavings: {
+          savedLlmCalls: summary.savedLlmCalls,
+          estimatedReactiveSavingsUsd: summary.estimatedReactiveSavingsUsd,
+        },
+      },
+      200,
+      req,
+    );
+    return true;
+  }
+
+  if (path === '/api/ops/compiled-skills' && method === 'GET') {
+    const candidates = deps.compiledSkills ?? defaultCompiledSkills;
+    sendJson(
+      res,
+      {
+        ok: true,
+        count: candidates.length,
+        candidates: candidates.map((c) => ({
+          candidateId: c.candidateId,
+          slug: c.slug,
+          title: c.title,
+          status: 'pending_approval',
+          candidateSha256: c.candidateSha256,
+          fixtureCount: c.fixtures.length,
+          sourceTraceCount: c.sourceSessionIds.length,
+        })),
+      },
+      200,
+      req,
+    );
+    return true;
+  }
+
+  if (path === '/api/ops/local-models' && method === 'GET') {
+    const manager = deps.localModelManager ?? defaultLocalModelManager;
+    sendJson(
+      res,
+      {
+        ok: true,
+        manager: manager.getSummary(),
+      },
+      200,
+      req,
+    );
     return true;
   }
 
