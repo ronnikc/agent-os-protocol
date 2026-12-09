@@ -25,7 +25,7 @@ agent-os-protocol/
     LOBBY-PROTOCOL.md UI-ASSIST.md UI-ASSIST-GUIDE.md ETHICS.md SOUL.md
     HOUSEKEEPING.md sprints-reference.md whisper-rules.md STATE.md
     scripts/                      # panel server, panel-local-skills.ts, panel-local-training.ts, tray, verify-* suites
-    sub-agents/                   # generic agent roster (69 bundled roles + 93 bundled skills)
+    sub-agents/                   # generic agent roster (69 bundled roles + 94 bundled skills)
     scheduled/                    # recurring-task engine (budget-metered)
     observations/ shared-memory/ logs/ training/   # runtime state (regenerated; training/skills/ & training/agents/ gitignored)
   agent-os-panel/                 # Layer 2 — local control-plane UI (vanilla JS SPA)
@@ -43,7 +43,13 @@ agent-os-protocol/
     ui-assist-embed/              # repo-local embeddable overlay <script> (embed.js) + demo page
     loop/src/                     # Loop Mode engine (LoopOrchestrator + presets) — npm run loop
     relay/src/                    # relay-server.ts, agent-host.ts (MultiplexedAgentHost), lobby-mcp-server.ts (13-tool JSON-RPC 2.0 MCP incl. request_approval & get_decision_receipt), worktree-manager.ts, eval-harness.ts, skill-refiner.ts, spawn-prompt-context.ts, local-task-runs.ts, local-training.ts
-  bin/agent-os.mjs                # standalone CLI entrypoint (init, doctor [--x402], setup, panel, lobby, relay, eval, facilitator, wallet, audit, marketplace, compliance, verify-receipt)
+  bin/agent-os.mjs                # standalone CLI entrypoint (init, doctor [--x402|--full], setup, panel, lobby, relay, eval, facilitator, wallet, audit, marketplace, compliance, mcp-proxy, airgap, verify-receipt)
+  spec/v1/                        # Open Protocol v1.0 normative RFC specs, 6 Draft 2020-12 JSON Schemas & 18 golden conformance vectors
+  packages/conformance/           # standalone @agent-os-protocol/conformance suite & CLI
+  sdks/                           # polyglot governance bridges: Python (agent-os-bridge), Go 1.22+ (agentosbridge), Rust 2021 (agent-os-bridge)
+  deploy/enterprise/              # hardened rootless Dockerfiles + Compose (Lobby + Postgres 16 + Redis 7 + OTel)
+  deploy/helm/agent-os-lobby/     # production Kubernetes Helm Chart (restricted PodSecurity, HPA, PDB, NetworkPolicy)
+  apps/auditor-portal/            # zero-install offline W3C WebCrypto Browser Auditor Portal (connect-src 'none')
   apps/lobby-web/                 # hosted swarm lobby (Vercel + Upstash) — planned increment
   apps/website/                   # Layer 2 cont. — public landing site (vanilla HTML/CSS)
   docs/                           # launch guides: getting-started, examples, security, lobby-hosting, training-agents (+ index)
