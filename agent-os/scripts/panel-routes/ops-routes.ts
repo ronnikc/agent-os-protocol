@@ -7,10 +7,14 @@
  */
 
 import {
+  ExecutionTraceDebugger,
   exportGovernanceAuditBundle,
   exportWorkspaceBundle,
   importWorkspaceBundle,
+  UnifiedFinOpsCostLedger,
   type DecisionReceipt,
+  type RecordCostLedgerInput,
+  type RecordExecutionStepInput,
   type WorkspaceFinOpsGuard,
 } from '@agent-os-protocol/protocol-core';
 import {
@@ -35,7 +39,12 @@ export interface OpsRouteDeps {
   getActiveWorkspaceDir: () => string;
   getTelemetryStore: () => OutcomeTelemetryStore;
   getLivingMemoryStore: () => MemoryStore;
+  traceDebugger?: ExecutionTraceDebugger;
+  costLedger?: UnifiedFinOpsCostLedger;
 }
+
+const defaultTraceDebugger = new ExecutionTraceDebugger();
+const defaultCostLedger = new UnifiedFinOpsCostLedger();
 
 export async function handleOpsRoutes(
   ctx: PanelRouteContext,
@@ -257,6 +266,130 @@ export async function handleOpsRoutes(
       200,
       req,
     );
+    return true;
+  }
+
+  // ── Phase 19 Sprint 19.0.0 (`AO-19A`): Time-Travel Trace Debugger & Unified Cost Ledger ──
+  const traceDebugger = deps.traceDebugger ?? defaultTraceDebugger;
+  const costLedger = deps.costLedger ?? defaultCostLedger;
+
+  if (path === '/api/ops/traces' && method === 'GET') {
+    const sessionId = url.searchParams.get('sessionId')?.trim();
+    if (sessionId) {
+      const session = traceDebugger.getSession(sessionId);
+      if (!session) {
+        sendJson(res, { ok: false, error: `Trace session "${sessionId}" not found.` }, 404, req);
+        return true;
+      }
+      sendJson(res, { ok: true, session }, 200, req);
+      return true;
+    }
+    sendJson(res, { ok: true, sessions: traceDebugger.listSessions() }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/ops/traces/record' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Cross-origin trace recording blocked.' }, 403, req);
+      return true;
+    }
+    const body = await parseBody(req);
+    const sessionId = String(body.sessionId ?? '').trim();
+    const action = String(body.action ?? '').trim();
+    if (!sessionId || !action) {
+      sendJson(res, { ok: false, error: 'sessionId and action are required.' }, 400, req);
+      return true;
+    }
+    const frame = traceDebugger.recordFrame({
+      ...(body as unknown as RecordExecutionStepInput),
+      sessionId,
+      organizationId: String(body.organizationId ?? localLobbyId),
+      lobbyId: String(body.lobbyId ?? localLobbyId),
+      agentId: String(body.agentId ?? 'local-agent'),
+      stage: (body.stage as RecordExecutionStepInput['stage']) ?? 'confined_execution',
+      callerKind: (body.callerKind as RecordExecutionStepInput['callerKind']) ?? 'local-tool',
+      action,
+      resource: String(body.resource ?? 'workspace'),
+      status: (body.status as RecordExecutionStepInput['status']) ?? 'allowed',
+    });
+    sendJson(res, { ok: true, frame }, 201, req);
+    return true;
+  }
+
+  if (path === '/api/ops/traces/fork' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Cross-origin trace fork blocked.' }, 403, req);
+      return true;
+    }
+    const body = await parseBody(req);
+    const sessionId = String(body.sessionId ?? '').trim();
+    const stepIndex = Number(body.stepIndex);
+    const targetMode = body.targetMode === 'eval-fixture' ? 'eval-fixture' : 'local-sandbox';
+    if (!sessionId || !Number.isInteger(stepIndex)) {
+      sendJson(res, { ok: false, error: 'sessionId and integer stepIndex are required.' }, 400, req);
+      return true;
+    }
+    try {
+      const forked = traceDebugger.forkSessionAtStep(sessionId, stepIndex, {
+        targetMode,
+        workspaceSnapshotRef: typeof body.workspaceSnapshotRef === 'string' ? body.workspaceSnapshotRef : undefined,
+      });
+      sendJson(res, { ok: true, fork: forked }, 200, req);
+    } catch (err) {
+      sendJson(res, { ok: false, error: err instanceof Error ? err.message : String(err) }, 400, req);
+    }
+    return true;
+  }
+
+  if (path === '/api/ops/cost-ledger' && method === 'GET') {
+    const filter = {
+      ...(url.searchParams.get('organizationId') ? { organizationId: url.searchParams.get('organizationId')! } : {}),
+      ...(url.searchParams.get('lobbyId') ? { lobbyId: url.searchParams.get('lobbyId')! } : {}),
+      ...(url.searchParams.get('agentId') ? { agentId: url.searchParams.get('agentId')! } : {}),
+      ...(url.searchParams.get('taskId') ? { taskId: url.searchParams.get('taskId')! } : {}),
+    };
+    const format = (url.searchParams.get('format') || 'json').trim().toLowerCase();
+    if (format === 'csv') {
+      const csv = costLedger.exportCsv(filter);
+      const headers: Record<string, string> = { 'Content-Type': 'text/csv; charset=utf-8' };
+      if (url.searchParams.get('download') === '1') {
+        headers['Content-Disposition'] = 'attachment; filename="agent-os-cost-ledger.csv"';
+      }
+      res.writeHead(200, headers);
+      res.end(csv);
+      return true;
+    }
+    const report = costLedger.exportJson(filter);
+    if (url.searchParams.get('download') === '1') {
+      res.setHeader('Content-Disposition', 'attachment; filename="agent-os-cost-ledger.json"');
+    }
+    sendJson(res, { ok: true, report }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/ops/cost-ledger/record' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Cross-origin cost ledger mutation blocked.' }, 403, req);
+      return true;
+    }
+    const body = await parseBody(req);
+    const modelOrAsset = String(body.modelOrAsset ?? '').trim();
+    if (!modelOrAsset) {
+      sendJson(res, { ok: false, error: 'modelOrAsset is required.' }, 400, req);
+      return true;
+    }
+    const entry = costLedger.record({
+      ...(body as unknown as RecordCostLedgerInput),
+      organizationId: String(body.organizationId ?? localLobbyId),
+      lobbyId: String(body.lobbyId ?? localLobbyId),
+      agentId: String(body.agentId ?? 'local-agent'),
+      category:
+        body.category === 'x402_settlement' || body.category === 'facilitator_sponsored'
+          ? body.category
+          : 'llm_inference',
+      modelOrAsset,
+    });
+    sendJson(res, { ok: true, entry }, 201, req);
     return true;
   }
 

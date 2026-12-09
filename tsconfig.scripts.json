@@ -65,6 +65,7 @@
     "agent-os/scripts/verify-panel-cockpit-live.ts",
     "agent-os/scripts/verify-lobby-sqlite-migration.ts",
     "agent-os/scripts/verify-phase18-e2e.ts",
+    "agent-os/scripts/verify-time-travel-debugger.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",
