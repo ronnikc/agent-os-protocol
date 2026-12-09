@@ -543,6 +543,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     ...(resolvedStore.store instanceof SqliteLobbyStore
       ? { journalMode: resolvedStore.store.journalMode() }
       : {}),
+    ...('fallbackReason' in resolvedStore && resolvedStore.fallbackReason
+      ? { fallbackReason: resolvedStore.fallbackReason }
+      : {}),
   };
   const workspaceAdapters = options.workspaceAdapters ??
     [...configuredE2bWorkspace(), ...configuredAgent37Workspaces(), ...configuredDaytonaWorkspaces(),
@@ -2102,6 +2105,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       storeSchemaVersion: storeTelemetry.storeSchemaVersion,
       migratedFromJson: storeTelemetry.migratedFromJson,
       ...(storeTelemetry.journalMode ? { journalMode: storeTelemetry.journalMode } : {}),
+      ...(storeTelemetry.fallbackReason ? { fallbackReason: storeTelemetry.fallbackReason } : {}),
     });
 
     if (path === '/api/v1/agent-lobby/auth/test-admin' && (req.method === 'GET' || req.method === 'POST')) {
