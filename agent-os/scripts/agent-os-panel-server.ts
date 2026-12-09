@@ -37,8 +37,12 @@ import { handleVoiceRoutes } from './panel-routes/voice-routes.js';
 import { handleMarketplaceRoutes } from './panel-routes/marketplace-routes.js';
 import { handleComplianceRoutes } from './panel-routes/compliance-routes.js';
 import { handleEscrowRoutes } from './panel-routes/escrow-routes.js';
+import {
+  handlePanelEventsAndCompanionRoutes,
+  PanelLiveEventBus,
+} from './panel-routes/events-routes.js';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
-import { BackgroundAgentRunner } from '@agent-os/lobby-server';
+import { BackgroundAgentRunner, CompanionPairingManager } from '@agent-os/lobby-server';
 import { LocalConcordiumVault } from '@agent-os-protocol/local-wallet';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
@@ -212,6 +216,8 @@ let localConcordiumVault = new LocalConcordiumVault({
   vaultPath: localWalletVaultPath,
 });
 let backgroundAgentRunner: BackgroundAgentRunner | null = null;
+const panelEventBus = new PanelLiveEventBus(120);
+const panelCompanionManager = new CompanionPairingManager();
 
 let livingMemoryStore: MemoryStore | null = null;
 function getLivingMemoryStore(): MemoryStore {
@@ -344,6 +350,17 @@ function broadcastWs(type: string, data: unknown): void {
     if (client.readyState === WebSocket.OPEN) {
       try { client.send(msg); } catch { wsClients.delete(client); }
     }
+  }
+  const payload =
+    data && typeof data === 'object' && !Array.isArray(data)
+      ? (data as Record<string, unknown>)
+      : { value: data };
+  if (type.includes('request') || type.includes('approval')) {
+    panelEventBus.publish('approval_updated', { wsType: type, ...payload });
+  } else if (type.includes('background') || type.includes('scheduled')) {
+    panelEventBus.publish('background_run_updated', { wsType: type, ...payload });
+  } else if (type.includes('eval')) {
+    panelEventBus.publish('eval_replay_completed', { wsType: type, ...payload });
   }
 }
 
@@ -2993,12 +3010,28 @@ const server = createServer(async (req, res) => {
     return;
   }
 
+  // Live Panel Control Plane SSE Event Bus, Pair-Phone SVG QR & Sandbox/Eval Telemetry (Phase 18 Sprint 18.3.0)
+  if (
+    await handlePanelEventsAndCompanionRoutes(wave2RouteCtx, {
+      eventBus: panelEventBus,
+      companionManager: panelCompanionManager,
+      localLobbyId: LOCAL_LOBBY_ID,
+      repoRoot: REPO_ROOT,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+    })
+  ) {
+    return;
+  }
+
   // Enterprise Compliance Packs & Policy-as-Code (Phase 17 Sprint 17.0.0)
   if (
     await handleComplianceRoutes(wave2RouteCtx, {
       localLobbyId: LOCAL_LOBBY_ID,
       unifiedReceiptStore,
       getActiveWorkspaceDir: () => activeWorkspaceDir,
+      onEvent: (type, payload) => {
+        panelEventBus.publish(type, payload);
+      },
     })
   ) {
     return;
@@ -3008,6 +3041,9 @@ const server = createServer(async (req, res) => {
   if (
     await handleEscrowRoutes(wave2RouteCtx, {
       getActiveWorkspaceDir: () => activeWorkspaceDir,
+      onEvent: (type, payload) => {
+        panelEventBus.publish(type, payload);
+      },
     })
   ) {
     return;

@@ -25,6 +25,7 @@ import type { PanelRouteContext } from './types.js';
 export interface EscrowRouteDeps {
   getEngine?: () => VerifierGatedEscrowEngine;
   getActiveWorkspaceDir?: () => string;
+  onEvent?: (type: 'escrow_updated', payload: Record<string, unknown>) => void;
 }
 
 const defaultEscrowEngine = new VerifierGatedEscrowEngine();
@@ -67,6 +68,12 @@ export async function handleEscrowRoutes(
     const body = (await parseBody(req)) as unknown as CreateEscrowDraftInput;
     try {
       const escrow = engine.createDraft(body);
+      deps.onEvent?.('escrow_updated', {
+        action: 'created',
+        escrowId: escrow.escrowId,
+        state: escrow.state,
+        network: escrow.network,
+      });
       sendJson(res, { ok: true, escrow }, 201, req);
     } catch (err) {
       sendJson(res, { ok: false, error: (err as Error).message }, 400, req);
@@ -98,6 +105,11 @@ export async function handleEscrowRoutes(
       sendJson(res, { ok: false, code: result.code, error: result.error }, 400, req);
       return true;
     }
+    deps.onEvent?.('escrow_updated', {
+      action: 'locked',
+      escrowId: result.escrow.escrowId,
+      state: result.escrow.state,
+    });
     sendJson(res, { ok: true, escrow: result.escrow }, 200, req);
     return true;
   }
@@ -120,6 +132,11 @@ export async function handleEscrowRoutes(
       sendJson(res, { ok: false, code: result.code, error: result.error }, status, req);
       return true;
     }
+    deps.onEvent?.('escrow_updated', {
+      action: 'verified_release',
+      escrowId: result.escrow.escrowId,
+      state: result.escrow.state,
+    });
     sendJson(res, { ok: true, escrow: result.escrow }, 200, req);
     return true;
   }

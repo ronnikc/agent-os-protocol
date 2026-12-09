@@ -1,0 +1,429 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Phase 18 Sprint 18.3.0 (`AO-18D`) — Cohesive Live Panel Control Plane UI:
+ *  - Persistent loopback SSE stream (`EventSource('/api/events')`) pushing live updates
+ *  - 1-Click "Pair Phone" SVG QR Modal (`/api/companion/pair` -> `companion.html#pair=<token>`)
+ *  - Compliance & Policy-as-Code Cockpit (`/api/compliance/export|verify|policy/evaluate`)
+ *  - Escrow & Fizzl Facilitator Console (`/api/escrow/facilitators|list`, PLL-ready commitment/memo preview)
+ *  - Eval Replay Lab & OS/Browser Sandbox Refusal Timeline (`/api/eval/replay/latest`, `/api/sandbox/refusals`)
+ */
+
+import {
+  escapeHtml,
+  fetchJson,
+  showAlert,
+  showModal,
+} from '../app.js';
+
+let sseSource = null;
+let pairCountdownTimer = null;
+
+function safeDownloadJson(filename, data) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function isSafeInlineSvg(svg) {
+  return typeof svg === 'string' && svg.trim().startsWith('<svg ') && !/<script/i.test(svg) && !/on\w+\s*=/i.test(svg);
+}
+
+function setSseBadgeState(connected, lastEventLabel) {
+  const dot = document.getElementById('sse-live-indicator');
+  if (!dot) return;
+  dot.textContent = connected ? '● Live' : '○ Offline';
+  dot.style.color = connected ? 'var(--color-green, #22c55e)' : 'var(--color-text-soft, #94a3b8)';
+  if (lastEventLabel) {
+    dot.title = `Panel SSE Live Bus (${connected ? 'connected' : 'reconnecting'}) — last: ${lastEventLabel}`;
+  }
+}
+
+export function startPanelLiveSse() {
+  if (typeof window === 'undefined' || typeof window.EventSource !== 'function') return;
+  if (window.AGENT_OS_HOSTED) return;
+  if (sseSource) return;
+
+  try {
+    sseSource = new window.EventSource('/api/events');
+    const eventTypes = [
+      'connected',
+      'approval_updated',
+      'companion_cosigned',
+      'capability_refused',
+      'escrow_updated',
+      'background_run_updated',
+      'eval_replay_completed',
+      'policy_evaluated',
+    ];
+
+    sseSource.addEventListener('open', () => setSseBadgeState(true, 'connected'));
+    sseSource.addEventListener('error', () => setSseBadgeState(false, 'reconnecting'));
+
+    for (const type of eventTypes) {
+      sseSource.addEventListener(type, (msg) => {
+        let parsed = null;
+        try {
+          parsed = JSON.parse(msg.data);
+        } catch {
+          parsed = { type, raw: msg.data };
+        }
+        setSseBadgeState(true, type);
+        window.dispatchEvent(new CustomEvent('agent-os:sse-event', { detail: parsed }));
+
+        if (type === 'companion_cosigned') {
+          const liveNote = document.getElementById('pair-phone-live-status');
+          if (liveNote) {
+            liveNote.textContent = `Mobile Companion co-signed request ${parsed?.payload?.requestId || ''} (${parsed?.payload?.decision || 'approved'})!`;
+            liveNote.style.color = 'var(--color-green, #22c55e)';
+          }
+        }
+
+        if (
+          type === 'escrow_updated' ||
+          type === 'capability_refused' ||
+          type === 'eval_replay_completed' ||
+          type === 'policy_evaluated'
+        ) {
+          const mount = document.getElementById('phase18-control-plane-sections');
+          if (mount) {
+            void mountPhase18ControlPlaneSections(mount);
+          }
+        }
+      });
+    }
+  } catch {
+    setSseBadgeState(false, 'unavailable');
+  }
+}
+
+export async function openPairPhoneModal() {
+  if (pairCountdownTimer) {
+    clearInterval(pairCountdownTimer);
+    pairCountdownTimer = null;
+  }
+
+  showModal(
+    'Pair Mobile Companion (QR)',
+    '<div id="pair-phone-modal-root" style="min-height:220px;color:var(--color-text-soft);">Generating short-lived pairing token and inline SVG QR...</div>',
+  );
+
+  const root = document.getElementById('pair-phone-modal-root');
+  if (!root) return;
+
+  try {
+    const [pairRes, sessRes] = await Promise.all([
+      fetchJson('/api/companion/pair', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ memberRole: 'owner', ttlMs: 120_000 }),
+      }),
+      fetchJson('/api/companion/sessions').catch(() => ({ sessions: [] })),
+    ]);
+
+    if (!pairRes?.ok) {
+      root.innerHTML = `<div style="color:var(--color-red,#ef4444);">Failed to mint pairing QR: ${escapeHtml(pairRes?.error || 'unknown error')}</div>`;
+      return;
+    }
+
+    const sessions = sessRes?.sessions || [];
+    const safeSvg = isSafeInlineSvg(pairRes.qrSvg) ? pairRes.qrSvg : '';
+    const expiresAtMs = Date.parse(pairRes.expiresAt || '') || Date.now() + 120_000;
+
+    root.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:12px;align-items:center;text-align:center;">
+        <div style="font-size:12px;color:var(--color-text-soft);max-width:440px;">
+          Scan with your phone to pair <strong>Agent OS Mobile Companion</strong> (inspect &amp; Passkey/WalletConnect co-sign approvals only — remote workstation execution stays disabled).
+        </div>
+        <div id="pair-phone-qr-box" style="padding:12px;background:#ffffff;border-radius:10px;border:1px solid var(--color-border);display:inline-flex;">
+          ${safeSvg}
+        </div>
+        <div style="font-size:12px;">
+          <span class="badge badge-info">Role: ${escapeHtml(pairRes.memberRole || 'owner')}</span>
+          <span id="pair-phone-ttl" class="badge badge-info" style="margin-left:6px;">Expires in ${escapeHtml(String(pairRes.ttlSeconds || 120))}s</span>
+        </div>
+        <div style="display:flex;gap:6px;width:100%;max-width:460px;">
+          <input type="text" id="pair-phone-url-input" readonly value="${escapeHtml(pairRes.pairUrl || '')}" style="flex:1;font-size:11px;font-family:monospace;padding:5px 8px;" />
+          <button type="button" class="btn btn-secondary btn-sm" id="pair-phone-copy-btn">Copy Link</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="pair-phone-refresh-btn">New QR</button>
+        </div>
+        <div id="pair-phone-live-status" role="status" style="font-size:12px;color:var(--color-text-soft);">Waiting for Mobile Companion scan or co-sign via live SSE...</div>
+        <div style="width:100%;text-align:left;padding-top:8px;border-top:1px solid var(--color-border);">
+          <strong style="font-size:12px;">Paired Devices (${sessions.length})</strong>
+          ${
+            sessions.length === 0
+              ? '<div style="font-size:11px;color:var(--color-text-soft);margin-top:4px;">No paired companion sessions yet.</div>'
+              : sessions
+                  .map(
+                    (s) => `
+              <div style="font-size:11px;padding:4px 0;border-top:1px solid var(--color-border);">
+                <strong>${escapeHtml(s.deviceLabel || s.sessionId)}</strong> · ${escapeHtml(s.memberRole || 'owner')} · paired ${escapeHtml(s.pairedAt || '')}
+              </div>`,
+                  )
+                  .join('')
+          }
+        </div>
+      </div>
+    `;
+
+    root.querySelector('#pair-phone-copy-btn')?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(pairRes.pairUrl || '');
+        showAlert('Mobile Companion pairing link copied.', 'success');
+      } catch {
+        const input = root.querySelector('#pair-phone-url-input');
+        input?.select?.();
+      }
+    });
+
+    root.querySelector('#pair-phone-refresh-btn')?.addEventListener('click', () => {
+      void openPairPhoneModal();
+    });
+
+    pairCountdownTimer = setInterval(() => {
+      const ttlEl = document.getElementById('pair-phone-ttl');
+      if (!ttlEl) {
+        clearInterval(pairCountdownTimer);
+        pairCountdownTimer = null;
+        return;
+      }
+      const left = Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 1000));
+      ttlEl.textContent = left > 0 ? `Expires in ${left}s` : 'Expired — click New QR';
+      if (left === 0) {
+        clearInterval(pairCountdownTimer);
+        pairCountdownTimer = null;
+      }
+    }, 1000);
+  } catch (err) {
+    root.innerHTML = `<div style="color:var(--color-red,#ef4444);">Pair Phone error: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+export async function mountPhase18ControlPlaneSections(container) {
+  if (!container) return;
+
+  const [facRes, escrowRes, refusalsRes, evalRes, recentRes] = await Promise.all([
+    fetchJson('/api/escrow/facilitators').catch(() => null),
+    fetchJson('/api/escrow/list').catch(() => null),
+    fetchJson('/api/sandbox/refusals').catch(() => null),
+    fetchJson('/api/eval/replay/latest').catch(() => null),
+    fetchJson('/api/events/recent?limit=8').catch(() => null),
+  ]);
+
+  const presets = facRes?.presets || {};
+  const activePreset = facRes?.activeSelection?.presetId || facRes?.defaultPresetId || 'self-hosted';
+  const escrows = escrowRes?.escrows || [];
+  const refusals = refusalsRes?.refusals || [];
+  const evalReport = evalRes?.report || null;
+  const recentEvents = recentRes?.events || [];
+
+  const presetList = Array.isArray(presets) ? presets : Object.values(presets);
+
+  container.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <!-- 1. Compliance & Policy-as-Code Cockpit -->
+      <div style="padding:10px;border:1px solid var(--color-border);border-radius:8px;" data-panel-section="compliance-cockpit">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <div>
+            <strong>Compliance &amp; Policy-as-Code Cockpit</strong>
+            <div style="font-size:11px;color:var(--color-text-soft);">1-click EU AI Act / ISO 27001 / SOC 2 Evidence Pack export, offline pack verification &amp; live PolicyRuleSet tester</div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+            <select id="cp-compliance-framework" style="font-size:11px;padding:3px 6px;">
+              <option value="all">All Frameworks</option>
+              <option value="eu-ai-act">EU AI Act (Art. 9/12/14)</option>
+              <option value="iso-27001">ISO 27001</option>
+              <option value="soc2">SOC 2</option>
+            </select>
+            <button type="button" class="btn btn-primary btn-sm" id="cp-btn-export-compliance">Export Evidence Pack</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="cp-btn-verify-compliance">Verify Latest Pack</button>
+          </div>
+        </div>
+        <form id="cp-policy-test-form" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px;">
+          <input type="text" name="action" value="pay-x402" placeholder="Action (e.g. pay-x402)" style="width:120px;font-size:11px;padding:4px 6px;" />
+          <input type="text" name="resource" value="https://api.example.com/v1" placeholder="Resource" style="flex:1;min-width:160px;font-size:11px;padding:4px 6px;" />
+          <input type="number" name="amountUsd" value="15" step="1" min="0" style="width:80px;font-size:11px;padding:4px 6px;" title="Amount USD" />
+          <button type="submit" class="btn btn-secondary btn-sm">Evaluate PolicyRuleSet</button>
+        </form>
+        <div id="cp-compliance-output" role="status" style="font-size:11px;color:var(--color-text-soft);margin-top:6px;"></div>
+      </div>
+
+      <!-- 2. Escrow & Pluggable x402 Facilitator Console (PLL-Ready) -->
+      <div style="padding:10px;border:1px solid var(--color-border);border-radius:8px;" data-panel-section="escrow-facilitator-console">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <div>
+            <strong>Escrow &amp; x402 Facilitator Console (PLL-Ready — Zero Custom Smart Contracts)</strong>
+            <div style="font-size:11px;color:var(--color-text-soft);">Active facilitator: <code>${escapeHtml(activePreset)}</code> · Escrows tracked: <strong>${escrows.length}</strong></div>
+          </div>
+          <select id="cp-facilitator-preset-select" style="font-size:11px;padding:3px 6px;">
+            ${presetList
+              .map((p) => {
+                const id = p.id || p.presetId || '';
+                const label = p.label || id;
+                return `<option value="${escapeHtml(id)}" ${id === activePreset ? 'selected' : ''}>${escapeHtml(label)} (${escapeHtml(p.trustTier || 'community')})</option>`;
+              })
+              .join('')}
+          </select>
+        </div>
+        <div id="cp-facilitator-meta" style="font-size:11px;color:var(--color-text-soft);margin-bottom:6px;">
+          ${presetList
+            .filter((p) => p.baseUrl)
+            .map(
+              (p) =>
+                `<span style="margin-right:10px;"><strong>${escapeHtml(p.id || '')}:</strong> <a href="${escapeHtml(p.baseUrl)}/supported" target="_blank" rel="noopener noreferrer">/supported</a> · <a href="${escapeHtml(p.baseUrl)}/transactions.json" target="_blank" rel="noopener noreferrer">/transactions.json</a></span>`,
+            )
+            .join('')}
+        </div>
+        ${
+          escrows.length === 0
+            ? '<div style="font-size:11px;color:var(--color-text-soft);">No active VerifierGatedEscrowEngine records yet. Create an escrow via <code>POST /api/escrow/create</code> or governed x402 task checkout.</div>'
+            : escrows
+                .slice(0, 5)
+                .map(
+                  (e) => `
+            <div style="font-size:11px;padding:5px 0;border-top:1px solid var(--color-border);display:flex;justify-content:space-between;gap:8px;">
+              <span><strong>${escapeHtml(e.escrowId)}</strong> · ${escapeHtml(e.state || e.status || '')} · ${escapeHtml(e.asset || 'CCD')} ${escapeHtml(String(e.amount ?? ''))}</span>
+              <span style="color:var(--color-text-soft);font-family:monospace;">memo: a0e5…${escapeHtml(String(e.escrowId || '').slice(-6))}</span>
+            </div>`,
+                )
+                .join('')
+        }
+      </div>
+
+      <!-- 3. Eval Replay Lab & OS/Browser Sandbox Refusal Timeline -->
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;" data-panel-section="eval-and-sandbox-timeline">
+        <div style="padding:10px;border:1px solid var(--color-border);border-radius:8px;">
+          <strong style="display:block;margin-bottom:6px;">Eval Replay Matrix (.agent-os-eval.json)</strong>
+          ${
+            evalReport
+              ? `<pre style="font-size:10px;max-height:140px;overflow:auto;margin:0;white-space:pre-wrap;">${escapeHtml(JSON.stringify(evalReport, null, 2).slice(0, 900))}</pre>`
+              : '<div style="font-size:11px;color:var(--color-text-soft);">No <code>.agent-os-eval.json</code> replay report found in active workspace yet. Run <code>agent-os eval replay</code> to compare models deterministically.</div>'
+          }
+        </div>
+        <div style="padding:10px;border:1px solid var(--color-border);border-radius:8px;">
+          <strong style="display:block;margin-bottom:6px;">OS &amp; Browser Sandbox Refusals (${refusals.length}) · Live SSE (${recentEvents.length})</strong>
+          ${
+            refusals.length === 0
+              ? '<div style="font-size:11px;color:var(--color-text-soft);">No capability refusals recorded in this session.</div>'
+              : refusals
+                  .slice(0, 5)
+                  .map(
+                    (r) => `
+              <div style="font-size:11px;padding:4px 0;border-top:1px solid var(--color-border);">
+                <span class="badge badge-danger">${escapeHtml(r.reasonCode)}</span>
+                <strong>${escapeHtml(r.action)}</strong> — ${escapeHtml(String(r.reason || '').slice(0, 90))}
+              </div>`,
+                  )
+                  .join('')
+          }
+        </div>
+      </div>
+    </div>
+  `;
+
+  let lastExportedPack = null;
+  const outEl = container.querySelector('#cp-compliance-output');
+
+  container.querySelector('#cp-btn-export-compliance')?.addEventListener('click', async () => {
+    const fw = container.querySelector('#cp-compliance-framework')?.value || 'all';
+    try {
+      const res = await fetchJson(`/api/compliance/export?framework=${encodeURIComponent(fw)}`);
+      lastExportedPack = res?.pack || null;
+      if (lastExportedPack) {
+        safeDownloadJson(`agent-os-compliance-${fw}.json`, lastExportedPack);
+        if (outEl) {
+          outEl.textContent = `Exported ${fw} Evidence Pack (${lastExportedPack.summary?.evidencedControls ?? 0}/${lastExportedPack.summary?.totalControls ?? 0} controls evidenced, sha256: ${String(lastExportedPack.packSha256 || '').slice(0, 12)}…).`;
+        }
+      }
+    } catch (err) {
+      showAlert(`Compliance export failed: ${err.message}`, 'error');
+    }
+  });
+
+  container.querySelector('#cp-btn-verify-compliance')?.addEventListener('click', async () => {
+    try {
+      const packToVerify =
+        lastExportedPack || (await fetchJson('/api/compliance/export?framework=all'))?.pack;
+      const vRes = await fetchJson('/api/compliance/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pack: packToVerify }),
+      });
+      if (outEl) {
+        outEl.textContent = vRes?.valid
+          ? `Offline Compliance Pack VALID (${vRes.evidencedControls}/${vRes.totalControls} controls evidenced, 0 PII/secret leaks).`
+          : `Compliance Pack INVALID: ${(vRes?.errors || []).join('; ')}`;
+      }
+    } catch (err) {
+      showAlert(`Compliance verify failed: ${err.message}`, 'error');
+    }
+  });
+
+  container.querySelector('#cp-policy-test-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    const action = String(fd.get('action') || 'pay-x402');
+    const resource = String(fd.get('resource') || 'https://api.example.com');
+    const amountUsd = Number(fd.get('amountUsd') || 0);
+    try {
+      const res = await fetchJson('/api/compliance/policy/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ruleSet: {
+            version: 1,
+            name: 'panel-interactive-policy',
+            defaultEffect: 'allow',
+            rules: [
+              {
+                id: 'cap-50-usd',
+                effect: 'deny',
+                actions: ['pay-x402'],
+                maxAmountUsd: 50,
+                description: 'Payments over $50 require explicit policy override.',
+              },
+            ],
+          },
+          context: {
+            agentId: 'panel-policy-tester',
+            action,
+            resource,
+            amountUsd,
+          },
+        }),
+      });
+      const evResult = res?.evaluation;
+      if (outEl && evResult) {
+        outEl.textContent = `Policy result: ${evResult.allowed ? 'ALLOWED' : 'DENIED'} — ${evResult.reason}`;
+      }
+    } catch (err) {
+      if (outEl) outEl.textContent = `Policy evaluate error: ${err.message}`;
+    }
+  });
+}
+
+function initControlPlaneLive() {
+  const pairBtn = document.getElementById('btn-pair-phone-qr');
+  if (pairBtn && !pairBtn.dataset.pairBound) {
+    pairBtn.dataset.pairBound = '1';
+    pairBtn.addEventListener('click', () => {
+      void openPairPhoneModal();
+    });
+  }
+  startPanelLiveSse();
+}
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initControlPlaneLive);
+  } else {
+    initControlPlaneLive();
+  }
+}

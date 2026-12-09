@@ -30,6 +30,7 @@ export interface ComplianceRouteDeps {
   localLobbyId: string;
   unifiedReceiptStore: UnifiedDecisionReceiptStore;
   getActiveWorkspaceDir: () => string;
+  onEvent?: (type: 'policy_evaluated' | 'capability_refused', payload: Record<string, unknown>) => void;
 }
 
 const VALID_FRAMEWORKS = new Set<ComplianceFramework>(['all', 'eu-ai-act', 'iso-27001', 'soc2']);
@@ -87,6 +88,17 @@ export async function handleComplianceRoutes(
       return true;
     }
     const evaluation = evaluateLocalPolicyRuleSet(ruleSet, context);
+    deps.onEvent?.('policy_evaluated', {
+      ruleSetName: ruleSet.name,
+      action: context.action,
+      resource: context.resource,
+      allowed: evaluation.allowed,
+      matchedRuleId: evaluation.matchedRuleId,
+      reason: evaluation.reason,
+    });
+    if (!evaluation.allowed && evaluation.refusal) {
+      deps.onEvent?.('capability_refused', { ...evaluation.refusal });
+    }
     sendJson(res, { ok: true, evaluation }, 200, req);
     return true;
   }

@@ -18,6 +18,7 @@ import {
   showAlert,
   showModal,
 } from '../app.js';
+import { mountPhase18ControlPlaneSections } from './control-plane-live.js';
 
 async function safeGet(url) {
   try {
@@ -222,11 +223,14 @@ export async function refreshOpsCockpit() {
         </div>
       </div>
 
+      <div id="phase18-control-plane-sections"></div>
+
       <div id="ops-cockpit-status" role="status" style="font-size:12px;color:var(--color-text-soft);"></div>
     </div>
   `;
 
   wireOpsCockpitHandlers(root);
+  void mountPhase18ControlPlaneSections(root.querySelector('#phase18-control-plane-sections'));
 }
 
 function wireOpsCockpitHandlers(root) {

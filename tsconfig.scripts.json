@@ -62,6 +62,7 @@
     "agent-os/scripts/verify-mcp-proxy.ts",
     "agent-os/scripts/verify-execution-spine.ts",
     "agent-os/scripts/verify-browser-cdp.ts",
+    "agent-os/scripts/verify-panel-cockpit-live.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",
