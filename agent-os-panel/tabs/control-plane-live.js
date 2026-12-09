@@ -209,12 +209,14 @@ export async function openPairPhoneModal() {
 export async function mountPhase18ControlPlaneSections(container) {
   if (!container) return;
 
-  const [facRes, escrowRes, refusalsRes, evalRes, recentRes] = await Promise.all([
+  const [facRes, escrowRes, refusalsRes, evalRes, recentRes, tracesRes, costRes] = await Promise.all([
     fetchJson('/api/escrow/facilitators').catch(() => null),
     fetchJson('/api/escrow/list').catch(() => null),
     fetchJson('/api/sandbox/refusals').catch(() => null),
     fetchJson('/api/eval/replay/latest').catch(() => null),
     fetchJson('/api/events/recent?limit=8').catch(() => null),
+    fetchJson('/api/ops/traces').catch(() => null),
+    fetchJson('/api/ops/cost-ledger').catch(() => null),
   ]);
 
   const presets = facRes?.presets || {};
@@ -223,6 +225,9 @@ export async function mountPhase18ControlPlaneSections(container) {
   const refusals = refusalsRes?.refusals || [];
   const evalReport = evalRes?.report || null;
   const recentEvents = recentRes?.events || [];
+  const traceSessions = tracesRes?.sessions || [];
+  const latestSession = traceSessions[traceSessions.length - 1] || null;
+  const costSummary = costRes?.report?.summary || null;
 
   const presetList = Array.isArray(presets) ? presets : Object.values(presets);
 
@@ -325,6 +330,43 @@ export async function mountPhase18ControlPlaneSections(container) {
           }
         </div>
       </div>
+
+      <!-- 4. Time-Travel Trace Debugger Waterfall & Unified FinOps Cost Ledger (Phase 19 / AO-19A) -->
+      <div style="padding:10px;border:1px solid var(--color-border);border-radius:8px;" data-panel-section="time-travel-cost-ledger">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <div>
+            <strong>Time-Travel Trace Waterfall &amp; Unified FinOps Cost Ledger</strong>
+            <div style="font-size:11px;color:var(--color-text-soft);">
+              Sessions: <strong>${traceSessions.length}</strong> ·
+              USD Spend: <strong>$${escapeHtml(Number(costSummary?.totalUsdCost || 0).toFixed(4))}</strong> ·
+              CCD Atomic: <code>${escapeHtml(String(costSummary?.totalCcdAtomicCost || '0'))}</code> ·
+              Sponsored Saved: <strong>$${escapeHtml(Number(costSummary?.totalSponsoredSavingsUsd || 0).toFixed(4))}</strong>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-secondary btn-sm" id="cp-btn-export-cost-json">Export Ledger JSON</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="cp-btn-export-cost-csv">Export Ledger CSV</button>
+          </div>
+        </div>
+        ${
+          !latestSession || !(latestSession.frames || []).length
+            ? '<div style="font-size:11px;color:var(--color-text-soft);">No trace waterfall frames recorded yet. Execute a pipeline action to inspect steps and Fork &amp; Replay from Step N.</div>'
+            : latestSession.frames
+                .slice(-6)
+                .map(
+                  (f) => `
+            <div style="font-size:11px;padding:5px 0;border-top:1px solid var(--color-border);display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <span>
+                <span class="badge ${f.status === 'allowed' ? 'badge-info' : 'badge-danger'}">#${escapeHtml(String(f.stepIndex))} ${escapeHtml(f.status)}</span>
+                <strong>${escapeHtml(f.action)}</strong> (${escapeHtml(f.stage)}) · ${escapeHtml(String(f.durationMs))}ms
+              </span>
+              <button type="button" class="btn btn-secondary btn-sm cp-btn-fork-step" data-session="${escapeHtml(latestSession.sessionId)}" data-step="${escapeHtml(String(f.stepIndex))}">Fork &amp; Replay Step ${escapeHtml(String(f.stepIndex))}</button>
+            </div>`,
+                )
+                .join('')
+        }
+        <div id="cp-trace-fork-output" role="status" style="font-size:11px;color:var(--color-text-soft);margin-top:6px;"></div>
+      </div>
     </div>
   `;
 
@@ -406,6 +448,61 @@ export async function mountPhase18ControlPlaneSections(container) {
     } catch (err) {
       if (outEl) outEl.textContent = `Policy evaluate error: ${err.message}`;
     }
+  });
+
+  const forkOutEl = container.querySelector('#cp-trace-fork-output');
+  container.querySelector('#cp-btn-export-cost-json')?.addEventListener('click', async () => {
+    try {
+      const res = await fetchJson('/api/ops/cost-ledger?format=json');
+      if (res?.report) {
+        safeDownloadJson('agent-os-cost-ledger.json', res.report);
+        if (forkOutEl) forkOutEl.textContent = `Exported Cost Ledger JSON (${res.report.summary?.totalEntries ?? 0} entries, sha256: ${String(res.report.reportSha256 || '').slice(0, 12)}…).`;
+      }
+    } catch (err) {
+      showAlert(`Cost ledger export failed: ${err.message}`, 'error');
+    }
+  });
+
+  container.querySelector('#cp-btn-export-cost-csv')?.addEventListener('click', async () => {
+    try {
+      const resp = await fetch('/api/ops/cost-ledger?format=csv');
+      const csvText = await resp.text();
+      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'agent-os-cost-ledger.csv';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (forkOutEl) forkOutEl.textContent = 'Exported Unified FinOps Cost Ledger CSV.';
+    } catch (err) {
+      showAlert(`CSV export failed: ${err.message}`, 'error');
+    }
+  });
+
+  container.querySelectorAll('.cp-btn-fork-step').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const sessionId = btn.getAttribute('data-session');
+      const stepIndex = Number(btn.getAttribute('data-step'));
+      if (!sessionId || !Number.isInteger(stepIndex)) return;
+      try {
+        const res = await fetchJson('/api/ops/traces/fork', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId, stepIndex, targetMode: 'eval-fixture' }),
+        });
+        if (res?.ok && res.fork) {
+          safeDownloadJson(`trace-fork-step-${stepIndex}.agent-os-eval.json`, res.fork.evalFixture);
+          if (forkOutEl) {
+            forkOutEl.textContent = `Forked "${sessionId}" at Step ${stepIndex} (${res.fork.preservedFrames.length} frames kept, ${res.fork.droppedFrameCount} dropped) -> exported .agent-os-eval.json fixture.`;
+          }
+        }
+      } catch (err) {
+        showAlert(`Fork & Replay failed: ${err.message}`, 'error');
+      }
+    });
   });
 }
 

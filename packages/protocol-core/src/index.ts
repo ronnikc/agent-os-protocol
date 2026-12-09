@@ -36,3 +36,5 @@ export * from './marketplace-manifest.js';
 export * from './compliance-packs.js';
 export * from './marketplace-reputation.js';
 export * from './execution-pipeline.js';
+export * from './trace-debugger.js';
+export * from './cost-ledger.js';
