@@ -135,6 +135,7 @@ import { handleAgentDelegationRoutes } from './routes/agent-delegation-routes.js
 import { handleRegistryOpsRoutes } from './routes/registry-ops-routes.js';
 import { AgentOsMetricsRegistry, PROMETHEUS_CONTENT_TYPE } from './metrics-exporter.js';
 import { GitHubGovernanceConnector } from './connectors/github-connector.js';
+import { E2eeSyncBlobStore, handleSyncRoutes } from './routes/sync-routes.js';
 import {
   AgentDelegationManager,
   DerivedPasskeyRegistry,
@@ -518,6 +519,8 @@ export interface LobbyServerOptions {
   githubConnector?: GitHubGovernanceConnector;
   /** Optional GitHub webhook secret used when `githubConnector` is not explicitly injected. */
   githubWebhookSecret?: string;
+  /** Optional ciphertext-only Zero-Knowledge E2EE sync blob store (Phase 19 / AO-19C). */
+  syncBlobStore?: E2eeSyncBlobStore;
   /** Optional refusal/verdict provider for org-wide governance audit exports. */
   orgAuditEvidenceProvider?: (lobbyId: string) => {
     verificationVerdicts?: VerificationVerdict[];
@@ -545,6 +548,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     : resolveHostedLobbyStore();
   const store = resolvedStore.store;
   const metricsRegistry = options.metricsRegistry ?? new AgentOsMetricsRegistry();
+  const syncBlobStore = options.syncBlobStore ?? new E2eeSyncBlobStore();
   const resolvedGithubSecret = options.githubWebhookSecret ?? process.env.AGENT_OS_GITHUB_WEBHOOK_SECRET ?? '';
   const githubConnector =
     options.githubConnector ??
@@ -2154,6 +2158,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       });
       return json(result, result.status);
     }
+
+    if (await handleSyncRoutes({ path, url, req, syncStore: syncBlobStore, readBody, json })) return;
 
     if (path === '/api/v1/agent-lobby/auth/test-admin' && (req.method === 'GET' || req.method === 'POST')) {
       res.setHeader('Cache-Control', 'no-store');

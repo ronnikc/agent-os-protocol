@@ -36,3 +36,4 @@ export * from './routes/eudi-oid4vp-routes.js';
 export * from './routes/companion-routes.js';
 export * from './metrics-exporter.js';
 export * from './connectors/github-connector.js';
+export * from './routes/sync-routes.js';

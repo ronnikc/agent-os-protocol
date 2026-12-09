@@ -67,6 +67,7 @@
     "agent-os/scripts/verify-phase18-e2e.ts",
     "agent-os/scripts/verify-time-travel-debugger.ts",
     "agent-os/scripts/verify-governed-connectors.ts",
+    "agent-os/scripts/verify-e2ee-sync.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",
