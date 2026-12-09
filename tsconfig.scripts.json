@@ -76,6 +76,7 @@
     "agent-os/scripts/verify-enterprise-fleet.ts",
     "agent-os/scripts/airgap-cli.ts",
     "agent-os/scripts/verify-auditor-portal-airgap.ts",
+    "agent-os/scripts/verify-polyglot-conformance.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",
