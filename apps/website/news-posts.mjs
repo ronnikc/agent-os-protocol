@@ -41,6 +41,10 @@ export const NEWS_POSTS = [
         title: 'Signed Capability Packs, Local Model Service Manager & 4-Language Offline Ed25519',
         body: 'Shipped agent-os install|list|remove (signed agent-os-package/v1 packs), loopback-guarded LocalModelServiceManager (agent-os models status|up|down|health with VRAM ceilings), live Panel /api/ops/* Control Plane cards, pure-stdlib Python (ed25519.py) & Rust (ed25519-dalek) offline Ed25519 signature verification, @agent-os-protocol/conformance release packaging, and the 95th bundled skill.',
       },
+      {
+        title: 'Open Protocol v1.0 Facilitator Interop (Native reasonCode & DecisionReceipt /prepare Extension)',
+        body: 'Clarified spec/v1/canonical-json-and-digests.md §4–§5 to match the golden vectors (agent-os-decision-terms-v1: prefix and structured-terms vs request-summary modes), added fail-closed FacilitatorRouter handling for Open Protocol v1.0 refusal reasonCodes (MANDATE_REVOKED, SPEND_CAP_EXCEEDED, APPROVAL_REQUIRED, TERMS_DIGEST_MISMATCH, INVALID_DECISION_RECEIPT), and shipped buildX402DecisionReceiptTerms() + buildFacilitatorDecisionReceiptExtension() for extensions["agent-os-decision-receipt"].',
+      },
     ],
     verifyCmd: 'npm run verify-phase21-e2e && npm run verify-phase-21-benchmark',
     tags: ['v3.1.0', 'Zero-Token Reactive', 'Skill Compiler', 'Native ACP', 'Human Yield', 'Ed25519 Python/Rust'],

@@ -118,7 +118,7 @@
           <span class="news-version-pill featured">v3.1.0</span>
           <span class="news-phase-pill">Phase 21</span>
           <time datetime="2026-12-09">December 9, 2026</time>
-          <span class="news-read-time">2 min read</span>
+          <span class="news-read-time">3 min read</span>
         </div>
         <h1>Agent OS Protocol v3.1.0: Zero-Token Reactive Behavior Trees, Fixture-Tested Skill Compilation, Native ACP, Cooperative Yield &amp; 4-Language Offline Ed25519 Verification</h1>
         <p class="news-article-lead">v3.1.0 introduces a four-tier automatic-control runtime cutting recurring LLM calls by 85% at sub-millisecond latency, fixture-tested Skill Compilation with Test-Before-Admit, native ACP editor &amp; headless CLI/RPC integration, &lt;100 ms cooperative human yield &amp; live mid-turn steering, signed on-demand capability packs, a loopback Local Model Service Manager, and real offline RFC 8032 Ed25519 verification across Python and Rust.</p>
@@ -152,6 +152,10 @@
           <div class="news-highlight-item">
             <h3>Signed Capability Packs, Local Model Service Manager &amp; 4-Language Offline Ed25519</h3>
             <p>Shipped agent-os install|list|remove (signed agent-os-package/v1 packs), loopback-guarded LocalModelServiceManager (agent-os models status|up|down|health with VRAM ceilings), live Panel /api/ops/* Control Plane cards, pure-stdlib Python (ed25519.py) &amp; Rust (ed25519-dalek) offline Ed25519 signature verification, @agent-os-protocol/conformance release packaging, and the 95th bundled skill.</p>
+          </div>
+          <div class="news-highlight-item">
+            <h3>Open Protocol v1.0 Facilitator Interop (Native reasonCode &amp; DecisionReceipt /prepare Extension)</h3>
+            <p>Clarified spec/v1/canonical-json-and-digests.md §4–§5 to match the golden vectors (agent-os-decision-terms-v1: prefix and structured-terms vs request-summary modes), added fail-closed FacilitatorRouter handling for Open Protocol v1.0 refusal reasonCodes (MANDATE_REVOKED, SPEND_CAP_EXCEEDED, APPROVAL_REQUIRED, TERMS_DIGEST_MISMATCH, INVALID_DECISION_RECEIPT), and shipped buildX402DecisionReceiptTerms() + buildFacilitatorDecisionReceiptExtension() for extensions[&quot;agent-os-decision-receipt&quot;].</p>
           </div>
         </div>
       </div>

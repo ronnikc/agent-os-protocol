@@ -14,6 +14,11 @@
  *  never touches private keys and cannot redirect funds — only liveness/sponsorship caps apply.
  */
 
+import {
+  computeRequestTermsDigest,
+  type DecisionReceipt,
+} from '@agent-os-protocol/protocol-core';
+
 export type FacilitatorPresetId =
   | 'self-hosted'
   | 'fizzl-mainnet-sponsored'
@@ -448,9 +453,87 @@ export const OPEN_PROTOCOL_MANDATE_REFUSAL_CODES = [
   'MANDATE_REVOKED',
   'SPEND_CAP_EXCEEDED',
   'APPROVAL_REQUIRED',
+  'TERMS_DIGEST_MISMATCH',
+  'INVALID_DECISION_RECEIPT',
   'DELEGATION_CHAIN_REVOKED',
   'DELEGATION_ATTENUATION_VIOLATION',
 ] as const;
+
+export const X402_DECISION_RECEIPT_EXTENSION_KEY = 'agent-os-decision-receipt' as const;
+
+export interface X402PaymentApprovalTermsInput {
+  network: string;
+  payer: string;
+  payTo: string;
+  asset: string;
+  amount: string;
+  ticket: string;
+  mandateRef?: string;
+}
+
+export interface X402DecisionReceiptTermsEnvelope {
+  title: 'x402 payment';
+  category: 'payment';
+  mandate_ref?: string;
+  terms: {
+    network: string;
+    payer: string;
+    payTo: string;
+    asset: string;
+    amount: string;
+    ticket: string;
+  };
+  termsDigest: string;
+}
+
+/**
+ * Builds the canonical Open Protocol v1.0 structured-terms approval envelope and
+ * `terms_digest` for owner-approved x402 payments accepted by conforming Concordium
+ * facilitators (e.g. Fizzl `/prepare` `extensions["agent-os-decision-receipt"]`).
+ */
+export function buildX402DecisionReceiptTerms(
+  input: X402PaymentApprovalTermsInput,
+): X402DecisionReceiptTermsEnvelope {
+  const mandateRef = input.mandateRef?.trim();
+  const terms = {
+    network: input.network,
+    payer: input.payer,
+    payTo: input.payTo,
+    asset: input.asset,
+    amount: input.amount,
+    ticket: input.ticket,
+  };
+  const envelope = {
+    title: 'x402 payment' as const,
+    category: 'payment' as const,
+    ...(mandateRef ? { mandate_ref: mandateRef } : {}),
+    terms,
+  };
+  return {
+    ...envelope,
+    termsDigest: computeRequestTermsDigest(envelope),
+  };
+}
+
+export interface FacilitatorDecisionReceiptExtensionPayload {
+  receipt: DecisionReceipt;
+  ownerProof?: unknown;
+}
+
+/**
+ * Wraps an operator-signed Open Protocol v1.0 `DecisionReceipt` (and optional owner ZK/adult proof)
+ * into the x402 `/prepare` `extensions` map (`extensions["agent-os-decision-receipt"]`).
+ */
+export function buildFacilitatorDecisionReceiptExtension(
+  input: FacilitatorDecisionReceiptExtensionPayload,
+): { [X402_DECISION_RECEIPT_EXTENSION_KEY]: FacilitatorDecisionReceiptExtensionPayload } {
+  return {
+    [X402_DECISION_RECEIPT_EXTENSION_KEY]: {
+      receipt: input.receipt,
+      ...(input.ownerProof !== undefined ? { ownerProof: input.ownerProof } : {}),
+    },
+  };
+}
 
 export type OpenProtocolMandateRefusalCode = (typeof OPEN_PROTOCOL_MANDATE_REFUSAL_CODES)[number];
 

@@ -34,6 +34,7 @@ Every signed or hashed envelope MUST prepend its exact ASCII domain-separation p
 
 | Envelope | Prefix |
 | :--- | :--- |
+| Canonical request `terms_digest` | `agent-os-decision-terms-v1:` |
 | `DecisionReceipt` v1 payload | `agent-os-decision-receipt-v1:` |
 | `agent-os-package/v1` Marketplace manifest | `agent-os-package-v1:` |
 | Marketplace revocation list | `agent-os-revocations-v1:` |
@@ -42,22 +43,44 @@ Every signed or hashed envelope MUST prepend its exact ASCII domain-separation p
 
 ## 5. Canonical Request `terms_digest`
 
-When computing the canonical `terms_digest` for an approval request (`RequestTermsDigestInput`):
+When computing the canonical `terms_digest` for an approval request (`RequestTermsDigestInput`), implementations MUST build the canonical terms envelope in one of two mutually exclusive modes depending on whether structured `terms` (a plain object on `request.terms` or `request.context.terms`) are present:
+
+### 5.1 Structured-Terms Mode (when `terms` is present)
+
+When structured `terms` are present, `description` and arbitrary `context` metadata are **omitted** so internal transport metadata cannot perturb the digest:
 
 ```json
 {
-  "title": "<trimmed string>",
-  "category": "<trimmed string>",
-  "description": "<optional trimmed string; omitted if empty>",
+  "mode": "structured-terms",
+  "title": "<string, default ''>",
+  "category": "<string, default 'general'>",
   "mandate_ref": "<optional trimmed string; omitted if empty>",
-  "context": { "...optional plain object..." },
-  "terms": { "...optional plain object..." }
+  "terms": { "...structured plain object..." }
 }
 ```
 
-1. Construct the normalized canonical terms object omitting empty/undefined optional fields.
-2. Serialize with `canonicalDecisionJson(normalized)`.
-3. Compute `SHA-256` over the UTF-8 bytes and encode as 64-character lowercase hex.
+### 5.2 Request-Summary Mode (fallback when `terms` is absent)
+
+When no structured `terms` object is present, build the visible summary envelope stripping `lobby_id` and any `undefined` keys from `context` (omitting `context` if empty):
+
+```json
+{
+  "mode": "request-summary",
+  "title": "<string, default ''>",
+  "category": "<string, default 'general'>",
+  "description": "<string, default ''>",
+  "mandate_ref": "<optional trimmed string; omitted if empty>",
+  "context": { "...optional plain object without lobby_id..." }
+}
+```
+
+### 5.3 Hashing Procedure
+
+1. Construct `envelope` using §5.1 (if structured `terms` exist) or §5.2 (otherwise).
+2. Serialize with `canonicalDecisionJson(envelope)`.
+3. Prepend the ASCII domain-separation prefix `agent-os-decision-terms-v1:` to the canonical JSON string.
+4. Compute `SHA-256` over the resulting UTF-8 bytes and encode as 64-character lowercase hex:
+   `SHA256(UTF8("agent-os-decision-terms-v1:" + canonicalDecisionJson(envelope)))`.
 
 ## 6. Cross-Language Parity Requirement
 

@@ -20,9 +20,12 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import { createServer } from 'node:http';
 import {
   buildDecisionReceiptPayload,
+  computeRequestTermsDigest,
   signDecisionReceiptEd25519,
 } from '@agent-os-protocol/protocol-core';
 import {
+  buildFacilitatorDecisionReceiptExtension,
+  buildX402DecisionReceiptTerms,
   computeDisputeTermsDigest,
   evaluateFacilitatorCapFallback,
   FacilitatorRouter,
@@ -30,6 +33,7 @@ import {
   MANDATE_REFUSED_CODE,
   PROTOCOL_LEVEL_ESCROW_MODE,
   REQUIRES_RESIGN_FOR_FEE_PAYER_CODE,
+  X402_DECISION_RECEIPT_EXTENSION_KEY,
 } from '@agent-os-protocol/concordium-commerce';
 
 const SAMPLE_BUYER = '3kBx2h5Y2veb4hZgAJWPrr8GvQjmryqxTaBpAiMrUDsHWixw2a';
@@ -395,9 +399,14 @@ async function main(): Promise<void> {
     assert.ok(settled.settlementTxHash);
   });
 
-  // 5. Open Protocol v1.0 facilitator mandate refusal reasonCodes (`MANDATE_REVOKED`, `SPEND_CAP_EXCEEDED`, `APPROVAL_REQUIRED`)
-  await check('5. Open Protocol v1.0 facilitator reasonCodes short-circuit fail-closed without cap failover', async () => {
-    let activeCode: 'MANDATE_REVOKED' | 'SPEND_CAP_EXCEEDED' | 'APPROVAL_REQUIRED' = 'MANDATE_REVOKED';
+  // 5. Open Protocol v1.0 facilitator mandate/receipt refusal reasonCodes + /prepare DecisionReceipt extension helper
+  await check('5. Open Protocol v1.0 facilitator reasonCodes short-circuit fail-closed & /prepare receipt extension matches spec', async () => {
+    let activeCode:
+      | 'MANDATE_REVOKED'
+      | 'SPEND_CAP_EXCEEDED'
+      | 'APPROVAL_REQUIRED'
+      | 'TERMS_DIGEST_MISMATCH'
+      | 'INVALID_DECISION_RECEIPT' = 'MANDATE_REVOKED';
     let fallbackCalled = false;
 
     const mockFacilitator = createServer((req, res) => {
@@ -433,7 +442,13 @@ async function main(): Promise<void> {
         ],
       });
 
-      for (const code of ['MANDATE_REVOKED', 'SPEND_CAP_EXCEEDED', 'APPROVAL_REQUIRED'] as const) {
+      for (const code of [
+        'MANDATE_REVOKED',
+        'SPEND_CAP_EXCEEDED',
+        'APPROVAL_REQUIRED',
+        'TERMS_DIGEST_MISMATCH',
+        'INVALID_DECISION_RECEIPT',
+      ] as const) {
         activeCode = code;
         // Verify evaluateFacilitatorCapFallback never misclassifies SPEND_CAP_EXCEEDED as a sponsorship cap
         const advice = evaluateFacilitatorCapFallback({
@@ -457,7 +472,53 @@ async function main(): Promise<void> {
           assert.equal(res.attempts[0]?.reasonCode, code);
         }
       }
-      assert.equal(fallbackCalled, false, 'Mandate refusal must NEVER fail over to downstream facilitator');
+      assert.equal(fallbackCalled, false, 'Mandate/receipt refusal must NEVER fail over to downstream facilitator');
+
+      // Verify /prepare extensions["agent-os-decision-receipt"] terms_digest parity
+      const approval = buildX402DecisionReceiptTerms({
+        network: 'ccd:testnet',
+        payer: SAMPLE_BUYER,
+        payTo: SAMPLE_SELLER,
+        asset: 'CCD',
+        amount: '1000000',
+        ticket: 'ticket_fizzl_001',
+      });
+      const expectedDigest = computeRequestTermsDigest({
+        title: 'x402 payment',
+        category: 'payment',
+        terms: {
+          network: 'ccd:testnet',
+          payer: SAMPLE_BUYER,
+          payTo: SAMPLE_SELLER,
+          asset: 'CCD',
+          amount: '1000000',
+          ticket: 'ticket_fizzl_001',
+        },
+      });
+      assert.equal(approval.termsDigest, expectedDigest);
+      const ownerKey = generateKeyPairSync('ed25519');
+      const receipt = signDecisionReceiptEd25519(
+        buildDecisionReceiptPayload({
+          request_id: 'x402-prepare-1',
+          lobby_id: 'x402-payment',
+          decision: 'approved',
+          agent_id: SAMPLE_BUYER,
+          terms_digest: approval.termsDigest,
+          decided_by: 'did:ccd:testnet:owner-1',
+          decided_at: new Date().toISOString(),
+        }),
+        {
+          privateKey: ownerKey.privateKey,
+          publicKey: ownerKey.publicKey,
+          signerId: 'did:ccd:testnet:owner-1',
+        },
+      );
+      const ext = buildFacilitatorDecisionReceiptExtension({
+        receipt,
+        ownerProof: { proofType: 'zk-adult-v1', proof: 'opaque' },
+      });
+      assert.equal(ext[X402_DECISION_RECEIPT_EXTENSION_KEY].receipt.payload_digest, receipt.payload_digest);
+      assert.ok(ext[X402_DECISION_RECEIPT_EXTENSION_KEY].ownerProof);
     } finally {
       await new Promise<void>((resolve) => mockFacilitator.close(() => resolve()));
     }
