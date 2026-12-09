@@ -1,0 +1,615 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Canonical source of truth for Agent OS Protocol Release News & Blog Posts (v1.0.0 -> latest).
+ * Regenerate static HTML pages, RSS feed, and sitemap.xml with:
+ *   node scripts/generate-website-news.mjs
+ */
+
+export const NEWS_POSTS = [
+  {
+    version: '3.0.0',
+    slug: 'v3.0.0',
+    date: '2026-12-09',
+    phase: 'Phase 20',
+    category: 'milestones',
+    badge: 'Major Milestone',
+    headline: 'Agent OS Protocol v3.0.0: Open Protocol v1.0 Conformance, Delegation Chains, Enterprise Fleet Kit & Polyglot Go/Rust Bridges',
+    summary:
+      'v3.0.0 elevates Agent OS Protocol into an independently verifiable industry standard with normative Open Protocol v1.0 RFC specs, hierarchical sub-agent delegation chains, rootless Docker/Helm enterprise fleet deployment, a zero-install WebCrypto Browser Auditor Portal, and polyglot Go & Rust bridges.',
+    whyItMatters:
+      'Enterprise security teams, external auditors, and multi-language engineering orgs need wire-level standards they can verify without trusting a single vendor runtime. v3.0.0 publishes the normative specification, 6 Draft 2020-12 JSON Schemas, 18 golden cryptographic vectors, and four-language governance SDKs (TypeScript, Python, Go, Rust) that agree byte-for-byte.',
+    highlights: [
+      {
+        title: 'Open Protocol v1.0 Spec & Independent Conformance Suite',
+        body: 'Published 4 normative RFC specs under spec/v1/, 6 Draft 2020-12 JSON Schemas, 18 positive & negative golden vectors, and standalone @agent-os-protocol/conformance emitting deterministic SHA-256 conformance reports.',
+      },
+      {
+        title: 'Hierarchical Sub-Agent Delegation Chains & Cascading Revocation',
+        body: 'Added cryptographic DelegationChain links enforcing strict subset attenuation across actions, origins, remaining spend caps, and TTLs (DELEGATION_ATTENUATION_VIOLATION), human-configured maxDelegationDepth caps, and instant cascading revocation (DELEGATION_CHAIN_REVOKED) with rootHumanDid attribution.',
+      },
+      {
+        title: 'Enterprise Fleet Control Plane & Rootless Docker / Helm Kit',
+        body: 'Shipped hardened multi-stage rootless (USER 10001:10001) Dockerfiles, Enterprise Compose (Lobby + Postgres 16 + Redis 7 + OTel), a restricted-PodSecurity Kubernetes Helm Chart, and Ed25519-signed OrgPolicyDistributor with FLEET_EMERGENCY_HALT while preserving non-custodial employee signing.',
+      },
+      {
+        title: 'Zero-Install Browser Auditor Portal & Air-Gapped Enterprise Bundle',
+        body: 'Built standalone apps/auditor-portal/ (connect-src none CSP, zero external CDNs, pure W3C WebCrypto verification + printable Executive Audit Report) alongside agent-os airgap bundle|verify with fail-closed SECRET_MATERIAL_FORBIDDEN scanning.',
+      },
+      {
+        title: 'Polyglot Go 1.22+ & Rust 2021 Governance Bridges + 94th Skill',
+        body: 'Added zero-dependency Go (sdks/go/agentosbridge) and minimal Rust (sdks/rust/agent-os-bridge) bridges passing dual-OS CI conformance alongside TypeScript and Python, plus the 94th bundled v1.1.0 skill.',
+      },
+    ],
+    verifyCmd: 'npm run verify-protocol-conformance && npm run verify-phase20-e2e',
+    tags: ['v3.0.0', 'Open Protocol v1.0', 'Delegation Chains', 'Enterprise Helm', 'Auditor Portal', 'Go & Rust'],
+  },
+  {
+    version: '2.7.0',
+    slug: 'v2.7.0',
+    date: '2026-12-09',
+    phase: 'Phase 19',
+    category: 'governance',
+    badge: 'Phase 19',
+    headline: 'Agent OS Protocol v2.7.0: Time-Travel Trace Debugger, Zero-Knowledge E2EE Sync, Live Marketplace & Multi-Facilitator Routing',
+    summary:
+      'v2.7.0 introduces step-by-step execution trace debugging with 1-click Step-N Fork & Replay, a unified USD + Concordium CCD/PLT FinOps ledger, governed GitHub/Slack/Discord connectors, zero-knowledge AES-256-GCM multi-device sync, a live hosted did:ccd: signed Marketplace registry, and autonomous multi-facilitator failover.',
+    whyItMatters:
+      'Running multi-agent teams across multiple laptops and CI pipelines requires deep observability, encrypted preference portability, and resilient payment rails without weakening local-first privacy. v2.7.0 delivers full-lifecycle observability at sub-0.1 ms p95 governance overhead while keeping workspace source code and wallet keys strictly off sync servers.',
+    highlights: [
+      {
+        title: 'Time-Travel Trace Debugger & Unified USD/CCD FinOps Cost Ledger',
+        body: 'ExecutionTraceDebugger captures secret-scrubbed frames across ExecutionGovernancePipeline with 1-click Fork & Replay from Step N, paired with UnifiedFinOpsCostLedger exporting LLM USD and BigInt Concordium CCD/PLT totals with CSV formula-injection protection.',
+      },
+      {
+        title: 'Governed GitHub / Slack / Discord Connectors & Zero-PII /metrics',
+        body: 'Constant-time X-Hub-Signature-256 GitHub triage, interactive Slack/Discord approval cards failing closed (403 CRYPTOGRAPHIC_RECEIPT_REQUIRED) on unsigned clicks, and low-cardinality zero-PII OpenMetrics GET /metrics on Lobby and Panel.',
+      },
+      {
+        title: 'Zero-Knowledge AES-256-GCM E2EE Multi-Device Sync',
+        body: 'Client-side HKDF-SHA256 + AES-256-GCM sync restricted strictly to 4 metadata namespaces (living-memory, custom-skills, agent-presets, finops-policies), hard-blocking source code, vaults, keys, and PII (SYNC_SCOPE_FORBIDDEN) with ciphertext-only Lobby OCC storage.',
+      },
+      {
+        title: 'Live Hosted Signed Marketplace Registry & FacilitatorRouter + PLL Transport',
+        body: 'Live /api/v1/marketplace/* endpoints requiring verified Concordium did:ccd: publishers with offline-verified 1-click Panel install, plus ordered FacilitatorRouter failover (REQUIRES_RESIGN_FOR_FEE_PAYER) and zero-contract PllEscrowTransport.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase19-e2e && npm run verify-phase-19-benchmark',
+    tags: ['v2.7.0', 'Time-Travel Debugger', 'E2EE Sync', 'Live Marketplace', 'Prometheus', 'FacilitatorRouter'],
+  },
+  {
+    version: '2.6.0',
+    slug: 'v2.6.0',
+    date: '2026-12-09',
+    phase: 'Phase 18',
+    category: 'milestones',
+    badge: 'Phase 18',
+    headline: 'Agent OS Protocol v2.6.0: Unified Execution Spine, Zero-Code MCP Proxy, Live npm/PyPI, CDP Browser Engine & SQLite WAL Lobby',
+    summary:
+      'v2.6.0 unifies every runtime surface onto the 6-stage ExecutionGovernancePipeline, launches live npm (@agent-os-protocol/*) and PyPI (agent-os-bridge) publishing, ships zero-code agent-os mcp-proxy with 3 starter kits, adds a zero-dependency Node 22 CDP headless browser engine, and upgrades hosted Lobbies to SQLite WAL.',
+    whyItMatters:
+      'Any team running Claude Desktop, Cursor, LangGraph, or Vercel AI SDK can now wrap existing MCP servers in cryptographic human approvals in 30 seconds — using standard npm install or pip install with zero custom glue code.',
+    highlights: [
+      {
+        title: 'Zero-Code agent-os mcp-proxy & 3 Runnable Starter Kits',
+        body: 'Wraps any stdio or Streamable-HTTP MCP 2024-11-05 server with default-deny mutating classification (-32001 APPROVAL_REQUIRED), InboundPromptFirewall output scrubbing, and runnable MCP Proxy, Vercel AI SDK, and LangGraph Python starters.',
+      },
+      {
+        title: 'Unified 6-Stage ExecutionGovernancePipeline Spine',
+        body: 'Single composable fail-closed governance spine (Mandate/Policy/OPA -> Prompt Firewall -> Single/M-of-N DecisionReceipt -> Confined Execution -> Independent Verifier -> Audit/SIEM) wired across all 5 runtime executors.',
+      },
+      {
+        title: 'Zero-Dependency CDP Headless Browser & Password-Masked Screenshots',
+        body: 'Native Node 22 WebSocket CdpBrowserTransport with pre-capture password/PII DOM masking, visual/DOM drift browser_assert verification, and first-class browser_inspect / browser_submit tools.',
+      },
+      {
+        title: 'Live Panel SSE + Pair-Phone QR & SQLite WAL Hosted Lobby',
+        body: 'Loopback GET /api/events real-time bus, 1-click Pair-Phone inline SVG QR modal, crash-safe SQLite WAL hosted Lobby default with lossless JSON migration, and unified agent-os doctor --full diagnostics.',
+      },
+    ],
+    verifyCmd: 'npm run verify-mcp-proxy && npm run verify-phase18-e2e',
+    tags: ['v2.6.0', 'MCP Proxy', 'Execution Spine', 'CDP Browser', 'npm & PyPI', 'SQLite WAL'],
+  },
+  {
+    version: '2.5.1',
+    slug: 'v2.5.1',
+    date: '2026-12-09',
+    phase: 'Packaging',
+    category: 'governance',
+    badge: 'Registry Release',
+    headline: 'Agent OS Protocol v2.5.1: Official @agent-os-protocol/* npm Scope & PyPI OIDC Trusted Publishing',
+    summary:
+      'v2.5.1 transitions all 5 public standalone TypeScript SDKs onto the official @agent-os-protocol npm organization scope and introduces automated PyPI OIDC Trusted Publishing for agent-os-bridge.',
+    whyItMatters:
+      'Direct package-registry installation eliminates tarball friction for JavaScript, TypeScript, and Python developers while backing every published release with cryptographic OIDC provenance attestations and zero long-lived registry tokens.',
+    highlights: [
+      {
+        title: 'Official @agent-os-protocol/* npm Scope',
+        body: 'Published protocol-core, lobby-client, concordium-commerce, local-wallet, and governance-bridge under @agent-os-protocol/* with Sigstore OIDC provenance and re-runnable idempotent CI steps.',
+      },
+      {
+        title: 'PyPI Trusted Publishing for agent-os-bridge',
+        body: 'Added automated wheel + sdist build and PyPI OIDC Trusted Publishing in publish-sdk.yml so Python developers can run pip install agent-os-bridge directly.',
+      },
+    ],
+    verifyCmd: 'npm run verify-sdk-packages',
+    tags: ['v2.5.1', 'npm', 'PyPI', 'OIDC Provenance', 'SDKs'],
+  },
+  {
+    version: '2.5.0',
+    slug: 'v2.5.0',
+    date: '2026-12-08',
+    phase: 'Phase 17',
+    category: 'governance',
+    badge: 'Phase 17',
+    headline: 'Agent OS Protocol v2.5.0: Universal Governance Bridge (TS + Python), Policy-Scoped Browser Sandbox & CycloneDX 1.5 SBOM',
+    summary:
+      'v2.5.0 introduces the 5th public SDK (governance-bridge) alongside a zero-dependency Python 3.10+ bridge, a policy-scoped agent browser sandbox, PLL-ready Concordium escrow commitment specs, Node 24 CI, CycloneDX 1.5 SBOMs, and the Age of Jarls autonomous agent integration.',
+    whyItMatters:
+      'External agent frameworks do not need to rewrite their orchestration loop to adopt cryptographic human approvals and offline audit trails. v2.5.0 makes Agent OS governance a drop-in layer for both TypeScript and Python stacks while hardening web automation and release supply-chain transparency.',
+    highlights: [
+      {
+        title: 'Universal External Agent Governance Bridge (TypeScript + Python)',
+        body: 'Shipped @agent-os-protocol/governance-bridge and zero-dependency Python 3.10+ agent-os-bridge for LangGraph, CrewAI, AutoGen, OpenAI Agents SDK, and Vercel AI SDK.',
+      },
+      {
+        title: 'Policy-Scoped Browser Sandbox (@agent-os/browser-tools)',
+        body: 'Enforces per-mandate allowedOrigins, SSRF/scheme blocking, DOM secret/PII scrubbing, InboundPromptFirewall defanging, mandatory human DecisionReceipt mutation gating (BROWSER_MUTATION_RECEIPT_REQUIRED), and browser-assert verdicts.',
+      },
+      {
+        title: 'PLL-Ready Concordium Escrow Commitment Spec & Fizzl Hardening',
+        body: 'Canonical CIS-2/PLT + CCD parameter encoders and 32-byte a0e5 on-chain commitments (zero custom smart contracts), plus HTTP-200 errorReason cap fallback and live Fizzl connectivity probes.',
+      },
+      {
+        title: 'CycloneDX 1.5 SBOM, Chaos Resilience & Age of Jarls Integration',
+        body: 'Upgraded CI to Node 24, attached deterministic CycloneDX 1.5 SBOMs to releases, added 5-scenario chaos resilience tests, and merged the Age of Jarls specialist role, 3 skills, and deployer app.',
+      },
+    ],
+    verifyCmd: 'npm run verify-governance-bridge && npm run verify-phase17-e2e',
+    tags: ['v2.5.0', 'Governance Bridge', 'Python SDK', 'Browser Sandbox', 'SBOM', 'Chaos Testing'],
+  },
+  {
+    version: '2.4.0',
+    slug: 'v2.4.0',
+    date: '2026-12-08',
+    phase: 'Phase 16',
+    category: 'swarms',
+    badge: 'Phase 16',
+    headline: 'Agent OS Protocol v2.4.0: Live Kernel OS Sandbox, Pluggable x402 Facilitators, HA Postgres + SSO & Mobile Companion PWA',
+    summary:
+      'v2.4.0 brings real OS-level kernel confinement (including native Win32 Job Objects), proof-backed anti-Sybil Marketplace reputation, a pluggable x402 Facilitator Registry with opt-in Fizzl presets, HA Postgres + Enterprise OIDC/SAML SSO Lobbies, Trace-to-Eval replay, and a zero-install Mobile Companion PWA.',
+    whyItMatters:
+      'Scaling autonomous agent teams into production organizations demands kernel-enforced process isolation, multi-pod high availability, enterprise identity integration without custodial key compromises, and instant mobile co-signing.',
+    highlights: [
+      {
+        title: 'Live Kernel OS Sandbox Execution & Egress Refusal Telemetry',
+        body: 'Added spawnConfinedProcess() with real Win32 CreateJobObjectW Rust FFI, Linux bubblewrap, macOS Seatbelt, and structured SANDBOX_EGRESS_DENIED refusals recorded into .agent-os-audit.json.',
+      },
+      {
+        title: 'Pluggable x402 Facilitator Registry & Proof-Backed Reputation',
+        body: 'Keeps self-hosted default while supporting opt-in sponsored presets (including Fizzl Mainnet/Testnet), /transactions.json memo reconciliation, and anti-Sybil reputation computed strictly from verified buyer receipts.',
+      },
+      {
+        title: 'HA PostgreSQL Lobby, Multi-Pod Pub/Sub & Enterprise OIDC/SAML SSO',
+        body: 'Driver-agnostic PostgresStateCoordinator advisory-lock fencing, echo-free multi-pod Pub/Sub fanout, and IdP group-to-RBAC mapping enforcing 403 CRYPTOGRAPHIC_RECEIPT_REQUIRED so SSO alone never replaces human signing.',
+      },
+      {
+        title: 'Mobile Companion PWA & Trace-to-Eval Replay Lab',
+        body: 'Zero-install companion.html PWA with single-use 5-minute QR pairing and remote ES256/WalletConnect M-of-N co-signing, plus deterministic agent-os eval replay.',
+      },
+    ],
+    verifyCmd: 'npm run verify-live-os-sandbox && npm run verify-phase16-e2e',
+    tags: ['v2.4.0', 'Kernel Sandbox', 'x402 Facilitators', 'HA Postgres', 'SSO', 'Mobile PWA'],
+  },
+  {
+    version: '2.3.0',
+    slug: 'v2.3.0',
+    date: '2026-12-08',
+    phase: 'Phase 15',
+    category: 'swarms',
+    badge: 'Phase 15',
+    headline: 'Agent OS Protocol v2.3.0: Federated Cross-Org A2A, Signed Marketplace, Verifier-Gated Escrow & EU AI Act Compliance Packs',
+    summary:
+      'v2.3.0 unlocks cross-organization agent-to-agent collaboration with signed CIS-8004 cards, a cryptographically signed agent-os-package/v1 Marketplace, verifier-gated escrow with M-of-N arbitration, EU AI Act / ISO 27001 / SOC 2 Compliance Evidence Packs, Policy-as-Code / OPA hooks, and rootless OS sandboxing.',
+    whyItMatters:
+      'Independent organizations should be able to delegate tasks to each other’s agents without sharing private lobbies or secrets. v2.3.0 pairs cross-org discovery with cryptographic package signing, automated verifier-gated settlement, and regulator-ready technical evidence exports.',
+    highlights: [
+      {
+        title: 'Federated Cross-Org A2A Discovery & Verifiable Handoffs',
+        body: 'SSRF-guarded HTTPS federation between isolated Lobbies using signed CIS-8004 did:ccd: Agent Cards, pre-task x402 + IEEE 7012 / ePD 5(3) negotiation, and zero-secret boundaries.',
+      },
+      {
+        title: 'Signed Marketplace (agent-os-package/v1) & Verifier-Gated Escrow',
+        body: 'Ed25519/ES256-signed skills, agents, verifiers, and blueprints with static safety scoring before install, paired with immutable verifierContractSha256 escrow auto-release and M-of-N arbitrator disputes.',
+      },
+      {
+        title: 'EU AI Act / ISO 27001 / SOC 2 Compliance Packs & Redacted SIEM',
+        body: 'agent-os compliance export|verify maps cryptographic receipts and verdicts to control frameworks with a mandatory technical-evidence disclaimer, alongside declarative PolicyRuleSet / OPA hooks and secret-redacted SIEM streaming.',
+      },
+    ],
+    verifyCmd: 'npm run verify-federated-a2a && npm run verify-phase15-e2e',
+    tags: ['v2.3.0', 'Federated A2A', 'Signed Marketplace', 'Escrow', 'EU AI Act', 'OPA'],
+  },
+  {
+    version: '2.2.0',
+    slug: 'v2.2.0',
+    date: '2026-12-08',
+    phase: 'Phase 14',
+    category: 'swarms',
+    badge: 'Phase 14',
+    headline: 'Agent OS Protocol v2.2.0: Multi-User Remote Swarms, M-of-N Quorums, Live EUDI OID4VP Verifier & Background Tray Agents',
+    summary:
+      'v2.2.0 transforms Agent OS Protocol into a multi-human team platform featuring 4-tier Org RBAC, M-of-N signed approval quorums, cross-machine Workstation Bridges, a live EUDI Wallet OpenID4VP verifier, crash-safe SQLite WAL background tray agents, and local-first voice control.',
+    whyItMatters:
+      'High-risk production operations rarely belong to a single approver. v2.2.0 introduces cryptographic M-of-N multi-human co-signing, zero-PII European Digital Identity Wallet verification, and always-on tray agents guarded by hard spend caps and VOICE_CANNOT_SIGN.',
+    highlights: [
+      {
+        title: 'Multi-User Remote Swarm Lobby & M-of-N Signed Quorums',
+        body: '4-tier Org RBAC (owner, approver, operator, viewer), single-use HMAC invites, and QuorumApprovalPolicy requiring M distinct verified human DecisionReceipts over the exact canonical terms_digest.',
+      },
+      {
+        title: 'Cross-Machine Workstation Bridges & Org-Wide Audit Exports',
+        body: 'Zero-secret workstation capability advertisement keeping AGENT_OS_ALLOW_REMOTE_EXECUTION=0 off by default, distributed FileScopeLease arbitration, and org-wide .agent-os-audit.json exports.',
+      },
+      {
+        title: 'Live EUDI Wallet OpenID4VP (dc+sd-jwt) Verifier',
+        body: 'Enforces minimal-disclosure predicates (400 RAW_PII_REQUEST_FORBIDDEN), nonce anti-replay, Trusted Issuer Registry, fail-closed Status List revocation, and 1-click bridging to Derived Passkeys.',
+      },
+      {
+        title: 'SQLite WAL Background Tray Agents & Local-First Voice (VOICE_CANNOT_SIGN)',
+        body: 'Persistent cron/fs_watch/webhook/inbox background runner with tray Pause-All kill switches and loopback Whisper/Piper voice control that strictly forbids voice-only approval signing (403 VOICE_CANNOT_SIGN).',
+      },
+    ],
+    verifyCmd: 'npm run verify-multi-user-lobby && npm run verify-phase14-e2e',
+    tags: ['v2.2.0', 'M-of-N Quorums', 'EUDI OID4VP', 'Workstation Bridges', 'Background Agents', 'Voice'],
+  },
+  {
+    version: '2.1.0',
+    slug: 'v2.1.0',
+    date: '2026-12-08',
+    phase: 'Phase 13',
+    category: 'desktop',
+    badge: 'Phase 13',
+    headline: 'Agent OS Protocol v2.1.0: Live Concordium Transport, Configurable Multi-Wallet Signing, Verifier Gates & Setup Blueprints',
+    summary:
+      'v2.1.0 connects the embedded wallet directly to live Concordium Mainnet and Testnet RPCs, adds flexible multi-wallet signing (Embedded, Passkey, Chrome Wallet, WalletConnect v2), introduces fail-closed TaskVerifierContract completion gates, and ships Ed25519-verified Desktop auto-updates and portable Setup Blueprints.',
+    whyItMatters:
+      'Autonomy only becomes trustworthy when task completion is backed by runnable verification contracts rather than self-reported LLM claims. v2.1.0 pairs live blockchain identity transport with deterministic verifier gates and recomputed per-action mandate checks.',
+    highlights: [
+      {
+        title: 'Live Concordium Mainnet/Testnet Transport & Configurable Multi-Wallet Signing',
+        body: 'Live gRPC-web and wallet-proxy transport with BigInt CCD/PLT balances, Testnet-only faucet guards, OS Keychain auto-unseal, WalletConnect v2 pairing, and automatic Chrome Wallet fallback.',
+      },
+      {
+        title: 'Verifier-Gated Task Completion & Recomputed Mandate Refusal Ledger',
+        body: 'TaskVerifierContract (command, file-exists, json-schema, skill-verifier) blocks task completion (409 VERIFICATION_REQUIRED) until independent verifiers pass, while every tool/spend boundary logs typed CapabilityRefusalRecords.',
+      },
+      {
+        title: 'Ed25519-Verified Desktop Auto-Updater & Secret-Free Setup Blueprints',
+        body: 'Portable .agent-os-setup.json team blueprints rejecting embedded secrets/seeds fail-closed, Explore Demo Mode, and Ed25519-verified latest.json desktop update checks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-verifier-gate && npm run verify-phase13-e2e',
+    tags: ['v2.1.0', 'Concordium Live', 'Task Verifiers', 'Setup Blueprints', 'Auto-Updater'],
+  },
+  {
+    version: '2.0.0',
+    slug: 'v2.0.0',
+    date: '2026-12-07',
+    phase: 'Phase 12',
+    category: 'milestones',
+    badge: 'Major Milestone',
+    headline: 'Agent OS Protocol v2.0.0: Self-Contained Desktop App (Bundled Node 22) & Embedded Non-Custodial Concordium Wallet',
+    summary:
+      'v2.0.0 eliminates external prerequisites for non-developers with truly self-contained Windows, macOS, and Linux installers bundling a SHA-256-verified Node.js 22 runtime, an embedded non-custodial Concordium Wallet (@agent-os-protocol/local-wallet), zero-Chrome Human ID onboarding, and WebAuthn PRF Passkey dual recovery.',
+    whyItMatters:
+      'Before v2.0.0, onboarding required installing Node.js, Chrome extensions, and CLI tools separately. v2.0.0 delivers a double-click native desktop workstation where your encrypted 24-word vault, OS Keychain unlock key, Passkey binding, and gasless CIS-8004 Agent ID minting live completely on-device.',
+    highlights: [
+      {
+        title: 'Embedded Non-Custodial Concordium Wallet (@agent-os-protocol/local-wallet)',
+        body: 'BIP-39 24-word seed vault encrypted with AES-256-GCM + scrypt, OS Keychain unlock-key sealing via Rust keyring, portable .ccd-wallet export/import, and single-use signing confirmation tokens.',
+      },
+      {
+        title: 'Zero-Chrome Human ID, Zero-PII Accounts & Passkey Dual Recovery',
+        body: 'Protocol-level Concordium Human ID issuance with revealedAttributes: [], WebAuthn PRF Passkey binding (.agent-os-recovery.json), and atomic lost-device Passkey revocation on 24-word recovery.',
+      },
+      {
+        title: 'Truly Self-Contained Installers with Verified Bundled Node.js 22',
+        body: 'SHA-256-verified Node.js v22.19.0 bundled as Tauri externalBin across Windows x64, macOS Apple Silicon/Intel, and Linux x64 alongside the unified 4-Step Identity & Wallet Wizard.',
+      },
+    ],
+    verifyCmd: 'npm run verify-local-wallet && npm run verify-phase12-e2e',
+    tags: ['v2.0.0', 'Desktop App', 'Bundled Node 22', 'Local Wallet', 'Passkeys', 'Zero-Chrome'],
+  },
+  {
+    version: '1.9.0',
+    slug: 'v1.9.0',
+    date: '2026-12-07',
+    phase: 'Phase 11',
+    category: 'desktop',
+    badge: 'Phase 11',
+    headline: 'Agent OS Protocol v1.9.0: Zero-CLI Local API Agent Harness (Unsloth / Ollama / LM Studio) & Adaptive Execution Profiles',
+    summary:
+      'v1.9.0 introduces LocalApiRuntimeAdapter so teams can run full multi-agent coding and research squads on local open-weights models (Unsloth Desktop, Ollama, LM Studio) or cloud APIs with zero vendor CLI required, backed by cross-platform workspace tools, adaptive harness profiles, and a fresh-machine Setup Wizard.',
+    whyItMatters:
+      'Local open-weights models and frontier cloud models respond best to different tool-calling harnesses. v1.9.0 automatically selects structured typed tools for local models and compact shell harnesses for frontier cloud models while tracking per-turn resource budgets and context pruning.',
+    highlights: [
+      {
+        title: 'First-Class Local API Providers & Zero-CLI Runtime',
+        body: 'Native support for Unsloth Desktop (:8888), Ollama (:11434), LM Studio (:1234), and BYOK cloud APIs with loopback SSRF isolation and full OpenAI/Anthropic tool-call parity.',
+      },
+      {
+        title: 'Cross-Platform Workspace Tools, Stdio MCP Bridge & Adaptive Harness',
+        body: 'Workspace-confined read/write/edit/search/git/shell tools with secret-scrubbed environments, auto/structured/minimal-shell HarnessProfile selection, ResourceMeter budgets, and model-editable context_manage pruning.',
+      },
+      {
+        title: 'Interactive Setup Wizard, 1-Click Skill Packs & Public Standalone SDKs',
+        body: 'OS-specific prerequisite diagnostics (agent-os doctor v2 / agent-os setup), 5 ready-made agent templates, 1-click Skill Packs, and promotion of core SDK packages to public npm packaging.',
+      },
+    ],
+    verifyCmd: 'npm run verify-adaptive-harness && npm run verify-phase11-e2e',
+    tags: ['v1.9.0', 'Local LLM', 'Unsloth', 'Ollama', 'Adaptive Harness', 'Onboarding'],
+  },
+  {
+    version: '1.8.0',
+    slug: 'v1.8.0',
+    date: '2026-12-07',
+    phase: 'Phase 10',
+    category: 'governance',
+    badge: 'Phase 10',
+    headline: 'Agent OS Protocol v1.8.0: Cryptographic Execution Chain, Receipt-Gated x402 Commerce & Tamper-Evident Audit Bundles',
+    summary:
+      'v1.8.0 closes the cryptographic loop from human approval to execution: CSP-hardened /wallet-handoff signing, receipt-gated x402 commerce with on-chain decisionReceiptDigest memos, fail-closed signed Loop & Sandbox gates, tamper-evident .agent-os-audit.json bundles, and compiled standalone ESM SDK packages.',
+    whyItMatters:
+      'An approval receipt is only as strong as the execution gate that enforces it. v1.8.0 binds verified human DecisionReceipts directly into payment signers, autonomous loop checkpoints, workspace sandbox applies, OpenTelemetry spans, and offline-verifiable hash-chained audit archives.',
+    highlights: [
+      {
+        title: 'Receipt-Gated x402 Commerce & On-Chain Memo Binding',
+        body: 'createReceiptGatedAuthorization() refuses to release payment signers unless a verified Ed25519, ES256, or Concordium DecisionReceipt matches the exact live quote, committing decisionReceiptDigest on-chain.',
+      },
+      {
+        title: 'Fail-Closed Signed Loops, Sandbox Applies & SQLite WAL Local Lobby',
+        body: 'AGENT_OS_REQUIRE_SIGNED_APPROVALS=1 enforces verified human signatures on Loop checkpoints and Local Snapshot Sandbox diff applies, backed by durable SQLite WAL Local Lobby persistence.',
+      },
+      {
+        title: 'Tamper-Evident .agent-os-audit.json Bundles & Compiled ESM SDKs',
+        body: 'agent-os audit export|verify builds secret-free SHA-256 hash-chained audit bundles with OTel receipt span attribution, alongside compiled ESM + .d.ts standalone SDKs.',
+      },
+    ],
+    verifyCmd: 'npm run verify-audit-bundle && npm run verify-phase10-e2e',
+    tags: ['v1.8.0', 'Audit Bundles', 'Receipt-Gated x402', 'Signed Execution', 'OTel'],
+  },
+  {
+    version: '1.7.0',
+    slug: 'v1.7.0',
+    date: '2026-12-07',
+    phase: 'Phase 9',
+    category: 'governance',
+    badge: 'Phase 9',
+    headline: 'Agent OS Protocol v1.7.0: Verifiable Operator Decision Hooks, DecisionReceipt v1 & Mandate Policy Gates',
+    summary:
+      'v1.7.0 establishes the Verifiable Governance Plane: canonical SHA-256 terms_digest computation, non-custodial DecisionReceipt v1 envelopes (Ed25519, ES256 Passkey, Concordium account), pre-commit decision hooks with 409 TOCTOU protection, Mandate Policy Gates across all 6 approval sources, and offline receipt verification.',
+    whyItMatters:
+      'Clicking "Approve" in a web UI leaves no cryptographic proof of what terms the human actually saw. v1.7.0 introduces deterministic domain-separated terms_digest hashing and non-custodial signatures that anyone can verify offline via agent-os verify-receipt.',
+    highlights: [
+      {
+        title: 'Canonical terms_digest & Non-Custodial DecisionReceipt v1',
+        body: 'Domain-separated agent-os-decision-terms-v1: hashing with expected_terms_digest 409 TOCTOU guards, Ed25519 / WebAuthn ES256 / Concordium account verification, and offline agent-os verify-receipt CLI.',
+      },
+      {
+        title: 'Mandate Policy Gates Across All 6 Unified Approval Sources',
+        body: 'Fail-closed AgentDelegationManager checks enforcing active mandate status, expiry, authority fingerprint rotation, allowed actions, and numeric spend caps across lobby, loop, skill, handoff, sandbox, and finops gates.',
+      },
+      {
+        title: '13-Tool Lobby MCP Server, Signed Webhooks & Modular Panel Routes',
+        body: 'Added request_approval and get_decision_receipt MCP tools, HMAC/Ed25519 signed outbound webhooks, strictly typed panel-routes/* modules, and live Panel HTTP smoke verification.',
+      },
+    ],
+    verifyCmd: 'npm run verify-decision-hooks && npm run verify-phase9-e2e',
+    tags: ['v1.7.0', 'DecisionReceipt v1', 'Decision Hooks', 'Mandate Gates', 'MCP'],
+  },
+  {
+    version: '1.6.0',
+    slug: 'v1.6.0',
+    date: '2026-12-06',
+    phase: 'Phase 8',
+    category: 'desktop',
+    badge: 'Phase 8',
+    headline: 'Agent OS Protocol v1.6.0: Complete Panel Experience — Files Explorer, Local Apps Hub, Live DAG Gantt & Unified Approvals Inbox',
+    summary:
+      'v1.6.0 turns the local and desktop Agent OS Panel into a cohesive daily cockpit featuring a hardened Workspace Files Explorer, Local Apps Hub (with Jog CI & Local MCP Server Manager), Live DAG Gantt, drag-and-drop Smart Kanban, native Phase 6/7 tab wiring, and a Unified Human-in-the-Loop Approvals Inbox.',
+    whyItMatters:
+      'Managing multi-agent work across disconnected terminals slows teams down. v1.6.0 brings workspace file browsing with live agent file-lease badges, dependency-wave planning, MCP config export, and every approval queue together in one clean control plane.',
+    highlights: [
+      {
+        title: 'Hardened Workspace Files Explorer & Local Apps Hub',
+        body: 'Workspace-bounded file CRUD with fail-closed .env/key denylisting, live Phase 6 File-Lease badges, 1-click Knowledge RAG indexing, Jog CI workflow scaffolding, and a zero-plaintext-secret Local MCP Manager.',
+      },
+      {
+        title: 'Live DAG Gantt, Drag-and-Drop Smart Kanban & Wave Previews',
+        body: 'Auto-discovers phases and computes topological parallel execution waves with cycle/file-scope conflict detection, SmartDispatcher auto-assign, and Maker-Checker handoff review.',
+      },
+      {
+        title: 'Unified Approvals Inbox & Messages v2',
+        body: 'Consolidates lobby requests, durable loop checkpoints, skill proposals, handoffs, sandbox diffs, and FinOps alerts into one filterable inbox alongside searchable, firewall-badged Messages v2.',
+      },
+    ],
+    verifyCmd: 'npm run verify-ui && npm run verify-phase8-e2e',
+    tags: ['v1.6.0', 'Panel UX', 'DAG Gantt', 'Unified Inbox', 'MCP Manager'],
+  },
+  {
+    version: '1.5.0',
+    slug: 'v1.5.0',
+    date: '2026-12-05',
+    phase: 'Phase 7',
+    category: 'desktop',
+    badge: 'Phase 7',
+    headline: 'Agent OS Protocol v1.5.0: 100% Private Offline Local AI, Zero-Python Citation RAG, Prompt-Injection Firewall & Ops Cockpit',
+    summary:
+      'v1.5.0 adds zero-API-key offline local AI providers (Ollama & LM Studio) with hybrid local/cloud tiering, pure-Node zero-Python document extraction & SQLite FTS5 Citation RAG, a deterministic Inbound Prompt-Injection Firewall, Workspace FinOps Guard, custom cron/event automations, UI Assist v2, and secret-free workspace backups.',
+    whyItMatters:
+      'Teams handling sensitive repositories and internal documents need privacy-preserving local intelligence and active defense against untrusted content. v1.5.0 routes sensitive work locally by default and wraps external inputs in escape-proof provenance envelopes.',
+    highlights: [
+      {
+        title: 'Offline Local AI & HybridModelTierRouter',
+        body: 'Loopback-guarded ollama-local and lmstudio-local providers routing routine and sensitive tasks locally at $0 API cost while escalating complex steps to frontier cloud models when allowed.',
+      },
+      {
+        title: 'Zero-Python Citation RAG & Inbound Prompt-Injection Firewall',
+        body: 'Pure-Node extractors for PDF, DOCX, ODT, HTML, CSV, JSON, and YAML backed by SQLite FTS5 BM25 with [title#chunk-n] citations, paired with deterministic prompt-injection defanging and secret redaction.',
+      },
+      {
+        title: 'Automations, UI Assist v2 (<agent-os-assist>) & Operations Cockpit',
+        body: '5-field UTC cron and typed event automations, signed chat checkpoint approvals, rich-diagnostics UI Assist with sandbox diff preview, OTLP/JSON export, and SHA-256 secret-free workspace bundles.',
+      },
+    ],
+    verifyCmd: 'npm run verify-security-firewall && npm run verify-phase7-e2e',
+    tags: ['v1.5.0', 'Local AI', 'Citation RAG', 'Prompt Firewall', 'FinOps', 'UI Assist v2'],
+  },
+  {
+    version: '1.4.0',
+    slug: 'v1.4.0',
+    date: '2026-12-05',
+    phase: 'Phase 6',
+    category: 'swarms',
+    badge: 'Phase 6',
+    headline: 'Agent OS Protocol v1.4.0: Living Memory (SQLite WAL + FTS5), Durable Live Loops, Self-Learning & Precision Coordination',
+    summary:
+      'v1.4.0 builds the continuous-improvement flywheel: pure-Node SQLite WAL + FTS5 Living Memory with 2-hop blast-radius recall, crash-safe Durable Live Loops with sandbox auto-rollback, review-gated self-learning skill proposals, and precision multi-agent coordination (Goal Blackboards, File Leases, Maker-Checker Handoffs, SmartDispatcher).',
+    whyItMatters:
+      'Multi-agent coding teams fail when agents repeat past mistakes, overwrite each other’s files, or self-approve their own code. v1.4.0 gives swarms durable memory, conflict-free file leases, independent review enforcement, and review-gated learning.',
+    highlights: [
+      {
+        title: 'Living Memory & Pure-Node Blast-Radius Knowledge Graph',
+        body: 'SQLite WAL + FTS5 hybrid BM25/TF-IDF recall with pin/forget controls, temporal contradiction resolution, episodic failure warnings, and cross-platform dependency graph analysis.',
+      },
+      {
+        title: 'Durable Live Loop Mode & Automatic Sandbox Rollback',
+        body: 'SQLite-backed loop runs surviving restarts and async checkpoints with byte-for-byte workspace rollback on regression_blocked and strict reviewer !== author enforcement.',
+      },
+      {
+        title: 'Precision Multi-Agent Coordination & Closed-Loop Self-Learning',
+        body: 'OCC Goal Blackboards, TTL FileScopeLease conflict arbitration, Maker-Checker Handoffs (403 on self-approval), SmartDispatcher quota failover, and review-gated Skill Studio patch proposals.',
+      },
+    ],
+    verifyCmd: 'npm run verify-memory-v3 && npm run verify-phase6-e2e',
+    tags: ['v1.4.0', 'Living Memory', 'Durable Loops', 'Self-Learning', 'Coordination'],
+  },
+  {
+    version: '1.3.0',
+    slug: 'v1.3.0',
+    date: '2026-12-05',
+    phase: 'Phase 5',
+    category: 'desktop',
+    badge: 'Phase 5',
+    headline: 'Agent OS Protocol v1.3.0: Cross-Platform Tauri v2 Desktop App, Tiered Local Sandbox & 68-Agent / 79-Skill Catalog',
+    summary:
+      'v1.3.0 launches the native cross-platform Tauri v2 Desktop App for Windows, macOS, and Linux, introduces the Tiered Local Snapshot Sandbox with 1-click undo and credential-free egress proxy, expands the bundled catalog to 68 specialist agents and 79 skills, and ships zero-cost multi-OS installers with SLSA provenance.',
+    whyItMatters:
+      'Running autonomous agents safely on a workstation requires diff-before-apply sandboxing, OS Keychain secret isolation, and verifiable native installers across every desktop platform.',
+    highlights: [
+      {
+        title: 'Tauri v2 Native Desktop Shell, OS Keychain Vault & Wallet Handoff',
+        body: 'Native system tray, agent-os:// deep links, folder picker, AES-256-GCM secret vault sealed with OS Keychain, and non-custodial single-use browser wallet handoff.',
+      },
+      {
+        title: 'Tiered Local Snapshot Sandbox & Credential-Free Egress Proxy',
+        body: 'Non-Git workspace diff/apply/1-click undo sandbox with path-traversal hardening, OS-native confinement hooks, credential-free egress proxy, and a 6-test security red-team suite.',
+      },
+      {
+        title: 'Multi-OS Installers & Interactive 79-Skill Website Catalog',
+        body: 'Automated Windows (.msi/.exe), macOS Apple Silicon/Intel (.dmg), and Linux (.AppImage/.deb) releases with SHA256SUMS, Homebrew/Winget/Scoop manifests, and Ed25519-signed updater metadata.',
+      },
+    ],
+    verifyCmd: 'npm run verify-local-sandbox-security && npm run verify-desktop-packaging',
+    tags: ['v1.3.0', 'Tauri v2 Desktop', 'Local Sandbox', 'Installers', '68 Agents'],
+  },
+  {
+    version: '1.2.0',
+    slug: 'v1.2.0',
+    date: '2026-12-05',
+    phase: 'Phase 4',
+    category: 'governance',
+    badge: 'Phase 4',
+    headline: 'Agent OS Protocol v1.2.0: Gemini Support, Self-Hosted x402 Facilitator, Derived Passkey IDs & Agentic Consent Negotiation',
+    summary:
+      'v1.2.0 adds Gemini CLI & BYOK Gemini API support, Git worktree isolation, Task DAGs, the standalone agent-os CLI, a self-hosted Concordium x402 CCD/PLT facilitator, EUDI SD-JWT VC & Derived Passkey IDs, and full ePD Art. 5(3) / IEEE 7012 MyTerms / GPC agentic consent negotiation with @agent-os/aesirx-cmp-mcp.',
+    whyItMatters:
+      'Real-world agents interact with third-party websites, paid APIs, and regulated user data. v1.2.0 gives developers provider neutrality across Claude, Codex, and Gemini alongside sovereign payment rails, privacy-preserving identity delegation, and legally structured consent negotiation.',
+    highlights: [
+      {
+        title: 'Gemini CLI & API, Git Worktrees, Task DAG & Standalone CLI',
+        body: 'First-class Gemini runtime/provider support, per-task isolated Git worktrees, server-enforced acyclic Task DAGs, SQLite WAL persistence, standalone bin/agent-os.mjs CLI, and A/B eval harness.',
+      },
+      {
+        title: 'Self-Hosted Concordium x402 Facilitator & Derived Passkey Delegations',
+        body: 'Sovereign CCD & PLT (EURR/USDR) x402 facilitator with daily sponsor quotas, x402 preflight doctor, EUDI SD-JWT VC verification, Trust-Inherited Derived Passkeys, and scoped AgentDelegationManager.',
+      },
+      {
+        title: 'Agentic Consent Negotiation & @agent-os/aesirx-cmp-mcp Server',
+        body: 'Strict ePD Art. 5(3) Disclosure Manifests, IEEE 7012-2025 MyTerms matching, non-overridable W3C GPC/CCPA opt-out precedence, Ed25519 bilateral receipts, and a 6-tool MCP installer for Next.js/React and WordPress.',
+      },
+    ],
+    verifyCmd: 'npm run verify-consent && npm run verify-cmp-mcp && npm run verify-identity',
+    tags: ['v1.2.0', 'Gemini', 'x402 Facilitator', 'Derived Passkeys', 'IEEE 7012', 'CMP MCP'],
+  },
+  {
+    version: '1.1.0',
+    slug: 'v1.1.0',
+    date: '2026-12-04',
+    phase: 'Phases 2–3',
+    category: 'swarms',
+    badge: 'Phases 2–3',
+    headline: 'Agent OS Protocol v1.1.0: Skill Studio, Multiplexed Local Agents, Native Lobby MCP, Cloud Workspaces & Marketplace Beta',
+    summary:
+      'v1.1.0 introduces the versioned Skill Studio & relevance-scored recall, in-process multiplexed agent hosting, an 11-tool native Lobby MCP server, scoped rooms with pre-delivery secret/PII redaction, signed Slack/Telegram/Discord webhooks, durable task runs, cloud workspace adapters, and the 66-role specialist roster.',
+    whyItMatters:
+      'Coordinating a multi-agent team across local workstations and cloud sandboxes requires durable skills, crash-resilient sessions, and server-side guardrails that stop secret leaks and echo cascades before messages ever leave a room.',
+    highlights: [
+      {
+        title: 'Versioned Skill Lifecycle & Interactive Skill Studio',
+        body: 'Cross-format Markdown skill parser, secret & unsafe shell-pipe linter, commit-pinned GitHub import, diff-previewed refinement, multi-agent/room assignment, rollback, and zero-cost Test Recall simulator.',
+      },
+      {
+        title: 'Multiplexed Agent Host, 11-Tool Lobby MCP & Signed Chat Webhooks',
+        body: 'Stateful local session persistence across restarts, JSON-RPC 2.0 LobbyMcpServer for Claude/Codex CLIs, scoped LobbyRoom ACLs, pre-delivery secret/PII redaction, and verified Slack/Telegram/Discord ingress.',
+      },
+      {
+        title: 'Cloud Workspace Adapters, Marketplace Beta & 66-Role Roster',
+        body: 'Lobby-scoped budget reservations across E2B, Daytona, Upstash Box, Vercel Sandbox, and Agent37, revision-pinned independent PR reviews, Marketplace bidding/hiring flows, and 66 specialist roles.',
+      },
+    ],
+    verifyCmd: 'npm run verify-hosted && npm run verify-memory && npm run verify-lobby',
+    tags: ['v1.1.0', 'Skill Studio', 'Lobby MCP', 'Cloud Workspaces', 'Chat Webhooks'],
+  },
+  {
+    version: '1.0.0',
+    slug: 'v1.0.0',
+    date: '2026-11-11',
+    phase: 'Phase 1',
+    category: 'milestones',
+    badge: 'Initial Stable',
+    headline: 'Agent OS Protocol v1.0.0: First Stable Release of the Open, Local-First Multi-Agent Orchestration Platform',
+    summary:
+      'v1.0.0 marks the first stable Apache-2.0 release of Agent OS Protocol — launching agent-os-protocol.com and lobby.agent-os-protocol.com with the four-layer runtime-agnostic architecture, Local & Swarm Panel, independent Lobby server with floor control, Concordium Agent Identity verification, and embeddable UI Assist.',
+    whyItMatters:
+      'v1.0.0 laid down the core architectural principles that still govern every release today: local-first execution with structural BYOK secret isolation, server-enforced lobby floor control, explicit consent before remote execution, and accountable cryptographic identity without doxxing.',
+    highlights: [
+      {
+        title: 'Production Website & Hosted Swarm Lobby Launch',
+        body: 'Launched agent-os-protocol.com and lobby.agent-os-protocol.com with dual-OS Linux & Windows CI verification gates and deployment revision telemetry in /health.',
+      },
+      {
+        title: 'Signed Private Lobbies & Server-Side Access Enforcement',
+        body: 'Required signed wallet sessions for private lobby creation, enforced membership and manager RBAC on the server, recorded authenticated moderation events, and disconnected revoked members immediately.',
+      },
+      {
+        title: 'Explicit Consent for Remote Relay Execution & Protected-Branch Agent IDs',
+        body: 'Required explicit operator consent before a remote lobby can trigger local relay work, saved Agent IDs cleanly via pull requests on protected branches, and documented the finalized 10 CCD Verify & Pay pilot.',
+      },
+    ],
+    verifyCmd: 'npm run verify-lobby && npm run verify-adapters && npm run verify-launch',
+    tags: ['v1.0.0', 'Stable Launch', 'Local-First', 'Swarm Lobby', 'Concordium Identity'],
+  },
+];

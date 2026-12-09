@@ -1,0 +1,262 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Agent OS Protocol — Release News</title>
+    <link>https://agent-os-protocol.com/news/</link>
+    <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
+    <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
+    <language>en-us</language>
+    <lastBuildDate>Wed, 09 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v3.0.0: Open Protocol v1.0 Conformance, Delegation Chains, Enterprise Fleet Kit &amp; Polyglot Go/Rust Bridges</title>
+      <link>https://agent-os-protocol.com/news/v3.0.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.0.0.html</guid>
+      <pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v3.0.0 elevates Agent OS Protocol into an independently verifiable industry standard with normative Open Protocol v1.0 RFC specs, hierarchical sub-agent delegation chains, rootless Docker/Helm enterprise fleet deployment, a zero-install WebCrypto Browser Auditor Portal, and polyglot Go &amp; Rust bridges. Enterprise security teams, external auditors, and multi-language engineering orgs need wire-level standards they can verify without trusting a single vendor runtime. v3.0.0 publishes the normative specification, 6 Draft 2020-12 JSON Schemas, 18 golden cryptographic vectors, and four-language governance SDKs (TypeScript, Python, Go, Rust) that agree byte-for-byte.</description>
+      <category>v3.0.0</category>
+      <category>Open Protocol v1.0</category>
+      <category>Delegation Chains</category>
+      <category>Enterprise Helm</category>
+      <category>Auditor Portal</category>
+      <category>Go &amp; Rust</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v2.7.0: Time-Travel Trace Debugger, Zero-Knowledge E2EE Sync, Live Marketplace &amp; Multi-Facilitator Routing</title>
+      <link>https://agent-os-protocol.com/news/v2.7.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v2.7.0.html</guid>
+      <pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v2.7.0 introduces step-by-step execution trace debugging with 1-click Step-N Fork &amp; Replay, a unified USD + Concordium CCD/PLT FinOps ledger, governed GitHub/Slack/Discord connectors, zero-knowledge AES-256-GCM multi-device sync, a live hosted did:ccd: signed Marketplace registry, and autonomous multi-facilitator failover. Running multi-agent teams across multiple laptops and CI pipelines requires deep observability, encrypted preference portability, and resilient payment rails without weakening local-first privacy. v2.7.0 delivers full-lifecycle observability at sub-0.1 ms p95 governance overhead while keeping workspace source code and wallet keys strictly off sync servers.</description>
+      <category>v2.7.0</category>
+      <category>Time-Travel Debugger</category>
+      <category>E2EE Sync</category>
+      <category>Live Marketplace</category>
+      <category>Prometheus</category>
+      <category>FacilitatorRouter</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v2.6.0: Unified Execution Spine, Zero-Code MCP Proxy, Live npm/PyPI, CDP Browser Engine &amp; SQLite WAL Lobby</title>
+      <link>https://agent-os-protocol.com/news/v2.6.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v2.6.0.html</guid>
+      <pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v2.6.0 unifies every runtime surface onto the 6-stage ExecutionGovernancePipeline, launches live npm (@agent-os-protocol/*) and PyPI (agent-os-bridge) publishing, ships zero-code agent-os mcp-proxy with 3 starter kits, adds a zero-dependency Node 22 CDP headless browser engine, and upgrades hosted Lobbies to SQLite WAL. Any team running Claude Desktop, Cursor, LangGraph, or Vercel AI SDK can now wrap existing MCP servers in cryptographic human approvals in 30 seconds — using standard npm install or pip install with zero custom glue code.</description>
+      <category>v2.6.0</category>
+      <category>MCP Proxy</category>
+      <category>Execution Spine</category>
+      <category>CDP Browser</category>
+      <category>npm &amp; PyPI</category>
+      <category>SQLite WAL</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v2.5.1: Official @agent-os-protocol/* npm Scope &amp; PyPI OIDC Trusted Publishing</title>
+      <link>https://agent-os-protocol.com/news/v2.5.1.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v2.5.1.html</guid>
+      <pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v2.5.1 transitions all 5 public standalone TypeScript SDKs onto the official @agent-os-protocol npm organization scope and introduces automated PyPI OIDC Trusted Publishing for agent-os-bridge. Direct package-registry installation eliminates tarball friction for JavaScript, TypeScript, and Python developers while backing every published release with cryptographic OIDC provenance attestations and zero long-lived registry tokens.</description>
+      <category>v2.5.1</category>
+      <category>npm</category>
+      <category>PyPI</category>
+      <category>OIDC Provenance</category>
+      <category>SDKs</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v2.5.0: Universal Governance Bridge (TS + Python), Policy-Scoped Browser Sandbox &amp; CycloneDX 1.5 SBOM</title>
+      <link>https://agent-os-protocol.com/news/v2.5.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v2.5.0.html</guid>
+      <pubDate>Tue, 08 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v2.5.0 introduces the 5th public SDK (governance-bridge) alongside a zero-dependency Python 3.10+ bridge, a policy-scoped agent browser sandbox, PLL-ready Concordium escrow commitment specs, Node 24 CI, CycloneDX 1.5 SBOMs, and the Age of Jarls autonomous agent integration. External agent frameworks do not need to rewrite their orchestration loop to adopt cryptographic human approvals and offline audit trails. v2.5.0 makes Agent OS governance a drop-in layer for both TypeScript and Python stacks while hardening web automation and release supply-chain transparency.</description>
+      <category>v2.5.0</category>
+      <category>Governance Bridge</category>
+      <category>Python SDK</category>
+      <category>Browser Sandbox</category>
+      <category>SBOM</category>
+      <category>Chaos Testing</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v2.4.0: Live Kernel OS Sandbox, Pluggable x402 Facilitators, HA Postgres + SSO &amp; Mobile Companion PWA</title>
+      <link>https://agent-os-protocol.com/news/v2.4.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v2.4.0.html</guid>
+      <pubDate>Tue, 08 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v2.4.0 brings real OS-level kernel confinement (including native Win32 Job Objects), proof-backed anti-Sybil Marketplace reputation, a pluggable x402 Facilitator Registry with opt-in Fizzl presets, HA Postgres + Enterprise OIDC/SAML SSO Lobbies, Trace-to-Eval replay, and a zero-install Mobile Companion PWA. Scaling autonomous agent teams into production organizations demands kernel-enforced process isolation, multi-pod high availability, enterprise identity integration without custodial key compromises, and instant mobile co-signing.</description>
+      <category>v2.4.0</category>
+      <category>Kernel Sandbox</category>
+      <category>x402 Facilitators</category>
+      <category>HA Postgres</category>
+      <category>SSO</category>
+      <category>Mobile PWA</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v2.3.0: Federated Cross-Org A2A, Signed Marketplace, Verifier-Gated Escrow &amp; EU AI Act Compliance Packs</title>
+      <link>https://agent-os-protocol.com/news/v2.3.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v2.3.0.html</guid>
+      <pubDate>Tue, 08 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v2.3.0 unlocks cross-organization agent-to-agent collaboration with signed CIS-8004 cards, a cryptographically signed agent-os-package/v1 Marketplace, verifier-gated escrow with M-of-N arbitration, EU AI Act / ISO 27001 / SOC 2 Compliance Evidence Packs, Policy-as-Code / OPA hooks, and rootless OS sandboxing. Independent organizations should be able to delegate tasks to each other’s agents without sharing private lobbies or secrets. v2.3.0 pairs cross-org discovery with cryptographic package signing, automated verifier-gated settlement, and regulator-ready technical evidence exports.</description>
+      <category>v2.3.0</category>
+      <category>Federated A2A</category>
+      <category>Signed Marketplace</category>
+      <category>Escrow</category>
+      <category>EU AI Act</category>
+      <category>OPA</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v2.2.0: Multi-User Remote Swarms, M-of-N Quorums, Live EUDI OID4VP Verifier &amp; Background Tray Agents</title>
+      <link>https://agent-os-protocol.com/news/v2.2.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v2.2.0.html</guid>
+      <pubDate>Tue, 08 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v2.2.0 transforms Agent OS Protocol into a multi-human team platform featuring 4-tier Org RBAC, M-of-N signed approval quorums, cross-machine Workstation Bridges, a live EUDI Wallet OpenID4VP verifier, crash-safe SQLite WAL background tray agents, and local-first voice control. High-risk production operations rarely belong to a single approver. v2.2.0 introduces cryptographic M-of-N multi-human co-signing, zero-PII European Digital Identity Wallet verification, and always-on tray agents guarded by hard spend caps and VOICE_CANNOT_SIGN.</description>
+      <category>v2.2.0</category>
+      <category>M-of-N Quorums</category>
+      <category>EUDI OID4VP</category>
+      <category>Workstation Bridges</category>
+      <category>Background Agents</category>
+      <category>Voice</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v2.1.0: Live Concordium Transport, Configurable Multi-Wallet Signing, Verifier Gates &amp; Setup Blueprints</title>
+      <link>https://agent-os-protocol.com/news/v2.1.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v2.1.0.html</guid>
+      <pubDate>Tue, 08 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v2.1.0 connects the embedded wallet directly to live Concordium Mainnet and Testnet RPCs, adds flexible multi-wallet signing (Embedded, Passkey, Chrome Wallet, WalletConnect v2), introduces fail-closed TaskVerifierContract completion gates, and ships Ed25519-verified Desktop auto-updates and portable Setup Blueprints. Autonomy only becomes trustworthy when task completion is backed by runnable verification contracts rather than self-reported LLM claims. v2.1.0 pairs live blockchain identity transport with deterministic verifier gates and recomputed per-action mandate checks.</description>
+      <category>v2.1.0</category>
+      <category>Concordium Live</category>
+      <category>Task Verifiers</category>
+      <category>Setup Blueprints</category>
+      <category>Auto-Updater</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v2.0.0: Self-Contained Desktop App (Bundled Node 22) &amp; Embedded Non-Custodial Concordium Wallet</title>
+      <link>https://agent-os-protocol.com/news/v2.0.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v2.0.0.html</guid>
+      <pubDate>Mon, 07 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v2.0.0 eliminates external prerequisites for non-developers with truly self-contained Windows, macOS, and Linux installers bundling a SHA-256-verified Node.js 22 runtime, an embedded non-custodial Concordium Wallet (@agent-os-protocol/local-wallet), zero-Chrome Human ID onboarding, and WebAuthn PRF Passkey dual recovery. Before v2.0.0, onboarding required installing Node.js, Chrome extensions, and CLI tools separately. v2.0.0 delivers a double-click native desktop workstation where your encrypted 24-word vault, OS Keychain unlock key, Passkey binding, and gasless CIS-8004 Agent ID minting live completely on-device.</description>
+      <category>v2.0.0</category>
+      <category>Desktop App</category>
+      <category>Bundled Node 22</category>
+      <category>Local Wallet</category>
+      <category>Passkeys</category>
+      <category>Zero-Chrome</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v1.9.0: Zero-CLI Local API Agent Harness (Unsloth / Ollama / LM Studio) &amp; Adaptive Execution Profiles</title>
+      <link>https://agent-os-protocol.com/news/v1.9.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v1.9.0.html</guid>
+      <pubDate>Mon, 07 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v1.9.0 introduces LocalApiRuntimeAdapter so teams can run full multi-agent coding and research squads on local open-weights models (Unsloth Desktop, Ollama, LM Studio) or cloud APIs with zero vendor CLI required, backed by cross-platform workspace tools, adaptive harness profiles, and a fresh-machine Setup Wizard. Local open-weights models and frontier cloud models respond best to different tool-calling harnesses. v1.9.0 automatically selects structured typed tools for local models and compact shell harnesses for frontier cloud models while tracking per-turn resource budgets and context pruning.</description>
+      <category>v1.9.0</category>
+      <category>Local LLM</category>
+      <category>Unsloth</category>
+      <category>Ollama</category>
+      <category>Adaptive Harness</category>
+      <category>Onboarding</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v1.8.0: Cryptographic Execution Chain, Receipt-Gated x402 Commerce &amp; Tamper-Evident Audit Bundles</title>
+      <link>https://agent-os-protocol.com/news/v1.8.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v1.8.0.html</guid>
+      <pubDate>Mon, 07 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v1.8.0 closes the cryptographic loop from human approval to execution: CSP-hardened /wallet-handoff signing, receipt-gated x402 commerce with on-chain decisionReceiptDigest memos, fail-closed signed Loop &amp; Sandbox gates, tamper-evident .agent-os-audit.json bundles, and compiled standalone ESM SDK packages. An approval receipt is only as strong as the execution gate that enforces it. v1.8.0 binds verified human DecisionReceipts directly into payment signers, autonomous loop checkpoints, workspace sandbox applies, OpenTelemetry spans, and offline-verifiable hash-chained audit archives.</description>
+      <category>v1.8.0</category>
+      <category>Audit Bundles</category>
+      <category>Receipt-Gated x402</category>
+      <category>Signed Execution</category>
+      <category>OTel</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v1.7.0: Verifiable Operator Decision Hooks, DecisionReceipt v1 &amp; Mandate Policy Gates</title>
+      <link>https://agent-os-protocol.com/news/v1.7.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v1.7.0.html</guid>
+      <pubDate>Mon, 07 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v1.7.0 establishes the Verifiable Governance Plane: canonical SHA-256 terms_digest computation, non-custodial DecisionReceipt v1 envelopes (Ed25519, ES256 Passkey, Concordium account), pre-commit decision hooks with 409 TOCTOU protection, Mandate Policy Gates across all 6 approval sources, and offline receipt verification. Clicking &quot;Approve&quot; in a web UI leaves no cryptographic proof of what terms the human actually saw. v1.7.0 introduces deterministic domain-separated terms_digest hashing and non-custodial signatures that anyone can verify offline via agent-os verify-receipt.</description>
+      <category>v1.7.0</category>
+      <category>DecisionReceipt v1</category>
+      <category>Decision Hooks</category>
+      <category>Mandate Gates</category>
+      <category>MCP</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v1.6.0: Complete Panel Experience — Files Explorer, Local Apps Hub, Live DAG Gantt &amp; Unified Approvals Inbox</title>
+      <link>https://agent-os-protocol.com/news/v1.6.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v1.6.0.html</guid>
+      <pubDate>Sun, 06 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v1.6.0 turns the local and desktop Agent OS Panel into a cohesive daily cockpit featuring a hardened Workspace Files Explorer, Local Apps Hub (with Jog CI &amp; Local MCP Server Manager), Live DAG Gantt, drag-and-drop Smart Kanban, native Phase 6/7 tab wiring, and a Unified Human-in-the-Loop Approvals Inbox. Managing multi-agent work across disconnected terminals slows teams down. v1.6.0 brings workspace file browsing with live agent file-lease badges, dependency-wave planning, MCP config export, and every approval queue together in one clean control plane.</description>
+      <category>v1.6.0</category>
+      <category>Panel UX</category>
+      <category>DAG Gantt</category>
+      <category>Unified Inbox</category>
+      <category>MCP Manager</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v1.5.0: 100% Private Offline Local AI, Zero-Python Citation RAG, Prompt-Injection Firewall &amp; Ops Cockpit</title>
+      <link>https://agent-os-protocol.com/news/v1.5.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v1.5.0.html</guid>
+      <pubDate>Sat, 05 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v1.5.0 adds zero-API-key offline local AI providers (Ollama &amp; LM Studio) with hybrid local/cloud tiering, pure-Node zero-Python document extraction &amp; SQLite FTS5 Citation RAG, a deterministic Inbound Prompt-Injection Firewall, Workspace FinOps Guard, custom cron/event automations, UI Assist v2, and secret-free workspace backups. Teams handling sensitive repositories and internal documents need privacy-preserving local intelligence and active defense against untrusted content. v1.5.0 routes sensitive work locally by default and wraps external inputs in escape-proof provenance envelopes.</description>
+      <category>v1.5.0</category>
+      <category>Local AI</category>
+      <category>Citation RAG</category>
+      <category>Prompt Firewall</category>
+      <category>FinOps</category>
+      <category>UI Assist v2</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v1.4.0: Living Memory (SQLite WAL + FTS5), Durable Live Loops, Self-Learning &amp; Precision Coordination</title>
+      <link>https://agent-os-protocol.com/news/v1.4.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v1.4.0.html</guid>
+      <pubDate>Sat, 05 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v1.4.0 builds the continuous-improvement flywheel: pure-Node SQLite WAL + FTS5 Living Memory with 2-hop blast-radius recall, crash-safe Durable Live Loops with sandbox auto-rollback, review-gated self-learning skill proposals, and precision multi-agent coordination (Goal Blackboards, File Leases, Maker-Checker Handoffs, SmartDispatcher). Multi-agent coding teams fail when agents repeat past mistakes, overwrite each other’s files, or self-approve their own code. v1.4.0 gives swarms durable memory, conflict-free file leases, independent review enforcement, and review-gated learning.</description>
+      <category>v1.4.0</category>
+      <category>Living Memory</category>
+      <category>Durable Loops</category>
+      <category>Self-Learning</category>
+      <category>Coordination</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v1.3.0: Cross-Platform Tauri v2 Desktop App, Tiered Local Sandbox &amp; 68-Agent / 79-Skill Catalog</title>
+      <link>https://agent-os-protocol.com/news/v1.3.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v1.3.0.html</guid>
+      <pubDate>Sat, 05 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v1.3.0 launches the native cross-platform Tauri v2 Desktop App for Windows, macOS, and Linux, introduces the Tiered Local Snapshot Sandbox with 1-click undo and credential-free egress proxy, expands the bundled catalog to 68 specialist agents and 79 skills, and ships zero-cost multi-OS installers with SLSA provenance. Running autonomous agents safely on a workstation requires diff-before-apply sandboxing, OS Keychain secret isolation, and verifiable native installers across every desktop platform.</description>
+      <category>v1.3.0</category>
+      <category>Tauri v2 Desktop</category>
+      <category>Local Sandbox</category>
+      <category>Installers</category>
+      <category>68 Agents</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v1.2.0: Gemini Support, Self-Hosted x402 Facilitator, Derived Passkey IDs &amp; Agentic Consent Negotiation</title>
+      <link>https://agent-os-protocol.com/news/v1.2.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v1.2.0.html</guid>
+      <pubDate>Sat, 05 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v1.2.0 adds Gemini CLI &amp; BYOK Gemini API support, Git worktree isolation, Task DAGs, the standalone agent-os CLI, a self-hosted Concordium x402 CCD/PLT facilitator, EUDI SD-JWT VC &amp; Derived Passkey IDs, and full ePD Art. 5(3) / IEEE 7012 MyTerms / GPC agentic consent negotiation with @agent-os/aesirx-cmp-mcp. Real-world agents interact with third-party websites, paid APIs, and regulated user data. v1.2.0 gives developers provider neutrality across Claude, Codex, and Gemini alongside sovereign payment rails, privacy-preserving identity delegation, and legally structured consent negotiation.</description>
+      <category>v1.2.0</category>
+      <category>Gemini</category>
+      <category>x402 Facilitator</category>
+      <category>Derived Passkeys</category>
+      <category>IEEE 7012</category>
+      <category>CMP MCP</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v1.1.0: Skill Studio, Multiplexed Local Agents, Native Lobby MCP, Cloud Workspaces &amp; Marketplace Beta</title>
+      <link>https://agent-os-protocol.com/news/v1.1.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v1.1.0.html</guid>
+      <pubDate>Fri, 04 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v1.1.0 introduces the versioned Skill Studio &amp; relevance-scored recall, in-process multiplexed agent hosting, an 11-tool native Lobby MCP server, scoped rooms with pre-delivery secret/PII redaction, signed Slack/Telegram/Discord webhooks, durable task runs, cloud workspace adapters, and the 66-role specialist roster. Coordinating a multi-agent team across local workstations and cloud sandboxes requires durable skills, crash-resilient sessions, and server-side guardrails that stop secret leaks and echo cascades before messages ever leave a room.</description>
+      <category>v1.1.0</category>
+      <category>Skill Studio</category>
+      <category>Lobby MCP</category>
+      <category>Cloud Workspaces</category>
+      <category>Chat Webhooks</category>
+    </item>
+    <item>
+      <title>Agent OS Protocol v1.0.0: First Stable Release of the Open, Local-First Multi-Agent Orchestration Platform</title>
+      <link>https://agent-os-protocol.com/news/v1.0.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v1.0.0.html</guid>
+      <pubDate>Wed, 11 Nov 2026 12:00:00 GMT</pubDate>
+      <description>v1.0.0 marks the first stable Apache-2.0 release of Agent OS Protocol — launching agent-os-protocol.com and lobby.agent-os-protocol.com with the four-layer runtime-agnostic architecture, Local &amp; Swarm Panel, independent Lobby server with floor control, Concordium Agent Identity verification, and embeddable UI Assist. v1.0.0 laid down the core architectural principles that still govern every release today: local-first execution with structural BYOK secret isolation, server-enforced lobby floor control, explicit consent before remote execution, and accountable cryptographic identity without doxxing.</description>
+      <category>v1.0.0</category>
+      <category>Stable Launch</category>
+      <category>Local-First</category>
+      <category>Swarm Lobby</category>
+      <category>Concordium Identity</category>
+    </item>
+  </channel>
+</rss>
