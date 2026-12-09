@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-os-protocol.com/spec/v1/schemas/compliance-evidence-pack-v1.schema.json",
+  "title": "Agent OS ComplianceEvidencePack v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "framework",
+    "organizationId",
+    "generatedAt",
+    "disclaimer",
+    "controls",
+    "eudiAttestations",
+    "consentReceipts",
+    "auditBundle",
+    "summary",
+    "packSha256"
+  ],
+  "properties": {
+    "schema": { "const": "agent-os-compliance-pack/v1" },
+    "framework": { "enum": ["eu-ai-act", "iso-27001", "soc2", "all"] },
+    "organizationId": { "type": "string", "minLength": 1 },
+    "generatedAt": { "type": "string", "minLength": 10 },
+    "disclaimer": { "type": "string", "minLength": 20 },
+    "controls": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["framework", "controlId", "title", "status", "evidenceCount", "evidenceRefs", "notes"],
+        "properties": {
+          "framework": { "enum": ["eu-ai-act", "iso-27001", "soc2"] },
+          "controlId": { "type": "string", "minLength": 1 },
+          "title": { "type": "string", "minLength": 1 },
+          "status": { "enum": ["evidenced", "partial", "not_observed"] },
+          "evidenceCount": { "type": "integer", "minimum": 0 },
+          "evidenceRefs": { "type": "array" },
+          "notes": { "type": "string" }
+        }
+      }
+    },
+    "eudiAttestations": { "type": "array" },
+    "consentReceipts": { "type": "array" },
+    "auditBundle": { "type": "object" },
+    "summary": {
+      "type": "object",
+      "required": ["totalControls", "evidencedControls", "decisionReceipts", "verificationVerdicts", "capabilityRefusals", "chainLength"],
+      "properties": {
+        "totalControls": { "type": "integer", "minimum": 1 },
+        "evidencedControls": { "type": "integer", "minimum": 0 },
+        "decisionReceipts": { "type": "integer", "minimum": 0 },
+        "verificationVerdicts": { "type": "integer", "minimum": 0 },
+        "capabilityRefusals": { "type": "integer", "minimum": 0 },
+        "chainLength": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "packSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+  }
+}

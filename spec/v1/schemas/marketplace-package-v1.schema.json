@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-os-protocol.com/spec/v1/schemas/marketplace-package-v1.schema.json",
+  "title": "Agent OS Signed Marketplace Package Manifest (agent-os-package/v1)",
+  "type": "object",
+  "required": [
+    "schema",
+    "packageId",
+    "kind",
+    "title",
+    "description",
+    "version",
+    "publisherDid",
+    "artifactSha256",
+    "safetyScore",
+    "requestedPermissions",
+    "signature"
+  ],
+  "properties": {
+    "schema": { "const": "agent-os-package/v1" },
+    "packageId": { "type": "string", "minLength": 2 },
+    "kind": { "enum": ["skill", "agent", "verifier", "blueprint"] },
+    "title": { "type": "string", "minLength": 1 },
+    "description": { "type": "string", "minLength": 1 },
+    "version": { "type": "string", "minLength": 1 },
+    "publisherDid": { "type": "string", "pattern": "^did:" },
+    "artifactSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "safetyScore": { "type": "number", "minimum": 0, "maximum": 100 },
+    "requestedPermissions": { "type": "array", "items": { "type": "string" } },
+    "signature": {
+      "type": "object",
+      "required": ["scheme", "value", "signedAt"],
+      "properties": {
+        "scheme": { "enum": ["concordium-account", "es256", "ed25519"] },
+        "publicKeyPem": { "type": "string", "minLength": 1 },
+        "value": { "type": "string", "minLength": 16 },
+        "signedAt": { "type": "string", "minLength": 10 }
+      }
+    }
+  }
+}

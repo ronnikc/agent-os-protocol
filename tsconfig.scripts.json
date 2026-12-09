@@ -71,6 +71,7 @@
     "agent-os/scripts/verify-live-marketplace-registry.ts",
     "agent-os/scripts/verify-facilitator-router-pll.ts",
     "agent-os/scripts/verify-phase19-e2e.ts",
+    "agent-os/scripts/verify-protocol-conformance.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",

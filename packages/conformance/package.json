@@ -1,0 +1,43 @@
+{
+  "name": "@agent-os-protocol/conformance",
+  "version": "2.7.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "Agent OS Open Protocol v1.0 standalone conformance test suite and JSON Schema (Draft 2020-12) wire-format verifier.",
+  "license": "Apache-2.0",
+  "author": "Gothard.dk // Ronni K. Gothard Christiansen",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ronnikc/agent-os-protocol.git",
+    "directory": "packages/conformance"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "agent-os-conformance": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@agent-os-protocol/protocol-core": "^2.7.0"
+  }
+}
