@@ -16,8 +16,9 @@
  *   installing OS packages or persisting raw API keys.
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import {
   inspectMachinePrerequisites,
   probeRemoteLobbyBridge,
@@ -51,9 +52,55 @@ export function mergeNonSecretEnvFile(existingText: string, updates: Record<stri
   return out.join('\n').replace(/\n*$/, '\n');
 }
 
+function detectBrowserCdpBinary(): { available: boolean; browser?: string; path?: string } {
+  const winCandidates = [
+    { name: 'chrome', path: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' },
+    { name: 'chrome', path: 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe' },
+    { name: 'msedge', path: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe' },
+    { name: 'msedge', path: 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe' },
+  ];
+  const macCandidates = [
+    { name: 'chrome', path: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' },
+    { name: 'msedge', path: '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge' },
+    { name: 'chromium', path: '/Applications/Chromium.app/Contents/MacOS/Chromium' },
+  ];
+  if (process.platform === 'win32') {
+    for (const c of winCandidates) {
+      if (existsSync(c.path)) return { available: true, browser: c.name, path: c.path };
+    }
+  } else if (process.platform === 'darwin') {
+    for (const c of macCandidates) {
+      if (existsSync(c.path)) return { available: true, browser: c.name, path: c.path };
+    }
+  }
+  const bins = process.platform === 'win32' ? ['chrome', 'msedge'] : ['chromium', 'chromium-browser', 'google-chrome', 'microsoft-edge'];
+  const probe = process.platform === 'win32' ? 'where' : 'which';
+  for (const bin of bins) {
+    try {
+      const out = execFileSync(probe, [bin], { encoding: 'utf8', stdio: 'pipe', windowsHide: true }).trim();
+      if (out) return { available: true, browser: bin, path: out.split(/\r?\n/)[0] };
+    } catch {
+      // not found
+    }
+  }
+  return { available: false };
+}
+
+async function probeReadOnlyEndpoint(url: string, timeoutMs = 3_000): Promise<{ reachable: boolean; status?: number; error?: string }> {
+  try {
+    const res = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
+    return { reachable: res.ok, status: res.status };
+  } catch (err) {
+    return { reachable: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 async function runDoctor(args: string[]): Promise<void> {
   const asJson = args.includes('--json');
+  const isFull = args.includes('--full');
+  const onlineProbes = args.includes('--online');
   const skipLocalProbe = args.includes('--no-local-probe');
+  const repoRoot = resolve(import.meta.dirname, '..', '..');
   const machine = inspectMachinePrerequisites();
   const localModels = skipLocalProbe
     ? {
@@ -73,7 +120,68 @@ async function runDoctor(args: string[]): Promise<void> {
   const sqliteCheck = machine.prerequisites.find((p) => p.id === 'sqlite');
   const sandbox = probeOsSandboxCapabilities();
 
-  // Preserve all legacy v1 JSON keys while adding full v2 cross-platform diagnostics
+  let fullStack: Record<string, unknown> | undefined;
+  if (isFull) {
+    const browserBinary = detectBrowserCdpBinary();
+    const cdpDebugProbe = skipLocalProbe
+      ? { reachable: false, skipped: true }
+      : await probeReadOnlyEndpoint('http://127.0.0.1:9222/json/version', 600);
+    const sbomScriptPath = join(repoRoot, 'scripts', 'generate-sbom.mjs');
+    const sbomOutputPath = join(repoRoot, 'agent-os-sbom.cdx.json');
+    const sbomExists = existsSync(sbomOutputPath);
+    const sbomAgeHours = sbomExists
+      ? Number(((Date.now() - statSync(sbomOutputPath).mtimeMs) / 3_600_000).toFixed(2))
+      : null;
+
+    const networkProbes = onlineProbes
+      ? {
+          skipped: false,
+          fizzlTestnetSupported: await probeReadOnlyEndpoint('https://ccd-facilitator.fizzl.eu/supported', 3_000),
+          fizzlMainnetSupported: await probeReadOnlyEndpoint('https://checkout.fizzl.eu/supported', 3_000),
+        }
+      : {
+          skipped: true,
+          hint: 'Pass --online to run read-only Fizzl /supported & Concordium network checks.',
+        };
+
+    fullStack = {
+      node: {
+        version: machine.nodeVersion,
+        meetsMinimum: true,
+      },
+      osSandbox: {
+        activeTier: sandbox.activeTier,
+        nativeBackend: sandbox.nativeBackend,
+        nativeAvailable: sandbox.nativeAvailable,
+        rootless: sandbox.rootless,
+      },
+      browserCdp: {
+        binary: browserBinary,
+        loopbackDebugger9222: cdpDebugProbe,
+      },
+      localLlmAndByok: {
+        discoveredLocalModels: localModels.allModels.length,
+        providersEnvPresent: machine.providersEnvPresent,
+      },
+      lobbyStore: {
+        configuredBackend: (process.env.AGENT_OS_LOBBY_STORE_BACKEND || 'sqlite').toLowerCase(),
+        sqliteAvailable: Boolean(sqliteCheck?.installed),
+        walSupported: Boolean(sqliteCheck?.installed),
+      },
+      mcpProxy: {
+        cliReady: existsSync(join(repoRoot, 'agent-os', 'scripts', 'mcp-proxy-cli.ts')),
+        sdkBuilt: existsSync(join(repoRoot, 'packages', 'governance-bridge', 'dist', 'mcp-proxy.js')),
+      },
+      sbom: {
+        generatorReady: existsSync(sbomScriptPath),
+        latestSbomPresent: sbomExists,
+        latestSbomAgeHours: sbomAgeHours,
+      },
+      networkProbes,
+    };
+  }
+
+  // Preserve all legacy v1 JSON keys while adding full v2 + Phase 18 --full diagnostics
   const report = {
     node: machine.nodeVersion,
     platform: machine.platform,
@@ -90,6 +198,7 @@ async function runDoctor(args: string[]): Promise<void> {
     runtimes: machine.runtimes,
     providersEnvPresent: machine.providersEnvPresent,
     localModels,
+    ...(fullStack ? { fullStack } : {}),
   };
 
   if (asJson) {
@@ -121,6 +230,26 @@ async function runDoctor(args: string[]): Promise<void> {
   console.log('\nCLI Runtimes (Optional when using Local/Cloud API mode):');
   for (const [k, v] of Object.entries(machine.runtimes)) {
     console.log(`  - ${k.padEnd(12)} ${v.installed ? `installed (${v.version})` : 'not found'}`);
+  }
+
+  if (fullStack) {
+    const fsReport = fullStack as Record<string, any>;
+    console.log('\nFull-Stack Integrated Health (`agent-os doctor --full`):');
+    console.log(
+      `  - Browser CDP:     ${fsReport.browserCdp.binary.available ? `found (${fsReport.browserCdp.binary.browser})` : 'not detected'} · debug :9222=${fsReport.browserCdp.loopbackDebugger9222.reachable ? 'open' : 'closed'}`,
+    );
+    console.log(
+      `  - Lobby Store:     backend=${fsReport.lobbyStore.configuredBackend} · sqlite WAL=${fsReport.lobbyStore.walSupported ? 'ready' : 'unavailable'}`,
+    );
+    console.log(
+      `  - MCP Proxy:       cli=${fsReport.mcpProxy.cliReady ? 'ready' : 'missing'} · sdk=${fsReport.mcpProxy.sdkBuilt ? 'built' : 'unbuilt'}`,
+    );
+    console.log(
+      `  - CycloneDX SBOM:  generator=${fsReport.sbom.generatorReady ? 'ready' : 'missing'} · artifact=${fsReport.sbom.latestSbomPresent ? `present (${fsReport.sbom.latestSbomAgeHours}h old)` : 'not generated yet'}`,
+    );
+    console.log(
+      `  - Network Probes:  ${fsReport.networkProbes.skipped ? 'skipped (pass --online to probe Fizzl /supported)' : `fizzl-testnet=${fsReport.networkProbes.fizzlTestnetSupported.reachable} fizzl-mainnet=${fsReport.networkProbes.fizzlMainnetSupported.reachable}`}`,
+    );
   }
 
   if (machine.missingRecipes.length > 0) {

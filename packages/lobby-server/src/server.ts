@@ -67,7 +67,12 @@ import {
 import { OrgRbacManager } from './org-rbac.js';
 import { WorkstationBridgeManager } from './workstation-bridge.js';
 import { InMemoryLobbyStore, type LobbyStore, type HostedAgentSpec, type LobbyWorkSession } from './store.js';
-import { createLobbyStore } from './sqlite-store.js';
+import { SqliteLobbyStore } from './sqlite-store.js';
+import {
+  LOBBY_STORE_SCHEMA_VERSION,
+  resolveHostedLobbyStore,
+  type HostedLobbyStoreTelemetry,
+} from './sqlite-lobby-store.js';
 import { LobbyCoordinator, type Connection, type Outbound } from './coordinator.js';
 import {
   createHttpDecisionHook,
@@ -522,7 +527,23 @@ export interface RunningLobbyServer {
 export async function startLobbyServer(options: LobbyServerOptions = {}): Promise<RunningLobbyServer> {
   // Fail-closed: refuse to boot if the dev wallet-signature bridge is enabled in production.
   assertDevBridgeNotInProduction();
-  const store = options.store ?? createLobbyStore();
+  const resolvedStore = options.store
+    ? {
+        store: options.store,
+        storeBackend: (options.store instanceof SqliteLobbyStore ? 'sqlite' : 'json') as HostedLobbyStoreTelemetry['storeBackend'],
+        storeSchemaVersion: LOBBY_STORE_SCHEMA_VERSION,
+        migratedFromJson: false,
+      }
+    : resolveHostedLobbyStore();
+  const store = resolvedStore.store;
+  const storeTelemetry: HostedLobbyStoreTelemetry = {
+    storeBackend: resolvedStore.storeBackend,
+    storeSchemaVersion: resolvedStore.storeSchemaVersion,
+    migratedFromJson: resolvedStore.migratedFromJson,
+    ...(resolvedStore.store instanceof SqliteLobbyStore
+      ? { journalMode: resolvedStore.store.journalMode() }
+      : {}),
+  };
   const workspaceAdapters = options.workspaceAdapters ??
     [...configuredE2bWorkspace(), ...configuredAgent37Workspaces(), ...configuredDaytonaWorkspaces(),
       ...configuredModalWorkspaces(), ...configuredUpstashWorkspaces(),
@@ -2074,7 +2095,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     };
 
     if (path === '/health') return json({
-      ok: true, revision: process.env.AGENT_OS_REVISION, lobbies: (await store.listLobbies()).length,
+      ok: true,
+      revision: process.env.AGENT_OS_REVISION,
+      lobbies: (await store.listLobbies()).length,
+      storeBackend: storeTelemetry.storeBackend,
+      storeSchemaVersion: storeTelemetry.storeSchemaVersion,
+      migratedFromJson: storeTelemetry.migratedFromJson,
+      ...(storeTelemetry.journalMode ? { journalMode: storeTelemetry.journalMode } : {}),
     });
 
     if (path === '/api/v1/agent-lobby/auth/test-admin' && (req.method === 'GET' || req.method === 'POST')) {
@@ -5784,7 +5811,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         for (const s of sockets.values()) s.terminate();
         wss.close(() => httpServer.close(() => {
           try {
-            if (store instanceof InMemoryLobbyStore) store.flushPendingWrites();
+            if (store instanceof SqliteLobbyStore) store.close();
+            else if (store instanceof InMemoryLobbyStore) store.flushPendingWrites();
             resolve();
           } catch (error) {
             reject(error);

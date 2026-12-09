@@ -291,54 +291,92 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
   }
 
   /** Import a parsed InMemoryLobbyStore JSON snapshot atomically into SQLite tables + kv_snapshots. */
-  importJsonSnapshot(data: Record<string, unknown>): { lobbyCount: number; requestCount: number } {
-    this.hydrateSnapshot(data);
-    this.saveSync(true);
-    let requestCount = 0;
-    const rawRequests = Array.isArray(data.requests) ? data.requests : [];
-    for (const entry of rawRequests) {
-      const reqItem = Array.isArray(entry) ? (entry[1] as LobbyRequest | undefined) : (entry as LobbyRequest | undefined);
-      if (reqItem && typeof reqItem === 'object' && typeof reqItem.request_id === 'string') {
-        this.upsertLobbyRequestRow(String(reqItem.context?.lobby_id || 'local'), reqItem);
-        requestCount++;
+  importJsonSnapshot(data: Record<string, unknown>): {
+    lobbyCount: number;
+    requestCount: number;
+    taskCount: number;
+    messageCount: number;
+  } {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.hydrateSnapshot(data);
+      this.saveSync(true);
+      let requestCount = 0;
+      let taskCount = 0;
+      let messageCount = 0;
+      const rawRequests = Array.isArray(data.requests) ? data.requests : [];
+      for (const entry of rawRequests) {
+        const reqItem = Array.isArray(entry) ? (entry[1] as LobbyRequest | undefined) : (entry as LobbyRequest | undefined);
+        if (reqItem && typeof reqItem === 'object' && typeof reqItem.request_id === 'string') {
+          this.upsertLobbyRequestRow(String(reqItem.context?.lobby_id || 'local'), reqItem);
+          requestCount++;
+        }
       }
-    }
-    const rawLobbies = Array.isArray(data.lobbies) ? data.lobbies : [];
-    for (const lobby of rawLobbies as Array<Record<string, unknown>>) {
-      const lid = String(lobby.id ?? '');
-      if (!lid) continue;
-      if (Array.isArray(lobby.messages)) {
-        for (const msg of lobby.messages as LobbyMessage[]) {
-          if (msg?.message_id) {
-            this.db.prepare(
-              `INSERT OR REPLACE INTO messages(message_id, lobby_id, room_id, seq, from_agent_id, to_agent_id, content, created_at, payload)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            ).run(
-              msg.message_id,
-              lid,
-              msg.room_id || DEFAULT_ROOM_ID,
-              msg.seq ?? 0,
-              msg.from_agent_id,
-              msg.to_agent_id,
-              msg.content,
-              msg.created_at,
-              JSON.stringify(msg),
-            );
+      const rawLobbies = Array.isArray(data.lobbies) ? data.lobbies : [];
+      for (const lobby of rawLobbies as Array<Record<string, unknown>>) {
+        const lid = String(lobby.id ?? '');
+        if (!lid) continue;
+        if (Array.isArray(lobby.messages)) {
+          for (const msg of lobby.messages as LobbyMessage[]) {
+            if (msg?.message_id) {
+              this.db.prepare(
+                `INSERT OR REPLACE INTO messages(message_id, lobby_id, room_id, seq, from_agent_id, to_agent_id, content, created_at, payload)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ).run(
+                msg.message_id,
+                lid,
+                msg.room_id || DEFAULT_ROOM_ID,
+                msg.seq ?? 0,
+                msg.from_agent_id,
+                msg.to_agent_id,
+                msg.content,
+                msg.created_at,
+                JSON.stringify(msg),
+              );
+              messageCount++;
+            }
+          }
+        }
+        if (Array.isArray(lobby.tasks)) {
+          for (const entry of lobby.tasks) {
+            const task = (Array.isArray(entry) ? entry[1] : entry) as LobbyTask | undefined;
+            if (task && typeof task === 'object' && typeof task.task_id === 'string') {
+              this.db.prepare(
+                `INSERT OR REPLACE INTO tasks(task_id, lobby_id, status, assigned_to, seq, payload)
+                 VALUES (?, ?, ?, ?, ?, ?)`,
+              ).run(
+                task.task_id,
+                task.lobby_id || lid,
+                task.status,
+                task.assigned_to ?? '',
+                task.seq ?? 0,
+                JSON.stringify(task),
+              );
+              taskCount++;
+            }
+          }
+        }
+        if (Array.isArray(lobby.events)) {
+          for (const ev of lobby.events as LobbyEvent[]) {
+            if (ev?.event_id) {
+              this.db.prepare(
+                `INSERT OR REPLACE INTO events(event_id, lobby_id, seq, type, actor_id, at, payload)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+              ).run(ev.event_id, ev.lobby_id || lid, ev.seq ?? 0, ev.type, ev.actor_id, ev.at, JSON.stringify(ev));
+            }
           }
         }
       }
-      if (Array.isArray(lobby.events)) {
-        for (const ev of lobby.events as LobbyEvent[]) {
-          if (ev?.event_id) {
-            this.db.prepare(
-              `INSERT OR REPLACE INTO events(event_id, lobby_id, seq, type, actor_id, at, payload)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            ).run(ev.event_id, ev.lobby_id || lid, ev.seq ?? 0, ev.type, ev.actor_id, ev.at, JSON.stringify(ev));
-          }
-        }
+      this.db.exec('COMMIT');
+      return { lobbyCount: rawLobbies.length, requestCount, taskCount, messageCount };
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
       }
+      throw err;
     }
-    return { lobbyCount: rawLobbies.length, requestCount };
   }
 
   /** Indexed substring search over lobby messages, optionally scoped to a room. */
@@ -363,6 +401,11 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       ? this.db.prepare('SELECT payload FROM events WHERE lobby_id = ? AND type = ? ORDER BY seq DESC LIMIT ?').all(lobbyId, opts.type, limit)
       : this.db.prepare('SELECT payload FROM events WHERE lobby_id = ? ORDER BY seq DESC LIMIT ?').all(lobbyId, limit);
     return rows.map(r => JSON.parse(String(r.payload)) as LobbyEvent).reverse();
+  }
+
+  /** Public read-only snapshot export for lossless migration count verification. */
+  getSnapshot(): Record<string, unknown> {
+    return this.serializeSnapshot();
   }
 
   /** Read the active SQLite journal mode (verified as 'wal' in tests). */

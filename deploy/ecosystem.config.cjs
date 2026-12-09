@@ -22,6 +22,7 @@ const path = require('path');
 // OUTSIDE the git checkout so `git reset --hard origin/main` on each deploy cannot touch it. The
 // checkout root would be reset every deploy; the user's home persists. The store creates this dir.
 const LOBBY_STORE_FILE = path.join(homedir(), '.agent-os-lobby', 'lobby-store-db.json');
+const LOBBY_SQLITE_FILE = path.join(homedir(), '.agent-os-lobby', 'lobby-store.sqlite');
 
 module.exports = {
   apps: [
@@ -38,8 +39,10 @@ module.exports = {
         AGENT_OS_LIVE_TEST_ADMIN: process.env.AGENT_OS_LIVE_TEST_ADMIN || '',
         AGENT_OS_HOSTED_AGENT_ID_PROOF_FILE: process.env.AGENT_OS_HOSTED_AGENT_ID_PROOF_FILE || '',
         AGENT_OS_LOBBY_PORT: '4730',
-        // Persistent store path — survives deploys (git reset --hard) because it is in $HOME,
-        // not the checkout. Override by exporting AGENT_OS_LOBBY_STORE_FILE before pm2 start.
+        // Persistent store backend & paths — SQLite WAL is the production default (auto-migrates
+        // losslessly from legacy lobby-store-db.json on first boot and preserves .migrated.bak).
+        AGENT_OS_LOBBY_STORE_BACKEND: process.env.AGENT_OS_LOBBY_STORE_BACKEND || 'sqlite',
+        AGENT_OS_LOBBY_SQLITE_FILE: process.env.AGENT_OS_LOBBY_SQLITE_FILE || LOBBY_SQLITE_FILE,
         AGENT_OS_LOBBY_STORE_FILE: process.env.AGENT_OS_LOBBY_STORE_FILE || LOBBY_STORE_FILE,
         // Canonical origin used to validate on-chain card URIs for hosted roster badges.
         AGENT_OS_AGENT_CARD_ORIGIN: process.env.AGENT_OS_AGENT_CARD_ORIGIN || 'https://lobby.agent-os-protocol.com',
