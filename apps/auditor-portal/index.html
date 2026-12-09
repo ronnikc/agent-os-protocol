@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (c) 2026 R Digital -->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none';" />
+  <title>Agent OS Protocol — Zero-Install Offline Auditor Portal</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="portal-header">
+    <div>
+      <h1>Agent OS Protocol — Offline Auditor Portal</h1>
+      <p class="subtitle">100% client-side WebCrypto verification (<code>connect-src 'none'</code> · zero server uploads · works via <code>file://</code> or HTTPS)</p>
+    </div>
+    <div class="header-actions no-print">
+      <button type="button" id="btn-print-report" class="btn btn-primary" disabled>Print / Save Executive Audit Report (PDF)</button>
+    </div>
+  </header>
+
+  <main class="portal-main">
+    <section class="card no-print">
+      <h2>1. Load Cryptographic Evidence Artifact</h2>
+      <p class="hint">Supports <code>.agent-os-audit.json</code> (Governance Audit Bundle), EU AI Act / ISO 27001 / SOC 2 <code>ComplianceEvidencePack</code>, Ed25519/ES256 <code>DecisionReceipt</code>, and CycloneDX 1.5 SBOM (<code>agent-os-sbom.cdx.json</code>).</p>
+      <div id="drop-zone" class="drop-zone" tabindex="0" role="button" aria-label="Drop JSON artifact here or select a file">
+        <p><strong>Drag &amp; drop a JSON evidence file here</strong> or click to browse</p>
+        <input type="file" id="file-input" accept=".json,application/json" hidden />
+      </div>
+      <label class="paste-label" for="json-input">Or paste JSON directly:</label>
+      <textarea id="json-input" class="json-input" rows="6" placeholder='{"schema":"agent-os-compliance-pack/v1", ...}'></textarea>
+      <div class="actions-row">
+        <button type="button" id="btn-verify" class="btn btn-primary">Verify Offline (WebCrypto)</button>
+        <button type="button" id="btn-clear" class="btn btn-secondary">Clear</button>
+      </div>
+    </section>
+
+    <section id="report-section" class="card report-card hidden" aria-live="polite">
+      <div class="report-header">
+        <div>
+          <h2 id="report-title">Executive Audit Verification Report</h2>
+          <p id="report-meta" class="subtitle"></p>
+        </div>
+        <span id="report-badge" class="badge">PENDING</span>
+      </div>
+      <div id="report-summary" class="summary-grid"></div>
+      <div id="report-errors" class="errors-box hidden"></div>
+      <div id="report-details" class="details-section"></div>
+      <footer class="report-footer">
+        Verified 100% locally in-browser using W3C WebCrypto (<code>SHA-256</code> / <code>Ed25519</code> / <code>ECDSA P-256</code>). Zero bytes transmitted over any network.
+      </footer>
+    </section>
+  </main>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
