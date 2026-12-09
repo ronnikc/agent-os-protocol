@@ -209,7 +209,7 @@ export async function openPairPhoneModal() {
 export async function mountPhase18ControlPlaneSections(container) {
   if (!container) return;
 
-  const [facRes, escrowRes, refusalsRes, evalRes, recentRes, tracesRes, costRes] = await Promise.all([
+  const [facRes, escrowRes, refusalsRes, evalRes, recentRes, tracesRes, costRes, reactiveRes, compiledRes, localModelsRes] = await Promise.all([
     fetchJson('/api/escrow/facilitators').catch(() => null),
     fetchJson('/api/escrow/list').catch(() => null),
     fetchJson('/api/sandbox/refusals').catch(() => null),
@@ -217,6 +217,9 @@ export async function mountPhase18ControlPlaneSections(container) {
     fetchJson('/api/events/recent?limit=8').catch(() => null),
     fetchJson('/api/ops/traces').catch(() => null),
     fetchJson('/api/ops/cost-ledger').catch(() => null),
+    fetchJson('/api/ops/reactive-rules').catch(() => null),
+    fetchJson('/api/ops/compiled-skills').catch(() => null),
+    fetchJson('/api/ops/local-models').catch(() => null),
   ]);
 
   const presets = facRes?.presets || {};
@@ -228,6 +231,10 @@ export async function mountPhase18ControlPlaneSections(container) {
   const traceSessions = tracesRes?.sessions || [];
   const latestSession = traceSessions[traceSessions.length - 1] || null;
   const costSummary = costRes?.report?.summary || null;
+  const reactiveRuleSets = reactiveRes?.ruleSets || [];
+  const reactiveSavings = reactiveRes?.finOpsSavings || { savedLlmCalls: 0, estimatedReactiveSavingsUsd: 0 };
+  const compiledSkills = compiledRes?.candidates || [];
+  const localModels = localModelsRes?.manager || null;
 
   const presetList = Array.isArray(presets) ? presets : Object.values(presets);
 
@@ -366,6 +373,70 @@ export async function mountPhase18ControlPlaneSections(container) {
                 .join('')
         }
         <div id="cp-trace-fork-output" role="status" style="font-size:11px;color:var(--color-text-soft);margin-top:6px;"></div>
+      </div>
+
+      <!-- 5. Phase 21 Reactive Control, Compiled Skills & Local Model Services (AO-21E) -->
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;" data-panel-section="phase21-reactive-and-models">
+        <div style="padding:10px;border:1px solid var(--color-border);border-radius:8px;">
+          <strong style="display:block;margin-bottom:4px;">Zero-Token Reactive Rules (${reactiveRuleSets.length})</strong>
+          <div style="font-size:11px;color:var(--color-text-soft);margin-bottom:6px;">
+            Saved LLM calls: <strong>${escapeHtml(String(reactiveSavings.savedLlmCalls ?? 0))}</strong> ·
+            Est. saved: <strong>$${escapeHtml(Number(reactiveSavings.estimatedReactiveSavingsUsd || 0).toFixed(4))}</strong>
+          </div>
+          ${
+            reactiveRuleSets.length === 0
+              ? '<div style="font-size:11px;color:var(--color-text-soft);">No reactive rule sets loaded.</div>'
+              : reactiveRuleSets
+                  .slice(0, 4)
+                  .map(
+                    (rs) => `
+              <div style="font-size:11px;padding:4px 0;border-top:1px solid var(--color-border);">
+                <code>${escapeHtml(rs.ruleSetId)}</code> · ${escapeHtml(String(rs.ruleCount))} rules · <code>${escapeHtml(String(rs.digestSha256 || '').slice(0, 10))}…</code>
+              </div>`,
+                  )
+                  .join('')
+          }
+        </div>
+        <div style="padding:10px;border:1px solid var(--color-border);border-radius:8px;">
+          <strong style="display:block;margin-bottom:4px;">Compiled Skills &amp; Fixtures (${compiledSkills.length})</strong>
+          <div style="font-size:11px;color:var(--color-text-soft);margin-bottom:6px;">
+            Test-Before-Admit gate · requires explicit operator approval
+          </div>
+          ${
+            compiledSkills.length === 0
+              ? '<div style="font-size:11px;color:var(--color-text-soft);">No pending compiled skill candidates yet.</div>'
+              : compiledSkills
+                  .slice(0, 4)
+                  .map(
+                    (c) => `
+              <div style="font-size:11px;padding:4px 0;border-top:1px solid var(--color-border);">
+                <strong>${escapeHtml(c.slug)}</strong> <span class="badge badge-info">${escapeHtml(c.status)}</span> (${escapeHtml(String(c.fixtureCount))} fixtures)
+              </div>`,
+                  )
+                  .join('')
+          }
+        </div>
+        <div style="padding:10px;border:1px solid var(--color-border);border-radius:8px;">
+          <strong style="display:block;margin-bottom:4px;">Local Model Services (Loopback Guarded)</strong>
+          <div style="font-size:11px;color:var(--color-text-soft);margin-bottom:6px;">
+            VRAM: <strong>${escapeHtml(String(localModels?.allocatedVramMb ?? 0))}/${escapeHtml(String(localModels?.maxVramMb ?? 12288))} MB</strong> ·
+            Running: <strong>${escapeHtml(String(localModels?.runningCount ?? 0))}</strong>
+          </div>
+          ${
+            !localModels || !Array.isArray(localModels.services) || localModels.services.length === 0
+              ? '<div style="font-size:11px;color:var(--color-text-soft);">Run <code>agent-os models status</code> to probe local runtimes.</div>'
+              : localModels.services
+                  .slice(0, 4)
+                  .map(
+                    (svc) => `
+              <div style="font-size:11px;padding:4px 0;border-top:1px solid var(--color-border);display:flex;justify-content:space-between;gap:6px;">
+                <span><code>${escapeHtml(svc.id)}</code></span>
+                <span class="badge ${svc.state === 'running' ? 'badge-success' : 'badge-info'}">${escapeHtml(svc.state)}</span>
+              </div>`,
+                  )
+                  .join('')
+          }
+        </div>
       </div>
     </div>
   `;

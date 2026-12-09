@@ -13,3 +13,4 @@ export * from './hybrid-tier-router.js';
 export * from './registry.js';
 export * from './env-config.js';
 export * from './evidence-router.js';
+export * from './local-model-service-manager.js';
