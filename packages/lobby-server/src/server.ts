@@ -137,6 +137,10 @@ import { AgentOsMetricsRegistry, PROMETHEUS_CONTENT_TYPE } from './metrics-expor
 import { GitHubGovernanceConnector } from './connectors/github-connector.js';
 import { E2eeSyncBlobStore, handleSyncRoutes } from './routes/sync-routes.js';
 import {
+  handleMarketplaceRegistryRoutes,
+  LiveMarketplaceRegistry,
+} from './routes/marketplace-registry-routes.js';
+import {
   AgentDelegationManager,
   DerivedPasskeyRegistry,
   EudiOid4vpVerifier,
@@ -521,6 +525,8 @@ export interface LobbyServerOptions {
   githubWebhookSecret?: string;
   /** Optional ciphertext-only Zero-Knowledge E2EE sync blob store (Phase 19 / AO-19C). */
   syncBlobStore?: E2eeSyncBlobStore;
+  /** Optional Live Hosted Signed Marketplace Registry (Phase 19 / AO-19D). */
+  marketplaceRegistry?: LiveMarketplaceRegistry;
   /** Optional refusal/verdict provider for org-wide governance audit exports. */
   orgAuditEvidenceProvider?: (lobbyId: string) => {
     verificationVerdicts?: VerificationVerdict[];
@@ -549,6 +555,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const store = resolvedStore.store;
   const metricsRegistry = options.metricsRegistry ?? new AgentOsMetricsRegistry();
   const syncBlobStore = options.syncBlobStore ?? new E2eeSyncBlobStore();
+  const marketplaceRegistry = options.marketplaceRegistry ?? new LiveMarketplaceRegistry();
   const resolvedGithubSecret = options.githubWebhookSecret ?? process.env.AGENT_OS_GITHUB_WEBHOOK_SECRET ?? '';
   const githubConnector =
     options.githubConnector ??
@@ -2160,6 +2167,18 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     }
 
     if (await handleSyncRoutes({ path, url, req, syncStore: syncBlobStore, readBody, json })) return;
+    if (
+      await handleMarketplaceRegistryRoutes({
+        path,
+        url,
+        req,
+        registry: marketplaceRegistry,
+        readBody,
+        json,
+      })
+    ) {
+      return;
+    }
 
     if (path === '/api/v1/agent-lobby/auth/test-admin' && (req.method === 'GET' || req.method === 'POST')) {
       res.setHeader('Cache-Control', 'no-store');

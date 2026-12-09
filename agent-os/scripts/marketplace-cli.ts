@@ -2,17 +2,24 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * CLI for Cryptographically Signed Marketplace Packages (`agent-os marketplace sign|verify`).
+ * CLI for Cryptographically Signed Marketplace Packages
+ * (`agent-os marketplace sign|verify|publish`).
  */
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   signMarketplaceManifest,
   verifyMarketplacePackage,
   type MarketplacePackageKind,
   type SignedMarketplaceManifest,
 } from '@agent-os-protocol/protocol-core';
+
+const DEFAULT_MARKETPLACE_REGISTRY =
+  process.env.AGENT_OS_MARKETPLACE_REGISTRY_URL ||
+  process.env.AGENT_OS_LOBBY_URL ||
+  'https://lobby.agent-os-protocol.com';
 
 function argValue(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -92,12 +99,110 @@ function runVerify(args: string[]): void {
   process.exit(result.valid ? 0 : 1);
 }
 
-const [subcmd, ...rest] = process.argv.slice(2);
-if (subcmd === 'sign') {
-  runSign(rest);
-} else if (subcmd === 'verify') {
-  runVerify(rest);
-} else {
-  console.error('Usage: agent-os marketplace <sign|verify> [options]');
-  process.exit(1);
+export interface PublishMarketplaceOptions {
+  manifestPath: string;
+  artifactPath: string;
+  registryUrl?: string;
+  publisherDid?: string;
+  fetchImpl?: typeof fetch;
+}
+
+export async function publishMarketplacePackage(options: PublishMarketplaceOptions): Promise<{
+  status: number;
+  ok: boolean;
+  body: Record<string, any>;
+}> {
+  const absManifest = resolve(options.manifestPath);
+  const absArtifact = resolve(options.artifactPath);
+  if (!existsSync(absManifest) || !existsSync(absArtifact)) {
+    return {
+      status: 400,
+      ok: false,
+      body: { ok: false, code: 'FILE_NOT_FOUND', error: 'Manifest or artifact file not found.' },
+    };
+  }
+
+  const manifest = JSON.parse(readFileSync(absManifest, 'utf8')) as SignedMarketplaceManifest;
+  const artifactContent = readFileSync(absArtifact, 'utf8');
+  const localVerify = verifyMarketplacePackage(manifest, artifactContent);
+  if (!localVerify.valid) {
+    return {
+      status: 403,
+      ok: false,
+      body: {
+        ok: false,
+        code: localVerify.code ?? 'LOCAL_VERIFICATION_FAILED',
+        errors: localVerify.errors,
+        error: localVerify.errors.join('; '),
+      },
+    };
+  }
+
+  const registry = (options.registryUrl || DEFAULT_MARKETPLACE_REGISTRY).replace(/\/+$/, '');
+  const publisherDid = (options.publisherDid || manifest.publisherDid || '').trim();
+  const fetchFn = options.fetchImpl ?? fetch;
+
+  const resp = await fetchFn(`${registry}/api/v1/marketplace/publish`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(publisherDid ? { 'X-Agent-OS-Publisher-Did': publisherDid } : {}),
+    },
+    body: JSON.stringify({
+      publisherDid,
+      manifest,
+      artifactContent,
+    }),
+  });
+  const body = (await resp.json()) as Record<string, any>;
+  return { status: resp.status, ok: resp.ok, body };
+}
+
+async function runPublish(args: string[]): Promise<void> {
+  const asJson = args.includes('--json');
+  const positionalManifest = args[0] && !args[0].startsWith('--') ? args[0] : undefined;
+  const manifestPath = argValue(args, '--manifest') || positionalManifest;
+  const artifactPath = argValue(args, '--artifact');
+  const registryUrl = argValue(args, '--registry') || DEFAULT_MARKETPLACE_REGISTRY;
+  const publisherDid = argValue(args, '--publisher');
+
+  if (!manifestPath || !artifactPath) {
+    console.error(
+      'Usage: agent-os marketplace publish <manifest.json> --artifact <file> [--registry <url>] [--publisher <did:ccd:...>] [--json]',
+    );
+    process.exit(1);
+  }
+
+  const res = await publishMarketplacePackage({
+    manifestPath,
+    artifactPath,
+    registryUrl,
+    publisherDid,
+  });
+
+  if (asJson) {
+    console.log(JSON.stringify({ status: res.status, ...res.body }, null, 2));
+  } else if (res.ok) {
+    console.log(
+      `PUBLISHED: ${res.body.listing?.slug}@${res.body.listing?.manifest?.version} to ${registryUrl} (safetyScore=${res.body.listing?.safetyScore})`,
+    );
+  } else {
+    console.error(`PUBLISH BLOCKED (${res.status} ${res.body.code || 'ERROR'}): ${res.body.error || 'Unknown error'}`);
+  }
+  process.exit(res.ok ? 0 : 1);
+}
+
+const isMain = Boolean(process.argv[1]) && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+if (isMain) {
+  const [subcmd, ...rest] = process.argv.slice(2);
+  if (subcmd === 'sign') {
+    runSign(rest);
+  } else if (subcmd === 'verify') {
+    runVerify(rest);
+  } else if (subcmd === 'publish') {
+    void runPublish(rest);
+  } else {
+    console.error('Usage: agent-os marketplace <sign|verify|publish> [options]');
+    process.exit(1);
+  }
 }
