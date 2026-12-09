@@ -69,8 +69,8 @@ function matchesRule(rule: PolicyRule, input: PolicyEvaluationInput): boolean {
   if (rule.roles && rule.roles.length > 0 && (!input.role || !rule.roles.includes(input.role))) {
     return false;
   }
-  if (rule.blockVoiceOrigin && input.inputSource === 'voice') {
-    return true;
+  if (rule.blockVoiceOrigin && input.inputSource !== 'voice') {
+    return false;
   }
   if (typeof rule.maxAmountUsd === 'number' && Number.isFinite(rule.maxAmountUsd)) {
     if (typeof input.amountUsd !== 'number') return false;

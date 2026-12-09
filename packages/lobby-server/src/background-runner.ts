@@ -21,6 +21,10 @@ import { dirname } from 'node:path';
 import {
   enforceTaskCompletionGate,
   redactSensitiveText,
+  type DecisionReceipt,
+  type ExecutionGovernancePipeline,
+  type ExecutionPipelineResult,
+  type OrgMemberRole,
   type TaskVerifierContract,
   type VerificationVerdict,
 } from '@agent-os-protocol/protocol-core';
@@ -145,8 +149,10 @@ export class BackgroundAgentRunner {
   private readonly db: DatabaseSyncLike;
   private closed = false;
   private readonly fsDebounceTimestamps = new Map<string, number>();
+  private governancePipeline?: ExecutionGovernancePipeline;
 
-  constructor(private readonly dbPath: string = ':memory:') {
+  constructor(private readonly dbPath: string = ':memory:', governancePipeline?: ExecutionGovernancePipeline) {
+    this.governancePipeline = governancePipeline;
     if (dbPath !== ':memory:') {
       mkdirSync(dirname(dbPath), { recursive: true });
     }
@@ -429,6 +435,136 @@ export class BackgroundAgentRunner {
     };
     this.saveRun(run);
     return { ok: true, run: structuredClone(run) };
+  }
+
+  setGovernancePipeline(pipeline: ExecutionGovernancePipeline | undefined): void {
+    this.governancePipeline = pipeline;
+  }
+
+  /**
+   * Execute a governed background step through `ExecutionGovernancePipeline` (`callerKind: 'background-agent'`),
+   * automatically pausing the run in `awaiting_signature` if a `DecisionReceipt` is required and persisting
+   * atomic checkpoints + verification verdicts when allowed.
+   */
+  async executeGovernedStep<TResult>(
+    runId: string,
+    step: {
+      checkpointStep: number;
+      action: string;
+      resource: string;
+      toolName?: string;
+      toolTurnsDelta?: number;
+      costUsdDelta?: number;
+      terms?: Record<string, unknown>;
+      requireApproval?: boolean;
+      decisionReceipt?: DecisionReceipt;
+      quorumReceipts?: Array<{ receipt: DecisionReceipt; signerRole: OrgMemberRole }>;
+      inputSource?: string;
+      untrustedText?: string;
+      workspaceDir?: string;
+      verifierContract?: TaskVerifierContract;
+      execute: (ctx: { traceId: string; termsDigest: string; sanitizedText?: string; receipt?: DecisionReceipt }) => Promise<TResult> | TResult;
+    },
+  ): Promise<
+    | { ok: true; run: BackgroundRunRecord; pipelineResult: ExecutionPipelineResult<TResult> }
+    | { ok: false; code: string; error: string; run?: BackgroundRunRecord; notification?: BackgroundNotificationEvent; pipelineResult?: ExecutionPipelineResult<TResult> }
+  > {
+    const run = this.getRun(runId);
+    if (!run) return { ok: false, code: 'RUN_NOT_FOUND', error: `Run "${runId}" not found.` };
+    const job = this.getJob(run.jobId);
+    if (!job) return { ok: false, code: 'RUN_NOT_FOUND', error: `Job "${run.jobId}" not found.` };
+
+    const pipeline = this.governancePipeline;
+    if (!pipeline) {
+      const ck = this.recordStepCheckpoint(runId, {
+        checkpointStep: step.checkpointStep,
+        toolName: step.toolName,
+        toolTurnsDelta: step.toolTurnsDelta,
+        costUsdDelta: step.costUsdDelta,
+      });
+      if (!ck.ok) return ck;
+      const result = await step.execute({ traceId: `trc_${runId}`, termsDigest: '' });
+      return {
+        ok: true,
+        run: ck.run,
+        pipelineResult: {
+          ok: true,
+          traceId: `trc_${runId}`,
+          requestId: `req_${runId}`,
+          termsDigest: '',
+          result,
+          firewallRisk: 'none',
+          firewallFindings: [],
+          trace: {
+            traceId: `trc_${runId}`,
+            callerKind: 'background-agent',
+            agentId: job.targetAgent,
+            action: step.action,
+            resource: step.resource,
+            status: 'allowed',
+            termsDigest: '',
+            durationMs: 0,
+            firewallRisk: 'none',
+            firewallFindings: 0,
+            recordedAt: new Date().toISOString(),
+          },
+        },
+      };
+    }
+
+    const pipelineResult = await pipeline.execute<TResult>({
+      callerKind: 'background-agent',
+      action: step.action,
+      resource: step.resource,
+      title: `Background job ${job.name}: ${step.action}`,
+      category: 'background_agent_step',
+      amountUsd: step.costUsdDelta,
+      inputSource: step.inputSource ?? 'background',
+      untrustedText: step.untrustedText,
+      terms: step.terms ?? { jobId: job.jobId, runId, action: step.action, resource: step.resource },
+      requireApproval: step.requireApproval,
+      decisionReceipt: step.decisionReceipt,
+      quorumReceipts: step.quorumReceipts,
+      verifierContract: step.verifierContract ?? job.verifierContract,
+      workspaceDir: step.workspaceDir,
+      execute: step.execute,
+    });
+
+    if (!pipelineResult.ok) {
+      if (pipelineResult.code === 'APPROVAL_REQUIRED' || pipelineResult.code === 'QUORUM_PENDING') {
+        const paused = this.pauseRunForSignature(runId, pipelineResult.requestId, pipelineResult.error);
+        return {
+          ok: false,
+          code: pipelineResult.code,
+          error: pipelineResult.error,
+          run: paused.run,
+          notification: paused.notification,
+          pipelineResult,
+        };
+      }
+      return {
+        ok: false,
+        code: pipelineResult.code,
+        error: pipelineResult.error,
+        run,
+        pipelineResult,
+      };
+    }
+
+    const ck = this.recordStepCheckpoint(runId, {
+      checkpointStep: step.checkpointStep,
+      toolName: step.toolName,
+      toolTurnsDelta: step.toolTurnsDelta,
+      costUsdDelta: step.costUsdDelta,
+      checkpointPayload: {
+        lastTraceId: pipelineResult.traceId,
+        lastTermsDigest: pipelineResult.termsDigest,
+      },
+    });
+    if (!ck.ok) {
+      return { ...ck, pipelineResult };
+    }
+    return { ok: true, run: ck.run, pipelineResult };
   }
 
   /**

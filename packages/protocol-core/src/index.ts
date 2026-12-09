@@ -35,3 +35,4 @@ export * from './federation.js';
 export * from './marketplace-manifest.js';
 export * from './compliance-packs.js';
 export * from './marketplace-reputation.js';
+export * from './execution-pipeline.js';
