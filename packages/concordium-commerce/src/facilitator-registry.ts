@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Pluggable x402 Facilitator Registry (`@agent-os/concordium-commerce` — Phase 16 / AO-16B).
+ * Pluggable x402 Facilitator Registry (`@agent-os-protocol/concordium-commerce` — Phase 16 / AO-16B).
  *
  * Keeps `self-hosted` (`agent-os facilitator`) as the default while supporting opt-in
  * community/partner sponsored facilitators (such as Fizzl on Concordium Mainnet & Testnet)

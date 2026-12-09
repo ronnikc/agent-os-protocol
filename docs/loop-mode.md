@@ -25,7 +25,7 @@ In the local Panel, a human checkpoint names its action, workspace, and expiry. 
 ## The `LoopSpec`
 
 A loop attaches to a sprint (`Sprint.loop`). Authored with the **`create-loop`** skill; the
-canonical type lives in `@agent-os/protocol-core`:
+canonical type lives in `@agent-os-protocol/protocol-core`:
 
 ```ts
 LoopSpec {

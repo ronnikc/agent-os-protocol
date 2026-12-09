@@ -3,7 +3,7 @@
 
 /**
  * Sprint 15.2.0 (`AO-15C`) Verification Gate — Verifier-Gated x402 Escrow
- * & M-of-N Human Dispute Settlement (`@agent-os/concordium-commerce`).
+ * & M-of-N Human Dispute Settlement (`@agent-os-protocol/concordium-commerce`).
  */
 
 import assert from 'node:assert/strict';
@@ -18,11 +18,11 @@ import {
   signDecisionReceiptEs256,
   verifyGovernanceAuditBundle,
   type TaskVerifierContract,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   VerifierGatedEscrowEngine,
   computeDisputeTermsDigest,
-} from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/concordium-commerce';
 
 async function run(): Promise<void> {
   const workDir = mkdtempSync(join(tmpdir(), 'agent-os-15c-'));

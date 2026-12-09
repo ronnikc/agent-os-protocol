@@ -3,7 +3,7 @@
 
 # Desktop Embedded Concordium Wallet, Human ID, Passkeys & Gasless Agent IDs (`v2.0.0`)
 
-Agent OS Protocol Desktop (`v2.0.0+`) ships as a **completely self-contained installer** for Windows (`.msi`/`.exe`), macOS (Apple Silicon & Intel `.dmg`), and Linux (`.AppImage`/`.deb`) with a **bundled, SHA-256-verified Node.js 22 runtime** and an **embedded, non-custodial Concordium Wallet (`@agent-os/local-wallet`)**.
+Agent OS Protocol Desktop (`v2.0.0+`) ships as a **completely self-contained installer** for Windows (`.msi`/`.exe`), macOS (Apple Silicon & Intel `.dmg`), and Linux (`.AppImage`/`.deb`) with a **bundled, SHA-256-verified Node.js 22 runtime** and an **embedded, non-custodial Concordium Wallet (`@agent-os-protocol/local-wallet`)**.
 
 You do **not** need Google Chrome, browser extensions, Node.js, or any developer CLI to create your verified Concordium Human ID, bind a Device Passkey, back up and recover your account, mint gasless Agent IDs, and sign verifiable governance receipts.
 

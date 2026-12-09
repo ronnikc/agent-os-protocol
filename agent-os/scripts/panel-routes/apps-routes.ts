@@ -18,7 +18,7 @@ import {
   type JogRunnerTier,
   type LocalMcpRegistry,
   type LocalScaffoldKind,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { discoverLocalModels } from '@agent-os/providers';
 import type { PanelRouteContext } from './types.js';
 

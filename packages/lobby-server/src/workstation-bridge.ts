@@ -19,7 +19,7 @@ import { randomUUID } from 'node:crypto';
 import type {
   GovernanceBridgeHandoffTrace,
   VerificationVerdict,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   FileScopeLeaseManager,
   GoalBlackboardStore,

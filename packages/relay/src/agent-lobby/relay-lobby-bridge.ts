@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
-import { LobbyClient } from '@agent-os/lobby-client';
-import type { LobbyAgent, LobbyMessage, LobbyTask } from '@agent-os/protocol-core';
+import { LobbyClient } from '@agent-os-protocol/lobby-client';
+import type { LobbyAgent, LobbyMessage, LobbyTask } from '@agent-os-protocol/protocol-core';
 
 export interface BridgeOptions {
   /** BASE lobby server URL (http/https/ws/wss, no path) — LobbyClient appends the WS path itself. */

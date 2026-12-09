@@ -1,4 +1,4 @@
-# `@agent-os/governance-bridge`
+# `@agent-os-protocol/governance-bridge`
 
 Universal drop-in governance, non-custodial `DecisionReceipt` approval gating, `TaskVerifierContract` deliverable checks, pluggable Concordium x402 payment authorization (self-hosted + opt-in Fizzl sponsored facilitators), and EU AI Act / ISO 27001 / SOC 2 Compliance Evidence Pack export for any TypeScript/JavaScript agent framework (Vercel AI SDK, LangGraph.js, Claude Agent SDK, OpenAI Agents SDK).
 
@@ -9,17 +9,16 @@ Universal drop-in governance, non-custodial `DecisionReceipt` approval gating, `
 
 ## Installation
 
-> **Registry status:** Pre-built `.tgz` release tarballs are attached to every [GitHub Release](https://github.com/ronnikc/agent-os-protocol/releases). Publishing to npmjs under the `@agent-os-protocol/*` org is in progress.
-
 ```bash
-# Install directly from the v2.5.0 GitHub Release tarball today:
-npm install https://github.com/ronnikc/agent-os-protocol/releases/download/v2.5.0/agent-os-governance-bridge-2.5.0.tgz
+npm install @agent-os-protocol/governance-bridge
 ```
+
+Pre-built `.tgz` tarballs are also attached to every [GitHub Release](https://github.com/ronnikc/agent-os-protocol/releases).
 
 ## Quickstart (Zero-Server In-Process)
 
 ```ts
-import { AgentOsGovernanceBridge, wrapGovernedTool } from '@agent-os/governance-bridge';
+import { AgentOsGovernanceBridge, wrapGovernedTool } from '@agent-os-protocol/governance-bridge';
 
 const bridge = new AgentOsGovernanceBridge({
   organizationId: 'org-acme',

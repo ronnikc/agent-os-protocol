@@ -7,7 +7,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { buildUnifiedApprovalsInbox } from '@agent-os/protocol-core';
+import { buildUnifiedApprovalsInbox } from '@agent-os-protocol/protocol-core';
 
 let passed = 0;
 let failed = 0;

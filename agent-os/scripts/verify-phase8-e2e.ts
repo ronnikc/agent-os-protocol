@@ -28,7 +28,7 @@ import {
   discoverWorkspaceWorkflows,
   resolveWorkspaceSafePath,
   searchWorkspaceFiles,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
 

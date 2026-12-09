@@ -12,7 +12,7 @@
  * so it is unit-testable with a mock provider.
  */
 
-import type { AgentRuntimeAdapter, AgentProcessHandle } from '@agent-os/protocol-core';
+import type { AgentRuntimeAdapter, AgentProcessHandle } from '@agent-os-protocol/protocol-core';
 
 export interface HostedAgentOptions {
   systemPrompt?: string;

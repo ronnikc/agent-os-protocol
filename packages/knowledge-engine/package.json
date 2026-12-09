@@ -12,7 +12,7 @@
     "watch": "tsc -w"
   },
   "dependencies": {
-    "@agent-os/protocol-core": "*"
+    "@agent-os-protocol/protocol-core": "*"
   },
   "devDependencies": {}
 }

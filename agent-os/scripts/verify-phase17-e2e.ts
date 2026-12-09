@@ -5,7 +5,7 @@
  * Sprint 17.5.0 (`AO-17F`) Integrated Phase 17 E2E Verification Gate.
  *
  * Runs deterministically offline across Ubuntu & Windows:
- *  1. External agent using `@agent-os/governance-bridge` (`wrapGovernedTool` + `authorizeX402Payment`)
+ *  1. External agent using `@agent-os-protocol/governance-bridge` (`wrapGovernedTool` + `authorizeX402Payment`)
  *     fails closed without approval, enforces spend cap, and resolves the opt-in Fizzl preset.
  *  2. Live Mobile Companion QR pairing (`CompanionPairingManager`) + remote `ES256` Passkey co-sign
  *     alongside desktop `Ed25519` approver completes a 2-of-2 M-of-N approval (`evaluateQuorumCoSignature`).
@@ -32,8 +32,8 @@ import {
   encodeEscrowLockParams,
   evaluateFacilitatorCapFallback,
   reconcileFacilitatorTransactions,
-} from '@agent-os/concordium-commerce';
-import { AgentOsGovernanceBridge, wrapGovernedTool } from '@agent-os/governance-bridge';
+} from '@agent-os-protocol/concordium-commerce';
+import { AgentOsGovernanceBridge, wrapGovernedTool } from '@agent-os-protocol/governance-bridge';
 import { CompanionPairingManager } from '@agent-os/lobby-server';
 import {
   buildDecisionReceiptPayload,
@@ -44,7 +44,7 @@ import {
   verifyComplianceEvidencePack,
   verifyGovernanceAuditBundle,
   type QuorumApprovalPolicy,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 // @ts-expect-error ESM .mjs SBOM generator without ambient .d.ts
 import { generateCycloneDxSbom } from '../../scripts/generate-sbom.mjs';
 
@@ -57,7 +57,7 @@ async function run(): Promise<void> {
   const nowMs = Date.now();
   let passed = 0;
 
-  // ── Check 1: @agent-os/governance-bridge external tool gate + Fizzl x402 authorization ──
+  // ── Check 1: @agent-os-protocol/governance-bridge external tool gate + Fizzl x402 authorization ──
   const bridge = new AgentOsGovernanceBridge({
     agentId: 'ext-langgraph-agent',
     lobbyId: 'lob-phase17-e2e',
@@ -113,7 +113,7 @@ async function run(): Promise<void> {
     assert.equal(payAuth.facilitator.presetId, 'fizzl-mainnet-sponsored');
     assert.equal(payAuth.facilitator.baseUrl, 'https://checkout.fizzl.eu');
   }
-  console.log('  [PASS] Check 1: @agent-os/governance-bridge gates external tool calls & routes Fizzl x402 payments');
+  console.log('  [PASS] Check 1: @agent-os-protocol/governance-bridge gates external tool calls & routes Fizzl x402 payments');
   passed += 1;
 
   // ── Check 2: Mobile Companion QR pairing + Desktop Ed25519 + Mobile ES256 2-of-2 M-of-N approval ──

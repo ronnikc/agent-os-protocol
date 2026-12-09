@@ -14,7 +14,7 @@ import {
   LocalConcordiumVault,
   createConcordiumNetworkTransport,
   listIdentityProviders,
-} from '@agent-os/local-wallet';
+} from '@agent-os-protocol/local-wallet';
 
 let passed = 0;
 let failed = 0;

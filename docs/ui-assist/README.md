@@ -30,7 +30,7 @@ and **safe by default** (suggest-only until you grant edit authority).
 | Contract / session / safety | `@agent-os/ui-assist-core` | The event contract, the transport seam, the session state machine, the permission gate, the response-rendering rule, and the integration engine. No DOM, no socket — all injected, so it verifies in Node. |
 | Embeddable overlay | `@agent-os/ui-assist-embed` | `embed.js` — a dependency-free browser `<script>` (drop-in, no build step) that renders the overlay and speaks the contract to the relay. |
 | Browser↔runtime bridge | `packages/relay` | The de-branded relay (`npm run relay`) — already implements the bridge; the overlay connects to it locally, or to a lobby remotely. |
-| Connections | `@agent-os/protocol-core`, `@agent-os/lobby-client` | Canonical work-item types (the "add to sprint plan" path) and the typed lobby client for Swarm Mode. |
+| Connections | `@agent-os-protocol/protocol-core`, `@agent-os-protocol/lobby-client` | Canonical work-item types (the "add to sprint plan" path) and the typed lobby client for Swarm Mode. |
 
 ## Event contract
 

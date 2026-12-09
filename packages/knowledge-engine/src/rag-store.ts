@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
-import { redactSensitiveText, scanAndSanitizeUntrustedInput } from '@agent-os/protocol-core';
+import { redactSensitiveText, scanAndSanitizeUntrustedInput } from '@agent-os-protocol/protocol-core';
 import { chunkMarkdown } from './chunker.js';
 import { extractBufferToMarkdown } from './extractors.js';
 

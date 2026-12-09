@@ -4,7 +4,7 @@
 # Sprint 13.0.0 — Live Concordium gRPC-Web, Wallet-Proxy & Gasless Sponsor Transport (`AO-13A`)
 
 ## Goal
-Connect `@agent-os/local-wallet` and Local Panel `/api/wallet/*` routes to live Concordium Mainnet & Testnet gRPC-web nodes, `wallet-proxy`, Testnet faucet, and CIS-8004 gasless sponsor endpoints behind a clean, testable `ConcordiumNetworkTransport` abstraction.
+Connect `@agent-os-protocol/local-wallet` and Local Panel `/api/wallet/*` routes to live Concordium Mainnet & Testnet gRPC-web nodes, `wallet-proxy`, Testnet faucet, and CIS-8004 gasless sponsor endpoints behind a clean, testable `ConcordiumNetworkTransport` abstraction.
 
 ## Deliverables
 1. **Live Concordium Network Client (`packages/local-wallet/src/network-client.ts`):**

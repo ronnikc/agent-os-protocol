@@ -4,8 +4,8 @@
 /**
  * Sprint 10.4.0 (`AO-10E`) Verification — Publishable Standalone SDK Packages.
  *
- * Verifies that `@agent-os/protocol-core`, `@agent-os/lobby-client`, and
- * `@agent-os/concordium-commerce` expose clean compiled ESM (`dist/index.js`) +
+ * Verifies that `@agent-os-protocol/protocol-core`, `@agent-os-protocol/lobby-client`, and
+ * `@agent-os-protocol/concordium-commerce` expose clean compiled ESM (`dist/index.js`) +
  * TypeScript declarations (`dist/index.d.ts`) and can be imported and executed
  * in a clean plain `node` ESM process outside `tsx` and outside the repo cwd.
  */
@@ -33,11 +33,11 @@ async function test(name: string, fn: () => Promise<void> | void): Promise<void>
 }
 
 const SDK_PACKAGES = [
-  { name: '@agent-os/protocol-core', dir: 'packages/protocol-core' },
-  { name: '@agent-os/lobby-client', dir: 'packages/lobby-client' },
-  { name: '@agent-os/concordium-commerce', dir: 'packages/concordium-commerce' },
-  { name: '@agent-os/local-wallet', dir: 'packages/local-wallet' },
-  { name: '@agent-os/governance-bridge', dir: 'packages/governance-bridge' },
+  { name: '@agent-os-protocol/protocol-core', dir: 'packages/protocol-core' },
+  { name: '@agent-os-protocol/lobby-client', dir: 'packages/lobby-client' },
+  { name: '@agent-os-protocol/concordium-commerce', dir: 'packages/concordium-commerce' },
+  { name: '@agent-os-protocol/local-wallet', dir: 'packages/local-wallet' },
+  { name: '@agent-os-protocol/governance-bridge', dir: 'packages/governance-bridge' },
 ] as const;
 
 async function main(): Promise<void> {
@@ -61,11 +61,11 @@ async function main(): Promise<void> {
       assert.equal(manifest.name, pkg.name);
       assert.notEqual(manifest.private, true, `${pkg.name} must not be marked private: true`);
       assert.equal(manifest.publishConfig?.access, 'public', `${pkg.name} must declare publishConfig.access = "public"`);
-      if (manifest.dependencies?.['@agent-os/protocol-core']) {
+      if (manifest.dependencies?.['@agent-os-protocol/protocol-core']) {
         assert.notEqual(
-          manifest.dependencies['@agent-os/protocol-core'],
+          manifest.dependencies['@agent-os-protocol/protocol-core'],
           '*',
-          `${pkg.name} must pin @agent-os/protocol-core to a semver range, not "*"`,
+          `${pkg.name} must pin @agent-os-protocol/protocol-core to a semver range, not "*"`,
         );
       }
       assert.equal(manifest.main, './dist/index.js');

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * `@agent-os/governance-bridge` — Universal External Agent Governance Bridge
+ * `@agent-os-protocol/governance-bridge` — Universal External Agent Governance Bridge
  * (Phase 17 Sprint 17.1.0 / AO-17B, 5th Public Standalone SDK).
  *
  * Lets any external agent framework (LangGraph, CrewAI, AutoGen, Vercel AI SDK,
@@ -27,12 +27,12 @@ import {
   type GovernanceAuditBundle,
   type TaskVerifierContract,
   type VerificationVerdict,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   resolveFacilitatorSelection,
   type FacilitatorPresetId,
   type ResolvedFacilitatorSelection,
-} from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/concordium-commerce';
 
 export interface GovernanceBridgeConfig {
   organizationId: string;

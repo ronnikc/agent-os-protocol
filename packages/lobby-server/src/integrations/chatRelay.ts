@@ -3,7 +3,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { LobbyStore } from '../store.js';
-import { DEFAULT_ROOM_ID, redactSensitiveText, type LobbyMessage } from '@agent-os/protocol-core';
+import { DEFAULT_ROOM_ID, redactSensitiveText, type LobbyMessage } from '@agent-os-protocol/protocol-core';
 import { getDecryptedSecret } from './githubApp.js';
 
 /**

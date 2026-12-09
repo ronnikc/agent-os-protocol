@@ -20,7 +20,7 @@ import {
   type OrgMemberRole,
   type OrgPermission,
   type QuorumApprovalPolicy,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import type { LobbyStore } from './store.js';
 import { lobbyOwnerRef } from './auth/lobbyAuthz.js';
 import { liveTestAdminAllowsLobby, TEST_ADMIN_IDENTITY } from './auth/identityProof.js';

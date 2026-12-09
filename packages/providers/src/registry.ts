@@ -7,7 +7,7 @@
  * *reported* (not fatal), and one provider's failure never breaks the others.
  */
 
-import type { ModelProviderAdapter, ProviderId, ProviderConfig, ProviderValidationResult } from '@agent-os/protocol-core';
+import type { ModelProviderAdapter, ProviderId, ProviderConfig, ProviderValidationResult } from '@agent-os-protocol/protocol-core';
 import { openAICompatibleProvider } from './openai-compatible.js';
 import { anthropicCompatibleProvider, unslothLocalProvider } from './anthropic-compatible.js';
 import { geminiCompatibleProvider } from './gemini-compatible.js';

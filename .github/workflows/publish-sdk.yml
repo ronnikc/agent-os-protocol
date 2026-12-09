@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Run npm publish --dry-run instead of live publish'
+        description: 'Build and pack only — skip the live npm and PyPI publish'
         required: false
         default: 'true'
         type: string
@@ -77,5 +77,47 @@ jobs:
             unset NODE_AUTH_TOKEN
           fi
           for pkg in packages/protocol-core packages/lobby-client packages/concordium-commerce packages/local-wallet packages/governance-bridge; do
+            NAME=$(node -p "require('./$pkg/package.json').name")
+            VERSION=$(node -p "require('./$pkg/package.json').version")
+            # Re-runnable: skip versions already on the registry (e.g. a rerun after a partial failure).
+            if npm view "$NAME@$VERSION" version >/dev/null 2>&1; then
+              echo "$NAME@$VERSION is already published — skipping."
+              continue
+            fi
             npm publish "./$pkg" --access public --provenance
           done
+
+  publish-python:
+    # PyPI Trusted Publishing (OIDC) for agent-os-bridge — no API token. The trusted (or pending)
+    # publisher on pypi.org must match: owner ronnikc, repo agent-os-protocol, workflow
+    # publish-sdk.yml, environment blank. Do not add an `environment:` key to this job.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Build agent-os-bridge wheel + sdist
+        run: |
+          python -m pip install --upgrade build twine
+          python -m build sdks/python/agent_os_bridge
+          python -m twine check sdks/python/agent_os_bridge/dist/*
+          ls -la sdks/python/agent_os_bridge/dist
+
+      - name: Upload Python distributions as workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-os-bridge-python-dist
+          path: sdks/python/agent_os_bridge/dist/*
+
+      - name: Publish agent-os-bridge to PyPI (OIDC Trusted Publishing)
+        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.dry_run != 'true'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: sdks/python/agent_os_bridge/dist
+          skip-existing: true

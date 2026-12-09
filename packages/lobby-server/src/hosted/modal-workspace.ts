@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 import { ModalClient, NotFoundError, type Sandbox } from 'modal';
-import type { WorkspaceAdapter, WorkspaceProfile } from '@agent-os/protocol-core';
+import type { WorkspaceAdapter, WorkspaceProfile } from '@agent-os-protocol/protocol-core';
 import { createShellWorkspace } from './shell-workspace.js';
 import { WorkspaceAllocationRecovery } from './workspace-allocation.js';
 

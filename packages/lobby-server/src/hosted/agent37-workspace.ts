@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
-import type { WorkspaceAdapter, WorkspaceProfile } from '@agent-os/protocol-core';
+import type { WorkspaceAdapter, WorkspaceProfile } from '@agent-os-protocol/protocol-core';
 import { agent37Allocation } from './agent37-allocation.js';
 import { createShellWorkspace, type WorkspaceGuest } from './shell-workspace.js';
 

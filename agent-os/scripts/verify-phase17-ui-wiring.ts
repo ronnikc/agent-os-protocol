@@ -19,8 +19,8 @@ import {
   signDecisionReceiptEd25519,
   signDecisionReceiptEs256,
   type TaskVerifierContract,
-} from '@agent-os/protocol-core';
-import { VerifierGatedEscrowEngine } from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/protocol-core';
+import { VerifierGatedEscrowEngine } from '@agent-os-protocol/concordium-commerce';
 import {
   InMemoryLobbyStore,
   UnifiedDecisionReceiptStore,

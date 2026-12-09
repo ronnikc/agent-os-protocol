@@ -11,14 +11,14 @@ Agent OS Protocol `v2.5.0` lets **any external AI agent framework** (LangGraph, 
 
 ### Operating Modes & Registry Status
 
-- **Zero-server in-process:** Both the TypeScript SDK (`@agent-os/governance-bridge`) and Python's `LocalGovernanceBridge` run **100% locally in-process with no Agent OS server required** (canonical `terms_digest` hashing, fail-closed `DecisionReceipt` tool gating, spend-cap enforcement, and tamper-evident offline audit bundles).
+- **Zero-server in-process:** Both the TypeScript SDK (`@agent-os-protocol/governance-bridge`) and Python's `LocalGovernanceBridge` run **100% locally in-process with no Agent OS server required** (canonical `terms_digest` hashing, fail-closed `DecisionReceipt` tool gating, spend-cap enforcement, and tamper-evident offline audit bundles).
 - **Optional hosted/local server:** Connect to `https://lobby.agent-os-protocol.com` or your local Desktop Panel (`http://127.0.0.1:4720`) only when you need live multi-human / Mobile Companion PWA approvals or server-side Policy-as-Code / Compliance Pack endpoints.
-- **Installation today:** Pre-built `.tgz` tarballs for all 5 JS/TS SDKs are attached to every [GitHub Release](https://github.com/ronnikc/agent-os-protocol/releases) and the Python package installs via `pip install "git+https://github.com/ronnikc/agent-os-protocol.git#subdirectory=sdks/python/agent_os_bridge"`. Publishing to npmjs (`@agent-os-protocol/*`) and PyPI (`agent-os-bridge`) is in progress.
+- **Installation:** From v2.5.1 the 5 JS/TS SDKs install from npm (`npm install @agent-os-protocol/governance-bridge`) and the Python package from PyPI (`pip install agent-os-bridge`). Pre-built `.tgz` tarballs for all 5 SDKs are also attached to every [GitHub Release](https://github.com/ronnikc/agent-os-protocol/releases).
 
-### TypeScript / JavaScript (`@agent-os/governance-bridge`, zero-server in-process)
+### TypeScript / JavaScript (`@agent-os-protocol/governance-bridge`, zero-server in-process)
 
 ```ts
-import { AgentOsGovernanceBridge, wrapGovernedTool } from '@agent-os/governance-bridge';
+import { AgentOsGovernanceBridge, wrapGovernedTool } from '@agent-os-protocol/governance-bridge';
 
 const bridge = new AgentOsGovernanceBridge({
   agentId: 'my-langgraph-agent',
@@ -65,7 +65,7 @@ audit = bridge.export_offline_audit_bundle() # SHA-256 verified JSON
 `PolicyScopedBrowserSession` enforces four defense-in-depth invariants:
 
 1. **Per-Mandate Origin Allowlist & SSRF Guard:** Blocks `file://`, `javascript:`, `data:`, RFC1918 (`10.x`, `172.16-31.x`, `192.168.x`), loopback (unless explicitly opted in), and cloud metadata (`169.254.169.254`) with typed `CapabilityRefusalRecord`s (`BROWSER_SSRF_BLOCKED` / `BROWSER_ORIGIN_DENIED`).
-2. **Automatic DOM Secret/PII Redaction & Indirect Prompt-Injection Defanging:** Masks `<input type="password">` values, card PANs, SSNs, Bearer tokens, and API keys and runs page text through `@agent-os/protocol-core`'s `InboundPromptFirewall` (`<untrusted_data>` envelope) before the model reads it.
+2. **Automatic DOM Secret/PII Redaction & Indirect Prompt-Injection Defanging:** Masks `<input type="password">` values, card PANs, SSNs, Bearer tokens, and API keys and runs page text through `@agent-os-protocol/protocol-core`'s `InboundPromptFirewall` (`<untrusted_data>` envelope) before the model reads it.
 3. **Mandatory Human `DecisionReceipt` Gate on Mutations:** `submitForm()`, `clickPaymentOrSubmit()`, and `mutateDom()` fail closed (`BROWSER_MUTATION_RECEIPT_REQUIRED`) unless a verified human `DecisionReceipt` bound to `computeBrowserMutationTermsDigest()` is provided.
 4. **Deterministic `browser-assert` Verifier:** `runBrowserAssertVerifier()` evaluates `allowedOrigin`, `expectedSelector`, `expectedText`, `forbiddenText`, and high-risk prompt-injection flags and emits a canonical `VerificationVerdict` (`kind: 'browser-assert'`).
 

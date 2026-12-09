@@ -13,7 +13,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { AgentDelegationManager, DelegationAction } from '@agent-os/identity-derived';
-import type { DecisionReceipt, UnifiedApprovalSource } from '@agent-os/protocol-core';
+import type { DecisionReceipt, UnifiedApprovalSource } from '@agent-os-protocol/protocol-core';
 import type { RequestDecisionHook, RequestDecisionHookContext, RequestDecisionHookResult } from './decision-hooks.js';
 
 export interface MandatePolicyHookOptions {

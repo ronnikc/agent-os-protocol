@@ -3,7 +3,7 @@
 
 /**
  * Passkey Ceremony, Concordium Cross-Binding & Dual-Path Non-Custodial Account Recovery
- * (`@agent-os/local-wallet`, Sprint 12.2.0 / AO-12C).
+ * (`@agent-os-protocol/local-wallet`, Sprint 12.2.0 / AO-12C).
  *
  * Supports two complementary non-custodial recovery paths:
  * 1. Passkey-Encrypted Portable Recovery Envelope (`.agent-os-recovery.json`):

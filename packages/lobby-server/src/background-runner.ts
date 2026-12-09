@@ -23,7 +23,7 @@ import {
   redactSensitiveText,
   type TaskVerifierContract,
   type VerificationVerdict,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { matchesCronExpression } from './automations.js';
 
 interface SqliteStatementLike {

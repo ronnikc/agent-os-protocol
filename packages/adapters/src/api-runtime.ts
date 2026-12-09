@@ -18,8 +18,8 @@
 
 import type {
   AgentRuntimeAdapter, AgentProcessHandle, StartAgentConfig, RuntimeDetectionResult, RuntimeMessage, RuntimeEvent,
-} from '@agent-os/protocol-core';
-import type { ProviderConfig, ModelProviderAdapter, CompletionMessage, AgentCompletionRequest, AgentCompletionResult } from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
+import type { ProviderConfig, ModelProviderAdapter, CompletionMessage, AgentCompletionRequest, AgentCompletionResult } from '@agent-os-protocol/protocol-core';
 import {
   AnthropicCompatibleProvider,
   DEFAULT_LMSTUDIO_BASE_URL,

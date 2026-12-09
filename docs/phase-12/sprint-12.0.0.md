@@ -3,7 +3,7 @@
 # Sprint 12.0.0 — Embedded Non-Custodial Concordium Wallet Core & Vault (`AO-12A`)
 
 ## Goal
-Build the local, strictly non-custodial Concordium HD Wallet vault (`@agent-os/local-wallet`) sealed with AES-256-GCM + Rust OS Keychain so Agent OS Desktop & Local Panel can create, import, back up, and sign with standard 24-word Concordium wallets without Chrome or any browser extension.
+Build the local, strictly non-custodial Concordium HD Wallet vault (`@agent-os-protocol/local-wallet`) sealed with AES-256-GCM + Rust OS Keychain so Agent OS Desktop & Local Panel can create, import, back up, and sign with standard 24-word Concordium wallets without Chrome or any browser extension.
 
 ## Deliverables
 1. **New Workspace Package (`packages/local-wallet/`):**

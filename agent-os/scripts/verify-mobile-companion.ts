@@ -17,7 +17,7 @@ import {
   evaluateQuorumCoSignature,
   signDecisionReceiptEd25519,
   signDecisionReceiptEs256,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   CompanionPairingManager,
   dispatchCompanionPushAlert,

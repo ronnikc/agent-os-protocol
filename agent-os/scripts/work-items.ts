@@ -24,7 +24,7 @@ import {
   type Sprint,
   type Task,
   type WorkItemStatus,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const DIR = join(ROOT, 'agent-os/work-items');

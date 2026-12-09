@@ -15,6 +15,6 @@
     }
   },
   "dependencies": {
-    "@agent-os/protocol-core": "^2.5.0"
+    "@agent-os-protocol/protocol-core": "^2.5.0"
   }
 }

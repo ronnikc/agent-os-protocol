@@ -7,7 +7,7 @@
  * attribution into a unified timeline + lobby budget burn-down summary.
  */
 
-import type { LobbyEvent, LobbyTask } from '@agent-os/protocol-core';
+import type { LobbyEvent, LobbyTask } from '@agent-os-protocol/protocol-core';
 import type { HostedState } from './hosted-state.js';
 
 export interface TraceEntry {

@@ -12,7 +12,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { DecisionReceipt, OrgMemberRole } from '@agent-os/protocol-core';
+import type { DecisionReceipt, OrgMemberRole } from '@agent-os-protocol/protocol-core';
 import type { CompanionPairingManager } from '../companion-pairing.js';
 import type { LobbyStore } from '../store.js';
 

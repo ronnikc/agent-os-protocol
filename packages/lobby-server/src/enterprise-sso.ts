@@ -20,7 +20,7 @@ import {
   verifyDecisionReceipt,
   type DecisionReceipt,
   type OrgMemberRole as OrgRole,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 export interface EnterpriseSsoProviderConfig {
   providerId: string;

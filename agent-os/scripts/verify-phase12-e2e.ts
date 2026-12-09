@@ -18,10 +18,10 @@ import {
   computeRequestTermsDigest,
   exportGovernanceAuditBundle,
   verifyGovernanceAuditBundle,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   verifyDecisionReceiptConcordium,
-} from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/concordium-commerce';
 import {
   DerivedPasskeyRegistry,
   createTestWebAuthnResponse,
@@ -37,7 +37,7 @@ import {
   rotatePasskeyAfterSeedRecovery,
   startIdentityIssuance,
   type IdentityProviderEntry,
-} from '@agent-os/local-wallet';
+} from '@agent-os-protocol/local-wallet';
 
 let passed = 0;
 let failed = 0;
@@ -276,7 +276,7 @@ async function main(): Promise<void> {
         confirmationToken: signConfirm.confirmationToken,
       });
 
-      // Verify offline via @agent-os/concordium-commerce using only public account key info
+      // Verify offline via @agent-os-protocol/concordium-commerce using only public account key info
       const mockAccountInfo = {
         accountAddress: AccountAddress.fromBase58(primaryAddress),
         accountThreshold: 1,

@@ -28,7 +28,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { resolve as pathResolve } from 'node:path';
 import { hostname as osHostname } from 'node:os';
 import { query, type Options, type SDKAssistantMessage } from '@anthropic-ai/claude-agent-sdk';
-import { loadEnv, type LobbyToAgentMessage, type HandRaiseCategory, type RuntimeId } from '@agent-os/protocol-core';
+import { loadEnv, type LobbyToAgentMessage, type HandRaiseCategory, type RuntimeId } from '@agent-os-protocol/protocol-core';
 import { runtimeRegistry } from '@agent-os/adapters';
 import { localTrainingContext } from './local-training.js';
 import { renderDiaryContext } from './spawn-prompt-context.js';

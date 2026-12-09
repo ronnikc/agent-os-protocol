@@ -4,7 +4,7 @@
 // Phase 4 Sprint 4.3.0 — End-to-End Live Showcase:
 //   Unites EUDI PID SD-JWT VC + Trust-Inherited Derived Passkeys (@agent-os/identity-derived),
 //   ePD 5(3) / GDPR / IEEE 7012 / CCPA-GPC negotiation (@agent-os/consent-negotiation),
-//   and x402 PLT memo-hash pay-for-access (@agent-os/concordium-commerce).
+//   and x402 PLT memo-hash pay-for-access (@agent-os-protocol/concordium-commerce).
 
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -31,7 +31,7 @@ import {
   hashPaymentReceipt,
   validatePaymentReceipt,
   type PaymentReceipt,
-} from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/concordium-commerce';
 import { startPhase4SandboxServer } from './server.js';
 
 async function main() {

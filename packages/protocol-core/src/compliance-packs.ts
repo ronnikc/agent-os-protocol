@@ -3,7 +3,7 @@
 
 /**
  * Enterprise Regulatory Compliance Evidence Packs — EU AI Act (Art. 9/12/14),
- * ISO 27001 & SOC 2 (`@agent-os/protocol-core` — Phase 15 / AO-15D).
+ * ISO 27001 & SOC 2 (`@agent-os-protocol/protocol-core` — Phase 15 / AO-15D).
  *
  * Compiles tamper-evident `.agent-os-audit.json` Governance Audit Bundles,
  * zero-PII EUDI predicate attestations, and `AesirX CMP` / `ePD 5(3)` consent

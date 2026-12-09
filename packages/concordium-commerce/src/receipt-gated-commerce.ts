@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Receipt-Gated x402 Commerce Authorization (`@agent-os/concordium-commerce`).
+ * Receipt-Gated x402 Commerce Authorization (`@agent-os-protocol/concordium-commerce`).
  *
  * Bridges operator-signed `DecisionReceipt` records (Ed25519, ES256/WebAuthn, or
  * Concordium account signatures) directly into `CommerceAuthorization.authorize(quote)`
@@ -19,7 +19,7 @@ import {
   computeRequestTermsDigest,
   verifyDecisionReceipt,
   type DecisionReceipt,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { verifyDecisionReceiptConcordium } from './decision-receipt-verifier.js';
 import type { ConcordiumCaip2Network } from './facilitator.js';
 import type { CommerceAuthorization } from './request.js';

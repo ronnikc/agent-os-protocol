@@ -9,6 +9,23 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [2.5.1] — 2026-12-09
+
+Packaging release: the 5 public standalone SDKs move to the `@agent-os-protocol` npm scope and the Python bridge gains a PyPI publish job. No runtime or API changes.
+
+### Changed
+
+- **Public SDK npm scope renamed `@agent-os/*` → `@agent-os-protocol/*`:** `@agent-os-protocol/protocol-core`, `@agent-os-protocol/lobby-client`, `@agent-os-protocol/concordium-commerce`, `@agent-os-protocol/local-wallet`, and `@agent-os-protocol/governance-bridge` (package manifests, cross-SDK dependency ranges, imports, and docs). The `@agent-os` npm org belongs to another party. Private workspace packages keep their `@agent-os/*` names and are not published.
+- **`publish-sdk.yml` npm step is re-runnable:** versions already on the registry are skipped, so a rerun after a partial failure completes the remaining packages.
+
+### Added
+
+- **PyPI publishing for `agent-os-bridge`:** new `publish-python` job in `.github/workflows/publish-sdk.yml` builds the wheel + sdist from `sdks/python/agent_os_bridge/` and publishes via PyPI OIDC Trusted Publishing (no API token).
+
+### Migration
+
+- Replace `@agent-os/<sdk>` with `@agent-os-protocol/<sdk>` in `package.json` dependencies and import specifiers for the 5 SDKs above. Nothing was ever published under the old names.
+
 ## [2.5.0] — 2026-12-08
 
 Major release shipping **Phase 17 — Unified Control-Plane UI Wiring, Universal External Agent Governance Bridge (5th Public SDK `@agent-os/governance-bridge` + Zero-Dependency Python 3.10+ Client), Policy-Scoped Agent Browser Sandbox (`@agent-os/browser-tools`), Concordium Escrow Smart-Contract Spec + Live Fizzl Rehearsal & HTTP-200 `errorReason` Hardening, Node 24 GitHub Actions, CycloneDX 1.5 SBOM & Chaos Resilience Suite** across Windows, macOS (Apple Silicon & Intel), Linux, Remote Lobby, Python, and all 5 public standalone SDKs.

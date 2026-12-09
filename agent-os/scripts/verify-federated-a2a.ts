@@ -21,9 +21,9 @@ import {
   verifyFederatedAgentCard,
   type FederatedHandoffOffer,
   type TaskVerifierContract,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { AccountAddress } from '@concordium/web-sdk';
-import { computeCommerceQuoteTermsDigest } from '@agent-os/concordium-commerce';
+import { computeCommerceQuoteTermsDigest } from '@agent-os-protocol/concordium-commerce';
 import {
   buildValidFirstPartyManifestInput,
   buildValidPreferenceProfile,

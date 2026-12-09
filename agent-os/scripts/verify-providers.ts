@@ -21,7 +21,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { resolveModelForTier, type ProviderConfig } from '@agent-os/protocol-core';
+import { resolveModelForTier, type ProviderConfig } from '@agent-os-protocol/protocol-core';
 import {
   providerRegistry,
   OpenAICompatibleProvider,

@@ -17,7 +17,7 @@ import type {
   ModelProviderAdapter,
   ProviderConfig,
   ProviderValidationResult,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { readSseData } from './sse.js';
 
 export const DEFAULT_OLLAMA_BASE_URL = 'http://127.0.0.1:11434/v1';

@@ -2,13 +2,13 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Cross-Machine Workstation Bridge Client (`@agent-os/lobby-client` — Phase 14 / AO-14B).
+ * Cross-Machine Workstation Bridge Client (`@agent-os-protocol/lobby-client` — Phase 14 / AO-14B).
  *
  * Connects a local Desktop workstation to a shared Remote Swarm Lobby while enforcing
  * zero-secret isolation (only non-secret capability descriptors leave the laptop).
  */
 
-import type { GovernanceAuditBundle, VerificationVerdict } from '@agent-os/protocol-core';
+import type { GovernanceAuditBundle, VerificationVerdict } from '@agent-os-protocol/protocol-core';
 
 export interface WorkstationBridgeClientOptions {
   baseUrl: string;

@@ -3,7 +3,7 @@
 
 /**
  * Tamper-Evident, Secret-Free Governance Audit Bundle (`.agent-os-audit.json`)
- * (`@agent-os/protocol-core`).
+ * (`@agent-os-protocol/protocol-core`).
  *
  * Exports a deterministic, hash-chained audit record combining lobby events,
  * operator-signed `DecisionReceipt` records, non-secret mandate summaries, and

@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import {
   validateFederationEndpointUrl,
   type CapabilityRefusalRecord,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import type { RequestDecisionHook } from './decision-hooks.js';
 
 export interface PolicyRule {

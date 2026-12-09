@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 import { Sandbox } from 'e2b';
-import type { WorkspaceAdapter, WorkspaceProfile } from '@agent-os/protocol-core';
+import type { WorkspaceAdapter, WorkspaceProfile } from '@agent-os-protocol/protocol-core';
 import { e2bAllocation } from './e2b-allocation.js';
 import { createShellWorkspace, type WorkspaceGuest } from './shell-workspace.js';
 

@@ -13,7 +13,7 @@ import {
   buildDecisionReceiptPayload,
   computeRequestTermsDigest,
   signDecisionReceiptEd25519,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   InMemoryPgCluster,
   InMemoryPubSubAdapter,

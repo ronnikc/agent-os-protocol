@@ -3,7 +3,7 @@
 
 /**
  * Concordium Protocol-Level Escrow Commitment & Memo Schema (PLL-Ready — Zero Custom Smart Contracts)
- * (`@agent-os/concordium-commerce` — Phase 17 / AO-17D).
+ * (`@agent-os-protocol/concordium-commerce` — Phase 17 / AO-17D).
  *
  * Architectural stance:
  *  Agent OS Protocol intentionally avoids writing or deploying custom Rust/WASM smart contracts
@@ -18,7 +18,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { canonicalDecisionJson } from '@agent-os/protocol-core';
+import { canonicalDecisionJson } from '@agent-os-protocol/protocol-core';
 
 export const PROTOCOL_LEVEL_ESCROW_MODE = 'pll-ready-no-custom-contract';
 export const CONCORDIUM_ESCROW_SCHEMA_VERSION = 'agent-os-ccd-escrow-v1';

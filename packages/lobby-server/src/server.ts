@@ -63,7 +63,7 @@ import {
   type QuorumApprovalPolicy,
   type VerificationVerdict,
   type CapabilityRefusalRecord,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { OrgRbacManager } from './org-rbac.js';
 import { WorkstationBridgeManager } from './workstation-bridge.js';
 import { InMemoryLobbyStore, type LobbyStore, type HostedAgentSpec, type LobbyWorkSession } from './store.js';
@@ -108,14 +108,14 @@ import { HostedControls, HostedControlError, WorkspaceTaskBusyError } from './ho
 import { Marketplace, MarketplaceError } from './marketplace.js';
 import { MarketplaceDeliveryService } from './marketplace-delivery.js';
 import { AgentWallets, mainnetWalletReader, type ReadFinalWallet } from './hosted/agent-wallets.js';
-import { SpendingLedger } from '@agent-os/concordium-commerce';
+import { SpendingLedger } from '@agent-os-protocol/concordium-commerce';
 import { hostedModelBudget } from './hosted/model-budget.js';
 import { configuredE2bWorkspace } from './hosted/e2b-workspace.js';
 import { configuredDaytonaWorkspaces } from './hosted/daytona-workspace.js';
 import { configuredModalWorkspaces } from './hosted/modal-workspace.js';
 import { configuredUpstashWorkspaces } from './hosted/upstash-workspace.js';
 import { configuredAgent37Workspaces } from './hosted/agent37-workspace.js';
-import { workspaceProviders, type WorkspaceAdapter, type WorkspaceAttempt, type WorkspaceFileTools, type WorkspaceProvider } from '@agent-os/protocol-core';
+import { workspaceProviders, type WorkspaceAdapter, type WorkspaceAttempt, type WorkspaceFileTools, type WorkspaceProvider } from '@agent-os-protocol/protocol-core';
 import { BOSS_DELEGATION_GUIDE, BOSS_TRIAGE_GUIDE, BOSS_RECOMMEND_GUIDE, BOSS_DECIDABLE_CATEGORIES, parseBossDelegations, parseBossTriage, parseBossRecommendation, resolveRosterAgent } from './hosted/boss-delegation.js';
 import { computeDagSummary } from './hosted/task-dag.js';
 import { handleObservabilityRoutes } from './routes/observability-routes.js';
@@ -140,7 +140,7 @@ import {
 } from '@agent-os/identity-derived';
 import { OBSERVATION_GUIDE, parseHandRaise } from './hosted/agent-observation.js';
 import { collectAgentOsSeed, buildManifest, AGENT_OS_MANIFEST_PATH } from './hosted/repo-initializer.js';
-import type { ProviderId } from '@agent-os/protocol-core';
+import type { ProviderId } from '@agent-os-protocol/protocol-core';
 
 const DEFAULT_PORT = 4730;
 const WS_PATH = '/api/v1/agent-lobby/ws/agent';
@@ -2678,7 +2678,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (body.__body_too_large) return json({ error: 'Skill request payload is too large.' }, 413);
         const action = String(body.action ?? 'create');
         if (action === 'lint') {
-          const { parseSkillMarkdown, validateSkillRecord, slugifySkillName } = await import('@agent-os/protocol-core');
+          const { parseSkillMarkdown, validateSkillRecord, slugifySkillName } = await import('@agent-os-protocol/protocol-core');
           const raw = typeof body.content === 'string' ? body.content : '';
           const parsed = parseSkillMarkdown(raw, typeof body.slug === 'string' ? body.slug : '');
           const slug = slugifySkillName((typeof body.slug === 'string' && body.slug.trim()) || parsed.slug);
@@ -2694,7 +2694,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           return json({ parsed, lint });
         }
         if (action === 'simulate-recall') {
-          const { selectSkillsForContext } = await import('@agent-os/protocol-core');
+          const { selectSkillsForContext } = await import('@agent-os-protocol/protocol-core');
           const allSkills = listHostedSkills(store, lobbyId);
           const sim = selectSkillsForContext(allSkills, {
             agentRole: typeof body.agentRole === 'string' ? body.agentRole : undefined,
@@ -2719,7 +2719,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           });
         }
         if (action === 'import-preview') {
-          const { fetchCommitPinnedSkill, prepareSkillBundleImport } = await import('@agent-os/protocol-core');
+          const { fetchCommitPinnedSkill, prepareSkillBundleImport } = await import('@agent-os-protocol/protocol-core');
           if (typeof body.source === 'string' && body.source.trim()) {
             const preview = await fetchCommitPinnedSkill(body.source);
             return json({ ...preview, references: [] });
@@ -2735,7 +2735,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         }
         if (action === 'create' || action === 'save' || action === 'import') {
           if (action === 'import' && typeof body.source === 'string' && body.source.startsWith('https://')) {
-            const { parseCommitPinnedGitHubUrl } = await import('@agent-os/protocol-core');
+            const { parseCommitPinnedGitHubUrl } = await import('@agent-os-protocol/protocol-core');
             parseCommitPinnedGitHubUrl(body.source);
           }
           const created = createHostedSkill(store, lobbyId, actor, {
@@ -2762,7 +2762,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             redactSensitiveText,
             renderSkillMarkdown,
             validateSkillRecord,
-          } = await import('@agent-os/protocol-core');
+          } = await import('@agent-os-protocol/protocol-core');
           const idOrSlug = String(body.id ?? body.slug ?? '').trim();
           const existing = idOrSlug ? getHostedSkill(store, lobbyId, idOrSlug) : undefined;
           const slug = existing?.slug || idOrSlug || 'custom-skill';

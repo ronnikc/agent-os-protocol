@@ -3,7 +3,7 @@
 
 # Phase 15 Architecture Specification (`v2.3.0`)
 
-## 1. Federated Cross-Org A2A Protocol (`@agent-os/protocol-core`, `@agent-os/lobby-server`)
+## 1. Federated Cross-Org A2A Protocol (`@agent-os-protocol/protocol-core`, `@agent-os/lobby-server`)
 
 Independent Agent OS Lobbies (Org A and Org B) collaborate across organizational boundaries without sharing credentials, databases, or internal rooms:
 
@@ -43,7 +43,7 @@ export interface SignedMarketplaceManifest {
 
 ---
 
-## 3. Verifier-Gated x402 Escrow State Machine (`@agent-os/concordium-commerce`)
+## 3. Verifier-Gated x402 Escrow State Machine (`@agent-os-protocol/concordium-commerce`)
 
 Extends Phase 2–10 x402 payment receipts with deterministic, verifier-gated escrow:
 

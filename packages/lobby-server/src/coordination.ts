@@ -10,7 +10,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { redactSensitiveText } from '@agent-os/protocol-core';
+import { redactSensitiveText } from '@agent-os-protocol/protocol-core';
 
 function clean(s: string | undefined): string {
   return redactSensitiveText(String(s ?? '')).text.trim();

@@ -3,7 +3,7 @@
 
 /**
  * Multi-User Org RBAC & M-of-N Cryptographic DecisionReceipt Quorum Engine
- * (`@agent-os/protocol-core` — Phase 14 / AO-14A).
+ * (`@agent-os-protocol/protocol-core` — Phase 14 / AO-14A).
  *
  * Enables teams and organizations to enforce role-based access control
  * (`owner` | `approver` | `operator` | `viewer`) and require M distinct,

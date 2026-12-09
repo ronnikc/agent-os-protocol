@@ -6,7 +6,7 @@ import {
   selectSkillsForContext,
   sha256Hex,
   type SkillRecord,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 

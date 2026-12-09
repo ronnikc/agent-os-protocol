@@ -39,7 +39,7 @@ import { handleComplianceRoutes } from './panel-routes/compliance-routes.js';
 import { handleEscrowRoutes } from './panel-routes/escrow-routes.js';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 import { BackgroundAgentRunner } from '@agent-os/lobby-server';
-import { LocalConcordiumVault } from '@agent-os/local-wallet';
+import { LocalConcordiumVault } from '@agent-os-protocol/local-wallet';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
 import {
@@ -120,7 +120,7 @@ import {
   type UnifiedApprovalSource,
   type RuntimeId,
   type WalletHandoffAction,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   AutomationRuleEngine,
   InMemoryLobbyStore,
@@ -143,7 +143,7 @@ import {
   type Outbound,
   type RequestDecisionHook,
 } from '@agent-os/lobby-server';
-import { LobbyClient } from '@agent-os/lobby-client';
+import { LobbyClient } from '@agent-os-protocol/lobby-client';
 import { validateAgentCard, hashAgentCard, prepareRegistration } from '@agent-os/identity-concordium';
 import {
   CheckpointApprovals, LoopOrchestrator, LOOP_PRESETS, LoopRunStore,

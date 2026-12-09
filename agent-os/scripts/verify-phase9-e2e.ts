@@ -6,8 +6,8 @@
  * Sprint 9.5.0 Verification — Full Phase 9 Integrated E2E Gate (AO-9F).
  *
  * Proves the complete Verifiable Governance & Interop Plane end-to-end:
- *   1. Standalone SDK export contract (`@agent-os/protocol-core`, `@agent-os/lobby-server`,
- *      `@agent-os/lobby-client`, `@agent-os/concordium-commerce`)
+ *   1. Standalone SDK export contract (`@agent-os-protocol/protocol-core`, `@agent-os/lobby-server`,
+ *      `@agent-os-protocol/lobby-client`, `@agent-os-protocol/concordium-commerce`)
  *   2. External MCP `request_approval` -> Live Mandate Policy Gate (`AgentDelegationManager`)
  *      -> Pre-Commit Operator Signer -> Signed Outbound Webhook (`request.decided`)
  *      -> MCP `get_decision_receipt` -> Offline `agent-os verify-receipt` CLI (pass & swap-fail)
@@ -24,10 +24,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { AccountAddress, buildAccountSigner } from '@concordium/web-sdk';
-import * as protocolCore from '@agent-os/protocol-core';
+import * as protocolCore from '@agent-os-protocol/protocol-core';
 import * as lobbyServer from '@agent-os/lobby-server';
-import * as lobbyClient from '@agent-os/lobby-client';
-import * as concordiumCommerce from '@agent-os/concordium-commerce';
+import * as lobbyClient from '@agent-os-protocol/lobby-client';
+import * as concordiumCommerce from '@agent-os-protocol/concordium-commerce';
 import { AgentDelegationManager } from '@agent-os/identity-derived';
 import { LobbyMcpServer, type LobbyMcpBackend } from '../../packages/relay/src/lobby-mcp-server.js';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';

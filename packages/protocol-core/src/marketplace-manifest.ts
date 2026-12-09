@@ -3,7 +3,7 @@
 
 /**
  * Cryptographically Signed Marketplace Package Format (`agent-os-package/v1`)
- * (`@agent-os/protocol-core` — Phase 15 / AO-15B).
+ * (`@agent-os-protocol/protocol-core` — Phase 15 / AO-15B).
  *
  * Allows publishers to cryptographically sign Skill Packs, Agent Templates,
  * Verifier Packs, and `.agent-os-setup.json` Setup Blueprints with their verified

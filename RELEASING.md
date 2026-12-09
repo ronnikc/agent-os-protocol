@@ -3,8 +3,10 @@
 
 # Releasing Agent OS Protocol
 
-How a release is cut. The project versions the **repository as a whole** (a git tag); the internal
-`@agent-os/*` workspace packages are not separately published yet (see _Deferred_ below).
+How a release is cut. The project versions the **repository as a whole** (a git tag). Pushing a
+`vX.Y.Z` tag also publishes the 5 public standalone SDKs to npm (`@agent-os-protocol/*`) and the
+Python bridge to PyPI (`agent-os-bridge`) — see _Publishing the SDKs_ below. The remaining internal
+`@agent-os/*` workspace packages are private and are not published.
 
 ## Versioning
 
@@ -64,18 +66,34 @@ A clone at a release tag runs **Local Mode** (`npm run agent-os-panel`), connect
 smoke` with no network, runtime, or API key required for the suites. See
 [`docs/getting-started.md`](docs/getting-started.md).
 
+## Publishing the SDKs
+
+Pushing a `vX.Y.Z` tag runs [`.github/workflows/publish-sdk.yml`](.github/workflows/publish-sdk.yml):
+
+- **npm** — `@agent-os-protocol/{protocol-core,lobby-client,concordium-commerce,local-wallet,governance-bridge}`
+  are built, verified (`npm run build-sdk` + `npm run verify-sdk-packages`), attached to the GitHub
+  Release as `.tgz`, and published with provenance. Auth is either npm Trusted Publishing (repo
+  variable `NPM_TRUSTED_PUBLISHING=true`; each package needs a trusted publisher for this workflow
+  that allows `npm publish`) or the `NPM_TOKEN` secret. npm cannot configure a trusted publisher
+  for a package that does not exist yet, so a brand-new package's first publish uses `NPM_TOKEN`.
+- **PyPI** — `agent-os-bridge` is built from `sdks/python/agent_os_bridge/` and published with
+  PyPI Trusted Publishing (owner `ronnikc`, repo `agent-os-protocol`, workflow `publish-sdk.yml`,
+  no environment). No API token is stored.
+
+Before tagging, the versions must agree: root `package.json`, the 5 SDK `package.json` files and
+their cross-SDK dependency ranges, and `sdks/python/agent_os_bridge/pyproject.toml`. Registry
+versions are immutable — a failed publish is fixed forward with a new patch version.
+
 ## Deferred (infra-gated — not part of the tag yet)
 
 These need external infrastructure that cannot be booted or verified in CI, and are tracked in
 [`agent-os/STATE.md`](agent-os/STATE.md):
 
-- **npm publishing** of the `@agent-os/*` packages and the bundled UI Assist framework wrappers
-  (`-react`/`-next`/`-vue`/…) — needs a bundler + a registry.
+- **npm publishing** of the bundled UI Assist framework wrappers (`-react`/`-next`/`-vue`/…) —
+  needs a bundler.
 - **Phase 2 commerce rollout** requires independent x401 verifier evidence, sponsored x402 settlement evidence, and agent wallet lifecycle verification. Live Marketplace escrow additionally requires released Concordium PLL support and finalized testnet evidence. See the [commerce release gates](docs/agent-wallets-and-payments-plan.md).
 - **Phase 2 flagship recording and public benchmarks** follow beta exit and verification on a frozen release candidate. The [release evidence plan](docs/phase-2-release-evidence.md) records the clean-install rehearsal and publication criteria.
 
-When npm publishing is introduced, this file gains a per-package `npm version` + `npm publish
---access public` step and the packages drop `"private": true`.
 
 ---
 

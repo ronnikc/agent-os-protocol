@@ -18,7 +18,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
-import { redactSensitiveText } from '@agent-os/protocol-core';
+import { redactSensitiveText } from '@agent-os-protocol/protocol-core';
 import { computeBlastRadius, type BlastRadiusResult, type GraphEdge, type GraphEdgeKind } from './dependency-graph.js';
 
 interface SqliteStatementLike {

@@ -31,7 +31,7 @@ import {
   parseSkillMarkdown,
   prepareSkillBundleImport,
   validateSkillRecord,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { refineSkillDraft } from '../../packages/relay/src/skill-refiner.js';
 import { Readable } from 'node:stream';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';

@@ -19,7 +19,7 @@ import {
   type LobbyMessage,
   type LobbyRequest,
   type LobbyTask,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { InMemoryLobbyStore, type LobbyStore } from './store.js';
 
 interface SqliteStatementLike {

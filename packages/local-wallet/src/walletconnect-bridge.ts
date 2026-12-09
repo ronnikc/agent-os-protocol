@@ -3,7 +3,7 @@
 
 /**
  * Optional WalletConnect v2 Concordium Mobile ID / Wallet Pairing Bridge
- * (`@agent-os/local-wallet`, Sprint 13.2.0 / AO-13C).
+ * (`@agent-os-protocol/local-wallet`, Sprint 13.2.0 / AO-13C).
  *
  * Gracefully stays dormant (zero outbound relay calls) when
  * `AGENT_OS_WALLETCONNECT_PROJECT_ID` is unset. When configured, generates

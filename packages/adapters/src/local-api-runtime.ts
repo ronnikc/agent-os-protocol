@@ -17,7 +17,7 @@ import type {
   RuntimeEvent,
   RuntimeMessage,
   StartAgentConfig,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   discoverLocalModels,
   loadProviderConfigsFromEnv,

@@ -29,7 +29,7 @@ import type {
   ConcordiumAgentRef,
   RegistryAgentRecord,
   LobbySession,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   draftAgentCard,
   validateAgentCard,

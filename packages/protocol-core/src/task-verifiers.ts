@@ -3,7 +3,7 @@
 
 /**
  * Verifier-Gated Task Completion, Recomputed Per-Action Mandate Gate & Typed Refusal Ledger
- * (`@agent-os/protocol-core`, Sprint 13.3.0 / AO-13D).
+ * (`@agent-os-protocol/protocol-core`, Sprint 13.3.0 / AO-13D).
  *
  * Ensures:
  * - An agent claiming "done" is a proposal, never proof: tasks with required

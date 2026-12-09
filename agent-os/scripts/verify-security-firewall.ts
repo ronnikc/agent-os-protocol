@@ -7,7 +7,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { scanAndSanitizeUntrustedInput, WorkspaceFinOpsGuard } from '@agent-os/protocol-core';
+import { scanAndSanitizeUntrustedInput, WorkspaceFinOpsGuard } from '@agent-os-protocol/protocol-core';
 import { KnowledgeRagStore } from '@agent-os/knowledge-engine';
 
 let passed = 0;

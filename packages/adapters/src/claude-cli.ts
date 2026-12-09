@@ -3,7 +3,7 @@
 
 /**
  * Claude CLI runtime adapter — the first-class adapter that drives Claude Code via the
- * Claude Agent SDK. Implements the AgentRuntimeAdapter contract from @agent-os/protocol-core.
+ * Claude Agent SDK. Implements the AgentRuntimeAdapter contract from @agent-os-protocol/protocol-core.
  * Extracted from the relay so the relay/lobby never hardwire to a single runtime.
  */
 
@@ -18,7 +18,7 @@ import type {
   RuntimeMessage,
   RuntimeEvent,
   McpServerConfig,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 /** Resolve the `claude` executable (or fall back to the bare command on PATH). */
 export function resolveClaudePath(): string {

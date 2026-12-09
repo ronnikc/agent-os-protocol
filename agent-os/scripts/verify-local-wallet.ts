@@ -20,13 +20,13 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AccountAddress, verifyMessageSignature } from '@concordium/web-sdk';
-import { buildDecisionReceiptPayload, computeRequestTermsDigest } from '@agent-os/protocol-core';
-import { verifyDecisionReceiptConcordium } from '@agent-os/concordium-commerce';
+import { buildDecisionReceiptPayload, computeRequestTermsDigest } from '@agent-os-protocol/protocol-core';
+import { verifyDecisionReceiptConcordium } from '@agent-os-protocol/concordium-commerce';
 import {
   LocalConcordiumVault,
   generateWalletSeedPhrase,
   validateWalletSeedPhrase,
-} from '@agent-os/local-wallet';
+} from '@agent-os-protocol/local-wallet';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 
 let passed = 0;

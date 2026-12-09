@@ -14,7 +14,7 @@ import {
   probeRemoteLobbyBridge,
   testProviderConnection,
   validateAndParseSetupBlueprint,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { discoverLocalModels } from '@agent-os/providers';
 import type { PanelRouteContext } from './types.js';
 
@@ -150,7 +150,7 @@ export async function handleSetupRoutes(
   }
 
   if (path === '/api/setup/update-check' && method === 'GET') {
-    const currentVersion = deps.getCurrentVersion?.() || '2.5.0';
+    const currentVersion = deps.getCurrentVersion?.() || '2.5.1';
     const feedUrl = ctx.url.searchParams.get('feedUrl') || undefined;
     const result = await checkForVerifiedDesktopUpdate({
       currentVersion,

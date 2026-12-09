@@ -3,7 +3,7 @@
 
 /**
  * Federated Cross-Org A2A Discovery & Verifiable Handoff Protocol
- * (`@agent-os/protocol-core` — Phase 15 / AO-15A).
+ * (`@agent-os-protocol/protocol-core` — Phase 15 / AO-15A).
  *
  * Allows independent Agent OS Lobbies (Org A <-> Org B) to discover signed
  * CIS-8004 `did:ccd:` Agent Cards, negotiate commercial (`x402`) and privacy

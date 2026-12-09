@@ -18,7 +18,7 @@ import {
   type DecisionReceipt,
   type GovernanceAuditBundle,
   type LobbyEvent,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { createLobbyStore, SqliteLobbyStore } from '@agent-os/lobby-server';
 
 function argValue(args: string[], flag: string): string | undefined {

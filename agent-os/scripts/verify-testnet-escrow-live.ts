@@ -17,7 +17,7 @@ import {
   encodeEscrowLockParams,
   probeFacilitatorSupported,
   resolveFacilitatorSelection,
-} from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/concordium-commerce';
 
 async function run(): Promise<void> {
   const sel = resolveFacilitatorSelection('fizzl-testnet-sponsored');

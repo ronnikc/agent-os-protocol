@@ -16,7 +16,7 @@ import {
   signDecisionReceiptEd25519,
   signDecisionReceiptEs256,
   type LobbyRequest,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   InMemoryLobbyStore,
   startLobbyServer,

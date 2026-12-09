@@ -25,7 +25,7 @@ import {
   signDecisionReceiptEd25519,
   type DecisionReceipt,
   type LobbyRequest,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   InMemoryLobbyStore,
   OutboundWebhookDispatcher,

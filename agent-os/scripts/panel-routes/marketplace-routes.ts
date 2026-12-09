@@ -15,8 +15,8 @@ import {
   verifyMarketplacePackage,
   type SignedMarketplaceManifest,
   type VerifiedReputationProof,
-} from '@agent-os/protocol-core';
-import { BUILTIN_FACILITATOR_PRESETS } from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/protocol-core';
+import { BUILTIN_FACILITATOR_PRESETS } from '@agent-os-protocol/concordium-commerce';
 import { assertNotVoiceSigned } from '@agent-os/adapters';
 import type { PanelRouteContext } from './types.js';
 

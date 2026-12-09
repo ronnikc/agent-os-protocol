@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { computeTaskDagWaves, discoverWorkspacePhases } from '@agent-os/protocol-core';
+import { computeTaskDagWaves, discoverWorkspacePhases } from '@agent-os-protocol/protocol-core';
 
 let passed = 0;
 let failed = 0;

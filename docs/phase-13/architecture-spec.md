@@ -3,7 +3,7 @@
 
 # Phase 13 Architecture Specification (`v2.1.0`)
 
-## 1. Live Concordium Network Transport (`@agent-os/local-wallet`)
+## 1. Live Concordium Network Transport (`@agent-os-protocol/local-wallet`)
 
 `packages/local-wallet/src/network-client.ts` wraps `@concordium/web-sdk`'s `ConcordiumGRPCWebClient` and `wallet-proxy` HTTP APIs behind a clean, mockable `ConcordiumNetworkTransport` interface:
 
@@ -40,7 +40,7 @@ export type SigningProviderPreference =
 2. **Local Panel & Desktop App (`127.0.0.1` / Tauri shell):**
    - User can explicitly pin any signer in the **Identity & Wallet Drawer** or directly inside the **Signing Confirmation Modal** (`Settings → Signing Provider`, persisted in non-secret `USER_DATA_DIR/signer-preferences.json`).
    - When set to `auto`:
-     1. If `@agent-os/local-wallet` is initialized and unlocked (or OS Keychain / Passkey auto-unseal succeeds) → **In-App Embedded Concordium Wallet** (zero browser tabs, single-use confirmation token).
+     1. If `@agent-os-protocol/local-wallet` is initialized and unlocked (or OS Keychain / Passkey auto-unseal succeeds) → **In-App Embedded Concordium Wallet** (zero browser tabs, single-use confirmation token).
      2. Else if a Device Passkey is bound → **In-App Device Passkey (`ES256`)**.
      3. Else if WalletConnect v2 Mobile session is active → **WalletConnect v2 Mobile Approval**.
      4. Else → **Chrome Browser Wallet Handoff (`/wallet-handoff` / `window.concordium`)**, preserving 100% compatibility for users who keep their keys exclusively in the Concordium Chrome extension!
@@ -50,7 +50,7 @@ export type SigningProviderPreference =
 
 ## 3. Verifier-Gated Task Completion & Recomputed Mandate Gate
 
-### 3.1 `TaskVerifierContract` & `VerificationVerdict` (`@agent-os/protocol-core`)
+### 3.1 `TaskVerifierContract` & `VerificationVerdict` (`@agent-os-protocol/protocol-core`)
 An agent claiming a task is finished is **a proposal, not proof**. Tasks, Maker-Checker Handoffs, and Loop steps can attach one or more declarative `TaskVerifierContract` checks:
 
 ```ts

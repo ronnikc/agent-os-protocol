@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * `@agent-os/local-wallet` — Embedded Non-Custodial Concordium Identity Wallet,
+ * `@agent-os-protocol/local-wallet` — Embedded Non-Custodial Concordium Identity Wallet,
  * Zero-Chrome Human ID & Account Ceremony, Passkey Cross-Binding & Recovery.
  */
 

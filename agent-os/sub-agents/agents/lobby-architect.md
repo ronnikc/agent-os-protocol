@@ -16,7 +16,7 @@ The Lobby Architect owns the Agent Lobby coordination layer (`packages/lobby-ser
 ## Owned Source
 
 - `packages/lobby-server/**` — HTTP/WS server, `coordinator.ts`, `store.ts`, `sqlite-store.ts` (WAL + `lobby_requests` + JSON migration), `decision-hooks.ts`, `mandate-gate.ts`, `signed-execution-gate.ts`, `outbound-webhooks.ts`, `otel-export.ts`, `src/integrations/**`, `src/crypto/secret-box.ts`, `src/hosted/**`
-- `packages/protocol-core/src/decision-receipts.ts`, `audit-bundle.ts` & standalone SDK packages (`@agent-os/protocol-core`, `@agent-os/lobby-client`)
+- `packages/protocol-core/src/decision-receipts.ts`, `audit-bundle.ts` & standalone SDK packages (`@agent-os-protocol/protocol-core`, `@agent-os-protocol/lobby-client`)
 - `packages/lobby-client/**`, `packages/slack-relay/**`, `apps/lobby-web/**`
 - `agent-os/scripts/panel-routes/**` — Wave 1 & 2 strictly typed Panel route modules (`coordination`, `approvals`, `local-requests`, `wallet-handoff`, `apps`, `ops`, `files`)
 - `agent-os-panel/tabs/lobby.js`, `requests.js`, `ops-cockpit.js`, `apps.js`, `hosted-controls.js`

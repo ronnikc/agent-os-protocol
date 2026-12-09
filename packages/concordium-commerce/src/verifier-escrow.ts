@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Verifier-Gated x402 Escrow & M-of-N Dispute Settlement (`@agent-os/concordium-commerce` — Phase 15 / AO-15C).
+ * Verifier-Gated x402 Escrow & M-of-N Dispute Settlement (`@agent-os-protocol/concordium-commerce` — Phase 15 / AO-15C).
  *
  * Lifecycle:
  *   draft -> locked (buyer DecisionReceipt + verifierContractSha256 + on-chain memo hash)
@@ -25,7 +25,7 @@ import {
   type GovernanceAuditBundle,
   type TaskVerifierContract,
   type VerificationVerdict,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 export type EscrowState =
   | 'draft'

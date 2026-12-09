@@ -3,7 +3,7 @@
 
 /**
  * Configurable Multi-Wallet Signing Provider Preference & Surface Resolution
- * (`@agent-os/protocol-core`, Sprint 13.1.0 / AO-13B).
+ * (`@agent-os-protocol/protocol-core`, Sprint 13.1.0 / AO-13B).
  *
  * Ensures users on Localhost/Desktop get instant 1-click in-app signing when they have
  * configured the Embedded Concordium Wallet or Device Passkey, while seamlessly falling

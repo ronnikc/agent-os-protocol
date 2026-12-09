@@ -6,7 +6,7 @@
 A **model provider** fuels an agent directly via an HTTP API instead of a CLI runtime. Where a
 [runtime adapter](../adapters/README.md) drives an installed CLI process, a provider speaks to an
 OpenAI- or Anthropic-compatible endpoint. Both plug into the same protocol — providers implement
-`ModelProviderAdapter` from [`@agent-os/protocol-core`](../../packages/protocol-core/src/model-provider.ts);
+`ModelProviderAdapter` from [`@agent-os-protocol/protocol-core`](../../packages/protocol-core/src/model-provider.ts);
 the implementations live in [`packages/providers`](../../packages/providers).
 
 See IMPLEMENTATION-PLAN.md §5 (Phase 6) / §16 Q6 and charter §13.

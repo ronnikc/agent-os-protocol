@@ -4,7 +4,7 @@
 # Sprint 15.2.0 — Verifier-Gated x402 Escrow & Automated Settlement (`AO-15C`)
 
 ## Goal
-Upgrade `@agent-os/concordium-commerce` escrow into deterministic **Verifier-Gated Settlement** so CCD/PLT funds locked for cross-org or contractor agent tasks release automatically only when the mutually agreed `TaskVerifierContract` passes — with M-of-N human arbitration backed by tamper-evident `.agent-os-audit.json` evidence if disputed.
+Upgrade `@agent-os-protocol/concordium-commerce` escrow into deterministic **Verifier-Gated Settlement** so CCD/PLT funds locked for cross-org or contractor agent tasks release automatically only when the mutually agreed `TaskVerifierContract` passes — with M-of-N human arbitration backed by tamper-evident `.agent-os-audit.json` evidence if disputed.
 
 ## Deliverables
 1. **Verifier-Gated Escrow State Machine (`packages/concordium-commerce/src/verifier-escrow.ts`):**

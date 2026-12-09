@@ -12,7 +12,7 @@ Export, verify, and operate tamper-evident, secret-free Governance Audit Bundles
 ## Workflow
 
 ### Step 1 — Export secret-free Governance Audit Bundles
-- Programmatically via `@agent-os/protocol-core`: `exportGovernanceAuditBundle({ workspaceName, lobbyId, events, decisionReceipts, mandateSummaries, paymentReceipts })`.
+- Programmatically via `@agent-os-protocol/protocol-core`: `exportGovernanceAuditBundle({ workspaceName, lobbyId, events, decisionReceipts, mandateSummaries, paymentReceipts })`.
 - Via Local Panel API / Ops Cockpit: `GET /api/ops/audit-bundle` (or click **Export Governance Audit Bundle** in Ops Cockpit).
 - Via CLI: `agent-os audit export [--store <path>] [--receipts <json>] [--out governance.agent-os-audit.json]`.
 - Every entry is linked in a SHA-256 hash chain (`prevHash` → `entryHash` → `chainHeadHash`) and sealed with top-level `bundleSha256`. All forbidden secret keys and inline token patterns (`sk-*`, `ghp_*`, `AKIA*`, PEM private keys) are automatically stripped/redacted.

@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { AgentProcessHandle, AgentRuntimeAdapter, RuntimeId, TaskRun, TaskRunEventType } from '@agent-os/protocol-core';
+import type { AgentProcessHandle, AgentRuntimeAdapter, RuntimeId, TaskRun, TaskRunEventType } from '@agent-os-protocol/protocol-core';
 
 interface Run extends TaskRun {
   sessionId?: string;

@@ -45,7 +45,7 @@ If the target contract implements CIS-3 sponsored transactions / a `permit` entr
 - Start a handoff session via `POST /api/wallet-handoff/start` with `action: 'decision_sign'`, `request_id`, `decision`, `terms`, and `terms_digest`.
 - Open `/wallet-handoff?nonce=<nonce>` — the page enforces a strict nonce-based CSP, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and XSS-safe DOM `textContent` rendering of the verbatim terms.
 - Sign `canonicalDecisionReceiptBytes(receipt_payload)` using `window.concordium.signMessage(...)` (or browser WebCrypto ES256 passkey fallback) and submit the non-custodial `DecisionReceipt` back to `POST /api/wallet-handoff/complete`.
-- Verify Concordium account receipts server-side or offline via `verifyDecisionReceiptConcordium(receipt, accountInfo, { expectedTermsDigest })` (`@agent-os/concordium-commerce`) or `agent-os verify-receipt`. Remember under `@concordium/web-sdk@12` to pass `ArrayBuffer` (not Node `Buffer`) to `AccountAddress.fromBuffer()` and `AccountSigner.sign()`.
+- Verify Concordium account receipts server-side or offline via `verifyDecisionReceiptConcordium(receipt, accountInfo, { expectedTermsDigest })` (`@agent-os-protocol/concordium-commerce`) or `agent-os verify-receipt`. Remember under `@concordium/web-sdk@12` to pass `ArrayBuffer` (not Node `Buffer`) to `AccountAddress.fromBuffer()` and `AccountSigner.sign()`.
 
 ---
 

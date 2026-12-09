@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Verifiable Request Decision Receipts & Canonical Terms Digests (`@agent-os/protocol-core`).
+ * Verifiable Request Decision Receipts & Canonical Terms Digests (`@agent-os-protocol/protocol-core`).
  *
  * Allows an operator (human wallet, passkey, automated policy reviewer, or local signing
  * hook) to sign an independently verifiable receipt at the exact point Agent OS records a

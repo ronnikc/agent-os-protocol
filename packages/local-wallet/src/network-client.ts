@@ -3,7 +3,7 @@
 
 /**
  * Live Concordium Mainnet/Testnet Network Transport & Gasless CIS-8004 Sponsor Client
- * (`@agent-os/local-wallet`, Sprint 13.0.0 / AO-13A).
+ * (`@agent-os-protocol/local-wallet`, Sprint 13.0.0 / AO-13A).
  *
  * Wraps `@concordium/web-sdk` `ConcordiumGRPCWebClient` and official Concordium `wallet-proxy`
  * behind a clean, mockable `ConcordiumNetworkTransport` interface with fail-closed SSRF guards

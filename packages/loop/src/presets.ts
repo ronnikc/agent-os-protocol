@@ -13,7 +13,7 @@
  * (`allowUnattended`), per the engine's safety model.
  */
 
-import type { LoopSpec } from '@agent-os/protocol-core';
+import type { LoopSpec } from '@agent-os-protocol/protocol-core';
 
 /**
  * The continuous-quality loop: build green + tests pass + coverage threshold + a Product-QA review,

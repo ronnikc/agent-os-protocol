@@ -18,5 +18,5 @@ Phase 10 connects operator approval receipts directly to downstream execution an
 - `verifyGovernanceAuditBundle()` fails closed on any secret pattern (`FORBIDDEN_KEY_PATTERN`), broken hash chain, `bundleSha256` mismatch, or invalid Ed25519/ES256 receipt signature.
 
 ## 3. Standalone Publishable SDKs & Modular Panel (`AO-10E`)
-- `@agent-os/protocol-core`, `@agent-os/lobby-client`, and `@agent-os/concordium-commerce` publish clean dual-usable `exports` (`dist/index.js` + `dist/index.d.ts` built via `tsc -b`, preserving seamless workspace `tsx` execution while enabling external `npm install` consumption).
+- `@agent-os-protocol/protocol-core`, `@agent-os-protocol/lobby-client`, and `@agent-os-protocol/concordium-commerce` publish clean dual-usable `exports` (`dist/index.js` + `dist/index.d.ts` built via `tsc -b`, preserving seamless workspace `tsx` execution while enabling external `npm install` consumption).
 - Wave 2 panel route extraction moves Files, Apps, Ops Cockpit, and Wallet Handoff routes into typed `agent-os/scripts/panel-routes/` modules checked by `npm run typecheck-scripts`.

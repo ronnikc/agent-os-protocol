@@ -13,7 +13,7 @@ import {
   type LobbyRequest,
   type UnifiedApprovalSource,
   type WorkspaceFinOpsGuard,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   resolveRequestDecisionWithHook,
   verifySignedExecutionGate,

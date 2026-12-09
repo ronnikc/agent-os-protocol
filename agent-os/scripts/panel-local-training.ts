@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { isAllowedLoopbackOrigin, redactSensitiveText } from '@agent-os/protocol-core';
+import { isAllowedLoopbackOrigin, redactSensitiveText } from '@agent-os-protocol/protocol-core';
 
 const run = promisify(execFile);
 const slugPattern = /^[a-z0-9][a-z0-9-]{0,59}$/;

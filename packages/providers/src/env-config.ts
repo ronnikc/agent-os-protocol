@@ -8,7 +8,7 @@
  * non-secret fields are produced — never a key value (BYOK).
  */
 
-import type { ProviderConfig } from '@agent-os/protocol-core';
+import type { ProviderConfig } from '@agent-os-protocol/protocol-core';
 
 interface ProviderEnvConvention {
   apiKeyEnv: string;

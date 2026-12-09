@@ -3,7 +3,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   accessAgentIdResource, createAgentIdProofGate, issueAgentIdCredential, type AgentDelegation,
-} from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/concordium-commerce';
 
 export const X401_TEST_PATH = '/api/v1/agent-lobby/x401/test-resource';
 

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { agent, HEADER } from '@proof.com/x401-node';
 import { createApiRuntimeAdapter } from '@agent-os/adapters';
 import { loadHostedAgentIdAccess } from '../../packages/lobby-server/src/hosted/agent-id-access.js';
-import { agentDelegationMessage, createAgentIdProofGate, issueAgentIdCredential, presentAgentIdCredential, type AgentDelegation } from '@agent-os/concordium-commerce';
+import { agentDelegationMessage, createAgentIdProofGate, issueAgentIdCredential, presentAgentIdCredential, type AgentDelegation } from '@agent-os-protocol/concordium-commerce';
 
 export async function verifyAgentIdProof() {
   const issuer = generateKeyPairSync('ed25519');

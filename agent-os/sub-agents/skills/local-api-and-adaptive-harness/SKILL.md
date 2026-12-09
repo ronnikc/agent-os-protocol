@@ -30,7 +30,7 @@ Build, operate, and verify zero-CLI local and hosted API-runtime agents across W
    - `WorkingContextManager` (`context_manage`) supports `list_turns`, `prune_tool_output`, and `compact_range` while protecting the recent tail and prompt-cache prefix.
 
 4. **Fresh-Machine Onboarding & Optional Remote Lobby Bridge**
-   - `inspectMachinePrerequisites()` (`@agent-os/protocol-core`) checks Node (>= 22.19), Git (+ identity), `gh` (+ auth), shells (`pwsh`, `powershell.exe`, `zsh`, `bash`), `node:sqlite`, and Docker/Podman, returning OS-specific install recipes for Windows (`winget`/`scoop`), macOS (`brew`), and Linux (`apt`/`dnf`/`pacman`).
+   - `inspectMachinePrerequisites()` (`@agent-os-protocol/protocol-core`) checks Node (>= 22.19), Git (+ identity), `gh` (+ auth), shells (`pwsh`, `powershell.exe`, `zsh`, `bash`), `node:sqlite`, and Docker/Podman, returning OS-specific install recipes for Windows (`winget`/`scoop`), macOS (`brew`), and Linux (`apt`/`dnf`/`pacman`).
    - `testProviderConnection()` verifies loopback/HTTPS safety, lists models, and executes a 1-turn synthetic `ping_tool` call.
    - `probeRemoteLobbyBridge()` checks `/health` + `/discover` and surfaces `AGENT_OS_ALLOW_REMOTE_EXECUTION=0` and `AGENT_OS_REQUIRE_SIGNED_APPROVALS=1`.
 

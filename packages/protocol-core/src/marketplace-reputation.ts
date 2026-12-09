@@ -3,7 +3,7 @@
 
 /**
  * Federated Marketplace Revocation & Proof-Backed Anti-Sybil Reputation
- * (`@agent-os/protocol-core` — Phase 16 / AO-16B).
+ * (`@agent-os-protocol/protocol-core` — Phase 16 / AO-16B).
  *
  * Reputation scores are derived EXCLUSIVELY from cryptographically verified
  * `DecisionReceipt`s + `VerificationVerdict`s tied to distinct verified buyer DIDs

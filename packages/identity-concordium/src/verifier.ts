@@ -22,7 +22,7 @@ import type {
   ConcordiumAgentRef,
   IdentityVerificationResult,
   VerificationSource,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import type { IdentityTransport } from './transport.js';
 import { coerceRef } from './ref.js';
 

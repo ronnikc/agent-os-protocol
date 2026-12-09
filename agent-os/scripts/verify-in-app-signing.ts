@@ -17,9 +17,9 @@ import {
   readSignerPreferenceFile,
   resolveEffectiveSigningProvider,
   writeSignerPreferenceFile,
-} from '@agent-os/protocol-core';
-import { verifyDecisionReceiptConcordium } from '@agent-os/concordium-commerce';
-import { LocalConcordiumVault } from '@agent-os/local-wallet';
+} from '@agent-os-protocol/protocol-core';
+import { verifyDecisionReceiptConcordium } from '@agent-os-protocol/concordium-commerce';
+import { LocalConcordiumVault } from '@agent-os-protocol/local-wallet';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');

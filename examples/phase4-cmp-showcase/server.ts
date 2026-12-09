@@ -4,7 +4,7 @@
 //
 // Phase 4 Interactive Browser Sandbox Server (`npm run demo-phase4`).
 // Serves an interactive browser UI backed by real @agent-os/identity-derived,
-// @agent-os/consent-negotiation, and @agent-os/concordium-commerce engines.
+// @agent-os/consent-negotiation, and @agent-os-protocol/concordium-commerce engines.
 
 import crypto from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -40,7 +40,7 @@ import {
   validatePaymentReceipt,
   type AgentSpendStatement,
   type PaymentReceipt,
-} from '@agent-os/concordium-commerce';
+} from '@agent-os-protocol/concordium-commerce';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PUBLISHER_ORIGIN = 'https://news.example';

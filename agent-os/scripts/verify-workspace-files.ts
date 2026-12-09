@@ -14,7 +14,7 @@ import {
   isBlockedWorkspacePath,
   resolveWorkspaceSafePath,
   searchWorkspaceFiles,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 let passed = 0;
 let failed = 0;

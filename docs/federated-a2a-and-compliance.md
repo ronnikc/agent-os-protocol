@@ -33,7 +33,7 @@ Authors sign and publish reusable Skills, Agent Templates, Verifier Packs, and `
 
 ## 3. Verifier-Gated x402 Escrow & M-of-N Dispute Settlement (`AO-15C`)
 
-`@agent-os/concordium-commerce` (`packages/concordium-commerce/src/verifier-escrow.ts`) binds commercial settlement directly to independent verification:
+`@agent-os-protocol/concordium-commerce` (`packages/concordium-commerce/src/verifier-escrow.ts`) binds commercial settlement directly to independent verification:
 
 - **Immutable State Machine:** `draft` → `locked` → `verifying` → `released` | `disputed` → `refunded` | `settled_by_arbitration`.
 - **No Self-Claimed Payouts:** Locking escrow binds buyer `DecisionReceipt`(s) and `onChainMemoHash` to an immutable `verifierContractSha256`. Swapping the verifier contract (`VERIFIER_CONTRACT_MISMATCH`) or submitting a forged verdict (`FORGED_VERDICT`) fails closed.

@@ -31,7 +31,7 @@ import {
   type CheckpointAction,
 } from '@agent-os/loop';
 import { spawnSync } from 'node:child_process';
-import type { LoopSpec } from '@agent-os/protocol-core';
+import type { LoopSpec } from '@agent-os-protocol/protocol-core';
 
 const argv = process.argv.slice(2);
 const has = (f: string) => argv.includes(f);

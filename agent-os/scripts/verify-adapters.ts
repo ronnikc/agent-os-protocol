@@ -25,7 +25,7 @@ import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { AgentRuntimeAdapter, RuntimeEvent, StartAgentConfig } from '@agent-os/protocol-core';
+import type { AgentRuntimeAdapter, RuntimeEvent, StartAgentConfig } from '@agent-os-protocol/protocol-core';
 import { LocalTaskRunConflict, LocalTaskRuns } from '../../packages/relay/src/local-task-runs.js';
 import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
 import {

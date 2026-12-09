@@ -22,7 +22,7 @@ import {
   validateLobbyMessageContent,
   type LobbyAgent,
   type LobbyMessage,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 export type WebhookProvider = 'slack' | 'telegram' | 'discord';
 

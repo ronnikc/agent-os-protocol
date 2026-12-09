@@ -5,7 +5,7 @@ import express, { type Request, type Response } from 'express';
 import { verifySlackSignature } from './verifier.js';
 import { handleSlackCommand, type SlackCommandPayload } from './commands.js';
 import type { LobbyStore } from '../../lobby-server/src/store.js';
-import type { LobbyMessage } from '@agent-os/protocol-core';
+import type { LobbyMessage } from '@agent-os-protocol/protocol-core';
 
 export interface SlackRelayOptions {
   port: number;

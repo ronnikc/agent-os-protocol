@@ -21,7 +21,7 @@ import {
   type ParsedSkillMarkdown,
   type SkillLintReport,
   type SkillRefinePreset,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 export interface RefineSkillInput {
   slug: string;

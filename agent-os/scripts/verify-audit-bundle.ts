@@ -21,7 +21,7 @@ import {
   signDecisionReceiptEs256,
   verifyGovernanceAuditBundle,
   type GovernanceAuditBundle,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { exportOpenTelemetryTraces } from '@agent-os/lobby-server';
 
 let passed = 0;

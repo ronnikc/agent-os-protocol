@@ -12,7 +12,7 @@ charter §12 for the contract.
 ## The contract
 
 Every adapter implements `AgentRuntimeAdapter` from
-[`@agent-os/protocol-core`](../../packages/protocol-core/src/runtime-adapter.ts):
+[`@agent-os-protocol/protocol-core`](../../packages/protocol-core/src/runtime-adapter.ts):
 
 ```ts
 interface AgentRuntimeAdapter {

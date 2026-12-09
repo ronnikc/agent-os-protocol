@@ -3,7 +3,7 @@
 
 /**
  * Zero-Chrome Concordium Human Identity Issuance, On-Chain Account Creation &
- * 24-Word Identity/Account Recovery (`@agent-os/local-wallet`, Sprint 12.1.0 / AO-12B).
+ * 24-Word Identity/Account Recovery (`@agent-os-protocol/local-wallet`, Sprint 12.1.0 / AO-12B).
  *
  * - Defaults to Concordium Mainnet with 1-click Testnet Free Sandbox toggle.
  * - Defaults to `revealedAttributes: []` (zero public PII on-chain).

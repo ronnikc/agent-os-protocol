@@ -18,7 +18,7 @@ import {
   probeVoiceCapabilities,
   validateLocalVoiceEndpoint,
 } from '@agent-os/adapters';
-import { LocalConcordiumVault } from '@agent-os/local-wallet';
+import { LocalConcordiumVault } from '@agent-os-protocol/local-wallet';
 import { InMemoryLobbyStore, startLobbyServer } from '@agent-os/lobby-server';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
 import { handleLocalRequestsRoutes } from './panel-routes/local-requests-routes.js';

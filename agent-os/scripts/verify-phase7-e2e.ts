@@ -33,7 +33,7 @@ import {
   exportWorkspaceBundle,
   validateWorkspaceBundle,
   importWorkspaceBundle,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import {
   AutomationRuleEngine,
   exportOpenTelemetryTraces,

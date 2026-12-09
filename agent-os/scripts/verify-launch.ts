@@ -18,7 +18,7 @@
  *   G. Skill references — every skill an agent definition cites exists on disk (no dangling refs).
  *   H. License — LICENSE is the Apache-2.0 text; NOTICE attributes the copyright holder.
  *   I. Config — .env.example documents the live variables; the .env loader actually parses
- *      and respects real-env precedence (exercises @agent-os/protocol-core's parseEnv/applyEnv).
+ *      and respects real-env precedence (exercises @agent-os-protocol/protocol-core's parseEnv/applyEnv).
  *   J. Smoke — the fresh-clone boot smoke script is present (scripts/smoke.sh).
  *
  * NOTE: the forbidden brand/domain tokens are assembled from fragments at runtime so this file
@@ -31,7 +31,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve, extname, relative } from 'node:path';
-import { parseEnv, applyEnv } from '@agent-os/protocol-core';
+import { parseEnv, applyEnv } from '@agent-os-protocol/protocol-core';
 
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
 const R = (p: string) => join(REPO_ROOT, p);

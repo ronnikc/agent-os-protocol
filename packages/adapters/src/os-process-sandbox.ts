@@ -21,7 +21,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { isAbsolute, normalize, posix, resolve, win32 } from 'node:path';
-import type { CapabilityRefusalRecord } from '@agent-os/protocol-core';
+import type { CapabilityRefusalRecord } from '@agent-os-protocol/protocol-core';
 
 export type SandboxTier = 'snapshot' | 'os-native' | 'os-native-strict' | 'container';
 export type OsSandboxPlatform = 'darwin' | 'linux' | 'win32';

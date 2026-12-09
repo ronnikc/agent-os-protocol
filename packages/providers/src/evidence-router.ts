@@ -18,7 +18,7 @@ import {
   type DecisionReceipt,
   type TaskVerifierContract,
   type VerificationVerdict,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 
 export const EVAL_REPLAY_SCHEMA = 'agent-os-eval-replay/v1' as const;
 

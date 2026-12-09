@@ -20,7 +20,7 @@ import {
   rmSync,
 } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import type { ExitCriterion } from '@agent-os/protocol-core';
+import type { ExitCriterion } from '@agent-os-protocol/protocol-core';
 import { LocalSnapshotSandbox, runSandboxedCommand } from '@agent-os/local-sandbox';
 import type { CriterionResult, IterationWork, LoopContext, LoopSeams } from './orchestrator.js';
 

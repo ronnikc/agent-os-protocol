@@ -14,7 +14,7 @@ import {
   type AgentCard,
   type ConcordiumNetwork,
   type RegistrationPlan,
-} from '@agent-os/protocol-core';
+} from '@agent-os-protocol/protocol-core';
 import { assertNoSecretsInCard, hashAgentCard, validateAgentCard } from './agent-card.js';
 
 export interface PrepareRegistrationOptions {

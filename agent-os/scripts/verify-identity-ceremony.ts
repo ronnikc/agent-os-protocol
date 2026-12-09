@@ -28,7 +28,7 @@ import {
   recoverIdentitiesAndAccounts,
   startIdentityIssuance,
   type IdentityProviderEntry,
-} from '@agent-os/local-wallet';
+} from '@agent-os-protocol/local-wallet';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');

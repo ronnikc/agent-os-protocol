@@ -17,13 +17,13 @@
 
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { MAX_LOBBY_MESSAGE_CHARS, redactSensitiveText, type AgentToLobbyMessage, type LobbyToAgentMessage, type LobbySession } from '@agent-os/protocol-core';
+import { MAX_LOBBY_MESSAGE_CHARS, redactSensitiveText, type AgentToLobbyMessage, type LobbyToAgentMessage, type LobbySession } from '@agent-os-protocol/protocol-core';
 import { InMemoryLobbyStore, SqliteLobbyStore, createLobbyStore, LobbyCoordinator, startLobbyServer, RegistrySponsorClient, computeDagSummary, validateTaskDependencies, buildTaskRunTrace, buildLobbyBudgetSummary, handleProviderModelsRoute, handleObservabilityRoutes, type Connection } from '@agent-os/lobby-server';
 import { connectOwnerIntegration } from '../../packages/lobby-server/src/integrations/ownerConnectedApp.js';
 import { saveIntegrationSecret } from '../../packages/lobby-server/src/integrations/githubApp.js';
 import { relayLobbyMessageToChatApps } from '../../packages/lobby-server/src/integrations/chatRelay.js';
 import { LobbyMcpServer } from '../../packages/relay/src/lobby-mcp-server.js';
-import { LobbyClient } from '@agent-os/lobby-client';
+import { LobbyClient } from '@agent-os-protocol/lobby-client';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
 import { createRegistryRosterVerifier } from '../../packages/lobby-server/src/hosted/registry-roster-verifier.js';
 import { resolveProviderKey, setProviderKey } from '../../packages/lobby-server/src/providers/key-custody.js';
