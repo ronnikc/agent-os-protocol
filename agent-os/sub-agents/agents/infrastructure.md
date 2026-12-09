@@ -56,6 +56,7 @@ Before making any infrastructure changes:
 | `federated-a2a-escrow-and-compliance-packs` | Configure rootless cross-platform OS process confinement (`os-native` / `os-native-strict` via macOS Seatbelt, Linux `bubblewrap`, Windows Job Objects), Policy-as-Code OPA hooks, and redacted OTLP/SIEM streaming sinks |
 | `production-scale-sandbox-marketplace-and-mobile-signing` | Operate live rootless kernel confinement (`execConfinedProcess`, Win32 `CreateJobObjectW` Rust FFI, per-mandate egress allowlist), HA PostgreSQL (`PostgresStateCoordinator` advisory-lock fencing) + Redis/Upstash Pub/Sub fanout, and Enterprise OIDC/SAML SSO |
 | `universal-governance-bridge-browser-sandbox-and-live-cockpit` | Maintain Node 24-native GitHub Actions pipelines, deterministic CycloneDX 1.5 SBOM release generation (`scripts/generate-sbom.mjs`), live Fizzl/Lobby public service probes (`scripts/probe-public-services.mjs`), and chaos resilience fault-injection gates (`verify-chaos-resilience`) |
+| `unified-execution-spine-mcp-proxy-and-live-control-plane` | Operate SQLite WAL production `lobby-server` deployments (`deploy/ecosystem.config.cjs`, `/health` store telemetry, lossless `.migrated.bak` upgrades), live npm `@agent-os-protocol/*` & PyPI `agent-os-bridge` OIDC publishing, and `agent-os doctor --full` |
 
 ## Key Rules
 

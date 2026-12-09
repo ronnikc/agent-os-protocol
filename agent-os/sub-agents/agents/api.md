@@ -36,6 +36,7 @@ The API Specialist ensures consistency and correctness of API contracts between 
 | `deprecation-and-migration` | Sunset old endpoints with strangler/adapter pattern; document migration in api-contracts.md; honor Churn Rule for consumer migration |
 | `mock-api-specification` | Design mock API handlers, MSW route stubs, and network interceptors for testing |
 | `universal-governance-bridge-browser-sandbox-and-live-cockpit` | Operate live Panel `/api/compliance/*` & `/api/escrow/*` routes, Remote Lobby `/companion/{pair,claim,approvals,cosign}` routes, the 5th standalone SDK `@agent-os-protocol/governance-bridge`, and zero-dependency Python client `sdks/python/agent_os_bridge` |
+| `unified-execution-spine-mcp-proxy-and-live-control-plane` | Wrap any stdio or Streamable-HTTP MCP server via `agent-os mcp-proxy`, integrate the unified 6-stage `ExecutionGovernancePipeline`, and operate live loopback Panel SSE (`/api/events`) and Pair-Phone SVG QR endpoints |
 
 ## Startup Protocol
 

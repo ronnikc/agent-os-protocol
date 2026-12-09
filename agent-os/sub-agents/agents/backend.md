@@ -45,6 +45,7 @@ The Backend Specialist implements server-side logic across Agent OS packages (`p
 | `performance-optimization` | Measure-first: detect N+1 patterns, verify Mongo IXSCAN (not COLLSCAN), enforce pagination, cache hot reads |
 | `documentation-and-adrs` | Capture significant backend decisions (data model, auth, transactions) as ADRs in docs/decisions/; add Chesterton-fence comments for required-but-weird patterns |
 | `deprecation-and-migration` | Sunset old services using strangler/adapter/feature-flag patterns; honor Churn Rule (deprecating team migrates consumers) |
+| `unified-execution-spine-mcp-proxy-and-live-control-plane` | Wire runtime executors through the unified 6-stage `ExecutionGovernancePipeline` and maintain atomic lossless SQLite WAL Lobby store migrations (`resolveHostedLobbyStore`, `SqliteLobbyStore`) |
 
 ## Startup Protocol
 
