@@ -150,7 +150,7 @@ export async function handleSetupRoutes(
   }
 
   if (path === '/api/setup/update-check' && method === 'GET') {
-    const currentVersion = deps.getCurrentVersion?.() || '2.5.1';
+    const currentVersion = deps.getCurrentVersion?.() || '2.6.0';
     const feedUrl = ctx.url.searchParams.get('feedUrl') || undefined;
     const result = await checkForVerifiedDesktopUpdate({
       currentVersion,

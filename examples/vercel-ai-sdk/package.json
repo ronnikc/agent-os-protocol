@@ -7,7 +7,7 @@
     "start": "node governed-tools.mjs"
   },
   "dependencies": {
-    "@agent-os-protocol/governance-bridge": "^2.5.1",
-    "@agent-os-protocol/protocol-core": "^2.5.1"
+    "@agent-os-protocol/governance-bridge": "^2.6.0",
+    "@agent-os-protocol/protocol-core": "^2.6.0"
   }
 }
