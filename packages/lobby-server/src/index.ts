@@ -38,3 +38,4 @@ export * from './metrics-exporter.js';
 export * from './connectors/github-connector.js';
 export * from './routes/sync-routes.js';
 export * from './routes/marketplace-registry-routes.js';
+export * from './org-policy-distributor.js';

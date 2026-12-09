@@ -141,6 +141,10 @@ import {
   LiveMarketplaceRegistry,
 } from './routes/marketplace-registry-routes.js';
 import {
+  handleFleetPolicyRoutes,
+  OrgPolicyDistributor,
+} from './org-policy-distributor.js';
+import {
   AgentDelegationManager,
   DerivedPasskeyRegistry,
   EudiOid4vpVerifier,
@@ -527,6 +531,8 @@ export interface LobbyServerOptions {
   syncBlobStore?: E2eeSyncBlobStore;
   /** Optional Live Hosted Signed Marketplace Registry (Phase 19 / AO-19D). */
   marketplaceRegistry?: LiveMarketplaceRegistry;
+  /** Optional Signed Org Fleet Policy Distributor (Phase 20 / AO-20C). */
+  orgPolicyDistributor?: OrgPolicyDistributor;
   /** Optional refusal/verdict provider for org-wide governance audit exports. */
   orgAuditEvidenceProvider?: (lobbyId: string) => {
     verificationVerdicts?: VerificationVerdict[];
@@ -556,6 +562,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const metricsRegistry = options.metricsRegistry ?? new AgentOsMetricsRegistry();
   const syncBlobStore = options.syncBlobStore ?? new E2eeSyncBlobStore();
   const marketplaceRegistry = options.marketplaceRegistry ?? new LiveMarketplaceRegistry();
+  const orgPolicyDistributor = options.orgPolicyDistributor ?? new OrgPolicyDistributor();
   const resolvedGithubSecret = options.githubWebhookSecret ?? process.env.AGENT_OS_GITHUB_WEBHOOK_SECRET ?? '';
   const githubConnector =
     options.githubConnector ??
@@ -2173,6 +2180,18 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         url,
         req,
         registry: marketplaceRegistry,
+        readBody,
+        json,
+      })
+    ) {
+      return;
+    }
+    if (
+      await handleFleetPolicyRoutes({
+        path,
+        url,
+        req,
+        distributor: orgPolicyDistributor,
         readBody,
         json,
       })
