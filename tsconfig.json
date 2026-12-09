@@ -21,6 +21,7 @@
     { "path": "packages/memory" },
     { "path": "packages/local-wallet" },
     { "path": "packages/governance-bridge" },
-    { "path": "packages/browser-tools" }
+    { "path": "packages/browser-tools" },
+    { "path": "packages/conformance" }
   ]
 }

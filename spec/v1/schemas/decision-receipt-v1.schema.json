@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-os-protocol.com/spec/v1/schemas/decision-receipt-v1.schema.json",
+  "title": "Agent OS DecisionReceipt v1",
+  "type": "object",
+  "required": ["payload", "payload_digest", "signer", "signature"],
+  "properties": {
+    "payload": {
+      "type": "object",
+      "required": [
+        "version",
+        "request_id",
+        "lobby_id",
+        "decision",
+        "agent_id",
+        "terms_digest",
+        "decided_by",
+        "decided_at"
+      ],
+      "properties": {
+        "version": { "const": 1 },
+        "request_id": { "type": "string", "minLength": 1 },
+        "lobby_id": { "type": "string", "minLength": 1 },
+        "decision": { "enum": ["approved", "rejected", "deferred"] },
+        "agent_id": { "type": "string", "minLength": 1 },
+        "mandate_ref": { "type": "string", "minLength": 1 },
+        "terms_digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "decided_by": { "type": "string", "minLength": 1 },
+        "decided_at": { "type": "string", "minLength": 10 }
+      }
+    },
+    "payload_digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "signer": {
+      "type": "object",
+      "required": ["scheme", "id"],
+      "properties": {
+        "scheme": { "enum": ["ed25519", "es256", "concordium-account", "custom"] },
+        "id": { "type": "string", "minLength": 1 },
+        "public_key": { "type": "string", "minLength": 1 }
+      }
+    },
+    "signature": { "type": "string", "minLength": 16 },
+    "metadata": { "type": "object" }
+  }
+}

@@ -1,0 +1,1013 @@
+{
+  "schema": "agent-os-conformance-vectors/v1",
+  "specVersion": "1.0.0",
+  "vectors": [
+    {
+      "id": "v1-canonical-json-nested-key-order",
+      "kind": "canonical-json",
+      "description": "Recursively sorts object keys and omits undefined values deterministically",
+      "expectValid": true,
+      "input": {
+        "value": {
+          "z": 2,
+          "a": {
+            "c": true,
+            "b": [
+              1,
+              "x",
+              null
+            ]
+          },
+          "m": "hello"
+        },
+        "expectedCanonicalJson": "{\"a\":{\"b\":[1,\"x\",null],\"c\":true},\"m\":\"hello\",\"z\":2}"
+      }
+    },
+    {
+      "id": "v1-canonical-json-negative-unsorted",
+      "kind": "canonical-json",
+      "description": "Detects non-canonical unsorted JSON representation",
+      "expectValid": false,
+      "expectedErrorSubstring": "mismatch",
+      "input": {
+        "value": {
+          "b": 1,
+          "a": 2
+        },
+        "expectedCanonicalJson": "{\"b\":1,\"a\":2}"
+      }
+    },
+    {
+      "id": "v1-terms-digest-positive",
+      "kind": "terms-digest",
+      "description": "Computes deterministic SHA-256 terms_digest independent of input key order",
+      "expectValid": true,
+      "input": {
+        "request": {
+          "title": "Deploy Production Release v3.0.0",
+          "category": "deploy",
+          "description": "Authorize production rollout after dual-OS CI verification",
+          "mandate_ref": "mandate-v3-prod-01",
+          "terms": {
+            "version": "3.0.0",
+            "budgetUsd": 15,
+            "targets": [
+              "lobby",
+              "website"
+            ],
+            "nested": {
+              "z": 1,
+              "a": true
+            }
+          }
+        },
+        "expectedTermsDigest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e"
+      }
+    },
+    {
+      "id": "v1-terms-digest-negative-tampered",
+      "kind": "terms-digest",
+      "description": "Rejects mismatched terms_digest when request amount changes",
+      "expectValid": false,
+      "expectedErrorSubstring": "mismatch",
+      "input": {
+        "request": {
+          "title": "Deploy Production Release v3.0.0",
+          "category": "deploy",
+          "description": "Authorize production rollout after dual-OS CI verification",
+          "mandate_ref": "mandate-v3-prod-01",
+          "terms": {
+            "version": "3.0.0",
+            "budgetUsd": 999,
+            "targets": [
+              "lobby",
+              "website"
+            ],
+            "nested": {
+              "z": 1,
+              "a": true
+            }
+          }
+        },
+        "expectedTermsDigest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e"
+      }
+    },
+    {
+      "id": "v1-decision-receipt-ed25519-positive",
+      "kind": "decision-receipt",
+      "description": "Valid Ed25519 DecisionReceipt passes schema and cryptographic verification",
+      "expectValid": true,
+      "input": {
+        "receipt": {
+          "payload": {
+            "version": 1,
+            "request_id": "req-conformance-01",
+            "lobby_id": "lobby-conformance",
+            "decision": "approved",
+            "agent_id": "release-agent",
+            "mandate_ref": "mandate-v3-prod-01",
+            "terms_digest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e",
+            "decided_by": "did:ccd:mainnet:cred:conformance-op-1",
+            "decided_at": "2026-12-09T12:00:00.000Z"
+          },
+          "payload_digest": "ea634a686428d37069044e5417a6bba907a65e86863c21b1e3166b7b67f042fe",
+          "signer": {
+            "scheme": "ed25519",
+            "id": "did:ccd:mainnet:cred:conformance-op-1",
+            "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAFyEJ3yMnFdgfeC1Zz1LIvKcgBrFVbNdyaBOElo/TyWE=\n-----END PUBLIC KEY-----\n"
+          },
+          "signature": "hhCyw1QoLXNPeJV3QxUrgiVARXEJbV7KjA9pCGx8IwLBr_W-5EA9ivYHmXU-J52KlBffFzQamQnPYlAB1ufkBg"
+        },
+        "expectedTermsDigest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e"
+      }
+    },
+    {
+      "id": "v1-decision-receipt-es256-positive",
+      "kind": "decision-receipt",
+      "description": "Valid ES256 (WebAuthn/Passkey) DecisionReceipt passes schema and cryptographic verification",
+      "expectValid": true,
+      "input": {
+        "receipt": {
+          "payload": {
+            "version": 1,
+            "request_id": "req-conformance-01",
+            "lobby_id": "lobby-conformance",
+            "decision": "approved",
+            "agent_id": "release-agent",
+            "mandate_ref": "mandate-v3-prod-01",
+            "terms_digest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e",
+            "decided_by": "did:ccd:mainnet:cred:conformance-op-1",
+            "decided_at": "2026-12-09T12:00:00.000Z"
+          },
+          "payload_digest": "ea634a686428d37069044e5417a6bba907a65e86863c21b1e3166b7b67f042fe",
+          "signer": {
+            "scheme": "es256",
+            "id": "did:ccd:mainnet:passkey:conformance-op-2",
+            "public_key": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET4p65gaiL6IiuAl8fbn4yBvBA449\n4hHDd4wHEy/pqvvFUX3PrlxmaHlVr8rf2jcOFc4qFC4kFpiUgpYb5SDBaw==\n-----END PUBLIC KEY-----\n"
+          },
+          "signature": "IGBr2Q2jgZ4_dHczDjrDWxbCEDdlYgaY26MIPJLF2o8NpoMvbNHuQqACnNeQpWq50wDeCxXFKx-1qKEUJ4zB0A"
+        },
+        "expectedTermsDigest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e"
+      }
+    },
+    {
+      "id": "v1-decision-receipt-negative-terms-mismatch",
+      "kind": "decision-receipt",
+      "description": "Rejects valid Ed25519 receipt when expectedTermsDigest differs (TOCTOU guard)",
+      "expectValid": false,
+      "expectedErrorSubstring": "TERMS_DIGEST_MISMATCH",
+      "input": {
+        "receipt": {
+          "payload": {
+            "version": 1,
+            "request_id": "req-conformance-01",
+            "lobby_id": "lobby-conformance",
+            "decision": "approved",
+            "agent_id": "release-agent",
+            "mandate_ref": "mandate-v3-prod-01",
+            "terms_digest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e",
+            "decided_by": "did:ccd:mainnet:cred:conformance-op-1",
+            "decided_at": "2026-12-09T12:00:00.000Z"
+          },
+          "payload_digest": "ea634a686428d37069044e5417a6bba907a65e86863c21b1e3166b7b67f042fe",
+          "signer": {
+            "scheme": "ed25519",
+            "id": "did:ccd:mainnet:cred:conformance-op-1",
+            "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAFyEJ3yMnFdgfeC1Zz1LIvKcgBrFVbNdyaBOElo/TyWE=\n-----END PUBLIC KEY-----\n"
+          },
+          "signature": "hhCyw1QoLXNPeJV3QxUrgiVARXEJbV7KjA9pCGx8IwLBr_W-5EA9ivYHmXU-J52KlBffFzQamQnPYlAB1ufkBg"
+        },
+        "expectedTermsDigest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+    },
+    {
+      "id": "v1-decision-receipt-negative-tampered-sig",
+      "kind": "decision-receipt",
+      "description": "Rejects Ed25519 receipt with forged signature bytes",
+      "expectValid": false,
+      "expectedErrorSubstring": "SIGNATURE",
+      "input": {
+        "receipt": {
+          "payload": {
+            "version": 1,
+            "request_id": "req-conformance-01",
+            "lobby_id": "lobby-conformance",
+            "decision": "approved",
+            "agent_id": "release-agent",
+            "mandate_ref": "mandate-v3-prod-01",
+            "terms_digest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e",
+            "decided_by": "did:ccd:mainnet:cred:conformance-op-1",
+            "decided_at": "2026-12-09T12:00:00.000Z"
+          },
+          "payload_digest": "ea634a686428d37069044e5417a6bba907a65e86863c21b1e3166b7b67f042fe",
+          "signer": {
+            "scheme": "ed25519",
+            "id": "did:ccd:mainnet:cred:conformance-op-1",
+            "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAFyEJ3yMnFdgfeC1Zz1LIvKcgBrFVbNdyaBOElo/TyWE=\n-----END PUBLIC KEY-----\n"
+          },
+          "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        "expectedTermsDigest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e"
+      }
+    },
+    {
+      "id": "v1-audit-bundle-positive",
+      "kind": "governance-audit-bundle",
+      "description": "Valid hash-chained GovernanceAuditBundle verifies offline",
+      "expectValid": true,
+      "input": {
+        "bundle": {
+          "schemaVersion": "1.0",
+          "exportedAt": "2026-12-09T12:00:00.000Z",
+          "workspaceName": "conformance-workspace",
+          "protocolVersion": "2.7.0",
+          "lobbyId": "lobby-conformance",
+          "chain": [
+            {
+              "index": 0,
+              "kind": "decision_receipt",
+              "timestamp": "2026-12-09T12:00:00.000Z",
+              "id": "req-conformance-01",
+              "summary": "approved (ed25519) by did:ccd:mainnet:cred:conformance-op-1",
+              "payload": {
+                "request_id": "req-conformance-01",
+                "decision": "approved",
+                "agent_id": "release-agent",
+                "terms_digest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e",
+                "payload_digest": "ea634a686428d37069044e5417a6bba907a65e86863c21b1e3166b7b67f042fe",
+                "signer_id": "did:ccd:mainnet:cred:conformance-op-1",
+                "signer_scheme": "ed25519",
+                "mandate_ref": "mandate-v3-prod-01"
+              },
+              "prevHash": "0000000000000000000000000000000000000000000000000000000000000000",
+              "entryHash": "4a963abf3720d859a05b547e6c063b0aff7d814599bcdeadf309da1a1aa07b58"
+            },
+            {
+              "index": 1,
+              "kind": "verification_verdict",
+              "timestamp": "2026-12-09T12:00:00.000Z",
+              "id": "verd-conf-1",
+              "summary": "verifier json-schema-check passed (task-conf-1)",
+              "payload": {
+                "verdictId": "verd-conf-1",
+                "taskId": "task-conf-1",
+                "verifierId": "json-schema-check",
+                "kind": "json-schema",
+                "passed": true,
+                "artifactSha256": "0b93c0ea21763d87876489aa7621219b942dce77a2f9d56c56792272b30330e0",
+                "summary": "All required keys present",
+                "executedAt": "2026-12-09T12:00:00.000Z",
+                "durationMs": 12
+              },
+              "prevHash": "4a963abf3720d859a05b547e6c063b0aff7d814599bcdeadf309da1a1aa07b58",
+              "entryHash": "21d0af06ba0eded196e11f7295869c272173b78acd81e64960d338487aba3204"
+            },
+            {
+              "index": 2,
+              "kind": "capability_refused",
+              "timestamp": "2026-12-09T12:00:00.000Z",
+              "id": "ref-conf-1",
+              "summary": "refused shell.exec for worker-agent: SANDBOX_EGRESS_DENIED",
+              "payload": {
+                "refusalId": "ref-conf-1",
+                "agentId": "worker-agent",
+                "action": "shell.exec",
+                "resource": "https://blocked.example",
+                "reasonCode": "SANDBOX_EGRESS_DENIED",
+                "reason": "Domain not in egress allowlist",
+                "recordedAt": "2026-12-09T12:00:00.000Z"
+              },
+              "prevHash": "21d0af06ba0eded196e11f7295869c272173b78acd81e64960d338487aba3204",
+              "entryHash": "822af9e6dfe4c5d745d9cc8ac9968a85843cce15835b94313f755c2fcc65b8c5"
+            }
+          ],
+          "decisionReceipts": [
+            {
+              "payload": {
+                "version": 1,
+                "request_id": "req-conformance-01",
+                "lobby_id": "lobby-conformance",
+                "decision": "approved",
+                "agent_id": "release-agent",
+                "mandate_ref": "mandate-v3-prod-01",
+                "terms_digest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e",
+                "decided_by": "did:ccd:mainnet:cred:conformance-op-1",
+                "decided_at": "2026-12-09T12:00:00.000Z"
+              },
+              "payload_digest": "ea634a686428d37069044e5417a6bba907a65e86863c21b1e3166b7b67f042fe",
+              "signer": {
+                "scheme": "ed25519",
+                "id": "did:ccd:mainnet:cred:conformance-op-1",
+                "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAFyEJ3yMnFdgfeC1Zz1LIvKcgBrFVbNdyaBOElo/TyWE=\n-----END PUBLIC KEY-----\n"
+              },
+              "signature": "hhCyw1QoLXNPeJV3QxUrgiVARXEJbV7KjA9pCGx8IwLBr_W-5EA9ivYHmXU-J52KlBffFzQamQnPYlAB1ufkBg"
+            }
+          ],
+          "mandateSummaries": [],
+          "paymentReceipts": [],
+          "verificationVerdicts": [
+            {
+              "verdictId": "verd-conf-1",
+              "taskId": "task-conf-1",
+              "verifierId": "json-schema-check",
+              "kind": "json-schema",
+              "passed": true,
+              "artifactSha256": "0b93c0ea21763d87876489aa7621219b942dce77a2f9d56c56792272b30330e0",
+              "summary": "All required keys present",
+              "executedAt": "2026-12-09T12:00:00.000Z",
+              "durationMs": 12
+            }
+          ],
+          "capabilityRefusals": [
+            {
+              "refusalId": "ref-conf-1",
+              "agentId": "worker-agent",
+              "action": "shell.exec",
+              "resource": "https://blocked.example",
+              "reasonCode": "SANDBOX_EGRESS_DENIED",
+              "reason": "Domain not in egress allowlist",
+              "recordedAt": "2026-12-09T12:00:00.000Z"
+            }
+          ],
+          "redactionStats": {
+            "strippedFields": 0,
+            "redactedStrings": 0
+          },
+          "chainHeadHash": "822af9e6dfe4c5d745d9cc8ac9968a85843cce15835b94313f755c2fcc65b8c5",
+          "bundleSha256": "c530cb1bd8157abf2939fb45dbbfb2c403950a1edef32a27fd07b6d0242c74a5"
+        }
+      }
+    },
+    {
+      "id": "v1-audit-bundle-negative-tampered-chain",
+      "kind": "governance-audit-bundle",
+      "description": "Detects tampered GovernanceAuditBundle summary/hash-chain mismatch",
+      "expectValid": false,
+      "input": {
+        "bundle": {
+          "schemaVersion": "1.0",
+          "exportedAt": "2026-12-09T12:00:00.000Z",
+          "workspaceName": "conformance-workspace",
+          "protocolVersion": "2.7.0",
+          "lobbyId": "lobby-conformance",
+          "chain": [
+            {
+              "index": 0,
+              "kind": "decision_receipt",
+              "timestamp": "2026-12-09T12:00:00.000Z",
+              "id": "req-conformance-01",
+              "summary": "TAMPERED ENTRY",
+              "payload": {
+                "request_id": "req-conformance-01",
+                "decision": "approved",
+                "agent_id": "release-agent",
+                "terms_digest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e",
+                "payload_digest": "ea634a686428d37069044e5417a6bba907a65e86863c21b1e3166b7b67f042fe",
+                "signer_id": "did:ccd:mainnet:cred:conformance-op-1",
+                "signer_scheme": "ed25519",
+                "mandate_ref": "mandate-v3-prod-01"
+              },
+              "prevHash": "0000000000000000000000000000000000000000000000000000000000000000",
+              "entryHash": "4a963abf3720d859a05b547e6c063b0aff7d814599bcdeadf309da1a1aa07b58"
+            },
+            {
+              "index": 1,
+              "kind": "verification_verdict",
+              "timestamp": "2026-12-09T12:00:00.000Z",
+              "id": "verd-conf-1",
+              "summary": "verifier json-schema-check passed (task-conf-1)",
+              "payload": {
+                "verdictId": "verd-conf-1",
+                "taskId": "task-conf-1",
+                "verifierId": "json-schema-check",
+                "kind": "json-schema",
+                "passed": true,
+                "artifactSha256": "0b93c0ea21763d87876489aa7621219b942dce77a2f9d56c56792272b30330e0",
+                "summary": "All required keys present",
+                "executedAt": "2026-12-09T12:00:00.000Z",
+                "durationMs": 12
+              },
+              "prevHash": "4a963abf3720d859a05b547e6c063b0aff7d814599bcdeadf309da1a1aa07b58",
+              "entryHash": "21d0af06ba0eded196e11f7295869c272173b78acd81e64960d338487aba3204"
+            },
+            {
+              "index": 2,
+              "kind": "capability_refused",
+              "timestamp": "2026-12-09T12:00:00.000Z",
+              "id": "ref-conf-1",
+              "summary": "refused shell.exec for worker-agent: SANDBOX_EGRESS_DENIED",
+              "payload": {
+                "refusalId": "ref-conf-1",
+                "agentId": "worker-agent",
+                "action": "shell.exec",
+                "resource": "https://blocked.example",
+                "reasonCode": "SANDBOX_EGRESS_DENIED",
+                "reason": "Domain not in egress allowlist",
+                "recordedAt": "2026-12-09T12:00:00.000Z"
+              },
+              "prevHash": "21d0af06ba0eded196e11f7295869c272173b78acd81e64960d338487aba3204",
+              "entryHash": "822af9e6dfe4c5d745d9cc8ac9968a85843cce15835b94313f755c2fcc65b8c5"
+            }
+          ],
+          "decisionReceipts": [
+            {
+              "payload": {
+                "version": 1,
+                "request_id": "req-conformance-01",
+                "lobby_id": "lobby-conformance",
+                "decision": "approved",
+                "agent_id": "release-agent",
+                "mandate_ref": "mandate-v3-prod-01",
+                "terms_digest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e",
+                "decided_by": "did:ccd:mainnet:cred:conformance-op-1",
+                "decided_at": "2026-12-09T12:00:00.000Z"
+              },
+              "payload_digest": "ea634a686428d37069044e5417a6bba907a65e86863c21b1e3166b7b67f042fe",
+              "signer": {
+                "scheme": "ed25519",
+                "id": "did:ccd:mainnet:cred:conformance-op-1",
+                "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAFyEJ3yMnFdgfeC1Zz1LIvKcgBrFVbNdyaBOElo/TyWE=\n-----END PUBLIC KEY-----\n"
+              },
+              "signature": "hhCyw1QoLXNPeJV3QxUrgiVARXEJbV7KjA9pCGx8IwLBr_W-5EA9ivYHmXU-J52KlBffFzQamQnPYlAB1ufkBg"
+            }
+          ],
+          "mandateSummaries": [],
+          "paymentReceipts": [],
+          "verificationVerdicts": [
+            {
+              "verdictId": "verd-conf-1",
+              "taskId": "task-conf-1",
+              "verifierId": "json-schema-check",
+              "kind": "json-schema",
+              "passed": true,
+              "artifactSha256": "0b93c0ea21763d87876489aa7621219b942dce77a2f9d56c56792272b30330e0",
+              "summary": "All required keys present",
+              "executedAt": "2026-12-09T12:00:00.000Z",
+              "durationMs": 12
+            }
+          ],
+          "capabilityRefusals": [
+            {
+              "refusalId": "ref-conf-1",
+              "agentId": "worker-agent",
+              "action": "shell.exec",
+              "resource": "https://blocked.example",
+              "reasonCode": "SANDBOX_EGRESS_DENIED",
+              "reason": "Domain not in egress allowlist",
+              "recordedAt": "2026-12-09T12:00:00.000Z"
+            }
+          ],
+          "redactionStats": {
+            "strippedFields": 0,
+            "redactedStrings": 0
+          },
+          "chainHeadHash": "822af9e6dfe4c5d745d9cc8ac9968a85843cce15835b94313f755c2fcc65b8c5",
+          "bundleSha256": "c530cb1bd8157abf2939fb45dbbfb2c403950a1edef32a27fd07b6d0242c74a5"
+        }
+      }
+    },
+    {
+      "id": "v1-compliance-pack-positive",
+      "kind": "compliance-evidence-pack",
+      "description": "Valid EU AI Act ComplianceEvidencePack passes schema and digest verification",
+      "expectValid": true,
+      "input": {
+        "pack": {
+          "schema": "agent-os-compliance-pack/v1",
+          "framework": "eu-ai-act",
+          "organizationId": "org-conformance",
+          "generatedAt": "2026-12-09T12:00:00.000Z",
+          "disclaimer": "TECHNICAL EVIDENCE ARTIFACT ONLY: This cryptographically verifiable pack compiles technical governance records (hash-chained audit logs, DecisionReceipts, VerificationVerdicts, refusal records, and minimal-disclosure attestations) to support formal EU AI Act, ISO 27001, and SOC 2 audits. It does not constitute automated legal certification or legal advice.",
+          "controls": [
+            {
+              "framework": "eu-ai-act",
+              "controlId": "EU-AI-ACT-ART-9",
+              "title": "Risk Management & Runtime Capability Controls",
+              "status": "evidenced",
+              "evidenceCount": 1,
+              "evidenceRefs": [
+                "ref-conf-1"
+              ],
+              "notes": "Recomputed per-action mandate grants and fail-closed CapabilityRefusalRecord ledger."
+            },
+            {
+              "framework": "eu-ai-act",
+              "controlId": "EU-AI-ACT-ART-12",
+              "title": "Record-Keeping & Tamper-Evident Logging",
+              "status": "evidenced",
+              "evidenceCount": 3,
+              "evidenceRefs": [
+                "822af9e6dfe4c5d745d9cc8ac9968a85843cce15835b94313f755c2fcc65b8c5",
+                "c530cb1bd8157abf2939fb45dbbfb2c403950a1edef32a27fd07b6d0242c74a5"
+              ],
+              "notes": "SHA-256 hash-chained Governance Audit Bundle verifiable offline."
+            },
+            {
+              "framework": "eu-ai-act",
+              "controlId": "EU-AI-ACT-ART-14",
+              "title": "Human Oversight & Cryptographic Approval Receipts",
+              "status": "evidenced",
+              "evidenceCount": 1,
+              "evidenceRefs": [
+                "ea634a686428d37069044e5417a6bba907a65e86863c21b1e3166b7b67f042fe"
+              ],
+              "notes": "Operator-signed DecisionReceipts and M-of-N quorums bound to canonical terms_digest."
+            }
+          ],
+          "eudiAttestations": [],
+          "consentReceipts": [],
+          "auditBundle": {
+            "schemaVersion": "1.0",
+            "exportedAt": "2026-12-09T12:00:00.000Z",
+            "workspaceName": "conformance-workspace",
+            "protocolVersion": "2.7.0",
+            "lobbyId": "lobby-conformance",
+            "chain": [
+              {
+                "index": 0,
+                "kind": "decision_receipt",
+                "timestamp": "2026-12-09T12:00:00.000Z",
+                "id": "req-conformance-01",
+                "summary": "approved (ed25519) by did:ccd:mainnet:cred:conformance-op-1",
+                "payload": {
+                  "request_id": "req-conformance-01",
+                  "decision": "approved",
+                  "agent_id": "release-agent",
+                  "terms_digest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e",
+                  "payload_digest": "ea634a686428d37069044e5417a6bba907a65e86863c21b1e3166b7b67f042fe",
+                  "signer_id": "did:ccd:mainnet:cred:conformance-op-1",
+                  "signer_scheme": "ed25519",
+                  "mandate_ref": "mandate-v3-prod-01"
+                },
+                "prevHash": "0000000000000000000000000000000000000000000000000000000000000000",
+                "entryHash": "4a963abf3720d859a05b547e6c063b0aff7d814599bcdeadf309da1a1aa07b58"
+              },
+              {
+                "index": 1,
+                "kind": "verification_verdict",
+                "timestamp": "2026-12-09T12:00:00.000Z",
+                "id": "verd-conf-1",
+                "summary": "verifier json-schema-check passed (task-conf-1)",
+                "payload": {
+                  "verdictId": "verd-conf-1",
+                  "taskId": "task-conf-1",
+                  "verifierId": "json-schema-check",
+                  "kind": "json-schema",
+                  "passed": true,
+                  "artifactSha256": "0b93c0ea21763d87876489aa7621219b942dce77a2f9d56c56792272b30330e0",
+                  "summary": "All required keys present",
+                  "executedAt": "2026-12-09T12:00:00.000Z",
+                  "durationMs": 12
+                },
+                "prevHash": "4a963abf3720d859a05b547e6c063b0aff7d814599bcdeadf309da1a1aa07b58",
+                "entryHash": "21d0af06ba0eded196e11f7295869c272173b78acd81e64960d338487aba3204"
+              },
+              {
+                "index": 2,
+                "kind": "capability_refused",
+                "timestamp": "2026-12-09T12:00:00.000Z",
+                "id": "ref-conf-1",
+                "summary": "refused shell.exec for worker-agent: SANDBOX_EGRESS_DENIED",
+                "payload": {
+                  "refusalId": "ref-conf-1",
+                  "agentId": "worker-agent",
+                  "action": "shell.exec",
+                  "resource": "https://blocked.example",
+                  "reasonCode": "SANDBOX_EGRESS_DENIED",
+                  "reason": "Domain not in egress allowlist",
+                  "recordedAt": "2026-12-09T12:00:00.000Z"
+                },
+                "prevHash": "21d0af06ba0eded196e11f7295869c272173b78acd81e64960d338487aba3204",
+                "entryHash": "822af9e6dfe4c5d745d9cc8ac9968a85843cce15835b94313f755c2fcc65b8c5"
+              }
+            ],
+            "decisionReceipts": [
+              {
+                "payload": {
+                  "version": 1,
+                  "request_id": "req-conformance-01",
+                  "lobby_id": "lobby-conformance",
+                  "decision": "approved",
+                  "agent_id": "release-agent",
+                  "mandate_ref": "mandate-v3-prod-01",
+                  "terms_digest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e",
+                  "decided_by": "did:ccd:mainnet:cred:conformance-op-1",
+                  "decided_at": "2026-12-09T12:00:00.000Z"
+                },
+                "payload_digest": "ea634a686428d37069044e5417a6bba907a65e86863c21b1e3166b7b67f042fe",
+                "signer": {
+                  "scheme": "ed25519",
+                  "id": "did:ccd:mainnet:cred:conformance-op-1",
+                  "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAFyEJ3yMnFdgfeC1Zz1LIvKcgBrFVbNdyaBOElo/TyWE=\n-----END PUBLIC KEY-----\n"
+                },
+                "signature": "hhCyw1QoLXNPeJV3QxUrgiVARXEJbV7KjA9pCGx8IwLBr_W-5EA9ivYHmXU-J52KlBffFzQamQnPYlAB1ufkBg"
+              }
+            ],
+            "mandateSummaries": [],
+            "paymentReceipts": [],
+            "verificationVerdicts": [
+              {
+                "verdictId": "verd-conf-1",
+                "taskId": "task-conf-1",
+                "verifierId": "json-schema-check",
+                "kind": "json-schema",
+                "passed": true,
+                "artifactSha256": "0b93c0ea21763d87876489aa7621219b942dce77a2f9d56c56792272b30330e0",
+                "summary": "All required keys present",
+                "executedAt": "2026-12-09T12:00:00.000Z",
+                "durationMs": 12
+              }
+            ],
+            "capabilityRefusals": [
+              {
+                "refusalId": "ref-conf-1",
+                "agentId": "worker-agent",
+                "action": "shell.exec",
+                "resource": "https://blocked.example",
+                "reasonCode": "SANDBOX_EGRESS_DENIED",
+                "reason": "Domain not in egress allowlist",
+                "recordedAt": "2026-12-09T12:00:00.000Z"
+              }
+            ],
+            "redactionStats": {
+              "strippedFields": 0,
+              "redactedStrings": 0
+            },
+            "chainHeadHash": "822af9e6dfe4c5d745d9cc8ac9968a85843cce15835b94313f755c2fcc65b8c5",
+            "bundleSha256": "c530cb1bd8157abf2939fb45dbbfb2c403950a1edef32a27fd07b6d0242c74a5"
+          },
+          "summary": {
+            "totalControls": 3,
+            "evidencedControls": 3,
+            "decisionReceipts": 1,
+            "verificationVerdicts": 1,
+            "capabilityRefusals": 1,
+            "chainLength": 3
+          },
+          "packSha256": "fa95fd08b147acfb1d7495f8d70c7d4b470398f11a88b2bc12ebae79e4860b0d"
+        }
+      }
+    },
+    {
+      "id": "v1-compliance-pack-negative-tampered-digest",
+      "kind": "compliance-evidence-pack",
+      "description": "Rejects ComplianceEvidencePack with tampered packSha256",
+      "expectValid": false,
+      "input": {
+        "pack": {
+          "schema": "agent-os-compliance-pack/v1",
+          "framework": "eu-ai-act",
+          "organizationId": "org-conformance",
+          "generatedAt": "2026-12-09T12:00:00.000Z",
+          "disclaimer": "TECHNICAL EVIDENCE ARTIFACT ONLY: This cryptographically verifiable pack compiles technical governance records (hash-chained audit logs, DecisionReceipts, VerificationVerdicts, refusal records, and minimal-disclosure attestations) to support formal EU AI Act, ISO 27001, and SOC 2 audits. It does not constitute automated legal certification or legal advice.",
+          "controls": [
+            {
+              "framework": "eu-ai-act",
+              "controlId": "EU-AI-ACT-ART-9",
+              "title": "Risk Management & Runtime Capability Controls",
+              "status": "evidenced",
+              "evidenceCount": 1,
+              "evidenceRefs": [
+                "ref-conf-1"
+              ],
+              "notes": "Recomputed per-action mandate grants and fail-closed CapabilityRefusalRecord ledger."
+            },
+            {
+              "framework": "eu-ai-act",
+              "controlId": "EU-AI-ACT-ART-12",
+              "title": "Record-Keeping & Tamper-Evident Logging",
+              "status": "evidenced",
+              "evidenceCount": 3,
+              "evidenceRefs": [
+                "822af9e6dfe4c5d745d9cc8ac9968a85843cce15835b94313f755c2fcc65b8c5",
+                "c530cb1bd8157abf2939fb45dbbfb2c403950a1edef32a27fd07b6d0242c74a5"
+              ],
+              "notes": "SHA-256 hash-chained Governance Audit Bundle verifiable offline."
+            },
+            {
+              "framework": "eu-ai-act",
+              "controlId": "EU-AI-ACT-ART-14",
+              "title": "Human Oversight & Cryptographic Approval Receipts",
+              "status": "evidenced",
+              "evidenceCount": 1,
+              "evidenceRefs": [
+                "ea634a686428d37069044e5417a6bba907a65e86863c21b1e3166b7b67f042fe"
+              ],
+              "notes": "Operator-signed DecisionReceipts and M-of-N quorums bound to canonical terms_digest."
+            }
+          ],
+          "eudiAttestations": [],
+          "consentReceipts": [],
+          "auditBundle": {
+            "schemaVersion": "1.0",
+            "exportedAt": "2026-12-09T12:00:00.000Z",
+            "workspaceName": "conformance-workspace",
+            "protocolVersion": "2.7.0",
+            "lobbyId": "lobby-conformance",
+            "chain": [
+              {
+                "index": 0,
+                "kind": "decision_receipt",
+                "timestamp": "2026-12-09T12:00:00.000Z",
+                "id": "req-conformance-01",
+                "summary": "approved (ed25519) by did:ccd:mainnet:cred:conformance-op-1",
+                "payload": {
+                  "request_id": "req-conformance-01",
+                  "decision": "approved",
+                  "agent_id": "release-agent",
+                  "terms_digest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e",
+                  "payload_digest": "ea634a686428d37069044e5417a6bba907a65e86863c21b1e3166b7b67f042fe",
+                  "signer_id": "did:ccd:mainnet:cred:conformance-op-1",
+                  "signer_scheme": "ed25519",
+                  "mandate_ref": "mandate-v3-prod-01"
+                },
+                "prevHash": "0000000000000000000000000000000000000000000000000000000000000000",
+                "entryHash": "4a963abf3720d859a05b547e6c063b0aff7d814599bcdeadf309da1a1aa07b58"
+              },
+              {
+                "index": 1,
+                "kind": "verification_verdict",
+                "timestamp": "2026-12-09T12:00:00.000Z",
+                "id": "verd-conf-1",
+                "summary": "verifier json-schema-check passed (task-conf-1)",
+                "payload": {
+                  "verdictId": "verd-conf-1",
+                  "taskId": "task-conf-1",
+                  "verifierId": "json-schema-check",
+                  "kind": "json-schema",
+                  "passed": true,
+                  "artifactSha256": "0b93c0ea21763d87876489aa7621219b942dce77a2f9d56c56792272b30330e0",
+                  "summary": "All required keys present",
+                  "executedAt": "2026-12-09T12:00:00.000Z",
+                  "durationMs": 12
+                },
+                "prevHash": "4a963abf3720d859a05b547e6c063b0aff7d814599bcdeadf309da1a1aa07b58",
+                "entryHash": "21d0af06ba0eded196e11f7295869c272173b78acd81e64960d338487aba3204"
+              },
+              {
+                "index": 2,
+                "kind": "capability_refused",
+                "timestamp": "2026-12-09T12:00:00.000Z",
+                "id": "ref-conf-1",
+                "summary": "refused shell.exec for worker-agent: SANDBOX_EGRESS_DENIED",
+                "payload": {
+                  "refusalId": "ref-conf-1",
+                  "agentId": "worker-agent",
+                  "action": "shell.exec",
+                  "resource": "https://blocked.example",
+                  "reasonCode": "SANDBOX_EGRESS_DENIED",
+                  "reason": "Domain not in egress allowlist",
+                  "recordedAt": "2026-12-09T12:00:00.000Z"
+                },
+                "prevHash": "21d0af06ba0eded196e11f7295869c272173b78acd81e64960d338487aba3204",
+                "entryHash": "822af9e6dfe4c5d745d9cc8ac9968a85843cce15835b94313f755c2fcc65b8c5"
+              }
+            ],
+            "decisionReceipts": [
+              {
+                "payload": {
+                  "version": 1,
+                  "request_id": "req-conformance-01",
+                  "lobby_id": "lobby-conformance",
+                  "decision": "approved",
+                  "agent_id": "release-agent",
+                  "mandate_ref": "mandate-v3-prod-01",
+                  "terms_digest": "f4b25282a35a442df7d982af39a5db39eac5e9a82f6c0ad4928878112bd2b73e",
+                  "decided_by": "did:ccd:mainnet:cred:conformance-op-1",
+                  "decided_at": "2026-12-09T12:00:00.000Z"
+                },
+                "payload_digest": "ea634a686428d37069044e5417a6bba907a65e86863c21b1e3166b7b67f042fe",
+                "signer": {
+                  "scheme": "ed25519",
+                  "id": "did:ccd:mainnet:cred:conformance-op-1",
+                  "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAFyEJ3yMnFdgfeC1Zz1LIvKcgBrFVbNdyaBOElo/TyWE=\n-----END PUBLIC KEY-----\n"
+                },
+                "signature": "hhCyw1QoLXNPeJV3QxUrgiVARXEJbV7KjA9pCGx8IwLBr_W-5EA9ivYHmXU-J52KlBffFzQamQnPYlAB1ufkBg"
+              }
+            ],
+            "mandateSummaries": [],
+            "paymentReceipts": [],
+            "verificationVerdicts": [
+              {
+                "verdictId": "verd-conf-1",
+                "taskId": "task-conf-1",
+                "verifierId": "json-schema-check",
+                "kind": "json-schema",
+                "passed": true,
+                "artifactSha256": "0b93c0ea21763d87876489aa7621219b942dce77a2f9d56c56792272b30330e0",
+                "summary": "All required keys present",
+                "executedAt": "2026-12-09T12:00:00.000Z",
+                "durationMs": 12
+              }
+            ],
+            "capabilityRefusals": [
+              {
+                "refusalId": "ref-conf-1",
+                "agentId": "worker-agent",
+                "action": "shell.exec",
+                "resource": "https://blocked.example",
+                "reasonCode": "SANDBOX_EGRESS_DENIED",
+                "reason": "Domain not in egress allowlist",
+                "recordedAt": "2026-12-09T12:00:00.000Z"
+              }
+            ],
+            "redactionStats": {
+              "strippedFields": 0,
+              "redactedStrings": 0
+            },
+            "chainHeadHash": "822af9e6dfe4c5d745d9cc8ac9968a85843cce15835b94313f755c2fcc65b8c5",
+            "bundleSha256": "c530cb1bd8157abf2939fb45dbbfb2c403950a1edef32a27fd07b6d0242c74a5"
+          },
+          "summary": {
+            "totalControls": 3,
+            "evidencedControls": 3,
+            "decisionReceipts": 1,
+            "verificationVerdicts": 1,
+            "capabilityRefusals": 1,
+            "chainLength": 3
+          },
+          "packSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      }
+    },
+    {
+      "id": "v1-task-verifier-contract-positive",
+      "kind": "task-verifier-contract",
+      "description": "Valid TaskVerifierContract conforms to Draft 2020-12 JSON Schema",
+      "expectValid": true,
+      "input": {
+        "contract": {
+          "id": "verifier-conf-json",
+          "kind": "json-schema",
+          "description": "Verify build report schema",
+          "targetPath": "reports/build.json",
+          "requiredKeys": [
+            "ok",
+            "version"
+          ],
+          "timeoutMs": 5000,
+          "required": true
+        }
+      }
+    },
+    {
+      "id": "v1-task-verifier-contract-negative-invalid-kind",
+      "kind": "task-verifier-contract",
+      "description": "Rejects TaskVerifierContract with unknown verifier kind",
+      "expectValid": false,
+      "input": {
+        "contract": {
+          "id": "verifier-conf-json",
+          "kind": "arbitrary-eval",
+          "description": "Verify build report schema",
+          "targetPath": "reports/build.json",
+          "requiredKeys": [
+            "ok",
+            "version"
+          ],
+          "timeoutMs": 5000,
+          "required": true
+        }
+      }
+    },
+    {
+      "id": "v1-marketplace-package-positive",
+      "kind": "marketplace-package",
+      "description": "Valid signed agent-os-package/v1 skill pack verifies offline",
+      "expectValid": true,
+      "input": {
+        "manifest": {
+          "schema": "agent-os-package/v1",
+          "packageId": "conformance-audit-skill",
+          "kind": "skill",
+          "title": "Conformance Audit Skill",
+          "description": "Deterministic skill fixture for Open Protocol v1.0 conformance testing.",
+          "version": "1.0.0",
+          "publisherDid": "did:ccd:mainnet:cred:conformance-pub",
+          "artifactSha256": "a819d02d7929b6b3f113aaf2742fbdcd8da03501a5f997cdfe147a6a66a014ae",
+          "safetyScore": 95,
+          "requestedPermissions": [],
+          "signature": {
+            "scheme": "ed25519",
+            "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAFyEJ3yMnFdgfeC1Zz1LIvKcgBrFVbNdyaBOElo/TyWE=\n-----END PUBLIC KEY-----\n",
+            "value": "XGnkM9WamgOx6rDJq-kOLUDOlrelXuNNQXpmQRLZYhwfoNMx78fVJbT4wtskWhkAvhDsjxA89D0FBusLiJk8BA",
+            "signedAt": "2026-12-09T09:41:38.015Z"
+          }
+        },
+        "artifactContent": "---\nschema_version: \"1.1.0\"\nname: \"conformance-audit-skill\"\ntitle: \"Conformance Audit Skill\"\ndescription: \"Deterministic skill fixture for Open Protocol v1.0 conformance testing.\"\ncategory: \"Governance\"\ntags: [\"conformance\", \"v1\"]\ntriggers: [\"audit\"]\n---\n\n# Conformance Audit Skill\n\n## Purpose\nValidates Open Protocol v1.0 wire artifacts offline.\n\n## Workflow\n1. Compute canonical JSON digests.\n2. Verify Ed25519 and ES256 receipts fail-closed.\n"
+      }
+    },
+    {
+      "id": "v1-marketplace-package-negative-tampered-artifact",
+      "kind": "marketplace-package",
+      "description": "Rejects agent-os-package/v1 when artifact content diverges from artifactSha256",
+      "expectValid": false,
+      "expectedErrorSubstring": "ARTIFACT_SHA256_MISMATCH",
+      "input": {
+        "manifest": {
+          "schema": "agent-os-package/v1",
+          "packageId": "conformance-audit-skill",
+          "kind": "skill",
+          "title": "Conformance Audit Skill",
+          "description": "Deterministic skill fixture for Open Protocol v1.0 conformance testing.",
+          "version": "1.0.0",
+          "publisherDid": "did:ccd:mainnet:cred:conformance-pub",
+          "artifactSha256": "a819d02d7929b6b3f113aaf2742fbdcd8da03501a5f997cdfe147a6a66a014ae",
+          "safetyScore": 95,
+          "requestedPermissions": [],
+          "signature": {
+            "scheme": "ed25519",
+            "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAFyEJ3yMnFdgfeC1Zz1LIvKcgBrFVbNdyaBOElo/TyWE=\n-----END PUBLIC KEY-----\n",
+            "value": "XGnkM9WamgOx6rDJq-kOLUDOlrelXuNNQXpmQRLZYhwfoNMx78fVJbT4wtskWhkAvhDsjxA89D0FBusLiJk8BA",
+            "signedAt": "2026-12-09T09:41:38.015Z"
+          }
+        },
+        "artifactContent": "---\nschema_version: \"1.1.0\"\nname: \"conformance-audit-skill\"\ntitle: \"Conformance Audit Skill\"\ndescription: \"Deterministic skill fixture for Open Protocol v1.0 conformance testing.\"\ncategory: \"Governance\"\ntags: [\"conformance\", \"v1\"]\ntriggers: [\"audit\"]\n---\n\n# Conformance Audit Skill\n\n## Purpose\nValidates Open Protocol v1.0 wire artifacts offline.\n\n## Workflow\n1. Compute canonical JSON digests.\n2. Verify Ed25519 and ES256 receipts fail-closed.\n\n# tampered"
+      }
+    },
+    {
+      "id": "v1-federated-agent-card-positive",
+      "kind": "federated-agent-card",
+      "description": "Valid signed FederatedAgentCard passes schema and Ed25519 signature check",
+      "expectValid": true,
+      "input": {
+        "card": {
+          "schema": "agent-os-federated-card/v1",
+          "orgId": "org-conformance-a",
+          "lobbyId": "lobby-alpha",
+          "agentDid": "did:ccd:mainnet:agent:conformance-specialist",
+          "displayName": "Conformance Specialist Agent",
+          "capabilities": [
+            "audit",
+            "verify"
+          ],
+          "protocols": [
+            "a2a",
+            "mcp"
+          ],
+          "x402Pricing": {
+            "asset": "EURR",
+            "amount": "100000",
+            "recipient": "3kBx2h5Y2veb4hZgAJWPrr8GvQjmryqxTaBpAiMrUDsHWixw2a",
+            "network": "ccd:mainnet"
+          },
+          "consentDisclosure": {
+            "regime": "epd-5-3",
+            "ieee7012Term": "SD-BY",
+            "disclosureHash": "efba53e107eb0ef232b5a91d1732fd11f0f2e57ebdf3de560caf2f67507d5b9c"
+          },
+          "handoffEndpoint": "https://lobby.agent-os-protocol.com/api/v1/federation/handoff",
+          "issuedAt": "2026-12-09T12:00:00.000Z",
+          "expiresAt": "2035-01-01T00:00:00.000Z",
+          "cardSha256": "61d86b24b4c3b22eae38f680b58594190f1cf7d45a07b780a50b79243279e501",
+          "alg": "ed25519",
+          "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAFyEJ3yMnFdgfeC1Zz1LIvKcgBrFVbNdyaBOElo/TyWE=\n-----END PUBLIC KEY-----\n",
+          "signature": "ipupbMMIR6dNa5nQsK7UM-PHvqfBMngu2kMDFQIsJDA2_nkimWfhlrzvnusssU0-6xHWDUDQuYT0M1wLGXR3Aw"
+        },
+        "nowMs": 1796817900000
+      }
+    },
+    {
+      "id": "v1-federated-agent-card-negative-http-endpoint",
+      "kind": "federated-agent-card",
+      "description": "Rejects FederatedAgentCard using insecure plain HTTP handoffEndpoint",
+      "expectValid": false,
+      "input": {
+        "card": {
+          "schema": "agent-os-federated-card/v1",
+          "orgId": "org-conformance-a",
+          "lobbyId": "lobby-alpha",
+          "agentDid": "did:ccd:mainnet:agent:conformance-specialist",
+          "displayName": "Conformance Specialist Agent",
+          "capabilities": [
+            "audit",
+            "verify"
+          ],
+          "protocols": [
+            "a2a",
+            "mcp"
+          ],
+          "x402Pricing": {
+            "asset": "EURR",
+            "amount": "100000",
+            "recipient": "3kBx2h5Y2veb4hZgAJWPrr8GvQjmryqxTaBpAiMrUDsHWixw2a",
+            "network": "ccd:mainnet"
+          },
+          "consentDisclosure": {
+            "regime": "epd-5-3",
+            "ieee7012Term": "SD-BY",
+            "disclosureHash": "efba53e107eb0ef232b5a91d1732fd11f0f2e57ebdf3de560caf2f67507d5b9c"
+          },
+          "handoffEndpoint": "http://insecure.example/handoff",
+          "issuedAt": "2026-12-09T12:00:00.000Z",
+          "expiresAt": "2035-01-01T00:00:00.000Z",
+          "cardSha256": "61d86b24b4c3b22eae38f680b58594190f1cf7d45a07b780a50b79243279e501",
+          "alg": "ed25519",
+          "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAFyEJ3yMnFdgfeC1Zz1LIvKcgBrFVbNdyaBOElo/TyWE=\n-----END PUBLIC KEY-----\n",
+          "signature": "ipupbMMIR6dNa5nQsK7UM-PHvqfBMngu2kMDFQIsJDA2_nkimWfhlrzvnusssU0-6xHWDUDQuYT0M1wLGXR3Aw"
+        },
+        "nowMs": 1796817900000
+      }
+    }
+  ]
+}

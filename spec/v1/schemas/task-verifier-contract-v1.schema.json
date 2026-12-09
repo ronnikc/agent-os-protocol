@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-os-protocol.com/spec/v1/schemas/task-verifier-contract-v1.schema.json",
+  "title": "Agent OS TaskVerifierContract v1",
+  "type": "object",
+  "required": ["id", "kind", "description", "required"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "kind": { "enum": ["command", "file-exists", "json-schema", "skill-verifier", "browser-assert"] },
+    "description": { "type": "string", "minLength": 1 },
+    "command": { "type": "string", "minLength": 1 },
+    "args": { "type": "array", "items": { "type": "string" } },
+    "targetPath": { "type": "string", "minLength": 1 },
+    "requiredKeys": { "type": "array", "items": { "type": "string" } },
+    "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 60000 },
+    "required": { "type": "boolean" },
+    "approved": { "type": "boolean" }
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-os-protocol.com/spec/v1/schemas/governance-audit-bundle-v1.schema.json",
+  "title": "Agent OS GovernanceAuditBundle v1",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "exportedAt",
+    "workspaceName",
+    "protocolVersion",
+    "lobbyId",
+    "chain",
+    "decisionReceipts",
+    "mandateSummaries",
+    "paymentReceipts",
+    "redactionStats",
+    "chainHeadHash",
+    "bundleSha256"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "1.0" },
+    "exportedAt": { "type": "string", "minLength": 10 },
+    "workspaceName": { "type": "string", "minLength": 1 },
+    "protocolVersion": { "type": "string", "minLength": 1 },
+    "lobbyId": { "type": "string", "minLength": 1 },
+    "chain": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["index", "kind", "timestamp", "id", "summary", "payload", "prevHash", "entryHash"],
+        "properties": {
+          "index": { "type": "integer", "minimum": 0 },
+          "kind": {
+            "enum": [
+              "lobby_event",
+              "decision_receipt",
+              "mandate_summary",
+              "payment_receipt",
+              "verification_verdict",
+              "capability_refused",
+              "bridge_handoff"
+            ]
+          },
+          "timestamp": { "type": "string", "minLength": 10 },
+          "id": { "type": "string", "minLength": 1 },
+          "summary": { "type": "string" },
+          "payload": { "type": "object" },
+          "prevHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "entryHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+        }
+      }
+    },
+    "decisionReceipts": { "type": "array" },
+    "mandateSummaries": { "type": "array" },
+    "paymentReceipts": { "type": "array" },
+    "redactionStats": {
+      "type": "object",
+      "required": ["strippedFields", "redactedStrings"],
+      "properties": {
+        "strippedFields": { "type": "integer", "minimum": 0 },
+        "redactedStrings": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "chainHeadHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "bundleSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+  }
+}
