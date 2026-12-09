@@ -42,3 +42,4 @@ export * from './e2ee-sync.js';
 export * from './delegation-chains.js';
 export * from './reactive-engine.js';
 export * from './skill-compiler.js';
+export * from './task-steering-yield.js';
