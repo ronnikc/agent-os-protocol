@@ -160,7 +160,7 @@ export async function handleOpsRoutes(
       .filter((r): r is DecisionReceipt => Boolean(r));
     const payload = exportOpenTelemetryTraces({
       serviceName: 'agent-os-protocol',
-      serviceVersion: '3.2.0',
+      serviceVersion: '3.3.0',
       workspaceName,
       outcomes,
       automations: automationEngine.listHistory(100),
@@ -188,7 +188,7 @@ export async function handleOpsRoutes(
     }
     const bundle = exportGovernanceAuditBundle({
       workspaceName,
-      protocolVersion: '3.2.0',
+      protocolVersion: '3.3.0',
       lobbyId: localLobbyId,
       events,
       decisionReceipts: [...receiptsByDigest.values()],
@@ -231,7 +231,7 @@ export async function handleOpsRoutes(
     const finopsSummary = workspaceFinOpsGuard.getSummary();
     const exported = exportWorkspaceBundle({
       workspaceName,
-      protocolVersion: '3.2.0',
+      protocolVersion: '3.3.0',
       pinnedMemories,
       blackboards,
       automationRules,

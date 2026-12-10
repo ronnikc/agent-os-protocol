@@ -9,6 +9,47 @@
 
 export const NEWS_POSTS = [
   {
+    version: '3.3.0',
+    slug: 'v3.3.0',
+    date: '2026-12-10',
+    phase: 'Phase 23',
+    category: 'milestones',
+    badge: 'Phase 23',
+    headline: 'Agent OS Protocol v3.3.0: IETF/MCP Workload Authorization Grants (WAG), Multi-Pass Security Code Audit Harness, Empirical Recall Benchmark, Open Protocol v1.1 & Fizzl fizzl-fzdl-v1 Delivery Proofs',
+    summary:
+      'v3.3.0 brings keyless workload identity via IETF/MCP Workload Authorization Grants (oauth-wag+jwt) while preserving human-signed DecisionReceipts as non-replaceable (WAG_CANNOT_REPLACE_HUMAN_RECEIPT), ships a deterministic 6-stage multi-pass security code audit harness (agent-os audit code) backed by a 9-fixture empirical recall benchmark (100% recall, 0 false positives) and invariant-preserving patch verifier, publishes additive Open Protocol v1.1 conformance vectors, and adds Fizzl fizzl-fzdl-v1 binary Merkle + TypeSafe Jev delivery-proof escrow verification.',
+    whyItMatters:
+      'Autonomous agents increasingly connect to remote MCP servers and modify security-sensitive codebases. Static long-lived API tokens create lateral-movement risk, while single-pass LLM security reviews hallucinate citations and miss cross-file invariants. v3.3.0 replaces static MCP secrets with short-lived ES256/EdDSA Workload Authorization Grants that strictly cannot substitute for human approvals, grounds automated security reviews in disk-backed citation falsification and a locked recall benchmark, extends Open Protocol with additive v1.1 schemas (100% v1.0 compatible), and aligns zero-contract PLL-ready escrow verification with Fizzl fizzl-fzdl-v1 Merkle proofs and TypeSafe Jev verdicts.',
+    highlights: [
+      {
+        title: 'IETF/MCP Workload Authorization Grants (oauth-wag+jwt) & Keyless MCP Client',
+        body: 'Added zero-dependency node:crypto ES256/EdDSA WAG verifier, issuer (AgentOsWagIssuerService with public-only /.well-known/jwks.json and online key rotation), RFC 8414 + POST /oauth/token endpoint, WagKeylessMcpClient, ExecutionGovernancePipeline workload attribution, and agent-os doctor --wag — strictly enforcing WAG_CANNOT_REPLACE_HUMAN_RECEIPT so workload tokens never substitute for human-signed DecisionReceipts.',
+      },
+      {
+        title: 'Deterministic 6-Stage Multi-Pass Security Code Audit Harness (agent-os audit code)',
+        body: 'Ships a budget-capped (--max-budget-usd) 6-stage code audit pipeline: Planner, 8-bug-class router, 2-pass present-pattern + missing-invariants review, cross-unit stitcher, disk-backed citation falsifier rejecting hallucinations (UNVERIFIED_EVIDENCE_REJECTED) while preserving honest unclear verdicts, and SHA-256 report verified offline in apps/auditor-portal/ (CODE_AUDIT_SHA256_MISMATCH) alongside root THREAT_MODEL.md.',
+      },
+      {
+        title: 'Empirical Security Recall Benchmark & Invariant-Preserving Patch Verifier',
+        body: 'agent-os eval security-recall runs a locked 9-fixture planted-vulnerability + clean-control corpus (100% recall, 0 false positives, fail-closed SECURITY_RECALL_REGRESSION_BLOCKED). verifyInvariantPreservingPatch() enforces red-to-green sandbox verification, blocks gate-weakening diffs (PATCH_WEAKENS_SECURITY_GATE), and requires an explicit human DecisionReceipt before promotion.',
+      },
+      {
+        title: 'Additive Open Protocol v1.1 Schemas & Live Panel Control Plane Cards',
+        body: 'Published 3 additive Draft 2020-12 JSON schemas and 6 golden vectors under spec/v1.1/ (workload-identity-v1.1, pq-cosignature-v1.1, vop-close-match-v1.1) verified byte-for-byte across TypeScript and Python while remaining 100% backward compatible with v1.0, plus live Panel /api/ops/{wag-identities,code-audit/latest,payonce/vop,payonce/prepare-update} cards.',
+      },
+      {
+        title: 'Fizzl fizzl-fzdl-v1 Binary Merkle Profile & TypeSafe Jev Escrow Gate',
+        body: 'Added FIZZL_DELIVERY_PROFILE (fizzl-fzdl-v1) matching Fizzl Trust Index binary Merkle rules (0x00 leaf prefix, 0x01 raw 32-byte node prefix, odd node promotion unchanged, Concordium mainnet FZDL daily anchor memo parsing), /transactions.json delivery field + GET /delivery/:tx decoding, and fail-closed TypeSafe Jev verdict escrow gating (DELIVERY_JEV_NOT_DELIVERED / DELIVERY_JEV_UNCLEAR) — verified byte-for-byte against Fizzl test vectors ahead of Fizzl live rollout.',
+      },
+      {
+        title: 'Phase 23 E2E Gate, 97th Bundled Skill & 6 Upgraded Specialist Agents',
+        body: 'Wired all 5 Phase 23 verification gates + verify-phase23-e2e (5/5) into npm run verify-all, shipped the 97th bundled v1.1.0 skill (workload-authz-grant-and-deterministic-security-audit), upgraded 6 specialist agents (security, code-review, backend, infrastructure, commerce-payments, test), and published docs/workload-identity-and-security-audit.md.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase23-e2e && npm run verify-payee-vop-and-delivery && npm run verify-polyglot-conformance',
+    tags: ['v3.3.0', 'WAG oauth-wag+jwt', 'Security Audit Harness', 'Security Recall Eval', 'Open Protocol v1.1', 'fizzl-fzdl-v1'],
+  },
+  {
     version: '3.2.0',
     slug: 'v3.2.0',
     date: '2026-12-10',
