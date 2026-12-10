@@ -92,6 +92,7 @@
     "agent-os/scripts/verify-payee-vop-and-delivery.ts",
     "agent-os/scripts/attack-catalogue.ts",
     "agent-os/scripts/verify-attack-catalogue.ts",
+    "agent-os/scripts/verify-pq-receipts.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",

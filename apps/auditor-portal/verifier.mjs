@@ -163,6 +163,28 @@ export async function verifyDecisionReceiptWebCrypto(receipt) {
     }
   }
 
+  let pqStatus = 'classical-only';
+  if (receipt.pq_cosignature) {
+    const pq = receipt.pq_cosignature;
+    const validPairs = { 'ML-DSA-65': 'FIPS-204', 'SLH-DSA-SHA2-128s': 'FIPS-205' };
+    if (pq.domainPrefix !== 'agent-os-pq-cosig-v1:') {
+      errors.push('PQ_COSIGNATURE_INVALID');
+    } else if (pq.classicalPayloadDigest !== receipt.payload_digest) {
+      errors.push('PQ_DIGEST_BINDING_MISMATCH');
+    } else if (
+      !validPairs[pq.algorithm] ||
+      pq.nistFips !== validPairs[pq.algorithm] ||
+      typeof pq.publicKeyBase64Url !== 'string' ||
+      pq.publicKeyBase64Url.length === 0 ||
+      typeof pq.signatureBase64Url !== 'string' ||
+      pq.signatureBase64Url.length === 0
+    ) {
+      errors.push('PQ_COSIGNATURE_INVALID');
+    } else {
+      pqStatus = `hybrid-bound:${pq.algorithm}(${pq.nistFips})`;
+    }
+  }
+
   return {
     valid: errors.length === 0,
     artifactKind: 'decision-receipt',
@@ -174,6 +196,7 @@ export async function verifyDecisionReceiptWebCrypto(receipt) {
       scheme,
       payloadDigest: receipt.payload_digest,
       termsDigest: p.terms_digest,
+      pqCosignature: pqStatus,
     },
   };
 }
