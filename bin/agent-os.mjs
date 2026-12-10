@@ -139,6 +139,8 @@ switch (cmd) {
   case 'doctor':
     if (rest.includes('--x402')) {
       delegateTsx('agent-os/scripts/x402-doctor-cli.ts', rest);
+    } else if (rest.includes('--wag')) {
+      delegateTsx('agent-os/scripts/wag-doctor-cli.ts', rest);
     } else {
       delegateTsx('agent-os/scripts/setup-cli.ts', ['doctor', ...rest]);
     }

@@ -391,3 +391,4 @@ export function wrapGovernedTool<TArgs extends Record<string, unknown>, TResult>
 
 export * from './mcp-proxy.js';
 export * from './wag-token-endpoint.js';
+export * from './wag-mcp-client.js';
