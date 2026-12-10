@@ -20,6 +20,7 @@ import {
   type LobbyEvent,
 } from '@agent-os-protocol/protocol-core';
 import { createLobbyStore, SqliteLobbyStore } from '@agent-os/lobby-server';
+import { runAdversarialAttackCatalogue } from './attack-catalogue.js';
 
 function argValue(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -181,7 +182,23 @@ async function main(): Promise<void> {
     runVerify(rest);
     return;
   }
-  console.log('Usage: agent-os audit <export|verify> [options]');
+  if (subcmd === 'attacks') {
+    const asJson = rest.includes('--json');
+    const outPath = argValue(rest, '--out');
+    const report = await runAdversarialAttackCatalogue();
+    if (outPath) {
+      writeFileSync(resolve(outPath), JSON.stringify(report, null, 2), 'utf8');
+    }
+    if (asJson) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(
+        `Agent OS Adversarial Attack Scoreboard: ${report.summary.attacksRefused}/${report.summary.totalAttacks} attacks refused (${report.summary.refusalRatePct}%), ${report.summary.falseGreenCount}/${report.summary.impostorFuzzTrials} false greens — sha256=${report.scoreboardSha256.slice(0, 16)}…`,
+      );
+    }
+    process.exit(report.summary.allDefended ? 0 : 1);
+  }
+  console.log('Usage: agent-os audit <export|verify|attacks> [options]');
   process.exit(subcmd === '--help' || subcmd === '-h' || !subcmd ? 0 : 1);
 }
 

@@ -13,7 +13,7 @@
 
 import { generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   signMarketplaceManifest,
@@ -395,7 +395,11 @@ async function runCli(): Promise<void> {
   process.exit(1);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+if (
+  process.argv[1] &&
+  basename(process.argv[1]).startsWith('capability-packs-cli') &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))
+) {
   runCli().catch((err) => {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);

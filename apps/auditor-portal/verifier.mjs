@@ -304,9 +304,41 @@ export async function verifyCycloneDxSbomWebCrypto(sbom) {
   };
 }
 
+export async function verifyAttackScoreboardWebCrypto(scoreboard) {
+  const errors = [];
+  if (!scoreboard || scoreboard.schema !== 'agent-os-attack-scoreboard/v1') {
+    return { valid: false, artifactKind: 'attack-scoreboard', errors: ['INVALID_ATTACK_SCOREBOARD_SCHEMA'] };
+  }
+  scanSecrets(scoreboard, 'attackScoreboard', errors);
+  const { scoreboardSha256, ...rest } = scoreboard;
+  const expectedSha = await sha256Hex(`agent-os-attack-scoreboard-v1:${canonicalJson(rest)}`);
+  if (scoreboardSha256 !== expectedSha) {
+    errors.push('ATTACK_SCOREBOARD_SHA256_MISMATCH');
+  }
+  if (!scoreboard.summary?.allDefended || Number(scoreboard.summary?.falseGreenCount ?? 1) !== 0) {
+    errors.push('ATTACK_SCOREBOARD_NOT_ALL_DEFENDED');
+  }
+  return {
+    valid: errors.length === 0,
+    artifactKind: 'attack-scoreboard',
+    errors,
+    summary: {
+      attacksRefused: `${scoreboard.summary?.attacksRefused ?? 0}/${scoreboard.summary?.totalAttacks ?? 0}`,
+      refusalRatePct: `${scoreboard.summary?.refusalRatePct ?? 0}%`,
+      distinctRefusalCodes: scoreboard.summary?.distinctRefusalCodes ?? 0,
+      impostorFuzzTrials: scoreboard.summary?.impostorFuzzTrials ?? 0,
+      falseGreenCount: scoreboard.summary?.falseGreenCount ?? 0,
+      scoreboardSha256,
+    },
+  };
+}
+
 export async function verifyAnyAuditArtifactWebCrypto(artifact) {
   if (!artifact || typeof artifact !== 'object') {
     return { valid: false, artifactKind: 'unknown', errors: ['INVALID_JSON_OBJECT'] };
+  }
+  if (artifact.schema === 'agent-os-attack-scoreboard/v1') {
+    return verifyAttackScoreboardWebCrypto(artifact);
   }
   if (artifact.schema === 'agent-os-compliance-pack/v1') {
     return verifyCompliancePackWebCrypto(artifact);
