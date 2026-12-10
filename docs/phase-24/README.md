@@ -3,7 +3,7 @@
 
 # Phase 24 — The 100×100 Century Roster, Concordium Smart Contract Toolkit & SmartDispatch Intelligence (`v3.4.0`)
 
-**Status** — **Planned (Spec Suite Ready for Review — Execution Held Pending Go)** · Targets **`v3.4.0`** across 6 deterministic sprints (`24.0.0`–`24.5.0`).
+**Status** — **Implemented on `main` (Ready for `v3.4.0` Release)** · Sprints `24.0.0`–`24.5.0` implemented and verified end-to-end across dual-OS CI. See [Release Evidence](release-evidence.md) and [Concordium Smart Contracts & Century Roster Guide](../concordium-smart-contracts-and-century-roster.md).
 
 [Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 23 plan](../phase-23/README.md) · [Phase 22 plan](../phase-22/README.md)
 

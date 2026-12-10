@@ -89,7 +89,7 @@ function readAllAgents() {
       runtime: 'api',
       model: '',
       identity: '',
-      system_prompt: raw,
+      system_prompt: raw.replace(/\r\n/g, '\n'),
     };
   });
 }
