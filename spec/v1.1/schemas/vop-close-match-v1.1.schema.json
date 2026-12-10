@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-os-protocol.com/spec/v1.1/schemas/vop-close-match-v1.1.schema.json",
+  "title": "Agent OS Open Protocol v1.1 — EU VoP CLOSE_MATCH Terms Envelope",
+  "type": "object",
+  "required": ["title", "category", "terms"],
+  "properties": {
+    "title": { "type": "string", "const": "Verification of Payee close-match approval" },
+    "category": { "type": "string", "const": "payment" },
+    "terms": {
+      "type": "object",
+      "required": ["network", "payTo", "expectedLegalName", "matchedLegalName", "verdict"],
+      "properties": {
+        "network": { "type": "string", "enum": ["ccd:mainnet", "ccd:testnet"] },
+        "payTo": { "type": "string", "minLength": 10 },
+        "expectedLegalName": { "type": "string", "minLength": 1 },
+        "matchedLegalName": { "type": "string" },
+        "verdict": { "type": "string", "const": "CLOSE_MATCH" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

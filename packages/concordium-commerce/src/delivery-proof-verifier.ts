@@ -12,6 +12,7 @@
 
 import { createHash } from 'node:crypto';
 import { canonicalDecisionJson, type VerificationVerdict } from '@agent-os-protocol/protocol-core';
+import { validateFacilitatorUrl } from './facilitator-registry.js';
 
 export const DELIVERY_HASH_MISMATCH_CODE = 'DELIVERY_HASH_MISMATCH' as const;
 export const DELIVERY_PROOF_INVALID_CODE = 'DELIVERY_PROOF_INVALID' as const;
@@ -217,4 +218,97 @@ export function verifyDeliveryProofForEscrow(
     merkleVerified,
     verdict: makeVerdict(true, summary),
   };
+}
+
+export interface DeliveryProofFeedResponse {
+  ok: boolean;
+  schemaReady: true;
+  txHash: string;
+  deliverySha256?: string;
+  dailyRoot?: string;
+  merkleProof?: DeliveryMerkleStep[];
+  endpointUrl: string;
+  error?: string;
+}
+
+/**
+ * SSRF-guarded pluggable HTTP hook for facilitator `GET /delivery/:tx` Merkle proof endpoints.
+ * Kept generic & un-hardcoded until upstream facilitators publish their live production schema.
+ */
+export async function fetchDeliveryProofFromFeed(input: {
+  baseUrl: string;
+  txHash: string;
+  pathTemplate?: string;
+  allowLoopback?: boolean;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<DeliveryProofFeedResponse> {
+  const checked = validateFacilitatorUrl(input.baseUrl, { allowLoopback: input.allowLoopback });
+  if (!checked.ok) {
+    return {
+      ok: false,
+      schemaReady: true,
+      txHash: input.txHash,
+      endpointUrl: input.baseUrl,
+      error: `Blocked delivery proof feed URL: ${checked.error}`,
+    };
+  }
+  const tpl = input.pathTemplate ?? '/delivery/:tx';
+  const path = tpl.replace(':tx', encodeURIComponent(input.txHash));
+  const endpointUrl = `${checked.normalizedUrl}${path.startsWith('/') ? path : `/${path}`}`;
+  const fetchFn = input.fetchImpl ?? fetch;
+
+  try {
+    const res = await fetchFn(endpointUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(input.timeoutMs ?? 10_000),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        schemaReady: true,
+        txHash: input.txHash,
+        endpointUrl,
+        error: `Delivery proof feed returned HTTP ${res.status}`,
+      };
+    }
+    const body = (await res.json()) as Record<string, unknown>;
+    const deliverySha256 =
+      typeof body.delivery_sha256 === 'string'
+        ? body.delivery_sha256
+        : typeof body.deliverySha256 === 'string'
+          ? body.deliverySha256
+          : typeof body.hash === 'string'
+            ? body.hash
+            : undefined;
+    const dailyRoot =
+      typeof body.daily_root === 'string'
+        ? body.daily_root
+        : typeof body.dailyRoot === 'string'
+          ? body.dailyRoot
+          : typeof body.root === 'string'
+            ? body.root
+            : undefined;
+    const rawProof = body.merkle_proof ?? body.merkleProof ?? body.proof;
+    const merkleProof = Array.isArray(rawProof) ? (rawProof as DeliveryMerkleStep[]) : undefined;
+    return {
+      ok: Boolean(deliverySha256),
+      schemaReady: true,
+      txHash: input.txHash,
+      ...(deliverySha256 ? { deliverySha256 } : {}),
+      ...(dailyRoot ? { dailyRoot } : {}),
+      ...(merkleProof ? { merkleProof } : {}),
+      endpointUrl,
+      ...(!deliverySha256 ? { error: 'Delivery proof feed response missing delivery_sha256/hash field.' } : {}),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      schemaReady: true,
+      txHash: input.txHash,
+      endpointUrl,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }

@@ -209,7 +209,7 @@ export async function openPairPhoneModal() {
 export async function mountPhase18ControlPlaneSections(container) {
   if (!container) return;
 
-  const [facRes, escrowRes, refusalsRes, evalRes, recentRes, tracesRes, costRes, reactiveRes, compiledRes, localModelsRes] = await Promise.all([
+  const [facRes, escrowRes, refusalsRes, evalRes, recentRes, tracesRes, costRes, reactiveRes, compiledRes, localModelsRes, wagRes, codeAuditRes] = await Promise.all([
     fetchJson('/api/escrow/facilitators').catch(() => null),
     fetchJson('/api/escrow/list').catch(() => null),
     fetchJson('/api/sandbox/refusals').catch(() => null),
@@ -220,6 +220,8 @@ export async function mountPhase18ControlPlaneSections(container) {
     fetchJson('/api/ops/reactive-rules').catch(() => null),
     fetchJson('/api/ops/compiled-skills').catch(() => null),
     fetchJson('/api/ops/local-models').catch(() => null),
+    fetchJson('/api/ops/wag-identities').catch(() => null),
+    fetchJson('/api/ops/code-audit/latest').catch(() => null),
   ]);
 
   const presets = facRes?.presets || {};
@@ -235,6 +237,8 @@ export async function mountPhase18ControlPlaneSections(container) {
   const reactiveSavings = reactiveRes?.finOpsSavings || { savedLlmCalls: 0, estimatedReactiveSavingsUsd: 0 };
   const compiledSkills = compiledRes?.candidates || [];
   const localModels = localModelsRes?.manager || null;
+  const wagState = wagRes?.wag || null;
+  const codeAuditState = codeAuditRes?.audit || null;
 
   const presetList = Array.isArray(presets) ? presets : Object.values(presets);
 
@@ -436,6 +440,33 @@ export async function mountPhase18ControlPlaneSections(container) {
                   )
                   .join('')
           }
+        </div>
+      </div>
+
+      <!-- 6. WAG Workload Identities & Deterministic Multi-Pass Code Audit (Phase 23) -->
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;" data-panel-section="wag-and-code-audit">
+        <div style="padding:10px;border:1px solid var(--color-border);border-radius:8px;">
+          <strong style="display:block;margin-bottom:4px;">WAG Workload Identity Federation (IETF / MCP)</strong>
+          <div style="font-size:11px;color:var(--color-text-soft);margin-bottom:6px;">
+            Profile: <code>${escapeHtml(wagState?.profile || 'urn:ietf:params:oauth:grant-profile:wag')}</code> ·
+            Trusted Issuers: <strong>${escapeHtml(String((wagState?.trustedIssuers || []).length))}</strong> ·
+            Replay Blocks: <strong>${escapeHtml(String(wagState?.replayBlocks ?? 0))}</strong>
+          </div>
+          <div style="font-size:11px;color:var(--color-text-soft);">
+            Non-custodial guard: <code>${escapeHtml(wagState?.nonCustodialGuard || 'WAG_CANNOT_REPLACE_HUMAN_RECEIPT')}</code> ·
+            Verify remote servers with <code>agent-os doctor --wag &lt;url&gt;</code>.
+          </div>
+        </div>
+        <div style="padding:10px;border:1px solid var(--color-border);border-radius:8px;">
+          <strong style="display:block;margin-bottom:4px;">Multi-Pass Security Code Audit &amp; PayOnce VoP</strong>
+          <div style="font-size:11px;color:var(--color-text-soft);margin-bottom:6px;">
+            Units Planned: <strong>${escapeHtml(String(codeAuditState?.unitCount ?? 0))}</strong> ·
+            Threat Model: <strong>${codeAuditState?.threatModelPresent ? 'THREAT_MODEL.md loaded' : 'missing'}</strong> ·
+            Sandbox: <code>${escapeHtml(codeAuditState?.sandboxMode || 'read-only-no-egress')}</code>
+          </div>
+          <div style="font-size:11px;color:var(--color-text-soft);">
+            Run <code>agent-os audit code --diff main</code> · Non-custodial PayOnce VoP &amp; <code>payable_registry_v3</code> (&lt;10115,0&gt; / &lt;13172,0&gt;) routes active at <code>/api/ops/payonce/*</code>.
+          </div>
         </div>
       </div>
     </div>
