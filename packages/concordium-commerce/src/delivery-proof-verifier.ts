@@ -17,6 +17,8 @@ import { validateFacilitatorUrl } from './facilitator-registry.js';
 export const DELIVERY_HASH_MISMATCH_CODE = 'DELIVERY_HASH_MISMATCH' as const;
 export const DELIVERY_PROOF_INVALID_CODE = 'DELIVERY_PROOF_INVALID' as const;
 export const DELIVERY_LEAF_MISMATCH_CODE = 'DELIVERY_LEAF_MISMATCH' as const;
+export const DELIVERY_TX_MISMATCH_CODE = 'DELIVERY_TX_MISMATCH' as const;
+export const DELIVERY_RESOURCE_MISMATCH_CODE = 'DELIVERY_RESOURCE_MISMATCH' as const;
 export const DELIVERY_JEV_NOT_DELIVERED_CODE = 'DELIVERY_JEV_NOT_DELIVERED' as const;
 export const DELIVERY_JEV_UNCLEAR_CODE = 'DELIVERY_JEV_UNCLEAR' as const;
 
@@ -38,9 +40,14 @@ export interface FizzlDeliveryRecord {
   day: string;
   at: string;
   network: string;
+  /** Concordium payment transaction hash (64-char hex in production). */
   tx: string;
+  /** Payment fingerprint (e.g. `x402r:...`), also used as the tree `key`. */
   fingerprint: string;
-  resource: string;
+  /** `sha256(salt + ":" + url)` live (or `sha256(url)` in unsalted vectors). */
+  resource_sha256: string;
+  /** Legacy/optional raw resource URL if present on older fixtures. */
+  resource?: string;
   status: number;
   body_sha256: string;
   jev: FizzlJevJudgment | null;
@@ -294,6 +301,15 @@ export interface DeliveryProofFeedResponse {
 // ============================================================================
 
 /**
+ * Computes the `fizzl-fzdl-v1` `resource_sha256` commitment:
+ *   - Live (salted, buyer holds salt from seller reply): `sha256(salt + ":" + url)`
+ *   - Unsalted test vectors: `sha256(url)`
+ */
+export function computeFizzlResourceSha256(url: string, salt?: string): string {
+  return sha256Hex(salt !== undefined ? `${salt}:${url}` : url);
+}
+
+/**
  * Computes the `fizzl-fzdl-v1` leaf hash:
  *   `sha256(0x00 || utf8(JSON.stringify([key, record])))`
  * Preserves exact JS property insertion order of `record` (do NOT re-sort keys).
@@ -477,6 +493,14 @@ export interface VerifyFizzlDeliveryEscrowInput {
     anchor?: { tx: string } | null;
     jev?: FizzlJevJudgment | null;
   };
+  /** Optional expected Concordium payment tx hash (`record.tx` must match when supplied; `key` is the payment fingerprint `x402r:…`). */
+  expectedTxHash?: string;
+  /** Optional resource URL to verify against `record.resource_sha256` when `resourceSalt` (or `verifyUnsaltedResourceUrl`) is provided. */
+  expectedResourceUrl?: string;
+  /** Buyer-held resource salt from the seller reply (`sha256(salt + ":" + url)`). Omit if unknown to skip the `resource_sha256` check. */
+  resourceSalt?: string;
+  /** When true (e.g. unsalted test vectors), verifies `record.resource_sha256 === sha256(expectedResourceUrl)` without a salt. */
+  verifyUnsaltedResourceUrl?: boolean;
   /** Optional anchored daily root read from Concordium mainnet FZDL memo (defaults to `envelope.root`). */
   expectedAnchoredRoot?: string;
   /** When true, requires `jev.verdict === "delivered"` in addition to hash + Merkle proof. */
@@ -492,6 +516,8 @@ export interface VerifyFizzlDeliveryEscrowResult {
   code?:
     | typeof DELIVERY_HASH_MISMATCH_CODE
     | typeof DELIVERY_LEAF_MISMATCH_CODE
+    | typeof DELIVERY_TX_MISMATCH_CODE
+    | typeof DELIVERY_RESOURCE_MISMATCH_CODE
     | typeof DELIVERY_PROOF_INVALID_CODE
     | typeof DELIVERY_JEV_NOT_DELIVERED_CODE
     | typeof DELIVERY_JEV_UNCLEAR_CODE;
@@ -532,7 +558,50 @@ export function verifyFizzlDeliveryProofForEscrow(
     durationMs: 1,
   });
 
-  // 1. Body SHA-256 check
+  // 1a. Verify record.tx matches the looked-up Concordium payment tx hash when expectedTxHash is supplied
+  if (input.expectedTxHash !== undefined) {
+    const expectedTx = input.expectedTxHash.trim().toLowerCase();
+    const recordTx = (input.envelope.record?.tx ?? '').trim().toLowerCase();
+    if (!recordTx || recordTx !== expectedTx) {
+      const error = `fizzl-fzdl-v1 record.tx mismatch: expected ${expectedTx}, got ${recordTx || 'missing'}.`;
+      return {
+        ok: false,
+        profile: FIZZL_DELIVERY_PROFILE,
+        code: DELIVERY_TX_MISMATCH_CODE,
+        computedBodySha256,
+        leafHash,
+        merkleVerified: false,
+        jevVerdict,
+        verdict: makeVerdict(false, error),
+        error,
+      };
+    }
+  }
+
+  // 1b. Optional resource_sha256 check (only when buyer provides salt or explicit unsalted check; skipped otherwise)
+  if (
+    input.expectedResourceUrl !== undefined &&
+    (input.resourceSalt !== undefined || input.verifyUnsaltedResourceUrl === true)
+  ) {
+    const expectedResourceSha = computeFizzlResourceSha256(input.expectedResourceUrl, input.resourceSalt);
+    const actualResourceSha = (input.envelope.record?.resource_sha256 ?? '').trim().toLowerCase();
+    if (!actualResourceSha || actualResourceSha !== expectedResourceSha) {
+      const error = `fizzl-fzdl-v1 resource_sha256 mismatch: expected ${expectedResourceSha}, got ${actualResourceSha || 'missing'}.`;
+      return {
+        ok: false,
+        profile: FIZZL_DELIVERY_PROFILE,
+        code: DELIVERY_RESOURCE_MISMATCH_CODE,
+        computedBodySha256,
+        leafHash,
+        merkleVerified: false,
+        jevVerdict,
+        verdict: makeVerdict(false, error),
+        error,
+      };
+    }
+  }
+
+  // 1c. Body SHA-256 check
   if (!expectedBodySha || computedBodySha256 !== expectedBodySha) {
     const error = `fizzl-fzdl-v1 body_sha256 mismatch: expected ${expectedBodySha || 'missing'}, computed ${computedBodySha256}.`;
     return {
@@ -686,6 +755,18 @@ export async function fetchDeliveryProofFromFeed(input: {
       typeof body.root === 'string'
     ) {
       const rec = body.record as FizzlDeliveryRecord;
+      const expectedTx = input.txHash.trim().toLowerCase();
+      const recordTx = typeof rec.tx === 'string' ? rec.tx.trim().toLowerCase() : '';
+      if (!recordTx || recordTx !== expectedTx) {
+        return {
+          ok: false,
+          schemaReady: true,
+          profile: FIZZL_DELIVERY_PROFILE,
+          txHash: input.txHash,
+          endpointUrl,
+          error: `${DELIVERY_TX_MISMATCH_CODE}: GET /delivery/:tx returned record.tx '${recordTx || 'missing'}' != requested tx '${expectedTx}'.`,
+        };
+      }
       const fizzlEnvelope: FizzlDeliveryProofEnvelope = {
         key: body.key,
         record: rec,

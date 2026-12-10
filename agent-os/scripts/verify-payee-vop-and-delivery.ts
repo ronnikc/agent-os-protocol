@@ -36,6 +36,7 @@ import {
   computeDeliveryLeafHash,
   computeDeliveryResponseSha256,
   computeFizzlDeliveryLeafHash,
+  computeFizzlResourceSha256,
   createHttpPayeeVerificationProvider,
   createPayOnceVopProvider,
   createX402DoctorPayeeVerificationProvider,
@@ -44,6 +45,8 @@ import {
   DELIVERY_JEV_UNCLEAR_CODE,
   DELIVERY_LEAF_MISMATCH_CODE,
   DELIVERY_PROOF_INVALID_CODE,
+  DELIVERY_RESOURCE_MISMATCH_CODE,
+  DELIVERY_TX_MISMATCH_CODE,
   encodePayOnceAcceptPayeeParams,
   encodePayOnceAcknowledgePayeeParams,
   encodePayOncePayCcdParams,
@@ -374,26 +377,27 @@ async function main(): Promise<void> {
     }
 
     if (u.pathname.startsWith('/delivery/')) {
-      const tx = u.pathname.slice('/delivery/'.length);
+      const tx = decodeURIComponent(u.pathname.slice('/delivery/'.length));
       const bodySha = computeDeliveryResponseSha256('answer 3');
+      const fp3 = `x402r:${'3'.repeat(64)}`;
       const rec: FizzlDeliveryRecord = {
         v: 1,
         day: '2026-12-12',
-        at: '2026-12-12T10:00:00Z',
-        network: 'ccd:mainnet',
-        tx,
-        fingerprint: 'fp-test-3',
-        resource: 'https://buy.fizzl.eu/api/v1/answer',
+        at: '2026-12-12T09:30:00.000Z',
+        network: 'ccd:9dd9ca4d19e9393877d2c44b70f89acb',
+        tx: tx === 'wrong-tx-test' ? 'a'.repeat(64) : tx,
+        fingerprint: fp3,
+        resource_sha256: computeFizzlResourceSha256('https://buy.fizzl.eu/api/v1/answer', 'buyer-salt-99'),
         status: 200,
         body_sha256: bodySha,
         jev: { verdict: 'delivered', p: 0.98, by: 'typesafe.ai/jev', q: 'delivered/v1' },
       };
       const tree = buildFizzlDeliveryMerkleTree([
-        { key: 'x402r:' + '1'.repeat(64), record: { ...rec, tx: '1'.repeat(64) } },
-        { key: 'x402r:' + '2'.repeat(64), record: { ...rec, tx: '2'.repeat(64) } },
-        { key: `x402r:${tx}`, record: rec },
+        { key: 'x402r:' + '1'.repeat(64), record: { ...rec, tx: '1'.repeat(64), fingerprint: 'x402r:' + '1'.repeat(64) } },
+        { key: 'x402r:' + '2'.repeat(64), record: { ...rec, tx: '2'.repeat(64), fingerprint: 'x402r:' + '2'.repeat(64) } },
+        { key: fp3, record: rec },
       ]);
-      const p = tree.getProof(`x402r:${tx}`);
+      const p = tree.getProof(fp3);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
@@ -422,10 +426,10 @@ async function main(): Promise<void> {
               amount: '10000',
               network: 'ccd:mainnet',
               delivery: {
-                key: `x402r:${tx}`,
-                leaf: '3f2d9a8d073a5b4de9a2d148b1041a98c2ed84377f116c89458d8ad58e7706d5',
-                path: [{ s: 'L', h: '698edd9afb4d3bfeb3f72e03052008991e4a3cdf42206adcb34569454b6e60cc' }],
-                root: 'e5b6d72db8396bc2fe0c9b858846e54e118d61a9a97981236acd96cd83d37b2b',
+                key: `x402r:${'3'.repeat(64)}`,
+                leaf: '5103903c2db2f39f811688d97531456ab9646498b48c132f44c0711ac1653bb9',
+                path: [{ s: 'L', h: '89974d3deefa1f793af8ad5a2d259f24b715019111ec6e62e0cabcec5780c695' }],
+                root: 'd4c8a290c601f04aadf3934d036c052bdf129afa255f323178b5d3acbb70b0ce',
                 day: '2026-12-12',
                 anchor: null,
               },
@@ -905,47 +909,95 @@ async function main(): Promise<void> {
       assert.equal(mapPayOnceRejectCode(-30).agentOsCode, 'APPROVAL_REQUIRED');
     });
 
-    await check('7. Fizzl fizzl-fzdl-v1 Merkle profile (Frits exact vector, odd-node promotion, Jev verdicts, FZDL anchor & /delivery/:tx)', async () => {
-      // 7a. Frits's exact published test vector (body "answer 3")
+    await check('7. Fizzl fizzl-fzdl-v1 Merkle profile (Frits exact vector, record.tx, salted resource_sha256, Jev verdicts, FZDL anchor & /delivery/:tx)', async () => {
+      // 7a. Frits's exact published test vector (body "answer 3", updated record with tx & resource_sha256, jev: null)
+      const fritsKey = `x402r:${'3'.repeat(64)}`;
       const fritsBodySha = computeDeliveryResponseSha256('answer 3');
       assert.equal(fritsBodySha, 'c55ff159f576dee35e5dee061e73418cc7f3e2ab003524e08ff9901fb316f733');
-      const fritsLeaf = '3f2d9a8d073a5b4de9a2d148b1041a98c2ed84377f116c89458d8ad58e7706d5';
-      const fritsPath = [{ s: 'L' as const, h: '698edd9afb4d3bfeb3f72e03052008991e4a3cdf42206adcb34569454b6e60cc' }];
-      const fritsRoot = 'e5b6d72db8396bc2fe0c9b858846e54e118d61a9a97981236acd96cd83d37b2b';
+      const fritsRecord: FizzlDeliveryRecord = {
+        v: 1,
+        day: '2026-12-12',
+        at: '2026-12-12T09:30:00.000Z',
+        network: 'ccd:9dd9ca4d19e9393877d2c44b70f89acb',
+        tx: 'tx3',
+        fingerprint: fritsKey,
+        resource_sha256: '40cfe256fe38d66fbf997582e9e1a5cff8cf641cbe781ef94e6b09a1cf3d966f',
+        status: 200,
+        body_sha256: fritsBodySha,
+        jev: null,
+      };
+      const fritsLeaf = '5103903c2db2f39f811688d97531456ab9646498b48c132f44c0711ac1653bb9';
+      const fritsPath = [{ s: 'L' as const, h: '89974d3deefa1f793af8ad5a2d259f24b715019111ec6e62e0cabcec5780c695' }];
+      const fritsRoot = 'd4c8a290c601f04aadf3934d036c052bdf129afa255f323178b5d3acbb70b0ce';
+      assert.equal(computeFizzlDeliveryLeafHash(fritsKey, fritsRecord), fritsLeaf);
       assert.equal(
         verifyFizzlDeliveryMerkleProof({ leafHash: fritsLeaf, path: fritsPath, expectedRoot: fritsRoot }),
         true,
       );
 
-      // Escrow verification against Frits's exact vector
-      const fritsEscrowRes = verifyFizzlDeliveryProofForEscrow({
+      // Escrow verification against Frits's exact vector (jev: null -> passes hash-only, blocks when requireJevDelivered: true)
+      const fritsHashOnlyRes = verifyFizzlDeliveryProofForEscrow({
         escrowId: 'escrow-frits-vector',
         verifierContractSha256: 'e'.repeat(64),
         responseBody: 'answer 3',
+        expectedTxHash: 'tx3',
         envelope: {
-          key: `x402r:${'3'.repeat(64)}`,
-          bodySha256: fritsBodySha,
+          key: fritsKey,
+          record: fritsRecord,
           leaf: fritsLeaf,
           path: fritsPath,
           root: fritsRoot,
-          jev: { verdict: 'delivered', p: 0.99, by: 'typesafe.ai/jev', q: 'delivered/v1' },
+        },
+      });
+      assert.equal(fritsHashOnlyRes.ok, true);
+      assert.equal(fritsHashOnlyRes.profile, FIZZL_DELIVERY_PROFILE);
+      assert.equal(fritsHashOnlyRes.merkleVerified, true);
+      assert.equal(fritsHashOnlyRes.jevVerdict, null);
+
+      // jev: null + requireJevDelivered: true -> fail-closed DELIVERY_JEV_UNCLEAR
+      const fritsJevNullBlocked = verifyFizzlDeliveryProofForEscrow({
+        escrowId: 'escrow-frits-jev-null',
+        verifierContractSha256: 'e'.repeat(64),
+        responseBody: 'answer 3',
+        expectedTxHash: 'tx3',
+        envelope: {
+          key: fritsKey,
+          record: fritsRecord,
+          leaf: fritsLeaf,
+          path: fritsPath,
+          root: fritsRoot,
         },
         requireJevDelivered: true,
       });
-      assert.equal(fritsEscrowRes.ok, true);
-      assert.equal(fritsEscrowRes.profile, FIZZL_DELIVERY_PROFILE);
-      assert.equal(fritsEscrowRes.merkleVerified, true);
-      assert.equal(fritsEscrowRes.jevVerdict, 'delivered');
+      assert.equal(fritsJevNullBlocked.ok, false);
+      assert.equal(fritsJevNullBlocked.code, DELIVERY_JEV_UNCLEAR_CODE);
+
+      // record.tx != expectedTxHash -> fail-closed DELIVERY_TX_MISMATCH
+      const fritsTxMismatch = verifyFizzlDeliveryProofForEscrow({
+        escrowId: 'escrow-frits-tx-mismatch',
+        verifierContractSha256: 'e'.repeat(64),
+        responseBody: 'answer 3',
+        expectedTxHash: 'tx999',
+        envelope: {
+          key: fritsKey,
+          record: fritsRecord,
+          leaf: fritsLeaf,
+          path: fritsPath,
+          root: fritsRoot,
+        },
+      });
+      assert.equal(fritsTxMismatch.ok, false);
+      assert.equal(fritsTxMismatch.code, DELIVERY_TX_MISMATCH_CODE);
 
       // 7b. 3-leaf tree verifies odd trailing node moves up unchanged (NOT duplicated)
       const makeRec = (n: string, body: string, jev: FizzlDeliveryRecord['jev']): FizzlDeliveryRecord => ({
         v: 1,
         day: '2026-12-12',
-        at: '2026-12-12T10:00:00Z',
-        network: 'ccd:mainnet',
+        at: '2026-12-12T09:30:00.000Z',
+        network: 'ccd:9dd9ca4d19e9393877d2c44b70f89acb',
         tx: n.repeat(64),
-        fingerprint: `fp-${n}`,
-        resource: 'https://buy.fizzl.eu/test',
+        fingerprint: `x402r:${n.repeat(64)}`,
+        resource_sha256: computeFizzlResourceSha256('https://buy.fizzl.eu/test', `salt-${n}`),
         status: 200,
         body_sha256: computeDeliveryResponseSha256(body),
         jev,
@@ -1010,7 +1062,15 @@ async function main(): Promise<void> {
       assert.equal(parsedMemo.valid, true);
       assert.equal(parsedMemo.anchor?.root, tree3.root);
 
-      // 7d. Live loopback HTTP GET /delivery/:tx + /transactions.json delivery field + PLL escrow release!
+      // 7d. Live loopback HTTP GET /delivery/:tx (incl. record.tx match + mismatch rejection) + salted resource_sha256 + PLL escrow release!
+      const feedMismatch = await fetchDeliveryProofFromFeed({
+        baseUrl,
+        txHash: 'wrong-tx-test',
+        allowLoopback: true,
+      });
+      assert.equal(feedMismatch.ok, false);
+      assert.ok(feedMismatch.error?.includes(DELIVERY_TX_MISMATCH_CODE));
+
       const feedRes = await fetchDeliveryProofFromFeed({
         baseUrl,
         txHash: '3'.repeat(64),
@@ -1023,6 +1083,20 @@ async function main(): Promise<void> {
         computeFizzlDeliveryLeafHash(feedRes.fizzlEnvelope!.key, feedRes.fizzlEnvelope!.record),
         feedRes.fizzlEnvelope!.leaf,
       );
+
+      // Wrong buyer salt fails closed with DELIVERY_RESOURCE_MISMATCH; omitting salt skips check
+      const badSaltRes = verifyFizzlDeliveryProofForEscrow({
+        escrowId: 'escrow-bad-salt',
+        verifierContractSha256: 'e'.repeat(64),
+        responseBody: 'answer 3',
+        expectedTxHash: '3'.repeat(64),
+        expectedResourceUrl: 'https://buy.fizzl.eu/api/v1/answer',
+        resourceSalt: 'wrong-salt',
+        envelope: feedRes.fizzlEnvelope!,
+        requireJevDelivered: true,
+      });
+      assert.equal(badSaltRes.ok, false);
+      assert.equal(badSaltRes.code, DELIVERY_RESOURCE_MISMATCH_CODE);
 
       const transport = new InMemoryPllEscrowTransport();
       const vContract = createHash('sha256').update('fzdl-v1-contract').digest('hex');
@@ -1047,6 +1121,9 @@ async function main(): Promise<void> {
         escrowId: 'escrow-fzdl-live',
         verifierContractSha256: vContract,
         responseBody: 'answer 3',
+        expectedTxHash: '3'.repeat(64),
+        expectedResourceUrl: 'https://buy.fizzl.eu/api/v1/answer',
+        resourceSalt: 'buyer-salt-99',
         envelope: feedRes.fizzlEnvelope!,
         requireJevDelivered: true,
       });
