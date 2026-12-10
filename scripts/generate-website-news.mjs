@@ -23,6 +23,17 @@ const REPO_ROOT = resolve(__dirname, '..');
 const WEBSITE_DIR = join(REPO_ROOT, 'apps', 'website');
 const NEWS_DIR = join(WEBSITE_DIR, 'news');
 const SITE_ORIGIN = 'https://agent-os-protocol.com';
+const OG_IMAGE_URL = `${SITE_ORIGIN}/images/og-card.jpg`;
+const OG_IMAGE_ALT = 'Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v1.0, Cryptographic Receipts, Apache-2.0)';
+
+function truncateMeta(str, maxLen) {
+  const clean = String(str).replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  const slice = clean.slice(0, maxLen - 1);
+  const lastSpace = slice.lastIndexOf(' ');
+  const cut = lastSpace > Math.floor(maxLen * 0.6) ? slice.slice(0, lastSpace) : slice;
+  return `${cut.replace(/[,;:\-–—\s]+$/, '')}…`;
+}
 
 function escHtml(str) {
   return String(str)
@@ -190,21 +201,35 @@ function renderNewsIndex(posts) {
     })
     .join('\n');
 
+  const indexDesc = `Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v${featured.version}.`;
+  const indexTitle = 'News & Releases — Agent OS Protocol';
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>News &amp; Releases | Agent OS Protocol</title>
-  <meta name="description" content="Release announcements, architectural milestones, and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v${escHtml(featured.version)}.">
+  <meta name="description" content="${escHtml(indexDesc)}">
   <link rel="canonical" href="${SITE_ORIGIN}/news/">
   <link rel="alternate" type="application/rss+xml" title="Agent OS Protocol — Release News" href="${SITE_ORIGIN}/news/rss.xml">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:locale" content="en_US">
   <meta property="og:type" content="website">
   <meta property="og:url" content="${SITE_ORIGIN}/news/">
-  <meta property="og:title" content="News &amp; Releases — Agent OS Protocol">
-  <meta property="og:description" content="Every Agent OS Protocol release from v1.0.0 to v${escHtml(featured.version)} — Open Protocol v1.0, cryptographic governance, Desktop App, Local AI, and Swarm Lobbies.">
-  <meta property="og:image" content="${SITE_ORIGIN}/images/panel-agents.png">
+  <meta property="og:title" content="${escHtml(indexTitle)}">
+  <meta property="og:description" content="${escHtml(indexDesc)}">
+  <meta property="og:image" content="${OG_IMAGE_URL}">
+  <meta property="og:image:secure_url" content="${OG_IMAGE_URL}">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="${escHtml(OG_IMAGE_ALT)}">
   <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="${escHtml(indexTitle)}">
+  <meta name="twitter:description" content="${escHtml(indexDesc)}">
+  <meta name="twitter:image" content="${OG_IMAGE_URL}">
+  <meta name="twitter:image:alt" content="${escHtml(OG_IMAGE_ALT)}">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css?v=mobile-menu">
 </head>
@@ -316,14 +341,31 @@ function renderPostPage(post, idx, allPosts) {
   const canonicalUrl = `${SITE_ORIGIN}/news/${post.slug}.html`;
   const ghReleaseUrl = `https://github.com/ronnikc/agent-os-protocol/releases/tag/${post.slug}`;
 
+  const isoTimestamp = `${post.date}T12:00:00Z`;
+  const metaTitle = truncateMeta(post.headline, 95);
+  const metaDesc = truncateMeta(post.summary, 195);
+  const articleTagsHtml = post.tags
+    .map((t) => `  <meta property="article:tag" content="${escHtml(t)}">`)
+    .join('\n');
+
   const jsonLd = JSON.stringify(
     {
       '@context': 'https://schema.org',
       '@type': 'BlogPosting',
+      mainEntityOfPage: {
+        '@type': 'WebPage',
+        '@id': canonicalUrl,
+      },
       headline: post.headline,
       description: post.summary,
-      datePublished: post.date,
-      dateModified: post.date,
+      image: {
+        '@type': 'ImageObject',
+        url: OG_IMAGE_URL,
+        width: 1200,
+        height: 630,
+      },
+      datePublished: isoTimestamp,
+      dateModified: isoTimestamp,
       url: canonicalUrl,
       author: {
         '@type': 'Organization',
@@ -356,16 +398,31 @@ function renderPostPage(post, idx, allPosts) {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${escHtml(post.headline)} | Agent OS Protocol</title>
-  <meta name="description" content="${escHtml(post.summary)}">
+  <meta name="description" content="${escHtml(metaDesc)}">
   <link rel="canonical" href="${canonicalUrl}">
   <link rel="alternate" type="application/rss+xml" title="Agent OS Protocol — Release News" href="${SITE_ORIGIN}/news/rss.xml">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:locale" content="en_US">
   <meta property="og:type" content="article">
   <meta property="og:url" content="${canonicalUrl}">
-  <meta property="og:title" content="${escHtml(post.headline)}">
-  <meta property="og:description" content="${escHtml(post.summary)}">
-  <meta property="og:image" content="${SITE_ORIGIN}/images/panel-agents.png">
-  <meta property="article:published_time" content="${escHtml(post.date)}">
+  <meta property="og:title" content="${escHtml(metaTitle)}">
+  <meta property="og:description" content="${escHtml(metaDesc)}">
+  <meta property="og:image" content="${OG_IMAGE_URL}">
+  <meta property="og:image:secure_url" content="${OG_IMAGE_URL}">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="${escHtml(OG_IMAGE_ALT)}">
+  <meta property="article:published_time" content="${escHtml(isoTimestamp)}">
+  <meta property="article:modified_time" content="${escHtml(isoTimestamp)}">
+  <meta property="article:author" content="https://agent-os-protocol.com/">
+  <meta property="article:section" content="Releases">
+${articleTagsHtml}
   <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="${escHtml(metaTitle)}">
+  <meta name="twitter:description" content="${escHtml(metaDesc)}">
+  <meta name="twitter:image" content="${OG_IMAGE_URL}">
+  <meta name="twitter:image:alt" content="${escHtml(OG_IMAGE_ALT)}">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css?v=mobile-menu">
   <script type="application/ld+json">
