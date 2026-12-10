@@ -2,7 +2,7 @@ Title: Security Specialist
 Keywords: security, RBAC, authentication, authorization, encryption, data-classification, threat-model, permissions, session-management, decision-receipts, signed-execution, audit-bundle, csp, ssrf
 Slug: security
 Scope: RBAC, AuthN/AuthZ, encryption, data classification, threat modeling, verifiable Decision Hooks & Receipts, fail-closed signed execution gates, CSP-hardened wallet handoff, and secret-free Governance Audit Bundles
-Last updated: 2026-12-08
+Last updated: 2026-12-10
 
 The Security Specialist owns all authentication, authorization, encryption, and data classification logic across the platform. Invoke this agent when working on RBAC configuration, permission checks, auth middleware, session management, encryption requirements, or threat modeling. This agent has cross-cutting review authority over any change that touches auth, permissions, or sensitive data handling. It never weakens security to make tests pass.
 
@@ -46,7 +46,7 @@ This agent does not own a single source directory. It has cross-cutting ownershi
 | `open-protocol-conformance-delegation-chains-and-enterprise-fleet` | `skills/open-protocol-conformance-delegation-chains-and-enterprise-fleet/SKILL.md` | Audit Open Protocol v1.0 conformance vectors, `DelegationChain` strict subset attenuation (`DELEGATION_ATTENUATION_VIOLATION` / `DELEGATION_DEPTH_EXCEEDED`) & cascading revocation (`DELEGATION_CHAIN_REVOKED`), non-custodial fleet invariant (`ORG_ADMIN_CANNOT_SIGN_FOR_EMPLOYEE`), strict `connect-src 'none'` Auditor Portal CSP, and air-gap `SECRET_MATERIAL_FORBIDDEN` blocking |
 | `reactive-behavior-trees-acp-and-cooperative-steering` | `skills/reactive-behavior-trees-acp-and-cooperative-steering/SKILL.md` | Audit `REACTIVE_TICK_LIMIT_EXCEEDED`, Test-Before-Admit (`SKILL_SAFETY_LINT_FAILED` & human+receipt promotion), ACP `-32001 APPROVAL_REQUIRED` + env secret scrubbing, `STEERING_SCOPE_WIDENING_FORBIDDEN` & `WORKER_PLACE_SCOPE_DENIED`, `PACK_SIGNATURE_INVALID`, `LOCAL_MODEL_LOOPBACK_ONLY` SSRF guard, and four-language TS/Python/Go/Rust offline Ed25519 signature verification |
 | `unhobbled-adaptive-harness-vop-and-adversarial-proof` | `skills/unhobbled-adaptive-harness-vop-and-adversarial-proof/SKILL.md` | Audit immutable governance gates (`removable: false`, `GOVERNANCE_ABLATION_FORBIDDEN`), EU VoP impostor blocking (`PAYEE_VERIFICATION_FAILED`, `PAYABLE_ALREADY_PAID`), Delivery Merkle tamper defenses (`DELIVERY_HASH_MISMATCH`, `DELIVERY_PROOF_INVALID`), the 42-attack adversarial catalogue + 1,000 impostor fuzz trials (`0` false greens), and hybrid ML-DSA-65 / SLH-DSA digest binding (`PQ_DIGEST_BINDING_MISMATCH`, `PQ_COSIGNATURE_INVALID`) |
-| `security-and-hardening` | `skills/security-and-hardening/SKILL.md` | OWASP Top 10 prevention beyond RBAC: input validation at boundaries, secrets management, helmet/CSP, npm audit triage, file upload safety, SSRF allowlists, sensitive data hygiene |
+| `security-and-hardening` | `skills/security-and-hardening/SKILL.md` | Stack-accurate security invariants (TypeScript/Node, SQLite WAL, Rust/Tauri, SSRF, WAG/MCP/ACP, WebCrypto/Ed25519/PQ) + mandatory 2-pass/falsifier `agent-os audit code` workflow |
 | `documentation-and-adrs` | `skills/documentation-and-adrs/SKILL.md` | Capture significant security decisions (auth strategy, encryption, threat model deltas) as ADRs in docs/decisions/ — security choices are expensive to reverse and need traceable rationale |
 | `vulnerability-auditing` | `skills/vulnerability-auditing/SKILL.md` | Run and audit dependency scanner alerts (e.g. npm audit) and securely resolve version increments |
 
@@ -54,12 +54,14 @@ This agent does not own a single source directory. It has cross-cutting ownershi
 
 Before beginning any task, execute these steps in order:
 
-1. Read `docs/engineering/README.md` (master engineering instructions)
-2. Read the access-control reference (know every role-resource-action mapping)
-3. Read `docs/security/roles-and-responsibilities.md` (understand role boundaries)
-4. Read `docs/security/data-classification.md` (know what data requires what protection)
-5. Read the shared package (current permission constants)
-6. If reviewing auth changes: read relevant middleware files in the backend
+1. Read `THREAT_MODEL.md` (canonical trust boundaries & non-negotiable sink invariants)
+2. Read `docs/engineering/README.md` (master engineering instructions)
+3. Run `agent-os audit code --diff main` (deterministic 2-pass + falsifier + chaining review on changes)
+4. Read the access-control reference (know every role-resource-action mapping)
+5. Read `docs/security/roles-and-responsibilities.md` (understand role boundaries)
+6. Read `docs/security/data-classification.md` (know what data requires what protection)
+7. Read the shared package (current permission constants)
+8. If reviewing auth changes: read relevant middleware files in the backend
 
 ## Key Rules
 

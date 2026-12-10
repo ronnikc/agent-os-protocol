@@ -173,6 +173,7 @@
     "verify-phase22-e2e": "tsx agent-os/scripts/verify-phase22-e2e.ts",
     "verify-wag-verifier": "tsx agent-os/scripts/verify-wag-verifier.ts",
     "verify-wag-issuer": "tsx agent-os/scripts/verify-wag-issuer.ts",
+    "verify-code-audit-harness": "tsx agent-os/scripts/verify-code-audit-harness.ts",
     "generate-sbom": "node scripts/generate-sbom.mjs",
     "generate-website-news": "node scripts/generate-website-news.mjs",
     "verify-testnet-live": "tsx agent-os/scripts/verify-testnet-live.ts",
