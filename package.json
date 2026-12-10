@@ -176,6 +176,7 @@
     "verify-code-audit-harness": "tsx agent-os/scripts/verify-code-audit-harness.ts",
     "verify-security-recall": "tsx agent-os/scripts/verify-security-recall.ts",
     "verify-phase23-e2e": "tsx agent-os/scripts/verify-phase23-e2e.ts",
+    "verify-concordium-contract-toolkit": "tsx agent-os/scripts/verify-concordium-contract-toolkit.ts",
     "generate-sbom": "node scripts/generate-sbom.mjs",
     "generate-website-news": "node scripts/generate-website-news.mjs",
     "verify-testnet-live": "tsx agent-os/scripts/verify-testnet-live.ts",
