@@ -8,6 +8,19 @@
     <language>en-us</language>
     <lastBuildDate>Thu, 10 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v3.3.0: IETF/MCP Workload Authorization Grants (WAG), Multi-Pass Security Code Audit Harness, Empirical Recall Benchmark, Open Protocol v1.1 &amp; Fizzl fizzl-fzdl-v1 Delivery Proofs</title>
+      <link>https://agent-os-protocol.com/news/v3.3.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.3.0.html</guid>
+      <pubDate>Thu, 10 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v3.3.0 brings keyless workload identity via IETF/MCP Workload Authorization Grants (oauth-wag+jwt) while preserving human-signed DecisionReceipts as non-replaceable (WAG_CANNOT_REPLACE_HUMAN_RECEIPT), ships a deterministic 6-stage multi-pass security code audit harness (agent-os audit code) backed by a 9-fixture empirical recall benchmark (100% recall, 0 false positives) and invariant-preserving patch verifier, publishes additive Open Protocol v1.1 conformance vectors, and adds Fizzl fizzl-fzdl-v1 binary Merkle + TypeSafe Jev delivery-proof escrow verification. Autonomous agents increasingly connect to remote MCP servers and modify security-sensitive codebases. Static long-lived API tokens create lateral-movement risk, while single-pass LLM security reviews hallucinate citations and miss cross-file invariants. v3.3.0 replaces static MCP secrets with short-lived ES256/EdDSA Workload Authorization Grants that strictly cannot substitute for human approvals, grounds automated security reviews in disk-backed citation falsification and a locked recall benchmark, extends Open Protocol with additive v1.1 schemas (100% v1.0 compatible), and aligns zero-contract PLL-ready escrow verification with Fizzl fizzl-fzdl-v1 Merkle proofs and TypeSafe Jev verdicts.</description>
+      <category>v3.3.0</category>
+      <category>WAG oauth-wag+jwt</category>
+      <category>Security Audit Harness</category>
+      <category>Security Recall Eval</category>
+      <category>Open Protocol v1.1</category>
+      <category>fizzl-fzdl-v1</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v3.2.0: Unhobbled Adaptive Harnesses, EU VoP Commerce, 42-Attack Adversarial Scoreboard, Hybrid Post-Quantum Receipts &amp; Zero-Wallet /try Tour</title>
       <link>https://agent-os-protocol.com/news/v3.2.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.2.0.html</guid>
