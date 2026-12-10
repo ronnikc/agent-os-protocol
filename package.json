@@ -171,6 +171,7 @@
     "verify-attack-catalogue": "tsx agent-os/scripts/verify-attack-catalogue.ts",
     "verify-pq-receipts": "tsx agent-os/scripts/verify-pq-receipts.ts",
     "verify-phase22-e2e": "tsx agent-os/scripts/verify-phase22-e2e.ts",
+    "verify-wag-verifier": "tsx agent-os/scripts/verify-wag-verifier.ts",
     "generate-sbom": "node scripts/generate-sbom.mjs",
     "generate-website-news": "node scripts/generate-website-news.mjs",
     "verify-testnet-live": "tsx agent-os/scripts/verify-testnet-live.ts",
