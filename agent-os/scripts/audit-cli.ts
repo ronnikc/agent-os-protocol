@@ -14,6 +14,8 @@ import { basename, resolve } from 'node:path';
 import {
   exportGovernanceAuditBundle,
   exportOrgGovernanceAuditBundle,
+  planSecurityCodeAudit,
+  runSecurityCodeAudit,
   verifyGovernanceAuditBundle,
   type DecisionReceipt,
   type GovernanceAuditBundle,
@@ -198,7 +200,49 @@ async function main(): Promise<void> {
     }
     process.exit(report.summary.allDefended ? 0 : 1);
   }
-  console.log('Usage: agent-os audit <export|verify|attacks> [options]');
+  if (subcmd === 'code') {
+    const asJson = rest.includes('--json');
+    const dryRun = rest.includes('--dry-run');
+    const outPath = argValue(rest, '--out');
+    const workspaceDir = resolve(argValue(rest, '--dir') ?? process.cwd());
+    const diffBase = argValue(rest, '--diff');
+    const mode = diffBase ? 'diff' : rest.includes('--incremental') ? 'incremental' : 'full';
+    const threatModelPath = argValue(rest, '--threat-model');
+    const maxBudgetRaw = argValue(rest, '--max-budget-usd');
+    const maxBudgetUsd = maxBudgetRaw ? Number(maxBudgetRaw) : undefined;
+
+    if (dryRun) {
+      const plan = planSecurityCodeAudit({ workspaceDir, mode, diffBase, threatModelPath });
+      if (asJson) {
+        console.log(JSON.stringify(plan, null, 2));
+      } else {
+        console.log(
+          `Agent OS Security Code Audit Plan (${plan.mode}): ${plan.units.length} unit(s), ~${plan.estimatedInputTokens} input tokens (~$${plan.estimatedCostUsd}), sandbox=${plan.sandboxMode}`,
+        );
+      }
+      process.exit(0);
+    }
+
+    const report = await runSecurityCodeAudit({
+      workspaceDir,
+      mode,
+      diffBase,
+      threatModelPath,
+      ...(typeof maxBudgetUsd === 'number' && Number.isFinite(maxBudgetUsd) ? { maxBudgetUsd } : {}),
+    });
+    if (outPath) {
+      writeFileSync(resolve(outPath), JSON.stringify(report, null, 2), 'utf8');
+    }
+    if (asJson) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(
+        `Agent OS Multi-Pass Code Audit (${report.mode}): ${report.summary.unitsAudited} units, ${report.summary.confirmedCount} confirmed (${report.summary.chainsIdentified} chain(s)), ${report.summary.disprovedCount} disproved, ${report.summary.unclearCount} unclear — sha256=${report.reportSha256.slice(0, 16)}…`,
+      );
+    }
+    process.exit(0);
+  }
+  console.log('Usage: agent-os audit <export|verify|attacks|code> [options]');
   process.exit(subcmd === '--help' || subcmd === '-h' || !subcmd ? 0 : 1);
 }
 

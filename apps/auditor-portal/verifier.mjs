@@ -356,9 +356,39 @@ export async function verifyAttackScoreboardWebCrypto(scoreboard) {
   };
 }
 
+export async function verifyCodeAuditReportWebCrypto(report) {
+  const errors = [];
+  if (!report || report.schema !== 'agent-os-code-audit/v1') {
+    return { valid: false, artifactKind: 'code-audit-report', errors: ['INVALID_CODE_AUDIT_SCHEMA'] };
+  }
+  scanSecrets(report, 'codeAuditReport', errors);
+  const { reportSha256, ...rest } = report;
+  const expectedSha = await sha256Hex(`agent-os-code-audit-v1:${canonicalJson(rest)}`);
+  if (reportSha256 !== expectedSha) {
+    errors.push('CODE_AUDIT_SHA256_MISMATCH');
+  }
+  return {
+    valid: errors.length === 0,
+    artifactKind: 'code-audit-report',
+    errors,
+    summary: {
+      mode: report.mode,
+      unitsAudited: report.summary?.unitsAudited ?? 0,
+      confirmedCount: report.summary?.confirmedCount ?? 0,
+      disprovedCount: report.summary?.disprovedCount ?? 0,
+      unclearCount: report.summary?.unclearCount ?? 0,
+      chainsIdentified: report.summary?.chainsIdentified ?? 0,
+      reportSha256,
+    },
+  };
+}
+
 export async function verifyAnyAuditArtifactWebCrypto(artifact) {
   if (!artifact || typeof artifact !== 'object') {
     return { valid: false, artifactKind: 'unknown', errors: ['INVALID_JSON_OBJECT'] };
+  }
+  if (artifact.schema === 'agent-os-code-audit/v1') {
+    return verifyCodeAuditReportWebCrypto(artifact);
   }
   if (artifact.schema === 'agent-os-attack-scoreboard/v1') {
     return verifyAttackScoreboardWebCrypto(artifact);
