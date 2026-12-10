@@ -52,6 +52,9 @@ export interface ResourceMeterSnapshot {
 
 function defaultContextWindow(providerId: string, model: string): number {
   const m = model.toLowerCase();
+  if (m.includes('gemini-4')) {
+    return 1_048_576;
+  }
   if (providerId === 'gemini-compatible' || m.includes('gemini-2.5') || m.includes('gemini-1.5')) {
     return 1_000_000;
   }
@@ -61,13 +64,20 @@ function defaultContextWindow(providerId: string, model: string): number {
   return 128_000;
 }
 
-function defaultPricingPer1M(providerId: string): { input: number; output: number } {
+function defaultPricingPer1M(providerId: string, model = ''): { input: number; output: number } {
   if (LOCAL_OFFLINE_PROVIDER_IDS.has(providerId)) {
     return { input: 0, output: 0 };
   }
+  const m = model.toLowerCase();
+  if (providerId === 'gemini-compatible' || m.includes('gemini-')) {
+    if (m.includes('gemini-4') && m.includes('carbon')) return { input: 4.0, output: 20.0 };
+    if (m.includes('gemini-4') && m.includes('neon')) return { input: 3.0, output: 15.0 };
+    if (m.includes('gemini-4') && m.includes('hydrogen')) return { input: 0.5, output: 3.0 };
+    if (m.includes('-pro')) return { input: 1.25, output: 10.0 };
+    return { input: 0.3, output: 2.5 };
+  }
   if (providerId === 'anthropic-compatible') return { input: 3.0, output: 15.0 };
   if (providerId === 'openai-compatible') return { input: 2.5, output: 10.0 };
-  if (providerId === 'gemini-compatible') return { input: 0.3, output: 2.5 };
   return { input: 1.0, output: 4.0 };
 }
 
@@ -107,7 +117,7 @@ export class ResourceMeter {
     this.maxToolTurns = Math.max(1, opts.maxToolTurns ?? 25);
     this.spendCapUsd =
       typeof opts.spendCapUsd === 'number' && opts.spendCapUsd > 0 ? opts.spendCapUsd : undefined;
-    const defaults = defaultPricingPer1M(opts.providerId);
+    const defaults = defaultPricingPer1M(opts.providerId, opts.model);
     this.inputRate = this.isLocal ? 0 : (opts.inputCostPer1MTokens ?? defaults.input);
     this.outputRate = this.isLocal ? 0 : (opts.outputCostPer1MTokens ?? defaults.output);
     this.nowFn = opts.nowFn ?? (() => Date.now());

@@ -248,9 +248,97 @@ async function main(): Promise<void> {
     assert.match(rec.last().url, /:streamGenerateContent\?alt=sse$/);
   });
 
+  await check('gemini-4-neon round-trips thoughtSignature on multi-turn tool calls & forwards thinkingConfig.thinkingLevel', async () => {
+    let callNum = 0;
+    const rec = recordingFetch(() => {
+      callNum += 1;
+      if (callNum === 1) {
+        return json({
+          candidates: [{
+            content: {
+              parts: [
+                { text: 'internal reasoning', thought: true },
+                {
+                  functionCall: { name: 'read_file', args: { path: 'package.json' } },
+                  thoughtSignature: 'sig_neon_turn1_opaque_abc123',
+                },
+                {
+                  functionCall: { name: 'list_files', args: { dir: 'src' } },
+                },
+              ],
+            },
+          }],
+          usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 40, cachedContentTokenCount: 60 },
+        });
+      }
+      return json({
+        candidates: [{ content: { parts: [{ text: 'done inspecting' }] } }],
+        usageMetadata: { promptTokenCount: 180, candidatesTokenCount: 15 },
+      });
+    });
+
+    const p = new GeminiCompatibleProvider({ fetchFn: rec.fetchFn });
+    await p.configure({
+      id: 'gemini-compatible',
+      model: 'gemini-4-neon',
+      apiKeyEnv: 'GEMINI_API_KEY',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      thinkingLevel: 'medium',
+    });
+
+    const turn1 = await p.complete({
+      messages: [{ role: 'user', content: 'inspect repo' }],
+      tools: [{ name: 'read_file', description: 'Read file', input_schema: { type: 'object' } }],
+    });
+    assert.equal(turn1.content, '', 'thought=true parts must not leak into assistant content');
+    assert.equal(turn1.usage?.cachedInputTokens, 60);
+    assert.equal(turn1.toolCalls?.length, 2);
+    assert.equal(turn1.toolCalls?.[0].thoughtSignature, 'sig_neon_turn1_opaque_abc123');
+    assert.equal(turn1.toolCalls?.[1].thoughtSignature, undefined, 'sibling calls must not duplicate thoughtSignature');
+    const req1Body = JSON.parse(rec.last().init.body!);
+    assert.deepEqual(req1Body.generationConfig?.thinkingConfig, { thinkingLevel: 'medium' });
+
+    const turn2 = await p.complete({
+      messages: [
+        { role: 'user', content: 'inspect repo' },
+        { role: 'assistant', content: '', tool_calls: turn1.toolCalls },
+        { role: 'tool', name: 'read_file', content: '{"version":"3.2.0"}' },
+        { role: 'tool', name: 'list_files', content: 'index.ts' },
+      ],
+      thinkingLevel: 'xhigh',
+    });
+    assert.equal(turn2.content, 'done inspecting');
+    const req2Body = JSON.parse(rec.last().init.body!);
+    assert.deepEqual(req2Body.generationConfig?.thinkingConfig, { thinkingLevel: 'xhigh' });
+    const modelTurn = req2Body.contents.find((c: { role: string }) => c.role === 'model');
+    assert.equal(modelTurn.parts[0].thoughtSignature, 'sig_neon_turn1_opaque_abc123', 'thoughtSignature must round-trip verbatim');
+    assert.equal(modelTurn.parts[1].thoughtSignature, undefined, 'sibling functionCall must remain unsigned');
+  });
+
+  await check('gemini-4 stream() preserves thoughtSignature on tool_call events & skips thought parts', async () => {
+    const rec = recordingFetch(() =>
+      sse(
+        'data: {"candidates":[{"content":{"parts":[{"text":"hidden chain","thought":true}]}}]}\n\n' +
+          'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"run_test","args":{}},"thoughtSignature":"sig_stream_xyz"}]}}]}\n\n',
+      ),
+    );
+    const p = new GeminiCompatibleProvider({ fetchFn: rec.fetchFn });
+    await p.configure({
+      id: 'gemini-compatible',
+      model: 'gemini-4-carbon',
+      apiKeyEnv: 'GEMINI_API_KEY',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    });
+    const evts = [];
+    for await (const e of p.stream({ messages: [{ role: 'user', content: 'test' }], stream: true })) evts.push(e);
+    assert.deepEqual(evts.map((e) => e.type), ['tool_call', 'done']);
+    assert.equal(evts[0].toolCall?.thoughtSignature, 'sig_stream_xyz');
+  });
+
   await check('resolveModelForTier maps fast/balanced/deep across all three vendors', () => {
-    assert.match(resolveModelForTier('fast', 'gemini-compatible'), /gemini-.*flash/);
-    assert.match(resolveModelForTier('deep', 'gemini'), /gemini-.*pro/);
+    assert.match(resolveModelForTier('fast', 'gemini-compatible'), /gemini-4-hydrogen/);
+    assert.match(resolveModelForTier('balanced', 'gemini-compatible'), /gemini-4-neon/);
+    assert.match(resolveModelForTier('deep', 'gemini'), /gemini-4-carbon/);
     assert.match(resolveModelForTier('fast', 'anthropic'), /haiku/);
     assert.match(resolveModelForTier('balanced', 'openai'), /gpt-4o/);
   });

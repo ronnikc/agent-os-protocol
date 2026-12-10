@@ -137,6 +137,7 @@ export class GeminiCompatibleProvider implements ModelProviderAdapter {
                 name: tc.name,
                 args: typeof tc.arguments === 'string' ? safeParseObj(tc.arguments) : (tc.arguments ?? {}),
               },
+              ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
             });
           }
         }
@@ -164,10 +165,15 @@ export class GeminiCompatibleProvider implements ModelProviderAdapter {
 
   private body(request: AgentCompletionRequest): string {
     const { systemInstruction, contents } = this.buildContents(request.messages);
+    const config = this.requireConfig();
     const generationConfig: Record<string, unknown> = {};
     const maxOutputTokens = request.maxOutputTokens ?? this.maxTokens;
     if (maxOutputTokens) generationConfig.maxOutputTokens = maxOutputTokens;
     if (request.jsonMode) generationConfig.responseMimeType = 'application/json';
+    const thinkingLevel = request.thinkingLevel ?? config.thinkingLevel;
+    if (thinkingLevel) {
+      generationConfig.thinkingConfig = { thinkingLevel };
+    }
     const tools = normalizeGeminiTools(request.tools);
     return JSON.stringify({
       ...(systemInstruction ? { systemInstruction } : {}),
@@ -183,24 +189,43 @@ export class GeminiCompatibleProvider implements ModelProviderAdapter {
     if (!res.ok) throw new Error(`gemini-compatible: ${res.status} ${await safeText(res)}`);
     const data = (await res.json()) as {
       candidates?: Array<{
-        content?: { parts?: Array<{ text?: string; functionCall?: { name?: string; args?: any } }> };
+        content?: {
+          parts?: Array<{
+            text?: string;
+            thought?: boolean;
+            thoughtSignature?: string;
+            thought_signature?: string;
+            functionCall?: { name?: string; args?: any };
+          }>;
+        };
       }>;
-      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+      usageMetadata?: {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+        cachedContentTokenCount?: number;
+      };
     };
     const parts = data.candidates?.[0]?.content?.parts ?? [];
-    const content = parts.filter((p) => typeof p.text === 'string').map((p) => p.text).join('');
+    const content = parts.filter((p) => typeof p.text === 'string' && !p.thought).map((p) => p.text).join('');
     const toolCalls: ToolCall[] = parts
       .filter((p) => p.functionCall && typeof p.functionCall.name === 'string')
-      .map((p) => ({
-        id: `call_${randomUUID().slice(0, 12)}`,
-        name: p.functionCall!.name!,
-        arguments: p.functionCall!.args ?? {},
-      }));
+      .map((p) => {
+        const sig = p.thoughtSignature ?? p.thought_signature;
+        return {
+          id: `call_${randomUUID().slice(0, 12)}`,
+          name: p.functionCall!.name!,
+          arguments: p.functionCall!.args ?? {},
+          ...(typeof sig === 'string' && sig.length > 0 ? { thoughtSignature: sig } : {}),
+        };
+      });
     return {
       content,
       usage: {
         inputTokens: data.usageMetadata?.promptTokenCount,
         outputTokens: data.usageMetadata?.candidatesTokenCount,
+        ...(typeof data.usageMetadata?.cachedContentTokenCount === 'number'
+          ? { cachedInputTokens: data.usageMetadata.cachedContentTokenCount }
+          : {}),
       },
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
     };
@@ -216,7 +241,15 @@ export class GeminiCompatibleProvider implements ModelProviderAdapter {
     for await (const payload of readSseData(res.body)) {
       let chunk: {
         candidates?: Array<{
-          content?: { parts?: Array<{ text?: string; functionCall?: { name?: string; args?: any } }> };
+          content?: {
+            parts?: Array<{
+              text?: string;
+              thought?: boolean;
+              thoughtSignature?: string;
+              thought_signature?: string;
+              functionCall?: { name?: string; args?: any };
+            }>;
+          };
         }>;
       };
       try {
@@ -226,16 +259,18 @@ export class GeminiCompatibleProvider implements ModelProviderAdapter {
       }
       const parts = chunk.candidates?.[0]?.content?.parts ?? [];
       for (const p of parts) {
-        if (typeof p.text === 'string' && p.text) {
+        if (typeof p.text === 'string' && p.text && !p.thought) {
           yield { type: 'text', content: p.text };
         }
         if (p.functionCall?.name) {
+          const sig = p.thoughtSignature ?? p.thought_signature;
           yield {
             type: 'tool_call',
             toolCall: {
               id: `call_${randomUUID().slice(0, 12)}`,
               name: p.functionCall.name,
               arguments: p.functionCall.args ?? {},
+              ...(typeof sig === 'string' && sig.length > 0 ? { thoughtSignature: sig } : {}),
             },
           };
         }

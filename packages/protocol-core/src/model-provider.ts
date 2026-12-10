@@ -17,6 +17,7 @@ export type ProviderId =
   | (string & {});
 
 export type ModelTier = 'fast' | 'balanced' | 'deep';
+export type ThinkingLevel = 'low' | 'medium' | 'high' | 'xhigh';
 
 const TIER_MODELS: Record<string, Record<ModelTier, string>> = {
   'anthropic-compatible': {
@@ -30,9 +31,9 @@ const TIER_MODELS: Record<string, Record<ModelTier, string>> = {
     deep: 'o3',
   },
   'gemini-compatible': {
-    fast: 'gemini-2.5-flash',
-    balanced: 'gemini-2.5-pro',
-    deep: 'gemini-2.5-pro',
+    fast: 'gemini-4-hydrogen',
+    balanced: 'gemini-4-neon',
+    deep: 'gemini-4-carbon',
   },
   'unsloth-local': {
     fast: 'unsloth/local-model',
@@ -77,6 +78,8 @@ export interface ProviderConfig {
   authScheme?: ProviderAuthScheme;
   /** When true and `baseUrl` is loopback-safe, allows requests without an API key. Never permitted for remote hosts. */
   allowKeylessLocal?: boolean;
+  /** Optional reasoning depth for thinking-capable models (e.g. Gemini 4 Neon/Carbon/Hydrogen). */
+  thinkingLevel?: ThinkingLevel;
   model: string;
 }
 
@@ -94,6 +97,8 @@ export interface ToolCall {
   id: string;
   name: string;
   arguments: any;
+  /** Opaque provider reasoning signature (e.g. Gemini 4 `thoughtSignature`) preserved verbatim across tool-call turns. */
+  thoughtSignature?: string;
 }
 
 export interface CompletionMessage {
@@ -110,6 +115,8 @@ export interface AgentCompletionRequest {
   jsonMode?: boolean;
   stream?: boolean;
   maxOutputTokens?: number;
+  /** Optional per-request reasoning depth override (e.g. Gemini 4 `thinkingConfig.thinkingLevel`). */
+  thinkingLevel?: ThinkingLevel;
   signal?: AbortSignal;
 }
 
