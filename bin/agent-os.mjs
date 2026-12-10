@@ -210,7 +210,10 @@ switch (cmd) {
   case 'models':
     delegateTsx('agent-os/scripts/capability-packs-cli.ts', ['models', ...rest]);
     break;
+  case 'harness':
+    delegateTsx('agent-os/scripts/harness-audit-cli.ts', rest);
+    break;
   default:
-    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
+    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }

@@ -86,6 +86,8 @@
     "agent-os/scripts/capability-packs-cli.ts",
     "agent-os/scripts/verify-capability-packs-and-models.ts",
     "agent-os/scripts/verify-phase21-e2e.ts",
+    "agent-os/scripts/harness-audit-cli.ts",
+    "agent-os/scripts/verify-harness-audit.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",

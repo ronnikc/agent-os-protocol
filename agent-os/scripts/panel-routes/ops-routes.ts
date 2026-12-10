@@ -7,6 +7,7 @@
  */
 
 import {
+  auditHarnessWorkspace,
   computeReactiveRuleSetDigest,
   ExecutionTraceDebugger,
   exportGovernanceAuditBundle,
@@ -503,6 +504,20 @@ export async function handleOpsRoutes(
       {
         ok: true,
         manager: manager.getSummary(),
+      },
+      200,
+      req,
+    );
+    return true;
+  }
+
+  if (path === '/api/ops/harness-audit' && method === 'GET') {
+    const report = auditHarnessWorkspace({ rootDir: activeWorkspaceDir });
+    sendJson(
+      res,
+      {
+        ok: true,
+        report,
       },
       200,
       req,

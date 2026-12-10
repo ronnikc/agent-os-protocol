@@ -21,6 +21,70 @@ import { LOCAL_OFFLINE_PROVIDER_IDS } from './resource-meter.js';
 
 export type HarnessProfile = 'structured' | 'minimal-shell' | 'auto';
 export type ResolvedHarnessProfile = 'structured' | 'minimal-shell';
+export type ModelCapabilityTier = 'frontier' | 'mid-tier' | 'compact-local';
+
+export interface AdaptiveExecutionPolicy {
+  profile: ResolvedHarnessProfile;
+  capabilityTier: ModelCapabilityTier;
+  enablePerStepLlmReviewer: boolean;
+  forceSubAgentSplitForSingleScope: boolean;
+  trimPromptRitualBoosters: boolean;
+  /** Non-negotiable governance boundaries — ALWAYS true regardless of model tier. */
+  immutableGovernanceEnabled: true;
+  deterministicVerifierGateEnabled: true;
+}
+
+const COMPACT_MODEL_RE = /(?:[:/-](?:1|2|3|4|7|8|9|12|14)b\b|\b(?:mini|nano|haiku|flash-lite|small|tiny)\b)/i;
+const FRONTIER_MODEL_RE = /\b(?:claude-(?:opus|sonnet)-(?:4|5)|opus-(?:4|5)|sonnet-(?:4|5)|gpt-(?:4\.1|5|o3|o4)|o3(?:-pro)?|o4|gemini-(?:2\.5|3)(?:\.\d+)?-pro)\b/i;
+
+export function classifyModelCapabilityTier(
+  providerId: string,
+  modelId?: string,
+): ModelCapabilityTier {
+  const normProvider = (providerId ?? '').trim().toLowerCase();
+  const normModel = (modelId ?? '').trim();
+
+  if (LOCAL_OFFLINE_PROVIDER_IDS.has(normProvider) || COMPACT_MODEL_RE.test(normModel)) {
+    return 'compact-local';
+  }
+  if (FRONTIER_MODEL_RE.test(normModel)) {
+    return 'frontier';
+  }
+  if (
+    normProvider === 'anthropic-compatible' ||
+    normProvider === 'openai-compatible' ||
+    normProvider === 'gemini-compatible'
+  ) {
+    return normModel ? 'mid-tier' : 'frontier';
+  }
+  return 'mid-tier';
+}
+
+export function resolveAdaptiveExecutionPolicy(input: {
+  requestedProfile?: HarnessProfile | string;
+  providerId: string;
+  modelId?: string;
+}): AdaptiveExecutionPolicy {
+  const capabilityTier = classifyModelCapabilityTier(input.providerId, input.modelId);
+  const parsed = parseHarnessProfile(input.requestedProfile);
+  const profile: ResolvedHarnessProfile =
+    parsed === 'structured' || parsed === 'minimal-shell'
+      ? parsed
+      : capabilityTier === 'compact-local'
+        ? 'structured'
+        : 'minimal-shell';
+
+  return {
+    profile,
+    capabilityTier,
+    // Prefer deterministic TaskVerifierContract gates over expensive per-step LLM reviewers.
+    enablePerStepLlmReviewer: false,
+    forceSubAgentSplitForSingleScope: false,
+    trimPromptRitualBoosters: capabilityTier === 'frontier',
+    immutableGovernanceEnabled: true,
+    deterministicVerifierGateEnabled: true,
+  };
+}
 
 export function parseHarnessProfile(value?: string | null): HarnessProfile {
   const norm = (value ?? '').trim().toLowerCase();

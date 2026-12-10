@@ -67,10 +67,19 @@ export function renderDiaryContext(
   repoRoot: string,
   agent?: string,
   charBudget = DEFAULT_CHAR_BUDGET,
+  options?: { frontierLean?: boolean },
 ): string {
   if (!agent || !SLUG_RE.test(agent)) return '';
   const own = readNonPlaceholderDiary(repoRoot, agent);
-  const ownBlock = own ? `## Diary (your persistent recall)\n${own}\n` : '';
+  const ownBlock = own
+    ? options?.frontierLean
+      ? `## Diary\n${own}\n`
+      : `## Diary (your persistent recall)\n${own}\n`
+    : '';
+
+  if (options?.frontierLean) {
+    return ownBlock.slice(0, charBudget);
+  }
 
   const routing = parseDiaryRouting(repoRoot);
   const target = routing.get(agent);
