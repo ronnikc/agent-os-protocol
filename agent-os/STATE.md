@@ -7,7 +7,7 @@
 
 ## Status Summary
 
-Agent OS Protocol is at **v3.3.0** (Phase 23 complete + Fizzl `fizzl-fzdl-v1` delivery proof profile) with:
+Agent OS Protocol is at **v3.4.0** (Phase 24 complete — 100×100 Century Roster, Concordium Smart Contract Toolkit & SmartDispatch-100) with:
 - **Multi-Runtime & Hybrid Local/Cloud AI:** Claude CLI, Codex CLI, Gemini CLI, native API runtimes with failover, plus zero-API-key local Ollama / LM Studio providers (`HybridModelTierRouter`).
 - **Desktop App & Tiered Local Sandbox (Phase 5):** Cross-platform Tauri v2 desktop app (Windows/macOS/Linux), OS Keychain + AES-256-GCM secret vault, non-custodial Browser Wallet Handoff, `LocalSnapshotSandbox` diff/apply/undo, and egress proxy.
 - **Living Memory, Durable Loops, Self-Learning & Precision Coordination (Phase 6):** Pure-Node `node:sqlite` WAL + FTS5 hybrid recall & blast-radius graph, durable live loops with auto-rollback, review-gated Skill Studio proposals & A/B evals, Goal Blackboards, File Leases, Maker-Checker Handoffs, and `SmartDispatcher`.

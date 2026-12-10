@@ -8,6 +8,19 @@
     <language>en-us</language>
     <lastBuildDate>Thu, 10 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v3.4.0: The 100×100 Century Roster, Concordium Smart Contract Toolkit &amp; SmartDispatch-100</title>
+      <link>https://agent-os-protocol.com/news/v3.4.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.4.0.html</guid>
+      <pubDate>Thu, 10 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v3.4.0 reaches Agent OS Protocol’s landmark 100 Specialist Agents × 100 Bundled v1.1.0 Skills / 16 Team Presets milestone — backed by a zero-Rust-prerequisite Concordium Smart Contract Developer Toolkit &amp; 8-rule static security auditor (agent-os concordium contract init|audit|verify-abi), a deterministic Roster Quality Auditor (agent-os roster audit, 0.2063 max pairwise Jaccard overlap across 4,950 pairs), WeakMap-cached IDF SmartDispatch-100 routing (100% top-1/top-3 precision at &lt; 2 ms p95), 100-agent Panel cohort search UX, and Fizzl’s finalized fizzl-fzdl-v1 record schema &amp; live yes/no/unsure Jev verdicts. Scaling an agent catalog to 100 specialists only creates value if every role is non-overlapping, backed by real deterministic tooling, and fast to route and navigate. v3.4.0 proves mathematical non-overlap across all 4,950 agent pairs, eliminates manual catalog drift via single-source-of-truth synchronization, gives Concordium builders offline smart-contract scaffolding, static auditing (CCD-SC-001..008), and byte-exact Serial ABI verification — while keeping Agent OS Core’s own escrow strictly zero-contract (pll-ready-no-custom-contract) awaiting Concordium PLL.</description>
+      <category>v3.4.0</category>
+      <category>100x100 Century Roster</category>
+      <category>Concordium Smart Contracts</category>
+      <category>SmartDispatch-100</category>
+      <category>Roster Audit</category>
+      <category>fizzl-fzdl-v1</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v3.3.0: IETF/MCP Workload Authorization Grants (WAG), Multi-Pass Security Code Audit Harness, Empirical Recall Benchmark, Open Protocol v1.1 &amp; Fizzl fizzl-fzdl-v1 Delivery Proofs</title>
       <link>https://agent-os-protocol.com/news/v3.3.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.3.0.html</guid>

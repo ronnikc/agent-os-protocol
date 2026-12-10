@@ -150,7 +150,7 @@ export async function handleSetupRoutes(
   }
 
   if (path === '/api/setup/update-check' && method === 'GET') {
-    const currentVersion = deps.getCurrentVersion?.() || '3.3.0';
+    const currentVersion = deps.getCurrentVersion?.() || '3.4.0';
     const feedUrl = ctx.url.searchParams.get('feedUrl') || undefined;
     const result = await checkForVerifiedDesktopUpdate({
       currentVersion,

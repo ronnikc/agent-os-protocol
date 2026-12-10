@@ -9,6 +9,43 @@
 
 export const NEWS_POSTS = [
   {
+    version: '3.4.0',
+    slug: 'v3.4.0',
+    date: '2026-12-10',
+    phase: 'Phase 24',
+    category: 'milestones',
+    badge: 'Phase 24',
+    headline: 'Agent OS Protocol v3.4.0: The 100×100 Century Roster, Concordium Smart Contract Toolkit & SmartDispatch-100',
+    summary:
+      'v3.4.0 reaches Agent OS Protocol’s landmark 100 Specialist Agents × 100 Bundled v1.1.0 Skills / 16 Team Presets milestone — backed by a zero-Rust-prerequisite Concordium Smart Contract Developer Toolkit & 8-rule static security auditor (agent-os concordium contract init|audit|verify-abi), a deterministic Roster Quality Auditor (agent-os roster audit, 0.2063 max pairwise Jaccard overlap across 4,950 pairs), WeakMap-cached IDF SmartDispatch-100 routing (100% top-1/top-3 precision at < 2 ms p95), 100-agent Panel cohort search UX, and Fizzl’s finalized fizzl-fzdl-v1 record schema & live yes/no/unsure Jev verdicts.',
+    whyItMatters:
+      'Scaling an agent catalog to 100 specialists only creates value if every role is non-overlapping, backed by real deterministic tooling, and fast to route and navigate. v3.4.0 proves mathematical non-overlap across all 4,950 agent pairs, eliminates manual catalog drift via single-source-of-truth synchronization, gives Concordium builders offline smart-contract scaffolding, static auditing (CCD-SC-001..008), and byte-exact Serial ABI verification — while keeping Agent OS Core’s own escrow strictly zero-contract (pll-ready-no-custom-contract) awaiting Concordium PLL.',
+    highlights: [
+      {
+        title: 'Concordium Smart Contract Developer Toolkit & 8-Rule Static Security Auditor',
+        body: 'Added agent-os concordium contract init|audit|verify-abi inside @agent-os-protocol/concordium-commerce: 3 zero-placeholder concordium-std = "10" Rust/WASM templates (cis2-token, cis4-credential, guarded-registry), an offline 8-rule static security auditor (CCD-SC-001..008: invoke_contract reentrancy, ctx.invoker vs ctx.sender, missing auth guards, unchecked math, unbounded StateMap NRG DoS, panic/unwrap, missing CIS-0 supports, hardcoded secrets CONTRACT_TOOLKIT_NO_CUSTODIAL_KEYS), byte-exact Serial binary ABI golden-vector checks, Skills #98–#99, and dedicated Concordium smart-contract engineer & auditor agents — preserving Agent OS Core’s zero-contract PLL escrow.',
+      },
+      {
+        title: '100 Non-Overlapping Specialist Agents × 100 Bundled Skills × 16 Team Presets',
+        body: 'Added 31 focused specialists across 5 cohorts (Concordium/Crypto, AI Harness/Protocols, Systems/Cloud-Native, Security/Red-Team/Compliance, Ecosystem/Standards/Solutions), Skill #100 (century-roster-orchestration-and-smart-dispatch), and 4 new Team Presets (concordium-smart-contracts, ai-harness-and-red-team, enterprise-governance-fleet, polyglot-protocol-sdks).',
+      },
+      {
+        title: 'Deterministic Roster Quality Auditor (agent-os roster audit) & Zero-Drift Sync',
+        body: 'auditAgentRoster() enforces required metadata, zero dangling skill links (ROSTER_DANGLING_SKILL_REF), zero orphan skills (ROSTER_ORPHAN_SKILL), valid preset slugs, and a pairwise Jaccard overlap ceiling <= 0.55 (max observed 0.2063 across all 4,950 pairs). scripts/sync-roster-catalog.mjs keeps Panel agents-list.json, Markdown catalogs, and the website 100×100 showcase byte-identically synchronized across Linux and Windows.',
+      },
+      {
+        title: 'SmartDispatch-100 Benchmark (100% Precision, < 2 ms p95) & 100-Agent Panel UX',
+        body: 'WeakMap-cached IDF specialist routing (routeTaskAcrossRoster) achieves 100.0% (100/100) top-1 and 100.0% (100/100) top-3 precision at 0.462 ms p50 / 1.220 ms p95 latency. The Panel Agents tab adds live cohort filter pills (Engineering, Auditing, Platform, Growth) and keyword/skill search, while Control Plane adds workspace-jailed POST /api/ops/concordium-contract/audit (PATH_TRAVERSAL_BLOCKED) and GET /api/ops/roster/audit.',
+      },
+      {
+        title: 'Finalized Fizzl fizzl-fzdl-v1 Record Schema & Live TypeSafe Jev Verdicts',
+        body: 'Updated @agent-os-protocol/concordium-commerce to match Fizzl’s finalized live /delivery/:tx schema: resource_sha256 (UTF-8 hex sha256(salt + ":" + url) when buyer supplies salt, skipped when omitted), fail-closed record.tx === requestedTx check (DELIVERY_TX_MISMATCH), locked updated test vector (leaf 5103903c…, root d4c8a290…), live TypeSafe Jev delivered/v1 verdicts ("yes" | "no" | "unsure" + null), and fail-closed rejection on preliminary paid-reply jev: "pending".',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase24-e2e && npm run verify-concordium-contract-toolkit && npm run verify-roster-auditor && npm run verify-smart-dispatch-100',
+    tags: ['v3.4.0', '100x100 Century Roster', 'Concordium Smart Contracts', 'SmartDispatch-100', 'Roster Audit', 'fizzl-fzdl-v1'],
+  },
+  {
     version: '3.3.0',
     slug: 'v3.3.0',
     date: '2026-12-10',
