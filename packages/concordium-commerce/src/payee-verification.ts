@@ -258,7 +258,9 @@ export function createHttpPayeeVerificationProvider(options: {
           ? { matchedLegalName: body.matchedLegalName }
           : typeof body.matchedName === 'string'
             ? { matchedLegalName: body.matchedName }
-            : {}),
+            : typeof body.verified_name === 'string'
+              ? { matchedLegalName: body.verified_name }
+              : {}),
         ...(typeof body.badge_valid === 'boolean'
           ? { badgeValid: body.badge_valid }
           : typeof body.badgeValid === 'boolean'
