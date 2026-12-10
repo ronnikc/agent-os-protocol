@@ -16,6 +16,62 @@ import { validateFacilitatorUrl } from './facilitator-registry.js';
 
 export const DELIVERY_HASH_MISMATCH_CODE = 'DELIVERY_HASH_MISMATCH' as const;
 export const DELIVERY_PROOF_INVALID_CODE = 'DELIVERY_PROOF_INVALID' as const;
+export const DELIVERY_LEAF_MISMATCH_CODE = 'DELIVERY_LEAF_MISMATCH' as const;
+export const DELIVERY_JEV_NOT_DELIVERED_CODE = 'DELIVERY_JEV_NOT_DELIVERED' as const;
+export const DELIVERY_JEV_UNCLEAR_CODE = 'DELIVERY_JEV_UNCLEAR' as const;
+
+export const AGENT_OS_DELIVERY_PROFILE = 'agent-os-delivery-v1' as const;
+export const FIZZL_DELIVERY_PROFILE = 'fizzl-fzdl-v1' as const;
+export type DeliveryProofProfile = typeof AGENT_OS_DELIVERY_PROFILE | typeof FIZZL_DELIVERY_PROFILE;
+
+export type FizzlJevVerdict = 'delivered' | 'not_what_was_paid_for' | 'unclear';
+
+export interface FizzlJevJudgment {
+  verdict: FizzlJevVerdict;
+  p: number;
+  by: string;
+  q: string;
+}
+
+export interface FizzlDeliveryRecord {
+  v: 1;
+  day: string;
+  at: string;
+  network: string;
+  tx: string;
+  fingerprint: string;
+  resource: string;
+  status: number;
+  body_sha256: string;
+  jev: FizzlJevJudgment | null;
+  [extra: string]: unknown;
+}
+
+export interface FizzlMerklePathStep {
+  /** Side of the sibling node (`"L"` = sibling is left child, `"R"` = sibling is right child). */
+  s: 'L' | 'R';
+  /** 32-byte lowercase hex sibling hash. */
+  h: string;
+}
+
+export interface FizzlDeliveryProofEnvelope {
+  key: string;
+  record: FizzlDeliveryRecord;
+  leaf: string;
+  path: FizzlMerklePathStep[];
+  root: string;
+  day: string;
+  anchor: { tx: string } | null;
+}
+
+export interface FizzlDailyAnchorMemo {
+  FZDL: 1;
+  index: 'Fizzl deliveries';
+  day: string;
+  records: number;
+  root: string;
+  verify: string;
+}
 
 export interface DeliveryMerkleStep {
   position: 'left' | 'right';
@@ -223,17 +279,362 @@ export function verifyDeliveryProofForEscrow(
 export interface DeliveryProofFeedResponse {
   ok: boolean;
   schemaReady: true;
+  profile?: DeliveryProofProfile;
   txHash: string;
   deliverySha256?: string;
   dailyRoot?: string;
   merkleProof?: DeliveryMerkleStep[];
+  fizzlEnvelope?: FizzlDeliveryProofEnvelope;
   endpointUrl: string;
   error?: string;
 }
 
+// ============================================================================
+// Profile 2: `fizzl-fzdl-v1` (Fizzl Deliveries + Trust Index RFC-6962 Binary Merkle + Jev)
+// ============================================================================
+
 /**
- * SSRF-guarded pluggable HTTP hook for facilitator `GET /delivery/:tx` Merkle proof endpoints.
- * Kept generic & un-hardcoded until upstream facilitators publish their live production schema.
+ * Computes the `fizzl-fzdl-v1` leaf hash:
+ *   `sha256(0x00 || utf8(JSON.stringify([key, record])))`
+ * Preserves exact JS property insertion order of `record` (do NOT re-sort keys).
+ */
+export function computeFizzlDeliveryLeafHash(key: string, record: FizzlDeliveryRecord): string {
+  const payload = Buffer.from(JSON.stringify([key, record]), 'utf8');
+  return createHash('sha256')
+    .update(Buffer.concat([Buffer.from([0x00]), payload]))
+    .digest('hex');
+}
+
+/**
+ * Computes a `fizzl-fzdl-v1` internal node hash over raw 32-byte child hashes:
+ *   `sha256(0x01 || left32 || right32)`
+ */
+export function hashFizzlMerkleNode(leftHex: string, rightHex: string): string {
+  if (!/^[0-9a-f]{64}$/i.test(leftHex) || !/^[0-9a-f]{64}$/i.test(rightHex)) {
+    throw new Error('Fizzl Merkle node inputs must be 32-byte (64-char) hex strings.');
+  }
+  return createHash('sha256')
+    .update(Buffer.concat([Buffer.from([0x01]), Buffer.from(leftHex, 'hex'), Buffer.from(rightHex, 'hex')]))
+    .digest('hex');
+}
+
+/**
+ * Builds a deterministic `fizzl-fzdl-v1` Merkle tree:
+ *   - Entries sorted lexicographically by `key`
+ *   - `leaf = sha256(0x00 || utf8(JSON.stringify([key, record])))`
+ *   - `node = sha256(0x01 || left32 || right32)`
+ *   - Odd trailing node moves up unchanged (NOT duplicated)
+ *   - Path step `s: "L" | "R"` indicates the side of the sibling hash
+ */
+export function buildFizzlDeliveryMerkleTree(
+  entries: ReadonlyArray<{ key: string; record: FizzlDeliveryRecord }>,
+): {
+  profile: typeof FIZZL_DELIVERY_PROFILE;
+  root: string;
+  orderedKeys: string[];
+  leaves: string[];
+  getProof: (key: string) => {
+    key: string;
+    record: FizzlDeliveryRecord;
+    leaf: string;
+    path: FizzlMerklePathStep[];
+    root: string;
+  };
+} {
+  if (entries.length === 0) {
+    throw new Error('Cannot build fizzl-fzdl-v1 Merkle tree from empty entry list.');
+  }
+  const sorted = [...entries].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const leaves = sorted.map((e) => computeFizzlDeliveryLeafHash(e.key, e.record));
+
+  const levels: string[][] = [leaves];
+  while (levels[levels.length - 1]!.length > 1) {
+    const cur = levels[levels.length - 1]!;
+    const next: string[] = [];
+    for (let i = 0; i < cur.length; i += 2) {
+      if (i + 1 < cur.length) {
+        next.push(hashFizzlMerkleNode(cur[i]!, cur[i + 1]!));
+      } else {
+        // Odd node moves up unchanged (NOT duplicated)
+        next.push(cur[i]!);
+      }
+    }
+    levels.push(next);
+  }
+
+  const root = levels[levels.length - 1]![0]!;
+  return {
+    profile: FIZZL_DELIVERY_PROFILE,
+    root,
+    orderedKeys: sorted.map((e) => e.key),
+    leaves,
+    getProof(targetKey: string) {
+      let idx = sorted.findIndex((e) => e.key === targetKey);
+      if (idx === -1) {
+        throw new Error(`Key '${targetKey}' not found in fizzl-fzdl-v1 Merkle tree.`);
+      }
+      const entry = sorted[idx]!;
+      const leaf = leaves[idx]!;
+      const path: FizzlMerklePathStep[] = [];
+      for (let lvl = 0; lvl < levels.length - 1; lvl += 1) {
+        const nodes = levels[lvl]!;
+        if (idx % 2 === 0) {
+          if (idx + 1 < nodes.length) {
+            path.push({ s: 'R', h: nodes[idx + 1]! });
+          }
+          // When idx is the odd trailing node, it promoted unchanged (no sibling step emitted)
+        } else {
+          path.push({ s: 'L', h: nodes[idx - 1]! });
+        }
+        idx = Math.floor(idx / 2);
+      }
+      return { key: entry.key, record: entry.record, leaf, path, root };
+    },
+  };
+}
+
+/**
+ * Verifies a `fizzl-fzdl-v1` Merkle inclusion proof (`path: [{ s: "L"|"R", h }]`) over raw 32-byte hashes.
+ */
+export function verifyFizzlDeliveryMerkleProof(input: {
+  leafHash: string;
+  path: readonly FizzlMerklePathStep[];
+  expectedRoot: string;
+}): boolean {
+  if (!/^[0-9a-f]{64}$/i.test(input.leafHash) || !/^[0-9a-f]{64}$/i.test(input.expectedRoot)) {
+    return false;
+  }
+  let current = input.leafHash.toLowerCase();
+  for (const step of input.path) {
+    if ((step.s !== 'L' && step.s !== 'R') || !/^[0-9a-f]{64}$/i.test(step.h)) {
+      return false;
+    }
+    current =
+      step.s === 'L'
+        ? hashFizzlMerkleNode(step.h, current)
+        : hashFizzlMerkleNode(current, step.h);
+  }
+  return current === input.expectedRoot.toLowerCase();
+}
+
+/**
+ * Parses and validates a Fizzl Concordium mainnet daily anchor memo:
+ * `{"FZDL":1,"index":"Fizzl deliveries","day":"YYYY-MM-DD","records":N,"root":"<64-hex>","verify":"fizzl.eu/concordium"}`
+ */
+export function parseFizzlDailyAnchorMemo(rawMemo: string | Record<string, unknown>): {
+  valid: boolean;
+  anchor?: FizzlDailyAnchorMemo;
+  error?: string;
+} {
+  let obj: Record<string, unknown>;
+  if (typeof rawMemo === 'string') {
+    try {
+      obj = JSON.parse(rawMemo) as Record<string, unknown>;
+    } catch {
+      return { valid: false, error: 'Invalid JSON in FZDL anchor memo.' };
+    }
+  } else {
+    obj = rawMemo;
+  }
+  if (
+    obj.FZDL !== 1 ||
+    obj.index !== 'Fizzl deliveries' ||
+    typeof obj.day !== 'string' ||
+    typeof obj.records !== 'number' ||
+    !Number.isInteger(obj.records) ||
+    obj.records < 0 ||
+    typeof obj.root !== 'string' ||
+    !/^[0-9a-f]{64}$/i.test(obj.root) ||
+    typeof obj.verify !== 'string'
+  ) {
+    return { valid: false, error: 'Memo does not conform to Fizzl FZDL v1 daily anchor schema.' };
+  }
+  return {
+    valid: true,
+    anchor: {
+      FZDL: 1,
+      index: 'Fizzl deliveries',
+      day: obj.day,
+      records: obj.records,
+      root: obj.root.toLowerCase(),
+      verify: obj.verify,
+    },
+  };
+}
+
+export interface VerifyFizzlDeliveryEscrowInput {
+  escrowId: string;
+  verifierContractSha256: string;
+  responseBody: string | Buffer;
+  envelope: {
+    key: string;
+    record?: FizzlDeliveryRecord;
+    bodySha256?: string;
+    leaf: string;
+    path: readonly FizzlMerklePathStep[];
+    root: string;
+    day?: string;
+    anchor?: { tx: string } | null;
+    jev?: FizzlJevJudgment | null;
+  };
+  /** Optional anchored daily root read from Concordium mainnet FZDL memo (defaults to `envelope.root`). */
+  expectedAnchoredRoot?: string;
+  /** When true, requires `jev.verdict === "delivered"` in addition to hash + Merkle proof. */
+  requireJevDelivered?: boolean;
+  /** Verify `leaf === sha256(0x00 || JSON.stringify([key, record]))` when `envelope.record` is present (default `true`). */
+  verifyLeafFromRecord?: boolean;
+  verifiedAt?: string;
+}
+
+export interface VerifyFizzlDeliveryEscrowResult {
+  ok: boolean;
+  profile: typeof FIZZL_DELIVERY_PROFILE;
+  code?:
+    | typeof DELIVERY_HASH_MISMATCH_CODE
+    | typeof DELIVERY_LEAF_MISMATCH_CODE
+    | typeof DELIVERY_PROOF_INVALID_CODE
+    | typeof DELIVERY_JEV_NOT_DELIVERED_CODE
+    | typeof DELIVERY_JEV_UNCLEAR_CODE;
+  computedBodySha256: string;
+  leafHash: string;
+  merkleVerified: boolean;
+  jevVerdict: FizzlJevVerdict | null;
+  verdict: VerificationVerdict;
+  error?: string;
+}
+
+/**
+ * Verifies a `fizzl-fzdl-v1` delivery proof (body SHA-256 + leaf hash + raw-byte Merkle path +
+ * optional TypeSafe Jev judgment) and emits a canonical `VerificationVerdict` directly consumable
+ * by `PllEscrowTransport.releaseWithVerdict()`.
+ */
+export function verifyFizzlDeliveryProofForEscrow(
+  input: VerifyFizzlDeliveryEscrowInput,
+): VerifyFizzlDeliveryEscrowResult {
+  const verifiedAt = input.verifiedAt ?? new Date().toISOString();
+  const computedBodySha256 = computeDeliveryResponseSha256(input.responseBody);
+  const expectedBodySha = (input.envelope.record?.body_sha256 ?? input.envelope.bodySha256 ?? '')
+    .trim()
+    .toLowerCase();
+  const leafHash = input.envelope.leaf.trim().toLowerCase();
+  const jev = input.envelope.record?.jev ?? input.envelope.jev ?? null;
+  const jevVerdict: FizzlJevVerdict | null = jev?.verdict ?? null;
+
+  const makeVerdict = (passed: boolean, summary: string): VerificationVerdict => ({
+    verdictId: `verdict_fzdl_${createHash('sha256').update(`${input.escrowId}:${leafHash}`).digest('hex').slice(0, 12)}`,
+    taskId: input.escrowId,
+    verifierId: 'x402-delivery-fizzl-fzdl-v1',
+    kind: 'json-schema',
+    passed,
+    artifactSha256: computedBodySha256,
+    summary,
+    executedAt: verifiedAt,
+    durationMs: 1,
+  });
+
+  // 1. Body SHA-256 check
+  if (!expectedBodySha || computedBodySha256 !== expectedBodySha) {
+    const error = `fizzl-fzdl-v1 body_sha256 mismatch: expected ${expectedBodySha || 'missing'}, computed ${computedBodySha256}.`;
+    return {
+      ok: false,
+      profile: FIZZL_DELIVERY_PROFILE,
+      code: DELIVERY_HASH_MISMATCH_CODE,
+      computedBodySha256,
+      leafHash,
+      merkleVerified: false,
+      jevVerdict,
+      verdict: makeVerdict(false, error),
+      error,
+    };
+  }
+
+  // 2. Recompute leaf from [key, record] when full record is supplied
+  if (input.envelope.record && (input.verifyLeafFromRecord ?? true)) {
+    const computedLeaf = computeFizzlDeliveryLeafHash(input.envelope.key, input.envelope.record);
+    if (computedLeaf !== leafHash) {
+      const error = `fizzl-fzdl-v1 leaf hash mismatch: envelope leaf ${leafHash} != computed ${computedLeaf}.`;
+      return {
+        ok: false,
+        profile: FIZZL_DELIVERY_PROFILE,
+        code: DELIVERY_LEAF_MISMATCH_CODE,
+        computedBodySha256,
+        leafHash,
+        merkleVerified: false,
+        jevVerdict,
+        verdict: makeVerdict(false, error),
+        error,
+      };
+    }
+  }
+
+  // 3. Verify raw-32-byte Merkle inclusion path against anchored daily root
+  const targetRoot = (input.expectedAnchoredRoot ?? input.envelope.root).trim().toLowerCase();
+  const merkleVerified = verifyFizzlDeliveryMerkleProof({
+    leafHash,
+    path: input.envelope.path,
+    expectedRoot: targetRoot,
+  });
+  if (!merkleVerified) {
+    const error = `fizzl-fzdl-v1 Merkle path failed against root ${targetRoot}.`;
+    return {
+      ok: false,
+      profile: FIZZL_DELIVERY_PROFILE,
+      code: DELIVERY_PROOF_INVALID_CODE,
+      computedBodySha256,
+      leafHash,
+      merkleVerified: false,
+      jevVerdict,
+      verdict: makeVerdict(false, error),
+      error,
+    };
+  }
+
+  // 4. Evaluate TypeSafe Jev semantic verdict (fail-closed on not_what_was_paid_for; configurable on unclear/null)
+  if (jevVerdict === 'not_what_was_paid_for') {
+    const error = `TypeSafe Jev judged delivery as 'not_what_was_paid_for' (by=${jev?.by ?? 'unknown'}, p=${jev?.p ?? '?'}); blocking escrow release.`;
+    return {
+      ok: false,
+      profile: FIZZL_DELIVERY_PROFILE,
+      code: DELIVERY_JEV_NOT_DELIVERED_CODE,
+      computedBodySha256,
+      leafHash,
+      merkleVerified: true,
+      jevVerdict,
+      verdict: makeVerdict(false, error),
+      error,
+    };
+  }
+  if (input.requireJevDelivered && jevVerdict !== 'delivered') {
+    const error = `Escrow requires Jev verdict 'delivered', got '${jevVerdict ?? 'null'}'; pausing for human/arbitrator review.`;
+    return {
+      ok: false,
+      profile: FIZZL_DELIVERY_PROFILE,
+      code: DELIVERY_JEV_UNCLEAR_CODE,
+      computedBodySha256,
+      leafHash,
+      merkleVerified: true,
+      jevVerdict,
+      verdict: makeVerdict(false, error),
+      error,
+    };
+  }
+
+  const summary = `Verified fizzl-fzdl-v1 delivery (body_sha256=${computedBodySha256.slice(0, 12)}…, root=${targetRoot.slice(0, 12)}…, jev=${jevVerdict ?? 'none'}).`;
+  return {
+    ok: true,
+    profile: FIZZL_DELIVERY_PROFILE,
+    computedBodySha256,
+    leafHash,
+    merkleVerified: true,
+    jevVerdict,
+    verdict: makeVerdict(true, summary),
+  };
+}
+
+/**
+ * SSRF-guarded HTTP fetcher for facilitator `GET /delivery/:tx` Merkle proof endpoints,
+ * natively decoding both Fizzl's `fizzl-fzdl-v1` envelope (`{ key, record, leaf, path, root, day, anchor }`)
+ * and generic `agent-os-delivery-v1` feeds.
  */
 export async function fetchDeliveryProofFromFeed(input: {
   baseUrl: string;
@@ -274,6 +675,41 @@ export async function fetchDeliveryProofFromFeed(input: {
       };
     }
     const body = (await res.json()) as Record<string, unknown>;
+
+    // Detect Fizzl `fizzl-fzdl-v1` envelope: { key, record, leaf, path, root, day, anchor }
+    if (
+      typeof body.key === 'string' &&
+      body.record &&
+      typeof body.record === 'object' &&
+      typeof body.leaf === 'string' &&
+      Array.isArray(body.path) &&
+      typeof body.root === 'string'
+    ) {
+      const rec = body.record as FizzlDeliveryRecord;
+      const fizzlEnvelope: FizzlDeliveryProofEnvelope = {
+        key: body.key,
+        record: rec,
+        leaf: body.leaf,
+        path: body.path as FizzlMerklePathStep[],
+        root: body.root,
+        day: typeof body.day === 'string' ? body.day : rec.day,
+        anchor:
+          body.anchor && typeof body.anchor === 'object' && typeof (body.anchor as { tx?: unknown }).tx === 'string'
+            ? { tx: String((body.anchor as { tx: string }).tx) }
+            : null,
+      };
+      return {
+        ok: typeof rec.body_sha256 === 'string',
+        schemaReady: true,
+        profile: FIZZL_DELIVERY_PROFILE,
+        txHash: input.txHash,
+        deliverySha256: rec.body_sha256,
+        dailyRoot: fizzlEnvelope.root,
+        fizzlEnvelope,
+        endpointUrl,
+      };
+    }
+
     const deliverySha256 =
       typeof body.delivery_sha256 === 'string'
         ? body.delivery_sha256
@@ -295,6 +731,7 @@ export async function fetchDeliveryProofFromFeed(input: {
     return {
       ok: Boolean(deliverySha256),
       schemaReady: true,
+      profile: AGENT_OS_DELIVERY_PROFILE,
       txHash: input.txHash,
       ...(deliverySha256 ? { deliverySha256 } : {}),
       ...(dailyRoot ? { dailyRoot } : {}),

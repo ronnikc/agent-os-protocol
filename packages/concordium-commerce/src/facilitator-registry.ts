@@ -337,6 +337,8 @@ export interface FacilitatorTransactionRecord {
   network?: string;
   explorerUrl?: string;
   timestamp?: string;
+  /** Optional `fizzl-fzdl-v1` delivery proof envelope carried in `/transactions.json`. */
+  delivery?: Record<string, unknown>;
 }
 
 export interface ReconcileFacilitatorTransactionsResult {
@@ -433,6 +435,9 @@ export async function reconcileFacilitatorTransactions(
             explorerUrl:
               typeof item.url === 'string' ? item.url : txHash ? `${baseExplorer}/${txHash}` : baseExplorer,
             ...(timestamp ? { timestamp } : {}),
+            ...(item.delivery && typeof item.delivery === 'object'
+              ? { delivery: item.delivery as Record<string, unknown> }
+              : {}),
           },
         };
       }
