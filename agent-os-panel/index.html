@@ -173,8 +173,12 @@
       <div class="roster-filter-pills" role="group" aria-label="Roster scope filter">
         <button type="button" class="btn btn-sm btn-primary" id="filter-starter-btn" data-roster-filter="starter" aria-pressed="true">Starter &amp; Active</button>
         <button type="button" class="btn btn-sm btn-secondary" id="filter-all-btn" data-roster-filter="all" aria-pressed="false">All Roles</button>
+        <button type="button" class="btn btn-sm btn-secondary" id="filter-cohort-engineering" data-roster-filter="cohort:engineering" aria-pressed="false">Engineering</button>
+        <button type="button" class="btn btn-sm btn-secondary" id="filter-cohort-auditing" data-roster-filter="cohort:auditing" aria-pressed="false">Auditing</button>
+        <button type="button" class="btn btn-sm btn-secondary" id="filter-cohort-cms" data-roster-filter="cohort:cms" aria-pressed="false">Platform</button>
+        <button type="button" class="btn btn-sm btn-secondary" id="filter-cohort-growth" data-roster-filter="cohort:growth" aria-pressed="false">Growth</button>
       </div>
-      <input type="search" id="agent-search-input" placeholder="Filter roles by name, slug, or scope..." aria-label="Filter roles" style="flex:1;max-width:320px;" />
+      <input type="search" id="agent-search-input" placeholder="Search 100 roles by name, slug, keyword, skill, or scope..." aria-label="Filter roles" style="flex:1;max-width:360px;" />
       <span id="roster-count-label" style="font-size:11px;color:var(--text-muted);"></span>
     </div>
     <div class="scroll-panel">

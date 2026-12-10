@@ -178,6 +178,7 @@
     "verify-phase23-e2e": "tsx agent-os/scripts/verify-phase23-e2e.ts",
     "verify-concordium-contract-toolkit": "tsx agent-os/scripts/verify-concordium-contract-toolkit.ts",
     "verify-roster-auditor": "tsx agent-os/scripts/verify-roster-auditor.ts",
+    "verify-smart-dispatch-100": "tsx agent-os/scripts/verify-smart-dispatch-100.ts",
     "generate-sbom": "node scripts/generate-sbom.mjs",
     "generate-website-news": "node scripts/generate-website-news.mjs",
     "verify-testnet-live": "tsx agent-os/scripts/verify-testnet-live.ts",

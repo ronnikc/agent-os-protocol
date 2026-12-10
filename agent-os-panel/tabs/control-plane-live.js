@@ -469,6 +469,21 @@ export async function mountPhase18ControlPlaneSections(container) {
           </div>
         </div>
       </div>
+
+      <!-- 7. Concordium Smart Contract Static Auditor & 100x100 Century Roster (Phase 24) -->
+      <div style="padding:10px;border:1px solid var(--color-border);border-radius:8px;" data-panel-section="concordium-contract-auditor">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+          <strong>Concordium Smart Contract Static Auditor (CCD-SC-001..008) &amp; Century Roster</strong>
+          <span class="badge badge-info">PLL Core Escrow · Zero Custodial Keys</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <input type="text" id="cp-ccd-contract-path" placeholder="Workspace-relative .rs path (e.g. contracts/token/src/lib.rs)" style="flex:1;min-width:220px;font-size:11px;padding:4px 8px;" />
+          <button type="button" class="btn btn-secondary btn-sm" id="cp-btn-audit-ccd-contract">Audit .rs Contract</button>
+        </div>
+        <div id="cp-ccd-audit-output" style="font-size:11px;color:var(--color-text-soft);margin-top:6px;">
+          Run <code>agent-os concordium contract init|audit|verify-abi</code> or <code>agent-os roster audit</code>.
+        </div>
+      </div>
     </div>
   `;
 
@@ -549,6 +564,33 @@ export async function mountPhase18ControlPlaneSections(container) {
       }
     } catch (err) {
       if (outEl) outEl.textContent = `Policy evaluate error: ${err.message}`;
+    }
+  });
+
+  container.querySelector('#cp-btn-audit-ccd-contract')?.addEventListener('click', async () => {
+    const pathEl = container.querySelector('#cp-ccd-contract-path');
+    const outEl = container.querySelector('#cp-ccd-audit-output');
+    const relativePath = pathEl?.value?.trim() || '';
+    if (!relativePath) {
+      if (outEl) outEl.textContent = 'Enter a workspace-relative .rs path to run Concordium static security audit.';
+      return;
+    }
+    try {
+      const res = await fetchJson('/api/ops/concordium-contract/audit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ relativePath }),
+      });
+      if (res?.ok && res.report) {
+        const s = res.report.summary;
+        if (outEl) {
+          outEl.textContent = `${s.passed ? 'PASS' : 'FINDINGS'} — critical=${s.critical}, high=${s.high}, medium=${s.medium} (sha256: ${String(res.report.auditSha256 || '').slice(0, 12)}…)`;
+        }
+      } else if (outEl) {
+        outEl.textContent = `Audit refused: ${res?.error || 'unknown error'}`;
+      }
+    } catch (err) {
+      if (outEl) outEl.textContent = `Audit error: ${err.message}`;
     }
   });
 
