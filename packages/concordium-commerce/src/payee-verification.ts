@@ -1,0 +1,482 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Verification of Payee (`VoP`, EU Regulation 2024/886), CIS-8004 Badge Preflight &
+ * Pay-Once Invoice Idempotency (`@agent-os-protocol/concordium-commerce` — Phase 22 / AO-22C).
+ *
+ * Defends autonomous agents against impostor payees, lookalike invoices, and duplicate
+ * payments on timeout retries without requiring custom smart contracts:
+ *   - 4-verdict VoP gate: `MATCH` (allow), `CLOSE_MATCH` (fail-closed `APPROVAL_REQUIRED`
+ *     until human signs `DecisionReceipt`), `NO_MATCH` & `UNVERIFIED` (hard block
+ *     `PAYEE_VERIFICATION_FAILED`).
+ *   - Pluggable `PayeeVerificationProvider` supporting Concordium's official CIS-8004
+ *     badge API, Fizzl `concordium_badge_check`, and opt-in PayOnce `check_payee`.
+ *   - Durable `PayOnceIdempotencyLedger` blocking duplicate invoice settlement
+ *     fail-closed (`PAYABLE_ALREADY_PAID`).
+ */
+
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import {
+  canonicalDecisionJson,
+  computeRequestTermsDigest,
+  verifyDecisionReceipt,
+  type DecisionReceipt,
+} from '@agent-os-protocol/protocol-core';
+import { validateFacilitatorUrl } from './facilitator-registry.js';
+
+export const PAYEE_VERIFICATION_FAILED_CODE = 'PAYEE_VERIFICATION_FAILED' as const;
+export const VOP_CLOSE_MATCH_APPROVAL_REQUIRED_CODE = 'VOP_CLOSE_MATCH_APPROVAL_REQUIRED' as const;
+export const PAYABLE_ALREADY_PAID_CODE = 'PAYABLE_ALREADY_PAID' as const;
+export const CONCORDIUM_OFFICIAL_BADGE_BASE_URL = 'https://agent-registry-mcp.concordium.com' as const;
+
+export type PayeeVerificationVerdict = 'MATCH' | 'CLOSE_MATCH' | 'NO_MATCH' | 'UNVERIFIED';
+
+export interface PayeeVerificationRequest {
+  payTo: string;
+  expectedLegalName: string;
+  network: 'ccd:mainnet' | 'ccd:testnet';
+  agentToken?: string;
+}
+
+export interface PayeeVerificationResponse {
+  verdict: PayeeVerificationVerdict;
+  matchedLegalName?: string;
+  badgeValid?: boolean;
+  provider: string;
+  reasons: string[];
+  checkedAt: string;
+}
+
+export interface PayeeVerificationProvider {
+  readonly name: string;
+  checkPayee(req: PayeeVerificationRequest): Promise<PayeeVerificationResponse>;
+}
+
+export interface PayeeVerificationGateInput {
+  request: PayeeVerificationRequest;
+  provider: PayeeVerificationProvider;
+  /** Required when VoP returns `CLOSE_MATCH`. Must bind the exact `termsDigest`. */
+  humanDecisionReceipt?: DecisionReceipt;
+}
+
+export interface PayeeVerificationGateResult {
+  allowed: boolean;
+  verdict: PayeeVerificationVerdict;
+  code?: 'APPROVAL_REQUIRED' | typeof PAYEE_VERIFICATION_FAILED_CODE;
+  detailCode?: typeof VOP_CLOSE_MATCH_APPROVAL_REQUIRED_CODE;
+  termsDigest?: string;
+  receiptDigest?: string;
+  provider: string;
+  matchedLegalName?: string;
+  reasons: string[];
+  error?: string;
+}
+
+export function computeVopCloseMatchTermsDigest(input: {
+  payTo: string;
+  expectedLegalName: string;
+  matchedLegalName?: string;
+  network: string;
+}): string {
+  return computeRequestTermsDigest({
+    title: 'Verification of Payee close-match approval',
+    category: 'payment',
+    terms: {
+      network: input.network,
+      payTo: input.payTo,
+      expectedLegalName: input.expectedLegalName,
+      matchedLegalName: input.matchedLegalName ?? '',
+      verdict: 'CLOSE_MATCH',
+    },
+  });
+}
+
+function normalizeVerdict(raw?: string): PayeeVerificationVerdict {
+  const up = (raw ?? '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (up === 'MATCH') return 'MATCH';
+  if (up === 'CLOSE_MATCH') return 'CLOSE_MATCH';
+  if (up === 'NO_MATCH') return 'NO_MATCH';
+  return 'UNVERIFIED';
+}
+
+/**
+ * Evaluates a Verification of Payee (`VoP`) check fail-closed before any x402 spend.
+ */
+export async function evaluatePayeeVerificationGate(
+  input: PayeeVerificationGateInput,
+): Promise<PayeeVerificationGateResult> {
+  let response: PayeeVerificationResponse;
+  try {
+    response = await input.provider.checkPayee(input.request);
+  } catch (err) {
+    return {
+      allowed: false,
+      verdict: 'UNVERIFIED',
+      code: PAYEE_VERIFICATION_FAILED_CODE,
+      provider: input.provider.name,
+      reasons: ['Payee verification provider request failed (fail-closed).'],
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const verdict = normalizeVerdict(response.verdict);
+
+  if (verdict === 'MATCH') {
+    return {
+      allowed: true,
+      verdict: 'MATCH',
+      provider: response.provider || input.provider.name,
+      ...(response.matchedLegalName ? { matchedLegalName: response.matchedLegalName } : {}),
+      reasons: response.reasons ?? [],
+    };
+  }
+
+  if (verdict === 'CLOSE_MATCH') {
+    const termsDigest = computeVopCloseMatchTermsDigest({
+      payTo: input.request.payTo,
+      expectedLegalName: input.request.expectedLegalName,
+      matchedLegalName: response.matchedLegalName,
+      network: input.request.network,
+    });
+
+    if (input.humanDecisionReceipt) {
+      const verified = verifyDecisionReceipt(input.humanDecisionReceipt, {
+        expectedTermsDigest: termsDigest,
+      });
+      if (verified.valid && input.humanDecisionReceipt.payload.decision === 'approved') {
+        return {
+          allowed: true,
+          verdict: 'CLOSE_MATCH',
+          termsDigest,
+          receiptDigest: input.humanDecisionReceipt.payload_digest,
+          provider: response.provider || input.provider.name,
+          ...(response.matchedLegalName ? { matchedLegalName: response.matchedLegalName } : {}),
+          reasons: [...(response.reasons ?? []), 'Close match explicitly approved via signed DecisionReceipt.'],
+        };
+      }
+      return {
+        allowed: false,
+        verdict: 'CLOSE_MATCH',
+        code: 'APPROVAL_REQUIRED',
+        detailCode: VOP_CLOSE_MATCH_APPROVAL_REQUIRED_CODE,
+        termsDigest,
+        provider: response.provider || input.provider.name,
+        ...(response.matchedLegalName ? { matchedLegalName: response.matchedLegalName } : {}),
+        reasons: response.reasons ?? [],
+        error: `Supplied DecisionReceipt for VoP CLOSE_MATCH failed verification: ${verified.reason || 'not approved'}`,
+      };
+    }
+
+    return {
+      allowed: false,
+      verdict: 'CLOSE_MATCH',
+      code: 'APPROVAL_REQUIRED',
+      detailCode: VOP_CLOSE_MATCH_APPROVAL_REQUIRED_CODE,
+      termsDigest,
+      provider: response.provider || input.provider.name,
+      ...(response.matchedLegalName ? { matchedLegalName: response.matchedLegalName } : {}),
+      reasons: response.reasons ?? [],
+      error: `Payee '${input.request.expectedLegalName}' is a CLOSE_MATCH to '${response.matchedLegalName ?? 'registered entity'}'; signed human DecisionReceipt required.`,
+    };
+  }
+
+  // NO_MATCH and UNVERIFIED always fail closed
+  return {
+    allowed: false,
+    verdict,
+    code: PAYEE_VERIFICATION_FAILED_CODE,
+    provider: response.provider || input.provider.name,
+    ...(response.matchedLegalName ? { matchedLegalName: response.matchedLegalName } : {}),
+    reasons: response.reasons ?? [],
+    error:
+      verdict === 'NO_MATCH'
+        ? `Payee account ${input.request.payTo} does NOT match '${input.request.expectedLegalName}' (NO_MATCH).`
+        : `Payee account ${input.request.payTo} has no verifiable identity proof (UNVERIFIED).`,
+  };
+}
+
+/**
+ * Creates an SSRF-guarded HTTP `PayeeVerificationProvider` compatible with PayOnce
+ * (`/api/vop/check`) or Fizzl (`concordium_badge_check`) endpoints.
+ */
+export function createHttpPayeeVerificationProvider(options: {
+  name?: string;
+  endpointUrl: string;
+  allowLoopback?: boolean;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): PayeeVerificationProvider {
+  const checked = validateFacilitatorUrl(options.endpointUrl, {
+    allowLoopback: options.allowLoopback,
+  });
+  if (!checked.ok) {
+    throw new Error(`Invalid VoP provider endpoint URL: ${checked.error}`);
+  }
+  const baseEndpoint = checked.normalizedUrl;
+  const fetchFn = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 6_000;
+  const providerName = options.name ?? 'http-vop-provider';
+
+  return {
+    name: providerName,
+    async checkPayee(req: PayeeVerificationRequest): Promise<PayeeVerificationResponse> {
+      const net = req.network === 'ccd:mainnet' ? 'mainnet' : 'testnet';
+      const u = new URL(baseEndpoint);
+      u.searchParams.set('network', net);
+      u.searchParams.set('payee', req.payTo);
+      u.searchParams.set('name', req.expectedLegalName);
+      if (req.agentToken) u.searchParams.set('token', req.agentToken);
+
+      const res = await fetchFn(u.toString(), {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) {
+        return {
+          verdict: 'UNVERIFIED',
+          provider: providerName,
+          reasons: [`HTTP ${res.status} from VoP provider`],
+          checkedAt: new Date().toISOString(),
+        };
+      }
+      const body = (await res.json()) as Record<string, unknown>;
+      const rawVerdict = String(body.verdict ?? body.status ?? body.result ?? 'UNVERIFIED');
+      const reasons = Array.isArray(body.reasons)
+        ? body.reasons.map((r) => String(r))
+        : typeof body.reason === 'string'
+          ? [body.reason]
+          : [];
+      return {
+        verdict: normalizeVerdict(rawVerdict),
+        ...(typeof body.matchedLegalName === 'string'
+          ? { matchedLegalName: body.matchedLegalName }
+          : typeof body.matchedName === 'string'
+            ? { matchedLegalName: body.matchedName }
+            : {}),
+        ...(typeof body.badge_valid === 'boolean'
+          ? { badgeValid: body.badge_valid }
+          : typeof body.badgeValid === 'boolean'
+            ? { badgeValid: body.badgeValid }
+            : {}),
+        provider: providerName,
+        reasons,
+        checkedAt: new Date().toISOString(),
+      };
+    },
+  };
+}
+
+export interface ConcordiumBadgeProbeResult {
+  ok: boolean;
+  badgeValid: boolean;
+  token: string;
+  network: 'mainnet' | 'testnet';
+  agentId?: string;
+  payTo?: string;
+  owner?: string;
+  endpointUrl: string;
+  error?: string;
+}
+
+/**
+ * Probes Concordium's official CIS-8004 badge verification endpoint (or a custom SSRF-guarded
+ * badge verifier such as Fizzl's `concordium_badge_check`).
+ */
+export async function probeConcordiumAgentBadge(input: {
+  token: string;
+  network?: 'mainnet' | 'testnet';
+  baseUrl?: string;
+  allowLoopback?: boolean;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<ConcordiumBadgeProbeResult> {
+  const network = input.network ?? 'mainnet';
+  const rawBase = input.baseUrl ?? CONCORDIUM_OFFICIAL_BADGE_BASE_URL;
+  const checked = validateFacilitatorUrl(rawBase, { allowLoopback: input.allowLoopback });
+  if (!checked.ok) {
+    return {
+      ok: false,
+      badgeValid: false,
+      token: input.token,
+      network,
+      endpointUrl: rawBase,
+      error: `Blocked badge endpoint URL: ${checked.error}`,
+    };
+  }
+
+  const endpointUrl = `${checked.normalizedUrl}/v1/check-badge/${encodeURIComponent(input.token)}?network=${network}`;
+  const fetchFn = input.fetchImpl ?? fetch;
+  try {
+    const res = await fetchFn(endpointUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(input.timeoutMs ?? 6_000),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        badgeValid: false,
+        token: input.token,
+        network,
+        endpointUrl,
+        error: `Badge check returned HTTP ${res.status}`,
+      };
+    }
+    const body = (await res.json()) as Record<string, unknown>;
+    const badgeValid = Boolean(body.badge_valid ?? body.badgeValid ?? false);
+    return {
+      ok: true,
+      badgeValid,
+      token: input.token,
+      network,
+      ...(body.agent_id !== undefined ? { agentId: String(body.agent_id) } : body.agentId !== undefined ? { agentId: String(body.agentId) } : {}),
+      ...(typeof body.payTo === 'string' ? { payTo: body.payTo } : typeof body.agentWallet === 'string' ? { payTo: body.agentWallet } : {}),
+      ...(typeof body.owner === 'string' ? { owner: body.owner } : {}),
+      endpointUrl,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      badgeValid: false,
+      token: input.token,
+      network,
+      endpointUrl,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export interface PayOnceReservationInput {
+  network: string;
+  invoiceId: string;
+  payTo: string;
+  asset: string;
+  amount: string;
+}
+
+export interface PayOnceLedgerRecord extends PayOnceReservationInput {
+  idempotencyKey: string;
+  status: 'reserved' | 'settled';
+  reservedAt: string;
+  settledAt?: string;
+  txHash?: string;
+}
+
+export type PayOnceReserveResult =
+  | { ok: true; idempotencyKey: string; record: PayOnceLedgerRecord }
+  | { ok: false; code: typeof PAYABLE_ALREADY_PAID_CODE; idempotencyKey: string; existing: PayOnceLedgerRecord; error: string };
+
+export function computePayOnceIdempotencyKey(input: PayOnceReservationInput): string {
+  return createHash('sha256')
+    .update(
+      `agent-os-pay-once-v1:${canonicalDecisionJson({
+        network: input.network.trim(),
+        invoiceId: input.invoiceId.trim(),
+        payTo: input.payTo.trim(),
+        asset: input.asset.trim(),
+        amount: input.amount.trim(),
+      })}`,
+      'utf8',
+    )
+    .digest('hex');
+}
+
+/**
+ * Durable pay-once invoice idempotency ledger preventing duplicate x402 payments
+ * across retries, crashes, or multi-agent races (`PAYABLE_ALREADY_PAID`).
+ */
+export class PayOnceIdempotencyLedger {
+  private readonly records = new Map<string, PayOnceLedgerRecord>();
+  private readonly filePath?: string;
+
+  constructor(options: { filePath?: string } = {}) {
+    if (options.filePath) {
+      this.filePath = resolve(options.filePath);
+      this.load();
+    }
+  }
+
+  private load(): void {
+    if (!this.filePath || !existsSync(this.filePath)) return;
+    try {
+      const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as {
+        records?: Record<string, PayOnceLedgerRecord>;
+      };
+      if (parsed?.records) {
+        for (const [k, v] of Object.entries(parsed.records)) {
+          this.records.set(k, v);
+        }
+      }
+    } catch {
+      this.records.clear();
+    }
+  }
+
+  private persist(): void {
+    if (!this.filePath) return;
+    mkdirSync(dirname(this.filePath), { recursive: true });
+    writeFileSync(
+      this.filePath,
+      JSON.stringify(
+        {
+          schemaVersion: '1.0',
+          updatedAt: new Date().toISOString(),
+          records: Object.fromEntries(this.records.entries()),
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+  }
+
+  public reservePayable(input: PayOnceReservationInput): PayOnceReserveResult {
+    const idempotencyKey = computePayOnceIdempotencyKey(input);
+    const existing = this.records.get(idempotencyKey);
+    if (existing) {
+      return {
+        ok: false,
+        code: PAYABLE_ALREADY_PAID_CODE,
+        idempotencyKey,
+        existing,
+        error: `Invoice '${input.invoiceId}' for ${input.payTo} (${input.amount} ${input.asset}) is already ${existing.status}${existing.txHash ? ` (tx ${existing.txHash})` : ''}.`,
+      };
+    }
+
+    const record: PayOnceLedgerRecord = {
+      ...input,
+      idempotencyKey,
+      status: 'reserved',
+      reservedAt: new Date().toISOString(),
+    };
+    this.records.set(idempotencyKey, record);
+    this.persist();
+    return { ok: true, idempotencyKey, record };
+  }
+
+  public markSettled(idempotencyKey: string, txHash: string): PayOnceLedgerRecord | null {
+    const rec = this.records.get(idempotencyKey);
+    if (!rec) return null;
+    rec.status = 'settled';
+    rec.txHash = txHash;
+    rec.settledAt = new Date().toISOString();
+    this.persist();
+    return rec;
+  }
+
+  public releaseUnsentReservation(idempotencyKey: string): boolean {
+    const rec = this.records.get(idempotencyKey);
+    if (!rec || rec.status === 'settled') return false;
+    this.records.delete(idempotencyKey);
+    this.persist();
+    return true;
+  }
+
+  public listRecords(): PayOnceLedgerRecord[] {
+    return Array.from(this.records.values());
+  }
+}
