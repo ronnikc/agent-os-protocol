@@ -35,6 +35,10 @@ const server = createServer((req, res) => {
     res.writeHead(301, { location: '/news/' }).end();
     return;
   }
+  if (urlPath === '/try') {
+    res.writeHead(301, { location: '/try/' }).end();
+    return;
+  }
   if (extname(urlPath) === '.ts' || urlPath === '/news-posts.mjs') {
     res.writeHead(404).end('404 Not Found');
     return;
