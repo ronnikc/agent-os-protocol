@@ -1,51 +1,65 @@
 # Agent OS Protocol — Sub-Agents & Skills Catalog
 
-This directory contains the definitions for all **75 Specialist Agents** and **99 Bundled Skills** that comprise the execution layer of the Agent OS Protocol.
+This directory contains the definitions for all **89 Specialist Agents** and **99 Bundled Skills** that comprise the execution layer of the Agent OS Protocol.
 
 In a Swarm Lobby (or Local Mode), the appointed **Boss Agent** coordinates work by decomposing sprints into tasks, evaluating connected specialist capabilities, and routing assignments to specialized agents who raise their hands in the lobby.
 
 ---
 
-## 1. Roster Divisions (75 Agents across 4 Website Cohorts)
+## 1. Roster Divisions (89 Agents across 4 Website Cohorts)
 
-- **Engineering & Coordination (24):** `api`, `backend`, `boss-agent`, `build-integrity`, `data-pipeline-engineer`, `database-administrator`, `developer-experience-engineer`, `devrel-advocate`, `documentation`, `domain-specialist`, `frontend`, `infrastructure`, `lobby-dispatcher`, `mcp-architect`, `mobile-specialist`, `pipeline-specialist`, `planning`, `product`, `release`, `runtime-adapter`, `scrum-coordinator`, `sprint-gate-enforcer`, `tech-debt-steward`, `training`
+- **Engineering & Coordination (38):** `acp-ide-integration-engineer`, `api`, `backend`, `boss-agent`, `browser-automation-specialist`, `build-integrity`, `data-pipeline-engineer`, `database-administrator`, `desktop-packaging-engineer`, `developer-experience-engineer`, `devrel-advocate`, `documentation`, `domain-specialist`, `frontend`, `go-distributed-systems-engineer`, `graphql-realtime-architect`, `harness-optimization-engineer`, `infrastructure`, `kubernetes-fleet-architect`, `lobby-dispatcher`, `local-llm-inference-engineer`, `mcp-architect`, `mobile-specialist`, `observability-telemetry-engineer`, `pipeline-specialist`, `planning`, `polyglot-sdk-maintainer`, `product`, `python-ai-framework-specialist`, `reactive-control-engineer`, `release`, `runtime-adapter`, `rust-systems-engineer`, `scrum-coordinator`, `sprint-gate-enforcer`, `tech-debt-steward`, `training`, `workload-identity-architect`
 - **Auditing & Resilience (20):** `accessibility`, `agent-evaluation-engineer`, `chaos-steward`, `code-review`, `concordium-contract-auditor`, `design-system-custodian`, `design`, `finops-steward`, `i18n-specialist`, `incident-responder`, `integration-reliability-engineer`, `performance-analyst`, `privacy-engineer`, `product-qa`, `reality-checker`, `security`, `support-triage`, `user-validation`, `ux-researcher`, `ux`
 - **CMS & Platform (21):** `age-of-jarls-player`, `commerce-payments`, `concordium-smart-contract-engineer`, `content`, `drupal-specialist`, `e2e-architect`, `graph-navigator`, `identity`, `joomla-specialist`, `lobby-architect`, `payment-compliance-vop-specialist`, `post-quantum-cryptography-engineer`, `research`, `seo`, `test`, `ui-assist-integration`, `ui-assist`, `umbraco-specialist`, `wallet-security-architect`, `wordpress-specialist`, `zero-knowledge-proof-engineer`
 - **Growth & Sales (10):** `ad-campaign-manager`, `client-onboarder`, `comms-specialist`, `community-liaison`, `crm-integration-engineer`, `demo-architect`, `newsletter-strategist`, `proposal-architect`, `rfp-writer`, `seo-link-architect`
 
 ---
 
-## 2. Specialist Agent Directory (75 Agents)
+## 2. Specialist Agent Directory (89 Agents)
 
 Click any agent name to view its full definition, owned source, skills, and verification evidence rules.
 
-### Engineering & Coordination (24)
+### Engineering & Coordination (38)
 | Agent | Slug | Core Mission |
 |:---|:---|:---|
+| **[ACP & IDE Protocol Integration Engineer](agents/acp-ide-integration-engineer.md)** | `acp-ide-integration-engineer` | Native Agent Client Protocol (ACP 2025-03-01) JSON-RPC 2.0 stdio server (agent-os acp), outbound AcpClientRuntimeAdapter bounded by DelegationChains, headless agent-os run/run rpc/replay, and multi-IDE setup |
 | **[API Specialist](agents/api.md)** | `api` | API contract design, endpoint validation, payload schemas, versioning, and request/response formats |
 | **[Backend Specialist](agents/backend.md)** | `backend` | API endpoints, data model, services, workspace isolation, SQLite WAL persistence, modular panel routes, verifiable decision hooks, audit bundles, and standalone SDK packages |
 | **[Boss Agent Role](agents/boss-agent.md)** | `boss-agent` | Agent Lobby coordination, multi-session orchestration, work assignment, sprint responsibility delegation, verifiable approval triage, signed loop checkpoints, and handoff management. |
+| **[Browser Automation & CDP Sandbox Specialist](agents/browser-automation-specialist.md)** | `browser-automation-specialist` | Policy-scoped @agent-os/browser-tools sandbox, zero-dependency Node 22 WebSocket CdpBrowserTransport, origin allowlists, DOM secret/PII redaction, human DecisionReceipt mutation gating, and browser_assert verifiers |
 | **[Build Integrity Specialist](agents/build-integrity.md)** | `build-integrity` | Build health, TypeScript compilation, dependency graph validation, zero-tolerance for pre-existing errors |
 | **[Data Pipeline Engineer](agents/data-pipeline-engineer.md)** | `data-pipeline-engineer` | Batch and streaming ingestion, `@agent-os/knowledge-engine` & Google Drive KB sync, sanitization/provenance, schema evolution, and replay-safe backfills |
 | **[Database Administrator](agents/database-administrator.md)** | `database-administrator` | Auditing SQLite lobby stores, Supabase hosted Postgres migrations & RLS policies, dreambase.io analytics views, indexes, and storage schemas |
+| **[Desktop Packaging & Distribution Engineer](agents/desktop-packaging-engineer.md)** | `desktop-packaging-engineer` | Cross-platform Tauri v2 Desktop installers (Windows MSI/NSIS, macOS Intel/Apple Silicon DMG, Linux AppImage/DEB), SHA-256-verified bundled Node.js 22 runtime, compiled esbuild sidecar, Homebrew/Winget/Scoop manifests, and Ed25519 auto-updater |
 | **[Developer Experience Engineer](agents/developer-experience-engineer.md)** | `developer-experience-engineer` | Installation, local setup, diagnostics, and the path to a first successful developer task |
 | **[Developer Relations Advocate](agents/devrel-advocate.md)** | `devrel-advocate` | Writing tutorials, editing contribution guidelines, and triaging developer issues |
 | **[Documentation Specialist](agents/documentation.md)** | `documentation` | Authoring, maintaining, and verifying all project documentation — release notes, user guides, API reference, training materials, and post-sprint doc hygiene. |
 | **[Domain Specialist](agents/domain-specialist.md)** | `domain-specialist` | A generic, trainable subject-matter agent that carries no built-in domain knowledge until taught via `/train` |
 | **[Frontend Specialist](agents/frontend.md)** | `frontend` | UI components, user flows, page layouts, state management, Local Panel tabs (Requests Receipt Ledger, CSP-hardened /wallet-handoff signing UX, Ops Cockpit Audit Bundle export), and React application code |
+| **[Go Distributed Systems & Bridge Engineer](agents/go-distributed-systems-engineer.md)** | `go-distributed-systems-engineer` | Zero-dependency Go 1.22+ governance bridge (sdks/go/agentosbridge), crypto/ed25519 receipt verification, canonical JSON parity, concurrent enterprise proxy adapters, and Go CI conformance |
+| **[Realtime Streaming & Zero-Knowledge Sync Architect](agents/graphql-realtime-architect.md)** | `graphql-realtime-architect` | Live loopback Panel SSE (GET /api/events), WebSocket streaming backpressure & resumable cursors, optimistic concurrency control (409 OCC_VERSION_CONFLICT), and client-side AES-256-GCM Zero-Knowledge E2EE Sync |
+| **[Harness Optimization & Ablation Engineer](agents/harness-optimization-engineer.md)** | `harness-optimization-engineer` | Model-capability-aware Adaptive Harnesses (frontier cloud vs compact local 7B-14B), scaffolding bloat auditing (agent-os harness audit), Gemini 4 thoughtSignature/thinkingLevel tuning, and Automated Ablation Lab (agent-os eval ablate) |
 | **[Infrastructure Specialist](agents/infrastructure.md)** | `infrastructure` | Deployment topologies, Vercel & GitHub Actions CI scaffolds, disposable cloud sandbox providers (Vercel Sandbox, Daytona, E2B, Modal, Agent37, Upstash), Docker, security headers, health checks, and observability. |
+| **[Kubernetes & Enterprise Fleet Architect](agents/kubernetes-fleet-architect.md)** | `kubernetes-fleet-architect` | Hardened rootless Enterprise Docker/Compose and Kubernetes Helm Chart (deploy/helm/agent-os-lobby/), restricted PodSecurity, HA PostgreSQL advisory-lock fencing, multi-pod Pub/Sub fanout, and Ed25519-signed OrgPolicyDistributor fleet governance |
 | **[Lobby Dispatcher](agents/lobby-dispatcher.md)** | `lobby-dispatcher` | Monitoring lobby roster availability, matching task parameters, and suggesting task routes |
+| **[Local LLM & Private Inference Engineer](agents/local-llm-inference-engineer.md)** | `local-llm-inference-engineer` | Zero-API-key local inference runtimes (Unsloth Desktop, Ollama, LM Studio), LocalModelServiceManager lifecycle (agent-os models), VRAM/memory caps, loopback SSRF guards, and HybridModelTierRouter offline-first tiering |
 | **[MCP & Tool Protocol Specialist](agents/mcp-architect.md)** | `mcp-architect` | Model Context Protocol (MCP 2024-11-05) server architecture, 13-tool lobby-mcp-server (including verifiable approvals), JSON-RPC 2.0 tool schemas, preview-first write safety, and multi-IDE connector integration |
 | **[Mobile Framework Specialist](agents/mobile-specialist.md)** | `mobile-specialist` | Adapting web panels and relays for native/hybrid wrappers and auditing viewport styles |
+| **[Observability, Tracing & OTel Engineer](agents/observability-telemetry-engineer.md)** | `observability-telemetry-engineer` | ExecutionTraceDebugger step-by-step capture and Fork & Replay Step N, OpenTelemetry OTLP/JSON DecisionReceipt span attribution, zero-PII Prometheus/OpenMetrics /metrics endpoints, and FinOps cost telemetry |
 | **[CI/CD Pipeline Specialist](agents/pipeline-specialist.md)** | `pipeline-specialist` | Writing and validating automated CI/CD integration configurations and build pipelines |
 | **[Planning Specialist](agents/planning.md)** | `planning` | Sprint planning, work breakdown, task decomposition, dependency mapping, and agent task routing |
+| **[Polyglot SDK & Cross-Language Parity Maintainer](agents/polyglot-sdk-maintainer.md)** | `polyglot-sdk-maintainer` | Byte-identical Open Protocol v1.0/v1.1 parity and release packaging across TypeScript (6 @agent-os-protocol/* npm packages), Python (agent-os-bridge PyPI stdlib), Go (sdks/go/agentosbridge), and Rust (sdks/rust/agent-os-bridge) |
 | **[Product Specialist](agents/product.md)** | `product` | Roadmap management, feature specifications, phase gate reviews, sprint spec authoring, and acceptance criteria definition. |
+| **[Python AI Framework & Bridge Specialist](agents/python-ai-framework-specialist.md)** | `python-ai-framework-specialist` | Zero-dependency Python 3.10+ agent-os-bridge PyPI SDK, pure-stdlib RFC 8032 Ed25519 offline verification (ed25519.py), and drop-in governance wrappers for LangGraph, CrewAI, AutoGen, and OpenAI Agents SDK |
+| **[Reactive Control & Cooperative Steering Engineer](agents/reactive-control-engineer.md)** | `reactive-control-engineer` | Zero-token ReactiveBehaviorEngine priority trees, sub-100ms cooperative HUMAN_INPUT_YIELD with LIFO rollback, hash-chained live mid-turn steering (STEERING_SCOPE_WIDENING_FORBIDDEN), and EnvironmentWorkerBoundary place isolation |
 | **[Release Specialist](agents/release.md)** | `release` | CI/CD pipelines, build verification (`build-sdk`, `typecheck-scripts`), standalone SDK packages, versioning, changelog management, and release readiness gates. |
 | **[Runtime Adapter Specialist](agents/runtime-adapter.md)** | `runtime-adapter` | Adapter contracts for CLI and API agent runtimes (Claude CLI, Codex CLI, Gemini CLI, API runtime) and BYOK model providers (OpenAI, Anthropic, Gemini) |
+| **[Rust Systems & Native OS Sandbox Engineer](agents/rust-systems-engineer.md)** | `rust-systems-engineer` | Tauri v2 Desktop Rust shell (apps/desktop/src-tauri/), native OS Keychain FFI, rootless kernel process confinement (Win32 CreateJobObjectW, Seatbelt, bubblewrap), and Rust governance bridge (sdks/rust/agent-os-bridge) |
 | **[Scrum Coordinator](agents/scrum-coordinator.md)** | `scrum-coordinator` | Managing task backlogs, tracking sprint velocities, and updating Gantt schedules |
 | **[Sprint Gate Enforcer](agents/sprint-gate-enforcer.md)** | `sprint-gate-enforcer` | Sprint gate enforcement at exactly two mandatory checkpoints: pre-implementation and close-out. This agent is the gatekeeper — it blocks sprints from starting or completing without verified gate compliance. |
 | **[Refactoring & Tech Debt Steward](agents/tech-debt-steward.md)** | `tech-debt-steward` | Codebase refactoring, technical debt analysis, dead-code identification, and code simplification |
 | **[Training Agent](agents/training.md)** | `training` | Owns the `/train [agent]` flow — turning user-supplied material into reviewable, reversible skills and memory for a target agent |
+| **[Workload Identity & WAG Federation Architect](agents/workload-identity-architect.md)** | `workload-identity-architect` | IETF/MCP Workload Authorization Grants (oauth-wag+jwt), RFC 8414/7523 token endpoints, public-only JWKS key rotation, keyless MCP client federation, and WAG_CANNOT_REPLACE_HUMAN_RECEIPT boundary enforcement |
 
 ### Auditing & Resilience (20)
 | Agent | Slug | Core Mission |
