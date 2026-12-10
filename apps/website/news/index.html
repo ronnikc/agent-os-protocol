@@ -14,7 +14,7 @@
   <meta property="og:image" content="https://agent-os-protocol.com/images/panel-agents.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=mobile-menu">
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to content</a>
@@ -50,7 +50,7 @@
       </svg>
       <span class="brand-title" style="font-weight: bold; font-size: 20px;">Agent OS Protocol</span>
     </a>
-    <nav class="nav-links" aria-label="Main Navigation">
+    <nav id="primary-nav" class="nav-links" aria-label="Main Navigation">
       <a href="/#problem">The Problem</a>
       <a href="/#solution">The Solution</a>
       <a href="/try/">Try Live</a>
@@ -73,7 +73,7 @@
         GitHub <span class="sr-only">(opens in a new tab)</span>
       </a>
     </nav>
-    <button class="mobile-menu-toggle" aria-label="Toggle Menu">
+    <button type="button" class="mobile-menu-toggle" aria-label="Toggle Menu" aria-expanded="false" aria-controls="primary-nav">
       <span></span>
       <span></span>
       <span></span>
@@ -424,7 +424,7 @@
     </p>
   </footer>
 
-  <script src="/app.js?v=panel-tour"></script>
+  <script src="/app.js?v=mobile-menu"></script>
   <script>
     (function () {
       const buttons = document.querySelectorAll('.news-filter-btn');

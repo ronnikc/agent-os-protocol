@@ -51,7 +51,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=run-workflows">
+  <link rel="stylesheet" href="styles.css?v=mobile-menu">
 </head>
 <body>
 
@@ -90,7 +90,7 @@
       </svg>
       <span class="brand-title" style="font-weight: bold; font-size: 20px;">Agent OS Protocol</span>
     </div>
-    <nav class="nav-links" aria-label="Main Navigation">
+    <nav id="primary-nav" class="nav-links" aria-label="Main Navigation">
       <a href="#problem">The Problem</a>
       <a href="#solution">The Solution</a>
       <a href="/try/">Try Live</a>
@@ -113,7 +113,7 @@
         GitHub <span class="sr-only">(opens in a new tab)</span>
       </a>
     </nav>
-    <button class="mobile-menu-toggle" aria-label="Toggle Menu">
+    <button type="button" class="mobile-menu-toggle" aria-label="Toggle Menu" aria-expanded="false" aria-controls="primary-nav">
       <span></span>
       <span></span>
       <span></span>
@@ -2601,6 +2601,6 @@ npm run train -- domain-specialist --source docs/security.md --dry-run</code></p
     </p>
   </footer>
 
-  <script src="app.js?v=panel-tour"></script>
+  <script src="app.js?v=mobile-menu"></script>
 </body>
 </html>
