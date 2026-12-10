@@ -6,7 +6,20 @@
     <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
     <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
     <language>en-us</language>
-    <lastBuildDate>Wed, 09 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Thu, 10 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v3.2.0: Unhobbled Adaptive Harnesses, EU VoP Commerce, 42-Attack Adversarial Scoreboard, Hybrid Post-Quantum Receipts &amp; Zero-Wallet /try Tour</title>
+      <link>https://agent-os-protocol.com/news/v3.2.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.2.0.html</guid>
+      <pubDate>Thu, 10 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v3.2.0 strips away obsolete LLM scaffolding overhead on frontier models via a model-capability-aware Adaptive Harness and automated Ablation Lab, adds EU Reg 2024/886 Verification of Payee (VoP), durable Pay-Once idempotency, and Proof-of-Delivery Merkle verification for PLL-ready escrow, introduces a 42-attack continuous red-team scoreboard (0/1,000 false greens), ships optional Hybrid Post-Quantum ML-DSA-65 / SLH-DSA co-signed receipts, and launches a 60-second zero-wallet WebCrypto /try/ tour and /llms.txt. As frontier models grow stronger, heavyweight prompt wrappers and per-step reviewer loops add latency and token cost without improving outcomes — yet cryptographic governance boundaries, payee verification, and long-term audit integrity become more critical than ever. v3.2.0 separates removable scaffolding from immutable governance gates (removable: false), proves every trust boundary continuously against 42 concrete adversarial attacks plus 1,000 impostor trials, future-proofs compliance archives with optional NIST FIPS-204/205 co-signatures, and lets anyone test real WebCrypto signing at /try/ in 60 seconds with zero wallet install.</description>
+      <category>v3.2.0</category>
+      <category>Unhobbled Harness</category>
+      <category>EU VoP</category>
+      <category>42-Attack Scoreboard</category>
+      <category>Hybrid PQ ML-DSA-65</category>
+      <category>Zero-Wallet /try</category>
+    </item>
     <item>
       <title>Agent OS Protocol v3.1.0: Zero-Token Reactive Behavior Trees, Fixture-Tested Skill Compilation, Native ACP, Cooperative Yield &amp; 4-Language Offline Ed25519 Verification</title>
       <link>https://agent-os-protocol.com/news/v3.1.0.html</link>

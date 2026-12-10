@@ -9,6 +9,47 @@
 
 export const NEWS_POSTS = [
   {
+    version: '3.2.0',
+    slug: 'v3.2.0',
+    date: '2026-12-10',
+    phase: 'Phase 22',
+    category: 'milestones',
+    badge: 'Phase 22',
+    headline: 'Agent OS Protocol v3.2.0: Unhobbled Adaptive Harnesses, EU VoP Commerce, 42-Attack Adversarial Scoreboard, Hybrid Post-Quantum Receipts & Zero-Wallet /try Tour',
+    summary:
+      'v3.2.0 strips away obsolete LLM scaffolding overhead on frontier models via a model-capability-aware Adaptive Harness and automated Ablation Lab, adds EU Reg 2024/886 Verification of Payee (VoP), durable Pay-Once idempotency, and Proof-of-Delivery Merkle verification for PLL-ready escrow, introduces a 42-attack continuous red-team scoreboard (0/1,000 false greens), ships optional Hybrid Post-Quantum ML-DSA-65 / SLH-DSA co-signed receipts, and launches a 60-second zero-wallet WebCrypto /try/ tour and /llms.txt.',
+    whyItMatters:
+      'As frontier models grow stronger, heavyweight prompt wrappers and per-step reviewer loops add latency and token cost without improving outcomes — yet cryptographic governance boundaries, payee verification, and long-term audit integrity become more critical than ever. v3.2.0 separates removable scaffolding from immutable governance gates (removable: false), proves every trust boundary continuously against 42 concrete adversarial attacks plus 1,000 impostor trials, future-proofs compliance archives with optional NIST FIPS-204/205 co-signatures, and lets anyone test real WebCrypto signing at /try/ in 60 seconds with zero wallet install.',
+    highlights: [
+      {
+        title: 'Unhobbled Model-Capability-Aware Adaptive Harness & Bloat Auditor (agent-os harness audit)',
+        body: 'classifyModelCapabilityTier() and resolveAdaptiveExecutionPolicy() run frontier cloud models lean (minimal-shell + frontierLean diary mode, no redundant per-step LLM reviewer loops) while retaining structured scaffolding for compact 7B–14B local models. agent-os harness audit classifies rules, skills, and hooks into Keep (removable: false on immutable governance gates), Retune, and Ablate Candidates.',
+      },
+      {
+        title: 'Automated Harness Ablation Lab (agent-os eval ablate)',
+        body: 'runHarnessAblationSuite() replays locked .agent-os-eval.json fixtures with vs. without scaffolding toggles, outputting exact pass-rate, token-cost, and latency deltas with deterministic ablationReportSha256 while failing closed on governance gate toggles (GOVERNANCE_ABLATION_FORBIDDEN) or accuracy regressions (EVAL_REGRESSION_BLOCKED).',
+      },
+      {
+        title: 'EU Reg 2024/886 Verification of Payee (VoP), Pay-Once Idempotency & Delivery Merkle Proofs',
+        body: 'Added evaluatePayeeVerificationGate (MATCH, CLOSE_MATCH -> APPROVAL_REQUIRED, NO_MATCH/UNVERIFIED -> PAYEE_VERIFICATION_FAILED), durable PayOnceIdempotencyLedger (PAYABLE_ALREADY_PAID), opt-in SSRF-guarded agent-os doctor --x402 --badge --check-payee probes, and SHA-256 + binary Merkle Proof-of-Delivery verification driving zero-contract PLL-ready escrow (PROTOCOL_LEVEL_ESCROW_MODE = pll-ready-no-custom-contract).',
+      },
+      {
+        title: '42-Attack Adversarial Catalogue & Verifiable Scoreboard (0 / 1,000 False Greens)',
+        body: 'agent-os audit attacks executes 42 real fail-closed attacks across 7 security domains (31 distinct refusal codes) plus 1,000 impostor/fuzz trials asserting falseGreenCount === 0, emitting a canonical SHA-256 agent-os-attack-scoreboard/v1 JSON verifiable offline in apps/auditor-portal/ and exposed on loopback GET /api/ops/attack-scoreboard.',
+      },
+      {
+        title: 'Optional Hybrid Post-Quantum Co-Signed Receipts (ML-DSA-65 FIPS-204 / SLH-DSA FIPS-205)',
+        body: 'Published spec/v1/pq-hybrid-extension.md, packages/protocol-core/src/pq-receipts.ts (with zero-dependency native Node/OpenSSL FIPS-204 ML-DSA-65 support verified live with 3,309-byte signatures plus pluggable FIPS-204/205 providers), the 6th signed pq-receipts capability pack, and Auditor Portal digest-binding badges while keeping classical-only receipts 100% backward compatible.',
+      },
+      {
+        title: 'Zero-Wallet Live WebCrypto Tour (/try/), /llms.txt & 96th Bundled Skill',
+        body: 'Launched https://agent-os-protocol.com/try/ (100% client-side W3C WebCrypto Ed25519 signing, +1c tamper detection, VoP checks, and downloadable .agent-os-audit.json with zero external CDNs), structured /llms.txt for AI agents, integrated verify-phase22-e2e (6/6), and the 96th bundled v1.1.0 skill.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase22-e2e && npm run verify-attack-catalogue && npm run verify-pq-receipts',
+    tags: ['v3.2.0', 'Unhobbled Harness', 'EU VoP', '42-Attack Scoreboard', 'Hybrid PQ ML-DSA-65', 'Zero-Wallet /try'],
+  },
+  {
     version: '3.1.0',
     slug: 'v3.1.0',
     date: '2026-12-09',
