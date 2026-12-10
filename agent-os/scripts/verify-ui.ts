@@ -223,16 +223,21 @@ async function main(): Promise<void> {
     assert.ok(css.includes('backdrop-filter'), 'website styles.css does not implement glassmorphism blur');
   });
 
-  await check('website News blog index, RSS feed, sitemap, and all v1.0.0..v3.1.0 release posts exist', () => {
+  await check('website News blog index, RSS feed, sitemap, /try tour, /llms.txt, and all v1.0.0..v3.2.0 release posts exist', () => {
     const mainHtml = read('apps/website/index.html');
     assert.ok(mainHtml.includes('href="/news/"'), 'website index.html missing News menu link');
+    assert.ok(mainHtml.includes('href="/try/"'), 'website index.html missing Try Live menu link');
+    assert.ok(existsSync(R('apps/website/try/index.html')), 'apps/website/try/index.html missing');
+    assert.ok(existsSync(R('apps/website/llms.txt')), 'apps/website/llms.txt missing');
     assert.ok(existsSync(R('apps/website/news/index.html')), 'apps/website/news/index.html missing');
     assert.ok(existsSync(R('apps/website/news/rss.xml')), 'apps/website/news/rss.xml missing');
     const newsIndex = read('apps/website/news/index.html');
     const rss = read('apps/website/news/rss.xml');
     const sitemap = read('apps/website/sitemap.xml');
     assert.ok(rss.includes('<rss version="2.0"'), 'rss.xml must be valid RSS 2.0');
-    for (const ver of ['v1.0.0', 'v1.5.0', 'v2.0.0', 'v2.5.0', 'v2.6.0', 'v2.7.0', 'v3.0.0', 'v3.1.0']) {
+    assert.ok(sitemap.includes('/try/'), 'sitemap.xml missing /try/');
+    assert.ok(sitemap.includes('/llms.txt'), 'sitemap.xml missing /llms.txt');
+    for (const ver of ['v1.0.0', 'v1.5.0', 'v2.0.0', 'v2.5.0', 'v2.6.0', 'v2.7.0', 'v3.0.0', 'v3.1.0', 'v3.2.0']) {
       assert.ok(existsSync(R(`apps/website/news/${ver}.html`)), `Missing release post ${ver}.html`);
       assert.ok(newsIndex.includes(`/news/${ver}.html`), `News index missing link to ${ver}`);
       assert.ok(sitemap.includes(`/news/${ver}.html`), `sitemap.xml missing ${ver}`);
