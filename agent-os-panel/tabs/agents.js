@@ -8,7 +8,7 @@ import { initSkillStudio, openSkillStudio } from './skills.js';
 
 let selected = new Set();
 let lobbyMode = 'local';
-let rosterFilterMode = 'starter'; // 'starter' | 'all'
+let rosterFilterMode = 'starter'; // 'starter' | 'all' | 'cohort:engineering' | 'cohort:auditing' | 'cohort:cms' | 'cohort:growth'
 let rosterSearchQuery = '';
 let onboardingReadiness = null;
 const ONBOARDING_DISMISSED_KEY = 'agent-os-onboarding-dismissed';
@@ -72,13 +72,19 @@ function shortDid(did) {
 function getFilteredAgents() {
   const query = rosterSearchQuery.trim().toLowerCase();
   const base = state.agents || [];
+  const activeCohort = rosterFilterMode.startsWith('cohort:') ? rosterFilterMode.slice('cohort:'.length) : '';
   return base.filter(a => {
+    if (activeCohort && (a.cohort || 'engineering') !== activeCohort) {
+      return false;
+    }
     if (query) {
-      const hay = `${a.name || ''} ${a.slug || ''} ${a.scope || ''} ${a.runtime || ''}`.toLowerCase();
+      const kw = Array.isArray(a.keywords) ? a.keywords.join(' ') : '';
+      const sk = Array.isArray(a.skills) ? a.skills.join(' ') : '';
+      const hay = `${a.name || ''} ${a.slug || ''} ${a.scope || ''} ${a.cohort || ''} ${kw} ${sk} ${a.runtime || ''}`.toLowerCase();
       if (!hay.includes(query)) return false;
       return true;
     }
-    if (rosterFilterMode === 'all') return true;
+    if (activeCohort || rosterFilterMode === 'all') return true;
     return a.status === 'running' || selected.has(a.slug) || a.custom || STARTER_ROLE_SLUGS.has(a.slug);
   });
 }
@@ -87,6 +93,12 @@ function updateRosterFilterUi(visibleCount, totalCount) {
   const starterBtn = document.getElementById('filter-starter-btn');
   const allBtn = document.getElementById('filter-all-btn');
   const countLabel = document.getElementById('roster-count-label');
+  const base = state.agents || [];
+  const cohortCounts = { engineering: 0, auditing: 0, cms: 0, growth: 0 };
+  for (const a of base) {
+    const c = a.cohort || 'engineering';
+    if (c in cohortCounts) cohortCounts[c] += 1;
+  }
   if (starterBtn) {
     const active = rosterFilterMode === 'starter' && !rosterSearchQuery.trim();
     starterBtn.classList.toggle('btn-primary', active);
@@ -94,11 +106,21 @@ function updateRosterFilterUi(visibleCount, totalCount) {
     starterBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
   }
   if (allBtn) {
-    const active = rosterFilterMode === 'all' || !!rosterSearchQuery.trim();
+    const active = (rosterFilterMode === 'all' || (!!rosterSearchQuery.trim() && !rosterFilterMode.startsWith('cohort:')));
     allBtn.classList.toggle('btn-primary', active);
     allBtn.classList.toggle('btn-secondary', !active);
     allBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
     allBtn.textContent = `All Roles (${totalCount})`;
+  }
+  const cohortLabels = { engineering: 'Engineering', auditing: 'Auditing', cms: 'Platform', growth: 'Growth' };
+  for (const [key, label] of Object.entries(cohortLabels)) {
+    const btn = document.getElementById(`filter-cohort-${key}`);
+    if (!btn) continue;
+    const active = rosterFilterMode === `cohort:${key}`;
+    btn.classList.toggle('btn-primary', active);
+    btn.classList.toggle('btn-secondary', !active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    btn.textContent = `${label} (${cohortCounts[key]})`;
   }
   if (countLabel) {
     countLabel.textContent = `Showing ${visibleCount} of ${totalCount} roles`;
@@ -1087,7 +1109,8 @@ function init() {
   document.getElementById('roster-filter-bar')?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-roster-filter]');
     if (!btn) return;
-    rosterFilterMode = btn.dataset.rosterFilter === 'all' ? 'all' : 'starter';
+    const mode = btn.dataset.rosterFilter || 'starter';
+    rosterFilterMode = mode === 'all' || mode.startsWith('cohort:') ? mode : 'starter';
     if (rosterFilterMode === 'starter') {
       rosterSearchQuery = '';
       const searchEl = document.getElementById('agent-search-input');

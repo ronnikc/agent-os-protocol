@@ -6,7 +6,10 @@
  * (Wave 2 Extraction).
  */
 
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, resolve, sep } from 'node:path';
 import {
+  auditAgentRoster,
   auditHarnessWorkspace,
   computeReactiveRuleSetDigest,
   ExecutionTraceDebugger,
@@ -41,6 +44,7 @@ import { probeOsSandboxCapabilities } from '@agent-os/adapters';
 import type { PanelRouteContext } from './types.js';
 import { runAdversarialAttackCatalogue } from '../attack-catalogue.js';
 import {
+  auditConcordiumContractSource,
   buildPayOnceAcknowledgePayeeUpdate,
   buildPayOncePayCcdUpdate,
   PAYONCE_DEPLOYED_CONTRACTS,
@@ -658,6 +662,87 @@ export async function handleOpsRoutes(
             humanDecisionReceipt: body.humanDecisionReceipt,
           });
     sendJson(res, result, result.allowed ? 200 : 403, req);
+    return true;
+  }
+
+  if (path === '/api/ops/roster/audit' && method === 'GET') {
+    const workspaceRoot = getActiveWorkspaceDir();
+    const report = auditAgentRoster({ rootDir: workspaceRoot });
+    sendJson(
+      res,
+      {
+        ok: true,
+        roster: {
+          ok: report.ok,
+          agentCount: report.agentCount,
+          skillCount: report.skillCount,
+          presetCount: report.presetCount,
+          maxObservedOverlap: report.maxObservedOverlap,
+          violationCount: report.violations.length,
+          rosterAuditSha256: report.rosterAuditSha256,
+        },
+      },
+      200,
+      req,
+    );
+    return true;
+  }
+
+  if (path === '/api/ops/concordium-contract/audit' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden non-loopback contract audit request' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as {
+      sourceCode?: string;
+      fileName?: string;
+      relativePath?: string;
+    };
+
+    if (typeof body?.relativePath === 'string' && body.relativePath.trim()) {
+      const rel = body.relativePath.trim();
+      if (isAbsolute(rel) || rel.includes('\0') || rel.split(/[\\/]/).includes('..')) {
+        sendJson(res, { ok: false, error: 'PATH_TRAVERSAL_BLOCKED: relativePath must stay inside active workspace' }, 403, req);
+        return true;
+      }
+      if (!rel.endsWith('.rs') && !rel.endsWith('Cargo.toml')) {
+        sendJson(res, { ok: false, error: 'Only .rs and Cargo.toml files may be audited via relativePath' }, 400, req);
+        return true;
+      }
+      const workspaceRoot = resolve(getActiveWorkspaceDir());
+      const resolvedTarget = resolve(workspaceRoot, rel);
+      const normRoot = existsSync(workspaceRoot) ? realpathSync(workspaceRoot) : workspaceRoot;
+      if (!resolvedTarget.startsWith(workspaceRoot + sep) && resolvedTarget !== workspaceRoot) {
+        sendJson(res, { ok: false, error: 'PATH_TRAVERSAL_BLOCKED: resolved path escapes workspace' }, 403, req);
+        return true;
+      }
+      if (!existsSync(resolvedTarget)) {
+        sendJson(res, { ok: false, error: `File not found: ${rel}` }, 404, req);
+        return true;
+      }
+      const realTarget = realpathSync(resolvedTarget);
+      if (!realTarget.startsWith(normRoot + sep) && realTarget !== normRoot) {
+        sendJson(res, { ok: false, error: 'PATH_TRAVERSAL_BLOCKED: symlink escapes workspace' }, 403, req);
+        return true;
+      }
+      const content = readFileSync(realTarget, 'utf8');
+      const report = auditConcordiumContractSource([{ file: rel.replace(/\\/g, '/'), content }]);
+      sendJson(res, { ok: true, report }, 200, req);
+      return true;
+    }
+
+    if (typeof body?.sourceCode === 'string' && body.sourceCode.length > 0) {
+      const fileName = (body.fileName || 'src/lib.rs').trim().replace(/\\/g, '/');
+      if (!fileName.endsWith('.rs') && !fileName.endsWith('Cargo.toml')) {
+        sendJson(res, { ok: false, error: 'fileName must end with .rs or Cargo.toml' }, 400, req);
+        return true;
+      }
+      const report = auditConcordiumContractSource([{ file: fileName, content: body.sourceCode }]);
+      sendJson(res, { ok: true, report }, 200, req);
+      return true;
+    }
+
+    sendJson(res, { ok: false, error: 'Provide either sourceCode or workspace-relative relativePath (.rs / Cargo.toml)' }, 400, req);
     return true;
   }
 
