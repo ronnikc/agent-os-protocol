@@ -3,7 +3,7 @@
 
 # Phase 23 — Enterprise Workload Identity Federation (WAG), Deterministic Multi-Pass Security Auditing & Open Protocol v1.1 Interop (`v3.3.0`)
 
-**Status** — **Planned (Specification Merged — Execution Pending Approval)** · Sprints `23.0.0`–`23.5.0` targeting `v3.3.0`.
+**Status** — **Implemented on `main` (Ready for `v3.3.0` Release)** · Sprints `23.0.0`–`23.5.0` implemented and verified end-to-end across dual-OS CI. See [Release Evidence](release-evidence.md) and [Workload Identity & Security Audit Guide](../workload-identity-and-security-audit.md).
 
 [Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 22 plan](../phase-22/README.md) · [Phase 21 plan](../phase-21/README.md)
 

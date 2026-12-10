@@ -10,7 +10,7 @@ Scan this index to find the right skill for a task. Each skill has a summary lin
 
 ## Skill Format (v1.1.0)
 
-All 96 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
+All 97 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
 
 | Section | Purpose |
 |---------|---------|
@@ -124,6 +124,7 @@ agent-os/sub-agents/skills/<slug>/
 | Chaos Testing | [chaos-testing/SKILL.md](chaos-testing/SKILL.md) | Inject network failures, service outages, and latency to audit recovery, exceptions, and resilience | chaos-steward, performance-analyst, test |
 | Dependency Vulnerability Auditing | [vulnerability-auditing/SKILL.md](vulnerability-auditing/SKILL.md) | Run and audit dependency scanner alerts (e.g. npm audit) and securely resolve version increments | security, pipeline-specialist, infrastructure |
 | Memory & Performance Profiling | [memory-profiling/SKILL.md](memory-profiling/SKILL.md) | Analyze Node/browser heap allocations, locate memory leaks, and profile connection cycles | performance-analyst, test |
+| Workload Authorization Grant (WAG) & Deterministic Multi-Pass Security Auditing | [workload-authz-grant-and-deterministic-security-audit/SKILL.md](workload-authz-grant-and-deterministic-security-audit/SKILL.md) | Operate IETF/MCP `oauth-wag+jwt` verifiers & keyless issuers (`agent-os doctor --wag`), deterministic 6-stage `agent-os audit code` (2-pass + falsifier + chaining + `THREAT_MODEL.md`), empirical `agent-os eval security-recall`, governed invariant patch verification, and Open Protocol v1.1 additive conformance | security, code-review, backend, infrastructure, commerce-payments, test, boss-agent |
 
 ### Domain Skills
 
@@ -206,7 +207,7 @@ See [`skill-maintenance/SKILL.md`](skill-maintenance/SKILL.md) → Skill Authori
 
 ---
 
-*Last updated: 2026-12-10 — added Phase 22 skill `unhobbled-adaptive-harness-vop-and-adversarial-proof` (96 bundled skills total), Phase 21 skill `reactive-behavior-trees-acp-and-cooperative-steering` (95 bundled skills total), Phase 20 skill `open-protocol-conformance-delegation-chains-and-enterprise-fleet` (94 bundled skills total), Phase 19 skill `observability-e2ee-sync-live-marketplace-and-facilitator-routing` (93 bundled skills total), Phase 18 skill `unified-execution-spine-mcp-proxy-and-live-control-plane` (92 bundled skills total), 3 Age of Jarls v1.1.0 skills (`age-of-jarls-gameplay`, `age-of-jarls-realm-deployment`, `age-of-jarls-qa-audit` — 91 bundled skills total), Phase 17 skill `universal-governance-bridge-browser-sandbox-and-live-cockpit` (88 bundled skills total), Phase 16 skill `production-scale-sandbox-marketplace-and-mobile-signing` (87 bundled skills total), Phase 15 skill `federated-a2a-escrow-and-compliance-packs` (86 bundled skills total), Phase 14 skill `multi-user-swarm-eudi-and-background-agents` (85 bundled skills total), Phase 13 skill `live-wallet-and-verifier-gated-execution` (84 bundled skills), and Phase 12 skill `embedded-concordium-wallet-and-passkeys` (83 bundled skills).*
+*Last updated: 2026-12-10 — added Phase 23 skill `workload-authz-grant-and-deterministic-security-audit` (97 bundled skills total), Phase 22 skill `unhobbled-adaptive-harness-vop-and-adversarial-proof` (96 bundled skills total), Phase 21 skill `reactive-behavior-trees-acp-and-cooperative-steering` (95 bundled skills total), Phase 20 skill `open-protocol-conformance-delegation-chains-and-enterprise-fleet` (94 bundled skills total), Phase 19 skill `observability-e2ee-sync-live-marketplace-and-facilitator-routing` (93 bundled skills total), Phase 18 skill `unified-execution-spine-mcp-proxy-and-live-control-plane` (92 bundled skills total), 3 Age of Jarls v1.1.0 skills (`age-of-jarls-gameplay`, `age-of-jarls-realm-deployment`, `age-of-jarls-qa-audit` — 91 bundled skills total), Phase 17 skill `universal-governance-bridge-browser-sandbox-and-live-cockpit` (88 bundled skills total), Phase 16 skill `production-scale-sandbox-marketplace-and-mobile-signing` (87 bundled skills total), Phase 15 skill `federated-a2a-escrow-and-compliance-packs` (86 bundled skills total), Phase 14 skill `multi-user-swarm-eudi-and-background-agents` (85 bundled skills total), Phase 13 skill `live-wallet-and-verifier-gated-execution` (84 bundled skills), and Phase 12 skill `embedded-concordium-wallet-and-passkeys` (83 bundled skills).*
 
 *2026-12-05 — added 7 app/integration skills (`aesirx-cmp-setup`, `consent-negotiation-compliance`, `x402-concordium-commerce`, `derived-identity-and-delegation`, `hosted-app-integrations`, `hosted-sandbox-workspaces`, `knowledge-base-ingestion`), revised 3 skills (`identity-verification`, `mcp-server-config`, `database-migration-audit`), indexed 10 previously unlisted skills (79 bundled skills total), and fixed the `pattern-compliance` link.*
 

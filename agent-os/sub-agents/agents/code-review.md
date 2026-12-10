@@ -33,7 +33,8 @@ Throughout (read-only reviewer) — this agent reviews code across all source di
 | `review-reception` | Handle code review feedback: verify before implementing, push back when incorrect |
 | `code-review-and-quality` | Five-axis review rubric (correctness/readability/architecture/security/performance), change sizing ~100 lines, severity labels (Blocker/Critical/Required/Nit/Optional/FYI) on every comment |
 | `code-simplification` | After identifying complexity, apply Chesterton's Fence + Rule of 500 + scope discipline; preserve project-specific safety patterns (typed errors, authz/RBAC, audit logs, secret redaction, fail-closed checks) |
-| `security-and-hardening` | Run OWASP Top 10 checks on every change touching auth, input, secrets, headers, dependencies, file uploads, or external integrations |
+| `security-and-hardening` | Run stack-accurate security invariants (SSRF, SQLite WAL, WAG/MCP/ACP, WebCrypto/Ed25519) + 2-pass/falsifier review on external boundaries |
+| `workload-authz-grant-and-deterministic-security-audit` | Run deterministic 6-stage `agent-os audit code --diff main`, falsifier verification, primitive chaining, and `PATCH_WEAKENS_SECURITY_GATE` checks on PR reviews |
 | `performance-optimization` | Surface N+1 patterns, missing Mongo indexes, unbounded list endpoints, missing pagination, image dimensions for CLS — measure before recommending fixes |
 | `documentation-and-adrs` | Require ADRs for significant architectural changes; require Chesterton-fence comments for required-but-weird patterns; reject TODO/FIXME left in committed code |
 

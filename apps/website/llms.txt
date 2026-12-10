@@ -47,3 +47,5 @@
 2. Voice transcripts (`VOICE_CANNOT_SIGN`) and bare SSO cookies (`VOICE_OR_SSO_APPROVAL_BLOCKED`) can never authorize mutating operations.
 3. Concordium escrow remains PLL-ready (`PROTOCOL_LEVEL_ESCROW_MODE = 'pll-ready-no-custom-contract'`) with zero custom Rust/WASM smart contracts.
 4. All local model/browser/panel services enforce loopback-only SSRF guards and secret redaction before audit export.
+5. IETF/MCP Workload Authorization Grants (`oauth-wag+jwt`, `agent-os doctor --wag`) authenticate workloads but can never replace human-signed `DecisionReceipt` approvals (`WAG_CANNOT_REPLACE_HUMAN_RECEIPT`).
+6. Deterministic multi-pass security code audits (`agent-os audit code`, `THREAT_MODEL.md`, `agent-os eval security-recall`) verify every cited file/line on disk (`UNVERIFIED_EVIDENCE_REJECTED`) and block recall regressions (`SECURITY_RECALL_REGRESSION_BLOCKED`).
