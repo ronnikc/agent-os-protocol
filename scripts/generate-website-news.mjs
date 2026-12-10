@@ -108,7 +108,7 @@ function renderHeader(isNewsIndex) {
     <nav class="nav-links" aria-label="Main Navigation">
       <a href="/#problem">The Problem</a>
       <a href="/#solution">The Solution</a>
-      <a href="/#showcase">Visual Tour</a>
+      <a href="/try/">Try Live</a>
       <a href="/#docs-detail">Documentation</a>
       <a href="/news/" class="nav-link-active"${isNewsIndex ? ' aria-current="page"' : ''}>News</a>
       <a href="https://lobby.agent-os-protocol.com/#marketplace">Marketplace</a>
@@ -471,6 +471,8 @@ ${items}
 function renderSitemap(posts) {
   const urls = [
     `  <url>\n    <loc>${SITE_ORIGIN}/</loc>\n  </url>`,
+    `  <url>\n    <loc>${SITE_ORIGIN}/try/</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
+    `  <url>\n    <loc>${SITE_ORIGIN}/llms.txt</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
     `  <url>\n    <loc>${SITE_ORIGIN}/news/</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
     ...posts.map(
       (p) =>

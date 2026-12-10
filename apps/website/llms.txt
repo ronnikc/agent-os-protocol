@@ -1,0 +1,49 @@
+# Agent OS Protocol — Machine-Readable Index (llms.txt)
+> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams.
+> License: Apache-2.0 | Website: https://agent-os-protocol.com | Repository: https://github.com/ronnikc/agent-os-protocol
+
+## Interactive Zero-Wallet Tour
+- Live Client-Side WebCrypto Tour: https://agent-os-protocol.com/try/
+- Release News & Engineering Chronicle: https://agent-os-protocol.com/news/
+- Hosted Swarm Lobby: https://lobby.agent-os-protocol.com
+
+## Normative Open Protocol v1.0 Specifications (`spec/v1/`)
+- `spec/v1/canonical-json-and-digests.md` — Deterministic Canonical JSON, `agent-os-decision-terms-v1:` & `agent-os-decision-receipt-v1:` SHA-256 digests
+- `spec/v1/decision-receipts.md` — Ed25519, ES256, Concordium account & M-of-N Quorum `DecisionReceipt` wire format
+- `spec/v1/delegation-chains.md` — Hierarchical sub-agent `DelegationChain` attenuation (`DELEGATION_ATTENUATION_VIOLATION`, `DELEGATION_DEPTH_EXCEEDED`, `DELEGATION_CHAIN_REVOKED`)
+- `spec/v1/audit-bundle-and-packages.md` — Hash-chained `.agent-os-audit.json` bundles and signed `agent-os-package/v1` marketplace manifests
+- `spec/v1/pq-hybrid-extension.md` — Optional Hybrid Post-Quantum Co-Signature extension (`ML-DSA-65` FIPS-204 / `SLH-DSA-SHA2-128s` FIPS-205, `agent-os-pq-cosig-v1:`)
+- JSON Schemas (Draft 2020-12): `spec/v1/schemas/` (6 normative schemas)
+- Golden Cryptographic Vectors: `spec/v1/vectors/` (18 positive & negative vectors)
+
+## Published SDKs & Polyglot Bridges
+### npm (`@agent-os-protocol/*`)
+- `@agent-os-protocol/protocol-core` — Canonical digests, DecisionReceipts, Hybrid PQ receipts, DelegationChains, ExecutionGovernancePipeline, ReactiveBehaviorEngine, HarnessAuditor
+- `@agent-os-protocol/governance-bridge` — Drop-in governance bridge & MCP proxy for LangGraph, CrewAI, Vercel AI SDK, OpenAI Agents SDK
+- `@agent-os-protocol/concordium-commerce` — Receipt-gated x402 facilitator router, EU Reg 2024/886 VoP (`evaluatePayeeVerificationGate`), `PayOnceIdempotencyLedger`, Proof-of-Delivery Merkle verifier, PLL-ready escrow transport (zero custom smart contracts)
+- `@agent-os-protocol/lobby-client` — Remote Swarm Lobby WebSocket/HTTP client
+- `@agent-os-protocol/local-wallet` — AES-256-GCM local vault & Passkey recovery
+- `@agent-os-protocol/conformance` — Standalone Open Protocol v1.0 conformance runner (`agent-os-conformance`)
+
+### Python, Go & Rust
+- PyPI: `agent-os-bridge` (`pip install agent-os-bridge`) — Zero-dependency pure-stdlib RFC 8032 Ed25519 & digest verification
+- Go: `sdks/go/agentosbridge` — Native Go `crypto/ed25519` & canonical JSON verifier
+- Rust: `sdks/rust/agent-os-bridge` — Native Rust `ed25519-dalek` & `sha2` verifier
+
+## Core CLI Commands (`agent-os`)
+- `agent-os init` — Initialize workspace governance config
+- `agent-os run "<task>"` — Governed single-command agent run
+- `agent-os acp` — Native Agent Client Protocol (JSON-RPC 2.0 stdio) server for IDEs
+- `agent-os harness audit [--json]` — 3-bucket Keep / Retune / Ablate scaffolding bloat audit (`removable: false` on governance gates)
+- `agent-os eval ablate <fixture.json>` — Automated harness ablation lab (`GOVERNANCE_ABLATION_FORBIDDEN`, `EVAL_REGRESSION_BLOCKED`)
+- `agent-os audit export|verify|attacks` — Export/verify `.agent-os-audit.json` or execute the 42-attack adversarial scoreboard + 1,000 impostor fuzz trials
+- `agent-os doctor --x402 [--badge <account>] [--check-payee <name>]` — Facilitator, Concordium badge & VoP diagnostics
+- `agent-os install <pack>` / `agent-os list` — Signed on-demand capability packs (`browser-cdp`, `local-models`, `acp-bridge`, `enterprise-auditor`, `commerce-x402`, `pq-receipts`)
+- `agent-os models status|up|down|health` — Loopback-guarded local model service manager
+- `agent-os airgap bundle|verify` — Deterministic zero-egress enterprise audit bundles
+
+## Key Security Invariants (Always Fail-Closed)
+1. Governance gates (`DecisionReceipt`, `DelegationChain`, `InboundPromptFirewall`, `PayeeVerificationGate`, `PayOnceIdempotencyLedger`, `TaskVerifierContract`) are permanently non-removable (`removable: false`, `GOVERNANCE_ABLATION_FORBIDDEN`).
+2. Voice transcripts (`VOICE_CANNOT_SIGN`) and bare SSO cookies (`VOICE_OR_SSO_APPROVAL_BLOCKED`) can never authorize mutating operations.
+3. Concordium escrow remains PLL-ready (`PROTOCOL_LEVEL_ESCROW_MODE = 'pll-ready-no-custom-contract'`) with zero custom Rust/WASM smart contracts.
+4. All local model/browser/panel services enforce loopback-only SSRF guards and secret redaction before audit export.

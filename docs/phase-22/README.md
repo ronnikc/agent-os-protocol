@@ -3,7 +3,7 @@
 
 # Phase 22 — Unhobbled Adaptive Harnesses, Verified Payee Commerce, Adversarial Proof Plane & Post-Quantum Ready Receipts (`v3.2.0`)
 
-**Status** — **Planned (`v3.2.0`)** · Sprints `22.0.0`–`22.5.0` ready for execution following Phase 21 (`v3.1.0`), four-language offline Ed25519 verification, and Open Protocol v1.0 facilitator interop (`6a3ac83`).
+**Status** — **Shipped (`v3.2.0`)** · Sprints `22.0.0`–`22.5.0` implemented and verified end-to-end across dual-OS CI. See [Release Evidence](release-evidence.md) and [Unhobbled Harnesses & Verified Commerce Guide](../unhobbled-harnesses-and-verified-commerce.md).
 
 [Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 21 plan](../phase-21/README.md) · [Phase 20 plan](../phase-20/README.md)
 

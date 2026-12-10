@@ -48,6 +48,7 @@ The Backend Specialist implements server-side logic across Agent OS packages (`p
 | `unified-execution-spine-mcp-proxy-and-live-control-plane` | Wire runtime executors through the unified 6-stage `ExecutionGovernancePipeline` and maintain atomic lossless SQLite WAL Lobby store migrations (`resolveHostedLobbyStore`, `SqliteLobbyStore`) |
 | `open-protocol-conformance-delegation-chains-and-enterprise-fleet` | Implement and enforce hierarchical `DelegationChain` strict attenuation, `maxDelegationDepth` caps, cascading revocation (`DELEGATION_CHAIN_REVOKED`) with `rootHumanDid` attribution in `ExecutionGovernancePipeline`, signed `OrgPolicyDistributor`, and polyglot Go/Rust/Python governance bridges |
 | `reactive-behavior-trees-acp-and-cooperative-steering` | Build and maintain `ReactiveBehaviorEngine` zero-token rules inside `ExecutionGovernancePipeline`, trace-to-fixture `skill-compiler.ts` + `self-improve-eval.ts`, `TaskRunCoordinator` `< 100 ms` `HUMAN_INPUT_YIELD` + hash-chained live steering, `EnvironmentWorkerBoundary`, and `LocalModelServiceManager` |
+| `unhobbled-adaptive-harness-vop-and-adversarial-proof` | Maintain model-capability-aware `AdaptiveHarness` (`classifyModelCapabilityTier`, `frontierLean`), `auditHarnessWorkspace`, `runHarnessAblationSuite`, and `pq-receipts.ts` hybrid ML-DSA-65 / SLH-DSA verification |
 
 ## Startup Protocol
 

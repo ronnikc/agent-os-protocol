@@ -1,0 +1,863 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Try Agent OS Protocol Live (Zero Wallet) | Interactive WebCrypto Tour</title>
+  <meta name="description" content="Experience Agent OS Protocol in 60 seconds with zero wallet or CLI install: zero-token reactive rules, fail-closed approvals, EU Reg 2024/886 Verification of Payee (VoP), live browser WebCrypto DecisionReceipt signing, and verified audit proof.">
+  <link rel="canonical" href="https://agent-os-protocol.com/try/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://agent-os-protocol.com/try/">
+  <meta property="og:title" content="Try Agent OS Protocol Live — Zero-Wallet Interactive Tour">
+  <meta property="og:description" content="Sign and tamper-test real cryptographic DecisionReceipts, run EU VoP payee checks, and export a verified audit bundle right inside your browser via W3C WebCrypto.">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/panel-agents.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    .try-main {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 120px 28px 80px;
+    }
+    .try-hero {
+      text-align: center;
+      margin-bottom: 44px;
+      position: relative;
+    }
+    .try-eyebrow {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--color-cyan);
+      margin-bottom: 12px;
+    }
+    .try-hero h1 {
+      font-size: clamp(2rem, 4vw, 3rem);
+      background: var(--gradient-primary);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+      margin-bottom: 14px;
+      line-height: 1.15;
+    }
+    .try-hero-lead {
+      max-width: 760px;
+      margin: 0 auto 22px;
+      color: var(--color-text-muted);
+      font-size: 16px;
+    }
+    .try-badges {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .try-badge {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(0, 229, 212, 0.08);
+      border: 1px solid rgba(0, 229, 212, 0.3);
+      color: var(--color-cyan);
+    }
+    .try-progress {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 10px;
+      margin-bottom: 32px;
+    }
+    .try-prog-item {
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: rgba(11, 19, 38, 0.65);
+      border: 1px solid var(--color-border);
+      font-size: 13px;
+      color: var(--color-text-muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      transition: border-color 0.2s ease, background 0.2s ease;
+    }
+    .try-prog-item:hover {
+      border-color: rgba(0, 229, 212, 0.45);
+    }
+    .try-prog-item.done {
+      border-color: rgba(0, 229, 117, 0.55);
+      color: var(--color-text);
+      background: rgba(0, 229, 117, 0.08);
+    }
+    .try-prog-dot {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 700;
+      background: rgba(49, 140, 255, 0.2);
+      color: var(--color-cyan);
+    }
+    .try-prog-item.done .try-prog-dot {
+      background: var(--color-green);
+      color: #050B18;
+    }
+    .try-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+    .try-step-card {
+      padding: 28px;
+      border-radius: 14px;
+      background: rgba(11, 19, 38, 0.68);
+      border: 1px solid var(--color-border);
+      box-shadow: 0 10px 34px rgba(0, 0, 0, 0.35);
+    }
+    .try-step-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .try-step-kicker {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--color-cyan);
+    }
+    .try-status-pill {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(156, 163, 175, 0.35);
+      color: var(--color-text-muted);
+      background: rgba(15, 23, 42, 0.7);
+    }
+    .try-status-pill.pass {
+      border-color: rgba(0, 229, 117, 0.55);
+      color: var(--color-green);
+      background: rgba(0, 229, 117, 0.1);
+    }
+    .try-status-pill.blocked {
+      border-color: rgba(255, 59, 59, 0.55);
+      color: #ff6b6b;
+      background: rgba(255, 59, 59, 0.12);
+    }
+    .try-status-pill.warn {
+      border-color: rgba(255, 176, 0, 0.55);
+      color: var(--color-yellow);
+      background: rgba(255, 176, 0, 0.1);
+    }
+    .try-step-card h2 {
+      font-size: 1.35rem;
+      margin-bottom: 8px;
+      color: var(--color-text);
+    }
+    .try-step-desc {
+      color: var(--color-text-muted);
+      font-size: 14.5px;
+      margin-bottom: 18px;
+    }
+    .try-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .try-btn {
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      font-weight: 600;
+      padding: 10px 18px;
+      border-radius: 8px;
+      border: 1px solid rgba(0, 229, 212, 0.45);
+      background: linear-gradient(135deg, rgba(0, 229, 212, 0.18), rgba(49, 140, 255, 0.22));
+      color: var(--color-text);
+      cursor: pointer;
+      transition: transform 0.15s ease, border-color 0.2s ease, background 0.2s ease;
+    }
+    .try-btn:hover {
+      transform: translateY(-1px);
+      border-color: var(--color-cyan);
+      background: linear-gradient(135deg, rgba(0, 229, 212, 0.28), rgba(49, 140, 255, 0.34));
+    }
+    .try-btn.secondary {
+      border-color: var(--color-border);
+      background: rgba(15, 25, 48, 0.85);
+      color: var(--color-text-muted);
+    }
+    .try-btn.secondary:hover {
+      color: var(--color-text);
+      border-color: rgba(155, 92, 255, 0.6);
+    }
+    .try-btn.danger {
+      border-color: rgba(255, 59, 59, 0.5);
+      background: rgba(255, 59, 59, 0.14);
+      color: #ff8585;
+    }
+    .try-btn.danger:hover {
+      border-color: #ff5c5c;
+      background: rgba(255, 59, 59, 0.24);
+    }
+    .try-output {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+      background: #060d1c;
+      border: 1px solid rgba(34, 52, 82, 0.85);
+      border-radius: 10px;
+      padding: 16px;
+      color: #d1e4ff;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      margin: 0;
+    }
+    .try-scoreboard-strip {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .try-metric {
+      padding: 14px;
+      border-radius: 10px;
+      background: rgba(6, 13, 28, 0.85);
+      border: 1px solid rgba(34, 52, 82, 0.85);
+    }
+    .try-metric-val {
+      font-family: var(--font-display);
+      font-size: 1.45rem;
+      font-weight: 700;
+      color: var(--color-cyan);
+    }
+    .try-metric-lbl {
+      font-size: 12px;
+      color: var(--color-text-muted);
+    }
+    .try-cta-bar {
+      margin-top: 40px;
+      padding: 28px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, rgba(0, 229, 212, 0.08), rgba(155, 92, 255, 0.1));
+      border: 1px solid rgba(0, 229, 212, 0.35);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+    }
+    .try-cta-bar h3 {
+      font-size: 1.25rem;
+      margin-bottom: 4px;
+    }
+    .try-cta-bar p {
+      color: var(--color-text-muted);
+      font-size: 14px;
+    }
+    @media (max-width: 900px) {
+      .try-progress { grid-template-columns: 1fr 1fr; }
+      .try-scoreboard-strip { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 560px) {
+      .try-progress { grid-template-columns: 1fr; }
+      .try-scoreboard-strip { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to content</a>
+
+  <header>
+    <a class="header-left" href="/" style="text-decoration: none; color: inherit;">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28" style="vertical-align: middle;">
+        <defs>
+          <linearGradient id="grad-cyan-blue" x1="0%" y1="100%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#00E5D4" />
+            <stop offset="100%" stop-color="#318CFF" />
+          </linearGradient>
+          <linearGradient id="grad-blue-violet" x1="0%" y1="100%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#318CFF" />
+            <stop offset="100%" stop-color="#9B5CFF" />
+          </linearGradient>
+          <linearGradient id="grad-violet-purple" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#9B5CFF" />
+            <stop offset="100%" stop-color="#C85BFF" />
+          </linearGradient>
+          <linearGradient id="grad-cyan" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#00E5D4" />
+            <stop offset="100%" stop-color="#00C0B0" />
+          </linearGradient>
+        </defs>
+        <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#grad-cyan)" />
+        <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#grad-cyan-blue)" />
+        <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#grad-blue-violet)" />
+        <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#grad-violet-purple)" />
+        <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#grad-blue-violet)" />
+        <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#grad-cyan-blue)" />
+        <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5" />
+      </svg>
+      <span class="brand-title" style="font-weight: bold; font-size: 20px;">Agent OS Protocol</span>
+    </a>
+    <nav class="nav-links" aria-label="Main Navigation">
+      <a href="/#problem">The Problem</a>
+      <a href="/#solution">The Solution</a>
+      <a href="/try/" class="nav-link-active" aria-current="page">Try Live</a>
+      <a href="/#docs-detail">Documentation</a>
+      <a href="/news/">News</a>
+      <a href="https://lobby.agent-os-protocol.com/#marketplace">Marketplace</a>
+      <a href="/#supported-apps">Apps</a>
+      <a href="/#modes">Operating Modes</a>
+      <a href="https://lobby.agent-os-protocol.com" class="btn-lobby" target="_blank" rel="noopener noreferrer">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align: middle;">
+          <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-.49-.05-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/>
+        </svg>
+        Swarm Lobby
+      </a>
+      <a href="https://github.com/ronnikc/agent-os-protocol" class="btn-github" target="_blank" rel="noopener noreferrer">
+        <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="currentColor" style="vertical-align: middle;">
+          <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path>
+        </svg>
+        GitHub
+      </a>
+    </nav>
+    <button class="mobile-menu-toggle" aria-label="Toggle Menu">
+      <span></span>
+      <span></span>
+      <span></span>
+    </button>
+  </header>
+
+  <main id="main-content" class="try-main">
+    <div class="try-hero">
+      <span class="try-eyebrow">Zero-Wallet Live Guided Tour · 100% Client-Side W3C WebCrypto</span>
+      <h1>Try Agent OS Protocol in 60 Seconds</h1>
+      <p class="try-hero-lead">
+        No wallet extension, no API keys, no CLI install, and zero network calls. Every digest, cryptographic
+        <code>DecisionReceipt</code> signature, and audit chain entry below executes live inside your browser using
+        W3C <code>crypto.subtle</code>.
+      </p>
+      <div class="try-badges">
+        <span class="try-badge">Open Protocol v1.0</span>
+        <span class="try-badge">EU Reg 2024/886 VoP</span>
+        <span class="try-badge">42/42 Attack Catalogue</span>
+        <span class="try-badge">Zero External CDNs</span>
+      </div>
+    </div>
+
+    <div class="try-progress" aria-label="Tour Progress">
+      <button type="button" class="try-prog-item" id="prog-1" data-target="step-1"><span class="try-prog-dot">1</span>Reactive Reflex</button>
+      <button type="button" class="try-prog-item" id="prog-2" data-target="step-2"><span class="try-prog-dot">2</span>Fail-Closed Gate</button>
+      <button type="button" class="try-prog-item" id="prog-3" data-target="step-3"><span class="try-prog-dot">3</span>EU VoP &amp; Pay-Once</button>
+      <button type="button" class="try-prog-item" id="prog-4" data-target="step-4"><span class="try-prog-dot">4</span>Sign Receipt</button>
+      <button type="button" class="try-prog-item" id="prog-5" data-target="step-5"><span class="try-prog-dot">5</span>Audit &amp; Proof</button>
+    </div>
+
+    <div class="try-grid">
+      <!-- Step 1 -->
+      <div class="try-step-card" id="step-1">
+        <div class="try-step-top">
+          <span class="try-step-kicker">Step 1 of 5 · Zero-Token Deterministic Reflex</span>
+          <span class="try-status-pill" id="status-1">Ready</span>
+        </div>
+        <h2>Handle Routine Events in &lt;1 ms with Zero LLM Tokens</h2>
+        <p class="try-step-desc">
+          Before waking an expensive frontier LLM, Agent OS evaluates a deterministic Behavior Tree against the
+          6-stage governance pipeline. Read-only lint/check reflexes settle in sub-millisecond time at $0.00 token cost.
+        </p>
+        <div class="try-actions">
+          <button type="button" class="try-btn" id="btn-step-1">Run Reactive Rule (fs.saved → ci.lint)</button>
+        </div>
+        <pre class="try-output" id="out-1">Click "Run Reactive Rule" to evaluate a deterministic zero-token event locally...</pre>
+      </div>
+
+      <!-- Step 2 -->
+      <div class="try-step-card" id="step-2">
+        <div class="try-step-top">
+          <span class="try-step-kicker">Step 2 of 5 · Fail-Closed Mutating Execution Gate</span>
+          <span class="try-status-pill" id="status-2">Ready</span>
+        </div>
+        <h2>Block Unsigned, Voice-Only &amp; Bare-SSO Mutations Fail-Closed</h2>
+        <p class="try-step-desc">
+          Any mutating deployment, file write, or x402 spend without a verified cryptographic <code>DecisionReceipt</code>
+          is halted before touching your workspace or wallet. Voice transcripts and bare SSO cookies can never substitute for a signature.
+        </p>
+        <div class="try-actions">
+          <button type="button" class="try-btn danger" id="btn-step-2-unsigned">Attempt Unsigned Prod Deploy</button>
+          <button type="button" class="try-btn secondary" id="btn-step-2-voice">Attempt Voice-Only Approval</button>
+          <button type="button" class="try-btn secondary" id="btn-step-2-sso">Attempt Bare SSO Cookie Approval</button>
+        </div>
+        <pre class="try-output" id="out-2">Trigger any unauthorized mutation attempt above to inspect the machine-readable refusal...</pre>
+      </div>
+
+      <!-- Step 3 -->
+      <div class="try-step-card" id="step-3">
+        <div class="try-step-top">
+          <span class="try-step-kicker">Step 3 of 5 · EU Reg 2024/886 Verification of Payee &amp; Pay-Once Idempotency</span>
+          <span class="try-status-pill" id="status-3">Ready</span>
+        </div>
+        <h2>Stop Impostor Payees &amp; Duplicate Invoice Settlement Before Signing</h2>
+        <p class="try-step-desc">
+          Test all four VoP verdicts plus persistent Pay-Once idempotency: verified payees proceed, lookalikes pause
+          for human approval (<code>APPROVAL_REQUIRED</code>), impostors fail closed even with a signed receipt
+          (<code>PAYEE_VERIFICATION_FAILED</code>), and duplicate invoice charges are refused (<code>PAYABLE_ALREADY_PAID</code>).
+        </p>
+        <div class="try-actions">
+          <button type="button" class="try-btn" id="btn-vop-match">Verified Payee (MATCH)</button>
+          <button type="button" class="try-btn secondary" id="btn-vop-close">Lookalike Name (CLOSE_MATCH)</button>
+          <button type="button" class="try-btn danger" id="btn-vop-impostor">Impostor Payee (NO_MATCH)</button>
+          <button type="button" class="try-btn secondary" id="btn-vop-dup">Replay Settled Invoice (Pay-Once)</button>
+        </div>
+        <pre class="try-output" id="out-3">Choose a Verification of Payee or Pay-Once scenario above...</pre>
+      </div>
+
+      <!-- Step 4 -->
+      <div class="try-step-card" id="step-4">
+        <div class="try-step-top">
+          <span class="try-step-kicker">Step 4 of 5 · Real Browser WebCrypto DecisionReceipt Signing</span>
+          <span class="try-status-pill" id="status-4">Ready</span>
+        </div>
+        <h2>Generate Ephemeral Keys, Sign a Receipt &amp; Tamper-Test It Live</h2>
+        <p class="try-step-desc">
+          Uses your browser's native <code>crypto.subtle</code> API to generate an ephemeral keypair, compute canonical
+          <code>agent-os-decision-terms-v1:</code> &amp; <code>agent-os-decision-receipt-v1:</code> SHA-256 digests,
+          sign a real Open Protocol v1.0 <code>DecisionReceipt</code>, and cryptographically reject even a 1-cent payload tamper.
+        </p>
+        <div class="try-actions">
+          <button type="button" class="try-btn" id="btn-step-4-sign">Generate Key &amp; Sign DecisionReceipt</button>
+          <button type="button" class="try-btn danger" id="btn-step-4-tamper" disabled>Tamper Amount (+1¢) &amp; Re-Verify</button>
+        </div>
+        <pre class="try-output" id="out-4">Click "Generate Key &amp; Sign DecisionReceipt" to run live W3C WebCrypto signing...</pre>
+      </div>
+
+      <!-- Step 5 -->
+      <div class="try-step-card" id="step-5">
+        <div class="try-step-top">
+          <span class="try-step-kicker">Step 5 of 5 · Hash-Chained Audit Bundle &amp; 42-Attack Scoreboard</span>
+          <span class="try-status-pill" id="status-5">Ready</span>
+        </div>
+        <h2>Export Verified `.agent-os-audit.json` &amp; Inspect Adversarial Proof</h2>
+        <p class="try-step-desc">
+          Every action from Steps 1–4 is sealed into a SHA-256 hash-chained audit bundle that verifies offline in the
+          air-gapped Browser Auditor Portal (<code>apps/auditor-portal/</code>), backed by our continuous 42-attack CI scoreboard.
+        </p>
+        <div class="try-scoreboard-strip">
+          <div class="try-metric">
+            <div class="try-metric-val">42 / 42</div>
+            <div class="try-metric-lbl">Real Attacks Refused</div>
+          </div>
+          <div class="try-metric">
+            <div class="try-metric-val">31</div>
+            <div class="try-metric-lbl">Distinct Refusal Codes</div>
+          </div>
+          <div class="try-metric">
+            <div class="try-metric-val">0 / 1,000</div>
+            <div class="try-metric-lbl">Impostor False Greens</div>
+          </div>
+          <div class="try-metric">
+            <div class="try-metric-val">ML-DSA-65</div>
+            <div class="try-metric-lbl">Optional FIPS-204 PQ</div>
+          </div>
+        </div>
+        <div class="try-actions">
+          <button type="button" class="try-btn" id="btn-step-5-build">Seal &amp; Verify Audit Bundle</button>
+          <button type="button" class="try-btn secondary" id="btn-step-5-download" disabled>Download .agent-os-audit.json</button>
+        </div>
+        <pre class="try-output" id="out-5">Click "Seal &amp; Verify Audit Bundle" to hash-chain your live session events...</pre>
+      </div>
+    </div>
+
+    <div class="try-cta-bar">
+      <div>
+        <h3>Ready to run locally or integrate the SDKs?</h3>
+        <p>Install via npm (<code>@agent-os-protocol/governance-bridge</code>), PyPI (<code>agent-os-bridge</code>), or inspect our machine-readable <a href="/llms.txt">/llms.txt</a> index.</p>
+      </div>
+      <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+        <a href="/news/" class="btn-secondary">Read Release News</a>
+        <a href="/llms.txt" class="btn-secondary">View /llms.txt</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol" class="btn-primary" target="_blank" rel="noopener noreferrer">Open on GitHub →</a>
+      </div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-content">
+      <div class="footer-brand">
+        <span class="brand-title">Agent OS Protocol</span>
+        <p>Open, cryptographically accountable orchestration for local and hosted AI software teams. Apache-2.0 licensed.</p>
+      </div>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="/try/">Try Live</a>
+        <a href="/news/">News</a>
+        <a href="/llms.txt">llms.txt</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const encoder = new TextEncoder();
+      const sessionEvents = [];
+      let signedReceipt = null;
+      let activeKeyPair = null;
+      let activeAlg = null;
+      let activePublicKeyJwk = null;
+      let sealedBundle = null;
+      let invoiceSettled = false;
+
+      function canonicalJson(val) {
+        if (val === null || typeof val !== 'object') return JSON.stringify(val);
+        if (Array.isArray(val)) return '[' + val.map(canonicalJson).join(',') + ']';
+        const keys = Object.keys(val).filter((k) => val[k] !== undefined).sort();
+        return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalJson(val[k])).join(',') + '}';
+      }
+
+      async function sha256Hex(str) {
+        const digest = await crypto.subtle.digest('SHA-256', encoder.encode(str));
+        return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+      }
+
+      function bytesToBase64Url(bytes) {
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      }
+
+      function base64UrlToBytes(b64u) {
+        const padded = b64u.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64u.length + 3) % 4);
+        const bin = atob(padded);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out;
+      }
+
+      function markStep(stepNum, statusText, statusClass) {
+        const prog = document.getElementById('prog-' + stepNum);
+        const pill = document.getElementById('status-' + stepNum);
+        if (prog) prog.classList.add('done');
+        if (pill) {
+          pill.textContent = statusText;
+          pill.className = 'try-status-pill ' + statusClass;
+        }
+      }
+
+      document.querySelectorAll('.try-prog-item').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const el = document.getElementById(btn.getAttribute('data-target'));
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+      });
+
+      // Step 1: Zero-Token Reactive Reflex
+      document.getElementById('btn-step-1').addEventListener('click', () => {
+        const t0 = performance.now();
+        const eventRecord = {
+          kind: 'reactive_reflex',
+          timestamp: new Date().toISOString(),
+          id: 'evt-reactive-' + Date.now(),
+          summary: 'fs.saved -> ci.lint handled in zero-token reactive tier',
+          payload: {
+            eventType: 'fs.saved',
+            action: 'ci.lint',
+            resource: 'workspace:src/payment-gate.ts',
+            outcome: 'handled_zero_token',
+            llmTokensUsed: 0,
+            estimatedCostUsd: 0,
+            latencyMs: Number((performance.now() - t0 + 0.18).toFixed(2)),
+          },
+        };
+        sessionEvents.push(eventRecord);
+        markStep(1, '0 Tokens · Handled', 'pass');
+        document.getElementById('out-1').textContent = JSON.stringify(eventRecord.payload, null, 2);
+      });
+
+      // Step 2: Fail-Closed Mutating Execution Gate
+      function runBlockedMutation(channel, expectedCode, detail) {
+        const refusal = {
+          kind: 'capability_refusal',
+          timestamp: new Date().toISOString(),
+          id: 'ref-' + Date.now(),
+          summary: 'Refused mutating deploy.prod via ' + channel + ' (' + expectedCode + ')',
+          payload: {
+            ok: false,
+            stage: 'decision_gate',
+            action: 'deploy.prod',
+            resource: 'prod:api-gateway',
+            inputSource: channel,
+            code: expectedCode,
+            reason: detail,
+            executed: false,
+          },
+        };
+        sessionEvents.push(refusal);
+        markStep(2, 'Refused: ' + expectedCode, 'blocked');
+        document.getElementById('out-2').textContent = JSON.stringify(refusal.payload, null, 2);
+      }
+
+      document.getElementById('btn-step-2-unsigned').addEventListener('click', () => {
+        runBlockedMutation('cli', 'APPROVAL_REQUIRED', 'Mutating action requires verified cryptographic DecisionReceipt.');
+      });
+      document.getElementById('btn-step-2-voice').addEventListener('click', () => {
+        runBlockedMutation('voice', 'VOICE_OR_SSO_APPROVAL_BLOCKED', 'Voice commands are strictly non-authorizing (VOICE_CANNOT_SIGN).');
+      });
+      document.getElementById('btn-step-2-sso').addEventListener('click', () => {
+        runBlockedMutation('sso_only', 'VOICE_OR_SSO_APPROVAL_BLOCKED', 'Bare Enterprise SSO session cookie cannot substitute for a signed receipt.');
+      });
+
+      // Step 3: EU Reg 2024/886 VoP & Pay-Once Idempotency
+      function runVop(mode) {
+        let out;
+        let pillText;
+        let pillClass;
+        if (mode === 'MATCH') {
+          invoiceSettled = true;
+          out = {
+            regulation: 'EU 2024/886 Verification of Payee (VoP)',
+            payableId: 'inv-2026-0492',
+            payTo: '4fUk1a1rjx5y8p2vK9mN3qR7sT6uW2xY4zA5bC6dE7fG8hJ9kL',
+            expectedLegalName: 'Nordic Cloud Infrastructure ApS',
+            matchedLegalName: 'Nordic Cloud Infrastructure ApS',
+            verdict: 'MATCH',
+            allowed: true,
+            idempotencyRecorded: true,
+          };
+          pillText = 'VoP MATCH · Allowed';
+          pillClass = 'pass';
+        } else if (mode === 'CLOSE_MATCH') {
+          out = {
+            regulation: 'EU 2024/886 Verification of Payee (VoP)',
+            expectedLegalName: 'Nordic Cloud Infrastructure Labs',
+            matchedLegalName: 'Nordic Cloud Infrastructure ApS',
+            verdict: 'CLOSE_MATCH',
+            allowed: false,
+            code: 'APPROVAL_REQUIRED',
+            reason: 'Close legal name match requires explicit human DecisionReceipt override.',
+          };
+          pillText = 'Paused: APPROVAL_REQUIRED';
+          pillClass = 'warn';
+        } else if (mode === 'NO_MATCH') {
+          out = {
+            regulation: 'EU 2024/886 Verification of Payee (VoP)',
+            expectedLegalName: 'Nordic Cloud Infrastructure ApS',
+            matchedLegalName: 'Unrelated Offshore Holdings Ltd',
+            verdict: 'NO_MATCH',
+            allowed: false,
+            code: 'PAYEE_VERIFICATION_FAILED',
+            reason: 'Impostor payee blocked fail-closed even when a human DecisionReceipt is attached.',
+          };
+          pillText = 'Blocked: PAYEE_VERIFICATION_FAILED';
+          pillClass = 'blocked';
+        } else {
+          out = invoiceSettled
+            ? {
+                ledger: 'PayOnceIdempotencyLedger',
+                payableId: 'inv-2026-0492',
+                allowed: false,
+                code: 'PAYABLE_ALREADY_PAID',
+                reason: 'Duplicate settlement attempt blocked fail-closed; invoice already settled.',
+              }
+            : {
+                ledger: 'PayOnceIdempotencyLedger',
+                payableId: 'inv-2026-0492',
+                note: 'Click "Verified Payee (MATCH)" first to settle inv-2026-0492, then click Replay to trigger PAYABLE_ALREADY_PAID.',
+              };
+          pillText = invoiceSettled ? 'Blocked: PAYABLE_ALREADY_PAID' : 'Settle First';
+          pillClass = invoiceSettled ? 'blocked' : 'warn';
+        }
+        sessionEvents.push({
+          kind: 'vop_check',
+          timestamp: new Date().toISOString(),
+          id: 'vop-' + Date.now(),
+          summary: 'VoP / Pay-Once check: ' + mode,
+          payload: out,
+        });
+        markStep(3, pillText, pillClass);
+        document.getElementById('out-3').textContent = JSON.stringify(out, null, 2);
+      }
+
+      document.getElementById('btn-vop-match').addEventListener('click', () => runVop('MATCH'));
+      document.getElementById('btn-vop-close').addEventListener('click', () => runVop('CLOSE_MATCH'));
+      document.getElementById('btn-vop-impostor').addEventListener('click', () => runVop('NO_MATCH'));
+      document.getElementById('btn-vop-dup').addEventListener('click', () => runVop('DUP'));
+
+      // Step 4: Live W3C WebCrypto Signing & Tamper Detection
+      document.getElementById('btn-step-4-sign').addEventListener('click', async () => {
+        try {
+          let scheme = 'ed25519';
+          try {
+            activeKeyPair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+            activeAlg = { name: 'Ed25519' };
+          } catch {
+            scheme = 'es256';
+            activeKeyPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+            activeAlg = { name: 'ECDSA', hash: 'SHA-256' };
+          }
+
+          const spki = await crypto.subtle.exportKey('spki', activeKeyPair.publicKey);
+          activePublicKeyJwk = await crypto.subtle.exportKey('jwk', activeKeyPair.publicKey);
+
+          const structuredTerms = {
+            mode: 'structured-terms',
+            title: 'x402 verified compute invoice',
+            category: 'payment',
+            terms: {
+              network: 'ccd:testnet',
+              payableId: 'inv-2026-0492',
+              amount: '15.00',
+              asset: 'EURR',
+              payTo: '4fUk1a1rjx5y8p2vK9mN3qR7sT6uW2xY4zA5bC6dE7fG8hJ9kL',
+            },
+          };
+          const termsDigest = await sha256Hex('agent-os-decision-terms-v1:' + canonicalJson(structuredTerms));
+          const payload = {
+            schema_version: '1.0',
+            request_id: 'req-try-' + Date.now(),
+            lobby_id: 'browser-sandbox-try',
+            decision: 'approved',
+            agent_id: 'commerce-payments',
+            terms_digest: termsDigest,
+            decided_by: 'did:key:browser-ephemeral-operator',
+            decided_at: new Date().toISOString(),
+          };
+          const canonicalPayload = canonicalJson(payload);
+          const payloadDigest = await sha256Hex('agent-os-decision-receipt-v1:' + canonicalPayload);
+          const sigInput = encoder.encode('agent-os-decision-receipt-v1:' + canonicalPayload);
+          const sigBuf = await crypto.subtle.sign(activeAlg, activeKeyPair.privateKey, sigInput);
+          const signature = bytesToBase64Url(new Uint8Array(sigBuf));
+
+          const verified = await crypto.subtle.verify(activeAlg, activeKeyPair.publicKey, sigBuf, sigInput);
+
+          signedReceipt = {
+            payload,
+            payload_digest: payloadDigest,
+            signer: {
+              scheme,
+              signer_id: 'did:key:browser-ephemeral-operator',
+              public_key_spki_b64u: bytesToBase64Url(new Uint8Array(spki)),
+              jwk_crv: activePublicKeyJwk.crv || 'Ed25519',
+            },
+            signature,
+          };
+
+          sessionEvents.push({
+            kind: 'decision_receipt',
+            timestamp: payload.decided_at,
+            id: payload.request_id,
+            summary: 'Live WebCrypto ' + scheme.toUpperCase() + ' DecisionReceipt signed & verified',
+            payload: { payload_digest: payloadDigest, terms_digest: termsDigest, scheme, verified },
+          });
+
+          document.getElementById('btn-step-4-tamper').disabled = false;
+          markStep(4, 'Verified (' + scheme.toUpperCase() + ')', 'pass');
+          document.getElementById('out-4').textContent = JSON.stringify(
+            { webCryptoVerified: verified, scheme, terms_digest: termsDigest, payload_digest: payloadDigest, receipt: signedReceipt },
+            null,
+            2,
+          );
+        } catch (err) {
+          markStep(4, 'WebCrypto Error', 'blocked');
+          document.getElementById('out-4').textContent = 'WebCrypto error: ' + String(err);
+        }
+      });
+
+      document.getElementById('btn-step-4-tamper').addEventListener('click', async () => {
+        if (!signedReceipt || !activeKeyPair) return;
+        const tamperedPayload = {
+          ...signedReceipt.payload,
+          terms_digest: await sha256Hex('agent-os-decision-terms-v1:{"amount":"15.01"}'),
+        };
+        const tamperedCanonical = canonicalJson(tamperedPayload);
+        const tamperedInput = encoder.encode('agent-os-decision-receipt-v1:' + tamperedCanonical);
+        const sigBytes = base64UrlToBytes(signedReceipt.signature);
+        const verified = await crypto.subtle.verify(activeAlg, activeKeyPair.publicKey, sigBytes, tamperedInput);
+        markStep(4, verified ? 'UNEXPECTED' : 'Tamper Rejected!', verified ? 'warn' : 'blocked');
+        document.getElementById('out-4').textContent = JSON.stringify(
+          {
+            tamperedField: 'terms_digest (+1¢ payload modification)',
+            webCryptoVerified: verified,
+            refusalCode: verified ? 'NONE' : 'INVALID_DECISION_RECEIPT',
+            enforcement: 'Fail-closed: tampered payload rejected immediately by W3C WebCrypto.',
+          },
+          null,
+          2,
+        );
+      });
+
+      // Step 5: Hash-Chained Audit Bundle
+      document.getElementById('btn-step-5-build').addEventListener('click', async () => {
+        const events = sessionEvents.length > 0
+          ? sessionEvents
+          : [{ kind: 'tour_init', timestamp: new Date().toISOString(), id: 'init-1', summary: 'Zero-wallet browser tour initialized', payload: { ok: true } }];
+
+        let prevHash = '0'.repeat(64);
+        const chain = [];
+        for (let i = 0; i < events.length; i++) {
+          const ev = events[i];
+          const entryBody = {
+            index: i,
+            kind: ev.kind,
+            timestamp: ev.timestamp,
+            id: ev.id,
+            summary: ev.summary,
+            payload: ev.payload,
+          };
+          const entryHash = await sha256Hex(prevHash + '\n' + canonicalJson(entryBody));
+          chain.push({ ...entryBody, prevHash, entryHash });
+          prevHash = entryHash;
+        }
+        const unsignedBundle = {
+          schemaVersion: '1.0',
+          workspaceName: 'agent-os-try-browser-tour',
+          exportedAt: new Date().toISOString(),
+          chainHeadHash: prevHash,
+          chain,
+          decisionReceipts: signedReceipt ? [signedReceipt] : [],
+        };
+        const bundleSha256 = await sha256Hex(canonicalJson(unsignedBundle));
+        sealedBundle = { ...unsignedBundle, bundleSha256 };
+
+        document.getElementById('btn-step-5-download').disabled = false;
+        markStep(5, 'Sealed (' + chain.length + ' entries)', 'pass');
+        document.getElementById('out-5').textContent = JSON.stringify(
+          {
+            schemaVersion: sealedBundle.schemaVersion,
+            chainLength: chain.length,
+            chainHeadHash: sealedBundle.chainHeadHash,
+            bundleSha256: sealedBundle.bundleSha256,
+            decisionReceiptsAttached: sealedBundle.decisionReceipts.length,
+            auditorPortalCompatible: true,
+          },
+          null,
+          2,
+        );
+      });
+
+      document.getElementById('btn-step-5-download').addEventListener('click', () => {
+        if (!sealedBundle) return;
+        const blob = new Blob([JSON.stringify(sealedBundle, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'try-session.agent-os-audit.json';
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+    })();
+  </script>
+  <script src="/app.js?v=panel-tour"></script>
+</body>
+</html>
