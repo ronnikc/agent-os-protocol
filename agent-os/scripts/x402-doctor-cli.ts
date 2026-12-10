@@ -19,11 +19,18 @@ import {
 } from '@x402/concordium';
 import {
   BUILTIN_FACILITATOR_PRESETS,
+  buildPayOnceAcknowledgePayeeUpdate,
+  buildPayOncePayCcdUpdate,
   createHttpPayeeVerificationProvider,
+  createPayOnceVopProvider,
   evaluatePayeeVerificationGate,
   inspectX402Endpoint,
   probeConcordiumAgentBadge,
   probeFacilitatorSupported,
+  probePayOnceConfig,
+  probePayOnceMainnetBook,
+  probePayOnceRelayConfig,
+  probePayOnceVop,
   probeX402DoctorBadge,
   probeX402DoctorSeller,
   resolveFacilitatorSelection,
@@ -57,6 +64,14 @@ async function main(): Promise<void> {
   const fizzlBadge = parseFlag(args, '--fizzl-badge');
   const fizzlSeller = parseFlag(args, '--fizzl-seller');
   const doctorUrl = parseFlag(args, '--doctor-url');
+  const payonceVop = parseFlag(args, '--payonce-vop');
+  const payonceBook = args.includes('--payonce-book');
+  const payoncePrepareAck = parseFlag(args, '--payonce-prepare-ack');
+  const payoncePreparePay = parseFlag(args, '--payonce-prepare-pay');
+  const payonceUrl = parseFlag(args, '--payonce-url');
+  const sellerFlag = parseFlag(args, '--seller');
+  const payableIdFlag = parseFlag(args, '--payable-id');
+  const amountMicroFlag = parseFlag(args, '--amount-micro-ccd');
   const checkPayee = parseFlag(args, '--check-payee');
   const payeeName = parseFlag(args, '--payee-name');
   const vopUrl = parseFlag(args, '--vop-url');
@@ -64,6 +79,132 @@ async function main(): Promise<void> {
   const allowLoopback = args.includes('--allow-loopback');
   const skipChain = args.includes('--offline') || args.includes('--skip-chain');
   const networkFlag = parseFlag(args, '--network');
+
+  if (payonceBook) {
+    const [cfg, mainnetBook, relayCfg] = await Promise.all([
+      probePayOnceConfig({ ...(payonceUrl ? { baseUrl: payonceUrl } : {}), allowLoopback }),
+      probePayOnceMainnetBook({ ...(payonceUrl ? { baseUrl: payonceUrl } : {}), allowLoopback }),
+      probePayOnceRelayConfig({ ...(payonceUrl ? { baseUrl: payonceUrl } : {}), allowLoopback }),
+    ]);
+    const summary = { config: cfg, mainnetBook, relayConfig: relayCfg };
+    if (asJson) {
+      console.log(JSON.stringify(summary, null, 2));
+    } else {
+      console.log('PayOnce Payee Book v3 Live Status (payable_registry_v3)\n');
+      console.log(`  Testnet Contract:  ${cfg.contractAddress ?? 'unavailable'} (${cfg.contractName ?? 'unknown'}, coolingOff=${cfg.coolingOffSecs ?? '?'}s)`);
+      console.log(`  Mainnet Book:      ${mainnetBook.contract ?? 'unavailable'} (agentToken=#${mainnetBook.agentToken ?? '?'}, version=${mainnetBook.payeeVersion ?? '?'})`);
+      if (mainnetBook.payee) console.log(`  Mainnet Payee:     ${mainnetBook.payee}`);
+      if (relayCfg.sponsor) console.log(`  Testnet Sponsor:   ${relayCfg.sponsor} (${relayCfg.entrypoints.length} entrypoints)`);
+      if (!cfg.ok && cfg.error) console.log(`  config error:      ${cfg.error}`);
+      if (!mainnetBook.ok && mainnetBook.error) console.log(`  mainnet error:     ${mainnetBook.error}`);
+    }
+    if (!cfg.ok || !mainnetBook.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (payonceVop && payeeName) {
+    const net = networkFlag === 'testnet' ? 'testnet' : 'mainnet';
+    const [probed, gate] = await Promise.all([
+      probePayOnceVop({
+        payee: payonceVop,
+        name: payeeName,
+        seller: sellerFlag,
+        network: net,
+        ...(payonceUrl ? { baseUrl: payonceUrl } : {}),
+        allowLoopback,
+      }),
+      evaluatePayeeVerificationGate({
+        request: {
+          payTo: payonceVop,
+          expectedLegalName: payeeName,
+          network: net === 'testnet' ? 'ccd:testnet' : 'ccd:mainnet',
+        },
+        provider: createPayOnceVopProvider({
+          ...(payonceUrl ? { baseUrl: payonceUrl } : {}),
+          seller: sellerFlag,
+          allowLoopback,
+        }),
+      }),
+    ]);
+    if (asJson) {
+      console.log(JSON.stringify({ probe: probed, gate }, null, 2));
+    } else {
+      console.log(`PayOnce VoP Preflight (${net}): ${probed.verdict} (payable=${probed.payable})`);
+      if (probed.book) console.log(`  contractBook:  ${probed.book} (status=${probed.bookStatus ?? 'unknown'}, version=${probed.bookVersion ?? '?'})`);
+      if (probed.verifiedName) console.log(`  verifiedName:  ${probed.verifiedName}`);
+      if (probed.evidenceHash) console.log(`  evidenceHash:  ${probed.evidenceHash}`);
+      if (probed.checks.length > 0) {
+        const passed = probed.checks.filter((c) => c.ok).length;
+        console.log(`  checks:        ${passed}/${probed.checks.length} passed`);
+      }
+      console.log(`  agentOsGate:   ${gate.allowed ? 'ALLOWED' : `BLOCKED (${gate.code})`}`);
+      if (probed.reasons.length > 0) console.log(`  reasons:       ${probed.reasons.join('; ')}`);
+      if (probed.error) console.log(`  error:         ${probed.error}`);
+    }
+    if (!gate.allowed) process.exitCode = 1;
+    return;
+  }
+
+  if (payoncePrepareAck && payeeName) {
+    const net = networkFlag === 'testnet' ? 'testnet' : 'mainnet';
+    const probed = await probePayOnceVop({
+      payee: payoncePrepareAck,
+      name: payeeName,
+      seller: sellerFlag,
+      network: net,
+      ...(payonceUrl ? { baseUrl: payonceUrl } : {}),
+      allowLoopback,
+    });
+    const built = buildPayOnceAcknowledgePayeeUpdate({
+      vop: probed,
+      seller: sellerFlag,
+    });
+    if (asJson) {
+      console.log(JSON.stringify({ probe: probed, result: built }, null, 2));
+    } else if (built.allowed && built.update) {
+      console.log(`PayOnce Non-Custodial Update Ready: ${built.update.receiveName} on ${built.update.contractAddress.formatted}`);
+      console.log(`  signingMode:    ${built.update.signingMode}`);
+      console.log(`  parameterBytes: ${built.update.parameterByteLength}`);
+      console.log(`  parameterHex:   ${built.update.parameterHex}`);
+    } else {
+      console.log(`PayOnce acknowledge_payee BLOCKED (${built.code ?? 'DENIED'}): ${built.error ?? 'not allowed'}`);
+      if (built.termsDigest) console.log(`  termsDigest: ${built.termsDigest}`);
+    }
+    if (!built.allowed) process.exitCode = 1;
+    return;
+  }
+
+  if (payoncePreparePay && payeeName && payableIdFlag && amountMicroFlag) {
+    const net = networkFlag === 'testnet' ? 'testnet' : 'mainnet';
+    const probed = await probePayOnceVop({
+      payee: payoncePreparePay,
+      name: payeeName,
+      seller: sellerFlag,
+      network: net,
+      ...(payonceUrl ? { baseUrl: payonceUrl } : {}),
+      allowLoopback,
+    });
+    const built = buildPayOncePayCcdUpdate({
+      vop: probed,
+      seller: sellerFlag,
+      payableId: payableIdFlag,
+      amountMicroCcd: amountMicroFlag,
+    });
+    if (asJson) {
+      console.log(JSON.stringify({ probe: probed, result: built }, null, 2));
+    } else if (built.allowed && built.update) {
+      console.log(`PayOnce Non-Custodial Update Ready: ${built.update.receiveName} on ${built.update.contractAddress.formatted}`);
+      console.log(`  signingMode:    ${built.update.signingMode}`);
+      console.log(`  amountMicroCcd: ${built.update.amountMicroCcd}`);
+      console.log(`  parameterBytes: ${built.update.parameterByteLength}`);
+      console.log(`  parameterHex:   ${built.update.parameterHex}`);
+    } else {
+      console.log(`PayOnce pay_ccd BLOCKED (${built.code ?? 'DENIED'}): ${built.error ?? 'not allowed'}`);
+      if (built.termsDigest) console.log(`  termsDigest: ${built.termsDigest}`);
+    }
+    if (!built.allowed) process.exitCode = 1;
+    return;
+  }
 
   if (fizzlBadge) {
     const res = await probeX402DoctorBadge({
@@ -182,7 +323,7 @@ async function main(): Promise<void> {
   }
 
   if (!url) {
-    console.error('Usage: agent-os doctor --x402 <https-url> [--facilitator self-hosted|fizzl-mainnet-sponsored|fizzl-testnet-sponsored|<url>] [--fizzl-badge <id>] [--fizzl-seller <https-url>] [--badge <token>] [--check-payee <payTo> --payee-name <name> --vop-url <url>] [--list-facilitators] [--network mainnet|testnet] [--skip-chain] [--json]');
+    console.error('Usage: agent-os doctor --x402 <https-url> [--facilitator self-hosted|fizzl-mainnet-sponsored|fizzl-testnet-sponsored|<url>] [--fizzl-badge <id>] [--fizzl-seller <https-url>] [--payonce-book] [--payonce-vop <payee> --payee-name <name>] [--payonce-prepare-ack <payee> --payee-name <name>] [--payonce-prepare-pay <payee> --payee-name <name> --payable-id <id> --amount-micro-ccd <micro>] [--badge <token>] [--check-payee <payTo> --payee-name <name> --vop-url <url>] [--list-facilitators] [--network mainnet|testnet] [--skip-chain] [--json]');
     process.exitCode = 1;
     return;
   }

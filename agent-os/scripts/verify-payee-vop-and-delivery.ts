@@ -30,18 +30,34 @@ import {
 } from '@agent-os-protocol/protocol-core';
 import {
   buildDeliveryMerkleProof,
+  buildPayOnceAcknowledgePayeeUpdate,
+  buildPayOncePayCcdUpdate,
   computeDeliveryLeafHash,
   computeDeliveryResponseSha256,
   createHttpPayeeVerificationProvider,
+  createPayOnceVopProvider,
   createX402DoctorPayeeVerificationProvider,
   DELIVERY_HASH_MISMATCH_CODE,
   DELIVERY_PROOF_INVALID_CODE,
+  encodePayOnceAcceptPayeeParams,
+  encodePayOnceAcknowledgePayeeParams,
+  encodePayOncePayCcdParams,
+  encodePayOnceRecordPaymentTxParams,
+  encodePayOnceVoidPayableParams,
   evaluatePayeeVerificationGate,
   InMemoryPllEscrowTransport,
+  mapPayOnceRejectCode,
   PAYABLE_ALREADY_PAID_CODE,
   PAYEE_VERIFICATION_FAILED_CODE,
+  PAYONCE_CONTRACT_NAME,
+  PAYONCE_DEPLOYED_CONTRACTS,
   PayOnceIdempotencyLedger,
+  preparePayOnceSponsoredUpdate,
   probeConcordiumAgentBadge,
+  probePayOnceConfig,
+  probePayOnceMainnetBook,
+  probePayOnceRelayConfig,
+  probePayOnceVop,
   probeX402DoctorBadge,
   probeX402DoctorSeller,
   verifyDeliveryProofForEscrow,
@@ -50,6 +66,9 @@ import {
 
 const SAMPLE_BUYER = '3kBx2h5Y2veb4hZgAJWPrr8GvQjmryqxTaBpAiMrUDsHWixw2a';
 const SAMPLE_SELLER = '4fUk1a1rjx5y8p2vK9mN3qR7sT6uW2xY4zA5bC6dE7fG8hJ9kL';
+// Valid Concordium Base58Check account addresses (PayOnce public mainnet payee & testnet relay sponsor)
+const VALID_CCD_PAYEE = '3zs9ScKaXWjiv3iQKTMxTPiyCRJeV4EBZd6bNs1zH8rX4ub9jo';
+const VALID_CCD_SPONSOR = '3Fue7Dp3yT1wqc5MT8aXvRJqqoi8Rmw2ufknhNz5oyr7ZVHzvc';
 
 async function check(name: string, fn: () => Promise<void> | void): Promise<void> {
   await fn();
@@ -64,20 +83,175 @@ async function main(): Promise<void> {
     const u = new URL(req.url ?? '/', 'http://127.0.0.1');
     if (u.pathname === '/api/vop/check') {
       const name = u.searchParams.get('name') ?? '';
+      const payee = u.searchParams.get('payee') ?? SAMPLE_SELLER;
+      const evidenceHash = createHash('sha256').update(`${payee}:${name}`).digest('hex');
       res.writeHead(200, { 'Content-Type': 'application/json' });
       if (name === 'Acme ApS') {
-        res.end(JSON.stringify({ verdict: 'MATCH', matchedLegalName: 'Acme ApS', reasons: ['Exact legalName match'] }));
+        res.end(
+          JSON.stringify({
+            verdict: 'MATCH',
+            payable: true,
+            verified_name: 'Acme ApS',
+            matchedLegalName: 'Acme ApS',
+            reasons: ['Exact legalName match'],
+            checks: [{ id: 'proof_valid', ok: true, detail: 'presentation verified against the chain' }],
+            evidence_hash: evidenceHash,
+            book: '<10115,0>',
+            subject: {
+              contract: '<10115,0>',
+              seller: VALID_CCD_PAYEE,
+              payee,
+              book: { status: 'Bound', version: 2, proof_anchor: 'a'.repeat(64) },
+            },
+          }),
+        );
+        return;
+      }
+      if (name === 'Cooling Off ApS') {
+        res.end(
+          JSON.stringify({
+            verdict: 'MATCH',
+            payable: false,
+            verified_name: 'Cooling Off ApS',
+            reasons: ['Cooling-off period still active'],
+            checks: [{ id: 'cooling_off_over', ok: false, detail: 'cooling-off active' }],
+            evidence_hash: evidenceHash,
+            book: '<13172,0>',
+            subject: {
+              contract: '<13172,0>',
+              seller: VALID_CCD_PAYEE,
+              payee,
+              book: { status: 'Bound', version: 2 },
+            },
+          }),
+        );
         return;
       }
       if (name === 'Acme Labs') {
-        res.end(JSON.stringify({ verdict: 'CLOSE_MATCH', matchedLegalName: 'Acme ApS', reasons: ['Close legal suffix delta'] }));
+        res.end(
+          JSON.stringify({
+            verdict: 'CLOSE_MATCH',
+            payable: false,
+            verified_name: 'Acme ApS',
+            matchedLegalName: 'Acme ApS',
+            reasons: ['Close legal suffix delta'],
+            checks: [{ id: 'proof_valid', ok: true, detail: 'presentation verified' }],
+            evidence_hash: evidenceHash,
+            book: '<10115,0>',
+            subject: {
+              contract: '<10115,0>',
+              seller: VALID_CCD_PAYEE,
+              payee,
+              book: { status: 'Bound', version: 2 },
+            },
+          }),
+        );
         return;
       }
       if (name === 'Impostor Corp') {
-        res.end(JSON.stringify({ verdict: 'NO_MATCH', matchedLegalName: 'Acme ApS', reasons: ['Account belongs to another legal entity'] }));
+        res.end(
+          JSON.stringify({
+            verdict: 'NO_MATCH',
+            payable: false,
+            verified_name: null,
+            matchedLegalName: 'Acme ApS',
+            reasons: ['Account belongs to another legal entity'],
+            checks: [{ id: 'legal_name', ok: false, detail: 'NO_MATCH' }],
+            evidence_hash: evidenceHash,
+            book: '<10115,0>',
+            subject: { contract: '<10115,0>', seller: VALID_CCD_PAYEE, payee, book: { status: 'Bound', version: 2 } },
+          }),
+        );
         return;
       }
-      res.end(JSON.stringify({ verdict: 'UNVERIFIED', reasons: ['No identity proof bound on chain'] }));
+      res.end(JSON.stringify({ verdict: 'UNVERIFIED', payable: false, reasons: ['No identity proof bound on chain'], checks: [] }));
+      return;
+    }
+
+    if (u.pathname === '/api/vop/config') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          contract: {
+            address: '<13172,0>',
+            name: 'payable_registry_v3',
+            module_ref: '8641046eb939a5693731b6d79b227a1a4b356d8cf10308baabca0a93a16b3946',
+            config: { cis8004: '<12802,0>', reservation_secs: 3600, cooling_off_secs: 600 },
+          },
+          verdicts: ['MATCH', 'CLOSE_MATCH', 'NO_MATCH', 'UNVERIFIED'],
+        }),
+      );
+      return;
+    }
+
+    if (u.pathname === '/api/mainnet/book') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          book: {
+            contract: '<10115,0>',
+            name: 'payable_registry_v3',
+            module_ref: '8641046eb939a5693731b6d79b227a1a4b356d8cf10308baabca0a93a16b3946',
+            registry: '<10082,0>',
+            agent_token: 5729,
+            seller: VALID_CCD_PAYEE,
+            payee: VALID_CCD_PAYEE,
+            payable: { payable_id: 2, amount_micro_ccd: '10000' },
+            payee_record: { version: 2, proof_anchor: 'a'.repeat(64) },
+          },
+        }),
+      );
+      return;
+    }
+
+    if (u.pathname === '/api/relay/config') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          sponsor: VALID_CCD_SPONSOR,
+          contract: { index: '13172', subindex: '0', name: 'payable_registry_v3' },
+          entrypoints: ['accept_payee', 'acknowledge_payee', 'pay_ccd', 'void_payable'],
+          limits: { max_contract_energy: '30000' },
+        }),
+      );
+      return;
+    }
+
+    if (u.pathname === '/api/relay/prepare' && req.method === 'POST') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          sender?: string;
+          entrypoint?: string;
+          parameter?: string;
+          amount_micro_ccd?: string;
+        };
+        if (parsed.entrypoint === 'pay_ccd' && parsed.amount_micro_ccd === '999999') {
+          res.writeHead(409, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              error: {
+                code: 'would_reject',
+                message: 'Dry-run would reject this call (reject code -5 WrongStatus)',
+              },
+            }),
+          );
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            mode: 'sponsor-first',
+            transaction: { sender: parsed.sender, entrypoint: parsed.entrypoint, parameter: parsed.parameter },
+            sender: parsed.sender,
+            sponsor: VALID_CCD_SPONSOR,
+            fee_paid_by: VALID_CCD_SPONSOR,
+            expires_at: new Date(Date.now() + 300_000).toISOString(),
+            schema: null,
+          }),
+        );
+      });
       return;
     }
 
@@ -476,7 +650,187 @@ async function main(): Promise<void> {
       assert.equal(vopImpostor.code, PAYEE_VERIFICATION_FAILED_CODE);
     });
 
-    console.log('\nALL 5/5 SPRINT 22.2.0 VOP, PAY-ONCE, X402 DOCTOR & PROOF-OF-DELIVERY CHECKS PASSED.\n');
+    await check('6. PayOnce live VoP adapter, payable=false fail-closed, payable_registry_v3 binary ABI & wallet-signed builders', async () => {
+      // Config, Mainnet Book & Relay Config probes
+      const cfg = await probePayOnceConfig({ baseUrl, allowLoopback: true });
+      assert.equal(cfg.ok, true);
+      assert.equal(cfg.contractAddress, '<13172,0>');
+      assert.equal(cfg.contractName, PAYONCE_CONTRACT_NAME);
+
+      const book = await probePayOnceMainnetBook({ baseUrl, allowLoopback: true });
+      assert.equal(book.ok, true);
+      assert.equal(book.contract, '<10115,0>');
+      assert.equal(book.agentToken, 5729);
+
+      const relay = await probePayOnceRelayConfig({ baseUrl, allowLoopback: true });
+      assert.equal(relay.ok, true);
+      assert.equal(relay.sponsor, VALID_CCD_SPONSOR);
+      assert.ok(relay.entrypoints.includes('acknowledge_payee'));
+      assert.ok(relay.entrypoints.includes('pay_ccd'));
+
+      // SSRF guard blocks cloud metadata
+      const ssrfProbe = await probePayOnceVop({
+        payee: VALID_CCD_PAYEE,
+        name: 'Acme ApS',
+        baseUrl: 'http://169.254.169.254',
+      });
+      assert.equal(ssrfProbe.ok, false);
+
+      // PayOnce provider enforces payable=true fail-closed even on MATCH
+      const payonceProvider = createPayOnceVopProvider({ baseUrl, allowLoopback: true });
+      const coolingBlocked = await evaluatePayeeVerificationGate({
+        request: { payTo: VALID_CCD_PAYEE, expectedLegalName: 'Cooling Off ApS', network: 'ccd:testnet' },
+        provider: payonceProvider,
+      });
+      assert.equal(coolingBlocked.allowed, false);
+      assert.equal(coolingBlocked.code, PAYEE_VERIFICATION_FAILED_CODE);
+
+      // Byte-exact payable_registry_v3 Concordium Rust Serial binary encodings
+      const evHash = 'b'.repeat(64);
+      const ackHex = encodePayOnceAcknowledgePayeeParams({
+        seller: VALID_CCD_PAYEE,
+        payee: VALID_CCD_SPONSOR,
+        version: 2,
+        verdict: 'MATCH',
+        evidenceHash: evHash,
+      });
+      assert.equal(ackHex.length, 101 * 2); // 32 + 32 + 4 + 1 + 32 = 101 bytes
+      assert.equal(ackHex.slice(64 * 2, 68 * 2), '02000000'); // u32 LE version=2
+      assert.equal(ackHex.slice(68 * 2, 69 * 2), '00'); // MATCH=0
+      assert.equal(ackHex.slice(69 * 2), evHash);
+
+      const payHex = encodePayOncePayCcdParams({ seller: VALID_CCD_PAYEE, payableId: 42n });
+      assert.equal(payHex.length, 40 * 2); // 32 + 8 = 40 bytes
+      assert.equal(payHex.slice(32 * 2), '2a00000000000000'); // u64 LE 42
+
+      const acceptHex = encodePayOnceAcceptPayeeParams({
+        seller: VALID_CCD_PAYEE,
+        version: 2,
+        proofAnchor: 'a'.repeat(64),
+      });
+      assert.equal(acceptHex.length, 68 * 2); // 32 + 4 + 32 = 68 bytes
+
+      const recTxHex = encodePayOnceRecordPaymentTxParams({
+        seller: VALID_CCD_PAYEE,
+        payableId: 2,
+        txHash: 'c'.repeat(64),
+      });
+      assert.equal(recTxHex.length, 72 * 2); // 32 + 8 + 32 = 72 bytes
+
+      const voidHex = encodePayOnceVoidPayableParams({ payableId: 7 });
+      assert.equal(voidHex, '0700000000000000');
+
+      // Governance-gated non-custodial UpdateContract builders
+      const vopMatch = await probePayOnceVop({
+        payee: VALID_CCD_PAYEE,
+        name: 'Acme ApS',
+        network: 'mainnet',
+        baseUrl,
+        allowLoopback: true,
+      });
+      const builtAck = buildPayOnceAcknowledgePayeeUpdate({ vop: vopMatch });
+      assert.equal(builtAck.allowed, true);
+      assert.equal(builtAck.update?.contractAddress.formatted, PAYONCE_DEPLOYED_CONTRACTS.mainnet.address);
+      assert.equal(builtAck.update?.receiveName, 'payable_registry_v3.acknowledge_payee');
+      assert.equal(builtAck.update?.parameterByteLength, 101);
+      assert.equal(builtAck.update?.signingMode, 'non-custodial-wallet');
+
+      // CLOSE_MATCH refuses without verified human DecisionReceipt -> passes with signed receipt
+      const vopClose = await probePayOnceVop({
+        payee: VALID_CCD_PAYEE,
+        name: 'Acme Labs',
+        network: 'mainnet',
+        baseUrl,
+        allowLoopback: true,
+      });
+      const closeNoReceipt = buildPayOnceAcknowledgePayeeUpdate({ vop: vopClose });
+      assert.equal(closeNoReceipt.allowed, false);
+      assert.equal(closeNoReceipt.code, 'APPROVAL_REQUIRED');
+      assert.ok(closeNoReceipt.termsDigest);
+
+      const key = generateKeyPairSync('ed25519');
+      const closeReceipt = signDecisionReceiptEd25519(
+        buildDecisionReceiptPayload({
+          request_id: 'req-payonce-close-1',
+          lobby_id: 'lobby-payonce',
+          decision: 'approved',
+          agent_id: 'buyer-agent',
+          terms_digest: closeNoReceipt.termsDigest!,
+          decided_by: 'did:ccd:mainnet:cred:owner-1',
+          decided_at: new Date().toISOString(),
+        }),
+        { privateKey: key.privateKey, publicKey: key.publicKey, signerId: 'did:ccd:mainnet:cred:owner-1' },
+      );
+      const closeWithReceipt = buildPayOnceAcknowledgePayeeUpdate({
+        vop: vopClose,
+        humanDecisionReceipt: closeReceipt,
+      });
+      assert.equal(closeWithReceipt.allowed, true);
+      assert.equal(closeWithReceipt.update?.metadata.verdictByte, 1);
+
+      // NO_MATCH hard-blocked
+      const vopNoMatch = await probePayOnceVop({
+        payee: VALID_CCD_PAYEE,
+        name: 'Impostor Corp',
+        network: 'mainnet',
+        baseUrl,
+        allowLoopback: true,
+      });
+      const blockedNoMatch = buildPayOnceAcknowledgePayeeUpdate({ vop: vopNoMatch });
+      assert.equal(blockedNoMatch.allowed, false);
+      assert.equal(blockedNoMatch.code, PAYEE_VERIFICATION_FAILED_CODE);
+
+      // pay_ccd builder + local PayOnceIdempotencyLedger double-pay protection
+      const payLedger = new PayOnceIdempotencyLedger({ filePath: join(tempDir, 'payonce-v3-ledger.json') });
+      const builtPay = buildPayOncePayCcdUpdate({
+        vop: vopMatch,
+        payableId: 2,
+        amountMicroCcd: '10000',
+        idempotencyLedger: payLedger,
+      });
+      assert.equal(builtPay.allowed, true);
+      assert.equal(builtPay.update?.receiveName, 'payable_registry_v3.pay_ccd');
+      assert.equal(builtPay.update?.parameterByteLength, 40);
+
+      // Second attempt on same payableId fails closed before signing
+      const builtPayDup = buildPayOncePayCcdUpdate({
+        vop: vopMatch,
+        payableId: 2,
+        amountMicroCcd: '10000',
+        idempotencyLedger: payLedger,
+      });
+      assert.equal(builtPayDup.allowed, false);
+      assert.equal(builtPayDup.code, PAYABLE_ALREADY_PAID_CODE);
+
+      // Sponsored relay prepare + reject code -5 mapping
+      const preparedOk = await preparePayOnceSponsoredUpdate({
+        sender: VALID_CCD_SPONSOR,
+        update: builtPay.update!,
+        baseUrl,
+        allowLoopback: true,
+      });
+      assert.equal(preparedOk.ok, true);
+      assert.equal(preparedOk.mode, 'sponsor-first');
+      assert.equal(preparedOk.sponsor, VALID_CCD_SPONSOR);
+
+      const builtDupForRelay = buildPayOncePayCcdUpdate({
+        vop: vopMatch,
+        payableId: 3,
+        amountMicroCcd: '999999',
+      });
+      const relayRefused = await preparePayOnceSponsoredUpdate({
+        sender: VALID_CCD_SPONSOR,
+        update: builtDupForRelay.update!,
+        baseUrl,
+        allowLoopback: true,
+      });
+      assert.equal(relayRefused.ok, false);
+      assert.equal(relayRefused.reject?.code, -5);
+      assert.equal(relayRefused.reject?.agentOsCode, PAYABLE_ALREADY_PAID_CODE);
+      assert.equal(mapPayOnceRejectCode(-30).agentOsCode, 'APPROVAL_REQUIRED');
+    });
+
+    console.log('\nALL 6/6 SPRINT 22.2.0 VOP, PAY-ONCE, X402 DOCTOR & PROOF-OF-DELIVERY CHECKS PASSED.\n');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(tempDir, { recursive: true, force: true });
