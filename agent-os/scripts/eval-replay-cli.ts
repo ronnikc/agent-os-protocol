@@ -16,6 +16,7 @@ import {
 import {
   ALLOWED_ABLATION_TOGGLES,
   runHarnessAblationSuite,
+  runSecurityRecallBenchmark,
 } from '@agent-os/loop';
 
 function argValue(args: string[], flag: string): string | undefined {
@@ -45,6 +46,18 @@ function parseModels(raw?: string): EvalCandidateModel[] {
 
 async function main(): Promise<void> {
   const rawArgs = process.argv.slice(2);
+  if (rawArgs[0] === 'security-recall') {
+    const asJson = rawArgs.includes('--json');
+    const report = await runSecurityRecallBenchmark();
+    if (asJson) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(
+        `Agent OS Security Recall Benchmark: recall=${(report.recall * 100).toFixed(1)}% precision=${(report.precision * 100).toFixed(1)}% f1=${(report.f1 * 100).toFixed(1)}% (${report.truePositives}/${report.vulnerableFixtures} caught, ${report.falsePositives} FP) — sha256=${report.benchmarkSha256.slice(0, 16)}…`,
+      );
+    }
+    process.exit(report.ok ? 0 : 1);
+  }
   const isAblate = rawArgs[0] === 'ablate';
   const args = isAblate ? rawArgs.slice(1) : rawArgs;
   const toggleIdx = args.indexOf('--toggle');
