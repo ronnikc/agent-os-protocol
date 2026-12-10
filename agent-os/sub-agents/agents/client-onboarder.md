@@ -27,7 +27,7 @@ All source directories (read-only access):
 | Skill | Description |
 |-------|-------------|
 | `implementation-planning` | Create detailed, bite-sized implementation plans with exact file paths |
-| `ui-assist-integrate` | Detect framework environments and output custom integration plans |
+| `hosted-app-integrations` | Detect framework environments and output custom integration plans |
 
 ## Startup Protocol
 

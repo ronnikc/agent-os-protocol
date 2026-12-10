@@ -36,7 +36,7 @@ Before writing or editing any content:
 
 | Skill | When to Use |
 |-------|-------------|
-| `i18n-batch-processing` | When adding or updating content that must be translated across all multiple locales files — batch-process translation keys to ensure consistency and completeness. |
+| `localization-verification` | When adding or updating content that must be translated across all multiple locales files — verify translation keys to ensure consistency and completeness. |
 
 ## Key Rules
 

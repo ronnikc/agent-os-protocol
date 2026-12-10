@@ -1,5 +1,6 @@
 Title: Create Loop
 Keywords: work-item, loop, loop-mode, exit-criteria, authoring, canonical-schema, create-loop
+Agents: boss-agent, planning, sprint-gate-enforcer
 Slug: create-loop
 Scope: Author a valid `LoopSpec` (Loop Mode) on a work item so it iterates until measurable exit criteria pass — safely.
 Last updated: Phase 11
