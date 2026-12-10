@@ -58,5 +58,25 @@
     "name": "Age of Jarls Agent Arena",
     "agents": ["age-of-jarls-player", "identity", "product-qa"],
     "description": "Deploy Concordium-verified BYOK AI Jarls to play Vikinghold: Age of Jarls against humans & rival agents and run automated MCP QA audits (3 agents)"
+  },
+  "concordium-smart-contracts": {
+    "name": "Concordium Smart Contracts & Audit",
+    "agents": ["concordium-smart-contract-engineer", "concordium-contract-auditor", "commerce-payments", "wallet-security-architect"],
+    "description": "Scaffold, statically audit (CCD-SC-001..008), and verify Serial binary ABIs for Rust concordium-std WASM smart contracts while keeping core escrow PLL-ready (4 agents)"
+  },
+  "ai-harness-and-red-team": {
+    "name": "AI Harness Optimization & Red-Team",
+    "agents": ["harness-optimization-engineer", "adversarial-red-teamer", "code-audit-falsifier", "agent-evaluation-engineer"],
+    "description": "Unhobble frontier harnesses, run locked ablation sweeps, execute the 42-attack scoreboard, and run multi-pass security code audits & recall evals (4 agents)"
+  },
+  "enterprise-governance-fleet": {
+    "name": "Enterprise Governance & Compliance Fleet",
+    "agents": ["workload-identity-architect", "kubernetes-fleet-architect", "enterprise-sso-rbac-architect", "eu-ai-act-compliance-auditor", "supply-chain-sbom-auditor"],
+    "description": "Deploy keyless WAG federation, hardened rootless Kubernetes/Helm fleets, M-of-N quorums, CycloneDX SBOMs, and EU AI Act / ISO 27001 / SOC 2 evidence packs (5 agents)"
+  },
+  "polyglot-protocol-sdks": {
+    "name": "Polyglot Open Protocol SDKs",
+    "agents": ["polyglot-sdk-maintainer", "open-standards-liaison", "rust-systems-engineer", "python-ai-framework-specialist", "go-distributed-systems-engineer"],
+    "description": "Maintain byte-identical Open Protocol v1.0/v1.1 conformance and offline Ed25519 verification across TypeScript, Python, Go, and Rust (5 agents)"
   }
 }
