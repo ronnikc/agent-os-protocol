@@ -24,8 +24,10 @@ import {
   type DecisionReceipt,
   type ExecutionGovernancePipeline,
   type InjectionRiskLevel,
+  type WorkloadIdentityContext,
 } from '@agent-os-protocol/protocol-core';
 import type { AgentOsGovernanceBridge } from './index.js';
+import type { WagTokenEndpointService } from './wag-token-endpoint.js';
 
 export const MCP_PROXY_PROTOCOL_VERSION = '2024-11-05' as const;
 
@@ -100,6 +102,7 @@ export interface McpGovernanceMetadata {
   secretsRedacted: boolean;
   termsDigest?: string;
   receiptDigest?: string;
+  workloadIdentity?: WorkloadIdentityContext;
 }
 
 export interface McpGovernanceProxyConfig {
@@ -121,6 +124,12 @@ export interface McpGovernanceProxyConfig {
   auditOutputPath?: string;
   /** Optional shared `ExecutionGovernancePipeline` (defaults to `bridge.getPipeline()`). */
   pipeline?: ExecutionGovernancePipeline;
+  /** Optional IETF WAG OAuth Token Endpoint service mounted on HTTP proxy server. */
+  wagTokenEndpoint?: WagTokenEndpointService;
+  /** When true (and `wagTokenEndpoint` is configured), `POST /mcp` requires a valid WAG Bearer token. */
+  requireWagAuth?: boolean;
+  /** Canonical MCP resource URI expected in WAG Bearer access token `aud` claim. */
+  wagResourceUri?: string;
 }
 
 /**
@@ -519,6 +528,9 @@ export class McpGovernanceProxy {
   private readonly firewallMode: 'sanitize' | 'block';
   private readonly firewallBlockThreshold: 'medium' | 'high';
   private readonly auditOutputPath?: string;
+  private readonly wagTokenEndpoint?: WagTokenEndpointService;
+  private readonly requireWagAuth: boolean;
+  private readonly wagResourceUri?: string;
   private httpServer: Server | null = null;
   private totalCalls = 0;
   private totalRefusals = 0;
@@ -534,6 +546,9 @@ export class McpGovernanceProxy {
     this.firewallMode = config.firewallMode ?? 'sanitize';
     this.firewallBlockThreshold = config.firewallBlockThreshold ?? 'high';
     this.auditOutputPath = config.auditOutputPath;
+    this.wagTokenEndpoint = config.wagTokenEndpoint;
+    this.requireWagAuth = Boolean(config.requireWagAuth);
+    this.wagResourceUri = config.wagResourceUri;
   }
 
   getPipeline(): ExecutionGovernancePipeline {
@@ -623,7 +638,10 @@ export class McpGovernanceProxy {
   /**
    * Process a single JSON-RPC 2.0 MCP message through Agent OS governance gates.
    */
-  async handleRequest(request: McpJsonRpcRequest): Promise<McpJsonRpcResponse | null> {
+  async handleRequest(
+    request: McpJsonRpcRequest,
+    context?: { workloadIdentity?: WorkloadIdentityContext },
+  ): Promise<McpJsonRpcResponse | null> {
     const id = request.id ?? null;
 
     if (request.method !== 'tools/call') {
@@ -747,7 +765,8 @@ export class McpGovernanceProxy {
       title: `MCP tool ${toolName}`,
       category: classification === 'payment' ? 'payment' : 'mcp_tool_call',
       amountUsd,
-      inputSource,
+      inputSource: inputSource ?? (context?.workloadIdentity && !receipt ? 'wag_only' : undefined),
+      workloadIdentity: context?.workloadIdentity,
       terms: { tool: toolName, arguments: cleanArgs },
       requireApproval: classification !== 'readOnly',
       decisionReceipt: receipt,
@@ -845,6 +864,7 @@ export class McpGovernanceProxy {
       secretsRedacted: stats.secretsRedacted,
       ...(termsDigest ? { termsDigest } : {}),
       ...(receiptDigest ? { receiptDigest } : {}),
+      ...(context?.workloadIdentity ? { workloadIdentity: context.workloadIdentity } : {}),
     };
 
     this.flushAuditFile();
@@ -930,6 +950,10 @@ export class McpGovernanceProxy {
 
     const server = createServer((req: IncomingMessage, res: ServerResponse) => {
       const urlPath = (req.url || '/').split('?')[0];
+      if (this.wagTokenEndpoint && this.wagTokenEndpoint.handleHttpRequest(req, res)) {
+        return;
+      }
+
       if (req.method === 'GET' && urlPath === '/health') {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(
@@ -937,6 +961,7 @@ export class McpGovernanceProxy {
             ok: true,
             service: 'agent-os-mcp-proxy',
             protocolVersion: MCP_PROXY_PROTOCOL_VERSION,
+            wagEnabled: Boolean(this.wagTokenEndpoint),
             ...this.getStats(),
           }),
         );
@@ -947,6 +972,27 @@ export class McpGovernanceProxy {
         res.writeHead(404, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'Not found. Use POST /mcp or GET /health.' }));
         return;
+      }
+
+      let verifiedWorkload: WorkloadIdentityContext | undefined;
+      if (this.wagTokenEndpoint) {
+        const authHeader =
+          typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
+        const boundAddr = server.address();
+        const boundPort = typeof boundAddr === 'object' && boundAddr ? boundAddr.port : port;
+        const expectedResource = this.wagResourceUri ?? `http://${host}:${boundPort}/mcp`;
+        if (authHeader || this.requireWagAuth) {
+          const check = this.wagTokenEndpoint.verifyBearerHeader(authHeader, expectedResource);
+          if (!check.ok) {
+            res.writeHead(401, {
+              'content-type': 'application/json',
+              'www-authenticate': `Bearer realm="agent-os-mcp-proxy", error="invalid_token", error_description="${check.error.replace(/"/g, "'")}"`,
+            });
+            res.end(JSON.stringify({ error: check.code, message: check.error }));
+            return;
+          }
+          verifiedWorkload = check.identity;
+        }
       }
 
       const chunks: Buffer[] = [];
@@ -983,7 +1029,7 @@ export class McpGovernanceProxy {
           return;
         }
 
-        void this.handleRequest(rpcReq)
+        void this.handleRequest(rpcReq, { workloadIdentity: verifiedWorkload })
           .then((rpcRes) => {
             if (!rpcRes) {
               res.writeHead(202);

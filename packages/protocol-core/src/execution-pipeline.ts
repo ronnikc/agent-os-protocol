@@ -57,6 +57,7 @@ import {
   type TaskVerifierContract,
   type VerificationVerdict,
 } from './task-verifiers.js';
+import type { WorkloadIdentityContext } from './workload-authz-grant.js';
 
 export type ExecutionStageName =
   | 'preflight_mandate_policy'
@@ -143,6 +144,9 @@ export interface ExecutionTraceRecord {
   verdictPassed?: boolean;
   rootHumanDid?: string;
   delegationChainDigest?: string;
+  workloadIssuer?: string;
+  workloadSubject?: string;
+  workloadTenant?: string;
   recordedAt: string;
 }
 
@@ -187,6 +191,8 @@ export interface ExecutionInvocation<TResult> {
   decisionReceipt?: DecisionReceipt;
   delegationChain?: DelegationChain;
   delegationRevocations?: DelegationRevocationRegistry;
+  /** Optional verified IETF `oauth-wag+jwt` workload identity (authenticates caller; never replaces human `DecisionReceipt`). */
+  workloadIdentity?: WorkloadIdentityContext;
   quorumReceipts?: Array<{ receipt: DecisionReceipt; signerRole: OrgMemberRole }>;
   verifierContract?: TaskVerifierContract;
   workspaceDir?: string;
@@ -212,6 +218,7 @@ export type ExecutionFailureCode =
   | 'OPA_DENIED'
   | 'PROMPT_INJECTION_BLOCKED'
   | 'VOICE_OR_SSO_APPROVAL_BLOCKED'
+  | 'WAG_CANNOT_REPLACE_HUMAN_RECEIPT'
   | 'APPROVAL_REQUIRED'
   | 'QUORUM_PENDING'
   | 'TERMS_DIGEST_MISMATCH'
@@ -451,6 +458,15 @@ export class ExecutionGovernancePipeline {
     const chainAttribution = activeChain
       ? { rootHumanDid: activeChain.rootHumanDid, delegationChainDigest: activeChain.chainDigest }
       : {};
+    const workloadAttribution = invocation.workloadIdentity
+      ? {
+          workloadIssuer: invocation.workloadIdentity.issuer,
+          workloadSubject: invocation.workloadIdentity.subject,
+          ...(invocation.workloadIdentity.tenant
+            ? { workloadTenant: invocation.workloadIdentity.tenant }
+            : {}),
+        }
+      : {};
 
     const fail = (params: {
       stage: ExecutionStageName;
@@ -502,6 +518,7 @@ export class ExecutionGovernancePipeline {
         firewallFindings: params.firewallFindings ?? 0,
         verdictPassed: params.verdict?.passed,
         ...chainAttribution,
+        ...workloadAttribution,
         recordedAt: new Date().toISOString(),
       });
       return {
@@ -707,6 +724,17 @@ export class ExecutionGovernancePipeline {
           error: `Input source "${invocation.inputSource}" cannot auto-approve governed actions; a signed DecisionReceipt is required.`,
         });
       }
+      if (invocation.inputSource === 'wag_only' && !invocation.decisionReceipt && !(invocation.quorumReceipts?.length)) {
+        return fail({
+          stage: 'decision_gate',
+          code: 'WAG_CANNOT_REPLACE_HUMAN_RECEIPT',
+          refusalReasonCode: 'POLICY_DENIED',
+          severity: 'critical',
+          firewallRisk,
+          firewallFindings: firewallFindings.length,
+          error: 'Verified WAG workload identity authenticates the calling agent but cannot replace a human-signed DecisionReceipt.',
+        });
+      }
 
       if (quorumEval.required && this.quorumPolicy) {
         const supplied = invocation.quorumReceipts ?? (
@@ -898,6 +926,7 @@ export class ExecutionGovernancePipeline {
       receiptDigest: verifiedReceipt?.payload_digest,
       verdictPassed: verdict?.passed,
       ...chainAttribution,
+      ...workloadAttribution,
       recordedAt: new Date().toISOString(),
     });
 
