@@ -7,17 +7,55 @@ document.addEventListener('DOMContentLoaded', () => {
   const navLinks = document.querySelector('.nav-links');
 
   if (menuToggle && navLinks) {
-    menuToggle.addEventListener('click', () => {
-      menuToggle.classList.toggle('active');
-      navLinks.classList.toggle('mobile-active');
+    const closeMobileMenu = () => {
+      menuToggle.classList.remove('active');
+      navLinks.classList.remove('mobile-active');
+      document.body.classList.remove('mobile-nav-open');
+      menuToggle.setAttribute('aria-expanded', 'false');
+    };
+
+    const toggleMobileMenu = () => {
+      const isOpen = navLinks.classList.toggle('mobile-active');
+      menuToggle.classList.toggle('active', isOpen);
+      document.body.classList.toggle('mobile-nav-open', isOpen);
+      menuToggle.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    };
+
+    menuToggle.setAttribute('aria-expanded', 'false');
+    menuToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleMobileMenu();
     });
 
     // Close mobile nav when clicking a link
     navLinks.querySelectorAll('a').forEach(link => {
-      link.addEventListener('click', () => {
-        menuToggle.classList.remove('active');
-        navLinks.classList.remove('mobile-active');
-      });
+      link.addEventListener('click', closeMobileMenu);
+    });
+
+    // Close on Escape key
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && navLinks.classList.contains('mobile-active')) {
+        closeMobileMenu();
+        menuToggle.focus();
+      }
+    });
+
+    // Close when clicking outside the header/nav
+    document.addEventListener('click', (e) => {
+      if (
+        navLinks.classList.contains('mobile-active') &&
+        !navLinks.contains(e.target) &&
+        !menuToggle.contains(e.target)
+      ) {
+        closeMobileMenu();
+      }
+    });
+
+    // Close if resized to wide desktop
+    window.addEventListener('resize', () => {
+      if (window.innerWidth > 1320 && navLinks.classList.contains('mobile-active')) {
+        closeMobileMenu();
+      }
     });
   }
 

@@ -13,7 +13,7 @@
   <meta property="og:image" content="https://agent-os-protocol.com/images/panel-agents.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=mobile-menu">
   <style>
     .try-main {
       max-width: 1120px;
@@ -311,7 +311,7 @@
       </svg>
       <span class="brand-title" style="font-weight: bold; font-size: 20px;">Agent OS Protocol</span>
     </a>
-    <nav class="nav-links" aria-label="Main Navigation">
+    <nav id="primary-nav" class="nav-links" aria-label="Main Navigation">
       <a href="/#problem">The Problem</a>
       <a href="/#solution">The Solution</a>
       <a href="/try/" class="nav-link-active" aria-current="page">Try Live</a>
@@ -320,6 +320,7 @@
       <a href="https://lobby.agent-os-protocol.com/#marketplace">Marketplace</a>
       <a href="/#supported-apps">Apps</a>
       <a href="/#modes">Operating Modes</a>
+      <a href="/#run-workflows">Run Workflows</a>
       <a href="https://lobby.agent-os-protocol.com" class="btn-lobby" target="_blank" rel="noopener noreferrer">
         <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align: middle;">
           <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-.49-.05-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/>
@@ -333,7 +334,7 @@
         GitHub
       </a>
     </nav>
-    <button class="mobile-menu-toggle" aria-label="Toggle Menu">
+    <button type="button" class="mobile-menu-toggle" aria-label="Toggle Menu" aria-expanded="false" aria-controls="primary-nav">
       <span></span>
       <span></span>
       <span></span>
@@ -858,6 +859,6 @@
       });
     })();
   </script>
-  <script src="/app.js?v=panel-tour"></script>
+  <script src="/app.js?v=mobile-menu"></script>
 </body>
 </html>

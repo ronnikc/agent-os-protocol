@@ -105,7 +105,7 @@ function renderHeader(isNewsIndex) {
       ${renderBrandSvg()}
       <span class="brand-title" style="font-weight: bold; font-size: 20px;">Agent OS Protocol</span>
     </a>
-    <nav class="nav-links" aria-label="Main Navigation">
+    <nav id="primary-nav" class="nav-links" aria-label="Main Navigation">
       <a href="/#problem">The Problem</a>
       <a href="/#solution">The Solution</a>
       <a href="/try/">Try Live</a>
@@ -128,7 +128,7 @@ function renderHeader(isNewsIndex) {
         GitHub <span class="sr-only">(opens in a new tab)</span>
       </a>
     </nav>
-    <button class="mobile-menu-toggle" aria-label="Toggle Menu">
+    <button type="button" class="mobile-menu-toggle" aria-label="Toggle Menu" aria-expanded="false" aria-controls="primary-nav">
       <span></span>
       <span></span>
       <span></span>
@@ -206,7 +206,7 @@ function renderNewsIndex(posts) {
   <meta property="og:image" content="${SITE_ORIGIN}/images/panel-agents.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=mobile-menu">
 </head>
 <body>
 ${renderHeader(true)}
@@ -265,7 +265,7 @@ ${cardsHtml}
 
 ${renderFooter()}
 
-  <script src="/app.js?v=panel-tour"></script>
+  <script src="/app.js?v=mobile-menu"></script>
   <script>
     (function () {
       const buttons = document.querySelectorAll('.news-filter-btn');
@@ -367,7 +367,7 @@ function renderPostPage(post, idx, allPosts) {
   <meta property="article:published_time" content="${escHtml(post.date)}">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=mobile-menu">
   <script type="application/ld+json">
 ${jsonLd}
   </script>
@@ -433,7 +433,7 @@ ${highlightsHtml}
 
 ${renderFooter()}
 
-  <script src="/app.js?v=panel-tour"></script>
+  <script src="/app.js?v=mobile-menu"></script>
 </body>
 </html>
 `;
