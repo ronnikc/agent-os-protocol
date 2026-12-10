@@ -47,7 +47,10 @@ npx agent-os eval ablate path/to/fixture.agent-os-eval.json --toggles disableRed
   - `NO_MATCH` / `UNVERIFIED` → blocked fail-closed with `PAYEE_VERIFICATION_FAILED` even if a human receipt is attached.
 - **Durable Pay-Once Idempotency (`PayOnceIdempotencyLedger`):** Refuses duplicate invoice settlement attempts fail-closed with `PAYABLE_ALREADY_PAID`.
 - **Proof-of-Delivery Merkle Verifier (`verifyDeliveryProofForEscrow`):** Verifies SHA-256 response body digest (`DELIVERY_HASH_MISMATCH`) and binary Merkle inclusion proof against facilitator/Concordium anchored roots (`DELIVERY_PROOF_INVALID`), outputting a standard `VerificationVerdict` that releases `InMemoryPllEscrowTransport.releaseWithVerdict()`.
-- **Opt-In Doctor Probes:** `agent-os doctor --x402 --badge <account> --check-payee "<legal name>"` (with SSRF-guarded HTTPS endpoints).
+- **Opt-In Doctor & Fizzl x402 Doctor Probes:**
+  - `agent-os doctor --x402 --fizzl-badge <badge-or-agent-id>` (`POST https://x402-doctor.fizzl.eu/api/v1/concordium/badge`, returning `valid`, `issues`, `network`, `owner`, `agentWallet`, `card`, `card_origins`, `external_key.still_bound`, `spending_rules`)
+  - `agent-os doctor --x402 --fizzl-seller <https-x402-url>` (`POST https://x402-doctor.fizzl.eu/api/v1/concordium/seller`, returning `badge.verdict` and verified `payTo` outcomes)
+  - `agent-os doctor --x402 --badge <token> | --check-payee <payTo> --payee-name "<legal name>" --vop-url <https-url>` (all endpoints SSRF-guarded).
 
 ---
 

@@ -33,6 +33,7 @@ import {
   computeDeliveryLeafHash,
   computeDeliveryResponseSha256,
   createHttpPayeeVerificationProvider,
+  createX402DoctorPayeeVerificationProvider,
   DELIVERY_HASH_MISMATCH_CODE,
   DELIVERY_PROOF_INVALID_CODE,
   evaluatePayeeVerificationGate,
@@ -41,6 +42,8 @@ import {
   PAYEE_VERIFICATION_FAILED_CODE,
   PayOnceIdempotencyLedger,
   probeConcordiumAgentBadge,
+  probeX402DoctorBadge,
+  probeX402DoctorSeller,
   verifyDeliveryProofForEscrow,
   VOP_CLOSE_MATCH_APPROVAL_REQUIRED_CODE,
 } from '@agent-os-protocol/concordium-commerce';
@@ -88,6 +91,99 @@ async function main(): Promise<void> {
           payTo: SAMPLE_SELLER,
         }),
       );
+      return;
+    }
+
+    if (u.pathname === '/api/v1/concordium/badge' && req.method === 'POST') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { badge?: string };
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (parsed.badge === 'Mf22oVsbu3vf4Jb1cga49') {
+          res.end(
+            JSON.stringify({
+              badge: 'Mf22oVsbu3vf4Jb1cga49',
+              valid: true,
+              issues: [],
+              network: 'mainnet',
+              chain: 'ccd:9dd9ca4d19e9393877d2c44b70f89acb',
+              tokenId: '5120',
+              tokenAddress: 'Mf22oVsbu3vf4Jb1cga49',
+              owner: SAMPLE_SELLER,
+              agentWallet: SAMPLE_SELLER,
+              status: 'Active',
+              agentUri: 'https://x402-doctor.fizzl.eu/.well-known/agent-card.json',
+              card: 'match',
+              card_origins: ['https://x402-doctor.fizzl.eu'],
+              external_key: {
+                namespace: 'eip155:8453',
+                key_type: 'secp256k1-uncompressed',
+                address: '0x6b0f4651ed42893ab58139938175e4a69f175f25',
+                still_bound: true,
+              },
+              spending_rules: null,
+            }),
+          );
+          return;
+        }
+        if (parsed.badge === 'unread_card_badge') {
+          res.end(
+            JSON.stringify({
+              badge: 'unread_card_badge',
+              valid: true,
+              issues: [],
+              network: 'mainnet',
+              owner: SAMPLE_SELLER,
+              agentWallet: SAMPLE_SELLER,
+              card: 'unread',
+              card_origins: [],
+            }),
+          );
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            badge: parsed.badge ?? '',
+            valid: false,
+            issues: ['Badge not found in CIS-8004 registry'],
+            network: 'mainnet',
+            card: 'unread',
+            card_origins: [],
+          }),
+        );
+      });
+      return;
+    }
+
+    if (u.pathname === '/api/v1/concordium/seller' && req.method === 'POST') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { url?: string };
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            url: parsed.url ?? '',
+            badge: {
+              verdict: 'partial',
+              summary: 'Verified by Concordium for 1 of 2 payTos',
+              agent: {
+                network: 'mainnet',
+                tokenId: '5120',
+                tokenAddress: 'Mf22oVsbu3vf4Jb1cga49',
+                owner: SAMPLE_SELLER,
+                agentWallet: SAMPLE_SELLER,
+              },
+              payees: [
+                { network: 'eip155:8453', payTo: '0x6b0f4651ed42893ab58139938175e4a69f175f25', outcome: 'verified-external-key' },
+                { network: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', payTo: 'ATWJ82T8nRdQwZnaysB68N5EpaSvLRsQP4h6eWmaJBH9', outcome: 'not-bound' },
+              ],
+            },
+            proof: null,
+          }),
+        );
+      });
       return;
     }
 
@@ -316,7 +412,71 @@ async function main(): Promise<void> {
       assert.equal(released.state, 'released');
     });
 
-    console.log('\nALL 4/4 SPRINT 22.2.0 VOP, PAY-ONCE & PROOF-OF-DELIVERY CHECKS PASSED.\n');
+    await check('5. Fizzl x402 Doctor badge & seller probes + PayeeVerificationProvider adapter & SSRF guards', async () => {
+      const badgeOk = await probeX402DoctorBadge({
+        badge: 'Mf22oVsbu3vf4Jb1cga49',
+        baseUrl,
+        allowLoopback: true,
+      });
+      assert.equal(badgeOk.ok, true);
+      assert.equal(badgeOk.valid, true);
+      assert.equal(badgeOk.card, 'match');
+      assert.equal(badgeOk.agentWallet, SAMPLE_SELLER);
+      assert.equal(badgeOk.externalKey?.stillBound, true);
+      assert.deepEqual(badgeOk.cardOrigins, ['https://x402-doctor.fizzl.eu']);
+
+      const badgeSsrf = await probeX402DoctorBadge({
+        badge: 'Mf22oVsbu3vf4Jb1cga49',
+        baseUrl: 'http://169.254.169.254',
+      });
+      assert.equal(badgeSsrf.ok, false);
+      assert.equal(badgeSsrf.valid, false);
+
+      const sellerOk = await probeX402DoctorSeller({
+        url: 'https://x402-doctor.fizzl.eu/api/v1/diagnose',
+        baseUrl,
+        allowLoopback: true,
+      });
+      assert.equal(sellerOk.ok, true);
+      assert.equal(sellerOk.verdict, 'partial');
+      assert.equal(sellerOk.payees.length, 2);
+      assert.equal(sellerOk.verifiedPayees.length, 1);
+      assert.equal(sellerOk.agent?.tokenAddress, 'Mf22oVsbu3vf4Jb1cga49');
+
+      const sellerSsrf = await probeX402DoctorSeller({
+        url: 'http://169.254.169.254/latest/meta-data',
+        baseUrl,
+        allowLoopback: true,
+      });
+      assert.equal(sellerSsrf.ok, false);
+
+      // Adapter into evaluatePayeeVerificationGate
+      const doctorProvider = createX402DoctorPayeeVerificationProvider({ baseUrl, allowLoopback: true });
+      const vopMatch = await evaluatePayeeVerificationGate({
+        request: { payTo: SAMPLE_SELLER, expectedLegalName: 'x402 Doctor', network: 'ccd:mainnet', agentToken: 'Mf22oVsbu3vf4Jb1cga49' },
+        provider: doctorProvider,
+      });
+      assert.equal(vopMatch.allowed, true);
+      assert.equal(vopMatch.verdict, 'MATCH');
+
+      const vopClose = await evaluatePayeeVerificationGate({
+        request: { payTo: SAMPLE_SELLER, expectedLegalName: 'x402 Doctor', network: 'ccd:mainnet', agentToken: 'unread_card_badge' },
+        provider: doctorProvider,
+      });
+      assert.equal(vopClose.allowed, false);
+      assert.equal(vopClose.verdict, 'CLOSE_MATCH');
+      assert.equal(vopClose.code, 'APPROVAL_REQUIRED');
+
+      const vopImpostor = await evaluatePayeeVerificationGate({
+        request: { payTo: SAMPLE_BUYER, expectedLegalName: 'Impostor', network: 'ccd:mainnet', agentToken: 'Mf22oVsbu3vf4Jb1cga49' },
+        provider: doctorProvider,
+      });
+      assert.equal(vopImpostor.allowed, false);
+      assert.equal(vopImpostor.verdict, 'NO_MATCH');
+      assert.equal(vopImpostor.code, PAYEE_VERIFICATION_FAILED_CODE);
+    });
+
+    console.log('\nALL 5/5 SPRINT 22.2.0 VOP, PAY-ONCE, X402 DOCTOR & PROOF-OF-DELIVERY CHECKS PASSED.\n');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(tempDir, { recursive: true, force: true });

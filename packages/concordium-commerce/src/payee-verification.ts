@@ -31,6 +31,8 @@ export const PAYEE_VERIFICATION_FAILED_CODE = 'PAYEE_VERIFICATION_FAILED' as con
 export const VOP_CLOSE_MATCH_APPROVAL_REQUIRED_CODE = 'VOP_CLOSE_MATCH_APPROVAL_REQUIRED' as const;
 export const PAYABLE_ALREADY_PAID_CODE = 'PAYABLE_ALREADY_PAID' as const;
 export const CONCORDIUM_OFFICIAL_BADGE_BASE_URL = 'https://agent-registry-mcp.concordium.com' as const;
+export const FIZZL_X402_DOCTOR_BASE_URL = 'https://x402-doctor.fizzl.eu' as const;
+export const FIZZL_X402_DOCTOR_MCP_URL = 'https://x402-doctor.fizzl.eu/mcp/free' as const;
 
 export type PayeeVerificationVerdict = 'MATCH' | 'CLOSE_MATCH' | 'NO_MATCH' | 'UNVERIFIED';
 
@@ -348,6 +350,359 @@ export async function probeConcordiumAgentBadge(input: {
       error: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+export interface X402DoctorBadgeExternalKey {
+  namespace?: string;
+  keyType?: string;
+  address?: string;
+  stillBound: boolean;
+}
+
+export interface X402DoctorBadgeProbeResult {
+  ok: boolean;
+  valid: boolean;
+  badge: string;
+  issues: string[];
+  network?: string;
+  chain?: string;
+  registry?: string;
+  tokenId?: string;
+  tokenAddress?: string;
+  owner?: string;
+  agentWallet?: string;
+  status?: string;
+  agentUri?: string;
+  card?: 'match' | 'mismatch' | 'unread' | string;
+  cardOrigins: string[];
+  externalKey?: X402DoctorBadgeExternalKey;
+  spendingRules?: unknown;
+  endpointUrl: string;
+  error?: string;
+}
+
+/**
+ * Probes Fizzl's free, keyless x402 Doctor Concordium badge verifier:
+ *   `POST https://x402-doctor.fizzl.eu/api/v1/concordium/badge`
+ * with `{ badge, mandate? }`. SSRF-guarded via `validateFacilitatorUrl`.
+ */
+export async function probeX402DoctorBadge(input: {
+  badge: string;
+  mandate?: Record<string, unknown>;
+  baseUrl?: string;
+  allowLoopback?: boolean;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<X402DoctorBadgeProbeResult> {
+  const rawBase = input.baseUrl ?? FIZZL_X402_DOCTOR_BASE_URL;
+  const checked = validateFacilitatorUrl(rawBase, { allowLoopback: input.allowLoopback });
+  if (!checked.ok) {
+    return {
+      ok: false,
+      valid: false,
+      badge: input.badge,
+      issues: [`Blocked x402 Doctor endpoint URL: ${checked.error}`],
+      cardOrigins: [],
+      endpointUrl: rawBase,
+      error: `Blocked x402 Doctor endpoint URL: ${checked.error}`,
+    };
+  }
+
+  const endpointUrl = `${checked.normalizedUrl}/api/v1/concordium/badge`;
+  const fetchFn = input.fetchImpl ?? fetch;
+  try {
+    const res = await fetchFn(endpointUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        badge: input.badge,
+        ...(input.mandate ? { mandate: input.mandate } : {}),
+      }),
+      signal: AbortSignal.timeout(input.timeoutMs ?? 15_000),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        valid: false,
+        badge: input.badge,
+        issues: [`x402 Doctor badge check returned HTTP ${res.status}`],
+        cardOrigins: [],
+        endpointUrl,
+        error: `x402 Doctor badge check returned HTTP ${res.status}`,
+      };
+    }
+    const body = (await res.json()) as Record<string, unknown>;
+    const rawExt = body.external_key && typeof body.external_key === 'object'
+      ? (body.external_key as Record<string, unknown>)
+      : undefined;
+    const externalKey: X402DoctorBadgeExternalKey | undefined = rawExt
+      ? {
+          ...(typeof rawExt.namespace === 'string' ? { namespace: rawExt.namespace } : {}),
+          ...(typeof rawExt.key_type === 'string' ? { keyType: rawExt.key_type } : {}),
+          ...(typeof rawExt.address === 'string' ? { address: rawExt.address } : {}),
+          stillBound: Boolean(rawExt.still_bound ?? false),
+        }
+      : undefined;
+
+    return {
+      ok: true,
+      valid: Boolean(body.valid ?? false),
+      badge: typeof body.badge === 'string' ? body.badge : input.badge,
+      issues: Array.isArray(body.issues) ? body.issues.map((i) => String(i)) : [],
+      ...(typeof body.network === 'string' ? { network: body.network } : {}),
+      ...(typeof body.chain === 'string' ? { chain: body.chain } : {}),
+      ...(typeof body.registry === 'string' ? { registry: body.registry } : {}),
+      ...(body.tokenId !== undefined ? { tokenId: String(body.tokenId) } : {}),
+      ...(typeof body.tokenAddress === 'string' ? { tokenAddress: body.tokenAddress } : {}),
+      ...(typeof body.owner === 'string' ? { owner: body.owner } : {}),
+      ...(typeof body.agentWallet === 'string' ? { agentWallet: body.agentWallet } : {}),
+      ...(typeof body.status === 'string' ? { status: body.status } : {}),
+      ...(typeof body.agentUri === 'string' ? { agentUri: body.agentUri } : {}),
+      ...(typeof body.card === 'string' ? { card: body.card } : {}),
+      cardOrigins: Array.isArray(body.card_origins) ? body.card_origins.map((o) => String(o)) : [],
+      ...(externalKey ? { externalKey } : {}),
+      ...(body.spending_rules !== undefined ? { spendingRules: body.spending_rules } : {}),
+      endpointUrl,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      valid: false,
+      badge: input.badge,
+      issues: [msg],
+      cardOrigins: [],
+      endpointUrl,
+      error: msg,
+    };
+  }
+}
+
+export interface X402DoctorSellerPayeeOutcome {
+  network: string;
+  payTo: string;
+  outcome: string;
+}
+
+export interface X402DoctorSellerProbeResult {
+  ok: boolean;
+  sellerUrl: string;
+  verdict: string;
+  summary?: string;
+  agent?: {
+    network?: string;
+    tokenId?: string;
+    tokenAddress?: string;
+    owner?: string;
+    agentWallet?: string;
+  };
+  payees: X402DoctorSellerPayeeOutcome[];
+  verifiedPayees: X402DoctorSellerPayeeOutcome[];
+  endpointUrl: string;
+  error?: string;
+}
+
+/**
+ * Probes Fizzl's free, keyless x402 Doctor seller verifier:
+ *   `POST https://x402-doctor.fizzl.eu/api/v1/concordium/seller`
+ * with `{ url }` to inspect `badge.verdict` and which `payTo` addresses the seller's
+ * Verified by Concordium badge vouches for. SSRF-guards both endpoint and seller URLs.
+ */
+export async function probeX402DoctorSeller(input: {
+  url: string;
+  baseUrl?: string;
+  allowLoopback?: boolean;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<X402DoctorSellerProbeResult> {
+  const rawBase = input.baseUrl ?? FIZZL_X402_DOCTOR_BASE_URL;
+  const checkedBase = validateFacilitatorUrl(rawBase, { allowLoopback: input.allowLoopback });
+  if (!checkedBase.ok) {
+    return {
+      ok: false,
+      sellerUrl: input.url,
+      verdict: 'error',
+      payees: [],
+      verifiedPayees: [],
+      endpointUrl: rawBase,
+      error: `Blocked x402 Doctor endpoint URL: ${checkedBase.error}`,
+    };
+  }
+  const checkedSeller = validateFacilitatorUrl(input.url, { allowLoopback: input.allowLoopback });
+  if (!checkedSeller.ok) {
+    return {
+      ok: false,
+      sellerUrl: input.url,
+      verdict: 'error',
+      payees: [],
+      verifiedPayees: [],
+      endpointUrl: `${checkedBase.normalizedUrl}/api/v1/concordium/seller`,
+      error: `Blocked seller URL: ${checkedSeller.error}`,
+    };
+  }
+
+  const endpointUrl = `${checkedBase.normalizedUrl}/api/v1/concordium/seller`;
+  const fetchFn = input.fetchImpl ?? fetch;
+  try {
+    const res = await fetchFn(endpointUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ url: checkedSeller.normalizedUrl }),
+      signal: AbortSignal.timeout(input.timeoutMs ?? 15_000),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        sellerUrl: checkedSeller.normalizedUrl,
+        verdict: 'error',
+        payees: [],
+        verifiedPayees: [],
+        endpointUrl,
+        error: `x402 Doctor seller check returned HTTP ${res.status}`,
+      };
+    }
+    const body = (await res.json()) as Record<string, unknown>;
+    const badgeObj = body.badge && typeof body.badge === 'object'
+      ? (body.badge as Record<string, unknown>)
+      : {};
+    const agentRaw = badgeObj.agent && typeof badgeObj.agent === 'object'
+      ? (badgeObj.agent as Record<string, unknown>)
+      : undefined;
+    const payees: X402DoctorSellerPayeeOutcome[] = Array.isArray(badgeObj.payees)
+      ? badgeObj.payees
+          .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+          .map((p) => ({
+            network: String(p.network ?? ''),
+            payTo: String(p.payTo ?? ''),
+            outcome: String(p.outcome ?? 'unknown'),
+          }))
+      : [];
+    const verifiedPayees = payees.filter((p) => p.outcome.toLowerCase().startsWith('verified'));
+
+    return {
+      ok: true,
+      sellerUrl: typeof body.url === 'string' ? body.url : checkedSeller.normalizedUrl,
+      verdict: typeof badgeObj.verdict === 'string' ? badgeObj.verdict : 'unverified',
+      ...(typeof badgeObj.summary === 'string' ? { summary: badgeObj.summary } : {}),
+      ...(agentRaw
+        ? {
+            agent: {
+              ...(typeof agentRaw.network === 'string' ? { network: agentRaw.network } : {}),
+              ...(agentRaw.tokenId !== undefined ? { tokenId: String(agentRaw.tokenId) } : {}),
+              ...(typeof agentRaw.tokenAddress === 'string' ? { tokenAddress: agentRaw.tokenAddress } : {}),
+              ...(typeof agentRaw.owner === 'string' ? { owner: agentRaw.owner } : {}),
+              ...(typeof agentRaw.agentWallet === 'string' ? { agentWallet: agentRaw.agentWallet } : {}),
+            },
+          }
+        : {}),
+      payees,
+      verifiedPayees,
+      endpointUrl,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      sellerUrl: checkedSeller.normalizedUrl,
+      verdict: 'error',
+      payees: [],
+      verifiedPayees: [],
+      endpointUrl,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/**
+ * Adapts Fizzl's `x402-doctor.fizzl.eu` badge endpoint into the standard
+ * `PayeeVerificationProvider` contract for `evaluatePayeeVerificationGate()`.
+ */
+export function createX402DoctorPayeeVerificationProvider(options: {
+  baseUrl?: string;
+  allowLoopback?: boolean;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+} = {}): PayeeVerificationProvider {
+  const checked = validateFacilitatorUrl(options.baseUrl ?? FIZZL_X402_DOCTOR_BASE_URL, {
+    allowLoopback: options.allowLoopback,
+  });
+  if (!checked.ok) {
+    throw new Error(`Invalid x402 Doctor endpoint URL: ${checked.error}`);
+  }
+  return {
+    name: 'fizzl-x402-doctor',
+    async checkPayee(req: PayeeVerificationRequest): Promise<PayeeVerificationResponse> {
+      const badgeId = req.agentToken || req.payTo;
+      const res = await probeX402DoctorBadge({
+        badge: badgeId,
+        baseUrl: checked.normalizedUrl,
+        allowLoopback: options.allowLoopback,
+        fetchImpl: options.fetchImpl,
+        timeoutMs: options.timeoutMs,
+      });
+      const checkedAt = new Date().toISOString();
+      if (!res.ok) {
+        return {
+          verdict: 'UNVERIFIED',
+          badgeValid: false,
+          provider: 'fizzl-x402-doctor',
+          reasons: res.issues,
+          checkedAt,
+        };
+      }
+      if (!res.valid) {
+        return {
+          verdict: 'NO_MATCH',
+          badgeValid: false,
+          provider: 'fizzl-x402-doctor',
+          reasons: res.issues.length > 0 ? res.issues : ['Badge reported invalid by x402 Doctor.'],
+          checkedAt,
+        };
+      }
+      const payToLower = req.payTo.toLowerCase();
+      const walletMatches =
+        res.agentWallet?.toLowerCase() === payToLower ||
+        res.owner?.toLowerCase() === payToLower ||
+        (res.externalKey?.stillBound === true && res.externalKey.address?.toLowerCase() === payToLower);
+
+      if (!walletMatches || res.card === 'mismatch') {
+        return {
+          verdict: 'NO_MATCH',
+          badgeValid: res.valid,
+          ...(res.agentUri ? { matchedLegalName: res.agentUri } : {}),
+          provider: 'fizzl-x402-doctor',
+          reasons: [
+            ...res.issues,
+            !walletMatches ? `Payee ${req.payTo} does not match badge wallet or bound CIS-8 key.` : 'Agent card mismatch.',
+          ],
+          checkedAt,
+        };
+      }
+      if (res.card === 'unread') {
+        return {
+          verdict: 'CLOSE_MATCH',
+          badgeValid: true,
+          ...(res.agentUri ? { matchedLegalName: res.agentUri } : {}),
+          provider: 'fizzl-x402-doctor',
+          reasons: ['Badge valid and payee matches, but agent card could not be read (card=unread).'],
+          checkedAt,
+        };
+      }
+      return {
+        verdict: 'MATCH',
+        badgeValid: true,
+        ...(res.agentUri ? { matchedLegalName: res.agentUri } : {}),
+        provider: 'fizzl-x402-doctor',
+        reasons: [],
+        checkedAt,
+      };
+    },
+  };
 }
 
 export interface PayOnceReservationInput {

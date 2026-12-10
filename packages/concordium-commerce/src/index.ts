@@ -157,6 +157,8 @@ export {
 } from './pll-escrow-transport.js';
 export {
   CONCORDIUM_OFFICIAL_BADGE_BASE_URL,
+  FIZZL_X402_DOCTOR_BASE_URL,
+  FIZZL_X402_DOCTOR_MCP_URL,
   PAYABLE_ALREADY_PAID_CODE,
   PAYEE_VERIFICATION_FAILED_CODE,
   VOP_CLOSE_MATCH_APPROVAL_REQUIRED_CODE,
@@ -164,8 +166,11 @@ export {
   computePayOnceIdempotencyKey,
   computeVopCloseMatchTermsDigest,
   createHttpPayeeVerificationProvider,
+  createX402DoctorPayeeVerificationProvider,
   evaluatePayeeVerificationGate,
   probeConcordiumAgentBadge,
+  probeX402DoctorBadge,
+  probeX402DoctorSeller,
   type ConcordiumBadgeProbeResult,
   type PayOnceLedgerRecord,
   type PayOnceReservationInput,
@@ -176,6 +181,10 @@ export {
   type PayeeVerificationRequest,
   type PayeeVerificationResponse,
   type PayeeVerificationVerdict,
+  type X402DoctorBadgeExternalKey,
+  type X402DoctorBadgeProbeResult,
+  type X402DoctorSellerPayeeOutcome,
+  type X402DoctorSellerProbeResult,
 } from './payee-verification.js';
 export {
   DELIVERY_HASH_MISMATCH_CODE,
