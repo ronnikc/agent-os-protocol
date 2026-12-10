@@ -35,7 +35,7 @@ export interface AdaptiveExecutionPolicy {
 }
 
 const COMPACT_MODEL_RE = /(?:[:/-](?:1|2|3|4|7|8|9|12|14)b\b|\b(?:mini|nano|haiku|flash-lite|small|tiny)\b)/i;
-const FRONTIER_MODEL_RE = /\b(?:claude-(?:opus|sonnet)-(?:4|5)|opus-(?:4|5)|sonnet-(?:4|5)|gpt-(?:4\.1|5|o3|o4)|o3(?:-pro)?|o4|gemini-(?:2\.5|3)(?:\.\d+)?-pro)\b/i;
+const FRONTIER_MODEL_RE = /\b(?:claude-(?:opus|sonnet)-(?:4|5)|opus-(?:4|5)|sonnet-(?:4|5)|gpt-(?:4\.1|5|o3|o4)|o3(?:-pro)?|o4|gemini-(?:2\.5|3)(?:\.\d+)?-pro|gemini-4(?:\.\d+)?-(?:carbon|neon|pro))\b/i;
 
 export function classifyModelCapabilityTier(
   providerId: string,

@@ -28,6 +28,7 @@ import {
 import {
   classifyModelCapabilityTier,
   resolveAdaptiveExecutionPolicy,
+  ResourceMeter,
 } from '@agent-os/adapters';
 import { handleOpsRoutes, type OpsRouteDeps } from './panel-routes/ops-routes.js';
 import type { PanelRouteContext } from './panel-routes/types.js';
@@ -46,8 +47,22 @@ async function main(): Promise<void> {
     assert.equal(classifyModelCapabilityTier('anthropic-compatible', 'claude-opus-4-6'), 'frontier');
     assert.equal(classifyModelCapabilityTier('openai-compatible', 'gpt-5'), 'frontier');
     assert.equal(classifyModelCapabilityTier('gemini-compatible', 'gemini-2.5-pro'), 'frontier');
+    assert.equal(classifyModelCapabilityTier('gemini-compatible', 'gemini-4-neon'), 'frontier');
+    assert.equal(classifyModelCapabilityTier('gemini-compatible', 'gemini-4-carbon'), 'frontier');
+    assert.equal(classifyModelCapabilityTier('gemini-compatible', 'gemini-4-hydrogen'), 'mid-tier');
     assert.equal(classifyModelCapabilityTier('ollama-local', 'qwen2.5-coder:7b'), 'compact-local');
     assert.equal(classifyModelCapabilityTier('openai-compatible', 'gpt-4o-mini'), 'compact-local');
+
+    // Gemini 4 Neon & Carbon FinOps pricing + 1,048,576 unified context window
+    const neonMeter = new ResourceMeter({ providerId: 'gemini-compatible', model: 'gemini-4-neon' });
+    const neonSnap = neonMeter.recordTurn({ inputTokens: 1_000_000, outputTokens: 1_000_000 });
+    assert.equal(neonSnap.contextWindowTokens, 1_048_576);
+    assert.equal(neonSnap.spendUsd, 18); // $3 input + $15 output
+
+    const carbonMeter = new ResourceMeter({ providerId: 'gemini-compatible', model: 'gemini-4-carbon' });
+    const carbonSnap = carbonMeter.recordTurn({ inputTokens: 1_000_000, outputTokens: 1_000_000 });
+    assert.equal(carbonSnap.contextWindowTokens, 1_048_576);
+    assert.equal(carbonSnap.spendUsd, 24); // $4 input + $20 output
 
     const frontierPolicy = resolveAdaptiveExecutionPolicy({
       requestedProfile: 'auto',

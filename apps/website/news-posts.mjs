@@ -22,8 +22,8 @@ export const NEWS_POSTS = [
       'As frontier models grow stronger, heavyweight prompt wrappers and per-step reviewer loops add latency and token cost without improving outcomes — yet cryptographic governance boundaries, payee verification, and long-term audit integrity become more critical than ever. v3.2.0 separates removable scaffolding from immutable governance gates (removable: false), proves every trust boundary continuously against 42 concrete adversarial attacks plus 1,000 impostor trials, future-proofs compliance archives with optional NIST FIPS-204/205 co-signatures, and lets anyone test real WebCrypto signing at /try/ in 60 seconds with zero wallet install.',
     highlights: [
       {
-        title: 'Unhobbled Model-Capability-Aware Adaptive Harness & Bloat Auditor (agent-os harness audit)',
-        body: 'classifyModelCapabilityTier() and resolveAdaptiveExecutionPolicy() run frontier cloud models lean (minimal-shell + frontierLean diary mode, no redundant per-step LLM reviewer loops) while retaining structured scaffolding for compact 7B–14B local models. agent-os harness audit classifies rules, skills, and hooks into Keep (removable: false on immutable governance gates), Retune, and Ablate Candidates.',
+        title: 'Unhobbled Model-Capability-Aware Adaptive Harness, Gemini 4 (Neon/Carbon/Hydrogen) & Bloat Auditor',
+        body: 'classifyModelCapabilityTier() and resolveAdaptiveExecutionPolicy() run frontier cloud models (including Gemini 4 Neon & Carbon) lean (minimal-shell + frontierLean diary mode) while retaining structured scaffolding for 7B–14B local models. GeminiCompatibleProvider now round-trips Gemini 4 thoughtSignature on multi-turn tool calls, forwards thinkingConfig.thinkingLevel (low/medium/high/xhigh), tracks cached input tokens & accurate Gemini 4 FinOps pricing, and exposes Gemini 4 Neon/Carbon/Hydrogen in the Panel. agent-os harness audit classifies rules, skills, and hooks into Keep (removable: false on immutable governance gates), Retune, and Ablate Candidates.',
       },
       {
         title: 'Automated Harness Ablation Lab (agent-os eval ablate)',

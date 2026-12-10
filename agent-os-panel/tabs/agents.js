@@ -697,7 +697,10 @@ async function startOne(slug) {
         `;
       } else if (!optionsHtml && p === 'gemini') {
         optionsHtml = `
-          <option value="gemini-2.5-pro" selected>Gemini 2.5 Pro (gemini-2.5-pro)</option>
+          <option value="gemini-4-neon" selected>Gemini 4 Neon (gemini-4-neon)</option>
+          <option value="gemini-4-carbon">Gemini 4 Carbon (gemini-4-carbon)</option>
+          <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (gemini-4-hydrogen)</option>
+          <option value="gemini-2.5-pro">Gemini 2.5 Pro (gemini-2.5-pro)</option>
           <option value="gemini-2.5-flash">Gemini 2.5 Flash (gemini-2.5-flash)</option>
           <option value="gemini-2.0-flash">Gemini 2.0 Flash (gemini-2.0-flash)</option>
           <option value="custom">Custom Model...</option>
