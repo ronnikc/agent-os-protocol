@@ -390,7 +390,7 @@ async function main(): Promise<void> {
         resource_sha256: computeFizzlResourceSha256('https://buy.fizzl.eu/api/v1/answer', 'buyer-salt-99'),
         status: 200,
         body_sha256: bodySha,
-        jev: { verdict: 'delivered', p: 0.98, by: 'typesafe.ai/jev', q: 'delivered/v1' },
+        jev: { verdict: 'yes', p: 0.98, by: 'typesafe.ai/jev', q: 'delivered/v1' },
       };
       const tree = buildFizzlDeliveryMerkleTree([
         { key: 'x402r:' + '1'.repeat(64), record: { ...rec, tx: '1'.repeat(64), fingerprint: 'x402r:' + '1'.repeat(64) } },
@@ -1002,9 +1002,9 @@ async function main(): Promise<void> {
         body_sha256: computeDeliveryResponseSha256(body),
         jev,
       });
-      const rec1 = makeRec('1', 'answer 1', { verdict: 'delivered', p: 0.97, by: 'typesafe.ai', q: 'delivered/v1' });
-      const rec2 = makeRec('2', 'answer 2', { verdict: 'not_what_was_paid_for', p: 0.94, by: 'typesafe.ai', q: 'delivered/v1' });
-      const rec3 = makeRec('3', 'answer 3', { verdict: 'unclear', p: 0.51, by: 'typesafe.ai', q: 'delivered/v1' });
+      const rec1 = makeRec('1', 'answer 1', { verdict: 'yes', p: 0.97, by: 'typesafe.ai', q: 'delivered/v1' });
+      const rec2 = makeRec('2', 'answer 2', { verdict: 'no', p: 0.94, by: 'typesafe.ai', q: 'delivered/v1' });
+      const rec3 = makeRec('3', 'answer 3', { verdict: 'unsure', p: 0.51, by: 'typesafe.ai', q: 'delivered/v1' });
       const tree3 = buildFizzlDeliveryMerkleTree([
         { key: `x402r:${'3'.repeat(64)}`, record: rec3 },
         { key: `x402r:${'1'.repeat(64)}`, record: rec1 },
@@ -1016,7 +1016,20 @@ async function main(): Promise<void> {
       assert.equal(p3.path[0]!.s, 'L');
       assert.equal(verifyFizzlDeliveryMerkleProof({ leafHash: p3.leaf, path: p3.path, expectedRoot: tree3.root }), true);
 
-      // Jev "not_what_was_paid_for" ALWAYS blocks escrow release fail-closed
+      // Jev "yes" passes when requireJevDelivered=true
+      const p1 = tree3.getProof(`x402r:${'1'.repeat(64)}`);
+      const jevYesPass = verifyFizzlDeliveryProofForEscrow({
+        escrowId: 'escrow-jev-yes',
+        verifierContractSha256: 'e'.repeat(64),
+        responseBody: 'answer 1',
+        expectedTxHash: '1'.repeat(64),
+        envelope: { ...p1, day: '2026-12-12', anchor: null },
+        requireJevDelivered: true,
+      });
+      assert.equal(jevYesPass.ok, true);
+      assert.equal(jevYesPass.jevVerdict, 'yes');
+
+      // Jev "no" ALWAYS blocks escrow release fail-closed
       const p2 = tree3.getProof(`x402r:${'2'.repeat(64)}`);
       const jevFail = verifyFizzlDeliveryProofForEscrow({
         escrowId: 'escrow-jev-bad',
@@ -1027,7 +1040,7 @@ async function main(): Promise<void> {
       assert.equal(jevFail.ok, false);
       assert.equal(jevFail.code, DELIVERY_JEV_NOT_DELIVERED_CODE);
 
-      // Jev "unclear" blocks when requireJevDelivered=true, allows hash-only when requireJevDelivered=false
+      // Jev "unsure" blocks when requireJevDelivered=true, allows hash-only when requireJevDelivered=false
       const jevUnclearBlocked = verifyFizzlDeliveryProofForEscrow({
         escrowId: 'escrow-jev-unclear',
         verifierContractSha256: 'e'.repeat(64),
@@ -1037,6 +1050,23 @@ async function main(): Promise<void> {
       });
       assert.equal(jevUnclearBlocked.ok, false);
       assert.equal(jevUnclearBlocked.code, DELIVERY_JEV_UNCLEAR_CODE);
+
+      // Preliminary paid-reply jev: "pending" ALWAYS rejected fail-closed (not final, not in leaf)
+      const jevPendingBlocked = verifyFizzlDeliveryProofForEscrow({
+        escrowId: 'escrow-jev-pending',
+        verifierContractSha256: 'e'.repeat(64),
+        responseBody: 'answer 1',
+        envelope: {
+          ...p1,
+          record: undefined,
+          bodySha256: computeDeliveryResponseSha256('answer 1'),
+          jev: 'pending' as unknown as FizzlDeliveryRecord['jev'],
+          day: '2026-12-12',
+          anchor: null,
+        },
+      });
+      assert.equal(jevPendingBlocked.ok, false);
+      assert.equal(jevPendingBlocked.code, DELIVERY_JEV_UNCLEAR_CODE);
 
       // Tampered leaf rejected with DELIVERY_LEAF_MISMATCH
       const badLeaf = verifyFizzlDeliveryProofForEscrow({

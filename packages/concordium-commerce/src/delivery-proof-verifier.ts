@@ -26,7 +26,17 @@ export const AGENT_OS_DELIVERY_PROFILE = 'agent-os-delivery-v1' as const;
 export const FIZZL_DELIVERY_PROFILE = 'fizzl-fzdl-v1' as const;
 export type DeliveryProofProfile = typeof AGENT_OS_DELIVERY_PROFILE | typeof FIZZL_DELIVERY_PROFILE;
 
-export type FizzlJevVerdict = 'delivered' | 'not_what_was_paid_for' | 'unclear';
+/**
+ * Live Fizzl `GET /delivery/:tx` TypeSafe Jev `delivered/v1` verdicts (`"yes" | "no" | "unsure"`),
+ * plus backward-compatible legacy aliases (`"delivered" | "not_what_was_paid_for" | "unclear"`).
+ */
+export type FizzlJevVerdict =
+  | 'yes'
+  | 'no'
+  | 'unsure'
+  | 'delivered'
+  | 'not_what_was_paid_for'
+  | 'unclear';
 
 export interface FizzlJevJudgment {
   verdict: FizzlJevVerdict;
@@ -543,7 +553,11 @@ export function verifyFizzlDeliveryProofForEscrow(
     .trim()
     .toLowerCase();
   const leafHash = input.envelope.leaf.trim().toLowerCase();
-  const jev = input.envelope.record?.jev ?? input.envelope.jev ?? null;
+  const rawJev: unknown = input.envelope.record?.jev ?? input.envelope.jev ?? null;
+  const isPendingJev =
+    typeof rawJev === 'string' && rawJev.trim().toLowerCase() === 'pending';
+  const jev: FizzlJevJudgment | null =
+    rawJev && typeof rawJev === 'object' ? (rawJev as FizzlJevJudgment) : null;
   const jevVerdict: FizzlJevVerdict | null = jev?.verdict ?? null;
 
   const makeVerdict = (passed: boolean, summary: string): VerificationVerdict => ({
@@ -658,9 +672,29 @@ export function verifyFizzlDeliveryProofForEscrow(
     };
   }
 
-  // 4. Evaluate TypeSafe Jev semantic verdict (fail-closed on not_what_was_paid_for; configurable on unclear/null)
-  if (jevVerdict === 'not_what_was_paid_for') {
-    const error = `TypeSafe Jev judged delivery as 'not_what_was_paid_for' (by=${jev?.by ?? 'unknown'}, p=${jev?.p ?? '?'}); blocking escrow release.`;
+  // 4. Evaluate TypeSafe Jev semantic verdict:
+  //    - Preliminary paid-reply `jev: "pending"` is never final and never in the leaf -> fail closed
+  //    - `"no"` (or legacy `"not_what_was_paid_for"`) -> ALWAYS fail closed (DELIVERY_JEV_NOT_DELIVERED)
+  //    - `"yes"` (or legacy `"delivered"`) -> passes even when requireJevDelivered=true
+  //    - `"unsure"` (or legacy `"unclear"`) or `null` -> blocks when requireJevDelivered=true (DELIVERY_JEV_UNCLEAR)
+  if (isPendingJev) {
+    const error = `Preliminary jev='pending' from paid reply is not a finalized GET /delivery/:tx proof; fetch finalized /delivery/:tx before releasing escrow.`;
+    return {
+      ok: false,
+      profile: FIZZL_DELIVERY_PROFILE,
+      code: DELIVERY_JEV_UNCLEAR_CODE,
+      computedBodySha256,
+      leafHash,
+      merkleVerified: true,
+      jevVerdict: null,
+      verdict: makeVerdict(false, error),
+      error,
+    };
+  }
+  const isJevRejected = jevVerdict === 'no' || jevVerdict === 'not_what_was_paid_for';
+  const isJevApproved = jevVerdict === 'yes' || jevVerdict === 'delivered';
+  if (isJevRejected) {
+    const error = `TypeSafe Jev judged delivery as '${jevVerdict}' (by=${jev?.by ?? 'unknown'}, p=${jev?.p ?? '?'}); blocking escrow release.`;
     return {
       ok: false,
       profile: FIZZL_DELIVERY_PROFILE,
@@ -673,8 +707,8 @@ export function verifyFizzlDeliveryProofForEscrow(
       error,
     };
   }
-  if (input.requireJevDelivered && jevVerdict !== 'delivered') {
-    const error = `Escrow requires Jev verdict 'delivered', got '${jevVerdict ?? 'null'}'; pausing for human/arbitrator review.`;
+  if (input.requireJevDelivered && !isJevApproved) {
+    const error = `Escrow requires Jev verdict 'yes', got '${jevVerdict ?? 'null'}'; pausing for human/arbitrator review.`;
     return {
       ok: false,
       profile: FIZZL_DELIVERY_PROFILE,
@@ -755,6 +789,16 @@ export async function fetchDeliveryProofFromFeed(input: {
       typeof body.root === 'string'
     ) {
       const rec = body.record as FizzlDeliveryRecord;
+      if (typeof (rec as { jev?: unknown }).jev === 'string') {
+        return {
+          ok: false,
+          schemaReady: true,
+          profile: FIZZL_DELIVERY_PROFILE,
+          txHash: input.txHash,
+          endpointUrl,
+          error: `${DELIVERY_JEV_UNCLEAR_CODE}: GET /delivery/:tx returned non-final string jev='${String((rec as { jev?: unknown }).jev)}' (must be judgment object or null).`,
+        };
+      }
       const expectedTx = input.txHash.trim().toLowerCase();
       const recordTx = typeof rec.tx === 'string' ? rec.tx.trim().toLowerCase() : '';
       if (!recordTx || recordTx !== expectedTx) {
