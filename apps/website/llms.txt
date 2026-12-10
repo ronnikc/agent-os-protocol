@@ -40,6 +40,8 @@
 - `agent-os audit export|verify|attacks|code` — Export/verify `.agent-os-audit.json`, execute the 42-attack adversarial scoreboard + 1,000 impostor fuzz trials, or run the 6-stage deterministic multi-pass security code audit harness
 - `agent-os eval security-recall` — Run the locked 9-fixture planted-vulnerability + clean-control security recall benchmark (`SECURITY_RECALL_REGRESSION_BLOCKED`)
 - `agent-os doctor --x402|--wag` — Facilitator, Concordium badge, PayOnce VoP, and IETF/MCP WAG (`oauth-wag+jwt`) diagnostics
+- `agent-os concordium contract init|audit|verify-abi` — Scaffold `concordium-std` Rust/WASM contracts, run 8-rule static security audits (`CCD-SC-001..008`), and verify byte-exact `Serial` binary ABIs (while keeping Agent OS Core escrow strictly zero-contract `pll-ready-no-custom-contract`)
+- `agent-os roster audit [--json]` — Audit the 100-Agent Century Roster, 100 Bundled Skills, and 16 Team Presets for schema validity, zero orphan/dangling skills, and Jaccard non-overlap
 - `agent-os install <pack>` / `agent-os list` — Signed on-demand capability packs (`browser-cdp`, `local-models`, `acp-bridge`, `enterprise-auditor`, `commerce-x402`, `pq-receipts`)
 - `agent-os models status|up|down|health` — Loopback-guarded local model service manager
 - `agent-os airgap bundle|verify` — Deterministic zero-egress enterprise audit bundles
@@ -51,3 +53,4 @@
 4. All local model/browser/panel services enforce loopback-only SSRF guards and secret redaction before audit export.
 5. IETF/MCP Workload Authorization Grants (`oauth-wag+jwt`, `agent-os doctor --wag`) authenticate workloads but can never replace human-signed `DecisionReceipt` approvals (`WAG_CANNOT_REPLACE_HUMAN_RECEIPT`).
 6. Deterministic multi-pass security code audits (`agent-os audit code`, `THREAT_MODEL.md`, `agent-os eval security-recall`) verify every cited file/line on disk (`UNVERIFIED_EVIDENCE_REJECTED`) and block recall regressions (`SECURITY_RECALL_REGRESSION_BLOCKED`).
+7. The Concordium Smart Contract Toolkit (`agent-os concordium contract init|audit|verify-abi`) never touches custodial keys (`CONTRACT_TOOLKIT_NO_CUSTODIAL_KEYS`) and preserves Agent OS Core's zero-contract PLL escrow; `agent-os roster audit` enforces 100 non-overlapping agents × 100 skills × 16 presets with zero catalog drift.
