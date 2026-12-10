@@ -10,3 +10,4 @@ export * from './checkpoint-approvals.js';
 export * from './loop-store.js';
 export * from './live-sandbox-driver.js';
 export * from './self-improve-eval.js';
+export * from './ablation-runner.js';

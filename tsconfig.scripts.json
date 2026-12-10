@@ -88,6 +88,7 @@
     "agent-os/scripts/verify-phase21-e2e.ts",
     "agent-os/scripts/harness-audit-cli.ts",
     "agent-os/scripts/verify-harness-audit.ts",
+    "agent-os/scripts/verify-eval-ablation.ts",
     "agent-os/scripts/compliance-cli.ts",
     "agent-os/scripts/marketplace-cli.ts",
     "agent-os/scripts/verify-testnet-live.ts",

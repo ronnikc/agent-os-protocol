@@ -155,6 +155,8 @@ switch (cmd) {
   case 'eval':
     if (rest[0] === 'replay') {
       delegateTsx('agent-os/scripts/eval-replay-cli.ts', rest.slice(1));
+    } else if (rest[0] === 'ablate') {
+      delegateTsx('agent-os/scripts/eval-replay-cli.ts', ['ablate', ...rest.slice(1)]);
     } else {
       delegateTsx('agent-os/scripts/eval-runner.ts', rest);
     }
