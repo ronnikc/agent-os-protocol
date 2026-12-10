@@ -61,6 +61,7 @@ Before making any infrastructure changes:
 | `open-protocol-conformance-delegation-chains-and-enterprise-fleet` | Deploy hardened rootless (`USER 10001:10001`) Enterprise Dockerfiles/Compose (`deploy/enterprise/`), production Kubernetes Helm Chart (`deploy/helm/agent-os-lobby/` with `restricted` PodSecurity, HPA, PDB, NetworkPolicy), signed `FLEET_EMERGENCY_HALT` policy rollouts, and zero-egress `agent-os airgap bundle\|verify` packages |
 | `reactive-behavior-trees-acp-and-cooperative-steering` | Operate modular signed capability packs (`agent-os install\|list\|remove`), loopback-guarded local model runtimes (`agent-os models status\|up\|down\|health` with VRAM ceilings), headless CI automation (`agent-os run --json`, `agent-os replay`), and `@agent-os-protocol/conformance` release packaging |
 | `unhobbled-adaptive-harness-vop-and-adversarial-proof` | Operate `agent-os harness audit`, `agent-os eval ablate`, signed `pq-receipts` capability pack rollout, and `/try/` + `/llms.txt` static deployment & sitemap checks |
+| `workload-authz-grant-and-deterministic-security-audit` | Configure trusted WAG OIDC/JWKS issuers (`agent-os doctor --wag`), zero-egress read-only OS sandbox runs for `agent-os audit code`, and Open Protocol v1.1 conformance CI |
 
 ## Key Rules
 

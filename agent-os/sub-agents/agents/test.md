@@ -43,6 +43,7 @@ The Test Specialist designs and implements automated tests across the backend, f
 | `open-protocol-conformance-delegation-chains-and-enterprise-fleet` | Author & run `verify-protocol-conformance`, `verify-delegation-chains`, `verify-enterprise-fleet`, `verify-auditor-portal-airgap`, `verify-polyglot-conformance` (TS + Python + Go + Rust CI), and `verify-phase20-e2e` |
 | `reactive-behavior-trees-acp-and-cooperative-steering` | Author & run `verify-reactive-engine`, `verify-skill-compiler`, `verify-acp-and-cli`, `verify-steering-and-yield`, `verify-capability-packs-and-models`, `verify-phase21-e2e`, and the 500-event `verify-phase-21-benchmark` zero-token savings suite |
 | `unhobbled-adaptive-harness-vop-and-adversarial-proof` | Author & run `verify-harness-audit`, `verify-eval-ablation`, `verify-payee-vop-and-delivery`, `verify-attack-catalogue` (42 attacks + 1,000 impostor fuzz trials), `verify-pq-receipts`, and `verify-phase22-e2e` |
+| `workload-authz-grant-and-deterministic-security-audit` | Author & run `verify-wag-verifier`, `verify-wag-issuer`, `verify-code-audit-harness`, `verify-security-recall` (empirical recall benchmark + invariant patch verifier), `verify-polyglot-conformance` (v1.0 + v1.1), and `verify-phase23-e2e` |
 
 ## Startup Protocol
 
