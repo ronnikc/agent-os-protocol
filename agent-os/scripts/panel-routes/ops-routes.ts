@@ -38,6 +38,7 @@ import {
 import type { MemoryStore, OutcomeTelemetryStore } from '@agent-os/memory';
 import { probeOsSandboxCapabilities } from '@agent-os/adapters';
 import type { PanelRouteContext } from './types.js';
+import { runAdversarialAttackCatalogue } from '../attack-catalogue.js';
 
 export interface OpsRouteDeps {
   localLobbyId: string;
@@ -513,6 +514,20 @@ export async function handleOpsRoutes(
 
   if (path === '/api/ops/harness-audit' && method === 'GET') {
     const report = auditHarnessWorkspace({ rootDir: activeWorkspaceDir });
+    sendJson(
+      res,
+      {
+        ok: true,
+        report,
+      },
+      200,
+      req,
+    );
+    return true;
+  }
+
+  if (path === '/api/ops/attack-scoreboard' && method === 'GET') {
+    const report = await runAdversarialAttackCatalogue({ fuzzTrials: 200 });
     sendJson(
       res,
       {
