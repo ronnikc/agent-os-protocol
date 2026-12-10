@@ -32,7 +32,8 @@ export type CapabilityPackId =
   | 'local-models'
   | 'acp-bridge'
   | 'enterprise-auditor'
-  | 'commerce-x402';
+  | 'commerce-x402'
+  | 'pq-receipts';
 
 export interface CapabilityPackDescriptor {
   packId: CapabilityPackId;
@@ -108,6 +109,14 @@ export const BUILTIN_CAPABILITY_PACKS: Record<CapabilityPackId, CapabilityPackDe
     description: 'Pluggable x402 facilitators, sponsor-cap fallback router, and PLL-ready escrow commitment builder.',
     requestedPermissions: ['commerce:x402-receipt', 'escrow:pll-ready'],
     moduleEntrypoints: ['@agent-os-protocol/concordium-commerce'],
+  },
+  'pq-receipts': {
+    packId: 'pq-receipts',
+    title: 'Hybrid Post-Quantum Co-Signed Receipts Pack',
+    version: '3.2.0',
+    description: 'Optional ML-DSA-65 (FIPS-204) / SLH-DSA-SHA2-128s (FIPS-205) co-signatures bound to classical DecisionReceipts for long-term compliance archives.',
+    requestedPermissions: ['crypto:pq-cosign', 'audit:verify-hybrid-pq'],
+    moduleEntrypoints: ['@agent-os-protocol/protocol-core'],
   },
 };
 

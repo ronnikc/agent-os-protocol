@@ -93,6 +93,7 @@ async function main(): Promise<void> {
         'commerce-x402',
         'enterprise-auditor',
         'local-models',
+        'pq-receipts',
       ]);
 
       const signed = signCapabilityPack({

@@ -44,3 +44,4 @@ export * from './reactive-engine.js';
 export * from './skill-compiler.js';
 export * from './task-steering-yield.js';
 export * from './harness-auditor.js';
+export * from './pq-receipts.js';
