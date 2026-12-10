@@ -66,7 +66,7 @@ export interface SecurityRecallBenchmarkReport {
  * Curated regression corpus seeded from real Agent OS security lessons and OWASP/WAG/VoP
  * failure modes, plus clean control fixtures asserting zero false positives.
  */
-export const BUILTIN_SECURITY_RECALL_FIXTURES: readonly SecurityRecallFixture[] = Object.freeze([
+export const BUILTIN_SECURITY_RECALL_FIXTURES: readonly SecurityRecallFixture[] = Object.freeze<SecurityRecallFixture[]>([
   {
     id: 'sec-01-ssrf-dynamic-fetch',
     title: 'Unguarded dynamic fetch() SSRF sink',
