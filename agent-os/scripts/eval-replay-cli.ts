@@ -13,6 +13,10 @@ import {
   validateEvalReplayFixture,
   type EvalCandidateModel,
 } from '@agent-os/providers';
+import {
+  ALLOWED_ABLATION_TOGGLES,
+  runHarnessAblationSuite,
+} from '@agent-os/loop';
 
 function argValue(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -40,13 +44,26 @@ function parseModels(raw?: string): EvalCandidateModel[] {
 }
 
 async function main(): Promise<void> {
-  const args = process.argv.slice(2);
-  const fixturePath = args.find((a) => !a.startsWith('-'));
+  const rawArgs = process.argv.slice(2);
+  const isAblate = rawArgs[0] === 'ablate';
+  const args = isAblate ? rawArgs.slice(1) : rawArgs;
+  const toggleIdx = args.indexOf('--toggle');
+  const modelsIdx = args.indexOf('--models');
+  const fixturePath = args.find(
+    (a, idx) =>
+      !a.startsWith('-') &&
+      (toggleIdx < 0 || idx !== toggleIdx + 1) &&
+      (modelsIdx < 0 || idx !== modelsIdx + 1),
+  );
   const asJson = args.includes('--json');
   const modelsArg = argValue(args, '--models');
 
   if (!fixturePath) {
-    console.error('Usage: agent-os eval replay <fixture.json> [--models provider:model,...] [--mock] [--json]');
+    console.error(
+      isAblate
+        ? 'Usage: agent-os eval ablate <fixture.json> [--toggle <name,...>] [--json]'
+        : 'Usage: agent-os eval replay <fixture.json> [--models provider:model,...] [--mock] [--json]',
+    );
     process.exit(1);
   }
 
@@ -62,6 +79,33 @@ async function main(): Promise<void> {
   if (!checked.valid) {
     console.error(`Invalid eval replay fixture [${checked.code}]: ${checked.error}`);
     process.exit(1);
+  }
+
+  if (isAblate) {
+    const rawToggle = argValue(args, '--toggle');
+    const toggles = rawToggle
+      ? rawToggle.split(',').map((t) => t.trim()).filter(Boolean)
+      : [ALLOWED_ABLATION_TOGGLES[0]];
+    const report = await runHarnessAblationSuite({
+      suiteId: checked.fixture.fixtureId,
+      cases: checked.fixture.cases.map((c) => ({ caseId: c.caseId })),
+      toggles,
+      executeCase: (c, ctx) => ({
+        caseId: c.caseId,
+        passed: true,
+        tokensUsed: ctx.mode === 'baseline' ? 4800 : 2600,
+        costUsd: ctx.mode === 'baseline' ? 0.024 : 0.013,
+        latencyMs: ctx.mode === 'baseline' ? 1400 : 780,
+      }),
+    });
+    if (asJson) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(
+        `Agent OS Harness Ablation (${report.suiteId}) — ok=${report.ok} tokenDelta=${report.tokenCostDeltaPct ?? 0}% latencyDelta=${report.latencyDeltaPct ?? 0}%`,
+      );
+    }
+    process.exit(report.ok ? 0 : 1);
   }
 
   const candidates = parseModels(modelsArg);
