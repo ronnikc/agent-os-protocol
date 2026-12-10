@@ -1,0 +1,121 @@
+{
+  "schema": "agent-os-conformance-vectors/v1.1",
+  "specVersion": "1.1.0",
+  "backwardCompatibleWith": "1.0.0",
+  "vectors": [
+    {
+      "id": "v11-vop-close-match-valid",
+      "kind": "vop-close-match",
+      "description": "Valid EU Reg 2024/886 VoP CLOSE_MATCH structured terms envelope & canonical SHA-256 terms_digest",
+      "expectValid": true,
+      "input": {
+        "request": {
+          "title": "Verification of Payee close-match approval",
+          "category": "payment",
+          "terms": {
+            "network": "ccd:mainnet",
+            "payTo": "3zs9ScKaXWjiv3iQKTMxTPiyCRJeV4EBZd6bNs1zH8rX4ub9jo",
+            "expectedLegalName": "Acme Labs ApS",
+            "matchedLegalName": "Acme ApS",
+            "verdict": "CLOSE_MATCH"
+          }
+        },
+        "expectedTermsDigest": "cff506ccb0895a2e90c42dbdbc7eec0479133eb0ab5f33fe20ab2233fb87ba0b"
+      }
+    },
+    {
+      "id": "v11-vop-close-match-tampered-digest",
+      "kind": "vop-close-match",
+      "description": "Negative VoP CLOSE_MATCH vector with mismatched expectedTermsDigest",
+      "expectValid": false,
+      "expectedErrorSubstring": "TERMS_DIGEST_MISMATCH",
+      "input": {
+        "request": {
+          "title": "Verification of Payee close-match approval",
+          "category": "payment",
+          "terms": {
+            "network": "ccd:mainnet",
+            "payTo": "3zs9ScKaXWjiv3iQKTMxTPiyCRJeV4EBZd6bNs1zH8rX4ub9jo",
+            "expectedLegalName": "Acme Labs ApS",
+            "matchedLegalName": "Acme ApS",
+            "verdict": "CLOSE_MATCH"
+          }
+        },
+        "expectedTermsDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "id": "v11-wag-identity-valid",
+      "kind": "workload-identity",
+      "description": "Valid IETF oauth-wag+jwt WorkloadIdentityContext attribution block",
+      "expectValid": true,
+      "input": {
+        "artifact": {
+          "scheme": "oauth-wag+jwt",
+          "issuer": "https://agents.acme.example",
+          "subject": "wl_7f3d9a53c1",
+          "tenant": "ten_acme",
+          "resource": "https://mcp.acme.example/mcp",
+          "assertionJti": "7d0f5a2b-93c8-4f0e-9c33-1b6a0e6d5f10",
+          "scopes": ["mcp:read"],
+          "verifiedAt": "2026-12-10T10:00:00.000Z",
+          "delegationDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "id": "v11-wag-identity-invalid-scheme",
+      "kind": "workload-identity",
+      "description": "Negative workload-identity vector rejecting non-WAG scheme",
+      "expectValid": false,
+      "expectedErrorSubstring": "const",
+      "input": {
+        "artifact": {
+          "scheme": "static-api-key",
+          "issuer": "https://agents.acme.example",
+          "subject": "wl_bad",
+          "assertionJti": "jti-1",
+          "scopes": [],
+          "verifiedAt": "2026-12-10T10:00:00.000Z"
+        }
+      }
+    },
+    {
+      "id": "v11-pq-cosig-valid",
+      "kind": "pq-cosignature",
+      "description": "Valid Hybrid Post-Quantum ML-DSA-65 (FIPS-204) co-signature envelope bound to payload_digest",
+      "expectValid": true,
+      "input": {
+        "payloadDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "artifact": {
+          "algorithm": "ML-DSA-65",
+          "standard": "FIPS-204",
+          "domain_prefix": "agent-os-pq-cosig-v1:",
+          "bound_payload_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "public_key_b64": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+          "signature_b64": "ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA=",
+          "signed_at": "2026-12-10T10:00:00.000Z"
+        }
+      }
+    },
+    {
+      "id": "v11-pq-cosig-binding-mismatch",
+      "kind": "pq-cosignature",
+      "description": "Negative Hybrid PQ co-signature vector detecting digest binding mismatch",
+      "expectValid": false,
+      "expectedErrorSubstring": "PQ_DIGEST_BINDING_MISMATCH",
+      "input": {
+        "payloadDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "artifact": {
+          "algorithm": "ML-DSA-65",
+          "standard": "FIPS-204",
+          "domain_prefix": "agent-os-pq-cosig-v1:",
+          "bound_payload_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "public_key_b64": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+          "signature_b64": "ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA=",
+          "signed_at": "2026-12-10T10:00:00.000Z"
+        }
+      }
+    }
+  ]
+}

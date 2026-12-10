@@ -192,9 +192,11 @@ export {
   buildDeliveryMerkleProof,
   computeDeliveryLeafHash,
   computeDeliveryResponseSha256,
+  fetchDeliveryProofFromFeed,
   verifyDeliveryMerkleProof,
   verifyDeliveryProofForEscrow,
   type DeliveryMerkleStep,
+  type DeliveryProofFeedResponse,
   type DeliveryProofVerificationInput,
   type DeliveryProofVerificationResult,
 } from './delivery-proof-verifier.js';

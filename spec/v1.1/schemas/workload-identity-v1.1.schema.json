@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-os-protocol.com/spec/v1.1/schemas/workload-identity-v1.1.schema.json",
+  "title": "Agent OS Open Protocol v1.1 — Workload Identity Context (oauth-wag+jwt)",
+  "type": "object",
+  "required": ["scheme", "issuer", "subject", "assertionJti", "scopes", "verifiedAt"],
+  "properties": {
+    "scheme": { "type": "string", "const": "oauth-wag+jwt" },
+    "issuer": { "type": "string", "minLength": 1 },
+    "subject": { "type": "string", "minLength": 1 },
+    "tenant": { "type": "string", "minLength": 1 },
+    "resource": { "type": "string", "minLength": 1 },
+    "assertionJti": { "type": "string", "minLength": 1 },
+    "scopes": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "verifiedAt": { "type": "string", "minLength": 1 },
+    "delegationDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "receiptDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  },
+  "additionalProperties": false
+}

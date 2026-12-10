@@ -306,3 +306,126 @@ export async function runProtocolConformanceSuite(
     reportSha256,
   };
 }
+
+export const REQUIRED_SPEC_V11_SCHEMAS = [
+  'workload-identity-v1.1',
+  'pq-cosignature-v1.1',
+  'vop-close-match-v1.1',
+] as const;
+
+export interface ProtocolV11Vector {
+  id: string;
+  kind: 'vop-close-match' | 'workload-identity' | 'pq-cosignature';
+  description: string;
+  expectValid: boolean;
+  expectedErrorSubstring?: string;
+  input: Record<string, unknown>;
+}
+
+export interface ProtocolV11ConformanceReport {
+  schema: 'agent-os-conformance-report/v1.1';
+  specVersion: '1.1.0';
+  backwardCompatibleWith: '1.0.0';
+  ok: boolean;
+  schemasValidated: string[];
+  totalVectors: number;
+  passed: number;
+  failed: number;
+  results: Array<{
+    id: string;
+    kind: string;
+    expectValid: boolean;
+    actualValid: boolean;
+    passed: boolean;
+    errors: string[];
+  }>;
+  reportSha256: string;
+}
+
+/**
+ * Evaluates additive Open Protocol v1.1 conformance vectors (`spec/v1.1/`) covering
+ * WAG `workload-identity`, Hybrid PQ `pq-cosignature`, and EU VoP `vop-close-match`.
+ */
+export async function runProtocolV11AdditiveSuite(options: {
+  specV11Dir: string;
+  vectorsPath?: string;
+}): Promise<ProtocolV11ConformanceReport> {
+  const absDir = resolve(options.specV11Dir);
+  const schemas = loadSpecSchemas(absDir);
+  for (const name of REQUIRED_SPEC_V11_SCHEMAS) {
+    if (!schemas.has(name)) {
+      throw new Error(`Missing required Open Protocol v1.1 schema: ${name}.schema.json`);
+    }
+  }
+  const vectorsFile = options.vectorsPath
+    ? resolve(options.vectorsPath)
+    : join(absDir, 'vectors', 'conformance-vectors-v1.1.json');
+  const parsed = JSON.parse(readFileSync(vectorsFile, 'utf8')) as {
+    schema: string;
+    vectors: ProtocolV11Vector[];
+  };
+  if (parsed.schema !== 'agent-os-conformance-vectors/v1.1') {
+    throw new Error(`Invalid v1.1 vectors schema: ${String(parsed.schema)}`);
+  }
+
+  const results: ProtocolV11ConformanceReport['results'] = [];
+  for (const v of parsed.vectors) {
+    const errors: string[] = [];
+    let actualValid = false;
+    if (v.kind === 'vop-close-match') {
+      const req = v.input.request as RequestTermsDigestInput;
+      const schemaRes = validateArtifactAgainstSchema(schemas, 'vop-close-match-v1.1', req);
+      errors.push(...schemaRes.errors);
+      if (schemaRes.valid) {
+        const digest = computeRequestTermsDigest(req);
+        if (digest !== v.input.expectedTermsDigest) {
+          errors.push(`TERMS_DIGEST_MISMATCH: expected=${String(v.input.expectedTermsDigest)} got=${digest}`);
+        } else {
+          actualValid = true;
+        }
+      }
+    } else if (v.kind === 'workload-identity') {
+      const schemaRes = validateArtifactAgainstSchema(schemas, 'workload-identity-v1.1', v.input.artifact);
+      errors.push(...schemaRes.errors);
+      actualValid = schemaRes.valid;
+    } else if (v.kind === 'pq-cosignature') {
+      const art = v.input.artifact as Record<string, unknown>;
+      const schemaRes = validateArtifactAgainstSchema(schemas, 'pq-cosignature-v1.1', art);
+      errors.push(...schemaRes.errors);
+      if (schemaRes.valid) {
+        if (art.bound_payload_digest !== v.input.payloadDigest) {
+          errors.push('PQ_DIGEST_BINDING_MISMATCH');
+        } else {
+          actualValid = true;
+        }
+      }
+    }
+
+    let passed = actualValid === v.expectValid;
+    if (!v.expectValid && v.expectedErrorSubstring) {
+      if (!errors.some((e) => e.includes(v.expectedErrorSubstring!))) {
+        passed = false;
+        errors.push(`Expected error substring "${v.expectedErrorSubstring}", got "${errors.join(' | ')}"`);
+      }
+    }
+    results.push({ id: v.id, kind: v.kind, expectValid: v.expectValid, actualValid, passed, errors });
+  }
+
+  const passed = results.filter((r) => r.passed).length;
+  const failed = results.length - passed;
+  const body = {
+    schema: 'agent-os-conformance-report/v1.1' as const,
+    specVersion: '1.1.0' as const,
+    backwardCompatibleWith: '1.0.0' as const,
+    ok: failed === 0,
+    schemasValidated: [...schemas.keys()].sort(),
+    totalVectors: results.length,
+    passed,
+    failed,
+    results,
+  };
+  const reportSha256 = createHash('sha256')
+    .update(canonicalDecisionJson(body), 'utf8')
+    .digest('hex');
+  return { ...body, reportSha256 };
+}

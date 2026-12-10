@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-os-protocol.com/spec/v1.1/schemas/pq-cosignature-v1.1.schema.json",
+  "title": "Agent OS Open Protocol v1.1 — Hybrid Post-Quantum Co-Signature Envelope",
+  "type": "object",
+  "required": [
+    "algorithm",
+    "standard",
+    "domain_prefix",
+    "bound_payload_digest",
+    "public_key_b64",
+    "signature_b64",
+    "signed_at"
+  ],
+  "properties": {
+    "algorithm": { "type": "string", "enum": ["ML-DSA-65", "SLH-DSA-SHA2-128s"] },
+    "standard": { "type": "string", "enum": ["FIPS-204", "FIPS-205"] },
+    "domain_prefix": { "type": "string", "const": "agent-os-pq-cosig-v1:" },
+    "bound_payload_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "public_key_b64": { "type": "string", "minLength": 16 },
+    "signature_b64": { "type": "string", "minLength": 16 },
+    "signed_at": { "type": "string", "minLength": 1 }
+  },
+  "additionalProperties": false
+}

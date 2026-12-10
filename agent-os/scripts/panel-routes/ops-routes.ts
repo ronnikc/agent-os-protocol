@@ -13,6 +13,7 @@ import {
   exportGovernanceAuditBundle,
   exportWorkspaceBundle,
   importWorkspaceBundle,
+  planSecurityCodeAudit,
   REACTIVE_RULESET_SCHEMA,
   UnifiedFinOpsCostLedger,
   type CompiledSkillCandidate,
@@ -39,6 +40,12 @@ import type { MemoryStore, OutcomeTelemetryStore } from '@agent-os/memory';
 import { probeOsSandboxCapabilities } from '@agent-os/adapters';
 import type { PanelRouteContext } from './types.js';
 import { runAdversarialAttackCatalogue } from '../attack-catalogue.js';
+import {
+  buildPayOnceAcknowledgePayeeUpdate,
+  buildPayOncePayCcdUpdate,
+  PAYONCE_DEPLOYED_CONTRACTS,
+  probePayOnceVop,
+} from '@agent-os-protocol/concordium-commerce';
 
 export interface OpsRouteDeps {
   localLobbyId: string;
@@ -537,6 +544,120 @@ export async function handleOpsRoutes(
       200,
       req,
     );
+    return true;
+  }
+
+  if (path === '/api/ops/wag-identities' && method === 'GET') {
+    sendJson(
+      res,
+      {
+        ok: true,
+        wag: {
+          profile: 'urn:ietf:params:oauth:grant-profile:wag',
+          grantType: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          nonCustodialGuard: 'WAG_CANNOT_REPLACE_HUMAN_RECEIPT',
+          trustedIssuers: [],
+          activeSessions: [],
+          revokedSubjects: [],
+          replayBlocks: 0,
+        },
+      },
+      200,
+      req,
+    );
+    return true;
+  }
+
+  if (path === '/api/ops/code-audit/latest' && method === 'GET') {
+    const plan = planSecurityCodeAudit({ workspaceDir: activeWorkspaceDir, mode: 'full' });
+    sendJson(
+      res,
+      {
+        ok: true,
+        audit: {
+          schema: 'agent-os-code-audit/v1',
+          sandboxMode: plan.sandboxMode,
+          unitCount: plan.units.length,
+          totalBytes: plan.totalBytes,
+          estimatedInputTokens: plan.estimatedInputTokens,
+          estimatedCostUsd: plan.estimatedCostUsd,
+          threatModelPresent: Boolean(plan.threatModelPath),
+          bugClassCoverage: plan.bugClassCoverage,
+        },
+      },
+      200,
+      req,
+    );
+    return true;
+  }
+
+  if (path === '/api/ops/payonce/vop' && method === 'POST') {
+    const body = (await parseBody(req)) as {
+      payee?: string;
+      name?: string;
+      network?: 'mainnet' | 'testnet';
+      seller?: string;
+      baseUrl?: string;
+    };
+    if (!body?.payee || !body?.name) {
+      sendJson(res, { ok: false, error: 'payee and name are required' }, 400, req);
+      return true;
+    }
+    const probe = await probePayOnceVop({
+      payee: body.payee,
+      name: body.name,
+      network: body.network ?? 'mainnet',
+      seller: body.seller,
+      ...(body.baseUrl ? { baseUrl: body.baseUrl } : {}),
+    });
+    sendJson(
+      res,
+      {
+        ok: probe.ok,
+        contracts: {
+          mainnet: PAYONCE_DEPLOYED_CONTRACTS.mainnet.address,
+          testnet: PAYONCE_DEPLOYED_CONTRACTS.testnet.address,
+        },
+        probe,
+      },
+      probe.ok ? 200 : 502,
+      req,
+    );
+    return true;
+  }
+
+  if (path === '/api/ops/payonce/prepare-update' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden non-loopback mutation' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as {
+      entrypoint?: 'acknowledge_payee' | 'pay_ccd';
+      vop?: Parameters<typeof buildPayOnceAcknowledgePayeeUpdate>[0]['vop'];
+      seller?: string;
+      payableId?: string | number;
+      amountMicroCcd?: string | number;
+      humanDecisionReceipt?: DecisionReceipt;
+    };
+    if (!body?.vop || !body.entrypoint) {
+      sendJson(res, { ok: false, error: 'entrypoint and vop probe result are required' }, 400, req);
+      return true;
+    }
+    const result =
+      body.entrypoint === 'pay_ccd'
+        ? buildPayOncePayCcdUpdate({
+            vop: body.vop,
+            seller: body.seller,
+            payableId: body.payableId ?? 1,
+            amountMicroCcd: body.amountMicroCcd ?? '0',
+            humanDecisionReceipt: body.humanDecisionReceipt,
+          })
+        : buildPayOnceAcknowledgePayeeUpdate({
+            vop: body.vop,
+            seller: body.seller,
+            humanDecisionReceipt: body.humanDecisionReceipt,
+          });
+    sendJson(res, result, result.allowed ? 200 : 403, req);
     return true;
   }
 

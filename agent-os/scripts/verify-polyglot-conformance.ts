@@ -26,6 +26,7 @@ import {
   type DecisionReceiptPayload,
   type RequestTermsDigestInput,
 } from '@agent-os-protocol/protocol-core';
+import { runProtocolV11AdditiveSuite } from '../../packages/conformance/src/index.js';
 
 function findPythonBinary(): string | null {
   for (const bin of process.platform === 'win32' ? ['python', 'py', 'python3'] : ['python3', 'python']) {
@@ -176,7 +177,37 @@ print(json.dumps({"digests": out, "ed25519": ed25519_checks}))
     }
   });
 
-  console.log(`\nALL ${passed}/${passed} SPRINT 20.4.0 POLYGLOT CONFORMANCE CHECKS PASSED.`);
+  // 4. Open Protocol v1.1 additive conformance (WAG, Hybrid PQ, EU VoP) + TS <-> Python parity
+  await check('4. Open Protocol v1.1 additive conformance (WAG, Hybrid PQ, VoP) & TS <-> Python parity', async () => {
+    const specV11Dir = join(root, 'spec', 'v1.1');
+    const v11Report = await runProtocolV11AdditiveSuite({ specV11Dir });
+    assert.equal(v11Report.ok, true, `v1.1 additive suite failed: ${JSON.stringify(v11Report.results)}`);
+    assert.equal(v11Report.totalVectors, 6);
+    assert.equal(v11Report.passed, 6);
+
+    const pyBin = findPythonBinary();
+    assert.ok(pyBin, 'Python interpreter required for v1.1 TS <-> Python parity');
+    const v11VectorsPath = join(specV11Dir, 'vectors', 'conformance-vectors-v1.1.json');
+    const pyScript = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(join(root, 'sdks', 'python', 'agent_os_bridge'))})
+from agent_os_bridge.client import AgentOsGovernanceClient
+with open(${JSON.stringify(v11VectorsPath)}, "r", encoding="utf-8") as f:
+    doc = json.load(f)
+out = {}
+for v in doc["vectors"]:
+    if v["kind"] == "vop-close-match" and v["expectValid"]:
+        out[v["id"]] = AgentOsGovernanceClient.compute_protocol_terms_digest(v["input"]["request"])
+print(json.dumps(out))
+`;
+    const pyOut = JSON.parse(execFileSync(pyBin, ['-c', pyScript], { encoding: 'utf8' })) as Record<string, string>;
+    assert.equal(
+      pyOut['v11-vop-close-match-valid'],
+      'cff506ccb0895a2e90c42dbdbc7eec0479133eb0ab5f33fe20ab2233fb87ba0b',
+    );
+  });
+
+  console.log(`\nALL ${passed}/${passed} POLYGLOT CONFORMANCE (v1.0 + v1.1) CHECKS PASSED.`);
 }
 
 main().catch((err) => {
