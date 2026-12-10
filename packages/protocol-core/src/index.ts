@@ -47,3 +47,4 @@ export * from './harness-auditor.js';
 export * from './pq-receipts.js';
 export * from './workload-authz-grant.js';
 export * from './security-audit-harness.js';
+export * from './roster-auditor.js';

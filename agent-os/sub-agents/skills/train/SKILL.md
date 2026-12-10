@@ -1,5 +1,6 @@
 Title: Train
 Keywords: train, skill-authoring, knowledge-pack, secret-detection, provenance, reversible-training
+Agents: training, domain-specialist
 Slug: train
 Scope: Drive the `/train` flow — convert user-supplied material into reviewable, reversible skills for an agent
 Last updated: Phase 3
