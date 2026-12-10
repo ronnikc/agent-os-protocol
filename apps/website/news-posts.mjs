@@ -30,8 +30,8 @@ export const NEWS_POSTS = [
         body: 'runHarnessAblationSuite() replays locked .agent-os-eval.json fixtures with vs. without scaffolding toggles, outputting exact pass-rate, token-cost, and latency deltas with deterministic ablationReportSha256 while failing closed on governance gate toggles (GOVERNANCE_ABLATION_FORBIDDEN) or accuracy regressions (EVAL_REGRESSION_BLOCKED).',
       },
       {
-        title: 'EU Reg 2024/886 Verification of Payee (VoP), Pay-Once Idempotency & Delivery Merkle Proofs',
-        body: 'Added evaluatePayeeVerificationGate (MATCH, CLOSE_MATCH -> APPROVAL_REQUIRED, NO_MATCH/UNVERIFIED -> PAYEE_VERIFICATION_FAILED), durable PayOnceIdempotencyLedger (PAYABLE_ALREADY_PAID), opt-in SSRF-guarded agent-os doctor --x402 --badge --check-payee probes, and SHA-256 + binary Merkle Proof-of-Delivery verification driving zero-contract PLL-ready escrow (PROTOCOL_LEVEL_ESCROW_MODE = pll-ready-no-custom-contract).',
+        title: 'EU Reg 2024/886 Verification of Payee (VoP), Live x402 Doctor Badge/Seller Checks & Pay-Once Idempotency',
+        body: 'Added evaluatePayeeVerificationGate (MATCH, CLOSE_MATCH -> APPROVAL_REQUIRED, NO_MATCH/UNVERIFIED -> PAYEE_VERIFICATION_FAILED), durable PayOnceIdempotencyLedger (PAYABLE_ALREADY_PAID), live SSRF-guarded x402-doctor.fizzl.eu badge & seller verifiers (probeX402DoctorBadge / probeX402DoctorSeller + agent-os doctor --x402 --fizzl-badge|--fizzl-seller), and protocol-level SHA-256 + binary Merkle Proof-of-Delivery verification driving zero-contract PLL-ready escrow (PROTOCOL_LEVEL_ESCROW_MODE = pll-ready-no-custom-contract).',
       },
       {
         title: '42-Attack Adversarial Catalogue & Verifiable Scoreboard (0 / 1,000 False Greens)',

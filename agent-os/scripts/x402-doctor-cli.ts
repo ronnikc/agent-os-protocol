@@ -24,6 +24,8 @@ import {
   inspectX402Endpoint,
   probeConcordiumAgentBadge,
   probeFacilitatorSupported,
+  probeX402DoctorBadge,
+  probeX402DoctorSeller,
   resolveFacilitatorSelection,
 } from '@agent-os-protocol/concordium-commerce';
 
@@ -52,6 +54,9 @@ async function main(): Promise<void> {
   const facilitatorArg = parseFlag(args, '--facilitator');
   const badgeToken = parseFlag(args, '--badge');
   const badgeBaseUrl = parseFlag(args, '--badge-url');
+  const fizzlBadge = parseFlag(args, '--fizzl-badge');
+  const fizzlSeller = parseFlag(args, '--fizzl-seller');
+  const doctorUrl = parseFlag(args, '--doctor-url');
   const checkPayee = parseFlag(args, '--check-payee');
   const payeeName = parseFlag(args, '--payee-name');
   const vopUrl = parseFlag(args, '--vop-url');
@@ -59,6 +64,50 @@ async function main(): Promise<void> {
   const allowLoopback = args.includes('--allow-loopback');
   const skipChain = args.includes('--offline') || args.includes('--skip-chain');
   const networkFlag = parseFlag(args, '--network');
+
+  if (fizzlBadge) {
+    const res = await probeX402DoctorBadge({
+      badge: fizzlBadge,
+      ...(doctorUrl ? { baseUrl: doctorUrl } : {}),
+      allowLoopback,
+    });
+    if (asJson) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.log(`Fizzl x402 Doctor Badge Check: ${res.valid ? 'VALID' : 'INVALID'}`);
+      if (res.network) console.log(`  network:      ${res.network}${res.chain ? ` (${res.chain})` : ''}`);
+      if (res.agentWallet) console.log(`  agentWallet:  ${res.agentWallet}`);
+      if (res.owner) console.log(`  owner:        ${res.owner}`);
+      if (res.card) console.log(`  card:         ${res.card}`);
+      if (res.externalKey?.address) {
+        console.log(`  externalKey:  ${res.externalKey.address} (still_bound=${res.externalKey.stillBound})`);
+      }
+      if (res.issues.length > 0) console.log(`  issues:       ${res.issues.join('; ')}`);
+      if (res.error) console.log(`  error:        ${res.error}`);
+    }
+    if (!res.ok || !res.valid) process.exitCode = 1;
+    return;
+  }
+
+  if (fizzlSeller) {
+    const res = await probeX402DoctorSeller({
+      url: fizzlSeller,
+      ...(doctorUrl ? { baseUrl: doctorUrl } : {}),
+      allowLoopback,
+    });
+    if (asJson) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.log(`Fizzl x402 Doctor Seller Check: ${res.verdict.toUpperCase()}`);
+      console.log(`  sellerUrl:       ${res.sellerUrl}`);
+      console.log(`  verifiedPayees:  ${res.verifiedPayees.length}/${res.payees.length}`);
+      if (res.agent?.tokenAddress) console.log(`  badge:           ${res.agent.tokenAddress} (${res.agent.network ?? 'unknown'})`);
+      if (res.summary) console.log(`  summary:         ${res.summary}`);
+      if (res.error) console.log(`  error:           ${res.error}`);
+    }
+    if (!res.ok || (res.verdict !== 'verified' && res.verdict !== 'partial')) process.exitCode = 1;
+    return;
+  }
 
   if (badgeToken) {
     const net = networkFlag === 'testnet' ? 'testnet' : 'mainnet';
@@ -133,7 +182,7 @@ async function main(): Promise<void> {
   }
 
   if (!url) {
-    console.error('Usage: agent-os doctor --x402 <https-url> [--facilitator self-hosted|fizzl-mainnet-sponsored|fizzl-testnet-sponsored|<url>] [--list-facilitators] [--network mainnet|testnet] [--skip-chain] [--json]');
+    console.error('Usage: agent-os doctor --x402 <https-url> [--facilitator self-hosted|fizzl-mainnet-sponsored|fizzl-testnet-sponsored|<url>] [--fizzl-badge <id>] [--fizzl-seller <https-url>] [--badge <token>] [--check-payee <payTo> --payee-name <name> --vop-url <url>] [--list-facilitators] [--network mainnet|testnet] [--skip-chain] [--json]');
     process.exitCode = 1;
     return;
   }
