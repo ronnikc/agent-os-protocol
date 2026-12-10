@@ -19,7 +19,10 @@ import {
 } from '@x402/concordium';
 import {
   BUILTIN_FACILITATOR_PRESETS,
+  createHttpPayeeVerificationProvider,
+  evaluatePayeeVerificationGate,
   inspectX402Endpoint,
+  probeConcordiumAgentBadge,
   probeFacilitatorSupported,
   resolveFacilitatorSelection,
 } from '@agent-os-protocol/concordium-commerce';
@@ -47,10 +50,57 @@ async function main(): Promise<void> {
 
   const url = parseFlag(args, '--x402');
   const facilitatorArg = parseFlag(args, '--facilitator');
+  const badgeToken = parseFlag(args, '--badge');
+  const badgeBaseUrl = parseFlag(args, '--badge-url');
+  const checkPayee = parseFlag(args, '--check-payee');
+  const payeeName = parseFlag(args, '--payee-name');
+  const vopUrl = parseFlag(args, '--vop-url');
   const asJson = args.includes('--json');
   const allowLoopback = args.includes('--allow-loopback');
   const skipChain = args.includes('--offline') || args.includes('--skip-chain');
   const networkFlag = parseFlag(args, '--network');
+
+  if (badgeToken) {
+    const net = networkFlag === 'testnet' ? 'testnet' : 'mainnet';
+    const res = await probeConcordiumAgentBadge({
+      token: badgeToken,
+      network: net,
+      ...(badgeBaseUrl ? { baseUrl: badgeBaseUrl } : {}),
+      allowLoopback,
+    });
+    if (asJson) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.log(`Concordium CIS-8004 Badge Check (${net}): ${res.badgeValid ? 'VALID' : 'INVALID'}`);
+      if (res.payTo) console.log(`  payTo: ${res.payTo}`);
+      if (res.error) console.log(`  error: ${res.error}`);
+    }
+    if (!res.ok || !res.badgeValid) process.exitCode = 1;
+    return;
+  }
+
+  if (checkPayee && payeeName && vopUrl) {
+    const provider = createHttpPayeeVerificationProvider({
+      endpointUrl: vopUrl,
+      allowLoopback,
+    });
+    const gate = await evaluatePayeeVerificationGate({
+      request: {
+        payTo: checkPayee,
+        expectedLegalName: payeeName,
+        network: networkFlag === 'testnet' ? 'ccd:testnet' : 'ccd:mainnet',
+      },
+      provider,
+    });
+    if (asJson) {
+      console.log(JSON.stringify(gate, null, 2));
+    } else {
+      console.log(`Verification of Payee (${gate.verdict}): ${gate.allowed ? 'ALLOWED' : `BLOCKED (${gate.code})`}`);
+      if (gate.error) console.log(`  detail: ${gate.error}`);
+    }
+    if (!gate.allowed) process.exitCode = 1;
+    return;
+  }
 
   let facilitatorUrl: string | undefined = facilitatorArg;
   let resolvedPresetLabel: string | undefined;
