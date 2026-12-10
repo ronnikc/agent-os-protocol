@@ -11,3 +11,5 @@ export * from './loop-store.js';
 export * from './live-sandbox-driver.js';
 export * from './self-improve-eval.js';
 export * from './ablation-runner.js';
+export * from './security-recall-benchmark.js';
+export * from './invariant-patch-verifier.js';
