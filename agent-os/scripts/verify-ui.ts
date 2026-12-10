@@ -229,9 +229,17 @@ async function main(): Promise<void> {
     assert.ok(mainHtml.includes('href="/try/"'), 'website index.html missing Try Live menu link');
     assert.ok(existsSync(R('apps/website/try/index.html')), 'apps/website/try/index.html missing');
     assert.ok(existsSync(R('apps/website/llms.txt')), 'apps/website/llms.txt missing');
+    assert.ok(existsSync(R('apps/website/images/og-card.jpg')), 'apps/website/images/og-card.jpg missing');
     assert.ok(existsSync(R('apps/website/news/index.html')), 'apps/website/news/index.html missing');
     assert.ok(existsSync(R('apps/website/news/rss.xml')), 'apps/website/news/rss.xml missing');
     const newsIndex = read('apps/website/news/index.html');
+    const latestPost = read('apps/website/news/v3.2.0.html');
+    for (const tag of ['og:site_name', 'og:image:width', 'og:image:height', 'twitter:title', 'twitter:description', 'twitter:image']) {
+      assert.ok(newsIndex.includes(tag), `apps/website/news/index.html missing ${tag}`);
+      assert.ok(latestPost.includes(tag), `apps/website/news/v3.2.0.html missing ${tag}`);
+    }
+    assert.ok(latestPost.includes('og-card.jpg'), 'news posts must reference 1200x630 og-card.jpg');
+    assert.ok(latestPost.includes('T12:00:00Z'), 'article:published_time must include full ISO-8601 timestamp');
     const rss = read('apps/website/news/rss.xml');
     const sitemap = read('apps/website/sitemap.xml');
     assert.ok(rss.includes('<rss version="2.0"'), 'rss.xml must be valid RSS 2.0');

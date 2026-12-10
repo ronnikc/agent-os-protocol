@@ -20,6 +20,9 @@ const MIME: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml; charset=utf-8',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.ico': 'image/x-icon',
   '.txt': 'text/plain; charset=utf-8',
   '.xml': 'application/xml; charset=utf-8',
@@ -76,8 +79,22 @@ const server = createServer((req, res) => {
 
   try {
     const content = readFileSync(file);
-    res.writeHead(200, { 'Content-Type': mime });
-    res.end(content);
+    const cacheControl =
+      ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.webp' || ext === '.svg' || ext === '.ico'
+        ? 'public, max-age=86400'
+        : ext === '.css' || ext === '.js' || ext === '.mjs'
+          ? 'public, max-age=3600'
+          : 'public, max-age=300';
+    res.writeHead(200, {
+      'Content-Type': mime,
+      'Content-Length': String(content.byteLength),
+      'Cache-Control': cacheControl,
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+    } else {
+      res.end(content);
+    }
   } catch {
     res.writeHead(500, { 'Content-Type': 'text/plain' });
     res.end('500 Internal Error');
