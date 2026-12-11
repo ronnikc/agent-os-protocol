@@ -19,7 +19,7 @@
     "@agent-os/providers": "*",
     "@daytona/sdk": "0.231.1",
     "@upstash/box": "0.8.1",
-    "@vercel/sandbox": "4.0.0",
+    "@vercel/sandbox": "5.2.0",
     "@x402/concordium": "2.33.0",
     "@x402/core": "2.33.0",
     "e2b": "2.63.0",
