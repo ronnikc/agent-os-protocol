@@ -194,6 +194,18 @@ def verify_decision_receipt(
                 "reason": "Ed25519 cryptographic signature verification failed.",
             }
 
+        wag = receipt.get("workload_identity")
+        if wag is not None:
+            wag_res = verify_workload_identity(wag)
+            if not wag_res["valid"]:
+                return wag_res
+
+        pq = receipt.get("pq_cosignature")
+        if pq is not None:
+            pq_res = verify_pq_cosignature_envelope(computed_digest, pq, require_crypto_verifier=True)
+            if not pq_res["valid"]:
+                return pq_res
+
         return {
             "valid": True,
             "scheme": "ed25519",
@@ -233,6 +245,111 @@ def verify_decision_receipt(
         "code": "UNSUPPORTED_SIGNER_SCHEME",
         "reason": f"Unsupported offline receipt signer scheme: {scheme or '<empty>'}.",
     }
+
+
+def verify_workload_identity(artifact: Any) -> Dict[str, Any]:
+    """Validate an Open Protocol v1.1 oauth-wag+jwt WorkloadIdentityContext block."""
+    if not isinstance(artifact, dict):
+        return {"valid": False, "code": "INVALID_WAG_CLAIMS", "reason": "WorkloadIdentityContext must be an object."}
+    if artifact.get("scheme") != "oauth-wag+jwt":
+        return {"valid": False, "code": "INVALID_WAG_SCHEME", "reason": "WorkloadIdentityContext scheme must be oauth-wag+jwt."}
+    for key in ("issuer", "subject", "assertionJti", "verifiedAt"):
+        val = artifact.get(key)
+        if not isinstance(val, str) or not val.strip():
+            return {"valid": False, "code": "INVALID_WAG_CLAIMS", "reason": f"Missing required WAG claim: {key}."}
+    return {"valid": True}
+
+
+def verify_pq_cosignature_envelope(
+    payload_digest: str,
+    artifact: Any,
+    *,
+    require_crypto_verifier: bool = False,
+) -> Dict[str, Any]:
+    """Validate an optional Open Protocol v1.1 Hybrid PQ co-signature envelope."""
+    if not isinstance(artifact, dict):
+        return {"valid": False, "code": "INVALID_PQ_SIGNATURE", "reason": "pq_cosignature must be an object."}
+    if artifact.get("algorithm") not in ("ML-DSA-65", "SLH-DSA-SHA2-128s"):
+        return {"valid": False, "code": "UNSUPPORTED_PQ_ALGORITHM", "reason": "Unsupported PQ co-signature algorithm."}
+    if artifact.get("domain_prefix") != "agent-os-pq-cosig-v1:":
+        return {"valid": False, "code": "INVALID_PQ_DOMAIN_PREFIX", "reason": "Invalid PQ co-signature domain prefix."}
+    bound = str(artifact.get("bound_payload_digest") or "").strip().lower()
+    if bound != str(payload_digest or "").strip().lower():
+        return {"valid": False, "code": "PQ_DIGEST_BINDING_MISMATCH", "reason": "PQ bound_payload_digest mismatch."}
+    if not str(artifact.get("public_key_b64") or "").strip() or not str(artifact.get("signature_b64") or "").strip():
+        return {"valid": False, "code": "INVALID_PQ_SIGNATURE", "reason": "Missing PQ public_key_b64 or signature_b64."}
+    if require_crypto_verifier:
+        return {
+            "valid": False,
+            "code": "PQ_VERIFIER_UNAVAILABLE",
+            "reason": "Hybrid PQ cryptographic verifier is not configured in this stdlib Python bridge.",
+        }
+    return {"valid": True}
+
+
+def _normalize_utc_iso(ts: str) -> Optional[str]:
+    if not isinstance(ts, str):
+        return None
+    s = ts.strip()
+    if len(s) < 20 or not s.endswith("Z"):
+        return None
+    return s[:19] + "Z"
+
+
+def _is_subset(child: Sequence[str], parent: Sequence[str]) -> bool:
+    if len(parent) == 1 and parent[0] == "*":
+        return True
+    allowed = set(parent)
+    return all(item in allowed for item in child)
+
+
+def verify_delegation_chain(
+    chain: Sequence[Dict[str, Any]],
+    *,
+    revoked_ids: Optional[Sequence[str]] = None,
+    now_iso_utc: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Verify hierarchical sub-agent DelegationChain attenuation, depth cap, expiry & revocation."""
+    if not chain:
+        return {"valid": False, "code": "INVALID_DELEGATION_CHAIN", "reason": "Delegation chain is empty."}
+    revoked = set(revoked_ids or ())
+    root_human = str(chain[0].get("rootHumanDid") or "").strip()
+    if not root_human:
+        return {"valid": False, "code": "INVALID_DELEGATION_CHAIN", "reason": "Missing rootHumanDid."}
+    max_depth = max(1, int(chain[0].get("maxDelegationDepth") or 1))
+    now_norm = _normalize_utc_iso(now_iso_utc) if now_iso_utc else None
+
+    prev: Optional[Dict[str, Any]] = None
+    prev_exp: Optional[str] = None
+
+    for idx, link in enumerate(chain):
+        for key in ("grantId", "issuerDid", "delegateDid", "rootHumanDid"):
+            if str(link.get(key) or "") in revoked:
+                return {"valid": False, "code": "DELEGATION_CHAIN_REVOKED", "reason": f"Revoked link identifier: {key}."}
+        if int(link.get("depth") or 0) > max_depth or idx >= max_depth:
+            return {"valid": False, "code": "DELEGATION_DEPTH_EXCEEDED", "reason": "Delegation depth exceeds cap."}
+        exp_norm = _normalize_utc_iso(str(link.get("expiresAt") or ""))
+        if exp_norm is None or (now_norm is not None and now_norm > exp_norm):
+            return {"valid": False, "code": "DELEGATION_EXPIRED", "reason": "Delegation grant expired."}
+        if prev is not None:
+            if (
+                str(link.get("rootHumanDid") or "") != root_human
+                or str(link.get("issuerDid") or "") != str(prev.get("delegateDid") or "")
+                or str(link.get("parentGrantId") or "") != str(prev.get("grantId") or "")
+            ):
+                return {"valid": False, "code": "DELEGATION_ATTENUATION_VIOLATION", "reason": "Broken parent-child delegation link."}
+            if not _is_subset(link.get("actions") or [], prev.get("actions") or []) or not _is_subset(
+                link.get("origins") or [], prev.get("origins") or []
+            ):
+                return {"valid": False, "code": "DELEGATION_ATTENUATION_VIOLATION", "reason": "Child widened actions or origins."}
+            if float(link.get("maxSpendUsd") or 0.0) > float(prev.get("maxSpendUsd") or 0.0) + 1e-9:
+                return {"valid": False, "code": "DELEGATION_ATTENUATION_VIOLATION", "reason": "Child widened maxSpendUsd."}
+            if prev_exp is not None and exp_norm > prev_exp:
+                return {"valid": False, "code": "DELEGATION_ATTENUATION_VIOLATION", "reason": "Child extended expiresAt."}
+        prev = link
+        prev_exp = exp_norm
+
+    return {"valid": True, "rootHumanDid": root_human}
 
 
 class AgentOsGovernanceClient:

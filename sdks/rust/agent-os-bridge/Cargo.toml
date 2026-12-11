@@ -3,8 +3,14 @@ name = "agent-os-bridge"
 version = "3.4.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Minimal Rust governance bridge implementing Agent OS Open Protocol v1.0 canonical JSON, terms_digest, spend-cap refusals, and offline audit bundles."
+description = "Minimal Rust governance bridge implementing Agent OS Open Protocol v1.0 & v1.1 canonical JSON, Ed25519 DecisionReceipts, DelegationChains, spend-cap refusals, and offline audit bundles."
+readme = "README.md"
+homepage = "https://agent-os-protocol.com/"
+documentation = "https://docs.rs/agent-os-bridge"
 repository = "https://github.com/ronnikc/agent-os-protocol"
+keywords = ["agent", "governance", "ed25519", "protocol", "ai"]
+categories = ["cryptography", "authentication"]
+include = ["src/**", "Cargo.toml", "README.md"]
 
 [dependencies]
 base64 = "0.22"

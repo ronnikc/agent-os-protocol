@@ -140,19 +140,32 @@ print(json.dumps({"digests": out, "ed25519": ed25519_checks}))
     assert.ok(goSrc.includes('agent-os-decision-terms-v1:'));
     assert.ok(goSrc.includes('agent-os-decision-receipt-v1:'));
     assert.ok(goSrc.includes('VerifyDecisionReceiptEd25519'));
+    assert.ok(goSrc.includes('VerifyWorkloadIdentity'));
+    assert.ok(goSrc.includes('VerifyPqCosignatureEnvelope'));
+    assert.ok(goSrc.includes('VerifyDelegationChain'));
     assert.ok(goTest.includes('conformance-vectors-v1.json'));
+    assert.ok(goTest.includes('conformance-vectors-v1.1.json'));
+    assert.ok(goTest.includes('TestDelegationChainVerification'));
 
     const cargoToml = readFileSync(join(rustDir, 'Cargo.toml'), 'utf8');
     const rustSrc = readFileSync(join(rustDir, 'src', 'lib.rs'), 'utf8');
     assert.ok(cargoToml.includes('name = "agent-os-bridge"'));
+    assert.ok(cargoToml.includes('readme = "README.md"'));
+    assert.ok(cargoToml.includes('keywords ='));
     assert.ok(rustSrc.includes('agent-os-decision-terms-v1:'));
     assert.ok(rustSrc.includes('agent-os-decision-receipt-v1:'));
+    assert.ok(rustSrc.includes('verify_workload_identity'));
+    assert.ok(rustSrc.includes('verify_pq_cosignature_envelope'));
+    assert.ok(rustSrc.includes('verify_delegation_chain'));
     assert.ok(rustSrc.includes('conformance-vectors-v1.json'));
+    assert.ok(rustSrc.includes('conformance-vectors-v1.1.json'));
 
     const rustWf = readFileSync(join(root, '.github', 'workflows', 'verify-desktop-rust.yml'), 'utf8');
     const goWf = readFileSync(join(root, '.github', 'workflows', 'verify-go-sdk.yml'), 'utf8');
-    assert.ok(rustWf.includes('sdks/rust/agent-os-bridge'));
-    assert.ok(goWf.includes('sdks/go/agentosbridge'));
+    const pubWf = readFileSync(join(root, '.github', 'workflows', 'publish-sdk.yml'), 'utf8');
+    assert.ok(rustWf.includes('sdks/rust/agent-os-bridge') && rustWf.includes('spec/v1.1/**'));
+    assert.ok(goWf.includes('sdks/go/agentosbridge') && goWf.includes('spec/v1.1/**'));
+    assert.ok(pubWf.includes('publish-rust:') && pubWf.includes('CARGO_REGISTRY_TOKEN'));
     assert.equal(existsSync(join(goDir, 'README.md')), true);
     assert.equal(existsSync(join(rustDir, 'README.md')), true);
   });
@@ -191,20 +204,67 @@ print(json.dumps({"digests": out, "ed25519": ed25519_checks}))
     const pyScript = `
 import json, sys
 sys.path.insert(0, ${JSON.stringify(join(root, 'sdks', 'python', 'agent_os_bridge'))})
-from agent_os_bridge.client import AgentOsGovernanceClient
+from agent_os_bridge.client import (
+    AgentOsGovernanceClient,
+    verify_workload_identity,
+    verify_pq_cosignature_envelope,
+    verify_delegation_chain,
+)
 with open(${JSON.stringify(v11VectorsPath)}, "r", encoding="utf-8") as f:
     doc = json.load(f)
-out = {}
+results = {}
 for v in doc["vectors"]:
-    if v["kind"] == "vop-close-match" and v["expectValid"]:
-        out[v["id"]] = AgentOsGovernanceClient.compute_protocol_terms_digest(v["input"]["request"])
-print(json.dumps(out))
+    vid = v["id"]
+    kind = v["kind"]
+    inp = v["input"]
+    if kind == "vop-close-match":
+        got = AgentOsGovernanceClient.compute_protocol_terms_digest(inp["request"])
+        results[vid] = (got == inp["expectedTermsDigest"])
+    elif kind == "workload-identity":
+        results[vid] = bool(verify_workload_identity(inp["artifact"])["valid"])
+    elif kind == "pq-cosignature":
+        results[vid] = bool(verify_pq_cosignature_envelope(inp["payloadDigest"], inp["artifact"], require_crypto_verifier=False)["valid"])
+        if v["expectValid"]:
+            strict = verify_pq_cosignature_envelope(inp["payloadDigest"], inp["artifact"], require_crypto_verifier=True)
+            results[vid + ":strict"] = strict.get("code")
+
+root_grant = {
+    "grantId": "g-root", "issuerDid": "did:ccd:mainnet:alice", "delegateDid": "did:ccd:mainnet:boss",
+    "rootHumanDid": "did:ccd:mainnet:alice", "depth": 0, "maxDelegationDepth": 3,
+    "actions": ["read", "pay-x402"], "origins": ["https://checkout.fizzl.eu"], "maxSpendUsd": 50.0,
+    "expiresAt": "2026-12-10T18:00:00Z",
+}
+child_grant = {
+    "grantId": "g-child", "parentGrantId": "g-root", "issuerDid": "did:ccd:mainnet:boss", "delegateDid": "did:ccd:mainnet:worker",
+    "rootHumanDid": "did:ccd:mainnet:alice", "depth": 1, "maxDelegationDepth": 3,
+    "actions": ["pay-x402"], "origins": ["https://checkout.fizzl.eu"], "maxSpendUsd": 20.0,
+    "expiresAt": "2026-12-10T15:00:00Z",
+}
+bad_child = dict(child_grant, maxSpendUsd=99.0)
+deleg = {
+    "valid": verify_delegation_chain([root_grant, child_grant], now_iso_utc="2026-12-10T12:00:00Z"),
+    "attenuation": verify_delegation_chain([root_grant, bad_child], now_iso_utc="2026-12-10T12:00:00Z").get("code"),
+    "revoked": verify_delegation_chain([root_grant, child_grant], revoked_ids=["g-root"], now_iso_utc="2026-12-10T12:00:00Z").get("code"),
+}
+print(json.dumps({"v11": results, "deleg": deleg}))
 `;
-    const pyOut = JSON.parse(execFileSync(pyBin, ['-c', pyScript], { encoding: 'utf8' })) as Record<string, string>;
-    assert.equal(
-      pyOut['v11-vop-close-match-valid'],
-      'cff506ccb0895a2e90c42dbdbc7eec0479133eb0ab5f33fe20ab2233fb87ba0b',
-    );
+    const pyOut = JSON.parse(execFileSync(pyBin, ['-c', pyScript], { encoding: 'utf8' })) as {
+      v11: Record<string, unknown>;
+      deleg: { valid: { valid: boolean; rootHumanDid: string }; attenuation: string; revoked: string };
+    };
+    assert.equal(pyOut.v11['v11-vop-close-match-valid'], true);
+    assert.equal(pyOut.v11['v11-vop-close-match-tampered-digest'], false);
+    assert.equal(pyOut.v11['v11-wag-identity-valid'], true);
+    assert.equal(pyOut.v11['v11-wag-identity-invalid-scheme'], false);
+    assert.equal(pyOut.v11['v11-pq-cosig-valid'], true);
+    assert.equal(pyOut.v11['v11-pq-cosig-valid:strict'], 'PQ_VERIFIER_UNAVAILABLE');
+    assert.equal(pyOut.v11['v11-pq-cosig-binding-mismatch'], false);
+    assert.equal(pyOut.deleg.valid.valid, true);
+    assert.equal(pyOut.deleg.valid.rootHumanDid, 'did:ccd:mainnet:alice');
+    assert.equal(pyOut.deleg.attenuation, 'DELEGATION_ATTENUATION_VIOLATION');
+    assert.equal(pyOut.deleg.revoked, 'DELEGATION_CHAIN_REVOKED');
+
+    console.log('       4-Language Matrix: TS (v1.0+v1.1+Delegation) | Python (v1.0+v1.1+Delegation) | Go (v1.0+v1.1+Delegation) | Rust (v1.0+v1.1+Delegation + crates.io)');
   });
 
   console.log(`\nALL ${passed}/${passed} POLYGLOT CONFORMANCE (v1.0 + v1.1) CHECKS PASSED.`);
