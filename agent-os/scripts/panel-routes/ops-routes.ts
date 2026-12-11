@@ -11,6 +11,7 @@ import { isAbsolute, resolve, sep } from 'node:path';
 import {
   auditAgentRoster,
   auditHarnessWorkspace,
+  composeTeamPlan,
   computeReactiveRuleSetDigest,
   ExecutionTraceDebugger,
   exportGovernanceAuditBundle,
@@ -21,8 +22,10 @@ import {
   REACTIVE_RULESET_SCHEMA,
   routeApprovalPolicy,
   simulatePolicyImpact,
+  TeamComposerError,
   UnifiedFinOpsCostLedger,
   type ApprovalActionEnvelope,
+  type ApprovalRiskTier,
   type ApprovalRoutingPolicy,
   type CompiledSkillCandidate,
   type DecisionReceipt,
@@ -806,6 +809,44 @@ export async function handleOpsRoutes(
       sendJson(res, { ok: true, decision }, 200, req);
     } catch (err) {
       if (err instanceof PolicySimulationError) {
+        sendJson(res, { ok: false, code: err.code, error: err.message, details: err.details }, 403, req);
+      } else {
+        sendJson(res, { ok: false, error: (err as Error).message }, 400, req);
+      }
+    }
+    return true;
+  }
+
+  if (path === '/api/ops/team/compose' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden non-loopback team compose request' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as {
+      goal?: string;
+      maxAgents?: number;
+      maxBudgetUsd?: number;
+      maxBudgetMicroCcd?: string;
+      riskOverride?: ApprovalRiskTier;
+    };
+    if (!body?.goal || typeof body.goal !== 'string' || !body.goal.trim()) {
+      sendJson(res, { ok: false, error: 'goal is required' }, 400, req);
+      return true;
+    }
+    try {
+      const workspaceRoot = getActiveWorkspaceDir();
+      const rosterReport = auditAgentRoster({ rootDir: workspaceRoot });
+      const plan = composeTeamPlan({
+        goal: body.goal,
+        roster: rosterReport.agents,
+        maxAgents: body.maxAgents,
+        maxBudgetUsd: body.maxBudgetUsd,
+        maxBudgetMicroCcd: body.maxBudgetMicroCcd,
+        riskOverride: body.riskOverride,
+      });
+      sendJson(res, { ok: true, plan }, 200, req);
+    } catch (err) {
+      if (err instanceof TeamComposerError) {
         sendJson(res, { ok: false, code: err.code, error: err.message, details: err.details }, 403, req);
       } else {
         sendJson(res, { ok: false, error: (err as Error).message }, 400, req);
