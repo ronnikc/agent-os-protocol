@@ -194,7 +194,7 @@ async function run(): Promise<void> {
     const ccdKey1 = generateKeyPairSync('ed25519');
     const ccdPub0Hex = ccdKey0.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
     const ccdPub1Hex = ccdKey1.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
-    const ccdAddr = AccountAddress.fromBuffer(Buffer.alloc(32, 7));
+    const ccdAddr = AccountAddress.fromBuffer(new Uint8Array(32).fill(7).buffer);
     const ccdAddrB58 = ccdAddr.address;
 
     const ccdTermsDigest = computeRequestTermsDigest({

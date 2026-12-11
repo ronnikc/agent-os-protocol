@@ -29,6 +29,9 @@ jobs:
         run: |
           go vet ./...
           go test -v ./...
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 'stable'
       - name: Run optional Concordium Go verifier vet & unit tests
         working-directory: sdks/go/agentosbridge-concordium
         run: |
