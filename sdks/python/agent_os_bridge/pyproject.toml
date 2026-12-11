@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-os-bridge"
-version = "3.5.1"
+version = "3.5.2"
 description = "Zero-dependency Python 3.10+ governance bridge for Agent OS Protocol (LangGraph, CrewAI, AutoGen, OpenAI Agents SDK)."
 readme = "README.md"
 license = { text = "Apache-2.0" }

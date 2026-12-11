@@ -13,7 +13,7 @@
  *  - Tamper-evident `.agent-os-audit.json` & EU AI Act / ISO 27001 / SOC 2 Compliance Packs
  */
 
-import { randomUUID } from 'node:crypto';
+import { randomUUID, type KeyObject } from 'node:crypto';
 import {
   computeRequestTermsDigest,
   ExecutionGovernancePipeline,
@@ -31,9 +31,17 @@ import {
 } from '@agent-os-protocol/protocol-core';
 import {
   resolveFacilitatorSelection,
+  verifyDecisionReceiptConcordium,
   type FacilitatorPresetId,
   type ResolvedFacilitatorSelection,
 } from '@agent-os-protocol/concordium-commerce';
+
+export type ConcordiumAccountInfoResolver = (
+  accountAddress: string,
+) =>
+  | Promise<Parameters<typeof verifyDecisionReceiptConcordium>[1] | null>
+  | Parameters<typeof verifyDecisionReceiptConcordium>[1]
+  | null;
 
 export interface GovernanceBridgeConfig {
   organizationId: string;
@@ -48,6 +56,28 @@ export interface GovernanceBridgeConfig {
   maxSpendUsd?: number;
   /** Optional shared `ExecutionGovernancePipeline` unifying evidence across local tools, background agents, and bridge callers. */
   pipeline?: ExecutionGovernancePipeline;
+  /**
+   * Trusted operator public keys (Ed25519 / ES256 SPKI PEM, JWK, hex, or KeyObject).
+   * `requireApproval()` fails closed with `NO_TRUSTED_SIGNERS_CONFIGURED` unless at least one
+   * trust anchor (`trustedPublicKeys` or `trustedConcordiumAccounts` + `resolveConcordiumAccountInfo`)
+   * is configured, or `allowUntrustedSelfSigned: true` is explicitly set for local dev/testing.
+   */
+  trustedPublicKeys?: ReadonlyArray<KeyObject | string>;
+  /**
+   * Trusted Concordium Base58 approver account addresses whose on-chain credentials act as the
+   * cryptographic root of trust for `signer.scheme === "concordium-account"` receipts.
+   */
+  trustedConcordiumAccounts?: readonly string[];
+  /**
+   * Resolver returning on-chain Concordium `AccountInfo` (threshold + credentials) for a Base58
+   * account address so `concordium-account` receipts verify directly against the chain.
+   */
+  resolveConcordiumAccountInfo?: ConcordiumAccountInfoResolver;
+  /**
+   * Explicit insecure dev/testing opt-out allowing self-signed receipts without pinned keys or
+   * on-chain Concordium verification. Defaults strictly to `false` (fail-closed).
+   */
+  allowUntrustedSelfSigned?: boolean;
 }
 
 export interface ApprovalGateRequest {
@@ -63,7 +93,13 @@ export type ApprovalGateResult =
   | { ok: true; requestId: string; termsDigest: string; receipt: DecisionReceipt }
   | {
       ok: false;
-      code: 'APPROVAL_REQUIRED' | 'TERMS_DIGEST_MISMATCH' | 'INVALID_DECISION_RECEIPT' | 'DECISION_DENIED';
+      code:
+        | 'APPROVAL_REQUIRED'
+        | 'TERMS_DIGEST_MISMATCH'
+        | 'INVALID_DECISION_RECEIPT'
+        | 'DECISION_DENIED'
+        | 'NO_TRUSTED_SIGNERS_CONFIGURED'
+        | 'UNTRUSTED_RECEIPT_SIGNER';
       requestId: string;
       termsDigest: string;
       error: string;
@@ -90,7 +126,14 @@ export type X402AuthorizationResult =
     }
   | {
       ok: false;
-      code: 'SPEND_CAP_EXCEEDED' | 'INVALID_FACILITATOR' | 'APPROVAL_REQUIRED' | 'INVALID_DECISION_RECEIPT' | 'TERMS_DIGEST_MISMATCH';
+      code:
+        | 'SPEND_CAP_EXCEEDED'
+        | 'INVALID_FACILITATOR'
+        | 'APPROVAL_REQUIRED'
+        | 'INVALID_DECISION_RECEIPT'
+        | 'TERMS_DIGEST_MISMATCH'
+        | 'NO_TRUSTED_SIGNERS_CONFIGURED'
+        | 'UNTRUSTED_RECEIPT_SIGNER';
       error: string;
       refusal: CapabilityRefusalRecord;
     };
@@ -103,7 +146,11 @@ export class AgentOsGovernanceBridge {
   readonly lobbyUrl?: string;
   readonly facilitatorPreset: string;
   readonly maxSpendUsd: number;
+  readonly trustedPublicKeys: ReadonlyArray<KeyObject | string>;
+  readonly trustedConcordiumAccounts: readonly string[];
+  readonly allowUntrustedSelfSigned: boolean;
 
+  private readonly resolveConcordiumAccountInfo?: ConcordiumAccountInfoResolver;
   private readonly pipeline: ExecutionGovernancePipeline;
 
   constructor(config: GovernanceBridgeConfig) {
@@ -114,6 +161,12 @@ export class AgentOsGovernanceBridge {
     this.lobbyUrl = config.lobbyUrl?.trim() || undefined;
     this.facilitatorPreset = config.facilitatorPreset?.trim() || 'self-hosted';
     this.maxSpendUsd = typeof config.maxSpendUsd === 'number' ? config.maxSpendUsd : 100;
+    this.trustedPublicKeys = config.trustedPublicKeys ? [...config.trustedPublicKeys] : [];
+    this.trustedConcordiumAccounts = config.trustedConcordiumAccounts
+      ? config.trustedConcordiumAccounts.map((a) => a.trim()).filter(Boolean)
+      : [];
+    this.resolveConcordiumAccountInfo = config.resolveConcordiumAccountInfo;
+    this.allowUntrustedSelfSigned = Boolean(config.allowUntrustedSelfSigned);
     this.pipeline =
       config.pipeline ??
       new ExecutionGovernancePipeline({
@@ -212,8 +265,88 @@ export class AgentOsGovernanceBridge {
       };
     }
 
-    const check = await verifyDecisionReceipt(req.decisionReceipt, { expectedTermsDigest: termsDigest });
+    const hasPinnedKeys = this.trustedPublicKeys.length > 0;
+    const hasConcordiumTrust =
+      Boolean(this.resolveConcordiumAccountInfo) && this.trustedConcordiumAccounts.length > 0;
+
+    if (!hasPinnedKeys && !hasConcordiumTrust && !this.allowUntrustedSelfSigned) {
+      const refusal = this.recordRefusal({
+        action: category,
+        resource: req.title,
+        reasonCode: 'POLICY_DENIED',
+        reason:
+          'NO_TRUSTED_SIGNERS_CONFIGURED: configure trustedPublicKeys or trustedConcordiumAccounts + resolveConcordiumAccountInfo before verifying DecisionReceipts.',
+      });
+      return {
+        ok: false,
+        code: 'NO_TRUSTED_SIGNERS_CONFIGURED',
+        requestId,
+        termsDigest,
+        error: refusal.reason,
+        refusal,
+      };
+    }
+
+    let check: { valid: boolean; reason?: string };
+    if (req.decisionReceipt.signer?.scheme === 'concordium-account') {
+      if (!this.resolveConcordiumAccountInfo) {
+        const refusal = this.recordRefusal({
+          action: category,
+          resource: req.title,
+          reasonCode: 'POLICY_DENIED',
+          reason:
+            'NO_TRUSTED_SIGNERS_CONFIGURED: resolveConcordiumAccountInfo is required to verify concordium-account receipts on-chain.',
+        });
+        return {
+          ok: false,
+          code: 'NO_TRUSTED_SIGNERS_CONFIGURED',
+          requestId,
+          termsDigest,
+          error: refusal.reason,
+          refusal,
+        };
+      }
+      const signerAddr = (req.decisionReceipt.signer.id || '').trim();
+      if (this.trustedConcordiumAccounts.length > 0 && !this.trustedConcordiumAccounts.includes(signerAddr)) {
+        const refusal = this.recordRefusal({
+          action: category,
+          resource: req.title,
+          reasonCode: 'POLICY_DENIED',
+          reason: `UNTRUSTED_RECEIPT_SIGNER: Concordium account "${signerAddr}" is not in trustedConcordiumAccounts.`,
+        });
+        return {
+          ok: false,
+          code: 'UNTRUSTED_RECEIPT_SIGNER',
+          requestId,
+          termsDigest,
+          error: refusal.reason,
+          refusal,
+        };
+      }
+      const accountInfo = await this.resolveConcordiumAccountInfo(signerAddr);
+      if (!accountInfo) {
+        check = { valid: false, reason: 'CONCORDIUM_ACCOUNT_NOT_FOUND' };
+      } else {
+        check = await verifyDecisionReceiptConcordium(req.decisionReceipt, accountInfo, {
+          expectedTermsDigest: termsDigest,
+          expectedAccountAddress: signerAddr,
+        });
+      }
+    } else {
+      check = await verifyDecisionReceipt(req.decisionReceipt, {
+        expectedTermsDigest: termsDigest,
+        ...(hasPinnedKeys ? { trustedPublicKeys: this.trustedPublicKeys } : {}),
+        requireTrustedSigner: !this.allowUntrustedSelfSigned,
+      });
+    }
+
     if (!check.valid) {
+      const mappedCode =
+        check.reason === 'NO_TRUSTED_SIGNERS_CONFIGURED'
+          ? 'NO_TRUSTED_SIGNERS_CONFIGURED'
+          : check.reason === 'UNTRUSTED_RECEIPT_SIGNER'
+            ? 'UNTRUSTED_RECEIPT_SIGNER'
+            : 'INVALID_DECISION_RECEIPT';
       const refusal = this.recordRefusal({
         action: category,
         resource: req.title,
@@ -222,7 +355,7 @@ export class AgentOsGovernanceBridge {
       });
       return {
         ok: false,
-        code: 'INVALID_DECISION_RECEIPT',
+        code: mappedCode,
         requestId,
         termsDigest,
         error: refusal.reason,
@@ -261,12 +394,12 @@ export class AgentOsGovernanceBridge {
    * enforcing spend caps and resolving the configured `FacilitatorRegistry` preset.
    */
   async authorizeX402Payment(req: X402AuthorizationRequest): Promise<X402AuthorizationResult> {
-    if (req.amountUsd > this.maxSpendUsd) {
+    if (!Number.isFinite(req.amountUsd) || req.amountUsd < 0 || req.amountUsd > this.maxSpendUsd) {
       const refusal = this.recordRefusal({
         action: 'pay_x402',
         resource: req.resource,
         reasonCode: 'SPEND_CAP_EXCEEDED',
-        reason: `Requested $${req.amountUsd} exceeds bridge maxSpendUsd ($${this.maxSpendUsd}).`,
+        reason: `Requested $${req.amountUsd} is invalid or exceeds bridge maxSpendUsd ($${this.maxSpendUsd}).`,
       });
       return { ok: false, code: 'SPEND_CAP_EXCEEDED', error: refusal.reason, refusal };
     }

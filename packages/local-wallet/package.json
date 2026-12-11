@@ -1,6 +1,6 @@
 {
   "name": "@agent-os-protocol/local-wallet",
-  "version": "3.5.1",
+  "version": "3.5.2",
   "publishConfig": {
     "access": "public"
   },
@@ -35,7 +35,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@agent-os-protocol/protocol-core": "^3.5.1",
+    "@agent-os-protocol/protocol-core": "^3.5.2",
     "@concordium/web-sdk": "^12.1.0",
     "@scure/bip39": "^1.6.0"
   }

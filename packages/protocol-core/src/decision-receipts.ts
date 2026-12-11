@@ -386,14 +386,43 @@ function resolveEd25519PublicKey(raw: KeyObject | string): KeyObject {
   return createPublicKey(trimmed);
 }
 
+function spkiDerHexFromKeyObject(key: KeyObject): string {
+  return key.export({ type: 'spki', format: 'der' }).toString('hex');
+}
+
+function matchesTrustedPublicKey(
+  actualKey: KeyObject,
+  trustedKeys: readonly (KeyObject | string)[],
+  resolver: (raw: KeyObject | string) => KeyObject,
+): boolean {
+  const actualDer = spkiDerHexFromKeyObject(actualKey);
+  for (const candidate of trustedKeys) {
+    try {
+      const candKey = resolver(candidate);
+      if (spkiDerHexFromKeyObject(candKey) === actualDer) {
+        return true;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
 /**
  * Cryptographically verify an Ed25519 `DecisionReceipt` (payload digest, optional
  * expected `terms_digest`, and Ed25519 signature over `canonicalDecisionReceiptBytes`).
+ *
+ * When `requireTrustedSigner` is `true`, verification fails closed with
+ * `NO_TRUSTED_SIGNERS_CONFIGURED` unless `expectedPublicKey` or a non-empty
+ * `trustedPublicKeys` allowlist is supplied.
  */
 export function verifyDecisionReceiptEd25519(
   receipt: DecisionReceipt,
   options: {
     expectedPublicKey?: KeyObject | string;
+    trustedPublicKeys?: ReadonlyArray<KeyObject | string>;
+    requireTrustedSigner?: boolean;
     expectedTermsDigest?: string;
   } = {},
 ): DecisionReceiptValidationResult {
@@ -407,6 +436,11 @@ export function verifyDecisionReceiptEd25519(
   if (receipt.payload_digest !== sha256Hex(bytes)) {
     return { valid: false, reason: 'PAYLOAD_DIGEST_MISMATCH' };
   }
+  const hasTrustedList = options.trustedPublicKeys !== undefined;
+  const trustedList = options.trustedPublicKeys ?? [];
+  if ((options.requireTrustedSigner || hasTrustedList) && !options.expectedPublicKey && trustedList.length === 0) {
+    return { valid: false, reason: 'NO_TRUSTED_SIGNERS_CONFIGURED' };
+  }
   const keyInput = options.expectedPublicKey ?? receipt.signer.public_key;
   if (!keyInput) {
     return { valid: false, reason: 'MISSING_PUBLIC_KEY' };
@@ -417,6 +451,11 @@ export function verifyDecisionReceiptEd25519(
   }
   try {
     const pubKey = resolveEd25519PublicKey(keyInput);
+    if (!options.expectedPublicKey && trustedList.length > 0) {
+      if (!matchesTrustedPublicKey(pubKey, trustedList, resolveEd25519PublicKey)) {
+        return { valid: false, reason: 'UNTRUSTED_RECEIPT_SIGNER' };
+      }
+    }
     const ok = cryptoVerify(null, bytes, pubKey, sigBytes);
     return ok ? { valid: true } : { valid: false, reason: 'INVALID_SIGNATURE' };
   } catch {
@@ -479,6 +518,8 @@ export function verifyDecisionReceiptEs256(
   receipt: DecisionReceipt,
   options: {
     expectedPublicKey?: KeyObject | string;
+    trustedPublicKeys?: ReadonlyArray<KeyObject | string>;
+    requireTrustedSigner?: boolean;
     expectedTermsDigest?: string;
   } = {},
 ): DecisionReceiptValidationResult {
@@ -491,6 +532,11 @@ export function verifyDecisionReceiptEs256(
   const bytes = canonicalDecisionReceiptBytes(receipt.payload);
   if (receipt.payload_digest !== sha256Hex(bytes)) {
     return { valid: false, reason: 'PAYLOAD_DIGEST_MISMATCH' };
+  }
+  const hasTrustedList = options.trustedPublicKeys !== undefined;
+  const trustedList = options.trustedPublicKeys ?? [];
+  if ((options.requireTrustedSigner || hasTrustedList) && !options.expectedPublicKey && trustedList.length === 0) {
+    return { valid: false, reason: 'NO_TRUSTED_SIGNERS_CONFIGURED' };
   }
   const keyInput = options.expectedPublicKey ?? receipt.signer.public_key;
   if (!keyInput) {
@@ -508,6 +554,11 @@ export function verifyDecisionReceiptEs256(
   }
   try {
     const pubKey = resolveEs256PublicKey(keyInput);
+    if (!options.expectedPublicKey && trustedList.length > 0) {
+      if (!matchesTrustedPublicKey(pubKey, trustedList, resolveEs256PublicKey)) {
+        return { valid: false, reason: 'UNTRUSTED_RECEIPT_SIGNER' };
+      }
+    }
     const okP1363 = cryptoVerify('sha256', bytes, { key: pubKey, dsaEncoding: 'ieee-p1363' }, sigBytes);
     if (okP1363) return { valid: true };
     const okDer = cryptoVerify('sha256', bytes, pubKey, sigBytes);
@@ -522,6 +573,8 @@ export function verifyDecisionReceipt(
   receipt: DecisionReceipt,
   options: {
     expectedPublicKey?: KeyObject | string;
+    trustedPublicKeys?: ReadonlyArray<KeyObject | string>;
+    requireTrustedSigner?: boolean;
     expectedTermsDigest?: string;
   } = {},
 ): DecisionReceiptValidationResult {

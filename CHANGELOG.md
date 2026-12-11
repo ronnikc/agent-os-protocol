@@ -9,9 +9,18 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [3.5.2] — 2026-12-11
+
+Fail-closed trust-anchor default & Concordium on-chain root-of-trust hardening across all 4 governance SDKs (TypeScript, Go, Rust, Python).
+
+### Security
+- **Fail-Closed `NO_TRUSTED_SIGNERS_CONFIGURED` Default Across All 4 SDKs (`packages/protocol-core/src/decision-receipts.ts`, `packages/governance-bridge/src/index.ts`, `sdks/go/agentosbridge/bridge.go`, `sdks/rust/agent-os-bridge/src/lib.rs`, `sdks/python/agent_os_bridge/agent_os_bridge/client.py`):** Closed the opt-in key-pinning footgun where an unconfigured governance bridge could accept self-signed receipts verified against their own embedded public key. All 4 bridges (`AgentOsGovernanceBridge.requireApproval`, Go `LocalGovernanceBridge.GuardMutatingTool`, Rust `LocalGovernanceBridge::guard_mutating_tool`, Python `LocalGovernanceBridge.wrap_governed_callable`) and trusted-key verifiers (`VerifyDecisionReceiptEd25519WithTrustedKeys`, `verify_decision_receipt_ed25519_with_trusted_keys`, `verify_decision_receipt(..., require_trusted_signer=True)`) now fail closed by default with `NO_TRUSTED_SIGNERS_CONFIGURED` unless explicit trusted public keys or a Concordium on-chain account verifier are configured (or an explicit dev/testing `allowUntrustedSelfSigned` flag is set).
+- **First-Class Concordium On-Chain Root-of-Trust Hooks (`trustedConcordiumAccounts` + On-Chain Verifier):** Wired `concordium-account` receipt verification directly into all 4 governance bridges (`resolveConcordiumAccountInfo` + `verifyDecisionReceiptConcordium` in TypeScript, `ConcordiumVerifier` in Go, `guard_mutating_tool_with_concordium_verifier` in Rust, and `concordium_verifier` in Python) so integrators can anchor approval trust directly to the approver's on-chain Concordium account credentials instead of static PEM config files.
+- **Go Module Proxy Publish Tag (`sdks/go/agentosbridge/v1.1.0`):** Published Open Protocol `v1.1`-aligned Go sub-module tag (`v1.1.0`) matching `sdks/go/agentosbridge/go.mod` so `go get github.com/ronnikc/agent-os-protocol/sdks/go/agentosbridge@v1.1.0` resolves cleanly on `proxy.golang.org`.
+
 ## [3.5.1] — 2026-12-11
 
-Security hardening & dependency maintenance patch release following the `v3.5.0` full-stack security review and 4-ecosystem Dependabot sweep (PRs #537–#540, #542–#543).
+Security hardening & dependency maintenance patch release following our internal `v3.5.0` full-stack security review and 4-ecosystem Dependabot sweep (PRs #537–#540, #542–#543).
 
 ### Security
 - **Global Local Panel CSRF & `/metrics` Auth (`agent-os/scripts/agent-os-panel-server.ts`, `agent-os/scripts/panel-routes/background-routes.ts`, #537):** Added global `isAllowedLocalMutation(req)` middleware blocking cross-origin and non-loopback `POST`/`PUT`/`PATCH`/`DELETE` requests across all 75+ Panel routes in non-desktop mode (except `/api/wallet-handoff/complete`'s single-use nonce), and included `/metrics` under `DESKTOP_MODE` session verification.

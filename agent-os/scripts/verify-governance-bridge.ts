@@ -33,12 +33,43 @@ async function run(): Promise<void> {
   const nowIso = new Date().toISOString();
 
   try {
+    // Check 0 (v3.5.2): Unconfigured bridge MUST fail closed with NO_TRUSTED_SIGNERS_CONFIGURED (no opt-in pinning footgun)
+    const unpinnedBridge = new AgentOsGovernanceBridge({
+      organizationId: 'org-external-langgraph',
+      lobbyId: 'lobby-ext-17b',
+      agentId: 'langgraph-billing-agent',
+    });
+    const selfSignedReq = await unpinnedBridge.requireApproval({
+      title: 'Self-signed probe',
+      category: 'merge_readiness',
+      terms: { env: 'production' },
+      decisionReceipt: signDecisionReceiptEd25519(
+        buildDecisionReceiptPayload({
+          request_id: 'req_self_signed',
+          lobby_id: 'lobby-ext-17b',
+          decision: 'approved',
+          agent_id: 'langgraph-billing-agent',
+          terms_digest: computeRequestTermsDigest({
+            title: 'Self-signed probe',
+            category: 'merge_readiness',
+            terms: { env: 'production' },
+          }),
+          decided_by: 'did:ccd:attacker',
+          decided_at: nowIso,
+        }),
+        { privateKey: operatorKey.privateKey, publicKey: operatorKey.publicKey, signerId: 'did:ccd:attacker' },
+      ),
+    });
+    assert.equal(selfSignedReq.ok, false);
+    if (!selfSignedReq.ok) assert.equal(selfSignedReq.code, 'NO_TRUSTED_SIGNERS_CONFIGURED');
+
     const bridge = new AgentOsGovernanceBridge({
       organizationId: 'org-external-langgraph',
       lobbyId: 'lobby-ext-17b',
       agentId: 'langgraph-billing-agent',
       facilitatorPreset: 'fizzl-mainnet-sponsored',
       maxSpendUsd: 50,
+      trustedPublicKeys: [operatorKey.publicKey],
     });
 
     // Check 1: wrapGovernedTool fails closed without receipt & executes with verified DecisionReceipt
@@ -191,6 +222,12 @@ from agent_os_bridge import AgentOsGovernanceClient, LocalGovernanceBridge, veri
 signed_receipt = json.loads(${JSON.stringify(JSON.stringify(pySignedReceipt))})
 operator_pub = ${JSON.stringify(operatorPubPem)}
 other_pub = ${JSON.stringify(otherPubPem)}
+
+# 0. Unconfigured Python LocalGovernanceBridge MUST fail closed with NO_TRUSTED_SIGNERS_CONFIGURED
+unpinned_local = LocalGovernanceBridge(agent_id='py-unpinned', max_spend_usd=20.0)
+unpinned_wrapped = unpinned_local.wrap_governed_callable('deploy', 'merge_readiness', lambda a: {'ok': True})
+r_unpinned = unpinned_wrapped({'env': 'prod'}, decision_receipt=signed_receipt)
+assert r_unpinned['ok'] is False and r_unpinned['code'] == 'NO_TRUSTED_SIGNERS_CONFIGURED', r_unpinned
 
 # Zero-server in-process mode with real offline RFC 8032 Ed25519 verification + key pinning
 local = LocalGovernanceBridge(

@@ -140,7 +140,7 @@ export class AcpGovernanceServer {
             protocolVersion: ACP_PROTOCOL_VERSION,
             agentInfo: {
               name: 'agent-os-protocol',
-              version: '3.5.1',
+              version: '3.5.2',
             },
             capabilities: {
               promptCapabilities: { streaming: true, cancellation: true },
