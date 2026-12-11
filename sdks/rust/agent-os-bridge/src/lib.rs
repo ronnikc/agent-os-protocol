@@ -8,10 +8,11 @@ use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 pub const DECISION_TERMS_DOMAIN_PREFIX: &str = "agent-os-decision-terms-v1:";
 pub const DECISION_RECEIPT_DOMAIN_PREFIX: &str = "agent-os-decision-receipt-v1:";
+pub const PQ_COSIG_DOMAIN_PREFIX: &str = "agent-os-pq-cosig-v1:";
 
 /// Deterministic RFC 8259 canonical JSON serialization matching `spec/v1/canonical-json-and-digests.md`.
 pub fn canonical_json(value: &Value) -> String {
@@ -255,7 +256,175 @@ pub fn verify_decision_receipt_ed25519(receipt: &Value, expected_terms_digest: O
     let signature = decode_ed25519_signature(sig_str)?;
     verifying_key
         .verify(&bytes_to_sign, &signature)
-        .map_err(|_| "INVALID_RECEIPT_SIGNATURE".to_string())
+        .map_err(|_| "INVALID_RECEIPT_SIGNATURE".to_string())?;
+
+    if let Some(wag) = receipt.get("workload_identity").filter(|v| !v.is_null()) {
+        verify_workload_identity(wag)?;
+    }
+    if let Some(pq) = receipt.get("pq_cosignature").filter(|v| !v.is_null()) {
+        verify_pq_cosignature_envelope(&expected_pd, pq, true)?;
+    }
+    Ok(())
+}
+
+/// Validates an Open Protocol v1.1 `oauth-wag+jwt` WorkloadIdentityContext block.
+pub fn verify_workload_identity(artifact: &Value) -> Result<(), String> {
+    let obj = artifact.as_object().ok_or_else(|| "INVALID_WAG_CLAIMS".to_string())?;
+    let scheme = obj.get("scheme").and_then(|v| v.as_str()).unwrap_or("");
+    if scheme != "oauth-wag+jwt" {
+        return Err("INVALID_WAG_SCHEME".to_string());
+    }
+    for req in ["issuer", "subject", "assertionJti", "verifiedAt"] {
+        let val = obj.get(req).and_then(|v| v.as_str()).unwrap_or("").trim();
+        if val.is_empty() {
+            return Err("INVALID_WAG_CLAIMS".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Validates structural digest binding on an optional Open Protocol v1.1 Hybrid PQ co-signature.
+/// Fails closed with `PQ_VERIFIER_UNAVAILABLE` when cryptographic verification is required without a PQ provider.
+pub fn verify_pq_cosignature_envelope(
+    payload_digest: &str,
+    artifact: &Value,
+    require_crypto_verifier: bool,
+) -> Result<(), String> {
+    let obj = artifact.as_object().ok_or_else(|| "INVALID_PQ_SIGNATURE".to_string())?;
+    let alg = obj.get("algorithm").and_then(|v| v.as_str()).unwrap_or("");
+    if alg != "ML-DSA-65" && alg != "SLH-DSA-SHA2-128s" {
+        return Err("UNSUPPORTED_PQ_ALGORITHM".to_string());
+    }
+    let prefix = obj.get("domain_prefix").and_then(|v| v.as_str()).unwrap_or("");
+    if prefix != PQ_COSIG_DOMAIN_PREFIX {
+        return Err("INVALID_PQ_DOMAIN_PREFIX".to_string());
+    }
+    let bound = obj
+        .get("bound_payload_digest")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    if bound != payload_digest.trim().to_lowercase() {
+        return Err("PQ_DIGEST_BINDING_MISMATCH".to_string());
+    }
+    let pk = obj.get("public_key_b64").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let sig = obj.get("signature_b64").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if pk.is_empty() || sig.is_empty() {
+        return Err("INVALID_PQ_SIGNATURE".to_string());
+    }
+    if require_crypto_verifier {
+        return Err("PQ_VERIFIER_UNAVAILABLE".to_string());
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DelegationGrant {
+    #[serde(rename = "grantId")]
+    pub grant_id: String,
+    #[serde(rename = "parentGrantId", default)]
+    pub parent_grant_id: Option<String>,
+    #[serde(rename = "issuerDid")]
+    pub issuer_did: String,
+    #[serde(rename = "delegateDid")]
+    pub delegate_did: String,
+    #[serde(rename = "rootHumanDid")]
+    pub root_human_did: String,
+    pub depth: usize,
+    #[serde(rename = "maxDelegationDepth")]
+    pub max_delegation_depth: usize,
+    pub actions: Vec<String>,
+    pub origins: Vec<String>,
+    #[serde(rename = "maxSpendUsd")]
+    pub max_spend_usd: f64,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: String,
+}
+
+fn normalize_utc_rfc3339(ts: &str) -> Result<String, String> {
+    let trimmed = ts.trim();
+    if trimmed.len() < 20 || !trimmed.ends_with('Z') {
+        return Err("DELEGATION_EXPIRED".to_string());
+    }
+    let base = &trimmed[..19];
+    Ok(format!("{}Z", base))
+}
+
+fn is_subset_strings(child: &[String], parent: &[String]) -> bool {
+    if parent.len() == 1 && parent[0] == "*" {
+        return true;
+    }
+    let allowed: HashSet<&str> = parent.iter().map(|s| s.as_str()).collect();
+    child.iter().all(|c| allowed.contains(c.as_str()))
+}
+
+/// Verifies hierarchical sub-agent `DelegationChain` strict subset attenuation, depth cap,
+/// expiry, and cascading revocation. Returns the verified `root_human_did`.
+pub fn verify_delegation_chain(
+    chain: &[DelegationGrant],
+    revoked_ids: &HashSet<String>,
+    now_iso_utc: Option<&str>,
+) -> Result<String, String> {
+    if chain.is_empty() {
+        return Err("INVALID_DELEGATION_CHAIN".to_string());
+    }
+    let root_human = chain[0].root_human_did.trim().to_string();
+    if root_human.is_empty() {
+        return Err("INVALID_DELEGATION_CHAIN".to_string());
+    }
+    let max_depth = chain[0].max_delegation_depth.max(1);
+    let now_norm = match now_iso_utc {
+        Some(n) => Some(normalize_utc_rfc3339(n)?),
+        None => None,
+    };
+
+    let mut prev: Option<&DelegationGrant> = None;
+    let mut prev_exp: Option<String> = None;
+
+    for (idx, link) in chain.iter().enumerate() {
+        if revoked_ids.contains(&link.grant_id)
+            || revoked_ids.contains(&link.issuer_did)
+            || revoked_ids.contains(&link.delegate_did)
+            || revoked_ids.contains(&link.root_human_did)
+        {
+            return Err("DELEGATION_CHAIN_REVOKED".to_string());
+        }
+        if link.depth > max_depth || idx >= max_depth {
+            return Err("DELEGATION_DEPTH_EXCEEDED".to_string());
+        }
+        let exp_norm = normalize_utc_rfc3339(&link.expires_at)?;
+        if let Some(ref now_s) = now_norm {
+            if now_s > &exp_norm {
+                return Err("DELEGATION_EXPIRED".to_string());
+            }
+        }
+        if let Some(parent) = prev {
+            if link.root_human_did != root_human
+                || link.issuer_did != parent.delegate_did
+                || link.parent_grant_id.as_deref() != Some(parent.grant_id.as_str())
+            {
+                return Err("DELEGATION_ATTENUATION_VIOLATION".to_string());
+            }
+            if !is_subset_strings(&link.actions, &parent.actions)
+                || !is_subset_strings(&link.origins, &parent.origins)
+            {
+                return Err("DELEGATION_ATTENUATION_VIOLATION".to_string());
+            }
+            if link.max_spend_usd > parent.max_spend_usd + 1e-9 {
+                return Err("DELEGATION_ATTENUATION_VIOLATION".to_string());
+            }
+            if let Some(ref p_exp) = prev_exp {
+                if &exp_norm > p_exp {
+                    return Err("DELEGATION_ATTENUATION_VIOLATION".to_string());
+                }
+            }
+        }
+        prev = Some(link);
+        prev_exp = Some(exp_norm);
+    }
+
+    Ok(root_human)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -469,5 +638,113 @@ mod tests {
         let bundle = bridge.export_offline_audit_bundle();
         assert_eq!(bundle.bundle_sha256.len(), 64);
         assert_eq!(bundle.refusals.len(), 2);
+    }
+
+    #[test]
+    fn open_protocol_v11_conformance_vectors_byte_identical() {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../../spec/v1.1/vectors/conformance-vectors-v1.1.json");
+        let raw = std::fs::read_to_string(&path).expect("conformance-vectors-v1.1.json must exist");
+        let doc: Value = serde_json::from_str(&raw).expect("valid v1.1 vectors json");
+        let vectors = doc["vectors"].as_array().expect("vectors array");
+
+        let mut checked = 0usize;
+        for v in vectors {
+            let id = v["id"].as_str().unwrap_or("");
+            let kind = v["kind"].as_str().unwrap_or("");
+            let expect_valid = v["expectValid"].as_bool().unwrap_or(false);
+            let input = &v["input"];
+
+            match kind {
+                "vop-close-match" => {
+                    let got = compute_terms_digest(&input["request"]);
+                    let want = input["expectedTermsDigest"].as_str().unwrap_or("");
+                    assert_eq!(got == want, expect_valid, "v1.1 vector {} failed", id);
+                    checked += 1;
+                }
+                "workload-identity" => {
+                    let res = verify_workload_identity(&input["artifact"]);
+                    assert_eq!(res.is_ok(), expect_valid, "v1.1 vector {} failed: {:?}", id, res);
+                    checked += 1;
+                }
+                "pq-cosignature" => {
+                    let pd = input["payloadDigest"].as_str().unwrap_or("");
+                    let res = verify_pq_cosignature_envelope(pd, &input["artifact"], false);
+                    assert_eq!(res.is_ok(), expect_valid, "v1.1 vector {} failed: {:?}", id, res);
+                    if expect_valid {
+                        let strict_res = verify_pq_cosignature_envelope(pd, &input["artifact"], true);
+                        assert_eq!(strict_res.unwrap_err(), "PQ_VERIFIER_UNAVAILABLE");
+                    }
+                    checked += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(checked, 6, "expected 6 v1.1 conformance vectors checked");
+    }
+
+    #[test]
+    fn delegation_chain_attenuation_depth_and_revocation() {
+        let root = DelegationGrant {
+            grant_id: "grant-root".to_string(),
+            parent_grant_id: None,
+            issuer_did: "did:ccd:mainnet:human-alice".to_string(),
+            delegate_did: "did:ccd:mainnet:boss-agent".to_string(),
+            root_human_did: "did:ccd:mainnet:human-alice".to_string(),
+            depth: 0,
+            max_delegation_depth: 3,
+            actions: vec!["read".to_string(), "pay-x402".to_string(), "audit".to_string()],
+            origins: vec![
+                "https://checkout.fizzl.eu".to_string(),
+                "https://api.acme.example".to_string(),
+            ],
+            max_spend_usd: 50.0,
+            expires_at: "2026-12-10T18:00:00Z".to_string(),
+        };
+        let child = DelegationGrant {
+            grant_id: "grant-child".to_string(),
+            parent_grant_id: Some("grant-root".to_string()),
+            issuer_did: "did:ccd:mainnet:boss-agent".to_string(),
+            delegate_did: "did:ccd:mainnet:commerce-agent".to_string(),
+            root_human_did: "did:ccd:mainnet:human-alice".to_string(),
+            depth: 1,
+            max_delegation_depth: 3,
+            actions: vec!["pay-x402".to_string()],
+            origins: vec!["https://checkout.fizzl.eu".to_string()],
+            max_spend_usd: 20.0,
+            expires_at: "2026-12-10T15:00:00Z".to_string(),
+        };
+
+        let empty_revoked: HashSet<String> = HashSet::new();
+        let ok_root = verify_delegation_chain(
+            &[root.clone(), child.clone()],
+            &empty_revoked,
+            Some("2026-12-10T12:00:00Z"),
+        )
+        .expect("valid delegation chain");
+        assert_eq!(ok_root, "did:ccd:mainnet:human-alice");
+
+        let mut widened = child.clone();
+        widened.max_spend_usd = 75.0;
+        assert_eq!(
+            verify_delegation_chain(&[root.clone(), widened], &empty_revoked, Some("2026-12-10T12:00:00Z"))
+                .unwrap_err(),
+            "DELEGATION_ATTENUATION_VIOLATION"
+        );
+
+        let mut deep = child.clone();
+        deep.depth = 4;
+        assert_eq!(
+            verify_delegation_chain(&[root.clone(), deep], &empty_revoked, Some("2026-12-10T12:00:00Z"))
+                .unwrap_err(),
+            "DELEGATION_DEPTH_EXCEEDED"
+        );
+
+        let mut revoked: HashSet<String> = HashSet::new();
+        revoked.insert("grant-root".to_string());
+        assert_eq!(
+            verify_delegation_chain(&[root, child], &revoked, Some("2026-12-10T12:00:00Z")).unwrap_err(),
+            "DELEGATION_CHAIN_REVOKED"
+        );
     }
 }

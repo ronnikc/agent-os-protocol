@@ -6,6 +6,7 @@ on:
       - 'apps/desktop/**'
       - 'sdks/rust/**'
       - 'spec/v1/**'
+      - 'spec/v1.1/**'
       - 'scripts/fetch-bundled-node.mjs'
       - '.github/workflows/verify-desktop-rust.yml'
   workflow_dispatch:
@@ -39,6 +40,8 @@ jobs:
       - name: Cargo test & check (apps/desktop/src-tauri)
         working-directory: apps/desktop/src-tauri
         run: cargo test --verbose
-      - name: Cargo test (sdks/rust/agent-os-bridge)
+      - name: Cargo test & package list (sdks/rust/agent-os-bridge)
         working-directory: sdks/rust/agent-os-bridge
-        run: cargo test --verbose
+        run: |
+          cargo test --verbose
+          cargo package --allow-dirty --list

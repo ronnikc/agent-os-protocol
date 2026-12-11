@@ -7,6 +7,9 @@ from .client import (
     LocalGovernanceBridge,
     canonical_json,
     verify_decision_receipt,
+    verify_delegation_chain,
+    verify_pq_cosignature_envelope,
+    verify_workload_identity,
 )
 from .ed25519 import (
     decode_ed25519_public_key,
@@ -20,6 +23,9 @@ __all__ = [
     "LocalGovernanceBridge",
     "canonical_json",
     "verify_decision_receipt",
+    "verify_delegation_chain",
+    "verify_pq_cosignature_envelope",
+    "verify_workload_identity",
     "decode_ed25519_public_key",
     "decode_ed25519_signature",
     "verify_ed25519_signature",

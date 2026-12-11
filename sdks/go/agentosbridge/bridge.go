@@ -27,6 +27,7 @@ import (
 const (
 	DecisionTermsDomainPrefix   = "agent-os-decision-terms-v1:"
 	DecisionReceiptDomainPrefix = "agent-os-decision-receipt-v1:"
+	PqCosigDomainPrefix         = "agent-os-pq-cosig-v1:"
 )
 
 // CanonicalJSON serializes any JSON-compatible value into deterministic UTF-8
@@ -228,12 +229,152 @@ type DecisionReceiptSigner struct {
 	PublicKey string `json:"public_key,omitempty"`
 }
 
-// DecisionReceipt is the Open Protocol v1.0 verifiable operator approval envelope.
+// WorkloadIdentityContext represents an Open Protocol v1.1 oauth-wag+jwt attribution block.
+type WorkloadIdentityContext struct {
+	Scheme           string   `json:"scheme"`
+	Issuer           string   `json:"issuer"`
+	Subject          string   `json:"subject"`
+	Tenant           string   `json:"tenant,omitempty"`
+	Resource         string   `json:"resource,omitempty"`
+	AssertionJTI     string   `json:"assertionJti"`
+	Scopes           []string `json:"scopes"`
+	VerifiedAt       string   `json:"verifiedAt"`
+	DelegationDigest string   `json:"delegationDigest,omitempty"`
+}
+
+// PqCosignatureEnvelope represents an optional Open Protocol v1.1 Hybrid Post-Quantum co-signature.
+type PqCosignatureEnvelope struct {
+	Algorithm          string `json:"algorithm"`
+	Standard           string `json:"standard"`
+	DomainPrefix       string `json:"domain_prefix"`
+	BoundPayloadDigest string `json:"bound_payload_digest"`
+	PublicKeyB64       string `json:"public_key_b64"`
+	SignatureB64       string `json:"signature_b64"`
+	SignedAt           string `json:"signed_at"`
+}
+
+// DecisionReceipt is the Open Protocol v1.0/v1.1 verifiable operator approval envelope.
 type DecisionReceipt struct {
-	Payload       DecisionReceiptPayload `json:"payload"`
-	PayloadDigest string                 `json:"payload_digest"`
-	Signer        DecisionReceiptSigner  `json:"signer"`
-	Signature     string                 `json:"signature"`
+	Payload          DecisionReceiptPayload   `json:"payload"`
+	PayloadDigest    string                   `json:"payload_digest"`
+	Signer           DecisionReceiptSigner    `json:"signer"`
+	Signature        string                   `json:"signature"`
+	WorkloadIdentity *WorkloadIdentityContext `json:"workload_identity,omitempty"`
+	PqCosignature    *PqCosignatureEnvelope   `json:"pq_cosignature,omitempty"`
+}
+
+// DelegationGrant is one hop in a hierarchical Open Protocol sub-agent DelegationChain.
+type DelegationGrant struct {
+	GrantID            string   `json:"grantId"`
+	ParentGrantID      string   `json:"parentGrantId,omitempty"`
+	IssuerDID          string   `json:"issuerDid"`
+	DelegateDID        string   `json:"delegateDid"`
+	RootHumanDID       string   `json:"rootHumanDid"`
+	Depth              int      `json:"depth"`
+	MaxDelegationDepth int      `json:"maxDelegationDepth"`
+	Actions            []string `json:"actions"`
+	Origins            []string `json:"origins"`
+	MaxSpendUSD        float64  `json:"maxSpendUsd"`
+	ExpiresAt          string   `json:"expiresAt"`
+}
+
+// VerifyWorkloadIdentity validates an Open Protocol v1.1 oauth-wag+jwt WorkloadIdentityContext.
+func VerifyWorkloadIdentity(ctx WorkloadIdentityContext) error {
+	if ctx.Scheme != "oauth-wag+jwt" {
+		return errors.New("INVALID_WAG_SCHEME")
+	}
+	if strings.TrimSpace(ctx.Issuer) == "" || strings.TrimSpace(ctx.Subject) == "" || strings.TrimSpace(ctx.AssertionJTI) == "" || strings.TrimSpace(ctx.VerifiedAt) == "" {
+		return errors.New("INVALID_WAG_CLAIMS")
+	}
+	return nil
+}
+
+// VerifyPqCosignatureEnvelope validates structural digest binding on an optional v1.1 Hybrid PQ co-signature.
+// When requireCryptoVerifier is true without a registered PQ verifier, fails closed with PQ_VERIFIER_UNAVAILABLE.
+func VerifyPqCosignatureEnvelope(payloadDigest string, env PqCosignatureEnvelope, requireCryptoVerifier bool) error {
+	if env.Algorithm != "ML-DSA-65" && env.Algorithm != "SLH-DSA-SHA2-128s" {
+		return errors.New("UNSUPPORTED_PQ_ALGORITHM")
+	}
+	if env.DomainPrefix != PqCosigDomainPrefix {
+		return errors.New("INVALID_PQ_DOMAIN_PREFIX")
+	}
+	if strings.ToLower(strings.TrimSpace(env.BoundPayloadDigest)) != strings.ToLower(strings.TrimSpace(payloadDigest)) {
+		return errors.New("PQ_DIGEST_BINDING_MISMATCH")
+	}
+	if strings.TrimSpace(env.PublicKeyB64) == "" || strings.TrimSpace(env.SignatureB64) == "" {
+		return errors.New("INVALID_PQ_SIGNATURE")
+	}
+	if requireCryptoVerifier {
+		return errors.New("PQ_VERIFIER_UNAVAILABLE")
+	}
+	return nil
+}
+
+func isSubsetStrings(child, parent []string) bool {
+	if len(parent) == 1 && parent[0] == "*" {
+		return true
+	}
+	allowed := make(map[string]bool, len(parent))
+	for _, p := range parent {
+		allowed[p] = true
+	}
+	for _, c := range child {
+		if !allowed[c] {
+			return false
+		}
+	}
+	return true
+}
+
+// VerifyDelegationChain verifies strict subset attenuation, depth cap, expiry, and cascading revocation.
+// Returns the verified RootHumanDID on success.
+func VerifyDelegationChain(chain []DelegationGrant, revokedIDs map[string]bool, now time.Time) (string, error) {
+	if len(chain) == 0 {
+		return "", errors.New("INVALID_DELEGATION_CHAIN")
+	}
+	rootHuman := strings.TrimSpace(chain[0].RootHumanDID)
+	if rootHuman == "" {
+		return "", errors.New("INVALID_DELEGATION_CHAIN")
+	}
+	maxDepth := chain[0].MaxDelegationDepth
+	if maxDepth < 1 {
+		maxDepth = 1
+	}
+
+	var prev *DelegationGrant
+	var prevExp time.Time
+
+	for i := range chain {
+		link := &chain[i]
+		if revokedIDs[link.GrantID] || revokedIDs[link.IssuerDID] || revokedIDs[link.DelegateDID] || revokedIDs[link.RootHumanDID] {
+			return "", errors.New("DELEGATION_CHAIN_REVOKED")
+		}
+		if link.Depth > maxDepth || i >= maxDepth {
+			return "", errors.New("DELEGATION_DEPTH_EXCEEDED")
+		}
+		exp, err := time.Parse(time.RFC3339, link.ExpiresAt)
+		if err != nil {
+			return "", errors.New("DELEGATION_EXPIRED")
+		}
+		if !now.IsZero() && now.After(exp) {
+			return "", errors.New("DELEGATION_EXPIRED")
+		}
+		if prev != nil {
+			if link.RootHumanDID != rootHuman || link.IssuerDID != prev.DelegateDID || link.ParentGrantID != prev.GrantID {
+				return "", errors.New("DELEGATION_ATTENUATION_VIOLATION")
+			}
+			if !isSubsetStrings(link.Actions, prev.Actions) || !isSubsetStrings(link.Origins, prev.Origins) {
+				return "", errors.New("DELEGATION_ATTENUATION_VIOLATION")
+			}
+			if link.MaxSpendUSD > prev.MaxSpendUSD+1e-9 || exp.After(prevExp) {
+				return "", errors.New("DELEGATION_ATTENUATION_VIOLATION")
+			}
+		}
+		prev = link
+		prevExp = exp
+	}
+
+	return rootHuman, nil
 }
 
 // CanonicalReceiptBytes returns the exact domain-separated UTF-8 bytes signed by the operator.
@@ -328,6 +469,16 @@ func VerifyDecisionReceiptEd25519(receipt DecisionReceipt, expectedTermsDigest s
 	}
 	if !ed25519.Verify(pubKey, bytesToSign, sigBytes) {
 		return errors.New("INVALID_SIGNATURE")
+	}
+	if receipt.WorkloadIdentity != nil {
+		if err := VerifyWorkloadIdentity(*receipt.WorkloadIdentity); err != nil {
+			return err
+		}
+	}
+	if receipt.PqCosignature != nil {
+		if err := VerifyPqCosignatureEnvelope(receipt.PayloadDigest, *receipt.PqCosignature, true); err != nil {
+			return err
+		}
 	}
 	return nil
 }

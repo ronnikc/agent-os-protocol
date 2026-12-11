@@ -5,6 +5,7 @@ on:
     paths:
       - 'sdks/go/**'
       - 'spec/v1/**'
+      - 'spec/v1.1/**'
       - '.github/workflows/verify-go-sdk.yml'
   workflow_dispatch:
 
@@ -20,6 +21,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.22'
-      - name: Run zero-dependency Go conformance tests
+      - name: Run zero-dependency Go vet & conformance tests
         working-directory: sdks/go/agentosbridge
-        run: go test -v ./...
+        run: |
+          go vet ./...
+          go test -v ./...
