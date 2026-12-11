@@ -1,6 +1,6 @@
-# `agent-os-bridge` — Minimal Rust Governance Bridge for Agent OS Protocol
+# `agent-os-protocol-bridge` — Minimal Rust Governance Bridge for Agent OS Protocol
 
-Lightweight Rust crate implementing **Agent OS Open Protocol v1.0 & v1.1**:
+Lightweight Rust crate (`agent-os-protocol-bridge`) implementing **Agent OS Open Protocol v1.0 & v1.1**:
 
 - Byte-identical `canonical_json` and `compute_terms_digest` (`agent-os-decision-terms-v1:`)
 - `compute_receipt_payload_digest` (`agent-os-decision-receipt-v1:`) and offline cryptographic `verify_decision_receipt_ed25519` (`ed25519-dalek`)

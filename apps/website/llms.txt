@@ -29,7 +29,7 @@
 ### Python, Go & Rust
 - PyPI: `agent-os-bridge` (`pip install agent-os-bridge`) — Zero-dependency pure-stdlib RFC 8032 Ed25519, Open Protocol v1.0 & v1.1, and `DelegationChain` verification
 - Go: `sdks/go/agentosbridge` — Zero-dependency Go 1.22+ `crypto/ed25519`, Open Protocol v1.0 & v1.1, and `DelegationChain` verifier
-- Rust: `sdks/rust/agent-os-bridge` — Minimal Rust 2021 `ed25519-dalek` + `sha2`, Open Protocol v1.0 & v1.1, and `DelegationChain` verifier (`crates.io` publish workflow ready)
+- Rust: `agent-os-protocol-bridge` (`sdks/rust/agent-os-bridge`) — Minimal Rust 2021 `ed25519-dalek` + `sha2`, Open Protocol v1.0 & v1.1, and `DelegationChain` verifier (`crates.io` publish workflow ready)
 
 ## Core CLI Commands (`agent-os`)
 - `agent-os init` — Initialize workspace governance config
