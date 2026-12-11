@@ -227,8 +227,10 @@ fn decode_ed25519_signature(raw: &str) -> Result<Signature, String> {
 
 /// Verifies cryptographic integrity of an Open Protocol v1.0 Ed25519 `DecisionReceipt` offline
 /// against its embedded public key (intended for Open Protocol conformance vector verification).
-/// Production enforcement gates MUST use `verify_decision_receipt_ed25519_with_trusted_keys` or
-/// `LocalGovernanceBridge` with `trusted_public_keys` / Concordium on-chain verification configured.
+///
+/// Deprecated: Unpinned signature check only — do not use as an authorization gate.
+/// Use `verify_decision_receipt_ed25519_with_trusted_keys` or `LocalGovernanceBridge::guard_mutating_tool` instead.
+#[deprecated(note = "Unpinned signature check only — do not use as an authorization gate. Use verify_decision_receipt_ed25519_with_trusted_keys or LocalGovernanceBridge::guard_mutating_tool instead.")]
 pub fn verify_decision_receipt_ed25519(receipt: &Value, expected_terms_digest: Option<&str>) -> Result<(), String> {
     verify_decision_receipt_ed25519_internal(receipt, expected_terms_digest, None, false)
 }
@@ -658,7 +660,7 @@ impl LocalGovernanceBridge {
             let refs: Vec<&str> = self.trusted_public_keys.iter().map(|s| s.as_str()).collect();
             verify_decision_receipt_ed25519_with_trusted_keys(rec, Some(&terms_digest), &refs)
         } else if self.allow_untrusted_self_signed {
-            verify_decision_receipt_ed25519(rec, Some(&terms_digest))
+            verify_decision_receipt_ed25519_internal(rec, Some(&terms_digest), None, false)
         } else {
             self.refusals.push(RefusalRecord {
                 agent_id: self.agent_id.clone(),
@@ -756,6 +758,7 @@ mod tests {
                     let scheme = receipt["signer"]["scheme"].as_str().unwrap_or("");
                     if scheme == "ed25519" {
                         let expected_td = input.get("expectedTermsDigest").and_then(|v| v.as_str());
+                        #[allow(deprecated)]
                         let res = verify_decision_receipt_ed25519(receipt, expected_td);
                         assert_eq!(
                             res.is_ok(),

@@ -438,8 +438,9 @@ func decodeSignatureBytes(sig string) ([]byte, error) {
 
 // VerifyDecisionReceiptEd25519 verifies cryptographic integrity of an Ed25519 DecisionReceipt v1
 // offline against its embedded public key (for Open Protocol conformance vector verification).
-// Production enforcement gates MUST use VerifyDecisionReceiptEd25519WithTrustedKeys or configure
-// LocalGovernanceBridge.TrustedPublicKeys / ConcordiumVerifier so untrusted self-signed keys are rejected.
+//
+// Deprecated: Unpinned signature check only — do not use as an authorization gate.
+// Use VerifyDecisionReceiptEd25519WithTrustedKeys or LocalGovernanceBridge.GuardMutatingTool instead.
 func VerifyDecisionReceiptEd25519(receipt DecisionReceipt, expectedTermsDigest string) error {
 	return verifyDecisionReceiptEd25519Internal(receipt, expectedTermsDigest, nil, false)
 }
@@ -656,7 +657,7 @@ func (b *LocalGovernanceBridge) GuardMutatingTool(action, resource string, req T
 			return termsDigest, err
 		}
 	} else if b.AllowUntrustedSelfSigned {
-		if err := VerifyDecisionReceiptEd25519(*receipt, termsDigest); err != nil {
+		if err := verifyDecisionReceiptEd25519Internal(*receipt, termsDigest, nil, false); err != nil {
 			b.recordRefusal(action, resource, "INVALID_DECISION_RECEIPT", err.Error())
 			return termsDigest, err
 		}
