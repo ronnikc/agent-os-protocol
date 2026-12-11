@@ -196,7 +196,7 @@ async function main(): Promise<void> {
     if (format === 'sarif') {
       const sarif = toSarifLog({
         toolName: 'agent-os-audit-attacks',
-        toolVersion: '3.5.0',
+        toolVersion: '3.5.1',
         findings: report.results
           .filter((r) => !r.refused)
           .map((r) => ({
@@ -276,7 +276,7 @@ async function main(): Promise<void> {
     if (format === 'sarif') {
       const sarif = toSarifLog({
         toolName: 'agent-os-audit-code',
-        toolVersion: '3.5.0',
+        toolVersion: '3.5.1',
         findings: confirmedFindings.map((f) => ({
           ruleId: f.bugClass,
           severity: f.severity,
