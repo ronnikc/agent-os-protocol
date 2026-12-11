@@ -269,75 +269,158 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // Swarm Roster Cohort Filters
-  const rosterButtons = document.querySelectorAll('.roster-filter-btn');
-  const rosterCards = document.querySelectorAll('.roster-card');
+  // Shared Expand/Fold + Filter + Live Search Controller (Default 20 visible)
+  const CATALOG_FOLD_LIMIT = 20;
 
-  rosterButtons.forEach(btn => {
-    btn.addEventListener('click', () => {
-      const cohort = btn.getAttribute('data-cohort');
+  function initFoldableCatalog({
+    sectionId,
+    cardsSelector,
+    filterButtonsSelector,
+    filterAttr,
+    searchInputId,
+    countLabelId,
+    emptyStateId,
+    gridWrapId,
+    expandWrapId,
+    expandBtnId,
+    visibleDisplay,
+    nounPlural,
+    nounTitle,
+  }) {
+    const cards = Array.from(document.querySelectorAll(cardsSelector));
+    if (!cards.length) return;
 
-      // Update active tab style
-      rosterButtons.forEach(button => {
-        button.classList.toggle('active', button === btn);
-        button.setAttribute('aria-pressed', String(button === btn));
-      });
+    const filterButtons = Array.from(document.querySelectorAll(filterButtonsSelector));
+    const searchInput = document.getElementById(searchInputId);
+    const countLabel = document.getElementById(countLabelId);
+    const emptyState = document.getElementById(emptyStateId);
+    const gridWrap = document.getElementById(gridWrapId);
+    const expandWrap = document.getElementById(expandWrapId);
+    const expandBtn = document.getElementById(expandBtnId);
+    const sectionEl = document.getElementById(sectionId);
 
-      // Show or hide agent cards matching selected cohort
-      rosterCards.forEach(card => {
-        const cardCohort = card.getAttribute('data-cohort');
-        if (cohort === 'all' || cardCohort === cohort) {
-          card.style.display = 'block';
+    let activeFilter = 'all';
+    let isExpanded = false;
+
+    function applyState() {
+      const query = (searchInput?.value || '').trim().toLowerCase();
+      const matching = [];
+
+      for (const card of cards) {
+        const group = card.getAttribute(filterAttr);
+        const hay = (card.getAttribute('data-search') || card.textContent || '').toLowerCase();
+        const matchGroup = activeFilter === 'all' || group === activeFilter;
+        const matchQuery = !query || hay.includes(query);
+        if (matchGroup && matchQuery) {
+          matching.push(card);
         } else {
           card.style.display = 'none';
         }
+      }
+
+      const bypassFold = Boolean(query) || isExpanded || matching.length <= CATALOG_FOLD_LIMIT;
+      const limit = bypassFold ? matching.length : CATALOG_FOLD_LIMIT;
+
+      matching.forEach((card, idx) => {
+        card.style.display = idx < limit ? visibleDisplay : 'none';
+      });
+
+      const shown = Math.min(matching.length, limit);
+      const hiddenRemainder = Math.max(0, matching.length - shown);
+
+      if (countLabel) {
+        if (query || activeFilter !== 'all') {
+          countLabel.textContent =
+            hiddenRemainder > 0
+              ? `Showing ${shown} of ${matching.length} matching ${nounPlural}`
+              : `Showing ${shown} of ${matching.length} matching ${nounPlural} (${cards.length} total)`;
+        } else {
+          countLabel.textContent = `Showing ${shown} of ${cards.length} ${nounPlural}`;
+        }
+      }
+
+      if (emptyState) {
+        emptyState.hidden = matching.length > 0;
+      }
+
+      const canFold = !query && matching.length > CATALOG_FOLD_LIMIT;
+      if (gridWrap) {
+        gridWrap.classList.toggle('is-folded', canFold && !isExpanded);
+      }
+
+      if (expandWrap && expandBtn) {
+        expandWrap.hidden = !canFold;
+        expandBtn.setAttribute('aria-expanded', String(isExpanded));
+        if (isExpanded) {
+          expandBtn.textContent = `Show fewer ${nounTitle} (top ${CATALOG_FOLD_LIMIT}) ↑`;
+        } else {
+          expandBtn.textContent = `Show all ${matching.length} ${nounTitle} (+${hiddenRemainder} more) ↓`;
+        }
+      }
+    }
+
+    filterButtons.forEach(btn => {
+      btn.addEventListener('click', () => {
+        activeFilter = btn.getAttribute(filterAttr) || 'all';
+        filterButtons.forEach(button => {
+          button.classList.toggle('active', button === btn);
+          button.setAttribute('aria-pressed', String(button === btn));
+        });
+        applyState();
       });
     });
-  });
 
-  // Bundled Skills Catalog Category Filters & Live Search
-  const skillFilterButtons = document.querySelectorAll('.skills-filter-btn');
-  const skillCards = document.querySelectorAll('.skill-card');
-  const skillSearchInput = document.getElementById('skills-catalog-search');
-  const skillCountLabel = document.getElementById('skills-visible-count');
-  const skillEmptyState = document.getElementById('skills-empty-state');
-  let activeSkillCategory = 'all';
-
-  function applySkillFilters() {
-    if (!skillCards.length) return;
-    const query = (skillSearchInput?.value || '').trim().toLowerCase();
-    let visible = 0;
-    skillCards.forEach(card => {
-      const cat = card.getAttribute('data-category');
-      const hay = (card.getAttribute('data-search') || card.textContent || '').toLowerCase();
-      const matchCat = activeSkillCategory === 'all' || cat === activeSkillCategory;
-      const matchQuery = !query || hay.includes(query);
-      const show = matchCat && matchQuery;
-      card.style.display = show ? 'flex' : 'none';
-      if (show) visible++;
-    });
-    if (skillCountLabel) {
-      skillCountLabel.textContent = `Showing ${visible} of ${skillCards.length} skills`;
+    if (searchInput) {
+      searchInput.addEventListener('input', applyState);
     }
-    if (skillEmptyState) {
-      skillEmptyState.hidden = visible > 0;
-    }
-  }
 
-  skillFilterButtons.forEach(btn => {
-    btn.addEventListener('click', () => {
-      activeSkillCategory = btn.getAttribute('data-category') || 'all';
-      skillFilterButtons.forEach(button => {
-        button.classList.toggle('active', button === btn);
-        button.setAttribute('aria-pressed', String(button === btn));
+    if (expandBtn) {
+      expandBtn.addEventListener('click', () => {
+        const wasExpanded = isExpanded;
+        isExpanded = !isExpanded;
+        applyState();
+        if (wasExpanded && sectionEl) {
+          sectionEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
       });
-      applySkillFilters();
-    });
+    }
+
+    applyState();
+  }
+
+  // Swarm Roster (Default 20 + Expand/Fold + Cohort Filters + Live Search)
+  initFoldableCatalog({
+    sectionId: 'swarm-roster',
+    cardsSelector: '.roster-card',
+    filterButtonsSelector: '.roster-filter-btn',
+    filterAttr: 'data-cohort',
+    searchInputId: 'roster-catalog-search',
+    countLabelId: 'roster-visible-count',
+    emptyStateId: 'roster-empty-state',
+    gridWrapId: 'roster-grid-wrap',
+    expandWrapId: 'roster-expand-wrap',
+    expandBtnId: 'roster-expand-btn',
+    visibleDisplay: 'block',
+    nounPlural: 'agents',
+    nounTitle: 'Agents',
   });
 
-  if (skillSearchInput) {
-    skillSearchInput.addEventListener('input', applySkillFilters);
-  }
+  // Bundled Skills Catalog (Default 20 + Expand/Fold + Category Filters + Live Search)
+  initFoldableCatalog({
+    sectionId: 'skills-catalog',
+    cardsSelector: '.skill-card',
+    filterButtonsSelector: '.skills-filter-btn',
+    filterAttr: 'data-category',
+    searchInputId: 'skills-catalog-search',
+    countLabelId: 'skills-visible-count',
+    emptyStateId: 'skills-empty-state',
+    gridWrapId: 'skills-grid-wrap',
+    expandWrapId: 'skills-expand-wrap',
+    expandBtnId: 'skills-expand-btn',
+    visibleDisplay: 'flex',
+    nounPlural: 'skills',
+    nounTitle: 'Skills',
+  });
 
   // OS Auto-Detection for Phase 5 Desktop Download Hub
   const osBanner = document.getElementById('desktop-os-detected');
