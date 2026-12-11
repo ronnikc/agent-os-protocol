@@ -198,7 +198,7 @@
     "ws": "^8.23.2"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
+    "@types/node": "^22.20.7",
     "@types/ws": "^8.18.2",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3"
