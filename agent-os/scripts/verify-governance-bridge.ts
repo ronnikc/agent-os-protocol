@@ -8,20 +8,26 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { AccountAddress } from '@concordium/web-sdk';
 import {
   buildDecisionReceiptPayload,
+  canonicalDecisionReceiptBytes,
+  computeDecisionReceiptPayloadDigest,
   computeRequestTermsDigest,
   signDecisionReceiptEd25519,
   verifyComplianceEvidencePack,
   verifyGovernanceAuditBundle,
+  type DecisionReceipt,
   type TaskVerifierContract,
 } from '@agent-os-protocol/protocol-core';
 import {
   AgentOsGovernanceBridge,
+  CONCORDIUM_PUBLIC_GRPC_ENDPOINTS,
+  createConcordiumOnChainAccountResolver,
   wrapGovernedTool,
 } from '@agent-os-protocol/governance-bridge';
 
@@ -178,6 +184,87 @@ async function run(): Promise<void> {
     assert.ok(compliancePack.disclaimer.includes('TECHNICAL EVIDENCE ARTIFACT ONLY'));
     console.log('  [PASS] Check 3: verifyDeliverable & exportAuditAndCompliance produce offline-verifiable artifacts');
 
+    // Check 3b: TypeScript 1-line Concordium on-chain account resolver + strict concordium-account verification
+    assert.equal(CONCORDIUM_PUBLIC_GRPC_ENDPOINTS.mainnet, 'grpc.mainnet.concordium.software:20000');
+    assert.equal(CONCORDIUM_PUBLIC_GRPC_ENDPOINTS.testnet, 'grpc.testnet.concordium.com:20000');
+    const liveResolver = createConcordiumOnChainAccountResolver({ network: 'mainnet' });
+    assert.equal(await liveResolver('not-a-valid-concordium-address'), null, 'Invalid address must fail closed with null');
+
+    const ccdKey0 = generateKeyPairSync('ed25519');
+    const ccdKey1 = generateKeyPairSync('ed25519');
+    const ccdPub0Hex = ccdKey0.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
+    const ccdPub1Hex = ccdKey1.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
+    const ccdAddr = AccountAddress.fromBuffer(Buffer.alloc(32, 7));
+    const ccdAddrB58 = ccdAddr.address;
+
+    const ccdTermsDigest = computeRequestTermsDigest({
+      title: 'Authorize Concordium root-of-trust action',
+      category: 'payment',
+      terms: { asset: 'EURR', amount: '15.00' },
+    });
+    const ccdPayload = buildDecisionReceiptPayload({
+      request_id: 'req-ccd-ts-1',
+      lobby_id: 'lobby-ext-17b',
+      decision: 'approved',
+      agent_id: 'langgraph-billing-agent',
+      terms_digest: ccdTermsDigest,
+      decided_by: ccdAddrB58,
+      decided_at: nowIso,
+    });
+    const ccdBytes = canonicalDecisionReceiptBytes(ccdPayload);
+    const ccdSig0 = cryptoSign(null, ccdBytes, ccdKey0.privateKey).toString('hex');
+    const ccdSig1 = cryptoSign(null, ccdBytes, ccdKey1.privateKey).toString('hex');
+    const ccdReceipt: DecisionReceipt = {
+      payload: ccdPayload,
+      payload_digest: computeDecisionReceiptPayloadDigest(ccdPayload),
+      signer: { scheme: 'concordium-account', id: ccdAddrB58 },
+      signature: JSON.stringify({ '0': { '0': ccdSig0, '1': ccdSig1 } }),
+    };
+    const mockAccountInfo = {
+      accountAddress: ccdAddr,
+      accountThreshold: 1,
+      accountCredentials: {
+        0: {
+          v: 0,
+          value: {
+            contents: {
+              credentialPublicKeys: {
+                threshold: 2,
+                keys: {
+                  0: { schemeId: 'Ed25519', verifyKey: ccdPub0Hex },
+                  1: { schemeId: 'Ed25519', verifyKey: ccdPub1Hex },
+                },
+              },
+            },
+          },
+        },
+      },
+    } as never;
+
+    const ccdBridge = new AgentOsGovernanceBridge({
+      organizationId: 'org-external-langgraph',
+      lobbyId: 'lobby-ext-17b',
+      agentId: 'langgraph-billing-agent',
+      trustedConcordiumAccounts: [ccdAddrB58],
+      resolveConcordiumAccountInfo: async (addr) => (addr === ccdAddrB58 ? mockAccountInfo : null),
+    });
+    const ccdOk = await ccdBridge.requireApproval({
+      title: 'Authorize Concordium root-of-trust action',
+      category: 'payment',
+      terms: { asset: 'EURR', amount: '15.00' },
+      decisionReceipt: ccdReceipt,
+    });
+    assert.equal(ccdOk.ok, true, '2-of-2 concordium-account receipt must pass with Concordium trust anchor');
+
+    const ccdUnderThreshold = await ccdBridge.requireApproval({
+      title: 'Authorize Concordium root-of-trust action',
+      category: 'payment',
+      terms: { asset: 'EURR', amount: '15.00' },
+      decisionReceipt: { ...ccdReceipt, signature: JSON.stringify({ '0': { '0': ccdSig0 } }) },
+    });
+    assert.equal(ccdUnderThreshold.ok, false);
+    console.log('  [PASS] Check 3b: TypeScript Concordium on-chain resolver & 2-of-2 account threshold verification');
+
     // Check 4: Zero-dependency Python 3.10+ thin client present, zero pip deps, and runs if Python is installed
     const pyDir = resolve(REPO_ROOT, 'sdks', 'python', 'agent_os_bridge');
     const pyClientPath = join(pyDir, 'agent_os_bridge', 'client.py');
@@ -282,6 +369,78 @@ assert raised is True
 # Backwards-compatible HTTP client construction
 remote = AgentOsGovernanceClient('http://127.0.0.1:4720', 'local', 'py-langgraph')
 assert remote.base_url == 'http://127.0.0.1:4720'
+
+# 6. Concordium on-chain verifier module (Base58Check, protobuf wire codec, 2-of-2 threshold Ed25519, fail-closed)
+from agent_os_bridge import (
+    ConcordiumAccountVerifier,
+    decode_account_info_protobuf,
+    decode_concordium_account_address,
+    encode_concordium_account_address,
+    encode_get_account_info_request,
+    verify_concordium_account_signature,
+)
+
+ccd_addr = ${JSON.stringify(ccdAddrB58)}
+ccd_raw = decode_concordium_account_address(ccd_addr)
+assert len(ccd_raw) == 32 and encode_concordium_account_address(ccd_raw) == ccd_addr
+req_wire = encode_get_account_info_request(ccd_raw)
+assert req_wire.startswith(b'\\x0a\\x02\\x12\\x00\\x12\\x24\\x0a\\x22\\x0a\\x20') and req_wire.endswith(ccd_raw)
+
+# Build synthetic Concordium v2 AccountInfo protobuf wire payload for 2-of-2 credential keys
+def _pb_varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+def _pb_ld(field: int, payload: bytes) -> bytes:
+    return _pb_varint((field << 3) | 2) + _pb_varint(len(payload)) + payload
+
+def _pb_u32_msg(val: int) -> bytes:
+    return _pb_varint((1 << 3) | 0) + _pb_varint(val)
+
+key0_entry = _pb_varint((1 << 3) | 0) + _pb_varint(0) + _pb_ld(2, _pb_ld(1, bytes.fromhex(${JSON.stringify(ccdPub0Hex)})))
+key1_entry = _pb_varint((1 << 3) | 0) + _pb_varint(1) + _pb_ld(2, _pb_ld(1, bytes.fromhex(${JSON.stringify(ccdPub1Hex)})))
+cred_pub_keys = _pb_ld(1, key0_entry) + _pb_ld(1, key1_entry) + _pb_ld(2, _pb_u32_msg(2))
+normal_cred = _pb_ld(1, cred_pub_keys)
+acct_cred = _pb_ld(2, normal_cred)
+cred_map_entry = _pb_varint((1 << 3) | 0) + _pb_varint(0) + _pb_ld(2, acct_cred)
+acct_info_pb = _pb_ld(4, cred_map_entry) + _pb_ld(5, _pb_u32_msg(1)) + _pb_ld(10, _pb_ld(1, ccd_raw))
+
+decoded_info = decode_account_info_protobuf(acct_info_pb)
+assert decoded_info['accountAddress'] == ccd_addr
+assert decoded_info['accountThreshold'] == 1
+
+ccd_receipt = json.loads(${JSON.stringify(JSON.stringify(ccdReceipt))})
+ccd_terms = ${JSON.stringify(ccdTermsDigest)}
+res_ccd_ok = verify_concordium_account_signature(ccd_receipt, decoded_info, expected_terms_digest=ccd_terms)
+assert res_ccd_ok['valid'] is True, res_ccd_ok
+
+# Under-threshold (1 of 2 signatures) fails closed
+ccd_under = dict(ccd_receipt, signature=json.dumps({'0': {'0': ${JSON.stringify(ccdSig0)}}}))
+res_ccd_under = verify_concordium_account_signature(ccd_under, decoded_info, expected_terms_digest=ccd_terms)
+assert res_ccd_under['valid'] is False and res_ccd_under['code'] == 'INVALID_CONCORDIUM_SIGNATURE', res_ccd_under
+
+# End-to-end LocalGovernanceBridge with ConcordiumAccountVerifier callable
+ccd_verifier = ConcordiumAccountVerifier.from_account_info_fetcher(lambda a: decoded_info if a == ccd_addr else None)
+ccd_py_bridge = LocalGovernanceBridge(
+    agent_id='py-ccd-agent',
+    trusted_concordium_accounts=[ccd_addr],
+    concordium_verifier=ccd_verifier,
+)
+# Build a concordium-account receipt for wrapped Python tool
+py_ccd_terms = ccd_py_bridge.compute_terms_digest('Invoke tool pay', 'payment', {'tool': 'pay', 'args': {'eurr': 5}})
+assert verify_concordium_account_signature(ccd_receipt, decoded_info, expected_terms_digest=py_ccd_terms)['code'] == 'TERMS_DIGEST_MISMATCH'
+
+# Direct verifier call succeeds on matching receipt
+direct_ok = ccd_verifier(ccd_receipt, ccd_terms)
+assert direct_ok['valid'] is True, direct_ok
+
 print('PY_OK')
 `;
       const out = execFileSync(pythonBin, ['-c', pyTest], { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] });

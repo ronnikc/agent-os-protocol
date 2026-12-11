@@ -15,16 +15,22 @@ npm install @agent-os-protocol/governance-bridge
 
 Pre-built `.tgz` tarballs are also attached to every [GitHub Release](https://github.com/ronnikc/agent-os-protocol/releases).
 
-## Quickstart (Zero-Server In-Process)
+## Quickstart (Zero-Server In-Process — Strict Concordium Root of Trust)
 
 ```ts
-import { AgentOsGovernanceBridge, wrapGovernedTool } from '@agent-os-protocol/governance-bridge';
+import {
+  AgentOsGovernanceBridge,
+  createConcordiumOnChainAccountResolver,
+  wrapGovernedTool,
+} from '@agent-os-protocol/governance-bridge';
 
 const bridge = new AgentOsGovernanceBridge({
   organizationId: 'org-acme',
   lobbyId: 'prod-lobby',
   agentId: 'langgraph-billing-agent',
   facilitatorPreset: 'self-hosted', // or 'fizzl-mainnet-sponsored' (opt-in)
+  trustedConcordiumAccounts: ['3XSLuJcXg6xEua6iBPnWacc3iWh93yEDMCqX8FbE3RDSbEnT9P'],
+  resolveConcordiumAccountInfo: createConcordiumOnChainAccountResolver({ network: 'mainnet' }),
 });
 
 const safeDeploy = wrapGovernedTool({

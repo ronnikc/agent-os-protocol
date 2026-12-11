@@ -30,11 +30,22 @@ import {
   type VerificationVerdict,
 } from '@agent-os-protocol/protocol-core';
 import {
+  CONCORDIUM_PUBLIC_GRPC_ENDPOINTS,
+  createConcordiumOnChainAccountResolver,
   resolveFacilitatorSelection,
   verifyDecisionReceiptConcordium,
+  type ConcordiumAccountInfoSnapshot,
+  type ConcordiumOnChainAccountResolverOptions,
   type FacilitatorPresetId,
   type ResolvedFacilitatorSelection,
 } from '@agent-os-protocol/concordium-commerce';
+
+export {
+  CONCORDIUM_PUBLIC_GRPC_ENDPOINTS,
+  createConcordiumOnChainAccountResolver,
+  type ConcordiumAccountInfoSnapshot,
+  type ConcordiumOnChainAccountResolverOptions,
+};
 
 export type ConcordiumAccountInfoResolver = (
   accountAddress: string,

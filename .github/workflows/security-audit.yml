@@ -49,6 +49,13 @@ jobs:
         run: |
           cargo generate-lockfile
           cargo audit
+      - name: Audit optional Concordium Rust verifier (sdks/rust/agent-os-protocol-concordium)
+        working-directory: sdks/rust/agent-os-protocol-concordium
+        run: |
+          cargo generate-lockfile
+          # Track upstream concordium-rust-sdk upgrading ed25519-dalek ^2 -> 3 (curve25519-dalek RUSTSEC-2026-0620).
+          # Core sdks/rust/agent-os-bridge remains strictly zero-ignore on ed25519-dalek 3.
+          cargo audit --ignore RUSTSEC-2026-0620
 
   go-vulncheck:
     name: Go Vulnerability Check (govulncheck)
@@ -61,6 +68,11 @@ jobs:
       - name: Run govulncheck on Go SDK (sdks/go/agentosbridge)
         working-directory: sdks/go/agentosbridge
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: Run govulncheck on optional Concordium Go verifier (sdks/go/agentosbridge-concordium)
+        working-directory: sdks/go/agentosbridge-concordium
+        run: |
+          go mod tidy
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
   python-sdk-audit:
     name: Python SDK Zero-Dep & Security Regression Audit
@@ -136,6 +148,18 @@ jobs:
           nan_chain = [{**bad_chain[0], "expiresAt": "2026-12-12T00:00:00Z", "maxSpendUsd": math.nan}]
           res2 = verify_delegation_chain(nan_chain, now_iso_utc="2026-12-11T00:00:00Z")
           assert not res2["valid"] and res2["code"] == "DELEGATION_ATTENUATION_VIOLATION", res2
+
+          # Concordium HTTP resolver MUST reject non-loopback plain HTTP (SSRF/TLS guardrail)
+          from agent_os_bridge import ConcordiumAccountVerifier, encode_concordium_account_address, decode_concordium_account_address
+          raw_addr = bytes(range(1, 33))
+          b58_addr = encode_concordium_account_address(raw_addr)
+          assert decode_concordium_account_address(b58_addr) == raw_addr
+          blocked_http = False
+          try:
+              ConcordiumAccountVerifier.from_http_resolver("http://untrusted.example.com/account")
+          except ValueError:
+              blocked_http = True
+          assert blocked_http, "Expected plain non-loopback http:// resolver URL to fail closed"
 
           print("Python SDK zero-dependency & security regression checks passed.")
           PY

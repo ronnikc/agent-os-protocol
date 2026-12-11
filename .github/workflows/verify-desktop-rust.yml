@@ -48,3 +48,6 @@ jobs:
         run: |
           cargo test --verbose
           cargo package --allow-dirty --list
+      - name: Cargo test & check (sdks/rust/agent-os-protocol-concordium)
+        working-directory: sdks/rust/agent-os-protocol-concordium
+        run: cargo test --verbose

@@ -8,6 +8,8 @@ Pure Python standard-library governance bridge (`urllib.request`, `json`, `hashl
 - **Operator key pinning (`trusted_public_keys`):** Pass `trusted_public_keys=[...]` (SPKI PEM, 64-char hex, or base64url 32-byte Ed25519 keys) to `LocalGovernanceBridge(...)` or `wrap_governed_callable(...)` to reject any receipt signed by an unknown key (`UNTRUSTED_RECEIPT_SIGNER`).
 - **ES256 (`es256` / WebAuthn Passkey) receipts:** Supported offline when the optional `cryptography` package is installed (`pip install cryptography`); fails closed with `ES256_VERIFIER_UNAVAILABLE` if absent.
 
+- **Concordium on-chain root of trust (`ConcordiumAccountVerifier`):** Install the optional gRPC extra (`pip install "agent-os-bridge[concordium]"`) or pass an HTTPS JSON gateway (`ConcordiumAccountVerifier.from_http_resolver(...)`) so `LocalGovernanceBridge` verifies `concordium-account` receipts directly against live on-chain Concordium account credentials and thresholds in one line.
+
 ## Operating Modes
 
 1. **Zero-Server In-Process Mode (`LocalGovernanceBridge`):** Gate Python tools on cryptographically verified Ed25519 `DecisionReceipt`s, enforce `max_spend_usd` caps, and export SHA-256 tamper-evident offline audit bundles with **no Agent OS server running**.
@@ -42,6 +44,23 @@ safe_deploy = bridge.wrap_governed_callable(
 blocked = safe_deploy({"version": "3.0.0"})        # fails closed: APPROVAL_REQUIRED
 allowed = safe_deploy({"version": "3.0.0"}, signed_ed25519_receipt)  # verified offline via RFC 8032
 audit = bridge.export_offline_audit_bundle()       # tamper-evident JSON, zero server needed
+```
+
+## Quickstart — Strict Fail-Closed Mode with Concordium as Root of Trust
+
+```bash
+pip install "agent-os-bridge[concordium]"
+```
+
+```python
+from agent_os_bridge import LocalGovernanceBridge, ConcordiumAccountVerifier
+
+bridge = LocalGovernanceBridge(
+    agent_id="crewai-billing",
+    max_spend_usd=25.0,
+    trusted_concordium_accounts=["3XSLuJcXg6xEua6iBPnWacc3iWh93yEDMCqX8FbE3RDSbEnT9P"],
+    concordium_verifier=ConcordiumAccountVerifier.mainnet(),  # or .testnet()
+)
 ```
 
 ## Quickstart — Connected to Hosted or Local Agent OS Server

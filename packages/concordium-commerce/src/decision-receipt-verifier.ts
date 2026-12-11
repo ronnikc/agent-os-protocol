@@ -22,6 +22,93 @@ import {
   type DecisionReceiptValidationResult,
 } from '@agent-os-protocol/protocol-core';
 
+export const CONCORDIUM_PUBLIC_GRPC_ENDPOINTS = {
+  mainnet: 'grpc.mainnet.concordium.software:20000',
+  testnet: 'grpc.testnet.concordium.com:20000',
+} as const;
+
+export type ConcordiumAccountInfoSnapshot = Pick<
+  AccountInfo,
+  'accountAddress' | 'accountThreshold' | 'accountCredentials'
+>;
+
+export interface ConcordiumOnChainAccountResolverOptions {
+  /** Concordium network preset (`mainnet` default, or `testnet`). */
+  network?: 'mainnet' | 'testnet';
+  /** Optional custom gRPC v2 `host:port` override (defaults to public Concordium gRPC node). */
+  nodeAddress?: string;
+  /** Whether to connect over TLS (defaults strictly to `true`). */
+  useTls?: boolean;
+}
+
+function parseGrpcEndpoint(raw: string): { host: string; port: number } {
+  const cleaned = raw.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const idx = cleaned.lastIndexOf(':');
+  if (idx > 0) {
+    const host = cleaned.slice(0, idx);
+    const port = Number(cleaned.slice(idx + 1));
+    if (host && Number.isInteger(port) && port > 0 && port <= 65535) {
+      return { host, port };
+    }
+  }
+  return { host: cleaned, port: 20000 };
+}
+
+/**
+ * Creates a live on-chain Concordium gRPC v2 `AccountInfo` resolver suitable for passing
+ * directly to `AgentOsGovernanceBridge({ trustedConcordiumAccounts, resolveConcordiumAccountInfo })`.
+ *
+ * Fetches fresh on-chain credential keys & thresholds at verification time (handling key rotation
+ * automatically) and fails closed by returning `null` if the address is invalid or unreachable.
+ */
+export function createConcordiumOnChainAccountResolver(
+  options: ConcordiumOnChainAccountResolverOptions = {},
+): (accountAddress: string) => Promise<ConcordiumAccountInfoSnapshot | null> {
+  const network = options.network === 'testnet' ? 'testnet' : 'mainnet';
+  const endpoint =
+    options.nodeAddress?.trim() ||
+    (network === 'testnet'
+      ? process.env.AGENT_OS_CONCORDIUM_NODE_TESTNET?.trim()
+      : process.env.AGENT_OS_CONCORDIUM_NODE_MAINNET?.trim()) ||
+    CONCORDIUM_PUBLIC_GRPC_ENDPOINTS[network];
+  const { host, port } = parseGrpcEndpoint(endpoint);
+  const useTls = options.useTls !== false;
+
+  type GrpcClientLike = { getAccountInfo(addr: AccountAddress.Type): Promise<ConcordiumAccountInfoSnapshot> };
+  let clientPromise: Promise<GrpcClientLike> | null = null;
+
+  const getClient = async (): Promise<GrpcClientLike> => {
+    if (!clientPromise) {
+      clientPromise = (async () => {
+        const [{ ConcordiumGRPCNodeClient }, grpc] = await Promise.all([
+          import('@concordium/web-sdk/nodejs'),
+          import('@grpc/grpc-js'),
+        ]);
+        const creds = useTls
+          ? grpc.credentials.createSsl()
+          : grpc.credentials.createInsecure();
+        return new ConcordiumGRPCNodeClient(host, port, creds) as unknown as GrpcClientLike;
+      })();
+    }
+    return clientPromise;
+  };
+
+  return async (accountAddress: string): Promise<ConcordiumAccountInfoSnapshot | null> => {
+    let parsedAddr: AccountAddress.Type;
+    try {
+      parsedAddr = AccountAddress.fromBase58(accountAddress.trim());
+    } catch {
+      return null;
+    }
+    try {
+      const client = await getClient();
+      return await client.getAccountInfo(parsedAddr);
+    } catch {
+      return null;
+    }
+  };
+}
+
 export interface VerifyConcordiumDecisionReceiptOptions {
   /** Optional expected SHA-256 hex digest of the canonical terms shown before signing. */
   expectedTermsDigest?: string;
