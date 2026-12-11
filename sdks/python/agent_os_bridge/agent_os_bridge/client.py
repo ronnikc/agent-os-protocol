@@ -114,6 +114,10 @@ def verify_decision_receipt(
     - Verifies ES256 signatures when optional `cryptography` is installed (fails closed otherwise).
     - When `require_trusted_signer=True` or `trusted_public_keys` is supplied as empty, fails closed
       with `NO_TRUSTED_SIGNERS_CONFIGURED` so self-signed keys cannot pass enforcement gates.
+    - Warning: calling this low-level helper with `trusted_public_keys=None` and
+      `require_trusted_signer=False` performs an unpinned cryptographic integrity check only
+      (for conformance vectors); authorization gates MUST pass `trusted_public_keys` +
+      `require_trusted_signer=True` or use `LocalGovernanceBridge`.
     """
     if not isinstance(receipt, dict):
         return {"valid": False, "code": "INVALID_DECISION_RECEIPT", "reason": "Receipt must be a JSON object."}
