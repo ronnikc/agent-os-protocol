@@ -6,7 +6,21 @@
     <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
     <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
     <language>en-us</language>
-    <lastBuildDate>Thu, 10 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Fri, 11 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v3.5.0: Policy Impact Simulation, Dynamic 100-Agent Team Composer, Native CI/CD SARIF &amp; 4-Language v1.1 Parity (npm, PyPI, crates.io &amp; Go)</title>
+      <link>https://agent-os-protocol.com/news/v3.5.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.5.0.html</guid>
+      <pubDate>Fri, 11 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v3.5.0 turns the 100×100 Century Roster and Open Protocol v1.1 into an end-to-end production governance stack: an offline Policy-as-Code Impact Simulator &amp; Risk-Tiered Approval Router (agent-os policy simulate|route), a Dynamic Team Composer assembling 2–6 specialist Maker-Checker DAGs in under 3 ms p95 (agent-os compose), native OASIS SARIF 2.1.0 &amp; JUnit XML across 4 audit CLIs plus a composite GitHub Action and dry-run-first agent-os connect IDE wiring, full 4-language Open Protocol v1.1 + DelegationChain parity with live crates.io (agent-os-protocol-bridge) and Go module publishing, safe agent-os doctor --fix &amp; digest-preserving memory compaction, and interactive 3-tab zero-wallet /try/ Playground v2. Teams adopting autonomous multi-agent workflows need to know what a stricter policy will block before deploying it, assemble specialist squads without hand-wiring 100 agent slugs, see security findings inline on GitHub PR diffs, and verify Open Protocol v1.1 receipts and delegation chains in any language. v3.5.0 closes all four gaps deterministically offline — while keeping human DecisionReceipts non-bypassable, core Concordium escrow zero-contract (pll-ready-no-custom-contract), and all four language ecosystems (TypeScript, Python, Go, Rust) byte-identically verified.</description>
+      <category>v3.5.0</category>
+      <category>Policy Simulator</category>
+      <category>Team Composer</category>
+      <category>SARIF 2.1.0</category>
+      <category>crates.io</category>
+      <category>Open Protocol v1.1</category>
+      <category>Self-Healing Ops</category>
+    </item>
     <item>
       <title>Agent OS Protocol v3.4.0: The 100×100 Century Roster, Concordium Smart Contract Toolkit &amp; SmartDispatch-100</title>
       <link>https://agent-os-protocol.com/news/v3.4.0.html</link>

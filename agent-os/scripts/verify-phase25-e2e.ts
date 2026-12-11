@@ -138,7 +138,7 @@ function main(): void {
   assert.equal(ccdAudit.summary.passed, true);
   const sarif = toSarifLog({
     toolName: 'agent-os-e2e',
-    toolVersion: '3.4.0',
+    toolVersion: '3.5.0',
     findings: ccdAudit.findings.map((f) => ({
       ruleId: f.ruleId,
       severity: f.severity,
