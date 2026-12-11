@@ -1119,6 +1119,10 @@ function init() {
     renderAgents();
   });
 
+  document.getElementById('open-team-composer')?.addEventListener('click', () => {
+    openTeamComposerModal();
+  });
+
   document.getElementById('agent-search-input')?.addEventListener('input', (e) => {
     rosterSearchQuery = e.target.value || '';
     renderAgents();
@@ -1408,6 +1412,92 @@ async function handleStoreKey() {
 
     await refreshProviderKeys();
   }
+}
+
+function openTeamComposerModal() {
+  showModal(
+    'Dynamic Team Composer (100-Agent DAG)',
+    `
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div style="font-size:12px;color:var(--text-muted);">
+          Describe a multi-domain goal to automatically assemble 2–6 specialists from the 100-agent Century Roster with Maker-Checker review, attenuated delegation scopes, and FinOps budget slicing.
+        </div>
+        <textarea id="tc-goal-input" rows="3" placeholder="e.g. Audit our Concordium CIS-2 smart contract, wire x402 VoP billing, and verify WAG auth" style="width:100%;font-size:12px;padding:8px;"></textarea>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <label style="font-size:11px;">Max Agents <input type="number" id="tc-max-agents" value="5" min="2" max="6" style="width:56px;" /></label>
+          <label style="font-size:11px;">Max Budget ($) <input type="number" id="tc-max-usd" value="5" min="1" step="0.5" style="width:72px;" /></label>
+          <button type="button" class="btn btn-primary btn-sm" id="tc-run-compose">Compose Specialist DAG</button>
+        </div>
+        <div id="tc-result-box" style="font-size:12px;border:1px solid var(--border);border-radius:8px;padding:10px;min-height:90px;color:var(--text-muted);">
+          Enter a goal above and click <strong>Compose Specialist DAG</strong>.
+        </div>
+      </div>
+    `,
+  );
+
+  document.getElementById('tc-run-compose')?.addEventListener('click', async () => {
+    const goal = document.getElementById('tc-goal-input')?.value?.trim() || '';
+    const maxAgents = Number(document.getElementById('tc-max-agents')?.value || 5);
+    const maxBudgetUsd = Number(document.getElementById('tc-max-usd')?.value || 5);
+    const box = document.getElementById('tc-result-box');
+    if (!goal) {
+      if (box) box.textContent = 'Please enter a goal first.';
+      return;
+    }
+    if (box) box.textContent = 'Composing specialist team DAG...';
+    try {
+      const res = await fetchJson('/api/ops/team/compose', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ goal, maxAgents, maxBudgetUsd }),
+      });
+      if (!res?.ok || !res.plan) {
+        if (box) box.textContent = `Compose failed: ${res?.code || ''} ${res?.error || 'unknown error'}`;
+        return;
+      }
+      const p = res.plan;
+      const rows = p.nodes
+        .map(
+          (n) => `
+          <div style="padding:6px 0;border-top:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;">
+            <div>
+              <strong>${escapeHtml(n.agentSlug)}</strong>
+              <span class="badge badge-info" style="margin-left:4px;">${escapeHtml(n.role)}</span>
+              <div style="font-size:11px;color:var(--text-muted);">Gate: <code>${escapeHtml(n.verifierGate)}</code>${n.dependsOn.length ? ` · After: ${escapeHtml(n.dependsOn.join(', '))}` : ''}</div>
+            </div>
+            <div style="font-size:11px;font-family:var(--mono);white-space:nowrap;">$${escapeHtml(String(n.budgetCapUsd))}</div>
+          </div>`,
+        )
+        .join('');
+      if (box) {
+        box.innerHTML = `
+          <div style="margin-bottom:6px;">
+            <strong>Risk:</strong> <span class="badge badge-info">${escapeHtml(p.riskTier)}</span> ·
+            <strong>Maker-Checker:</strong> ${p.requiresMakerChecker ? 'Required' : 'Optional'} ·
+            <strong>Budget:</strong> $${escapeHtml(String(p.allocatedBudgetUsd))} / $${escapeHtml(String(p.maxBudgetUsd))} ·
+            <code>${escapeHtml(String(p.planSha256 || '').slice(0, 12))}…</code>
+          </div>
+          ${rows}
+          <div style="margin-top:8px;display:flex;justify-content:flex-end;">
+            <button type="button" class="btn btn-primary btn-sm" id="tc-enqueue-kanban">Create Kanban Tasks (Draft)</button>
+          </div>
+        `;
+        document.getElementById('tc-enqueue-kanban')?.addEventListener('click', async () => {
+          for (const node of p.nodes) {
+            await postJson('/api/tasks', {
+              title: `[${node.role}] ${node.agentSlug}: ${p.goal.slice(0, 72)}`,
+              assigned_to: node.agentSlug,
+              priority: p.riskTier === 'critical' ? 'high' : 'normal',
+            });
+          }
+          closeModal();
+          showAlert('Team Plan Queued', `Created ${p.nodes.length} governed Kanban tasks (plan ${String(p.planSha256).slice(0, 10)}…).`);
+        });
+      }
+    } catch (err) {
+      if (box) box.textContent = `Compose error: ${err.message}`;
+    }
+  });
 }
 
 registerTab('agents', { init, onActivate: refresh });
