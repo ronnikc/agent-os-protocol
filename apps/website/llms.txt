@@ -27,9 +27,9 @@
 - `@agent-os-protocol/conformance` — Standalone Open Protocol v1.0 conformance runner (`agent-os-conformance`)
 
 ### Python, Go & Rust
-- PyPI: `agent-os-bridge` (`pip install agent-os-bridge`) — Zero-dependency pure-stdlib RFC 8032 Ed25519 & digest verification
-- Go: `sdks/go/agentosbridge` — Native Go `crypto/ed25519` & canonical JSON verifier
-- Rust: `sdks/rust/agent-os-bridge` — Native Rust `ed25519-dalek` & `sha2` verifier
+- PyPI: `agent-os-bridge` (`pip install agent-os-bridge`) — Zero-dependency pure-stdlib RFC 8032 Ed25519, Open Protocol v1.0 & v1.1, and `DelegationChain` verification
+- Go: `sdks/go/agentosbridge` — Zero-dependency Go 1.22+ `crypto/ed25519`, Open Protocol v1.0 & v1.1, and `DelegationChain` verifier
+- Rust: `sdks/rust/agent-os-bridge` — Minimal Rust 2021 `ed25519-dalek` + `sha2`, Open Protocol v1.0 & v1.1, and `DelegationChain` verifier (`crates.io` publish workflow ready)
 
 ## Core CLI Commands (`agent-os`)
 - `agent-os init` — Initialize workspace governance config
@@ -41,7 +41,11 @@
 - `agent-os eval security-recall` — Run the locked 9-fixture planted-vulnerability + clean-control security recall benchmark (`SECURITY_RECALL_REGRESSION_BLOCKED`)
 - `agent-os doctor --x402|--wag` — Facilitator, Concordium badge, PayOnce VoP, and IETF/MCP WAG (`oauth-wag+jwt`) diagnostics
 - `agent-os concordium contract init|audit|verify-abi` — Scaffold `concordium-std` Rust/WASM contracts, run 8-rule static security audits (`CCD-SC-001..008`), and verify byte-exact `Serial` binary ABIs (while keeping Agent OS Core escrow strictly zero-contract `pll-ready-no-custom-contract`)
-- `agent-os roster audit [--json]` — Audit the 100-Agent Century Roster, 100 Bundled Skills, and 16 Team Presets for schema validity, zero orphan/dangling skills, and Jaccard non-overlap
+- `agent-os roster audit [--format json|sarif|junit]` — Audit the 100-Agent Century Roster, 100 Bundled Skills, and 16 Team Presets for schema validity, zero orphan/dangling skills, and Jaccard non-overlap
+- `agent-os policy simulate|route` — Replay historical traces and adversarial fixtures against candidate policies offline (`POLICY_SIMULATION_WEAKENS_SECURITY`, `POLICY_CANNOT_BYPASS_HUMAN_RECEIPT`) and evaluate risk-tiered approval routing
+- `agent-os compose "<goal>"` — Dynamically compose a 2–6 specialist Maker-Checker DAG across the 100-agent roster with budget conservation and `DelegationChain` scopes
+- `agent-os connect <claude|codex|cursor|vscode|mcp>` — Dry-run-first, reversible IDE & MCP governance wiring (`CONNECT_SECRET_EXPOSURE_BLOCKED`)
+- `agent-os doctor --fix` / `agent-os memory compact` — Safe non-destructive local remediation (`DOCTOR_FIX_FORBIDDEN_TARGET`) and digest-preserving trace compaction (`COMPACT_CHAIN_BREAK_PREVENTED`)
 - `agent-os install <pack>` / `agent-os list` — Signed on-demand capability packs (`browser-cdp`, `local-models`, `acp-bridge`, `enterprise-auditor`, `commerce-x402`, `pq-receipts`)
 - `agent-os models status|up|down|health` — Loopback-guarded local model service manager
 - `agent-os airgap bundle|verify` — Deterministic zero-egress enterprise audit bundles

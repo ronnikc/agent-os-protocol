@@ -3,7 +3,7 @@
 
 # Phase 25 — Autonomous Production Governance: Policy Impact Simulation, Dynamic Team Composer, Native CI/CD SARIF & Polyglot v1.1 Parity (`v3.5.0`)
 
-**Status** — **Planned (Spec Approved — Awaiting Execution Go)** · Sprints `25.0.0`–`25.5.0`.
+**Status** — **Implemented on `main` (Ready for `v3.5.0` Release)** · Sprints `25.0.0`–`25.5.0` implemented and verified end-to-end across dual-OS CI. See [Release Evidence](release-evidence.md) and [Autonomous Team Composition & Policy Simulation Guide](../autonomous-team-composition-and-policy-simulation.md).
 
 [Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 24 plan](../phase-24/README.md) · [Phase 23 plan](../phase-23/README.md)
 
