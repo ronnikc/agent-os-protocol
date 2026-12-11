@@ -18,12 +18,12 @@
     "@agent-os-protocol/protocol-core": "*",
     "@agent-os/providers": "*",
     "@daytona/sdk": "0.231.1",
-    "@upstash/box": "0.8.0",
+    "@upstash/box": "0.8.1",
     "@vercel/sandbox": "4.0.0",
-    "@x402/concordium": "2.31.0",
-    "@x402/core": "2.31.0",
+    "@x402/concordium": "2.33.0",
+    "@x402/core": "2.33.0",
     "e2b": "2.63.0",
-    "modal": "0.11.1",
+    "modal": "0.12.0",
     "ws": "^8.23.2"
   }
 }
