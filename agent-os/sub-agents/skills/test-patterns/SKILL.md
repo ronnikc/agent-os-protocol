@@ -1,7 +1,7 @@
 Title: Test Patterns
 Keywords: test, vitest, mock, factory, zod, coverage, backend, frontend, testing
 Agents: test, backend, frontend
-When to use: When writing tests for backend services or frontend components, or reviewing test files for pattern compliance.
+When to use: Write maintainable, deterministic unit and integration tests for backend services and frontend views following repository testing standards.
 Version: 1.0.0
 Last updated: 2026-03-22
 

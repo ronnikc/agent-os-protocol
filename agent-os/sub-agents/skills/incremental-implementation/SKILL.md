@@ -1,7 +1,7 @@
 Title: Incremental Implementation
 Keywords: incremental, vertical-slice, feature-flag, scope-discipline, atomic-commits, rollback, thin-slice, simplicity
 Agents: backend, frontend, api, test, infrastructure
-When to use: When implementing any multi-file change, building a new feature from a sprint task breakdown, refactoring existing code, or any time you're tempted to write more than ~100 lines before testing. NOT for single-file, single-function changes where scope is already minimal.
+When to use: Deliver multi-file features and refactors in small, continuously verified slices rather than large untested batches of code.
 Version: 1.0.0
 Last updated: 2026-04-27
 

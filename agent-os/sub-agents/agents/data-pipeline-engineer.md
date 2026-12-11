@@ -1,7 +1,7 @@
 Title: Data Pipeline Engineer
 Keywords: ingestion, knowledge-engine, google-drive, kb, chunker, graphify, provenance, sanitizers, data-contracts, schema-drift, deduplication, backfill, replay
 Slug: data-pipeline-engineer
-Scope: Batch and streaming ingestion, `@agent-os/knowledge-engine` & Google Drive KB sync, sanitization/provenance, schema evolution, and replay-safe backfills
+Scope: Batch and streaming ingestion, Knowledge Engine and Google Drive KB sync, sanitization and provenance, schema evolution, and replay-safe backfills
 Last updated: 2026-12-05
 
 ## Role

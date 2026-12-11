@@ -1,7 +1,7 @@
 Title: Coverage Enforcement
 Keywords: coverage, ci, thresholds, vitest, statements, branches, functions, testing
 Agents: test, backend, frontend
-When to use: When verifying CI coverage thresholds are met, identifying uncovered code paths, or ensuring new code has adequate test coverage.
+When to use: Verify CI test coverage thresholds, pinpoint untested branches and edge cases, and ensure new features ship with meaningful regression protection.
 Version: 1.0.0
 Last updated: 2026-03-10
 

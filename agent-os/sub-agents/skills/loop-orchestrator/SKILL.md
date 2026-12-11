@@ -1,7 +1,7 @@
 Title: Loop Orchestrator
 Keywords: loop-mode, boss, control-loop, iterate, exit-criteria, convergence, budget, checkpoint, autonomous, signed-execution, decision-receipt
 Agents: boss-agent
-When to use: When the Boss runs a work item in **Loop Mode** — iterating plan→build→verify→reflect→fix until the loop's measurable exit criteria pass or a cap/budget is reached. Attended or (explicitly opted-in) unattended; local or swarm. Supports optional fail-closed signed checkpoint approvals (`AGENT_OS_REQUIRE_SIGNED_APPROVALS=1`).
+When to use: Run autonomous plan-build-verify-reflect loops until measurable exit criteria pass, bounded by iteration caps, budgets, and signed checkpoints.
 Slug: loop-orchestrator
 Last updated: 2026-12-07
 

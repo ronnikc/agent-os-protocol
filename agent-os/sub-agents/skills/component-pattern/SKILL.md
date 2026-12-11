@@ -1,7 +1,7 @@
 Title: Component Pattern
 Keywords: frontend, react, component, useLocale, css, zod, hooks, page, form, navigation
 Agents: frontend, design
-When to use: When implementing a new frontend page component or reviewing an existing component for pattern compliance.
+When to use: Build new frontend page components or review existing UI modules to enforce consistent state handling, structure, and styling conventions.
 Version: 1.0.0
 Last updated: 2026-03-10
 

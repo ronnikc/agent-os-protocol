@@ -1,7 +1,7 @@
 Title: Localization Verification
 Keywords: i18n-audit, translation-check, locale-sync, locale-key-verification, internationalization
 Agents: i18n-specialist, content
-When to use: When verifying multi-locale translation dictionary files and ensuring UI labels are fully localized without gaps.
+When to use: Verify multi-locale translation dictionaries, detect missing keys or formatting mismatches, and confirm full UI localization coverage.
 Version: 1.0.0
 Last updated: 2026-06-30
 

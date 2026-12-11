@@ -1,7 +1,7 @@
 Title: Production Readiness Scan
 Keywords: production-readiness, qa-scan, systemic-patterns, triage, grep-scan, anti-patterns
 Agents: product-qa, frontend, code-review, sprint-gate-enforcer
-When to use: When performing a quick triage scan for systemic production readiness issues before or after a specialist review. NOT a substitute for full Product QA review — grep finds ~30% of real issues.
+When to use: Run rapid static triage scans for hardcoded placeholders, missing error guards, and systemic readiness gaps before deeper QA reviews.
 Version: 1.0.0
 Last updated: 2026-03-26
 

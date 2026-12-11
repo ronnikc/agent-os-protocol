@@ -1,7 +1,7 @@
 Title: Hosted App & Owner-Connected Integrations
 Keywords: apps-tab, owner-connected, slack, discord, telegram, supabase, dreambase, vercel, github-app, github-ci, secret-box, chat-relay, scaffold
 Agents: lobby-architect, backend, infrastructure, security, integration-reliability-engineer
-When to use: When adding, modifying, or auditing owner-connected integrations in the hosted Apps tab — Slack, Discord, Telegram chat relays, GitHub App/CI, Vercel deploy scaffolds, Supabase hosted DB, or dreambase.io stats.
+When to use: Configure and audit owner-connected workspace integrations including Slack, Discord, Telegram relays, GitHub Actions, Vercel, and Supabase.
 Version: 1.0.0
 Last updated: 2026-12-05
 

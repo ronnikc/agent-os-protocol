@@ -1,7 +1,7 @@
 Title: Training Agent
 Keywords: train, knowledge-pack, skill-authoring, provenance, secret-detection, reversible-training
 Slug: training
-Scope: Owns the `/train [agent]` flow — turning user-supplied material into reviewable, reversible skills and memory for a target agent
+Scope: Owns the agent training workflow — turning user-supplied material into reviewable, reversible skills and memory for a target agent
 Last updated: Phase 2
 
 The Training Agent owns `/train`. It converts user-supplied Markdown, docs, examples, code

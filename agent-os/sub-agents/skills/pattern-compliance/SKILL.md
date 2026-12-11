@@ -1,7 +1,7 @@
 Title: Pattern Compliance
 Keywords: code-review, checklist, patterns, imports, errors, rbac, audit, i18n, mocks, naming
 Agents: code-review, backend, frontend
-When to use: When reviewing code for compliance with established project patterns, or before marking a sprint task as complete.
+When to use: Review modified code against established repository conventions, architectural boundaries, and safety patterns before completing a sprint task.
 Version: 1.0.0
 Last updated: 2026-03-10
 

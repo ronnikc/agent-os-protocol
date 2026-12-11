@@ -37,6 +37,14 @@ function escapeHtml(text) {
     .replace(/"/g, '&quot;');
 }
 
+function sanitizeCardCopy(text) {
+  return String(text)
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function detectEol(text) {
   return text.includes('\r\n') ? '\r\n' : '\n';
 }
@@ -271,7 +279,7 @@ function buildWebsiteRosterSection(agents, skills) {
         `            <h4>${escapeHtml(a.name)}</h4>`,
         `            <span class="badge-cohort ${a.cohort}">${escapeHtml(badge)}</span>`,
         `          </div>`,
-        `          <p>${escapeHtml(a.scope)}</p>`,
+        `          <p>${escapeHtml(sanitizeCardCopy(a.scope))}</p>`,
         `          <div class="skills-tags">${tags}</div>`,
         `        </div>`,
       ].join('\n');
@@ -317,7 +325,7 @@ function buildWebsiteSkillsSection(skills) {
         `            <span class="badge-skill ${s.category}">${escapeHtml(badge)}</span>`,
         `          </div>`,
         `          <code class="skill-slug">${escapeHtml(s.slug)}</code>`,
-        `          <p>${escapeHtml(s.whenToUse)}</p>`,
+        `          <p>${escapeHtml(sanitizeCardCopy(s.whenToUse))}</p>`,
         `          <div class="skills-tags">${agentTags}</div>`,
         `        </div>`,
       ].join('\n');
@@ -326,7 +334,7 @@ function buildWebsiteSkillsSection(skills) {
 
   return [
     `      <h2 id="skills-catalog-title" class="section-title">The ${skills.length}-Skill Bundled Catalog</h2>`,
-    `      <p class="section-subtitle">Browse every versioned v1.1.0 skill bundled in Skill Studio — covering Concordium Rust/WASM smart contract scaffolding, 8-rule static auditing &amp; byte-exact <code>Serial</code> ABI verification (<code>agent-os concordium contract init|audit|verify-abi</code>), IETF/MCP Workload Authorization Grants (<code>oauth-wag+jwt</code> issuer &amp; Governance Bridge verifier, <code>agent-os doctor --wag</code>), Deterministic 6-Stage Multi-Pass Security Code Auditing (<code>agent-os audit code</code> with falsifier, primitive chaining &amp; <code>THREAT_MODEL.md</code>), Empirical Security Recall Benchmarking (<code>agent-os eval security-recall</code>) &amp; Open Protocol v1.1 additive conformance, Unhobbled Model-Aware Adaptive Harnesses &amp; Ablation Lab (<code>agent-os harness audit</code> / <code>eval ablate</code>), EU Reg 2024/886 Verification of Payee (<code>VoP</code>), live PayOnce VoP + <code>payable_registry_v3</code> &amp; Fizzl x402 Doctor checks, <code>fizzl-fzdl-v1</code> Merkle + TypeSafe Jev proof-of-delivery escrow verification, the 42-Attack Adversarial Scoreboard (<code>agent-os audit attacks</code>, 0/1,000 false greens), optional Hybrid Post-Quantum <code>ML-DSA-65</code> / <code>SLH-DSA</code> co-signed receipts (<code>pq-receipts</code>), Zero-Wallet WebCrypto <code>/try/</code> tour &amp; <code>/llms.txt</code>, Zero-Token Reactive Behavior Trees &amp; Fixture-Tested Skill Compilation, native ACP editor integration (<code>agent-os acp</code>), signed capability packs, Open Protocol v1.0 conformance, hierarchical sub-agent Delegation Chains, rootless Enterprise Docker/Helm fleet kits, four-language offline Ed25519 TS / Python / Go / Rust Governance Bridges, Time-Travel Trace Debugger &amp; FinOps Cost Ledger, Zero-Knowledge E2EE sync, live <code>did:ccd:</code> Marketplace, CDP browser sandbox, Concordium PLL-ready escrow, EU AI Act / ISO 27001 / SOC 2 Compliance Evidence Packs, live EUDI Wallet OpenID4VP, AesirX CMP / ePD 5(3) / IEEE 7012 consent negotiation, Age of Jarls autonomous arena skills, MCP servers, and core engineering.</p>`,
+    `      <p class="section-subtitle">Browse every versioned v1.1.0 skill bundled in Skill Studio — spanning cryptographic governance, Concordium smart contracts and x402 commerce, workload identity, deterministic security auditing, multi-agent orchestration, local AI runtimes, and core engineering workflows.</p>`,
     '',
     '      <div class="skills-toolbar">',
     '        <div class="roster-filters" style="margin-bottom: 0;">',

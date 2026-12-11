@@ -1,7 +1,7 @@
 Title: Release Notes
 Keywords: release-notes, sprint, changelog, documentation
 Agents: documentation
-When to use: When creating release notes for a completed sprint.
+When to use: Draft clear, evidence-backed release notes and changelog entries summarizing shipped capabilities, fixes, and verification results accurately.
 Version: 1.0.0
 Last updated: 2026-03-10
 

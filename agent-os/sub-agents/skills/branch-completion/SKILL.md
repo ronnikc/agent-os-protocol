@@ -1,7 +1,7 @@
 Title: Branch Completion
 Keywords: branch, merge, pull-request, cleanup, integration, completion, workflow
 Agents: release
-When to use: When implementation is complete and all tests pass — to decide how to integrate the work (merge, PR, keep, or discard).
+When to use: Evaluate completed, test-verified feature branches and choose the safest integration path across merge, pull request, retention, or cleanup.
 Version: 1.0.0
 Last updated: 2026-03-18
 

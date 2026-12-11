@@ -1,7 +1,7 @@
 Title: Review Reception
 Keywords: code-review, feedback, receiving-review, pushback, verification, YAGNI, technical-evaluation
 Agents: backend, frontend, api, test, build-integrity, compliance, security, i18n, accessibility, infrastructure
-When to use: When receiving code review feedback from the orchestrator, other agents, or external reviewers — before implementing any suggestions.
+When to use: Evaluate incoming code review feedback methodically, verify every technical point against the codebase, and apply clean, minimal revisions.
 Version: 1.0.0
 Last updated: 2026-03-18
 

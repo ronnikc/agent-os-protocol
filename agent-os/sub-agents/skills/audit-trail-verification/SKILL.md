@@ -1,7 +1,7 @@
 Title: Audit Trail Verification
 Keywords: audit, events, compliance, state changes, taxonomy, logging, audit-bundle, hash-chain, decision-receipt, otel
 Agents: compliance, backend, security, lobby-architect
-When to use: When verifying that all state-changing operations emit audit events per the taxonomy, exporting/verifying tamper-evident `.agent-os-audit.json` Governance Audit Bundles (`agent-os audit export|verify`), or checking OTel `DecisionReceipt` attribution.
+When to use: Verify state-changing audit logs, export and validate tamper-evident Governance Audit Bundles, and check OpenTelemetry receipt span attribution.
 Version: 1.1.0
 Last updated: 2026-12-07
 

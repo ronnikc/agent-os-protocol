@@ -1,7 +1,7 @@
 Title: Source-Driven Development
 Keywords: source-driven, official-docs, citations, framework-versions, hallucination-prevention, verification, anti-hallucination
 Agents: backend, frontend, api, test, research, documentation, accessibility
-When to use: When implementing or modifying framework-specific code (React 19 hooks, Express middleware, Vitest mocks, MongoDB drivers, Playwright APIs, Tailwind utilities, Zod schemas, etc.) — before writing the first line. Also use when reviewing code that uses framework patterns of unclear vintage.
+When to use: Verify current framework APIs and library semantics directly against installed types and docs before implementing React, Node, or test code.
 Version: 1.0.0
 Last updated: 2026-04-27
 

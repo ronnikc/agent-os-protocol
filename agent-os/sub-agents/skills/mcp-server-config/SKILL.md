@@ -1,7 +1,7 @@
 Title: MCP Server Configuration
 Keywords: mcp-config, model-context-protocol, json-rpc, tool-registry, json-schemas, connector-setup, lobby-mcp-server, registry-mcp, aesirx-cmp-mcp, stdio, request-approval, get-decision-receipt
 Agents: mcp-architect, backend, api, runtime-adapter, developer-experience-engineer, wordpress-specialist, drupal-specialist, joomla-specialist, umbraco-specialist, infrastructure
-When to use: When building, auditing, or configuring Model Context Protocol (MCP) servers (`lobby-mcp-server` 13-tool server including `request_approval` & `get_decision_receipt`, `registry-mcp`, `@agent-os/aesirx-cmp-mcp`, or CMS connectors), JSON-RPC 2.0 tool schemas, preview-first write safety, or multi-IDE client configs (Antigravity, Cursor, Claude Code, Codex CLI, Gemini CLI).
+When to use: Build, audit, and wire MCP servers, JSON-RPC 2.0 tool schemas, preview-first write guards, and multi-IDE configs for Claude, Codex, and Cursor.
 Version: 1.2.0
 Last updated: 2026-12-07
 

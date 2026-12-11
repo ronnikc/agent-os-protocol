@@ -1,7 +1,7 @@
 Title: AesirX CMP Compliant Site Setup
 Keywords: aesirx, cmp, privacy-scan, cookie-consent, epd-5-3, gdpr, gpc, ccpa, myterms, verify-and-access, aesirx-cmp-mcp, wordpress, nextjs
 Agents: privacy-engineer, frontend, wordpress-specialist, security, client-onboarder
-When to use: When auditing a website repository (Next.js, React, HTML, or WordPress) for unblocked trackers or installing fail-closed AesirX CMP, ePD Art. 5(3) Disclosure Manifests, W3C GPC / CCPA opt-out handling, Verify & Access, or IEEE 7012 agent consent negotiation.
+When to use: Audit web apps for unblocked trackers and install fail-closed AesirX CMP with ePD Art. 5(3) manifests, W3C GPC opt-outs, and IEEE 7012 consent.
 Version: 1.1.0
 Last updated: 2026-12-05
 

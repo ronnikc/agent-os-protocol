@@ -1,7 +1,7 @@
 Title: RBAC Verification
 Keywords: rbac, permissions, roles, authorization, middleware, tiers, security
 Agents: security, backend
-When to use: When verifying that all routes enforce RBAC correctly per the permission matrix, or when reviewing permission seeding and tier assignments.
+When to use: Verify that every protected route enforces role-based access control according to the permission matrix and review role seeding assignments.
 Version: 1.0.0
 Last updated: 2026-03-10
 

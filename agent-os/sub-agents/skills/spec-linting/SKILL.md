@@ -1,7 +1,7 @@
 Title: Sprint Spec Linting
 Keywords: spec, linting, gate-2, structure, validation, quality, governance
 Agents: product, code-review
-When to use: Before committing any sprint spec file, or when reviewing spec quality during planning.
+When to use: Audit sprint and architecture specifications for clear deliverables, testable acceptance criteria, explicit risk mitigations, and zero ambiguity.
 Version: 1.0.0
 Last updated: 2026-03-17
 

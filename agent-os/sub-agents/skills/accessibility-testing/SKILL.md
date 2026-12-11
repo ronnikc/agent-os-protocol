@@ -1,7 +1,7 @@
 Title: Accessibility Testing
 Keywords: accessibility, testing, axe-core, keyboard, screen-reader, a11y
 Agents: accessibility, test
-When to use: When writing accessibility tests or verifying WCAG compliance through automated and manual testing.
+When to use: Write automated and manual accessibility tests to verify WCAG 2.1 AA compliance, screen-reader behavior, and keyboard interaction flows.
 Version: 1.0.0
 Last updated: 2026-03-10
 

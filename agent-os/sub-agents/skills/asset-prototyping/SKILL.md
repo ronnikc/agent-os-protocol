@@ -1,7 +1,7 @@
 Title: Asset Prototyping
 Keywords: asset-prototyping, html-sandbox, mockups, stub-assets, wireframes
 Agents: design, frontend, demo-architect
-When to use: When building sandboxed UI wireframes, generating layout mockups, and stubbing local placeholder images for front-end review.
+When to use: Create sandboxed UI wireframes, layout mockups, and local placeholder assets to accelerate visual alignment before frontend implementation.
 Version: 1.0.0
 Last updated: 2026-06-30
 

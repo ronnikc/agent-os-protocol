@@ -2,6 +2,7 @@ Title: Create Task
 Keywords: work-item, task, authoring, canonical-schema, create-task
 Slug: create-task
 Scope: Author a new Task in the canonical work-item schema (the single checkbox syntax)
+When to use: Add individual sprint tasks in the canonical checkbox work-item format with stable identifiers, clear ownership, and verifiable acceptance checks.
 Last updated: Phase 4
 
 Owns the rules for creating a **Task** in a sprint so it conforms to the canonical schema

@@ -1,7 +1,7 @@
 Title: Workload Authorization Grant (WAG) & Deterministic Multi-Pass Security Auditing
 Keywords: wag, oauth-wag-jwt, workload-identity-federation, mcp-ext-auth, keyless-mcp, security-audit-code, falsifier, primitive-chaining, threat-model, security-recall, open-protocol-v1-1, payonce-panel
 Agents: security, code-review, backend, infrastructure, commerce-payments, test, boss-agent
-When to use: Configuring IETF Workload Authorization Grant (`oauth-wag+jwt`) issuers or verifiers on Governance Bridge / MCP Proxy, connecting keyless to WAG-enabled MCP servers (`agent-os doctor --wag`), running deterministic 6-stage multi-pass security code audits (`agent-os audit code`), benchmarking security skill recall (`agent-os eval security-recall`), verifying governed invariant patches, or validating Open Protocol v1.1 additive conformance vectors.
+When to use: Configure IETF Workload Authorization Grants, run deterministic 6-stage security code audits with falsification, and validate Open Protocol v1.1 vectors.
 Version: 1.1.0
 Last updated: 2026-12-10
 

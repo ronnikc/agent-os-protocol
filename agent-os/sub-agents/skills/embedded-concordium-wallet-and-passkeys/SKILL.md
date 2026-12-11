@@ -1,7 +1,7 @@
 Title: Embedded Concordium Wallet, Zero-Chrome Identity & Passkey Recovery
 Keywords: local-wallet, concordium, embedded-wallet, human-id, zero-chrome, passkey, webauthn-prf, account-recovery, seed-phrase, ccd-wallet, agent-id, gasless-mint, decision-receipt, os-keychain, bundled-node
 Agents: identity, security, frontend, developer-experience-engineer, lobby-architect, boss-agent
-When to use: When implementing, verifying, or operating the embedded non-custodial Concordium Wallet (`@agent-os-protocol/local-wallet`), zero-Chrome Human ID & zero-PII account deployment, WebAuthn PRF Passkey binding & 1-tap account recovery, lost-device Passkey revocation, 1-click gasless CIS-8004 Agent ID minting, or the self-contained bundled Node.js 22 Desktop runtime.
+When to use: Operate the embedded non-custodial Concordium wallet with zero-Chrome Human ID, WebAuthn PRF Passkey recovery, and gasless CIS-8004 minting.
 Version: 1.1.0
 Last updated: 2026-12-07
 

@@ -1,7 +1,7 @@
 Title: Observability, Zero-Knowledge E2EE Sync, Live Marketplace & Multi-Facilitator Routing
 Keywords: time-travel-debugger, cost-ledger, github-connector, slack-approval-cards, prometheus-metrics, e2ee-sync, live-marketplace-registry, facilitator-router, concordium-pll-transport
 Agents: api, commerce-payments, frontend, infrastructure, security, test, boss-agent
-When to use: Capturing and forking step-by-step execution traces (`ExecutionTraceDebugger`), exporting unified USD + Concordium CCD/PLT FinOps cost ledgers, operating governed GitHub/Slack/Discord connectors and zero-PII Prometheus `/metrics`, syncing user metadata via Zero-Knowledge AES-256-GCM E2EE sync, publishing/installing packages on the hosted `did:ccd:` signed Marketplace registry, or routing x402 payments across multi-facilitator failover chains and Concordium PLL escrow transport.
+When to use: Debug and fork execution traces, track USD and CCD/PLT FinOps ledgers, sync metadata via zero-knowledge E2EE, and route multi-facilitator x402 flows.
 Version: 1.1.0
 Last updated: 2026-12-09
 

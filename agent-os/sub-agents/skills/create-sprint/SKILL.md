@@ -2,6 +2,7 @@ Title: Create Sprint
 Keywords: work-item, sprint, authoring, canonical-schema, create-sprint
 Slug: create-sprint
 Scope: Author a new Sprint in the canonical work-item schema (the single on-disk format)
+When to use: Define structured sprints under a phase using the canonical work-item schema with clear scope boundaries, deliverables, and exit criteria.
 Last updated: Phase 4
 
 Owns the rules for creating a **Sprint** under a phase so it conforms to the canonical schema

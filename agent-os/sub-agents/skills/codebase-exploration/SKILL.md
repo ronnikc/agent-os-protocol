@@ -1,7 +1,7 @@
 Title: Codebase Exploration
 Keywords: search, grep, glob, imports, modules, exploration, codebase
 Agents: research
-When to use: When systematically searching the codebase to understand structure, find patterns, trace dependencies, or answer architecture questions.
+When to use: Search and map repository architecture systematically to locate patterns, trace cross-module dependencies, and answer design questions quickly.
 Version: 1.0.0
 Last updated: 2026-03-10
 

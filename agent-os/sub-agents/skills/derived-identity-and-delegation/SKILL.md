@@ -1,7 +1,7 @@
 Title: Derived Identity & Agent Delegation
 Keywords: identity-derived, eudi, pid, sd-jwt, vc, derived-passkey, national-authority, agent-delegation, rcuk, seedless-recovery, origin-verifier, registry-reconciliation
 Agents: identity, security, backend, api, commerce-payments
-When to use: When implementing, modifying, or verifying EUDI PID SD-JWT VC issuance/verification, Derived Passkeys, human-to-agent delegations, Origin Verifiers, RCUK seedless recovery, or registry reconciliation in `@agent-os/identity-derived`.
+When to use: Implement and verify EUDI PID SD-JWT credentials, Derived Passkeys, human-to-agent delegations, origin verifiers, and seedless account recovery.
 Version: 1.0.0
 Last updated: 2026-12-05
 

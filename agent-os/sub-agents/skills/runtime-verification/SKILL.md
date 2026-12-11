@@ -1,7 +1,7 @@
 Title: Runtime Verification
 Keywords: verify, build, test, lint, type-check, runtime, quality-gate
 Agents: build-integrity, sprint-gate-enforcer, code-review
-When to use: When verifying that the codebase is in a clean state — all types compile, tests pass, lint is clean. Used before commits, before close-out, and after agent work.
+When to use: Confirm that TypeScript builds, unit tests, linters, and verification gates pass cleanly before committing changes or closing out agent work.
 Version: 1.0.0
 Last updated: 2026-03-21
 

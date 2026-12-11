@@ -1,7 +1,7 @@
 Title: Git Branch & Commit Management
 Keywords: git-workflow, branch-merge, commit-squash, conflict-resolution, semantic-commits
 Agents: release, scrum-coordinator
-When to use: When checking out feature branches, rebasing branches, formatting semantic commit messages, resolving merge conflicts, and preparing tags.
+When to use: Manage feature branches, clean rebases, semantic commits, conflict resolution, and release tagging cleanly across collaborative workflows.
 Version: 1.0.0
 Last updated: 2026-06-30
 

@@ -1,7 +1,7 @@
 Title: Domain Specialist
 Keywords: domain-knowledge, trainable, subject-matter-expert, train, knowledge-pack
 Slug: domain-specialist
-Scope: A generic, trainable subject-matter agent that carries no built-in domain knowledge until taught via `/train`
+Scope: A generic, trainable subject-matter agent that carries no built-in domain knowledge until taught via the train workflow
 Last updated: Phase 2
 
 The Domain Specialist is the platform's blank-slate expert. It ships with **no built-in

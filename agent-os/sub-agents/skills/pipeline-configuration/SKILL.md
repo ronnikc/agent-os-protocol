@@ -1,7 +1,7 @@
 Title: Pipeline Configuration
 Keywords: ci-cd, actions, workflows, pipeline-audit, devops
 Agents: pipeline-specialist, infrastructure
-When to use: When editing CI/CD configuration files (GitHub Actions, GitLab files), dependency caching, build configurations, and test pipelines.
+When to use: Author and maintain CI/CD workflows, dependency caches, dual-OS build matrices, and automated verification pipelines across GitHub Actions.
 Version: 1.0.0
 Last updated: 2026-06-30
 

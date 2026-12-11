@@ -1,7 +1,7 @@
 Title: Module Production Review
 Keywords: production-readiness, module-review, qa, views, systematic-review, close-out, fit-and-finish
 Agents: product-qa, frontend, code-review
-When to use: When a module / feature area is approaching done and needs a systematic, view-by-view review for production readiness — beyond a quick grep triage. Use at sprint close-out, before declaring a module shippable, or when a feature spans several screens/endpoints that must hold together as a whole.
+When to use: Perform view-by-view production readiness reviews across screens, endpoints, and error paths before marking a feature area shippable.
 Version: 1.0.0
 Last updated: 2026-06-28
 

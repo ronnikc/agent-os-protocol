@@ -1,5 +1,6 @@
 Title: Build Validation
 Keywords: typescript, compilation, dependency-graph, import-resolution, build-health
+When to use: Validate clean TypeScript compilation, workspace dependency graphs, and module import resolution across every package before committing.
 Slug: build-validation
 Used by: build-integrity
 Version: 1.0.0

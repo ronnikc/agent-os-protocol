@@ -1,7 +1,7 @@
 Title: Skill Maintenance & Authoring
 Keywords: skill-review, staleness, maintenance, accuracy, deduplication, method-names, examples, skill-creation, authoring, TDD-skills
 Agents: code-review, documentation
-When to use: During pattern compliance reviews, post-sprint housekeeping, or when creating/editing skill files — load this skill to verify accuracy and follow skill authoring best practices.
+When to use: Author, update, and lint bundled skill definitions to maintain schema compliance, accurate triggers, clear workflows, and clean catalog copy.
 Version: 1.0.0
 Last updated: 2026-03-18
 

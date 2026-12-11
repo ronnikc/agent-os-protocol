@@ -1,7 +1,7 @@
 Title: Zero-Token Reactive Behavior Trees, Skill Compilation, Native ACP & Cooperative Steering
 Keywords: reactive-behavior-tree, zero-token, skill-compiler, test-before-admit, self-improve-eval, acp-server, acp-client, headless-cli, jsonl-rpc, human-input-yield, mid-turn-steering, worker-boundary, capability-packs, local-model-service-manager, ed25519-offline
 Agents: api, backend, infrastructure, security, frontend, test, boss-agent
-When to use: Implementing or operating Phase 21 four-tier automatic control — deterministic zero-token `ReactiveBehaviorEngine` rules inside `ExecutionGovernancePipeline`, trace-to-fixture `compileSkillCandidateFromTraces` + fail-closed **Test-Before-Admit** (`evaluateSkillAdmission`) & `runLockedSelfImprovementEval`, native ACP editor integration (`agent-os acp` / `AcpGovernanceServer` & `AcpClientRuntimeAdapter`), headless CLI (`agent-os run`, `agent-os run rpc`, `agent-os replay`), `< 100 ms` cooperative `HUMAN_INPUT_YIELD` & live mid-turn steering (`TaskRunCoordinator` / `EnvironmentWorkerBoundary`), signed on-demand capability packs (`agent-os install|list|remove`), loopback-guarded `LocalModelServiceManager` (`agent-os models`), or polyglot Python/Rust offline Ed25519 `DecisionReceipt` verification.
+When to use: Operate zero-token reactive control trees, fixture-tested skill compilation, native ACP editor bridges, cooperative steering, and local model packs.
 Version: 1.1.0
 Last updated: 2026-12-09
 

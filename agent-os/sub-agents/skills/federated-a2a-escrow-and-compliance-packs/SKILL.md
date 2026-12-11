@@ -1,7 +1,7 @@
 Title: Federated Cross-Org A2A Economy, Signed Marketplace, Verifier-Gated Escrow, Enterprise Compliance Packs & Rootless OS Sandbox
 Keywords: federated-a2a, cis-8004, signed-marketplace, agent-os-package, verifier-escrow, x402-escrow, m-of-n-arbitration, compliance-packs, eu-ai-act, iso-27001, soc2, policy-as-code, opa, siem-streaming, os-sandbox, seatbelt, bubblewrap, windows-job-object
 Agents: commerce-payments, lobby-architect, security, identity, privacy-engineer, infrastructure, boss-agent
-When to use: When connecting independent Agent OS Lobbies (Org A <-> Org B) over signed CIS-8004 Agent Cards, publishing or installing cryptographically signed Marketplace packages (`agent-os-package/v1`), configuring verifier-gated CCD/PLT escrow and M-of-N dispute arbitration, exporting EU AI Act / ISO 27001 / SOC 2 Compliance Evidence Packs or Policy-as-Code / SIEM sinks, or hardening local execution with rootless OS process sandboxing (`os-native` / `os-native-strict`).
+When to use: Federate cross-org Lobbies with signed Agent Cards, manage signed Marketplace packages, run verifier-gated escrow, and export compliance packs.
 Version: 1.1.0
 Last updated: 2026-12-08
 

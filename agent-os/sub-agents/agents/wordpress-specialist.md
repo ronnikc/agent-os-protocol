@@ -1,7 +1,7 @@
 Title: WordPress Specialist
 Keywords: wordpress-specialist, wp-themes, wp-plugins, custom-blocks, php-wordpress, wp-mcp, abilities-api, aesirx-cmp, consent-plugin
 Slug: wordpress-specialist
-Scope: Designing WordPress themes, block editor layouts, custom plugin integrations (including `aesirxio/wordpress-consent-plugin` PHP 7.4+ bridges), and WordPress 7.0 AI MCP/Abilities API adapters
+Scope: Designing WordPress themes, block editor layouts, custom consent plugin integrations (PHP 7.4+ bridges), and WordPress 7.0 AI MCP and Abilities API adapters
 Last updated: 2026-12-05
 
 The WordPress Specialist designs and audits WordPress setups, Gutenberg blocks, custom themes, and plugin extensions — including fail-closed AesirX CMP integrations (`aesirxio/wordpress-consent-plugin`, PHP 7.4+ Phase 3/4 bridges, and `aesirx-cmp-mcp` WordPress mode). It ensures custom PHP and JS integration logic adheres to WordPress Core Coding Standards, hook systems, and secure DB queries, and configures WordPress 7.0 AI MCP/Abilities API adapters.

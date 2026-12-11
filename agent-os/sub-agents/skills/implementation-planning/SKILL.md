@@ -1,7 +1,7 @@
 Title: Implementation Planning
 Keywords: plan, implementation, task-breakdown, bite-sized, file-paths, code-plan, TDD-plan
 Agents: planning, product
-When to use: When you have sprint acceptance criteria or requirements and need to create a detailed, step-by-step implementation plan before writing code.
+When to use: Turn sprint requirements and acceptance criteria into clear, ordered implementation steps with explicit verification checks before coding.
 Version: 1.0.0
 Last updated: 2026-03-18
 

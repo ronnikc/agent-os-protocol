@@ -1,7 +1,7 @@
 Title: SEO Competitor Analysis
 Keywords: serp-audit, competitor-keywords, metadata-optimization, search-ranking
 Agents: seo, seo-link-architect, ad-campaign-manager
-When to use: When auditing organic competitor landing pages, comparing metadata tags, and designing search queries keywords.
+When to use: Audit organic competitor landing pages, compare metadata and structured markup, and refine target search positioning and copy clarity.
 Version: 1.0.0
 Last updated: 2026-06-30
 

@@ -1,7 +1,7 @@
 Title: Sprint Decomposition
 Keywords: sprint, decomposition, tasks, planning, acceptance-criteria, dependency
 Agents: planning, product
-When to use: When breaking a sprint spec into implementable tasks with agent assignments and dependency ordering.
+When to use: Break a sprint specification into right-sized, ordered engineering tasks with explicit file ownership, dependencies, and specialist assignments.
 Version: 1.0.0
 Last updated: 2026-03-10
 

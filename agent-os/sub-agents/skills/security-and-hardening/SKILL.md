@@ -1,7 +1,7 @@
 Title: Security and Hardening
 Keywords: security, owasp, hardening, input-validation, authentication, authorization, secrets, npm-audit, csp, ssrf, wag, decision-receipt, threat-model, audit-code
 Agents: security, backend, frontend, api, code-review, infrastructure
-When to use: When handling untrusted input, modifying auth/WAG/MCP/ACP/Panel boundaries, touching SQLite/filesystem/subprocess sinks, integrating external HTTP/VoP/facilitator endpoints, modifying CSP/CORS, or auditing PR diffs and releases. Always run as a quality gate on any PR touching an external boundary.
+When to use: Harden authentication, WAG, MCP, ACP, filesystem, SQLite, subprocess, CSP, and external HTTP boundaries across pull requests and releases.
 Version: 1.1.0
 Last updated: 2026-12-10
 

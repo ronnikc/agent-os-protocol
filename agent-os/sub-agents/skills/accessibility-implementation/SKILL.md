@@ -1,7 +1,7 @@
 Title: Accessibility Implementation
 Keywords: accessibility, WCAG, ARIA, focus, keyboard, screen-reader, semantic-html
 Agents: accessibility, frontend
-When to use: When implementing accessibility fixes or building new accessible components. Load after accessibility-audit identifies issues.
+When to use: Implement WCAG 2.1 AA fixes and build accessible interactive UI components with proper focus management, semantics, and keyboard support.
 Version: 1.0.0
 Last updated: 2026-03-10
 
