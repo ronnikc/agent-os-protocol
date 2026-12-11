@@ -209,7 +209,7 @@ export async function openPairPhoneModal() {
 export async function mountPhase18ControlPlaneSections(container) {
   if (!container) return;
 
-  const [facRes, escrowRes, refusalsRes, evalRes, recentRes, tracesRes, costRes, reactiveRes, compiledRes, localModelsRes, wagRes, codeAuditRes] = await Promise.all([
+  const [facRes, escrowRes, refusalsRes, evalRes, recentRes, tracesRes, costRes, reactiveRes, compiledRes, localModelsRes, wagRes, codeAuditRes, sysHealthRes] = await Promise.all([
     fetchJson('/api/escrow/facilitators').catch(() => null),
     fetchJson('/api/escrow/list').catch(() => null),
     fetchJson('/api/sandbox/refusals').catch(() => null),
@@ -222,6 +222,7 @@ export async function mountPhase18ControlPlaneSections(container) {
     fetchJson('/api/ops/local-models').catch(() => null),
     fetchJson('/api/ops/wag-identities').catch(() => null),
     fetchJson('/api/ops/code-audit/latest').catch(() => null),
+    fetchJson('/api/ops/system-health').catch(() => null),
   ]);
 
   const presets = facRes?.presets || {};
@@ -239,11 +240,26 @@ export async function mountPhase18ControlPlaneSections(container) {
   const localModels = localModelsRes?.manager || null;
   const wagState = wagRes?.wag || null;
   const codeAuditState = codeAuditRes?.audit || null;
+  const sysHealth = sysHealthRes?.health || null;
 
   const presetList = Array.isArray(presets) ? presets : Object.values(presets);
 
   container.innerHTML = `
     <div style="display:flex;flex-direction:column;gap:12px;">
+      <!-- 0. Self-Healing System Health Strip (Phase 25.4) -->
+      <div style="padding:8px 10px;border:1px solid var(--color-border);border-radius:8px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;font-size:11px;" data-panel-section="system-health-strip">
+        <div>
+          <strong>System Health</strong> ·
+          Node <code>${escapeHtml(sysHealth?.nodeVersion || 'local')}</code> ·
+          RSS <strong>${escapeHtml(String(sysHealth?.rssMb ?? '—'))} MB</strong> ·
+          SQLite WAL <strong>${escapeHtml(String(sysHealth?.sqliteWalBytes ?? 0))} B</strong> ·
+          Pending Doctor Fixes <strong>${escapeHtml(String(sysHealth?.pendingDoctorFixes ?? 0))}</strong>
+        </div>
+        <div style="color:var(--color-text-soft);">
+          <code>agent-os doctor --fix</code> · <code>agent-os memory compact</code>
+        </div>
+      </div>
+
       <!-- 1. Compliance & Policy-as-Code Cockpit -->
       <div style="padding:10px;border:1px solid var(--color-border);border-radius:8px;" data-panel-section="compliance-cockpit">
         <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">

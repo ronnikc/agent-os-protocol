@@ -6,8 +6,8 @@
  * (Wave 2 Extraction).
  */
 
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { isAbsolute, resolve, sep } from 'node:path';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 import {
   auditAgentRoster,
   auditHarnessWorkspace,
@@ -53,6 +53,7 @@ import type { MemoryStore, OutcomeTelemetryStore } from '@agent-os/memory';
 import { probeOsSandboxCapabilities } from '@agent-os/adapters';
 import type { PanelRouteContext } from './types.js';
 import { runAdversarialAttackCatalogue } from '../attack-catalogue.js';
+import { runDoctorFix } from '../doctor-fix.js';
 import {
   auditConcordiumContractSource,
   buildPayOnceAcknowledgePayeeUpdate,
@@ -852,6 +853,44 @@ export async function handleOpsRoutes(
         sendJson(res, { ok: false, error: (err as Error).message }, 400, req);
       }
     }
+    return true;
+  }
+
+  if (path === '/api/ops/system-health' && method === 'GET') {
+    const workspaceRoot = getActiveWorkspaceDir();
+    const stateDir = join(workspaceRoot, '.agent-os');
+    let sqliteWalBytes = 0;
+    if (existsSync(stateDir)) {
+      for (const entry of readdirSync(stateDir)) {
+        if (entry.endsWith('-wal')) {
+          try {
+            sqliteWalBytes += statSync(join(stateDir, entry)).size;
+          } catch {
+            // ignore transient WAL rename
+          }
+        }
+      }
+    }
+    const doctorPlan = runDoctorFix({ workspaceDir: workspaceRoot, apply: false });
+    const rssMb = Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1));
+    sendJson(
+      res,
+      {
+        ok: true,
+        health: {
+          nodeVersion: process.version,
+          platform: process.platform,
+          rssMb,
+          uptimeSeconds: Math.floor(process.uptime()),
+          sqliteWalBytes,
+          pendingDoctorFixes: doctorPlan.actionsPlanned,
+          lastCompactionAt: null,
+          secretLeakGuard: 'zero-env-exposed',
+        },
+      },
+      200,
+      req,
+    );
     return true;
   }
 
