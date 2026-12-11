@@ -948,7 +948,36 @@ export class McpGovernanceProxy {
     const host = options.host ?? '127.0.0.1';
     const port = options.port ?? 0;
 
+    const isLoopbackBind = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    const isLoopbackHostHeader = (rawHost: string | undefined): boolean =>
+      typeof rawHost === 'string' && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(rawHost.trim());
+    const isLoopbackOrigin = (rawOrigin: string): boolean => {
+      try {
+        const u = new URL(rawOrigin);
+        return (u.protocol === 'http:' || u.protocol === 'https:') && /^(?:localhost|127\.0\.0\.1|\[::1\])$/i.test(u.hostname);
+      } catch {
+        return false;
+      }
+    };
+
     const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      // DNS rebinding & cross-site browser CSRF guard when bound to loopback
+      if (isLoopbackBind) {
+        if (req.headers.host && !isLoopbackHostHeader(req.headers.host)) {
+          res.writeHead(403, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'FORBIDDEN_HOST', message: 'Non-loopback Host header rejected on loopback MCP proxy.' }));
+          return;
+        }
+        if (
+          req.headers['sec-fetch-site'] === 'cross-site' ||
+          (typeof req.headers.origin === 'string' && !isLoopbackOrigin(req.headers.origin))
+        ) {
+          res.writeHead(403, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'FORBIDDEN_ORIGIN', message: 'Cross-origin browser requests are blocked on loopback MCP proxy.' }));
+          return;
+        }
+      }
+
       const urlPath = (req.url || '/').split('?')[0];
       if (this.wagTokenEndpoint && this.wagTokenEndpoint.handleHttpRequest(req, res)) {
         return;
@@ -971,6 +1000,13 @@ export class McpGovernanceProxy {
       if (req.method !== 'POST' || (urlPath !== '/' && urlPath !== '/mcp')) {
         res.writeHead(404, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'Not found. Use POST /mcp or GET /health.' }));
+        return;
+      }
+
+      const contentType = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'].toLowerCase() : '';
+      if (contentType && !contentType.includes('application/json')) {
+        res.writeHead(415, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'UNSUPPORTED_MEDIA_TYPE', message: 'POST /mcp requires Content-Type: application/json.' }));
         return;
       }
 

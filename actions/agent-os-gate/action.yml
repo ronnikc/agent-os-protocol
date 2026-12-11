@@ -47,23 +47,50 @@ runs:
         TARGET_PATH: ${{ inputs.target-path }}
         MAX_BUDGET_USD: ${{ inputs.max-budget-usd }}
         SARIF_OUTPUT: ${{ inputs.sarif-output }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail
+        if [ -f "./bin/agent-os.mjs" ]; then
+          AGENT_OS_BIN="./bin/agent-os.mjs"
+        else
+          AGENT_OS_BIN="${ACTION_PATH}/../../bin/agent-os.mjs"
+        fi
         case "$GATE_MODE" in
           code-audit)
-            node ./bin/agent-os.mjs audit code --dir "$TARGET_PATH" --max-budget-usd "$MAX_BUDGET_USD" --format sarif --out "$SARIF_OUTPUT"
+            node "$AGENT_OS_BIN" audit code --dir "$TARGET_PATH" --max-budget-usd "$MAX_BUDGET_USD" --format sarif --out "$SARIF_OUTPUT"
             ;;
           concordium-contract-audit)
-            node ./bin/agent-os.mjs concordium contract audit "$TARGET_PATH" --format sarif --out "$SARIF_OUTPUT"
+            node "$AGENT_OS_BIN" concordium contract audit "$TARGET_PATH" --format sarif --out "$SARIF_OUTPUT"
             ;;
           roster-audit)
-            node ./bin/agent-os.mjs roster audit --format sarif --out "$SARIF_OUTPUT"
+            node "$AGENT_OS_BIN" roster audit --format sarif --out "$SARIF_OUTPUT"
             ;;
           receipt-verify)
-            node ./bin/agent-os.mjs verify-receipt "$TARGET_PATH" --json
+            node "$AGENT_OS_BIN" verify-receipt "$TARGET_PATH" --json
             ;;
           *)
             echo "Unsupported Agent OS gate mode: $GATE_MODE" >&2
             exit 1
             ;;
         esac
+        if [ "$GATE_MODE" != "receipt-verify" ] && [ -f "$SARIF_OUTPUT" ]; then
+          node -e '
+            const fs = require("fs");
+            const failOn = (process.env.FAIL_ON || "high").toLowerCase();
+            const doc = JSON.parse(fs.readFileSync(process.env.SARIF_OUTPUT, "utf8"));
+            const results = (doc.runs || []).flatMap((r) => r.results || []);
+            const shouldFail = (r) => {
+              const sev = String(r.properties?.severity || r.level || "").toLowerCase();
+              if (failOn === "critical") return sev === "critical";
+              if (failOn === "high") return sev === "critical" || sev === "high" || r.level === "error";
+              if (failOn === "medium") return sev === "critical" || sev === "high" || sev === "medium" || r.level === "error" || r.level === "warning";
+              return false;
+            };
+            const failing = results.filter(shouldFail);
+            if (failing.length > 0) {
+              console.error(`Agent OS Gate failed: ${failing.length} finding(s) met fail-on=${failOn} threshold.`);
+              process.exit(1);
+            }
+          '
+        fi

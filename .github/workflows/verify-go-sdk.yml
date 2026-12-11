@@ -9,6 +9,9 @@ on:
       - '.github/workflows/verify-go-sdk.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   go-test:
     strategy:

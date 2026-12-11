@@ -23,6 +23,38 @@
 
 export const DEFAULT_SPONSOR_URL = 'https://registry-sponsor-service.concordium.com/sponsor';
 
+function validateSponsorEndpointUrl(rawUrl: string, allowLoopback: boolean): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid sponsor endpoint URL: ${rawUrl}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Sponsor endpoint URL must not contain embedded credentials');
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  if (parsed.protocol !== 'https:' && !(allowLoopback && parsed.protocol === 'http:' && isLoopback)) {
+    throw new Error('Sponsor endpoint URL must use https://');
+  }
+  if (!allowLoopback) {
+    if (
+      isLoopback ||
+      host === '0.0.0.0' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      host.endsWith('.internal') ||
+      host.endsWith('.local')
+    ) {
+      throw new Error(`Sponsor endpoint host is blocked by SSRF policy: ${host}`);
+    }
+  }
+  return parsed.toString();
+}
+
 export interface SponsorRequest {
   /** Genesis block hash identifying the chain (mainnet/testnet). */
   genesisHash: string;
@@ -35,7 +67,11 @@ export interface SponsorRequest {
 }
 
 export class RegistrySponsorClient {
-  constructor(private readonly endpoint: string = DEFAULT_SPONSOR_URL) {}
+  private readonly endpoint: string;
+
+  constructor(endpoint: string = DEFAULT_SPONSOR_URL, options?: { allowLoopback?: boolean }) {
+    this.endpoint = validateSponsorEndpointUrl(endpoint, Boolean(options?.allowLoopback));
+  }
 
   get url(): string {
     return this.endpoint;
@@ -65,6 +101,8 @@ export class RegistrySponsorClient {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ genesisHash, payload, sender, nonce }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
     });
     const text = await res.text();
     if (!res.ok) {

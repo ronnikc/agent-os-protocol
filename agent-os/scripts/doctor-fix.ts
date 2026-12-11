@@ -10,8 +10,8 @@
  * (`DOCTOR_FIX_FORBIDDEN_TARGET`).
  */
 
-import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { basename, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 export const DOCTOR_FIX_FORBIDDEN_TARGET = 'DOCTOR_FIX_FORBIDDEN_TARGET' as const;
@@ -71,6 +71,17 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+function isSafeNonSymlinkFileInside(filePath: string, rootRealDir: string): boolean {
+  try {
+    const lst = lstatSync(filePath);
+    if (lst.isSymbolicLink() || !lst.isFile()) return false;
+    const real = realpathSync(filePath);
+    return real.startsWith(rootRealDir + sep);
+  } catch {
+    return false;
+  }
+}
+
 export function runDoctorFix(options: {
   workspaceDir: string;
   apply?: boolean;
@@ -86,18 +97,26 @@ export function runDoctorFix(options: {
   // Validate any caller-supplied target paths against hard protection guard first.
   for (const explicit of options.explicitTargets ?? []) {
     assertDoctorFixTargetAllowed(explicit);
+    try {
+      if (lstatSync(explicit).isSymbolicLink()) {
+        throw new DoctorFixError(`Symlink target is forbidden for auto-remediation: ${explicit}`);
+      }
+    } catch (err) {
+      if (err instanceof DoctorFixError) throw err;
+    }
   }
 
   const actions: DoctorFixAction[] = [];
   const stateDir = join(workspaceDir, '.agent-os');
 
-  // 1. Stale .pid / .lock files inside .agent-os/
-  if (existsSync(stateDir)) {
+  // 1. Stale .pid / .lock files inside .agent-os/ (strictly non-symlink regular files inside stateDir)
+  if (existsSync(stateDir) && !lstatSync(stateDir).isSymbolicLink() && lstatSync(stateDir).isDirectory()) {
+    const stateRealDir = realpathSync(stateDir);
     for (const entry of readdirSync(stateDir)) {
       if (!entry.endsWith('.pid') && !entry.endsWith('.lock')) continue;
       const abs = join(stateDir, entry);
       assertDoctorFixTargetAllowed(abs);
-      if (!statSync(abs).isFile()) continue;
+      if (!isSafeNonSymlinkFileInside(abs, stateRealDir)) continue;
       const content = readFileSync(abs, 'utf8').trim();
       const pidMatch = /^\d+$/.exec(content);
       const pid = pidMatch ? Number(pidMatch[0]) : -1;
@@ -119,7 +138,10 @@ export function runDoctorFix(options: {
       const walPath = `${dbPath}-wal`;
       if (!existsSync(walPath)) continue;
       assertDoctorFixTargetAllowed(dbPath);
-      const walSize = statSync(walPath).size;
+      if (!isSafeNonSymlinkFileInside(dbPath, stateRealDir) || !isSafeNonSymlinkFileInside(walPath, stateRealDir)) {
+        continue;
+      }
+      const walSize = lstatSync(walPath).size;
       if (walSize >= walThresholdBytes) {
         if (apply) {
           const db = new DatabaseSync(dbPath);
@@ -141,20 +163,24 @@ export function runDoctorFix(options: {
 
     // 3. Expired temp files inside .agent-os/cache/
     const cacheDir = join(stateDir, 'cache');
-    if (existsSync(cacheDir) && statSync(cacheDir).isDirectory()) {
-      const cutoff = Date.now() - cacheTtlMs;
-      for (const entry of readdirSync(cacheDir)) {
-        const abs = join(cacheDir, entry);
-        assertDoctorFixTargetAllowed(abs);
-        const st = statSync(abs);
-        if (st.isFile() && st.mtimeMs < cutoff) {
-          if (apply) unlinkSync(abs);
-          actions.push({
-            kind: 'expired-cache',
-            targetPath: abs,
-            detail: `Removed expired cache entry (${entry})`,
-            applied: apply,
-          });
+    if (existsSync(cacheDir) && !lstatSync(cacheDir).isSymbolicLink() && lstatSync(cacheDir).isDirectory()) {
+      const cacheRealDir = realpathSync(cacheDir);
+      if (cacheRealDir.startsWith(stateRealDir + sep)) {
+        const cutoff = Date.now() - cacheTtlMs;
+        for (const entry of readdirSync(cacheDir)) {
+          const abs = join(cacheDir, entry);
+          assertDoctorFixTargetAllowed(abs);
+          if (!isSafeNonSymlinkFileInside(abs, cacheRealDir)) continue;
+          const st = lstatSync(abs);
+          if (st.mtimeMs < cutoff) {
+            if (apply) unlinkSync(abs);
+            actions.push({
+              kind: 'expired-cache',
+              targetPath: abs,
+              detail: `Removed expired cache entry (${entry})`,
+              applied: apply,
+            });
+          }
         }
       }
     }

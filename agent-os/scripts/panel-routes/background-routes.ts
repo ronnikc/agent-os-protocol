@@ -42,6 +42,11 @@ export async function handleBackgroundRoutes(
     return true;
   }
 
+  if (method !== 'GET' && !ctx.isAllowedLocalMutation(req)) {
+    ctx.sendJson(res, { ok: false, error: 'Cross-origin or non-loopback mutations are blocked on background agent routes.' }, 403, req);
+    return true;
+  }
+
   if (method === 'POST' && pathname === '/api/background/jobs') {
     try {
       const body = (await ctx.parseBody(req)) as Record<string, any>;
