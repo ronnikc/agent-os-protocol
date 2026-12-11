@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '3.5.1',
+    slug: 'v3.5.1',
+    date: '2026-12-11',
+    phase: 'Security & Maintenance',
+    category: 'governance',
+    badge: 'Security Patch',
+    headline: 'Agent OS Protocol v3.5.1: Full-Stack Security Hardening, Polyglot Root-of-Trust Pinning & 4-Ecosystem CI Dependency Audits',
+    summary:
+      'v3.5.1 ships targeted security hardening across the local Panel, MCP Governance Proxy, Discord relay, Google Drive picker, doctor --fix CLI, and all four language SDKs (TypeScript, Python, Go, Rust), resolves all npm and RustSec advisories (including RUSTSEC-2026-0620 via ed25519-dalek v3 and Express 5.3.0 qs CVE fixes), and adds automated CI dependency auditing across npm, Cargo, Go, and Python.',
+    whyItMatters:
+      'Running an adversarial review against our own v3.5.0 stack surfaced subtle edge cases — from global non-desktop Panel CSRF coverage and Go SDK DecisionReceipt decision/NaN checks to RustSec curve25519-dalek 4.1.3 (RUSTSEC-2026-0620). v3.5.1 closes every verified finding with regression tests and locks automated 4-ecosystem dependency auditing permanently into CI so regressions cannot ship.',
+    highlights: [
+      {
+        title: 'Global Local Panel CSRF Protection & Hardened Localhost Surfaces',
+        body: 'Enforced isAllowedLocalMutation() globally across all 75+ state-changing Panel routes in non-desktop mode (including background agent routes) and added /metrics to DESKTOP_MODE session auth. Hardened McpGovernanceProxy with loopback Host, Origin/Sec-Fetch-Site, and Content-Type: application/json checks, and switched agent-os doctor --fix to lstatSync + realpathSync containment to refuse symlinks.',
+      },
+      {
+        title: '4-Language Cryptographic SDK Hardening (TS, Go, Rust, Python)',
+        body: 'Enforced receipt.Payload.Decision == "approved" (DECISION_DENIED) and finite non-NaN spend checks in Go LocalGovernanceBridge, added trustedRootPublicKeys / resolvePublicKey pinning in TypeScript verifyDelegationChain() plus TrustedPublicKeys pinning in Go and Rust receipt verifiers, replaced prefix-only timestamp parsing in Rust and Python with strict RFC 3339 calendar validation (eliminating UTF-8 slice panics and invalid-date bypasses), and wired v1.1 workload_identity + fail-closed pq_cosignature checks into Python ES256 verification.',
+      },
+      {
+        title: 'Discord Ed25519 Webhook Verification, Drive Validation & SSRF Hygiene',
+        body: 'Added Discord Interactions Ed25519 signature + 300s timestamp verification (verifyDiscordSignature) on /api/v1/discord/interactions (failing closed with 503 when unconfigured and 401 on invalid signatures), validated Google Drive fileId syntax with a 25 MiB cap and timeout, and added SSRF + timeout guards to RegistrySponsorClient.',
+      },
+      {
+        title: 'Zero Dependency Advisories & Automated 4-Ecosystem CI Security Audits',
+        body: 'Added .github/workflows/security-audit.yml (running on every PR, main push, and weekly Monday sweep) and .github/dependabot.yml covering npm audit, RustSec cargo audit (upgrading ed25519-dalek to v3 / curve25519-dalek >= 5.1.0 for RUSTSEC-2026-0620, base64 0.23, sha2 0.11), Go govulncheck, and Python zero-dependency regression checks — alongside Express 5.3.0, @concordium/web-sdk 12.1.0, @x402/* 2.33.0, wired fail-on enforcement in actions/agent-os-gate, and least-privilege workflow permissions.',
+      },
+    ],
+    verifyCmd: 'npm audit --omit=dev && npm run verify-local-sandbox-security && npm run verify-delegation-chains && npm run verify-polyglot-conformance',
+    tags: ['v3.5.1', 'Security Patch', 'RustSec', 'Dependency Audits', 'Polyglot SDKs', 'CSRF Hardening'],
+  },
+  {
     version: '3.5.0',
     slug: 'v3.5.0',
     date: '2026-12-11',

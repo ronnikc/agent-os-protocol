@@ -47,7 +47,7 @@ function main(): void {
   if (format === 'sarif') {
     const sarif = toSarifLog({
       toolName: 'agent-os-roster-audit',
-      toolVersion: '3.5.0',
+      toolVersion: '3.5.1',
       findings: report.violations.map((v) => ({
         ruleId: v.code,
         severity: 'high' as const,

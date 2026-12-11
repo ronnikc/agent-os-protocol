@@ -8,6 +8,19 @@
     <language>en-us</language>
     <lastBuildDate>Fri, 11 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v3.5.1: Full-Stack Security Hardening, Polyglot Root-of-Trust Pinning &amp; 4-Ecosystem CI Dependency Audits</title>
+      <link>https://agent-os-protocol.com/news/v3.5.1.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.5.1.html</guid>
+      <pubDate>Fri, 11 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v3.5.1 ships targeted security hardening across the local Panel, MCP Governance Proxy, Discord relay, Google Drive picker, doctor --fix CLI, and all four language SDKs (TypeScript, Python, Go, Rust), resolves all npm and RustSec advisories (including RUSTSEC-2026-0620 via ed25519-dalek v3 and Express 5.3.0 qs CVE fixes), and adds automated CI dependency auditing across npm, Cargo, Go, and Python. Running an adversarial review against our own v3.5.0 stack surfaced subtle edge cases — from global non-desktop Panel CSRF coverage and Go SDK DecisionReceipt decision/NaN checks to RustSec curve25519-dalek 4.1.3 (RUSTSEC-2026-0620). v3.5.1 closes every verified finding with regression tests and locks automated 4-ecosystem dependency auditing permanently into CI so regressions cannot ship.</description>
+      <category>v3.5.1</category>
+      <category>Security Patch</category>
+      <category>RustSec</category>
+      <category>Dependency Audits</category>
+      <category>Polyglot SDKs</category>
+      <category>CSRF Hardening</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v3.5.0: Policy Impact Simulation, Dynamic 100-Agent Team Composer, Native CI/CD SARIF &amp; 4-Language v1.1 Parity (npm, PyPI, crates.io &amp; Go)</title>
       <link>https://agent-os-protocol.com/news/v3.5.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.5.0.html</guid>
