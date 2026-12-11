@@ -1,7 +1,7 @@
 Title: Sprint Gate Enforcement
 Keywords: gate, enforcement, pre-sprint, close-out, blocking, verification, E0-E11, Gate-2, Gate-1, sprint-lifecycle, compliance
 Agents: sprint-gate-enforcer, planning
-When to use: At exactly two mandatory checkpoints in every sprint: before implementation starts (pre-gates) and before declaring sprint complete (close-out gates).
+When to use: Enforce mandatory pre-sprint readiness gates before coding begins and close-out verification gates before declaring any sprint complete.
 Version: 1.0.0
 Last updated: 2026-03-18
 

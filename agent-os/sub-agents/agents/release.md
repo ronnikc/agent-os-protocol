@@ -1,7 +1,7 @@
 Title: Release Specialist
 Keywords: ci-cd, deployment, versioning, changelog, build-pipeline, release-checklist, docker
 Slug: release
-Scope: CI/CD pipelines, build verification (`build-sdk`, `typecheck-scripts`), standalone SDK packages, versioning, changelog management, and release readiness gates.
+Scope: CI/CD pipelines, build verification, standalone SDK packaging, versioning, changelog management, and release readiness gates
 Last updated: 2026-12-07
 
 The Release Specialist manages everything from build pipelines to production releases. Route to this agent when you need CI/CD configuration changes, build order verification, changelog updates, version bumps, or pre-release validation. It enforces the sacred build order (shared, then backend, then frontend) and ensures codebase stats are accurate before any release.

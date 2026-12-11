@@ -1,7 +1,7 @@
 Title: Unhobbled Adaptive Harness, EU VoP Commerce, Adversarial Proof & Hybrid PQ Receipts
 Keywords: harness-audit, eval-ablate, model-capability-tier, vop-payee-verification, pay-once-idempotency, delivery-merkle-proof, attack-scoreboard, hybrid-pq-receipts, ml-dsa-65, try-webcrypto, llms-txt
 Agents: api, backend, commerce-payments, infrastructure, security, frontend, test, boss-agent
-When to use: Auditing workspace harness bloat (`agent-os harness audit`), running locked fixture ablation sweeps (`agent-os eval ablate`), enforcing EU Reg 2024/886 Verification of Payee (`VoP`), Pay-Once idempotency, or Proof-of-Delivery Merkle escrow releases, executing the 42-attack adversarial scoreboard (`agent-os audit attacks`), or attaching/verifying optional Hybrid Post-Quantum (`ML-DSA-65` / `SLH-DSA`) co-signatures on `DecisionReceipt`s.
+When to use: Audit harness bloat with automated ablations, enforce EU Verification of Payee and Pay-Once checks, run 42-attack proofs, and verify hybrid PQ receipts.
 Version: 1.1.0
 Last updated: 2026-12-10
 

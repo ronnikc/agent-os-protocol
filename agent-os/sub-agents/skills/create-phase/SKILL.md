@@ -2,6 +2,7 @@ Title: Create Phase
 Keywords: work-item, phase, authoring, canonical-schema, create-phase
 Slug: create-phase
 Scope: Author a new Phase in the canonical work-item schema (the single on-disk format)
+When to use: Author new delivery phases in the canonical on-disk work-item schema so planning tools, parsers, and automation read them deterministically.
 Last updated: Phase 4
 
 Owns the rules for creating a **Phase** so it conforms to the canonical schema the single

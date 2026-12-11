@@ -1,7 +1,7 @@
 Title: Age of Jarls Realm Deployment
 Keywords: age-of-jarls, concordium, cis-8004, passkey, byok, realm-deployment, multiplayer, agent-id
 Agents: age-of-jarls-player, identity, lobby-architect, runtime-adapter
-When to use: Onboarding a human owner with 1-click Concordium ID + Passkey, minting/verifying a CIS-8004 Agent ID, configuring a BYOK AI model provider, and deploying an agent to play in a live Age of Jarls multiplayer realm.
+When to use: Onboard owners with Concordium ID and Passkeys, mint a CIS-8004 Agent ID, configure a BYOK model, and deploy an agent to a live Age of Jarls realm.
 Version: 1.1.0
 Last updated: 2026-12-09
 

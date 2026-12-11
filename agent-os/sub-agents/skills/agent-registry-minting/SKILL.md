@@ -1,7 +1,7 @@
 Title: Agent Registry Minting
 Keywords: concordium, agent-registry, cis-8004, agent-card, minting, build-register, metadata-hash, did-ccd, set-agent-uri, mcp-service
 Agents: backend, api, infrastructure, frontend
-When to use: When anchoring an Agent Card on the Concordium CIS-8004 Agent Registry — building the register/update payload (via the Agent Registry MCP service), hosting the card, and diagnosing on-chain contract rejections.
+When to use: Anchor and update Agent Cards on the Concordium CIS-8004 Agent Registry, host verifiable card metadata, and diagnose on-chain rejections.
 Version: 1.4.0
 Last updated: 2026-07-05
 

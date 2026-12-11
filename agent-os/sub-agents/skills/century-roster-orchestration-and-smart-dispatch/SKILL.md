@@ -1,7 +1,7 @@
 Title: Century Roster Orchestration & SmartDispatch-100
 Keywords: century-roster, 100-agents, 100-skills, smart-dispatcher, roster-audit, jaccard-overlap, sync-roster-catalog, team-presets, idf-routing, cohort-search
 Agents: boss-agent, lobby-dispatcher, planning, solutions-architect
-When to use: Orchestrating multi-agent swarms across the 100-Agent Century Roster and 100-Skill Catalog, composing squads from the 16 curated Team Presets, auditing roster hygiene and non-overlap (`agent-os roster audit`), benchmarking IDF-weighted `SmartDispatcher` routing across all 100 specialists (`verify-smart-dispatch-100`), or synchronizing Panel, README, and Website catalogs (`scripts/sync-roster-catalog.mjs`).
+When to use: Orchestrate squads across the 100-agent roster and 16 team presets, audit overlap hygiene, benchmark IDF dispatch routing, and sync catalogs.
 Version: 1.1.0
 Last updated: 2026-12-10
 

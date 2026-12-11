@@ -1,7 +1,7 @@
 Title: Root Cause Debugging
 Keywords: debugging, root-cause, investigation, hypothesis, bug-fix, test-failure, error-tracing, systematic, diagnostic
 Agents: backend, frontend, api, test, build-integrity, infrastructure
-When to use: When encountering any bug, test failure, build failure, or unexpected behavior — before proposing fixes.
+When to use: Reproduce failures deterministically, isolate the underlying root cause from symptoms, and verify a targeted fix with regression tests.
 Version: 1.0.0
 Last updated: 2026-03-18
 

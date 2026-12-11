@@ -1,7 +1,7 @@
 Title: Live Concordium Wallet Transport, Configurable Signing & Verifier-Gated Execution
 Keywords: concordium-grpc, wallet-proxy, testnet-faucet, signing-provider, chrome-fallback, walletconnect, os-keychain, task-verifier, verification-verdict, capability-refusal, setup-blueprint, auto-updater, explore-demo, npm-oidc
 Agents: identity, security, frontend, developer-experience-engineer, lobby-architect, boss-agent, test
-When to use: When wiring or verifying live Concordium Mainnet/Testnet network transports (`ConcordiumNetworkTransport`), configurable multi-wallet signing (`SigningProviderPreference`), OS Keychain unlock & WalletConnect v2 pairing, `TaskVerifierContract` / `VerificationVerdict` completion gates, recomputed per-action mandate checks & `CapabilityRefusalRecord`s, secret-free `.agent-os-setup.json` Setup Blueprints, or Ed25519-verified Desktop auto-updates.
+When to use: Configure live Concordium network transports, multi-wallet signing preferences, OS Keychain unlock, WalletConnect pairing, and verifier completion gates.
 Version: 1.1.0
 Last updated: 2026-12-08
 

@@ -1,7 +1,7 @@
 Title: Memory & Performance Profiling
 Keywords: memory-leak, profiling, heap-snapshot, performance-profiling, async-tracking
 Agents: performance-analyst, test
-When to use: When diagnosing Node.js or browser memory leaks, analyzing heap allocations, and tracking active async connections.
+When to use: Diagnose Node.js and browser memory leaks, inspect heap allocation snapshots, and track unclosed timers, listeners, or async connections.
 Version: 1.0.0
 Last updated: 2026-06-30
 

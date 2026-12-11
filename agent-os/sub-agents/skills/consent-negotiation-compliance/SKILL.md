@@ -1,7 +1,7 @@
 Title: Consent Negotiation Compliance
 Keywords: consent-negotiation, epd-5-3, gdpr, ieee-7012, myterms, gpc, ccpa, cpra, bilateral-receipt, revocation-outbox, coarse-interests, fail-closed
 Agents: privacy-engineer, backend, api, security, code-review, test
-When to use: When implementing, modifying, or auditing agentic consent negotiation, ePD Art. 5(3) Disclosure Manifests, IEEE 7012-2025 MyTerms, W3C GPC / CCPA opt-out handling, Ed25519 bilateral receipts, or x402 pay-for-access consent isolation in `@agent-os/consent-negotiation`.
+When to use: Implement and audit ePD Art. 5(3) disclosure manifests, IEEE 7012 MyTerms, W3C GPC opt-outs, bilateral receipts, and x402 consent isolation.
 Version: 1.0.0
 Last updated: 2026-12-05
 

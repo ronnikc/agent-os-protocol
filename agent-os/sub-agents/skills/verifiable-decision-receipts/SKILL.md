@@ -1,7 +1,7 @@
 Title: Verifiable Operator Decision Hooks & Receipts
 Keywords: decision-receipt, decision-hooks, terms-digest, mandate-ref, wallet-handoff, ed25519, es256, concordium-account, signed-execution, verify-receipt, outbound-webhooks, request-approval
 Agents: security, lobby-architect, backend, frontend, commerce-payments, identity, mcp-architect, boss-agent
-When to use: When implementing, integrating, or auditing verifiable operator approvals, pre-commit `RequestDecisionHook` signers, canonical `terms_digest` computation, non-custodial `/wallet-handoff` signing, mandate gating, signed execution for Loops/Sandbox (`AGENT_OS_REQUIRE_SIGNED_APPROVALS=1`), signed outbound webhooks, or offline `agent-os verify-receipt` verification.
+When to use: Implement and verify non-custodial Ed25519, ES256, and Concordium DecisionReceipts, canonical terms digests, mandate gates, and signed execution.
 Version: 1.0.0
 Last updated: 2026-12-07
 

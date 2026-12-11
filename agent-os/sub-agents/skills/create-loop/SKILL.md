@@ -3,6 +3,7 @@ Keywords: work-item, loop, loop-mode, exit-criteria, authoring, canonical-schema
 Agents: boss-agent, planning, sprint-gate-enforcer
 Slug: create-loop
 Scope: Author a valid `LoopSpec` (Loop Mode) on a work item so it iterates until measurable exit criteria pass — safely.
+When to use: Author safe Loop Mode specifications on work items with measurable exit criteria, iteration caps, spend budgets, and checkpoint guardrails.
 Last updated: Phase 11
 
 Owns the rules for attaching a **Loop Mode** spec to a work item (§12B). Pairs with

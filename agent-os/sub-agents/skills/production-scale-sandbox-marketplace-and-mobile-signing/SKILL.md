@@ -1,7 +1,7 @@
 Title: Production Kernel Sandbox, Pluggable x402 Facilitators, HA Enterprise Lobby + SSO, Eval Replay & Mobile Companion Signing
 Keywords: live-os-sandbox, win32-job-object, egress-allowlist, marketplace-reputation, facilitator-registry, fizzl-sponsored, postgres-lobby, advisory-lock, pubsub-fanout, enterprise-sso, oidc, saml, eval-replay, evidence-router, mobile-companion-pwa, qr-pairing, push-to-sign
 Agents: infrastructure, commerce-payments, lobby-architect, security, frontend, test, boss-agent
-When to use: When operating live rootless OS sandbox confinement (`execConfinedProcess`, Win32 `CreateJobObjectW`, per-mandate egress `SANDBOX_EGRESS_DENIED`), Marketplace revocation & proof-backed reputation, Pluggable x402 Facilitator Registry (`self-hosted` default + opt-in Fizzl Mainnet `checkout.fizzl.eu` / Testnet `ccd-facilitator.fizzl.eu` presets), HA PostgreSQL + Pub/Sub Lobbies with Enterprise OIDC/SAML SSO, Trace-to-Eval Replay Lab (`agent-os eval replay`), or the built-in `apps/lobby-web` Mobile Companion PWA.
+When to use: Operate kernel-level OS sandboxes, pluggable x402 facilitators, HA Postgres Lobbies with Enterprise SSO, eval replay labs, and Mobile PWA co-signing.
 Version: 1.1.0
 Last updated: 2026-12-08
 

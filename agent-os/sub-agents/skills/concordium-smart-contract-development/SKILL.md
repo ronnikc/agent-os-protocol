@@ -1,7 +1,7 @@
 Title: Concordium Smart Contract Development
 Keywords: concordium-std, wasm-smart-contract, cis-2, cis-4, cis-8, cargo-concordium, serial-abi, payable-registry, pll-boundary, concordium-contract-init
 Agents: concordium-smart-contract-engineer, concordium-contract-auditor, commerce-payments, backend
-When to use: Scaffolding, designing, testing, or integrating Rust/WASM Concordium smart contracts (`concordium-std` v10/v11, CIS-2 tokens, CIS-4 verifiable credentials, CIS-8 external keys, or guarded on-chain registries) and matching TypeScript `Serial` binary parameter encoders while preserving Agent OS Protocol's zero-contract PLL escrow boundary.
+When to use: Scaffold and test Rust/WASM Concordium smart contracts (CIS-2, CIS-4, guarded registries) with Serial ABI encoders and zero-contract core escrow.
 Version: 1.1.0
 Last updated: 2026-12-10
 

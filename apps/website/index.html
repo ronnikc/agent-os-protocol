@@ -182,11 +182,11 @@
       </section>
     </section>
 
-    <!-- Desktop App Download Hub (Phase 5) -->
+    <!-- Desktop App Download Hub -->
     <section id="desktop-download" aria-labelledby="desktop-download-title" class="glass-panel desktop-download-section">
       <div class="desktop-download-header">
         <div>
-          <span class="badge-cohort engineering" style="margin-bottom:8px;display:inline-block;">Phase 5 · Tauri v2 + Built-In Local Sandbox</span>
+          <span class="badge-cohort engineering" style="margin-bottom:8px;display:inline-block;">Desktop App · Tauri v2 + Built-In Local Sandbox</span>
           <h2 id="desktop-download-title" class="section-title" style="text-align:left;margin-bottom:8px;">Install Agent OS Desktop (Win / Mac / Linux)</h2>
           <p class="section-subtitle" style="text-align:left;margin:0;max-width:740px;">No terminal, Node.js, or Git required. Runs locally with a <strong>Tiered Local Sandbox</strong> (non-Git snapshot diff + 1-click Undo, OS confinement, credential-free egress proxy, optional strict Docker/Podman containers) and native <strong>OS Keychain</strong> storage.</p>
         </div>
@@ -214,7 +214,7 @@
             <h3>macOS (Apple Silicon &amp; Intel)</h3>
             <span class="badge-cohort cms">DMG / Homebrew</span>
           </div>
-          <p>Ad-hoc signed universal-ready builds with macOS Keychain, Seatbelt (`sandbox-exec`) confinement, and System Browser wallet handoff.</p>
+          <p>Ad-hoc signed universal-ready builds with macOS Keychain, Seatbelt (<code>sandbox-exec</code>) confinement, and System Browser wallet handoff.</p>
           <div class="desktop-os-actions">
             <a href="https://github.com/ronnikc/agent-os-protocol/releases/latest" class="btn-primary-download" target="_blank" rel="noopener noreferrer">Download macOS DMG</a>
           </div>
@@ -615,7 +615,7 @@
             <h4>Data Pipeline Engineer</h4>
             <span class="badge-cohort engineering">Engineering</span>
           </div>
-          <p>Batch and streaming ingestion, `@agent-os/knowledge-engine` &amp; Google Drive KB sync, sanitization/provenance, schema evolution, and replay-safe backfills</p>
+          <p>Batch and streaming ingestion, Knowledge Engine and Google Drive KB sync, sanitization and provenance, schema evolution, and replay-safe backfills</p>
           <div class="skills-tags"><span>knowledge-base-ingestion</span><span>structured-data-analysis</span><span>database-migration-audit</span></div>
         </div>
         <div class="roster-card" data-cohort="engineering">
@@ -687,7 +687,7 @@
             <h4>Domain Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
           </div>
-          <p>A generic, trainable subject-matter agent that carries no built-in domain knowledge until taught via `/train`</p>
+          <p>A generic, trainable subject-matter agent that carries no built-in domain knowledge until taught via the train workflow</p>
           <div class="skills-tags"><span>domain-knowledge</span><span>trainable</span><span>subject-matter-expert</span></div>
         </div>
         <div class="roster-card" data-cohort="cms">
@@ -1007,7 +1007,7 @@
             <h4>Release Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
           </div>
-          <p>CI/CD pipelines, build verification (`build-sdk`, `typecheck-scripts`), standalone SDK packages, versioning, changelog management, and release readiness gates.</p>
+          <p>CI/CD pipelines, build verification, standalone SDK packaging, versioning, changelog management, and release readiness gates</p>
           <div class="skills-tags"><span>release-checklist</span><span>governance-audit-bundles</span><span>branch-completion</span></div>
         </div>
         <div class="roster-card" data-cohort="cms">
@@ -1151,7 +1151,7 @@
             <h4>Training Agent</h4>
             <span class="badge-cohort engineering">Engineering</span>
           </div>
-          <p>Owns the `/train [agent]` flow — turning user-supplied material into reviewable, reversible skills and memory for a target agent</p>
+          <p>Owns the agent training workflow — turning user-supplied material into reviewable, reversible skills and memory for a target agent</p>
           <div class="skills-tags"><span>train</span><span>knowledge-pack</span><span>skill-authoring</span></div>
         </div>
         <div class="roster-card" data-cohort="cms">
@@ -1215,7 +1215,7 @@
             <h4>WordPress Specialist</h4>
             <span class="badge-cohort cms">Platform</span>
           </div>
-          <p>Designing WordPress themes, block editor layouts, custom plugin integrations (including `aesirxio/wordpress-consent-plugin` PHP 7.4+ bridges), and WordPress 7.0 AI MCP/Abilities API adapters</p>
+          <p>Designing WordPress themes, block editor layouts, custom consent plugin integrations (PHP 7.4+ bridges), and WordPress 7.0 AI MCP and Abilities API adapters</p>
           <div class="skills-tags"><span>cms-plugin-integration</span><span>component-pattern</span><span>security-and-hardening</span></div>
         </div>
         <div class="roster-card" data-cohort="engineering">
@@ -1240,7 +1240,7 @@
     <!-- Dedicated Bundled Skills Catalog Section -->
     <section id="skills-catalog" aria-labelledby="skills-catalog-title" class="glass-panel" style="margin: 40px auto; padding: 40px; max-width: 1200px; border-radius: 16px;">
       <h2 id="skills-catalog-title" class="section-title">The 100-Skill Bundled Catalog</h2>
-      <p class="section-subtitle">Browse every versioned v1.1.0 skill bundled in Skill Studio — covering Concordium Rust/WASM smart contract scaffolding, 8-rule static auditing &amp; byte-exact <code>Serial</code> ABI verification (<code>agent-os concordium contract init|audit|verify-abi</code>), IETF/MCP Workload Authorization Grants (<code>oauth-wag+jwt</code> issuer &amp; Governance Bridge verifier, <code>agent-os doctor --wag</code>), Deterministic 6-Stage Multi-Pass Security Code Auditing (<code>agent-os audit code</code> with falsifier, primitive chaining &amp; <code>THREAT_MODEL.md</code>), Empirical Security Recall Benchmarking (<code>agent-os eval security-recall</code>) &amp; Open Protocol v1.1 additive conformance, Unhobbled Model-Aware Adaptive Harnesses &amp; Ablation Lab (<code>agent-os harness audit</code> / <code>eval ablate</code>), EU Reg 2024/886 Verification of Payee (<code>VoP</code>), live PayOnce VoP + <code>payable_registry_v3</code> &amp; Fizzl x402 Doctor checks, <code>fizzl-fzdl-v1</code> Merkle + TypeSafe Jev proof-of-delivery escrow verification, the 42-Attack Adversarial Scoreboard (<code>agent-os audit attacks</code>, 0/1,000 false greens), optional Hybrid Post-Quantum <code>ML-DSA-65</code> / <code>SLH-DSA</code> co-signed receipts (<code>pq-receipts</code>), Zero-Wallet WebCrypto <code>/try/</code> tour &amp; <code>/llms.txt</code>, Zero-Token Reactive Behavior Trees &amp; Fixture-Tested Skill Compilation, native ACP editor integration (<code>agent-os acp</code>), signed capability packs, Open Protocol v1.0 conformance, hierarchical sub-agent Delegation Chains, rootless Enterprise Docker/Helm fleet kits, four-language offline Ed25519 TS / Python / Go / Rust Governance Bridges, Time-Travel Trace Debugger &amp; FinOps Cost Ledger, Zero-Knowledge E2EE sync, live <code>did:ccd:</code> Marketplace, CDP browser sandbox, Concordium PLL-ready escrow, EU AI Act / ISO 27001 / SOC 2 Compliance Evidence Packs, live EUDI Wallet OpenID4VP, AesirX CMP / ePD 5(3) / IEEE 7012 consent negotiation, Age of Jarls autonomous arena skills, MCP servers, and core engineering.</p>
+      <p class="section-subtitle">Browse every versioned v1.1.0 skill bundled in Skill Studio — spanning cryptographic governance, Concordium smart contracts and x402 commerce, workload identity, deterministic security auditing, multi-agent orchestration, local AI runtimes, and core engineering workflows.</p>
 
       <div class="skills-toolbar">
         <div class="roster-filters" style="margin-bottom: 0;">
@@ -1258,904 +1258,904 @@
       </div>
 
       <div class="skills-catalog-grid">
-        <div class="skill-card" data-category="domain" data-search="Accessibility Audit accessibility-audit When auditing new or modified UI components for WCAG 2.1 AA compliance. Invoke for every sprint with frontend changes. accessibility WCAG audit compliance a11y checklist severity accessibility design-system-custodian ux-researcher ux">
+        <div class="skill-card" data-category="domain" data-search="Accessibility Audit accessibility-audit Audit new or modified UI components for WCAG 2.1 AA compliance, keyboard navigation, contrast, and ARIA semantics across frontend changes. accessibility WCAG audit compliance a11y checklist severity accessibility design-system-custodian ux-researcher ux">
           <div class="skill-card-header">
             <h4>Accessibility Audit</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">accessibility-audit</code>
-          <p>When auditing new or modified UI components for WCAG 2.1 AA compliance. Invoke for every sprint with frontend changes.</p>
+          <p>Audit new or modified UI components for WCAG 2.1 AA compliance, keyboard navigation, contrast, and ARIA semantics across frontend changes.</p>
           <div class="skills-tags"><span>accessibility</span><span>design-system-custodian</span><span>ux-researcher</span><span>ux</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Accessibility Implementation accessibility-implementation When implementing accessibility fixes or building new accessible components. Load after accessibility-audit identifies issues. accessibility WCAG ARIA focus keyboard screen-reader semantic-html accessibility frontend mobile-specialist">
+        <div class="skill-card" data-category="domain" data-search="Accessibility Implementation accessibility-implementation Implement WCAG 2.1 AA fixes and build accessible interactive UI components with proper focus management, semantics, and keyboard support. accessibility WCAG ARIA focus keyboard screen-reader semantic-html accessibility frontend mobile-specialist">
           <div class="skill-card-header">
             <h4>Accessibility Implementation</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">accessibility-implementation</code>
-          <p>When implementing accessibility fixes or building new accessible components. Load after accessibility-audit identifies issues.</p>
+          <p>Implement WCAG 2.1 AA fixes and build accessible interactive UI components with proper focus management, semantics, and keyboard support.</p>
           <div class="skills-tags"><span>accessibility</span><span>frontend</span><span>mobile-specialist</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Accessibility Testing accessibility-testing When writing accessibility tests or verifying WCAG compliance through automated and manual testing. accessibility testing axe-core keyboard screen-reader a11y accessibility test">
+        <div class="skill-card" data-category="domain" data-search="Accessibility Testing accessibility-testing Write automated and manual accessibility tests to verify WCAG 2.1 AA compliance, screen-reader behavior, and keyboard interaction flows. accessibility testing axe-core keyboard screen-reader a11y accessibility test">
           <div class="skill-card-header">
             <h4>Accessibility Testing</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">accessibility-testing</code>
-          <p>When writing accessibility tests or verifying WCAG compliance through automated and manual testing.</p>
+          <p>Write automated and manual accessibility tests to verify WCAG 2.1 AA compliance, screen-reader behavior, and keyboard interaction flows.</p>
           <div class="skills-tags"><span>accessibility</span><span>test</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="AesirX CMP Compliant Site Setup aesirx-cmp-setup When auditing a website repository (Next.js, React, HTML, or WordPress) for unblocked trackers or installing fail-closed AesirX CMP, ePD Art. 5(3) Disclosure Manifests, W3C GPC / CCPA opt-out handling, Verify &amp; Access, or IEEE 7012 agent consent negotiation. aesirx cmp privacy-scan cookie-consent epd-5-3 gdpr gpc ccpa myterms verify-and-access aesirx-cmp-mcp wordpress nextjs ad-campaign-manager mcp-architect privacy-engineer shopify-headless-commerce-specialist wordpress-specialist frontend security client-onboarder">
+        <div class="skill-card" data-category="domain" data-search="AesirX CMP Compliant Site Setup aesirx-cmp-setup Audit web apps for unblocked trackers and install fail-closed AesirX CMP with ePD Art. 5(3) manifests, W3C GPC opt-outs, and IEEE 7012 consent. aesirx cmp privacy-scan cookie-consent epd-5-3 gdpr gpc ccpa myterms verify-and-access aesirx-cmp-mcp wordpress nextjs ad-campaign-manager mcp-architect privacy-engineer shopify-headless-commerce-specialist wordpress-specialist frontend security client-onboarder">
           <div class="skill-card-header">
             <h4>AesirX CMP Compliant Site Setup</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">aesirx-cmp-setup</code>
-          <p>When auditing a website repository (Next.js, React, HTML, or WordPress) for unblocked trackers or installing fail-closed AesirX CMP, ePD Art. 5(3) Disclosure Manifests, W3C GPC / CCPA opt-out handling, Verify &amp; Access, or IEEE 7012 agent consent negotiation.</p>
+          <p>Audit web apps for unblocked trackers and install fail-closed AesirX CMP with ePD Art. 5(3) manifests, W3C GPC opt-outs, and IEEE 7012 consent.</p>
           <div class="skills-tags"><span>ad-campaign-manager</span><span>mcp-architect</span><span>privacy-engineer</span><span>shopify-headless-commerce-specialist</span><span>wordpress-specialist</span><span>frontend</span><span>security</span><span>client-onboarder</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Age of Jarls Gameplay Strategy age-of-jarls-gameplay Playing a single-player, Agent-vs-Agent, or Human-vs-Agent match of Vikinghold: Age of Jarls via the 19-tool vikinghold-mcp server. age-of-jarls vikinghold vikinghold-mcp strategy winter-survival raids naval vinland age-of-jarls-player boss-agent">
+        <div class="skill-card" data-category="domain" data-search="Age of Jarls Gameplay Strategy age-of-jarls-gameplay Play single-player, Agent-vs-Agent, or Human-vs-Agent matches of Vikinghold: Age of Jarls through the 19-tool Vikinghold MCP server. age-of-jarls vikinghold vikinghold-mcp strategy winter-survival raids naval vinland age-of-jarls-player boss-agent">
           <div class="skill-card-header">
             <h4>Age of Jarls Gameplay Strategy</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">age-of-jarls-gameplay</code>
-          <p>Playing a single-player, Agent-vs-Agent, or Human-vs-Agent match of Vikinghold: Age of Jarls via the 19-tool vikinghold-mcp server.</p>
+          <p>Play single-player, Agent-vs-Agent, or Human-vs-Agent matches of Vikinghold: Age of Jarls through the 19-tool Vikinghold MCP server.</p>
           <div class="skills-tags"><span>age-of-jarls-player</span><span>boss-agent</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Age of Jarls Autonomous QA Audit age-of-jarls-qa-audit Running structured end-to-end autonomous playthroughs of Vikinghold: Age of Jarls using vikinghold-mcp to uncover gameplay bugs, balance dead-ends, or UX defects and remediate them via TDD. age-of-jarls qa-audit playtest mcp-testing invariant-audit tdd bug-spec age-of-jarls-player game-economy-and-mcp-architect product-qa test code-review">
+        <div class="skill-card" data-category="domain" data-search="Age of Jarls Autonomous QA Audit age-of-jarls-qa-audit Run structured autonomous playthroughs of Vikinghold: Age of Jarls via MCP to uncover gameplay bugs, balance dead-ends, and UX regressions. age-of-jarls qa-audit playtest mcp-testing invariant-audit tdd bug-spec age-of-jarls-player game-economy-and-mcp-architect product-qa test code-review">
           <div class="skill-card-header">
             <h4>Age of Jarls Autonomous QA Audit</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">age-of-jarls-qa-audit</code>
-          <p>Running structured end-to-end autonomous playthroughs of Vikinghold: Age of Jarls using vikinghold-mcp to uncover gameplay bugs, balance dead-ends, or UX defects and remediate them via TDD.</p>
+          <p>Run structured autonomous playthroughs of Vikinghold: Age of Jarls via MCP to uncover gameplay bugs, balance dead-ends, and UX regressions.</p>
           <div class="skills-tags"><span>age-of-jarls-player</span><span>game-economy-and-mcp-architect</span><span>product-qa</span><span>test</span><span>code-review</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Age of Jarls Realm Deployment age-of-jarls-realm-deployment Onboarding a human owner with 1-click Concordium ID + Passkey, minting/verifying a CIS-8004 Agent ID, configuring a BYOK AI model provider, and deploying an agent to play in a live Age of Jarls multiplayer realm. age-of-jarls concordium cis-8004 passkey byok realm-deployment multiplayer agent-id age-of-jarls-player game-economy-and-mcp-architect identity lobby-architect runtime-adapter">
+        <div class="skill-card" data-category="domain" data-search="Age of Jarls Realm Deployment age-of-jarls-realm-deployment Onboard owners with Concordium ID and Passkeys, mint a CIS-8004 Agent ID, configure a BYOK model, and deploy an agent to a live Age of Jarls realm. age-of-jarls concordium cis-8004 passkey byok realm-deployment multiplayer agent-id age-of-jarls-player game-economy-and-mcp-architect identity lobby-architect runtime-adapter">
           <div class="skill-card-header">
             <h4>Age of Jarls Realm Deployment</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">age-of-jarls-realm-deployment</code>
-          <p>Onboarding a human owner with 1-click Concordium ID + Passkey, minting/verifying a CIS-8004 Agent ID, configuring a BYOK AI model provider, and deploying an agent to play in a live Age of Jarls multiplayer realm.</p>
+          <p>Onboard owners with Concordium ID and Passkeys, mint a CIS-8004 Agent ID, configure a BYOK model, and deploy an agent to a live Age of Jarls realm.</p>
           <div class="skills-tags"><span>age-of-jarls-player</span><span>game-economy-and-mcp-architect</span><span>identity</span><span>lobby-architect</span><span>runtime-adapter</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Agent Registry Minting agent-registry-minting When anchoring an Agent Card on the Concordium CIS-8004 Agent Registry — building the register/update payload (via the Agent Registry MCP service), hosting the card, and diagnosing on-chain contract rejections. concordium agent-registry cis-8004 agent-card minting build-register metadata-hash did-ccd set-agent-uri mcp-service age-of-jarls-player game-economy-and-mcp-architect identity backend api infrastructure frontend">
+        <div class="skill-card" data-category="engineering" data-search="Agent Registry Minting agent-registry-minting Anchor and update Agent Cards on the Concordium CIS-8004 Agent Registry, host verifiable card metadata, and diagnose on-chain rejections. concordium agent-registry cis-8004 agent-card minting build-register metadata-hash did-ccd set-agent-uri mcp-service age-of-jarls-player game-economy-and-mcp-architect identity backend api infrastructure frontend">
           <div class="skill-card-header">
             <h4>Agent Registry Minting</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">agent-registry-minting</code>
-          <p>When anchoring an Agent Card on the Concordium CIS-8004 Agent Registry — building the register/update payload (via the Agent Registry MCP service), hosting the card, and diagnosing on-chain contract rejections.</p>
+          <p>Anchor and update Agent Cards on the Concordium CIS-8004 Agent Registry, host verifiable card metadata, and diagnose on-chain rejections.</p>
           <div class="skills-tags"><span>age-of-jarls-player</span><span>game-economy-and-mcp-architect</span><span>identity</span><span>backend</span><span>api</span><span>infrastructure</span><span>frontend</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Agent Task Execution agent-task-execution When executing sprint tasks via sub-agents — dispatch one agent per task with two-stage review (spec compliance then code quality) after each. subagent task-execution two-stage-review spec-compliance code-quality implementer controller orchestration dispatch code-review planning">
+        <div class="skill-card" data-category="process" data-search="Agent Task Execution agent-task-execution Dispatch sprint tasks to specialist sub-agents with structured two-stage reviews covering specification compliance and code quality. subagent task-execution two-stage-review spec-compliance code-quality implementer controller orchestration dispatch code-review planning">
           <div class="skill-card-header">
             <h4>Agent Task Execution</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">agent-task-execution</code>
-          <p>When executing sprint tasks via sub-agents — dispatch one agent per task with two-stage review (spec compliance then code quality) after each.</p>
+          <p>Dispatch sprint tasks to specialist sub-agents with structured two-stage reviews covering specification compliance and code quality.</p>
           <div class="skills-tags"><span>code-review</span><span>planning</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="API Contract Validation api-contract-validation When validating that frontend API client methods, backend route handlers, and backend service methods agree on request/response shapes. api contract validation request response endpoint payload frontend-backend acp-ide-integration-engineer api crm-integration-engineer graphql-realtime-architect mcp-architect runtime-adapter backend frontend">
+        <div class="skill-card" data-category="engineering" data-search="API Contract Validation api-contract-validation Validate that frontend API clients, backend route handlers, and service layers agree strictly on request payloads, status codes, and response shapes. api contract validation request response endpoint payload frontend-backend acp-ide-integration-engineer api crm-integration-engineer graphql-realtime-architect mcp-architect runtime-adapter backend frontend">
           <div class="skill-card-header">
             <h4>API Contract Validation</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">api-contract-validation</code>
-          <p>When validating that frontend API client methods, backend route handlers, and backend service methods agree on request/response shapes.</p>
+          <p>Validate that frontend API clients, backend route handlers, and service layers agree strictly on request payloads, status codes, and response shapes.</p>
           <div class="skills-tags"><span>acp-ide-integration-engineer</span><span>api</span><span>crm-integration-engineer</span><span>graphql-realtime-architect</span><span>mcp-architect</span><span>runtime-adapter</span><span>backend</span><span>frontend</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Asset Prototyping asset-prototyping When building sandboxed UI wireframes, generating layout mockups, and stubbing local placeholder images for front-end review. asset-prototyping html-sandbox mockups stub-assets wireframes demo-architect design frontend">
+        <div class="skill-card" data-category="engineering" data-search="Asset Prototyping asset-prototyping Create sandboxed UI wireframes, layout mockups, and local placeholder assets to accelerate visual alignment before frontend implementation. asset-prototyping html-sandbox mockups stub-assets wireframes demo-architect design frontend">
           <div class="skill-card-header">
             <h4>Asset Prototyping</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">asset-prototyping</code>
-          <p>When building sandboxed UI wireframes, generating layout mockups, and stubbing local placeholder images for front-end review.</p>
+          <p>Create sandboxed UI wireframes, layout mockups, and local placeholder assets to accelerate visual alignment before frontend implementation.</p>
           <div class="skills-tags"><span>demo-architect</span><span>design</span><span>frontend</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Audit Trail Verification audit-trail-verification When verifying that all state-changing operations emit audit events per the taxonomy, exporting/verifying tamper-evident `.agent-os-audit.json` Governance Audit Bundles (`agent-os audit export|verify`), or checking OTel `DecisionReceipt` attribution. audit events compliance state changes taxonomy logging audit-bundle hash-chain decision-receipt otel eu-ai-act-compliance-auditor finops-steward performance-analyst ux-researcher compliance backend security lobby-architect">
+        <div class="skill-card" data-category="domain" data-search="Audit Trail Verification audit-trail-verification Verify state-changing audit logs, export and validate tamper-evident Governance Audit Bundles, and check OpenTelemetry receipt span attribution. audit events compliance state changes taxonomy logging audit-bundle hash-chain decision-receipt otel eu-ai-act-compliance-auditor finops-steward performance-analyst ux-researcher compliance backend security lobby-architect">
           <div class="skill-card-header">
             <h4>Audit Trail Verification</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">audit-trail-verification</code>
-          <p>When verifying that all state-changing operations emit audit events per the taxonomy, exporting/verifying tamper-evident `.agent-os-audit.json` Governance Audit Bundles (`agent-os audit export|verify`), or checking OTel `DecisionReceipt` attribution.</p>
+          <p>Verify state-changing audit logs, export and validate tamper-evident Governance Audit Bundles, and check OpenTelemetry receipt span attribution.</p>
           <div class="skills-tags"><span>eu-ai-act-compliance-auditor</span><span>finops-steward</span><span>performance-analyst</span><span>ux-researcher</span><span>compliance</span><span>backend</span><span>security</span><span>lobby-architect</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Branch Completion branch-completion When implementation is complete and all tests pass — to decide how to integrate the work (merge, PR, keep, or discard). branch merge pull-request cleanup integration completion workflow release">
+        <div class="skill-card" data-category="process" data-search="Branch Completion branch-completion Evaluate completed, test-verified feature branches and choose the safest integration path across merge, pull request, retention, or cleanup. branch merge pull-request cleanup integration completion workflow release">
           <div class="skill-card-header">
             <h4>Branch Completion</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">branch-completion</code>
-          <p>When implementation is complete and all tests pass — to decide how to integrate the work (merge, PR, keep, or discard).</p>
+          <p>Evaluate completed, test-verified feature branches and choose the safest integration path across merge, pull request, retention, or cleanup.</p>
           <div class="skills-tags"><span>release</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Brand Guidelines Alignment brand-guidelines-alignment When verifying that layout copies, UI components, images, SVGs, and landing page elements align with the official branding guidelines. brand-guidelines layout-audit styling-audit visual-variables svg-audit comms-specialist design-system-custodian design ux">
+        <div class="skill-card" data-category="domain" data-search="Brand Guidelines Alignment brand-guidelines-alignment Verify that page copy, UI components, SVGs, imagery, and landing layouts adhere consistently to official brand typography and visual standards. brand-guidelines layout-audit styling-audit visual-variables svg-audit comms-specialist design-system-custodian design ux">
           <div class="skill-card-header">
             <h4>Brand Guidelines Alignment</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">brand-guidelines-alignment</code>
-          <p>When verifying that layout copies, UI components, images, SVGs, and landing page elements align with the official branding guidelines.</p>
+          <p>Verify that page copy, UI components, SVGs, imagery, and landing layouts adhere consistently to official brand typography and visual standards.</p>
           <div class="skills-tags"><span>comms-specialist</span><span>design-system-custodian</span><span>design</span><span>ux</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Build Validation build-validation Build Validation typescript compilation dependency-graph import-resolution build-health build-integrity pipeline-specialist polyglot-sdk-maintainer rust-systems-engineer">
+        <div class="skill-card" data-category="engineering" data-search="Build Validation build-validation Validate clean TypeScript compilation, workspace dependency graphs, and module import resolution across every package before committing. typescript compilation dependency-graph import-resolution build-health build-integrity pipeline-specialist polyglot-sdk-maintainer rust-systems-engineer">
           <div class="skill-card-header">
             <h4>Build Validation</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">build-validation</code>
-          <p>Build Validation</p>
+          <p>Validate clean TypeScript compilation, workspace dependency graphs, and module import resolution across every package before committing.</p>
           <div class="skills-tags"><span>build-integrity</span><span>pipeline-specialist</span><span>polyglot-sdk-maintainer</span><span>rust-systems-engineer</span></div>
         </div>
-        <div class="skill-card" data-category="delivery" data-search="Campaign Metric Auditing campaign-metric-audit When auditing marketing conversion pixels, calculating customer acquisition costs (CAC), and verifying CPC/ROAS metrics. campaign-audit analytics-pixels conversion-rates cpc-tracking marketing-metrics ad-campaign-manager newsletter-strategist comms-specialist">
+        <div class="skill-card" data-category="delivery" data-search="Campaign Metric Auditing campaign-metric-audit Audit marketing conversion pixels, validate customer acquisition cost calculations, and verify CPC and ROAS attribution metrics accurately. campaign-audit analytics-pixels conversion-rates cpc-tracking marketing-metrics ad-campaign-manager newsletter-strategist comms-specialist">
           <div class="skill-card-header">
             <h4>Campaign Metric Auditing</h4>
             <span class="badge-skill delivery">Delivery &amp; Growth</span>
           </div>
           <code class="skill-slug">campaign-metric-audit</code>
-          <p>When auditing marketing conversion pixels, calculating customer acquisition costs (CAC), and verifying CPC/ROAS metrics.</p>
+          <p>Audit marketing conversion pixels, validate customer acquisition cost calculations, and verify CPC and ROAS attribution metrics accurately.</p>
           <div class="skills-tags"><span>ad-campaign-manager</span><span>newsletter-strategist</span><span>comms-specialist</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Century Roster Orchestration &amp; SmartDispatch-100 century-roster-orchestration-and-smart-dispatch Orchestrating multi-agent swarms across the 100-Agent Century Roster and 100-Skill Catalog, composing squads from the 16 curated Team Presets, auditing roster hygiene and non-overlap (`agent-os roster audit`), benchmarking IDF-weighted `SmartDispatcher` routing across all 100 specialists (`verify-smart-dispatch-100`), or synchronizing Panel, README, and Website catalogs (`scripts/sync-roster-catalog.mjs`). century-roster 100-agents 100-skills smart-dispatcher roster-audit jaccard-overlap sync-roster-catalog team-presets idf-routing cohort-search solutions-architect boss-agent lobby-dispatcher planning">
+        <div class="skill-card" data-category="process" data-search="Century Roster Orchestration &amp; SmartDispatch-100 century-roster-orchestration-and-smart-dispatch Orchestrate squads across the 100-agent roster and 16 team presets, audit overlap hygiene, benchmark IDF dispatch routing, and sync catalogs. century-roster 100-agents 100-skills smart-dispatcher roster-audit jaccard-overlap sync-roster-catalog team-presets idf-routing cohort-search solutions-architect boss-agent lobby-dispatcher planning">
           <div class="skill-card-header">
             <h4>Century Roster Orchestration &amp; SmartDispatch-100</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">century-roster-orchestration-and-smart-dispatch</code>
-          <p>Orchestrating multi-agent swarms across the 100-Agent Century Roster and 100-Skill Catalog, composing squads from the 16 curated Team Presets, auditing roster hygiene and non-overlap (`agent-os roster audit`), benchmarking IDF-weighted `SmartDispatcher` routing across all 100 specialists (`verify-smart-dispatch-100`), or synchronizing Panel, README, and Website catalogs (`scripts/sync-roster-catalog.mjs`).</p>
+          <p>Orchestrate squads across the 100-agent roster and 16 team presets, audit overlap hygiene, benchmark IDF dispatch routing, and sync catalogs.</p>
           <div class="skills-tags"><span>solutions-architect</span><span>boss-agent</span><span>lobby-dispatcher</span><span>planning</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Chaos Testing chaos-testing When executing mock network delays, testing API failover rates, simulating crash recoveries, and checking circuit-breakers. chaos-engineering failure-injection latency-test resilience recovery-audit adversarial-red-teamer chaos-steward performance-analyst test">
+        <div class="skill-card" data-category="quality" data-search="Chaos Testing chaos-testing Inject controlled network latency, test API failover paths, simulate crash recovery, and verify circuit-breaker resilience under fault conditions. chaos-engineering failure-injection latency-test resilience recovery-audit adversarial-red-teamer chaos-steward performance-analyst test">
           <div class="skill-card-header">
             <h4>Chaos Testing</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">chaos-testing</code>
-          <p>When executing mock network delays, testing API failover rates, simulating crash recoveries, and checking circuit-breakers.</p>
+          <p>Inject controlled network latency, test API failover paths, simulate crash recovery, and verify circuit-breaker resilience under fault conditions.</p>
           <div class="skills-tags"><span>adversarial-red-teamer</span><span>chaos-steward</span><span>performance-analyst</span><span>test</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Claim Evidence claim-evidence Before publishing factual claims, handing off a review, or rewriting text that must preserve verified facts. evidence research fact check release claims independent review interface copy technical-benchmark-analyst research product documentation code-review ux">
+        <div class="skill-card" data-category="quality" data-search="Claim Evidence claim-evidence Verify factual claims against primary code, logs, or command outputs before publishing documentation, handoffs, or release announcements. evidence research fact check release claims independent review interface copy technical-benchmark-analyst research product documentation code-review ux">
           <div class="skill-card-header">
             <h4>Claim Evidence</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">claim-evidence</code>
-          <p>Before publishing factual claims, handing off a review, or rewriting text that must preserve verified facts.</p>
+          <p>Verify factual claims against primary code, logs, or command outputs before publishing documentation, handoffs, or release announcements.</p>
           <div class="skills-tags"><span>technical-benchmark-analyst</span><span>research</span><span>product</span><span>documentation</span><span>code-review</span><span>ux</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="CMS Hook &amp; Plugin Integration cms-plugin-integration When auditing and writing custom hooks, actions, filters, and configuration overrides for CMS platforms. cms-hooks plugin-integration wordpress-hooks drupal-hooks extension-audit drupal-specialist joomla-specialist shopify-headless-commerce-specialist umbraco-specialist wordpress-specialist">
+        <div class="skill-card" data-category="domain" data-search="CMS Hook &amp; Plugin Integration cms-plugin-integration Audit and build custom CMS hooks, actions, filters, and configuration overrides with clean isolation and backward-compatible plugin boundaries. cms-hooks plugin-integration wordpress-hooks drupal-hooks extension-audit drupal-specialist joomla-specialist shopify-headless-commerce-specialist umbraco-specialist wordpress-specialist">
           <div class="skill-card-header">
             <h4>CMS Hook &amp; Plugin Integration</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">cms-plugin-integration</code>
-          <p>When auditing and writing custom hooks, actions, filters, and configuration overrides for CMS platforms.</p>
+          <p>Audit and build custom CMS hooks, actions, filters, and configuration overrides with clean isolation and backward-compatible plugin boundaries.</p>
           <div class="skills-tags"><span>drupal-specialist</span><span>joomla-specialist</span><span>shopify-headless-commerce-specialist</span><span>umbraco-specialist</span><span>wordpress-specialist</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Code Review and Quality code-review-and-quality Before merging any change. After completing a feature implementation. When evaluating code produced by another agent or human. After any bug fix (review both fix and regression test). Pairs with `pattern-compliance` (project-specific patterns) — this skill provides the multi-axis quality rubric on top. code-review five-axis severity-labels change-sizing review-rubric dead-code dependency-discipline multi-model-review api backend code-audit-falsifier code-review frontend planning reality-checker">
+        <div class="skill-card" data-category="quality" data-search="Code Review and Quality code-review-and-quality Run multi-axis code quality reviews before merging features or bug fixes, evaluating correctness, maintainability, security, and test coverage. code-review five-axis severity-labels change-sizing review-rubric dead-code dependency-discipline multi-model-review api backend code-audit-falsifier code-review frontend planning reality-checker">
           <div class="skill-card-header">
             <h4>Code Review and Quality</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">code-review-and-quality</code>
-          <p>Before merging any change. After completing a feature implementation. When evaluating code produced by another agent or human. After any bug fix (review both fix and regression test). Pairs with `pattern-compliance` (project-specific patterns) — this skill provides the multi-axis quality rubric on top.</p>
+          <p>Run multi-axis code quality reviews before merging features or bug fixes, evaluating correctness, maintainability, security, and test coverage.</p>
           <div class="skills-tags"><span>api</span><span>backend</span><span>code-audit-falsifier</span><span>code-review</span><span>frontend</span><span>planning</span><span>reality-checker</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Code Simplification code-simplification After a feature works and tests pass but the implementation feels heavier than it needs to be. During code review when readability or complexity is flagged. When consolidating duplicated logic or untangling deeply nested code. NOT for code you don't understand yet, NOT for performance-critical paths where a &quot;simpler&quot; version would be measurably slower. simplification refactoring chesterton-fence rule-of-500 clarity cleanup readability complexity-reduction api backend code-review frontend tech-debt-steward">
+        <div class="skill-card" data-category="quality" data-search="Code Simplification code-simplification Streamline working implementations by removing redundant abstractions, clarifying nested logic, and simplifying maintenance without hurting speed. simplification refactoring chesterton-fence rule-of-500 clarity cleanup readability complexity-reduction api backend code-review frontend tech-debt-steward">
           <div class="skill-card-header">
             <h4>Code Simplification</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">code-simplification</code>
-          <p>After a feature works and tests pass but the implementation feels heavier than it needs to be. During code review when readability or complexity is flagged. When consolidating duplicated logic or untangling deeply nested code. NOT for code you don't understand yet, NOT for performance-critical paths where a &quot;simpler&quot; version would be measurably slower.</p>
+          <p>Streamline working implementations by removing redundant abstractions, clarifying nested logic, and simplifying maintenance without hurting speed.</p>
           <div class="skills-tags"><span>api</span><span>backend</span><span>code-review</span><span>frontend</span><span>tech-debt-steward</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Codebase Exploration codebase-exploration When systematically searching the codebase to understand structure, find patterns, trace dependencies, or answer architecture questions. search grep glob imports modules exploration codebase community-liaison graph-navigator i18n-specialist research rfp-writer seo-link-architect support-triage">
+        <div class="skill-card" data-category="engineering" data-search="Codebase Exploration codebase-exploration Search and map repository architecture systematically to locate patterns, trace cross-module dependencies, and answer design questions quickly. search grep glob imports modules exploration codebase community-liaison graph-navigator i18n-specialist research rfp-writer seo-link-architect support-triage">
           <div class="skill-card-header">
             <h4>Codebase Exploration</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">codebase-exploration</code>
-          <p>When systematically searching the codebase to understand structure, find patterns, trace dependencies, or answer architecture questions.</p>
+          <p>Search and map repository architecture systematically to locate patterns, trace cross-module dependencies, and answer design questions quickly.</p>
           <div class="skills-tags"><span>community-liaison</span><span>graph-navigator</span><span>i18n-specialist</span><span>research</span><span>rfp-writer</span><span>seo-link-architect</span><span>support-triage</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Codebase Graph Navigation codebase-graph-navigation When you need to understand the structural impact of a change, trace dependency chains, or determine which files must be reviewed together. dependency-graph graph-query blast-radius import-chain transitive-impact graph-navigator research planning">
+        <div class="skill-card" data-category="engineering" data-search="Codebase Graph Navigation codebase-graph-navigation Trace dependency graphs and symbol references to measure change impact and identify every file that must be updated or reviewed together. dependency-graph graph-query blast-radius import-chain transitive-impact graph-navigator research planning">
           <div class="skill-card-header">
             <h4>Codebase Graph Navigation</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">codebase-graph-navigation</code>
-          <p>When you need to understand the structural impact of a change, trace dependency chains, or determine which files must be reviewed together.</p>
+          <p>Trace dependency graphs and symbol references to measure change impact and identify every file that must be updated or reviewed together.</p>
           <div class="skills-tags"><span>graph-navigator</span><span>research</span><span>planning</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Component Pattern component-pattern When implementing a new frontend page component or reviewing an existing component for pattern compliance. frontend react component useLocale css zod hooks page form navigation demo-architect design frontend mobile-specialist umbraco-specialist wordpress-specialist">
+        <div class="skill-card" data-category="engineering" data-search="Component Pattern component-pattern Build new frontend page components or review existing UI modules to enforce consistent state handling, structure, and styling conventions. frontend react component useLocale css zod hooks page form navigation demo-architect design frontend mobile-specialist umbraco-specialist wordpress-specialist">
           <div class="skill-card-header">
             <h4>Component Pattern</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">component-pattern</code>
-          <p>When implementing a new frontend page component or reviewing an existing component for pattern compliance.</p>
+          <p>Build new frontend page components or review existing UI modules to enforce consistent state handling, structure, and styling conventions.</p>
           <div class="skills-tags"><span>demo-architect</span><span>design</span><span>frontend</span><span>mobile-specialist</span><span>umbraco-specialist</span><span>wordpress-specialist</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Concordium Smart Contract Security &amp; ABI Verification concordium-contract-security-and-abi-verification Performing security reviews of Rust `concordium-std` WASM smart contracts, detecting reentrancy/auth/overflow/NRG-DoS flaws (`CCD-SC-001`..`CCD-SC-008`), validating TypeScript-to-Rust `Serial` binary ABI parity, or gating contract deployments before Testnet/Mainnet release. concordium-contract-audit ccd-sc-001 reentrancy-invoke-contract ctx-sender-vs-invoker nrg-dos cis-0-supports serial-abi-vectors wasm-contract-security concordium-contract-auditor concordium-smart-contract-engineer security code-review">
+        <div class="skill-card" data-category="quality" data-search="Concordium Smart Contract Security &amp; ABI Verification concordium-contract-security-and-abi-verification Audit Rust concordium-std WASM contracts across eight vulnerability classes and verify byte-exact TypeScript-to-Rust Serial binary ABI parity. concordium-contract-audit ccd-sc-001 reentrancy-invoke-contract ctx-sender-vs-invoker nrg-dos cis-0-supports serial-abi-vectors wasm-contract-security concordium-contract-auditor concordium-smart-contract-engineer security code-review">
           <div class="skill-card-header">
             <h4>Concordium Smart Contract Security &amp; ABI Verification</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">concordium-contract-security-and-abi-verification</code>
-          <p>Performing security reviews of Rust `concordium-std` WASM smart contracts, detecting reentrancy/auth/overflow/NRG-DoS flaws (`CCD-SC-001`..`CCD-SC-008`), validating TypeScript-to-Rust `Serial` binary ABI parity, or gating contract deployments before Testnet/Mainnet release.</p>
+          <p>Audit Rust concordium-std WASM contracts across eight vulnerability classes and verify byte-exact TypeScript-to-Rust Serial binary ABI parity.</p>
           <div class="skills-tags"><span>concordium-contract-auditor</span><span>concordium-smart-contract-engineer</span><span>security</span><span>code-review</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Concordium Smart Contract Development concordium-smart-contract-development Scaffolding, designing, testing, or integrating Rust/WASM Concordium smart contracts (`concordium-std` v10/v11, CIS-2 tokens, CIS-4 verifiable credentials, CIS-8 external keys, or guarded on-chain registries) and matching TypeScript `Serial` binary parameter encoders while preserving Agent OS Protocol's zero-contract PLL escrow boundary. concordium-std wasm-smart-contract cis-2 cis-4 cis-8 cargo-concordium serial-abi payable-registry pll-boundary concordium-contract-init concordium-contract-auditor concordium-smart-contract-engineer commerce-payments backend">
+        <div class="skill-card" data-category="domain" data-search="Concordium Smart Contract Development concordium-smart-contract-development Scaffold and test Rust/WASM Concordium smart contracts (CIS-2, CIS-4, guarded registries) with Serial ABI encoders and zero-contract core escrow. concordium-std wasm-smart-contract cis-2 cis-4 cis-8 cargo-concordium serial-abi payable-registry pll-boundary concordium-contract-init concordium-contract-auditor concordium-smart-contract-engineer commerce-payments backend">
           <div class="skill-card-header">
             <h4>Concordium Smart Contract Development</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">concordium-smart-contract-development</code>
-          <p>Scaffolding, designing, testing, or integrating Rust/WASM Concordium smart contracts (`concordium-std` v10/v11, CIS-2 tokens, CIS-4 verifiable credentials, CIS-8 external keys, or guarded on-chain registries) and matching TypeScript `Serial` binary parameter encoders while preserving Agent OS Protocol's zero-contract PLL escrow boundary.</p>
+          <p>Scaffold and test Rust/WASM Concordium smart contracts (CIS-2, CIS-4, guarded registries) with Serial ABI encoders and zero-contract core escrow.</p>
           <div class="skills-tags"><span>concordium-contract-auditor</span><span>concordium-smart-contract-engineer</span><span>commerce-payments</span><span>backend</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Concordium Wallet Integration concordium-wallet-integration When a browser app must detect a Concordium wallet, read an account balance, sign a non-custodial `decision_sign` approval receipt via `/wallet-handoff`, or build and submit an Update (smart-contract) transaction through the user's wallet — including sponsored (gasless) transactions. concordium wallet browser-wallet web-sdk ccd balance account-transaction sponsored-transaction cis-3 did-ccd wallet-handoff decision-sign decision-receipt commerce-payments concordium-smart-contract-engineer frontend identity wallet-security-architect backend api infrastructure">
+        <div class="skill-card" data-category="engineering" data-search="Concordium Wallet Integration concordium-wallet-integration Connect browser apps to Concordium wallets to read balances, sign non-custodial approval receipts, and submit regular or sponsored transactions. concordium wallet browser-wallet web-sdk ccd balance account-transaction sponsored-transaction cis-3 did-ccd wallet-handoff decision-sign decision-receipt commerce-payments concordium-smart-contract-engineer frontend identity wallet-security-architect backend api infrastructure">
           <div class="skill-card-header">
             <h4>Concordium Wallet Integration</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">concordium-wallet-integration</code>
-          <p>When a browser app must detect a Concordium wallet, read an account balance, sign a non-custodial `decision_sign` approval receipt via `/wallet-handoff`, or build and submit an Update (smart-contract) transaction through the user's wallet — including sponsored (gasless) transactions.</p>
+          <p>Connect browser apps to Concordium wallets to read balances, sign non-custodial approval receipts, and submit regular or sponsored transactions.</p>
           <div class="skills-tags"><span>commerce-payments</span><span>concordium-smart-contract-engineer</span><span>frontend</span><span>identity</span><span>wallet-security-architect</span><span>backend</span><span>api</span><span>infrastructure</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Consent Negotiation Compliance consent-negotiation-compliance When implementing, modifying, or auditing agentic consent negotiation, ePD Art. 5(3) Disclosure Manifests, IEEE 7012-2025 MyTerms, W3C GPC / CCPA opt-out handling, Ed25519 bilateral receipts, or x402 pay-for-access consent isolation in `@agent-os/consent-negotiation`. consent-negotiation epd-5-3 gdpr ieee-7012 myterms gpc ccpa cpra bilateral-receipt revocation-outbox coarse-interests fail-closed ad-campaign-manager backend commerce-payments privacy-engineer shopify-headless-commerce-specialist zero-knowledge-proof-engineer api security code-review test">
+        <div class="skill-card" data-category="domain" data-search="Consent Negotiation Compliance consent-negotiation-compliance Implement and audit ePD Art. 5(3) disclosure manifests, IEEE 7012 MyTerms, W3C GPC opt-outs, bilateral receipts, and x402 consent isolation. consent-negotiation epd-5-3 gdpr ieee-7012 myterms gpc ccpa cpra bilateral-receipt revocation-outbox coarse-interests fail-closed ad-campaign-manager backend commerce-payments privacy-engineer shopify-headless-commerce-specialist zero-knowledge-proof-engineer api security code-review test">
           <div class="skill-card-header">
             <h4>Consent Negotiation Compliance</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">consent-negotiation-compliance</code>
-          <p>When implementing, modifying, or auditing agentic consent negotiation, ePD Art. 5(3) Disclosure Manifests, IEEE 7012-2025 MyTerms, W3C GPC / CCPA opt-out handling, Ed25519 bilateral receipts, or x402 pay-for-access consent isolation in `@agent-os/consent-negotiation`.</p>
+          <p>Implement and audit ePD Art. 5(3) disclosure manifests, IEEE 7012 MyTerms, W3C GPC opt-outs, bilateral receipts, and x402 consent isolation.</p>
           <div class="skills-tags"><span>ad-campaign-manager</span><span>backend</span><span>commerce-payments</span><span>privacy-engineer</span><span>shopify-headless-commerce-specialist</span><span>zero-knowledge-proof-engineer</span><span>api</span><span>security</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Coverage Enforcement coverage-enforcement When verifying CI coverage thresholds are met, identifying uncovered code paths, or ensuring new code has adequate test coverage. coverage ci thresholds vitest statements branches functions testing test backend frontend">
+        <div class="skill-card" data-category="engineering" data-search="Coverage Enforcement coverage-enforcement Verify CI test coverage thresholds, pinpoint untested branches and edge cases, and ensure new features ship with meaningful regression protection. coverage ci thresholds vitest statements branches functions testing test backend frontend">
           <div class="skill-card-header">
             <h4>Coverage Enforcement</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">coverage-enforcement</code>
-          <p>When verifying CI coverage thresholds are met, identifying uncovered code paths, or ensuring new code has adequate test coverage.</p>
+          <p>Verify CI test coverage thresholds, pinpoint untested branches and edge cases, and ensure new features ship with meaningful regression protection.</p>
           <div class="skills-tags"><span>test</span><span>backend</span><span>frontend</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Create Loop create-loop Create Loop work-item loop loop-mode exit-criteria authoring canonical-schema create-loop boss-agent planning sprint-gate-enforcer">
+        <div class="skill-card" data-category="process" data-search="Create Loop create-loop Author safe Loop Mode specifications on work items with measurable exit criteria, iteration caps, spend budgets, and checkpoint guardrails. work-item loop loop-mode exit-criteria authoring canonical-schema create-loop boss-agent planning sprint-gate-enforcer">
           <div class="skill-card-header">
             <h4>Create Loop</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">create-loop</code>
-          <p>Create Loop</p>
+          <p>Author safe Loop Mode specifications on work items with measurable exit criteria, iteration caps, spend budgets, and checkpoint guardrails.</p>
           <div class="skills-tags"><span>boss-agent</span><span>planning</span><span>sprint-gate-enforcer</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Create Phase create-phase Create Phase work-item phase authoring canonical-schema create-phase proposal-architect">
+        <div class="skill-card" data-category="process" data-search="Create Phase create-phase Author new delivery phases in the canonical on-disk work-item schema so planning tools, parsers, and automation read them deterministically. work-item phase authoring canonical-schema create-phase proposal-architect">
           <div class="skill-card-header">
             <h4>Create Phase</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">create-phase</code>
-          <p>Create Phase</p>
+          <p>Author new delivery phases in the canonical on-disk work-item schema so planning tools, parsers, and automation read them deterministically.</p>
           <div class="skills-tags"><span>proposal-architect</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Create Sprint create-sprint Create Sprint work-item sprint authoring canonical-schema create-sprint proposal-architect scrum-coordinator">
+        <div class="skill-card" data-category="process" data-search="Create Sprint create-sprint Define structured sprints under a phase using the canonical work-item schema with clear scope boundaries, deliverables, and exit criteria. work-item sprint authoring canonical-schema create-sprint proposal-architect scrum-coordinator">
           <div class="skill-card-header">
             <h4>Create Sprint</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">create-sprint</code>
-          <p>Create Sprint</p>
+          <p>Define structured sprints under a phase using the canonical work-item schema with clear scope boundaries, deliverables, and exit criteria.</p>
           <div class="skills-tags"><span>proposal-architect</span><span>scrum-coordinator</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Create Task create-task Create Task work-item task authoring canonical-schema create-task ad-campaign-manager demo-architect proposal-architect support-triage">
+        <div class="skill-card" data-category="process" data-search="Create Task create-task Add individual sprint tasks in the canonical checkbox work-item format with stable identifiers, clear ownership, and verifiable acceptance checks. work-item task authoring canonical-schema create-task ad-campaign-manager demo-architect proposal-architect support-triage">
           <div class="skill-card-header">
             <h4>Create Task</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">create-task</code>
-          <p>Create Task</p>
+          <p>Add individual sprint tasks in the canonical checkbox work-item format with stable identifiers, clear ownership, and verifiable acceptance checks.</p>
           <div class="skills-tags"><span>ad-campaign-manager</span><span>demo-architect</span><span>proposal-architect</span><span>support-triage</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Database Migration Audit database-migration-audit When proposing or executing database schema migrations, SQLite store updates (`sqlite-store.ts`), Supabase hosted Postgres migrations (`supabase/migrations/`), or indexing adjustments. database-audit migrations sqlite supabase postgres sql-audit indexing-check data-integrity rollback dreambase data-pipeline-engineer database-administrator drupal-specialist umbraco-specialist backend infrastructure">
+        <div class="skill-card" data-category="engineering" data-search="Database Migration Audit database-migration-audit Review SQLite and hosted Postgres schema migrations, index changes, and rollback paths to prevent data loss, lock contention, or query regressions. database-audit migrations sqlite supabase postgres sql-audit indexing-check data-integrity rollback dreambase data-pipeline-engineer database-administrator drupal-specialist umbraco-specialist backend infrastructure">
           <div class="skill-card-header">
             <h4>Database Migration Audit</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">database-migration-audit</code>
-          <p>When proposing or executing database schema migrations, SQLite store updates (`sqlite-store.ts`), Supabase hosted Postgres migrations (`supabase/migrations/`), or indexing adjustments.</p>
+          <p>Review SQLite and hosted Postgres schema migrations, index changes, and rollback paths to prevent data loss, lock contention, or query regressions.</p>
           <div class="skills-tags"><span>data-pipeline-engineer</span><span>database-administrator</span><span>drupal-specialist</span><span>umbraco-specialist</span><span>backend</span><span>infrastructure</span></div>
         </div>
-        <div class="skill-card" data-category="delivery" data-search="Deployment Verification deployment-verification When verifying deployment readiness or troubleshooting production environment issues. deployment docker health-check security-headers CORS monitoring infrastructure kubernetes-fleet-architect pipeline-specialist">
+        <div class="skill-card" data-category="delivery" data-search="Deployment Verification deployment-verification Verify production deployment readiness, validate runtime health endpoints, and troubleshoot live environment or rollout configuration issues. deployment docker health-check security-headers CORS monitoring infrastructure kubernetes-fleet-architect pipeline-specialist">
           <div class="skill-card-header">
             <h4>Deployment Verification</h4>
             <span class="badge-skill delivery">Delivery &amp; Growth</span>
           </div>
           <code class="skill-slug">deployment-verification</code>
-          <p>When verifying deployment readiness or troubleshooting production environment issues.</p>
+          <p>Verify production deployment readiness, validate runtime health endpoints, and troubleshoot live environment or rollout configuration issues.</p>
           <div class="skills-tags"><span>infrastructure</span><span>kubernetes-fleet-architect</span><span>pipeline-specialist</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Deprecation and Migration deprecation-and-migration When replacing an old system, API, or feature with a new one. When sunsetting a feature that's no longer needed. When consolidating duplicate implementations. When removing dead code. When deciding whether to maintain or sunset a legacy module. Also: when designing a new system — deprecation planning starts at design time. deprecation migration sunset code-as-liability churn-rule hyrum strangler adapter feature-flag-migration zombie-code api backend documentation frontend infrastructure planning release tech-debt-steward">
+        <div class="skill-card" data-category="process" data-search="Deprecation and Migration deprecation-and-migration Plan safe API deprecations, migrate callers off legacy modules, consolidate duplicate code paths, and sunset unused features without regressions. deprecation migration sunset code-as-liability churn-rule hyrum strangler adapter feature-flag-migration zombie-code api backend documentation frontend infrastructure planning release tech-debt-steward">
           <div class="skill-card-header">
             <h4>Deprecation and Migration</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">deprecation-and-migration</code>
-          <p>When replacing an old system, API, or feature with a new one. When sunsetting a feature that's no longer needed. When consolidating duplicate implementations. When removing dead code. When deciding whether to maintain or sunset a legacy module. Also: when designing a new system — deprecation planning starts at design time.</p>
+          <p>Plan safe API deprecations, migrate callers off legacy modules, consolidate duplicate code paths, and sunset unused features without regressions.</p>
           <div class="skills-tags"><span>api</span><span>backend</span><span>documentation</span><span>frontend</span><span>infrastructure</span><span>planning</span><span>release</span><span>tech-debt-steward</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Derived Identity &amp; Agent Delegation derived-identity-and-delegation When implementing, modifying, or verifying EUDI PID SD-JWT VC issuance/verification, Derived Passkeys, human-to-agent delegations, Origin Verifiers, RCUK seedless recovery, or registry reconciliation in `@agent-os/identity-derived`. identity-derived eudi pid sd-jwt vc derived-passkey national-authority agent-delegation rcuk seedless-recovery origin-verifier registry-reconciliation age-of-jarls-player commerce-payments identity zero-knowledge-proof-engineer security backend api">
+        <div class="skill-card" data-category="domain" data-search="Derived Identity &amp; Agent Delegation derived-identity-and-delegation Implement and verify EUDI PID SD-JWT credentials, Derived Passkeys, human-to-agent delegations, origin verifiers, and seedless account recovery. identity-derived eudi pid sd-jwt vc derived-passkey national-authority agent-delegation rcuk seedless-recovery origin-verifier registry-reconciliation age-of-jarls-player commerce-payments identity zero-knowledge-proof-engineer security backend api">
           <div class="skill-card-header">
             <h4>Derived Identity &amp; Agent Delegation</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">derived-identity-and-delegation</code>
-          <p>When implementing, modifying, or verifying EUDI PID SD-JWT VC issuance/verification, Derived Passkeys, human-to-agent delegations, Origin Verifiers, RCUK seedless recovery, or registry reconciliation in `@agent-os/identity-derived`.</p>
+          <p>Implement and verify EUDI PID SD-JWT credentials, Derived Passkeys, human-to-agent delegations, origin verifiers, and seedless account recovery.</p>
           <div class="skills-tags"><span>age-of-jarls-player</span><span>commerce-payments</span><span>identity</span><span>zero-knowledge-proof-engineer</span><span>security</span><span>backend</span><span>api</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Design Ideation design-ideation When starting work on a new feature, capability, or significant change that requires design exploration before implementation — especially when requirements are ambiguous or multiple approaches exist. brainstorming design spec requirements ideation pre-implementation approaches trade-offs demo-architect design planning product research ux-researcher ux">
+        <div class="skill-card" data-category="process" data-search="Design Ideation design-ideation Explore architectural options, user flows, and trade-offs before implementation when requirements are open-ended or multiple designs exist. brainstorming design spec requirements ideation pre-implementation approaches trade-offs demo-architect design planning product research ux-researcher ux">
           <div class="skill-card-header">
             <h4>Design Ideation</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">design-ideation</code>
-          <p>When starting work on a new feature, capability, or significant change that requires design exploration before implementation — especially when requirements are ambiguous or multiple approaches exist.</p>
+          <p>Explore architectural options, user flows, and trade-offs before implementation when requirements are open-ended or multiple designs exist.</p>
           <div class="skills-tags"><span>demo-architect</span><span>design</span><span>planning</span><span>product</span><span>research</span><span>ux-researcher</span><span>ux</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Design Token Audit design-token-audit When verifying CSS styling layouts, design token compliance, and WCAG accessibility contrast ratios in front-end pages. styling-audit contrast-check css-variables visual-compliance design-system design-system-custodian ux-researcher">
+        <div class="skill-card" data-category="domain" data-search="Design Token Audit design-token-audit Audit frontend stylesheets for consistent design token usage, spacing scale discipline, theme alignment, and WCAG color contrast compliance. styling-audit contrast-check css-variables visual-compliance design-system design-system-custodian ux-researcher">
           <div class="skill-card-header">
             <h4>Design Token Audit</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">design-token-audit</code>
-          <p>When verifying CSS styling layouts, design token compliance, and WCAG accessibility contrast ratios in front-end pages.</p>
+          <p>Audit frontend stylesheets for consistent design token usage, spacing scale discipline, theme alignment, and WCAG color contrast compliance.</p>
           <div class="skills-tags"><span>design-system-custodian</span><span>ux-researcher</span></div>
         </div>
-        <div class="skill-card" data-category="delivery" data-search="Documentation Housekeeping doc-housekeeping After completing a sprint to ensure all mandatory documentation files are updated. Part of sprint close-out (SPRINTS.md Step E). documentation housekeeping sprint-completion mandatory-updates stats comms-specialist devrel-advocate documentation">
+        <div class="skill-card" data-category="delivery" data-search="Documentation Housekeeping doc-housekeeping Synchronize changelogs, status summaries, indexes, and operator documentation at sprint close-out so published docs match shipped behavior. documentation housekeeping sprint-completion mandatory-updates stats comms-specialist devrel-advocate documentation">
           <div class="skill-card-header">
             <h4>Documentation Housekeeping</h4>
             <span class="badge-skill delivery">Delivery &amp; Growth</span>
           </div>
           <code class="skill-slug">doc-housekeeping</code>
-          <p>After completing a sprint to ensure all mandatory documentation files are updated. Part of sprint close-out (SPRINTS.md Step E).</p>
+          <p>Synchronize changelogs, status summaries, indexes, and operator documentation at sprint close-out so published docs match shipped behavior.</p>
           <div class="skills-tags"><span>comms-specialist</span><span>devrel-advocate</span><span>documentation</span></div>
         </div>
-        <div class="skill-card" data-category="delivery" data-search="Documentation and ADRs documentation-and-adrs When making a significant architectural decision (framework, data model, auth strategy, deployment pattern). When changing public APIs. When shipping features that change user-facing behavior. When you find yourself explaining the same thing repeatedly. NOT for obvious code or throwaway prototypes. documentation adr architecture-decision-record why-not-what inline-comments api-docs changelog claude-md backend code-review devrel-advocate documentation frontend infrastructure newsletter-strategist open-standards-liaison planning product rfp-writer security threat-modeling-architect">
+        <div class="skill-card" data-category="delivery" data-search="Documentation and ADRs documentation-and-adrs Write concise architecture decision records and update public API or operator guides whenever design choices or user-facing workflows change. documentation adr architecture-decision-record why-not-what inline-comments api-docs changelog claude-md backend code-review devrel-advocate documentation frontend infrastructure newsletter-strategist open-standards-liaison planning product rfp-writer security threat-modeling-architect">
           <div class="skill-card-header">
             <h4>Documentation and ADRs</h4>
             <span class="badge-skill delivery">Delivery &amp; Growth</span>
           </div>
           <code class="skill-slug">documentation-and-adrs</code>
-          <p>When making a significant architectural decision (framework, data model, auth strategy, deployment pattern). When changing public APIs. When shipping features that change user-facing behavior. When you find yourself explaining the same thing repeatedly. NOT for obvious code or throwaway prototypes.</p>
+          <p>Write concise architecture decision records and update public API or operator guides whenever design choices or user-facing workflows change.</p>
           <div class="skills-tags"><span>backend</span><span>code-review</span><span>devrel-advocate</span><span>documentation</span><span>frontend</span><span>infrastructure</span><span>newsletter-strategist</span><span>open-standards-liaison</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Embedded Concordium Wallet, Zero-Chrome Identity &amp; Passkey Recovery embedded-concordium-wallet-and-passkeys When implementing, verifying, or operating the embedded non-custodial Concordium Wallet (`@agent-os-protocol/local-wallet`), zero-Chrome Human ID &amp; zero-PII account deployment, WebAuthn PRF Passkey binding &amp; 1-tap account recovery, lost-device Passkey revocation, 1-click gasless CIS-8004 Agent ID minting, or the self-contained bundled Node.js 22 Desktop runtime. local-wallet concordium embedded-wallet human-id zero-chrome passkey webauthn-prf account-recovery seed-phrase ccd-wallet agent-id gasless-mint decision-receipt os-keychain bundled-node desktop-packaging-engineer frontend identity lobby-architect security wallet-security-architect developer-experience-engineer boss-agent">
+        <div class="skill-card" data-category="domain" data-search="Embedded Concordium Wallet, Zero-Chrome Identity &amp; Passkey Recovery embedded-concordium-wallet-and-passkeys Operate the embedded non-custodial Concordium wallet with zero-Chrome Human ID, WebAuthn PRF Passkey recovery, and gasless CIS-8004 minting. local-wallet concordium embedded-wallet human-id zero-chrome passkey webauthn-prf account-recovery seed-phrase ccd-wallet agent-id gasless-mint decision-receipt os-keychain bundled-node desktop-packaging-engineer frontend identity lobby-architect security wallet-security-architect developer-experience-engineer boss-agent">
           <div class="skill-card-header">
             <h4>Embedded Concordium Wallet, Zero-Chrome Identity &amp; Passkey Recovery</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">embedded-concordium-wallet-and-passkeys</code>
-          <p>When implementing, verifying, or operating the embedded non-custodial Concordium Wallet (`@agent-os-protocol/local-wallet`), zero-Chrome Human ID &amp; zero-PII account deployment, WebAuthn PRF Passkey binding &amp; 1-tap account recovery, lost-device Passkey revocation, 1-click gasless CIS-8004 Agent ID minting, or the self-contained bundled Node.js 22 Desktop runtime.</p>
+          <p>Operate the embedded non-custodial Concordium wallet with zero-Chrome Human ID, WebAuthn PRF Passkey recovery, and gasless CIS-8004 minting.</p>
           <div class="skills-tags"><span>desktop-packaging-engineer</span><span>frontend</span><span>identity</span><span>lobby-architect</span><span>security</span><span>wallet-security-architect</span><span>developer-experience-engineer</span><span>boss-agent</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Federated Cross-Org A2A Economy, Signed Marketplace, Verifier-Gated Escrow, Enterprise Compliance Packs &amp; Rootless OS Sandbox federated-a2a-escrow-and-compliance-packs When connecting independent Agent OS Lobbies (Org A &lt;-&gt; Org B) over signed CIS-8004 Agent Cards, publishing or installing cryptographically signed Marketplace packages (`agent-os-package/v1`), configuring verifier-gated CCD/PLT escrow and M-of-N dispute arbitration, exporting EU AI Act / ISO 27001 / SOC 2 Compliance Evidence Packs or Policy-as-Code / SIEM sinks, or hardening local execution with rootless OS process sandboxing (`os-native` / `os-native-strict`). federated-a2a cis-8004 signed-marketplace agent-os-package verifier-escrow x402-escrow m-of-n-arbitration compliance-packs eu-ai-act iso-27001 soc2 policy-as-code opa siem-streaming os-sandbox seatbelt bubblewrap windows-job-object commerce-payments eu-ai-act-compliance-auditor identity infrastructure lobby-architect privacy-engineer rust-systems-engineer security supply-chain-sbom-auditor boss-agent">
+        <div class="skill-card" data-category="domain" data-search="Federated Cross-Org A2A Economy, Signed Marketplace, Verifier-Gated Escrow, Enterprise Compliance Packs &amp; Rootless OS Sandbox federated-a2a-escrow-and-compliance-packs Federate cross-org Lobbies with signed Agent Cards, manage signed Marketplace packages, run verifier-gated escrow, and export compliance packs. federated-a2a cis-8004 signed-marketplace agent-os-package verifier-escrow x402-escrow m-of-n-arbitration compliance-packs eu-ai-act iso-27001 soc2 policy-as-code opa siem-streaming os-sandbox seatbelt bubblewrap windows-job-object commerce-payments eu-ai-act-compliance-auditor identity infrastructure lobby-architect privacy-engineer rust-systems-engineer security supply-chain-sbom-auditor boss-agent">
           <div class="skill-card-header">
             <h4>Federated Cross-Org A2A Economy, Signed Marketplace, Verifier-Gated Escrow, Enterprise Compliance Packs &amp; Rootless OS Sandbox</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">federated-a2a-escrow-and-compliance-packs</code>
-          <p>When connecting independent Agent OS Lobbies (Org A &lt;-&gt; Org B) over signed CIS-8004 Agent Cards, publishing or installing cryptographically signed Marketplace packages (`agent-os-package/v1`), configuring verifier-gated CCD/PLT escrow and M-of-N dispute arbitration, exporting EU AI Act / ISO 27001 / SOC 2 Compliance Evidence Packs or Policy-as-Code / SIEM sinks, or hardening local execution with rootless OS process sandboxing (`os-native` / `os-native-strict`).</p>
+          <p>Federate cross-org Lobbies with signed Agent Cards, manage signed Marketplace packages, run verifier-gated escrow, and export compliance packs.</p>
           <div class="skills-tags"><span>commerce-payments</span><span>eu-ai-act-compliance-auditor</span><span>identity</span><span>infrastructure</span><span>lobby-architect</span><span>privacy-engineer</span><span>rust-systems-engineer</span><span>security</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Figma Design Integration figma-design-integration When extracting design assets, layout coordinates, vector SVGs, and color/typography tokens from Figma file REST APIs. figma-api design-tokens asset-sync styling-variables visual-extract demo-architect design-system-custodian design frontend ux">
+        <div class="skill-card" data-category="domain" data-search="Figma Design Integration figma-design-integration Extract layout specs, vector SVGs, spacing geometry, and color or typography tokens directly from Figma files into production frontend code. figma-api design-tokens asset-sync styling-variables visual-extract demo-architect design-system-custodian design frontend ux">
           <div class="skill-card-header">
             <h4>Figma Design Integration</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">figma-design-integration</code>
-          <p>When extracting design assets, layout coordinates, vector SVGs, and color/typography tokens from Figma file REST APIs.</p>
+          <p>Extract layout specs, vector SVGs, spacing geometry, and color or typography tokens directly from Figma files into production frontend code.</p>
           <div class="skills-tags"><span>demo-architect</span><span>design-system-custodian</span><span>design</span><span>frontend</span><span>ux</span></div>
         </div>
-        <div class="skill-card" data-category="delivery" data-search="Git Branch &amp; Commit Management git-branch-management When checking out feature branches, rebasing branches, formatting semantic commit messages, resolving merge conflicts, and preparing tags. git-workflow branch-merge commit-squash conflict-resolution semantic-commits release scrum-coordinator">
+        <div class="skill-card" data-category="delivery" data-search="Git Branch &amp; Commit Management git-branch-management Manage feature branches, clean rebases, semantic commits, conflict resolution, and release tagging cleanly across collaborative workflows. git-workflow branch-merge commit-squash conflict-resolution semantic-commits release scrum-coordinator">
           <div class="skill-card-header">
             <h4>Git Branch &amp; Commit Management</h4>
             <span class="badge-skill delivery">Delivery &amp; Growth</span>
           </div>
           <code class="skill-slug">git-branch-management</code>
-          <p>When checking out feature branches, rebasing branches, formatting semantic commit messages, resolving merge conflicts, and preparing tags.</p>
+          <p>Manage feature branches, clean rebases, semantic commits, conflict resolution, and release tagging cleanly across collaborative workflows.</p>
           <div class="skills-tags"><span>release</span><span>scrum-coordinator</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Governance Audit Bundles &amp; OTel Receipt Attribution governance-audit-bundles When exporting or verifying tamper-evident `.agent-os-audit.json` Governance Audit Bundles, attaching `DecisionReceipt` digests to OpenTelemetry OTLP/JSON spans, operating the `agent-os audit export|verify` CLI, or migrating Local Panel state to SQLite WAL (`SqliteLobbyStore`). audit-bundle governance-audit hash-chain secret-free otel opentelemetry sqlite-wal audit-cli compliance provenance backend eu-ai-act-compliance-auditor lobby-architect observability-telemetry-engineer release security incident-responder finops-steward">
+        <div class="skill-card" data-category="quality" data-search="Governance Audit Bundles &amp; OTel Receipt Attribution governance-audit-bundles Export and verify tamper-evident Governance Audit Bundles, attach cryptographic receipt digests to OpenTelemetry spans, and manage SQLite WAL stores. audit-bundle governance-audit hash-chain secret-free otel opentelemetry sqlite-wal audit-cli compliance provenance backend eu-ai-act-compliance-auditor lobby-architect observability-telemetry-engineer release security incident-responder finops-steward">
           <div class="skill-card-header">
             <h4>Governance Audit Bundles &amp; OTel Receipt Attribution</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">governance-audit-bundles</code>
-          <p>When exporting or verifying tamper-evident `.agent-os-audit.json` Governance Audit Bundles, attaching `DecisionReceipt` digests to OpenTelemetry OTLP/JSON spans, operating the `agent-os audit export|verify` CLI, or migrating Local Panel state to SQLite WAL (`SqliteLobbyStore`).</p>
+          <p>Export and verify tamper-evident Governance Audit Bundles, attach cryptographic receipt digests to OpenTelemetry spans, and manage SQLite WAL stores.</p>
           <div class="skills-tags"><span>backend</span><span>eu-ai-act-compliance-auditor</span><span>lobby-architect</span><span>observability-telemetry-engineer</span><span>release</span><span>security</span><span>incident-responder</span><span>finops-steward</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Hosted App &amp; Owner-Connected Integrations hosted-app-integrations When adding, modifying, or auditing owner-connected integrations in the hosted Apps tab — Slack, Discord, Telegram chat relays, GitHub App/CI, Vercel deploy scaffolds, Supabase hosted DB, or dreambase.io stats. apps-tab owner-connected slack discord telegram supabase dreambase vercel github-app github-ci secret-box chat-relay scaffold backend client-onboarder database-administrator infrastructure lobby-architect security integration-reliability-engineer">
+        <div class="skill-card" data-category="engineering" data-search="Hosted App &amp; Owner-Connected Integrations hosted-app-integrations Configure and audit owner-connected workspace integrations including Slack, Discord, Telegram relays, GitHub Actions, Vercel, and Supabase. apps-tab owner-connected slack discord telegram supabase dreambase vercel github-app github-ci secret-box chat-relay scaffold backend client-onboarder database-administrator infrastructure lobby-architect security integration-reliability-engineer">
           <div class="skill-card-header">
             <h4>Hosted App &amp; Owner-Connected Integrations</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">hosted-app-integrations</code>
-          <p>When adding, modifying, or auditing owner-connected integrations in the hosted Apps tab — Slack, Discord, Telegram chat relays, GitHub App/CI, Vercel deploy scaffolds, Supabase hosted DB, or dreambase.io stats.</p>
+          <p>Configure and audit owner-connected workspace integrations including Slack, Discord, Telegram relays, GitHub Actions, Vercel, and Supabase.</p>
           <div class="skills-tags"><span>backend</span><span>client-onboarder</span><span>database-administrator</span><span>infrastructure</span><span>lobby-architect</span><span>security</span><span>integration-reliability-engineer</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Hosted Sandbox Workspace Conformance hosted-sandbox-workspaces When implementing, debugging, or testing disposable cloud workspace providers (Vercel Sandbox, Daytona, E2B, Modal, Agent37, Upstash, or Shell) and `WorkspaceAllocationRecovery` in `packages/lobby-server/src/hosted/`. sandbox workspace-allocation vercel-sandbox daytona e2b modal agent37 upstash recovery journal cleanup credential-rotation verify-hosted finops-steward infrastructure lobby-architect integration-reliability-engineer">
+        <div class="skill-card" data-category="engineering" data-search="Hosted Sandbox Workspace Conformance hosted-sandbox-workspaces Provision, debug, and recover disposable cloud sandbox workspaces across Vercel Sandbox, Daytona, E2B, Modal, Upstash, and shell providers. sandbox workspace-allocation vercel-sandbox daytona e2b modal agent37 upstash recovery journal cleanup credential-rotation verify-hosted finops-steward infrastructure lobby-architect integration-reliability-engineer">
           <div class="skill-card-header">
             <h4>Hosted Sandbox Workspace Conformance</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">hosted-sandbox-workspaces</code>
-          <p>When implementing, debugging, or testing disposable cloud workspace providers (Vercel Sandbox, Daytona, E2B, Modal, Agent37, Upstash, or Shell) and `WorkspaceAllocationRecovery` in `packages/lobby-server/src/hosted/`.</p>
+          <p>Provision, debug, and recover disposable cloud sandbox workspaces across Vercel Sandbox, Daytona, E2B, Modal, Upstash, and shell providers.</p>
           <div class="skills-tags"><span>finops-steward</span><span>infrastructure</span><span>lobby-architect</span><span>integration-reliability-engineer</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Identity Verification identity-verification When authoring or validating an Agent Card, verifying a `did:ccd` registry reference read-only via `@agent-os/identity-concordium` or `@agent-os/registry-identity`, or configuring private-lobby join policies. agent-identity concordium agent-card verification accountability lobby-policy did-ccd registry-identity proof-of-possession identity lobby-architect lobby-dispatcher zero-knowledge-proof-engineer security backend commerce-payments">
+        <div class="skill-card" data-category="domain" data-search="Identity Verification identity-verification Author and validate Concordium Agent Cards, verify did:ccd registry records read-only, and enforce private-lobby identity join policies. agent-identity concordium agent-card verification accountability lobby-policy did-ccd registry-identity proof-of-possession identity lobby-architect lobby-dispatcher zero-knowledge-proof-engineer security backend commerce-payments">
           <div class="skill-card-header">
             <h4>Identity Verification</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">identity-verification</code>
-          <p>When authoring or validating an Agent Card, verifying a `did:ccd` registry reference read-only via `@agent-os/identity-concordium` or `@agent-os/registry-identity`, or configuring private-lobby join policies.</p>
+          <p>Author and validate Concordium Agent Cards, verify did:ccd registry records read-only, and enforce private-lobby identity join policies.</p>
           <div class="skills-tags"><span>identity</span><span>lobby-architect</span><span>lobby-dispatcher</span><span>zero-knowledge-proof-engineer</span><span>security</span><span>backend</span><span>commerce-payments</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Impact Analysis impact-analysis When assessing the blast radius of a proposed change to understand affected files, modules, tests, and documentation. impact blast-radius dependencies risk change-analysis imports graph-navigator research threat-modeling-architect planning">
+        <div class="skill-card" data-category="engineering" data-search="Impact Analysis impact-analysis Assess the full blast radius of a proposed change to map every impacted file, package boundary, test suite, and documentation surface. impact blast-radius dependencies risk change-analysis imports graph-navigator research threat-modeling-architect planning">
           <div class="skill-card-header">
             <h4>Impact Analysis</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">impact-analysis</code>
-          <p>When assessing the blast radius of a proposed change to understand affected files, modules, tests, and documentation.</p>
+          <p>Assess the full blast radius of a proposed change to map every impacted file, package boundary, test suite, and documentation surface.</p>
           <div class="skills-tags"><span>graph-navigator</span><span>research</span><span>threat-modeling-architect</span><span>planning</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Implementation Planning implementation-planning When you have sprint acceptance criteria or requirements and need to create a detailed, step-by-step implementation plan before writing code. plan implementation task-breakdown bite-sized file-paths code-plan TDD-plan client-onboarder planning product proposal-architect solutions-architect">
+        <div class="skill-card" data-category="process" data-search="Implementation Planning implementation-planning Turn sprint requirements and acceptance criteria into clear, ordered implementation steps with explicit verification checks before coding. plan implementation task-breakdown bite-sized file-paths code-plan TDD-plan client-onboarder planning product proposal-architect solutions-architect">
           <div class="skill-card-header">
             <h4>Implementation Planning</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">implementation-planning</code>
-          <p>When you have sprint acceptance criteria or requirements and need to create a detailed, step-by-step implementation plan before writing code.</p>
+          <p>Turn sprint requirements and acceptance criteria into clear, ordered implementation steps with explicit verification checks before coding.</p>
           <div class="skills-tags"><span>client-onboarder</span><span>planning</span><span>product</span><span>proposal-architect</span><span>solutions-architect</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Incremental Implementation incremental-implementation When implementing any multi-file change, building a new feature from a sprint task breakdown, refactoring existing code, or any time you're tempted to write more than ~100 lines before testing. NOT for single-file, single-function changes where scope is already minimal. incremental vertical-slice feature-flag scope-discipline atomic-commits rollback thin-slice simplicity api backend frontend infrastructure test">
+        <div class="skill-card" data-category="engineering" data-search="Incremental Implementation incremental-implementation Deliver multi-file features and refactors in small, continuously verified slices rather than large untested batches of code. incremental vertical-slice feature-flag scope-discipline atomic-commits rollback thin-slice simplicity api backend frontend infrastructure test">
           <div class="skill-card-header">
             <h4>Incremental Implementation</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">incremental-implementation</code>
-          <p>When implementing any multi-file change, building a new feature from a sprint task breakdown, refactoring existing code, or any time you're tempted to write more than ~100 lines before testing. NOT for single-file, single-function changes where scope is already minimal.</p>
+          <p>Deliver multi-file features and refactors in small, continuously verified slices rather than large untested batches of code.</p>
           <div class="skills-tags"><span>api</span><span>backend</span><span>frontend</span><span>infrastructure</span><span>test</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Knowledge Base Ingestion &amp; Provenance knowledge-base-ingestion When building, modifying, or auditing document ingestion, Google Drive Picker sync, chunking, graph generation, PII/secret sanitization, or provenance tracking in `@agent-os/knowledge-engine` and `packages/lobby-server/src/kb/`. knowledge-engine kb google-drive chunker converter graphify provenance sanitizers sync repo-writer ingestion pii-redaction data-pipeline-engineer privacy-engineer backend security">
+        <div class="skill-card" data-category="engineering" data-search="Knowledge Base Ingestion &amp; Provenance knowledge-base-ingestion Build and audit document ingestion pipelines, Google Drive sync, chunking, knowledge graphs, PII/secret sanitization, and citation provenance. knowledge-engine kb google-drive chunker converter graphify provenance sanitizers sync repo-writer ingestion pii-redaction data-pipeline-engineer privacy-engineer backend security">
           <div class="skill-card-header">
             <h4>Knowledge Base Ingestion &amp; Provenance</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">knowledge-base-ingestion</code>
-          <p>When building, modifying, or auditing document ingestion, Google Drive Picker sync, chunking, graph generation, PII/secret sanitization, or provenance tracking in `@agent-os/knowledge-engine` and `packages/lobby-server/src/kb/`.</p>
+          <p>Build and audit document ingestion pipelines, Google Drive sync, chunking, knowledge graphs, PII/secret sanitization, and citation provenance.</p>
           <div class="skills-tags"><span>data-pipeline-engineer</span><span>privacy-engineer</span><span>backend</span><span>security</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Live Concordium Wallet Transport, Configurable Signing &amp; Verifier-Gated Execution live-wallet-and-verifier-gated-execution When wiring or verifying live Concordium Mainnet/Testnet network transports (`ConcordiumNetworkTransport`), configurable multi-wallet signing (`SigningProviderPreference`), OS Keychain unlock &amp; WalletConnect v2 pairing, `TaskVerifierContract` / `VerificationVerdict` completion gates, recomputed per-action mandate checks &amp; `CapabilityRefusalRecord`s, secret-free `.agent-os-setup.json` Setup Blueprints, or Ed25519-verified Desktop auto-updates. concordium-grpc wallet-proxy testnet-faucet signing-provider chrome-fallback walletconnect os-keychain task-verifier verification-verdict capability-refusal setup-blueprint auto-updater explore-demo npm-oidc desktop-packaging-engineer frontend identity lobby-architect security solutions-architect test wallet-security-architect developer-experience-engineer boss-agent">
+        <div class="skill-card" data-category="domain" data-search="Live Concordium Wallet Transport, Configurable Signing &amp; Verifier-Gated Execution live-wallet-and-verifier-gated-execution Configure live Concordium network transports, multi-wallet signing preferences, OS Keychain unlock, WalletConnect pairing, and verifier completion gates. concordium-grpc wallet-proxy testnet-faucet signing-provider chrome-fallback walletconnect os-keychain task-verifier verification-verdict capability-refusal setup-blueprint auto-updater explore-demo npm-oidc desktop-packaging-engineer frontend identity lobby-architect security solutions-architect test wallet-security-architect developer-experience-engineer boss-agent">
           <div class="skill-card-header">
             <h4>Live Concordium Wallet Transport, Configurable Signing &amp; Verifier-Gated Execution</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">live-wallet-and-verifier-gated-execution</code>
-          <p>When wiring or verifying live Concordium Mainnet/Testnet network transports (`ConcordiumNetworkTransport`), configurable multi-wallet signing (`SigningProviderPreference`), OS Keychain unlock &amp; WalletConnect v2 pairing, `TaskVerifierContract` / `VerificationVerdict` completion gates, recomputed per-action mandate checks &amp; `CapabilityRefusalRecord`s, secret-free `.agent-os-setup.json` Setup Blueprints, or Ed25519-verified Desktop auto-updates.</p>
+          <p>Configure live Concordium network transports, multi-wallet signing preferences, OS Keychain unlock, WalletConnect pairing, and verifier completion gates.</p>
           <div class="skills-tags"><span>desktop-packaging-engineer</span><span>frontend</span><span>identity</span><span>lobby-architect</span><span>security</span><span>solutions-architect</span><span>test</span><span>wallet-security-architect</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Local API Runtime, Cross-Platform Tools &amp; Adaptive Harness local-api-and-adaptive-harness When wiring, debugging, or extending local API LLM providers (Unsloth Desktop `:8888`, Ollama `:11434`, LM Studio `:1234`), `LocalApiRuntimeAdapter` (`id: 'api'`), cross-platform local tools (`LocalWorkspaceToolExecutor`, `StdioMcpToolBridge`), adaptive harness profiles (`structured` | `minimal-shell` | `auto`), per-turn `ResourceMeter`, `context_manage` pruning, or fresh-machine onboarding (`agent-os doctor` / `agent-os setup` / `/api/setup/*`). unsloth-local local-api api-runtime adaptive-harness structured minimal-shell resource-meter context-manage local-tools run-shell mcp-bridge machine-setup onboarding remote-lobby-bridge finops-steward harness-optimization-engineer lobby-architect local-llm-inference-engineer runtime-adapter backend developer-experience-engineer boss-agent">
+        <div class="skill-card" data-category="engineering" data-search="Local API Runtime, Cross-Platform Tools &amp; Adaptive Harness local-api-and-adaptive-harness Connect local LLM runtimes (Unsloth Desktop, Ollama, LM Studio) with cross-platform tools, adaptive harness profiles, and turn-level context pruning. unsloth-local local-api api-runtime adaptive-harness structured minimal-shell resource-meter context-manage local-tools run-shell mcp-bridge machine-setup onboarding remote-lobby-bridge finops-steward harness-optimization-engineer lobby-architect local-llm-inference-engineer runtime-adapter backend developer-experience-engineer boss-agent">
           <div class="skill-card-header">
             <h4>Local API Runtime, Cross-Platform Tools &amp; Adaptive Harness</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">local-api-and-adaptive-harness</code>
-          <p>When wiring, debugging, or extending local API LLM providers (Unsloth Desktop `:8888`, Ollama `:11434`, LM Studio `:1234`), `LocalApiRuntimeAdapter` (`id: 'api'`), cross-platform local tools (`LocalWorkspaceToolExecutor`, `StdioMcpToolBridge`), adaptive harness profiles (`structured` | `minimal-shell` | `auto`), per-turn `ResourceMeter`, `context_manage` pruning, or fresh-machine onboarding (`agent-os doctor` / `agent-os setup` / `/api/setup/*`).</p>
+          <p>Connect local LLM runtimes (Unsloth Desktop, Ollama, LM Studio) with cross-platform tools, adaptive harness profiles, and turn-level context pruning.</p>
           <div class="skills-tags"><span>finops-steward</span><span>harness-optimization-engineer</span><span>lobby-architect</span><span>local-llm-inference-engineer</span><span>runtime-adapter</span><span>backend</span><span>developer-experience-engineer</span><span>boss-agent</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Localization Verification localization-verification When verifying multi-locale translation dictionary files and ensuring UI labels are fully localized without gaps. i18n-audit translation-check locale-sync locale-key-verification internationalization content i18n-specialist newsletter-strategist">
+        <div class="skill-card" data-category="domain" data-search="Localization Verification localization-verification Verify multi-locale translation dictionaries, detect missing keys or formatting mismatches, and confirm full UI localization coverage. i18n-audit translation-check locale-sync locale-key-verification internationalization content i18n-specialist newsletter-strategist">
           <div class="skill-card-header">
             <h4>Localization Verification</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">localization-verification</code>
-          <p>When verifying multi-locale translation dictionary files and ensuring UI labels are fully localized without gaps.</p>
+          <p>Verify multi-locale translation dictionaries, detect missing keys or formatting mismatches, and confirm full UI localization coverage.</p>
           <div class="skills-tags"><span>content</span><span>i18n-specialist</span><span>newsletter-strategist</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Loop Orchestrator loop-orchestrator When the Boss runs a work item in **Loop Mode** — iterating plan→build→verify→reflect→fix until the loop's measurable exit criteria pass or a cap/budget is reached. Attended or (explicitly opted-in) unattended; local or swarm. Supports optional fail-closed signed checkpoint approvals (`AGENT_OS_REQUIRE_SIGNED_APPROVALS=1`). loop-mode boss control-loop iterate exit-criteria convergence budget checkpoint autonomous signed-execution decision-receipt finops-steward boss-agent">
+        <div class="skill-card" data-category="process" data-search="Loop Orchestrator loop-orchestrator Run autonomous plan-build-verify-reflect loops until measurable exit criteria pass, bounded by iteration caps, budgets, and signed checkpoints. loop-mode boss control-loop iterate exit-criteria convergence budget checkpoint autonomous signed-execution decision-receipt finops-steward boss-agent">
           <div class="skill-card-header">
             <h4>Loop Orchestrator</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">loop-orchestrator</code>
-          <p>When the Boss runs a work item in **Loop Mode** — iterating plan→build→verify→reflect→fix until the loop's measurable exit criteria pass or a cap/budget is reached. Attended or (explicitly opted-in) unattended; local or swarm. Supports optional fail-closed signed checkpoint approvals (`AGENT_OS_REQUIRE_SIGNED_APPROVALS=1`).</p>
+          <p>Run autonomous plan-build-verify-reflect loops until measurable exit criteria pass, bounded by iteration caps, budgets, and signed checkpoints.</p>
           <div class="skills-tags"><span>finops-steward</span><span>boss-agent</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="MCP Server Configuration mcp-server-config When building, auditing, or configuring Model Context Protocol (MCP) servers (`lobby-mcp-server` 13-tool server including `request_approval` &amp; `get_decision_receipt`, `registry-mcp`, `@agent-os/aesirx-cmp-mcp`, or CMS connectors), JSON-RPC 2.0 tool schemas, preview-first write safety, or multi-IDE client configs (Antigravity, Cursor, Claude Code, Codex CLI, Gemini CLI). mcp-config model-context-protocol json-rpc tool-registry json-schemas connector-setup lobby-mcp-server registry-mcp aesirx-cmp-mcp stdio request-approval get-decision-receipt age-of-jarls-player drupal-specialist game-economy-and-mcp-architect infrastructure joomla-specialist lobby-architect mcp-architect runtime-adapter umbraco-specialist wordpress-specialist workload-identity-architect backend api developer-experience-engineer">
+        <div class="skill-card" data-category="engineering" data-search="MCP Server Configuration mcp-server-config Build, audit, and wire MCP servers, JSON-RPC 2.0 tool schemas, preview-first write guards, and multi-IDE configs for Claude, Codex, and Cursor. mcp-config model-context-protocol json-rpc tool-registry json-schemas connector-setup lobby-mcp-server registry-mcp aesirx-cmp-mcp stdio request-approval get-decision-receipt age-of-jarls-player drupal-specialist game-economy-and-mcp-architect infrastructure joomla-specialist lobby-architect mcp-architect runtime-adapter umbraco-specialist wordpress-specialist workload-identity-architect backend api developer-experience-engineer">
           <div class="skill-card-header">
             <h4>MCP Server Configuration</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">mcp-server-config</code>
-          <p>When building, auditing, or configuring Model Context Protocol (MCP) servers (`lobby-mcp-server` 13-tool server including `request_approval` &amp; `get_decision_receipt`, `registry-mcp`, `@agent-os/aesirx-cmp-mcp`, or CMS connectors), JSON-RPC 2.0 tool schemas, preview-first write safety, or multi-IDE client configs (Antigravity, Cursor, Claude Code, Codex CLI, Gemini CLI).</p>
+          <p>Build, audit, and wire MCP servers, JSON-RPC 2.0 tool schemas, preview-first write guards, and multi-IDE configs for Claude, Codex, and Cursor.</p>
           <div class="skills-tags"><span>age-of-jarls-player</span><span>drupal-specialist</span><span>game-economy-and-mcp-architect</span><span>infrastructure</span><span>joomla-specialist</span><span>lobby-architect</span><span>mcp-architect</span><span>runtime-adapter</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Memory &amp; Performance Profiling memory-profiling When diagnosing Node.js or browser memory leaks, analyzing heap allocations, and tracking active async connections. memory-leak profiling heap-snapshot performance-profiling async-tracking local-llm-inference-engineer performance-analyst test">
+        <div class="skill-card" data-category="quality" data-search="Memory &amp; Performance Profiling memory-profiling Diagnose Node.js and browser memory leaks, inspect heap allocation snapshots, and track unclosed timers, listeners, or async connections. memory-leak profiling heap-snapshot performance-profiling async-tracking local-llm-inference-engineer performance-analyst test">
           <div class="skill-card-header">
             <h4>Memory &amp; Performance Profiling</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">memory-profiling</code>
-          <p>When diagnosing Node.js or browser memory leaks, analyzing heap allocations, and tracking active async connections.</p>
+          <p>Diagnose Node.js and browser memory leaks, inspect heap allocation snapshots, and track unclosed timers, listeners, or async connections.</p>
           <div class="skills-tags"><span>local-llm-inference-engineer</span><span>performance-analyst</span><span>test</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Mock API Specification mock-api-specification When building mock servers, Mock Service Worker (MSW) handlers, and client-side interceptors to decouple frontend tests from live endpoints. mock-api mock-servers msw-handlers interceptors testing-stubs api crm-integration-engineer e2e-architect test">
+        <div class="skill-card" data-category="engineering" data-search="Mock API Specification mock-api-specification Build deterministic mock servers, MSW request handlers, and client interceptors to decouple frontend verification from live external APIs. mock-api mock-servers msw-handlers interceptors testing-stubs api crm-integration-engineer e2e-architect test">
           <div class="skill-card-header">
             <h4>Mock API Specification</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">mock-api-specification</code>
-          <p>When building mock servers, Mock Service Worker (MSW) handlers, and client-side interceptors to decouple frontend tests from live endpoints.</p>
+          <p>Build deterministic mock servers, MSW request handlers, and client interceptors to decouple frontend verification from live external APIs.</p>
           <div class="skills-tags"><span>api</span><span>crm-integration-engineer</span><span>e2e-architect</span><span>test</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Module Production Review module-production-review When a module / feature area is approaching done and needs a systematic, view-by-view review for production readiness — beyond a quick grep triage. Use at sprint close-out, before declaring a module shippable, or when a feature spans several screens/endpoints that must hold together as a whole. production-readiness module-review qa views systematic-review close-out fit-and-finish product-qa frontend code-review">
+        <div class="skill-card" data-category="process" data-search="Module Production Review module-production-review Perform view-by-view production readiness reviews across screens, endpoints, and error paths before marking a feature area shippable. production-readiness module-review qa views systematic-review close-out fit-and-finish product-qa frontend code-review">
           <div class="skill-card-header">
             <h4>Module Production Review</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">module-production-review</code>
-          <p>When a module / feature area is approaching done and needs a systematic, view-by-view review for production readiness — beyond a quick grep triage. Use at sprint close-out, before declaring a module shippable, or when a feature spans several screens/endpoints that must hold together as a whole.</p>
+          <p>Perform view-by-view production readiness reviews across screens, endpoints, and error paths before marking a feature area shippable.</p>
           <div class="skills-tags"><span>product-qa</span><span>frontend</span><span>code-review</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Multi-User Remote Swarm Lobby, Live EUDI OID4VP Verifier, Background Tray Agents &amp; Local Voice Control multi-user-swarm-eudi-and-background-agents When configuring or auditing multi-human Remote Swarm Lobbies (Org RBAC, signed invite tokens, M-of-N `DecisionReceipt` quorums, org FinOps budgets), cross-machine Desktop Workstation Bridges (`AGENT_OS_ALLOW_REMOTE_EXECUTION=0`, distributed File Leases, org-wide `.agent-os-audit.json`), live EUDI Wallet OpenID4VP (`dc+sd-jwt`) verification &amp; Derived Passkey bridging, persistent SQLite WAL background tray agents, or local-first voice control (`VOICE_CANNOT_SIGN`). multi-user-lobby org-rbac m-of-n-quorum quorum-receipts invite-tokens workstation-bridge file-leases org-audit-bundle eudi-wallet openid4vp sd-jwt status-list background-agents sqlite-wal tray-daemon voice-control voice-cannot-sign enterprise-sso-rbac-architect frontend identity lobby-architect privacy-engineer security solutions-architect zero-knowledge-proof-engineer boss-agent developer-experience-engineer">
+        <div class="skill-card" data-category="domain" data-search="Multi-User Remote Swarm Lobby, Live EUDI OID4VP Verifier, Background Tray Agents &amp; Local Voice Control multi-user-swarm-eudi-and-background-agents Operate multi-human Swarm Lobbies with Org RBAC and M-of-N quorums, cross-machine bridges, live EUDI OID4VP verification, and tray or voice agents. multi-user-lobby org-rbac m-of-n-quorum quorum-receipts invite-tokens workstation-bridge file-leases org-audit-bundle eudi-wallet openid4vp sd-jwt status-list background-agents sqlite-wal tray-daemon voice-control voice-cannot-sign enterprise-sso-rbac-architect frontend identity lobby-architect privacy-engineer security solutions-architect zero-knowledge-proof-engineer boss-agent developer-experience-engineer">
           <div class="skill-card-header">
             <h4>Multi-User Remote Swarm Lobby, Live EUDI OID4VP Verifier, Background Tray Agents &amp; Local Voice Control</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">multi-user-swarm-eudi-and-background-agents</code>
-          <p>When configuring or auditing multi-human Remote Swarm Lobbies (Org RBAC, signed invite tokens, M-of-N `DecisionReceipt` quorums, org FinOps budgets), cross-machine Desktop Workstation Bridges (`AGENT_OS_ALLOW_REMOTE_EXECUTION=0`, distributed File Leases, org-wide `.agent-os-audit.json`), live EUDI Wallet OpenID4VP (`dc+sd-jwt`) verification &amp; Derived Passkey bridging, persistent SQLite WAL background tray agents, or local-first voice control (`VOICE_CANNOT_SIGN`).</p>
+          <p>Operate multi-human Swarm Lobbies with Org RBAC and M-of-N quorums, cross-machine bridges, live EUDI OID4VP verification, and tray or voice agents.</p>
           <div class="skills-tags"><span>enterprise-sso-rbac-architect</span><span>frontend</span><span>identity</span><span>lobby-architect</span><span>privacy-engineer</span><span>security</span><span>solutions-architect</span><span>zero-knowledge-proof-engineer</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Observability, Zero-Knowledge E2EE Sync, Live Marketplace &amp; Multi-Facilitator Routing observability-e2ee-sync-live-marketplace-and-facilitator-routing Capturing and forking step-by-step execution traces (`ExecutionTraceDebugger`), exporting unified USD + Concordium CCD/PLT FinOps cost ledgers, operating governed GitHub/Slack/Discord connectors and zero-PII Prometheus `/metrics`, syncing user metadata via Zero-Knowledge AES-256-GCM E2EE sync, publishing/installing packages on the hosted `did:ccd:` signed Marketplace registry, or routing x402 payments across multi-facilitator failover chains and Concordium PLL escrow transport. time-travel-debugger cost-ledger github-connector slack-approval-cards prometheus-metrics e2ee-sync live-marketplace-registry facilitator-router concordium-pll-transport api commerce-payments frontend graphql-realtime-architect infrastructure observability-telemetry-engineer security supply-chain-sbom-auditor test boss-agent">
+        <div class="skill-card" data-category="domain" data-search="Observability, Zero-Knowledge E2EE Sync, Live Marketplace &amp; Multi-Facilitator Routing observability-e2ee-sync-live-marketplace-and-facilitator-routing Debug and fork execution traces, track USD and CCD/PLT FinOps ledgers, sync metadata via zero-knowledge E2EE, and route multi-facilitator x402 flows. time-travel-debugger cost-ledger github-connector slack-approval-cards prometheus-metrics e2ee-sync live-marketplace-registry facilitator-router concordium-pll-transport api commerce-payments frontend graphql-realtime-architect infrastructure observability-telemetry-engineer security supply-chain-sbom-auditor test boss-agent">
           <div class="skill-card-header">
             <h4>Observability, Zero-Knowledge E2EE Sync, Live Marketplace &amp; Multi-Facilitator Routing</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">observability-e2ee-sync-live-marketplace-and-facilitator-routing</code>
-          <p>Capturing and forking step-by-step execution traces (`ExecutionTraceDebugger`), exporting unified USD + Concordium CCD/PLT FinOps cost ledgers, operating governed GitHub/Slack/Discord connectors and zero-PII Prometheus `/metrics`, syncing user metadata via Zero-Knowledge AES-256-GCM E2EE sync, publishing/installing packages on the hosted `did:ccd:` signed Marketplace registry, or routing x402 payments across multi-facilitator failover chains and Concordium PLL escrow transport.</p>
+          <p>Debug and fork execution traces, track USD and CCD/PLT FinOps ledgers, sync metadata via zero-knowledge E2EE, and route multi-facilitator x402 flows.</p>
           <div class="skills-tags"><span>api</span><span>commerce-payments</span><span>frontend</span><span>graphql-realtime-architect</span><span>infrastructure</span><span>observability-telemetry-engineer</span><span>security</span><span>supply-chain-sbom-auditor</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Open Protocol v1.0 Conformance, Hierarchical Delegation Chains &amp; Enterprise Fleet Operations open-protocol-conformance-delegation-chains-and-enterprise-fleet Validating third-party or polyglot (TypeScript, Python, Go, Rust) implementations against Open Protocol v1.0 RFC specs and golden vectors (`@agent-os-protocol/conformance`), issuing/verifying attenuated sub-agent `DelegationChain`s with cascading revocation, deploying the hardened rootless Enterprise Docker/Helm fleet kit and signed `OrgPolicyDistributor` / `FLEET_EMERGENCY_HALT`, running offline browser verification via `apps/auditor-portal/`, or packaging zero-egress air-gapped bundles with `agent-os airgap bundle|verify`. open-protocol-v1 conformance-suite json-schema delegation-chains attenuation cascading-revocation enterprise-fleet helm-chart docker-rootless org-policy-distributor fleet-emergency-halt auditor-portal webcrypto airgap-bundle polyglot-sdk go-sdk rust-sdk acp-ide-integration-engineer api backend enterprise-sso-rbac-architect eu-ai-act-compliance-auditor frontend go-distributed-systems-engineer infrastructure kubernetes-fleet-architect open-standards-liaison polyglot-sdk-maintainer post-quantum-cryptography-engineer python-ai-framework-specialist security test boss-agent">
+        <div class="skill-card" data-category="domain" data-search="Open Protocol v1.0 Conformance, Hierarchical Delegation Chains &amp; Enterprise Fleet Operations open-protocol-conformance-delegation-chains-and-enterprise-fleet Validate polyglot implementations against Open Protocol RFC vectors, verify sub-agent Delegation Chains, and operate Docker/Helm fleets offline. open-protocol-v1 conformance-suite json-schema delegation-chains attenuation cascading-revocation enterprise-fleet helm-chart docker-rootless org-policy-distributor fleet-emergency-halt auditor-portal webcrypto airgap-bundle polyglot-sdk go-sdk rust-sdk acp-ide-integration-engineer api backend enterprise-sso-rbac-architect eu-ai-act-compliance-auditor frontend go-distributed-systems-engineer infrastructure kubernetes-fleet-architect open-standards-liaison polyglot-sdk-maintainer post-quantum-cryptography-engineer python-ai-framework-specialist security test boss-agent">
           <div class="skill-card-header">
             <h4>Open Protocol v1.0 Conformance, Hierarchical Delegation Chains &amp; Enterprise Fleet Operations</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">open-protocol-conformance-delegation-chains-and-enterprise-fleet</code>
-          <p>Validating third-party or polyglot (TypeScript, Python, Go, Rust) implementations against Open Protocol v1.0 RFC specs and golden vectors (`@agent-os-protocol/conformance`), issuing/verifying attenuated sub-agent `DelegationChain`s with cascading revocation, deploying the hardened rootless Enterprise Docker/Helm fleet kit and signed `OrgPolicyDistributor` / `FLEET_EMERGENCY_HALT`, running offline browser verification via `apps/auditor-portal/`, or packaging zero-egress air-gapped bundles with `agent-os airgap bundle|verify`.</p>
+          <p>Validate polyglot implementations against Open Protocol RFC vectors, verify sub-agent Delegation Chains, and operate Docker/Helm fleets offline.</p>
           <div class="skills-tags"><span>acp-ide-integration-engineer</span><span>api</span><span>backend</span><span>enterprise-sso-rbac-architect</span><span>eu-ai-act-compliance-auditor</span><span>frontend</span><span>go-distributed-systems-engineer</span><span>infrastructure</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Pattern Compliance pattern-compliance When reviewing code for compliance with established project patterns, or before marking a sprint task as complete. code-review checklist patterns imports errors rbac audit i18n mocks naming code-review design-system-custodian i18n-specialist reality-checker backend frontend">
+        <div class="skill-card" data-category="engineering" data-search="Pattern Compliance pattern-compliance Review modified code against established repository conventions, architectural boundaries, and safety patterns before completing a sprint task. code-review checklist patterns imports errors rbac audit i18n mocks naming code-review design-system-custodian i18n-specialist reality-checker backend frontend">
           <div class="skill-card-header">
             <h4>Pattern Compliance</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">pattern-compliance</code>
-          <p>When reviewing code for compliance with established project patterns, or before marking a sprint task as complete.</p>
+          <p>Review modified code against established repository conventions, architectural boundaries, and safety patterns before completing a sprint task.</p>
           <div class="skills-tags"><span>code-review</span><span>design-system-custodian</span><span>i18n-specialist</span><span>reality-checker</span><span>backend</span><span>frontend</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Performance Optimization performance-optimization When a sprint spec has performance requirements (load time budgets, response SLAs), users or monitoring report slowness, Core Web Vitals are below thresholds, you suspect a recent change introduced regression, or you're handling large datasets / high traffic. NOT for premature optimization — measure first. performance core-web-vitals lcp inp cls profiling n+1 bundle-size lighthouse regression measurement caching ad-campaign-manager backend code-review database-administrator finops-steward frontend go-distributed-systems-engineer harness-optimization-engineer infrastructure observability-telemetry-engineer performance-analyst reactive-control-engineer technical-benchmark-analyst">
+        <div class="skill-card" data-category="quality" data-search="Performance Optimization performance-optimization Profile load times, latency bottlenecks, Core Web Vitals, and high-volume data paths to ship measurable, benchmark-backed speed improvements. performance core-web-vitals lcp inp cls profiling n+1 bundle-size lighthouse regression measurement caching ad-campaign-manager backend code-review database-administrator finops-steward frontend go-distributed-systems-engineer harness-optimization-engineer infrastructure observability-telemetry-engineer performance-analyst reactive-control-engineer technical-benchmark-analyst">
           <div class="skill-card-header">
             <h4>Performance Optimization</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">performance-optimization</code>
-          <p>When a sprint spec has performance requirements (load time budgets, response SLAs), users or monitoring report slowness, Core Web Vitals are below thresholds, you suspect a recent change introduced regression, or you're handling large datasets / high traffic. NOT for premature optimization — measure first.</p>
+          <p>Profile load times, latency bottlenecks, Core Web Vitals, and high-volume data paths to ship measurable, benchmark-backed speed improvements.</p>
           <div class="skills-tags"><span>ad-campaign-manager</span><span>backend</span><span>code-review</span><span>database-administrator</span><span>finops-steward</span><span>frontend</span><span>go-distributed-systems-engineer</span><span>harness-optimization-engineer</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Persona &amp; Use-Case Validation persona-usecase-validation When validating a plan or an implementation against the project's defined user personas and use cases — confirming the work actually serves the people who will use it, not just that the code compiles. Use during sprint planning (does the plan cover the relevant journeys?) and at close-out (does the implementation satisfy each use case end-to-end?). persona use-case acceptance user-validation journey fit-for-purpose traceability product-qa user-validation product ux">
+        <div class="skill-card" data-category="process" data-search="Persona &amp; Use-Case Validation persona-usecase-validation Validate plans and finished implementations against target user personas and real end-to-end journeys during planning and sprint close-out. persona use-case acceptance user-validation journey fit-for-purpose traceability product-qa user-validation product ux">
           <div class="skill-card-header">
             <h4>Persona &amp; Use-Case Validation</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">persona-usecase-validation</code>
-          <p>When validating a plan or an implementation against the project's defined user personas and use cases — confirming the work actually serves the people who will use it, not just that the code compiles. Use during sprint planning (does the plan cover the relevant journeys?) and at close-out (does the implementation satisfy each use case end-to-end?).</p>
+          <p>Validate plans and finished implementations against target user personas and real end-to-end journeys during planning and sprint close-out.</p>
           <div class="skills-tags"><span>product-qa</span><span>user-validation</span><span>product</span><span>ux</span></div>
         </div>
-        <div class="skill-card" data-category="delivery" data-search="Pipeline Configuration pipeline-configuration When editing CI/CD configuration files (GitHub Actions, GitLab files), dependency caching, build configurations, and test pipelines. ci-cd actions workflows pipeline-audit devops desktop-packaging-engineer pipeline-specialist infrastructure">
+        <div class="skill-card" data-category="delivery" data-search="Pipeline Configuration pipeline-configuration Author and maintain CI/CD workflows, dependency caches, dual-OS build matrices, and automated verification pipelines across GitHub Actions. ci-cd actions workflows pipeline-audit devops desktop-packaging-engineer pipeline-specialist infrastructure">
           <div class="skill-card-header">
             <h4>Pipeline Configuration</h4>
             <span class="badge-skill delivery">Delivery &amp; Growth</span>
           </div>
           <code class="skill-slug">pipeline-configuration</code>
-          <p>When editing CI/CD configuration files (GitHub Actions, GitLab files), dependency caching, build configurations, and test pipelines.</p>
+          <p>Author and maintain CI/CD workflows, dependency caches, dual-OS build matrices, and automated verification pipelines across GitHub Actions.</p>
           <div class="skills-tags"><span>desktop-packaging-engineer</span><span>pipeline-specialist</span><span>infrastructure</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Production Readiness Scan production-readiness-scan When performing a quick triage scan for systemic production readiness issues before or after a specialist review. NOT a substitute for full Product QA review — grep finds ~30% of real issues. production-readiness qa-scan systemic-patterns triage grep-scan anti-patterns product-qa frontend code-review sprint-gate-enforcer">
+        <div class="skill-card" data-category="quality" data-search="Production Readiness Scan production-readiness-scan Run rapid static triage scans for hardcoded placeholders, missing error guards, and systemic readiness gaps before deeper QA reviews. production-readiness qa-scan systemic-patterns triage grep-scan anti-patterns product-qa frontend code-review sprint-gate-enforcer">
           <div class="skill-card-header">
             <h4>Production Readiness Scan</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">production-readiness-scan</code>
-          <p>When performing a quick triage scan for systemic production readiness issues before or after a specialist review. NOT a substitute for full Product QA review — grep finds ~30% of real issues.</p>
+          <p>Run rapid static triage scans for hardcoded placeholders, missing error guards, and systemic readiness gaps before deeper QA reviews.</p>
           <div class="skills-tags"><span>product-qa</span><span>frontend</span><span>code-review</span><span>sprint-gate-enforcer</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Production Kernel Sandbox, Pluggable x402 Facilitators, HA Enterprise Lobby + SSO, Eval Replay &amp; Mobile Companion Signing production-scale-sandbox-marketplace-and-mobile-signing When operating live rootless OS sandbox confinement (`execConfinedProcess`, Win32 `CreateJobObjectW`, per-mandate egress `SANDBOX_EGRESS_DENIED`), Marketplace revocation &amp; proof-backed reputation, Pluggable x402 Facilitator Registry (`self-hosted` default + opt-in Fizzl Mainnet `checkout.fizzl.eu` / Testnet `ccd-facilitator.fizzl.eu` presets), HA PostgreSQL + Pub/Sub Lobbies with Enterprise OIDC/SAML SSO, Trace-to-Eval Replay Lab (`agent-os eval replay`), or the built-in `apps/lobby-web` Mobile Companion PWA. live-os-sandbox win32-job-object egress-allowlist marketplace-reputation facilitator-registry fizzl-sponsored postgres-lobby advisory-lock pubsub-fanout enterprise-sso oidc saml eval-replay evidence-router mobile-companion-pwa qr-pairing push-to-sign commerce-payments frontend infrastructure kubernetes-fleet-architect lobby-architect rust-systems-engineer security supply-chain-sbom-auditor test boss-agent">
+        <div class="skill-card" data-category="domain" data-search="Production Kernel Sandbox, Pluggable x402 Facilitators, HA Enterprise Lobby + SSO, Eval Replay &amp; Mobile Companion Signing production-scale-sandbox-marketplace-and-mobile-signing Operate kernel-level OS sandboxes, pluggable x402 facilitators, HA Postgres Lobbies with Enterprise SSO, eval replay labs, and Mobile PWA co-signing. live-os-sandbox win32-job-object egress-allowlist marketplace-reputation facilitator-registry fizzl-sponsored postgres-lobby advisory-lock pubsub-fanout enterprise-sso oidc saml eval-replay evidence-router mobile-companion-pwa qr-pairing push-to-sign commerce-payments frontend infrastructure kubernetes-fleet-architect lobby-architect rust-systems-engineer security supply-chain-sbom-auditor test boss-agent">
           <div class="skill-card-header">
             <h4>Production Kernel Sandbox, Pluggable x402 Facilitators, HA Enterprise Lobby + SSO, Eval Replay &amp; Mobile Companion Signing</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">production-scale-sandbox-marketplace-and-mobile-signing</code>
-          <p>When operating live rootless OS sandbox confinement (`execConfinedProcess`, Win32 `CreateJobObjectW`, per-mandate egress `SANDBOX_EGRESS_DENIED`), Marketplace revocation &amp; proof-backed reputation, Pluggable x402 Facilitator Registry (`self-hosted` default + opt-in Fizzl Mainnet `checkout.fizzl.eu` / Testnet `ccd-facilitator.fizzl.eu` presets), HA PostgreSQL + Pub/Sub Lobbies with Enterprise OIDC/SAML SSO, Trace-to-Eval Replay Lab (`agent-os eval replay`), or the built-in `apps/lobby-web` Mobile Companion PWA.</p>
+          <p>Operate kernel-level OS sandboxes, pluggable x402 facilitators, HA Postgres Lobbies with Enterprise SSO, eval replay labs, and Mobile PWA co-signing.</p>
           <div class="skills-tags"><span>commerce-payments</span><span>frontend</span><span>infrastructure</span><span>kubernetes-fleet-architect</span><span>lobby-architect</span><span>rust-systems-engineer</span><span>security</span><span>supply-chain-sbom-auditor</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="RBAC Verification rbac-verification When verifying that all routes enforce RBAC correctly per the permission matrix, or when reviewing permission seeding and tier assignments. rbac permissions roles authorization middleware tiers security enterprise-sso-rbac-architect reality-checker security backend">
+        <div class="skill-card" data-category="domain" data-search="RBAC Verification rbac-verification Verify that every protected route enforces role-based access control according to the permission matrix and review role seeding assignments. rbac permissions roles authorization middleware tiers security enterprise-sso-rbac-architect reality-checker security backend">
           <div class="skill-card-header">
             <h4>RBAC Verification</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">rbac-verification</code>
-          <p>When verifying that all routes enforce RBAC correctly per the permission matrix, or when reviewing permission seeding and tier assignments.</p>
+          <p>Verify that every protected route enforces role-based access control according to the permission matrix and review role seeding assignments.</p>
           <div class="skills-tags"><span>enterprise-sso-rbac-architect</span><span>reality-checker</span><span>security</span><span>backend</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Zero-Token Reactive Behavior Trees, Skill Compilation, Native ACP &amp; Cooperative Steering reactive-behavior-trees-acp-and-cooperative-steering Implementing or operating Phase 21 four-tier automatic control — deterministic zero-token `ReactiveBehaviorEngine` rules inside `ExecutionGovernancePipeline`, trace-to-fixture `compileSkillCandidateFromTraces` + fail-closed **Test-Before-Admit** (`evaluateSkillAdmission`) &amp; `runLockedSelfImprovementEval`, native ACP editor integration (`agent-os acp` / `AcpGovernanceServer` &amp; `AcpClientRuntimeAdapter`), headless CLI (`agent-os run`, `agent-os run rpc`, `agent-os replay`), `&lt; 100 ms` cooperative `HUMAN_INPUT_YIELD` &amp; live mid-turn steering (`TaskRunCoordinator` / `EnvironmentWorkerBoundary`), signed on-demand capability packs (`agent-os install|list|remove`), loopback-guarded `LocalModelServiceManager` (`agent-os models`), or polyglot Python/Rust offline Ed25519 `DecisionReceipt` verification. reactive-behavior-tree zero-token skill-compiler test-before-admit self-improve-eval acp-server acp-client headless-cli jsonl-rpc human-input-yield mid-turn-steering worker-boundary capability-packs local-model-service-manager ed25519-offline acp-ide-integration-engineer api backend frontend infrastructure local-llm-inference-engineer reactive-control-engineer security test boss-agent">
+        <div class="skill-card" data-category="domain" data-search="Zero-Token Reactive Behavior Trees, Skill Compilation, Native ACP &amp; Cooperative Steering reactive-behavior-trees-acp-and-cooperative-steering Operate zero-token reactive control trees, fixture-tested skill compilation, native ACP editor bridges, cooperative steering, and local model packs. reactive-behavior-tree zero-token skill-compiler test-before-admit self-improve-eval acp-server acp-client headless-cli jsonl-rpc human-input-yield mid-turn-steering worker-boundary capability-packs local-model-service-manager ed25519-offline acp-ide-integration-engineer api backend frontend infrastructure local-llm-inference-engineer reactive-control-engineer security test boss-agent">
           <div class="skill-card-header">
             <h4>Zero-Token Reactive Behavior Trees, Skill Compilation, Native ACP &amp; Cooperative Steering</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">reactive-behavior-trees-acp-and-cooperative-steering</code>
-          <p>Implementing or operating Phase 21 four-tier automatic control — deterministic zero-token `ReactiveBehaviorEngine` rules inside `ExecutionGovernancePipeline`, trace-to-fixture `compileSkillCandidateFromTraces` + fail-closed **Test-Before-Admit** (`evaluateSkillAdmission`) &amp; `runLockedSelfImprovementEval`, native ACP editor integration (`agent-os acp` / `AcpGovernanceServer` &amp; `AcpClientRuntimeAdapter`), headless CLI (`agent-os run`, `agent-os run rpc`, `agent-os replay`), `&lt; 100 ms` cooperative `HUMAN_INPUT_YIELD` &amp; live mid-turn steering (`TaskRunCoordinator` / `EnvironmentWorkerBoundary`), signed on-demand capability packs (`agent-os install|list|remove`), loopback-guarded `LocalModelServiceManager` (`agent-os models`), or polyglot Python/Rust offline Ed25519 `DecisionReceipt` verification.</p>
+          <p>Operate zero-token reactive control trees, fixture-tested skill compilation, native ACP editor bridges, cooperative steering, and local model packs.</p>
           <div class="skills-tags"><span>acp-ide-integration-engineer</span><span>api</span><span>backend</span><span>frontend</span><span>infrastructure</span><span>local-llm-inference-engineer</span><span>reactive-control-engineer</span><span>security</span></div>
         </div>
-        <div class="skill-card" data-category="delivery" data-search="Release Checklist release-checklist Before declaring a sprint complete or pushing the final commit. release checklist build test pre-commit verification desktop-packaging-engineer polyglot-sdk-maintainer release">
+        <div class="skill-card" data-category="delivery" data-search="Release Checklist release-checklist Execute the complete pre-release verification checklist covering builds, tests, documentation sync, and clean git state before tagging. release checklist build test pre-commit verification desktop-packaging-engineer polyglot-sdk-maintainer release">
           <div class="skill-card-header">
             <h4>Release Checklist</h4>
             <span class="badge-skill delivery">Delivery &amp; Growth</span>
           </div>
           <code class="skill-slug">release-checklist</code>
-          <p>Before declaring a sprint complete or pushing the final commit.</p>
+          <p>Execute the complete pre-release verification checklist covering builds, tests, documentation sync, and clean git state before tagging.</p>
           <div class="skills-tags"><span>desktop-packaging-engineer</span><span>polyglot-sdk-maintainer</span><span>release</span></div>
         </div>
-        <div class="skill-card" data-category="delivery" data-search="Release Notes release-notes When creating release notes for a completed sprint. release-notes sprint changelog documentation comms-specialist documentation technical-benchmark-analyst">
+        <div class="skill-card" data-category="delivery" data-search="Release Notes release-notes Draft clear, evidence-backed release notes and changelog entries summarizing shipped capabilities, fixes, and verification results accurately. release-notes sprint changelog documentation comms-specialist documentation technical-benchmark-analyst">
           <div class="skill-card-header">
             <h4>Release Notes</h4>
             <span class="badge-skill delivery">Delivery &amp; Growth</span>
           </div>
           <code class="skill-slug">release-notes</code>
-          <p>When creating release notes for a completed sprint.</p>
+          <p>Draft clear, evidence-backed release notes and changelog entries summarizing shipped capabilities, fixes, and verification results accurately.</p>
           <div class="skills-tags"><span>comms-specialist</span><span>documentation</span><span>technical-benchmark-analyst</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Review Reception review-reception When receiving code review feedback from the orchestrator, other agents, or external reviewers — before implementing any suggestions. code-review feedback receiving-review pushback verification YAGNI technical-evaluation api backend build-integrity code-review frontend infrastructure test compliance security i18n accessibility">
+        <div class="skill-card" data-category="quality" data-search="Review Reception review-reception Evaluate incoming code review feedback methodically, verify every technical point against the codebase, and apply clean, minimal revisions. code-review feedback receiving-review pushback verification YAGNI technical-evaluation api backend build-integrity code-review frontend infrastructure test compliance security i18n accessibility">
           <div class="skill-card-header">
             <h4>Review Reception</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">review-reception</code>
-          <p>When receiving code review feedback from the orchestrator, other agents, or external reviewers — before implementing any suggestions.</p>
+          <p>Evaluate incoming code review feedback methodically, verify every technical point against the codebase, and apply clean, minimal revisions.</p>
           <div class="skills-tags"><span>api</span><span>backend</span><span>build-integrity</span><span>code-review</span><span>frontend</span><span>infrastructure</span><span>test</span><span>compliance</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Review Request review-request When completing a task, implementing a major feature, or before merging — to dispatch a structured code review with git SHAs and severity classification. code-review dispatch review-template SHA diff quality-gate severity api backend frontend planning">
+        <div class="skill-card" data-category="process" data-search="Review Request review-request Dispatch structured code reviews with commit SHAs, changed file summaries, verification outputs, and severity-ranked findings before merging. code-review dispatch review-template SHA diff quality-gate severity api backend frontend planning">
           <div class="skill-card-header">
             <h4>Review Request</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">review-request</code>
-          <p>When completing a task, implementing a major feature, or before merging — to dispatch a structured code review with git SHAs and severity classification.</p>
+          <p>Dispatch structured code reviews with commit SHAs, changed file summaries, verification outputs, and severity-ranked findings before merging.</p>
           <div class="skills-tags"><span>api</span><span>backend</span><span>frontend</span><span>planning</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Root Cause Debugging root-cause-debugging When encountering any bug, test failure, build failure, or unexpected behavior — before proposing fixes. debugging root-cause investigation hypothesis bug-fix test-failure error-tracing systematic diagnostic api backend build-integrity chaos-steward community-liaison frontend infrastructure research runtime-adapter support-triage test">
+        <div class="skill-card" data-category="quality" data-search="Root Cause Debugging root-cause-debugging Reproduce failures deterministically, isolate the underlying root cause from symptoms, and verify a targeted fix with regression tests. debugging root-cause investigation hypothesis bug-fix test-failure error-tracing systematic diagnostic api backend build-integrity chaos-steward community-liaison frontend infrastructure research runtime-adapter support-triage test">
           <div class="skill-card-header">
             <h4>Root Cause Debugging</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">root-cause-debugging</code>
-          <p>When encountering any bug, test failure, build failure, or unexpected behavior — before proposing fixes.</p>
+          <p>Reproduce failures deterministically, isolate the underlying root cause from symptoms, and verify a targeted fix with regression tests.</p>
           <div class="skills-tags"><span>api</span><span>backend</span><span>build-integrity</span><span>chaos-steward</span><span>community-liaison</span><span>frontend</span><span>infrastructure</span><span>research</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Runtime Verification runtime-verification When verifying that the codebase is in a clean state — all types compile, tests pass, lint is clean. Used before commits, before close-out, and after agent work. verify build test lint type-check runtime quality-gate build-integrity sprint-gate-enforcer code-review">
+        <div class="skill-card" data-category="quality" data-search="Runtime Verification runtime-verification Confirm that TypeScript builds, unit tests, linters, and verification gates pass cleanly before committing changes or closing out agent work. verify build test lint type-check runtime quality-gate build-integrity sprint-gate-enforcer code-review">
           <div class="skill-card-header">
             <h4>Runtime Verification</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">runtime-verification</code>
-          <p>When verifying that the codebase is in a clean state — all types compile, tests pass, lint is clean. Used before commits, before close-out, and after agent work.</p>
+          <p>Confirm that TypeScript builds, unit tests, linters, and verification gates pass cleanly before committing changes or closing out agent work.</p>
           <div class="skills-tags"><span>build-integrity</span><span>sprint-gate-enforcer</span><span>code-review</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Security and Hardening security-and-hardening When handling untrusted input, modifying auth/WAG/MCP/ACP/Panel boundaries, touching SQLite/filesystem/subprocess sinks, integrating external HTTP/VoP/facilitator endpoints, modifying CSP/CORS, or auditing PR diffs and releases. Always run as a quality gate on any PR touching an external boundary. security owasp hardening input-validation authentication authorization secrets npm-audit csp ssrf wag decision-receipt threat-model audit-code adversarial-red-teamer api backend browser-automation-specialist code-review commerce-payments concordium-contract-auditor frontend infrastructure joomla-specialist local-llm-inference-engineer mcp-architect post-quantum-cryptography-engineer privacy-engineer rust-systems-engineer security threat-modeling-architect wallet-security-architect wordpress-specialist workload-identity-architect">
+        <div class="skill-card" data-category="quality" data-search="Security and Hardening security-and-hardening Harden authentication, WAG, MCP, ACP, filesystem, SQLite, subprocess, CSP, and external HTTP boundaries across pull requests and releases. security owasp hardening input-validation authentication authorization secrets npm-audit csp ssrf wag decision-receipt threat-model audit-code adversarial-red-teamer api backend browser-automation-specialist code-review commerce-payments concordium-contract-auditor frontend infrastructure joomla-specialist local-llm-inference-engineer mcp-architect post-quantum-cryptography-engineer privacy-engineer rust-systems-engineer security threat-modeling-architect wallet-security-architect wordpress-specialist workload-identity-architect">
           <div class="skill-card-header">
             <h4>Security and Hardening</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">security-and-hardening</code>
-          <p>When handling untrusted input, modifying auth/WAG/MCP/ACP/Panel boundaries, touching SQLite/filesystem/subprocess sinks, integrating external HTTP/VoP/facilitator endpoints, modifying CSP/CORS, or auditing PR diffs and releases. Always run as a quality gate on any PR touching an external boundary.</p>
+          <p>Harden authentication, WAG, MCP, ACP, filesystem, SQLite, subprocess, CSP, and external HTTP boundaries across pull requests and releases.</p>
           <div class="skills-tags"><span>adversarial-red-teamer</span><span>api</span><span>backend</span><span>browser-automation-specialist</span><span>code-review</span><span>commerce-payments</span><span>concordium-contract-auditor</span><span>frontend</span></div>
         </div>
-        <div class="skill-card" data-category="delivery" data-search="SEO Competitor Analysis seo-competitor-analysis When auditing organic competitor landing pages, comparing metadata tags, and designing search queries keywords. serp-audit competitor-keywords metadata-optimization search-ranking ad-campaign-manager seo-link-architect seo">
+        <div class="skill-card" data-category="delivery" data-search="SEO Competitor Analysis seo-competitor-analysis Audit organic competitor landing pages, compare metadata and structured markup, and refine target search positioning and copy clarity. serp-audit competitor-keywords metadata-optimization search-ranking ad-campaign-manager seo-link-architect seo">
           <div class="skill-card-header">
             <h4>SEO Competitor Analysis</h4>
             <span class="badge-skill delivery">Delivery &amp; Growth</span>
           </div>
           <code class="skill-slug">seo-competitor-analysis</code>
-          <p>When auditing organic competitor landing pages, comparing metadata tags, and designing search queries keywords.</p>
+          <p>Audit organic competitor landing pages, compare metadata and structured markup, and refine target search positioning and copy clarity.</p>
           <div class="skills-tags"><span>ad-campaign-manager</span><span>seo-link-architect</span><span>seo</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Service Pattern service-pattern When implementing a new backend service or reviewing an existing service for pattern compliance. backend service mongodb AppError audit org_id constructor pattern backend crm-integration-engineer drupal-specialist joomla-specialist">
+        <div class="skill-card" data-category="engineering" data-search="Service Pattern service-pattern Implement new backend services or review existing business-logic layers for clean separation of concerns, error typing, and testability. backend service mongodb AppError audit org_id constructor pattern backend crm-integration-engineer drupal-specialist joomla-specialist">
           <div class="skill-card-header">
             <h4>Service Pattern</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">service-pattern</code>
-          <p>When implementing a new backend service or reviewing an existing service for pattern compliance.</p>
+          <p>Implement new backend services or review existing business-logic layers for clean separation of concerns, error typing, and testability.</p>
           <div class="skills-tags"><span>backend</span><span>crm-integration-engineer</span><span>drupal-specialist</span><span>joomla-specialist</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Skill Maintenance &amp; Authoring skill-maintenance During pattern compliance reviews, post-sprint housekeeping, or when creating/editing skill files — load this skill to verify accuracy and follow skill authoring best practices. skill-review staleness maintenance accuracy deduplication method-names examples skill-creation authoring TDD-skills code-review documentation">
+        <div class="skill-card" data-category="engineering" data-search="Skill Maintenance &amp; Authoring skill-maintenance Author, update, and lint bundled skill definitions to maintain schema compliance, accurate triggers, clear workflows, and clean catalog copy. skill-review staleness maintenance accuracy deduplication method-names examples skill-creation authoring TDD-skills code-review documentation">
           <div class="skill-card-header">
             <h4>Skill Maintenance &amp; Authoring</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">skill-maintenance</code>
-          <p>During pattern compliance reviews, post-sprint housekeeping, or when creating/editing skill files — load this skill to verify accuracy and follow skill authoring best practices.</p>
+          <p>Author, update, and lint bundled skill definitions to maintain schema compliance, accurate triggers, clear workflows, and clean catalog copy.</p>
           <div class="skills-tags"><span>code-review</span><span>documentation</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Source-Driven Development source-driven-development When implementing or modifying framework-specific code (React 19 hooks, Express middleware, Vitest mocks, MongoDB drivers, Playwright APIs, Tailwind utilities, Zod schemas, etc.) — before writing the first line. Also use when reviewing code that uses framework patterns of unclear vintage. source-driven official-docs citations framework-versions hallucination-prevention verification anti-hallucination accessibility api backend documentation frontend research test">
+        <div class="skill-card" data-category="engineering" data-search="Source-Driven Development source-driven-development Verify current framework APIs and library semantics directly against installed types and docs before implementing React, Node, or test code. source-driven official-docs citations framework-versions hallucination-prevention verification anti-hallucination accessibility api backend documentation frontend research test">
           <div class="skill-card-header">
             <h4>Source-Driven Development</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">source-driven-development</code>
-          <p>When implementing or modifying framework-specific code (React 19 hooks, Express middleware, Vitest mocks, MongoDB drivers, Playwright APIs, Tailwind utilities, Zod schemas, etc.) — before writing the first line. Also use when reviewing code that uses framework patterns of unclear vintage.</p>
+          <p>Verify current framework APIs and library semantics directly against installed types and docs before implementing React, Node, or test code.</p>
           <div class="skills-tags"><span>accessibility</span><span>api</span><span>backend</span><span>documentation</span><span>frontend</span><span>research</span><span>test</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Sprint Spec Linting spec-linting Before committing any sprint spec file, or when reviewing spec quality during planning. spec linting gate-2 structure validation quality governance code-review open-standards-liaison product seo-link-architect">
+        <div class="skill-card" data-category="engineering" data-search="Sprint Spec Linting spec-linting Audit sprint and architecture specifications for clear deliverables, testable acceptance criteria, explicit risk mitigations, and zero ambiguity. spec linting gate-2 structure validation quality governance code-review open-standards-liaison product seo-link-architect">
           <div class="skill-card-header">
             <h4>Sprint Spec Linting</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">spec-linting</code>
-          <p>Before committing any sprint spec file, or when reviewing spec quality during planning.</p>
+          <p>Audit sprint and architecture specifications for clear deliverables, testable acceptance criteria, explicit risk mitigations, and zero ambiguity.</p>
           <div class="skills-tags"><span>code-review</span><span>open-standards-liaison</span><span>product</span><span>seo-link-architect</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Sprint Decomposition sprint-decomposition When breaking a sprint spec into implementable tasks with agent assignments and dependency ordering. sprint decomposition tasks planning acceptance-criteria dependency planning product proposal-architect scrum-coordinator">
+        <div class="skill-card" data-category="engineering" data-search="Sprint Decomposition sprint-decomposition Break a sprint specification into right-sized, ordered engineering tasks with explicit file ownership, dependencies, and specialist assignments. sprint decomposition tasks planning acceptance-criteria dependency planning product proposal-architect scrum-coordinator">
           <div class="skill-card-header">
             <h4>Sprint Decomposition</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">sprint-decomposition</code>
-          <p>When breaking a sprint spec into implementable tasks with agent assignments and dependency ordering.</p>
+          <p>Break a sprint specification into right-sized, ordered engineering tasks with explicit file ownership, dependencies, and specialist assignments.</p>
           <div class="skills-tags"><span>planning</span><span>product</span><span>proposal-architect</span><span>scrum-coordinator</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Sprint Gate Enforcement sprint-gate-enforcement At exactly two mandatory checkpoints in every sprint: before implementation starts (pre-gates) and before declaring sprint complete (close-out gates). gate enforcement pre-sprint close-out blocking verification E0-E11 Gate-2 Gate-1 sprint-lifecycle compliance planning sprint-gate-enforcer">
+        <div class="skill-card" data-category="process" data-search="Sprint Gate Enforcement sprint-gate-enforcement Enforce mandatory pre-sprint readiness gates before coding begins and close-out verification gates before declaring any sprint complete. gate enforcement pre-sprint close-out blocking verification E0-E11 Gate-2 Gate-1 sprint-lifecycle compliance planning sprint-gate-enforcer">
           <div class="skill-card-header">
             <h4>Sprint Gate Enforcement</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">sprint-gate-enforcement</code>
-          <p>At exactly two mandatory checkpoints in every sprint: before implementation starts (pre-gates) and before declaring sprint complete (close-out gates).</p>
+          <p>Enforce mandatory pre-sprint readiness gates before coding begins and close-out verification gates before declaring any sprint complete.</p>
           <div class="skills-tags"><span>planning</span><span>sprint-gate-enforcer</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Structured Data Analysis structured-data-analysis When parsing tabular files (CSV, JSON, XML), filtering log databases, and generating data reports. data-analysis csv-parsing structured-reports database-querying telemetry-aggregation data-pipeline-engineer database-administrator planning research technical-benchmark-analyst">
+        <div class="skill-card" data-category="process" data-search="Structured Data Analysis structured-data-analysis Parse CSV, JSON, and XML datasets, filter structured log files, and produce accurate summary metrics and deterministic data reports. data-analysis csv-parsing structured-reports database-querying telemetry-aggregation data-pipeline-engineer database-administrator planning research technical-benchmark-analyst">
           <div class="skill-card-header">
             <h4>Structured Data Analysis</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">structured-data-analysis</code>
-          <p>When parsing tabular files (CSV, JSON, XML), filtering log databases, and generating data reports.</p>
+          <p>Parse CSV, JSON, and XML datasets, filter structured log files, and produce accurate summary metrics and deterministic data reports.</p>
           <div class="skills-tags"><span>data-pipeline-engineer</span><span>database-administrator</span><span>planning</span><span>research</span><span>technical-benchmark-analyst</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Task Routing task-routing When routing decomposed tasks to specialist agents with proper context and file paths. task-routing agent delegation sub-agent prompt parallelism lobby-dispatcher planning">
+        <div class="skill-card" data-category="engineering" data-search="Task Routing task-routing Route decomposed sprint tasks to the best-fit specialist agents with exact file paths, scope boundaries, and relevant context. task-routing agent delegation sub-agent prompt parallelism lobby-dispatcher planning">
           <div class="skill-card-header">
             <h4>Task Routing</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">task-routing</code>
-          <p>When routing decomposed tasks to specialist agents with proper context and file paths.</p>
+          <p>Route decomposed sprint tasks to the best-fit specialist agents with exact file paths, scope boundaries, and relevant context.</p>
           <div class="skills-tags"><span>lobby-dispatcher</span><span>planning</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="TDD Discipline tdd-discipline When implementing any feature or bugfix — before writing implementation code. Enforces the Red-Green-Refactor cycle. tdd test-driven-development red-green-refactor test-first failing-test minimal-code discipline api backend code-audit-falsifier concordium-smart-contract-engineer e2e-architect frontend python-ai-framework-specialist test">
+        <div class="skill-card" data-category="quality" data-search="TDD Discipline tdd-discipline Drive every feature and bug fix through strict Red-Green-Refactor cycles so tests define expected behavior before implementation begins. tdd test-driven-development red-green-refactor test-first failing-test minimal-code discipline api backend code-audit-falsifier concordium-smart-contract-engineer e2e-architect frontend python-ai-framework-specialist test">
           <div class="skill-card-header">
             <h4>TDD Discipline</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">tdd-discipline</code>
-          <p>When implementing any feature or bugfix — before writing implementation code. Enforces the Red-Green-Refactor cycle.</p>
+          <p>Drive every feature and bug fix through strict Red-Green-Refactor cycles so tests define expected behavior before implementation begins.</p>
           <div class="skills-tags"><span>api</span><span>backend</span><span>code-audit-falsifier</span><span>concordium-smart-contract-engineer</span><span>e2e-architect</span><span>frontend</span><span>python-ai-framework-specialist</span><span>test</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Test Patterns test-patterns When writing tests for backend services or frontend components, or reviewing test files for pattern compliance. test vitest mock factory zod coverage backend frontend testing chaos-steward e2e-architect test backend frontend">
+        <div class="skill-card" data-category="engineering" data-search="Test Patterns test-patterns Write maintainable, deterministic unit and integration tests for backend services and frontend views following repository testing standards. test vitest mock factory zod coverage backend frontend testing chaos-steward e2e-architect test backend frontend">
           <div class="skill-card-header">
             <h4>Test Patterns</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">test-patterns</code>
-          <p>When writing tests for backend services or frontend components, or reviewing test files for pattern compliance.</p>
+          <p>Write maintainable, deterministic unit and integration tests for backend services and frontend views following repository testing standards.</p>
           <div class="skills-tags"><span>chaos-steward</span><span>e2e-architect</span><span>test</span><span>backend</span><span>frontend</span></div>
         </div>
-        <div class="skill-card" data-category="process" data-search="Train train Train train skill-authoring knowledge-pack secret-detection provenance reversible-training training domain-specialist">
+        <div class="skill-card" data-category="process" data-search="Train train Convert user-supplied documentation or examples into reviewable, secret-scanned, reversible skills and memory packs for a target agent. train skill-authoring knowledge-pack secret-detection provenance reversible-training training domain-specialist">
           <div class="skill-card-header">
             <h4>Train</h4>
             <span class="badge-skill process">Process</span>
           </div>
           <code class="skill-slug">train</code>
-          <p>Train</p>
+          <p>Convert user-supplied documentation or examples into reviewable, secret-scanned, reversible skills and memory packs for a target agent.</p>
           <div class="skills-tags"><span>training</span><span>domain-specialist</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Unhobbled Adaptive Harness, EU VoP Commerce, Adversarial Proof &amp; Hybrid PQ Receipts unhobbled-adaptive-harness-vop-and-adversarial-proof Auditing workspace harness bloat (`agent-os harness audit`), running locked fixture ablation sweeps (`agent-os eval ablate`), enforcing EU Reg 2024/886 Verification of Payee (`VoP`), Pay-Once idempotency, or Proof-of-Delivery Merkle escrow releases, executing the 42-attack adversarial scoreboard (`agent-os audit attacks`), or attaching/verifying optional Hybrid Post-Quantum (`ML-DSA-65` / `SLH-DSA`) co-signatures on `DecisionReceipt`s. harness-audit eval-ablate model-capability-tier vop-payee-verification pay-once-idempotency delivery-merkle-proof attack-scoreboard hybrid-pq-receipts ml-dsa-65 try-webcrypto llms-txt adversarial-red-teamer api backend commerce-payments frontend harness-optimization-engineer infrastructure payment-compliance-vop-specialist post-quantum-cryptography-engineer security test boss-agent">
+        <div class="skill-card" data-category="domain" data-search="Unhobbled Adaptive Harness, EU VoP Commerce, Adversarial Proof &amp; Hybrid PQ Receipts unhobbled-adaptive-harness-vop-and-adversarial-proof Audit harness bloat with automated ablations, enforce EU Verification of Payee and Pay-Once checks, run 42-attack proofs, and verify hybrid PQ receipts. harness-audit eval-ablate model-capability-tier vop-payee-verification pay-once-idempotency delivery-merkle-proof attack-scoreboard hybrid-pq-receipts ml-dsa-65 try-webcrypto llms-txt adversarial-red-teamer api backend commerce-payments frontend harness-optimization-engineer infrastructure payment-compliance-vop-specialist post-quantum-cryptography-engineer security test boss-agent">
           <div class="skill-card-header">
             <h4>Unhobbled Adaptive Harness, EU VoP Commerce, Adversarial Proof &amp; Hybrid PQ Receipts</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">unhobbled-adaptive-harness-vop-and-adversarial-proof</code>
-          <p>Auditing workspace harness bloat (`agent-os harness audit`), running locked fixture ablation sweeps (`agent-os eval ablate`), enforcing EU Reg 2024/886 Verification of Payee (`VoP`), Pay-Once idempotency, or Proof-of-Delivery Merkle escrow releases, executing the 42-attack adversarial scoreboard (`agent-os audit attacks`), or attaching/verifying optional Hybrid Post-Quantum (`ML-DSA-65` / `SLH-DSA`) co-signatures on `DecisionReceipt`s.</p>
+          <p>Audit harness bloat with automated ablations, enforce EU Verification of Payee and Pay-Once checks, run 42-attack proofs, and verify hybrid PQ receipts.</p>
           <div class="skills-tags"><span>adversarial-red-teamer</span><span>api</span><span>backend</span><span>commerce-payments</span><span>frontend</span><span>harness-optimization-engineer</span><span>infrastructure</span><span>payment-compliance-vop-specialist</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Unified Execution Spine, Zero-Code MCP Proxy, CDP Browser Engine &amp; Live Control Plane unified-execution-spine-mcp-proxy-and-live-control-plane Operating or integrating the unified 6-stage ExecutionGovernancePipeline, wrapping any stdio/HTTP MCP server with `agent-os mcp-proxy`, driving headless browsers over zero-dependency CDP with password-masked screenshots, using the live Panel SSE &amp; Pair-Phone SVG QR control plane, migrating hosted Lobbies to SQLite WAL, or running `agent-os doctor --full`. execution-governance-pipeline mcp-proxy cdp-browser-transport redacted-screenshot panel-sse pair-phone-qr sqlite-wal-lobby doctor-full npm-agent-os-protocol pypi-agent-os-bridge api backend browser-automation-specialist frontend graphql-realtime-architect infrastructure reactive-control-engineer security test boss-agent">
+        <div class="skill-card" data-category="domain" data-search="Unified Execution Spine, Zero-Code MCP Proxy, CDP Browser Engine &amp; Live Control Plane unified-execution-spine-mcp-proxy-and-live-control-plane Operate the 6-stage governance pipeline, wrap MCP servers with zero-code proxy gates, drive CDP browsers, and monitor live SSE Panel controls. execution-governance-pipeline mcp-proxy cdp-browser-transport redacted-screenshot panel-sse pair-phone-qr sqlite-wal-lobby doctor-full npm-agent-os-protocol pypi-agent-os-bridge api backend browser-automation-specialist frontend graphql-realtime-architect infrastructure reactive-control-engineer security test boss-agent">
           <div class="skill-card-header">
             <h4>Unified Execution Spine, Zero-Code MCP Proxy, CDP Browser Engine &amp; Live Control Plane</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">unified-execution-spine-mcp-proxy-and-live-control-plane</code>
-          <p>Operating or integrating the unified 6-stage ExecutionGovernancePipeline, wrapping any stdio/HTTP MCP server with `agent-os mcp-proxy`, driving headless browsers over zero-dependency CDP with password-masked screenshots, using the live Panel SSE &amp; Pair-Phone SVG QR control plane, migrating hosted Lobbies to SQLite WAL, or running `agent-os doctor --full`.</p>
+          <p>Operate the 6-stage governance pipeline, wrap MCP servers with zero-code proxy gates, drive CDP browsers, and monitor live SSE Panel controls.</p>
           <div class="skills-tags"><span>api</span><span>backend</span><span>browser-automation-specialist</span><span>frontend</span><span>graphql-realtime-architect</span><span>infrastructure</span><span>reactive-control-engineer</span><span>security</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Universal Governance Bridge, Policy-Scoped Browser Sandbox, Live Control-Plane UI &amp; Supply-Chain Hardening universal-governance-bridge-browser-sandbox-and-live-cockpit When wiring external TypeScript or Python AI agents (LangGraph, CrewAI, AutoGen, Claude Agent SDK, OpenAI Agents SDK, Vercel AI SDK) into Agent OS approvals, x402 payments &amp; compliance packs via `@agent-os-protocol/governance-bridge` or `sdks/python/agent_os_bridge`, running policy-scoped agent browser sessions with `@agent-os/browser-tools`, encoding Concordium CIS-2/PLT + CCD escrow smart-contract parameters, operating live Panel/Lobby compliance, escrow &amp; Mobile Companion routes, or validating CycloneDX 1.5 SBOMs and chaos resilience gates. governance-bridge python-sdk wrap-governed-tool browser-tools browser-sandbox browser-assert concordium-escrow-spec fizzl-facilitator error-reason-fallback live-panel-routes mobile-companion-api cyclonedx-sbom chaos-resilience node24-actions api browser-automation-specialist commerce-payments frontend infrastructure python-ai-framework-specialist security test boss-agent">
+        <div class="skill-card" data-category="domain" data-search="Universal Governance Bridge, Policy-Scoped Browser Sandbox, Live Control-Plane UI &amp; Supply-Chain Hardening universal-governance-bridge-browser-sandbox-and-live-cockpit Connect external TypeScript and Python agents to Agent OS approvals and x402 payments, run policy-scoped browser sandboxes, and verify SBOM gates. governance-bridge python-sdk wrap-governed-tool browser-tools browser-sandbox browser-assert concordium-escrow-spec fizzl-facilitator error-reason-fallback live-panel-routes mobile-companion-api cyclonedx-sbom chaos-resilience node24-actions api browser-automation-specialist commerce-payments frontend infrastructure python-ai-framework-specialist security test boss-agent">
           <div class="skill-card-header">
             <h4>Universal Governance Bridge, Policy-Scoped Browser Sandbox, Live Control-Plane UI &amp; Supply-Chain Hardening</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">universal-governance-bridge-browser-sandbox-and-live-cockpit</code>
-          <p>When wiring external TypeScript or Python AI agents (LangGraph, CrewAI, AutoGen, Claude Agent SDK, OpenAI Agents SDK, Vercel AI SDK) into Agent OS approvals, x402 payments &amp; compliance packs via `@agent-os-protocol/governance-bridge` or `sdks/python/agent_os_bridge`, running policy-scoped agent browser sessions with `@agent-os/browser-tools`, encoding Concordium CIS-2/PLT + CCD escrow smart-contract parameters, operating live Panel/Lobby compliance, escrow &amp; Mobile Companion routes, or validating CycloneDX 1.5 SBOMs and chaos resilience gates.</p>
+          <p>Connect external TypeScript and Python agents to Agent OS approvals and x402 payments, run policy-scoped browser sandboxes, and verify SBOM gates.</p>
           <div class="skills-tags"><span>api</span><span>browser-automation-specialist</span><span>commerce-payments</span><span>frontend</span><span>infrastructure</span><span>python-ai-framework-specialist</span><span>security</span><span>test</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Verifiable Operator Decision Hooks &amp; Receipts verifiable-decision-receipts When implementing, integrating, or auditing verifiable operator approvals, pre-commit `RequestDecisionHook` signers, canonical `terms_digest` computation, non-custodial `/wallet-handoff` signing, mandate gating, signed execution for Loops/Sandbox (`AGENT_OS_REQUIRE_SIGNED_APPROVALS=1`), signed outbound webhooks, or offline `agent-os verify-receipt` verification. decision-receipt decision-hooks terms-digest mandate-ref wallet-handoff ed25519 es256 concordium-account signed-execution verify-receipt outbound-webhooks request-approval backend commerce-payments enterprise-sso-rbac-architect frontend identity lobby-architect mcp-architect payment-compliance-vop-specialist post-quantum-cryptography-engineer security workload-identity-architect boss-agent">
+        <div class="skill-card" data-category="quality" data-search="Verifiable Operator Decision Hooks &amp; Receipts verifiable-decision-receipts Implement and verify non-custodial Ed25519, ES256, and Concordium DecisionReceipts, canonical terms digests, mandate gates, and signed execution. decision-receipt decision-hooks terms-digest mandate-ref wallet-handoff ed25519 es256 concordium-account signed-execution verify-receipt outbound-webhooks request-approval backend commerce-payments enterprise-sso-rbac-architect frontend identity lobby-architect mcp-architect payment-compliance-vop-specialist post-quantum-cryptography-engineer security workload-identity-architect boss-agent">
           <div class="skill-card-header">
             <h4>Verifiable Operator Decision Hooks &amp; Receipts</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">verifiable-decision-receipts</code>
-          <p>When implementing, integrating, or auditing verifiable operator approvals, pre-commit `RequestDecisionHook` signers, canonical `terms_digest` computation, non-custodial `/wallet-handoff` signing, mandate gating, signed execution for Loops/Sandbox (`AGENT_OS_REQUIRE_SIGNED_APPROVALS=1`), signed outbound webhooks, or offline `agent-os verify-receipt` verification.</p>
+          <p>Implement and verify non-custodial Ed25519, ES256, and Concordium DecisionReceipts, canonical terms digests, mandate gates, and signed execution.</p>
           <div class="skills-tags"><span>backend</span><span>commerce-payments</span><span>enterprise-sso-rbac-architect</span><span>frontend</span><span>identity</span><span>lobby-architect</span><span>mcp-architect</span><span>payment-compliance-vop-specialist</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Verification Gate verification-gate When about to claim work is complete, fixed, or passing — before committing, creating PRs, or marking tasks done. Requires running verification commands and confirming output before making any success claims. verification evidence completion claims testing build proof assertion gate harness-optimization-engineer runtime-adapter sprint-gate-enforcer backend frontend api test build-integrity code-review release infrastructure planning compliance security i18n accessibility documentation">
+        <div class="skill-card" data-category="quality" data-search="Verification Gate verification-gate Run concrete verification commands and inspect real outputs before claiming any feature, bug fix, build, or pull request is complete. verification evidence completion claims testing build proof assertion gate harness-optimization-engineer runtime-adapter sprint-gate-enforcer backend frontend api test build-integrity code-review release infrastructure planning compliance security i18n accessibility documentation">
           <div class="skill-card-header">
             <h4>Verification Gate</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">verification-gate</code>
-          <p>When about to claim work is complete, fixed, or passing — before committing, creating PRs, or marking tasks done. Requires running verification commands and confirming output before making any success claims.</p>
+          <p>Run concrete verification commands and inspect real outputs before claiming any feature, bug fix, build, or pull request is complete.</p>
           <div class="skills-tags"><span>harness-optimization-engineer</span><span>runtime-adapter</span><span>sprint-gate-enforcer</span><span>backend</span><span>frontend</span><span>api</span><span>test</span><span>build-integrity</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Dependency Vulnerability Auditing vulnerability-auditing When scanning third-party package dependencies for security vulnerabilities, triaging advisories, and upgrading packages safely. vulnerability-scan security-audit npm-audit package-upgrade supply-chain concordium-contract-auditor infrastructure pipeline-specialist security supply-chain-sbom-auditor">
+        <div class="skill-card" data-category="quality" data-search="Dependency Vulnerability Auditing vulnerability-auditing Scan third-party dependencies for known security advisories, triage real exploitability, and apply safe, minimal version upgrades. vulnerability-scan security-audit npm-audit package-upgrade supply-chain concordium-contract-auditor infrastructure pipeline-specialist security supply-chain-sbom-auditor">
           <div class="skill-card-header">
             <h4>Dependency Vulnerability Auditing</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">vulnerability-auditing</code>
-          <p>When scanning third-party package dependencies for security vulnerabilities, triaging advisories, and upgrading packages safely.</p>
+          <p>Scan third-party dependencies for known security advisories, triage real exploitability, and apply safe, minimal version upgrades.</p>
           <div class="skills-tags"><span>concordium-contract-auditor</span><span>infrastructure</span><span>pipeline-specialist</span><span>security</span><span>supply-chain-sbom-auditor</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Workload Authorization Grant (WAG) &amp; Deterministic Multi-Pass Security Auditing workload-authz-grant-and-deterministic-security-audit Configuring IETF Workload Authorization Grant (`oauth-wag+jwt`) issuers or verifiers on Governance Bridge / MCP Proxy, connecting keyless to WAG-enabled MCP servers (`agent-os doctor --wag`), running deterministic 6-stage multi-pass security code audits (`agent-os audit code`), benchmarking security skill recall (`agent-os eval security-recall`), verifying governed invariant patches, or validating Open Protocol v1.1 additive conformance vectors. wag oauth-wag-jwt workload-identity-federation mcp-ext-auth keyless-mcp security-audit-code falsifier primitive-chaining threat-model security-recall open-protocol-v1-1 payonce-panel backend code-audit-falsifier code-review commerce-payments go-distributed-systems-engineer infrastructure open-standards-liaison payment-compliance-vop-specialist polyglot-sdk-maintainer security test threat-modeling-architect workload-identity-architect boss-agent">
+        <div class="skill-card" data-category="quality" data-search="Workload Authorization Grant (WAG) &amp; Deterministic Multi-Pass Security Auditing workload-authz-grant-and-deterministic-security-audit Configure IETF Workload Authorization Grants, run deterministic 6-stage security code audits with falsification, and validate Open Protocol v1.1 vectors. wag oauth-wag-jwt workload-identity-federation mcp-ext-auth keyless-mcp security-audit-code falsifier primitive-chaining threat-model security-recall open-protocol-v1-1 payonce-panel backend code-audit-falsifier code-review commerce-payments go-distributed-systems-engineer infrastructure open-standards-liaison payment-compliance-vop-specialist polyglot-sdk-maintainer security test threat-modeling-architect workload-identity-architect boss-agent">
           <div class="skill-card-header">
             <h4>Workload Authorization Grant (WAG) &amp; Deterministic Multi-Pass Security Auditing</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">workload-authz-grant-and-deterministic-security-audit</code>
-          <p>Configuring IETF Workload Authorization Grant (`oauth-wag+jwt`) issuers or verifiers on Governance Bridge / MCP Proxy, connecting keyless to WAG-enabled MCP servers (`agent-os doctor --wag`), running deterministic 6-stage multi-pass security code audits (`agent-os audit code`), benchmarking security skill recall (`agent-os eval security-recall`), verifying governed invariant patches, or validating Open Protocol v1.1 additive conformance vectors.</p>
+          <p>Configure IETF Workload Authorization Grants, run deterministic 6-stage security code audits with falsification, and validate Open Protocol v1.1 vectors.</p>
           <div class="skills-tags"><span>backend</span><span>code-audit-falsifier</span><span>code-review</span><span>commerce-payments</span><span>go-distributed-systems-engineer</span><span>infrastructure</span><span>open-standards-liaison</span><span>payment-compliance-vop-specialist</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="x402 Concordium Commerce &amp; HTTP Proofs x402-concordium-commerce When implementing, configuring, debugging, or auditing x402 PLT payments, receipt-gated x402 commerce (`createReceiptGatedAuthorization`), on-chain `decisionReceiptDigest` memo binding, x401 HTTP proof-gated routes, payment facilitators, escrow simulation, spending-ledger caps, or Concordium payment receipts in `@agent-os-protocol/concordium-commerce`. x402 x401 concordium-commerce plt eudemo facilitator escrow spending-ledger payment-receipt decision-receipt memo-binding receipt-gated verify-commerce verify-receipt-commerce x402-doctor mainnet-proof backend commerce-payments finops-steward payment-compliance-vop-specialist shopify-headless-commerce-specialist api integration-reliability-engineer incident-responder">
+        <div class="skill-card" data-category="engineering" data-search="x402 Concordium Commerce &amp; HTTP Proofs x402-concordium-commerce Implement and audit Concordium x402 CCD/PLT payments, receipt-gated authorizations, on-chain memo bindings, spending caps, and facilitator flows. x402 x401 concordium-commerce plt eudemo facilitator escrow spending-ledger payment-receipt decision-receipt memo-binding receipt-gated verify-commerce verify-receipt-commerce x402-doctor mainnet-proof backend commerce-payments finops-steward payment-compliance-vop-specialist shopify-headless-commerce-specialist api integration-reliability-engineer incident-responder">
           <div class="skill-card-header">
             <h4>x402 Concordium Commerce &amp; HTTP Proofs</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">x402-concordium-commerce</code>
-          <p>When implementing, configuring, debugging, or auditing x402 PLT payments, receipt-gated x402 commerce (`createReceiptGatedAuthorization`), on-chain `decisionReceiptDigest` memo binding, x401 HTTP proof-gated routes, payment facilitators, escrow simulation, spending-ledger caps, or Concordium payment receipts in `@agent-os-protocol/concordium-commerce`.</p>
+          <p>Implement and audit Concordium x402 CCD/PLT payments, receipt-gated authorizations, on-chain memo bindings, spending caps, and facilitator flows.</p>
           <div class="skills-tags"><span>backend</span><span>commerce-payments</span><span>finops-steward</span><span>payment-compliance-vop-specialist</span><span>shopify-headless-commerce-specialist</span><span>api</span><span>integration-reliability-engineer</span><span>incident-responder</span></div>
         </div>
       </div>

@@ -1,7 +1,7 @@
 Title: Release Checklist
 Keywords: release, checklist, build, test, pre-commit, verification
 Agents: release
-When to use: Before declaring a sprint complete or pushing the final commit.
+When to use: Execute the complete pre-release verification checklist covering builds, tests, documentation sync, and clean git state before tagging.
 Version: 1.0.0
 Last updated: 2026-03-10
 

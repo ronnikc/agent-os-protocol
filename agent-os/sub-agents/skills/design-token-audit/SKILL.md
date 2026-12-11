@@ -1,7 +1,7 @@
 Title: Design Token Audit
 Keywords: styling-audit, contrast-check, css-variables, visual-compliance, design-system
 Agents: design-system-custodian, ux-researcher
-When to use: When verifying CSS styling layouts, design token compliance, and WCAG accessibility contrast ratios in front-end pages.
+When to use: Audit frontend stylesheets for consistent design token usage, spacing scale discipline, theme alignment, and WCAG color contrast compliance.
 Version: 1.0.0
 Last updated: 2026-06-30
 

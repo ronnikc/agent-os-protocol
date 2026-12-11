@@ -1,7 +1,7 @@
 Title: Database Migration Audit
 Keywords: database-audit, migrations, sqlite, supabase, postgres, sql-audit, indexing-check, data-integrity, rollback, dreambase
 Agents: database-administrator, backend, infrastructure
-When to use: When proposing or executing database schema migrations, SQLite store updates (`sqlite-store.ts`), Supabase hosted Postgres migrations (`supabase/migrations/`), or indexing adjustments.
+When to use: Review SQLite and hosted Postgres schema migrations, index changes, and rollback paths to prevent data loss, lock contention, or query regressions.
 Version: 1.1.0
 Last updated: 2026-12-05
 

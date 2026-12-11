@@ -1,7 +1,7 @@
 Title: Accessibility Audit
 Keywords: accessibility, WCAG, audit, compliance, a11y, checklist, severity
 Agents: accessibility, ux
-When to use: When auditing new or modified UI components for WCAG 2.1 AA compliance. Invoke for every sprint with frontend changes.
+When to use: Audit new or modified UI components for WCAG 2.1 AA compliance, keyboard navigation, contrast, and ARIA semantics across frontend changes.
 Version: 1.0.0
 Last updated: 2026-03-10
 

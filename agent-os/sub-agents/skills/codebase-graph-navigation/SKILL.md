@@ -1,7 +1,7 @@
 Title: Codebase Graph Navigation
 Keywords: dependency-graph, graph-query, blast-radius, import-chain, transitive-impact
 Agents: graph-navigator, research, planning
-When to use: When you need to understand the structural impact of a change, trace dependency chains, or determine which files must be reviewed together.
+When to use: Trace dependency graphs and symbol references to measure change impact and identify every file that must be updated or reviewed together.
 Version: 1.0.0
 Last updated: 2026-03-21
 

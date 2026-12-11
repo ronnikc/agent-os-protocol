@@ -1,7 +1,7 @@
 Title: Documentation and ADRs
 Keywords: documentation, adr, architecture-decision-record, why-not-what, inline-comments, api-docs, changelog, claude-md
 Agents: documentation, planning, product, code-review, backend, frontend, infrastructure, security
-When to use: When making a significant architectural decision (framework, data model, auth strategy, deployment pattern). When changing public APIs. When shipping features that change user-facing behavior. When you find yourself explaining the same thing repeatedly. NOT for obvious code or throwaway prototypes.
+When to use: Write concise architecture decision records and update public API or operator guides whenever design choices or user-facing workflows change.
 Version: 1.0.0
 Last updated: 2026-04-27
 

@@ -1,7 +1,7 @@
 Title: Service Pattern
 Keywords: backend, service, mongodb, AppError, audit, org_id, constructor, pattern
 Agents: backend
-When to use: When implementing a new backend service or reviewing an existing service for pattern compliance.
+When to use: Implement new backend services or review existing business-logic layers for clean separation of concerns, error typing, and testability.
 Version: 1.0.0
 Last updated: 2026-03-10
 

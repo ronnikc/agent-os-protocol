@@ -1,7 +1,7 @@
 Title: Open Protocol v1.0 Conformance, Hierarchical Delegation Chains & Enterprise Fleet Operations
 Keywords: open-protocol-v1, conformance-suite, json-schema, delegation-chains, attenuation, cascading-revocation, enterprise-fleet, helm-chart, docker-rootless, org-policy-distributor, fleet-emergency-halt, auditor-portal, webcrypto, airgap-bundle, polyglot-sdk, go-sdk, rust-sdk
 Agents: api, backend, infrastructure, security, frontend, test, boss-agent
-When to use: Validating third-party or polyglot (TypeScript, Python, Go, Rust) implementations against Open Protocol v1.0 RFC specs and golden vectors (`@agent-os-protocol/conformance`), issuing/verifying attenuated sub-agent `DelegationChain`s with cascading revocation, deploying the hardened rootless Enterprise Docker/Helm fleet kit and signed `OrgPolicyDistributor` / `FLEET_EMERGENCY_HALT`, running offline browser verification via `apps/auditor-portal/`, or packaging zero-egress air-gapped bundles with `agent-os airgap bundle|verify`.
+When to use: Validate polyglot implementations against Open Protocol RFC vectors, verify sub-agent Delegation Chains, and operate Docker/Helm fleets offline.
 Version: 1.1.0
 Last updated: 2026-12-09
 

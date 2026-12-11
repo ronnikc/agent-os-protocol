@@ -1,7 +1,7 @@
 Title: Local API Runtime, Cross-Platform Tools & Adaptive Harness
 Keywords: unsloth-local, local-api, api-runtime, adaptive-harness, structured, minimal-shell, resource-meter, context-manage, local-tools, run-shell, mcp-bridge, machine-setup, onboarding, remote-lobby-bridge
 Agents: runtime-adapter, backend, developer-experience-engineer, finops-steward, lobby-architect, boss-agent
-When to use: When wiring, debugging, or extending local API LLM providers (Unsloth Desktop `:8888`, Ollama `:11434`, LM Studio `:1234`), `LocalApiRuntimeAdapter` (`id: 'api'`), cross-platform local tools (`LocalWorkspaceToolExecutor`, `StdioMcpToolBridge`), adaptive harness profiles (`structured` | `minimal-shell` | `auto`), per-turn `ResourceMeter`, `context_manage` pruning, or fresh-machine onboarding (`agent-os doctor` / `agent-os setup` / `/api/setup/*`).
+When to use: Connect local LLM runtimes (Unsloth Desktop, Ollama, LM Studio) with cross-platform tools, adaptive harness profiles, and turn-level context pruning.
 Version: 1.1.0
 Last updated: 2026-12-07
 

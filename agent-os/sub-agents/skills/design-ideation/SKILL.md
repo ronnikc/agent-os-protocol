@@ -1,7 +1,7 @@
 Title: Design Ideation
 Keywords: brainstorming, design, spec, requirements, ideation, pre-implementation, approaches, trade-offs
 Agents: planning, product, ux, design, research
-When to use: When starting work on a new feature, capability, or significant change that requires design exploration before implementation — especially when requirements are ambiguous or multiple approaches exist.
+When to use: Explore architectural options, user flows, and trade-offs before implementation when requirements are open-ended or multiple designs exist.
 Version: 1.0.0
 Last updated: 2026-03-18
 

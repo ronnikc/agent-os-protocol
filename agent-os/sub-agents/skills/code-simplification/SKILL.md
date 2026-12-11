@@ -1,7 +1,7 @@
 Title: Code Simplification
 Keywords: simplification, refactoring, chesterton-fence, rule-of-500, clarity, cleanup, readability, complexity-reduction
 Agents: code-review, backend, frontend, api
-When to use: After a feature works and tests pass but the implementation feels heavier than it needs to be. During code review when readability or complexity is flagged. When consolidating duplicated logic or untangling deeply nested code. NOT for code you don't understand yet, NOT for performance-critical paths where a "simpler" version would be measurably slower.
+When to use: Streamline working implementations by removing redundant abstractions, clarifying nested logic, and simplifying maintenance without hurting speed.
 Version: 1.0.0
 Last updated: 2026-04-27
 

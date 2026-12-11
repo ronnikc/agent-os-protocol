@@ -1,7 +1,7 @@
 Title: Deployment Verification
 Keywords: deployment, docker, health-check, security-headers, CORS, monitoring
 Agents: infrastructure
-When to use: When verifying deployment readiness or troubleshooting production environment issues.
+When to use: Verify production deployment readiness, validate runtime health endpoints, and troubleshoot live environment or rollout configuration issues.
 Version: 1.0.0
 Last updated: 2026-03-10
 

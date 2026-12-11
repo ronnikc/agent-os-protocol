@@ -3,6 +3,7 @@ Keywords: train, skill-authoring, knowledge-pack, secret-detection, provenance, 
 Agents: training, domain-specialist
 Slug: train
 Scope: Drive the `/train` flow — convert user-supplied material into reviewable, reversible skills for an agent
+When to use: Convert user-supplied documentation or examples into reviewable, secret-scanned, reversible skills and memory packs for a target agent.
 Last updated: Phase 3
 
 This skill drives `agent-os/scripts/train.mjs`, the deterministic engine behind `/train`. Owned

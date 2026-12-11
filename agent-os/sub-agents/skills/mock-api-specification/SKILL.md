@@ -1,7 +1,7 @@
 Title: Mock API Specification
 Keywords: mock-api, mock-servers, msw-handlers, interceptors, testing-stubs
 Agents: api, e2e-architect, test, crm-integration-engineer
-When to use: When building mock servers, Mock Service Worker (MSW) handlers, and client-side interceptors to decouple frontend tests from live endpoints.
+When to use: Build deterministic mock servers, MSW request handlers, and client interceptors to decouple frontend verification from live external APIs.
 Version: 1.0.0
 Last updated: 2026-06-30
 

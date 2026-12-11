@@ -1,7 +1,7 @@
 Title: Deprecation and Migration
 Keywords: deprecation, migration, sunset, code-as-liability, churn-rule, hyrum, strangler, adapter, feature-flag-migration, zombie-code
 Agents: planning, backend, frontend, api, infrastructure, release, documentation
-When to use: When replacing an old system, API, or feature with a new one. When sunsetting a feature that's no longer needed. When consolidating duplicate implementations. When removing dead code. When deciding whether to maintain or sunset a legacy module. Also: when designing a new system — deprecation planning starts at design time.
+When to use: Plan safe API deprecations, migrate callers off legacy modules, consolidate duplicate code paths, and sunset unused features without regressions.
 Version: 1.0.0
 Last updated: 2026-04-27
 

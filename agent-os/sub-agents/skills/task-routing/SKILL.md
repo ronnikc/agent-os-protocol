@@ -1,7 +1,7 @@
 Title: Task Routing
 Keywords: task-routing, agent, delegation, sub-agent, prompt, parallelism
 Agents: planning
-When to use: When routing decomposed tasks to specialist agents with proper context and file paths.
+When to use: Route decomposed sprint tasks to the best-fit specialist agents with exact file paths, scope boundaries, and relevant context.
 Version: 1.0.0
 Last updated: 2026-03-18
 

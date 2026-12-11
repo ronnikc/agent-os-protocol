@@ -1,7 +1,7 @@
 Title: Impact Analysis
 Keywords: impact, blast-radius, dependencies, risk, change-analysis, imports
 Agents: research, planning
-When to use: When assessing the blast radius of a proposed change to understand affected files, modules, tests, and documentation.
+When to use: Assess the full blast radius of a proposed change to map every impacted file, package boundary, test suite, and documentation surface.
 Version: 1.0.0
 Last updated: 2026-03-10
 

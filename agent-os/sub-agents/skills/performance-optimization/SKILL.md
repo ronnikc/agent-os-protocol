@@ -1,7 +1,7 @@
 Title: Performance Optimization
 Keywords: performance, core-web-vitals, lcp, inp, cls, profiling, n+1, bundle-size, lighthouse, regression, measurement, caching
 Agents: frontend, backend, infrastructure, code-review
-When to use: When a sprint spec has performance requirements (load time budgets, response SLAs), users or monitoring report slowness, Core Web Vitals are below thresholds, you suspect a recent change introduced regression, or you're handling large datasets / high traffic. NOT for premature optimization — measure first.
+When to use: Profile load times, latency bottlenecks, Core Web Vitals, and high-volume data paths to ship measurable, benchmark-backed speed improvements.
 Version: 1.0.0
 Last updated: 2026-04-27
 

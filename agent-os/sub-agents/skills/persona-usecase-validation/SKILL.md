@@ -1,7 +1,7 @@
 Title: Persona & Use-Case Validation
 Keywords: persona, use-case, acceptance, user-validation, journey, fit-for-purpose, traceability
 Agents: user-validation, product-qa, product, ux
-When to use: When validating a plan or an implementation against the project's defined user personas and use cases — confirming the work actually serves the people who will use it, not just that the code compiles. Use during sprint planning (does the plan cover the relevant journeys?) and at close-out (does the implementation satisfy each use case end-to-end?).
+When to use: Validate plans and finished implementations against target user personas and real end-to-end journeys during planning and sprint close-out.
 Version: 1.0.0
 Last updated: 2026-06-28
 

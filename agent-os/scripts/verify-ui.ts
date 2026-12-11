@@ -252,6 +252,26 @@ async function main(): Promise<void> {
     }
   });
 
+  await check('website skill and roster cards have uniform plain-text descriptions with zero internal phase references', () => {
+    const html = read('apps/website/index.html');
+    const skillPs = [...html.matchAll(/<div class="skill-card"[\s\S]*?<p>([\s\S]*?)<\/p>/g)].map((m) => m[1]);
+    assert.ok(skillPs.length >= 100, `Expected >= 100 skill cards, found ${skillPs.length}`);
+    for (const p of skillPs) {
+      assert.ok(!/\bphase\s*\d+/i.test(p), `Skill card contains internal phase reference: ${p}`);
+      assert.ok(!/[`]|\*\*/.test(p), `Skill card contains unrendered markdown syntax: ${p}`);
+      assert.ok(
+        p.length >= 90 && p.length <= 190,
+        `Skill card description length (${p.length}) outside uniform 90..190 range: ${p}`,
+      );
+    }
+    const rosterPs = [...html.matchAll(/<div class="roster-card"[\s\S]*?<p>([\s\S]*?)<\/p>/g)].map((m) => m[1]);
+    assert.ok(rosterPs.length >= 100, `Expected >= 100 roster cards, found ${rosterPs.length}`);
+    for (const p of rosterPs) {
+      assert.ok(!/\bphase\s*\d+/i.test(p), `Roster card contains internal phase reference: ${p}`);
+      assert.ok(!/[`]|\*\*/.test(p), `Roster card contains unrendered markdown syntax: ${p}`);
+    }
+  });
+
   await check('panel implements progressive disclosure, Day-1 quickstart, room switcher, and local custom agents', () => {
     const html = read('agent-os-panel/index.html');
     const css = read('agent-os-panel/styles.css');

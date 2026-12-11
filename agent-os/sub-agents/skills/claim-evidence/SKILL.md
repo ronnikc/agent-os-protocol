@@ -1,7 +1,7 @@
 Title: Claim Evidence
 Keywords: evidence, research, fact check, release claims, independent review, interface copy
 Agents: research, product, documentation, code-review, ux
-When to use: Before publishing factual claims, handing off a review, or rewriting text that must preserve verified facts.
+When to use: Verify factual claims against primary code, logs, or command outputs before publishing documentation, handoffs, or release announcements.
 Version: 1.0.0
 Last updated: 2026-11-28
 

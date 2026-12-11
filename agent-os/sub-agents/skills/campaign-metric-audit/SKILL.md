@@ -1,7 +1,7 @@
 Title: Campaign Metric Auditing
 Keywords: campaign-audit, analytics-pixels, conversion-rates, cpc-tracking, marketing-metrics
 Agents: ad-campaign-manager, newsletter-strategist, comms-specialist
-When to use: When auditing marketing conversion pixels, calculating customer acquisition costs (CAC), and verifying CPC/ROAS metrics.
+When to use: Audit marketing conversion pixels, validate customer acquisition cost calculations, and verify CPC and ROAS attribution metrics accurately.
 Version: 1.0.0
 Last updated: 2026-06-30
 

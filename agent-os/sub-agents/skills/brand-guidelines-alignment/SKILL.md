@@ -1,7 +1,7 @@
 Title: Brand Guidelines Alignment
 Keywords: brand-guidelines, layout-audit, styling-audit, visual-variables, svg-audit
 Agents: design, ux, design-system-custodian, comms-specialist
-When to use: When verifying that layout copies, UI components, images, SVGs, and landing page elements align with the official branding guidelines.
+When to use: Verify that page copy, UI components, SVGs, imagery, and landing layouts adhere consistently to official brand typography and visual standards.
 Version: 1.0.0
 Last updated: 2026-06-30
 

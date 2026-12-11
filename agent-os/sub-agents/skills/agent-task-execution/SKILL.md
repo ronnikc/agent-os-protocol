@@ -1,7 +1,7 @@
 Title: Agent Task Execution
 Keywords: subagent, task-execution, two-stage-review, spec-compliance, code-quality, implementer, controller, orchestration, dispatch
 Agents: planning, code-review
-When to use: When executing sprint tasks via sub-agents — dispatch one agent per task with two-stage review (spec compliance then code quality) after each.
+When to use: Dispatch sprint tasks to specialist sub-agents with structured two-stage reviews covering specification compliance and code quality.
 Version: 1.0.0
 Last updated: 2026-03-18
 

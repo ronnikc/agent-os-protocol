@@ -1,7 +1,7 @@
 Title: Multi-User Remote Swarm Lobby, Live EUDI OID4VP Verifier, Background Tray Agents & Local Voice Control
 Keywords: multi-user-lobby, org-rbac, m-of-n-quorum, quorum-receipts, invite-tokens, workstation-bridge, file-leases, org-audit-bundle, eudi-wallet, openid4vp, sd-jwt, status-list, background-agents, sqlite-wal, tray-daemon, voice-control, voice-cannot-sign
 Agents: lobby-architect, identity, security, boss-agent, frontend, developer-experience-engineer, privacy-engineer
-When to use: When configuring or auditing multi-human Remote Swarm Lobbies (Org RBAC, signed invite tokens, M-of-N `DecisionReceipt` quorums, org FinOps budgets), cross-machine Desktop Workstation Bridges (`AGENT_OS_ALLOW_REMOTE_EXECUTION=0`, distributed File Leases, org-wide `.agent-os-audit.json`), live EUDI Wallet OpenID4VP (`dc+sd-jwt`) verification & Derived Passkey bridging, persistent SQLite WAL background tray agents, or local-first voice control (`VOICE_CANNOT_SIGN`).
+When to use: Operate multi-human Swarm Lobbies with Org RBAC and M-of-N quorums, cross-machine bridges, live EUDI OID4VP verification, and tray or voice agents.
 Version: 1.1.0
 Last updated: 2026-12-08
 

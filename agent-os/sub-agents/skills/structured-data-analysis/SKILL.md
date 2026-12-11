@@ -1,7 +1,7 @@
 Title: Structured Data Analysis
 Keywords: data-analysis, csv-parsing, structured-reports, database-querying, telemetry-aggregation
 Agents: research, database-administrator, planning
-When to use: When parsing tabular files (CSV, JSON, XML), filtering log databases, and generating data reports.
+When to use: Parse CSV, JSON, and XML datasets, filter structured log files, and produce accurate summary metrics and deterministic data reports.
 Version: 1.0.0
 Last updated: 2026-06-30
 

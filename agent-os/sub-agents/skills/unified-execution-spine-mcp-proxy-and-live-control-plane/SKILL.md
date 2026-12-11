@@ -1,7 +1,7 @@
 Title: Unified Execution Spine, Zero-Code MCP Proxy, CDP Browser Engine & Live Control Plane
 Keywords: execution-governance-pipeline, mcp-proxy, cdp-browser-transport, redacted-screenshot, panel-sse, pair-phone-qr, sqlite-wal-lobby, doctor-full, npm-agent-os-protocol, pypi-agent-os-bridge
 Agents: api, backend, frontend, infrastructure, security, test, boss-agent
-When to use: Operating or integrating the unified 6-stage ExecutionGovernancePipeline, wrapping any stdio/HTTP MCP server with `agent-os mcp-proxy`, driving headless browsers over zero-dependency CDP with password-masked screenshots, using the live Panel SSE & Pair-Phone SVG QR control plane, migrating hosted Lobbies to SQLite WAL, or running `agent-os doctor --full`.
+When to use: Operate the 6-stage governance pipeline, wrap MCP servers with zero-code proxy gates, drive CDP browsers, and monitor live SSE Panel controls.
 Version: 1.1.0
 Last updated: 2026-12-09
 

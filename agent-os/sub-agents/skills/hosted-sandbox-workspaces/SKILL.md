@@ -1,7 +1,7 @@
 Title: Hosted Sandbox Workspace Conformance
 Keywords: sandbox, workspace-allocation, vercel-sandbox, daytona, e2b, modal, agent37, upstash, recovery, journal, cleanup, credential-rotation, verify-hosted
 Agents: integration-reliability-engineer, infrastructure, lobby-architect, finops-steward
-When to use: When implementing, debugging, or testing disposable cloud workspace providers (Vercel Sandbox, Daytona, E2B, Modal, Agent37, Upstash, or Shell) and `WorkspaceAllocationRecovery` in `packages/lobby-server/src/hosted/`.
+When to use: Provision, debug, and recover disposable cloud sandbox workspaces across Vercel Sandbox, Daytona, E2B, Modal, Upstash, and shell providers.
 Version: 1.0.0
 Last updated: 2026-12-05
 

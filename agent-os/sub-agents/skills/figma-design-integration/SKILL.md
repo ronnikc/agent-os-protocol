@@ -1,7 +1,7 @@
 Title: Figma Design Integration
 Keywords: figma-api, design-tokens, asset-sync, styling-variables, visual-extract
 Agents: design, ux, design-system-custodian, frontend, demo-architect
-When to use: When extracting design assets, layout coordinates, vector SVGs, and color/typography tokens from Figma file REST APIs.
+When to use: Extract layout specs, vector SVGs, spacing geometry, and color or typography tokens directly from Figma files into production frontend code.
 Version: 1.0.0
 Last updated: 2026-06-30
 

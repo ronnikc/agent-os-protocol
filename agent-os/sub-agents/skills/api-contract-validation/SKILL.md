@@ -1,7 +1,7 @@
 Title: API Contract Validation
 Keywords: api, contract, validation, request, response, endpoint, payload, frontend-backend
 Agents: api, backend, frontend
-When to use: When validating that frontend API client methods, backend route handlers, and backend service methods agree on request/response shapes.
+When to use: Validate that frontend API clients, backend route handlers, and service layers agree strictly on request payloads, status codes, and response shapes.
 Version: 1.0.0
 Last updated: 2026-03-16
 

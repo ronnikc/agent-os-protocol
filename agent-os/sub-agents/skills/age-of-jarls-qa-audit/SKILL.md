@@ -1,7 +1,7 @@
 Title: Age of Jarls Autonomous QA Audit
 Keywords: age-of-jarls, qa-audit, playtest, mcp-testing, invariant-audit, tdd, bug-spec
 Agents: age-of-jarls-player, product-qa, test, code-review
-When to use: Running structured end-to-end autonomous playthroughs of Vikinghold: Age of Jarls using vikinghold-mcp to uncover gameplay bugs, balance dead-ends, or UX defects and remediate them via TDD.
+When to use: Run structured autonomous playthroughs of Vikinghold: Age of Jarls via MCP to uncover gameplay bugs, balance dead-ends, and UX regressions.
 Version: 1.1.0
 Last updated: 2026-12-09
 

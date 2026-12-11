@@ -1,7 +1,7 @@
 Title: Knowledge Base Ingestion & Provenance
 Keywords: knowledge-engine, kb, google-drive, chunker, converter, graphify, provenance, sanitizers, sync, repo-writer, ingestion, pii-redaction
 Agents: data-pipeline-engineer, backend, privacy-engineer, security
-When to use: When building, modifying, or auditing document ingestion, Google Drive Picker sync, chunking, graph generation, PII/secret sanitization, or provenance tracking in `@agent-os/knowledge-engine` and `packages/lobby-server/src/kb/`.
+When to use: Build and audit document ingestion pipelines, Google Drive sync, chunking, knowledge graphs, PII/secret sanitization, and citation provenance.
 Version: 1.0.0
 Last updated: 2026-12-05
 

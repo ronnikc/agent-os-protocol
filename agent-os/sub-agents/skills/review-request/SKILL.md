@@ -1,7 +1,7 @@
 Title: Review Request
 Keywords: code-review, dispatch, review-template, SHA, diff, quality-gate, severity
 Agents: planning, backend, frontend, api
-When to use: When completing a task, implementing a major feature, or before merging — to dispatch a structured code review with git SHAs and severity classification.
+When to use: Dispatch structured code reviews with commit SHAs, changed file summaries, verification outputs, and severity-ranked findings before merging.
 Version: 1.0.0
 Last updated: 2026-03-18
 

@@ -1,7 +1,7 @@
 Title: TDD Discipline
 Keywords: tdd, test-driven-development, red-green-refactor, test-first, failing-test, minimal-code, discipline
 Agents: test, backend, frontend, api
-When to use: When implementing any feature or bugfix — before writing implementation code. Enforces the Red-Green-Refactor cycle.
+When to use: Drive every feature and bug fix through strict Red-Green-Refactor cycles so tests define expected behavior before implementation begins.
 Version: 1.0.0
 Last updated: 2026-03-18
 

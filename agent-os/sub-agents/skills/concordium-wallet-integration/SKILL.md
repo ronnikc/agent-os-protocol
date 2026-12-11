@@ -1,7 +1,7 @@
 Title: Concordium Wallet Integration
 Keywords: concordium, wallet, browser-wallet, web-sdk, ccd, balance, account-transaction, sponsored-transaction, cis-3, did-ccd, wallet-handoff, decision-sign, decision-receipt
 Agents: frontend, backend, api, infrastructure, identity, commerce-payments
-When to use: When a browser app must detect a Concordium wallet, read an account balance, sign a non-custodial `decision_sign` approval receipt via `/wallet-handoff`, or build and submit an Update (smart-contract) transaction through the user's wallet — including sponsored (gasless) transactions.
+When to use: Connect browser apps to Concordium wallets to read balances, sign non-custodial approval receipts, and submit regular or sponsored transactions.
 Version: 1.1.0
 Last updated: 2026-12-07
 

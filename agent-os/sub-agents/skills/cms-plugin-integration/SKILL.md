@@ -1,7 +1,7 @@
 Title: CMS Hook & Plugin Integration
 Keywords: cms-hooks, plugin-integration, wordpress-hooks, drupal-hooks, extension-audit
 Agents: wordpress-specialist, drupal-specialist, joomla-specialist, umbraco-specialist
-When to use: When auditing and writing custom hooks, actions, filters, and configuration overrides for CMS platforms.
+When to use: Audit and build custom CMS hooks, actions, filters, and configuration overrides with clean isolation and backward-compatible plugin boundaries.
 Version: 1.0.0
 Last updated: 2026-06-30
 

@@ -1,7 +1,7 @@
 Title: Concordium Smart Contract Security & ABI Verification
 Keywords: concordium-contract-audit, ccd-sc-001, reentrancy-invoke-contract, ctx-sender-vs-invoker, nrg-dos, cis-0-supports, serial-abi-vectors, wasm-contract-security
 Agents: concordium-contract-auditor, concordium-smart-contract-engineer, security, code-review
-When to use: Performing security reviews of Rust `concordium-std` WASM smart contracts, detecting reentrancy/auth/overflow/NRG-DoS flaws (`CCD-SC-001`..`CCD-SC-008`), validating TypeScript-to-Rust `Serial` binary ABI parity, or gating contract deployments before Testnet/Mainnet release.
+When to use: Audit Rust concordium-std WASM contracts across eight vulnerability classes and verify byte-exact TypeScript-to-Rust Serial binary ABI parity.
 Version: 1.1.0
 Last updated: 2026-12-10
 

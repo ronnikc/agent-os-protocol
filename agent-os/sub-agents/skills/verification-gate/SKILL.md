@@ -1,7 +1,7 @@
 Title: Verification Gate
 Keywords: verification, evidence, completion, claims, testing, build, proof, assertion, gate
 Agents: backend, frontend, api, test, build-integrity, code-review, release, infrastructure, planning, compliance, security, i18n, accessibility, documentation
-When to use: When about to claim work is complete, fixed, or passing — before committing, creating PRs, or marking tasks done. Requires running verification commands and confirming output before making any success claims.
+When to use: Run concrete verification commands and inspect real outputs before claiming any feature, bug fix, build, or pull request is complete.
 Version: 1.0.0
 Last updated: 2026-03-18
 

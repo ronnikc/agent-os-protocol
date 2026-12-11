@@ -1,7 +1,7 @@
 Title: Documentation Housekeeping
 Keywords: documentation, housekeeping, sprint-completion, mandatory-updates, stats
 Agents: documentation
-When to use: After completing a sprint to ensure all mandatory documentation files are updated. Part of sprint close-out (SPRINTS.md Step E).
+When to use: Synchronize changelogs, status summaries, indexes, and operator documentation at sprint close-out so published docs match shipped behavior.
 Version: 1.0.0
 Last updated: 2026-03-10
 

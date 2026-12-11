@@ -1,7 +1,7 @@
 Title: Chaos Testing
 Keywords: chaos-engineering, failure-injection, latency-test, resilience, recovery-audit
 Agents: chaos-steward, performance-analyst, test
-When to use: When executing mock network delays, testing API failover rates, simulating crash recoveries, and checking circuit-breakers.
+When to use: Inject controlled network latency, test API failover paths, simulate crash recovery, and verify circuit-breaker resilience under fault conditions.
 Version: 1.0.0
 Last updated: 2026-06-30
 

@@ -1,7 +1,7 @@
 Title: Identity Verification
 Keywords: agent-identity, concordium, agent-card, verification, accountability, lobby-policy, did-ccd, registry-identity, proof-of-possession
 Agents: identity, security, backend, lobby-architect, commerce-payments
-When to use: When authoring or validating an Agent Card, verifying a `did:ccd` registry reference read-only via `@agent-os/identity-concordium` or `@agent-os/registry-identity`, or configuring private-lobby join policies.
+When to use: Author and validate Concordium Agent Cards, verify did:ccd registry records read-only, and enforce private-lobby identity join policies.
 Version: 1.1.0
 Last updated: 2026-12-05
 

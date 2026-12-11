@@ -1,7 +1,7 @@
 Title: Universal Governance Bridge, Policy-Scoped Browser Sandbox, Live Control-Plane UI & Supply-Chain Hardening
 Keywords: governance-bridge, python-sdk, wrap-governed-tool, browser-tools, browser-sandbox, browser-assert, concordium-escrow-spec, fizzl-facilitator, error-reason-fallback, live-panel-routes, mobile-companion-api, cyclonedx-sbom, chaos-resilience, node24-actions
 Agents: api, commerce-payments, frontend, security, infrastructure, test, boss-agent
-When to use: When wiring external TypeScript or Python AI agents (LangGraph, CrewAI, AutoGen, Claude Agent SDK, OpenAI Agents SDK, Vercel AI SDK) into Agent OS approvals, x402 payments & compliance packs via `@agent-os-protocol/governance-bridge` or `sdks/python/agent_os_bridge`, running policy-scoped agent browser sessions with `@agent-os/browser-tools`, encoding Concordium CIS-2/PLT + CCD escrow smart-contract parameters, operating live Panel/Lobby compliance, escrow & Mobile Companion routes, or validating CycloneDX 1.5 SBOMs and chaos resilience gates.
+When to use: Connect external TypeScript and Python agents to Agent OS approvals and x402 payments, run policy-scoped browser sandboxes, and verify SBOM gates.
 Version: 1.1.0
 Last updated: 2026-12-08
 

@@ -1,7 +1,7 @@
 Title: Code Review and Quality
 Keywords: code-review, five-axis, severity-labels, change-sizing, review-rubric, dead-code, dependency-discipline, multi-model-review
 Agents: code-review, planning, backend, frontend, api
-When to use: Before merging any change. After completing a feature implementation. When evaluating code produced by another agent or human. After any bug fix (review both fix and regression test). Pairs with `pattern-compliance` (project-specific patterns) — this skill provides the multi-axis quality rubric on top.
+When to use: Run multi-axis code quality reviews before merging features or bug fixes, evaluating correctness, maintainability, security, and test coverage.
 Version: 1.0.0
 Last updated: 2026-04-27
 

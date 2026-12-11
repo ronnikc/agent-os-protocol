@@ -1,7 +1,7 @@
 Title: Governance Audit Bundles & OTel Receipt Attribution
 Keywords: audit-bundle, governance-audit, hash-chain, secret-free, otel, opentelemetry, sqlite-wal, audit-cli, compliance, provenance
 Agents: security, backend, lobby-architect, release, incident-responder, finops-steward
-When to use: When exporting or verifying tamper-evident `.agent-os-audit.json` Governance Audit Bundles, attaching `DecisionReceipt` digests to OpenTelemetry OTLP/JSON spans, operating the `agent-os audit export|verify` CLI, or migrating Local Panel state to SQLite WAL (`SqliteLobbyStore`).
+When to use: Export and verify tamper-evident Governance Audit Bundles, attach cryptographic receipt digests to OpenTelemetry spans, and manage SQLite WAL stores.
 Version: 1.0.0
 Last updated: 2026-12-07
 
