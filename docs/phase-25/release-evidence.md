@@ -25,7 +25,7 @@
 | **TypeScript** (`@agent-os-protocol/protocol-core`) | PASS | PASS | PASS | PASS | npm (`@agent-os-protocol/*`) |
 | **Python** (`sdks/python/agent_os_bridge`) | PASS | PASS (pure stdlib) | PASS | PASS | PyPI (`agent-os-bridge`) |
 | **Go** (`sdks/go/agentosbridge`) | PASS | PASS (zero-dep stdlib) | PASS | PASS | Go sub-module (`go vet` + `go test` dual-OS CI) |
-| **Rust** (`sdks/rust/agent-os-bridge`) | PASS | PASS (`ed25519-dalek`) | PASS | PASS | `crates.io` (`publish-rust` job + `cargo package` dual-OS CI) |
+| **Rust** (`agent-os-protocol-bridge` in `sdks/rust/agent-os-bridge`) | PASS | PASS (`ed25519-dalek`) | PASS | PASS | `crates.io` (`publish-rust` job + `cargo package` dual-OS CI) |
 
 ## Explicitly Parked (Unchanged Boundaries)
 - **Fizzl Live `/delivery/:tx` & Concordium Daily Mainnet Anchor:** Parked for a post-Saturday phase once Fizzl publishes live mainnet/testnet delivery transactions.

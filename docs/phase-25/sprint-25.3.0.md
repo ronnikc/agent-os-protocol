@@ -30,7 +30,7 @@ Bring the **Go** (`sdks/go/agentosbridge`) and **Rust** (`sdks/rust/agent-os-bri
    - Add `publish-rust` job to `.github/workflows/publish-sdk.yml`:
      - Runs `cargo test --locked` and `cargo package --locked` on `sdks/rust/agent-os-bridge`.
      - Uploads `.crate` artifact and attaches it to the GitHub Release on `v*.*.*` tags.
-     - Publishes `agent-os-bridge` to `crates.io` on `v*.*.*` tags using `secrets.CARGO_REGISTRY_TOKEN` (idempotent version check via crates.io index/API; skips cleanly with an explicit warning if `CARGO_REGISTRY_TOKEN` is not configured yet).
+     - Publishes `agent-os-protocol-bridge` to `crates.io` on `v*.*.*` tags using `secrets.CARGO_REGISTRY_TOKEN` (idempotent version check via crates.io index/API; skips cleanly with an explicit warning if `CARGO_REGISTRY_TOKEN` is not configured yet).
    - Document exact team setup steps for `crates.io` (`CARGO_REGISTRY_TOKEN` GitHub Actions secret + crate ownership) and Go sub-module tag publishing (`git tag sdks/go/agentosbridge/vX.Y.Z`).
 5. **Upgraded 4-Language Conformance Gate (`agent-os/scripts/verify-polyglot-conformance.ts`):**
    - Executes all `spec/v1/` (18 vectors), `spec/v1.1/` (6 vectors), and `DelegationChain` tests across TS, Python, Go, and Rust, verifying 100% byte-identical outputs and emitting a structured 4-Language Conformance Matrix summary.

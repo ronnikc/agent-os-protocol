@@ -149,7 +149,8 @@ print(json.dumps({"digests": out, "ed25519": ed25519_checks}))
 
     const cargoToml = readFileSync(join(rustDir, 'Cargo.toml'), 'utf8');
     const rustSrc = readFileSync(join(rustDir, 'src', 'lib.rs'), 'utf8');
-    assert.ok(cargoToml.includes('name = "agent-os-bridge"'));
+    assert.ok(cargoToml.includes('name = "agent-os-protocol-bridge"'));
+    assert.ok(cargoToml.includes('documentation = "https://docs.rs/agent-os-protocol-bridge"'));
     assert.ok(cargoToml.includes('readme = "README.md"'));
     assert.ok(cargoToml.includes('keywords ='));
     assert.ok(rustSrc.includes('agent-os-decision-terms-v1:'));
@@ -165,7 +166,7 @@ print(json.dumps({"digests": out, "ed25519": ed25519_checks}))
     const pubWf = readFileSync(join(root, '.github', 'workflows', 'publish-sdk.yml'), 'utf8');
     assert.ok(rustWf.includes('sdks/rust/agent-os-bridge') && rustWf.includes('spec/v1.1/**'));
     assert.ok(goWf.includes('sdks/go/agentosbridge') && goWf.includes('spec/v1.1/**'));
-    assert.ok(pubWf.includes('publish-rust:') && pubWf.includes('CARGO_REGISTRY_TOKEN'));
+    assert.ok(pubWf.includes('publish-rust:') && pubWf.includes('CARGO_REGISTRY_TOKEN') && pubWf.includes('crates/agent-os-protocol-bridge/'));
     assert.equal(existsSync(join(goDir, 'README.md')), true);
     assert.equal(existsSync(join(rustDir, 'README.md')), true);
   });
