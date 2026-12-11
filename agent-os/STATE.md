@@ -1,13 +1,14 @@
 # STATE.md — Current Platform Status
 
 > **Purpose:** Current implementation state of the Agent OS Protocol platform. Informative.
-> **Last updated:** 2026-12-10.
+> **Last updated:** 2026-12-11.
 
 ---
 
 ## Status Summary
 
-Agent OS Protocol is at **v3.4.0** (Phase 24 complete — 100×100 Century Roster, Concordium Smart Contract Toolkit & SmartDispatch-100) with:
+Agent OS Protocol is at **v3.4.0** with **Phase 25 complete on `main` (Ready for `v3.5.0`)** — Policy Impact Simulation, Dynamic Team Composer, Native SARIF/CI & IDE Connect, 4-Language Open Protocol `v1.1` + `DelegationChain` Parity, Self-Healing Ops & Interactive `/try/` Playground v2:
+- **Policy Impact Simulation, Dynamic Team Composer, Native SARIF/CI, 4-Language `v1.1` Parity & Self-Healing Ops (Phase 25):** Offline Policy-as-Code Impact Simulator (`agent-os policy simulate`, fail-closed `POLICY_SIMULATION_WEAKENS_SECURITY` & `POLICY_CANNOT_BYPASS_HUMAN_RECEIPT`) & Risk-Tiered Approval Router (`routeApprovalPolicy`, `APPROVAL_ROUTE_UNMATCHED`) + Panel `/api/ops/policy/simulate`; Dynamic Team Composer (`composeTeamPlan` / `agent-os compose`, `< 3 ms` p95 across 100 agents, independent Maker-Checker pairing `COMPOSER_MISSING_REVIEWER`, budget conservation `COMPOSER_BUDGET_OVERFLOW`, acyclic DAG `COMPOSER_DAG_CYCLE_DETECTED`) + Panel Compose Team modal; OASIS SARIF 2.1.0 & JUnit XML across 4 audit CLIs, composite GitHub Action (`actions/agent-os-gate/`), and dry-run-first `agent-os connect <claude|codex|cursor|vscode|mcp>` (`CONNECT_SECRET_EXPOSURE_BLOCKED`); full 4-language Open Protocol `v1.1` + `DelegationChain` parity across TS, Python, Go, and Rust plus `publish-rust` (`crates.io`) workflow job; dry-run-first `agent-os doctor --fix` (`DOCTOR_FIX_FORBIDDEN_TARGET`), digest-preserving `agent-os memory compact` (`COMPACT_CHAIN_BREAK_PREVENTED`), Panel `GET /api/ops/system-health` strip, and interactive 3-tab zero-wallet `/try/` Playground v2.
 - **Multi-Runtime & Hybrid Local/Cloud AI:** Claude CLI, Codex CLI, Gemini CLI, native API runtimes with failover, plus zero-API-key local Ollama / LM Studio providers (`HybridModelTierRouter`).
 - **Desktop App & Tiered Local Sandbox (Phase 5):** Cross-platform Tauri v2 desktop app (Windows/macOS/Linux), OS Keychain + AES-256-GCM secret vault, non-custodial Browser Wallet Handoff, `LocalSnapshotSandbox` diff/apply/undo, and egress proxy.
 - **Living Memory, Durable Loops, Self-Learning & Precision Coordination (Phase 6):** Pure-Node `node:sqlite` WAL + FTS5 hybrid recall & blast-radius graph, durable live loops with auto-rollback, review-gated Skill Studio proposals & A/B evals, Goal Blackboards, File Leases, Maker-Checker Handoffs, and `SmartDispatcher`.

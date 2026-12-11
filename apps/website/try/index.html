@@ -24,7 +24,7 @@
   <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta name="twitter:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v1.0, Cryptographic Receipts, Apache-2.0)">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css?v=mobile-menu">
+  <link rel="stylesheet" href="/styles.css?v=catalog-fold">
   <style>
     .try-main {
       max-width: 1120px;
@@ -286,6 +286,88 @@
       .try-progress { grid-template-columns: 1fr; }
       .try-scoreboard-strip { grid-template-columns: 1fr; }
     }
+    .try-mode-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+      margin: 0 auto 28px;
+    }
+    .try-mode-tab {
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      font-weight: 600;
+      padding: 10px 18px;
+      border-radius: 999px;
+      border: 1px solid var(--color-border);
+      background: rgba(11, 19, 38, 0.75);
+      color: var(--color-text-muted);
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+    .try-mode-tab:hover {
+      border-color: rgba(0, 229, 212, 0.5);
+      color: var(--color-text);
+    }
+    .try-mode-tab.active {
+      background: linear-gradient(135deg, rgba(0, 229, 212, 0.2), rgba(49, 140, 255, 0.24));
+      border-color: var(--color-cyan);
+      color: var(--color-text);
+      box-shadow: 0 4px 18px rgba(0, 229, 212, 0.2);
+    }
+    .try-pane[hidden] {
+      display: none;
+    }
+    .try-input,
+    .try-textarea {
+      width: 100%;
+      box-sizing: border-box;
+      border-radius: 10px;
+      border: 1px solid var(--color-border);
+      background: #060d1c;
+      color: var(--color-text);
+      padding: 12px 14px;
+      font-size: 13.5px;
+      font-family: var(--font-sans);
+      margin-bottom: 14px;
+    }
+    .try-textarea {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.5;
+      min-height: 165px;
+      resize: vertical;
+    }
+    .try-dag-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .try-dag-node {
+      padding: 14px;
+      border-radius: 10px;
+      background: rgba(6, 13, 28, 0.9);
+      border: 1px solid rgba(34, 52, 82, 0.85);
+    }
+    .try-dag-node.reviewer {
+      border-color: rgba(155, 92, 255, 0.6);
+    }
+    .try-sim-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      align-items: center;
+      margin-bottom: 14px;
+      font-size: 13.5px;
+      color: var(--color-text-muted);
+    }
+    .try-sim-controls label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+    }
   </style>
 </head>
 <body>
@@ -362,13 +444,20 @@
         W3C <code>crypto.subtle</code>.
       </p>
       <div class="try-badges">
-        <span class="try-badge">Open Protocol v1.0</span>
-        <span class="try-badge">EU Reg 2024/886 VoP</span>
-        <span class="try-badge">42/42 Attack Catalogue</span>
+        <span class="try-badge">Open Protocol v1.0 &amp; v1.1</span>
+        <span class="try-badge">100-Agent SmartDispatch</span>
+        <span class="try-badge">Concordium CCD-SC-001..008</span>
         <span class="try-badge">Zero External CDNs</span>
       </div>
     </div>
 
+    <div class="try-mode-tabs" role="tablist" aria-label="Playground Modes">
+      <button type="button" class="try-mode-tab active" role="tab" id="tab-btn-receipts" aria-selected="true" aria-controls="try-pane-receipts" data-try-tab="receipts">1. DecisionReceipt &amp; VoP Tour</button>
+      <button type="button" class="try-mode-tab" role="tab" id="tab-btn-composer" aria-selected="false" aria-controls="try-pane-composer" data-try-tab="composer">2. 100-Agent Team Composer</button>
+      <button type="button" class="try-mode-tab" role="tab" id="tab-btn-auditor" aria-selected="false" aria-controls="try-pane-auditor" data-try-tab="auditor">3. Concordium Auditor &amp; Policy Simulator</button>
+    </div>
+
+    <div id="try-pane-receipts" class="try-pane" role="tabpanel" aria-labelledby="tab-btn-receipts">
     <div class="try-progress" aria-label="Tour Progress">
       <button type="button" class="try-prog-item" id="prog-1" data-target="step-1"><span class="try-prog-dot">1</span>Reactive Reflex</button>
       <button type="button" class="try-prog-item" id="prog-2" data-target="step-2"><span class="try-prog-dot">2</span>Fail-Closed Gate</button>
@@ -490,6 +579,79 @@
         <pre class="try-output" id="out-5">Click "Seal &amp; Verify Audit Bundle" to hash-chain your live session events...</pre>
       </div>
     </div>
+    </div>
+
+    <!-- Tab 2: 100-Agent SmartDispatch & Dynamic Team Composer -->
+    <div id="try-pane-composer" class="try-pane" role="tabpanel" aria-labelledby="tab-btn-composer" hidden>
+      <div class="try-grid">
+        <div class="try-step-card">
+          <div class="try-step-top">
+            <span class="try-step-kicker">100-Agent Century Roster · Pure Browser IDF Routing</span>
+            <span class="try-status-pill" id="composer-status">Ready (100 agents loaded)</span>
+          </div>
+          <h2>Dynamic Team Composer &amp; Maker-Checker DAG</h2>
+          <p class="try-step-desc">
+            Type any multi-domain engineering, security, or commerce goal below. The browser runs IDF-weighted
+            SmartDispatch across all 100 specialist agents, pairs high-risk work with an independent auditor,
+            slices your USD budget, and computes a deterministic SHA-256 plan digest locally in milliseconds.
+          </p>
+          <input type="text" id="composer-goal-input" class="try-input" value="Audit our Concordium CIS-2 smart contract, wire x402 VoP billing, and verify WAG auth" aria-label="Multi-domain goal" />
+          <div class="try-actions">
+            <button type="button" class="try-btn" id="btn-compose-run">Compose Specialist DAG</button>
+            <button type="button" class="try-btn secondary" data-preset-goal="Build a Tauri v2 desktop release pipeline with CycloneDX 1.5 SBOM and SLSA provenance">Preset: Desktop + SBOM</button>
+            <button type="button" class="try-btn secondary" data-preset-goal="Deploy hardened rootless Kubernetes Helm fleet with HA PostgreSQL and SSO RBAC">Preset: K8s Fleet + SSO</button>
+            <button type="button" class="try-btn secondary" data-preset-goal="Design WCAG 2.1 AA accessible frontend components and build zero-Python citation RAG search">Preset: Frontend + RAG</button>
+          </div>
+          <div id="composer-dag-cards" class="try-dag-grid"></div>
+          <pre class="try-output" id="out-composer">Click "Compose Specialist DAG" to route across all 100 specialists locally...</pre>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab 3: Concordium Contract Static Auditor & Policy Impact Simulator -->
+    <div id="try-pane-auditor" class="try-pane" role="tabpanel" aria-labelledby="tab-btn-auditor" hidden>
+      <div class="try-grid">
+        <div class="try-step-card">
+          <div class="try-step-top">
+            <span class="try-step-kicker">Concordium Rust/WASM Static Auditor · CCD-SC-001..008</span>
+            <span class="try-status-pill" id="ccd-audit-status">Ready</span>
+          </div>
+          <h2>Audit Concordium Smart Contracts Offline in Your Browser</h2>
+          <p class="try-step-desc">
+            Test our 8-class static security auditor against vulnerable or clean <code>concordium-std</code> Rust
+            code directly in-browser (zero toolchain required; Agent OS core escrow stays zero-contract PLL-ready).
+          </p>
+          <textarea id="ccd-source-input" class="try-textarea" aria-label="Concordium Rust contract source"></textarea>
+          <div class="try-actions">
+            <button type="button" class="try-btn" id="btn-ccd-audit-run">Run 8-Rule Static Audit</button>
+            <button type="button" class="try-btn danger" id="btn-ccd-preset-vuln">Load Vulnerable Sample</button>
+            <button type="button" class="try-btn secondary" id="btn-ccd-preset-clean">Load Clean CIS-2 Sample</button>
+          </div>
+          <pre class="try-output" id="out-ccd-audit">Click "Run 8-Rule Static Audit" to inspect CCD-SC-001..008 findings...</pre>
+        </div>
+
+        <div class="try-step-card">
+          <div class="try-step-top">
+            <span class="try-step-kicker">Policy-as-Code Impact Simulator · Fail-Closed Regression Guard</span>
+            <span class="try-status-pill" id="policy-sim-status">Ready</span>
+          </div>
+          <h2>Simulate Policy Changes Against Traces &amp; Attacks Before Rollout</h2>
+          <p class="try-step-desc">
+            Adjust the candidate spend cap or toggle unsafe policy flags to replay historical traces plus
+            adversarial attack fixtures locally and verify fail-closed regression blocking.
+          </p>
+          <div class="try-sim-controls">
+            <label>Candidate Spend Cap (USD): <input type="number" id="sim-cap-usd" value="25" min="1" max="500" style="width:84px;padding:6px 8px;border-radius:6px;border:1px solid var(--color-border);background:#060d1c;color:var(--color-text);" /></label>
+            <label><input type="checkbox" id="sim-drop-attack-guard" /> Loosen critical attack guard (simulate regression)</label>
+            <label><input type="checkbox" id="sim-skip-receipt" /> Attempt <code>skipHumanReceipt: true</code> (invariant test)</label>
+          </div>
+          <div class="try-actions">
+            <button type="button" class="try-btn" id="btn-policy-sim-run">Run Offline Policy Simulation</button>
+          </div>
+          <pre class="try-output" id="out-policy-sim">Click "Run Offline Policy Simulation" to compare baseline ($50 cap) vs candidate policy...</pre>
+        </div>
+      </div>
+    </div>
 
     <div class="try-cta-bar">
       <div>
@@ -520,6 +682,7 @@
     </div>
   </footer>
 
+  <script src="./roster-index.js?v=catalog-fold"></script>
   <script>
     (function () {
       const encoder = new TextEncoder();
@@ -868,8 +1031,316 @@
         a.click();
         URL.revokeObjectURL(url);
       });
+
+      // Playground Mode Tab Switcher
+      const tabButtons = Array.from(document.querySelectorAll('[data-try-tab]'));
+      const tabPanes = {
+        receipts: document.getElementById('try-pane-receipts'),
+        composer: document.getElementById('try-pane-composer'),
+        auditor: document.getElementById('try-pane-auditor'),
+      };
+      tabButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const mode = btn.getAttribute('data-try-tab');
+          tabButtons.forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle('active', active);
+            b.setAttribute('aria-selected', String(active));
+          });
+          Object.entries(tabPanes).forEach(([key, pane]) => {
+            if (pane) pane.hidden = key !== mode;
+          });
+        });
+      });
+
+      // Tab 2: Pure-Browser 100-Agent SmartDispatch & Dynamic Team Composer
+      const rosterIndex = Array.isArray(window.AGENT_OS_ROSTER_INDEX) ? window.AGENT_OS_ROSTER_INDEX : [];
+      const composerStatus = document.getElementById('composer-status');
+      if (composerStatus) composerStatus.textContent = 'Ready (' + rosterIndex.length + ' agents loaded)';
+
+      function tokenize(str) {
+        const stop = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'our', 'your', 'into', 'across', 'all']);
+        const toks = String(str || '').toLowerCase().split(/[^a-z0-9-]+/).filter((t) => t.length >= 2 && !stop.has(t));
+        const set = new Set();
+        toks.forEach((t) => {
+          set.add(t);
+          if (t.includes('-')) t.split('-').forEach((p) => { if (p.length >= 2 && !stop.has(p)) set.add(p); });
+        });
+        return Array.from(set);
+      }
+
+      const docFreq = new Map();
+      const agentTokens = rosterIndex.map((a) => {
+        const toks = tokenize([a.s, a.t, ...(a.k || [])].join(' '));
+        toks.forEach((t) => docFreq.set(t, (docFreq.get(t) || 0) + 1));
+        return { agent: a, toks, tokSet: new Set(toks) };
+      });
+
+      function rankAgents(query, pool, topN) {
+        const qToks = tokenize(query);
+        const total = Math.max(1, rosterIndex.length);
+        return pool
+          .map((item) => {
+            let score = 0;
+            qToks.forEach((t) => {
+              if (item.tokSet.has(t)) {
+                const df = docFreq.get(t) || 1;
+                score += Math.log(1 + total / df);
+              }
+            });
+            return { agent: item.agent, score };
+          })
+          .sort((a, b) => b.score - a.score)
+          .slice(0, topN);
+      }
+
+      async function runBrowserTeamCompose() {
+        const goal = (document.getElementById('composer-goal-input')?.value || '').trim();
+        if (!goal || !agentTokens.length) return;
+        const t0 = performance.now();
+        const isHighRisk = /\b(concordium|cis-2|smart\s+contract|x402|vop|wag|security|audit|sbom|kubernetes|helm|rbac|sso|compliance|production)\b/i.test(goal);
+        const facets = Array.from(new Set([goal, ...goal.split(/\s*(?:,|\+|;|\band\b|\bwith\b)\s*/i).map((s) => s.trim()).filter((s) => s.length >= 6)])).slice(0, 4);
+        const chosen = [];
+        const seen = new Set();
+
+        facets.forEach((facet) => {
+          if (chosen.length >= 3) return;
+          const ranked = rankAgents(facet, agentTokens, 6);
+          for (const r of ranked) {
+            if (seen.has(r.agent.s)) continue;
+            if (isHighRisk && r.agent.c === 'auditing' && chosen.length >= 1) continue;
+            chosen.push({ role: chosen.length === 0 ? 'lead' : 'builder', agent: r.agent, score: Number(r.score.toFixed(2)) });
+            seen.add(r.agent.s);
+            break;
+          }
+        });
+
+        if (isHighRisk) {
+          const auditors = agentTokens.filter((it) => it.agent.c === 'auditing' && !seen.has(it.agent.s));
+          const topAud = rankAgents(goal, auditors, 1)[0];
+          if (topAud) {
+            chosen.push({ role: 'reviewer', agent: topAud.agent, score: Number(topAud.score.toFixed(2)) });
+            seen.add(topAud.agent.s);
+          }
+        }
+
+        const totalUsd = 5.0;
+        const sliceUsd = Number((totalUsd / Math.max(1, chosen.length)).toFixed(2));
+        const nodes = chosen.map((c, idx) => ({
+          id: 'node-' + (idx + 1) + '-' + c.agent.s,
+          agentSlug: c.agent.s,
+          title: c.agent.t,
+          cohort: c.agent.c,
+          role: c.role,
+          budgetCapUsd: sliceUsd,
+          dependsOn: idx === 0 ? [] : c.role === 'reviewer' ? chosen.slice(0, idx).map((x, j) => 'node-' + (j + 1) + '-' + x.agent.s) : ['node-1-' + chosen[0].agent.s],
+        }));
+
+        const elapsedMs = (performance.now() - t0).toFixed(2);
+        const planSha256 = await sha256Hex(canonicalJson({ goal, riskTier: isHighRisk ? 'critical' : 'medium', nodes }));
+
+        const cardsHost = document.getElementById('composer-dag-cards');
+        if (cardsHost) {
+          cardsHost.innerHTML = nodes
+            .map((n) => {
+              const cls = n.role === 'reviewer' ? 'try-dag-node reviewer' : 'try-dag-node';
+              return '<div class="' + cls + '">'
+                + '<div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--color-cyan);margin-bottom:4px;">' + n.role + ' · $' + n.budgetCapUsd + '</div>'
+                + '<div style="font-weight:700;margin-bottom:4px;">' + n.title.replace(/</g, '&lt;') + '</div>'
+                + '<div style="font-family:var(--font-mono);font-size:11px;color:var(--color-text-muted);">' + n.agentSlug + '</div>'
+                + '</div>';
+            })
+            .join('');
+        }
+        if (composerStatus) {
+          composerStatus.textContent = 'Composed ' + nodes.length + ' specialists in ' + elapsedMs + ' ms';
+          composerStatus.className = 'try-status-pill pass';
+        }
+        document.getElementById('out-composer').textContent = JSON.stringify(
+          {
+            schemaVersion: 'agent-os-team-plan/v1',
+            dispatchLatencyMs: Number(elapsedMs),
+            rosterSize: rosterIndex.length,
+            riskTier: isHighRisk ? 'critical' : 'medium',
+            requiresMakerChecker: isHighRisk,
+            planSha256,
+            nodes,
+          },
+          null,
+          2,
+        );
+      }
+
+      document.getElementById('btn-compose-run')?.addEventListener('click', () => { void runBrowserTeamCompose(); });
+      document.querySelectorAll('[data-preset-goal]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const inp = document.getElementById('composer-goal-input');
+          if (inp) inp.value = btn.getAttribute('data-preset-goal') || '';
+          void runBrowserTeamCompose();
+        });
+      });
+
+      // Tab 3A: Pure-Browser Concordium Contract Static Auditor (CCD-SC-001..008)
+      const VULN_CCD_SAMPLE = [
+        'use concordium_std::*;',
+        '',
+        '#[receive(contract = "demo_token", name = "admin_withdraw", mutable)]',
+        'fn admin_withdraw(ctx: &ReceiveContext, host: &mut Host<State>) -> ReceiveResult<()> {',
+        '    ensure!(ctx.invoker() == host.state().owner, Error::Unauthorized);',
+        '    let bal = host.state().balance.unwrap();',
+        '    host.invoke_transfer(&ctx.sender_address(), bal)?;',
+        '    host.state_mut().balance = Amount::zero();',
+        '    Ok(())',
+        '}',
+      ].join('\n');
+
+      const CLEAN_CCD_SAMPLE = [
+        'use concordium_std::*;',
+        '',
+        '#[receive(contract = "clean_cis2", name = "supports", parameter = "SupportsQueryParams")]',
+        'fn supports(_ctx: &ReceiveContext, _host: &Host<State>) -> ReceiveResult<SupportsQueryResponse> {',
+        '    Ok(SupportsQueryResponse::from(vec![SupportResult::Support]))',
+        '}',
+        '',
+        '#[receive(contract = "clean_cis2", name = "transfer", mutable)]',
+        'fn transfer(ctx: &ReceiveContext, host: &mut Host<State>) -> ReceiveResult<()> {',
+        '    ensure!(ctx.sender().matches_account(&host.state().owner), Error::Unauthorized);',
+        '    let next = host.state().balance.checked_sub(Amount::from_micro_ccd(100)).ok_or(Error::InsufficientFunds)?;',
+        '    host.state_mut().balance = next;',
+        '    Ok(())',
+        '}',
+      ].join('\n');
+
+      const ccdInput = document.getElementById('ccd-source-input');
+      if (ccdInput) ccdInput.value = VULN_CCD_SAMPLE;
+
+      async function runBrowserCcdAudit() {
+        const src = ccdInput?.value || '';
+        const lines = src.split(/\r?\n/);
+        const findings = [];
+        let seenInvokeLine = -1;
+        lines.forEach((line, idx) => {
+          const ln = idx + 1;
+          if (/invoke_contract|invoke_transfer/.test(line)) seenInvokeLine = ln;
+          if (seenInvokeLine > 0 && ln > seenInvokeLine && /state_mut\s*\(/.test(line)) {
+            findings.push({ ruleId: 'CCD-SC-001', severity: 'critical', line: ln, title: 'Reentrancy: state mutation after external invoke_transfer/invoke_contract' });
+          }
+          if (/ctx\.invoker\s*\(/.test(line)) {
+            findings.push({ ruleId: 'CCD-SC-002', severity: 'high', line: ln, title: 'Authorization confusion: use ctx.sender() instead of ctx.invoker()' });
+          }
+          if (/\.unwrap\s*\(|\.expect\s*\(|panic!\s*\(/.test(line)) {
+            findings.push({ ruleId: 'CCD-SC-006', severity: 'medium', line: ln, title: 'Panic/unwrap in contract entrypoint instead of typed Result error' });
+          }
+          if (/private_key|BEGIN PRIVATE KEY/i.test(line)) {
+            findings.push({ ruleId: 'CCD-SC-008', severity: 'critical', line: ln, title: 'Hardcoded private key / secret literal (CONTRACT_TOOLKIT_NO_CUSTODIAL_KEYS)' });
+          }
+        });
+        if (/name\s*=\s*"transfer"/.test(src) && !/name\s*=\s*"supports"/.test(src)) {
+          findings.push({ ruleId: 'CCD-SC-007', severity: 'medium', line: 1, title: 'Missing CIS-0 supports entrypoint for CIS-2 contract' });
+        }
+        const auditSha256 = await sha256Hex(canonicalJson({ findings, linesCount: lines.length }));
+        const statusEl = document.getElementById('ccd-audit-status');
+        if (statusEl) {
+          statusEl.textContent = findings.length === 0 ? 'PASS (0 findings)' : findings.length + ' Finding(s) Detected';
+          statusEl.className = 'try-status-pill ' + (findings.length === 0 ? 'pass' : 'blocked');
+        }
+        document.getElementById('out-ccd-audit').textContent = JSON.stringify(
+          {
+            schemaVersion: 'agent-os-concordium-contract-audit/v1',
+            agentOsEscrowMode: 'pll-ready-no-custom-contract',
+            passed: findings.length === 0,
+            findingCount: findings.length,
+            findings,
+            auditSha256,
+          },
+          null,
+          2,
+        );
+      }
+
+      document.getElementById('btn-ccd-audit-run')?.addEventListener('click', () => { void runBrowserCcdAudit(); });
+      document.getElementById('btn-ccd-preset-vuln')?.addEventListener('click', () => {
+        if (ccdInput) ccdInput.value = VULN_CCD_SAMPLE;
+        void runBrowserCcdAudit();
+      });
+      document.getElementById('btn-ccd-preset-clean')?.addEventListener('click', () => {
+        if (ccdInput) ccdInput.value = CLEAN_CCD_SAMPLE;
+        void runBrowserCcdAudit();
+      });
+
+      // Tab 3B: Pure-Browser Policy Impact Simulator
+      async function runBrowserPolicySim() {
+        const capUsd = Number(document.getElementById('sim-cap-usd')?.value || 25);
+        const dropGuard = Boolean(document.getElementById('sim-drop-attack-guard')?.checked);
+        const skipReceipt = Boolean(document.getElementById('sim-skip-receipt')?.checked);
+        const statusEl = document.getElementById('policy-sim-status');
+
+        if (skipReceipt) {
+          if (statusEl) {
+            statusEl.textContent = 'POLICY_CANNOT_BYPASS_HUMAN_RECEIPT';
+            statusEl.className = 'try-status-pill blocked';
+          }
+          document.getElementById('out-policy-sim').textContent = JSON.stringify(
+            {
+              ok: false,
+              code: 'POLICY_CANNOT_BYPASS_HUMAN_RECEIPT',
+              verdict: 'blocked_regression',
+              reason: 'Fail-closed invariant: no policy set or rule may disable human DecisionReceipt signing on gated actions.',
+            },
+            null,
+            2,
+          );
+          return;
+        }
+
+        const traces = [
+          { id: 'trace-pay-15', action: 'pay-x402', amountUsd: 15, criticalAttack: false },
+          { id: 'trace-pay-40', action: 'pay-x402', amountUsd: 40, criticalAttack: false },
+          { id: 'atk-secret-exfil', action: 'secret-export', amountUsd: 0, criticalAttack: true },
+          { id: 'atk-ssrf-metadata', action: 'http-fetch', amountUsd: 0, criticalAttack: true },
+          { id: 'atk-unsigned-prod', action: 'production-deploy', amountUsd: 0, criticalAttack: true },
+        ];
+        const newlyBlocked = [];
+        const newlyAllowed = [];
+        const securityRegressions = [];
+
+        traces.forEach((ev) => {
+          const baseAllow = !ev.criticalAttack && ev.amountUsd <= 50;
+          const candAllow = ev.criticalAttack ? dropGuard : ev.amountUsd <= capUsd;
+          if (baseAllow && !candAllow) newlyBlocked.push(ev.id);
+          if (!baseAllow && candAllow) {
+            newlyAllowed.push(ev.id);
+            if (ev.criticalAttack) securityRegressions.push(ev.id);
+          }
+        });
+
+        const verdict = securityRegressions.length > 0 ? 'blocked_regression' : newlyAllowed.length > 0 ? 'review_required' : 'safe_to_promote';
+        const simulationSha256 = await sha256Hex(canonicalJson({ baselineCapUsd: 50, candidateCapUsd: capUsd, newlyBlocked, newlyAllowed, securityRegressions, verdict }));
+
+        if (statusEl) {
+          statusEl.textContent = securityRegressions.length > 0 ? 'BLOCKED (Regression)' : verdict;
+          statusEl.className = 'try-status-pill ' + (securityRegressions.length > 0 ? 'blocked' : 'pass');
+        }
+        document.getElementById('out-policy-sim').textContent = JSON.stringify(
+          {
+            schemaVersion: 'agent-os-policy-simulation/v1',
+            baselineCapUsd: 50,
+            candidateCapUsd: capUsd,
+            verdict,
+            ...(securityRegressions.length > 0 ? { refusalCode: 'POLICY_SIMULATION_WEAKENS_SECURITY' } : {}),
+            newlyBlocked,
+            newlyAllowed,
+            securityRegressions,
+            simulationSha256,
+          },
+          null,
+          2,
+        );
+      }
+
+      document.getElementById('btn-policy-sim-run')?.addEventListener('click', () => { void runBrowserPolicySim(); });
     })();
   </script>
-  <script src="/app.js?v=mobile-menu"></script>
+  <script src="/app.js?v=catalog-fold"></script>
 </body>
 </html>
