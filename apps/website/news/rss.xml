@@ -8,6 +8,19 @@
     <language>en-us</language>
     <lastBuildDate>Fri, 11 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v3.5.2: Fail-Closed Signer Pinning by Default (NO_TRUSTED_SIGNERS_CONFIGURED) &amp; On-Chain Concordium Root-of-Trust Across All 4 SDKs</title>
+      <link>https://agent-os-protocol.com/news/v3.5.2.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.5.2.html</guid>
+      <pubDate>Fri, 11 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v3.5.2 closes the opt-in key-pinning footgun across TypeScript, Go, Rust, and Python governance bridges: every enforcement gate now fails closed with NO_TRUSTED_SIGNERS_CONFIGURED unless explicit trusted public keys or an on-chain Concordium account trust anchor (trustedConcordiumAccounts + Concordium verifier) are configured, and publishes Go module tag sdks/go/agentosbridge/v1.1.0 cleanly on proxy.golang.org. An opt-in trust list still allows a self-signed receipt to pass if an integrator forgets to configure trusted keys. Making trust-anchor verification fail closed by default — while making Concordium on-chain account verification a first-class root of trust across all four SDKs — removes the configuration footgun and lets the chain itself serve as the root of trust instead of static PEM files.</description>
+      <category>v3.5.2</category>
+      <category>Fail-Closed Trust</category>
+      <category>Concordium Root of Trust</category>
+      <category>Go SDK</category>
+      <category>Rust SDK</category>
+      <category>Python SDK</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v3.5.1: Full-Stack Security Hardening, Polyglot Root-of-Trust Pinning &amp; 4-Ecosystem CI Dependency Audits</title>
       <link>https://agent-os-protocol.com/news/v3.5.1.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.5.1.html</guid>

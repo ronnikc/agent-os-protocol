@@ -225,17 +225,29 @@ fn decode_ed25519_signature(raw: &str) -> Result<Signature, String> {
     Ok(Signature::from_bytes(&arr))
 }
 
-/// Cryptographically verifies an Open Protocol v1.0 Ed25519 `DecisionReceipt` offline.
+/// Verifies cryptographic integrity of an Open Protocol v1.0 Ed25519 `DecisionReceipt` offline
+/// against its embedded public key (intended for Open Protocol conformance vector verification).
+/// Production enforcement gates MUST use `verify_decision_receipt_ed25519_with_trusted_keys` or
+/// `LocalGovernanceBridge` with `trusted_public_keys` / Concordium on-chain verification configured.
 pub fn verify_decision_receipt_ed25519(receipt: &Value, expected_terms_digest: Option<&str>) -> Result<(), String> {
-    verify_decision_receipt_ed25519_with_trusted_keys(receipt, expected_terms_digest, None)
+    verify_decision_receipt_ed25519_internal(receipt, expected_terms_digest, None, false)
 }
 
-/// Cryptographically verifies an Open Protocol v1.0/v1.1 Ed25519 `DecisionReceipt` offline and,
-/// when `trusted_public_keys` is provided, pins `signer.public_key` to that allowlist.
+/// Cryptographically verifies an Open Protocol v1.0/v1.1 Ed25519 `DecisionReceipt` offline and
+/// fails closed with `NO_TRUSTED_SIGNERS_CONFIGURED` when `trusted_public_keys` is empty.
 pub fn verify_decision_receipt_ed25519_with_trusted_keys(
     receipt: &Value,
     expected_terms_digest: Option<&str>,
+    trusted_public_keys: &[&str],
+) -> Result<(), String> {
+    verify_decision_receipt_ed25519_internal(receipt, expected_terms_digest, Some(trusted_public_keys), true)
+}
+
+fn verify_decision_receipt_ed25519_internal(
+    receipt: &Value,
+    expected_terms_digest: Option<&str>,
     trusted_public_keys: Option<&[&str]>,
+    require_trusted: bool,
 ) -> Result<(), String> {
     let payload = receipt.get("payload").ok_or_else(|| "INVALID_DECISION_RECEIPT".to_string())?;
     if payload.get("version").and_then(|v| v.as_i64()) != Some(1) {
@@ -259,6 +271,9 @@ pub fn verify_decision_receipt_ed25519_with_trusted_keys(
     let scheme = signer.get("scheme").and_then(|v| v.as_str()).unwrap_or("");
     if scheme != "ed25519" {
         return Err("NOT_ED25519_RECEIPT".to_string());
+    }
+    if require_trusted && trusted_public_keys.map(|l| l.is_empty()).unwrap_or(true) {
+        return Err("NO_TRUSTED_SIGNERS_CONFIGURED".to_string());
     }
     let pub_key_str = signer.get("public_key").and_then(|v| v.as_str()).unwrap_or("");
     let sig_str = receipt.get("signature").and_then(|v| v.as_str()).unwrap_or("");
@@ -507,10 +522,16 @@ pub struct OfflineAuditBundle {
 }
 
 /// Zero-server in-process Rust governance bridge.
+/// Fails closed with `NO_TRUSTED_SIGNERS_CONFIGURED` unless `trusted_public_keys` or
+/// Concordium on-chain verification (`guard_mutating_tool_with_concordium_verifier`) is configured,
+/// or `allow_untrusted_self_signed` is explicitly enabled for local testing.
 pub struct LocalGovernanceBridge {
     pub lobby_id: String,
     pub agent_id: String,
     pub max_spend_usd: Option<f64>,
+    pub trusted_public_keys: Vec<String>,
+    pub trusted_concordium_accounts: Vec<String>,
+    pub allow_untrusted_self_signed: bool,
     spent_usd: f64,
     refusals: Vec<RefusalRecord>,
 }
@@ -521,9 +542,22 @@ impl LocalGovernanceBridge {
             lobby_id: lobby_id.into(),
             agent_id: agent_id.into(),
             max_spend_usd,
+            trusted_public_keys: Vec::new(),
+            trusted_concordium_accounts: Vec::new(),
+            allow_untrusted_self_signed: false,
             spent_usd: 0.0,
             refusals: Vec::new(),
         }
+    }
+
+    pub fn with_trusted_public_keys(mut self, keys: Vec<String>) -> Self {
+        self.trusted_public_keys = keys;
+        self
+    }
+
+    pub fn with_trusted_concordium_accounts(mut self, accounts: Vec<String>) -> Self {
+        self.trusted_concordium_accounts = accounts;
+        self
     }
 
     pub fn enforce_spend_cap(&mut self, amount_usd: f64, resource: &str) -> Result<f64, String> {
@@ -560,6 +594,20 @@ impl LocalGovernanceBridge {
         request: &Value,
         receipt: Option<&Value>,
     ) -> Result<String, String> {
+        self.guard_mutating_tool_with_concordium_verifier(action, resource, request, receipt, None::<fn(&Value, &str) -> Result<(), String>>)
+    }
+
+    pub fn guard_mutating_tool_with_concordium_verifier<F>(
+        &mut self,
+        action: &str,
+        resource: &str,
+        request: &Value,
+        receipt: Option<&Value>,
+        concordium_verifier: Option<F>,
+    ) -> Result<String, String>
+    where
+        F: Fn(&Value, &str) -> Result<(), String>,
+    {
         let terms_digest = compute_terms_digest(request);
         let Some(rec) = receipt else {
             self.refusals.push(RefusalRecord {
@@ -571,7 +619,58 @@ impl LocalGovernanceBridge {
             });
             return Err("APPROVAL_REQUIRED".to_string());
         };
-        if let Err(code) = verify_decision_receipt_ed25519(rec, Some(&terms_digest)) {
+        let scheme = rec
+            .get("signer")
+            .and_then(|s| s.get("scheme"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let verify_res = if scheme == "concordium-account" {
+            let Some(verifier) = concordium_verifier else {
+                self.refusals.push(RefusalRecord {
+                    agent_id: self.agent_id.clone(),
+                    action: action.to_string(),
+                    resource: resource.to_string(),
+                    reason_code: "NO_TRUSTED_SIGNERS_CONFIGURED".to_string(),
+                    reason: "Concordium on-chain verifier must be supplied for concordium-account receipts.".to_string(),
+                });
+                return Err("NO_TRUSTED_SIGNERS_CONFIGURED".to_string());
+            };
+            let signer_id = rec
+                .get("signer")
+                .and_then(|s| s.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if !self.trusted_concordium_accounts.is_empty()
+                && !self.trusted_concordium_accounts.iter().any(|a| a.trim() == signer_id)
+            {
+                self.refusals.push(RefusalRecord {
+                    agent_id: self.agent_id.clone(),
+                    action: action.to_string(),
+                    resource: resource.to_string(),
+                    reason_code: "UNTRUSTED_RECEIPT_SIGNER".to_string(),
+                    reason: "Concordium signer account is not in trusted_concordium_accounts.".to_string(),
+                });
+                return Err("UNTRUSTED_RECEIPT_SIGNER".to_string());
+            }
+            verifier(rec, &terms_digest)
+        } else if !self.trusted_public_keys.is_empty() {
+            let refs: Vec<&str> = self.trusted_public_keys.iter().map(|s| s.as_str()).collect();
+            verify_decision_receipt_ed25519_with_trusted_keys(rec, Some(&terms_digest), &refs)
+        } else if self.allow_untrusted_self_signed {
+            verify_decision_receipt_ed25519(rec, Some(&terms_digest))
+        } else {
+            self.refusals.push(RefusalRecord {
+                agent_id: self.agent_id.clone(),
+                action: action.to_string(),
+                resource: resource.to_string(),
+                reason_code: "NO_TRUSTED_SIGNERS_CONFIGURED".to_string(),
+                reason: "Configure trusted_public_keys or trusted_concordium_accounts + concordium_verifier before approving mutating tools.".to_string(),
+            });
+            return Err("NO_TRUSTED_SIGNERS_CONFIGURED".to_string());
+        };
+
+        if let Err(code) = verify_res {
             self.refusals.push(RefusalRecord {
                 agent_id: self.agent_id.clone(),
                 action: action.to_string(),
@@ -695,9 +794,59 @@ mod tests {
             "APPROVAL_REQUIRED"
         );
 
+        // Self-signed / unpinned receipt MUST fail closed with NO_TRUSTED_SIGNERS_CONFIGURED by default
+        let td = compute_terms_digest(&req);
+        let dummy_payload = serde_json::json!({
+            "version": 1,
+            "request_id": "req-1",
+            "lobby_id": "lobby-rust",
+            "decision": "approved",
+            "agent_id": "rust-agent-1",
+            "terms_digest": td,
+            "decided_by": "did:ccd:human:owner",
+            "decided_at": "2026-12-11T12:00:00Z"
+        });
+        let dummy_receipt = serde_json::json!({
+            "payload": dummy_payload,
+            "payload_digest": compute_receipt_payload_digest(&dummy_payload),
+            "signer": { "scheme": "ed25519", "id": "did:ccd:human:owner", "public_key": "00".repeat(32) },
+            "signature": "00".repeat(64)
+        });
+        assert_eq!(
+            verify_decision_receipt_ed25519_with_trusted_keys(&dummy_receipt, Some(&td), &[]).unwrap_err(),
+            "NO_TRUSTED_SIGNERS_CONFIGURED"
+        );
+        assert_eq!(
+            bridge.guard_mutating_tool("pool.restart", "k8s://eu-west", &req, Some(&dummy_receipt)).unwrap_err(),
+            "NO_TRUSTED_SIGNERS_CONFIGURED"
+        );
+
+        // Concordium on-chain account verifier root of trust
+        let ccd_receipt = serde_json::json!({
+            "payload": dummy_payload,
+            "payload_digest": compute_receipt_payload_digest(&dummy_payload),
+            "signer": { "scheme": "concordium-account", "id": "3XSLuJcXg6xEua6iBPnWacc3iWh93yEDMCqX8FbE3RDSbEnT9P" },
+            "signature": "{\"0\":{\"0\":\"deadbeef\"}}"
+        });
+        assert_eq!(
+            bridge.guard_mutating_tool("pool.restart", "k8s://eu-west", &req, Some(&ccd_receipt)).unwrap_err(),
+            "NO_TRUSTED_SIGNERS_CONFIGURED"
+        );
+        let mut ccd_bridge = LocalGovernanceBridge::new("lobby-rust", "rust-agent-1", Some(10.0))
+            .with_trusted_concordium_accounts(vec!["3XSLuJcXg6xEua6iBPnWacc3iWh93yEDMCqX8FbE3RDSbEnT9P".to_string()]);
+        assert!(ccd_bridge
+            .guard_mutating_tool_with_concordium_verifier(
+                "pool.restart",
+                "k8s://eu-west",
+                &req,
+                Some(&ccd_receipt),
+                Some(|_r: &Value, _td: &str| Ok(())),
+            )
+            .is_ok());
+
         let bundle = bridge.export_offline_audit_bundle();
         assert_eq!(bundle.bundle_sha256.len(), 64);
-        assert_eq!(bundle.refusals.len(), 2);
+        assert_eq!(bundle.refusals.len(), 4);
     }
 
     #[test]

@@ -103,14 +103,17 @@ def verify_decision_receipt(
     receipt: Any,
     expected_terms_digest: Optional[str] = None,
     trusted_public_keys: Optional[Sequence[str]] = None,
+    *,
+    require_trusted_signer: bool = False,
 ) -> Dict[str, Any]:
     """
-    Cryptographically verify an Open Protocol v1.0 DecisionReceipt offline.
+    Cryptographically verify an Open Protocol v1.0/v1.1 DecisionReceipt offline.
 
     - Enforces `payload.version == 1`, `payload.terms_digest`, and canonical `payload_digest`.
     - Verifies Ed25519 signatures offline via pure Python stdlib (RFC 8032, zero pip deps).
     - Verifies ES256 signatures when optional `cryptography` is installed (fails closed otherwise).
-    - When `trusted_public_keys` is supplied, pins the signer public key to that allowlist.
+    - When `require_trusted_signer=True` or `trusted_public_keys` is supplied as empty, fails closed
+      with `NO_TRUSTED_SIGNERS_CONFIGURED` so self-signed keys cannot pass enforcement gates.
     """
     if not isinstance(receipt, dict):
         return {"valid": False, "code": "INVALID_DECISION_RECEIPT", "reason": "Receipt must be a JSON object."}
@@ -169,6 +172,12 @@ def verify_decision_receipt(
         }
 
     if scheme == "ed25519":
+        if (require_trusted_signer or trusted_public_keys is not None) and not trusted_public_keys:
+            return {
+                "valid": False,
+                "code": "NO_TRUSTED_SIGNERS_CONFIGURED",
+                "reason": "Configure trusted_public_keys or a Concordium on-chain account verifier before verifying DecisionReceipts.",
+            }
         try:
             pub_bytes = decode_ed25519_public_key(public_key)
             sig_bytes = decode_ed25519_signature(signature)
@@ -216,6 +225,12 @@ def verify_decision_receipt(
         }
 
     if scheme == "es256":
+        if (require_trusted_signer or trusted_public_keys is not None) and not trusted_public_keys:
+            return {
+                "valid": False,
+                "code": "NO_TRUSTED_SIGNERS_CONFIGURED",
+                "reason": "Configure trusted_public_keys or a Concordium on-chain account verifier before verifying DecisionReceipts.",
+            }
         if trusted_public_keys is not None:
             normalized_trusted = {"".join(tk.split()) for tk in trusted_public_keys}
             if "".join(public_key.split()) not in normalized_trusted:
@@ -399,6 +414,9 @@ class AgentOsGovernanceClient:
         max_spend_usd: Optional[float] = None,
         timeout_seconds: float = 10.0,
         trusted_public_keys: Optional[Sequence[str]] = None,
+        trusted_concordium_accounts: Optional[Sequence[str]] = None,
+        concordium_verifier: Optional[Callable[[Dict[str, Any], str], Dict[str, Any]]] = None,
+        allow_untrusted_self_signed: bool = False,
     ) -> None:
         self.base_url = base_url.rstrip("/") if base_url else None
         self.lobby_id = lobby_id
@@ -406,6 +424,13 @@ class AgentOsGovernanceClient:
         self.max_spend_usd = max_spend_usd
         self.timeout_seconds = timeout_seconds
         self.trusted_public_keys = list(trusted_public_keys) if trusted_public_keys is not None else None
+        self.trusted_concordium_accounts = (
+            [a.strip() for a in trusted_concordium_accounts if str(a).strip()]
+            if trusted_concordium_accounts is not None
+            else None
+        )
+        self.concordium_verifier = concordium_verifier
+        self.allow_untrusted_self_signed = bool(allow_untrusted_self_signed)
         self._receipts: List[Dict[str, Any]] = []
         self._refusals: List[Dict[str, Any]] = []
         self._spent_usd: float = 0.0
@@ -488,6 +513,8 @@ class AgentOsGovernanceClient:
         decision_receipt: Any,
         expected_terms_digest: Optional[str] = None,
         trusted_public_keys: Optional[Sequence[str]] = None,
+        *,
+        require_trusted_signer: bool = False,
     ) -> Dict[str, Any]:
         """Cryptographically verify a DecisionReceipt offline using RFC 8032 Ed25519 (zero-dep)."""
         keys = trusted_public_keys if trusted_public_keys is not None else self.trusted_public_keys
@@ -495,6 +522,7 @@ class AgentOsGovernanceClient:
             decision_receipt,
             expected_terms_digest=expected_terms_digest,
             trusted_public_keys=keys,
+            require_trusted_signer=require_trusted_signer,
         )
 
     def _record_refusal(self, action: str, resource: str, reason_code: str, reason: str) -> Dict[str, Any]:
@@ -652,11 +680,46 @@ class AgentOsGovernanceClient:
                     "error": refusal["reason"],
                 }
 
-            verification = self.verify_receipt(
-                decision_receipt,
-                expected_terms_digest=digest,
-                trusted_public_keys=trusted_public_keys,
-            )
+            signer_obj = decision_receipt.get("signer") if isinstance(decision_receipt, dict) else None
+            scheme = str((signer_obj or {}).get("scheme") or "").strip().lower()
+            if scheme == "concordium-account":
+                if self.concordium_verifier is None:
+                    refusal = self._record_refusal(
+                        tool_name,
+                        category,
+                        "NO_TRUSTED_SIGNERS_CONFIGURED",
+                        "concordium_verifier must be configured to verify concordium-account receipts on-chain.",
+                    )
+                    return {
+                        "ok": False,
+                        "code": "NO_TRUSTED_SIGNERS_CONFIGURED",
+                        "terms_digest": digest,
+                        "refusal": refusal,
+                        "error": refusal["reason"],
+                    }
+                signer_id = str((signer_obj or {}).get("id") or "").strip()
+                if self.trusted_concordium_accounts is not None and signer_id not in self.trusted_concordium_accounts:
+                    refusal = self._record_refusal(
+                        tool_name,
+                        category,
+                        "UNTRUSTED_RECEIPT_SIGNER",
+                        f"Concordium account {signer_id!r} is not in trusted_concordium_accounts.",
+                    )
+                    return {
+                        "ok": False,
+                        "code": "UNTRUSTED_RECEIPT_SIGNER",
+                        "terms_digest": digest,
+                        "refusal": refusal,
+                        "error": refusal["reason"],
+                    }
+                verification = self.concordium_verifier(decision_receipt, digest)
+            else:
+                verification = self.verify_receipt(
+                    decision_receipt,
+                    expected_terms_digest=digest,
+                    trusted_public_keys=trusted_public_keys,
+                    require_trusted_signer=not self.allow_untrusted_self_signed,
+                )
             if not verification.get("valid"):
                 code = str(verification.get("code") or "INVALID_RECEIPT_SIGNATURE")
                 reason = str(verification.get("reason") or "DecisionReceipt cryptographic verification failed.")
@@ -698,7 +761,12 @@ class AgentOsGovernanceClient:
 
 
 class LocalGovernanceBridge(AgentOsGovernanceClient):
-    """Explicit zero-server in-process Python governance bridge (no Agent OS server required)."""
+    """Explicit zero-server in-process Python governance bridge (no Agent OS server required).
+
+    Fails closed with `NO_TRUSTED_SIGNERS_CONFIGURED` by default unless `trusted_public_keys`
+    or `trusted_concordium_accounts` + `concordium_verifier` are configured (or
+    `allow_untrusted_self_signed=True` is explicitly passed for local testing).
+    """
 
     def __init__(
         self,
@@ -706,6 +774,9 @@ class LocalGovernanceBridge(AgentOsGovernanceClient):
         lobby_id: str = "local",
         max_spend_usd: Optional[float] = None,
         trusted_public_keys: Optional[Sequence[str]] = None,
+        trusted_concordium_accounts: Optional[Sequence[str]] = None,
+        concordium_verifier: Optional[Callable[[Dict[str, Any], str], Dict[str, Any]]] = None,
+        allow_untrusted_self_signed: bool = False,
     ) -> None:
         super().__init__(
             base_url=None,
@@ -713,4 +784,7 @@ class LocalGovernanceBridge(AgentOsGovernanceClient):
             agent_id=agent_id,
             max_spend_usd=max_spend_usd,
             trusted_public_keys=trusted_public_keys,
+            trusted_concordium_accounts=trusted_concordium_accounts,
+            concordium_verifier=concordium_verifier,
+            allow_untrusted_self_signed=allow_untrusted_self_signed,
         )

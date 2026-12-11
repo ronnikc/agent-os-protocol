@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>News &amp; Releases | Agent OS Protocol</title>
-  <meta name="description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v3.5.1.">
+  <meta name="description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v3.5.2.">
   <link rel="canonical" href="https://agent-os-protocol.com/news/">
   <link rel="alternate" type="application/rss+xml" title="Agent OS Protocol — Release News" href="https://agent-os-protocol.com/news/rss.xml">
   <meta property="og:site_name" content="Agent OS Protocol">
@@ -12,7 +12,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://agent-os-protocol.com/news/">
   <meta property="og:title" content="News &amp; Releases — Agent OS Protocol">
-  <meta property="og:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v3.5.1.">
+  <meta property="og:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v3.5.2.">
   <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta property="og:image:type" content="image/jpeg">
@@ -21,7 +21,7 @@
   <meta property="og:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v1.0, Cryptographic Receipts, Apache-2.0)">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="News &amp; Releases — Agent OS Protocol">
-  <meta name="twitter:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v3.5.1.">
+  <meta name="twitter:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v3.5.2.">
   <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta name="twitter:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v1.0, Cryptographic Receipts, Apache-2.0)">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -96,9 +96,9 @@
       <div class="hero-glow"></div>
       <span class="news-eyebrow">Release News &amp; Engineering Chronicle</span>
       <h1>Agent OS Protocol News</h1>
-      <p class="news-hero-lead">Release announcements and technical retrospectives covering every shipped milestone from <strong>v1.0.0</strong> through <strong>v3.5.1</strong>.</p>
+      <p class="news-hero-lead">Release announcements and technical retrospectives covering every shipped milestone from <strong>v1.0.0</strong> through <strong>v3.5.2</strong>.</p>
       <div class="news-hero-actions">
-        <a href="/news/v3.5.1.html" class="btn-primary">Read Latest: v3.5.1 →</a>
+        <a href="/news/v3.5.2.html" class="btn-primary">Read Latest: v3.5.2 →</a>
         <a href="/news/rss.xml" class="btn-secondary">RSS Feed (XML)</a>
         <a href="https://github.com/ronnikc/agent-os-protocol/releases" class="btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
       </div>
@@ -106,38 +106,51 @@
 
     <section class="news-featured glass-panel" aria-labelledby="featured-release-title">
       <div class="news-card-meta">
-        <span class="news-version-pill featured">Latest · v3.5.1</span>
-        <span class="news-phase-pill">Security &amp; Maintenance</span>
+        <span class="news-version-pill featured">Latest · v3.5.2</span>
+        <span class="news-phase-pill">Security &amp; Trust Anchors</span>
         <time datetime="2026-12-11">December 11, 2026</time>
-        <span class="news-read-time">3 min read</span>
+        <span class="news-read-time">2 min read</span>
       </div>
-      <h2 id="featured-release-title"><a href="/news/v3.5.1.html">Agent OS Protocol v3.5.1: Full-Stack Security Hardening, Polyglot Root-of-Trust Pinning &amp; 4-Ecosystem CI Dependency Audits</a></h2>
-      <p class="news-featured-summary">v3.5.1 ships targeted security hardening across the local Panel, MCP Governance Proxy, Discord relay, Google Drive picker, doctor --fix CLI, and all four language SDKs (TypeScript, Python, Go, Rust), resolves all npm and RustSec advisories (including RUSTSEC-2026-0620 via ed25519-dalek v3 and Express 5.3.0 qs CVE fixes), and adds automated CI dependency auditing across npm, Cargo, Go, and Python.</p>
+      <h2 id="featured-release-title"><a href="/news/v3.5.2.html">Agent OS Protocol v3.5.2: Fail-Closed Signer Pinning by Default (NO_TRUSTED_SIGNERS_CONFIGURED) &amp; On-Chain Concordium Root-of-Trust Across All 4 SDKs</a></h2>
+      <p class="news-featured-summary">v3.5.2 closes the opt-in key-pinning footgun across TypeScript, Go, Rust, and Python governance bridges: every enforcement gate now fails closed with NO_TRUSTED_SIGNERS_CONFIGURED unless explicit trusted public keys or an on-chain Concordium account trust anchor (trustedConcordiumAccounts + Concordium verifier) are configured, and publishes Go module tag sdks/go/agentosbridge/v1.1.0 cleanly on proxy.golang.org.</p>
       <div class="news-card-footer">
-        <div class="skills-tags"><span>v3.5.1</span><span>Security Patch</span><span>RustSec</span><span>Dependency Audits</span><span>Polyglot SDKs</span><span>CSRF Hardening</span></div>
-        <a class="news-read-more" href="/news/v3.5.1.html">Read full announcement →</a>
+        <div class="skills-tags"><span>v3.5.2</span><span>Fail-Closed Trust</span><span>Concordium Root of Trust</span><span>Go SDK</span><span>Rust SDK</span><span>Python SDK</span></div>
+        <a class="news-read-more" href="/news/v3.5.2.html">Read full announcement →</a>
       </div>
     </section>
 
     <section class="news-archive" aria-labelledby="news-archive-title">
       <div class="news-archive-header">
-        <h2 id="news-archive-title" class="section-title" style="margin-bottom: 12px;">All Releases (v1.0.0 – v3.5.1)</h2>
+        <h2 id="news-archive-title" class="section-title" style="margin-bottom: 12px;">All Releases (v1.0.0 – v3.5.2)</h2>
         <div class="skills-toolbar" style="margin-bottom: 24px;">
           <div class="roster-filters" style="margin-bottom: 0;">
-            <button class="news-filter-btn active" data-category="all" aria-pressed="true">All (26)</button>
+            <button class="news-filter-btn active" data-category="all" aria-pressed="true">All (27)</button>
             <button class="news-filter-btn" data-category="milestones" aria-pressed="false">Major Milestones (9)</button>
-            <button class="news-filter-btn" data-category="governance" aria-pressed="false">Governance &amp; Security (7)</button>
+            <button class="news-filter-btn" data-category="governance" aria-pressed="false">Governance &amp; Security (8)</button>
             <button class="news-filter-btn" data-category="desktop" aria-pressed="false">Desktop &amp; Local AI (5)</button>
             <button class="news-filter-btn" data-category="swarms" aria-pressed="false">Swarms &amp; Commerce (5)</button>
           </div>
           <div class="skills-search-wrap">
             <input type="search" id="news-search" class="skills-search-input" placeholder="Search releases by version, phase, or feature..." aria-label="Search release posts" />
-            <span id="news-visible-count" class="skills-count-meta" aria-live="polite">Showing 25 archive releases</span>
+            <span id="news-visible-count" class="skills-count-meta" aria-live="polite">Showing 26 archive releases</span>
           </div>
         </div>
       </div>
 
       <div class="news-grid" id="news-grid">
+        <article class="news-card glass-panel" data-category="governance" data-search="3.5.1 security &amp; maintenance agent os protocol v3.5.1: full-stack security hardening, polyglot root-of-trust pinning &amp; 4-ecosystem ci dependency audits v3.5.1 ships targeted security hardening across the local panel, mcp governance proxy, discord relay, google drive picker, doctor --fix cli, and all four language sdks (typescript, python, go, rust), resolves all npm and rustsec advisories (including rustsec-2026-0620 via ed25519-dalek v3 and express 5.3.0 qs cve fixes), and adds automated ci dependency auditing across npm, cargo, go, and python. v3.5.1 security patch rustsec dependency audits polyglot sdks csrf hardening">
+          <div class="news-card-meta">
+            <span class="news-version-pill">v3.5.1</span>
+            <span class="news-phase-pill">Security &amp; Maintenance</span>
+            <time datetime="2026-12-11">December 11, 2026</time>
+          </div>
+          <h3><a href="/news/v3.5.1.html">Agent OS Protocol v3.5.1: Full-Stack Security Hardening, Polyglot Root-of-Trust Pinning &amp; 4-Ecosystem CI Dependency Audits</a></h3>
+          <p>v3.5.1 ships targeted security hardening across the local Panel, MCP Governance Proxy, Discord relay, Google Drive picker, doctor --fix CLI, and all four language SDKs (TypeScript, Python, Go, Rust), resolves all npm and RustSec advisories (including RUSTSEC-2026-0620 via ed25519-dalek v3 and Express 5.3.0 qs CVE fixes), and adds automated CI dependency auditing across npm, Cargo, Go, and Python.</p>
+          <div class="news-card-footer">
+            <div class="skills-tags"><span>v3.5.1</span><span>Security Patch</span><span>RustSec</span><span>Dependency Audits</span></div>
+            <a class="news-read-more" href="/news/v3.5.1.html">Read release notes →</a>
+          </div>
+        </article>
         <article class="news-card glass-panel" data-category="milestones" data-search="3.5.0 phase 25 agent os protocol v3.5.0: policy impact simulation, dynamic 100-agent team composer, native ci/cd sarif &amp; 4-language v1.1 parity (npm, pypi, crates.io &amp; go) v3.5.0 turns the 100×100 century roster and open protocol v1.1 into an end-to-end production governance stack: an offline policy-as-code impact simulator &amp; risk-tiered approval router (agent-os policy simulate|route), a dynamic team composer assembling 2–6 specialist maker-checker dags in under 3 ms p95 (agent-os compose), native oasis sarif 2.1.0 &amp; junit xml across 4 audit clis plus a composite github action and dry-run-first agent-os connect ide wiring, full 4-language open protocol v1.1 + delegationchain parity with live crates.io (agent-os-protocol-bridge) and go module publishing, safe agent-os doctor --fix &amp; digest-preserving memory compaction, and interactive 3-tab zero-wallet /try/ playground v2. v3.5.0 policy simulator team composer sarif 2.1.0 crates.io open protocol v1.1 self-healing ops">
           <div class="news-card-meta">
             <span class="news-version-pill">v3.5.0</span>

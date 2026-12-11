@@ -122,7 +122,7 @@ function main(): void {
     if (format === 'sarif') {
       const sarif = toSarifLog({
         toolName: 'agent-os-concordium-contract-audit',
-        toolVersion: '3.5.1',
+        toolVersion: '3.5.2',
         findings: report.findings.map((f) => ({
           ruleId: f.ruleId,
           severity: f.severity,

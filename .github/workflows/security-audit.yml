@@ -87,6 +87,37 @@ jobs:
           assert not bridge.enforce_spend_cap(float("inf"), "x402://api")["ok"]
           assert not bridge.enforce_spend_cap(15.0, "x402://api")["ok"]
 
+          # Unpinned LocalGovernanceBridge MUST fail closed with NO_TRUSTED_SIGNERS_CONFIGURED
+          from agent_os_bridge import verify_decision_receipt
+          unpinned_res = verify_decision_receipt(
+              {
+                  "payload": {
+                      "version": 1,
+                      "request_id": "req-1",
+                      "lobby_id": "local",
+                      "decision": "approved",
+                      "agent_id": "py",
+                      "terms_digest": "0" * 64,
+                      "decided_by": "did:ccd:human:a",
+                      "decided_at": "2026-12-11T00:00:00Z",
+                  },
+                  "payload_digest": LocalGovernanceBridge.compute_receipt_payload_digest({
+                      "version": 1,
+                      "request_id": "req-1",
+                      "lobby_id": "local",
+                      "decision": "approved",
+                      "agent_id": "py",
+                      "terms_digest": "0" * 64,
+                      "decided_by": "did:ccd:human:a",
+                      "decided_at": "2026-12-11T00:00:00Z",
+                  }),
+                  "signer": {"scheme": "ed25519", "id": "did:ccd:human:a", "public_key": "00" * 32},
+                  "signature": "00" * 64,
+              },
+              require_trusted_signer=True,
+          )
+          assert not unpinned_res["valid"] and unpinned_res["code"] == "NO_TRUSTED_SIGNERS_CONFIGURED", unpinned_res
+
           bad_chain = [{
               "grantId": "g1",
               "issuerDid": "did:ccd:human:a",

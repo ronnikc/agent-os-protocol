@@ -1,6 +1,6 @@
 {
   "name": "@agent-os-protocol/conformance",
-  "version": "3.5.1",
+  "version": "3.5.2",
   "publishConfig": {
     "access": "public"
   },
@@ -38,6 +38,6 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@agent-os-protocol/protocol-core": "^3.5.1"
+    "@agent-os-protocol/protocol-core": "^3.5.2"
   }
 }

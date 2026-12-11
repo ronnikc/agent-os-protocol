@@ -436,9 +436,12 @@ func decodeSignatureBytes(sig string) ([]byte, error) {
 	return b, nil
 }
 
-// VerifyDecisionReceiptEd25519 cryptographically verifies an Ed25519 DecisionReceipt v1 offline.
+// VerifyDecisionReceiptEd25519 verifies cryptographic integrity of an Ed25519 DecisionReceipt v1
+// offline against its embedded public key (for Open Protocol conformance vector verification).
+// Production enforcement gates MUST use VerifyDecisionReceiptEd25519WithTrustedKeys or configure
+// LocalGovernanceBridge.TrustedPublicKeys / ConcordiumVerifier so untrusted self-signed keys are rejected.
 func VerifyDecisionReceiptEd25519(receipt DecisionReceipt, expectedTermsDigest string) error {
-	return VerifyDecisionReceiptEd25519WithTrustedKeys(receipt, expectedTermsDigest, nil)
+	return verifyDecisionReceiptEd25519Internal(receipt, expectedTermsDigest, nil, false)
 }
 
 func parseEd25519PublicKeyPEM(rawPEM string) (ed25519.PublicKey, error) {
@@ -461,8 +464,12 @@ func parseEd25519PublicKeyPEM(rawPEM string) (ed25519.PublicKey, error) {
 }
 
 // VerifyDecisionReceiptEd25519WithTrustedKeys cryptographically verifies an Ed25519 DecisionReceipt v1
-// offline and, when trustedPublicKeys is non-empty, pins signer.public_key to that allowlist.
+// offline and fails closed with NO_TRUSTED_SIGNERS_CONFIGURED if trustedPublicKeys is empty.
 func VerifyDecisionReceiptEd25519WithTrustedKeys(receipt DecisionReceipt, expectedTermsDigest string, trustedPublicKeys []string) error {
+	return verifyDecisionReceiptEd25519Internal(receipt, expectedTermsDigest, trustedPublicKeys, true)
+}
+
+func verifyDecisionReceiptEd25519Internal(receipt DecisionReceipt, expectedTermsDigest string, trustedPublicKeys []string, requireTrusted bool) error {
 	if receipt.Signer.Scheme != "ed25519" {
 		return errors.New("NOT_ED25519_RECEIPT")
 	}
@@ -479,6 +486,9 @@ func VerifyDecisionReceiptEd25519WithTrustedKeys(receipt DecisionReceipt, expect
 	sum := sha256.Sum256(bytesToSign)
 	if strings.ToLower(receipt.PayloadDigest) != hex.EncodeToString(sum[:]) {
 		return errors.New("PAYLOAD_DIGEST_MISMATCH")
+	}
+	if requireTrusted && len(trustedPublicKeys) == 0 {
+		return errors.New("NO_TRUSTED_SIGNERS_CONFIGURED")
 	}
 	pubKey, err := parseEd25519PublicKeyPEM(receipt.Signer.PublicKey)
 	if err != nil {
@@ -537,17 +547,26 @@ type OfflineAuditBundle struct {
 	BundleSHA256 string            `json:"bundleSha256"`
 }
 
+// ConcordiumAccountVerifier verifies a `signer.scheme == "concordium-account"` DecisionReceipt
+// against the approver's on-chain Concordium account credentials and threshold.
+type ConcordiumAccountVerifier func(receipt DecisionReceipt, expectedTermsDigest string) error
+
 // LocalGovernanceBridge provides zero-server in-process governance for Go agents.
+// Fails closed with NO_TRUSTED_SIGNERS_CONFIGURED unless TrustedPublicKeys or
+// TrustedConcordiumAccounts + ConcordiumVerifier are configured (or AllowUntrustedSelfSigned is explicitly enabled for tests).
 type LocalGovernanceBridge struct {
-	mu                sync.Mutex
-	LobbyID           string
-	AgentID           string
-	MaxSpendUSD       float64
-	HasSpendCap       bool
-	TrustedPublicKeys []string
-	spentUSD          float64
-	receipts          []DecisionReceipt
-	refusals          []RefusalRecord
+	mu                        sync.Mutex
+	LobbyID                   string
+	AgentID                   string
+	MaxSpendUSD               float64
+	HasSpendCap               bool
+	TrustedPublicKeys         []string
+	TrustedConcordiumAccounts []string
+	ConcordiumVerifier        ConcordiumAccountVerifier
+	AllowUntrustedSelfSigned  bool
+	spentUSD                  float64
+	receipts                  []DecisionReceipt
+	refusals                  []RefusalRecord
 }
 
 func NewLocalGovernanceBridge(lobbyID, agentID string, maxSpendUSD float64, enforceCap bool) *LocalGovernanceBridge {
@@ -590,7 +609,9 @@ func (b *LocalGovernanceBridge) EnforceSpendCap(amountUSD float64, resource stri
 	return nil
 }
 
-// GuardMutatingTool requires a verified Ed25519 DecisionReceipt bound to canonical termsDigest.
+// GuardMutatingTool requires a verified DecisionReceipt bound to canonical termsDigest and a configured trust anchor.
+// Fails closed with NO_TRUSTED_SIGNERS_CONFIGURED when no TrustedPublicKeys or ConcordiumVerifier is configured
+// (unless AllowUntrustedSelfSigned is explicitly set to true for local testing).
 func (b *LocalGovernanceBridge) GuardMutatingTool(action, resource string, req TermsDigestRequest, receipt *DecisionReceipt) (string, error) {
 	termsDigest, err := ComputeTermsDigest(req)
 	if err != nil {
@@ -602,10 +623,48 @@ func (b *LocalGovernanceBridge) GuardMutatingTool(action, resource string, req T
 		b.recordRefusal(action, resource, "APPROVAL_REQUIRED", "Mutating tool requires cryptographic DecisionReceipt.")
 		return termsDigest, errors.New("APPROVAL_REQUIRED")
 	}
-	if err := VerifyDecisionReceiptEd25519WithTrustedKeys(*receipt, termsDigest, b.TrustedPublicKeys); err != nil {
-		b.recordRefusal(action, resource, "INVALID_DECISION_RECEIPT", err.Error())
-		return termsDigest, err
+
+	if receipt.Signer.Scheme == "concordium-account" {
+		if b.ConcordiumVerifier == nil {
+			b.recordRefusal(action, resource, "NO_TRUSTED_SIGNERS_CONFIGURED", "ConcordiumVerifier must be configured to verify concordium-account receipts on-chain.")
+			return termsDigest, errors.New("NO_TRUSTED_SIGNERS_CONFIGURED")
+		}
+		if len(b.TrustedConcordiumAccounts) > 0 {
+			allowed := false
+			for _, acct := range b.TrustedConcordiumAccounts {
+				if strings.TrimSpace(acct) == strings.TrimSpace(receipt.Signer.ID) {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				b.recordRefusal(action, resource, "UNTRUSTED_RECEIPT_SIGNER", "Concordium signer account is not in TrustedConcordiumAccounts.")
+				return termsDigest, errors.New("UNTRUSTED_RECEIPT_SIGNER")
+			}
+		}
+		if err := b.ConcordiumVerifier(*receipt, termsDigest); err != nil {
+			b.recordRefusal(action, resource, "INVALID_DECISION_RECEIPT", err.Error())
+			return termsDigest, err
+		}
+	} else if len(b.TrustedPublicKeys) > 0 {
+		if err := VerifyDecisionReceiptEd25519WithTrustedKeys(*receipt, termsDigest, b.TrustedPublicKeys); err != nil {
+			code := "INVALID_DECISION_RECEIPT"
+			if err.Error() == "UNTRUSTED_RECEIPT_SIGNER" || err.Error() == "NO_TRUSTED_SIGNERS_CONFIGURED" {
+				code = err.Error()
+			}
+			b.recordRefusal(action, resource, code, err.Error())
+			return termsDigest, err
+		}
+	} else if b.AllowUntrustedSelfSigned {
+		if err := VerifyDecisionReceiptEd25519(*receipt, termsDigest); err != nil {
+			b.recordRefusal(action, resource, "INVALID_DECISION_RECEIPT", err.Error())
+			return termsDigest, err
+		}
+	} else {
+		b.recordRefusal(action, resource, "NO_TRUSTED_SIGNERS_CONFIGURED", "Configure TrustedPublicKeys or TrustedConcordiumAccounts + ConcordiumVerifier before approving mutating tools.")
+		return termsDigest, errors.New("NO_TRUSTED_SIGNERS_CONFIGURED")
 	}
+
 	if receipt.Payload.Decision != "approved" {
 		b.recordRefusal(action, resource, "DECISION_DENIED", "DecisionReceipt decision was not approved.")
 		return termsDigest, errors.New("DECISION_DENIED")

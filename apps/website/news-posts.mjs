@@ -9,6 +9,35 @@
 
 export const NEWS_POSTS = [
   {
+    version: '3.5.2',
+    slug: 'v3.5.2',
+    date: '2026-12-11',
+    phase: 'Security & Trust Anchors',
+    category: 'governance',
+    badge: 'Security Patch',
+    headline: 'Agent OS Protocol v3.5.2: Fail-Closed Signer Pinning by Default (NO_TRUSTED_SIGNERS_CONFIGURED) & On-Chain Concordium Root-of-Trust Across All 4 SDKs',
+    summary:
+      'v3.5.2 closes the opt-in key-pinning footgun across TypeScript, Go, Rust, and Python governance bridges: every enforcement gate now fails closed with NO_TRUSTED_SIGNERS_CONFIGURED unless explicit trusted public keys or an on-chain Concordium account trust anchor (trustedConcordiumAccounts + Concordium verifier) are configured, and publishes Go module tag sdks/go/agentosbridge/v1.1.0 cleanly on proxy.golang.org.',
+    whyItMatters:
+      'An opt-in trust list still allows a self-signed receipt to pass if an integrator forgets to configure trusted keys. Making trust-anchor verification fail closed by default — while making Concordium on-chain account verification a first-class root of trust across all four SDKs — removes the configuration footgun and lets the chain itself serve as the root of trust instead of static PEM files.',
+    highlights: [
+      {
+        title: 'Fail-Closed by Default: NO_TRUSTED_SIGNERS_CONFIGURED Across All 4 Languages',
+        body: 'Updated TypeScript AgentOsGovernanceBridge.requireApproval(), Go LocalGovernanceBridge.GuardMutatingTool() and VerifyDecisionReceiptEd25519WithTrustedKeys(), Rust LocalGovernanceBridge::guard_mutating_tool() and verify_decision_receipt_ed25519_with_trusted_keys(), and Python LocalGovernanceBridge.wrap_governed_callable() to reject unanchored receipts with NO_TRUSTED_SIGNERS_CONFIGURED unless trusted keys, a Concordium on-chain verifier, or an explicit testing opt-out (allowUntrustedSelfSigned) is configured.',
+      },
+      {
+        title: 'Concordium On-Chain Account Root of Trust in Every Governance Bridge',
+        body: 'Wired first-class trustedConcordiumAccounts allowlists and on-chain account verification hooks (verifyDecisionReceiptConcordium in TypeScript, ConcordiumVerifier in Go, guard_mutating_tool_with_concordium_verifier in Rust, and concordium_verifier in Python) so signer.scheme === "concordium-account" receipts verify directly against the approver’s Concordium account credentials on chain.',
+      },
+      {
+        title: 'Live Go Module Proxy Resolution (sdks/go/agentosbridge/v1.1.0)',
+        body: 'Published the Open Protocol v1.1-aligned Go sub-module tag sdks/go/agentosbridge/v1.1.0 alongside v3.5.2 so Go developers can run go get github.com/ronnikc/agent-os-protocol/sdks/go/agentosbridge@v1.1.0 directly via proxy.golang.org.',
+      },
+    ],
+    verifyCmd: 'npm run verify-governance-bridge && npm run verify-phase17-e2e && npm run verify-polyglot-conformance',
+    tags: ['v3.5.2', 'Fail-Closed Trust', 'Concordium Root of Trust', 'Go SDK', 'Rust SDK', 'Python SDK'],
+  },
+  {
     version: '3.5.1',
     slug: 'v3.5.1',
     date: '2026-12-11',

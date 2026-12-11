@@ -64,6 +64,7 @@ async function run(): Promise<void> {
     organizationId: 'org-phase17',
     maxSpendUsd: 50,
     facilitatorPreset: 'fizzl-mainnet-sponsored',
+    trustedPublicKeys: [desktopKey.publicKey],
   });
 
   const governedDeploy = wrapGovernedTool({

@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -329,6 +330,16 @@ func TestSecurityHardeningRegressions(t *testing.T) {
 		Signer:        DecisionReceiptSigner{Scheme: "ed25519", ID: "did:ccd:human:owner", PublicKey: pubPEM},
 		Signature:     sig,
 	}
+	// Without any trusted signers configured, GuardMutatingTool AND VerifyDecisionReceiptEd25519WithTrustedKeys MUST fail closed!
+	if err := VerifyDecisionReceiptEd25519WithTrustedKeys(deniedReceipt, td, nil); err == nil || err.Error() != "NO_TRUSTED_SIGNERS_CONFIGURED" {
+		t.Fatalf("expected NO_TRUSTED_SIGNERS_CONFIGURED when trustedPublicKeys is nil, got %v", err)
+	}
+	if _, err := bridge.GuardMutatingTool("db.delete", "db://prod", req, &deniedReceipt); err == nil || err.Error() != "NO_TRUSTED_SIGNERS_CONFIGURED" {
+		t.Fatalf("expected NO_TRUSTED_SIGNERS_CONFIGURED before configuring trust anchor, got %v", err)
+	}
+
+	// Once trusted signer is configured, a cryptographically valid "denied" DecisionReceipt MUST still be rejected
+	bridge.TrustedPublicKeys = []string{pubPEM}
 	if _, err := bridge.GuardMutatingTool("db.delete", "db://prod", req, &deniedReceipt); err == nil || err.Error() != "DECISION_DENIED" {
 		t.Fatalf("expected DECISION_DENIED for signed denied receipt, got %v", err)
 	}
@@ -357,5 +368,31 @@ func TestSecurityHardeningRegressions(t *testing.T) {
 	bridge.TrustedPublicKeys = []string{pubPEM}
 	if _, err := bridge.GuardMutatingTool("db.delete", "db://prod", req, &approvedReceipt); err != nil {
 		t.Fatalf("expected trusted approved receipt to pass, got %v", err)
+	}
+
+	// On-chain Concordium account root-of-trust verification
+	ccdBridge := NewLocalGovernanceBridge("lobby-sec", "go-agent-sec", 10.0, true)
+	ccdReceipt := DecisionReceipt{
+		Payload:       approvedPayload,
+		PayloadDigest: approvedPD,
+		Signer:        DecisionReceiptSigner{Scheme: "concordium-account", ID: "3XSLuJcXg6xEua6iBPnWacc3iWh93yEDMCqX8FbE3RDSbEnT9P"},
+		Signature:     `{"0":{"0":"deadbeef"}}`,
+	}
+	if _, err := ccdBridge.GuardMutatingTool("db.delete", "db://prod", req, &ccdReceipt); err == nil || err.Error() != "NO_TRUSTED_SIGNERS_CONFIGURED" {
+		t.Fatalf("expected NO_TRUSTED_SIGNERS_CONFIGURED without ConcordiumVerifier, got %v", err)
+	}
+	ccdBridge.TrustedConcordiumAccounts = []string{"3XSLuJcXg6xEua6iBPnWacc3iWh93yEDMCqX8FbE3RDSbEnT9P"}
+	ccdBridge.ConcordiumVerifier = func(r DecisionReceipt, expectedTD string) error {
+		if r.Payload.TermsDigest != expectedTD {
+			return errors.New("TERMS_DIGEST_MISMATCH")
+		}
+		return nil
+	}
+	if _, err := ccdBridge.GuardMutatingTool("db.delete", "db://prod", req, &ccdReceipt); err != nil {
+		t.Fatalf("expected trusted concordium-account receipt to pass with ConcordiumVerifier, got %v", err)
+	}
+	ccdReceipt.Signer.ID = "4UntrustedAccountAddress"
+	if _, err := ccdBridge.GuardMutatingTool("db.delete", "db://prod", req, &ccdReceipt); err == nil || err.Error() != "UNTRUSTED_RECEIPT_SIGNER" {
+		t.Fatalf("expected UNTRUSTED_RECEIPT_SIGNER for untrusted Concordium account, got %v", err)
 	}
 }
