@@ -183,6 +183,7 @@
     "verify-policy-simulator": "tsx agent-os/scripts/verify-policy-simulator.ts",
     "verify-team-composer": "tsx agent-os/scripts/verify-team-composer.ts",
     "verify-sarif-and-connect": "tsx agent-os/scripts/verify-sarif-and-connect.ts",
+    "verify-self-healing-ops": "tsx agent-os/scripts/verify-self-healing-ops.ts",
     "generate-sbom": "node scripts/generate-sbom.mjs",
     "generate-website-news": "node scripts/generate-website-news.mjs",
     "verify-testnet-live": "tsx agent-os/scripts/verify-testnet-live.ts",

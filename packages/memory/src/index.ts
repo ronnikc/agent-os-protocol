@@ -48,3 +48,18 @@ export {
   type SkillPatchProposal,
   type StoredEvalCase,
 } from './self-learning-engine.js';
+
+export {
+  COMPACT_CHAIN_BREAK_PREVENTED,
+  MemoryCompactError,
+  buildChainedTraceEntries,
+  compactTraceChain,
+  computeChainedTraceHash,
+  deduplicateMemoryEntries,
+  verifyTraceHashChain,
+  type ChainedTraceEntry,
+  type CompactableMemoryItem,
+  type CompactionAnchorRecord,
+  type MemoryDedupeResult,
+  type TraceCompactionResult,
+} from './memory-compactor.js';

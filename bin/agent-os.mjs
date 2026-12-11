@@ -141,6 +141,8 @@ switch (cmd) {
       delegateTsx('agent-os/scripts/x402-doctor-cli.ts', rest);
     } else if (rest.includes('--wag')) {
       delegateTsx('agent-os/scripts/wag-doctor-cli.ts', rest);
+    } else if (rest.includes('--fix')) {
+      delegateTsx('agent-os/scripts/doctor-fix.ts', rest);
     } else {
       delegateTsx('agent-os/scripts/setup-cli.ts', ['doctor', ...rest]);
     }
@@ -234,7 +236,10 @@ switch (cmd) {
   case 'connect':
     delegateTsx('agent-os/scripts/connect-cli.ts', rest);
     break;
+  case 'memory':
+    delegateTsx('agent-os/scripts/memory-compact-cli.ts', rest);
+    break;
   default:
-    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
+    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|memory|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }
