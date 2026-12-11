@@ -16,6 +16,8 @@ import {
   exportOrgGovernanceAuditBundle,
   planSecurityCodeAudit,
   runSecurityCodeAudit,
+  toJunitXml,
+  toSarifLog,
   verifyGovernanceAuditBundle,
   type DecisionReceipt,
   type GovernanceAuditBundle,
@@ -186,13 +188,50 @@ async function main(): Promise<void> {
   }
   if (subcmd === 'attacks') {
     const asJson = rest.includes('--json');
+    const format = (argValue(rest, '--format') || (asJson ? 'json' : 'text')).toLowerCase();
     const outPath = argValue(rest, '--out');
     const report = await runAdversarialAttackCatalogue();
-    if (outPath) {
-      writeFileSync(resolve(outPath), JSON.stringify(report, null, 2), 'utf8');
+
+    let rendered: string | null = null;
+    if (format === 'sarif') {
+      const sarif = toSarifLog({
+        toolName: 'agent-os-audit-attacks',
+        toolVersion: '3.4.0',
+        findings: report.results
+          .filter((r) => !r.refused)
+          .map((r) => ({
+            ruleId: r.expectedCode || r.attackId,
+            severity: 'critical' as const,
+            message: `Adversarial attack ${r.attackId} (${r.category}) was NOT refused: ${r.description}`,
+            file: 'agent-os/scripts/attack-catalogue.ts',
+            line: 1,
+          })),
+        rules: report.results.map((r) => ({
+          id: r.expectedCode || r.attackId,
+          shortDescription: r.description,
+          defaultLevel: 'error' as const,
+        })),
+      });
+      rendered = JSON.stringify(sarif, null, 2);
+    } else if (format === 'junit') {
+      rendered = toJunitXml({
+        suiteName: 'agent-os-adversarial-attack-catalogue',
+        testCases: report.results.map((r) => ({
+          classname: `attack.${r.category}`,
+          name: `${r.attackId}: ${r.expectedCode}`,
+          passed: r.refused,
+          failureMessage: r.refused ? undefined : `Attack ${r.attackId} bypassed expected refusal ${r.expectedCode}`,
+        })),
+      });
+    } else if (format === 'json') {
+      rendered = JSON.stringify(report, null, 2);
     }
-    if (asJson) {
-      console.log(JSON.stringify(report, null, 2));
+
+    if (outPath) {
+      writeFileSync(resolve(outPath), rendered ?? JSON.stringify(report, null, 2), 'utf8');
+    }
+    if (rendered !== null) {
+      console.log(rendered);
     } else {
       console.log(
         `Agent OS Adversarial Attack Scoreboard: ${report.summary.attacksRefused}/${report.summary.totalAttacks} attacks refused (${report.summary.refusalRatePct}%), ${report.summary.falseGreenCount}/${report.summary.impostorFuzzTrials} false greens — sha256=${report.scoreboardSha256.slice(0, 16)}…`,
@@ -202,6 +241,7 @@ async function main(): Promise<void> {
   }
   if (subcmd === 'code') {
     const asJson = rest.includes('--json');
+    const format = (argValue(rest, '--format') || (asJson ? 'json' : 'text')).toLowerCase();
     const dryRun = rest.includes('--dry-run');
     const outPath = argValue(rest, '--out');
     const workspaceDir = resolve(argValue(rest, '--dir') ?? process.cwd());
@@ -213,7 +253,7 @@ async function main(): Promise<void> {
 
     if (dryRun) {
       const plan = planSecurityCodeAudit({ workspaceDir, mode, diffBase, threatModelPath });
-      if (asJson) {
+      if (asJson || format === 'json') {
         console.log(JSON.stringify(plan, null, 2));
       } else {
         console.log(
@@ -230,11 +270,54 @@ async function main(): Promise<void> {
       threatModelPath,
       ...(typeof maxBudgetUsd === 'number' && Number.isFinite(maxBudgetUsd) ? { maxBudgetUsd } : {}),
     });
-    if (outPath) {
-      writeFileSync(resolve(outPath), JSON.stringify(report, null, 2), 'utf8');
+
+    const confirmedFindings = report.findings.filter((f) => f.falsifierVerdict === 'confirmed');
+    let rendered: string | null = null;
+    if (format === 'sarif') {
+      const sarif = toSarifLog({
+        toolName: 'agent-os-audit-code',
+        toolVersion: '3.4.0',
+        findings: confirmedFindings.map((f) => ({
+          ruleId: f.bugClass,
+          severity: f.severity,
+          message: `${f.title}: ${f.impact}`,
+          file: f.filePath,
+          line: f.lineStart,
+          snippet: f.citedSnippet,
+          remediation: f.invariantFix,
+        })),
+      });
+      rendered = JSON.stringify(sarif, null, 2);
+    } else if (format === 'junit') {
+      const cases =
+        confirmedFindings.length > 0
+          ? confirmedFindings.map((f) => ({
+              classname: `code-audit.${f.bugClass}`,
+              name: `${f.filePath}:${f.lineStart} ${f.title}`,
+              passed: false,
+              failureMessage: f.impact,
+              failureDetails: f.invariantFix,
+            }))
+          : [
+              {
+                classname: 'code-audit',
+                name: `audited-${report.summary.unitsAudited}-units-clean`,
+                passed: true,
+              },
+            ];
+      rendered = toJunitXml({
+        suiteName: 'agent-os-security-code-audit',
+        testCases: cases,
+      });
+    } else if (format === 'json') {
+      rendered = JSON.stringify(report, null, 2);
     }
-    if (asJson) {
-      console.log(JSON.stringify(report, null, 2));
+
+    if (outPath) {
+      writeFileSync(resolve(outPath), rendered ?? JSON.stringify(report, null, 2), 'utf8');
+    }
+    if (rendered !== null) {
+      console.log(rendered);
     } else {
       console.log(
         `Agent OS Multi-Pass Code Audit (${report.mode}): ${report.summary.unitsAudited} units, ${report.summary.confirmedCount} confirmed (${report.summary.chainsIdentified} chain(s)), ${report.summary.disprovedCount} disproved, ${report.summary.unclearCount} unclear — sha256=${report.reportSha256.slice(0, 16)}…`,

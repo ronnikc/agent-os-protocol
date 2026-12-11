@@ -16,6 +16,7 @@ import {
   type ConcordiumContractSourceFile,
   type ConcordiumContractTemplateId,
 } from '@agent-os-protocol/concordium-commerce';
+import { toJunitXml, toSarifLog } from '@agent-os-protocol/protocol-core';
 
 function getArgValue(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -114,9 +115,56 @@ function main(): void {
     const sources: ConcordiumContractSourceFile[] = [];
     collectRustSources(targetAbs, dirname(targetAbs), sources);
     const report = auditConcordiumContractSource(sources);
+    const format = (getArgValue(args, '--format') || (asJson ? 'json' : 'text')).toLowerCase();
+    const outPath = getArgValue(args, '--out');
 
-    if (asJson) {
-      console.log(JSON.stringify(report, null, 2));
+    let rendered: string | null = null;
+    if (format === 'sarif') {
+      const sarif = toSarifLog({
+        toolName: 'agent-os-concordium-contract-audit',
+        toolVersion: '3.4.0',
+        findings: report.findings.map((f) => ({
+          ruleId: f.ruleId,
+          severity: f.severity,
+          message: `${f.title}: ${f.message}`,
+          file: f.file,
+          line: f.line,
+          snippet: f.snippet,
+          remediation: f.remediation,
+        })),
+      });
+      rendered = JSON.stringify(sarif, null, 2);
+    } else if (format === 'junit') {
+      const cases =
+        report.findings.length > 0
+          ? report.findings.map((f) => ({
+              classname: `concordium.${f.ruleId}`,
+              name: `${f.file}:${f.line} ${f.title}`,
+              passed: false,
+              failureMessage: f.message,
+              failureDetails: f.remediation,
+            }))
+          : [
+              {
+                classname: 'concordium-contract-audit',
+                name: `audited-${report.auditedFiles.length}-file(s)-clean`,
+                passed: true,
+              },
+            ];
+      rendered = toJunitXml({
+        suiteName: 'agent-os-concordium-contract-audit',
+        testCases: cases,
+      });
+    } else if (format === 'json') {
+      rendered = JSON.stringify(report, null, 2);
+    }
+
+    if (outPath) {
+      writeFileSync(resolve(outPath), rendered ?? JSON.stringify(report, null, 2), 'utf8');
+    }
+
+    if (rendered !== null) {
+      console.log(rendered);
     } else {
       console.log(
         `Concordium Contract Audit (${report.auditedFiles.length} file(s)) — ${report.summary.passed ? 'PASS' : 'FINDINGS DETECTED'}`,
