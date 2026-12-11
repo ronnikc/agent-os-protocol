@@ -63,7 +63,11 @@ export {
   type X402QuotePreflight,
 } from './x402-preflight.js';
 export {
+  CONCORDIUM_PUBLIC_GRPC_ENDPOINTS,
+  createConcordiumOnChainAccountResolver,
   verifyDecisionReceiptConcordium,
+  type ConcordiumAccountInfoSnapshot,
+  type ConcordiumOnChainAccountResolverOptions,
   type VerifyConcordiumDecisionReceiptOptions,
 } from './decision-receipt-verifier.js';
 export {

@@ -1,0 +1,23 @@
+[package]
+name = "agent-os-protocol-concordium"
+version = "3.5.2"
+edition = "2021"
+license = "Apache-2.0"
+description = "Optional Concordium on-chain account verifier for agent-os-protocol-bridge built on Concordium's official Rust SDK (concordium-rust-sdk)."
+readme = "README.md"
+homepage = "https://agent-os-protocol.com/"
+documentation = "https://docs.rs/agent-os-protocol-concordium"
+repository = "https://github.com/ronnikc/agent-os-protocol"
+keywords = ["agent", "governance", "concordium", "ed25519", "protocol"]
+categories = ["cryptography", "authentication"]
+include = ["src/**", "Cargo.toml", "README.md"]
+
+[dependencies]
+agent-os-protocol-bridge = { path = "../agent-os-bridge", version = "3.5.2" }
+concordium-rust-sdk = "10"
+ed25519-dalek = "3"
+hex = "0.4"
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+tonic = { version = "0.12", features = ["tls", "tls-roots"] }
