@@ -1,1 +1,1 @@
-agent-os-bridge>=3.4.0
+agent-os-bridge>=3.5.0
