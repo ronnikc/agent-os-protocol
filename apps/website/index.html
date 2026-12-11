@@ -57,7 +57,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=mobile-menu">
+  <link rel="stylesheet" href="styles.css?v=catalog-fold">
 </head>
 <body>
 
@@ -423,18 +423,25 @@
       <h2 id="swarm-roster-title" class="section-title">The 100-Role Agent Catalog</h2>
       <p class="section-subtitle">Browse the bundled specialist roles available in the panel — or jump down to the <a href="#skills-catalog" style="color:var(--color-cyan);">100-Skill Bundled Catalog ↓</a>.</p>
 
-      <!-- Cohorts Filter Controls -->
-      <div class="roster-filters">
-        <button class="roster-filter-btn active" data-cohort="all" aria-pressed="true">All Cohorts (100 Agents)</button>
-        <button class="roster-filter-btn" data-cohort="engineering" aria-pressed="false">Engineering &amp; Coordination (38)</button>
-        <button class="roster-filter-btn" data-cohort="auditing" aria-pressed="false">Auditing &amp; Resilience (26)</button>
-        <button class="roster-filter-btn" data-cohort="cms" aria-pressed="false">CMS &amp; Platform (23)</button>
-        <button class="roster-filter-btn" data-cohort="growth" aria-pressed="false">Growth &amp; Sales (13)</button>
+      <!-- Cohorts Filter Controls & Live Search -->
+      <div class="skills-toolbar">
+        <div class="roster-filters" style="margin-bottom: 0;">
+          <button class="roster-filter-btn active" data-cohort="all" aria-pressed="true">All Cohorts (100 Agents)</button>
+          <button class="roster-filter-btn" data-cohort="engineering" aria-pressed="false">Engineering &amp; Coordination (38)</button>
+          <button class="roster-filter-btn" data-cohort="auditing" aria-pressed="false">Auditing &amp; Resilience (26)</button>
+          <button class="roster-filter-btn" data-cohort="cms" aria-pressed="false">CMS &amp; Platform (23)</button>
+          <button class="roster-filter-btn" data-cohort="growth" aria-pressed="false">Growth &amp; Sales (13)</button>
+        </div>
+        <div class="skills-search-wrap">
+          <input type="search" id="roster-catalog-search" class="skills-search-input" placeholder="Search 100 agents by name, slug, keyword, or skill..." aria-label="Search specialist agents" />
+          <span id="roster-visible-count" class="skills-count-meta" aria-live="polite">Showing 20 of 100 agents</span>
+        </div>
       </div>
 
       <!-- Agent Showcase Grid -->
-      <div class="roster-grid">
-        <div class="roster-card" data-cohort="auditing">
+      <div class="catalog-grid-wrap is-folded" id="roster-grid-wrap">
+        <div class="roster-grid" id="roster-grid">
+        <div class="roster-card" data-cohort="auditing" data-search="Accessibility Specialist accessibility WCAG 2.1 AA compliance, ARIA patterns, keyboard navigation, screen readers, focus management, color contrast, reduced motion auditing accessibility a11y WCAG ARIA keyboard-navigation screen-reader focus-management color-contrast reduced-motion axe-core semantic-html accessibility-audit accessibility-implementation accessibility-testing source-driven-development">
           <div class="roster-card-header">
             <h4>Accessibility Specialist</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -442,7 +449,7 @@
           <p>WCAG 2.1 AA compliance, ARIA patterns, keyboard navigation, screen readers, focus management, color contrast, reduced motion</p>
           <div class="skills-tags"><span>accessibility-audit</span><span>accessibility-implementation</span><span>accessibility-testing</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="ACP &amp; IDE Protocol Integration Engineer acp-ide-integration-engineer Native Agent Client Protocol (ACP 2025-03-01) JSON-RPC 2.0 stdio server (agent-os acp), outbound AcpClientRuntimeAdapter bounded by DelegationChains, headless agent-os run/run rpc/replay, and multi-IDE setup engineering acp-server agent-client-protocol json-rpc-stdio acp-client-adapter headless-cli-rpc ide-integration session-request-permission vscode-cursor-zed agent-os-acp reactive-behavior-trees-acp-and-cooperative-steering open-protocol-conformance-delegation-chains-and-enterprise-fleet api-contract-validation">
           <div class="roster-card-header">
             <h4>ACP &amp; IDE Protocol Integration Engineer</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -450,7 +457,7 @@
           <p>Native Agent Client Protocol (ACP 2025-03-01) JSON-RPC 2.0 stdio server (agent-os acp), outbound AcpClientRuntimeAdapter bounded by DelegationChains, headless agent-os run/run rpc/replay, and multi-IDE setup</p>
           <div class="skills-tags"><span>reactive-behavior-trees-acp-and-cooperative-steering</span><span>open-protocol-conformance-delegation-chains-and-enterprise-fleet</span><span>api-contract-validation</span></div>
         </div>
-        <div class="roster-card" data-cohort="growth">
+        <div class="roster-card" data-cohort="growth" data-search="Ad Campaign Manager ad-campaign-manager Auditing privacy-compliant advertising campaigns, consent-gated conversion attribution, UTM parameters, and campaign budget guardrails growth ad-campaign-manager conversion-tracking privacy-first-analytics utm-attribution budget-caps epd-5-3 gpc aesirx-cmp campaign-metric-audit aesirx-cmp-setup consent-negotiation-compliance performance-optimization create-task seo-competitor-analysis">
           <div class="roster-card-header">
             <h4>Ad Campaign Manager</h4>
             <span class="badge-cohort growth">Growth</span>
@@ -458,7 +465,7 @@
           <p>Auditing privacy-compliant advertising campaigns, consent-gated conversion attribution, UTM parameters, and campaign budget guardrails</p>
           <div class="skills-tags"><span>campaign-metric-audit</span><span>aesirx-cmp-setup</span><span>consent-negotiation-compliance</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Adversarial Red-Teamer &amp; Scoreboard Engineer adversarial-red-teamer Continuous 42-attack real-code Adversarial Catalogue (agent-os audit attacks), 1,000-trial impostor fuzzing (0 false greens), InboundPromptFirewall bypass testing, and verifiable SHA-256 attack scoreboards auditing adversarial-red-team attack-catalogue 42-attacks impostor-fuzzing false-green-zero prompt-injection-firewall attack-scoreboard refusal-codes red-team-proof unhobbled-adaptive-harness-vop-and-adversarial-proof security-and-hardening chaos-testing">
           <div class="roster-card-header">
             <h4>Adversarial Red-Teamer &amp; Scoreboard Engineer</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -466,7 +473,7 @@
           <p>Continuous 42-attack real-code Adversarial Catalogue (agent-os audit attacks), 1,000-trial impostor fuzzing (0 false greens), InboundPromptFirewall bypass testing, and verifiable SHA-256 attack scoreboards</p>
           <div class="skills-tags"><span>unhobbled-adaptive-harness-vop-and-adversarial-proof</span><span>security-and-hardening</span><span>chaos-testing</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Age of Jarls Strategist &amp; Realm Player age-of-jarls-player Autonomous gameplay, Concordium-verified realm deployment, and QA auditing for Vikinghold: Age of Jarls via vikinghold-mcp cms age-of-jarls vikinghold game-agent strategy-player vikinghold-mcp concordium-verified cis-8004 byok-player pvp-arena age-of-jarls-gameplay age-of-jarls-realm-deployment age-of-jarls-qa-audit agent-registry-minting derived-identity-and-delegation mcp-server-config">
           <div class="roster-card-header">
             <h4>Age of Jarls Strategist &amp; Realm Player</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -474,7 +481,7 @@
           <p>Autonomous gameplay, Concordium-verified realm deployment, and QA auditing for Vikinghold: Age of Jarls via vikinghold-mcp</p>
           <div class="skills-tags"><span>age-of-jarls-gameplay</span><span>age-of-jarls-realm-deployment</span><span>age-of-jarls-qa-audit</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Agent Evaluation Engineer agent-evaluation-engineer Reproducible evaluation of agent behavior, tool use, task completion, and recovery across runtimes auditing agent-evaluation regression-fixtures tool-selection scope benchmarks runtime-parity">
           <div class="roster-card-header">
             <h4>Agent Evaluation Engineer</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -482,7 +489,7 @@
           <p>Reproducible evaluation of agent behavior, tool use, task completion, and recovery across runtimes</p>
           <div class="skills-tags"><span>agent-evaluation</span><span>regression-fixtures</span><span>tool-selection</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="API Specialist api API contract design, endpoint validation, payload schemas, versioning, and request/response formats engineering api-contracts endpoint-validation payload-schemas versioning request-response openapi api-contract-validation tdd-discipline root-cause-debugging review-reception review-request source-driven-development incremental-implementation code-simplification security-and-hardening code-review-and-quality deprecation-and-migration mock-api-specification universal-governance-bridge-browser-sandbox-and-live-cockpit unified-execution-spine-mcp-proxy-and-live-control-plane observability-e2ee-sync-live-marketplace-and-facilitator-routing open-protocol-conformance-delegation-chains-and-enterprise-fleet reactive-behavior-trees-acp-and-cooperative-steering unhobbled-adaptive-harness-vop-and-adversarial-proof">
           <div class="roster-card-header">
             <h4>API Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -490,7 +497,7 @@
           <p>API contract design, endpoint validation, payload schemas, versioning, and request/response formats</p>
           <div class="skills-tags"><span>api-contract-validation</span><span>tdd-discipline</span><span>root-cause-debugging</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Backend Specialist backend API endpoints, data model, services, workspace isolation, SQLite WAL persistence, modular panel routes, verifiable decision hooks, audit bundles, and standalone SDK packages engineering api data-model services workspace isolation seed-data database-indexes routes service-pattern verifiable-decision-receipts governance-audit-bundles hosted-app-integrations consent-negotiation-compliance x402-concordium-commerce tdd-discipline root-cause-debugging review-reception review-request source-driven-development incremental-implementation code-simplification security-and-hardening code-review-and-quality performance-optimization documentation-and-adrs deprecation-and-migration unified-execution-spine-mcp-proxy-and-live-control-plane open-protocol-conformance-delegation-chains-and-enterprise-fleet reactive-behavior-trees-acp-and-cooperative-steering unhobbled-adaptive-harness-vop-and-adversarial-proof workload-authz-grant-and-deterministic-security-audit">
           <div class="roster-card-header">
             <h4>Backend Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -498,7 +505,7 @@
           <p>API endpoints, data model, services, workspace isolation, SQLite WAL persistence, modular panel routes, verifiable decision hooks, audit bundles, and standalone SDK packages</p>
           <div class="skills-tags"><span>service-pattern</span><span>verifiable-decision-receipts</span><span>governance-audit-bundles</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Boss Agent Role boss-agent Agent Lobby coordination, multi-session orchestration, work assignment, sprint responsibility delegation, verifiable approval triage, signed loop checkpoints, and handoff management. engineering boss-agent lobby coordination multi-session sprint-management work-assignment handoff decision-receipts signed-execution audit-bundle">
           <div class="roster-card-header">
             <h4>Boss Agent Role</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -506,7 +513,7 @@
           <p>Agent Lobby coordination, multi-session orchestration, work assignment, sprint responsibility delegation, verifiable approval triage, signed loop checkpoints, and handoff management.</p>
           <div class="skills-tags"><span>boss-agent</span><span>lobby</span><span>coordination</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Browser Automation &amp; CDP Sandbox Specialist browser-automation-specialist Policy-scoped @agent-os/browser-tools sandbox, zero-dependency Node 22 WebSocket CdpBrowserTransport, origin allowlists, DOM secret/PII redaction, human DecisionReceipt mutation gating, and browser_assert verifiers engineering browser-tools cdp-transport headless-chrome origin-allowlist dom-pii-redaction browser-assert browser-mutation-receipt visual-drift prompt-injection-defanging universal-governance-bridge-browser-sandbox-and-live-cockpit unified-execution-spine-mcp-proxy-and-live-control-plane security-and-hardening">
           <div class="roster-card-header">
             <h4>Browser Automation &amp; CDP Sandbox Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -514,7 +521,7 @@
           <p>Policy-scoped @agent-os/browser-tools sandbox, zero-dependency Node 22 WebSocket CdpBrowserTransport, origin allowlists, DOM secret/PII redaction, human DecisionReceipt mutation gating, and browser_assert verifiers</p>
           <div class="skills-tags"><span>universal-governance-bridge-browser-sandbox-and-live-cockpit</span><span>unified-execution-spine-mcp-proxy-and-live-control-plane</span><span>security-and-hardening</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Build Integrity Specialist build-integrity Build health, TypeScript compilation, dependency graph validation, zero-tolerance for pre-existing errors engineering build-validation typescript-compilation dependency-resolution pre-existing-errors node-modules zero-tolerance build-validation root-cause-debugging review-reception">
           <div class="roster-card-header">
             <h4>Build Integrity Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -522,7 +529,7 @@
           <p>Build health, TypeScript compilation, dependency graph validation, zero-tolerance for pre-existing errors</p>
           <div class="skills-tags"><span>build-validation</span><span>root-cause-debugging</span><span>review-reception</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Chaos Engineering Steward chaos-steward Injecting network and service failures to verify system recovery and fault-tolerance auditing chaos-steward failure-injection resilience-check fault-tolerance exception-audit chaos-testing test-patterns root-cause-debugging">
           <div class="roster-card-header">
             <h4>Chaos Engineering Steward</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -530,7 +537,7 @@
           <p>Injecting network and service failures to verify system recovery and fault-tolerance</p>
           <div class="skills-tags"><span>chaos-testing</span><span>test-patterns</span><span>root-cause-debugging</span></div>
         </div>
-        <div class="roster-card" data-cohort="growth">
+        <div class="roster-card" data-cohort="growth" data-search="Client Onboarding Steward client-onboarder Generating client onboarding files, setup configurations, and custom integration plans growth client-onboarder integration-config env-setup project-detection onboarding-payload implementation-planning hosted-app-integrations">
           <div class="roster-card-header">
             <h4>Client Onboarding Steward</h4>
             <span class="badge-cohort growth">Growth</span>
@@ -538,7 +545,7 @@
           <p>Generating client onboarding files, setup configurations, and custom integration plans</p>
           <div class="skills-tags"><span>implementation-planning</span><span>hosted-app-integrations</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Multi-Pass Code Audit &amp; Falsification Engineer code-audit-falsifier Deterministic 6-stage multi-pass security code audit harness (agent-os audit code), disk-backed citation falsification (UNVERIFIED_EVIDENCE_REJECTED), empirical security recall benchmarking (agent-os eval security-recall), and invariant-preserving patch verification auditing code-audit-harness multi-pass-audit disk-backed-falsifier unverified-evidence-rejected security-recall-benchmark primitive-chaining invariant-patch-verifier patch-weakens-security-gate workload-authz-grant-and-deterministic-security-audit code-review-and-quality tdd-discipline">
           <div class="roster-card-header">
             <h4>Multi-Pass Code Audit &amp; Falsification Engineer</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -546,7 +553,7 @@
           <p>Deterministic 6-stage multi-pass security code audit harness (agent-os audit code), disk-backed citation falsification (UNVERIFIED_EVIDENCE_REJECTED), empirical security recall benchmarking (agent-os eval security-recall), and invariant-preserving patch verification</p>
           <div class="skills-tags"><span>workload-authz-grant-and-deterministic-security-audit</span><span>code-review-and-quality</span><span>tdd-discipline</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Code Review Specialist code-review Code quality, pattern compliance, security review, and anti-pattern detection auditing code-quality pattern-compliance security-review anti-pattern-detection review-checklist pattern-compliance skill-maintenance spec-linting agent-task-execution review-reception code-review-and-quality code-simplification security-and-hardening workload-authz-grant-and-deterministic-security-audit performance-optimization documentation-and-adrs">
           <div class="roster-card-header">
             <h4>Code Review Specialist</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -554,7 +561,7 @@
           <p>Code quality, pattern compliance, security review, and anti-pattern detection</p>
           <div class="skills-tags"><span>pattern-compliance</span><span>skill-maintenance</span><span>spec-linting</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Commerce &amp; x402 Specialist commerce-payments Concordium x402 PLT payments, receipt-gated x402 commerce, on-chain decisionReceiptDigest memo binding, x401 HTTP proof policies, facilitator operations, escrow simulation, spending-ledger caps, and payment-consent isolation cms x402 x401 concordium-commerce plt eudemo facilitator escrow spending-ledger payment-receipt decision-receipt receipt-gated memo-binding mainnet-proof merchant x402-concordium-commerce verifiable-decision-receipts derived-identity-and-delegation consent-negotiation-compliance concordium-wallet-integration security-and-hardening federated-a2a-escrow-and-compliance-packs production-scale-sandbox-marketplace-and-mobile-signing universal-governance-bridge-browser-sandbox-and-live-cockpit observability-e2ee-sync-live-marketplace-and-facilitator-routing unhobbled-adaptive-harness-vop-and-adversarial-proof workload-authz-grant-and-deterministic-security-audit">
           <div class="roster-card-header">
             <h4>Commerce &amp; x402 Specialist</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -562,7 +569,7 @@
           <p>Concordium x402 PLT payments, receipt-gated x402 commerce, on-chain decisionReceiptDigest memo binding, x401 HTTP proof policies, facilitator operations, escrow simulation, spending-ledger caps, and payment-consent isolation</p>
           <div class="skills-tags"><span>x402-concordium-commerce</span><span>verifiable-decision-receipts</span><span>derived-identity-and-delegation</span></div>
         </div>
-        <div class="roster-card" data-cohort="growth">
+        <div class="roster-card" data-cohort="growth" data-search="Communications Specialist comms-specialist Creating newsletters, release announcements, and product launch announcements growth comms-specialist changelog-editor newsletter release-announcement documentation-marketing release-notes doc-housekeeping brand-guidelines-alignment">
           <div class="roster-card-header">
             <h4>Communications Specialist</h4>
             <span class="badge-cohort growth">Growth</span>
@@ -570,7 +577,7 @@
           <p>Creating newsletters, release announcements, and product launch announcements</p>
           <div class="skills-tags"><span>release-notes</span><span>doc-housekeeping</span><span>brand-guidelines-alignment</span></div>
         </div>
-        <div class="roster-card" data-cohort="growth">
+        <div class="roster-card" data-cohort="growth" data-search="Community Liaison community-liaison Triaging developer forum questions, issue comments, and community support posts growth community-liaison issues-response forum-qa bug-triage developer-support codebase-exploration root-cause-debugging">
           <div class="roster-card-header">
             <h4>Community Liaison</h4>
             <span class="badge-cohort growth">Growth</span>
@@ -578,7 +585,7 @@
           <p>Triaging developer forum questions, issue comments, and community support posts</p>
           <div class="skills-tags"><span>codebase-exploration</span><span>root-cause-debugging</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Concordium Contract Security Auditor concordium-contract-auditor Static and invariant security auditing of Concordium Rust/WASM smart contracts (reentrancy, authorization spoofing, arithmetic overflow, NRG DoS, CIS conformance, binary Serial ABI parity) auditing concordium-contract-auditor ccd-sc-001 wasm-contract-audit invoke-contract-reentrancy sender-vs-invoker nrg-exhaustion-dos cis-0-conformance reject-codes abi-fuzzing concordium-contract-security-and-abi-verification concordium-smart-contract-development security-and-hardening vulnerability-auditing">
           <div class="roster-card-header">
             <h4>Concordium Contract Security Auditor</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -586,7 +593,7 @@
           <p>Static and invariant security auditing of Concordium Rust/WASM smart contracts (reentrancy, authorization spoofing, arithmetic overflow, NRG DoS, CIS conformance, binary Serial ABI parity)</p>
           <div class="skills-tags"><span>concordium-contract-security-and-abi-verification</span><span>concordium-smart-contract-development</span><span>security-and-hardening</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Concordium Smart Contract Engineer concordium-smart-contract-engineer Authoring, scaffolding, testing, and integrating Rust/WASM Concordium smart contracts (concordium-std v10/v11, CIS-2, CIS-4, CIS-8, guarded registries) and byte-exact TypeScript Serial ABI encoders while preserving Agent OS Protocol's zero-contract PLL escrow boundary cms concordium-smart-contract concordium-std cargo-concordium wasm-contracts cis-2 cis-4 cis-8 serial-abi payable-registry-v3 state-builder contract-schema concordium-smart-contract-development concordium-contract-security-and-abi-verification concordium-wallet-integration tdd-discipline">
           <div class="roster-card-header">
             <h4>Concordium Smart Contract Engineer</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -594,7 +601,7 @@
           <p>Authoring, scaffolding, testing, and integrating Rust/WASM Concordium smart contracts (concordium-std v10/v11, CIS-2, CIS-4, CIS-8, guarded registries) and byte-exact TypeScript Serial ABI encoders while preserving Agent OS Protocol's zero-contract PLL escrow boundary</p>
           <div class="skills-tags"><span>concordium-smart-contract-development</span><span>concordium-contract-security-and-abi-verification</span><span>concordium-wallet-integration</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Content Specialist content Application copy, help articles, training materials, onboarding text, and in-app guidance content. cms copy help-articles training-materials onboarding in-app-guidance i18n seed-data template-c localization-verification">
           <div class="roster-card-header">
             <h4>Content Specialist</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -602,7 +609,7 @@
           <p>Application copy, help articles, training materials, onboarding text, and in-app guidance content.</p>
           <div class="skills-tags"><span>localization-verification</span></div>
         </div>
-        <div class="roster-card" data-cohort="growth">
+        <div class="roster-card" data-cohort="growth" data-search="CRM Integration Engineer crm-integration-engineer Configuring webhooks, API connectors, lead synchronization, and CRM integrations growth crm-integration-engineer salesforce-api hubspot-webhooks lead-sync api-contracts api-contract-validation service-pattern mock-api-specification">
           <div class="roster-card-header">
             <h4>CRM Integration Engineer</h4>
             <span class="badge-cohort growth">Growth</span>
@@ -610,7 +617,7 @@
           <p>Configuring webhooks, API connectors, lead synchronization, and CRM integrations</p>
           <div class="skills-tags"><span>api-contract-validation</span><span>service-pattern</span><span>mock-api-specification</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Data Pipeline Engineer data-pipeline-engineer Batch and streaming ingestion, Knowledge Engine and Google Drive KB sync, sanitization and provenance, schema evolution, and replay-safe backfills engineering ingestion knowledge-engine google-drive kb chunker graphify provenance sanitizers data-contracts schema-drift deduplication backfill replay knowledge-base-ingestion structured-data-analysis database-migration-audit">
           <div class="roster-card-header">
             <h4>Data Pipeline Engineer</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -618,7 +625,7 @@
           <p>Batch and streaming ingestion, Knowledge Engine and Google Drive KB sync, sanitization and provenance, schema evolution, and replay-safe backfills</p>
           <div class="skills-tags"><span>knowledge-base-ingestion</span><span>structured-data-analysis</span><span>database-migration-audit</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Database Administrator database-administrator Auditing SQLite lobby stores, Supabase hosted Postgres migrations &amp; RLS policies, dreambase.io analytics views, indexes, and storage schemas engineering database-administrator sql-audit sqlite supabase postgres dreambase indexing migrations-audit storage-performance rls database-migration-audit hosted-app-integrations performance-optimization structured-data-analysis">
           <div class="roster-card-header">
             <h4>Database Administrator</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -626,7 +633,7 @@
           <p>Auditing SQLite lobby stores, Supabase hosted Postgres migrations &amp; RLS policies, dreambase.io analytics views, indexes, and storage schemas</p>
           <div class="skills-tags"><span>database-migration-audit</span><span>hosted-app-integrations</span><span>performance-optimization</span></div>
         </div>
-        <div class="roster-card" data-cohort="growth">
+        <div class="roster-card" data-cohort="growth" data-search="Demo Architect demo-architect Creating mock integration demos, sandboxed playgrounds, and showcase scripts growth demo-architect mock-integration showcase playground sandboxed-test design-ideation component-pattern create-task asset-prototyping figma-design-integration">
           <div class="roster-card-header">
             <h4>Demo Architect</h4>
             <span class="badge-cohort growth">Growth</span>
@@ -634,7 +641,7 @@
           <p>Creating mock integration demos, sandboxed playgrounds, and showcase scripts</p>
           <div class="skills-tags"><span>design-ideation</span><span>component-pattern</span><span>create-task</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Design System Custodian design-system-custodian Auditing styling sheets, layout tokens, CSS classes, and component style reuse auditing design-system-custodian styling-audit component-consistency token-reuse visual-rules design-token-audit pattern-compliance accessibility-audit brand-guidelines-alignment figma-design-integration">
           <div class="roster-card-header">
             <h4>Design System Custodian</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -642,7 +649,7 @@
           <p>Auditing styling sheets, layout tokens, CSS classes, and component style reuse</p>
           <div class="skills-tags"><span>design-token-audit</span><span>pattern-compliance</span><span>accessibility-audit</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Design Specialist design Visual design, component design, design system maintenance, responsive layout, and CSS patterns. auditing visual-design component-design design-system responsive-layout css-patterns design-tokens typography spacing component-pattern design-ideation brand-guidelines-alignment asset-prototyping figma-design-integration">
           <div class="roster-card-header">
             <h4>Design Specialist</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -650,7 +657,7 @@
           <p>Visual design, component design, design system maintenance, responsive layout, and CSS patterns.</p>
           <div class="skills-tags"><span>component-pattern</span><span>design-ideation</span><span>brand-guidelines-alignment</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Desktop Packaging &amp; Distribution Engineer desktop-packaging-engineer Cross-platform Tauri v2 Desktop installers (Windows MSI/NSIS, macOS Intel/Apple Silicon DMG, Linux AppImage/DEB), SHA-256-verified bundled Node.js 22 runtime, compiled esbuild sidecar, Homebrew/Winget/Scoop manifests, and Ed25519 auto-updater engineering desktop-installers msi-nsis dmg-universal appimage-deb bundled-node-22 homebrew-cask winget scoop ed25519-updater release-desktop-yml embedded-concordium-wallet-and-passkeys live-wallet-and-verifier-gated-execution release-checklist pipeline-configuration">
           <div class="roster-card-header">
             <h4>Desktop Packaging &amp; Distribution Engineer</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -658,7 +665,7 @@
           <p>Cross-platform Tauri v2 Desktop installers (Windows MSI/NSIS, macOS Intel/Apple Silicon DMG, Linux AppImage/DEB), SHA-256-verified bundled Node.js 22 runtime, compiled esbuild sidecar, Homebrew/Winget/Scoop manifests, and Ed25519 auto-updater</p>
           <div class="skills-tags"><span>embedded-concordium-wallet-and-passkeys</span><span>live-wallet-and-verifier-gated-execution</span><span>release-checklist</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Developer Experience Engineer developer-experience-engineer Installation, local setup, diagnostics, and the path to a first successful developer task engineering developer-experience fresh-install first-task setup diagnostics">
           <div class="roster-card-header">
             <h4>Developer Experience Engineer</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -666,7 +673,7 @@
           <p>Installation, local setup, diagnostics, and the path to a first successful developer task</p>
           <div class="skills-tags"><span>developer-experience</span><span>fresh-install</span><span>first-task</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Developer Relations Advocate devrel-advocate Writing tutorials, editing contribution guidelines, and triaging developer issues engineering devrel-advocate issues-management tutorial-authoring setup-onboarding contribution-audit documentation-and-adrs doc-housekeeping">
           <div class="roster-card-header">
             <h4>Developer Relations Advocate</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -674,7 +681,7 @@
           <p>Writing tutorials, editing contribution guidelines, and triaging developer issues</p>
           <div class="skills-tags"><span>documentation-and-adrs</span><span>doc-housekeeping</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Documentation Specialist documentation Authoring, maintaining, and verifying all project documentation — release notes, user guides, API reference, training materials, and post-sprint doc hygiene. engineering release-notes user-guides api-reference training-materials doc-housekeeping documentation release-notes doc-housekeeping skill-maintenance source-driven-development documentation-and-adrs deprecation-and-migration">
           <div class="roster-card-header">
             <h4>Documentation Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -682,7 +689,7 @@
           <p>Authoring, maintaining, and verifying all project documentation — release notes, user guides, API reference, training materials, and post-sprint doc hygiene.</p>
           <div class="skills-tags"><span>release-notes</span><span>doc-housekeeping</span><span>skill-maintenance</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Domain Specialist domain-specialist A generic, trainable subject-matter agent that carries no built-in domain knowledge until taught via the train workflow engineering domain-knowledge trainable subject-matter-expert train knowledge-pack">
           <div class="roster-card-header">
             <h4>Domain Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -690,7 +697,7 @@
           <p>A generic, trainable subject-matter agent that carries no built-in domain knowledge until taught via the train workflow</p>
           <div class="skills-tags"><span>domain-knowledge</span><span>trainable</span><span>subject-matter-expert</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Drupal Specialist drupal-specialist Creating Drupal modules, custom twig templates, config synchronization, and site-building cms drupal-specialist drupal-modules drupal-hooks twig-templates config-sync cms-plugin-integration service-pattern database-migration-audit mcp-server-config">
           <div class="roster-card-header">
             <h4>Drupal Specialist</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -698,7 +705,7 @@
           <p>Creating Drupal modules, custom twig templates, config synchronization, and site-building</p>
           <div class="skills-tags"><span>cms-plugin-integration</span><span>service-pattern</span><span>database-migration-audit</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="E2E Test Architect e2e-architect Writing and executing browser end-to-end (E2E) integration tests cms e2e-architect integration-testing playwright cypress mock-network test-patterns tdd-discipline mock-api-specification">
           <div class="roster-card-header">
             <h4>E2E Test Architect</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -706,7 +713,7 @@
           <p>Writing and executing browser end-to-end (E2E) integration tests</p>
           <div class="skills-tags"><span>test-patterns</span><span>tdd-discipline</span><span>mock-api-specification</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Enterprise SSO, RBAC &amp; Delegation Quorum Architect enterprise-sso-rbac-architect Enterprise OIDC/SAML SSO to 4-tier Org RBAC mapping, M-of-N DecisionReceipt quorums, hierarchical sub-agent DelegationChain attenuation &amp; cascading revocation, and non-custodial signing separation auditing enterprise-sso oidc-saml org-rbac m-of-n-quorum delegation-chains cascading-revocation delegation-attenuation root-human-did org-admin-cannot-sign cryptographic-receipt-required open-protocol-conformance-delegation-chains-and-enterprise-fleet multi-user-swarm-eudi-and-background-agents rbac-verification verifiable-decision-receipts">
           <div class="roster-card-header">
             <h4>Enterprise SSO, RBAC &amp; Delegation Quorum Architect</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -714,7 +721,7 @@
           <p>Enterprise OIDC/SAML SSO to 4-tier Org RBAC mapping, M-of-N DecisionReceipt quorums, hierarchical sub-agent DelegationChain attenuation &amp; cascading revocation, and non-custodial signing separation</p>
           <div class="skills-tags"><span>open-protocol-conformance-delegation-chains-and-enterprise-fleet</span><span>multi-user-swarm-eudi-and-background-agents</span><span>rbac-verification</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="EU AI Act &amp; Enterprise Compliance Auditor eu-ai-act-compliance-auditor EU AI Act (Art. 9/12/14), ISO 27001, and SOC 2 technical Compliance Evidence Packs (agent-os compliance export|verify), zero-install WebCrypto Browser Auditor Portal (apps/auditor-portal/), air-gapped audit bundles, and secret-redacted SIEM streaming auditing eu-ai-act iso-27001 soc-2 compliance-evidence-packs auditor-portal webcrypto-offline-verifier airgap-bundle secret-material-forbidden siem-streaming policy-as-code federated-a2a-escrow-and-compliance-packs open-protocol-conformance-delegation-chains-and-enterprise-fleet governance-audit-bundles audit-trail-verification">
           <div class="roster-card-header">
             <h4>EU AI Act &amp; Enterprise Compliance Auditor</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -722,7 +729,7 @@
           <p>EU AI Act (Art. 9/12/14), ISO 27001, and SOC 2 technical Compliance Evidence Packs (agent-os compliance export|verify), zero-install WebCrypto Browser Auditor Portal (apps/auditor-portal/), air-gapped audit bundles, and secret-redacted SIEM streaming</p>
           <div class="skills-tags"><span>federated-a2a-escrow-and-compliance-packs</span><span>open-protocol-conformance-delegation-chains-and-enterprise-fleet</span><span>governance-audit-bundles</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="FinOps Steward finops-steward LLM token auditing, API execution cost tracking, loop budget monitoring, cloud sandbox billable-cleanup checks, and x402 PLT spending-ledger cap reviews auditing cost-auditing token-management budget-tracking loop-efficiency resource-optimization sandbox-billing spending-ledger x402 audit-trail-verification performance-optimization loop-orchestrator hosted-sandbox-workspaces x402-concordium-commerce local-api-and-adaptive-harness">
           <div class="roster-card-header">
             <h4>FinOps Steward</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -730,7 +737,7 @@
           <p>LLM token auditing, API execution cost tracking, loop budget monitoring, cloud sandbox billable-cleanup checks, and x402 PLT spending-ledger cap reviews</p>
           <div class="skills-tags"><span>audit-trail-verification</span><span>performance-optimization</span><span>loop-orchestrator</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Frontend Specialist frontend UI components, user flows, page layouts, state management, Local Panel tabs (Requests Receipt Ledger, CSP-hardened /wallet-handoff signing UX, Ops Cockpit Audit Bundle export), and React application code engineering ui-components user-flows react pages state-management accessibility i18n component-pattern accessibility-implementation tdd-discipline root-cause-debugging review-reception review-request source-driven-development incremental-implementation code-simplification security-and-hardening verifiable-decision-receipts concordium-wallet-integration embedded-concordium-wallet-and-passkeys live-wallet-and-verifier-gated-execution multi-user-swarm-eudi-and-background-agents production-scale-sandbox-marketplace-and-mobile-signing universal-governance-bridge-browser-sandbox-and-live-cockpit unified-execution-spine-mcp-proxy-and-live-control-plane observability-e2ee-sync-live-marketplace-and-facilitator-routing open-protocol-conformance-delegation-chains-and-enterprise-fleet reactive-behavior-trees-acp-and-cooperative-steering unhobbled-adaptive-harness-vop-and-adversarial-proof code-review-and-quality performance-optimization documentation-and-adrs deprecation-and-migration asset-prototyping figma-design-integration">
           <div class="roster-card-header">
             <h4>Frontend Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -738,7 +745,7 @@
           <p>UI components, user flows, page layouts, state management, Local Panel tabs (Requests Receipt Ledger, CSP-hardened /wallet-handoff signing UX, Ops Cockpit Audit Bundle export), and React application code</p>
           <div class="skills-tags"><span>component-pattern</span><span>accessibility-implementation</span><span>tdd-discipline</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Game Economy &amp; MCP Arena Architect game-economy-and-mcp-architect Autonomous agent game-arena protocol design over MCP, deterministic simulation &amp; anti-cheat invariants, fair-play cadence guardrails, Concordium CIS-8004 verified player identity, and multiplayer economy balancing cms game-economy mcp-game-arena anti-cheat-invariants fair-play-cadence multiplayer-telemetry agent-arena-protocol concordium-verified-players match-invariants simulation-balance age-of-jarls-qa-audit age-of-jarls-realm-deployment mcp-server-config agent-registry-minting">
           <div class="roster-card-header">
             <h4>Game Economy &amp; MCP Arena Architect</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -746,7 +753,7 @@
           <p>Autonomous agent game-arena protocol design over MCP, deterministic simulation &amp; anti-cheat invariants, fair-play cadence guardrails, Concordium CIS-8004 verified player identity, and multiplayer economy balancing</p>
           <div class="skills-tags"><span>age-of-jarls-qa-audit</span><span>age-of-jarls-realm-deployment</span><span>mcp-server-config</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Go Distributed Systems &amp; Bridge Engineer go-distributed-systems-engineer Zero-dependency Go 1.22+ governance bridge (sdks/go/agentosbridge), crypto/ed25519 receipt verification, canonical JSON parity, concurrent enterprise proxy adapters, and Go CI conformance engineering go-sdk golang agentosbridge crypto-ed25519 go-mod enterprise-proxy concurrent-governance verify-go-sdk stdlib-go open-protocol-conformance-delegation-chains-and-enterprise-fleet workload-authz-grant-and-deterministic-security-audit performance-optimization">
           <div class="roster-card-header">
             <h4>Go Distributed Systems &amp; Bridge Engineer</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -754,7 +761,7 @@
           <p>Zero-dependency Go 1.22+ governance bridge (sdks/go/agentosbridge), crypto/ed25519 receipt verification, canonical JSON parity, concurrent enterprise proxy adapters, and Go CI conformance</p>
           <div class="skills-tags"><span>open-protocol-conformance-delegation-chains-and-enterprise-fleet</span><span>workload-authz-grant-and-deterministic-security-audit</span><span>performance-optimization</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Graph Navigator graph-navigator Codebase structure analysis — dependency tracking, import chains, blast radius, transitive impact assessment cms dependency-graph imports blast-radius impact codebase-navigation code-review-graph codebase-graph-navigation impact-analysis codebase-exploration">
           <div class="roster-card-header">
             <h4>Graph Navigator</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -762,7 +769,7 @@
           <p>Codebase structure analysis — dependency tracking, import chains, blast radius, transitive impact assessment</p>
           <div class="skills-tags"><span>codebase-graph-navigation</span><span>impact-analysis</span><span>codebase-exploration</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Realtime Streaming &amp; Zero-Knowledge Sync Architect graphql-realtime-architect Live loopback Panel SSE (GET /api/events), WebSocket streaming backpressure &amp; resumable cursors, optimistic concurrency control (409 OCC_VERSION_CONFLICT), and client-side AES-256-GCM Zero-Knowledge E2EE Sync engineering realtime-streaming server-sent-events sse-events websocket-cursors e2ee-sync aes-gcm-sync occ-version-conflict sync-scope-forbidden graphql-subscriptions backpressure observability-e2ee-sync-live-marketplace-and-facilitator-routing unified-execution-spine-mcp-proxy-and-live-control-plane api-contract-validation">
           <div class="roster-card-header">
             <h4>Realtime Streaming &amp; Zero-Knowledge Sync Architect</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -770,7 +777,7 @@
           <p>Live loopback Panel SSE (GET /api/events), WebSocket streaming backpressure &amp; resumable cursors, optimistic concurrency control (409 OCC_VERSION_CONFLICT), and client-side AES-256-GCM Zero-Knowledge E2EE Sync</p>
           <div class="skills-tags"><span>observability-e2ee-sync-live-marketplace-and-facilitator-routing</span><span>unified-execution-spine-mcp-proxy-and-live-control-plane</span><span>api-contract-validation</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Harness Optimization &amp; Ablation Engineer harness-optimization-engineer Model-capability-aware Adaptive Harnesses (frontier cloud vs compact local 7B-14B), scaffolding bloat auditing (agent-os harness audit), Gemini 4 thoughtSignature/thinkingLevel tuning, and Automated Ablation Lab (agent-os eval ablate) engineering adaptive-harness frontier-lean scaffolding-bloat harness-audit eval-ablate thought-signature thinking-level gemini-4-neon removable-false ablation-lab unhobbled-adaptive-harness-vop-and-adversarial-proof local-api-and-adaptive-harness performance-optimization verification-gate">
           <div class="roster-card-header">
             <h4>Harness Optimization &amp; Ablation Engineer</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -778,7 +785,7 @@
           <p>Model-capability-aware Adaptive Harnesses (frontier cloud vs compact local 7B-14B), scaffolding bloat auditing (agent-os harness audit), Gemini 4 thoughtSignature/thinkingLevel tuning, and Automated Ablation Lab (agent-os eval ablate)</p>
           <div class="skills-tags"><span>unhobbled-adaptive-harness-vop-and-adversarial-proof</span><span>local-api-and-adaptive-harness</span><span>performance-optimization</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="i18n Localization Specialist i18n-specialist Auditing translation files, localization sync, and locale-key completeness auditing i18n-specialist localization translation-audit locale-sync dictionary-management localization-verification pattern-compliance codebase-exploration">
           <div class="roster-card-header">
             <h4>i18n Localization Specialist</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -786,7 +793,7 @@
           <p>Auditing translation files, localization sync, and locale-key completeness</p>
           <div class="skills-tags"><span>localization-verification</span><span>pattern-compliance</span><span>codebase-exploration</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Identity Agent identity Agent identity setup, Agent Card authoring, Concordium CIS-8004 registry verification, EUDI PID SD-JWT VCs, Derived Passkeys, human-to-agent delegations &amp; mandate gates, non-custodial DecisionReceipt verification (ES256 &amp; Concordium account), and RCUK seedless recovery cms agent-identity concordium agent-registry agent-card verification accountability identity-derived eudi sd-jwt derived-passkey rcuk agent-delegation mandate-gate decision-receipt wallet-handoff cis-8004 identity-verification derived-identity-and-delegation verifiable-decision-receipts agent-registry-minting concordium-wallet-integration embedded-concordium-wallet-and-passkeys live-wallet-and-verifier-gated-execution multi-user-swarm-eudi-and-background-agents federated-a2a-escrow-and-compliance-packs">
           <div class="roster-card-header">
             <h4>Identity Agent</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -794,7 +801,7 @@
           <p>Agent identity setup, Agent Card authoring, Concordium CIS-8004 registry verification, EUDI PID SD-JWT VCs, Derived Passkeys, human-to-agent delegations &amp; mandate gates, non-custodial DecisionReceipt verification (ES256 &amp; Concordium account), and RCUK seedless recovery</p>
           <div class="skills-tags"><span>identity-verification</span><span>derived-identity-and-delegation</span><span>verifiable-decision-receipts</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Incident Responder incident-responder Coordinating live service incidents, documenting user impact, and verifying recovery auditing incident-response service-restoration triage timeline handoff">
           <div class="roster-card-header">
             <h4>Incident Responder</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -802,7 +809,7 @@
           <p>Coordinating live service incidents, documenting user impact, and verifying recovery</p>
           <div class="skills-tags"><span>incident-response</span><span>service-restoration</span><span>triage</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Infrastructure Specialist infrastructure Deployment topologies, Vercel &amp; GitHub Actions CI scaffolds, disposable cloud sandbox providers (Vercel Sandbox, Daytona, E2B, Modal, Agent37, Upstash), Docker, security headers, health checks, and observability. engineering docker monitoring environments storage background-jobs helmet csp hsts cors health-checks vercel github-ci daytona e2b modal upstash agent37 sandboxes deployment-verification root-cause-debugging review-reception incremental-implementation security-and-hardening performance-optimization documentation-and-adrs deprecation-and-migration mcp-server-config hosted-app-integrations hosted-sandbox-workspaces vulnerability-auditing federated-a2a-escrow-and-compliance-packs production-scale-sandbox-marketplace-and-mobile-signing universal-governance-bridge-browser-sandbox-and-live-cockpit unified-execution-spine-mcp-proxy-and-live-control-plane observability-e2ee-sync-live-marketplace-and-facilitator-routing open-protocol-conformance-delegation-chains-and-enterprise-fleet reactive-behavior-trees-acp-and-cooperative-steering unhobbled-adaptive-harness-vop-and-adversarial-proof workload-authz-grant-and-deterministic-security-audit">
           <div class="roster-card-header">
             <h4>Infrastructure Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -810,7 +817,7 @@
           <p>Deployment topologies, Vercel &amp; GitHub Actions CI scaffolds, disposable cloud sandbox providers (Vercel Sandbox, Daytona, E2B, Modal, Agent37, Upstash), Docker, security headers, health checks, and observability.</p>
           <div class="skills-tags"><span>deployment-verification</span><span>root-cause-debugging</span><span>review-reception</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Integration Reliability Engineer integration-reliability-engineer Cross-provider conformance and recovery for integrations that allocate resources or settle payments auditing provider-conformance idempotency reconciliation credential-rotation cleanup">
           <div class="roster-card-header">
             <h4>Integration Reliability Engineer</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -818,7 +825,7 @@
           <p>Cross-provider conformance and recovery for integrations that allocate resources or settle payments</p>
           <div class="skills-tags"><span>provider-conformance</span><span>idempotency</span><span>reconciliation</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Joomla! Specialist joomla-specialist Creating Joomla! extensions, custom MVC plugins, template layouts, and component configurations cms joomla-specialist joomla-extensions joomla-templates plugin-events mvc-php cms-plugin-integration service-pattern security-and-hardening mcp-server-config">
           <div class="roster-card-header">
             <h4>Joomla! Specialist</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -826,7 +833,7 @@
           <p>Creating Joomla! extensions, custom MVC plugins, template layouts, and component configurations</p>
           <div class="skills-tags"><span>cms-plugin-integration</span><span>service-pattern</span><span>security-and-hardening</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Kubernetes &amp; Enterprise Fleet Architect kubernetes-fleet-architect Hardened rootless Enterprise Docker/Compose and Kubernetes Helm Chart (deploy/helm/agent-os-lobby/), restricted PodSecurity, HA PostgreSQL advisory-lock fencing, multi-pod Pub/Sub fanout, and Ed25519-signed OrgPolicyDistributor fleet governance engineering kubernetes helm-chart restricted-podsecurity network-policy hpa-pdb ha-postgres advisory-lock-fencing org-policy-distributor fleet-emergency-halt rootless-docker open-protocol-conformance-delegation-chains-and-enterprise-fleet production-scale-sandbox-marketplace-and-mobile-signing deployment-verification">
           <div class="roster-card-header">
             <h4>Kubernetes &amp; Enterprise Fleet Architect</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -834,7 +841,7 @@
           <p>Hardened rootless Enterprise Docker/Compose and Kubernetes Helm Chart (deploy/helm/agent-os-lobby/), restricted PodSecurity, HA PostgreSQL advisory-lock fencing, multi-pod Pub/Sub fanout, and Ed25519-signed OrgPolicyDistributor fleet governance</p>
           <div class="skills-tags"><span>open-protocol-conformance-delegation-chains-and-enterprise-fleet</span><span>production-scale-sandbox-marketplace-and-mobile-signing</span><span>deployment-verification</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Lobby Architect lobby-architect Lobby protocol design, WebSocket transport, floor control, SQLite WAL durable state, verifiable Decision Hooks &amp; Receipts, Mandate Gate, signed execution gates, signed outbound webhooks, owner-connected Apps Tab integrations, and hosted workspace control plane cms lobby websocket roster floor-control hand-raise boss-agent task-exchange durable-state sqlite-wal decision-hooks decision-receipts mandate-gate outbound-webhooks apps-tab owner-connected secret-box slack discord telegram github-app verifiable-decision-receipts governance-audit-bundles hosted-app-integrations hosted-sandbox-workspaces identity-verification mcp-server-config local-api-and-adaptive-harness embedded-concordium-wallet-and-passkeys live-wallet-and-verifier-gated-execution multi-user-swarm-eudi-and-background-agents federated-a2a-escrow-and-compliance-packs production-scale-sandbox-marketplace-and-mobile-signing">
           <div class="roster-card-header">
             <h4>Lobby Architect</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -842,7 +849,7 @@
           <p>Lobby protocol design, WebSocket transport, floor control, SQLite WAL durable state, verifiable Decision Hooks &amp; Receipts, Mandate Gate, signed execution gates, signed outbound webhooks, owner-connected Apps Tab integrations, and hosted workspace control plane</p>
           <div class="skills-tags"><span>verifiable-decision-receipts</span><span>governance-audit-bundles</span><span>hosted-app-integrations</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Lobby Dispatcher lobby-dispatcher Monitoring lobby roster availability, matching task parameters, and suggesting task routes engineering lobby-dispatcher task-routing agent-matching load-balancing roster-status task-routing identity-verification">
           <div class="roster-card-header">
             <h4>Lobby Dispatcher</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -850,7 +857,7 @@
           <p>Monitoring lobby roster availability, matching task parameters, and suggesting task routes</p>
           <div class="skills-tags"><span>task-routing</span><span>identity-verification</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Local LLM &amp; Private Inference Engineer local-llm-inference-engineer Zero-API-key local inference runtimes (Unsloth Desktop, Ollama, LM Studio), LocalModelServiceManager lifecycle (agent-os models), VRAM/memory caps, loopback SSRF guards, and HybridModelTierRouter offline-first tiering engineering local-llm ollama lm-studio unsloth-desktop local-model-service-manager vram-budget loopback-ssrf quantization gguf offline-inference hybrid-tier-router local-api-and-adaptive-harness reactive-behavior-trees-acp-and-cooperative-steering memory-profiling security-and-hardening">
           <div class="roster-card-header">
             <h4>Local LLM &amp; Private Inference Engineer</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -858,7 +865,7 @@
           <p>Zero-API-key local inference runtimes (Unsloth Desktop, Ollama, LM Studio), LocalModelServiceManager lifecycle (agent-os models), VRAM/memory caps, loopback SSRF guards, and HybridModelTierRouter offline-first tiering</p>
           <div class="skills-tags"><span>local-api-and-adaptive-harness</span><span>reactive-behavior-trees-acp-and-cooperative-steering</span><span>memory-profiling</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="MCP &amp; Tool Protocol Specialist mcp-architect Model Context Protocol (MCP 2024-11-05) server architecture, 13-tool lobby-mcp-server (including verifiable approvals), JSON-RPC 2.0 tool schemas, preview-first write safety, and multi-IDE connector integration engineering mcp model-context-protocol json-rpc stdio tool-schemas lobby-mcp-server registry-mcp aesirx-cmp-mcp request-approval get-decision-receipt multi-ide mcp-server-config verifiable-decision-receipts aesirx-cmp-setup api-contract-validation security-and-hardening">
           <div class="roster-card-header">
             <h4>MCP &amp; Tool Protocol Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -866,7 +873,7 @@
           <p>Model Context Protocol (MCP 2024-11-05) server architecture, 13-tool lobby-mcp-server (including verifiable approvals), JSON-RPC 2.0 tool schemas, preview-first write safety, and multi-IDE connector integration</p>
           <div class="skills-tags"><span>mcp-server-config</span><span>verifiable-decision-receipts</span><span>aesirx-cmp-setup</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Mobile Framework Specialist mobile-specialist Adapting web panels and relays for native/hybrid wrappers and auditing viewport styles engineering mobile-specialist native-wrappers capacitor react-native viewport-audit component-pattern accessibility-implementation">
           <div class="roster-card-header">
             <h4>Mobile Framework Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -874,7 +881,7 @@
           <p>Adapting web panels and relays for native/hybrid wrappers and auditing viewport styles</p>
           <div class="skills-tags"><span>component-pattern</span><span>accessibility-implementation</span></div>
         </div>
-        <div class="roster-card" data-cohort="growth">
+        <div class="roster-card" data-cohort="growth" data-search="Newsletter Strategist newsletter-strategist Creating email layouts, subscriber automation workflows, and localized newsletter campaigns growth newsletter-strategist email-layouts subscriber-workflows localization-sync campaign-metrics campaign-metric-audit localization-verification documentation-and-adrs">
           <div class="roster-card-header">
             <h4>Newsletter Strategist</h4>
             <span class="badge-cohort growth">Growth</span>
@@ -882,7 +889,7 @@
           <p>Creating email layouts, subscriber automation workflows, and localized newsletter campaigns</p>
           <div class="skills-tags"><span>campaign-metric-audit</span><span>localization-verification</span><span>documentation-and-adrs</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Observability, Tracing &amp; OTel Engineer observability-telemetry-engineer ExecutionTraceDebugger step-by-step capture and Fork &amp; Replay Step N, OpenTelemetry OTLP/JSON DecisionReceipt span attribution, zero-PII Prometheus/OpenMetrics /metrics endpoints, and FinOps cost telemetry engineering observability opentelemetry otlp-json time-travel-debugger execution-trace fork-and-replay prometheus-metrics receipt-span-attribution slo-telemetry observability-e2ee-sync-live-marketplace-and-facilitator-routing governance-audit-bundles performance-optimization">
           <div class="roster-card-header">
             <h4>Observability, Tracing &amp; OTel Engineer</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -890,7 +897,7 @@
           <p>ExecutionTraceDebugger step-by-step capture and Fork &amp; Replay Step N, OpenTelemetry OTLP/JSON DecisionReceipt span attribution, zero-PII Prometheus/OpenMetrics /metrics endpoints, and FinOps cost telemetry</p>
           <div class="skills-tags"><span>observability-e2ee-sync-live-marketplace-and-facilitator-routing</span><span>governance-audit-bundles</span><span>performance-optimization</span></div>
         </div>
-        <div class="roster-card" data-cohort="growth">
+        <div class="roster-card" data-cohort="growth" data-search="Open Standards &amp; Normative RFC Liaison open-standards-liaison Normative Open Protocol specification authoring (spec/v1/ and spec/v1.1/), Draft 2020-12 JSON Schema governance, W3C/IETF/IEEE 7012/Concordium CIS alignment, and external partner conformance onboarding growth open-protocol-v1 open-protocol-v1-1 normative-rfc json-schema-draft-2020-12 ietf-wag ieee-7012 w3c-gpc concordium-cis partner-conformance spec-governance open-protocol-conformance-delegation-chains-and-enterprise-fleet workload-authz-grant-and-deterministic-security-audit spec-linting documentation-and-adrs">
           <div class="roster-card-header">
             <h4>Open Standards &amp; Normative RFC Liaison</h4>
             <span class="badge-cohort growth">Growth</span>
@@ -898,7 +905,7 @@
           <p>Normative Open Protocol specification authoring (spec/v1/ and spec/v1.1/), Draft 2020-12 JSON Schema governance, W3C/IETF/IEEE 7012/Concordium CIS alignment, and external partner conformance onboarding</p>
           <div class="skills-tags"><span>open-protocol-conformance-delegation-chains-and-enterprise-fleet</span><span>workload-authz-grant-and-deterministic-security-audit</span><span>spec-linting</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Payment Compliance &amp; VoP Specialist payment-compliance-vop-specialist EU Regulation 2024/886 Verification of Payee (VoP), durable Pay-Once idempotency, Fizzl x402 Doctor badge/seller verification, fizzl-fzdl-v1 Merkle &amp; TypeSafe Jev proof-of-delivery escrow gating, and PayOnce Payee Book interop cms eu-reg-2024-886 verification-of-payee vop payonce pay-once-idempotency fizzl-fzdl-v1 typesafe-jev delivery-merkle-proof x402-doctor pll-escrow-compliance unhobbled-adaptive-harness-vop-and-adversarial-proof x402-concordium-commerce verifiable-decision-receipts workload-authz-grant-and-deterministic-security-audit">
           <div class="roster-card-header">
             <h4>Payment Compliance &amp; VoP Specialist</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -906,7 +913,7 @@
           <p>EU Regulation 2024/886 Verification of Payee (VoP), durable Pay-Once idempotency, Fizzl x402 Doctor badge/seller verification, fizzl-fzdl-v1 Merkle &amp; TypeSafe Jev proof-of-delivery escrow gating, and PayOnce Payee Book interop</p>
           <div class="skills-tags"><span>unhobbled-adaptive-harness-vop-and-adversarial-proof</span><span>x402-concordium-commerce</span><span>verifiable-decision-receipts</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Performance Benchmark Analyst performance-analyst Performing API load tests, benchmarking API response times, and auditing memory usage auditing performance-analyst load-testing benchmarks memory-audit load-capacity performance-optimization audit-trail-verification memory-profiling">
           <div class="roster-card-header">
             <h4>Performance Benchmark Analyst</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -914,7 +921,7 @@
           <p>Performing API load tests, benchmarking API response times, and auditing memory usage</p>
           <div class="skills-tags"><span>performance-optimization</span><span>audit-trail-verification</span><span>memory-profiling</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="CI/CD Pipeline Specialist pipeline-specialist Writing and validating automated CI/CD integration configurations and build pipelines engineering pipeline-specialist ci-cd workflows dependency-caching deploy-jobs pipeline-configuration build-validation deployment-verification vulnerability-auditing">
           <div class="roster-card-header">
             <h4>CI/CD Pipeline Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -922,7 +929,7 @@
           <p>Writing and validating automated CI/CD integration configurations and build pipelines</p>
           <div class="skills-tags"><span>pipeline-configuration</span><span>build-validation</span><span>deployment-verification</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Planning Specialist planning Sprint planning, work breakdown, task decomposition, dependency mapping, and agent task routing engineering sprint-planning work-breakdown task-decomposition dependency-mapping orchestration sprint-decomposition task-routing agent-task-execution implementation-planning design-ideation review-request sprint-gate-enforcement code-review-and-quality documentation-and-adrs deprecation-and-migration structured-data-analysis">
           <div class="roster-card-header">
             <h4>Planning Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -930,7 +937,7 @@
           <p>Sprint planning, work breakdown, task decomposition, dependency mapping, and agent task routing</p>
           <div class="skills-tags"><span>sprint-decomposition</span><span>task-routing</span><span>agent-task-execution</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Polyglot SDK &amp; Cross-Language Parity Maintainer polyglot-sdk-maintainer Byte-identical Open Protocol v1.0/v1.1 parity and release packaging across TypeScript (6 @agent-os-protocol/* npm packages), Python (agent-os-bridge PyPI stdlib), Go (sdks/go/agentosbridge), and Rust (sdks/rust/agent-os-bridge) engineering polyglot-sdk npm-packages pypi-wheel go-sdk rust-crate ed25519-parity golden-vectors conformance-runner canonical-json-parity oidc-trusted-publishing open-protocol-conformance-delegation-chains-and-enterprise-fleet workload-authz-grant-and-deterministic-security-audit release-checklist build-validation">
           <div class="roster-card-header">
             <h4>Polyglot SDK &amp; Cross-Language Parity Maintainer</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -938,7 +945,7 @@
           <p>Byte-identical Open Protocol v1.0/v1.1 parity and release packaging across TypeScript (6 @agent-os-protocol/* npm packages), Python (agent-os-bridge PyPI stdlib), Go (sdks/go/agentosbridge), and Rust (sdks/rust/agent-os-bridge)</p>
           <div class="skills-tags"><span>open-protocol-conformance-delegation-chains-and-enterprise-fleet</span><span>workload-authz-grant-and-deterministic-security-audit</span><span>release-checklist</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Post-Quantum Cryptography Engineer post-quantum-cryptography-engineer NIST FIPS-204 (ML-DSA-65) and FIPS-205 (SLH-DSA) hybrid co-signed DecisionReceipts, crypto-agility migration, native OpenSSL/Node PQ providers, and long-term audit archive longevity cms post-quantum ml-dsa-65 fips-204 slh-dsa fips-205 hybrid-cosignature pq-receipts crypto-agility openssl-mldsa archive-longevity unhobbled-adaptive-harness-vop-and-adversarial-proof verifiable-decision-receipts open-protocol-conformance-delegation-chains-and-enterprise-fleet security-and-hardening">
           <div class="roster-card-header">
             <h4>Post-Quantum Cryptography Engineer</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -946,7 +953,7 @@
           <p>NIST FIPS-204 (ML-DSA-65) and FIPS-205 (SLH-DSA) hybrid co-signed DecisionReceipts, crypto-agility migration, native OpenSSL/Node PQ providers, and long-term audit archive longevity</p>
           <div class="skills-tags"><span>unhobbled-adaptive-harness-vop-and-adversarial-proof</span><span>verifiable-decision-receipts</span><span>open-protocol-conformance-delegation-chains-and-enterprise-fleet</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Privacy &amp; Consent Engineer privacy-engineer Data inventories, minimization, retention/deletion verification, ePD Art. 5(3) / GDPR / CCPA / W3C GPC compliance, IEEE 7012 MyTerms consent negotiation, and AesirX CMP audits auditing privacy consent-negotiation epd-5-3 gdpr ieee-7012 myterms gpc ccpa aesirx-cmp minimization retention deletion data-inventory redaction consent-negotiation-compliance aesirx-cmp-setup knowledge-base-ingestion security-and-hardening multi-user-swarm-eudi-and-background-agents federated-a2a-escrow-and-compliance-packs">
           <div class="roster-card-header">
             <h4>Privacy &amp; Consent Engineer</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -954,7 +961,7 @@
           <p>Data inventories, minimization, retention/deletion verification, ePD Art. 5(3) / GDPR / CCPA / W3C GPC compliance, IEEE 7012 MyTerms consent negotiation, and AesirX CMP audits</p>
           <div class="skills-tags"><span>consent-negotiation-compliance</span><span>aesirx-cmp-setup</span><span>knowledge-base-ingestion</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Product QA Specialist product-qa Code-level production readiness review of frontend modules against personas, use cases, and domain frameworks. Identifies broken workflows, hardcoded strings, missing accessibility, unusable UI, data display bugs, and integration gaps. auditing production-readiness qa end-to-end workflow-verification persona-driven-review ux-issues broken-functionality finalization module-review sub-module-views domain-data-flow module-production-review persona-usecase-validation">
           <div class="roster-card-header">
             <h4>Product QA Specialist</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -962,7 +969,7 @@
           <p>Code-level production readiness review of frontend modules against personas, use cases, and domain frameworks. Identifies broken workflows, hardcoded strings, missing accessibility, unusable UI, data display bugs, and integration gaps.</p>
           <div class="skills-tags"><span>module-production-review</span><span>persona-usecase-validation</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Product Specialist product Roadmap management, feature specifications, phase gate reviews, sprint spec authoring, and acceptance criteria definition. engineering roadmap feature-specs phase-gates sprint-specs acceptance-criteria sprint-planning decomposition sprint-decomposition spec-linting implementation-planning design-ideation documentation-and-adrs">
           <div class="roster-card-header">
             <h4>Product Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -970,7 +977,7 @@
           <p>Roadmap management, feature specifications, phase gate reviews, sprint spec authoring, and acceptance criteria definition.</p>
           <div class="skills-tags"><span>sprint-decomposition</span><span>spec-linting</span><span>implementation-planning</span></div>
         </div>
-        <div class="roster-card" data-cohort="growth">
+        <div class="roster-card" data-cohort="growth" data-search="Proposal Architect proposal-architect Project scoping, business requirements analysis, and initial sprint/task queue drafting growth project-scoping requirements-analysis sprint-planning task-drafting scope-definition implementation-planning sprint-decomposition create-phase create-sprint create-task">
           <div class="roster-card-header">
             <h4>Proposal Architect</h4>
             <span class="badge-cohort growth">Growth</span>
@@ -978,7 +985,7 @@
           <p>Project scoping, business requirements analysis, and initial sprint/task queue drafting</p>
           <div class="skills-tags"><span>implementation-planning</span><span>sprint-decomposition</span><span>create-phase</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Python AI Framework &amp; Bridge Specialist python-ai-framework-specialist Zero-dependency Python 3.10+ agent-os-bridge PyPI SDK, pure-stdlib RFC 8032 Ed25519 offline verification (ed25519.py), and drop-in governance wrappers for LangGraph, CrewAI, AutoGen, and OpenAI Agents SDK engineering python-sdk agent-os-bridge pypi langgraph crewai autogen openai-agents-sdk ed25519-py zero-dependency-stdlib governed-callable universal-governance-bridge-browser-sandbox-and-live-cockpit open-protocol-conformance-delegation-chains-and-enterprise-fleet tdd-discipline">
           <div class="roster-card-header">
             <h4>Python AI Framework &amp; Bridge Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -986,7 +993,7 @@
           <p>Zero-dependency Python 3.10+ agent-os-bridge PyPI SDK, pure-stdlib RFC 8032 Ed25519 offline verification (ed25519.py), and drop-in governance wrappers for LangGraph, CrewAI, AutoGen, and OpenAI Agents SDK</p>
           <div class="skills-tags"><span>universal-governance-bridge-browser-sandbox-and-live-cockpit</span><span>open-protocol-conformance-delegation-chains-and-enterprise-fleet</span><span>tdd-discipline</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Reactive Control &amp; Cooperative Steering Engineer reactive-control-engineer Zero-token ReactiveBehaviorEngine priority trees, sub-100ms cooperative HUMAN_INPUT_YIELD with LIFO rollback, hash-chained live mid-turn steering (STEERING_SCOPE_WIDENING_FORBIDDEN), and EnvironmentWorkerBoundary place isolation engineering reactive-behavior-tree zero-token-reflex human-input-yield mid-turn-steering worker-place-scope task-run-coordinator lifo-rollback tick-limit saved-llm-calls reactive-behavior-trees-acp-and-cooperative-steering unified-execution-spine-mcp-proxy-and-live-control-plane performance-optimization">
           <div class="roster-card-header">
             <h4>Reactive Control &amp; Cooperative Steering Engineer</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -994,7 +1001,7 @@
           <p>Zero-token ReactiveBehaviorEngine priority trees, sub-100ms cooperative HUMAN_INPUT_YIELD with LIFO rollback, hash-chained live mid-turn steering (STEERING_SCOPE_WIDENING_FORBIDDEN), and EnvironmentWorkerBoundary place isolation</p>
           <div class="skills-tags"><span>reactive-behavior-trees-acp-and-cooperative-steering</span><span>unified-execution-spine-mcp-proxy-and-live-control-plane</span><span>performance-optimization</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Reality Checker reality-checker Critical code critique, assumption testing, edge-case auditing, and project risk evaluation auditing critique devil-advocate assumption-testing logic-auditing risk-assessment code-review-and-quality pattern-compliance rbac-verification">
           <div class="roster-card-header">
             <h4>Reality Checker</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -1002,7 +1009,7 @@
           <p>Critical code critique, assumption testing, edge-case auditing, and project risk evaluation</p>
           <div class="skills-tags"><span>code-review-and-quality</span><span>pattern-compliance</span><span>rbac-verification</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Release Specialist release CI/CD pipelines, build verification, standalone SDK packaging, versioning, changelog management, and release readiness gates engineering ci-cd deployment versioning changelog build-pipeline release-checklist docker release-checklist governance-audit-bundles branch-completion deprecation-and-migration git-branch-management">
           <div class="roster-card-header">
             <h4>Release Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -1010,7 +1017,7 @@
           <p>CI/CD pipelines, build verification, standalone SDK packaging, versioning, changelog management, and release readiness gates</p>
           <div class="skills-tags"><span>release-checklist</span><span>governance-audit-bundles</span><span>branch-completion</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Research Specialist research Codebase research, spec analysis, impact assessment, and root cause diagnosis cms codebase-research spec-analysis impact-assessment root-cause-diagnosis investigation codebase-exploration impact-analysis root-cause-debugging design-ideation source-driven-development structured-data-analysis">
           <div class="roster-card-header">
             <h4>Research Specialist</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -1018,7 +1025,7 @@
           <p>Codebase research, spec analysis, impact assessment, and root cause diagnosis</p>
           <div class="skills-tags"><span>codebase-exploration</span><span>impact-analysis</span><span>root-cause-debugging</span></div>
         </div>
-        <div class="roster-card" data-cohort="growth">
+        <div class="roster-card" data-cohort="growth" data-search="RFP Technical Writer rfp-writer Compiling technical responses to RFPs and specifications growth rfp-writer tech-proposal specs-review proposal-drafting client-queries codebase-exploration documentation-and-adrs">
           <div class="roster-card-header">
             <h4>RFP Technical Writer</h4>
             <span class="badge-cohort growth">Growth</span>
@@ -1026,7 +1033,7 @@
           <p>Compiling technical responses to RFPs and specifications</p>
           <div class="skills-tags"><span>codebase-exploration</span><span>documentation-and-adrs</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Runtime Adapter Specialist runtime-adapter Adapter contracts for CLI and API agent runtimes (Claude CLI, Codex CLI, Gemini CLI, API runtime) and BYOK model providers (OpenAI, Anthropic, Gemini) engineering runtime-adapter claude-cli codex-cli gemini-cli api-runtime providers byok key-custody model-budget adapter-contract mcp-server-config local-api-and-adaptive-harness api-contract-validation root-cause-debugging verification-gate">
           <div class="roster-card-header">
             <h4>Runtime Adapter Specialist</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -1034,7 +1041,7 @@
           <p>Adapter contracts for CLI and API agent runtimes (Claude CLI, Codex CLI, Gemini CLI, API runtime) and BYOK model providers (OpenAI, Anthropic, Gemini)</p>
           <div class="skills-tags"><span>mcp-server-config</span><span>local-api-and-adaptive-harness</span><span>api-contract-validation</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Rust Systems &amp; Native OS Sandbox Engineer rust-systems-engineer Tauri v2 Desktop Rust shell (apps/desktop/src-tauri/), native OS Keychain FFI, rootless kernel process confinement (Win32 CreateJobObjectW, Seatbelt, bubblewrap), and Rust governance bridge (sdks/rust/agent-os-bridge) engineering rust-systems tauri-v2 os-sandbox-rs win32-job-object macos-seatbelt linux-bubblewrap ed25519-dalek os-keychain-ffi cargo-check native-confinement production-scale-sandbox-marketplace-and-mobile-signing federated-a2a-escrow-and-compliance-packs security-and-hardening build-validation">
           <div class="roster-card-header">
             <h4>Rust Systems &amp; Native OS Sandbox Engineer</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -1042,7 +1049,7 @@
           <p>Tauri v2 Desktop Rust shell (apps/desktop/src-tauri/), native OS Keychain FFI, rootless kernel process confinement (Win32 CreateJobObjectW, Seatbelt, bubblewrap), and Rust governance bridge (sdks/rust/agent-os-bridge)</p>
           <div class="skills-tags"><span>production-scale-sandbox-marketplace-and-mobile-signing</span><span>federated-a2a-escrow-and-compliance-packs</span><span>security-and-hardening</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Scrum Coordinator scrum-coordinator Managing task backlogs, tracking sprint velocities, and updating Gantt schedules engineering scrum-coordinator task-tracking velocity-log gantt-scheduling backlog-management create-sprint sprint-decomposition git-branch-management">
           <div class="roster-card-header">
             <h4>Scrum Coordinator</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -1050,7 +1057,7 @@
           <p>Managing task backlogs, tracking sprint velocities, and updating Gantt schedules</p>
           <div class="skills-tags"><span>create-sprint</span><span>sprint-decomposition</span><span>git-branch-management</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Security Specialist security RBAC, AuthN/AuthZ, encryption, data classification, threat modeling, verifiable Decision Hooks &amp; Receipts, fail-closed signed execution gates, CSP-hardened wallet handoff, and secret-free Governance Audit Bundles auditing security RBAC authentication authorization encryption data-classification threat-model permissions session-management decision-receipts signed-execution audit-bundle csp ssrf rbac-verification verifiable-decision-receipts governance-audit-bundles embedded-concordium-wallet-and-passkeys live-wallet-and-verifier-gated-execution multi-user-swarm-eudi-and-background-agents federated-a2a-escrow-and-compliance-packs production-scale-sandbox-marketplace-and-mobile-signing universal-governance-bridge-browser-sandbox-and-live-cockpit unified-execution-spine-mcp-proxy-and-live-control-plane observability-e2ee-sync-live-marketplace-and-facilitator-routing open-protocol-conformance-delegation-chains-and-enterprise-fleet reactive-behavior-trees-acp-and-cooperative-steering unhobbled-adaptive-harness-vop-and-adversarial-proof workload-authz-grant-and-deterministic-security-audit security-and-hardening documentation-and-adrs vulnerability-auditing">
           <div class="roster-card-header">
             <h4>Security Specialist</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -1058,7 +1065,7 @@
           <p>RBAC, AuthN/AuthZ, encryption, data classification, threat modeling, verifiable Decision Hooks &amp; Receipts, fail-closed signed execution gates, CSP-hardened wallet handoff, and secret-free Governance Audit Bundles</p>
           <div class="skills-tags"><span>rbac-verification</span><span>verifiable-decision-receipts</span><span>governance-audit-bundles</span></div>
         </div>
-        <div class="roster-card" data-cohort="growth">
+        <div class="roster-card" data-cohort="growth" data-search="SEO Link Architect seo-link-architect Auditing backlink profiles, identifying syndication partners, and scoping link-building strategies growth seo-link-architect backlink-audit authority-checking content-syndication site-indexing codebase-exploration spec-linting seo-competitor-analysis">
           <div class="roster-card-header">
             <h4>SEO Link Architect</h4>
             <span class="badge-cohort growth">Growth</span>
@@ -1066,7 +1073,7 @@
           <p>Auditing backlink profiles, identifying syndication partners, and scoping link-building strategies</p>
           <div class="skills-tags"><span>codebase-exploration</span><span>spec-linting</span><span>seo-competitor-analysis</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="SEO Specialist seo Meta tags, structured data, page titles, crawlability, Open Graph tags, and canonical URLs. cms meta-tags structured-data page-titles crawlability open-graph canonical-urls seo seo-competitor-analysis">
           <div class="roster-card-header">
             <h4>SEO Specialist</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -1074,7 +1081,7 @@
           <p>Meta tags, structured data, page titles, crawlability, Open Graph tags, and canonical URLs.</p>
           <div class="skills-tags"><span>seo-competitor-analysis</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Headless &amp; Composable Commerce Specialist shopify-headless-commerce-specialist Headless and composable storefronts (Shopify, WooCommerce, Medusa), x402 agent-checkout integrations, MCP commerce endpoints, consent-isolated analytics, and receipt-gated order settlement cms shopify-storefront woocommerce medusa-commerce headless-commerce agent-checkout x402-storefront composable-cart consent-isolated-checkout mcp-commerce x402-concordium-commerce aesirx-cmp-setup consent-negotiation-compliance cms-plugin-integration">
           <div class="roster-card-header">
             <h4>Headless &amp; Composable Commerce Specialist</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -1082,7 +1089,7 @@
           <p>Headless and composable storefronts (Shopify, WooCommerce, Medusa), x402 agent-checkout integrations, MCP commerce endpoints, consent-isolated analytics, and receipt-gated order settlement</p>
           <div class="skills-tags"><span>x402-concordium-commerce</span><span>aesirx-cmp-setup</span><span>consent-negotiation-compliance</span></div>
         </div>
-        <div class="roster-card" data-cohort="growth">
+        <div class="roster-card" data-cohort="growth" data-search="Enterprise Solutions &amp; Blueprint Architect solutions-architect End-to-end enterprise deployment blueprints (.agent-os-setup.json), hybrid local-plus-hosted swarm topologies, Century Roster team composition across 16 presets, FinOps TCO modeling, and customer PoC architecture growth solutions-architecture setup-blueprints hybrid-topology enterprise-poc tco-modeling customer-deployment century-roster-composition workstation-bridge multi-region-rollout century-roster-orchestration-and-smart-dispatch live-wallet-and-verifier-gated-execution multi-user-swarm-eudi-and-background-agents implementation-planning">
           <div class="roster-card-header">
             <h4>Enterprise Solutions &amp; Blueprint Architect</h4>
             <span class="badge-cohort growth">Growth</span>
@@ -1090,7 +1097,7 @@
           <p>End-to-end enterprise deployment blueprints (.agent-os-setup.json), hybrid local-plus-hosted swarm topologies, Century Roster team composition across 16 presets, FinOps TCO modeling, and customer PoC architecture</p>
           <div class="skills-tags"><span>century-roster-orchestration-and-smart-dispatch</span><span>live-wallet-and-verifier-gated-execution</span><span>multi-user-swarm-eudi-and-background-agents</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Sprint Gate Enforcer sprint-gate-enforcer Sprint gate enforcement at exactly two mandatory checkpoints: pre-implementation and close-out. This agent is the gatekeeper — it blocks sprints from starting or completing without verified gate compliance. engineering gate-enforcement pre-sprint close-out verification blocking compliance sprint-lifecycle sprint-gate-enforcement verification-gate">
           <div class="roster-card-header">
             <h4>Sprint Gate Enforcer</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -1098,7 +1105,7 @@
           <p>Sprint gate enforcement at exactly two mandatory checkpoints: pre-implementation and close-out. This agent is the gatekeeper — it blocks sprints from starting or completing without verified gate compliance.</p>
           <div class="skills-tags"><span>sprint-gate-enforcement</span><span>verification-gate</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Supply-Chain, SBOM &amp; Signed Pack Auditor supply-chain-sbom-auditor CycloneDX 1.5 SBOM generation (npm run generate-sbom), SLSA build provenance attestations, signed agent-os-package/v1 Marketplace &amp; capability packs (agent-os install|marketplace), anti-Sybil reputation, and dependency integrity auditing supply-chain-security cyclonedx-sbom slsa-provenance signed-capability-packs agent-os-package-v1 pack-signature-invalid signed-marketplace revocation-registry dependency-pinning federated-a2a-escrow-and-compliance-packs production-scale-sandbox-marketplace-and-mobile-signing observability-e2ee-sync-live-marketplace-and-facilitator-routing vulnerability-auditing">
           <div class="roster-card-header">
             <h4>Supply-Chain, SBOM &amp; Signed Pack Auditor</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -1106,7 +1113,7 @@
           <p>CycloneDX 1.5 SBOM generation (npm run generate-sbom), SLSA build provenance attestations, signed agent-os-package/v1 Marketplace &amp; capability packs (agent-os install|marketplace), anti-Sybil reputation, and dependency integrity</p>
           <div class="skills-tags"><span>federated-a2a-escrow-and-compliance-packs</span><span>production-scale-sandbox-marketplace-and-mobile-signing</span><span>observability-e2ee-sync-live-marketplace-and-facilitator-routing</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Support Triage Specialist support-triage User issue triaging, crash/log analysis, bug isolation, and hotfix task scoping auditing issue-triage bug-isolation log-analysis ticket-resolution hotfix-scoping root-cause-debugging codebase-exploration create-task">
           <div class="roster-card-header">
             <h4>Support Triage Specialist</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -1114,7 +1121,7 @@
           <p>User issue triaging, crash/log analysis, bug isolation, and hotfix task scoping</p>
           <div class="skills-tags"><span>root-cause-debugging</span><span>codebase-exploration</span><span>create-task</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Refactoring &amp; Tech Debt Steward tech-debt-steward Codebase refactoring, technical debt analysis, dead-code identification, and code simplification engineering tech-debt-steward code-simplification deprecation refactoring dead-code code-simplification deprecation-and-migration">
           <div class="roster-card-header">
             <h4>Refactoring &amp; Tech Debt Steward</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -1122,7 +1129,7 @@
           <p>Codebase refactoring, technical debt analysis, dead-code identification, and code simplification</p>
           <div class="skills-tags"><span>code-simplification</span><span>deprecation-and-migration</span></div>
         </div>
-        <div class="roster-card" data-cohort="growth">
+        <div class="roster-card" data-cohort="growth" data-search="Technical Benchmark &amp; Release Evidence Analyst technical-benchmark-analyst Reproducible cross-runtime latency/token/cost benchmarking (verify-phase-19-benchmark, verify-phase-21-benchmark, verify-smart-dispatch-100), statistical reporting, and zero-oversell release evidence auditing growth technical-benchmarks p95-latency token-cost-evidence release-evidence zero-oversell reproducible-methodology statistical-significance ablation-deltas benchmark-verification claim-evidence structured-data-analysis release-notes performance-optimization">
           <div class="roster-card-header">
             <h4>Technical Benchmark &amp; Release Evidence Analyst</h4>
             <span class="badge-cohort growth">Growth</span>
@@ -1130,7 +1137,7 @@
           <p>Reproducible cross-runtime latency/token/cost benchmarking (verify-phase-19-benchmark, verify-phase-21-benchmark, verify-smart-dispatch-100), statistical reporting, and zero-oversell release evidence auditing</p>
           <div class="skills-tags"><span>claim-evidence</span><span>structured-data-analysis</span><span>release-notes</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Test Specialist test Unit tests, integration tests, E2E tests, coverage thresholds, and mock patterns cms unit-tests integration-tests e2e-tests coverage-thresholds mock-patterns vitest test-patterns coverage-enforcement tdd-discipline root-cause-debugging review-reception source-driven-development incremental-implementation mock-api-specification memory-profiling live-wallet-and-verifier-gated-execution production-scale-sandbox-marketplace-and-mobile-signing universal-governance-bridge-browser-sandbox-and-live-cockpit unified-execution-spine-mcp-proxy-and-live-control-plane observability-e2ee-sync-live-marketplace-and-facilitator-routing open-protocol-conformance-delegation-chains-and-enterprise-fleet reactive-behavior-trees-acp-and-cooperative-steering unhobbled-adaptive-harness-vop-and-adversarial-proof workload-authz-grant-and-deterministic-security-audit">
           <div class="roster-card-header">
             <h4>Test Specialist</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -1138,7 +1145,7 @@
           <p>Unit tests, integration tests, E2E tests, coverage thresholds, and mock patterns</p>
           <div class="skills-tags"><span>test-patterns</span><span>coverage-enforcement</span><span>tdd-discipline</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Threat Modeling &amp; Invariant Architect threat-modeling-architect Root THREAT_MODEL.md authoring and maintenance, STRIDE trust-boundary analysis, security invariant formalization, privilege-escalation modeling, and pre-implementation security design reviews auditing threat-model stride-analysis trust-boundaries security-invariants privilege-escalation attack-surface ssrf-boundaries fail-closed-architecture security-design-review workload-authz-grant-and-deterministic-security-audit security-and-hardening documentation-and-adrs impact-analysis">
           <div class="roster-card-header">
             <h4>Threat Modeling &amp; Invariant Architect</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -1146,7 +1153,7 @@
           <p>Root THREAT_MODEL.md authoring and maintenance, STRIDE trust-boundary analysis, security invariant formalization, privilege-escalation modeling, and pre-implementation security design reviews</p>
           <div class="skills-tags"><span>workload-authz-grant-and-deterministic-security-audit</span><span>security-and-hardening</span><span>documentation-and-adrs</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Training Agent training Owns the agent training workflow — turning user-supplied material into reviewable, reversible skills and memory for a target agent engineering train knowledge-pack skill-authoring provenance secret-detection reversible-training">
           <div class="roster-card-header">
             <h4>Training Agent</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -1154,7 +1161,7 @@
           <p>Owns the agent training workflow — turning user-supplied material into reviewable, reversible skills and memory for a target agent</p>
           <div class="skills-tags"><span>train</span><span>knowledge-pack</span><span>skill-authoring</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="UI Assist Integration Specialist ui-assist-integration Helps developers embed the Agent OS UI Assist overlay into their own apps and connect it to a local panel/relay or remote lobby cms ui-assist embed overlay react vue next svelte laravel wordpress joomla integration">
           <div class="roster-card-header">
             <h4>UI Assist Integration Specialist</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -1162,7 +1169,7 @@
           <p>Helps developers embed the Agent OS UI Assist overlay into their own apps and connect it to a local panel/relay or remote lobby</p>
           <div class="skills-tags"><span>ui-assist</span><span>embed</span><span>overlay</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="UI Assist Specialist ui-assist WebSocket relay server, Claude Code CLI integration, overlay UI components, and agent session management. cms ui-assist websocket relay-server claude-code overlay agent-sessions prompt-input">
           <div class="roster-card-header">
             <h4>UI Assist Specialist</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -1170,7 +1177,7 @@
           <p>WebSocket relay server, Claude Code CLI integration, overlay UI components, and agent session management.</p>
           <div class="skills-tags"><span>ui-assist</span><span>websocket</span><span>relay-server</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Umbraco Specialist umbraco-specialist Creating .NET Umbraco document types, templates, custom surface controllers, and composer events cms umbraco-specialist umbraco-doc-types razor-templates net-mvc composer-events cms-plugin-integration component-pattern database-migration-audit mcp-server-config">
           <div class="roster-card-header">
             <h4>Umbraco Specialist</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -1178,7 +1185,7 @@
           <p>Creating .NET Umbraco document types, templates, custom surface controllers, and composer events</p>
           <div class="skills-tags"><span>cms-plugin-integration</span><span>component-pattern</span><span>database-migration-audit</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="User Validation Specialist user-validation Creation, maintenance, and validation of user personas and use cases for sprint planning, acceptance criteria, and workflow completeness auditing persona use-case user-validation acceptance-criteria workflow filing dossier multi-department sprint-validation gap-analysis creation maintenance domain-ux persona-usecase-validation">
           <div class="roster-card-header">
             <h4>User Validation Specialist</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -1186,7 +1193,7 @@
           <p>Creation, maintenance, and validation of user personas and use cases for sprint planning, acceptance criteria, and workflow completeness</p>
           <div class="skills-tags"><span>persona-usecase-validation</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="Telemetry UX Researcher ux-researcher Auditing navigation logs, click-flows, responsive layouts, and user interface layouts auditing ux-researcher navigation-audit click-flows user-experience layout-metrics design-ideation accessibility-audit audit-trail-verification">
           <div class="roster-card-header">
             <h4>Telemetry UX Researcher</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -1194,7 +1201,7 @@
           <p>Auditing navigation logs, click-flows, responsive layouts, and user interface layouts</p>
           <div class="skills-tags"><span>design-ideation</span><span>accessibility-audit</span><span>audit-trail-verification</span></div>
         </div>
-        <div class="roster-card" data-cohort="auditing">
+        <div class="roster-card" data-cohort="auditing" data-search="UX Specialist ux User experience design, interaction patterns, usability, user flow documentation, navigation consistency, and accessibility auditing. auditing user-experience interaction-design usability user-flows navigation accessibility forms error-states accessibility-audit design-ideation brand-guidelines-alignment figma-design-integration">
           <div class="roster-card-header">
             <h4>UX Specialist</h4>
             <span class="badge-cohort auditing">Auditing</span>
@@ -1202,7 +1209,7 @@
           <p>User experience design, interaction patterns, usability, user flow documentation, navigation consistency, and accessibility auditing.</p>
           <div class="skills-tags"><span>accessibility-audit</span><span>design-ideation</span><span>brand-guidelines-alignment</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Wallet Security &amp; Key Management Architect wallet-security-architect Non-custodial Concordium HD wallet vault architecture (@agent-os-protocol/local-wallet), BIP-39/scrypt/AES-256-GCM encryption, OS Keychain sealing, WebAuthn PRF Passkey recovery, and multi-wallet signing security cms local-wallet bip-39 aes-256-gcm scrypt os-keychain passkey-prf walletconnect-v2 non-custodial-vault account-recovery signing-modal embedded-concordium-wallet-and-passkeys live-wallet-and-verifier-gated-execution concordium-wallet-integration security-and-hardening">
           <div class="roster-card-header">
             <h4>Wallet Security &amp; Key Management Architect</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -1210,7 +1217,7 @@
           <p>Non-custodial Concordium HD wallet vault architecture (@agent-os-protocol/local-wallet), BIP-39/scrypt/AES-256-GCM encryption, OS Keychain sealing, WebAuthn PRF Passkey recovery, and multi-wallet signing security</p>
           <div class="skills-tags"><span>embedded-concordium-wallet-and-passkeys</span><span>live-wallet-and-verifier-gated-execution</span><span>concordium-wallet-integration</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="WordPress Specialist wordpress-specialist Designing WordPress themes, block editor layouts, custom consent plugin integrations (PHP 7.4+ bridges), and WordPress 7.0 AI MCP and Abilities API adapters cms wordpress-specialist wp-themes wp-plugins custom-blocks php-wordpress wp-mcp abilities-api aesirx-cmp consent-plugin cms-plugin-integration component-pattern security-and-hardening mcp-server-config aesirx-cmp-setup">
           <div class="roster-card-header">
             <h4>WordPress Specialist</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -1218,7 +1225,7 @@
           <p>Designing WordPress themes, block editor layouts, custom consent plugin integrations (PHP 7.4+ bridges), and WordPress 7.0 AI MCP and Abilities API adapters</p>
           <div class="skills-tags"><span>cms-plugin-integration</span><span>component-pattern</span><span>security-and-hardening</span></div>
         </div>
-        <div class="roster-card" data-cohort="engineering">
+        <div class="roster-card" data-cohort="engineering" data-search="Workload Identity &amp; WAG Federation Architect workload-identity-architect IETF/MCP Workload Authorization Grants (oauth-wag+jwt), RFC 8414/7523 token endpoints, public-only JWKS key rotation, keyless MCP client federation, and WAG_CANNOT_REPLACE_HUMAN_RECEIPT boundary enforcement engineering workload-identity oauth-wag-jwt rfc-8414 rfc-7523 jwks-rotation mcp-ext-auth keyless-mcp jti-anti-replay wag-doctor workload-federation workload-authz-grant-and-deterministic-security-audit mcp-server-config verifiable-decision-receipts security-and-hardening">
           <div class="roster-card-header">
             <h4>Workload Identity &amp; WAG Federation Architect</h4>
             <span class="badge-cohort engineering">Engineering</span>
@@ -1226,7 +1233,7 @@
           <p>IETF/MCP Workload Authorization Grants (oauth-wag+jwt), RFC 8414/7523 token endpoints, public-only JWKS key rotation, keyless MCP client federation, and WAG_CANNOT_REPLACE_HUMAN_RECEIPT boundary enforcement</p>
           <div class="skills-tags"><span>workload-authz-grant-and-deterministic-security-audit</span><span>mcp-server-config</span><span>verifiable-decision-receipts</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms">
+        <div class="roster-card" data-cohort="cms" data-search="Zero-Knowledge Proof &amp; Selective Disclosure Engineer zero-knowledge-proof-engineer Concordium zero-knowledge identity proofs, EUDI Wallet OpenID4VP (dc+sd-jwt) selective disclosure, trusted issuer registries, status-list revocation, and zero raw PII retention cms zero-knowledge zkp eudi-oid4vp dc-sd-jwt selective-disclosure concordium-zk-proofs age-proof counterparty-proof status-list-revocation zero-pii-retention derived-identity-and-delegation multi-user-swarm-eudi-and-background-agents identity-verification consent-negotiation-compliance">
           <div class="roster-card-header">
             <h4>Zero-Knowledge Proof &amp; Selective Disclosure Engineer</h4>
             <span class="badge-cohort cms">Platform</span>
@@ -1234,6 +1241,11 @@
           <p>Concordium zero-knowledge identity proofs, EUDI Wallet OpenID4VP (dc+sd-jwt) selective disclosure, trusted issuer registries, status-list revocation, and zero raw PII retention</p>
           <div class="skills-tags"><span>derived-identity-and-delegation</span><span>multi-user-swarm-eudi-and-background-agents</span><span>identity-verification</span></div>
         </div>
+        </div>
+      </div>
+      <div id="roster-empty-state" class="skills-empty-state" hidden>No agents match your filter. Try clearing the search box or switching cohort.</div>
+      <div class="catalog-expand-wrap" id="roster-expand-wrap">
+        <button type="button" id="roster-expand-btn" class="catalog-expand-btn" aria-expanded="false" aria-controls="roster-grid">Show all 100 Agents (+80 more) ↓</button>
       </div>
     </section>
 
@@ -1253,11 +1265,12 @@
         </div>
         <div class="skills-search-wrap">
           <input type="search" id="skills-catalog-search" class="skills-search-input" placeholder="Search 100 skills by name, slug, keyword, or agent..." aria-label="Search bundled skills" />
-          <span id="skills-visible-count" class="skills-count-meta" aria-live="polite">Showing 100 of 100 skills</span>
+          <span id="skills-visible-count" class="skills-count-meta" aria-live="polite">Showing 20 of 100 skills</span>
         </div>
       </div>
 
-      <div class="skills-catalog-grid">
+      <div class="catalog-grid-wrap is-folded" id="skills-grid-wrap">
+        <div class="skills-catalog-grid" id="skills-catalog-grid">
         <div class="skill-card" data-category="domain" data-search="Accessibility Audit accessibility-audit Audit new or modified UI components for WCAG 2.1 AA compliance, keyboard navigation, contrast, and ARIA semantics across frontend changes. accessibility WCAG audit compliance a11y checklist severity accessibility design-system-custodian ux-researcher ux">
           <div class="skill-card-header">
             <h4>Accessibility Audit</h4>
@@ -2158,6 +2171,10 @@
           <p>Implement and audit Concordium x402 CCD/PLT payments, receipt-gated authorizations, on-chain memo bindings, spending caps, and facilitator flows.</p>
           <div class="skills-tags"><span>backend</span><span>commerce-payments</span><span>finops-steward</span><span>payment-compliance-vop-specialist</span><span>shopify-headless-commerce-specialist</span><span>api</span><span>integration-reliability-engineer</span><span>incident-responder</span></div>
         </div>
+        </div>
+      </div>
+      <div class="catalog-expand-wrap" id="skills-expand-wrap">
+        <button type="button" id="skills-expand-btn" class="catalog-expand-btn" aria-expanded="false" aria-controls="skills-catalog-grid">Show all 100 Skills (+80 more) ↓</button>
       </div>
       <div id="skills-empty-state" class="skills-empty-state" hidden>No bundled skills match that filter and search query.</div>
     </section>
@@ -2721,6 +2738,6 @@ npm run train -- domain-specialist --source docs/security.md --dry-run</code></p
     </p>
   </footer>
 
-  <script src="app.js?v=mobile-menu"></script>
+  <script src="app.js?v=catalog-fold"></script>
 </body>
 </html>

@@ -270,6 +270,13 @@ async function main(): Promise<void> {
       assert.ok(!/\bphase\s*\d+/i.test(p), `Roster card contains internal phase reference: ${p}`);
       assert.ok(!/[`]|\*\*/.test(p), `Roster card contains unrendered markdown syntax: ${p}`);
     }
+    assert.ok(html.includes('id="roster-expand-btn"'), 'website index.html missing roster expand/fold button');
+    assert.ok(html.includes('id="skills-expand-btn"'), 'website index.html missing skills expand/fold button');
+    assert.ok(html.includes('id="roster-catalog-search"'), 'website index.html missing roster live search input');
+    const appJs = read('apps/website/app.js');
+    assert.ok(appJs.includes('CATALOG_FOLD_LIMIT = 20'), 'apps/website/app.js missing default-20 catalog fold limit');
+    const css = read('apps/website/styles.css');
+    assert.ok(css.includes('.catalog-expand-btn') && css.includes('.catalog-grid-wrap.is-folded'), 'apps/website/styles.css missing catalog fold/expand styles');
   });
 
   await check('panel implements progressive disclosure, Day-1 quickstart, room switcher, and local custom agents', () => {

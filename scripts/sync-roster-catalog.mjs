@@ -266,15 +266,18 @@ function buildSkillsReadme(skills) {
 function buildWebsiteRosterSection(agents, skills) {
   const counts = { engineering: 0, auditing: 0, cms: 0, growth: 0 };
   for (const a of agents) counts[a.cohort] = (counts[a.cohort] || 0) + 1;
+  const defaultVisible = Math.min(20, agents.length);
+  const hiddenCount = Math.max(0, agents.length - defaultVisible);
 
   const cardsHtml = agents
     .map((a) => {
       const badge = COHORT_META[a.cohort]?.badge || 'Engineering';
+      const searchBlob = [a.name, a.slug, a.scope, a.cohort, ...a.keywords, ...a.skills].join(' ');
       const tags = (a.skills.length > 0 ? a.skills.slice(0, 3) : a.keywords.slice(0, 3))
         .map((t) => `<span>${escapeHtml(t)}</span>`)
         .join('');
       return [
-        `        <div class="roster-card" data-cohort="${a.cohort}">`,
+        `        <div class="roster-card" data-cohort="${a.cohort}" data-search="${escapeHtml(searchBlob)}">`,
         `          <div class="roster-card-header">`,
         `            <h4>${escapeHtml(a.name)}</h4>`,
         `            <span class="badge-cohort ${a.cohort}">${escapeHtml(badge)}</span>`,
@@ -290,18 +293,30 @@ function buildWebsiteRosterSection(agents, skills) {
     `      <h2 id="swarm-roster-title" class="section-title">The ${agents.length}-Role Agent Catalog</h2>`,
     `      <p class="section-subtitle">Browse the bundled specialist roles available in the panel — or jump down to the <a href="#skills-catalog" style="color:var(--color-cyan);">${skills.length}-Skill Bundled Catalog ↓</a>.</p>`,
     '',
-    '      <!-- Cohorts Filter Controls -->',
-    '      <div class="roster-filters">',
-    `        <button class="roster-filter-btn active" data-cohort="all" aria-pressed="true">All Cohorts (${agents.length} Agents)</button>`,
-    `        <button class="roster-filter-btn" data-cohort="engineering" aria-pressed="false">Engineering &amp; Coordination (${counts.engineering})</button>`,
-    `        <button class="roster-filter-btn" data-cohort="auditing" aria-pressed="false">Auditing &amp; Resilience (${counts.auditing})</button>`,
-    `        <button class="roster-filter-btn" data-cohort="cms" aria-pressed="false">CMS &amp; Platform (${counts.cms})</button>`,
-    `        <button class="roster-filter-btn" data-cohort="growth" aria-pressed="false">Growth &amp; Sales (${counts.growth})</button>`,
+    '      <!-- Cohorts Filter Controls & Live Search -->',
+    '      <div class="skills-toolbar">',
+    '        <div class="roster-filters" style="margin-bottom: 0;">',
+    `          <button class="roster-filter-btn active" data-cohort="all" aria-pressed="true">All Cohorts (${agents.length} Agents)</button>`,
+    `          <button class="roster-filter-btn" data-cohort="engineering" aria-pressed="false">Engineering &amp; Coordination (${counts.engineering})</button>`,
+    `          <button class="roster-filter-btn" data-cohort="auditing" aria-pressed="false">Auditing &amp; Resilience (${counts.auditing})</button>`,
+    `          <button class="roster-filter-btn" data-cohort="cms" aria-pressed="false">CMS &amp; Platform (${counts.cms})</button>`,
+    `          <button class="roster-filter-btn" data-cohort="growth" aria-pressed="false">Growth &amp; Sales (${counts.growth})</button>`,
+    '        </div>',
+    '        <div class="skills-search-wrap">',
+    `          <input type="search" id="roster-catalog-search" class="skills-search-input" placeholder="Search ${agents.length} agents by name, slug, keyword, or skill..." aria-label="Search specialist agents" />`,
+    `          <span id="roster-visible-count" class="skills-count-meta" aria-live="polite">Showing ${defaultVisible} of ${agents.length} agents</span>`,
+    '        </div>',
     '      </div>',
     '',
     '      <!-- Agent Showcase Grid -->',
-    '      <div class="roster-grid">',
+    '      <div class="catalog-grid-wrap is-folded" id="roster-grid-wrap">',
+    '        <div class="roster-grid" id="roster-grid">',
     cardsHtml,
+    '        </div>',
+    '      </div>',
+    '      <div id="roster-empty-state" class="skills-empty-state" hidden>No agents match your filter. Try clearing the search box or switching cohort.</div>',
+    '      <div class="catalog-expand-wrap" id="roster-expand-wrap">',
+    `        <button type="button" id="roster-expand-btn" class="catalog-expand-btn" aria-expanded="false" aria-controls="roster-grid">Show all ${agents.length} Agents (+${hiddenCount} more) ↓</button>`,
     '      </div>',
   ].join('\n');
 }
@@ -309,6 +324,8 @@ function buildWebsiteRosterSection(agents, skills) {
 function buildWebsiteSkillsSection(skills) {
   const counts = { engineering: 0, domain: 0, quality: 0, process: 0, delivery: 0 };
   for (const s of skills) counts[s.category] = (counts[s.category] || 0) + 1;
+  const defaultVisible = Math.min(20, skills.length);
+  const hiddenCount = Math.max(0, skills.length - defaultVisible);
 
   const cardsHtml = skills
     .map((s) => {
@@ -347,12 +364,17 @@ function buildWebsiteSkillsSection(skills) {
     '        </div>',
     '        <div class="skills-search-wrap">',
     `          <input type="search" id="skills-catalog-search" class="skills-search-input" placeholder="Search ${skills.length} skills by name, slug, keyword, or agent..." aria-label="Search bundled skills" />`,
-    `          <span id="skills-visible-count" class="skills-count-meta" aria-live="polite">Showing ${skills.length} of ${skills.length} skills</span>`,
+    `          <span id="skills-visible-count" class="skills-count-meta" aria-live="polite">Showing ${defaultVisible} of ${skills.length} skills</span>`,
     '        </div>',
     '      </div>',
     '',
-    '      <div class="skills-catalog-grid">',
+    '      <div class="catalog-grid-wrap is-folded" id="skills-grid-wrap">',
+    '        <div class="skills-catalog-grid" id="skills-catalog-grid">',
     cardsHtml,
+    '        </div>',
+    '      </div>',
+    '      <div class="catalog-expand-wrap" id="skills-expand-wrap">',
+    `        <button type="button" id="skills-expand-btn" class="catalog-expand-btn" aria-expanded="false" aria-controls="skills-catalog-grid">Show all ${skills.length} Skills (+${hiddenCount} more) ↓</button>`,
     '      </div>',
   ].join('\n');
 }

@@ -1529,6 +1529,68 @@ footer p {
   font-size: 14px;
 }
 
+#swarm-roster,
+#skills-catalog {
+  scroll-margin-top: 90px;
+}
+
+.catalog-grid-wrap {
+  position: relative;
+}
+
+.catalog-grid-wrap.is-folded::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 96px;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(11, 18, 32, 0) 0%, rgba(11, 18, 32, 0.92) 85%, var(--color-bg) 100%);
+  border-radius: 0 0 14px 14px;
+}
+
+.catalog-expand-wrap {
+  display: flex;
+  justify-content: center;
+  margin-top: 24px;
+  position: relative;
+  z-index: 2;
+}
+
+.catalog-expand-wrap[hidden] {
+  display: none;
+}
+
+.catalog-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 24px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 229, 212, 0.45);
+  background: linear-gradient(135deg, rgba(0, 229, 212, 0.14), rgba(49, 140, 255, 0.16));
+  color: var(--color-text);
+  font-size: 14px;
+  font-weight: 600;
+  font-family: var(--font-sans, inherit);
+  cursor: pointer;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+  box-shadow: 0 6px 20px rgba(0, 229, 212, 0.14);
+}
+
+.catalog-expand-btn:hover {
+  transform: translateY(-1px);
+  border-color: var(--color-cyan);
+  background: linear-gradient(135deg, rgba(0, 229, 212, 0.22), rgba(49, 140, 255, 0.24));
+  box-shadow: 0 8px 26px rgba(0, 229, 212, 0.24);
+}
+
+.catalog-expand-btn:focus-visible {
+  outline: 2px solid var(--color-cyan);
+  outline-offset: 3px;
+}
+
 /* Phase 5 Desktop Download Hub */
 .desktop-download-section {
   margin: 36px auto;
