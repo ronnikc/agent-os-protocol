@@ -50,3 +50,4 @@ export * from './security-audit-harness.js';
 export * from './roster-auditor.js';
 export * from './policy-simulator.js';
 export * from './team-composer.js';
+export * from './sarif-exporter.js';

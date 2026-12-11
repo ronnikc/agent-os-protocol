@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 R Digital
+
+name: 'Agent OS Governance & Security Gate'
+description: 'Run deterministic Agent OS security code audits, Concordium smart contract static audits, roster hygiene checks, or DecisionReceipt verification with native SARIF 2.1.0 output.'
+inputs:
+  mode:
+    description: 'Gate mode: code-audit | concordium-contract-audit | roster-audit | receipt-verify'
+    required: false
+    default: 'code-audit'
+  target-path:
+    description: 'Target file, directory, or diff base for the selected mode'
+    required: false
+    default: '.'
+  max-budget-usd:
+    description: 'Hard USD cap for LLM-backed audit modes (0 for offline static modes)'
+    required: false
+    default: '0'
+  sarif-output:
+    description: 'Optional output file path for SARIF 2.1.0 report'
+    required: false
+    default: 'agent-os-gate.sarif'
+  fail-on:
+    description: 'Severity threshold that fails the step: critical | high | medium'
+    required: false
+    default: 'high'
+  node-version:
+    description: 'Node.js version to use'
+    required: false
+    default: '22'
+outputs:
+  sarif-file:
+    description: 'Path to the generated SARIF 2.1.0 report (when applicable)'
+    value: ${{ inputs.sarif-output }}
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Run Agent OS Gate
+      shell: bash
+      env:
+        GATE_MODE: ${{ inputs.mode }}
+        TARGET_PATH: ${{ inputs.target-path }}
+        MAX_BUDGET_USD: ${{ inputs.max-budget-usd }}
+        SARIF_OUTPUT: ${{ inputs.sarif-output }}
+      run: |
+        set -euo pipefail
+        case "$GATE_MODE" in
+          code-audit)
+            node ./bin/agent-os.mjs audit code --dir "$TARGET_PATH" --max-budget-usd "$MAX_BUDGET_USD" --format sarif --out "$SARIF_OUTPUT"
+            ;;
+          concordium-contract-audit)
+            node ./bin/agent-os.mjs concordium contract audit "$TARGET_PATH" --format sarif --out "$SARIF_OUTPUT"
+            ;;
+          roster-audit)
+            node ./bin/agent-os.mjs roster audit --format sarif --out "$SARIF_OUTPUT"
+            ;;
+          receipt-verify)
+            node ./bin/agent-os.mjs verify-receipt "$TARGET_PATH" --json
+            ;;
+          *)
+            echo "Unsupported Agent OS gate mode: $GATE_MODE" >&2
+            exit 1
+            ;;
+        esac
