@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -359,8 +360,14 @@ func VerifyDelegationChain(chain []DelegationGrant, revokedIDs map[string]bool, 
 		if !now.IsZero() && now.After(exp) {
 			return "", errors.New("DELEGATION_EXPIRED")
 		}
+		if math.IsNaN(link.MaxSpendUSD) || math.IsInf(link.MaxSpendUSD, 0) || link.MaxSpendUSD < 0 {
+			return "", errors.New("DELEGATION_ATTENUATION_VIOLATION")
+		}
 		if prev != nil {
 			if link.RootHumanDID != rootHuman || link.IssuerDID != prev.DelegateDID || link.ParentGrantID != prev.GrantID {
+				return "", errors.New("DELEGATION_ATTENUATION_VIOLATION")
+			}
+			if link.MaxDelegationDepth > prev.MaxDelegationDepth {
 				return "", errors.New("DELEGATION_ATTENUATION_VIOLATION")
 			}
 			if !isSubsetStrings(link.Actions, prev.Actions) || !isSubsetStrings(link.Origins, prev.Origins) {
@@ -431,6 +438,31 @@ func decodeSignatureBytes(sig string) ([]byte, error) {
 
 // VerifyDecisionReceiptEd25519 cryptographically verifies an Ed25519 DecisionReceipt v1 offline.
 func VerifyDecisionReceiptEd25519(receipt DecisionReceipt, expectedTermsDigest string) error {
+	return VerifyDecisionReceiptEd25519WithTrustedKeys(receipt, expectedTermsDigest, nil)
+}
+
+func parseEd25519PublicKeyPEM(rawPEM string) (ed25519.PublicKey, error) {
+	if strings.TrimSpace(rawPEM) == "" {
+		return nil, errors.New("MISSING_PUBLIC_KEY")
+	}
+	block, _ := pem.Decode([]byte(rawPEM))
+	if block == nil {
+		return nil, errors.New("INVALID_PUBLIC_KEY_PEM")
+	}
+	pubAny, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return nil, errors.New("PUBLIC_KEY_PARSE_ERROR")
+	}
+	pubKey, ok := pubAny.(ed25519.PublicKey)
+	if !ok {
+		return nil, errors.New("NOT_ED25519_PUBLIC_KEY")
+	}
+	return pubKey, nil
+}
+
+// VerifyDecisionReceiptEd25519WithTrustedKeys cryptographically verifies an Ed25519 DecisionReceipt v1
+// offline and, when trustedPublicKeys is non-empty, pins signer.public_key to that allowlist.
+func VerifyDecisionReceiptEd25519WithTrustedKeys(receipt DecisionReceipt, expectedTermsDigest string, trustedPublicKeys []string) error {
 	if receipt.Signer.Scheme != "ed25519" {
 		return errors.New("NOT_ED25519_RECEIPT")
 	}
@@ -445,23 +477,24 @@ func VerifyDecisionReceiptEd25519(receipt DecisionReceipt, expectedTermsDigest s
 		return err
 	}
 	sum := sha256.Sum256(bytesToSign)
-	if receipt.PayloadDigest != hex.EncodeToString(sum[:]) {
+	if strings.ToLower(receipt.PayloadDigest) != hex.EncodeToString(sum[:]) {
 		return errors.New("PAYLOAD_DIGEST_MISMATCH")
 	}
-	if strings.TrimSpace(receipt.Signer.PublicKey) == "" {
-		return errors.New("MISSING_PUBLIC_KEY")
-	}
-	block, _ := pem.Decode([]byte(receipt.Signer.PublicKey))
-	if block == nil {
-		return errors.New("INVALID_PUBLIC_KEY_PEM")
-	}
-	pubAny, err := x509.ParsePKIXPublicKey(block.Bytes)
+	pubKey, err := parseEd25519PublicKeyPEM(receipt.Signer.PublicKey)
 	if err != nil {
-		return errors.New("PUBLIC_KEY_PARSE_ERROR")
+		return err
 	}
-	pubKey, ok := pubAny.(ed25519.PublicKey)
-	if !ok {
-		return errors.New("NOT_ED25519_PUBLIC_KEY")
+	if len(trustedPublicKeys) > 0 {
+		matched := false
+		for _, tk := range trustedPublicKeys {
+			if candidate, err := parseEd25519PublicKeyPEM(tk); err == nil && bytes.Equal(candidate, pubKey) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return errors.New("UNTRUSTED_RECEIPT_SIGNER")
+		}
 	}
 	sigBytes, err := decodeSignatureBytes(receipt.Signature)
 	if err != nil {
@@ -506,14 +539,15 @@ type OfflineAuditBundle struct {
 
 // LocalGovernanceBridge provides zero-server in-process governance for Go agents.
 type LocalGovernanceBridge struct {
-	mu          sync.Mutex
-	LobbyID     string
-	AgentID     string
-	MaxSpendUSD float64
-	HasSpendCap bool
-	spentUSD    float64
-	receipts    []DecisionReceipt
-	refusals    []RefusalRecord
+	mu                sync.Mutex
+	LobbyID           string
+	AgentID           string
+	MaxSpendUSD       float64
+	HasSpendCap       bool
+	TrustedPublicKeys []string
+	spentUSD          float64
+	receipts          []DecisionReceipt
+	refusals          []RefusalRecord
 }
 
 func NewLocalGovernanceBridge(lobbyID, agentID string, maxSpendUSD float64, enforceCap bool) *LocalGovernanceBridge {
@@ -544,8 +578,8 @@ func (b *LocalGovernanceBridge) recordRefusal(action, resource, code, reason str
 func (b *LocalGovernanceBridge) EnforceSpendCap(amountUSD float64, resource string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if amountUSD < 0 {
-		b.recordRefusal("spend", resource, "POLICY_DENIED", "Negative spend amount rejected.")
+	if math.IsNaN(amountUSD) || math.IsInf(amountUSD, 0) || amountUSD < 0 {
+		b.recordRefusal("spend", resource, "POLICY_DENIED", "Negative or non-finite spend amount rejected.")
 		return errors.New("POLICY_DENIED")
 	}
 	if b.HasSpendCap && (b.spentUSD+amountUSD) > b.MaxSpendUSD+1e-9 {
@@ -568,9 +602,13 @@ func (b *LocalGovernanceBridge) GuardMutatingTool(action, resource string, req T
 		b.recordRefusal(action, resource, "APPROVAL_REQUIRED", "Mutating tool requires cryptographic DecisionReceipt.")
 		return termsDigest, errors.New("APPROVAL_REQUIRED")
 	}
-	if err := VerifyDecisionReceiptEd25519(*receipt, termsDigest); err != nil {
+	if err := VerifyDecisionReceiptEd25519WithTrustedKeys(*receipt, termsDigest, b.TrustedPublicKeys); err != nil {
 		b.recordRefusal(action, resource, "INVALID_DECISION_RECEIPT", err.Error())
 		return termsDigest, err
+	}
+	if receipt.Payload.Decision != "approved" {
+		b.recordRefusal(action, resource, "DECISION_DENIED", "DecisionReceipt decision was not approved.")
+		return termsDigest, errors.New("DECISION_DENIED")
 	}
 	b.receipts = append(b.receipts, *receipt)
 	return termsDigest, nil

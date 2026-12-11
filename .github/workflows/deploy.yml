@@ -51,6 +51,9 @@ concurrency:
   group: deploy-sites
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     uses: ./.github/workflows/verify.yml

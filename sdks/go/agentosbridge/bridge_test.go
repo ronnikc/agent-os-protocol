@@ -5,7 +5,13 @@ package agentosbridge
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -254,5 +260,102 @@ func TestDelegationChainVerification(t *testing.T) {
 	// Cascading revocation
 	if _, err := VerifyDelegationChain([]DelegationGrant{root, child}, map[string]bool{"grant-root": true}, now); err == nil || err.Error() != "DELEGATION_CHAIN_REVOKED" {
 		t.Fatalf("expected DELEGATION_CHAIN_REVOKED, got %v", err)
+	}
+
+	// Non-finite NaN spend must fail closed
+	nanGrant := child
+	nanGrant.MaxSpendUSD = math.NaN()
+	if _, err := VerifyDelegationChain([]DelegationGrant{root, nanGrant}, map[string]bool{}, now); err == nil || err.Error() != "DELEGATION_ATTENUATION_VIOLATION" {
+		t.Fatalf("expected DELEGATION_ATTENUATION_VIOLATION on NaN spend, got %v", err)
+	}
+}
+
+func TestSecurityHardeningRegressions(t *testing.T) {
+	bridge := NewLocalGovernanceBridge("lobby-sec", "go-agent-sec", 10.0, true)
+
+	// NaN and Inf spend must fail closed and must NOT poison spentUSD
+	if err := bridge.EnforceSpendCap(math.NaN(), "x402://api"); err == nil || err.Error() != "POLICY_DENIED" {
+		t.Fatalf("expected POLICY_DENIED on NaN spend, got %v", err)
+	}
+	if err := bridge.EnforceSpendCap(math.Inf(1), "x402://api"); err == nil || err.Error() != "POLICY_DENIED" {
+		t.Fatalf("expected POLICY_DENIED on +Inf spend, got %v", err)
+	}
+	if err := bridge.EnforceSpendCap(15.0, "x402://api"); err == nil || err.Error() != "SPEND_CAP_EXCEEDED" {
+		t.Fatalf("expected SPEND_CAP_EXCEEDED after NaN probe, got %v", err)
+	}
+
+	// Cryptographically valid "denied" DecisionReceipt MUST be rejected by GuardMutatingTool
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("keygen: %v", err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatalf("marshal pkix: %v", err)
+	}
+	pubPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+
+	req := TermsDigestRequest{
+		Title:    "Delete production database",
+		Category: "ops",
+		Terms:    map[string]any{"db": "prod-primary"},
+	}
+	td, err := ComputeTermsDigest(req)
+	if err != nil {
+		t.Fatalf("terms digest: %v", err)
+	}
+	payload := DecisionReceiptPayload{
+		Version:     1,
+		RequestID:   "req-denied-1",
+		LobbyID:     "lobby-sec",
+		Decision:    "denied",
+		AgentID:     "go-agent-sec",
+		TermsDigest: td,
+		DecidedBy:   "did:ccd:human:owner",
+		DecidedAt:   "2026-12-11T12:00:00Z",
+	}
+	bytesToSign, err := CanonicalReceiptBytes(payload)
+	if err != nil {
+		t.Fatalf("canonical receipt bytes: %v", err)
+	}
+	pd, err := ComputeReceiptPayloadDigest(payload)
+	if err != nil {
+		t.Fatalf("payload digest: %v", err)
+	}
+	sig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, bytesToSign))
+	deniedReceipt := DecisionReceipt{
+		Payload:       payload,
+		PayloadDigest: pd,
+		Signer:        DecisionReceiptSigner{Scheme: "ed25519", ID: "did:ccd:human:owner", PublicKey: pubPEM},
+		Signature:     sig,
+	}
+	if _, err := bridge.GuardMutatingTool("db.delete", "db://prod", req, &deniedReceipt); err == nil || err.Error() != "DECISION_DENIED" {
+		t.Fatalf("expected DECISION_DENIED for signed denied receipt, got %v", err)
+	}
+
+	// Untrusted signer must be rejected when TrustedPublicKeys is configured
+	pubOther, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("keygen 2: %v", err)
+	}
+	derOther, _ := x509.MarshalPKIXPublicKey(pubOther)
+	otherPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: derOther}))
+	approvedPayload := payload
+	approvedPayload.Decision = "approved"
+	approvedBytes, _ := CanonicalReceiptBytes(approvedPayload)
+	approvedPD, _ := ComputeReceiptPayloadDigest(approvedPayload)
+	approvedReceipt := DecisionReceipt{
+		Payload:       approvedPayload,
+		PayloadDigest: approvedPD,
+		Signer:        DecisionReceiptSigner{Scheme: "ed25519", ID: "did:ccd:human:owner", PublicKey: pubPEM},
+		Signature:     base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, approvedBytes)),
+	}
+	bridge.TrustedPublicKeys = []string{otherPEM}
+	if _, err := bridge.GuardMutatingTool("db.delete", "db://prod", req, &approvedReceipt); err == nil || err.Error() != "UNTRUSTED_RECEIPT_SIGNER" {
+		t.Fatalf("expected UNTRUSTED_RECEIPT_SIGNER, got %v", err)
+	}
+	bridge.TrustedPublicKeys = []string{pubPEM}
+	if _, err := bridge.GuardMutatingTool("db.delete", "db://prod", req, &approvedReceipt); err != nil {
+		t.Fatalf("expected trusted approved receipt to pass, got %v", err)
 	}
 }

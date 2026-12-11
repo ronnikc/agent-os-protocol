@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 R Digital
+
+name: Dependency Security Audit
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly Monday 06:00 UTC dependency vulnerability sweep across npm, Rust, Go, and Python
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  npm-audit:
+    name: npm Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Audit production dependencies (fail on High/Critical)
+        run: npm audit --omit=dev --audit-level=high
+      - name: Audit full dependency tree (fail on High/Critical)
+        run: npm audit --audit-level=high
+
+  rust-audit:
+    name: RustSec Cargo Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@cargo-audit
+      - name: Audit Rust governance bridge crate (sdks/rust/agent-os-bridge)
+        working-directory: sdks/rust/agent-os-bridge
+        run: |
+          cargo generate-lockfile
+          cargo audit
+      - name: Audit Desktop Tauri shell (apps/desktop/src-tauri)
+        working-directory: apps/desktop/src-tauri
+        run: |
+          cargo generate-lockfile
+          cargo audit
+
+  go-vulncheck:
+    name: Go Vulnerability Check (govulncheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+      - name: Run govulncheck on Go SDK (sdks/go/agentosbridge)
+        working-directory: sdks/go/agentosbridge
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  python-sdk-audit:
+    name: Python SDK Zero-Dep & Security Regression Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify Python SDK has zero third-party runtime dependencies & passes security checks
+        working-directory: sdks/python/agent_os_bridge
+        run: |
+          python - <<'PY'
+          import math, tomllib
+          from agent_os_bridge import LocalGovernanceBridge, verify_delegation_chain
+
+          with open("pyproject.toml", "rb") as f:
+              meta = tomllib.load(f)
+          deps = meta.get("project", {}).get("dependencies", [])
+          assert deps == [], f"Expected zero runtime deps in Python SDK, found: {deps}"
+
+          bridge = LocalGovernanceBridge(max_spend_usd=10.0)
+          assert not bridge.enforce_spend_cap(float("nan"), "x402://api")["ok"]
+          assert not bridge.enforce_spend_cap(float("inf"), "x402://api")["ok"]
+          assert not bridge.enforce_spend_cap(15.0, "x402://api")["ok"]
+
+          bad_chain = [{
+              "grantId": "g1",
+              "issuerDid": "did:ccd:human:a",
+              "delegateDid": "did:ccd:agent:b",
+              "rootHumanDid": "did:ccd:human:a",
+              "depth": 0,
+              "maxDelegationDepth": 2,
+              "actions": ["read"],
+              "origins": ["https://example.com"],
+              "maxSpendUsd": 5.0,
+              "expiresAt": "zzzzzzzzzzzzzzzzzzzZ",
+          }]
+          res = verify_delegation_chain(bad_chain, now_iso_utc="2026-12-11T00:00:00Z")
+          assert not res["valid"] and res["code"] == "DELEGATION_EXPIRED", res
+
+          nan_chain = [{**bad_chain[0], "expiresAt": "2026-12-12T00:00:00Z", "maxSpendUsd": math.nan}]
+          res2 = verify_delegation_chain(nan_chain, now_iso_utc="2026-12-11T00:00:00Z")
+          assert not res2["valid"] and res2["code"] == "DELEGATION_ATTENUATION_VIOLATION", res2
+
+          print("Python SDK zero-dependency & security regression checks passed.")
+          PY

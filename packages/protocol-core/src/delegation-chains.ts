@@ -38,6 +38,7 @@ export type DelegationErrorCode =
   | 'DELEGATION_CHAIN_REVOKED'
   | 'DELEGATION_EXPIRED'
   | 'INVALID_DELEGATION_SIGNATURE'
+  | 'UNTRUSTED_DELEGATION_ROOT'
   | 'DELEGATION_CHAIN_BROKEN'
   | 'ACTION_NOT_ALLOWED'
   | 'ORIGIN_NOT_ALLOWED'
@@ -457,6 +458,16 @@ export interface VerifyDelegationChainOptions {
   amountUsd?: number;
   /** Optional expected leaf delegate DID. */
   expectedDelegateDid?: string;
+  /**
+   * Strongly recommended root-of-trust allowlist of trusted root human SPKI PEM public keys.
+   * When provided, depth-0 `link.publicKeyPem` MUST match one of these keys (fails closed with `UNTRUSTED_DELEGATION_ROOT`).
+   */
+  trustedRootPublicKeys?: string[];
+  /**
+   * Optional DID-to-SPKI-PEM key resolver enforcing cryptographic issuer key binding on every hop.
+   * When provided, every link's `publicKeyPem` MUST match the resolved key for `link.issuerDid`.
+   */
+  resolvePublicKey?: (did: string) => string | undefined;
 }
 
 export type VerifyDelegationChainResult =
@@ -480,6 +491,14 @@ export type VerifyDelegationChainResult =
  * to the leaf agent, enforcing depth caps, signature integrity, strict subset attenuation at
  * every hop, expiration, and instant cascading revocation.
  */
+function normalizeSpkiDerHex(pem: string): string | null {
+  try {
+    return createPublicKey(pem).export({ type: 'spki', format: 'der' }).toString('hex');
+  } catch {
+    return null;
+  }
+}
+
 export function verifyDelegationChain(
   chain: DelegationChain,
   options: VerifyDelegationChainOptions = {},
@@ -631,6 +650,37 @@ export function verifyDelegationChain(
       };
     }
 
+    if (i === 0 && options.trustedRootPublicKeys !== undefined) {
+      const linkSpki = normalizeSpkiDerHex(link.publicKeyPem);
+      const trustedSet = new Set(
+        options.trustedRootPublicKeys
+          .map((k) => normalizeSpkiDerHex(k))
+          .filter((k): k is string => k !== null),
+      );
+      if (!linkSpki || !trustedSet.has(linkSpki)) {
+        return {
+          valid: false,
+          code: 'UNTRUSTED_DELEGATION_ROOT',
+          reason: `Root delegation link "${link.linkId}" signer key is not in trustedRootPublicKeys.`,
+          failedAtDepth: 0,
+        };
+      }
+    }
+
+    if (options.resolvePublicKey) {
+      const expectedPem = options.resolvePublicKey(link.issuerDid);
+      const expectedSpki = expectedPem ? normalizeSpkiDerHex(expectedPem) : null;
+      const actualSpki = normalizeSpkiDerHex(link.publicKeyPem);
+      if (!expectedSpki || !actualSpki || expectedSpki !== actualSpki) {
+        return {
+          valid: false,
+          code: 'INVALID_DELEGATION_SIGNATURE',
+          reason: `Delegation link "${link.linkId}" at depth ${i} publicKeyPem does not match resolved key for issuerDid "${link.issuerDid}".`,
+          failedAtDepth: i,
+        };
+      }
+    }
+
     const expMs = Date.parse(link.capabilities.expiresAt);
     if (!Number.isFinite(expMs) || expMs <= nowMs) {
       return {
@@ -679,13 +729,23 @@ export function verifyDelegationChain(
     }
   }
 
-  if (typeof options.amountUsd === 'number' && options.amountUsd > leaf.capabilities.maxSpendUsd + 1e-9) {
-    return {
-      valid: false,
-      code: 'SPEND_CAP_EXCEEDED',
-      reason: `Requested spend $${options.amountUsd} exceeds leaf delegation cap $${leaf.capabilities.maxSpendUsd}.`,
-      failedAtDepth: leaf.depth,
-    };
+  if (typeof options.amountUsd === 'number') {
+    if (!Number.isFinite(options.amountUsd) || options.amountUsd < 0) {
+      return {
+        valid: false,
+        code: 'SPEND_CAP_EXCEEDED',
+        reason: `Requested spend amount must be a non-negative finite number (got ${options.amountUsd}).`,
+        failedAtDepth: leaf.depth,
+      };
+    }
+    if (options.amountUsd > leaf.capabilities.maxSpendUsd + 1e-9) {
+      return {
+        valid: false,
+        code: 'SPEND_CAP_EXCEEDED',
+        reason: `Requested spend $${options.amountUsd} exceeds leaf delegation cap $${leaf.capabilities.maxSpendUsd}.`,
+        failedAtDepth: leaf.depth,
+      };
+    }
   }
 
   return {

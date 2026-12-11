@@ -11,6 +11,9 @@ on:
       - '.github/workflows/verify-desktop-rust.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   rust-check:
     strategy:

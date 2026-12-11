@@ -2142,9 +2142,9 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  // Desktop mode: enforce per-launch session token + strict Origin guard on all /api/* routes
+  // Desktop mode: enforce per-launch session token + strict Origin guard on all /api/* and /metrics routes
   // Exception: /api/wallet-handoff/complete authenticates via its single-use 192-bit nonce from the System Browser
-  if (DESKTOP_MODE && path.startsWith('/api/') && path !== '/api/wallet-handoff/complete') {
+  if (DESKTOP_MODE && (path.startsWith('/api/') || path === '/metrics') && path !== '/api/wallet-handoff/complete') {
     const authCheck = verifyDesktopSessionRequest({
       expectedToken: DESKTOP_SESSION_TOKEN,
       host: req.headers.host,
@@ -2159,6 +2159,19 @@ const server = createServer(async (req, res) => {
       sendJson(res, { error: authCheck.error }, authCheck.status ?? 401, req);
       return;
     }
+  }
+
+  // Global CSRF, Origin & DNS-rebinding guard for ALL state-changing requests on the local Panel
+  // (covers non-desktop mode as well as defense-in-depth in desktop mode).
+  if (
+    method !== 'GET' &&
+    method !== 'HEAD' &&
+    method !== 'OPTIONS' &&
+    path !== '/api/wallet-handoff/complete' &&
+    !isAllowedLocalMutation(req)
+  ) {
+    sendJson(res, { error: 'Cross-origin or non-loopback mutations are blocked on the local Panel.' }, 403, req);
+    return;
   }
 
   // Desktop Encrypted Secret Vault API (returns masked hints only — never raw secrets)

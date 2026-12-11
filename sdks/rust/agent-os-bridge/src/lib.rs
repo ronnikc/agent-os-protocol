@@ -227,6 +227,16 @@ fn decode_ed25519_signature(raw: &str) -> Result<Signature, String> {
 
 /// Cryptographically verifies an Open Protocol v1.0 Ed25519 `DecisionReceipt` offline.
 pub fn verify_decision_receipt_ed25519(receipt: &Value, expected_terms_digest: Option<&str>) -> Result<(), String> {
+    verify_decision_receipt_ed25519_with_trusted_keys(receipt, expected_terms_digest, None)
+}
+
+/// Cryptographically verifies an Open Protocol v1.0/v1.1 Ed25519 `DecisionReceipt` offline and,
+/// when `trusted_public_keys` is provided, pins `signer.public_key` to that allowlist.
+pub fn verify_decision_receipt_ed25519_with_trusted_keys(
+    receipt: &Value,
+    expected_terms_digest: Option<&str>,
+    trusted_public_keys: Option<&[&str]>,
+) -> Result<(), String> {
     let payload = receipt.get("payload").ok_or_else(|| "INVALID_DECISION_RECEIPT".to_string())?;
     if payload.get("version").and_then(|v| v.as_i64()) != Some(1) {
         return Err("UNSUPPORTED_RECEIPT_VERSION".to_string());
@@ -253,6 +263,15 @@ pub fn verify_decision_receipt_ed25519(receipt: &Value, expected_terms_digest: O
     let pub_key_str = signer.get("public_key").and_then(|v| v.as_str()).unwrap_or("");
     let sig_str = receipt.get("signature").and_then(|v| v.as_str()).unwrap_or("");
     let verifying_key = decode_ed25519_public_key(pub_key_str)?;
+    if let Some(trusted_list) = trusted_public_keys {
+        let matched = trusted_list
+            .iter()
+            .filter_map(|raw| decode_ed25519_public_key(raw).ok())
+            .any(|cand| cand.as_bytes() == verifying_key.as_bytes());
+        if !matched {
+            return Err("UNTRUSTED_RECEIPT_SIGNER".to_string());
+        }
+    }
     let signature = decode_ed25519_signature(sig_str)?;
     verifying_key
         .verify(&bytes_to_sign, &signature)
@@ -342,12 +361,47 @@ pub struct DelegationGrant {
     pub expires_at: String,
 }
 
+fn parse_ascii_digits(bytes: &[u8]) -> Option<u32> {
+    let mut acc = 0u32;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc * 10 + (b - b'0') as u32;
+    }
+    Some(acc)
+}
+
 fn normalize_utc_rfc3339(ts: &str) -> Result<String, String> {
     let trimmed = ts.trim();
-    if trimmed.len() < 20 || !trimmed.ends_with('Z') {
+    if !trimmed.is_ascii() || trimmed.len() < 20 || !trimmed.ends_with('Z') {
         return Err("DELEGATION_EXPIRED".to_string());
     }
-    let base = &trimmed[..19];
+    let b = trimmed.as_bytes();
+    if b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+        return Err("DELEGATION_EXPIRED".to_string());
+    }
+    // Validate optional fractional seconds before trailing 'Z'
+    if b.len() > 20 {
+        if b[19] != b'.' || b.len() == 21 || !b[20..b.len() - 1].iter().all(|c| c.is_ascii_digit()) {
+            return Err("DELEGATION_EXPIRED".to_string());
+        }
+    }
+    let _year = parse_ascii_digits(&b[0..4]).ok_or_else(|| "DELEGATION_EXPIRED".to_string())?;
+    let month = parse_ascii_digits(&b[5..7]).ok_or_else(|| "DELEGATION_EXPIRED".to_string())?;
+    let day = parse_ascii_digits(&b[8..10]).ok_or_else(|| "DELEGATION_EXPIRED".to_string())?;
+    let hour = parse_ascii_digits(&b[11..13]).ok_or_else(|| "DELEGATION_EXPIRED".to_string())?;
+    let min = parse_ascii_digits(&b[14..16]).ok_or_else(|| "DELEGATION_EXPIRED".to_string())?;
+    let sec = parse_ascii_digits(&b[17..19]).ok_or_else(|| "DELEGATION_EXPIRED".to_string())?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || min > 59
+        || sec > 59
+    {
+        return Err("DELEGATION_EXPIRED".to_string());
+    }
+    let base = std::str::from_utf8(&b[..19]).map_err(|_| "DELEGATION_EXPIRED".to_string())?;
     Ok(format!("{}Z", base))
 }
 
@@ -399,11 +453,17 @@ pub fn verify_delegation_chain(
                 return Err("DELEGATION_EXPIRED".to_string());
             }
         }
+        if !link.max_spend_usd.is_finite() || link.max_spend_usd < 0.0 {
+            return Err("DELEGATION_ATTENUATION_VIOLATION".to_string());
+        }
         if let Some(parent) = prev {
             if link.root_human_did != root_human
                 || link.issuer_did != parent.delegate_did
                 || link.parent_grant_id.as_deref() != Some(parent.grant_id.as_str())
             {
+                return Err("DELEGATION_ATTENUATION_VIOLATION".to_string());
+            }
+            if link.max_delegation_depth > parent.max_delegation_depth {
                 return Err("DELEGATION_ATTENUATION_VIOLATION".to_string());
             }
             if !is_subset_strings(&link.actions, &parent.actions)
@@ -743,8 +803,33 @@ mod tests {
         let mut revoked: HashSet<String> = HashSet::new();
         revoked.insert("grant-root".to_string());
         assert_eq!(
-            verify_delegation_chain(&[root, child], &revoked, Some("2026-12-10T12:00:00Z")).unwrap_err(),
+            verify_delegation_chain(&[root.clone(), child.clone()], &revoked, Some("2026-12-10T12:00:00Z")).unwrap_err(),
             "DELEGATION_CHAIN_REVOKED"
+        );
+
+        // Non-date / multi-byte UTF-8 expires_at must fail closed without panicking
+        let mut forged_ts = child.clone();
+        forged_ts.expires_at = "zzzzzzzzzzzzzzzzzzzZ".to_string();
+        assert_eq!(
+            verify_delegation_chain(&[root.clone(), forged_ts], &empty_revoked, Some("2026-12-10T12:00:00Z"))
+                .unwrap_err(),
+            "DELEGATION_EXPIRED"
+        );
+        let mut utf8_ts = child.clone();
+        utf8_ts.expires_at = "2026-12-10T15:00:\u{1F600}Z".to_string();
+        assert_eq!(
+            verify_delegation_chain(&[root.clone(), utf8_ts], &empty_revoked, Some("2026-12-10T12:00:00Z"))
+                .unwrap_err(),
+            "DELEGATION_EXPIRED"
+        );
+
+        // NaN max_spend_usd must fail closed
+        let mut nan_spend = child;
+        nan_spend.max_spend_usd = f64::NAN;
+        assert_eq!(
+            verify_delegation_chain(&[root, nan_spend], &empty_revoked, Some("2026-12-10T12:00:00Z"))
+                .unwrap_err(),
+            "DELEGATION_ATTENUATION_VIOLATION"
         );
     }
 }

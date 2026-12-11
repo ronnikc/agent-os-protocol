@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 import express, { type Request, type Response } from 'express';
-import { verifySlackSignature } from './verifier.js';
+import { verifyDiscordSignature, verifySlackSignature } from './verifier.js';
 import { handleSlackCommand, type SlackCommandPayload } from './commands.js';
 import { handleInteractiveApprovalCallback } from './approval-cards.js';
 import type { LobbyStore } from '../../lobby-server/src/store.js';
@@ -16,6 +16,8 @@ export * from './verifier.js';
 export interface SlackRelayOptions {
   port: number;
   signingSecret: string;
+  /** Optional 64-hex Ed25519 Discord application public key. Required for `/api/v1/discord/interactions` (fails closed when omitted). */
+  discordPublicKey?: string;
   store: LobbyStore;
   lobbyId: string;
   sendMessageToLobby: (lobbyId: string, msg: LobbyMessage) => Promise<void>;
@@ -140,6 +142,18 @@ export function startSlackRelayServer(options: SlackRelayOptions) {
   });
 
   app.post('/api/v1/discord/interactions', (req: Request, res: Response) => {
+    if (!options.discordPublicKey) {
+      return res.status(503).json({
+        ok: false,
+        error: 'Discord interactions endpoint is disabled because discordPublicKey is not configured.',
+      });
+    }
+    const rawBody = (req as any).rawBody || '';
+    const timestamp = req.headers['x-signature-timestamp'] as string | undefined;
+    const signature = req.headers['x-signature-ed25519'] as string | undefined;
+    if (!verifyDiscordSignature(options.discordPublicKey, rawBody, timestamp, signature)) {
+      return res.status(401).json({ ok: false, error: 'Invalid Discord request signature verification' });
+    }
     const body = (req.body as Record<string, any>) || {};
     if (body.type === 1) {
       return res.status(200).json({ type: 1 });

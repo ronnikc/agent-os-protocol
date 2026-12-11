@@ -21,6 +21,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -233,6 +235,19 @@ def verify_decision_receipt(
                     else "ES256 cryptographic signature verification failed."
                 ),
             }
+
+        wag = receipt.get("workload_identity")
+        if wag is not None:
+            wag_res = verify_workload_identity(wag)
+            if not wag_res["valid"]:
+                return wag_res
+
+        pq = receipt.get("pq_cosignature")
+        if pq is not None:
+            pq_res = verify_pq_cosignature_envelope(computed_digest, pq, require_crypto_verifier=True)
+            if not pq_res["valid"]:
+                return pq_res
+
         return {
             "valid": True,
             "scheme": "es256",
@@ -287,13 +302,20 @@ def verify_pq_cosignature_envelope(
     return {"valid": True}
 
 
+_UTC_RFC3339_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
+
+
 def _normalize_utc_iso(ts: str) -> Optional[str]:
     if not isinstance(ts, str):
         return None
     s = ts.strip()
-    if len(s) < 20 or not s.endswith("Z"):
+    if not _UTC_RFC3339_RE.match(s):
         return None
-    return s[:19] + "Z"
+    try:
+        dt = datetime.fromisoformat(s[:-1] + "+00:00")
+    except ValueError:
+        return None
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _is_subset(child: Sequence[str], parent: Sequence[str]) -> bool:
@@ -331,6 +353,12 @@ def verify_delegation_chain(
         exp_norm = _normalize_utc_iso(str(link.get("expiresAt") or ""))
         if exp_norm is None or (now_norm is not None and now_norm > exp_norm):
             return {"valid": False, "code": "DELEGATION_EXPIRED", "reason": "Delegation grant expired."}
+        try:
+            spend_val = float(link.get("maxSpendUsd") if link.get("maxSpendUsd") is not None else 0.0)
+        except (TypeError, ValueError):
+            return {"valid": False, "code": "DELEGATION_ATTENUATION_VIOLATION", "reason": "Invalid maxSpendUsd."}
+        if not math.isfinite(spend_val) or spend_val < 0.0:
+            return {"valid": False, "code": "DELEGATION_ATTENUATION_VIOLATION", "reason": "Non-finite or negative maxSpendUsd."}
         if prev is not None:
             if (
                 str(link.get("rootHumanDid") or "") != root_human
@@ -338,11 +366,14 @@ def verify_delegation_chain(
                 or str(link.get("parentGrantId") or "") != str(prev.get("grantId") or "")
             ):
                 return {"valid": False, "code": "DELEGATION_ATTENUATION_VIOLATION", "reason": "Broken parent-child delegation link."}
+            if int(link.get("maxDelegationDepth") or 0) > int(prev.get("maxDelegationDepth") or 0):
+                return {"valid": False, "code": "DELEGATION_ATTENUATION_VIOLATION", "reason": "Child widened maxDelegationDepth."}
             if not _is_subset(link.get("actions") or [], prev.get("actions") or []) or not _is_subset(
                 link.get("origins") or [], prev.get("origins") or []
             ):
                 return {"valid": False, "code": "DELEGATION_ATTENUATION_VIOLATION", "reason": "Child widened actions or origins."}
-            if float(link.get("maxSpendUsd") or 0.0) > float(prev.get("maxSpendUsd") or 0.0) + 1e-9:
+            prev_spend = float(prev.get("maxSpendUsd") if prev.get("maxSpendUsd") is not None else 0.0)
+            if spend_val > prev_spend + 1e-9:
                 return {"valid": False, "code": "DELEGATION_ATTENUATION_VIOLATION", "reason": "Child widened maxSpendUsd."}
             if prev_exp is not None and exp_norm > prev_exp:
                 return {"valid": False, "code": "DELEGATION_ATTENUATION_VIOLATION", "reason": "Child extended expiresAt."}
@@ -480,8 +511,8 @@ class AgentOsGovernanceClient:
 
     def enforce_spend_cap(self, amount_usd: float, resource: str) -> Dict[str, Any]:
         """In-process zero-server spend-cap guard (fails closed when max_spend_usd is exceeded)."""
-        if amount_usd < 0:
-            refusal = self._record_refusal("spend", resource, "POLICY_DENIED", "Negative spend amount rejected.")
+        if not isinstance(amount_usd, (int, float)) or not math.isfinite(amount_usd) or amount_usd < 0:
+            refusal = self._record_refusal("spend", resource, "POLICY_DENIED", "Negative or non-finite spend amount rejected.")
             return {"ok": False, "code": "POLICY_DENIED", "refusal": refusal}
         if self.max_spend_usd is not None and (self._spent_usd + amount_usd) > self.max_spend_usd:
             refusal = self._record_refusal(
