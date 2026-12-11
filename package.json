@@ -180,6 +180,7 @@
     "verify-roster-auditor": "tsx agent-os/scripts/verify-roster-auditor.ts",
     "verify-smart-dispatch-100": "tsx agent-os/scripts/verify-smart-dispatch-100.ts",
     "verify-phase24-e2e": "tsx agent-os/scripts/verify-phase24-e2e.ts",
+    "verify-policy-simulator": "tsx agent-os/scripts/verify-policy-simulator.ts",
     "generate-sbom": "node scripts/generate-sbom.mjs",
     "generate-website-news": "node scripts/generate-website-news.mjs",
     "verify-testnet-live": "tsx agent-os/scripts/verify-testnet-live.ts",

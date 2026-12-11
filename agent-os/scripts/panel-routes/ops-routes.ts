@@ -17,13 +17,20 @@ import {
   exportWorkspaceBundle,
   importWorkspaceBundle,
   planSecurityCodeAudit,
+  PolicySimulationError,
   REACTIVE_RULESET_SCHEMA,
+  routeApprovalPolicy,
+  simulatePolicyImpact,
   UnifiedFinOpsCostLedger,
+  type ApprovalActionEnvelope,
+  type ApprovalRoutingPolicy,
   type CompiledSkillCandidate,
   type DecisionReceipt,
   type ReactiveRuleSet,
   type RecordCostLedgerInput,
   type RecordExecutionStepInput,
+  type SimulationPolicySet,
+  type SimulationTraceEvent,
   type WorkspaceFinOpsGuard,
 } from '@agent-os-protocol/protocol-core';
 import {
@@ -743,6 +750,67 @@ export async function handleOpsRoutes(
     }
 
     sendJson(res, { ok: false, error: 'Provide either sourceCode or workspace-relative relativePath (.rs / Cargo.toml)' }, 400, req);
+    return true;
+  }
+
+  if (path === '/api/ops/policy/simulate' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden non-loopback policy simulation request' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as {
+      baselinePolicy?: SimulationPolicySet;
+      candidatePolicy?: SimulationPolicySet;
+      traceEvents?: SimulationTraceEvent[];
+      includeAttacks?: boolean;
+      failClosedOnRegression?: boolean;
+    };
+    if (!body?.baselinePolicy || !body?.candidatePolicy) {
+      sendJson(res, { ok: false, error: 'baselinePolicy and candidatePolicy are required' }, 400, req);
+      return true;
+    }
+    try {
+      const report = simulatePolicyImpact({
+        baselinePolicy: body.baselinePolicy,
+        candidatePolicy: body.candidatePolicy,
+        traceEvents: Array.isArray(body.traceEvents) ? body.traceEvents : [],
+        includeAttacks: body.includeAttacks !== false,
+        failClosedOnRegression: Boolean(body.failClosedOnRegression),
+      });
+      sendJson(res, { ok: true, report }, 200, req);
+    } catch (err) {
+      if (err instanceof PolicySimulationError) {
+        sendJson(res, { ok: false, code: err.code, error: err.message, details: err.details }, 403, req);
+      } else {
+        sendJson(res, { ok: false, error: (err as Error).message }, 400, req);
+      }
+    }
+    return true;
+  }
+
+  if (path === '/api/ops/policy/route' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden non-loopback policy routing request' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as {
+      envelope?: ApprovalActionEnvelope;
+      routingPolicy?: ApprovalRoutingPolicy;
+    };
+    if (!body?.envelope || !body?.routingPolicy) {
+      sendJson(res, { ok: false, error: 'envelope and routingPolicy are required' }, 400, req);
+      return true;
+    }
+    try {
+      const decision = routeApprovalPolicy(body.envelope, body.routingPolicy);
+      sendJson(res, { ok: true, decision }, 200, req);
+    } catch (err) {
+      if (err instanceof PolicySimulationError) {
+        sendJson(res, { ok: false, code: err.code, error: err.message, details: err.details }, 403, req);
+      } else {
+        sendJson(res, { ok: false, error: (err as Error).message }, 400, req);
+      }
+    }
     return true;
   }
 

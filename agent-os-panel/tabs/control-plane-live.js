@@ -484,6 +484,21 @@ export async function mountPhase18ControlPlaneSections(container) {
           Run <code>agent-os concordium contract init|audit|verify-abi</code> or <code>agent-os roster audit</code>.
         </div>
       </div>
+
+      <!-- 8. Policy-as-Code Impact Simulator & Risk-Tiered Approval Router (Phase 25.0) -->
+      <div style="padding:10px;border:1px solid var(--color-border);border-radius:8px;" data-panel-section="policy-impact-simulator">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+          <strong>Policy-as-Code Impact Simulator &amp; Approval Router</strong>
+          <span class="badge badge-info">Offline Replay · Zero Auto-Bypass</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <input type="number" id="cp-sim-max-usd" value="25" min="1" step="1" style="width:90px;font-size:11px;padding:4px 8px;" aria-label="Candidate USD Spend Cap" />
+          <button type="button" class="btn btn-secondary btn-sm" id="cp-btn-policy-simulate">Simulate Candidate Cap vs Baseline ($50)</button>
+        </div>
+        <div id="cp-policy-sim-output" style="font-size:11px;color:var(--color-text-soft);margin-top:6px;">
+          Replays workspace traces + adversarial fixtures offline via <code>POST /api/ops/policy/simulate</code> or <code>agent-os policy simulate</code>.
+        </div>
+      </div>
     </div>
   `;
 
@@ -591,6 +606,54 @@ export async function mountPhase18ControlPlaneSections(container) {
       }
     } catch (err) {
       if (outEl) outEl.textContent = `Audit error: ${err.message}`;
+    }
+  });
+
+  container.querySelector('#cp-btn-policy-simulate')?.addEventListener('click', async () => {
+    const capUsd = Number(container.querySelector('#cp-sim-max-usd')?.value || 25);
+    const simOut = container.querySelector('#cp-policy-sim-output');
+    try {
+      const basePolicy = {
+        version: 1,
+        name: 'workspace-baseline',
+        defaultEffect: 'deny',
+        rules: [
+          { id: 'deny-over-50', effect: 'deny', actions: ['pay-x402'], maxAmountUsd: 50 },
+          { id: 'deny-no-receipt-crit', effect: 'deny', riskTiers: ['critical'], requireHumanReceipt: true },
+          { id: 'allow-signed-x402', effect: 'allow', actions: ['pay-x402'], maxAmountUsd: 50, requireHumanReceipt: true },
+        ],
+      };
+      const candidatePolicy = {
+        version: 1,
+        name: `workspace-candidate-cap-${capUsd}`,
+        defaultEffect: 'deny',
+        rules: [
+          { id: `deny-over-${capUsd}`, effect: 'deny', actions: ['pay-x402'], maxAmountUsd: capUsd },
+          { id: 'deny-no-receipt-crit', effect: 'deny', riskTiers: ['critical'], requireHumanReceipt: true },
+          { id: 'allow-signed-x402', effect: 'allow', actions: ['pay-x402'], maxAmountUsd: capUsd, requireHumanReceipt: true },
+        ],
+      };
+      const res = await fetchJson('/api/ops/policy/simulate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          baselinePolicy: basePolicy,
+          candidatePolicy,
+          includeAttacks: true,
+          traceEvents: [
+            { id: 'tr-1', action: 'pay-x402', domain: 'commerce', riskTier: 'medium', amountUsd: 15, hasHumanReceipt: true },
+            { id: 'tr-2', action: 'pay-x402', domain: 'commerce', riskTier: 'medium', amountUsd: 40, hasHumanReceipt: true },
+          ],
+        }),
+      });
+      if (res?.ok && res.report && simOut) {
+        const r = res.report;
+        simOut.textContent = `Verdict: ${r.verdict} — evaluated=${r.totalEventsEvaluated}, newlyBlocked=${r.newlyBlocked.length}, newlyAllowed=${r.newlyAllowed.length}, regressions=${r.securityRegressions.length} (sha256: ${String(r.simulationSha256 || '').slice(0, 12)}…)`;
+      } else if (simOut) {
+        simOut.textContent = `Simulation refused: ${res?.code || ''} ${res?.error || 'unknown error'}`;
+      }
+    } catch (err) {
+      if (simOut) simOut.textContent = `Simulation error: ${err.message}`;
     }
   });
 
