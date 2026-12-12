@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '3.9.0',
+    slug: 'v3.9.0',
+    date: '2026-12-12',
+    phase: 'Phase 28 — Multi-Tenant Enterprise SaaS, Dual-Rail Billing, Persona Partner Demo & Live Concordium PLL/Fizzl Harness',
+    category: 'governance',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v3.9.0: Multi-Tenant PostgreSQL RLS Control Plane, Dual-Rail Stripe + Concordium Billing, Persona → Concordium Partner Showcase, Live PLL/Fizzl Harness & External Auditor Workspaces',
+    summary:
+      'v3.9.0 operationalizes Agent OS Protocol for multi-tenant Enterprise SaaS deployments, formal IdP partnerships, and live on-chain commerce: PostgreSQL FORCE ROW LEVEL SECURITY tenant isolation with zero-custody guarantees and SCIM 2.0 RBAC sync, deterministic usage metering and dual-rail Stripe + Concordium x402/PLT billing (keeping Apache-2.0 self-hosted free forever), a zero-PII Persona KYC live sandbox & /demo/persona-concordium/ partner showcase, a live ConcordiumPllEscrowTransport & Fizzl /delivery/:tx daily-anchor harness, zero-PII Enterprise Governance Analytics with KillSwitch-linked read-only External Auditor Workspaces, and multi-region HA Terraform/Helm blueprints.',
+    whyItMatters:
+      'Scaling AI agent governance across regulated enterprises requires strict cryptographic tenant isolation where the hosted control plane never touches customer signing keys, billing systems that can never cause governance gates to fail open, turnkey partner showcases for identity issuers like Persona on Concordium, and read-only auditor portals backed by real browser-side Ed25519 + NIST FIPS-204/205 verification.',
+    highlights: [
+      {
+        title: 'Zero-Custody Multi-Tenant PostgreSQL RLS & SCIM 2.0 Org Onboarding',
+        body: 'Added FORCE ROW LEVEL SECURITY tenant policies (current_setting(\'app.current_tenant_id\', true)), TenantScopedRepository (TENANT_ISOLATION_VIOLATION), zero-custody payload scanning (ZERO_CUSTODY_SECRET_REJECTED), self-service OrgOnboardingService with DNS TXT domain verification and Concordium/Passkey root-of-trust binding, and SCIM 2.0 user/group -> Org RBAC sync.',
+      },
+      {
+        title: 'Orthogonal Usage Metering & Dual-Rail Stripe + Concordium x402/PLT Billing',
+        body: 'Shipped UsageMeteringLedger, EntitlementPolicyEvaluator enforcing that quota limits or billing outages NEVER bypass security gates (QUOTA_CANNOT_BYPASS_SECURITY_GATE) while keeping free-self-hosted Apache-2.0 unlimited forever, constant-time Stripe-Signature webhook verification with anti-replay, and Concordium x402/PLT invoice reconciliation backed by PayOnceIdempotencyLedger.',
+      },
+      {
+        title: 'Persona KYC Live Sandbox Demo & Live Concordium PLL / Fizzl Delivery Harness',
+        body: 'Extended services/concordium-identity-bridge with zero-PII Persona webhook and SSRF-pinned Sandbox Inquiry endpoints, published the zero-CDN /demo/persona-concordium/ WebCrypto showcase and Partner Integration Kit, and added ConcordiumPllEscrowTransport (zero custom smart contracts) paired with SSRF-guarded Fizzl /delivery/:tx and daily mainnet {"FZDL":1,...} anchor memo verification.',
+      },
+      {
+        title: 'Enterprise Governance Analytics, External Auditor Workspaces & Multi-Region HA',
+        body: 'Added zero-PII KPI aggregation (p50/p95 approval latency, refusal taxonomy, Hybrid PQ v1.2 coverage %, FinOps spend attribution), strictly read-only tenant-scoped External Auditor Capability Tokens with instant KillSwitchController revocation, Scheduled Compliance Evidence Pack drops, multi-region HA Terraform/Helm blueprints (TLS 1.3 X25519MLKEM768 + Postgres RLS), and a cross-tenant/billing chaos suite.',
+      },
+    ],
+    verifyCmd: 'npm run verify-saas-multitenancy && npm run verify-saas-billing && npm run verify-persona-sandbox-demo && npm run verify-live-pll-and-fizzl && npm run verify-enterprise-analytics && npm run verify-phase28-e2e',
+    tags: ['v3.9.0', 'Multi-Tenant SaaS', 'PostgreSQL RLS', 'Dual-Rail Billing', 'Persona KYC', 'Concordium PLL', 'Fizzl Delivery', 'Enterprise Analytics'],
+  },
+  {
     version: '3.8.0',
     slug: 'v3.8.0',
     date: '2026-12-12',

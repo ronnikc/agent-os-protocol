@@ -1,6 +1,6 @@
 {
   "name": "@agent-os-protocol/concordium-commerce",
-  "version": "3.8.0",
+  "version": "3.9.0",
   "publishConfig": {
     "access": "public"
   },
@@ -35,7 +35,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@agent-os-protocol/protocol-core": "^3.8.0",
+    "@agent-os-protocol/protocol-core": "^3.9.0",
     "@concordium/web-sdk": "^12.1.0",
     "@proof.com/x401-node": "0.3.4",
     "@x402/concordium": "2.33.0",
