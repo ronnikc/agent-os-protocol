@@ -1,7 +1,7 @@
 Title: Game Launch, Steam Rule 13 Separation & Static SEF OG Chronicles
 Keywords: steam-rule13, vite-steam-edition, sef-news-og, sitemap-generation, showcase-trailer, zero-cdn-csp, tauri-desktop-release
 Agents: game-launch-and-storefront-compliance-specialist, desktop-packaging-engineer, seo, release
-When to use: Prepare an indie web/desktop game for public launch and Steam review with compile-time Steam Rule 13 web3 isolation, build-time static SEF news/OG pages, trailer showcase funnels, strict CSP, and Tauri v2 desktop installers.
+When to use: Launch web and desktop games with Steam Rule 13 compile-time web3 isolation, build-time static SEF news OG pages, showcase trailers, strict CSP, and Tauri v2 installers.
 Version: 1.1.0
 Last updated: 2026-12-12
 

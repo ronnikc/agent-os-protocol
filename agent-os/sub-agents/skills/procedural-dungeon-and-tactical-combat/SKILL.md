@@ -1,7 +1,7 @@
 Title: Procedural RPG Dungeon, Torchlight Fog & Tactical Squad Combat
 Keywords: procedural-dungeon, torchlight-fog, intent-telegraphs, stagger-combat, loot-crafting-forge, boss-gauntlet, ai-combat-advisor
 Agents: game-rpg-dungeon-and-combat-designer, game-canvas-and-rendering-engineer, game-simulation-and-balance-engineer
-When to use: Design and test progressive RPG dungeon crawlers integrated into strategy games, including seeded floor layouts, torchlight risk-reward fog, turn-based squad combat with enemy intent telegraphs, crafting forges, and AI combat advisors.
+When to use: Design seeded RPG dungeon crawlers with torchlight risk-reward fog, turn-based squad combat intent telegraphs, stagger interrupts, crafting forges, and AI combat advisors.
 Version: 1.1.0
 Last updated: 2026-12-12
 

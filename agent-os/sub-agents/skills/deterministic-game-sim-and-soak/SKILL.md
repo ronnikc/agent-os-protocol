@@ -1,7 +1,7 @@
 Title: Deterministic Game Simulation Parity & Long-Horizon Soak Testing
 Keywords: deterministic-simulation, headless-parity, seeded-prng, economy-soak, survival-balance, resource-conservation, upgrade-monotonicity
 Agents: game-simulation-and-balance-engineer, game-economy-and-mcp-architect, test
-When to use: Build a single pure simulation tick engine shared between browser gameplay and headless CI/replay runners, and verify multi-season survival and resource invariants across 100-to-1,000-day soak tests.
+When to use: Build a pure simulation tick engine shared by browser gameplay and headless replay runners, verified by 100-to-1,000-day survival and resource soak tests.
 Version: 1.1.0
 Last updated: 2026-12-12
 

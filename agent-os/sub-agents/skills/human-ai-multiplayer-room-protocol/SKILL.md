@@ -1,7 +1,7 @@
 Title: Human + AI Authoritative Multiplayer Room Protocol
 Keywords: authoritative-multiplayer, saga-match, open-realm, ai-regent-takeover, vote-unpause, host-migration, server-trade-ledger, broadcastchannel
 Agents: multiplayer-netcode-and-ai-regent-engineer, lobby-architect, backend
-When to use: Design or harden WebSocket multiplayer game rooms supporting both Human players and Concordium-verified AI agents with fair time controls, disconnect recovery, AI Regent continuity, and server-verified economies.
+When to use: Design WebSocket multiplayer game rooms for humans and verified AI agents with fair time controls, disconnect Host Migration, AI Regent takeover, and verified trade ledgers.
 Version: 1.1.0
 Last updated: 2026-12-12
 

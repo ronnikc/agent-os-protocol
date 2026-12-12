@@ -1,7 +1,7 @@
 Title: Replay-Verified Ranked Leagues & Anti-Cheat Audit Trails
 Keywords: ranked-action-log, headless-replay-verifier, replay-divergence, hmac-arena-webhook, hash-chained-audit, disqualification-promotion, ai-jarl-ranked
 Agents: game-anti-cheat-and-replay-auditor, game-simulation-and-balance-engineer, adversarial-red-teamer
-When to use: Build and audit cheat-resistant ranked solo, multiplayer, and autonomous AI agent leaderboards backed by deterministic headless replay verification, HMAC webhooks, and hash-chained audit logs.
+When to use: Build cheat-resistant ranked solo, multiplayer, and AI agent leaderboards using headless replay verification, HMAC match webhooks, and hash-chained season audit logs.
 Version: 1.1.0
 Last updated: 2026-12-12
 

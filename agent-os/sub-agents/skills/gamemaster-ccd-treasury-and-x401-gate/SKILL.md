@@ -1,7 +1,7 @@
 Title: GameMaster CCD Treasury, Zero-PII x401 Gate & PLL Escrow Settlement
 Keywords: gamemaster-treasury, x401-zero-pii, country-allowlist-blocklist, top10-prize-pool, sponsor-cosign, a0e5-memo, pay-once-ledger, pll-ready-escrow
 Agents: gamemaster-treasury-and-league-operator, concordium-pll-and-x402-engineer, zero-knowledge-proof-engineer, security
-When to use: Build or operate a deterministic non-LLM GameMaster service managing weekly Concordium CCD prize pools, zero-PII x401 18+ and country compliance gates, 1-click Sponsor DecisionReceipt co-signing, x402 tournaments, and PLL drop-in escrow.
+When to use: Operate a non-LLM GameMaster treasury with weekly Concordium CCD pools, zero-PII x401 age/geo ZKP gates, 1-click Sponsor co-signing, and PLL drop-in escrow.
 Version: 1.1.0
 Last updated: 2026-12-12
 

@@ -1,7 +1,7 @@
 Title: Canvas Camera, Offscreen Caching & World-Locked Fog Architecture
 Keywords: isometric-canvas, offscreen-terrain-cache, world-locked-fog, decoupled-sim-clock, non-passive-wheel, batch-culling, react-canvas-bridge
 Agents: game-canvas-and-rendering-engineer, frontend, performance-analyst
-When to use: Build or debug 2D/isometric HTML5 Canvas game views with offscreen terrain caching, world-locked Fog-of-War, smooth camera pan/zoom, decoupled Pause/Speed clocks, and flicker-free React HUDs.
+When to use: Build 2D/isometric HTML5 Canvas game views with offscreen terrain caching, world-locked Fog-of-War, smooth zoom, decoupled Pause/Speed clocks, and flicker-free HUDs.
 Version: 1.1.0
 Last updated: 2026-12-12
 
