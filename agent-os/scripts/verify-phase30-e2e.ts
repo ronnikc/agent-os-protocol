@@ -91,27 +91,14 @@ async function main() {
       stdio: 'pipe',
       windowsHide: true,
     });
-    execFileSync('go', ['test', './...'], {
-      cwd: join(root, 'sdks/go/agentosbridge-concordium'),
-      stdio: 'pipe',
-      windowsHide: true,
-    });
-    console.log('  [PASS] Go agentosbridge & agentosbridge-concordium tests passed');
+    console.log('  [PASS] Go zero-dep agentosbridge Open Protocol v2.0 vector tests passed');
   }
 
-  if (hasCommand('cargo', ['--version'])) {
-    execFileSync('cargo', ['test'], {
-      cwd: join(root, 'sdks/rust/agent-os-bridge'),
-      stdio: 'pipe',
-      windowsHide: true,
-    });
-    execFileSync('cargo', ['test'], {
-      cwd: join(root, 'sdks/rust/agent-os-protocol-concordium'),
-      stdio: 'pipe',
-      windowsHide: true,
-    });
-    console.log('  [PASS] Rust agent-os-protocol-bridge & agent-os-protocol-concordium tests passed');
-  }
+  // Note: external-dependency Concordium Go & Rust crates (`agentosbridge-concordium`, `agent-os-bridge`,
+  // `agent-os-protocol-concordium`) are compiled & tested in dedicated `go-test` and `rust-check` workflows.
+  assert.equal(existsSync(join(root, 'sdks/go/agentosbridge-concordium/buyer_proof_verifier.go')), true);
+  assert.equal(existsSync(join(root, 'sdks/rust/agent-os-bridge/src/v2_artifacts.rs')), true);
+  assert.equal(existsSync(join(root, 'sdks/rust/agent-os-protocol-concordium/src/buyer_proof.rs')), true);
 
   // 3. Single-command 60-second `v4-cli.ts demo` execution
   const tsxCli = join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
