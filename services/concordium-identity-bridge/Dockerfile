@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 FROM node:22-alpine
 
+LABEL org.opencontainers.image.source="https://github.com/ronnikc/agent-os-protocol"
+LABEL org.opencontainers.image.description="Agent OS Concordium Identity Evidence Bridge (EUDI PID, Google/Apple mDL, Persona KYC -> CIS-4 ZKPs & Native IdP handoff)"
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+
 WORKDIR /app
 COPY src ./src
 COPY test ./test
