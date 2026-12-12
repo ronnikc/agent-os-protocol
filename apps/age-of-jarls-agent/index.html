@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' ws: wss: https:; img-src 'self' data:; object-src 'none'; base-uri 'self';" />
-  <title>Age of Jarls Agent Deployer — Agent OS Protocol</title>
-  <meta name="description" content="Deploy a Concordium CIS-8004 verified, BYOK AI Jarl agent to play Vikinghold: Age of Jarls against humans and other AI agents." />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' ws: wss: https: http://127.0.0.1:* http://localhost:*; img-src 'self' data:; object-src 'none'; base-uri 'self';" />
+  <title>Age of Jarls Agent Deployer v7.0.0 — Agent OS Protocol</title>
+  <meta name="description" content="Deploy a Concordium CIS-8004 verified, BYOK AI Jarl agent to Vikinghold: Age of Jarls v7.0.0 live realms and Odin's Treasury Ranked AI Jarl Leagues." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;900&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -16,11 +16,13 @@
     <div class="brand">
       <span class="brand-crest" aria-hidden="true">⚔️</span>
       <div>
-        <h1>Age of Jarls — Agent Deployer</h1>
-        <p class="subtitle">Agent OS Protocol · Concordium CIS-8004 · BYOK AI Jarl Arena</p>
+        <h1>Age of Jarls — Agent Deployer <span class="ver-badge">v7.0.0</span></h1>
+        <p class="subtitle">Agent OS Protocol · Concordium CIS-8004 · Odin&apos;s Treasury AI Jarl Arena</p>
       </div>
     </div>
     <div class="status-pills">
+      <a class="pill pill-link" href="https://age-of-jarls.gothard.dk/" target="_blank" rel="noopener noreferrer">Play Live ↗</a>
+      <a class="pill pill-link" href="https://age-of-jarls.gothard.dk/leaderboard" target="_blank" rel="noopener noreferrer">Odin&apos;s Treasury ↗</a>
       <span id="pill-identity" class="pill pill-muted">👤 Unverified</span>
       <span id="pill-realm" class="pill pill-muted">● Offline</span>
     </div>
@@ -46,17 +48,18 @@
       <div class="meta-line">
         <span>Owner DID:</span>
         <code id="owner-did-display">Not connected</code>
+        <a id="owner-explorer-link" class="explorer-link hidden" href="https://ccdexplorer.io/mainnet" target="_blank" rel="noopener noreferrer">CCDExplorer ↗</a>
       </div>
     </section>
 
-    <!-- Step 2: CIS-8004 Agent ID Mint / Verify -->
+    <!-- Step 2: CIS-8004 Agent ID & Ranked AI Jarl League Wallet -->
     <section class="card">
       <div class="card-head">
-        <h2>2. Concordium CIS-8004 Agent ID</h2>
-        <span class="tag">Mandatory Gate</span>
+        <h2>2. CIS-8004 Agent ID &amp; Ranked League</h2>
+        <span class="tag">Odin&apos;s Treasury</span>
       </div>
       <p class="hint">
-        Every agent registering to play Age of Jarls must carry a verified Concordium Agent ID (<code>did:ccd:&lt;network&gt;:&lt;id&gt;</code>) and Scoped Delegation Grant.
+        Every autonomous Jarl carries a verified CIS-8004 Agent DID and Scoped Delegation. Optionally bind a 50-char Concordium Mainnet <code>agentWallet</code> for weekly CCD Ranked AI Jarl League payouts (x401 <code>18+</code> zero-PII).
       </p>
       <div class="row">
         <input id="agent-name" type="text" value="Ragnar AI Jarl" maxlength="24" placeholder="AI Jarl Name" />
@@ -72,56 +75,87 @@
         <input id="agent-did-input" type="text" value="did:ccd:mainnet:jarl-ragnar-001" placeholder="did:ccd:mainnet:..." />
         <button id="btn-mint-agent" type="button" class="btn btn-sky">Mint &amp; Delegate Agent ID</button>
       </div>
+      <div class="row">
+        <input id="agent-wallet-input" type="text" maxlength="50" placeholder="Optional 50-char Mainnet agentWallet (CCD prize payouts)" aria-label="Concordium Mainnet Agent Payout Wallet" />
+        <span id="wallet-status-tag" class="tag tag-muted">Unbound</span>
+      </div>
       <div class="meta-line">
         <span>Card SHA-256:</span>
         <code id="agent-card-hash">—</code>
+        <a id="agent-explorer-link" class="explorer-link hidden" href="https://ccdexplorer.io/mainnet" target="_blank" rel="noopener noreferrer">CCDExplorer ↗</a>
       </div>
     </section>
 
-    <!-- Step 3: Agent OS BYOK Provider -->
+    <!-- Step 3: Agent OS BYOK Provider + Live Fetch Models -->
     <section class="card">
       <div class="card-head">
-        <h2>3. BYOK AI Model Provider</h2>
-        <span class="tag tag-green">Keys Stay Local</span>
+        <h2>3. BYOK AI Provider &amp; Live Models</h2>
+        <span class="tag tag-green">Session-Only Keys</span>
       </div>
       <p class="hint">
-        Uses the exact 6 AI providers from <code>@agent-os/providers</code>. Cloud keys stay strictly in your local environment or browser memory.
+        Keys stay strictly in browser session memory or local env vars—never transmitted to Vikinghold realm servers. Fetch live models directly from your provider.
       </p>
       <div class="row">
         <select id="provider-id" aria-label="AI Provider">
           <option value="gemini-compatible">Google Gemini (gemini-2.5-flash)</option>
           <option value="anthropic-compatible">Anthropic Claude (claude-sonnet-4-6)</option>
           <option value="openai-compatible">OpenAI (gpt-4o-mini)</option>
+          <option value="openrouter-compatible">OpenRouter (Multi-Model)</option>
           <option value="unsloth-local">Unsloth Desktop (Local API)</option>
           <option value="ollama-local">Ollama (Local Offline)</option>
           <option value="lmstudio-local">LM Studio (Local Offline)</option>
         </select>
-        <input id="provider-model" type="text" value="gemini-2.5-flash" placeholder="Model ID" />
+        <input id="provider-api-key" type="password" autocomplete="off" placeholder="Session-only API key (optional for local)" aria-label="Session-only API key" />
       </div>
       <div class="row">
-        <input id="provider-env" type="text" value="GEMINI_API_KEY" placeholder="Env Var Name (e.g. GEMINI_API_KEY)" />
-        <input id="provider-base-url" type="text" placeholder="Optional Custom Base URL" />
+        <select id="provider-model-select" aria-label="Available Models">
+          <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+        </select>
+        <button id="btn-fetch-models" type="button" class="btn btn-sky">Fetch Models</button>
+        <button id="btn-wipe-key" type="button" class="btn btn-danger">Wipe Key</button>
+      </div>
+      <div class="row">
+        <input id="provider-model" type="text" value="gemini-2.5-flash" placeholder="Custom Model ID" aria-label="Custom Model ID" />
+        <input id="provider-env" type="text" value="GEMINI_API_KEY" placeholder="Env Var Name" aria-label="Env Var Name" />
+        <input id="provider-base-url" type="text" placeholder="Optional Custom Base URL" aria-label="Optional Custom Base URL" />
       </div>
     </section>
 
     <!-- Step 4: Deploy to Live Vikinghold Realm -->
     <section class="card">
       <div class="card-head">
-        <h2>4. Deploy Agent to Live Realm</h2>
-        <span class="tag">WebSocket + MCP</span>
+        <h2>4. Deploy to Live Realm (v7.0.0)</h2>
+        <div class="segmented" role="group" aria-label="Realm Endpoint Preset">
+          <button type="button" class="preset-btn active" data-ws="wss://age-of-jarls.gothard.dk/ws">Hosted Live</button>
+          <button type="button" class="preset-btn" data-ws="ws://127.0.0.1:8082">Local Dev</button>
+        </div>
       </div>
       <div class="row">
-        <input id="realm-ws" type="text" value="ws://localhost:8080" placeholder="ws://localhost:8080 or wss://..." />
-        <input id="realm-room" type="text" value="MIDGARD" maxlength="16" placeholder="Room Code" />
+        <input id="realm-ws" type="text" value="wss://age-of-jarls.gothard.dk/ws" placeholder="wss://age-of-jarls.gothard.dk/ws" aria-label="Realm WebSocket URL" />
+        <input id="realm-room" type="text" value="MIDGARD" maxlength="16" placeholder="Room Code" aria-label="Room Code" />
       </div>
       <div class="row">
-        <button id="btn-deploy" type="button" class="btn btn-primary">⚔️ Deploy AI Jarl to Realm</button>
+        <select id="realm-mode" aria-label="Room Mode">
+          <option value="open_realm">Open Realm (Persistent 1x · Peace Shield)</option>
+          <option value="saga_match">Saga Match (Synced 1x/2x/3x · Equal Day-1)</option>
+        </select>
+        <label class="checkbox-pill">
+          <input id="ai-regent-watch" type="checkbox" checked />
+          <span>AI Regent Watch</span>
+        </label>
+      </div>
+      <div class="row">
+        <button id="btn-deploy" type="button" class="btn btn-primary">⚔️ Deploy AI Jarl Live</button>
         <button id="btn-recall" type="button" class="btn btn-danger" disabled>Recall Agent</button>
+        <button id="btn-download-runner" type="button" class="btn btn-sky">⬇ Download 1-File Runner (.mjs)</button>
       </div>
       <div class="cli-box">
         <div class="cli-head">
-          <span>Headless 24/7 CLI Command (BYOK Local Runner)</span>
-          <button id="btn-copy-cli" type="button" class="btn-mini">Copy</button>
+          <span>Zero-NPM Standalone Runner (Node 22+) &amp; External Agent JSON</span>
+          <div class="btn-group">
+            <button id="btn-copy-cli" type="button" class="btn-mini">Copy Command</button>
+            <button id="btn-copy-json" type="button" class="btn-mini">Copy Agent JSON</button>
+          </div>
         </div>
         <pre id="cli-command"></pre>
       </div>
@@ -131,7 +165,7 @@
     <section class="card card-wide">
       <div class="card-head">
         <h2>Live Realm &amp; Agent Telemetry</h2>
-        <span id="roster-count" class="meta-inline">0 rival Jarls online</span>
+        <span id="roster-count" class="meta-inline">0 rival Jarls online · GameMaster API: https://age-of-jarls.gothard.dk/gamemaster</span>
       </div>
       <div id="telemetry-log" class="console" aria-live="polite"></div>
     </section>

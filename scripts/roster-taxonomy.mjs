@@ -147,6 +147,16 @@ export const AGENT_COHORT_MAP = {
   'adversarial-redteam-engineer': 'auditing',
   'autonomous-rfq-commerce-architect': 'cms',
   'visual-mission-control-engineer': 'engineering',
+
+  // Game Studio Swarm Pack (+8 -> 120)
+  'game-canvas-and-rendering-engineer': 'engineering',
+  'game-simulation-and-balance-engineer': 'engineering',
+  'multiplayer-netcode-and-ai-regent-engineer': 'engineering',
+  'game-rpg-dungeon-and-combat-designer': 'engineering',
+  'game-audio-ux-and-accessibility-engineer': 'auditing',
+  'game-anti-cheat-and-replay-auditor': 'auditing',
+  'gamemaster-treasury-and-league-operator': 'cms',
+  'game-launch-and-storefront-compliance-specialist': 'growth',
 };
 
 export const SKILL_CATEGORY_MAP = {
@@ -267,4 +277,14 @@ export const SKILL_CATEGORY_MAP = {
   'agent-passport-and-open-protocol-v2': 'domain',
   'hardware-fido2-and-airgapped-qr-signing': 'quality',
   'autonomous-rfq-commerce-nl-policy-and-redteam-arena': 'quality',
+
+  // Game Studio Swarm Pack Skills #113-#120
+  'canvas-camera-and-fog-architecture': 'engineering',
+  'deterministic-game-sim-and-soak': 'quality',
+  'human-ai-multiplayer-room-protocol': 'engineering',
+  'procedural-dungeon-and-tactical-combat': 'engineering',
+  'procedural-web-audio-and-game-feel': 'quality',
+  'replay-verified-ranked-leagues': 'quality',
+  'gamemaster-ccd-treasury-and-x401-gate': 'domain',
+  'game-launch-steam-rule13-and-sef-chronicles': 'delivery',
 };

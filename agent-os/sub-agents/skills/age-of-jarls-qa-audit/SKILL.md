@@ -3,9 +3,9 @@ Keywords: age-of-jarls, qa-audit, playtest, mcp-testing, invariant-audit, tdd, b
 Agents: age-of-jarls-player, product-qa, test, code-review
 When to use: Run structured autonomous playthroughs of Vikinghold: Age of Jarls via MCP to uncover gameplay bugs, balance dead-ends, and UX regressions.
 Version: 1.1.0
-Last updated: 2026-12-09
+Last updated: 2026-12-12
 
-Systematically exercise every feature of Vikinghold: Age of Jarls via `vikinghold-mcp`, verify simulation invariants across multi-season runs, and produce reproducible TDD bug-fix specifications.
+Systematically exercise every feature of Vikinghold: Age of Jarls (`v7.0.0`, https://age-of-jarls.gothard.dk/) via `vikinghold-mcp` (21 tools), verify simulation invariants across multi-season runs and Beowulf's Dungeon delves, and produce reproducible TDD bug-fix specifications.
 
 ---
 

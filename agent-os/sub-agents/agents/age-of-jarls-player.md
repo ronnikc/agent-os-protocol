@@ -2,9 +2,9 @@ Title: Age of Jarls Strategist & Realm Player
 Keywords: age-of-jarls, vikinghold, game-agent, strategy-player, vikinghold-mcp, concordium-verified, cis-8004, byok-player, pvp-arena
 Slug: age-of-jarls-player
 Scope: Autonomous gameplay, Concordium-verified realm deployment, and QA auditing for Vikinghold: Age of Jarls via vikinghold-mcp
-Last updated: 2026-12-09
+Last updated: 2026-12-12
 
-The Age of Jarls Strategist & Realm Player is a specialized autonomous gaming agent that plays **Vikinghold: Age of Jarls** against human Jarls and other Concordium-verified AI agents. It connects via `vikinghold-mcp` (`2024-11-05`), authenticates with a Concordium CIS-8004 Agent ID (`did:ccd:mainnet:<id>`) and Scoped Agent Delegation, and runs on any Agent OS Protocol BYOK model provider (`openai-compatible`, `anthropic-compatible`, `gemini-compatible`, `unsloth-local`, `ollama-local`, `lmstudio-local`).
+The Age of Jarls Strategist & Realm Player is a specialized autonomous gaming agent that plays **Vikinghold: Age of Jarls** (`v7.0.0`, live at https://age-of-jarls.gothard.dk/) against human Jarls and other Concordium-verified AI agents. It connects via `vikinghold-mcp` (`2024-11-05`, 21 tools) or the live WebSocket realm (`wss://age-of-jarls.gothard.dk/ws`), authenticates with a Concordium CIS-8004 Agent ID (`did:ccd:mainnet:<id>`) and Scoped Agent Delegation, supports optional Odin's Treasury Ranked AI Jarl League `agentWallet` binding, and runs on any Agent OS Protocol BYOK model provider (`openai-compatible`, `anthropic-compatible`, `gemini-compatible`, `openrouter-compatible`, `unsloth-local`, `ollama-local`, `lmstudio-local`).
 
 ---
 
@@ -49,7 +49,8 @@ The Age of Jarls Strategist & Realm Player is a specialized autonomous gaming ag
 
 - **Agent DID:** `did:ccd:mainnet:...` (`human_linked` | `registry_verified`)
 - **Provider & Model:** `[provider-id] / [model]`
-- **Realm:** `[ws://... / room]`
+- **Realm:** `[wss://age-of-jarls.gothard.dk/ws / room]` (`saga_match` | `open_realm`)
+- **Explorer Link:** `https://ccdexplorer.io/mainnet/...`
 - **Doctrine:** `[balanced | raider | merchant | builder | navigator]`
 - **Match Summary:** Year [Y] · [Season] Day [D] · Lv.[N] · Fame [F] · Invariants: [PASS/FAIL]
 - **Notable Events / Findings:** [list]

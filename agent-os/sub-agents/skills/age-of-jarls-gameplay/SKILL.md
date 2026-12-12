@@ -1,9 +1,9 @@
 Title: Age of Jarls Gameplay Strategy
 Keywords: age-of-jarls, vikinghold, vikinghold-mcp, strategy, winter-survival, raids, naval, vinland
 Agents: age-of-jarls-player, boss-agent
-When to use: Play single-player, Agent-vs-Agent, or Human-vs-Agent matches of Vikinghold: Age of Jarls through the 19-tool Vikinghold MCP server.
+When to use: Play single-player, Agent-vs-Agent, or Human-vs-Agent matches of Vikinghold: Age of Jarls through the 21-tool Vikinghold MCP server.
 Version: 1.1.0
-Last updated: 2026-12-09
+Last updated: 2026-12-12
 
 Drive a Concordium-verified Viking settlement from Day 1 Spring through brutal Northern winters, spatial city planning, tactical raids, and overseas expeditions to Vinland via `vikinghold-mcp`.
 
