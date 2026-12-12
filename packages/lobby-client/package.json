@@ -1,10 +1,10 @@
 {
   "name": "@agent-os-protocol/lobby-client",
-  "version": "3.5.2",
+  "version": "3.6.0",
   "publishConfig": {
     "access": "public"
   },
-  "description": "Agent OS Protocol — typed WebSocket client for the lobby (discovery, register, heartbeat, reconnect).",
+  "description": "Agent OS Protocol â€” typed WebSocket client for the lobby (discovery, register, heartbeat, reconnect).",
   "license": "Apache-2.0",
   "author": "Gothard.dk // Ronni K. Gothard Christiansen",
   "repository": {
@@ -35,7 +35,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@agent-os-protocol/protocol-core": "^3.5.2",
+    "@agent-os-protocol/protocol-core": "^3.6.0",
     "ws": "^8.23.1"
   }
 }
