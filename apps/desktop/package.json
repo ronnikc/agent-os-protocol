@@ -1,8 +1,8 @@
 {
   "name": "@agent-os/desktop",
-  "version": "3.5.2",
+  "version": "3.6.0",
   "private": true,
-  "description": "Agent OS Protocol — Cross-platform Tauri v2 Desktop Application (Windows, macOS, Linux) wrapping the compiled Node 22 Panel & Local Sandbox sidecar.",
+  "description": "Agent OS Protocol â€” Cross-platform Tauri v2 Desktop Application (Windows, macOS, Linux) wrapping the compiled Node 22 Panel & Local Sandbox sidecar.",
   "license": "Apache-2.0",
   "scripts": {
     "prepare-sidecar": "node ../../scripts/build-desktop-sidecar.mjs",

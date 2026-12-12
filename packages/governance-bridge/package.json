@@ -1,10 +1,10 @@
 {
   "name": "@agent-os-protocol/governance-bridge",
-  "version": "3.5.2",
+  "version": "3.6.0",
   "publishConfig": {
     "access": "public"
   },
-  "description": "Agent OS Protocol — universal drop-in governance, M-of-N DecisionReceipt approvals, TaskVerifierContract gates, pluggable x402 payment authorization, and EU AI Act / ISO 27001 / SOC 2 Compliance Pack bridge for external AI agent frameworks.",
+  "description": "Agent OS Protocol â€” universal drop-in governance, M-of-N DecisionReceipt approvals, TaskVerifierContract gates, pluggable x402 payment authorization, and EU AI Act / ISO 27001 / SOC 2 Compliance Pack bridge for external AI agent frameworks.",
   "license": "Apache-2.0",
   "author": "Gothard.dk // Ronni K. Gothard Christiansen",
   "repository": {
@@ -35,7 +35,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@agent-os-protocol/protocol-core": "^3.5.2",
-    "@agent-os-protocol/concordium-commerce": "^3.5.2"
+    "@agent-os-protocol/protocol-core": "^3.6.0",
+    "@agent-os-protocol/concordium-commerce": "^3.6.0"
   }
 }

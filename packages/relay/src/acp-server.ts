@@ -3,7 +3,7 @@
 
 /**
  * Native Agent Client Protocol (ACP) JSON-RPC 2.0 Server
- * (`@agent-os/relay` — Phase 21 Sprint 21.2.0 / AO-21C).
+ * (`@agent-os/relay` â€” Phase 21 Sprint 21.2.0 / AO-21C).
  *
  * Exposes Agent OS Protocol's governed multi-agent runtime directly to ACP-compatible
  * editors (Zed, JetBrains, Neovim, VS Code, Cursor, Antigravity) over line-delimited
@@ -140,7 +140,7 @@ export class AcpGovernanceServer {
             protocolVersion: ACP_PROTOCOL_VERSION,
             agentInfo: {
               name: 'agent-os-protocol',
-              version: '3.5.2',
+              version: '3.6.0',
             },
             capabilities: {
               promptCapabilities: { streaming: true, cancellation: true },

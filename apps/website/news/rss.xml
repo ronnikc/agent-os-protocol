@@ -6,7 +6,21 @@
     <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
     <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
     <language>en-us</language>
-    <lastBuildDate>Fri, 11 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Sat, 12 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v3.6.0: 1-Line Concordium On-Chain Verifiers Across 4 Languages, Pluggable Persona/EUDI Identity Evidence Bridge &amp; CIS-4 ZKP Playground</title>
+      <link>https://agent-os-protocol.com/news/v3.6.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.6.0.html</guid>
+      <pubDate>Sat, 12 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v3.6.0 delivers 1-line fail-closed Concordium on-chain account verification across TypeScript, Go, Rust, and Python while keeping core bridges minimal/zero-dependency, introduces the abstracted Concordium Identity Evidence Bridge (EUDI PID, Google/Apple mDL, and Persona KYC emitting both permissionless CIS-4 Web3 ID / age &amp; country ZKP proof requests and native identity-provider-service handoff JWTs), ships a live public GHCR container with a 1-command Concordium Local Stack overlay, adds on-chain CIS-4 status verification, and launches the interactive /try/#identity WebCrypto playground. Making Concordium the cryptographic root of trust shouldn’t require hand-writing gRPC clients in Go, Rust, or Python — and bridging external wallets or KYC providers like Persona shouldn’t wait on upstream consensus changes. v3.6.0 lets developers verify approvals directly against on-chain Concordium accounts in one line across all four SDKs, run permissionless CIS-4 age/country ZKPs live today, and test full Native Concordium IdP handoff locally via a public zero-dependency container.</description>
+      <category>v3.6.0</category>
+      <category>Concordium Root of Trust</category>
+      <category>CIS-4 ZKP</category>
+      <category>Persona KYC</category>
+      <category>EUDI Wallet</category>
+      <category>GHCR Container</category>
+      <category>Polyglot SDKs</category>
+    </item>
     <item>
       <title>Agent OS Protocol v3.5.2: Fail-Closed Signer Pinning by Default (NO_TRUSTED_SIGNERS_CONFIGURED) &amp; On-Chain Concordium Root-of-Trust Across All 4 SDKs</title>
       <link>https://agent-os-protocol.com/news/v3.5.2.html</link>

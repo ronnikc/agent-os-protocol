@@ -196,7 +196,7 @@ async function main(): Promise<void> {
     if (format === 'sarif') {
       const sarif = toSarifLog({
         toolName: 'agent-os-audit-attacks',
-        toolVersion: '3.5.2',
+        toolVersion: '3.6.0',
         findings: report.results
           .filter((r) => !r.refused)
           .map((r) => ({
@@ -234,7 +234,7 @@ async function main(): Promise<void> {
       console.log(rendered);
     } else {
       console.log(
-        `Agent OS Adversarial Attack Scoreboard: ${report.summary.attacksRefused}/${report.summary.totalAttacks} attacks refused (${report.summary.refusalRatePct}%), ${report.summary.falseGreenCount}/${report.summary.impostorFuzzTrials} false greens — sha256=${report.scoreboardSha256.slice(0, 16)}…`,
+        `Agent OS Adversarial Attack Scoreboard: ${report.summary.attacksRefused}/${report.summary.totalAttacks} attacks refused (${report.summary.refusalRatePct}%), ${report.summary.falseGreenCount}/${report.summary.impostorFuzzTrials} false greens â€” sha256=${report.scoreboardSha256.slice(0, 16)}â€¦`,
       );
     }
     process.exit(report.summary.allDefended ? 0 : 1);
@@ -276,7 +276,7 @@ async function main(): Promise<void> {
     if (format === 'sarif') {
       const sarif = toSarifLog({
         toolName: 'agent-os-audit-code',
-        toolVersion: '3.5.2',
+        toolVersion: '3.6.0',
         findings: confirmedFindings.map((f) => ({
           ruleId: f.bugClass,
           severity: f.severity,
@@ -320,7 +320,7 @@ async function main(): Promise<void> {
       console.log(rendered);
     } else {
       console.log(
-        `Agent OS Multi-Pass Code Audit (${report.mode}): ${report.summary.unitsAudited} units, ${report.summary.confirmedCount} confirmed (${report.summary.chainsIdentified} chain(s)), ${report.summary.disprovedCount} disproved, ${report.summary.unclearCount} unclear — sha256=${report.reportSha256.slice(0, 16)}…`,
+        `Agent OS Multi-Pass Code Audit (${report.mode}): ${report.summary.unitsAudited} units, ${report.summary.confirmedCount} confirmed (${report.summary.chainsIdentified} chain(s)), ${report.summary.disprovedCount} disproved, ${report.summary.unclearCount} unclear â€” sha256=${report.reportSha256.slice(0, 16)}â€¦`,
       );
     }
     process.exit(0);

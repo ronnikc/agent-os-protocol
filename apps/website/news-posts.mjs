@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '3.6.0',
+    slug: 'v3.6.0',
+    date: '2026-12-12',
+    phase: 'Concordium Identity & Polyglot Root of Trust',
+    category: 'governance',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v3.6.0: 1-Line Concordium On-Chain Verifiers Across 4 Languages, Pluggable Persona/EUDI Identity Evidence Bridge & CIS-4 ZKP Playground',
+    summary:
+      'v3.6.0 delivers 1-line fail-closed Concordium on-chain account verification across TypeScript, Go, Rust, and Python while keeping core bridges minimal/zero-dependency, introduces the abstracted Concordium Identity Evidence Bridge (EUDI PID, Google/Apple mDL, and Persona KYC emitting both permissionless CIS-4 Web3 ID / age & country ZKP proof requests and native identity-provider-service handoff JWTs), ships a live public GHCR container with a 1-command Concordium Local Stack overlay, adds on-chain CIS-4 status verification, and launches the interactive /try/#identity WebCrypto playground.',
+    whyItMatters:
+      'Making Concordium the cryptographic root of trust shouldn’t require hand-writing gRPC clients in Go, Rust, or Python — and bridging external wallets or KYC providers like Persona shouldn’t wait on upstream consensus changes. v3.6.0 lets developers verify approvals directly against on-chain Concordium accounts in one line across all four SDKs, run permissionless CIS-4 age/country ZKPs live today, and test full Native Concordium IdP handoff locally via a public zero-dependency container.',
+    highlights: [
+      {
+        title: '1-Line Concordium On-Chain Account Verifiers Across TS, Go, Rust & Python',
+        body: 'Added createConcordiumOnChainAccountResolver() in TypeScript, the optional Go sub-module sdks/go/agentosbridge-concordium (concordium-go-sdk v0.4.0 with 0 govulncheck CVEs), the optional Rust companion crate sdks/rust/agent-os-protocol-concordium (concordium-rust-sdk = "10"), and Python agent_os_bridge.concordium (pure-Python Base58Check + minimal protobuf wire codec + optional [concordium] grpcio extra) while preserving zero-dependency core Go and Python bridges.',
+      },
+      {
+        title: 'Pluggable Concordium Identity Evidence Bridge (EUDI PID, mDL & Persona KYC)',
+        body: 'Shipped IdentityEvidenceBridge in @agent-os-protocol/concordium-commerce supporting EUDI PID (RFC 9901 SD-JWT VC + KB-JWT), Google/Apple Wallet mDL, and Persona KYC (constant-time HMAC-SHA256 Persona-Signature verification). Emits both Stage 1 permissionless CIS-4 Web3 ID credentials + Concordium Web3IdProofRequest age/country ZKP payloads and Stage 2 single-use Ed25519 handoff JWTs (ccd-ext-id-handoff+jwt) compatible with Concordium identity-provider-service.',
+      },
+      {
+        title: 'On-Chain CIS-4 Credential Status Verification & Public GHCR Local Stack Container',
+        body: 'Added checkCis4CredentialStatusOnChain() querying CIS4Contract.credentialStatus (Active / Revoked / Expired) directly via Concordium gRPC v2, published the zero-dependency public container ghcr.io/ronnikc/agent-os-concordium-identity-bridge:latest with a 1-command docker-compose.external-wallet.yml overlay for Concordium/concordium-local-stack, and added an interactive /try/#identity WebCrypto playground tab.',
+      },
+      {
+        title: 'Deprecated Unpinned Low-Level Receipt Verifiers in Go & Rust',
+        body: 'Marked low-level unpinned VerifyDecisionReceiptEd25519 (Go) and verify_decision_receipt_ed25519 (Rust) helpers as explicitly deprecated so integrators are guided directly to pinned or Concordium-anchored LocalGovernanceBridge gates.',
+      },
+    ],
+    verifyCmd: 'npm run verify-identity-bridge && npm run verify-governance-bridge && npm run verify-polyglot-conformance',
+    tags: ['v3.6.0', 'Concordium Root of Trust', 'CIS-4 ZKP', 'Persona KYC', 'EUDI Wallet', 'GHCR Container', 'Polyglot SDKs'],
+  },
+  {
     version: '3.5.2',
     slug: 'v3.5.2',
     date: '2026-12-11',

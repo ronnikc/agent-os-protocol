@@ -1,10 +1,10 @@
 {
   "name": "@agent-os-protocol/local-wallet",
-  "version": "3.5.2",
+  "version": "3.6.0",
   "publishConfig": {
     "access": "public"
   },
-  "description": "Agent OS Protocol — non-custodial local Concordium HD Wallet vault, zero-Chrome Human ID & account ceremony, Passkey cross-binding, and Passkey-backed account recovery.",
+  "description": "Agent OS Protocol â€” non-custodial local Concordium HD Wallet vault, zero-Chrome Human ID & account ceremony, Passkey cross-binding, and Passkey-backed account recovery.",
   "license": "Apache-2.0",
   "author": "Gothard.dk // Ronni K. Gothard Christiansen",
   "repository": {
@@ -35,7 +35,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@agent-os-protocol/protocol-core": "^3.5.2",
+    "@agent-os-protocol/protocol-core": "^3.6.0",
     "@concordium/web-sdk": "^12.1.0",
     "@scure/bip39": "^1.6.0"
   }

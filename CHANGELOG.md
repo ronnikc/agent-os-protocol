@@ -9,6 +9,26 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [3.6.0] — 2026-12-12
+
+Concordium On-Chain Root-of-Trust SDK Verifiers Across All 4 Languages, Abstracted Concordium Identity Evidence Bridge (EUDI PID, Google/Apple mDL & Persona KYC → CIS-4 Web3 ID ZKPs & Native IdP Handoff), Public GHCR Local Stack Container, CIS-4 On-Chain Status Verification, and Interactive `/try/#identity` Playground.
+
+### Added
+- **1-Line Concordium On-Chain Account Verifiers Across All 4 SDKs (`packages/concordium-commerce`, `packages/governance-bridge`, `sdks/go/agentosbridge-concordium`, `sdks/rust/agent-os-protocol-concordium`, `sdks/python/agent_os_bridge`, #553):**
+  - **TypeScript:** Added `createConcordiumOnChainAccountResolver({ network?: 'mainnet' | 'testnet', nodeAddress?, useTls? })` and `CONCORDIUM_PUBLIC_GRPC_ENDPOINTS` lazily importing `@concordium/web-sdk/nodejs` + `@grpc/grpc-js` (re-exported directly from `@agent-os-protocol/governance-bridge`).
+  - **Go (`sdks/go/agentosbridge-concordium/v1.0.0`):** Added optional companion Go module built on Concordium's official `concordium-go-sdk v0.4.0` (with patched `google.golang.org/grpc v1.83.1` & `golang.org/x/net v0.64.0`, **0 `govulncheck` CVEs**) providing `concordium.NewMainnetVerifier().Verify` while keeping core `sdks/go/agentosbridge` 100% zero-dependency stdlib.
+  - **Rust (`sdks/rust/agent-os-protocol-concordium`):** Added optional companion crate built on `concordium-rust-sdk = "10"` providing async `ConcordiumOnChainVerifier::mainnet().verify_decision_receipt(...)` and `.into_sync_verifier()`, keeping core `agent-os-protocol-bridge` minimal on `ed25519-dalek 3` with 0 RustSec advisories.
+  - **Python (`agent_os_bridge.concordium` + optional `[concordium]` extra):** Added pure-Python Base58Check Concordium address codec, minimal zero-codegen protobuf wire codec for Concordium gRPC v2 `GetAccountInfo`, pure-Python RFC 8032 `verify_concordium_account_signature(...)`, and `ConcordiumAccountVerifier.mainnet()` / `.testnet()` / SSRF-guarded `.from_http_resolver(...)` while keeping base `dependencies = []`.
+- **Abstracted Concordium Identity Evidence Bridge & Persona KYC Adapter (`packages/concordium-commerce/src/identity-evidence-bridge.ts`, `services/concordium-identity-bridge/`, #554, #555, #556):**
+  - Pluggable `IdentityEvidenceBridge` supporting **EUDI PID (RFC 9901 SD-JWT VC + KB-JWT)**, **Google/Apple Wallet mDL (OpenID4VP)**, and **Persona KYC (`Persona-Signature` HMAC-SHA256 verified inquiry webhook)** across two Concordium output targets:
+    - **Stage 1 (Permissionless Today):** CIS-4 Web3 ID credential drafts (`buildCis4Web3IdCredentialDraft`), Concordium Browser Wallet / ID App `Web3IdProofRequest` builder (`buildConcordiumWeb3IdProofRequest`), `AtomicStatementV2` age/country ZKP builder & evaluator (`buildConcordiumAgeAndCountryZkpStatements`), and live on-chain CIS-4 status verification (`checkCis4CredentialStatusOnChain` via `CIS4Contract.credentialStatus`).
+    - **Stage 2 (Native Concordium Base ID & L1 Accountability Anchor):** Single-use Ed25519 handoff JWTs (`typ: ccd-ext-id-handoff+jwt`) with atomic replay-safe consumption, idempotent retries, and Concordium `identity-provider-service`-compatible `POST /api/verify`.
+  - **Public GHCR Container & 1-Command `Concordium/concordium-local-stack` Overlay:** Published zero-dependency Node 22 container image `ghcr.io/ronnikc/agent-os-concordium-identity-bridge:latest` with drop-in `services/concordium-identity-bridge/docker-compose.external-wallet.yml` and automated CI smoke tests (`.github/workflows/publish-identity-bridge-image.yml`).
+- **Interactive `/try/#identity` Browser Playground (`apps/website/try/index.html`, #556):** Added Tab 4 with URL `#identity` deep-linking executing live browser WebCrypto `HMAC-SHA256` Persona verification, tamper rejection, Stage 1 CIS-4 `Web3IdProofRequest` + zero-PII age/country ZKP evaluation, and Stage 2 Native IdP handoff binding.
+
+### Security
+- **Deprecated Unpinned Low-Level Receipt Verifiers (`sdks/go/agentosbridge/bridge.go`, `sdks/rust/agent-os-bridge/src/lib.rs`, `sdks/python/agent_os_bridge/agent_os_bridge/client.py`, #552):** Marked unpinned `VerifyDecisionReceiptEd25519` (Go `// Deprecated:`) and `verify_decision_receipt_ed25519` (Rust `#[deprecated]`) helpers explicitly deprecated so integrators cannot wire them as authorization gates by mistake.
+
 ## [3.5.2] — 2026-12-11
 
 Fail-closed trust-anchor default & Concordium on-chain root-of-trust hardening across all 4 governance SDKs (TypeScript, Go, Rust, Python).

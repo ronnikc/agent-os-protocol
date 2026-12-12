@@ -3,7 +3,7 @@
 
 /**
  * Concordium Smart Contract Toolkit CLI (`agent-os concordium contract init|audit|verify-abi`)
- * — Phase 24 / AO-24A.
+ * â€” Phase 24 / AO-24A.
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -122,7 +122,7 @@ function main(): void {
     if (format === 'sarif') {
       const sarif = toSarifLog({
         toolName: 'agent-os-concordium-contract-audit',
-        toolVersion: '3.5.2',
+        toolVersion: '3.6.0',
         findings: report.findings.map((f) => ({
           ruleId: f.ruleId,
           severity: f.severity,
@@ -167,10 +167,10 @@ function main(): void {
       console.log(rendered);
     } else {
       console.log(
-        `Concordium Contract Audit (${report.auditedFiles.length} file(s)) — ${report.summary.passed ? 'PASS' : 'FINDINGS DETECTED'}`,
+        `Concordium Contract Audit (${report.auditedFiles.length} file(s)) â€” ${report.summary.passed ? 'PASS' : 'FINDINGS DETECTED'}`,
       );
       for (const f of report.findings) {
-        console.log(`  [${f.severity.toUpperCase()}] ${f.ruleId} ${f.file}:${f.line} — ${f.title}`);
+        console.log(`  [${f.severity.toUpperCase()}] ${f.ruleId} ${f.file}:${f.line} â€” ${f.title}`);
       }
       console.log(`  auditSha256: ${report.auditSha256}`);
     }
@@ -184,7 +184,7 @@ function main(): void {
     } else {
       console.log(`Concordium Serial ABI Verification: ${report.passed}/${report.results.length} passed`);
       for (const r of report.results) {
-        console.log(`  ${r.ok ? 'PASS' : 'FAIL'} ${r.id} — ${r.description}`);
+        console.log(`  ${r.ok ? 'PASS' : 'FAIL'} ${r.id} â€” ${r.description}`);
       }
       console.log(`  vectorsSha256: ${report.vectorsSha256}`);
     }
