@@ -25,6 +25,8 @@ import {
   IDENTITY_HANDOFF_JWT_TYP,
   IdentityEvidenceBridge,
   buildConcordiumAgeAndCountryZkpStatements,
+  buildConcordiumWeb3IdProofRequest,
+  checkCis4CredentialStatusOnChain,
   evaluateConcordiumZkpStatementsLocally,
   issueSyntheticSdJwtPresentation,
   signPersonaWebhookPayload,
@@ -240,12 +242,52 @@ async function run(): Promise<void> {
   if (!ageNativeBlocked.ok) assert.equal(ageNativeBlocked.code, 'PROFILE_NOT_ELIGIBLE_FOR_NATIVE_ISSUANCE');
   console.log('  [PASS] Check 3: EUDI PID SD-JWT VC handoff & eudi-age-only native Base ID fail-closed guard');
 
-  // 4. Standalone zero-dependency Docker container test suite passes under raw `node --test`
+  // 4. Concordium Web3IdProofRequest builder & CIS-4 on-chain status checker (Active / Revoked / Fail-Closed)
+  const proofReq = buildConcordiumWeb3IdProofRequest({
+    issuerContract: { index: 9912, subindex: 0 },
+    network: 'mainnet',
+    statements: zkpStatements,
+  });
+  assert.equal(proofReq.challenge.length, 64);
+  assert.equal(proofReq.credentialStatements[0].id, 'did:ccd:mainnet:sci:9912:0');
+  assert.equal(proofReq.credentialStatements[0].statement.length, 3);
+
+  const holderPubHex = 'a'.repeat(64);
+  const cis4Active = await checkCis4CredentialStatusOnChain({
+    contractIndex: 9912,
+    credentialHolderPublicKeyHex: holderPubHex,
+    network: 'mainnet',
+    cis4Reader: async () => 'Active',
+  });
+  assert.equal(cis4Active.ok, true);
+  assert.equal(cis4Active.active, true);
+  assert.equal(cis4Active.status, 'Active');
+
+  const cis4Revoked = await checkCis4CredentialStatusOnChain({
+    contractIndex: 9912,
+    credentialHolderPublicKeyHex: holderPubHex,
+    network: 'mainnet',
+    cis4Reader: async () => 'Revoked',
+  });
+  assert.equal(cis4Revoked.ok, true);
+  assert.equal(cis4Revoked.active, false);
+  assert.equal(cis4Revoked.status, 'Revoked');
+
+  const cis4BadKey = await checkCis4CredentialStatusOnChain({
+    contractIndex: 9912,
+    credentialHolderPublicKeyHex: 'not-hex',
+    network: 'mainnet',
+  });
+  assert.equal(cis4BadKey.ok, false);
+  assert.equal(cis4BadKey.code, 'INVALID_CREDENTIAL_HOLDER_KEY');
+  console.log('  [PASS] Check 4: Concordium Web3IdProofRequest & CIS-4 on-chain Active/Revoked status checks');
+
+  // 5. Standalone zero-dependency Docker container test suite passes under raw `node --test`
   const testPath = resolve(REPO_ROOT, 'services', 'concordium-identity-bridge', 'test', 'handoff.test.mjs');
   execFileSync(process.execPath, ['--test', testPath], { stdio: 'inherit', timeout: 20_000 });
-  console.log('  [PASS] Check 4: Standalone zero-dependency container service tests passed under raw Node 22');
+  console.log('  [PASS] Check 5: Standalone zero-dependency container service tests passed under raw Node 22');
 
-  console.log('\nPASS: verify-identity-bridge (4/4 checks passed)');
+  console.log('\nPASS: verify-identity-bridge (5/5 checks passed)');
 }
 
 run().catch((err) => {

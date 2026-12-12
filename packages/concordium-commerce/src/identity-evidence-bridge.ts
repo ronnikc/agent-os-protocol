@@ -19,7 +19,8 @@
  */
 
 import crypto, { type KeyObject } from 'node:crypto';
-import { AccountAddress } from '@concordium/web-sdk';
+import { AccountAddress, CIS4Contract, ContractAddress } from '@concordium/web-sdk';
+import { CONCORDIUM_PUBLIC_GRPC_ENDPOINTS } from './decision-receipt-verifier.js';
 
 export const IDENTITY_HANDOFF_JWT_TYP = 'ccd-ext-id-handoff+jwt';
 export const IDENTITY_BRIDGE_VERSION = '1.1.0';
@@ -694,6 +695,206 @@ export function evaluateConcordiumZkpStatementsLocally(
     return { statement, satisfied: true };
   });
   return { satisfied: results.every((r) => r.satisfied), results };
+}
+
+export interface ConcordiumWeb3IdProofRequestPayload {
+  /** 32-byte lowercase hex anti-replay challenge bound to the verifier session. */
+  challenge: string;
+  credentialStatements: Array<{
+    /** Concordium CIS-4 Issuer DID (`did:ccd:<mainnet|testnet>:sci:<index>:<subindex>`). */
+    id: string;
+    type: string[];
+    statement: ConcordiumZkpAtomicStatement[];
+  }>;
+}
+
+/**
+ * Builds a Concordium Browser Wallet / Concordium ID App compatible `Web3IdProofRequest`
+ * targeting a permissionless CIS-4 Web3 ID issuer contract (`did:ccd:<net>:sci:<index>:<subindex>`)
+ * with privacy-preserving `AtomicStatementV2` ZKP statements (age range on `dob`, country in-set).
+ */
+export function buildConcordiumWeb3IdProofRequest(options: {
+  issuerContract: { index: number; subindex?: number };
+  network?: 'mainnet' | 'testnet';
+  statements: readonly ConcordiumZkpAtomicStatement[];
+  challenge?: string;
+  credentialTypes?: readonly string[];
+}): ConcordiumWeb3IdProofRequestPayload {
+  const network = options.network === 'testnet' ? 'testnet' : 'mainnet';
+  const index = options.issuerContract.index;
+  const subindex = options.issuerContract.subindex ?? 0;
+  if (!Number.isInteger(index) || index < 0 || !Number.isInteger(subindex) || subindex < 0) {
+    throw new Error('INVALID_CIS4_ISSUER_CONTRACT_ADDRESS');
+  }
+  if (!options.statements || options.statements.length === 0) {
+    throw new Error('EMPTY_ZKP_STATEMENTS');
+  }
+  const challenge =
+    options.challenge && /^[0-9a-fA-F]{64}$/.test(options.challenge.trim())
+      ? options.challenge.trim().toLowerCase()
+      : crypto.randomBytes(32).toString('hex');
+  const did = `did:ccd:${network}:sci:${index}:${subindex}`;
+  const types =
+    options.credentialTypes && options.credentialTypes.length > 0
+      ? [...options.credentialTypes]
+      : ['VerifiableCredential', 'ConcordiumVerifiableCredential'];
+  return {
+    challenge,
+    credentialStatements: [
+      {
+        id: did,
+        type: types,
+        statement: [...options.statements],
+      },
+    ],
+  };
+}
+
+export type Cis4OnChainStatusValue = 'Active' | 'Revoked' | 'Expired' | 'NotActivated' | 'Unknown';
+
+export interface CheckCis4CredentialStatusInput {
+  contractIndex: number;
+  contractSubindex?: number;
+  /** 64-char hex Ed25519 public key identifying the CIS-4 credential holder. */
+  credentialHolderPublicKeyHex: string;
+  network?: 'mainnet' | 'testnet';
+  nodeAddress?: string;
+  useTls?: boolean;
+  /** Optional injected reader for offline tests / custom gRPC clients. */
+  cis4Reader?: (params: {
+    contractIndex: number;
+    contractSubindex: number;
+    credentialHolderPublicKeyHex: string;
+    network: 'mainnet' | 'testnet';
+  }) => Promise<string | { status?: string } | null>;
+}
+
+export interface CheckCis4CredentialStatusResult {
+  ok: boolean;
+  active: boolean;
+  status: Cis4OnChainStatusValue;
+  contractDid: string;
+  network: 'mainnet' | 'testnet';
+  code?: string;
+  error?: string;
+}
+
+function normalizeCis4Status(raw: unknown): Cis4OnChainStatusValue {
+  const s =
+    typeof raw === 'string'
+      ? raw
+      : raw && typeof raw === 'object' && 'status' in (raw as Record<string, unknown>)
+        ? String((raw as { status?: unknown }).status ?? '')
+        : String(raw ?? '');
+  const lower = s.trim().toLowerCase();
+  if (lower === 'active') return 'Active';
+  if (lower === 'revoked') return 'Revoked';
+  if (lower === 'expired') return 'Expired';
+  if (lower === 'notactivated' || lower === 'not_activated') return 'NotActivated';
+  return 'Unknown';
+}
+
+/**
+ * Checks a CIS-4 Web3 ID credential's live revocation/expiry status directly on Concordium
+ * Mainnet or Testnet via the standard CIS-4 `credentialStatus` contract view.
+ * Always fails closed (`ok: false, active: false`) on invalid keys or unreachable nodes.
+ */
+export async function checkCis4CredentialStatusOnChain(
+  input: CheckCis4CredentialStatusInput,
+): Promise<CheckCis4CredentialStatusResult> {
+  const network: 'mainnet' | 'testnet' = input.network === 'testnet' ? 'testnet' : 'mainnet';
+  const index = input.contractIndex;
+  const subindex = input.contractSubindex ?? 0;
+  const contractDid = `did:ccd:${network}:sci:${index}:${subindex}`;
+
+  if (!Number.isInteger(index) || index < 0 || !Number.isInteger(subindex) || subindex < 0) {
+    return {
+      ok: false,
+      active: false,
+      status: 'Unknown',
+      contractDid,
+      network,
+      code: 'INVALID_CIS4_CONTRACT_ADDRESS',
+      error: 'CIS-4 contract index and subindex must be non-negative integers.',
+    };
+  }
+  const pubHex = (input.credentialHolderPublicKeyHex || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(pubHex)) {
+    return {
+      ok: false,
+      active: false,
+      status: 'Unknown',
+      contractDid,
+      network,
+      code: 'INVALID_CREDENTIAL_HOLDER_KEY',
+      error: 'credentialHolderPublicKeyHex must be a 64-character hex Ed25519 public key.',
+    };
+  }
+
+  try {
+    let rawStatus: unknown;
+    if (input.cis4Reader) {
+      rawStatus = await input.cis4Reader({
+        contractIndex: index,
+        contractSubindex: subindex,
+        credentialHolderPublicKeyHex: pubHex,
+        network,
+      });
+    } else {
+      const endpoint =
+        input.nodeAddress?.trim() ||
+        (network === 'testnet'
+          ? process.env.AGENT_OS_CONCORDIUM_NODE_TESTNET?.trim()
+          : process.env.AGENT_OS_CONCORDIUM_NODE_MAINNET?.trim()) ||
+        CONCORDIUM_PUBLIC_GRPC_ENDPOINTS[network];
+      const cleaned = endpoint.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+      const colonIdx = cleaned.lastIndexOf(':');
+      const host = colonIdx > 0 ? cleaned.slice(0, colonIdx) : cleaned;
+      const port = colonIdx > 0 ? Number(cleaned.slice(colonIdx + 1)) || 20000 : 20000;
+      const [{ ConcordiumGRPCNodeClient }, grpc] = await Promise.all([
+        import('@concordium/web-sdk/nodejs'),
+        import('@grpc/grpc-js'),
+      ]);
+      const creds =
+        input.useTls === false ? grpc.credentials.createInsecure() : grpc.credentials.createSsl();
+      const client = new ConcordiumGRPCNodeClient(host, port, creds);
+      const contract = await CIS4Contract.create(
+        client as never,
+        ContractAddress.create(index, subindex),
+      );
+      rawStatus = await contract.credentialStatus(pubHex);
+    }
+
+    if (rawStatus === null || rawStatus === undefined) {
+      return {
+        ok: false,
+        active: false,
+        status: 'Unknown',
+        contractDid,
+        network,
+        code: 'CIS4_CREDENTIAL_NOT_FOUND',
+        error: 'CIS-4 credential status returned empty response.',
+      };
+    }
+    const status = normalizeCis4Status(rawStatus);
+    return {
+      ok: true,
+      active: status === 'Active',
+      status,
+      contractDid,
+      network,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      active: false,
+      status: 'Unknown',
+      contractDid,
+      network,
+      code: 'CIS4_LOOKUP_FAILED',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 /**
