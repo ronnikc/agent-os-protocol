@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 R Digital
+
+name: Build & Publish Concordium Identity Bridge Image
+
+on:
+  pull_request:
+    paths:
+      - 'services/concordium-identity-bridge/**'
+      - '.github/workflows/publish-identity-bridge-image.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'services/concordium-identity-bridge/**'
+      - '.github/workflows/publish-identity-bridge-image.yml'
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Run zero-dependency unit & HTTP tests
+        working-directory: services/concordium-identity-bridge
+        run: node --test test/handoff.test.mjs
+      - name: Build container image
+        run: |
+          docker build \
+            -t ghcr.io/ronnikc/agent-os-concordium-identity-bridge:ci-smoke \
+            services/concordium-identity-bridge
+      - name: Live container smoke test (/health, /.well-known/jwks.json, /api/v1/profiles)
+        run: |
+          docker run -d --rm --name id-bridge-smoke -p 127.0.0.1:7022:7022 \
+            ghcr.io/ronnikc/agent-os-concordium-identity-bridge:ci-smoke
+          trap 'docker stop id-bridge-smoke || true' EXIT
+          sleep 2
+          curl -fsS http://127.0.0.1:7022/health | grep -q '"status":"ok"'
+          curl -fsS http://127.0.0.1:7022/.well-known/jwks.json | grep -q '"alg":"EdDSA"'
+          curl -fsS http://127.0.0.1:7022/api/v1/profiles | grep -q '"persona-kyc"'
+          echo "Container smoke test passed."
+      - name: Log in to GitHub Container Registry (GHCR)
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push image to GHCR
+        if: github.event_name != 'pull_request'
+        run: |
+          IMAGE="ghcr.io/ronnikc/agent-os-concordium-identity-bridge"
+          SHA_TAG="${IMAGE}:sha-${GITHUB_SHA::7}"
+          docker tag "${IMAGE}:ci-smoke" "${IMAGE}:latest"
+          docker tag "${IMAGE}:ci-smoke" "${SHA_TAG}"
+          docker push "${IMAGE}:latest"
+          docker push "${SHA_TAG}"
+          if [[ -n "${{ github.event.release.tag_name }}" ]]; then
+            VER_TAG="${IMAGE}:${{ github.event.release.tag_name }}"
+            docker tag "${IMAGE}:ci-smoke" "${VER_TAG}"
+            docker push "${VER_TAG}"
+          fi
