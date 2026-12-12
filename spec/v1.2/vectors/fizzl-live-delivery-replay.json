@@ -1,0 +1,35 @@
+{
+  "fixtureId": "fizzl-fzdl-v1-live-replay-2026-12-12",
+  "profile": "fizzl-fzdl-v1",
+  "description": "Deterministic offline CI replay fixture aligned with Fizzl canonical record & daily mainnet anchor memo schema (AO-28D).",
+  "responseBody": "answer 3",
+  "expectedTx": "tx3",
+  "dailyAnchorMemoJson": "{\"FZDL\":1,\"index\":\"Fizzl deliveries\",\"day\":\"2026-12-12\",\"records\":3,\"root\":\"d4c8a290c601f04aadf3934d036c052bdf129afa255f323178b5d3acbb70b0ce\",\"verify\":\"fizzl.eu/concordium\"}",
+  "envelope": {
+    "key": "x402r:3333333333333333333333333333333333333333333333333333333333333333",
+    "record": {
+      "v": 1,
+      "day": "2026-12-12",
+      "at": "2026-12-12T09:30:00.000Z",
+      "network": "ccd:9dd9ca4d19e9393877d2c44b70f89acb",
+      "tx": "tx3",
+      "fingerprint": "x402r:3333333333333333333333333333333333333333333333333333333333333333",
+      "resource_sha256": "40cfe256fe38d66fbf997582e9e1a5cff8cf641cbe781ef94e6b09a1cf3d966f",
+      "status": 200,
+      "body_sha256": "c55ff159f576dee35e5dee061e73418cc7f3e2ab003524e08ff9901fb316f733",
+      "jev": null
+    },
+    "leaf": "5103903c2db2f39f811688d97531456ab9646498b48c132f44c0711ac1653bb9",
+    "path": [
+      {
+        "s": "L",
+        "h": "89974d3deefa1f793af8ad5a2d259f24b715019111ec6e62e0cabcec5780c695"
+      }
+    ],
+    "root": "d4c8a290c601f04aadf3934d036c052bdf129afa255f323178b5d3acbb70b0ce",
+    "day": "2026-12-12",
+    "anchor": {
+      "tx": "0000000000000000000000000000000000000000000000000000000000000003"
+    }
+  }
+}

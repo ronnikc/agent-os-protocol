@@ -400,3 +400,13 @@ export {
   type GovernedX402PipelineInput,
   type GovernedX402PipelineResult,
 } from './governed-x402-pipeline.js';
+export {
+  CONCORDIUM_PLL_RPC_FAILED_CODE,
+  FIZZL_ANCHOR_MEMO_INVALID_CODE,
+  FIZZL_DELIVERY_URL_UNSAFE_CODE,
+  ConcordiumPllEscrowTransport,
+  fetchLiveFizzlDeliveryProof,
+  validateFizzlDeliveryOrigin,
+  verifyFizzlDailyAnchorMemo,
+  type ConcordiumPllRpcAdapter,
+} from './concordium-pll-transport.js';
