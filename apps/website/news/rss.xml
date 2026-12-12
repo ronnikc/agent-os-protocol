@@ -6,7 +6,22 @@
     <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
     <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
     <language>en-us</language>
-    <lastBuildDate>Sat, 12 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Sun, 13 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v4.1.0: Live SwarmSessionRuntime, Turnkey x402 Chain Verifiers (TS/Go/Rust), Google A2A Gateway &amp; MCP v2025, Visual v4 Cockpit, Hosted Age of Jarls Deployer, OTel GenAI &amp; 120×120×22 Roster</title>
+      <link>https://agent-os-protocol.com/news/v4.1.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v4.1.0.html</guid>
+      <pubDate>Sun, 13 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v4.1.0 turns Open Protocol v2.0 into live production runtime orchestration and turnkey cross-protocol interoperability: ships checkpoint-resumable parallel-wave SwarmSessionRuntime (&lt; 1 ms Kill-Switch halts, wave forking &amp; signed SwarmRunBundles), turnkey on-chain ConcordiumNodeBuyerProofChainVerifier across TS/Go/Rust for x402-foundation/x402#4182, a bidirectional Google A2A Gateway (/.well-known/agent.json + AgentPassport v2) and MCP Streamable-HTTP 2025-03-26 sessions, Visual v4 Panel Cockpit routes + live hosted /apps/age-of-jarls/ v7.0.0, OpenTelemetry GenAI semantic conventions &amp; reproducible v4 benchmarks, full 4-language Open Protocol v2.0 golden-vector verification across TS/Go/Rust/Python, and the symmetrical 120-agent × 120-skill × 22-preset Game Studio Swarm Pack. Cryptographic governance only wins when it is effortless to run live and interoperates with every external standard. v4.1.0 bridges Agent OS Protocol straight into Google A2A, MCP Streamable-HTTP 2025-03-26, OpenTelemetry GenAI, and live x402 Concordium ZKP chain verification across four languages—while giving desktop and browser users a turnkey visual v4 cockpit and 120 non-overlapping specialists.</description>
+      <category>v4.1.0</category>
+      <category>Phase 30</category>
+      <category>SwarmSessionRuntime</category>
+      <category>Google A2A</category>
+      <category>MCP 2025-03-26</category>
+      <category>x402 Chain Verifier</category>
+      <category>OTel GenAI</category>
+      <category>120×120 Roster</category>
+    </item>
     <item>
       <title>Agent OS Protocol v4.0.1: Fail-Closed Concordium Chain Verifier Requirement &amp; Locked Cross-Implementation Vectors for x402 Buyer Proofs</title>
       <link>https://agent-os-protocol.com/news/v4.0.1.html</link>

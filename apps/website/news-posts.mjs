@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '4.1.0',
+    slug: 'v4.1.0',
+    date: '2026-12-13',
+    phase: 'Phase 30 — Live Governed Swarms, A2A/x402 Interop, Visual v4 Cockpit & 120×120×22 Roster',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v4.1.0: Live SwarmSessionRuntime, Turnkey x402 Chain Verifiers (TS/Go/Rust), Google A2A Gateway & MCP v2025, Visual v4 Cockpit, Hosted Age of Jarls Deployer, OTel GenAI & 120×120×22 Roster',
+    summary:
+      'v4.1.0 turns Open Protocol v2.0 into live production runtime orchestration and turnkey cross-protocol interoperability: ships checkpoint-resumable parallel-wave SwarmSessionRuntime (< 1 ms Kill-Switch halts, wave forking & signed SwarmRunBundles), turnkey on-chain ConcordiumNodeBuyerProofChainVerifier across TS/Go/Rust for x402-foundation/x402#4182, a bidirectional Google A2A Gateway (/.well-known/agent.json + AgentPassport v2) and MCP Streamable-HTTP 2025-03-26 sessions, Visual v4 Panel Cockpit routes + live hosted /apps/age-of-jarls/ v7.0.0, OpenTelemetry GenAI semantic conventions & reproducible v4 benchmarks, full 4-language Open Protocol v2.0 golden-vector verification across TS/Go/Rust/Python, and the symmetrical 120-agent × 120-skill × 22-preset Game Studio Swarm Pack.',
+    whyItMatters:
+      'Cryptographic governance only wins when it is effortless to run live and interoperates with every external standard. v4.1.0 bridges Agent OS Protocol straight into Google A2A, MCP Streamable-HTTP 2025-03-26, OpenTelemetry GenAI, and live x402 Concordium ZKP chain verification across four languages—while giving desktop and browser users a turnkey visual v4 cockpit and 120 non-overlapping specialists.',
+    highlights: [
+      {
+        title: 'Live SwarmSessionRuntime & Real-Time Mission Control Engine (AO-30B)',
+        body: 'Added checkpoint-resumable parallel-wave DAG execution with cycle/budget guards, per-node delegation attenuation, SSE telemetry events, time-travel forkFromWave(), sub-millisecond KillSwitchController halts (0.15 ms measured), and signed tamper-evident .agent-os-swarm-run.json bundles.',
+      },
+      {
+        title: 'Turnkey x402 Buyer-Proof Chain Verifiers (TS, Go, Rust) & Google A2A / MCP v2025 (AO-30A & AO-30C)',
+        body: 'Shipped SSRF-guarded ConcordiumNodeBuyerProofChainVerifier across TypeScript, Go, and Rust locked to x402-foundation/x402#4182 fixed challenge vectors, a bidirectional Google A2A /.well-known/agent.json gateway embedding AgentPassport v2 with fail-closed DecisionReceipt mutation gating, and MCP Streamable-HTTP 2025-03-26 Mcp-Session-Id session lifecycle.',
+      },
+      {
+        title: 'Visual v4 Panel Cockpit, Hosted /apps/age-of-jarls/ & 120×120×22 Game Studio Swarm Pack (AO-30D)',
+        body: 'Wired loopback /api/ops/* routes for Red-Team Arena, NL-to-Policy Compiler, AgentPassport v2 Inspector, Autonomous RFQ Preview, and Live Swarm controls into apps/panel/js/v4-cockpit.js; expanded the catalog symmetrically to 120 agents × 120 skills × 22 team presets (0 violations, 100% SmartDispatch-120 precision); and hosted the hardened Age of Jarls Agent Deployer v7.0.0 live at /apps/age-of-jarls/.',
+      },
+      {
+        title: 'OpenTelemetry GenAI Conventions, Reproducible v4 Benchmarks & 4-Language v2.0 Parity (AO-30E & AO-30F)',
+        body: 'Emitted official gen_ai.* + agent_os.governance.* OTLP/JSON spans with automatic API-key redaction and Prometheus governance counters, published reproducible v4 benchmarks (0.741 ms Ed25519 p95, 3.003 ms ML-DSA-65 verify p95, 1.058 ms SmartDispatch-120 p95), verified shared spec/v2/vectors/ golden artifacts across TypeScript, Go, Rust, and zero-dep Python, and added 3 runnable starter kits + single-command `agent-os demo`.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase30-e2e && npm run verify-game-studio-pack && npm run benchmark-v4',
+    tags: ['v4.1.0', 'Phase 30', 'SwarmSessionRuntime', 'Google A2A', 'MCP 2025-03-26', 'x402 Chain Verifier', 'OTel GenAI', '120×120 Roster'],
+  },
+  {
     version: '4.0.1',
     slug: 'v4.0.1',
     date: '2026-12-12',
