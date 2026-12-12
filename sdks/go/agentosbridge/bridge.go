@@ -436,15 +436,6 @@ func decodeSignatureBytes(sig string) ([]byte, error) {
 	return b, nil
 }
 
-// VerifyDecisionReceiptEd25519 verifies cryptographic integrity of an Ed25519 DecisionReceipt v1
-// offline against its embedded public key (for Open Protocol conformance vector verification).
-//
-// Deprecated: Unpinned signature check only — do not use as an authorization gate.
-// Use VerifyDecisionReceiptEd25519WithTrustedKeys or LocalGovernanceBridge.GuardMutatingTool instead.
-func VerifyDecisionReceiptEd25519(receipt DecisionReceipt, expectedTermsDigest string) error {
-	return verifyDecisionReceiptEd25519Internal(receipt, expectedTermsDigest, nil, false)
-}
-
 func parseEd25519PublicKeyPEM(rawPEM string) (ed25519.PublicKey, error) {
 	if strings.TrimSpace(rawPEM) == "" {
 		return nil, errors.New("MISSING_PUBLIC_KEY")

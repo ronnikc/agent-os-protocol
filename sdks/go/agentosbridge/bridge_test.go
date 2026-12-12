@@ -96,7 +96,11 @@ func TestOpenProtocolV1ConformanceVectors(t *testing.T) {
 			if inp.Receipt.Signer.Scheme != "ed25519" {
 				continue
 			}
-			err := VerifyDecisionReceiptEd25519(inp.Receipt, inp.ExpectedTermsDigest)
+			var trusted []string
+			if inp.Receipt.Signer.PublicKey != "" {
+				trusted = []string{inp.Receipt.Signer.PublicKey}
+			}
+			err := VerifyDecisionReceiptEd25519WithTrustedKeys(inp.Receipt, inp.ExpectedTermsDigest, trusted)
 			actualValid := err == nil
 			if actualValid != v.ExpectValid {
 				t.Fatalf("%s: expectValid=%v got=%v (err=%v)", v.ID, v.ExpectValid, actualValid, err)

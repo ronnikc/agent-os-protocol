@@ -54,3 +54,8 @@ export * from './team-composer.js';
 export * from './sarif-exporter.js';
 export * from './kill-switch.js';
 export * from './execution-attestation.js';
+export * from './agent-passport.js';
+export * from './webauthn-fido2.js';
+export * from './airgap-qr-ceremony.js';
+export * from './nl-policy-compiler.js';
+export * from './redteam-arena.js';

@@ -42,6 +42,7 @@ from .adapters import (
     wrap_crewai_tool,
     wrap_langgraph_tool,
 )
+from .webauthn import verify_webauthn_fido2_envelope
 
 __all__ = [
     "AgentOsGovernanceClient",
@@ -72,6 +73,7 @@ __all__ = [
     "verify_ed25519_signature",
     "verify_pq_cosignature_envelope",
     "verify_pq_cosignature_v12",
+    "verify_webauthn_fido2_envelope",
     "verify_workload_identity",
     "wrap_crewai_tool",
     "wrap_langgraph_tool",

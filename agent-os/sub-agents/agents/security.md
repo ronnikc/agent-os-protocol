@@ -50,6 +50,8 @@ This agent does not own a single source directory. It has cross-cutting ownershi
 | `security-and-hardening` | `skills/security-and-hardening/SKILL.md` | Stack-accurate security invariants (TypeScript/Node, SQLite WAL, Rust/Tauri, SSRF, WAG/MCP/ACP, WebCrypto/Ed25519/PQ) + mandatory 2-pass/falsifier `agent-os audit code` workflow |
 | `documentation-and-adrs` | `skills/documentation-and-adrs/SKILL.md` | Capture significant security decisions (auth strategy, encryption, threat model deltas) as ADRs in docs/decisions/ — security choices are expensive to reverse and need traceable rationale |
 | `vulnerability-auditing` | `skills/vulnerability-auditing/SKILL.md` | Run and audit dependency scanner alerts (e.g. npm audit) and securely resolve version increments |
+| `execution-attestation-killswitch-and-circuit-breakers` | `skills/execution-attestation-killswitch-and-circuit-breakers/SKILL.md` | Updated ecosystem workflow for execution attestation killswitch and circuit breakers |
+| `hardware-fido2-and-airgapped-qr-signing` | `skills/hardware-fido2-and-airgapped-qr-signing/SKILL.md` | Updated ecosystem workflow for hardware fido2 and airgapped qr signing |
 
 ## Startup Protocol
 

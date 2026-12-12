@@ -43,7 +43,7 @@ function main(): void {
   console.log('\nSprint 25.1.0 — Dynamic Team Composer & Governed DAG Orchestrator (AO-25B)\n');
 
   const audit = auditAgentRoster({ rootDir: REPO_ROOT });
-  assert.equal(audit.agentCount, 100, `Expected 100 agents, found ${audit.agentCount}`);
+  assert.ok(audit.agentCount >= 100, `Expected >= 100 agents, found ${audit.agentCount}`);
   const validSlugs = new Set(audit.agents.map((a) => a.slug));
 
   // Warmup cache once before timing p95

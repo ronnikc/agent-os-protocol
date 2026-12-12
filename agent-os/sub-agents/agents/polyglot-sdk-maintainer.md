@@ -29,6 +29,8 @@ The Polyglot SDK & Cross-Language Parity Maintainer owns wire-level parity, pack
 | `workload-authz-grant-and-deterministic-security-audit` | `skills/workload-authz-grant-and-deterministic-security-audit/SKILL.md` | Maintain additive Open Protocol v1.1 TS-Python-Go-Rust parity |
 | `release-checklist` | `skills/release-checklist/SKILL.md` | Verify version synchronization across all 6 npm manifests, pyproject.toml, and Cargo.toml |
 | `build-validation` | `skills/build-validation/SKILL.md` | Run `npm run build-sdk` and clean external ESM import tests via `verify-sdk-packages` |
+| `polyglot-concordium-and-pq-sdks` | `skills/polyglot-concordium-and-pq-sdks/SKILL.md` | Updated ecosystem workflow for polyglot concordium and pq sdks |
+| `agent-passport-and-open-protocol-v2` | `skills/agent-passport-and-open-protocol-v2/SKILL.md` | Updated ecosystem workflow for agent passport and open protocol v2 |
 
 ## Startup Protocol
 

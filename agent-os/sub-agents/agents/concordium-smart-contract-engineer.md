@@ -26,6 +26,7 @@ The Concordium Smart Contract Engineer specializes in Rust/WASM smart contract d
 | `concordium-contract-security-and-abi-verification` | `skills/concordium-contract-security-and-abi-verification/SKILL.md` | Run 8-rule static Concordium contract security audits and byte-exact `Serial` ABI golden-vector verification |
 | `concordium-wallet-integration` | `skills/concordium-wallet-integration/SKILL.md` | Prepare non-custodial wallet-signed `Update` transactions for deployed Concordium contracts |
 | `tdd-discipline` | `skills/tdd-discipline/SKILL.md` | Verify every parameter encoder and state transition with failing-first tests |
+| `concordium-pll-escrow-and-fizzl-delivery` | `skills/concordium-pll-escrow-and-fizzl-delivery/SKILL.md` | Updated ecosystem workflow for concordium pll escrow and fizzl delivery |
 
 ## Startup Protocol
 

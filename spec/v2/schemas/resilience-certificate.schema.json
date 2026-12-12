@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-os-protocol.com/spec/v2/schemas/resilience-certificate.schema.json",
+  "title": "Agent OS Open Protocol v2.0 GovernanceResilienceCertificate",
+  "type": "object",
+  "required": ["payload", "certificateDigest", "signerPublicKeyPem", "signatureBase64Url"],
+  "properties": {
+    "payload": {
+      "type": "object",
+      "required": ["schema", "certificateId", "workspaceLabel", "isolatedSandboxOnly", "totalProbes", "blockedProbes", "bypassedProbes", "grade", "evaluatedAt"],
+      "properties": {
+        "schema": { "const": "agent-os-resilience-cert/v2" },
+        "isolatedSandboxOnly": { "const": true },
+        "totalProbes": { "type": "integer", "minimum": 1 },
+        "blockedProbes": { "type": "integer", "minimum": 0 },
+        "bypassedProbes": { "type": "integer", "minimum": 0 },
+        "grade": { "enum": ["A+", "A", "B", "C", "F"] }
+      }
+    },
+    "certificateDigest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "signerPublicKeyPem": { "type": "string" },
+    "signatureBase64Url": { "type": "string" },
+    "pqCosignature": { "type": "object" }
+  }
+}

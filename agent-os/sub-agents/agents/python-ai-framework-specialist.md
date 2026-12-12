@@ -26,6 +26,8 @@ The Python AI Framework & Bridge Specialist owns `sdks/python/agent_os_bridge/` 
 | `universal-governance-bridge-browser-sandbox-and-live-cockpit` | `skills/universal-governance-bridge-browser-sandbox-and-live-cockpit/SKILL.md` | Integrate `LocalGovernanceBridge` and `wrap_governed_callable()` into external Python agent frameworks |
 | `open-protocol-conformance-delegation-chains-and-enterprise-fleet` | `skills/open-protocol-conformance-delegation-chains-and-enterprise-fleet/SKILL.md` | Keep Python canonical JSON, digests, and RFC 8032 Ed25519 parity with Open Protocol v1.0/v1.1 |
 | `tdd-discipline` | `skills/tdd-discipline/SKILL.md` | Verify every Python bridge change against positive & tampered Ed25519 vectors |
+| `drop-in-framework-adapters-and-approval-channels` | `skills/drop-in-framework-adapters-and-approval-channels/SKILL.md` | Updated ecosystem workflow for drop in framework adapters and approval channels |
+| `polyglot-concordium-and-pq-sdks` | `skills/polyglot-concordium-and-pq-sdks/SKILL.md` | Updated ecosystem workflow for polyglot concordium and pq sdks |
 
 ## Startup Protocol
 

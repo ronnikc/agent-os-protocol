@@ -410,3 +410,18 @@ export {
   verifyFizzlDailyAnchorMemo,
   type ConcordiumPllRpcAdapter,
 } from './concordium-pll-transport.js';
+export {
+  RFQ_APPROVAL_INVALID_CODE,
+  RFQ_BUDGET_EXCEEDED_CODE,
+  RFQ_PASSPORT_UNVERIFIED_CODE,
+  RFQ_QUOTE_COMMITMENT_MISMATCH_CODE,
+  awardAndSettleRfq,
+  computeSealedQuoteCommitment,
+  createGovernedRfq,
+  submitSealedRfqQuote,
+  verifyRevealedRfqQuote,
+  type AutonomousTradeReceipt,
+  type GovernedRfqRequest,
+  type RevealedRfqQuote,
+  type SealedRfqQuoteCommit,
+} from './autonomous-rfq.js';
