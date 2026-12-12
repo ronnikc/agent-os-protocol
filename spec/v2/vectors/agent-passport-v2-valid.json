@@ -1,0 +1,40 @@
+{
+  "description": "Valid Ed25519 AgentPassport v2 vector (Open Protocol v2.0)",
+  "expectValid": true,
+  "trustedIssuerPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAHTrFr5XwMkOG9GgMpf/6PHpQ0/eMuyTEJNTbHcoRfg0=\n-----END PUBLIC KEY-----\n",
+  "passport": {
+    "payload": {
+      "schema": "agent-os-passport/v2",
+      "passportId": "vector-passport-v2-001",
+      "agentDid": "did:ccd:mainnet:vector-agent-001",
+      "displayName": "Open Protocol v2.0 Vector Agent",
+      "rootHumanAnchor": "did:ccd:mainnet:vector-owner-001",
+      "rootHumanAnchorKind": "concordium-account",
+      "issuerDid": "did:ccd:mainnet:vector-issuer-001",
+      "delegationCeiling": {
+        "allowedActions": [
+          "repo.read",
+          "audit.verify"
+        ],
+        "allowedOrigins": [
+          "https://api.example.com"
+        ],
+        "maxDailySpendUsd": 100,
+        "maxDelegationDepth": 2
+      },
+      "trackRecord": {
+        "attestationsMerkleRoot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "verifiedTaskCount": 42,
+        "refusalCount": 0,
+        "zeroIncidentStreak": 42,
+        "deliveryScorePct": 100
+      },
+      "revocationPointer": "https://lobby.agent-os-protocol.com/revocations/vector-passport-v2-001",
+      "issuedAt": "2026-12-12T00:00:00.000Z",
+      "expiresAt": "2099-12-31T23:59:59.000Z"
+    },
+    "passportDigest": "2453602df0e79cbb04a3adfb91e9a1d536043a792aef899ed4aa761383e5ea27",
+    "issuerPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAHTrFr5XwMkOG9GgMpf/6PHpQ0/eMuyTEJNTbHcoRfg0=\n-----END PUBLIC KEY-----\n",
+    "signatureBase64Url": "Hu-o25AgQmwK1DKpHZnaif--sbC9ODKwVQuF90lXDsMWQqOuzh5AEMA6Kyp2ArDkuwNkqdKlWPE3SBdi67REBQ"
+  }
+}

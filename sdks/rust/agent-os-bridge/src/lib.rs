@@ -14,6 +14,8 @@ pub const DECISION_TERMS_DOMAIN_PREFIX: &str = "agent-os-decision-terms-v1:";
 pub const DECISION_RECEIPT_DOMAIN_PREFIX: &str = "agent-os-decision-receipt-v1:";
 pub const PQ_COSIG_DOMAIN_PREFIX: &str = "agent-os-pq-cosig-v1:";
 
+pub mod v2_artifacts;
+
 /// Deterministic RFC 8259 canonical JSON serialization matching `spec/v1/canonical-json-and-digests.md`.
 pub fn canonical_json(value: &Value) -> String {
     match value {

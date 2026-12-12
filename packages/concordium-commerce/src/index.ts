@@ -398,6 +398,23 @@ export {
   type X402PaymentRequiredLike,
 } from './x402-buyer-requirements.js';
 export {
+  BUYER_PROOF_ACCOUNT_NOT_FOUND_CODE,
+  BUYER_PROOF_BINDING_MISMATCH_CODE,
+  BUYER_PROOF_CREDENTIAL_INACTIVE_CODE,
+  BUYER_PROOF_NODE_UNREACHABLE_CODE,
+  BUYER_PROOF_NODE_URL_UNSAFE_CODE,
+  BUYER_PROOF_PRESENTATION_INVALID_CODE,
+  createConcordiumNodeBuyerProofChainVerifier,
+  validateConcordiumNodeUrl,
+  type ConcordiumBuyerProofChainDataProvider,
+  type ConcordiumChainGlobalParameters,
+  type ConcordiumCis8BindingRecord,
+  type ConcordiumNodeBuyerProofChainVerifierOptions,
+  type ConcordiumOnChainAccountRecord,
+  type ConcordiumOnChainCredentialRecord,
+  type ConcordiumZkpPresentationCryptoVerifier,
+} from './x402-buyer-proof-chain-verifier.js';
+export {
   SELLER_BADGE_INVALID_CODE,
   payGovernedX402,
   type GovernedCommerceProofChain,

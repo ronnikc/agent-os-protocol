@@ -59,3 +59,5 @@ export * from './webauthn-fido2.js';
 export * from './airgap-qr-ceremony.js';
 export * from './nl-policy-compiler.js';
 export * from './redteam-arena.js';
+export * from './swarm-session-runtime.js';
+export * from './otel-genai.js';

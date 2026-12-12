@@ -1,0 +1,46 @@
+{
+  "description": "Tampered verification.passed ExecutionAttestation v1.2 negative vector",
+  "expectValid": false,
+  "trustedPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAHTrFr5XwMkOG9GgMpf/6PHpQ0/eMuyTEJNTbHcoRfg0=\n-----END PUBLIC KEY-----\n",
+  "attestation": {
+    "payload": {
+      "schema": "agent-os-execution-attestation/v1.2",
+      "attestation_id": "vector-attestation-v1.2-001",
+      "task_id": "task-vector-001",
+      "agent_id": "did:ccd:mainnet:vector-agent-001",
+      "lobby_id": "lobby-vector-001",
+      "started_at": "2026-12-12T11:59:00.000Z",
+      "completed_at": "2026-12-12T12:00:00.000Z",
+      "intent": {
+        "promptSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "decisionReceiptDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "delegationRootDid": "did:ccd:mainnet:vector-owner-001"
+      },
+      "runtime": {
+        "provider": "gemini-compatible",
+        "modelId": "gemini-4-neon",
+        "harnessProfile": "structured",
+        "skillDigests": [
+          "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        ]
+      },
+      "execution": {
+        "toolCallsMerkleRoot": "b41d1108c0fa73fe9dd0dd34d458ef2ea6f69158d549cb686f9eda9b6a3df35a",
+        "fileDiffsMerkleRoot": "c512eafa716508eb5706f174747790258932451306052ed2975e1352e1c86f50",
+        "toolCallCount": 1,
+        "refusedCount": 0,
+        "totalCostUsd": 0.05
+      },
+      "verification": {
+        "passed": false
+      }
+    },
+    "payload_digest": "89d0401071f1ead191c3412f30b085382d9800e783b55d41539bc6a7dee74aac",
+    "signer": {
+      "scheme": "ed25519",
+      "id": "did:ccd:mainnet:vector-issuer-001",
+      "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAHTrFr5XwMkOG9GgMpf/6PHpQ0/eMuyTEJNTbHcoRfg0=\n-----END PUBLIC KEY-----\n"
+    },
+    "signature": "wXXk7dcIl1P7AyiVeD6Gy8eSa8UJFJDciEcilUcQvA914GlJcZdOyh1OAygKLMaxpb5L1bO80b16Mlbce0W4DQ"
+  }
+}

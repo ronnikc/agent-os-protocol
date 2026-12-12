@@ -6,28 +6,36 @@
  * (Wave 2 Extraction).
  */
 
+import { generateKeyPairSync } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { getRuntimeVersion } from '../runtime-version.js';
 import {
   auditAgentRoster,
   auditHarnessWorkspace,
+  compileNaturalLanguagePolicy,
   composeTeamPlan,
   computeReactiveRuleSetDigest,
   ExecutionTraceDebugger,
   exportGovernanceAuditBundle,
   exportWorkspaceBundle,
   importWorkspaceBundle,
+  KillSwitchController,
   planSecurityCodeAudit,
   PolicySimulationError,
   REACTIVE_RULESET_SCHEMA,
   routeApprovalPolicy,
+  runLiveRedTeamArena,
   simulatePolicyImpact,
+  SwarmSessionRuntime,
   TeamComposerError,
   UnifiedFinOpsCostLedger,
+  verifyAgentPassport,
+  type AgentPassport,
   type ApprovalActionEnvelope,
   type ApprovalRiskTier,
   type ApprovalRoutingPolicy,
+  type CompiledPolicyRuleSet,
   type CompiledSkillCandidate,
   type DecisionReceipt,
   type ReactiveRuleSet,
@@ -35,6 +43,8 @@ import {
   type RecordExecutionStepInput,
   type SimulationPolicySet,
   type SimulationTraceEvent,
+  type SwarmDagNodeSpec,
+  type VerifyAgentPassportOptions,
   type WorkspaceFinOpsGuard,
 } from '@agent-os-protocol/protocol-core';
 import {
@@ -59,6 +69,8 @@ import {
   auditConcordiumContractSource,
   buildPayOnceAcknowledgePayeeUpdate,
   buildPayOncePayCcdUpdate,
+  computeSealedQuoteCommitment,
+  createGovernedRfq,
   PAYONCE_DEPLOYED_CONTRACTS,
   probePayOnceVop,
 } from '@agent-os-protocol/concordium-commerce';
@@ -85,6 +97,15 @@ const defaultTraceDebugger = new ExecutionTraceDebugger();
 const defaultCostLedger = new UnifiedFinOpsCostLedger();
 const defaultMetricsRegistry = new AgentOsMetricsRegistry();
 const defaultLocalModelManager = new LocalModelServiceManager();
+const defaultOpsKillSwitch = new KillSwitchController();
+const activeSwarmSessions = new Map<string, SwarmSessionRuntime>();
+let ephemeralCockpitSigner: ReturnType<typeof generateKeyPairSync> | null = null;
+function getCockpitSigner() {
+  if (!ephemeralCockpitSigner) {
+    ephemeralCockpitSigner = generateKeyPairSync('ed25519');
+  }
+  return ephemeralCockpitSigner;
+}
 const defaultReactiveRuleSets: ReactiveRuleSet[] = [
   {
     schema: REACTIVE_RULESET_SCHEMA,
@@ -892,6 +913,166 @@ export async function handleOpsRoutes(
       200,
       req,
     );
+    return true;
+  }
+
+  if (path === '/api/ops/policy/compile' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden non-loopback policy compile request' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as { intentText?: string; baseline?: Partial<CompiledPolicyRuleSet> };
+    const result = compileNaturalLanguagePolicy({
+      intentText: String(body?.intentText ?? ''),
+      baseline: body?.baseline,
+    });
+    sendJson(res, result, result.ok ? 200 : 403, req);
+    return true;
+  }
+
+  if (path === '/api/ops/redteam/run' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden non-loopback redteam arena request' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as { workspaceLabel?: string };
+    const signer = getCockpitSigner();
+    const arena = await runLiveRedTeamArena({
+      workspaceLabel: String(body?.workspaceLabel ?? 'local-panel-workspace').slice(0, 80),
+      signerPrivateKey: signer.privateKey,
+      signerPublicKey: signer.publicKey,
+    });
+    sendJson(res, { ok: true, ...arena }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/ops/passport/inspect' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden non-loopback passport inspect request' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as {
+      passport?: AgentPassport;
+      options?: VerifyAgentPassportOptions;
+    };
+    if (!body?.passport) {
+      sendJson(res, { ok: false, error: 'passport payload is required' }, 400, req);
+      return true;
+    }
+    const result = await verifyAgentPassport(body.passport, body.options ?? {});
+    sendJson(res, { ok: result.valid, result }, result.valid ? 200 : 403, req);
+    return true;
+  }
+
+  if (path === '/api/ops/rfq/preview' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden non-loopback RFQ preview request' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as {
+      rfqId?: string;
+      buyerAgentDid?: string;
+      buyerAccount?: string;
+      taskSpecSha256?: string;
+      verifierContractSha256?: string;
+      maxBudgetAtomic?: string;
+      sellerAgentDid?: string;
+      sellerAccount?: string;
+      priceAtomic?: string;
+      slaSeconds?: number;
+      nonce?: string;
+    };
+    const rfq = createGovernedRfq({
+      rfqId: String(body?.rfqId ?? `rfq-${Date.now()}`),
+      buyerAgentDid: String(body?.buyerAgentDid ?? 'did:ccd:mainnet:buyer-agent'),
+      buyerAccount: String(body?.buyerAccount ?? '4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW'),
+      taskSpecSha256: String(body?.taskSpecSha256 ?? 'a'.repeat(64)),
+      verifierContractSha256: String(body?.verifierContractSha256 ?? 'b'.repeat(64)),
+      maxBudgetAtomic: String(body?.maxBudgetAtomic ?? '5000000'),
+      assetKind: 'CCD',
+      network: 'ccd:mainnet',
+      minDeliveryScorePct: 95,
+      expiresAtUnix: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const commitmentSha256 = computeSealedQuoteCommitment({
+      rfqId: rfq.rfqId,
+      sellerAgentDid: String(body?.sellerAgentDid ?? 'did:ccd:mainnet:seller-agent'),
+      sellerAccount: String(body?.sellerAccount ?? '4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW'),
+      priceAtomic: String(body?.priceAtomic ?? '4200000'),
+      slaSeconds: Number(body?.slaSeconds ?? 120),
+      nonce: String(body?.nonce ?? 'preview-nonce-01'),
+    });
+    sendJson(res, { ok: true, rfq, commitmentSha256 }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/ops/swarm/run' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden non-loopback swarm run request' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as {
+      sessionId?: string;
+      goal?: string;
+      rootHumanDid?: string;
+      totalBudgetUsd?: number;
+      nodes?: SwarmDagNodeSpec[];
+      haltBeforeRun?: boolean;
+    };
+    const sessionId = String(body?.sessionId ?? `swarm-${Date.now()}`).slice(0, 64);
+    const nodes: SwarmDagNodeSpec[] =
+      Array.isArray(body?.nodes) && body.nodes.length > 0
+        ? body.nodes
+        : [
+            { nodeId: 'plan', agentSlug: 'planning', taskPrompt: 'Scope task', dependsOn: [], allowedActions: ['repo.read'], maxSpendUsd: 0.5 },
+            { nodeId: 'audit', agentSlug: 'security', taskPrompt: 'Audit result', dependsOn: ['plan'], allowedActions: ['repo.read', 'audit.verify'], maxSpendUsd: 0.5 },
+          ];
+    try {
+      const signer = getCockpitSigner();
+      const rt = new SwarmSessionRuntime({
+        sessionId,
+        goal: String(body?.goal ?? 'Governed swarm session'),
+        rootHumanDid: String(body?.rootHumanDid ?? 'did:ccd:mainnet:panel-operator'),
+        rootAllowedActions: ['repo.read', 'repo.write', 'audit.verify'],
+        totalBudgetUsd: Number(body?.totalBudgetUsd ?? 5.0),
+        nodes,
+        killSwitch: new KillSwitchController(),
+        signer: { id: 'panel-cockpit-ed25519', privateKey: signer.privateKey, publicKey: signer.publicKey },
+      });
+      activeSwarmSessions.set(sessionId, rt);
+      if (body?.haltBeforeRun) {
+        rt.halt('Operator pre-run emergency halt', 'panel-cockpit');
+      }
+      const checkpoint = await rt.run(async ({ node }) => ({
+        summary: `Completed ${node.agentSlug} (${node.nodeId})`,
+        actualSpendUsd: Math.min(0.1, node.maxSpendUsd),
+        toolCalls: [`${node.agentSlug}.exec`],
+        fileDiffDigests: [],
+        passed: true,
+      }));
+      const bundle = rt.exportRunBundle();
+      sendJson(res, { ok: true, checkpoint, bundle }, 200, req);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      sendJson(res, { ok: false, code, error: (err as Error).message }, 403, req);
+    }
+    return true;
+  }
+
+  if (path === '/api/ops/swarm/halt' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden non-loopback swarm halt request' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as { sessionId?: string; reason?: string };
+    const sid = String(body?.sessionId ?? '').trim();
+    const reason = String(body?.reason ?? 'Operator kill-switch triggered from Panel');
+    if (sid && activeSwarmSessions.has(sid)) {
+      activeSwarmSessions.get(sid)!.halt(reason, 'panel-cockpit');
+    } else {
+      defaultOpsKillSwitch.activate({ scope: 'global', reason, activatedBy: 'panel-cockpit' });
+    }
+    sendJson(res, { ok: true, code: 'KILL_SWITCH_ACTIVE', sessionId: sid || 'global', reason }, 200, req);
     return true;
   }
 

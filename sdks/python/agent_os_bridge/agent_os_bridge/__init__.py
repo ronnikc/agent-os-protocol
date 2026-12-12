@@ -43,6 +43,10 @@ from .adapters import (
     wrap_langgraph_tool,
 )
 from .webauthn import verify_webauthn_fido2_envelope
+from .v2_artifacts import (
+    verify_agent_passport_v2,
+    verify_execution_attestation_v12,
+)
 
 __all__ = [
     "AgentOsGovernanceClient",
@@ -67,10 +71,12 @@ __all__ = [
     "decode_ed25519_signature",
     "encode_concordium_account_address",
     "encode_get_account_info_request",
+    "verify_agent_passport_v2",
     "verify_concordium_account_signature",
     "verify_decision_receipt",
     "verify_delegation_chain",
     "verify_ed25519_signature",
+    "verify_execution_attestation_v12",
     "verify_pq_cosignature_envelope",
     "verify_pq_cosignature_v12",
     "verify_webauthn_fido2_envelope",
