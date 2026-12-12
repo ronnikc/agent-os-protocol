@@ -8,6 +8,22 @@
     <language>en-us</language>
     <lastBuildDate>Sat, 12 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v4.0.0: Visual Live Swarm Mission Control, Cryptographic AgentPassport v2, Hardware FIDO2 &amp; Air-Gapped QR Signing, Autonomous RFQ Escrow, Live Red-Team Arena, Open Protocol v2.0 &amp; 112×112 Ecosystem Roster</title>
+      <link>https://agent-os-protocol.com/news/v4.0.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v4.0.0.html</guid>
+      <pubDate>Sat, 12 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v4.0.0 is our flagship major release uniting the verifiable autonomous agent economy: a zero-CDN Visual Swarm Mission Control canvas with &lt; 50 ms Kill-Switch shockwaves and Time-Travel scrubbing, Always-Hybrid ML-DSA-65 AgentPassport v2 credentials, cross-language WebAuthn/FIDO2 hardware signing (TS, Go, Python) and multi-frame air-gapped QR ceremonies, commit-reveal multi-agent sealed-bid RFQ escrow trades, a deterministic NL-to-Policy Compiler and 60-probe Red-Team Adversarial Arena, unified Open Protocol v2.0 with fail-closed breaking removal of deprecated unpinned verifiers, public /verify trust badges, and an expanded 112-agent / 112-skill / 20-preset catalog covering every Concordium, polyglot SDK, and governance workflow. Autonomous agents are moving from single-tool copilots to multi-agent fleets negotiating contracts, moving funds, and operating across organizational boundaries. v4.0.0 makes cryptographic governance unmistakable and effortless: operators can see live delegation attenuation and halt runaway branches visually in milliseconds, require physical YubiKey/biometric presence or air-gapped QR signing for high-value actions, verify any counterparty agent via AgentPassport v2, stress-test their live policy with 60 automated attacks, and verify every v1.x and v2.0 proof offline in a browser at /verify.</description>
+      <category>v4.0.0</category>
+      <category>Major Release</category>
+      <category>Open Protocol v2.0</category>
+      <category>Mission Control</category>
+      <category>AgentPassport v2</category>
+      <category>FIDO2 &amp; Air-Gap QR</category>
+      <category>Autonomous RFQ</category>
+      <category>Red-Team Arena</category>
+      <category>112x112 Roster</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v3.9.0: Multi-Tenant PostgreSQL RLS Control Plane, Dual-Rail Stripe + Concordium Billing, Persona → Concordium Partner Showcase, Live PLL/Fizzl Harness &amp; External Auditor Workspaces</title>
       <link>https://agent-os-protocol.com/news/v3.9.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.9.0.html</guid>

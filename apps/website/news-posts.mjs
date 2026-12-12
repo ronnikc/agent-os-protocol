@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '4.0.0',
+    slug: 'v4.0.0',
+    date: '2026-12-12',
+    phase: 'Phase 29 — The Verifiable Autonomous Economy, Open Protocol v2.0 & 112×112 Roster',
+    category: 'major',
+    badge: 'Major Release',
+    headline: 'Agent OS Protocol v4.0.0: Visual Live Swarm Mission Control, Cryptographic AgentPassport v2, Hardware FIDO2 & Air-Gapped QR Signing, Autonomous RFQ Escrow, Live Red-Team Arena, Open Protocol v2.0 & 112×112 Ecosystem Roster',
+    summary:
+      'v4.0.0 is our flagship major release uniting the verifiable autonomous agent economy: a zero-CDN Visual Swarm Mission Control canvas with < 50 ms Kill-Switch shockwaves and Time-Travel scrubbing, Always-Hybrid ML-DSA-65 AgentPassport v2 credentials, cross-language WebAuthn/FIDO2 hardware signing (TS, Go, Python) and multi-frame air-gapped QR ceremonies, commit-reveal multi-agent sealed-bid RFQ escrow trades, a deterministic NL-to-Policy Compiler and 60-probe Red-Team Adversarial Arena, unified Open Protocol v2.0 with fail-closed breaking removal of deprecated unpinned verifiers, public /verify trust badges, and an expanded 112-agent / 112-skill / 20-preset catalog covering every Concordium, polyglot SDK, and governance workflow.',
+    whyItMatters:
+      'Autonomous agents are moving from single-tool copilots to multi-agent fleets negotiating contracts, moving funds, and operating across organizational boundaries. v4.0.0 makes cryptographic governance unmistakable and effortless: operators can see live delegation attenuation and halt runaway branches visually in milliseconds, require physical YubiKey/biometric presence or air-gapped QR signing for high-value actions, verify any counterparty agent via AgentPassport v2, stress-test their live policy with 60 automated attacks, and verify every v1.x and v2.0 proof offline in a browser at /verify.',
+    highlights: [
+      {
+        title: 'Visual Swarm Mission Control, Cryptographic AgentPassport v2 & Public /verify Portal',
+        body: 'Shipped a zero-CDN Swarm Governance Topology Canvas (Panel + /try/mission-control.html) with < 50 ms red KILL_SWITCH_ACTIVE shockwaves and Time-Travel step scrubbing, Always-Hybrid Ed25519 + NIST FIPS-204 ML-DSA-65 AgentPassport v2 credentials (agent-os-passport/v2), and the air-gapped public /verify trust portal + embeddable badge.',
+      },
+      {
+        title: 'Hardware FIDO2/Passkey Receipts (TS, Go, Python) & Air-Gapped Multi-Frame QR Ceremony',
+        body: 'Added W3C WebAuthn/FIDO2 ES256 hardware receipt verification enforcing rpIdHash, UP=1, biometric UV=1, monotonic signCount anti-cloning, and payload_digest challenge binding across TypeScript, Go, and zero-dependency Python—paired with the deterministic aosqr1 CRC32/SHA-256 air-gapped QR co-signing codec.',
+      },
+      {
+        title: 'Autonomous Sealed-Bid RFQ Escrow, NL-to-Policy Compiler & 60-Probe Red-Team Arena',
+        body: 'Built commit-reveal multi-agent RFQ trading composing AgentPassport v2, PayOnce EU VoP, Hybrid PQ DecisionReceipts, ConcordiumPllEscrowTransport, and Fizzl delivery proofs into verifiable AutonomousTradeReceipts. Added deterministic `agent-os policy compile` (enforcing monotonic safety invariants) and isolated 60-probe `agent-os redteam` minting Grade A+ Hybrid PQ GovernanceResilienceCertificates.',
+      },
+      {
+        title: 'Open Protocol v2.0, Fail-Closed v4 Hardening & 112 × 112 Ecosystem Mastery Roster',
+        body: 'Unified spec/v2/ and @agent-os-protocol/conformance --v2.0 (retaining 100% backward-compatible v1.0–v1.2 verification), removed deprecated unpinned Go/Rust verifiers so pinned keys or Concordium on-chain roots of trust are unconditional, added 30-second `agent-os quickstart`, and expanded the catalog to 112 specialist agents, 112 bundled skills, and 20 presets (0 audit violations, 100% SmartDispatch-112 precision) covering every Concordium and polyglot SDK capability.',
+      },
+    ],
+    verifyCmd: 'npm run verify-mission-control && npm run verify-agent-passport && npm run verify-hardware-and-qr-signing && npm run verify-autonomous-rfq && npm run verify-policy-compiler-and-redteam && npm run verify-protocol-v2-and-onboarding && npm run verify-phase29-e2e',
+    tags: ['v4.0.0', 'Major Release', 'Open Protocol v2.0', 'Mission Control', 'AgentPassport v2', 'FIDO2 & Air-Gap QR', 'Autonomous RFQ', 'Red-Team Arena', '112x112 Roster'],
+  },
+  {
     version: '3.9.0',
     slug: 'v3.9.0',
     date: '2026-12-12',

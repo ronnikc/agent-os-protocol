@@ -9,6 +9,31 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [4.0.0] — 2026-12-12
+
+Phase 29 — Flagship Major Release: The Verifiable Autonomous Economy, Visual Live Swarm Mission Control, Cryptographic `AgentPassport` v2, Hardware FIDO2/Passkey Receipts & Air-Gapped QR Co-Signing Ceremony, Autonomous Multi-Agent Sealed-Bid RFQ Commerce, NL-to-Policy Compiler & 60-Probe Live Red-Team Adversarial Arena, `Open Protocol v2.0`, Public `/verify` Trust Badge, and the `112 × 112` Ecosystem Mastery Roster.
+
+### Breaking Changes
+- **Fail-Closed Pinned Verification Enforced Across Go & Rust SDKs (`AO-29F`, `docs/phase-29/migration-v3-to-v4.md`):**
+  - Removed deprecated unpinned `VerifyDecisionReceiptEd25519` from Go (`sdks/go/agentosbridge`) and `verify_decision_receipt_ed25519` from Rust (`sdks/rust/agent-os-bridge`) (deprecated since `v3.6.0`). Integrators now use pinned `VerifyDecisionReceiptEd25519WithTrustedKeys` / `verify_decision_receipt_ed25519_with_trusted_keys` or 1-line Concordium on-chain root-of-trust verifiers.
+  - All archived `v1.0`, `v1.1`, and `v1.2` `DecisionReceipt`s, `DelegationChain`s, `ExecutionAttestation`s, and `.agent-os-audit.json` bundles remain **100% backward-compatible** for verification.
+
+### Added
+- **Visual Live Swarm Mission Control & Time-Travel Canvas (`apps/panel/js/mission-control.js`, `apps/website/try/mission-control.html`, `AO-29A`, #567):**
+  - Zero-CDN live governance topology model & interactive showcase displaying attenuated `DelegationChain` edges, `< 50 ms` red `KILL_SWITCH_ACTIVE` shockwave animations, and step-by-step Time-Travel scrubbing/forking (`npm run verify-mission-control`).
+- **Cryptographic `AgentPassport` (`agent-os-passport/v2`) (`packages/protocol-core/src/agent-passport.ts`, `spec/v2/schemas/agent-passport.schema.json`, `AO-29B`, #567):**
+  - Always-Hybrid Ed25519 + NIST FIPS-204 `ML-DSA-65` `issueAgentPassport` / `verifyAgentPassport` binding Concordium `did:ccd:`, root human/CIS-4 ZKP anchor, delegation ceiling, Merkle-verified execution track record, and fail-closed expiry/revocation/pinning/zero-PII guards (`npm run verify-agent-passport`).
+- **Hardware FIDO2/Passkey Receipts & Air-Gapped QR Ceremony (`packages/protocol-core/src/webauthn-fido2.ts`, `airgap-qr-ceremony.ts`, `sdks/go/agentosbridge/webauthn.go`, `sdks/python/agent_os_bridge/agent_os_bridge/webauthn.py`, `AO-29C`, #567):**
+  - Cross-language W3C WebAuthn/FIDO2 ES256 hardware receipt verification (`rpIdHash`, `UP=1`, `UV=1`, monotonic `signCount`, challenge binding) across TS, Go, and zero-dep Python, plus deterministic multi-frame CRC32/SHA-256 air-gapped QR codec (`aosqr1`) (`npm run verify-hardware-and-qr-signing`).
+- **Autonomous Multi-Agent Sealed-Bid RFQ & Governed Escrow Trade (`packages/concordium-commerce/src/autonomous-rfq.ts`, `AO-29D`, #567):**
+  - Commit-reveal sealed bidding (`RFQ_QUOTE_COMMITMENT_MISMATCH`, `RFQ_BUDGET_EXCEEDED`, `RFQ_PASSPORT_UNVERIFIED`), PayOnce EU VoP, Hybrid PQ `DecisionReceipt`, `ConcordiumPllEscrowTransport` + Fizzl delivery settlement, and verifiable `AutonomousTradeReceipt` (`npm run verify-autonomous-rfq`).
+- **NL-to-Policy Compiler & 60-Probe Live Red-Team Adversarial Arena (`packages/protocol-core/src/nl-policy-compiler.ts`, `redteam-arena.ts`, `agent-os/scripts/v4-cli.ts`, `AO-29E`, #567):**
+  - Deterministic `agent-os policy compile` enforcing monotonic safety invariants (`POLICY_CANNOT_BYPASS_HUMAN_RECEIPT`, `POLICY_CANNOT_DOWNGRADE_PQ`, `NL_POLICY_AMBIGUOUS_REJECTED`) + 60-probe isolated sandbox `agent-os redteam` minting signed Hybrid PQ `GovernanceResilienceCertificate` (`agent-os-resilience-cert/v2`) (`npm run verify-policy-compiler-and-redteam`).
+- **`Open Protocol v2.0`, `agent-os quickstart` & Public `/verify` Trust Badge (`spec/v2/`, `packages/conformance/src/cli.ts`, `apps/website/verify/index.html`, `AO-29F`, #567):**
+  - Normative `spec/v2/` + `@agent-os-protocol/conformance --v2.0`, 30-second framework auto-detection via `agent-os quickstart`, and air-gapped zero-CDN `/verify` cryptographic verifier + embeddable trust badge (`npm run verify-protocol-v2-and-onboarding`).
+- **`112 × 112` Ecosystem Mastery Roster, 20 Team Presets & Core Agent Refresh (`agent-os/sub-agents/`, `scripts/roster-taxonomy.mjs`, `agent-os-panel/presets.json`, `AO-29G`, #567):**
+  - Added 12 dedicated Concordium, Go/Rust/Python SDK, Hybrid PQC, Identity Bridge, PLL/x402, Framework Adapter, Enterprise SaaS, Hardware FIDO2, Red-Team, RFQ, and Mission Control specialist agents (`100 → 112`), 12 new bundled skills (`100 → 112`), 4 new curated team presets (`16 → 20`), refreshed 8 core specialists, verified `0` audit violations / `0.2083` max pairwise Jaccard overlap / `100.0%` `SmartDispatch-112` top-1 & top-3 precision / `0` catalog drift (`npm run verify-phase29-e2e`).
+
 ## [3.9.0] — 2026-12-12
 
 Phase 28 — Multi-Tenant Enterprise SaaS Control Plane, Usage Metering & Dual-Rail Billing (Stripe + Concordium x402/PLT), Persona KYC Live Sandbox Partnership Demo & Native IdP Showcase, Live Concordium PLL Escrow & Fizzl `/delivery/:tx` Harness, Enterprise Governance Analytics & External Auditor Workspaces, and Multi-Region HA Blueprints.

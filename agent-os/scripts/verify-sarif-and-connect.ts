@@ -50,7 +50,7 @@ function main(): void {
   const fakeToken = 'Bearer ' + 'abc123def456ghi789';
   const sarifDirect = toSarifLog({
     toolName: 'agent-os-test',
-    toolVersion: '3.9.0',
+    toolVersion: '4.0.0',
     findings: [
       {
         ruleId: 'CCD-SC-002',
