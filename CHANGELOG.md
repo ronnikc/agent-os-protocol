@@ -9,6 +9,30 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [3.7.0] — 2026-12-12
+
+Phase 26 — Production Hybrid Post-Quantum Cryptography & Open Protocol `v1.2` (NIST FIPS-203 `ML-KEM-768`, FIPS-204 `ML-DSA-65`, FIPS-205 `SLH-DSA-SHA2-128s`) Across TypeScript, Go, Rust, Python, Enterprise TLS & Concordium, PLUS x402 `buyer-requirements` & `concordium-buyer-proof` (v1 & v2 Cross-Chain) Second Implementation (`x402-foundation/x402#4182`).
+
+### Added
+- **Open Protocol `v1.2` Hybrid Post-Quantum Specification, Schemas & Real NIST Golden Vectors (`spec/v1.2/`, `packages/conformance`, `AO-26A`, #559):**
+  - Published 3 normative RFC specs (`hybrid-pqc-signatures.md`, `hybrid-pqc-kem-and-transport.md`, `concordium-pq-interoperability.md`), 3 Draft 2020-12 JSON Schemas, and 11 real positive/negative NIST FIPS-203/204/205 golden vectors verified by `runProtocolV12AdditiveSuite` (`npm run verify-pqc-vectors`).
+- **Production NIST FIPS-203/204/205 TypeScript SDK & Hardened Governance (`packages/pq-crypto`, `packages/protocol-core`, `packages/governance-bridge`, `AO-26B`, #559):**
+  - Added 7th standalone workspace package `@agent-os-protocol/pq-crypto` backed by audited pure-JS `@noble/post-quantum@0.8.0` (**0 npm vulnerabilities**).
+  - Hardened `verifyHybridDecisionReceipt` (forwarding classical `trustedPublicKeys` & `requireTrustedSigner`, enforcing `trustedPqPublicKeys`/`trustedPqKeyHashes` -> `UNTRUSTED_PQ_SIGNER`, `requirePq` -> `PQ_DOWNGRADE_REJECTED`, and `productionMode` -> `PQ_VERIFIER_UNAVAILABLE`), added monotonic `POLICY_CANNOT_DOWNGRADE_PQ` in `PolicySimulator`, and wired `requirePostQuantum` into `AgentOsGovernanceBridge`.
+- **Hybrid `X25519 + ML-KEM-768` (`x25519-mlkem768-v1`) & HNDL Transport Defense (`packages/protocol-core/src/pq-kem.ts`, `e2ee-sync.ts`, `deploy/enterprise/tls-pqc-ingress.conf`, `agent-os doctor --pqc`, `AO-26C`, #559):**
+  - Added `sealWithHybridKem` / `openWithHybridKem` (`X25519 + ML-KEM-768 → HKDF-SHA256 → AES-256-GCM`) and hybrid E2EE Sync key wrapping (`KEM_DOWNGRADE_REJECTED`), TLS 1.3 `X25519MLKEM768` ingress configuration template, and `agent-os doctor --pqc [--json]`.
+- **Hybrid Post-Quantum Concordium Governance & Zero-PII HNDL Guard (`packages/concordium-commerce`, `AO-26D`, #559):**
+  - Added `verifyDecisionReceiptConcordiumHybrid`, compact 53-byte `formatConcordiumPqMemo` (`<= 256` bytes), `assertNoOnChainPii` (`ONCHAIN_PII_REJECTED`), `IdentityEvidenceBridge` CIS-4 `pqKeySha256` + Stage 2 `ccd-ext-id-handoff+jwt` `ML-DSA-65` co-signing, and crypto-agile `ConcordiumAccountKeyScheme` dispatch (explicitly documenting the honest boundary between quantum-safe off-chain governance today vs. classical Concordium L1 consensus).
+- **Polyglot Optional PQC Companion Packages & Dynamic Runtime Version (`sdks/go/agentosbridge-pq`, `sdks/rust/agent-os-protocol-pq`, `sdks/python/agent_os_bridge`, `agent-os/scripts/runtime-version.ts`, `AO-26E`, #559):**
+  - **Go (`sdks/go/agentosbridge-pq`):** Real FIPS-204/205 via `cloudflare/circl` + FIPS-203 via Go stdlib `crypto/mlkem` passing all `spec/v1.2/` vectors with **0 `govulncheck` CVEs** (core `agentosbridge` remains zero-dependency).
+  - **Rust (`sdks/rust/agent-os-protocol-pq`):** Pure-Rust `fips203`/`fips204`/`fips205` passing all `spec/v1.2/` vectors with **0 `cargo audit` advisories (zero ignores)**.
+  - **Python (`agent_os_bridge.pq` + `[pq]` extra):** Fail-closed Open Protocol `v1.2` PQ verification while keeping base `dependencies = []`.
+  - **Dynamic `getRuntimeVersion()` (`R26-08`):** Replaced hardcoded Panel/CLI/ACP version literals with cached `package.json` resolution.
+- **Interactive `/try/#pqc` Playground & Docs (`apps/website/try/index.html`, `docs/post-quantum-hybrid-governance.md`, `AO-26F`, #559):**
+  - Added Tab 5 (`/try/#pqc`) client-side Hybrid PQC & Concordium memo inspector and wired `verify-pqc-vectors`, `verify-pq-kem`, `verify-concordium-pq`, and `verify-phase26-e2e` into `verify-all`.
+- **x402 `buyer-requirements` & `concordium-buyer-proof` (v1 & v2 Cross-Chain) Second Implementation (`packages/concordium-commerce/src/x402-buyer-requirements.ts`, `x402-preflight.ts`, `x402-foundation/x402#4182`):**
+  - Implemented strict 5-fact (`adult`, `eu-residence`, `eu-nationality`, `id-document-valid`, `outside-embargo`) `402` parser (`parseBuyerRequirementsFrom402`) with SSRF & same-origin `challenge.url` guardrails, normative v1 (`payer-account`) & v2 cross-chain (`origin+payer` / `payer-key` for Base `eip155:8453`, Solana, etc.) SHA-256 challenge helpers, UTC Concordium `AtomicStatementV2` mapping, linkability consent enforcement (`BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED`), verbatim `buyer-requirements` echoing, and `extensions["concordium-buyer-proof"]` attachment (`npm run verify-x402-buyer-requirements`).
+
 ## [3.6.0] — 2026-12-12
 
 Concordium On-Chain Root-of-Trust SDK Verifiers Across All 4 Languages, Abstracted Concordium Identity Evidence Bridge (EUDI PID, Google/Apple mDL & Persona KYC → CIS-4 Web3 ID ZKPs & Native IdP Handoff), Public GHCR Local Stack Container, CIS-4 On-Chain Status Verification, and Interactive `/try/#identity` Playground.

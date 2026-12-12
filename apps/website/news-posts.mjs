@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '3.7.0',
+    slug: 'v3.7.0',
+    date: '2026-12-12',
+    phase: 'Phase 26 — Hybrid Post-Quantum v1.2 & x402 Buyer Proofs',
+    category: 'governance',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v3.7.0: Open Protocol v1.2 Hybrid Post-Quantum Cryptography (NIST FIPS-203/204/205) Across 4 Languages & x402 Cross-Chain Buyer Proof Extension',
+    summary:
+      'v3.7.0 ships Open Protocol v1.2 Hybrid Post-Quantum Cryptography (Always Hybrid: Classical AND Post-Quantum) with real NIST FIPS-203 (ML-KEM-768), FIPS-204 (ML-DSA-65), and FIPS-205 (SLH-DSA-SHA2-128s) golden vectors verified byte-for-byte across TypeScript (@agent-os-protocol/pq-crypto), Go (agentosbridge-pq), Rust (agent-os-protocol-pq), and Python (agent-os-bridge[pq]) with zero dependency advisories, adds HNDL-resistant X25519 + ML-KEM-768 E2EE Sync & TLS 1.3 X25519MLKEM768 ingress templates, Concordium hybrid PQ receipts & zero-PII on-chain guards, an interactive /try/#pqc playground, AND a full second implementation of the proposed x402 buyer-requirements & concordium-buyer-proof (v1 & v2 cross-chain) extensions.',
+    whyItMatters:
+      'Harvest-Now, Decrypt-Later (HNDL) adversaries can record encrypted agent traffic and archived governance receipts today to break classical asymmetric cryptography later. v3.7.0 upgrades Agent OS governance approvals, multi-decade audit seals, key exchanges, and Concordium off-chain commitments to NIST-standardized hybrid post-quantum cryptography today—without breaking v1.0/v1.1 compatibility or bloating core bridges—while enabling privacy-preserving Concordium ZKP buyer proofs on both Concordium and cross-chain x402 networks like Base and Solana.',
+    highlights: [
+      {
+        title: 'Open Protocol v1.2 & Real NIST FIPS-203/204/205 Golden Vectors Across 4 Languages',
+        body: 'Published 3 normative Open Protocol v1.2 RFCs, 3 Draft 2020-12 JSON Schemas, and 11 real NIST FIPS-203 (ML-KEM-768), FIPS-204 (ML-DSA-65), and FIPS-205 (SLH-DSA-SHA2-128s) golden vectors verified byte-for-byte across TypeScript (@agent-os-protocol/pq-crypto with @noble/post-quantum), Go (sdks/go/agentosbridge-pq with cloudflare/circl + stdlib crypto/mlkem, 0 govulncheck CVEs), Rust (sdks/rust/agent-os-protocol-pq with fips203/204/205, 0 cargo audit advisories), and Python (agent_os_bridge.pq with zero-dependency core).',
+      },
+      {
+        title: 'Fail-Closed Anti-Downgrade, Key Pinning & HNDL Hybrid KEM Transport',
+        body: 'Hardened DecisionReceipt, PolicySimulator, and AgentOsGovernanceBridge with PQ_DOWNGRADE_REJECTED, UNTRUSTED_PQ_SIGNER, PQ_VERIFIER_UNAVAILABLE, and monotonic POLICY_CANNOT_DOWNGRADE_PQ guards. Added X25519 + ML-KEM-768 (x25519-mlkem768-v1) hybrid key encapsulation for E2EE Sync & Workstation Bridges (KEM_DOWNGRADE_REJECTED), Enterprise TLS 1.3 X25519MLKEM768 ingress configuration, and live agent-os doctor --pqc diagnostics.',
+      },
+      {
+        title: 'Hybrid PQ Concordium Governance, Zero-PII HNDL Guard & /try/#pqc Playground',
+        body: 'Added verifyDecisionReceiptConcordiumHybrid, compact 53-byte on-chain memo commitments (agent-os:pq-receipt:<16>:<16>, <= 256 bytes), zero-PII on-chain HNDL protection (ONCHAIN_PII_REJECTED), IdentityEvidenceBridge CIS-4 pqKeySha256 + Stage 2 handoff JWT ML-DSA-65 co-signing, crypto-agile ConcordiumAccountKeyScheme dispatch, and the interactive /try/#pqc browser inspector clearly documenting the honest boundary between quantum-safe off-chain governance today and Concordium L1 consensus.',
+      },
+      {
+        title: 'x402 buyer-requirements & concordium-buyer-proof (v1 & v2 Cross-Chain) Implementation',
+        body: 'Shipped a complete agent-client and verifier implementation of the x402 buyer-requirements and concordium-buyer-proof (v1 payer-account on Concordium and v2 origin+payer / payer-key cross-chain on Base, Solana, or any CAIP-2 network) extensions in @agent-os-protocol/concordium-commerce—including SSRF-guarded challenge.url validation, UTC AtomicStatementV2 mapping for all 5 normative facts, linkability consent gating (BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED), and verbatim extension echoing.',
+      },
+    ],
+    verifyCmd: 'npm run verify-pqc-vectors && npm run verify-pq-kem && npm run verify-concordium-pq && npm run verify-x402-buyer-requirements && npm run verify-phase26-e2e',
+    tags: ['v3.7.0', 'Open Protocol v1.2', 'Post-Quantum Hybrid', 'ML-DSA-65', 'ML-KEM-768', 'SLH-DSA', 'x402 Buyer Proofs', 'Concordium'],
+  },
+  {
     version: '3.6.0',
     slug: 'v3.6.0',
     date: '2026-12-12',
