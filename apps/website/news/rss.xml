@@ -8,6 +8,20 @@
     <language>en-us</language>
     <lastBuildDate>Sat, 12 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v3.8.0: Async Slack/Discord Approval Channels, 1-Line TS &amp; Python Framework Adapters, Unified Governed x402 Pipeline, Hybrid PQ Execution Attestations, Kill-Switch &amp; Real Browser FIPS-204/205 Verification</title>
+      <link>https://agent-os-protocol.com/news/v3.8.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.8.0.html</guid>
+      <pubDate>Sat, 12 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v3.8.0 turns Agent OS Protocol into a turnkey live operations plane for production agent fleets: async Slack and Discord read-only approval notifications with pause/resume wait brokers, 1-line middleware adapters across Vercel AI SDK, OpenAI Agents SDK, Claude PreToolUse, LangGraph, CrewAI, and Google ADK (plus `agent-os init --framework`), a unified 6-stage `payGovernedX402` commerce pipeline, Hybrid Post-Quantum `ExecutionAttestation` v1.2 proofs, sub-second Fleet Kill-Switches &amp; Behavioral Circuit Breakers (`agent-os watch`), and real zero-CDN browser-side NIST FIPS-204/205 signature verification in the Auditor Portal. Enterprises moving agents from prototypes into production need governance that plugs into existing agent frameworks in one line, notifies human approvers where they already work without ever surrendering non-custodial signing to chat webhooks, halts runaway fleets in milliseconds, and produces post-quantum verifiable execution receipts that any external auditor can verify offline right in a browser.</description>
+      <category>v3.8.0</category>
+      <category>Approval Channels</category>
+      <category>Framework Adapters</category>
+      <category>Governed x402</category>
+      <category>ExecutionAttestation</category>
+      <category>Kill-Switch</category>
+      <category>Browser FIPS-204/205</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v3.7.0: Open Protocol v1.2 Hybrid Post-Quantum Cryptography (NIST FIPS-203/204/205) Across 4 Languages &amp; x402 Cross-Chain Buyer Proof Extension</title>
       <link>https://agent-os-protocol.com/news/v3.7.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.7.0.html</guid>

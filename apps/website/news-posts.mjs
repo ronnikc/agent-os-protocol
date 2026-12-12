@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '3.8.0',
+    slug: 'v3.8.0',
+    date: '2026-12-12',
+    phase: 'Phase 27 — Live Operational Governance, Framework Adoption & Browser FIPS-204/205',
+    category: 'governance',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v3.8.0: Async Slack/Discord Approval Channels, 1-Line TS & Python Framework Adapters, Unified Governed x402 Pipeline, Hybrid PQ Execution Attestations, Kill-Switch & Real Browser FIPS-204/205 Verification',
+    summary:
+      'v3.8.0 turns Agent OS Protocol into a turnkey live operations plane for production agent fleets: async Slack and Discord read-only approval notifications with pause/resume wait brokers, 1-line middleware adapters across Vercel AI SDK, OpenAI Agents SDK, Claude PreToolUse, LangGraph, CrewAI, and Google ADK (plus `agent-os init --framework`), a unified 6-stage `payGovernedX402` commerce pipeline, Hybrid Post-Quantum `ExecutionAttestation` v1.2 proofs, sub-second Fleet Kill-Switches & Behavioral Circuit Breakers (`agent-os watch`), and real zero-CDN browser-side NIST FIPS-204/205 signature verification in the Auditor Portal.',
+    whyItMatters:
+      'Enterprises moving agents from prototypes into production need governance that plugs into existing agent frameworks in one line, notifies human approvers where they already work without ever surrendering non-custodial signing to chat webhooks, halts runaway fleets in milliseconds, and produces post-quantum verifiable execution receipts that any external auditor can verify offline right in a browser.',
+    highlights: [
+      {
+        title: 'Async Approval Channels & Non-Custodial Pause/Resume Wait Broker',
+        body: 'Added ApprovalWaitBroker, SSRF-guarded Slack/Discord notification dispatchers (APPROVAL_WEBHOOK_UNSAFE_URL), and AgentOsGovernanceBridge.requestAndWaitForApproval(). Chat messages carry read-only handoff URLs to signed Mobile Companion / Wallet Handoff flows and reject unsigned chat callbacks fail-closed (CHAT_NOTIFICATION_CANNOT_SIGN).',
+      },
+      {
+        title: 'Drop-In Framework Adapters (TypeScript + Zero-Dep Python) & Scaffold CLI',
+        body: 'Shipped first-class wrappers for Vercel AI SDK, OpenAI Agents SDK, Claude PreToolUse hooks, and LangGraph.js in @agent-os-protocol/governance-bridge, plus zero-dependency Python wrappers for LangGraph, CrewAI, OpenAI Agents SDK, and Google ADK in agent_os_bridge.adapters—paired with `agent-os init --framework <name>`.',
+      },
+      {
+        title: 'Unified 6-Stage Governed x402 Commerce Pipeline & Hybrid PQ ExecutionAttestation v1.2',
+        body: 'Composed 402 buyer-requirements / concordium-buyer-proof (v1 & v2), seller badge checks, PayOnce EU VoP & idempotency ledger, Hybrid PQ DecisionReceipts, settlement, and Fizzl fizzl-fzdl-v1 Merkle/Jev delivery verification into payGovernedX402(). Added signed Hybrid Ed25519 + ML-DSA-65/SLH-DSA ExecutionAttestation v1.2 envelopes binding inputs, outputs, and policy Merkle roots.',
+      },
+      {
+        title: 'Fleet Kill-Switch, Behavioral Circuit Breakers & Real Browser FIPS-204/205 Verification',
+        body: 'Wired sub-second KillSwitchController (KILL_SWITCH_ACTIVE) and zero-token BehavioralCircuitBreaker (CIRCUIT_BREAKER_TRIPPED) into AgentOsGovernanceBridge with `agent-os watch`, upgraded @agent-os-protocol/conformance CLI with `--v1.2`/`--v1.1`, and bundled pure-JS NIST FIPS-204 (ML-DSA-65) & FIPS-205 (SLH-DSA-SHA2-128s) verification directly into the zero-CDN Browser Auditor Portal.',
+      },
+    ],
+    verifyCmd: 'npm run verify-approval-channels && npm run verify-framework-adapters && npm run verify-governed-x402-pipeline && npm run verify-execution-attestation && npm run verify-kill-switch-and-breakers && npm run verify-phase27-e2e',
+    tags: ['v3.8.0', 'Approval Channels', 'Framework Adapters', 'Governed x402', 'ExecutionAttestation', 'Kill-Switch', 'Browser FIPS-204/205'],
+  },
+  {
     version: '3.7.0',
     slug: 'v3.7.0',
     date: '2026-12-12',

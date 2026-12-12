@@ -9,6 +9,27 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [3.8.0] — 2026-12-12
+
+Phase 27 — Live Operational Governance, Drop-In Framework Adoption, Unified Governed x402 Commerce Pipeline, Cryptographic Execution Attestations, Real-Time Fleet Kill-Switch & Browser-Side Real FIPS-204/205 Verification.
+
+### Added
+- **Live Async Approval Channels & Pause/Resume Wait Broker (`packages/governance-bridge/src/approval-channels.ts`, `index.ts`, `AO-27A`, #562):**
+  - Added `ApprovalWaitBroker`, `ApprovalChannelDispatcher`, SSRF-guarded `validateApprovalNotificationUrl` (`APPROVAL_WEBHOOK_UNSAFE_URL`), read-only Slack Block Kit & Discord Embed approval notifications linking to signed Mobile Companion / Wallet Handoff URLs, fail-closed `assertNotUnsignedChatApproval` (`CHAT_NOTIFICATION_CANNOT_SIGN`), and `AgentOsGovernanceBridge.requestAndWaitForApproval()` with deterministic timeout (`APPROVAL_WAIT_TIMEOUT`) and idempotent receipt submission.
+- **Drop-In Framework Adapters (TS + Zero-Dep Python) & 1-Command Scaffold CLI (`packages/governance-bridge/src/framework-adapters.ts`, `sdks/python/agent_os_bridge/agent_os_bridge/adapters.py`, `agent-os/scripts/framework-init-cli.ts`, `AO-27B`, #562):**
+  - **TypeScript:** Added `wrapVercelAiTools`, `createOpenAiAgentGuardrail`, `createClaudePreToolHook`, and `createLangGraphToolGuard`.
+  - **Python (zero extra runtime dependencies):** Added `wrap_langgraph_tool`, `wrap_crewai_tool`, `create_openai_agents_guardrail`, and `create_google_adk_plugin` exported directly from `agent_os_bridge`.
+  - **CLI:** Added `agent-os init --framework <vercel-ai|openai-agents|claude-sdk|langgraph|crewai|google-adk> [--dry-run]`.
+- **Unified Governed x402 Commerce Pipeline (`packages/concordium-commerce/src/governed-x402-pipeline.ts`, `AO-27C`, #562):**
+  - Added `payGovernedX402()` composing all 6 fail-closed commerce stages in one call: `402` + `buyer-requirements` / `concordium-buyer-proof` (v1 & v2 cross-chain), seller badge verification (`SELLER_BADGE_INVALID`), PayOnce EU VoP + `PayOnceIdempotencyLedger` (`PAYABLE_ALREADY_PAID`), Hybrid PQ `DecisionReceipt` approval, payment settlement, and `fizzl-fzdl-v1` Merkle delivery proof + Jev verdict.
+- **Cryptographic `ExecutionAttestation` Open Protocol `v1.2` Extension (`packages/protocol-core/src/execution-attestation.ts`, `spec/v1.2/execution-attestation.md`, `spec/v1.2/schemas/execution-attestation.schema.json`, `AO-27D`, #562):**
+  - Added signed Ed25519 + Hybrid NIST FIPS-204/205 `ExecutionAttestation` envelopes (`agent-os-pq-attestation-v1:`) binding inputs, outputs, policy/receipt digests, and Merkle roots with zero-secret scanning, anti-downgrade (`PQ_DOWNGRADE_REJECTED`), and PQ key pinning (`UNTRUSTED_PQ_SIGNER`).
+- **Real-Time Fleet Kill-Switch, Zero-Token Behavioral Circuit Breakers & `agent-os watch` (`packages/protocol-core/src/kill-switch.ts`, `agent-os/scripts/watch-cli.ts`, `AO-27E`, #562):**
+  - Added sub-second `KillSwitchController` (`KILL_SWITCH_ACTIVE`) with pub/sub broadcast and `BehavioralCircuitBreaker` (`CIRCUIT_BREAKER_TRIPPED` on consecutive refusals or spend spikes) wired directly into `AgentOsGovernanceBridge`, plus live CLI `agent-os watch [--json]`.
+- **Real Browser-Side NIST FIPS-204/205 Verification & Conformance CLI `v1.2` (`scripts/build-browser-pq-verifier.mjs`, `apps/auditor-portal/verifier.mjs`, `packages/conformance/src/cli.ts`, `AO-27F`, #562):**
+  - Built a 47 KB zero-CDN pure-JS `@noble/post-quantum` browser verifier (`pq-browser-verifier.mjs`) wired into `apps/auditor-portal/verifier.mjs` and `apps/website/try/` to cryptographically verify real NIST FIPS-204 `ML-DSA-65` & FIPS-205 `SLH-DSA-SHA2-128s` signatures on both `DecisionReceipt` and `ExecutionAttestation` in-browser.
+  - Upgraded `@agent-os-protocol/conformance` CLI with `--v1.2` and `--v1.1` flags and wired 6 new verification gates (`verify-approval-channels`, `verify-framework-adapters`, `verify-governed-x402-pipeline`, `verify-execution-attestation`, `verify-kill-switch-and-breakers`, `verify-phase27-e2e`) into `verify-all`.
+
 ## [3.7.0] — 2026-12-12
 
 Phase 26 — Production Hybrid Post-Quantum Cryptography & Open Protocol `v1.2` (NIST FIPS-203 `ML-KEM-768`, FIPS-204 `ML-DSA-65`, FIPS-205 `SLH-DSA-SHA2-128s`) Across TypeScript, Go, Rust, Python, Enterprise TLS & Concordium, PLUS x402 `buyer-requirements` & `concordium-buyer-proof` (v1 & v2 Cross-Chain) Second Implementation (`x402-foundation/x402#4182`).
