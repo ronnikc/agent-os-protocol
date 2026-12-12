@@ -141,6 +141,8 @@ switch (cmd) {
       delegateTsx('agent-os/scripts/x402-doctor-cli.ts', rest);
     } else if (rest.includes('--wag')) {
       delegateTsx('agent-os/scripts/wag-doctor-cli.ts', rest);
+    } else if (rest.includes('--pqc')) {
+      delegateTsx('agent-os/scripts/pqc-doctor-cli.ts', rest);
     } else if (rest.includes('--fix')) {
       delegateTsx('agent-os/scripts/doctor-fix.ts', rest);
     } else {

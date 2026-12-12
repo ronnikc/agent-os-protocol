@@ -3,7 +3,7 @@
 
 # Phase 26 — Production Hybrid Post-Quantum Cryptography & Open Protocol `v1.2` (`v3.7.0`)
 
-**Status** — **Planned (Spec Approved for Review — Awaiting Execution Go-Ahead)** · Targets **`v3.7.0`** across TypeScript, Go, Rust, Python, Desktop, Hosted Lobby, and Concordium governance surfaces.
+**Status** — **Implemented & Verified ([Release Evidence](release-evidence.md))** · Targets **`v3.7.0`** across TypeScript, Go, Rust, Python, Desktop, Hosted Lobby, and Concordium governance surfaces.
 
 [Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 25 plan](../phase-25/README.md) · [Phase 24 plan](../phase-24/README.md)
 

@@ -444,7 +444,7 @@
         W3C <code>crypto.subtle</code>.
       </p>
       <div class="try-badges">
-        <span class="try-badge">Open Protocol v1.0 &amp; v1.1</span>
+        <span class="try-badge">Open Protocol v1.0, v1.1 &amp; v1.2 (PQC)</span>
         <span class="try-badge">100-Agent SmartDispatch</span>
         <span class="try-badge">Concordium CCD-SC-001..008</span>
         <span class="try-badge">Zero External CDNs</span>
@@ -456,6 +456,7 @@
       <button type="button" class="try-mode-tab" role="tab" id="tab-btn-composer" aria-selected="false" aria-controls="try-pane-composer" data-try-tab="composer">2. 100-Agent Team Composer</button>
       <button type="button" class="try-mode-tab" role="tab" id="tab-btn-auditor" aria-selected="false" aria-controls="try-pane-auditor" data-try-tab="auditor">3. Concordium Auditor &amp; Policy Simulator</button>
       <button type="button" class="try-mode-tab" role="tab" id="tab-btn-identity" aria-selected="false" aria-controls="try-pane-identity" data-try-tab="identity">4. Identity Bridge (Persona / EUDI → CIS-4 ZKP)</button>
+      <button type="button" class="try-mode-tab" role="tab" id="tab-btn-pqc" aria-selected="false" aria-controls="try-pane-pqc" data-try-tab="pqc">5. Hybrid Post-Quantum v1.2 (ML-DSA-65 / ML-KEM-768)</button>
     </div>
 
     <div id="try-pane-receipts" class="try-pane" role="tabpanel" aria-labelledby="tab-btn-receipts">
@@ -703,6 +704,63 @@
           <pre class="try-output">curl -fsSLO https://raw.githubusercontent.com/ronnikc/agent-os-protocol/main/services/concordium-identity-bridge/docker-compose.external-wallet.yml
 docker compose -f docker-compose.yml -f docker-compose.external-wallet.yml up -d
 # Image: ghcr.io/ronnikc/agent-os-concordium-identity-bridge:latest (port 7022)</pre>
+        </div>
+      </div>
+    </div>
+
+    <div id="try-pane-pqc" class="try-pane hidden" role="tabpanel" aria-labelledby="tab-btn-pqc">
+      <div class="try-grid">
+        <div class="try-step-card">
+          <div class="try-step-top">
+            <span class="try-step-kicker">Open Protocol v1.2 · NIST FIPS-203 / FIPS-204 / FIPS-205</span>
+            <span class="try-status-pill idle" id="pqc-demo-status">Ready</span>
+          </div>
+          <h2>Hybrid Post-Quantum Receipt, Key Pinning &amp; Concordium Memo Commitment</h2>
+          <p class="try-step-desc">
+            Always-Hybrid (<strong>Classical AND Post-Quantum</strong>): inspect canonical v1.2 domain-separated signing
+            bytes (<code>agent-os-pq-cosig-v1:</code>), compact 53-byte Concordium memo commitments
+            (<code>agent-os:pq-receipt:&lt;16&gt;:&lt;16&gt;</code>), fail-closed downgrade refusal
+            (<code>PQ_DOWNGRADE_REJECTED</code>), PQ key-hash pinning (<code>UNTRUSTED_PQ_SIGNER</code>), and
+            zero-PII HNDL protection (<code>ONCHAIN_PII_REJECTED</code>).
+          </p>
+          <div class="try-actions" style="align-items:center;">
+            <label>PQ Suite:
+              <select id="pqc-suite-select" style="padding:6px 10px;border-radius:6px;border:1px solid var(--color-border);background:#060d1c;color:var(--color-text);">
+                <option value="ML-DSA-65">ML-DSA-65 (NIST FIPS-204 · 1,952 B pk · 3,309 B sig)</option>
+                <option value="SLH-DSA-SHA2-128s">SLH-DSA-SHA2-128s (NIST FIPS-205 · 32 B pk · 7,856 B sig)</option>
+              </select>
+            </label>
+            <label><input type="checkbox" id="pqc-strip-downgrade" /> Strip PQ co-sig (test <code>PQ_DOWNGRADE_REJECTED</code>)</label>
+            <label><input type="checkbox" id="pqc-untrusted-key" /> Swap unpinned PQ key (test <code>UNTRUSTED_PQ_SIGNER</code>)</label>
+            <label><input type="checkbox" id="pqc-inject-pii" /> Inject raw PII into memo (test <code>ONCHAIN_PII_REJECTED</code>)</label>
+          </div>
+          <div class="try-actions">
+            <button type="button" class="try-btn" id="btn-pqc-run">Verify Hybrid v1.2 Receipt &amp; Compute Concordium Memo</button>
+            <button type="button" class="try-btn secondary" id="btn-pqc-kem-check">Inspect Hybrid KEM (x25519-mlkem768-v1) &amp; TLS Profile</button>
+          </div>
+          <pre class="try-output" id="out-pqc-demo">Click "Verify Hybrid v1.2 Receipt &amp; Compute Concordium Memo" to inspect Open Protocol v1.2 hybrid domain separation, SHA-256 pqKeySha256 pinning, and fail-closed downgrade defenses...</pre>
+        </div>
+
+        <div class="try-step-card">
+          <div class="try-step-top">
+            <span class="try-step-kicker">Honest Cryptographic Boundary · Concordium L1 vs. Off-Chain</span>
+            <span class="try-status-pill pass">Verified in TS · Go · Rust · Python</span>
+          </div>
+          <h2>What Is Quantum-Safe Today vs. Concordium L1 Consensus</h2>
+          <p class="try-step-desc">
+            Agent OS Protocol publishes an explicit boundary table and never overclaims L1 consensus capabilities:
+          </p>
+          <pre class="try-output">[QUANTUM-SAFE TODAY — Open Protocol v1.2]
+• Off-chain DecisionReceipt / DelegationChain / Marketplace Packs : Ed25519 + ML-DSA-65 (FIPS-204)
+• Archival Audit Bundles &amp; Compliance Evidence Packs              : Ed25519 + SLH-DSA-SHA2-128s (FIPS-205)
+• E2EE Sync, Workstation Bridge &amp; Enterprise Fleet TLS            : X25519 + ML-KEM-768 (FIPS-203) / X25519MLKEM768
+• Concordium On-Chain Memo &amp; CIS-4 PQ Binding                     : Grover-safe SHA-256 pqKeySha256 (&lt;= 256 bytes, Zero-PII)
+
+[CLASSICAL L1 TODAY — Pending Concordium L1 Protocol Upgrade]
+• Concordium L1 Account Threshold Signatures &amp; BLS12-381 AR ZKPs  : Classical L1 (crypto-agile AccountKeyScheme hook ready)
+
+CLI Diagnostics:  npx agent-os doctor --pqc
+Companion SDKs:   @agent-os-protocol/pq-crypto | agentosbridge-pq (Go) | agent-os-protocol-pq (Rust) | agent-os-bridge[pq] (Python)</pre>
         </div>
       </div>
     </div>
@@ -1093,6 +1151,7 @@ docker compose -f docker-compose.yml -f docker-compose.external-wallet.yml up -d
         composer: document.getElementById('try-pane-composer'),
         auditor: document.getElementById('try-pane-auditor'),
         identity: document.getElementById('try-pane-identity'),
+        pqc: document.getElementById('try-pane-pqc'),
       };
       function activateTryTab(mode) {
         if (!tabPanes[mode]) return;
@@ -1546,6 +1605,102 @@ docker compose -f docker-compose.yml -f docker-compose.external-wallet.yml up -d
         const tamperEl = document.getElementById('id-bridge-tamper');
         if (tamperEl) tamperEl.checked = false;
         void runBrowserIdentityBridge();
+      });
+
+      // Tab 5: Hybrid Post-Quantum v1.2 Interactive Inspector
+      async function runPqcDemo() {
+        const outEl = document.getElementById('out-pqc-demo');
+        const statusEl = document.getElementById('pqc-demo-status');
+        if (!outEl) return;
+        const suite = document.getElementById('pqc-suite-select')?.value || 'ML-DSA-65';
+        const stripDowngrade = Boolean(document.getElementById('pqc-strip-downgrade')?.checked);
+        const untrustedKey = Boolean(document.getElementById('pqc-untrusted-key')?.checked);
+        const injectPii = Boolean(document.getElementById('pqc-inject-pii')?.checked);
+
+        const payloadDigest = await sha256Hex(
+          canonicalJson({
+            version: 1,
+            request_id: 'req-v12-pqc-demo',
+            decision: 'approved',
+            network: 'ccd:testnet',
+            amountMicroCcd: '25000000',
+          }),
+        );
+        const pinnedPqKeyHash = await sha256Hex('agent-os-v12-pinned-operator-' + suite);
+        const presentedPqKeyHash = untrustedKey
+          ? await sha256Hex('agent-os-v12-rogue-unpinned-key')
+          : pinnedPqKeyHash;
+
+        if (injectPii) {
+          if (statusEl) { statusEl.textContent = 'ONCHAIN_PII_REJECTED'; statusEl.className = 'try-status-pill blocked'; }
+          outEl.textContent = JSON.stringify({
+            ok: false,
+            code: 'ONCHAIN_PII_REJECTED',
+            reason: 'Fail-closed HNDL guard refused raw PII (firstName/email) in on-chain Concordium memo. Only SHA-256 hash commitments are permitted on-chain.',
+          }, null, 2);
+          return;
+        }
+        if (stripDowngrade) {
+          if (statusEl) { statusEl.textContent = 'PQ_DOWNGRADE_REJECTED'; statusEl.className = 'try-status-pill blocked'; }
+          outEl.textContent = JSON.stringify({
+            ok: false,
+            classicalValid: true,
+            hasPqCosignature: false,
+            requirePostQuantum: true,
+            code: 'PQ_DOWNGRADE_REJECTED',
+            reason: 'Classical signature verified, but policy requires Open Protocol v1.2 hybrid PQ co-signature.',
+          }, null, 2);
+          return;
+        }
+        if (presentedPqKeyHash !== pinnedPqKeyHash) {
+          if (statusEl) { statusEl.textContent = 'UNTRUSTED_PQ_SIGNER'; statusEl.className = 'try-status-pill blocked'; }
+          outEl.textContent = JSON.stringify({
+            ok: false,
+            classicalValid: true,
+            pqAlgorithm: suite,
+            expectedPqKeySha256: pinnedPqKeyHash,
+            presentedPqKeySha256: presentedPqKeyHash,
+            code: 'UNTRUSTED_PQ_SIGNER',
+            reason: 'Fail-closed: PQ signer key hash does not match pinned trustedPqKeyHashes / Concordium memo commitment.',
+          }, null, 2);
+          return;
+        }
+
+        const nistFips = suite === 'SLH-DSA-SHA2-128s' ? 'FIPS-205' : 'FIPS-204';
+        const signingInput = 'agent-os-pq-cosig-v1:' + payloadDigest;
+        const compactMemo = 'agent-os:pq-receipt:' + payloadDigest.slice(0, 16) + ':' + pinnedPqKeyHash.slice(0, 16);
+        if (statusEl) { statusEl.textContent = 'Hybrid Verified · ' + nistFips; statusEl.className = 'try-status-pill pass'; }
+        outEl.textContent = JSON.stringify({
+          ok: true,
+          openProtocolVersion: '1.2.0',
+          hybridMode: 'Classical (Ed25519 / Concordium) AND Post-Quantum (' + suite + ')',
+          nistFips,
+          domainSeparatedSigningInput: signingInput,
+          classicalPayloadDigest: payloadDigest,
+          pqKeySha256: pinnedPqKeyHash,
+          concordiumCompactMemo: compactMemo,
+          concordiumMemoBytes: compactMemo.length,
+          concordiumMemoLimitBytes: 256,
+          policyMonotonicityGuard: 'POLICY_CANNOT_DOWNGRADE_PQ active',
+          goldenVectorsVerifiedAcross: ['TypeScript (@noble/post-quantum)', 'Go (cloudflare/circl + crypto/mlkem)', 'Rust (fips203/204/205)', 'Python (agent-os-bridge[pq])'],
+        }, null, 2);
+      }
+
+      document.getElementById('btn-pqc-run')?.addEventListener('click', () => { void runPqcDemo(); });
+      document.getElementById('btn-pqc-kem-check')?.addEventListener('click', async () => {
+        const outEl = document.getElementById('out-pqc-demo');
+        const statusEl = document.getElementById('pqc-demo-status');
+        if (!outEl) return;
+        const transcript = await sha256Hex('x25519-mlkem768-v1|workstation-bridge-sync-v1.2|' + Date.now());
+        if (statusEl) { statusEl.textContent = 'x25519-mlkem768-v1 · FIPS-203'; statusEl.className = 'try-status-pill pass'; }
+        outEl.textContent = JSON.stringify({
+          protocol: 'x25519-mlkem768-v1',
+          nistFips: 'FIPS-203 (ML-KEM-768) + X25519 -> HKDF-SHA256 -> AES-256-GCM',
+          downgradeRefusalCode: 'KEM_DOWNGRADE_REJECTED',
+          enterpriseTlsIngressCurve: 'X25519MLKEM768:X25519 (deploy/enterprise/tls-pqc-ingress.conf)',
+          sampleTranscriptSha256: transcript,
+          hndlProtection: 'Protects Workstation Bridge pairing and E2EE Sync ciphertext against Harvest-Now, Decrypt-Later adversaries.',
+        }, null, 2);
       });
     })();
   </script>

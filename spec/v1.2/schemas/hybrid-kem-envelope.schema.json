@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-os-protocol.com/spec/v1.2/schemas/hybrid-kem-envelope.schema.json",
+  "title": "Agent OS Open Protocol v1.2 Hybrid KEM Encrypted Envelope (x25519-mlkem768-v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol",
+    "context",
+    "ephemeralX25519PublicKeyDerBase64Url",
+    "mlKem768CiphertextBase64Url",
+    "ivBase64Url",
+    "authTagBase64Url",
+    "ciphertextBase64Url",
+    "transcriptSha256"
+  ],
+  "properties": {
+    "protocol": {
+      "type": "string",
+      "const": "x25519-mlkem768-v1"
+    },
+    "context": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ephemeralX25519PublicKeyDerBase64Url": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "mlKem768CiphertextBase64Url": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "ivBase64Url": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "authTagBase64Url": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "ciphertextBase64Url": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "transcriptSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    }
+  }
+}

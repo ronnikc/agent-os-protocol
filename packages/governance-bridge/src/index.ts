@@ -17,8 +17,10 @@ import { randomUUID, type KeyObject } from 'node:crypto';
 import {
   computeRequestTermsDigest,
   ExecutionGovernancePipeline,
+  PQ_COSIGNATURE_DOMAIN_PREFIX,
   runTaskVerifier,
   verifyDecisionReceipt,
+  verifyPqArtifactCosignature,
   type CapabilityRefusalRecord,
   type ComplianceEvidencePack,
   type ComplianceFramework,
@@ -26,6 +28,9 @@ import {
   type ExecutionInvocation,
   type ExecutionPipelineResult,
   type GovernanceAuditBundle,
+  type HybridDecisionReceipt,
+  type PqAlgorithm,
+  type PqSignatureProvider,
   type TaskVerifierContract,
   type VerificationVerdict,
 } from '@agent-os-protocol/protocol-core';
@@ -89,6 +94,22 @@ export interface GovernanceBridgeConfig {
    * on-chain Concordium verification. Defaults strictly to `false` (fail-closed).
    */
   allowUntrustedSelfSigned?: boolean;
+  /**
+   * Open Protocol v1.2 Hybrid Post-Quantum policy: when `true`, `requireApproval()` fails closed
+   * with `PQ_DOWNGRADE_REJECTED` unless a valid FIPS-204/205 `pq_cosignature` is attached alongside
+   * the mandatory classical signature.
+   */
+  requirePostQuantum?: boolean;
+  /** Optional single PQ signature verifier (e.g. `createMlDsa65Provider()` from `@agent-os-protocol/pq-crypto`). */
+  pqProvider?: PqSignatureProvider;
+  /** Optional algorithm-keyed PQ verifiers (`ML-DSA-65`, `SLH-DSA-SHA2-128s`). */
+  pqProviders?: Partial<Record<PqAlgorithm, PqSignatureProvider>>;
+  /** Optional pinned PQ public keys (base64url) enforced fail-closed (`UNTRUSTED_PQ_SIGNER`). */
+  trustedPqPublicKeys?: readonly string[];
+  /** Optional pinned SHA-256 hex fingerprints of PQ public keys enforced fail-closed (`UNTRUSTED_PQ_SIGNER`). */
+  trustedPqKeyHashes?: readonly string[];
+  /** When true, forbids offline HMAC reference providers (`PQ_VERIFIER_UNAVAILABLE`). */
+  pqProductionMode?: boolean;
 }
 
 export interface ApprovalGateRequest {
@@ -96,12 +117,12 @@ export interface ApprovalGateRequest {
   title: string;
   category?: string;
   terms: Record<string, unknown>;
-  /** Verified cryptographic DecisionReceipt (Passkey ES256, Ed25519, or Concordium). */
-  decisionReceipt?: DecisionReceipt;
+  /** Verified cryptographic DecisionReceipt (Passkey ES256, Ed25519, Concordium, or Hybrid PQ v1.2). */
+  decisionReceipt?: HybridDecisionReceipt;
 }
 
 export type ApprovalGateResult =
-  | { ok: true; requestId: string; termsDigest: string; receipt: DecisionReceipt }
+  | { ok: true; requestId: string; termsDigest: string; receipt: HybridDecisionReceipt; pqVerified?: boolean }
   | {
       ok: false;
       code:
@@ -110,7 +131,13 @@ export type ApprovalGateResult =
         | 'INVALID_DECISION_RECEIPT'
         | 'DECISION_DENIED'
         | 'NO_TRUSTED_SIGNERS_CONFIGURED'
-        | 'UNTRUSTED_RECEIPT_SIGNER';
+        | 'UNTRUSTED_RECEIPT_SIGNER'
+        | 'PQ_DOWNGRADE_REJECTED'
+        | 'PQ_COSIGNATURE_INVALID'
+        | 'PQ_DIGEST_BINDING_MISMATCH'
+        | 'PQ_PROVIDER_REQUIRED'
+        | 'UNTRUSTED_PQ_SIGNER'
+        | 'PQ_VERIFIER_UNAVAILABLE';
       requestId: string;
       termsDigest: string;
       error: string;
@@ -124,7 +151,7 @@ export interface X402AuthorizationRequest {
   payTo: string;
   network: 'ccd:mainnet' | 'ccd:testnet';
   facilitatorOverride?: FacilitatorPresetId | string;
-  decisionReceipt?: DecisionReceipt;
+  decisionReceipt?: HybridDecisionReceipt;
 }
 
 export type X402AuthorizationResult =
@@ -144,7 +171,13 @@ export type X402AuthorizationResult =
         | 'INVALID_DECISION_RECEIPT'
         | 'TERMS_DIGEST_MISMATCH'
         | 'NO_TRUSTED_SIGNERS_CONFIGURED'
-        | 'UNTRUSTED_RECEIPT_SIGNER';
+        | 'UNTRUSTED_RECEIPT_SIGNER'
+        | 'PQ_DOWNGRADE_REJECTED'
+        | 'PQ_COSIGNATURE_INVALID'
+        | 'PQ_DIGEST_BINDING_MISMATCH'
+        | 'PQ_PROVIDER_REQUIRED'
+        | 'UNTRUSTED_PQ_SIGNER'
+        | 'PQ_VERIFIER_UNAVAILABLE';
       error: string;
       refusal: CapabilityRefusalRecord;
     };
@@ -160,7 +193,13 @@ export class AgentOsGovernanceBridge {
   readonly trustedPublicKeys: ReadonlyArray<KeyObject | string>;
   readonly trustedConcordiumAccounts: readonly string[];
   readonly allowUntrustedSelfSigned: boolean;
+  readonly requirePostQuantum: boolean;
+  readonly trustedPqPublicKeys: readonly string[];
+  readonly trustedPqKeyHashes: readonly string[];
+  readonly pqProductionMode: boolean;
 
+  private readonly pqProvider?: PqSignatureProvider;
+  private readonly pqProviders?: Partial<Record<PqAlgorithm, PqSignatureProvider>>;
   private readonly resolveConcordiumAccountInfo?: ConcordiumAccountInfoResolver;
   private readonly pipeline: ExecutionGovernancePipeline;
 
@@ -178,6 +217,12 @@ export class AgentOsGovernanceBridge {
       : [];
     this.resolveConcordiumAccountInfo = config.resolveConcordiumAccountInfo;
     this.allowUntrustedSelfSigned = Boolean(config.allowUntrustedSelfSigned);
+    this.requirePostQuantum = Boolean(config.requirePostQuantum);
+    this.pqProvider = config.pqProvider;
+    this.pqProviders = config.pqProviders;
+    this.trustedPqPublicKeys = config.trustedPqPublicKeys ? [...config.trustedPqPublicKeys] : [];
+    this.trustedPqKeyHashes = config.trustedPqKeyHashes ? [...config.trustedPqKeyHashes] : [];
+    this.pqProductionMode = Boolean(config.pqProductionMode);
     this.pipeline =
       config.pipeline ??
       new ExecutionGovernancePipeline({
@@ -374,8 +419,43 @@ export class AgentOsGovernanceBridge {
       };
     }
 
+    let pqVerified = false;
+    if (this.requirePostQuantum || req.decisionReceipt.pq_cosignature) {
+      const pqCheck = await verifyPqArtifactCosignature(
+        req.decisionReceipt.payload_digest,
+        PQ_COSIGNATURE_DOMAIN_PREFIX,
+        req.decisionReceipt.pq_cosignature,
+        {
+          pqProvider: this.pqProvider,
+          pqProviders: this.pqProviders,
+          requirePq: this.requirePostQuantum,
+          trustedPqPublicKeys: this.trustedPqPublicKeys,
+          trustedPqKeyHashes: this.trustedPqKeyHashes,
+          productionMode: this.pqProductionMode,
+        },
+      );
+      if (!pqCheck.valid) {
+        const pqCode = pqCheck.code ?? 'PQ_COSIGNATURE_INVALID';
+        const refusal = this.recordRefusal({
+          action: category,
+          resource: req.title,
+          reasonCode: 'POLICY_DENIED',
+          reason: `${pqCode}: ${pqCheck.reason || 'Hybrid PQ co-signature verification failed.'}`,
+        });
+        return {
+          ok: false,
+          code: pqCode,
+          requestId,
+          termsDigest,
+          error: refusal.reason,
+          refusal,
+        };
+      }
+      pqVerified = pqCheck.pqVerified;
+    }
+
     this.pipeline.recordReceipt(req.decisionReceipt);
-    return { ok: true, requestId, termsDigest, receipt: req.decisionReceipt };
+    return { ok: true, requestId, termsDigest, receipt: req.decisionReceipt, pqVerified };
   }
 
   /**

@@ -1,0 +1,41 @@
+{
+  "name": "@agent-os-protocol/pq-crypto",
+  "version": "3.6.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "Optional NIST FIPS-203 (ML-KEM-768), FIPS-204 (ML-DSA-65), and FIPS-205 (SLH-DSA-SHA2-128s) Hybrid Post-Quantum Cryptography provider for Agent OS Open Protocol v1.2.",
+  "license": "Apache-2.0",
+  "author": "Gothard.dk // Ronni K. Gothard Christiansen",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ronnikc/agent-os-protocol.git",
+    "directory": "packages/pq-crypto"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@agent-os-protocol/protocol-core": "^3.6.0",
+    "@noble/post-quantum": "^0.8.0"
+  }
+}

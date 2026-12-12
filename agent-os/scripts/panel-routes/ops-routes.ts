@@ -8,6 +8,7 @@
 
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve, sep } from 'node:path';
+import { getRuntimeVersion } from '../runtime-version.js';
 import {
   auditAgentRoster,
   auditHarnessWorkspace,
@@ -175,7 +176,7 @@ export async function handleOpsRoutes(
       .filter((r): r is DecisionReceipt => Boolean(r));
     const payload = exportOpenTelemetryTraces({
       serviceName: 'agent-os-protocol',
-      serviceVersion: '3.6.0',
+      serviceVersion: getRuntimeVersion(),
       workspaceName,
       outcomes,
       automations: automationEngine.listHistory(100),
@@ -203,7 +204,7 @@ export async function handleOpsRoutes(
     }
     const bundle = exportGovernanceAuditBundle({
       workspaceName,
-      protocolVersion: '3.6.0',
+      protocolVersion: getRuntimeVersion(),
       lobbyId: localLobbyId,
       events,
       decisionReceipts: [...receiptsByDigest.values()],
@@ -246,7 +247,7 @@ export async function handleOpsRoutes(
     const finopsSummary = workspaceFinOpsGuard.getSummary();
     const exported = exportWorkspaceBundle({
       workspaceName,
-      protocolVersion: '3.6.0',
+      protocolVersion: getRuntimeVersion(),
       pinnedMemories,
       blackboards,
       automationRules,

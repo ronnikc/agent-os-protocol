@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-os-protocol.com/spec/v1.2/schemas/concordium-pq-commitment.schema.json",
+  "title": "Agent OS Open Protocol v1.2 Concordium Compact Post-Quantum Commitment",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "concordiumAccountAddress",
+    "classicalPayloadDigest",
+    "pqAlgorithm",
+    "pqNistFips",
+    "pqKeySha256",
+    "memoText"
+  ],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "agent-os-concordium-pq-commitment/v1.2"
+    },
+    "concordiumAccountAddress": {
+      "type": "string",
+      "minLength": 20
+    },
+    "classicalPayloadDigest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "pqAlgorithm": {
+      "type": "string",
+      "enum": ["ML-DSA-65", "SLH-DSA-SHA2-128s"]
+    },
+    "pqNistFips": {
+      "type": "string",
+      "enum": ["FIPS-204", "FIPS-205"]
+    },
+    "pqKeySha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "memoText": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^agent-os:pq-receipt:[a-f0-9]{16}:[a-f0-9]{16}$"
+    }
+  }
+}

@@ -26,6 +26,16 @@ from .ed25519 import (
     decode_ed25519_signature,
     verify_ed25519_signature,
 )
+from .pq import (
+    PQ_AUDIT_DOMAIN_PREFIX,
+    PQ_COSIGNATURE_DOMAIN_PREFIX,
+    PQ_DELEGATION_DOMAIN_PREFIX,
+    PQ_ID_HANDOFF_DOMAIN_PREFIX,
+    PQ_PACK_DOMAIN_PREFIX,
+    compute_pq_artifact_signing_bytes,
+    compute_pq_public_key_sha256,
+    verify_pq_cosignature_v12,
+)
 
 __all__ = [
     "AgentOsGovernanceClient",
@@ -34,7 +44,14 @@ __all__ = [
     "CONCORDIUM_TESTNET_GRPC_ENDPOINT",
     "ConcordiumAccountVerifier",
     "LocalGovernanceBridge",
+    "PQ_AUDIT_DOMAIN_PREFIX",
+    "PQ_COSIGNATURE_DOMAIN_PREFIX",
+    "PQ_DELEGATION_DOMAIN_PREFIX",
+    "PQ_ID_HANDOFF_DOMAIN_PREFIX",
+    "PQ_PACK_DOMAIN_PREFIX",
     "canonical_json",
+    "compute_pq_artifact_signing_bytes",
+    "compute_pq_public_key_sha256",
     "decode_account_info_protobuf",
     "decode_concordium_account_address",
     "decode_ed25519_public_key",
@@ -46,5 +63,6 @@ __all__ = [
     "verify_delegation_chain",
     "verify_ed25519_signature",
     "verify_pq_cosignature_envelope",
+    "verify_pq_cosignature_v12",
     "verify_workload_identity",
 ]

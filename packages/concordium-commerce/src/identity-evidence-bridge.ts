@@ -20,10 +20,113 @@
 
 import crypto, { type KeyObject } from 'node:crypto';
 import { AccountAddress, CIS4Contract, ContractAddress } from '@concordium/web-sdk';
+import {
+  attachPqArtifactCosignature,
+  PQ_ID_HANDOFF_DOMAIN_PREFIX,
+  verifyPqArtifactCosignature,
+  type AttachPqCosignatureInput,
+  type PqArtifactCosignatureEnvelope,
+  type PqArtifactVerificationResult,
+  type VerifyPqCosignatureOptions,
+} from '@agent-os-protocol/protocol-core';
 import { CONCORDIUM_PUBLIC_GRPC_ENDPOINTS } from './decision-receipt-verifier.js';
 
 export const IDENTITY_HANDOFF_JWT_TYP = 'ccd-ext-id-handoff+jwt';
-export const IDENTITY_BRIDGE_VERSION = '1.1.0';
+export const IDENTITY_BRIDGE_VERSION = '1.2.0';
+export const ONCHAIN_PII_REJECTED_CODE = 'ONCHAIN_PII_REJECTED' as const;
+
+const FORBIDDEN_ONCHAIN_PII_KEY_PATTERNS: readonly RegExp[] = [
+  /^(first_?name|last_?name|full_?name|given_?name|family_?name)$/i,
+  /^(birth_?date|date_?of_?birth|dob_?raw)$/i,
+  /^(document_?number|passport_?number|id_?doc_?number|national_?id|ssn|social_?security|tax_?id|cpr_?number)$/i,
+  /^(email|email_?address|phone|phone_?number|street_?address|home_?address)$/i,
+];
+
+const FORBIDDEN_ONCHAIN_PII_VALUE_PATTERNS: readonly RegExp[] = [
+  /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i,
+  /\b\d{3}-\d{2}-\d{4}\b/,
+];
+
+export class OnChainPiiRejectedError extends Error {
+  readonly code = ONCHAIN_PII_REJECTED_CODE;
+  readonly field: string;
+
+  constructor(field: string, message?: string) {
+    super(
+      message ??
+        `${ONCHAIN_PII_REJECTED_CODE}: Refusing to anchor raw PII ("${field}") on-chain (HNDL privacy violation). Commit only SHA-256 hashes or ZKPs on-chain.`,
+    );
+    this.name = 'OnChainPiiRejectedError';
+    this.field = field;
+  }
+}
+
+/**
+ * Zero-PII On-Chain HNDL Guard (`ONCHAIN_PII_REJECTED`).
+ * Recursively inspects any public memo, CIS-4 metadata, or on-chain anchor payload and throws
+ * `OnChainPiiRejectedError` fail-closed if raw personally identifiable fields or values appear.
+ */
+export function assertNoOnChainPii(payload: unknown, path = 'root', depth = 0): void {
+  if (depth > 20 || payload === null || payload === undefined) return;
+  if (typeof payload === 'string') {
+    for (const pat of FORBIDDEN_ONCHAIN_PII_VALUE_PATTERNS) {
+      if (pat.test(payload)) {
+        throw new OnChainPiiRejectedError(path);
+      }
+    }
+    return;
+  }
+  if (Array.isArray(payload)) {
+    payload.forEach((item, idx) => assertNoOnChainPii(item, `${path}[${idx}]`, depth + 1));
+    return;
+  }
+  if (typeof payload === 'object') {
+    for (const [k, v] of Object.entries(payload as Record<string, unknown>)) {
+      for (const pat of FORBIDDEN_ONCHAIN_PII_KEY_PATTERNS) {
+        if (pat.test(k)) {
+          throw new OnChainPiiRejectedError(`${path}.${k}`);
+        }
+      }
+      assertNoOnChainPii(v, `${path}.${k}`, depth + 1);
+    }
+  }
+}
+
+/**
+ * Attaches an Open Protocol v1.2 Post-Quantum co-signature (`agent-os-pq-id-handoff-v1:`)
+ * to a Stage 2 `ccd-ext-id-handoff+jwt` compact JWS string.
+ */
+export async function attachPqCosignatureToHandoffJwt(
+  handoffJwt: string,
+  input: AttachPqCosignatureInput,
+): Promise<PqArtifactCosignatureEnvelope> {
+  if (typeof handoffJwt !== 'string' || handoffJwt.split('.').length !== 3) {
+    throw new Error('MALFORMED_HANDOFF_JWT');
+  }
+  const jwtDigest = crypto.createHash('sha256').update(handoffJwt, 'utf8').digest('hex');
+  return attachPqArtifactCosignature(jwtDigest, PQ_ID_HANDOFF_DOMAIN_PREFIX, input);
+}
+
+/**
+ * Verifies an Open Protocol v1.2 Post-Quantum co-signature bound to a `ccd-ext-id-handoff+jwt`.
+ */
+export async function verifyHandoffJwtPqCosignature(
+  handoffJwt: string,
+  pqCosignature: PqArtifactCosignatureEnvelope | undefined,
+  options: VerifyPqCosignatureOptions = {},
+): Promise<PqArtifactVerificationResult> {
+  if (typeof handoffJwt !== 'string' || handoffJwt.split('.').length !== 3) {
+    return {
+      valid: false,
+      hasPqCosignature: Boolean(pqCosignature),
+      pqVerified: false,
+      code: 'PQ_COSIGNATURE_INVALID',
+      reason: 'MALFORMED_HANDOFF_JWT',
+    };
+  }
+  const jwtDigest = crypto.createHash('sha256').update(handoffJwt, 'utf8').digest('hex');
+  return verifyPqArtifactCosignature(jwtDigest, PQ_ID_HANDOFF_DOMAIN_PREFIX, pqCosignature, options);
+}
 
 export type BuiltinIdentityProfileId =
   | 'eudi-pid-sd-jwt'
@@ -181,6 +284,8 @@ export interface Cis4Web3IdCredentialDraft {
     evidenceProvider: string;
     assuranceLevel: IdentityAssuranceLevel;
     evidenceRefHash: string;
+    /** Optional Grover-safe SHA-256 fingerprint of the operator's Post-Quantum public key (`ML-DSA-65`/`SLH-DSA`). */
+    pqKeySha256?: string;
   };
   /** SHA-256 digest committing to the canonical CIS-4 draft attributes & validity window. */
   credentialDigest: string;
@@ -909,12 +1014,17 @@ export function buildCis4Web3IdCredentialDraft(
     subjectAccountAddress?: string;
     issuerContract?: { index: number; subindex: number };
     validityDays?: number;
+    pqKeySha256?: string;
     now?: Date;
   },
 ): Cis4Web3IdCredentialDraft {
   if (options.subjectAccountAddress) {
     // Validate Concordium Base58 address strictly
     AccountAddress.fromBase58(options.subjectAccountAddress.trim());
+  }
+  const normalizedPqKeySha256 = options.pqKeySha256?.trim().toLowerCase();
+  if (normalizedPqKeySha256 && !/^[a-f0-9]{64}$/.test(normalizedPqKeySha256)) {
+    throw new Error('INVALID_PQ_KEY_SHA256_HEX');
   }
   const now = options.now ?? new Date();
   const validUntilDate = new Date(now.getTime() + (options.validityDays ?? 365) * 86_400_000);
@@ -927,6 +1037,7 @@ export function buildCis4Web3IdCredentialDraft(
     evidenceProvider: attributes.evidenceProvider,
     assuranceLevel: attributes.assuranceLevel,
     evidenceRefHash: attributes.evidenceRefHash,
+    ...(normalizedPqKeySha256 ? { pqKeySha256: normalizedPqKeySha256 } : {}),
   };
   const body = {
     schema: 'concordium-cis4-web3id-draft/v1' as const,

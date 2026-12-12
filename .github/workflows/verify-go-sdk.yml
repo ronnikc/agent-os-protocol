@@ -6,6 +6,7 @@ on:
       - 'sdks/go/**'
       - 'spec/v1/**'
       - 'spec/v1.1/**'
+      - 'spec/v1.2/**'
       - '.github/workflows/verify-go-sdk.yml'
   workflow_dispatch:
 
@@ -34,6 +35,12 @@ jobs:
           go-version: 'stable'
       - name: Run optional Concordium Go verifier vet & unit tests
         working-directory: sdks/go/agentosbridge-concordium
+        run: |
+          go mod tidy
+          go vet ./...
+          go test -v ./...
+      - name: Run optional Post-Quantum Go verifier vet & Open Protocol v1.2 vector tests
+        working-directory: sdks/go/agentosbridge-pq
         run: |
           go mod tidy
           go vet ./...

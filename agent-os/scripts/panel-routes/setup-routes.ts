@@ -16,6 +16,7 @@ import {
   validateAndParseSetupBlueprint,
 } from '@agent-os-protocol/protocol-core';
 import { discoverLocalModels } from '@agent-os/providers';
+import { getRuntimeVersion } from '../runtime-version.js';
 import type { PanelRouteContext } from './types.js';
 
 export interface CuratedSkillPack {
@@ -150,7 +151,7 @@ export async function handleSetupRoutes(
   }
 
   if (path === '/api/setup/update-check' && method === 'GET') {
-    const currentVersion = deps.getCurrentVersion?.() || '3.6.0';
+    const currentVersion = deps.getCurrentVersion?.() || getRuntimeVersion();
     const feedUrl = ctx.url.searchParams.get('feedUrl') || undefined;
     const result = await checkForVerifiedDesktopUpdate({
       currentVersion,

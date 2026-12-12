@@ -1,0 +1,23 @@
+[package]
+name = "agent-os-protocol-pq"
+version = "3.6.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Optional NIST FIPS-203 (ML-KEM-768), FIPS-204 (ML-DSA-65), and FIPS-205 (SLH-DSA-SHA2-128s) companion verifier for agent-os-protocol-bridge implementing Agent OS Open Protocol v1.2."
+readme = "README.md"
+homepage = "https://agent-os-protocol.com/"
+documentation = "https://docs.rs/agent-os-protocol-pq"
+repository = "https://github.com/ronnikc/agent-os-protocol"
+keywords = ["agent", "governance", "pqc", "ml-dsa", "protocol"]
+categories = ["cryptography", "authentication"]
+include = ["src/**", "Cargo.toml", "README.md"]
+
+[dependencies]
+base64 = "0.22"
+fips203 = "0.5"
+fips204 = "0.5"
+fips205 = "0.5"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
