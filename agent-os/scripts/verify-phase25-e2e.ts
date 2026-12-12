@@ -45,7 +45,7 @@ import { restoreConnectBackup, runConnectTarget } from './connect-cli.js';
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
 
 function main(): void {
-  console.log('\nPhase 25 Integrated E2E Gate (AO-25F — Policy Simulation, Team Composer, SARIF, Connect, Ops & /try/ v2)\n');
+  console.log('\nPhase 25 Integrated E2E Gate (AO-25F â€” Policy Simulation, Team Composer, SARIF, Connect, Ops & /try/ v2)\n');
 
   // 1. Policy Impact Simulator + Approval Router
   const baseline: SimulationPolicySet = {
@@ -126,7 +126,7 @@ function main(): void {
   assert.equal(plan.requiresMakerChecker, true);
   assert.ok(plan.nodes.some((n) => n.role === 'reviewer'));
   assert.ok(plan.allocatedBudgetUsd <= 5);
-  console.log(`  PASS 2. Dynamic Team Composer assembled ${plan.nodes.length}-node critical DAG (${plan.planSha256.slice(0, 12)}…)`);
+  console.log(`  PASS 2. Dynamic Team Composer assembled ${plan.nodes.length}-node critical DAG (${plan.planSha256.slice(0, 12)}â€¦)`);
 
   // 3. Concordium static audit -> SARIF 2.1.0 + JUnit XML & IDE connect round-trip
   const scaffold = scaffoldConcordiumContract({ template: 'cis2-token', crateName: 'e2e_token', author: 'Test' });
@@ -138,7 +138,7 @@ function main(): void {
   assert.equal(ccdAudit.summary.passed, true);
   const sarif = toSarifLog({
     toolName: 'agent-os-e2e',
-    toolVersion: '3.5.2',
+    toolVersion: '3.6.0',
     findings: ccdAudit.findings.map((f) => ({
       ruleId: f.ruleId,
       severity: f.severity,

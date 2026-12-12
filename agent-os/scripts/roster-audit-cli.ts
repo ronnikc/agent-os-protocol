@@ -3,7 +3,7 @@
 
 /**
  * Roster Quality Auditor CLI (`agent-os roster audit [--json] [--max-overlap 0.55]`)
- * — Phase 24 / AO-24B.
+ * â€” Phase 24 / AO-24B.
  */
 
 import { writeFileSync } from 'node:fs';
@@ -47,7 +47,7 @@ function main(): void {
   if (format === 'sarif') {
     const sarif = toSarifLog({
       toolName: 'agent-os-roster-audit',
-      toolVersion: '3.5.2',
+      toolVersion: '3.6.0',
       findings: report.violations.map((v) => ({
         ruleId: v.code,
         severity: 'high' as const,

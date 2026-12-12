@@ -175,7 +175,7 @@ export async function handleOpsRoutes(
       .filter((r): r is DecisionReceipt => Boolean(r));
     const payload = exportOpenTelemetryTraces({
       serviceName: 'agent-os-protocol',
-      serviceVersion: '3.5.2',
+      serviceVersion: '3.6.0',
       workspaceName,
       outcomes,
       automations: automationEngine.listHistory(100),
@@ -203,7 +203,7 @@ export async function handleOpsRoutes(
     }
     const bundle = exportGovernanceAuditBundle({
       workspaceName,
-      protocolVersion: '3.5.2',
+      protocolVersion: '3.6.0',
       lobbyId: localLobbyId,
       events,
       decisionReceipts: [...receiptsByDigest.values()],
@@ -246,7 +246,7 @@ export async function handleOpsRoutes(
     const finopsSummary = workspaceFinOpsGuard.getSummary();
     const exported = exportWorkspaceBundle({
       workspaceName,
-      protocolVersion: '3.5.2',
+      protocolVersion: '3.6.0',
       pinnedMemories,
       blackboards,
       automationRules,
@@ -343,7 +343,7 @@ export async function handleOpsRoutes(
     return true;
   }
 
-  // ── Phase 19 Sprint 19.0.0 (`AO-19A`): Time-Travel Trace Debugger & Unified Cost Ledger ──
+  // â”€â”€ Phase 19 Sprint 19.0.0 (`AO-19A`): Time-Travel Trace Debugger & Unified Cost Ledger â”€â”€
   const traceDebugger = deps.traceDebugger ?? defaultTraceDebugger;
   const costLedger = deps.costLedger ?? defaultCostLedger;
 

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Sprint 25.2.0 (`AO-25C`) Verification Gate — Native SARIF 2.1.0, Reusable GitHub Action & Zero-Config IDE Connectors.
+ * Sprint 25.2.0 (`AO-25C`) Verification Gate â€” Native SARIF 2.1.0, Reusable GitHub Action & Zero-Config IDE Connectors.
  */
 
 import assert from 'node:assert/strict';
@@ -44,13 +44,13 @@ function assertValidSarif(sarif: Record<string, unknown>, minResults = 0): void 
 }
 
 function main(): void {
-  console.log('\nSprint 25.2.0 — Native SARIF 2.1.0, Reusable GitHub Action & Zero-Config IDE Connectors (AO-25C)\n');
+  console.log('\nSprint 25.2.0 â€” Native SARIF 2.1.0, Reusable GitHub Action & Zero-Config IDE Connectors (AO-25C)\n');
 
   // 1. Direct exporter secret redaction + SARIF 2.1.0 + JUnit XML
   const fakeToken = 'Bearer ' + 'abc123def456ghi789';
   const sarifDirect = toSarifLog({
     toolName: 'agent-os-test',
-    toolVersion: '3.5.2',
+    toolVersion: '3.6.0',
     findings: [
       {
         ruleId: 'CCD-SC-002',
