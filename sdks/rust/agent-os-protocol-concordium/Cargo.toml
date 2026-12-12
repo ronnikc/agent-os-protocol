@@ -1,6 +1,6 @@
 [package]
 name = "agent-os-protocol-concordium"
-version = "3.6.0"
+version = "3.7.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Optional Concordium on-chain account verifier for agent-os-protocol-bridge built on Concordium's official Rust SDK (concordium-rust-sdk)."
@@ -13,7 +13,7 @@ categories = ["cryptography", "authentication"]
 include = ["src/**", "Cargo.toml", "README.md"]
 
 [dependencies]
-agent-os-protocol-bridge = { path = "../agent-os-bridge", version = "3.6.0" }
+agent-os-protocol-bridge = { path = "../agent-os-bridge", version = "3.7.0" }
 concordium-rust-sdk = "10"
 ed25519-dalek = "3"
 hex = "0.4"

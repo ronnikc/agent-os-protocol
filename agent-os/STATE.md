@@ -1,13 +1,13 @@
 # STATE.md — Current Platform Status
 
 > **Purpose:** Current implementation state of the Agent OS Protocol platform. Informative.
-> **Last updated:** 2026-12-11.
+> **Last updated:** 2026-12-12.
 
 ---
 
 ## Status Summary
 
-Agent OS Protocol is at **v3.6.0** (Concordium On-Chain Root-of-Trust SDK Verifiers across TS/Go/Rust/Python, Abstracted Concordium Identity Evidence Bridge for EUDI PID / Google & Apple mDL / Persona KYC → CIS-4 Web3 ID ZKPs & Native IdP Handoff, Public GHCR Local Stack Container, On-Chain CIS-4 Status Verification & Interactive `/try/#identity` Playground) with:
+Agent OS Protocol is at **v3.7.0** (Phase 26 Production Hybrid Post-Quantum Cryptography & Open Protocol `v1.2` with real NIST FIPS-203 `ML-KEM-768` / FIPS-204 `ML-DSA-65` / FIPS-205 `SLH-DSA-SHA2-128s` across TypeScript, Go, Rust, Python, Enterprise TLS & Concordium, Interactive `/try/#pqc` Playground, PLUS x402 `buyer-requirements` & `concordium-buyer-proof` v1/v2 cross-chain second implementation for `x402-foundation/x402#4182`) with:
 - **Policy Impact Simulation, Dynamic Team Composer, Native SARIF/CI, 4-Language `v1.1` Parity & Self-Healing Ops (Phase 25):** Offline Policy-as-Code Impact Simulator (`agent-os policy simulate`, fail-closed `POLICY_SIMULATION_WEAKENS_SECURITY` & `POLICY_CANNOT_BYPASS_HUMAN_RECEIPT`) & Risk-Tiered Approval Router (`routeApprovalPolicy`, `APPROVAL_ROUTE_UNMATCHED`) + Panel `/api/ops/policy/simulate`; Dynamic Team Composer (`composeTeamPlan` / `agent-os compose`, `< 3 ms` p95 across 100 agents, independent Maker-Checker pairing `COMPOSER_MISSING_REVIEWER`, budget conservation `COMPOSER_BUDGET_OVERFLOW`, acyclic DAG `COMPOSER_DAG_CYCLE_DETECTED`) + Panel Compose Team modal; OASIS SARIF 2.1.0 & JUnit XML across 4 audit CLIs, composite GitHub Action (`actions/agent-os-gate/`), and dry-run-first `agent-os connect <claude|codex|cursor|vscode|mcp>` (`CONNECT_SECRET_EXPOSURE_BLOCKED`); full 4-language Open Protocol `v1.1` + `DelegationChain` parity across TS, Python, Go, and Rust plus `publish-rust` (`crates.io`) workflow job; dry-run-first `agent-os doctor --fix` (`DOCTOR_FIX_FORBIDDEN_TARGET`), digest-preserving `agent-os memory compact` (`COMPACT_CHAIN_BREAK_PREVENTED`), Panel `GET /api/ops/system-health` strip, and interactive 3-tab zero-wallet `/try/` Playground v2.
 - **Multi-Runtime & Hybrid Local/Cloud AI:** Claude CLI, Codex CLI, Gemini CLI, native API runtimes with failover, plus zero-API-key local Ollama / LM Studio providers (`HybridModelTierRouter`).
 - **Desktop App & Tiered Local Sandbox (Phase 5):** Cross-platform Tauri v2 desktop app (Windows/macOS/Linux), OS Keychain + AES-256-GCM secret vault, non-custodial Browser Wallet Handoff, `LocalSnapshotSandbox` diff/apply/undo, and egress proxy.

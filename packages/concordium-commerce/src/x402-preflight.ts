@@ -30,6 +30,11 @@ import {
   type CounterpartyPolicyOptions,
   type SellerIdentityReport,
 } from './proof-policy.js';
+import {
+  parseBuyerRequirementsFrom402,
+  type X402BuyerRequirementsInfo,
+  type X402PaymentRequiredLike,
+} from './x402-buyer-requirements.js';
 
 export interface X402QuotePreflight {
   scheme: string;
@@ -56,6 +61,8 @@ export interface X402PreflightReport {
   x402Required: boolean;
   safeToPay: boolean;
   quotes: X402QuotePreflight[];
+  /** Parsed top-level x402 `extensions["buyer-requirements"]` when advertised by the seller. */
+  buyerRequirements?: X402BuyerRequirementsInfo;
   issues: string[];
   warnings: string[];
 }
@@ -401,6 +408,28 @@ export async function inspectX402Endpoint(
     issues.push('PAYMENT-REQUIRED header contains no payment quotes in accepts[]');
   }
 
+  const buyerReqParsed = parseBuyerRequirementsFrom402(
+    challenge as unknown as X402PaymentRequiredLike,
+    {
+      resourceUrl: parsed.href,
+      facilitatorUrl: options.facilitatorUrl,
+      allowLoopbackHttp: allowLoopback,
+    },
+  );
+  let buyerRequirements: X402BuyerRequirementsInfo | undefined;
+  if (buyerReqParsed.present) {
+    if (buyerReqParsed.valid) {
+      buyerRequirements = buyerReqParsed.info;
+      warnings.push(
+        `Seller requires x402 buyer-requirements facts [${buyerReqParsed.info.facts.join(', ')}] via ${buyerReqParsed.info.accepted.map((a) => `${a.proof}(${a.binding})`).join(', ')}`,
+      );
+    } else {
+      issues.push(
+        `Invalid x402 buyer-requirements extension (${buyerReqParsed.code}): ${buyerReqParsed.errors.join('; ')}`,
+      );
+    }
+  }
+
   const quotes: X402QuotePreflight[] = [];
   for (const quote of accepts) {
     quotes.push(await inspectSingleQuote(quote, parsed.href, supported, options));
@@ -416,6 +445,7 @@ export async function inspectX402Endpoint(
     x402Required: true,
     safeToPay,
     quotes,
+    ...(buyerRequirements ? { buyerRequirements } : {}),
     issues,
     warnings,
   };

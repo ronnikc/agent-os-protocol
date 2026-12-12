@@ -39,7 +39,7 @@ jobs:
       - name: Pack standalone SDK tarballs (.tgz)
         run: |
           mkdir -p sdk-dist
-          for pkg in packages/protocol-core packages/lobby-client packages/concordium-commerce packages/local-wallet packages/governance-bridge packages/conformance; do
+          for pkg in packages/protocol-core packages/lobby-client packages/concordium-commerce packages/local-wallet packages/governance-bridge packages/conformance packages/pq-crypto; do
             (cd "$pkg" && npm pack --pack-destination ../../sdk-dist)
           done
           ls -la sdk-dist
@@ -95,6 +95,18 @@ jobs:
           else
             if ! npm publish "./packages/conformance" --access public --provenance; then
               echo "::warning::Could not publish $CONF_NAME@$CONF_VER to npm (ensure npm OIDC Trusted Publishing is enabled for $CONF_NAME on npmjs.com). The .tgz tarball is attached to the GitHub Release."
+            fi
+          fi
+
+          # Publish @agent-os-protocol/pq-crypto (7th SDK package) when OIDC Trusted Publishing is enabled;
+          # if not yet registered on npmjs.com, log a clear warning while keeping the tarball on the GitHub Release.
+          PQ_NAME=$(node -p "require('./packages/pq-crypto/package.json').name")
+          PQ_VER=$(node -p "require('./packages/pq-crypto/package.json').version")
+          if npm view "$PQ_NAME@$PQ_VER" version >/dev/null 2>&1; then
+            echo "$PQ_NAME@$PQ_VER is already published — skipping."
+          else
+            if ! npm publish "./packages/pq-crypto" --access public --provenance; then
+              echo "::warning::Could not publish $PQ_NAME@$PQ_VER to npm (ensure npm OIDC Trusted Publishing is enabled for $PQ_NAME on npmjs.com). The .tgz tarball is attached to the GitHub Release."
             fi
           fi
 

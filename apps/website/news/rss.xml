@@ -8,6 +8,21 @@
     <language>en-us</language>
     <lastBuildDate>Sat, 12 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v3.7.0: Open Protocol v1.2 Hybrid Post-Quantum Cryptography (NIST FIPS-203/204/205) Across 4 Languages &amp; x402 Cross-Chain Buyer Proof Extension</title>
+      <link>https://agent-os-protocol.com/news/v3.7.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.7.0.html</guid>
+      <pubDate>Sat, 12 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v3.7.0 ships Open Protocol v1.2 Hybrid Post-Quantum Cryptography (Always Hybrid: Classical AND Post-Quantum) with real NIST FIPS-203 (ML-KEM-768), FIPS-204 (ML-DSA-65), and FIPS-205 (SLH-DSA-SHA2-128s) golden vectors verified byte-for-byte across TypeScript (@agent-os-protocol/pq-crypto), Go (agentosbridge-pq), Rust (agent-os-protocol-pq), and Python (agent-os-bridge[pq]) with zero dependency advisories, adds HNDL-resistant X25519 + ML-KEM-768 E2EE Sync &amp; TLS 1.3 X25519MLKEM768 ingress templates, Concordium hybrid PQ receipts &amp; zero-PII on-chain guards, an interactive /try/#pqc playground, AND a full second implementation of the proposed x402 buyer-requirements &amp; concordium-buyer-proof (v1 &amp; v2 cross-chain) extensions. Harvest-Now, Decrypt-Later (HNDL) adversaries can record encrypted agent traffic and archived governance receipts today to break classical asymmetric cryptography later. v3.7.0 upgrades Agent OS governance approvals, multi-decade audit seals, key exchanges, and Concordium off-chain commitments to NIST-standardized hybrid post-quantum cryptography today—without breaking v1.0/v1.1 compatibility or bloating core bridges—while enabling privacy-preserving Concordium ZKP buyer proofs on both Concordium and cross-chain x402 networks like Base and Solana.</description>
+      <category>v3.7.0</category>
+      <category>Open Protocol v1.2</category>
+      <category>Post-Quantum Hybrid</category>
+      <category>ML-DSA-65</category>
+      <category>ML-KEM-768</category>
+      <category>SLH-DSA</category>
+      <category>x402 Buyer Proofs</category>
+      <category>Concordium</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v3.6.0: 1-Line Concordium On-Chain Verifiers Across 4 Languages, Pluggable Persona/EUDI Identity Evidence Bridge &amp; CIS-4 ZKP Playground</title>
       <link>https://agent-os-protocol.com/news/v3.6.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.6.0.html</guid>
