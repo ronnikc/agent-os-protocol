@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Sprint 28.3.0 Verification Gate (`AO-28D`):
+ * Live Concordium PLL Escrow Transport (`ConcordiumPllEscrowTransport`),
+ * Fizzl `/delivery/:tx` SSRF Guard, Daily Mainnet `{"FZDL":1,...}` Anchor Memo Verification,
+ * & Deterministic Offline Replay Fixture Verification.
+ */
+
+import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  buildDecisionReceiptPayload,
+  computeRequestTermsDigest,
+  signDecisionReceiptEd25519,
+} from '@agent-os-protocol/protocol-core';
+import {
+  ConcordiumPllEscrowTransport,
+  FIZZL_ANCHOR_MEMO_INVALID_CODE,
+  FIZZL_DELIVERY_URL_UNSAFE_CODE,
+  PROTOCOL_LEVEL_ESCROW_MODE,
+  fetchLiveFizzlDeliveryProof,
+  validateFizzlDeliveryOrigin,
+  verifyFizzlDailyAnchorMemo,
+  type FizzlDeliveryProofEnvelope,
+} from '@agent-os-protocol/concordium-commerce';
+
+async function main() {
+  console.log('\n=== Sprint 28.3.0 — Live Concordium PLL Escrow & Fizzl /delivery/:tx Harness (AO-28D) ===');
+
+  const fixturePath = join(process.cwd(), 'spec/v1.2/vectors/fizzl-live-delivery-replay.json');
+  const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as {
+    responseBody: string;
+    expectedTx: string;
+    dailyAnchorMemoJson: string;
+    envelope: FizzlDeliveryProofEnvelope;
+  };
+
+  // 1. SSRF origin guard for live Fizzl /delivery/:tx fetches
+  assert.equal(validateFizzlDeliveryOrigin('https://ccd-facilitator.fizzl.eu').ok, true);
+  assert.equal(validateFizzlDeliveryOrigin('https://checkout.fizzl.eu').ok, true);
+  const ssrf = validateFizzlDeliveryOrigin('http://169.254.169.254');
+  assert.equal(ssrf.ok, false);
+  if (!ssrf.ok) assert.equal(ssrf.code, FIZZL_DELIVERY_URL_UNSAFE_CODE);
+
+  // Mocked HTTP fetch against allowed Fizzl origin returns exact fixture
+  const fetched = await fetchLiveFizzlDeliveryProof({
+    baseUrl: 'https://ccd-facilitator.fizzl.eu',
+    txHash: fixture.expectedTx,
+    fetchImpl: (async () =>
+      new Response(JSON.stringify(fixture.envelope), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as unknown as typeof fetch,
+  });
+  assert.equal(fetched.ok, true);
+
+  // 2. Daily mainnet {"FZDL":1,...} anchor memo verification (valid + tampered root)
+  const anchorOk = verifyFizzlDailyAnchorMemo(
+    fixture.dailyAnchorMemoJson,
+    fixture.envelope.day,
+    fixture.envelope.root,
+  );
+  assert.equal(anchorOk.ok, true);
+  const anchorTampered = verifyFizzlDailyAnchorMemo(
+    fixture.dailyAnchorMemoJson,
+    fixture.envelope.day,
+    'f'.repeat(64),
+  );
+  assert.equal(anchorTampered.ok, false);
+  if (!anchorTampered.ok) assert.equal(anchorTampered.code, FIZZL_ANCHOR_MEMO_INVALID_CODE);
+  console.log('  [PASS] Fizzl /delivery/:tx SSRF origin guard & daily mainnet {"FZDL":1,...} anchor verification');
+
+  // 3. ConcordiumPllEscrowTransport (transportKind = 'concordium-pll-node', zero custom contracts)
+  const transport = new ConcordiumPllEscrowTransport({
+    async submitPllLock(params) {
+      return {
+        txHash: createHash('sha256').update(`lock:${params.escrowId}`).digest('hex'),
+        blockHeight: 15_500_000,
+        finalized: true,
+      };
+    },
+    async queryPllLockFinality() {
+      return { finalized: true, blockHeight: 15_500_001 };
+    },
+    async submitPllRelease(params) {
+      return {
+        txHash: createHash('sha256').update(`release:${params.escrowId}`).digest('hex'),
+      };
+    },
+    async submitPllArbitration(params) {
+      return {
+        txHash: createHash('sha256').update(`arb:${params.escrowId}`).digest('hex'),
+      };
+    },
+  });
+  assert.equal(transport.mode, PROTOCOL_LEVEL_ESCROW_MODE);
+  assert.equal(transport.transportKind, 'concordium-pll-node');
+
+  const buyerAddr = '4UC8o4m8AgTxt5VBFbc2XeWR9dkRsf5n2p3r8u5k2s9m1w8v3x';
+  const sellerAddr = '3XSLuJcXg6xEua6iBPnWacc3iWh93yEDMCqX8FbE3RDSbEnT9P';
+  const arb1Addr = '4A111111111111111111111111111111111111111111111111';
+  const arb2Addr = '4B222222222222222222222222222222222222222222222222';
+  const verifierContractSha = createHash('sha256').update('phase28-fizzl-verifier-v1').digest('hex');
+  const buyerReceiptDigest = createHash('sha256').update('buyer-approval-28d').digest('hex');
+  const lock = await transport.prepareLock({
+    commitmentInput: {
+      escrowId: 'esc-pll-28d-01',
+      network: 'ccd:testnet',
+      buyerAddress: buyerAddr,
+      sellerAddress: sellerAddr,
+      assetKind: 'CCD',
+      amount: '2500000',
+      verifierContractSha256: verifierContractSha,
+      buyerDecisionReceiptDigest: buyerReceiptDigest,
+      arbitrators: [arb1Addr, arb2Addr],
+      arbitratorQuorumM: 2,
+      expiresAtUnix: 1_800_000_000,
+    },
+  });
+  const finality = await transport.verifyLockFinality(lock.escrowId, lock.commitment.commitmentHex);
+  assert.equal(finality.finalized, true);
+
+  // With requireJevDelivered: true and jev: null -> fails closed!
+  const blockedNullJev = await transport.releaseWithFizzlDeliveryProof({
+    escrowId: lock.escrowId,
+    commitmentHex: lock.commitment.commitmentHex,
+    verifierContractSha256: verifierContractSha,
+    envelope: fixture.envelope,
+    expectedTx: fixture.expectedTx,
+    expectedResponseBody: fixture.responseBody,
+    dailyAnchorMemoJson: fixture.dailyAnchorMemoJson,
+    requireJevDelivered: true,
+  });
+  assert.equal(blockedNullJev.ok, false);
+
+  // With requireJevDelivered: false (hash-only proof profile) -> releases PLL escrow cleanly!
+  const released = await transport.releaseWithFizzlDeliveryProof({
+    escrowId: lock.escrowId,
+    commitmentHex: lock.commitment.commitmentHex,
+    verifierContractSha256: verifierContractSha,
+    envelope: fixture.envelope,
+    expectedTx: fixture.expectedTx,
+    expectedResponseBody: fixture.responseBody,
+    dailyAnchorMemoJson: fixture.dailyAnchorMemoJson,
+    requireJevDelivered: false,
+  });
+  assert.equal(released.ok, true);
+  assert.equal(released.settlement?.state, 'released');
+
+  // 4. M-of-N Dispute Arbitration on ConcordiumPllEscrowTransport
+  const lockDispute = await transport.prepareLock({
+    commitmentInput: {
+      escrowId: 'esc-pll-28d-dispute',
+      network: 'ccd:testnet',
+      buyerAddress: buyerAddr,
+      sellerAddress: sellerAddr,
+      assetKind: 'CCD',
+      amount: '1000000',
+      verifierContractSha256: verifierContractSha,
+      buyerDecisionReceiptDigest: buyerReceiptDigest,
+      arbitrators: [arb1Addr, arb2Addr],
+      arbitratorQuorumM: 2,
+      expiresAtUnix: 1_800_000_000,
+    },
+  });
+  const disputeTermsDigest = computeRequestTermsDigest({
+    title: 'Escrow arbitration split 60/40',
+    category: 'escrow-arbitration',
+    terms: { escrowId: lockDispute.escrowId, sellerShareBps: 6000, buyerRefundBps: 4000 },
+  });
+  const arb1 = generateKeyPairSync('ed25519');
+  const arb2 = generateKeyPairSync('ed25519');
+  const r1 = signDecisionReceiptEd25519(
+    buildDecisionReceiptPayload({
+      request_id: 'arb-1',
+      decision: 'approved',
+      decided_by: arb1Addr,
+      terms_digest: disputeTermsDigest,
+    }),
+    { privateKey: arb1.privateKey, publicKey: arb1.publicKey },
+  );
+  const r2 = signDecisionReceiptEd25519(
+    buildDecisionReceiptPayload({
+      request_id: 'arb-2',
+      decision: 'approved',
+      decided_by: arb2Addr,
+      terms_digest: disputeTermsDigest,
+    }),
+    { privateKey: arb2.privateKey, publicKey: arb2.publicKey },
+  );
+  const settledArb = await transport.settleArbitration({
+    escrowId: lockDispute.escrowId,
+    commitmentHex: lockDispute.commitment.commitmentHex,
+    disputeAuditSha256: 'c'.repeat(64),
+    sellerShareBps: 6000,
+    buyerRefundBps: 4000,
+    expectedTermsDigest: disputeTermsDigest,
+    arbitratorReceipts: [r1, r2],
+  });
+  assert.equal(settledArb.ok, true);
+  assert.equal(settledArb.state, 'settled_by_arbitration');
+  console.log('  [PASS] ConcordiumPllEscrowTransport lock, Fizzl delivery release & 2-of-2 arbitration verified');
+}
+
+main().catch((err) => {
+  console.error('[verify-live-pll-and-fizzl] FAILED:', err);
+  process.exit(1);
+});

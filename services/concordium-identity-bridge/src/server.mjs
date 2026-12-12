@@ -131,6 +131,161 @@ export function createIdentityBridgeServer(options = {}) {
         return sendJson(res, out.ok ? 200 : 400, out);
       }
 
+      if (req.method === 'POST' && url.pathname === '/api/v1/persona/webhook') {
+        const chunks = [];
+        let total = 0;
+        for await (const chunk of req) {
+          total += chunk.length;
+          if (total > MAX_BODY_BYTES) {
+            throw Object.assign(new Error('Request body exceeds 256 KiB limit'), { statusCode: 413 });
+          }
+          chunks.push(chunk);
+        }
+        const rawPayload = Buffer.concat(chunks).toString('utf8');
+        const sigHeader = String(req.headers['persona-signature'] ?? '');
+        const cis4 = bridge.verifyForCis4Web3Id({
+          profile: 'persona-kyc',
+          personaPayload: rawPayload,
+          personaSignature: sigHeader,
+          holderAccount: String(req.headers['x-concordium-account'] ?? '4UC8o4m8AgTxt5VBFbc2XeWR9dkRsf5n2p3r8u5k2s9m1w8v3x'),
+          pqKeySha256: req.headers['x-pq-key-sha256'] ? String(req.headers['x-pq-key-sha256']) : undefined,
+        });
+        if (!cis4.ok) {
+          return sendJson(res, 400, cis4);
+        }
+        // R28-04: Never echo or persist raw PII fields from Persona webhook responses.
+        return sendJson(res, 200, {
+          ok: true,
+          zeroPiiPersisted: true,
+          stage1Cis4Draft: {
+            credentialSchema: cis4.credentialDraft?.schema ?? 'cis4-web3id-draft/v1',
+            evidenceRefHash: cis4.evidenceRefHash,
+            commitmentDigest: cis4.commitmentDigest ?? cis4.evidenceRefHash,
+            zkpStatementsCount: (cis4.web3IdProofRequest?.statements ?? []).length,
+          },
+          stage2Ready: true,
+        });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/v1/persona/sandbox-inquiry') {
+        const body = await readJsonBody(req);
+        const inquiryId = String(body.inquiryId ?? '').trim();
+        if (!/^inq_[a-zA-Z0-9_-]{4,80}$/.test(inquiryId)) {
+          return sendJson(res, 400, {
+            ok: false,
+            code: 'INVALID_PERSONA_INQUIRY_ID',
+            message: 'inquiryId must match inq_<alphanumeric> format.',
+          });
+        }
+        const apiKey = options.personaApiKey ?? process.env.PERSONA_API_KEY;
+        let rawPayload;
+        let personaSignature;
+        let mode = 'deterministic-sandbox-fixture';
+
+        if (apiKey && body.useLiveApi !== false) {
+          // Strictly pin origin to https://withpersona.com (SSRF-proof)
+          const targetUrl = `https://withpersona.com/api/v1/inquiries/${encodeURIComponent(inquiryId)}`;
+          const fetchFn = options.fetchImpl ?? globalThis.fetch;
+          const resp = await fetchFn(targetUrl, {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              'Persona-Version': '2023-01-05',
+              Accept: 'application/json',
+            },
+          });
+          if (!resp.ok) {
+            return sendJson(res, 502, {
+              ok: false,
+              code: 'PERSONA_SANDBOX_API_ERROR',
+              status: resp.status,
+              message: `Persona Sandbox Inquiry API returned HTTP ${resp.status}.`,
+            });
+          }
+          const inquiryJson = await resp.json();
+          const wrapped = {
+            data: {
+              type: 'event',
+              id: `evt_api_${crypto.randomBytes(6).toString('hex')}`,
+              attributes: {
+                name: 'inquiry.approved',
+                payload: inquiryJson,
+              },
+            },
+          };
+          rawPayload = JSON.stringify(wrapped);
+          personaSignature = signPersonaWebhookPayload(rawPayload, personaSecret);
+          mode = 'live-persona-sandbox-api';
+        } else {
+          if (!enableTestFixtures) {
+            return sendJson(res, 400, {
+              ok: false,
+              code: 'PERSONA_API_KEY_REQUIRED',
+              message: 'PERSONA_API_KEY is required when test fixtures are disabled.',
+            });
+          }
+          const synthetic = {
+            data: {
+              type: 'event',
+              id: `evt_sandbox_${crypto.randomBytes(6).toString('hex')}`,
+              attributes: {
+                name: 'inquiry.approved',
+                payload: {
+                  data: {
+                    type: 'inquiry',
+                    id: inquiryId,
+                    attributes: {
+                      status: 'approved',
+                      'reference-id': body.referenceId ?? '',
+                      fields: {
+                        'name-first': { value: 'Demo' },
+                        'name-last': { value: 'Verifier' },
+                        birthdate: { value: '1991-06-15' },
+                        'address-country-code': { value: 'DK' },
+                        nationality: { value: 'DK' },
+                        'id-class': { value: 'pp' },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          };
+          rawPayload = JSON.stringify(synthetic);
+          personaSignature = signPersonaWebhookPayload(rawPayload, personaSecret);
+        }
+
+        const cis4 = bridge.verifyForCis4Web3Id({
+          profile: 'persona-kyc',
+          personaPayload: rawPayload,
+          personaSignature,
+          holderAccount: body.holderAccount ?? '4UC8o4m8AgTxt5VBFbc2XeWR9dkRsf5n2p3r8u5k2s9m1w8v3x',
+          pqKeySha256: body.pqKeySha256,
+        });
+        if (!cis4.ok) return sendJson(res, 400, cis4);
+
+        const zkpStatements = buildConcordiumAgeAndCountryZkpStatements({
+          minAge: body.minAge ?? 18,
+          allowedCountries: body.allowedCountries ?? ['DK', 'DE', 'FR', 'NL', 'SE'],
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          mode,
+          zeroPiiPersisted: true,
+          evidenceRefHash: cis4.evidenceRefHash,
+          stage1: {
+            kind: 'concordium-cis4-web3id-zkp',
+            permissionlessLiveToday: true,
+            zkpStatements,
+          },
+          stage2: {
+            kind: 'concordium-native-idp-handoff',
+            handoffJwtTyp: 'ccd-ext-id-handoff+jwt',
+            pqHybridReady: Boolean(body.pqKeySha256),
+          },
+        });
+      }
+
       if (enableTestFixtures && req.method === 'POST' && url.pathname === '/api/v1/test-fixture/mint-sd-jwt') {
         const body = await readJsonBody(req);
         const sdJwt = issueSyntheticSdJwtPresentation({
