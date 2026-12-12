@@ -26,6 +26,8 @@ The Wallet Security & Key Management Architect owns the non-custodial key lifecy
 | `live-wallet-and-verifier-gated-execution` | `skills/live-wallet-and-verifier-gated-execution/SKILL.md` | Enforce configurable multi-wallet signing preferences, in-app confirmation modals, and WalletConnect v2 session hygiene |
 | `concordium-wallet-integration` | `skills/concordium-wallet-integration/SKILL.md` | Validate wallet handoff payloads, CSP strictness, and signing boundaries |
 | `security-and-hardening` | `skills/security-and-hardening/SKILL.md` | Prevent key leakage into logs, crash dumps, or audit bundles |
+| `hardware-fido2-and-airgapped-qr-signing` | `skills/hardware-fido2-and-airgapped-qr-signing/SKILL.md` | Updated ecosystem workflow for hardware fido2 and airgapped qr signing |
+| `concordium-identity-bridge-and-cis4-zkp` | `skills/concordium-identity-bridge-and-cis4-zkp/SKILL.md` | Updated ecosystem workflow for concordium identity bridge and cis4 zkp |
 
 ## Startup Protocol
 

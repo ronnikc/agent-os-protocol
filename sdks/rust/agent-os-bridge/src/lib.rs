@@ -225,17 +225,7 @@ fn decode_ed25519_signature(raw: &str) -> Result<Signature, String> {
     Ok(Signature::from_bytes(&arr))
 }
 
-/// Verifies cryptographic integrity of an Open Protocol v1.0 Ed25519 `DecisionReceipt` offline
-/// against its embedded public key (intended for Open Protocol conformance vector verification).
-///
-/// Deprecated: Unpinned signature check only — do not use as an authorization gate.
-/// Use `verify_decision_receipt_ed25519_with_trusted_keys` or `LocalGovernanceBridge::guard_mutating_tool` instead.
-#[deprecated(note = "Unpinned signature check only — do not use as an authorization gate. Use verify_decision_receipt_ed25519_with_trusted_keys or LocalGovernanceBridge::guard_mutating_tool instead.")]
-pub fn verify_decision_receipt_ed25519(receipt: &Value, expected_terms_digest: Option<&str>) -> Result<(), String> {
-    verify_decision_receipt_ed25519_internal(receipt, expected_terms_digest, None, false)
-}
-
-/// Cryptographically verifies an Open Protocol v1.0/v1.1 Ed25519 `DecisionReceipt` offline and
+/// Cryptographically verifies an Open Protocol v1.0/v1.1/v2.0 Ed25519 `DecisionReceipt` offline and
 /// fails closed with `NO_TRUSTED_SIGNERS_CONFIGURED` when `trusted_public_keys` is empty.
 pub fn verify_decision_receipt_ed25519_with_trusted_keys(
     receipt: &Value,
@@ -758,8 +748,9 @@ mod tests {
                     let scheme = receipt["signer"]["scheme"].as_str().unwrap_or("");
                     if scheme == "ed25519" {
                         let expected_td = input.get("expectedTermsDigest").and_then(|v| v.as_str());
-                        #[allow(deprecated)]
-                        let res = verify_decision_receipt_ed25519(receipt, expected_td);
+                        let pub_key = receipt["signer"]["public_key"].as_str().unwrap_or("");
+                        let trusted: Vec<&str> = if pub_key.is_empty() { vec![] } else { vec![pub_key] };
+                        let res = verify_decision_receipt_ed25519_with_trusted_keys(receipt, expected_td, &trusted);
                         assert_eq!(
                             res.is_ok(),
                             expect_valid,

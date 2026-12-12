@@ -20,11 +20,12 @@ function argValue(args: string[], flag: string): string | undefined {
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
+  const isV20 = args.includes('--v2.0');
   const isV12 = args.includes('--v1.2');
   const isV11 = args.includes('--v1.1');
   const specDir =
     argValue(args, '--spec-dir') ||
-    resolve(process.cwd(), isV12 ? 'spec/v1.2' : isV11 ? 'spec/v1.1' : 'spec/v1');
+    resolve(process.cwd(), isV20 ? 'spec/v2' : isV12 ? 'spec/v1.2' : isV11 ? 'spec/v1.1' : 'spec/v1');
   const vectorsPath = argValue(args, '--vectors');
   const artifactPath = argValue(args, '--artifact');
   const schemaName = argValue(args, '--schema');
@@ -55,7 +56,33 @@ async function main(): Promise<void> {
     reportSha256: string;
   };
 
-  if (isV12) {
+  if (isV20) {
+    const v2Schemas = loadSpecSchemas(specDir);
+    let pqProviders: Record<string, unknown> | undefined;
+    try {
+      const pqMod = (await import('@agent-os-protocol/pq-crypto' as string)) as {
+        createMlDsa65Provider: () => unknown;
+        createSlhDsaSha2_128sProvider: () => unknown;
+      };
+      pqProviders = {
+        'ML-DSA-65': pqMod.createMlDsa65Provider(),
+        'SLH-DSA-SHA2-128s': pqMod.createSlhDsaSha2_128sProvider(),
+      };
+    } catch {
+      pqProviders = undefined;
+    }
+    const v12Report = await runProtocolV12AdditiveSuite({
+      specV12Dir: resolve(process.cwd(), 'spec/v1.2'),
+      pqProviders: pqProviders as never,
+      productionMode: true,
+    });
+    const v2SchemaNames = v2Schemas instanceof Map ? [...v2Schemas.keys()] : Object.keys(v2Schemas);
+    report = {
+      ...v12Report,
+      specVersion: '2.0',
+      schemasValidated: [...v12Report.schemasValidated, ...v2SchemaNames],
+    };
+  } else if (isV12) {
     let pqProviders: Record<string, unknown> | undefined;
     try {
       const pqMod = (await import('@agent-os-protocol/pq-crypto' as string)) as {

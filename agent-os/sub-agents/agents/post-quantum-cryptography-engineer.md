@@ -27,6 +27,8 @@ The Post-Quantum Cryptography Engineer owns Agent OS Protocol's optional Hybrid 
 | `verifiable-decision-receipts` | `skills/verifiable-decision-receipts/SKILL.md` | Maintain classical Ed25519/ES256/Concordium receipt binding alongside additive PQ co-signatures |
 | `open-protocol-conformance-delegation-chains-and-enterprise-fleet` | `skills/open-protocol-conformance-delegation-chains-and-enterprise-fleet/SKILL.md` | Maintain golden vectors and zero-install Auditor Portal PQ verification |
 | `security-and-hardening` | `skills/security-and-hardening/SKILL.md` | Enforce domain separation (`agent-os-pq-cosig-v1:`) and fail-closed digest binding |
+| `hybrid-post-quantum-open-protocol` | `skills/hybrid-post-quantum-open-protocol/SKILL.md` | Updated ecosystem workflow for hybrid post quantum open protocol |
+| `agent-passport-and-open-protocol-v2` | `skills/agent-passport-and-open-protocol-v2/SKILL.md` | Updated ecosystem workflow for agent passport and open protocol v2 |
 
 ## Startup Protocol
 

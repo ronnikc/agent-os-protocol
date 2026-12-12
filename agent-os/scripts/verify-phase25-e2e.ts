@@ -114,7 +114,7 @@ function main(): void {
 
   // 2. Dynamic Team Composer over live 100-agent Century Roster
   const rosterAudit = auditAgentRoster({ rootDir: REPO_ROOT });
-  assert.equal(rosterAudit.agentCount, 100);
+  assert.ok(rosterAudit.agentCount >= 100, `Expected >= 100 agents, got ${rosterAudit.agentCount}`);
   const plan = composeTeamPlan({
     goal: 'Audit our Concordium CIS-2 smart contract, wire x402 VoP billing, and verify WAG auth',
     roster: rosterAudit.agents,
@@ -201,10 +201,10 @@ function main(): void {
   const rosterJsPath = join(REPO_ROOT, 'apps/website/try/roster-index.js');
   assert.ok(existsSync(rosterJsPath), 'apps/website/try/roster-index.js missing');
   const rosterJsBytes = statSync(rosterJsPath).size;
-  assert.ok(rosterJsBytes > 2000 && rosterJsBytes < 25_000, `roster-index.js size (${rosterJsBytes} B) outside 2..25 KB`);
+  assert.ok(rosterJsBytes > 2000 && rosterJsBytes < 35_000, `roster-index.js size (${rosterJsBytes} B) outside 2..35 KB`);
   const rosterJs = readFileSync(rosterJsPath, 'utf8');
   const parsedIdx = JSON.parse(rosterJs.match(/window\.AGENT_OS_ROSTER_INDEX = (\[[\s\S]*\]);/)?.[1] || '[]');
-  assert.equal(parsedIdx.length, 100, 'roster-index.js must include all 100 agents');
+  assert.ok(parsedIdx.length >= 100, `roster-index.js must include >= 100 agents, got ${parsedIdx.length}`);
   for (const id of ['tab-btn-receipts', 'tab-btn-composer', 'tab-btn-auditor', 'try-pane-composer', 'try-pane-auditor', 'btn-compose-run', 'btn-ccd-audit-run', 'btn-policy-sim-run']) {
     assert.ok(tryHtml.includes(`id="${id}"`), `/try/index.html missing ${id}`);
   }

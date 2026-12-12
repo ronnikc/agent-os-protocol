@@ -31,9 +31,9 @@ async function main(): Promise<void> {
 
   const roster = auditAgentRoster({ rootDir: REPO_ROOT, maxJaccardOverlap: 0.55 });
   assert.equal(roster.ok, true, `Roster audit failed: ${JSON.stringify(roster.violations)}`);
-  assert.equal(roster.agentCount, 100, `Expected 100 agents, got ${roster.agentCount}`);
-  assert.equal(roster.skillCount, 100, `Expected 100 skills, got ${roster.skillCount}`);
-  assert.equal(roster.presetCount, 16, `Expected 16 presets, got ${roster.presetCount}`);
+  assert.ok(roster.agentCount >= 100, `Expected >= 100 agents, got ${roster.agentCount}`);
+  assert.ok(roster.skillCount >= 100, `Expected >= 100 skills, got ${roster.skillCount}`);
+  assert.ok(roster.presetCount >= 16, `Expected >= 16 presets, got ${roster.presetCount}`);
 
   await check('1. SmartDispatcher routes 100 canonical domain tasks across all 100 specialists (>= 85% top-1, >= 95% top-3, < 5 ms p95)', () => {
     let top1Hits = 0;
@@ -91,7 +91,7 @@ async function main(): Promise<void> {
     }
     assert.ok(agentsJs.includes('cohortCounts'), 'agents.js missing per-cohort counter wiring');
     assert.ok(agentsJs.includes('a.skills'), 'agents.js missing skill-aware search');
-    assert.equal(Object.keys(presets).length, 16);
+    assert.ok(Object.keys(presets).length >= 16, `Expected >= 16 presets, got ${Object.keys(presets).length}`);
     assert.ok(presets['concordium-smart-contracts'], 'Missing concordium-smart-contracts preset');
   });
 

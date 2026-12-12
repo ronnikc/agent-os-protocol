@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-os-protocol.com/spec/v2/schemas/agent-passport.schema.json",
+  "title": "Agent OS Open Protocol v2.0 AgentPassport",
+  "type": "object",
+  "required": ["payload", "passportDigest", "issuerPublicKeyPem", "signatureBase64Url"],
+  "properties": {
+    "payload": {
+      "type": "object",
+      "required": ["schema", "passportId", "agentDid", "rootHumanAnchor", "issuerDid", "delegationCeiling", "trackRecord", "issuedAt", "expiresAt"],
+      "properties": {
+        "schema": { "const": "agent-os-passport/v2" },
+        "passportId": { "type": "string", "minLength": 4 },
+        "agentDid": { "type": "string", "minLength": 8 },
+        "displayName": { "type": "string" },
+        "rootHumanAnchor": { "type": "string", "minLength": 8 },
+        "rootHumanAnchorKind": { "enum": ["concordium-account", "concordium-cis4-zkp", "webauthn-passkey"] },
+        "issuerDid": { "type": "string" },
+        "revocationPointer": { "type": "string" },
+        "issuedAt": { "type": "string" },
+        "expiresAt": { "type": "string" }
+      }
+    },
+    "passportDigest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "issuerPublicKeyPem": { "type": "string" },
+    "signatureBase64Url": { "type": "string" },
+    "pqCosignature": { "type": "object" }
+  }
+}

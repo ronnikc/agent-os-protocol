@@ -234,7 +234,20 @@ switch (cmd) {
     delegateTsx('agent-os/scripts/roster-audit-cli.ts', rest);
     break;
   case 'policy':
-    delegateTsx('agent-os/scripts/policy-simulate-cli.ts', rest);
+    if (rest[0] === 'compile') {
+      delegateTsx('agent-os/scripts/v4-cli.ts', ['policy-compile', ...rest.slice(1)]);
+    } else {
+      delegateTsx('agent-os/scripts/policy-simulate-cli.ts', rest);
+    }
+    break;
+  case 'passport':
+    delegateTsx('agent-os/scripts/v4-cli.ts', ['passport', ...rest]);
+    break;
+  case 'redteam':
+    delegateTsx('agent-os/scripts/v4-cli.ts', ['redteam', ...rest]);
+    break;
+  case 'quickstart':
+    delegateTsx('agent-os/scripts/v4-cli.ts', ['quickstart', ...rest]);
     break;
   case 'compose':
     delegateTsx('agent-os/scripts/team-compose-cli.ts', rest);

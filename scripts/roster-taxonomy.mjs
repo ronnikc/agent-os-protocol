@@ -133,6 +133,20 @@ export const AGENT_COHORT_MAP = {
   'technical-benchmark-analyst': 'growth',
   'open-standards-liaison': 'growth',
   'solutions-architect': 'growth',
+
+  // Ecosystem Mastery Cohort: Concordium, Polyglot SDKs, SaaS & v4.0 (+12 -> 112)
+  'concordium-identity-bridge-architect': 'cms',
+  'concordium-pll-and-x402-engineer': 'cms',
+  'concordium-rust-sdk-specialist': 'engineering',
+  'concordium-go-sdk-specialist': 'engineering',
+  'agent-os-framework-integrator': 'engineering',
+  'open-protocol-v2-standards-architect': 'cms',
+  'hardware-signing-and-passkey-engineer': 'cms',
+  'fleet-safety-and-killswitch-operator': 'auditing',
+  'enterprise-saas-multitenancy-architect': 'engineering',
+  'adversarial-redteam-engineer': 'auditing',
+  'autonomous-rfq-commerce-architect': 'cms',
+  'visual-mission-control-engineer': 'engineering',
 };
 
 export const SKILL_CATEGORY_MAP = {
@@ -239,4 +253,18 @@ export const SKILL_CATEGORY_MAP = {
   'concordium-smart-contract-development': 'domain',
   'concordium-contract-security-and-abi-verification': 'quality',
   'century-roster-orchestration-and-smart-dispatch': 'process',
+
+  // Ecosystem Mastery Skills #101-#112
+  'hybrid-post-quantum-open-protocol': 'quality',
+  'polyglot-concordium-and-pq-sdks': 'engineering',
+  'concordium-identity-bridge-and-cis4-zkp': 'domain',
+  'x402-cross-chain-buyer-proofs-and-vop': 'domain',
+  'concordium-pll-escrow-and-fizzl-delivery': 'domain',
+  'drop-in-framework-adapters-and-approval-channels': 'engineering',
+  'policy-simulation-team-composer-and-sarif-gates': 'process',
+  'execution-attestation-killswitch-and-circuit-breakers': 'quality',
+  'enterprise-saas-rls-dual-rail-billing-and-auditors': 'engineering',
+  'agent-passport-and-open-protocol-v2': 'domain',
+  'hardware-fido2-and-airgapped-qr-signing': 'quality',
+  'autonomous-rfq-commerce-nl-policy-and-redteam-arena': 'quality',
 };

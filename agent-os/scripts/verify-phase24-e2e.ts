@@ -69,16 +69,16 @@ async function main(): Promise<void> {
   const roster = auditAgentRoster({ rootDir: REPO_ROOT, maxJaccardOverlap: 0.55 });
   await step('100x100 Century Roster Audit & Zero-Drift Catalog Sync (AO-24B/24C/24D)', () => {
     assert.equal(roster.ok, true, `Roster violations: ${JSON.stringify(roster.violations)}`);
-    assert.equal(roster.agentCount, 100);
-    assert.equal(roster.skillCount, 100);
-    assert.equal(roster.presetCount, 16);
+    assert.ok(roster.agentCount >= 100, `Expected >= 100 agents, got ${roster.agentCount}`);
+    assert.ok(roster.skillCount >= 100, `Expected >= 100 skills, got ${roster.skillCount}`);
+    assert.ok(roster.presetCount >= 16, `Expected >= 16 presets, got ${roster.presetCount}`);
     const syncOut = execFileSync(
       process.execPath,
       [join(REPO_ROOT, 'scripts', 'sync-roster-catalog.mjs'), '--check'],
       { encoding: 'utf8', windowsHide: true },
     );
     assert.ok(syncOut.includes('0 drift'));
-    return `agents=100, skills=100, presets=16, maxOverlap=${roster.maxObservedOverlap?.jaccard}, drift=0`;
+    return `agents=${roster.agentCount}, skills=${roster.skillCount}, presets=${roster.presetCount}, maxOverlap=${roster.maxObservedOverlap?.jaccard}, drift=0`;
   });
 
   // 3. SmartDispatcher-100 Routing Benchmark (AO-24E)
@@ -178,11 +178,11 @@ async function main(): Promise<void> {
       const rosterRes = await fetch(`${base}/api/ops/roster/audit`);
       assert.equal(rosterRes.status, 200);
       const rosterJson = (await rosterRes.json()) as { ok: boolean; roster: { agentCount: number; skillCount: number; presetCount: number } };
-      assert.equal(rosterJson.roster.agentCount, 100);
-      assert.equal(rosterJson.roster.skillCount, 100);
-      assert.equal(rosterJson.roster.presetCount, 16);
+      assert.ok(rosterJson.roster.agentCount >= 100);
+      assert.ok(rosterJson.roster.skillCount >= 100);
+      assert.ok(rosterJson.roster.presetCount >= 16);
 
-      return 'contractAudit=200/pass, traversalBlocked=403, rosterRoute=100/100/16';
+      return `contractAudit=200/pass, traversalBlocked=403, rosterRoute=${rosterJson.roster.agentCount}/${rosterJson.roster.skillCount}/${rosterJson.roster.presetCount}`;
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
       rmSync(tmpWs, { recursive: true, force: true });
@@ -194,15 +194,15 @@ async function main(): Promise<void> {
     const website = readFileSync(join(REPO_ROOT, 'apps', 'website', 'index.html'), 'utf8');
     const llmsTxt = readFileSync(join(REPO_ROOT, 'apps', 'website', 'llms.txt'), 'utf8');
     const agentsList = JSON.parse(readFileSync(join(REPO_ROOT, 'agent-os-panel', 'agents-list.json'), 'utf8'));
-    assert.ok(website.includes('All Cohorts (100 Agents)'));
-    assert.ok(website.includes('The 100-Skill Bundled Catalog'));
-    assert.ok(website.includes('All Categories (100 Skills)'));
-    assert.equal(agentsList.agents.length, 100);
+    assert.ok(website.includes(`All Cohorts (${roster.agentCount} Agents)`));
+    assert.ok(website.includes(`The ${roster.skillCount}-Skill Bundled Catalog`));
+    assert.ok(website.includes(`All Categories (${roster.skillCount} Skills)`));
+    assert.equal(agentsList.agents.length, roster.agentCount);
     assert.ok(llmsTxt.includes('agent-os concordium contract'));
     assert.ok(llmsTxt.includes('agent-os roster audit'));
     assert.equal(existsSync(join(REPO_ROOT, 'docs', 'concordium-smart-contracts-and-century-roster.md')), true);
     assert.equal(existsSync(join(REPO_ROOT, 'docs', 'phase-24', 'release-evidence.md')), true);
-    return 'website=100x100, panelAgents=100, llmsTxt=synced, docs=present';
+    return `website=${roster.agentCount}x${roster.skillCount}, panelAgents=${agentsList.agents.length}, llmsTxt=synced, docs=present`;
   });
 
   console.log(`\nPASSED: ${passed}/${passed}\n`);

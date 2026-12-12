@@ -35,6 +35,8 @@ The Commerce & x402 Specialist owns sovereign agent payments and HTTP proof-gate
 | `observability-e2ee-sync-live-marketplace-and-facilitator-routing` | `skills/observability-e2ee-sync-live-marketplace-and-facilitator-routing/SKILL.md` | Route x402 settlements across ordered multi-facilitator failover chains (`FacilitatorRouter` + fail-closed `REQUIRES_RESIGN_FOR_FEE_PAYER`), reconcile multi-feed `/transactions.json`, and operate zero-contract `PllEscrowTransport` (`InMemoryPllEscrowTransport`) & `UnifiedFinOpsCostLedger` |
 | `unhobbled-adaptive-harness-vop-and-adversarial-proof` | `skills/unhobbled-adaptive-harness-vop-and-adversarial-proof/SKILL.md` | Enforce EU Reg 2024/886 Verification of Payee (`evaluatePayeeVerificationGate`: `MATCH` / `CLOSE_MATCH` / `NO_MATCH` / `UNVERIFIED`), durable `PayOnceIdempotencyLedger` (`PAYABLE_ALREADY_PAID`), Proof-of-Delivery SHA-256 + binary Merkle verification (`verifyDeliveryProofForEscrow`) for PLL-ready escrow, and `agent-os doctor --x402 --badge --check-payee` |
 | `workload-authz-grant-and-deterministic-security-audit` | `skills/workload-authz-grant-and-deterministic-security-audit/SKILL.md` | Operate live PayOnce VoP + non-custodial `payable_registry_v3` Panel routes (`/api/ops/payonce/*`), SSRF-guarded `fetchDeliveryProofFromFeed()`, and Open Protocol v1.1 `vop-close-match` golden vectors |
+| `x402-cross-chain-buyer-proofs-and-vop` | `skills/x402-cross-chain-buyer-proofs-and-vop/SKILL.md` | Updated ecosystem workflow for x402 cross chain buyer proofs and vop |
+| `concordium-pll-escrow-and-fizzl-delivery` | `skills/concordium-pll-escrow-and-fizzl-delivery/SKILL.md` | Updated ecosystem workflow for concordium pll escrow and fizzl delivery |
 
 ## Startup Protocol
 

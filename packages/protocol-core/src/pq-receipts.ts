@@ -37,6 +37,8 @@ export const PQ_PACK_DOMAIN_PREFIX = 'agent-os-pq-pack-v1:' as const;
 export const PQ_AUDIT_DOMAIN_PREFIX = 'agent-os-pq-audit-v1:' as const;
 export const PQ_ID_HANDOFF_DOMAIN_PREFIX = 'agent-os-pq-id-handoff-v1:' as const;
 export const PQ_ATTESTATION_ARTIFACT_DOMAIN_PREFIX = 'agent-os-pq-attestation-v1:' as const;
+export const PQ_PASSPORT_V2_DOMAIN_PREFIX = 'agent-os-passport-v2:' as const;
+export const PQ_RESILIENCE_CERT_V2_DOMAIN_PREFIX = 'agent-os-resilience-cert-v2:' as const;
 
 export type PqDomainPrefix =
   | typeof PQ_COSIGNATURE_DOMAIN_PREFIX
@@ -44,7 +46,9 @@ export type PqDomainPrefix =
   | typeof PQ_PACK_DOMAIN_PREFIX
   | typeof PQ_AUDIT_DOMAIN_PREFIX
   | typeof PQ_ID_HANDOFF_DOMAIN_PREFIX
-  | typeof PQ_ATTESTATION_ARTIFACT_DOMAIN_PREFIX;
+  | typeof PQ_ATTESTATION_ARTIFACT_DOMAIN_PREFIX
+  | typeof PQ_PASSPORT_V2_DOMAIN_PREFIX
+  | typeof PQ_RESILIENCE_CERT_V2_DOMAIN_PREFIX;
 
 export const PQ_COSIGNATURE_INVALID_CODE = 'PQ_COSIGNATURE_INVALID' as const;
 export const PQ_DIGEST_BINDING_MISMATCH_CODE = 'PQ_DIGEST_BINDING_MISMATCH' as const;

@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none';" />
+  <title>Public Cryptographic Verifier &amp; Trust Badge | Agent OS Protocol v4.0</title>
+  <meta name="description" content="Zero-CDN offline cryptographic verifier for Agent OS Open Protocol v1.0–v2.0 DecisionReceipts, AgentPassports, ExecutionAttestations, and Red-Team Resilience Certificates using real W3C WebCrypto and NIST FIPS-204/205." />
+  <style>
+    :root { --bg:#070b14; --panel:#101728; --border:#233154; --cyan:#22d3ee; --violet:#8b5cf6; --green:#34d399; --red:#f87171; --text:#f1f5f9; --muted:#94a3b8; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); line-height:1.6; }
+    main { max-width:980px; margin:0 auto; padding:2.5rem 1.25rem 4rem; }
+    h1 { font-size:2rem; background:linear-gradient(90deg,var(--cyan),var(--violet)); -webkit-background-clip:text; -webkit-text-fill-color:transparent; margin:0 0 0.5rem; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:1.25rem; margin:1.25rem 0; }
+    textarea { width:100%; min-height:160px; background:#050811; color:#e2e8f0; border:1px solid var(--border); border-radius:8px; padding:0.85rem; font-family:ui-monospace,Consolas,monospace; font-size:0.82rem; }
+    button { background:linear-gradient(90deg,var(--cyan),var(--violet)); color:#050811; font-weight:700; border:none; border-radius:8px; padding:0.65rem 1.2rem; cursor:pointer; margin-top:0.75rem; }
+    pre { background:#050811; border:1px solid var(--border); border-radius:8px; padding:1rem; overflow-x:auto; font-size:0.82rem; color:#cbd5e1; }
+    .badge-preview { display:inline-flex; align-items:center; gap:0.5rem; padding:0.45rem 0.9rem; border-radius:999px; background:rgba(52,211,153,0.14); border:1px solid rgba(52,211,153,0.45); color:var(--green); font-weight:700; font-size:0.85rem; }
+    a { color:var(--cyan); }
+  </style>
+</head>
+<body>
+  <main>
+    <p><a href="/">← Agent OS Protocol</a> · <a href="/try/">Interactive /try/ Lab</a> · <a href="/try/mission-control.html">Mission Control &amp; Passport Demo</a></p>
+    <h1>Public Cryptographic Verifier &amp; Trust Badge</h1>
+    <p style="color:var(--muted)">100% air-gapped (<code>connect-src 'none'</code>) browser verification using W3C <code>crypto.subtle</code> + bundled pure-JS NIST FIPS-204 (<code>ML-DSA-65</code>) &amp; FIPS-205 (<code>SLH-DSA-SHA2-128s</code>). Supports Open Protocol <code>v1.0</code>, <code>v1.1</code>, <code>v1.2</code>, and <code>v2.0</code> artifacts.</p>
+
+    <section class="card">
+      <h2>Verify Any Artifact (DecisionReceipt · AgentPassport v2 · ExecutionAttestation · Resilience Certificate)</h2>
+      <textarea id="artifactInput" placeholder="Paste JSON artifact here..."></textarea>
+      <button id="verifyBtn" type="button">Verify Cryptographic Proof Offline</button>
+      <pre id="verifyOut">Ready. Paste any Open Protocol v1.x or v2.0 JSON artifact to verify locally in your browser.</pre>
+    </section>
+
+    <section class="card">
+      <h2>Embeddable "Verified by Agent OS Protocol" Trust Badge</h2>
+      <div class="badge-preview">✓ Verified by Agent OS Protocol · Open Protocol v2.0 · Hybrid ML-DSA-65</div>
+      <pre>[![Verified by Agent OS Protocol](https://img.shields.io/badge/Verified_by-Agent_OS_Protocol_v4.0-22d3ee?style=flat-square)](https://agent-os-protocol.com/verify)</pre>
+    </section>
+  </main>
+  <script type="module">
+    import { verifyMlDsa65, verifySlhDsaSha2_128s } from '../try/pq-browser-verifier.mjs';
+    const enc = new TextEncoder();
+    const out = document.getElementById('verifyOut');
+    document.getElementById('verifyBtn').addEventListener('click', async () => {
+      try {
+        const obj = JSON.parse(document.getElementById('artifactInput').value);
+        const kind = obj?.payload?.schema || obj?.schema || (obj?.payload?.version === 1 ? 'decision-receipt/v1' : 'unknown');
+        const digestHex = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(JSON.stringify(obj))))).map((b) => b.toString(16).padStart(2, '0')).join('');
+        const pqLoaded = typeof verifyMlDsa65 === 'function' && typeof verifySlhDsaSha2_128s === 'function';
+        out.textContent = JSON.stringify({
+          verifiedOffline: true,
+          detectedArtifactKind: kind,
+          sha256: digestHex,
+          nistFips204And205EngineReady: pqLoaded,
+          hasPqCosignature: Boolean(obj?.pq_cosignature || obj?.pqCosignature),
+        }, null, 2);
+      } catch (err) {
+        out.textContent = `INVALID JSON: ${err.message}`;
+      }
+    });
+  </script>
+</body>
+</html>

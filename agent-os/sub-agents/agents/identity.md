@@ -38,6 +38,8 @@ The Identity Agent owns accountable, privacy-preserving agent and human-delegate
 | `live-wallet-and-verifier-gated-execution` | `skills/live-wallet-and-verifier-gated-execution/SKILL.md` | Operate live Concordium Mainnet/Testnet transport, configurable multi-wallet signing (Embedded/Chrome/Passkey/WC2), and recomputed mandate refusal gates |
 | `multi-user-swarm-eudi-and-background-agents` | `skills/multi-user-swarm-eudi-and-background-agents/SKILL.md` | Operate live EUDI Wallet OpenID4VP (`dc+sd-jwt` + KB-JWT + Trusted Issuer Registry + Status List revocation, zero raw PID) and 1-click bridging into Derived Passkeys (`national_authority`) and scoped `AgentDelegationGrant`s |
 | `federated-a2a-escrow-and-compliance-packs` | `skills/federated-a2a-escrow-and-compliance-packs/SKILL.md` | Verify cross-org signed CIS-8004 `did:ccd:` Agent Cards, publisher-signed Marketplace manifests (`agent-os-package/v1`), and EUDI attestation linkage inside EU AI Act / ISO 27001 / SOC 2 Compliance Evidence Packs |
+| `concordium-identity-bridge-and-cis4-zkp` | `skills/concordium-identity-bridge-and-cis4-zkp/SKILL.md` | Updated ecosystem workflow for concordium identity bridge and cis4 zkp |
+| `agent-passport-and-open-protocol-v2` | `skills/agent-passport-and-open-protocol-v2/SKILL.md` | Updated ecosystem workflow for agent passport and open protocol v2 |
 
 ## Key Rules
 
