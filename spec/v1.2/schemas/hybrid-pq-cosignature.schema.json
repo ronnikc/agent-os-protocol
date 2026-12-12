@@ -29,7 +29,8 @@
         "agent-os-pq-delegation-v1:",
         "agent-os-pq-pack-v1:",
         "agent-os-pq-audit-v1:",
-        "agent-os-pq-id-handoff-v1:"
+        "agent-os-pq-id-handoff-v1:",
+        "agent-os-pq-attestation-v1:"
       ]
     },
     "classicalPayloadDigest": {

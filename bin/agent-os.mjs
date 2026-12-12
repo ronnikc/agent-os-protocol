@@ -131,7 +131,11 @@ function delegateTsx(scriptRelPath, extraArgs) {
 const [cmd, ...rest] = process.argv.slice(2);
 switch (cmd) {
   case 'init':
-    runInit(rest[0]);
+    if (rest.includes('--framework')) {
+      delegateTsx('agent-os/scripts/framework-init-cli.ts', rest);
+    } else {
+      runInit(rest[0]);
+    }
     break;
   case 'setup':
     delegateTsx('agent-os/scripts/setup-cli.ts', ['setup', ...rest]);
@@ -240,6 +244,9 @@ switch (cmd) {
     break;
   case 'memory':
     delegateTsx('agent-os/scripts/memory-compact-cli.ts', rest);
+    break;
+  case 'watch':
+    delegateTsx('agent-os/scripts/watch-cli.ts', rest);
     break;
   default:
     console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|memory|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');

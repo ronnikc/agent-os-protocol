@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-os-protocol.com/spec/v1.2/schemas/execution-attestation.schema.json",
+  "title": "Agent OS Open Protocol v1.2 ExecutionAttestation",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["payload", "payload_digest", "signer", "signature"],
+  "properties": {
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "attestation_id", "task_id", "agent_id", "lobby_id", "started_at", "completed_at", "intent", "runtime", "execution", "verification"],
+      "properties": {
+        "schema": { "type": "string", "const": "agent-os-execution-attestation/v1.2" },
+        "attestation_id": { "type": "string", "minLength": 1 },
+        "task_id": { "type": "string", "minLength": 1 },
+        "agent_id": { "type": "string", "minLength": 1 },
+        "lobby_id": { "type": "string", "minLength": 1 },
+        "started_at": { "type": "string", "minLength": 10 },
+        "completed_at": { "type": "string", "minLength": 10 },
+        "intent": {
+          "type": "object",
+          "required": ["promptSha256", "decisionReceiptDigest"],
+          "properties": {
+            "promptSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "decisionReceiptDigest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "delegationRootDid": { "type": "string" },
+            "policySha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+          }
+        },
+        "runtime": {
+          "type": "object",
+          "required": ["provider", "modelId", "harnessProfile", "skillDigests"],
+          "properties": {
+            "provider": { "type": "string", "minLength": 1 },
+            "modelId": { "type": "string", "minLength": 1 },
+            "harnessProfile": { "type": "string", "minLength": 1 },
+            "skillDigests": { "type": "array", "items": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+          }
+        },
+        "execution": {
+          "type": "object",
+          "required": ["toolCallsMerkleRoot", "fileDiffsMerkleRoot", "toolCallCount", "refusedCount", "totalCostUsd"],
+          "properties": {
+            "toolCallsMerkleRoot": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "fileDiffsMerkleRoot": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "toolCallCount": { "type": "integer", "minimum": 0 },
+            "refusedCount": { "type": "integer", "minimum": 0 },
+            "totalCostUsd": { "type": "number", "minimum": 0 }
+          }
+        },
+        "verification": {
+          "type": "object",
+          "required": ["passed"],
+          "properties": {
+            "verifierContractSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "verdictSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "passed": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "payload_digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "signer": {
+      "type": "object",
+      "required": ["scheme", "id", "public_key"],
+      "properties": {
+        "scheme": { "type": "string", "const": "ed25519" },
+        "id": { "type": "string", "minLength": 1 },
+        "public_key": { "type": "string", "minLength": 20 }
+      }
+    },
+    "signature": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
+    "pq_cosignature": { "type": "object" }
+  }
+}

@@ -3,7 +3,7 @@
 
 # Phase 27 — Live Human-in-the-Loop Channels, Drop-In Framework Adapters, Unified x402 Commerce & Verifiable Agent Provenance (`v3.8.0`)
 
-**Status** — **Planned (Spec Suite Approved — Ready for Execution)** · Targets **`v3.8.0`** across TypeScript, Python, Go, Rust, Browser Auditor Portal, CLI, and Concordium Commerce surfaces.
+**Status** — **Implemented & Verified ([Release Evidence](release-evidence.md))** · Targets **`v3.8.0`** across TypeScript, Python, Go, Rust, Browser Auditor Portal, CLI, and Concordium Commerce surfaces.
 
 [Architecture Spec](architecture-spec.md) · [Risk & Gaps Register](risk-and-gaps-register.md) · [Phase 28 plan](../phase-28/README.md) · [Phase 26 plan](../phase-26/README.md)
 

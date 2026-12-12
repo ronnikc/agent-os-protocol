@@ -36,6 +36,12 @@ from .pq import (
     compute_pq_public_key_sha256,
     verify_pq_cosignature_v12,
 )
+from .adapters import (
+    create_google_adk_plugin,
+    create_openai_agents_guardrail,
+    wrap_crewai_tool,
+    wrap_langgraph_tool,
+)
 
 __all__ = [
     "AgentOsGovernanceClient",
@@ -52,6 +58,8 @@ __all__ = [
     "canonical_json",
     "compute_pq_artifact_signing_bytes",
     "compute_pq_public_key_sha256",
+    "create_google_adk_plugin",
+    "create_openai_agents_guardrail",
     "decode_account_info_protobuf",
     "decode_concordium_account_address",
     "decode_ed25519_public_key",
@@ -65,4 +73,6 @@ __all__ = [
     "verify_pq_cosignature_envelope",
     "verify_pq_cosignature_v12",
     "verify_workload_identity",
+    "wrap_crewai_tool",
+    "wrap_langgraph_tool",
 ]
