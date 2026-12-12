@@ -25,16 +25,23 @@ import {
   buildDecisionReceiptPayload,
   computePqCosignatureSigningBytes,
   computeRequestTermsDigest,
-  createDeterministicReferencePqProvider,
   createNativeMlDsa65Provider,
   detectNativeNodeMlDsaSupport,
   PQ_COSIGNATURE_DOMAIN_PREFIX,
   PQ_COSIGNATURE_INVALID_CODE,
   PQ_DIGEST_BINDING_MISMATCH_CODE,
+  PQ_DOWNGRADE_REJECTED_CODE,
   PQ_PROVIDER_REQUIRED_CODE,
   signDecisionReceiptEd25519,
+  UNTRUSTED_PQ_SIGNER_CODE,
   verifyHybridDecisionReceipt,
 } from '@agent-os-protocol/protocol-core';
+import {
+  createMlDsa65Provider,
+  createSlhDsaSha2_128sProvider,
+  generateMlDsa65KeyPair,
+  generateSlhDsaSha2_128sKeyPair,
+} from '@agent-os-protocol/pq-crypto';
 // @ts-expect-error Pure browser ESM module without ambient .d.ts
 import { verifyAnyAuditArtifactWebCrypto } from '../../apps/auditor-portal/verifier.mjs';
 import {
@@ -81,19 +88,19 @@ async function run(): Promise<void> {
 
   const strictMissing = await verifyHybridDecisionReceipt(classicalReceipt, { requirePq: true });
   assert.equal(strictMissing.valid, false, 'requirePq: true must reject classical-only receipt');
-  assert.equal(strictMissing.code, PQ_COSIGNATURE_INVALID_CODE);
+  assert.equal(strictMissing.code, PQ_DOWNGRADE_REJECTED_CODE);
   checks.push({
     name: 'Classical-only receipt backward compatible & fails closed under requirePq=true',
     passed: true,
     detail: `compatValid=${compatRes.valid}, requirePqBlocked=${strictMissing.code}, nativeOpenSslMlDsa=${detectNativeNodeMlDsaSupport()}`,
   });
 
-  // 2. Hybrid ML-DSA-65 (FIPS-204) & SLH-DSA-SHA2-128s (FIPS-205) sign + verify
-  const mlDsa = createDeterministicReferencePqProvider('ML-DSA-65');
-  const mlKp = mlDsa.generateKeyPair('auditor-ml-dsa-key');
+  // 2. Hybrid real NIST FIPS-204 ML-DSA-65 & FIPS-205 SLH-DSA-SHA2-128s sign + verify
+  const mlProvider = createMlDsa65Provider();
+  const mlKp = generateMlDsa65KeyPair();
   const hybridMl = await attachPqCosignature(classicalReceipt, {
-    provider: mlDsa.provider,
-    privateKey: mlKp.privateKey,
+    provider: mlProvider,
+    privateKey: mlKp.secretKey,
     publicKeyBase64Url: mlKp.publicKeyBase64Url,
     signedAt: '2026-12-10T00:00:01.000Z',
   });
@@ -105,25 +112,40 @@ async function run(): Promise<void> {
   );
   const verifiedMl = await verifyHybridDecisionReceipt(hybridMl, {
     expectedTermsDigest: termsDigest,
-    pqProvider: mlDsa.provider,
+    trustedPublicKeys: [publicKey],
+    requireTrustedSigner: true,
+    trustedPqKeyHashes: [mlKp.publicKeySha256],
+    pqProvider: mlProvider,
     requirePq: true,
+    productionMode: true,
   });
   assert.equal(verifiedMl.valid, true, `ML-DSA-65 hybrid verification failed: ${verifiedMl.reason}`);
   assert.equal(verifiedMl.pqVerified, true);
   assert.equal(verifiedMl.pqAlgorithm, 'ML-DSA-65');
 
-  const slhDsa = createDeterministicReferencePqProvider('SLH-DSA-SHA2-128s');
-  const slhKp = slhDsa.generateKeyPair('auditor-slh-dsa-key');
+  const untrustedPinRes = await verifyHybridDecisionReceipt(hybridMl, {
+    expectedTermsDigest: termsDigest,
+    trustedPqKeyHashes: ['0'.repeat(64)],
+    pqProvider: mlProvider,
+    requirePq: true,
+  });
+  assert.equal(untrustedPinRes.valid, false);
+  assert.equal(untrustedPinRes.code, UNTRUSTED_PQ_SIGNER_CODE);
+
+  const slhProvider = createSlhDsaSha2_128sProvider();
+  const slhKp = generateSlhDsaSha2_128sKeyPair();
   const hybridSlh = await attachPqCosignature(classicalReceipt, {
-    provider: slhDsa.provider,
-    privateKey: slhKp.privateKey,
+    provider: slhProvider,
+    privateKey: slhKp.secretKey,
     publicKeyBase64Url: slhKp.publicKeyBase64Url,
     signedAt: '2026-12-10T00:00:02.000Z',
   });
   const verifiedSlh = await verifyHybridDecisionReceipt(hybridSlh, {
     expectedTermsDigest: termsDigest,
-    pqProvider: slhDsa.provider,
+    trustedPqKeyHashes: [slhKp.publicKeySha256],
+    pqProvider: slhProvider,
     requirePq: true,
+    productionMode: true,
   });
   assert.equal(verifiedSlh.valid, true, `SLH-DSA hybrid verification failed: ${verifiedSlh.reason}`);
   assert.equal(verifiedSlh.pqNistFips, 'FIPS-205');
@@ -172,13 +194,13 @@ async function run(): Promise<void> {
   const rawPqSig = Buffer.from(tamperedPqSig.pq_cosignature!.signatureBase64Url, 'base64url');
   rawPqSig[0] ^= 0xff;
   tamperedPqSig.pq_cosignature!.signatureBase64Url = rawPqSig.toString('base64url');
-  const badPqRes = await verifyHybridDecisionReceipt(tamperedPqSig, { pqProvider: mlDsa.provider });
+  const badPqRes = await verifyHybridDecisionReceipt(tamperedPqSig, { pqProvider: mlProvider });
   assert.equal(badPqRes.valid, false);
   assert.equal(badPqRes.code, PQ_COSIGNATURE_INVALID_CODE);
 
   const transplantedPq = structuredClone(hybridMl);
   transplantedPq.pq_cosignature!.classicalPayloadDigest = '0'.repeat(64);
-  const digestMismatchRes = await verifyHybridDecisionReceipt(transplantedPq, { pqProvider: mlDsa.provider });
+  const digestMismatchRes = await verifyHybridDecisionReceipt(transplantedPq, { pqProvider: mlProvider });
   assert.equal(digestMismatchRes.valid, false);
   assert.equal(digestMismatchRes.code, PQ_DIGEST_BINDING_MISMATCH_CODE);
 
@@ -186,7 +208,7 @@ async function run(): Promise<void> {
   const rawClassicalSig = Buffer.from(tamperedClassical.signature, 'base64url');
   rawClassicalSig[0] ^= 0xff;
   tamperedClassical.signature = rawClassicalSig.toString('base64url');
-  const badClassicalRes = await verifyHybridDecisionReceipt(tamperedClassical, { pqProvider: mlDsa.provider });
+  const badClassicalRes = await verifyHybridDecisionReceipt(tamperedClassical, { pqProvider: mlProvider });
   assert.equal(badClassicalRes.valid, false);
   assert.equal(badClassicalRes.code, 'CLASSICAL_RECEIPT_INVALID');
   checks.push({

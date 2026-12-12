@@ -25,6 +25,7 @@ import {
 } from '@agent-os-protocol/protocol-core';
 import { createLobbyStore, SqliteLobbyStore } from '@agent-os/lobby-server';
 import { runAdversarialAttackCatalogue } from './attack-catalogue.js';
+import { getRuntimeVersion } from './runtime-version.js';
 
 function argValue(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -196,7 +197,7 @@ async function main(): Promise<void> {
     if (format === 'sarif') {
       const sarif = toSarifLog({
         toolName: 'agent-os-audit-attacks',
-        toolVersion: '3.6.0',
+        toolVersion: getRuntimeVersion(),
         findings: report.results
           .filter((r) => !r.refused)
           .map((r) => ({
@@ -276,7 +277,7 @@ async function main(): Promise<void> {
     if (format === 'sarif') {
       const sarif = toSarifLog({
         toolName: 'agent-os-audit-code',
-        toolVersion: '3.6.0',
+        toolVersion: getRuntimeVersion(),
         findings: confirmedFindings.map((f) => ({
           ruleId: f.bugClass,
           severity: f.severity,

@@ -10,6 +10,7 @@ import { writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { auditAgentRoster, toJunitXml, toSarifLog } from '@agent-os-protocol/protocol-core';
+import { getRuntimeVersion } from './runtime-version.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '../..');
@@ -47,7 +48,7 @@ function main(): void {
   if (format === 'sarif') {
     const sarif = toSarifLog({
       toolName: 'agent-os-roster-audit',
-      toolVersion: '3.6.0',
+      toolVersion: getRuntimeVersion(),
       findings: report.violations.map((v) => ({
         ruleId: v.code,
         severity: 'high' as const,

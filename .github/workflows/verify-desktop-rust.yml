@@ -7,6 +7,7 @@ on:
       - 'sdks/rust/**'
       - 'spec/v1/**'
       - 'spec/v1.1/**'
+      - 'spec/v1.2/**'
       - 'scripts/fetch-bundled-node.mjs'
       - '.github/workflows/verify-desktop-rust.yml'
   workflow_dispatch:
@@ -50,4 +51,7 @@ jobs:
           cargo package --allow-dirty --list
       - name: Cargo test & check (sdks/rust/agent-os-protocol-concordium)
         working-directory: sdks/rust/agent-os-protocol-concordium
+        run: cargo test --verbose
+      - name: Cargo test & Open Protocol v1.2 FIPS-203/204/205 vectors (sdks/rust/agent-os-protocol-pq)
+        working-directory: sdks/rust/agent-os-protocol-pq
         run: cargo test --verbose

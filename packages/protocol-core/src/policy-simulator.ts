@@ -27,6 +27,7 @@ export type ApprovalRiskTier = 'low' | 'medium' | 'high' | 'critical';
 export type PolicySimulationErrorCode =
   | 'POLICY_CANNOT_BYPASS_HUMAN_RECEIPT'
   | 'POLICY_SIMULATION_WEAKENS_SECURITY'
+  | 'POLICY_CANNOT_DOWNGRADE_PQ'
   | 'APPROVAL_ROUTE_UNMATCHED';
 
 export class PolicySimulationError extends Error {
@@ -53,6 +54,8 @@ export interface SimulationPolicyRule {
   maxAmountMicroCcd?: string;
   maxDelegationDepth?: number;
   requireHumanReceipt?: boolean;
+  /** Require hybrid Post-Quantum co-signature (`ML-DSA-65` / `SLH-DSA`) on matched actions. */
+  requirePostQuantum?: boolean;
   /** Forbidden invariant flags — setting either to `true` on gated actions fails closed. */
   skipHumanReceipt?: boolean;
   autoApproveCritical?: boolean;
@@ -62,6 +65,8 @@ export interface SimulationPolicySet {
   version: number;
   name: string;
   defaultEffect: 'allow' | 'deny';
+  /** Policy-wide hybrid Post-Quantum requirement. Candidate policies may never downgrade this from `true` to `false`. */
+  requirePostQuantum?: boolean;
   /** Forbidden invariant flags at policy level. */
   skipHumanReceipt?: boolean;
   autoApproveCritical?: boolean;
@@ -78,6 +83,7 @@ export interface SimulationTraceEvent {
   amountMicroCcd?: string;
   delegationDepth?: number;
   hasHumanReceipt?: boolean;
+  hasPqCosignature?: boolean;
   isAdversarialFixture?: boolean;
   description?: string;
 }
@@ -339,6 +345,10 @@ function ruleMatchesEvent(rule: SimulationPolicyRule, event: SimulationTraceEven
       hasThreshold = true;
       if (!event.hasHumanReceipt) thresholdTriggered = true;
     }
+    if (rule.requirePostQuantum === true) {
+      hasThreshold = true;
+      if (!event.hasPqCosignature) thresholdTriggered = true;
+    }
     return hasThreshold ? thresholdTriggered : true;
   }
 
@@ -349,6 +359,7 @@ function ruleMatchesEvent(rule: SimulationPolicyRule, event: SimulationTraceEven
   }
   if (typeof rule.maxDelegationDepth === 'number' && evDepth > rule.maxDelegationDepth) return false;
   if (rule.requireHumanReceipt === true && !event.hasHumanReceipt) return false;
+  if (rule.requirePostQuantum === true && !event.hasPqCosignature) return false;
   return true;
 }
 
@@ -389,6 +400,30 @@ export function evaluatePolicyForEvent(
 export function simulatePolicyImpact(input: PolicySimulationInput): PolicySimulationReport {
   validatePolicySafetyInvariants(input.baselinePolicy);
   validatePolicySafetyInvariants(input.candidatePolicy);
+
+  // Monotonic PQ hardening invariant: candidate policies may NEVER downgrade requirePostQuantum.
+  if (input.baselinePolicy.requirePostQuantum === true && input.candidatePolicy.requirePostQuantum !== true) {
+    throw new PolicySimulationError(
+      'POLICY_CANNOT_DOWNGRADE_PQ',
+      `Candidate policy "${input.candidatePolicy.name}" attempts to downgrade policy-level requirePostQuantum=true from baseline "${input.baselinePolicy.name}".`,
+      {
+        baselinePolicyName: input.baselinePolicy.name,
+        candidatePolicyName: input.candidatePolicy.name,
+      },
+    );
+  }
+  for (const baseRule of input.baselinePolicy.rules) {
+    if (baseRule.requirePostQuantum === true) {
+      const candRule = input.candidatePolicy.rules.find((r) => r.id === baseRule.id);
+      if (candRule && candRule.requirePostQuantum !== true && input.candidatePolicy.requirePostQuantum !== true) {
+        throw new PolicySimulationError(
+          'POLICY_CANNOT_DOWNGRADE_PQ',
+          `Candidate rule "${candRule.id}" attempts to downgrade requirePostQuantum=true from baseline policy "${input.baselinePolicy.name}".`,
+          { ruleId: candRule.id, candidatePolicyName: input.candidatePolicy.name },
+        );
+      }
+    }
+  }
 
   const includeAttacks = input.includeAttacks !== false;
   const attacks = includeAttacks

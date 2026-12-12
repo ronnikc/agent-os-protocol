@@ -18,8 +18,15 @@ import {
 import {
   canonicalDecisionReceiptBytes,
   computeDecisionReceiptPayloadDigest,
+  PQ_COSIGNATURE_DOMAIN_PREFIX,
+  verifyPqArtifactCosignature,
   type DecisionReceipt,
   type DecisionReceiptValidationResult,
+  type HybridDecisionReceipt,
+  type PqAlgorithm,
+  type PqNistFips,
+  type PqVerificationFailureCode,
+  type VerifyPqCosignatureOptions,
 } from '@agent-os-protocol/protocol-core';
 
 export const CONCORDIUM_PUBLIC_GRPC_ENDPOINTS = {
@@ -199,4 +206,164 @@ export async function verifyDecisionReceiptConcordium(
   } catch {
     return { valid: false, reason: 'CONCORDIUM_VERIFY_ERROR' };
   }
+}
+
+export const CONCORDIUM_PQ_MEMO_PREFIX = 'agent-os:pq-receipt:' as const;
+export const CONCORDIUM_MAX_MEMO_BYTES = 256 as const;
+
+/** Crypto-agile dispatch tag for Concordium L1 account verify keys (`ed25519` today; reserved hook for future L1 PQ upgrades). */
+export type ConcordiumAccountKeyScheme = 'ed25519' | 'ml-dsa-65-future';
+
+export interface ConcordiumPqCommitment {
+  schema: 'agent-os-concordium-pq-commitment/v1.2';
+  concordiumAccountAddress: string;
+  classicalPayloadDigest: string;
+  pqAlgorithm: PqAlgorithm;
+  pqNistFips: PqNistFips;
+  pqKeySha256: string;
+  memoText: string;
+}
+
+/**
+ * Resolves the active Concordium L1 verify-key scheme for an `AccountInfo` snapshot.
+ * Concordium L1 accounts use `ed25519` today; this crypto-agile dispatch point lets future
+ * Concordium L1 PQ account upgrades slot in cleanly without breaking receipt formats.
+ */
+export function resolveConcordiumAccountKeyScheme(
+  _accountInfo: Pick<AccountInfo, 'accountCredentials'>,
+): ConcordiumAccountKeyScheme {
+  return 'ed25519';
+}
+
+/**
+ * Formats a compact on-chain Concordium memo commitment (`53` ASCII bytes, strictly <= 256 bytes)
+ * binding both the classical `DecisionReceipt` payload digest and the SHA-256 fingerprint of the
+ * Post-Quantum public key (`pqKeySha256`).
+ */
+export function formatConcordiumPqMemo(payloadDigest: string, pqKeySha256: string): string {
+  const normPayload = payloadDigest.trim().toLowerCase();
+  const normPqKey = pqKeySha256.trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(normPayload)) {
+    throw new Error('INVALID_PAYLOAD_DIGEST_HEX');
+  }
+  if (!/^[a-f0-9]{64}$/.test(normPqKey)) {
+    throw new Error('INVALID_PQ_KEY_SHA256_HEX');
+  }
+  const memo = `${CONCORDIUM_PQ_MEMO_PREFIX}${normPayload.slice(0, 16)}:${normPqKey.slice(0, 16)}`;
+  if (Buffer.byteLength(memo, 'utf8') > CONCORDIUM_MAX_MEMO_BYTES) {
+    throw new Error('CONCORDIUM_MEMO_EXCEEDS_256_BYTES');
+  }
+  return memo;
+}
+
+/**
+ * Builds an Open Protocol v1.2 `ConcordiumPqCommitment` ready for on-chain memo anchoring
+ * and off-chain schema validation (`spec/v1.2/schemas/concordium-pq-commitment.schema.json`).
+ */
+export function buildConcordiumPqCommitment(input: {
+  concordiumAccountAddress: string;
+  classicalPayloadDigest: string;
+  pqAlgorithm: PqAlgorithm;
+  pqKeySha256: string;
+}): ConcordiumPqCommitment {
+  const addr = AccountAddress.fromBase58(input.concordiumAccountAddress.trim()).address;
+  const pqNistFips: PqNistFips = input.pqAlgorithm === 'SLH-DSA-SHA2-128s' ? 'FIPS-205' : 'FIPS-204';
+  const memoText = formatConcordiumPqMemo(input.classicalPayloadDigest, input.pqKeySha256);
+  return {
+    schema: 'agent-os-concordium-pq-commitment/v1.2',
+    concordiumAccountAddress: addr,
+    classicalPayloadDigest: input.classicalPayloadDigest.trim().toLowerCase(),
+    pqAlgorithm: input.pqAlgorithm,
+    pqNistFips,
+    pqKeySha256: input.pqKeySha256.trim().toLowerCase(),
+    memoText,
+  };
+}
+
+export interface VerifyConcordiumHybridDecisionReceiptOptions
+  extends VerifyConcordiumDecisionReceiptOptions,
+    VerifyPqCosignatureOptions {
+  /** Optional single expected `pqKeySha256` commitment (e.g. anchored on-chain in a Concordium memo or CIS-4 credential). */
+  expectedPqKeySha256?: string;
+}
+
+export interface ConcordiumHybridDecisionReceiptResult {
+  valid: boolean;
+  classicalValid: boolean;
+  concordiumAccountScheme: ConcordiumAccountKeyScheme;
+  hasPqCosignature: boolean;
+  pqVerified: boolean;
+  pqAlgorithm?: PqAlgorithm;
+  pqNistFips?: PqNistFips;
+  pqKeySha256?: string;
+  compactMemo?: string;
+  code?: PqVerificationFailureCode | string;
+  reason?: string;
+}
+
+/**
+ * Fail-closed Hybrid Post-Quantum verifier for Concordium Account `DecisionReceipt`s (Open Protocol v1.2).
+ *
+ * Requires BOTH:
+ *  1. On-chain Concordium `AccountInfo` threshold signature verification (`verifyDecisionReceiptConcordium`)
+ *  2. Verified `ML-DSA-65` (`FIPS-204`) or `SLH-DSA-SHA2-128s` (`FIPS-205`) `pq_cosignature` bound to
+ *     `receipt.payload_digest` and any pinned `expectedPqKeySha256` / `trustedPqKeyHashes`.
+ */
+export async function verifyDecisionReceiptConcordiumHybrid(
+  receipt: HybridDecisionReceipt,
+  accountInfo: Pick<AccountInfo, 'accountAddress' | 'accountThreshold' | 'accountCredentials'>,
+  options: VerifyConcordiumHybridDecisionReceiptOptions = {},
+): Promise<ConcordiumHybridDecisionReceiptResult> {
+  const concordiumAccountScheme = resolveConcordiumAccountKeyScheme(accountInfo);
+  const classical = await verifyDecisionReceiptConcordium(receipt, accountInfo, {
+    expectedTermsDigest: options.expectedTermsDigest,
+    expectedAccountAddress: options.expectedAccountAddress,
+  });
+
+  if (!classical.valid) {
+    return {
+      valid: false,
+      classicalValid: false,
+      concordiumAccountScheme,
+      hasPqCosignature: Boolean(receipt?.pq_cosignature),
+      pqVerified: false,
+      code: classical.reason ?? 'INVALID_CONCORDIUM_SIGNATURE',
+      reason: classical.reason ?? 'Concordium on-chain account signature verification failed.',
+    };
+  }
+
+  const mergedHashes = [
+    ...(options.trustedPqKeyHashes ?? []),
+    ...(options.expectedPqKeySha256 ? [options.expectedPqKeySha256] : []),
+  ];
+
+  const pqRes = await verifyPqArtifactCosignature(
+    receipt.payload_digest,
+    PQ_COSIGNATURE_DOMAIN_PREFIX,
+    receipt.pq_cosignature,
+    {
+      pqProvider: options.pqProvider,
+      pqProviders: options.pqProviders,
+      requirePq: options.requirePq,
+      trustedPqPublicKeys: options.trustedPqPublicKeys,
+      trustedPqKeyHashes: mergedHashes.length > 0 ? mergedHashes : undefined,
+      productionMode: options.productionMode,
+    },
+  );
+
+  return {
+    valid: pqRes.valid,
+    classicalValid: true,
+    concordiumAccountScheme,
+    hasPqCosignature: pqRes.hasPqCosignature,
+    pqVerified: pqRes.pqVerified,
+    ...(pqRes.pqAlgorithm ? { pqAlgorithm: pqRes.pqAlgorithm } : {}),
+    ...(pqRes.pqNistFips ? { pqNistFips: pqRes.pqNistFips } : {}),
+    ...(pqRes.pqKeySha256 ? { pqKeySha256: pqRes.pqKeySha256 } : {}),
+    ...(pqRes.pqVerified && pqRes.pqKeySha256
+      ? { compactMemo: formatConcordiumPqMemo(receipt.payload_digest, pqRes.pqKeySha256) }
+      : {}),
+    ...(pqRes.code ? { code: pqRes.code } : {}),
+    ...(pqRes.reason ? { reason: pqRes.reason } : {}),
+  };
 }

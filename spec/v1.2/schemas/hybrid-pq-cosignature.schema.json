@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-os-protocol.com/spec/v1.2/schemas/hybrid-pq-cosignature.schema.json",
+  "title": "Agent OS Open Protocol v1.2 Hybrid Post-Quantum Co-Signature Envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "algorithm",
+    "nistFips",
+    "domainPrefix",
+    "classicalPayloadDigest",
+    "publicKeyBase64Url",
+    "signatureBase64Url",
+    "signedAt"
+  ],
+  "properties": {
+    "algorithm": {
+      "type": "string",
+      "enum": ["ML-DSA-65", "SLH-DSA-SHA2-128s"]
+    },
+    "nistFips": {
+      "type": "string",
+      "enum": ["FIPS-204", "FIPS-205"]
+    },
+    "domainPrefix": {
+      "type": "string",
+      "enum": [
+        "agent-os-pq-cosig-v1:",
+        "agent-os-pq-delegation-v1:",
+        "agent-os-pq-pack-v1:",
+        "agent-os-pq-audit-v1:",
+        "agent-os-pq-id-handoff-v1:"
+      ]
+    },
+    "classicalPayloadDigest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "publicKeyBase64Url": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "signatureBase64Url": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "signedAt": {
+      "type": "string",
+      "minLength": 10
+    }
+  }
+}

@@ -11,6 +11,7 @@
  * with canonical Open Protocol v1.0 `terms_digest` permission prompts.
  */
 
+import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import * as readline from 'node:readline';
 import {
@@ -140,7 +141,7 @@ export class AcpGovernanceServer {
             protocolVersion: ACP_PROTOCOL_VERSION,
             agentInfo: {
               name: 'agent-os-protocol',
-              version: '3.6.0',
+              version: ((createRequire(import.meta.url)('../package.json') as { version?: string }).version) || '3.6.0',
             },
             capabilities: {
               promptCapabilities: { streaming: true, cancellation: true },

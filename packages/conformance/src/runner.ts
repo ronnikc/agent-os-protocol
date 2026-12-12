@@ -20,10 +20,17 @@ import {
   verifyDecisionReceipt,
   verifyFederatedAgentCard,
   verifyGovernanceAuditBundle,
+  verifyHybridDecisionReceipt,
   verifyMarketplacePackage,
+  verifyPqArtifactCosignature,
   type ComplianceEvidencePack,
   type DecisionReceipt,
   type GovernanceAuditBundle,
+  type HybridDecisionReceipt,
+  type PqAlgorithm,
+  type PqArtifactCosignatureEnvelope,
+  type PqDomainPrefix,
+  type PqSignatureProvider,
   type RequestTermsDigestInput,
   type SignedFederatedAgentCard,
   type SignedMarketplaceManifest,
@@ -417,6 +424,191 @@ export async function runProtocolV11AdditiveSuite(options: {
     schema: 'agent-os-conformance-report/v1.1' as const,
     specVersion: '1.1.0' as const,
     backwardCompatibleWith: '1.0.0' as const,
+    ok: failed === 0,
+    schemasValidated: [...schemas.keys()].sort(),
+    totalVectors: results.length,
+    passed,
+    failed,
+    results,
+  };
+  const reportSha256 = createHash('sha256')
+    .update(canonicalDecisionJson(body), 'utf8')
+    .digest('hex');
+  return { ...body, reportSha256 };
+}
+
+export const REQUIRED_SPEC_V12_SCHEMAS = [
+  'hybrid-pq-cosignature',
+  'hybrid-kem-envelope',
+  'concordium-pq-commitment',
+] as const;
+
+export interface ProtocolV12Vector {
+  id: string;
+  kind:
+    | 'hybrid-decision-receipt'
+    | 'pq-artifact-cosignature'
+    | 'hybrid-kem-envelope'
+    | 'concordium-pq-commitment';
+  description: string;
+  expectValid: boolean;
+  expectedErrorCode?: string;
+  input: Record<string, unknown>;
+}
+
+export interface ProtocolV12ConformanceReport {
+  schema: 'agent-os-conformance-report/v1.2';
+  specVersion: '1.2.0';
+  backwardCompatibleWith: readonly ['1.0.0', '1.1.0'];
+  ok: boolean;
+  schemasValidated: string[];
+  totalVectors: number;
+  passed: number;
+  failed: number;
+  results: Array<{
+    id: string;
+    kind: string;
+    expectValid: boolean;
+    actualValid: boolean;
+    passed: boolean;
+    errors: string[];
+  }>;
+  reportSha256: string;
+}
+
+/**
+ * Evaluates Open Protocol v1.2 Hybrid Post-Quantum conformance vectors (`spec/v1.2/`)
+ * against Draft 2020-12 JSON Schemas and real NIST FIPS-204 (`ML-DSA-65`) / FIPS-205
+ * (`SLH-DSA-SHA2-128s`) signature providers.
+ */
+export async function runProtocolV12AdditiveSuite(options: {
+  specV12Dir: string;
+  vectorsPath?: string;
+  pqProviders?: Partial<Record<PqAlgorithm, PqSignatureProvider>>;
+  productionMode?: boolean;
+}): Promise<ProtocolV12ConformanceReport> {
+  const absDir = resolve(options.specV12Dir);
+  const schemas = loadSpecSchemas(absDir);
+  for (const name of REQUIRED_SPEC_V12_SCHEMAS) {
+    if (!schemas.has(name)) {
+      throw new Error(`Missing required Open Protocol v1.2 schema: ${name}.schema.json`);
+    }
+  }
+  const vectorsFile = options.vectorsPath
+    ? resolve(options.vectorsPath)
+    : join(absDir, 'vectors', 'conformance-vectors-v1.2.json');
+  const parsed = JSON.parse(readFileSync(vectorsFile, 'utf8')) as {
+    schema: string;
+    vectors: ProtocolV12Vector[];
+  };
+  if (parsed.schema !== 'agent-os-conformance-vectors/v1.2') {
+    throw new Error(`Invalid v1.2 vectors schema: ${String(parsed.schema)}`);
+  }
+
+  const results: ProtocolV12ConformanceReport['results'] = [];
+  for (const v of parsed.vectors) {
+    const errors: string[] = [];
+    let actualValid = false;
+    try {
+      if (v.kind === 'hybrid-decision-receipt') {
+        const receipt = v.input.receipt as HybridDecisionReceipt;
+        if (receipt.pq_cosignature) {
+          const schemaRes = validateArtifactAgainstSchema(
+            schemas,
+            'hybrid-pq-cosignature',
+            receipt.pq_cosignature,
+          );
+          if (!schemaRes.valid) {
+            errors.push(...schemaRes.errors);
+          }
+        }
+        const res = await verifyHybridDecisionReceipt(receipt, {
+          expectedTermsDigest:
+            typeof v.input.expectedTermsDigest === 'string'
+              ? v.input.expectedTermsDigest
+              : undefined,
+          requirePq: Boolean(v.input.requirePq),
+          trustedPqPublicKeys: Array.isArray(v.input.trustedPqPublicKeys)
+            ? (v.input.trustedPqPublicKeys as string[])
+            : undefined,
+          trustedPqKeyHashes: Array.isArray(v.input.trustedPqKeyHashes)
+            ? (v.input.trustedPqKeyHashes as string[])
+            : undefined,
+          pqProviders: options.pqProviders,
+          productionMode: options.productionMode ?? true,
+        });
+        actualValid = res.valid && errors.length === 0;
+        if (!res.valid) {
+          errors.push(res.code || res.reason || 'PQ_COSIGNATURE_INVALID');
+        }
+      } else if (v.kind === 'pq-artifact-cosignature') {
+        const envelope = v.input.envelope as PqArtifactCosignatureEnvelope | undefined;
+        if (envelope) {
+          const schemaRes = validateArtifactAgainstSchema(schemas, 'hybrid-pq-cosignature', envelope);
+          if (!schemaRes.valid) errors.push(...schemaRes.errors);
+        }
+        const res = await verifyPqArtifactCosignature(
+          String(v.input.artifactDigest ?? ''),
+          String(v.input.domainPrefix ?? '') as PqDomainPrefix,
+          envelope,
+          {
+            requirePq: Boolean(v.input.requirePq),
+            trustedPqPublicKeys: Array.isArray(v.input.trustedPqPublicKeys)
+              ? (v.input.trustedPqPublicKeys as string[])
+              : undefined,
+            trustedPqKeyHashes: Array.isArray(v.input.trustedPqKeyHashes)
+              ? (v.input.trustedPqKeyHashes as string[])
+              : undefined,
+            pqProviders: options.pqProviders,
+            productionMode: options.productionMode ?? true,
+          },
+        );
+        actualValid = res.valid && errors.length === 0;
+        if (!res.valid) {
+          errors.push(res.code || res.reason || 'PQ_COSIGNATURE_INVALID');
+        }
+      } else if (v.kind === 'hybrid-kem-envelope') {
+        const schemaRes = validateArtifactAgainstSchema(
+          schemas,
+          'hybrid-kem-envelope',
+          v.input.envelope,
+        );
+        actualValid = schemaRes.valid;
+        if (!schemaRes.valid) {
+          errors.push('KEM_DOWNGRADE_REJECTED', ...schemaRes.errors);
+        }
+      } else if (v.kind === 'concordium-pq-commitment') {
+        const schemaRes = validateArtifactAgainstSchema(
+          schemas,
+          'concordium-pq-commitment',
+          v.input.commitment,
+        );
+        actualValid = schemaRes.valid;
+        if (!schemaRes.valid) {
+          errors.push(...schemaRes.errors);
+        }
+      }
+    } catch (err) {
+      actualValid = false;
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
+
+    let passed = actualValid === v.expectValid;
+    if (passed && !v.expectValid && v.expectedErrorCode) {
+      if (!errors.some((e) => e.includes(v.expectedErrorCode!))) {
+        passed = false;
+        errors.push(`Expected error code "${v.expectedErrorCode}", got "${errors.join(' | ')}"`);
+      }
+    }
+    results.push({ id: v.id, kind: v.kind, expectValid: v.expectValid, actualValid, passed, errors });
+  }
+
+  const passed = results.filter((r) => r.passed).length;
+  const failed = results.length - passed;
+  const body = {
+    schema: 'agent-os-conformance-report/v1.2' as const,
+    specVersion: '1.2.0' as const,
+    backwardCompatibleWith: ['1.0.0', '1.1.0'] as const,
     ok: failed === 0,
     schemasValidated: [...schemas.keys()].sort(),
     totalVectors: results.length,

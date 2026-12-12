@@ -22,6 +22,16 @@
  */
 
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
+import {
+  HYBRID_KEM_PROTOCOL,
+  KEM_DOWNGRADE_REJECTED_CODE,
+  openWithHybridKem,
+  sealWithHybridKem,
+  type HybridKemEncryptedEnvelope,
+  type HybridKemKeyPair,
+  type HybridKemMlKemProvider,
+  type HybridKemPublicBundle,
+} from './pq-kem.js';
 
 export const SYNC_SCOPE_FORBIDDEN_CODE = 'SYNC_SCOPE_FORBIDDEN' as const;
 export const OCC_VERSION_CONFLICT_CODE = 'OCC_VERSION_CONFLICT' as const;
@@ -448,4 +458,94 @@ export class E2eeSyncClient {
 
     return { ok: true, version: blob.version, payload, blob };
   }
+}
+
+/**
+ * Open Protocol v1.2 Hybrid Post-Quantum E2EE Sync Envelope (`x25519-mlkem768-v1`).
+ * Wraps a fresh per-sync 256-bit AES-GCM content encryption key inside an HNDL-resistant
+ * `X25519 + ML-KEM-768` (`FIPS-203`) envelope while preserving strict zero-knowledge
+ * namespace allowlisting and secret/PII blocking (`SYNC_SCOPE_FORBIDDEN`).
+ */
+export interface HybridE2eeSyncBlob {
+  schema: 'agent-os-e2ee-sync-hybrid/v1.2';
+  kemProtocol: typeof HYBRID_KEM_PROTOCOL;
+  wrappedKeyEnvelope: HybridKemEncryptedEnvelope;
+  blob: E2eeSyncCiphertextBlob;
+}
+
+/**
+ * Encrypts an allowlisted E2EE sync payload to a peer device's `HybridKemPublicBundle`
+ * using a random 256-bit CEK wrapped via `X25519 + ML-KEM-768` (`FIPS-203`).
+ */
+export function encryptSyncEnvelopeHybrid<T = unknown>(input: {
+  ownerDid: string;
+  namespace: string;
+  version: number;
+  payload: T;
+  recipient: HybridKemPublicBundle;
+  mlKem: HybridKemMlKemProvider;
+  deviceId?: string;
+  updatedAt?: string;
+}): HybridE2eeSyncBlob {
+  assertSyncScopeAllowed(input.namespace, input.payload);
+  const contentKey = randomBytes(32);
+  const blob = encryptSyncEnvelope({
+    ownerDid: input.ownerDid,
+    namespace: input.namespace,
+    version: input.version,
+    payload: input.payload,
+    key: contentKey,
+    deviceId: input.deviceId,
+    updatedAt: input.updatedAt,
+  });
+  const context = `e2ee-sync:${input.ownerDid.trim()}:${input.namespace}:v${input.version}`;
+  const wrappedKeyEnvelope = sealWithHybridKem({
+    plaintext: contentKey,
+    recipient: input.recipient,
+    mlKem: input.mlKem,
+    context,
+  });
+  return {
+    schema: 'agent-os-e2ee-sync-hybrid/v1.2',
+    kemProtocol: HYBRID_KEM_PROTOCOL,
+    wrappedKeyEnvelope,
+    blob,
+  };
+}
+
+/**
+ * Unwraps the `X25519 + ML-KEM-768` content key and decrypts a `HybridE2eeSyncBlob` fail-closed.
+ * Rejects classical-only downgraded blobs with `KEM_DOWNGRADE_REJECTED`.
+ */
+export function decryptSyncEnvelopeHybrid<T = unknown>(input: {
+  hybridBlob: HybridE2eeSyncBlob;
+  recipientKeyPair: HybridKemKeyPair;
+  mlKem: HybridKemMlKemProvider;
+  expectedOwnerDid?: string;
+  expectedNamespace?: SyncNamespace;
+  expectedVersion?: number;
+}): T {
+  const { hybridBlob } = input;
+  if (!hybridBlob || hybridBlob.kemProtocol !== HYBRID_KEM_PROTOCOL) {
+    throw new Error(
+      `${KEM_DOWNGRADE_REJECTED_CODE}: Hybrid E2EE sync requires ${HYBRID_KEM_PROTOCOL}, got ${String(hybridBlob?.kemProtocol ?? '<empty>')}.`,
+    );
+  }
+  const expectedContext = `e2ee-sync:${(input.expectedOwnerDid ?? hybridBlob.blob.ownerDid).trim()}:${input.expectedNamespace ?? hybridBlob.blob.namespace}:v${input.expectedVersion ?? hybridBlob.blob.version}`;
+  const opened = openWithHybridKem({
+    envelope: hybridBlob.wrappedKeyEnvelope,
+    recipientKeyPair: input.recipientKeyPair,
+    mlKem: input.mlKem,
+    expectedContext,
+  });
+  if (!opened.ok) {
+    throw new Error(`${opened.code}: ${opened.reason}`);
+  }
+  return decryptSyncEnvelope<T>({
+    blob: hybridBlob.blob,
+    key: opened.plaintext,
+    expectedOwnerDid: input.expectedOwnerDid,
+    expectedNamespace: input.expectedNamespace,
+    expectedVersion: input.expectedVersion,
+  });
 }

@@ -17,6 +17,7 @@ import {
   type ConcordiumContractTemplateId,
 } from '@agent-os-protocol/concordium-commerce';
 import { toJunitXml, toSarifLog } from '@agent-os-protocol/protocol-core';
+import { getRuntimeVersion } from './runtime-version.js';
 
 function getArgValue(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -122,7 +123,7 @@ function main(): void {
     if (format === 'sarif') {
       const sarif = toSarifLog({
         toolName: 'agent-os-concordium-contract-audit',
-        toolVersion: '3.6.0',
+        toolVersion: getRuntimeVersion(),
         findings: report.findings.map((f) => ({
           ruleId: f.ruleId,
           severity: f.severity,

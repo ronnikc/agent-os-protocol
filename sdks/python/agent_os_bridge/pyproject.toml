@@ -14,3 +14,4 @@ authors = [{ name = "R Digital / Agent OS Protocol" }]
 
 [project.optional-dependencies]
 concordium = ["grpcio>=1.60"]
+pq = ["pqcrypto>=0.3"]

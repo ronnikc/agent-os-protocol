@@ -56,6 +56,11 @@ jobs:
           # Track upstream concordium-rust-sdk upgrading ed25519-dalek ^2 -> 3 (curve25519-dalek RUSTSEC-2026-0620).
           # Core sdks/rust/agent-os-bridge remains strictly zero-ignore on ed25519-dalek 3.
           cargo audit --ignore RUSTSEC-2026-0620
+      - name: Audit optional Post-Quantum Rust verifier (sdks/rust/agent-os-protocol-pq)
+        working-directory: sdks/rust/agent-os-protocol-pq
+        run: |
+          cargo generate-lockfile
+          cargo audit
 
   go-vulncheck:
     name: Go Vulnerability Check (govulncheck)
@@ -70,6 +75,11 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - name: Run govulncheck on optional Concordium Go verifier (sdks/go/agentosbridge-concordium)
         working-directory: sdks/go/agentosbridge-concordium
+        run: |
+          go mod tidy
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: Run govulncheck on optional Post-Quantum Go verifier (sdks/go/agentosbridge-pq)
+        working-directory: sdks/go/agentosbridge-pq
         run: |
           go mod tidy
           go run golang.org/x/vuln/cmd/govulncheck@latest ./...
@@ -160,6 +170,26 @@ jobs:
           except ValueError:
               blocked_http = True
           assert blocked_http, "Expected plain non-loopback http:// resolver URL to fail closed"
+
+          # Open Protocol v1.2 PQ fail-closed checks (downgrade, digest binding, key pinning, missing verifier)
+          from agent_os_bridge import PQ_COSIGNATURE_DOMAIN_PREFIX, verify_pq_cosignature_v12
+          pq_down = verify_pq_cosignature_v12("a" * 64, PQ_COSIGNATURE_DOMAIN_PREFIX, None, require_pq=True)
+          assert not pq_down["valid"] and pq_down["code"] == "PQ_DOWNGRADE_REJECTED", pq_down
+          pq_no_ver = verify_pq_cosignature_v12(
+              "a" * 64,
+              PQ_COSIGNATURE_DOMAIN_PREFIX,
+              {
+                  "algorithm": "ML-DSA-65",
+                  "nistFips": "FIPS-204",
+                  "domainPrefix": PQ_COSIGNATURE_DOMAIN_PREFIX,
+                  "classicalPayloadDigest": "a" * 64,
+                  "publicKeyBase64Url": "AQID",
+                  "signatureBase64Url": "BAUG",
+                  "signedAt": "2026-12-12T00:00:00Z",
+              },
+              require_pq=True,
+          )
+          assert not pq_no_ver["valid"] and pq_no_ver["code"] == "PQ_VERIFIER_UNAVAILABLE", pq_no_ver
 
           print("Python SDK zero-dependency & security regression checks passed.")
           PY
