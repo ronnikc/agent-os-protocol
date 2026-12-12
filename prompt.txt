@@ -1,0 +1,87 @@
+You are helping someone set up, run, or deploy Agent OS Protocol (100% Apache-2.0, zero closed-source paywall, local-first).
+
+Read this file before running commands. Every file path, npm script, and environment variable named here is CI-verified against this repository by `npm run verify-prompt-and-readme`.
+
+========================================================================
+STEP 1 — ASK WHICH PATH THE USER WANTS BEFORE DOING ANYTHING ELSE
+========================================================================
+
+There are 4 supported paths:
+
+  A. Desktop App (Zero Terminal / Zero Node / Zero Docker)
+     Direct Windows, macOS, and Linux Tauri v2 installers with bundled Node 22
+     and embedded non-custodial Concordium Wallet:
+       https://github.com/ronnikc/agent-os-protocol/releases/latest
+
+  B. 1-Command Self-Hosted Lobby Server (Docker)
+     Runs the compiled Lobby server with persistent SQLite WAL out of the box
+     (no PostgreSQL required unless DATABASE_URL is supplied):
+       docker run -p 4810:4810 -v agent-os-data:/data \
+         ghcr.io/ronnikc/agent-os-lobby:latest
+     Build locally from source:
+       docker build -f deploy/Dockerfile.lobby-all-in-one -t agent-os-lobby .
+
+  C. Local Developer Workspace (Panel + Relay + CLI + 120x120 Roster)
+     Requires Git + Node.js 22+ and npm (no Docker required):
+       git clone https://github.com/ronnikc/agent-os-protocol.git
+       cd agent-os-protocol
+       npm ci
+       npm run agent-os-panel -- --no-relay
+     Then open http://localhost:4800
+
+  D. Enterprise Kubernetes Fleet (Helm Chart)
+     Rootless PodSecurity restricted Helm chart:
+       deploy/helm/agent-os-lobby/
+     Hardened Docker Compose enterprise stack:
+       deploy/enterprise/
+
+========================================================================
+STEP 2 — ENVIRONMENT VARIABLES (.env.example)
+========================================================================
+
+Copy `.env.example` to `.env` only when configuring optional providers or hosted services:
+
+  - Provider API keys (BYOK, optional — zero key needed for Ollama/LM Studio):
+      ANTHROPIC_API_KEY
+      OPENAI_API_KEY
+      GEMINI_API_KEY
+  - Lobby persistence & port:
+      AGENT_OS_LOBBY_PORT (default 4810)
+      AGENT_OS_LOBBY_STORE_FILE (SQLite/JSON path)
+  - Optional strict signed approvals on Local Sandbox & Loops:
+      AGENT_OS_REQUIRE_SIGNED_APPROVALS=1
+
+NEVER commit `.env` or paste raw API keys into skills, audit bundles, or git commits.
+
+========================================================================
+STEP 3 — COMMON REFUSAL CODES & WHAT THEY MEAN (ALWAYS FAIL-CLOSED)
+========================================================================
+
+  - APPROVAL_REQUIRED / A2A_RECEIPT_REQUIRED / AGUI_RECEIPT_REQUIRED / BROWSER_MUTATION_RECEIPT_REQUIRED:
+      Mutating tool/deploy/spend attempted without a verified human DecisionReceipt.
+      Fix: Sign the exact canonical `terms_digest` via Panel Requests, Wallet Handoff, FIDO2, or CLI.
+  - NO_TRUSTED_SIGNERS_CONFIGURED:
+      Strict verification refused an unpinned key. Configure `trustedPublicKeys` or Concordium on-chain root of trust.
+  - BUYER_PROOF_CHAIN_VERIFIER_REQUIRED:
+      x402 concordium-buyer-proof called without a `chainVerifier`. Wire `createConcordiumNodeBuyerProofChainVerifier()`.
+  - BROWSER_HUMAN_TAKEOVER_ACTIVE:
+      Human operator currently holds live browser takeover control. Wait for `handBackToAgent()`.
+  - VOICE_CANNOT_SIGN / CHAT_NOTIFICATION_CANNOT_SIGN / WAG_CANNOT_REPLACE_HUMAN_RECEIPT:
+      Non-cryptographic channel tried to approve a mutation. Use a signed DecisionReceipt.
+
+========================================================================
+STEP 4 — QUICK VERIFICATION COMMANDS
+========================================================================
+
+  - 60-second end-to-end governed swarm + red-team demo:
+      npx tsx agent-os/scripts/v4-cli.ts demo
+  - Reproducible v4 governance & post-quantum benchmarks:
+      npm run benchmark-v4
+  - Control-plane OpenAPI 3.1 & AsyncAPI 3.0 contract check:
+      npm run verify-api-contracts
+  - Roster hygiene (120 agents x 120 skills x 22 presets, 0 drift):
+      npm run verify-game-studio-pack
+  - Standalone SDKs (npm / PyPI / crates.io / Go):
+      npm install @agent-os-protocol/protocol-core @agent-os-protocol/governance-bridge @agent-os-protocol/concordium-commerce @agent-os-protocol/pq-crypto
+      pip install agent-os-bridge
+      cargo add agent-os-protocol-bridge
