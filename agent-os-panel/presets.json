@@ -98,5 +98,15 @@
     "name": "Autonomous Agent Economy & Mission Control",
     "agents": ["autonomous-rfq-commerce-architect", "hardware-signing-and-passkey-engineer", "visual-mission-control-engineer", "concordium-pll-and-x402-engineer", "open-protocol-v2-standards-architect"],
     "description": "Orchestrate commit-reveal multi-agent RFQ escrow trades, Hardware FIDO2/QR co-signing ceremonies, AgentPassport v2 verification, and live Visual Swarm Mission Control (5 agents)"
+  },
+  "indie-game-studio": {
+    "name": "Indie Web, Desktop & AI Game Studio",
+    "agents": ["boss-agent", "game-canvas-and-rendering-engineer", "game-simulation-and-balance-engineer", "game-rpg-dungeon-and-combat-designer", "multiplayer-netcode-and-ai-regent-engineer", "game-audio-ux-and-accessibility-engineer", "game-launch-and-storefront-compliance-specialist", "desktop-packaging-engineer"],
+    "description": "Full-stack indie game studio covering isometric Canvas engines, deterministic economy soaks, RPG dungeons, Human+AI live multiplayer, procedural Web Audio, Tauri v2 desktop builds, and Steam Rule 13 launches (8 agents)"
+  },
+  "web3-gamemaster-leagues": {
+    "name": "GameMaster Treasury, x401 Leagues & Anti-Cheat Arena",
+    "agents": ["boss-agent", "gamemaster-treasury-and-league-operator", "game-anti-cheat-and-replay-auditor", "game-economy-and-mcp-architect", "concordium-pll-and-x402-engineer", "zero-knowledge-proof-engineer", "security"],
+    "description": "Operate replay-verified ranked solo/MP/AI leagues, zero-PII Concordium x401 18+/geo gates, configurable Top-10 CCD pools, 1-click Sponsor DecisionReceipt co-signing, and PLL drop-in escrow (7 agents)"
   }
 }

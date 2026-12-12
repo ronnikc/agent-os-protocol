@@ -210,6 +210,7 @@
     "verify-policy-compiler-and-redteam": "tsx agent-os/scripts/verify-policy-compiler-and-redteam.ts",
     "verify-protocol-v2-and-onboarding": "tsx agent-os/scripts/verify-protocol-v2-and-onboarding.ts",
     "verify-phase29-e2e": "tsx agent-os/scripts/verify-phase29-e2e.ts",
+    "verify-game-studio-pack": "tsx agent-os/scripts/verify-game-studio-pack.ts",
     "generate-sbom": "node scripts/generate-sbom.mjs",
     "generate-website-news": "node scripts/generate-website-news.mjs",
     "verify-testnet-live": "tsx agent-os/scripts/verify-testnet-live.ts",

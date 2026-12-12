@@ -420,21 +420,21 @@
 
     <!-- Dedicated Agent Swarm Roster Section -->
     <section id="swarm-roster" aria-labelledby="swarm-roster-title" class="glass-panel" style="margin: 40px auto; padding: 40px; max-width: 1200px; border-radius: 16px;">
-      <h2 id="swarm-roster-title" class="section-title">The 112-Role Agent Catalog</h2>
-      <p class="section-subtitle">Browse the bundled specialist roles available in the panel — or jump down to the <a href="#skills-catalog" style="color:var(--color-cyan);">112-Skill Bundled Catalog ↓</a>.</p>
+      <h2 id="swarm-roster-title" class="section-title">The 120-Role Agent Catalog</h2>
+      <p class="section-subtitle">Browse the bundled specialist roles available in the panel — or jump down to the <a href="#skills-catalog" style="color:var(--color-cyan);">120-Skill Bundled Catalog ↓</a>.</p>
 
       <!-- Cohorts Filter Controls & Live Search -->
       <div class="skills-toolbar">
         <div class="roster-filters" style="margin-bottom: 0;">
-          <button class="roster-filter-btn active" data-cohort="all" aria-pressed="true">All Cohorts (112 Agents)</button>
-          <button class="roster-filter-btn" data-cohort="engineering" aria-pressed="false">Engineering &amp; Coordination (43)</button>
-          <button class="roster-filter-btn" data-cohort="auditing" aria-pressed="false">Auditing &amp; Resilience (28)</button>
-          <button class="roster-filter-btn" data-cohort="cms" aria-pressed="false">CMS &amp; Platform (28)</button>
-          <button class="roster-filter-btn" data-cohort="growth" aria-pressed="false">Growth &amp; Sales (13)</button>
+          <button class="roster-filter-btn active" data-cohort="all" aria-pressed="true">All Cohorts (120 Agents)</button>
+          <button class="roster-filter-btn" data-cohort="engineering" aria-pressed="false">Engineering &amp; Coordination (47)</button>
+          <button class="roster-filter-btn" data-cohort="auditing" aria-pressed="false">Auditing &amp; Resilience (30)</button>
+          <button class="roster-filter-btn" data-cohort="cms" aria-pressed="false">CMS &amp; Platform (29)</button>
+          <button class="roster-filter-btn" data-cohort="growth" aria-pressed="false">Growth &amp; Sales (14)</button>
         </div>
         <div class="skills-search-wrap">
-          <input type="search" id="roster-catalog-search" class="skills-search-input" placeholder="Search 112 agents by name, slug, keyword, or skill..." aria-label="Search specialist agents" />
-          <span id="roster-visible-count" class="skills-count-meta" aria-live="polite">Showing 20 of 112 agents</span>
+          <input type="search" id="roster-catalog-search" class="skills-search-input" placeholder="Search 120 agents by name, slug, keyword, or skill..." aria-label="Search specialist agents" />
+          <span id="roster-visible-count" class="skills-count-meta" aria-live="polite">Showing 20 of 120 agents</span>
         </div>
       </div>
 
@@ -817,13 +817,69 @@
           <p>UI components, user flows, page layouts, state management, Local Panel tabs (Requests Receipt Ledger, CSP-hardened /wallet-handoff signing UX, Ops Cockpit Audit Bundle export), and React application code</p>
           <div class="skills-tags"><span>component-pattern</span><span>accessibility-implementation</span><span>tdd-discipline</span></div>
         </div>
-        <div class="roster-card" data-cohort="cms" data-search="Game Economy &amp; MCP Arena Architect game-economy-and-mcp-architect Autonomous agent game-arena protocol design over MCP, deterministic simulation &amp; anti-cheat invariants, fair-play cadence guardrails, Concordium CIS-8004 verified player identity, and multiplayer economy balancing cms game-economy mcp-game-arena anti-cheat-invariants fair-play-cadence multiplayer-telemetry agent-arena-protocol concordium-verified-players match-invariants simulation-balance age-of-jarls-qa-audit age-of-jarls-realm-deployment mcp-server-config agent-registry-minting">
+        <div class="roster-card" data-cohort="auditing" data-search="Game Anti-Cheat &amp; Replay Auditor game-anti-cheat-and-replay-auditor Auditing ranked solo, multiplayer, and autonomous AI game leagues via deterministic server-side headless replay verification, canonical action-log hashing, HMAC match webhooks, hash-chained season audit ledgers, and ranked exploit red-teaming. auditing headless-replay-verifier replay-divergence-detected canonical-action-log hmac-match-webhook hash-chained-audit-log rank-auto-promotion ranked-exploit-redteam signed-ai-run-proof replay-verified-ranked-leagues deterministic-game-sim-and-soak audit-trail-verification">
+          <div class="roster-card-header">
+            <h4>Game Anti-Cheat &amp; Replay Auditor</h4>
+            <span class="badge-cohort auditing">Auditing</span>
+          </div>
+          <p>Auditing ranked solo, multiplayer, and autonomous AI game leagues via deterministic server-side headless replay verification, canonical action-log hashing, HMAC match webhooks, hash-chained season audit ledgers, and ranked exploit red-teaming.</p>
+          <div class="skills-tags"><span>replay-verified-ranked-leagues</span><span>deterministic-game-sim-and-soak</span><span>audit-trail-verification</span></div>
+        </div>
+        <div class="roster-card" data-cohort="auditing" data-search="Game Audio, UX &amp; Accessibility Engineer game-audio-ux-and-accessibility-engineer Engineering zero-asset procedural Web Audio API soundscapes and tactical SFX, hotkey focus-trap guards, viewport-clamped mobile/tablet radial touch wheels, Okabe-Ito colorblind accessibility, onboarding pacing safety nets, and live-browser playtest QA. auditing procedural-web-audio tactile-sfx-synth radial-touch-wheel hotkey-focus-guard okabe-ito-colorblind onboarding-safety-net live-browser-playtest dark-hud-ergonomics procedural-web-audio-and-game-feel accessibility-audit production-readiness-scan">
+          <div class="roster-card-header">
+            <h4>Game Audio, UX &amp; Accessibility Engineer</h4>
+            <span class="badge-cohort auditing">Auditing</span>
+          </div>
+          <p>Engineering zero-asset procedural Web Audio API soundscapes and tactical SFX, hotkey focus-trap guards, viewport-clamped mobile/tablet radial touch wheels, Okabe-Ito colorblind accessibility, onboarding pacing safety nets, and live-browser playtest QA.</p>
+          <div class="skills-tags"><span>procedural-web-audio-and-game-feel</span><span>accessibility-audit</span><span>production-readiness-scan</span></div>
+        </div>
+        <div class="roster-card" data-cohort="engineering" data-search="Game Canvas &amp; Rendering Engineer game-canvas-and-rendering-engineer Building 2D and isometric HTML5 Canvas rendering pipelines, offscreen static terrain caches, world-locked fog-of-war passes, decoupled animation/simulation clocks, non-passive wheel zoom, and flicker-free React-to-Canvas HUD bridges. engineering isometric-canvas offscreen-chunk-cache world-locked-fog camera-pan-zoom particle-weather-fx hidpi-canvas-scaling dirty-chunk-culling react-canvas-bridge canvas-camera-and-fog-architecture performance-optimization component-pattern">
+          <div class="roster-card-header">
+            <h4>Game Canvas &amp; Rendering Engineer</h4>
+            <span class="badge-cohort engineering">Engineering</span>
+          </div>
+          <p>Building 2D and isometric HTML5 Canvas rendering pipelines, offscreen static terrain caches, world-locked fog-of-war passes, decoupled animation/simulation clocks, non-passive wheel zoom, and flicker-free React-to-Canvas HUD bridges.</p>
+          <div class="skills-tags"><span>canvas-camera-and-fog-architecture</span><span>performance-optimization</span><span>component-pattern</span></div>
+        </div>
+        <div class="roster-card" data-cohort="cms" data-search="Game Economy &amp; MCP Arena Architect game-economy-and-mcp-architect Autonomous agent game-arena protocol design over MCP, deterministic simulation &amp; anti-cheat invariants, fair-play cadence guardrails, Concordium CIS-8004 verified player identity, and multiplayer economy balancing cms game-economy mcp-game-arena anti-cheat-invariants fair-play-cadence multiplayer-telemetry agent-arena-protocol concordium-verified-players match-invariants simulation-balance age-of-jarls-qa-audit age-of-jarls-realm-deployment mcp-server-config agent-registry-minting deterministic-game-sim-and-soak replay-verified-ranked-leagues gamemaster-ccd-treasury-and-x401-gate">
           <div class="roster-card-header">
             <h4>Game Economy &amp; MCP Arena Architect</h4>
             <span class="badge-cohort cms">Platform</span>
           </div>
           <p>Autonomous agent game-arena protocol design over MCP, deterministic simulation &amp; anti-cheat invariants, fair-play cadence guardrails, Concordium CIS-8004 verified player identity, and multiplayer economy balancing</p>
           <div class="skills-tags"><span>age-of-jarls-qa-audit</span><span>age-of-jarls-realm-deployment</span><span>mcp-server-config</span></div>
+        </div>
+        <div class="roster-card" data-cohort="growth" data-search="Game Launch &amp; Storefront Compliance Specialist game-launch-and-storefront-compliance-specialist Managing multi-platform indie game launches across Web, Tauri v2 Desktop, and Steam Free-to-Play including Steam Rule 13 compile-time web3 isolation, build-time static SEF news chronicles and OG cards, showcase trailer pages, and strict zero-CDN CSP. growth steam-rule13-separation vite-steam-edition-flag sef-news-chronicles per-article-og-cards game-showcase-trailer zero-cdn-game-csp multi-platform-game-release storefront-compliance game-launch-steam-rule13-and-sef-chronicles release-checklist deployment-verification">
+          <div class="roster-card-header">
+            <h4>Game Launch &amp; Storefront Compliance Specialist</h4>
+            <span class="badge-cohort growth">Growth</span>
+          </div>
+          <p>Managing multi-platform indie game launches across Web, Tauri v2 Desktop, and Steam Free-to-Play including Steam Rule 13 compile-time web3 isolation, build-time static SEF news chronicles and OG cards, showcase trailer pages, and strict zero-CDN CSP.</p>
+          <div class="skills-tags"><span>game-launch-steam-rule13-and-sef-chronicles</span><span>release-checklist</span><span>deployment-verification</span></div>
+        </div>
+        <div class="roster-card" data-cohort="engineering" data-search="Game RPG Dungeon &amp; Combat Designer game-rpg-dungeon-and-combat-designer Designing progressive RPG dungeon crawlers, procedural grid/room crypt generators, flickering torchlight risk-reward fog, turn-based squad combat with enemy intent telegraphs and stagger interrupts, rarity loot/crafting forges, and boss gauntlets. engineering procedural-crypt-dungeon torchlight-fog-loot turn-based-squad-combat enemy-intent-telegraph stagger-interrupt-loop runic-crafting-forge boss-gauntlet-rush ai-combat-advisor procedural-dungeon-and-tactical-combat deterministic-game-sim-and-soak canvas-camera-and-fog-architecture">
+          <div class="roster-card-header">
+            <h4>Game RPG Dungeon &amp; Combat Designer</h4>
+            <span class="badge-cohort engineering">Engineering</span>
+          </div>
+          <p>Designing progressive RPG dungeon crawlers, procedural grid/room crypt generators, flickering torchlight risk-reward fog, turn-based squad combat with enemy intent telegraphs and stagger interrupts, rarity loot/crafting forges, and boss gauntlets.</p>
+          <div class="skills-tags"><span>procedural-dungeon-and-tactical-combat</span><span>deterministic-game-sim-and-soak</span><span>canvas-camera-and-fog-architecture</span></div>
+        </div>
+        <div class="roster-card" data-cohort="engineering" data-search="Game Simulation &amp; Balance Engineer game-simulation-and-balance-engineer Designing deterministic browser-and-headless parity simulation engines, seeded PRNG game loops, resource conservation and survival pacing curves, and 100-to-1,000-day multi-season economy soak test harnesses. engineering deterministic-tick-engine browser-headless-parity seeded-prng-sim economy-soak-testing survival-pacing-curve resource-conservation multi-season-balance stockpile-invariants deterministic-game-sim-and-soak tdd-discipline age-of-jarls-qa-audit">
+          <div class="roster-card-header">
+            <h4>Game Simulation &amp; Balance Engineer</h4>
+            <span class="badge-cohort engineering">Engineering</span>
+          </div>
+          <p>Designing deterministic browser-and-headless parity simulation engines, seeded PRNG game loops, resource conservation and survival pacing curves, and 100-to-1,000-day multi-season economy soak test harnesses.</p>
+          <div class="skills-tags"><span>deterministic-game-sim-and-soak</span><span>tdd-discipline</span><span>age-of-jarls-qa-audit</span></div>
+        </div>
+        <div class="roster-card" data-cohort="cms" data-search="GameMaster Treasury &amp; League Operator gamemaster-treasury-and-league-operator Operating deterministic non-LLM GameMaster treasury services with zero-PII Concordium x401 18-plus and ISO-3166 country allow/blocklist gates, configurable Top-10 CCD prize pools, 1-click ES256 Sponsor DecisionReceipt co-signing, Pay-Once a0e5 settlement, and PLL drop-in escrow readiness. cms gamemaster-treasury llm-signing-forbidden x401-age-geo-gate configurable-top10-prizes sponsor-cosign-receipt a0e5-settlement-memo pay-once-payout-ledger pll-ready-escrow gamemaster-ccd-treasury-and-x401-gate concordium-pll-escrow-and-fizzl-delivery verifiable-decision-receipts">
+          <div class="roster-card-header">
+            <h4>GameMaster Treasury &amp; League Operator</h4>
+            <span class="badge-cohort cms">Platform</span>
+          </div>
+          <p>Operating deterministic non-LLM GameMaster treasury services with zero-PII Concordium x401 18-plus and ISO-3166 country allow/blocklist gates, configurable Top-10 CCD prize pools, 1-click ES256 Sponsor DecisionReceipt co-signing, Pay-Once a0e5 settlement, and PLL drop-in escrow readiness.</p>
+          <div class="skills-tags"><span>gamemaster-ccd-treasury-and-x401-gate</span><span>concordium-pll-escrow-and-fizzl-delivery</span><span>verifiable-decision-receipts</span></div>
         </div>
         <div class="roster-card" data-cohort="engineering" data-search="Go Distributed Systems &amp; Bridge Engineer go-distributed-systems-engineer Zero-dependency Go 1.22+ governance bridge (sdks/go/agentosbridge), crypto/ed25519 receipt verification, canonical JSON parity, concurrent enterprise proxy adapters, and Go CI conformance engineering go-sdk golang agentosbridge crypto-ed25519 go-mod enterprise-proxy concurrent-governance verify-go-sdk stdlib-go open-protocol-conformance-delegation-chains-and-enterprise-fleet workload-authz-grant-and-deterministic-security-audit performance-optimization">
           <div class="roster-card-header">
@@ -960,6 +1016,14 @@
           </div>
           <p>Adapting web panels and relays for native/hybrid wrappers and auditing viewport styles</p>
           <div class="skills-tags"><span>component-pattern</span><span>accessibility-implementation</span></div>
+        </div>
+        <div class="roster-card" data-cohort="engineering" data-search="Multiplayer Netcode &amp; AI Regent Engineer multiplayer-netcode-and-ai-regent-engineer Architecting authoritative Human-plus-AI WebSocket multiplayer game rooms, synced match clocks versus open-realm time modes, anti-grief pause quotas, disconnect Host Migration, seamless AI Regent takeover and human reclaim, and anti-double-spend trade ledgers. engineering authoritative-game-room saga-match-clock ai-regent-takeover vote-unpause-quota host-migration-grace server-trade-ledger cold-restart-persistence broadcastchannel-realm human-ai-multiplayer-room-protocol chaos-testing security-and-hardening">
+          <div class="roster-card-header">
+            <h4>Multiplayer Netcode &amp; AI Regent Engineer</h4>
+            <span class="badge-cohort engineering">Engineering</span>
+          </div>
+          <p>Architecting authoritative Human-plus-AI WebSocket multiplayer game rooms, synced match clocks versus open-realm time modes, anti-grief pause quotas, disconnect Host Migration, seamless AI Regent takeover and human reclaim, and anti-double-spend trade ledgers.</p>
+          <div class="skills-tags"><span>human-ai-multiplayer-room-protocol</span><span>chaos-testing</span><span>security-and-hardening</span></div>
         </div>
         <div class="roster-card" data-cohort="growth" data-search="Newsletter Strategist newsletter-strategist Creating email layouts, subscriber automation workflows, and localized newsletter campaigns growth newsletter-strategist email-layouts subscriber-workflows localization-sync campaign-metrics campaign-metric-audit localization-verification documentation-and-adrs">
           <div class="roster-card-header">
@@ -1341,40 +1405,40 @@
       </div>
       <div id="roster-empty-state" class="skills-empty-state" hidden>No agents match your filter. Try clearing the search box or switching cohort.</div>
       <div class="catalog-expand-wrap" id="roster-expand-wrap">
-        <button type="button" id="roster-expand-btn" class="catalog-expand-btn" aria-expanded="false" aria-controls="roster-grid">Show all 112 Agents (+92 more) ↓</button>
+        <button type="button" id="roster-expand-btn" class="catalog-expand-btn" aria-expanded="false" aria-controls="roster-grid">Show all 120 Agents (+100 more) ↓</button>
       </div>
     </section>
 
     <!-- Dedicated Bundled Skills Catalog Section -->
     <section id="skills-catalog" aria-labelledby="skills-catalog-title" class="glass-panel" style="margin: 40px auto; padding: 40px; max-width: 1200px; border-radius: 16px;">
-      <h2 id="skills-catalog-title" class="section-title">The 112-Skill Bundled Catalog</h2>
+      <h2 id="skills-catalog-title" class="section-title">The 120-Skill Bundled Catalog</h2>
       <p class="section-subtitle">Browse every versioned v1.1.0 skill bundled in Skill Studio — spanning cryptographic governance, Concordium smart contracts and x402 commerce, workload identity, deterministic security auditing, multi-agent orchestration, local AI runtimes, and core engineering workflows.</p>
 
       <div class="skills-toolbar">
         <div class="roster-filters" style="margin-bottom: 0;">
-        <button class="skills-filter-btn active" data-category="all" aria-pressed="true">All Categories (112 Skills)</button>
-        <button class="skills-filter-btn" data-category="engineering" aria-pressed="false">Engineering &amp; Integrations (30)</button>
-        <button class="skills-filter-btn" data-category="domain" aria-pressed="false">Domain, Identity &amp; Privacy (33)</button>
-        <button class="skills-filter-btn" data-category="quality" aria-pressed="false">Quality &amp; Security (22)</button>
+        <button class="skills-filter-btn active" data-category="all" aria-pressed="true">All Categories (120 Skills)</button>
+        <button class="skills-filter-btn" data-category="engineering" aria-pressed="false">Engineering &amp; Integrations (33)</button>
+        <button class="skills-filter-btn" data-category="domain" aria-pressed="false">Domain, Identity &amp; Privacy (34)</button>
+        <button class="skills-filter-btn" data-category="quality" aria-pressed="false">Quality &amp; Security (25)</button>
         <button class="skills-filter-btn" data-category="process" aria-pressed="false">Process &amp; Swarm (18)</button>
-        <button class="skills-filter-btn" data-category="delivery" aria-pressed="false">Delivery &amp; Growth (9)</button>
+        <button class="skills-filter-btn" data-category="delivery" aria-pressed="false">Delivery &amp; Growth (10)</button>
         </div>
         <div class="skills-search-wrap">
-          <input type="search" id="skills-catalog-search" class="skills-search-input" placeholder="Search 112 skills by name, slug, keyword, or agent..." aria-label="Search bundled skills" />
-          <span id="skills-visible-count" class="skills-count-meta" aria-live="polite">Showing 20 of 112 skills</span>
+          <input type="search" id="skills-catalog-search" class="skills-search-input" placeholder="Search 120 skills by name, slug, keyword, or agent..." aria-label="Search bundled skills" />
+          <span id="skills-visible-count" class="skills-count-meta" aria-live="polite">Showing 20 of 120 skills</span>
         </div>
       </div>
 
       <div class="catalog-grid-wrap is-folded" id="skills-grid-wrap">
         <div class="skills-catalog-grid" id="skills-catalog-grid">
-        <div class="skill-card" data-category="domain" data-search="Accessibility Audit accessibility-audit Audit new or modified UI components for WCAG 2.1 AA compliance, keyboard navigation, contrast, and ARIA semantics across frontend changes. accessibility WCAG audit compliance a11y checklist severity accessibility design-system-custodian ux-researcher ux">
+        <div class="skill-card" data-category="domain" data-search="Accessibility Audit accessibility-audit Audit new or modified UI components for WCAG 2.1 AA compliance, keyboard navigation, contrast, and ARIA semantics across frontend changes. accessibility WCAG audit compliance a11y checklist severity accessibility design-system-custodian game-audio-ux-and-accessibility-engineer ux-researcher ux">
           <div class="skill-card-header">
             <h4>Accessibility Audit</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">accessibility-audit</code>
           <p>Audit new or modified UI components for WCAG 2.1 AA compliance, keyboard navigation, contrast, and ARIA semantics across frontend changes.</p>
-          <div class="skills-tags"><span>accessibility</span><span>design-system-custodian</span><span>ux-researcher</span><span>ux</span></div>
+          <div class="skills-tags"><span>accessibility</span><span>design-system-custodian</span><span>game-audio-ux-and-accessibility-engineer</span><span>ux-researcher</span><span>ux</span></div>
         </div>
         <div class="skill-card" data-category="domain" data-search="Accessibility Implementation accessibility-implementation Implement WCAG 2.1 AA fixes and build accessible interactive UI components with proper focus management, semantics, and keyboard support. accessibility WCAG ARIA focus keyboard screen-reader semantic-html accessibility frontend mobile-specialist">
           <div class="skill-card-header">
@@ -1403,23 +1467,23 @@
           <p>Audit web apps for unblocked trackers and install fail-closed AesirX CMP with ePD Art. 5(3) manifests, W3C GPC opt-outs, and IEEE 7012 consent.</p>
           <div class="skills-tags"><span>ad-campaign-manager</span><span>mcp-architect</span><span>privacy-engineer</span><span>shopify-headless-commerce-specialist</span><span>wordpress-specialist</span><span>frontend</span><span>security</span><span>client-onboarder</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Age of Jarls Gameplay Strategy age-of-jarls-gameplay Play single-player, Agent-vs-Agent, or Human-vs-Agent matches of Vikinghold: Age of Jarls through the 19-tool Vikinghold MCP server. age-of-jarls vikinghold vikinghold-mcp strategy winter-survival raids naval vinland age-of-jarls-player boss-agent">
+        <div class="skill-card" data-category="domain" data-search="Age of Jarls Gameplay Strategy age-of-jarls-gameplay Play single-player, Agent-vs-Agent, or Human-vs-Agent matches of Vikinghold: Age of Jarls through the 21-tool Vikinghold MCP server. age-of-jarls vikinghold vikinghold-mcp strategy winter-survival raids naval vinland age-of-jarls-player boss-agent">
           <div class="skill-card-header">
             <h4>Age of Jarls Gameplay Strategy</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">age-of-jarls-gameplay</code>
-          <p>Play single-player, Agent-vs-Agent, or Human-vs-Agent matches of Vikinghold: Age of Jarls through the 19-tool Vikinghold MCP server.</p>
+          <p>Play single-player, Agent-vs-Agent, or Human-vs-Agent matches of Vikinghold: Age of Jarls through the 21-tool Vikinghold MCP server.</p>
           <div class="skills-tags"><span>age-of-jarls-player</span><span>boss-agent</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Age of Jarls Autonomous QA Audit age-of-jarls-qa-audit Run structured autonomous playthroughs of Vikinghold: Age of Jarls via MCP to uncover gameplay bugs, balance dead-ends, and UX regressions. age-of-jarls qa-audit playtest mcp-testing invariant-audit tdd bug-spec age-of-jarls-player game-economy-and-mcp-architect product-qa test code-review">
+        <div class="skill-card" data-category="domain" data-search="Age of Jarls Autonomous QA Audit age-of-jarls-qa-audit Run structured autonomous playthroughs of Vikinghold: Age of Jarls via MCP to uncover gameplay bugs, balance dead-ends, and UX regressions. age-of-jarls qa-audit playtest mcp-testing invariant-audit tdd bug-spec age-of-jarls-player game-economy-and-mcp-architect game-simulation-and-balance-engineer product-qa test code-review">
           <div class="skill-card-header">
             <h4>Age of Jarls Autonomous QA Audit</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">age-of-jarls-qa-audit</code>
           <p>Run structured autonomous playthroughs of Vikinghold: Age of Jarls via MCP to uncover gameplay bugs, balance dead-ends, and UX regressions.</p>
-          <div class="skills-tags"><span>age-of-jarls-player</span><span>game-economy-and-mcp-architect</span><span>product-qa</span><span>test</span><span>code-review</span></div>
+          <div class="skills-tags"><span>age-of-jarls-player</span><span>game-economy-and-mcp-architect</span><span>game-simulation-and-balance-engineer</span><span>product-qa</span><span>test</span><span>code-review</span></div>
         </div>
         <div class="skill-card" data-category="domain" data-search="Age of Jarls Realm Deployment age-of-jarls-realm-deployment Onboard owners with Concordium ID and Passkeys, mint a CIS-8004 Agent ID, configure a BYOK model, and deploy an agent to a live Age of Jarls realm. age-of-jarls concordium cis-8004 passkey byok realm-deployment multiplayer agent-id age-of-jarls-player game-economy-and-mcp-architect identity lobby-architect runtime-adapter">
           <div class="skill-card-header">
@@ -1475,14 +1539,14 @@
           <p>Create sandboxed UI wireframes, layout mockups, and local placeholder assets to accelerate visual alignment before frontend implementation.</p>
           <div class="skills-tags"><span>demo-architect</span><span>design</span><span>frontend</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Audit Trail Verification audit-trail-verification Verify state-changing audit logs, export and validate tamper-evident Governance Audit Bundles, and check OpenTelemetry receipt span attribution. audit events compliance state changes taxonomy logging audit-bundle hash-chain decision-receipt otel eu-ai-act-compliance-auditor finops-steward performance-analyst ux-researcher compliance backend security lobby-architect">
+        <div class="skill-card" data-category="domain" data-search="Audit Trail Verification audit-trail-verification Verify state-changing audit logs, export and validate tamper-evident Governance Audit Bundles, and check OpenTelemetry receipt span attribution. audit events compliance state changes taxonomy logging audit-bundle hash-chain decision-receipt otel eu-ai-act-compliance-auditor finops-steward game-anti-cheat-and-replay-auditor performance-analyst ux-researcher compliance backend security lobby-architect">
           <div class="skill-card-header">
             <h4>Audit Trail Verification</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">audit-trail-verification</code>
           <p>Verify state-changing audit logs, export and validate tamper-evident Governance Audit Bundles, and check OpenTelemetry receipt span attribution.</p>
-          <div class="skills-tags"><span>eu-ai-act-compliance-auditor</span><span>finops-steward</span><span>performance-analyst</span><span>ux-researcher</span><span>compliance</span><span>backend</span><span>security</span><span>lobby-architect</span></div>
+          <div class="skills-tags"><span>eu-ai-act-compliance-auditor</span><span>finops-steward</span><span>game-anti-cheat-and-replay-auditor</span><span>performance-analyst</span><span>ux-researcher</span><span>compliance</span><span>backend</span><span>security</span></div>
         </div>
         <div class="skill-card" data-category="quality" data-search="Autonomous RFQ Commerce, NL Policy &amp; Red-Team Arena autonomous-rfq-commerce-nl-policy-and-redteam-arena Execute commit-reveal multi-agent RFQ trades with governed escrow, compile plain-English governance rules safely, and run 60-probe live Red-Team Resilience Certificates. sealed-bid-rfq-commerce autonomous-trade-receipt nl-policy-compiler live-redteam-arena resilience-certificate-v2 sixty-adversarial-probes monotonic-safety-proof adversarial-redteam-engineer autonomous-rfq-commerce-architect fleet-safety-and-killswitch-operator adversarial-red-teamer">
           <div class="skill-card-header">
@@ -1529,6 +1593,15 @@
           <p>Audit marketing conversion pixels, validate customer acquisition cost calculations, and verify CPC and ROAS attribution metrics accurately.</p>
           <div class="skills-tags"><span>ad-campaign-manager</span><span>newsletter-strategist</span><span>comms-specialist</span></div>
         </div>
+        <div class="skill-card" data-category="engineering" data-search="Canvas Camera, Offscreen Caching &amp; World-Locked Fog Architecture canvas-camera-and-fog-architecture Build 2D/isometric HTML5 Canvas game views with offscreen terrain caching, world-locked Fog-of-War, smooth zoom, decoupled Pause/Speed clocks, and flicker-free HUDs. isometric-canvas offscreen-terrain-cache world-locked-fog decoupled-sim-clock non-passive-wheel batch-culling react-canvas-bridge game-canvas-and-rendering-engineer game-rpg-dungeon-and-combat-designer frontend performance-analyst">
+          <div class="skill-card-header">
+            <h4>Canvas Camera, Offscreen Caching &amp; World-Locked Fog Architecture</h4>
+            <span class="badge-skill engineering">Engineering</span>
+          </div>
+          <code class="skill-slug">canvas-camera-and-fog-architecture</code>
+          <p>Build 2D/isometric HTML5 Canvas game views with offscreen terrain caching, world-locked Fog-of-War, smooth zoom, decoupled Pause/Speed clocks, and flicker-free HUDs.</p>
+          <div class="skills-tags"><span>game-canvas-and-rendering-engineer</span><span>game-rpg-dungeon-and-combat-designer</span><span>frontend</span><span>performance-analyst</span></div>
+        </div>
         <div class="skill-card" data-category="process" data-search="Century Roster Orchestration &amp; SmartDispatch-100 century-roster-orchestration-and-smart-dispatch Orchestrate squads across the 100-agent roster and 16 team presets, audit overlap hygiene, benchmark IDF dispatch routing, and sync catalogs. century-roster 100-agents 100-skills smart-dispatcher roster-audit jaccard-overlap sync-roster-catalog team-presets idf-routing cohort-search solutions-architect boss-agent lobby-dispatcher planning">
           <div class="skill-card-header">
             <h4>Century Roster Orchestration &amp; SmartDispatch-100</h4>
@@ -1538,14 +1611,14 @@
           <p>Orchestrate squads across the 100-agent roster and 16 team presets, audit overlap hygiene, benchmark IDF dispatch routing, and sync catalogs.</p>
           <div class="skills-tags"><span>solutions-architect</span><span>boss-agent</span><span>lobby-dispatcher</span><span>planning</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Chaos Testing chaos-testing Inject controlled network latency, test API failover paths, simulate crash recovery, and verify circuit-breaker resilience under fault conditions. chaos-engineering failure-injection latency-test resilience recovery-audit adversarial-red-teamer chaos-steward performance-analyst test">
+        <div class="skill-card" data-category="quality" data-search="Chaos Testing chaos-testing Inject controlled network latency, test API failover paths, simulate crash recovery, and verify circuit-breaker resilience under fault conditions. chaos-engineering failure-injection latency-test resilience recovery-audit adversarial-red-teamer chaos-steward multiplayer-netcode-and-ai-regent-engineer performance-analyst test">
           <div class="skill-card-header">
             <h4>Chaos Testing</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">chaos-testing</code>
           <p>Inject controlled network latency, test API failover paths, simulate crash recovery, and verify circuit-breaker resilience under fault conditions.</p>
-          <div class="skills-tags"><span>adversarial-red-teamer</span><span>chaos-steward</span><span>performance-analyst</span><span>test</span></div>
+          <div class="skills-tags"><span>adversarial-red-teamer</span><span>chaos-steward</span><span>multiplayer-netcode-and-ai-regent-engineer</span><span>performance-analyst</span><span>test</span></div>
         </div>
         <div class="skill-card" data-category="quality" data-search="Claim Evidence claim-evidence Verify factual claims against primary code, logs, or command outputs before publishing documentation, handoffs, or release announcements. evidence research fact check release claims independent review interface copy technical-benchmark-analyst research product documentation code-review ux">
           <div class="skill-card-header">
@@ -1601,14 +1674,14 @@
           <p>Trace dependency graphs and symbol references to measure change impact and identify every file that must be updated or reviewed together.</p>
           <div class="skills-tags"><span>graph-navigator</span><span>research</span><span>planning</span></div>
         </div>
-        <div class="skill-card" data-category="engineering" data-search="Component Pattern component-pattern Build new frontend page components or review existing UI modules to enforce consistent state handling, structure, and styling conventions. frontend react component useLocale css zod hooks page form navigation demo-architect design frontend mobile-specialist umbraco-specialist wordpress-specialist">
+        <div class="skill-card" data-category="engineering" data-search="Component Pattern component-pattern Build new frontend page components or review existing UI modules to enforce consistent state handling, structure, and styling conventions. frontend react component useLocale css zod hooks page form navigation demo-architect design frontend game-canvas-and-rendering-engineer mobile-specialist umbraco-specialist wordpress-specialist">
           <div class="skill-card-header">
             <h4>Component Pattern</h4>
             <span class="badge-skill engineering">Engineering</span>
           </div>
           <code class="skill-slug">component-pattern</code>
           <p>Build new frontend page components or review existing UI modules to enforce consistent state handling, structure, and styling conventions.</p>
-          <div class="skills-tags"><span>demo-architect</span><span>design</span><span>frontend</span><span>mobile-specialist</span><span>umbraco-specialist</span><span>wordpress-specialist</span></div>
+          <div class="skills-tags"><span>demo-architect</span><span>design</span><span>frontend</span><span>game-canvas-and-rendering-engineer</span><span>mobile-specialist</span><span>umbraco-specialist</span><span>wordpress-specialist</span></div>
         </div>
         <div class="skill-card" data-category="quality" data-search="Concordium Smart Contract Security &amp; ABI Verification concordium-contract-security-and-abi-verification Audit Rust concordium-std WASM contracts across eight vulnerability classes and verify byte-exact TypeScript-to-Rust Serial binary ABI parity. concordium-contract-audit ccd-sc-001 reentrancy-invoke-contract ctx-sender-vs-invoker nrg-dos cis-0-supports serial-abi-vectors wasm-contract-security concordium-contract-auditor concordium-smart-contract-engineer security code-review">
           <div class="skill-card-header">
@@ -1628,14 +1701,14 @@
           <p>Bridge Persona KYC, EUDI PID, and Google or Apple mDL credentials into zero-PII Concordium CIS-4 Web3 ID ZKPs and Stage 2 Native Concordium IdP handoffs.</p>
           <div class="skills-tags"><span>concordium-identity-bridge-architect</span><span>identity</span><span>wallet-security-architect</span><span>privacy-engineer</span></div>
         </div>
-        <div class="skill-card" data-category="domain" data-search="Concordium PLL Escrow &amp; Fizzl Delivery Proofs concordium-pll-escrow-and-fizzl-delivery Configure Concordium Protocol-Level Locking zero-contract escrow, verify Fizzl delivery Merkle proofs plus Jev verdicts and daily mainnet anchor memos, and run M-of-N arbitration. concordium-pll-transport fizzl-fzdl-v1 fizzl-daily-anchor-memo typesafe-jev-verdict zero-contract-pll verifier-gated-escrow m-of-n-arbitration autonomous-rfq-commerce-architect commerce-payments concordium-pll-and-x402-engineer concordium-smart-contract-engineer">
+        <div class="skill-card" data-category="domain" data-search="Concordium PLL Escrow &amp; Fizzl Delivery Proofs concordium-pll-escrow-and-fizzl-delivery Configure Concordium Protocol-Level Locking zero-contract escrow, verify Fizzl delivery Merkle proofs plus Jev verdicts and daily mainnet anchor memos, and run M-of-N arbitration. concordium-pll-transport fizzl-fzdl-v1 fizzl-daily-anchor-memo typesafe-jev-verdict zero-contract-pll verifier-gated-escrow m-of-n-arbitration autonomous-rfq-commerce-architect commerce-payments concordium-pll-and-x402-engineer concordium-smart-contract-engineer gamemaster-treasury-and-league-operator">
           <div class="skill-card-header">
             <h4>Concordium PLL Escrow &amp; Fizzl Delivery Proofs</h4>
             <span class="badge-skill domain">Domain</span>
           </div>
           <code class="skill-slug">concordium-pll-escrow-and-fizzl-delivery</code>
           <p>Configure Concordium Protocol-Level Locking zero-contract escrow, verify Fizzl delivery Merkle proofs plus Jev verdicts and daily mainnet anchor memos, and run M-of-N arbitration.</p>
-          <div class="skills-tags"><span>autonomous-rfq-commerce-architect</span><span>commerce-payments</span><span>concordium-pll-and-x402-engineer</span><span>concordium-smart-contract-engineer</span></div>
+          <div class="skills-tags"><span>autonomous-rfq-commerce-architect</span><span>commerce-payments</span><span>concordium-pll-and-x402-engineer</span><span>concordium-smart-contract-engineer</span><span>gamemaster-treasury-and-league-operator</span></div>
         </div>
         <div class="skill-card" data-category="domain" data-search="Concordium Smart Contract Development concordium-smart-contract-development Scaffold and test Rust/WASM Concordium smart contracts (CIS-2, CIS-4, guarded registries) with Serial ABI encoders and zero-contract core escrow. concordium-std wasm-smart-contract cis-2 cis-4 cis-8 cargo-concordium serial-abi payable-registry pll-boundary concordium-contract-init concordium-contract-auditor concordium-rust-sdk-specialist concordium-smart-contract-engineer commerce-payments backend">
           <div class="skill-card-header">
@@ -1718,14 +1791,14 @@
           <p>Review SQLite and hosted Postgres schema migrations, index changes, and rollback paths to prevent data loss, lock contention, or query regressions.</p>
           <div class="skills-tags"><span>data-pipeline-engineer</span><span>database-administrator</span><span>drupal-specialist</span><span>umbraco-specialist</span><span>backend</span><span>infrastructure</span></div>
         </div>
-        <div class="skill-card" data-category="delivery" data-search="Deployment Verification deployment-verification Verify production deployment readiness, validate runtime health endpoints, and troubleshoot live environment or rollout configuration issues. deployment docker health-check security-headers CORS monitoring infrastructure kubernetes-fleet-architect pipeline-specialist">
+        <div class="skill-card" data-category="delivery" data-search="Deployment Verification deployment-verification Verify production deployment readiness, validate runtime health endpoints, and troubleshoot live environment or rollout configuration issues. deployment docker health-check security-headers CORS monitoring game-launch-and-storefront-compliance-specialist infrastructure kubernetes-fleet-architect pipeline-specialist">
           <div class="skill-card-header">
             <h4>Deployment Verification</h4>
             <span class="badge-skill delivery">Delivery &amp; Growth</span>
           </div>
           <code class="skill-slug">deployment-verification</code>
           <p>Verify production deployment readiness, validate runtime health endpoints, and troubleshoot live environment or rollout configuration issues.</p>
-          <div class="skills-tags"><span>infrastructure</span><span>kubernetes-fleet-architect</span><span>pipeline-specialist</span></div>
+          <div class="skills-tags"><span>game-launch-and-storefront-compliance-specialist</span><span>infrastructure</span><span>kubernetes-fleet-architect</span><span>pipeline-specialist</span></div>
         </div>
         <div class="skill-card" data-category="process" data-search="Deprecation and Migration deprecation-and-migration Plan safe API deprecations, migrate callers off legacy modules, consolidate duplicate code paths, and sunset unused features without regressions. deprecation migration sunset code-as-liability churn-rule hyrum strangler adapter feature-flag-migration zombie-code api backend documentation frontend infrastructure planning release tech-debt-steward">
           <div class="skill-card-header">
@@ -1762,6 +1835,15 @@
           <code class="skill-slug">design-token-audit</code>
           <p>Audit frontend stylesheets for consistent design token usage, spacing scale discipline, theme alignment, and WCAG color contrast compliance.</p>
           <div class="skills-tags"><span>design-system-custodian</span><span>ux-researcher</span></div>
+        </div>
+        <div class="skill-card" data-category="quality" data-search="Deterministic Game Simulation Parity &amp; Long-Horizon Soak Testing deterministic-game-sim-and-soak Build a pure simulation tick engine shared by browser gameplay and headless replay runners, verified by 100-to-1,000-day survival and resource soak tests. deterministic-simulation headless-parity seeded-prng economy-soak survival-balance resource-conservation upgrade-monotonicity game-anti-cheat-and-replay-auditor game-economy-and-mcp-architect game-rpg-dungeon-and-combat-designer game-simulation-and-balance-engineer test">
+          <div class="skill-card-header">
+            <h4>Deterministic Game Simulation Parity &amp; Long-Horizon Soak Testing</h4>
+            <span class="badge-skill quality">Quality</span>
+          </div>
+          <code class="skill-slug">deterministic-game-sim-and-soak</code>
+          <p>Build a pure simulation tick engine shared by browser gameplay and headless replay runners, verified by 100-to-1,000-day survival and resource soak tests.</p>
+          <div class="skills-tags"><span>game-anti-cheat-and-replay-auditor</span><span>game-economy-and-mcp-architect</span><span>game-rpg-dungeon-and-combat-designer</span><span>game-simulation-and-balance-engineer</span><span>test</span></div>
         </div>
         <div class="skill-card" data-category="delivery" data-search="Documentation Housekeeping doc-housekeeping Synchronize changelogs, status summaries, indexes, and operator documentation at sprint close-out so published docs match shipped behavior. documentation housekeeping sprint-completion mandatory-updates stats comms-specialist devrel-advocate documentation">
           <div class="skill-card-header">
@@ -1835,6 +1917,24 @@
           <p>Extract layout specs, vector SVGs, spacing geometry, and color or typography tokens directly from Figma files into production frontend code.</p>
           <div class="skills-tags"><span>demo-architect</span><span>design-system-custodian</span><span>design</span><span>frontend</span><span>ux</span></div>
         </div>
+        <div class="skill-card" data-category="delivery" data-search="Game Launch, Steam Rule 13 Separation &amp; Static SEF OG Chronicles game-launch-steam-rule13-and-sef-chronicles Launch web and desktop games with Steam Rule 13 compile-time web3 isolation, build-time static SEF news OG pages, showcase trailers, strict CSP, and Tauri v2 installers. steam-rule13 vite-steam-edition sef-news-og sitemap-generation showcase-trailer zero-cdn-csp tauri-desktop-release game-launch-and-storefront-compliance-specialist desktop-packaging-engineer seo release">
+          <div class="skill-card-header">
+            <h4>Game Launch, Steam Rule 13 Separation &amp; Static SEF OG Chronicles</h4>
+            <span class="badge-skill delivery">Delivery &amp; Growth</span>
+          </div>
+          <code class="skill-slug">game-launch-steam-rule13-and-sef-chronicles</code>
+          <p>Launch web and desktop games with Steam Rule 13 compile-time web3 isolation, build-time static SEF news OG pages, showcase trailers, strict CSP, and Tauri v2 installers.</p>
+          <div class="skills-tags"><span>game-launch-and-storefront-compliance-specialist</span><span>desktop-packaging-engineer</span><span>seo</span><span>release</span></div>
+        </div>
+        <div class="skill-card" data-category="domain" data-search="GameMaster CCD Treasury, Zero-PII x401 Gate &amp; PLL Escrow Settlement gamemaster-ccd-treasury-and-x401-gate Operate a non-LLM GameMaster treasury with weekly Concordium CCD pools, zero-PII x401 age/geo ZKP gates, 1-click Sponsor co-signing, and PLL drop-in escrow. gamemaster-treasury x401-zero-pii country-allowlist-blocklist top10-prize-pool sponsor-cosign a0e5-memo pay-once-ledger pll-ready-escrow game-economy-and-mcp-architect gamemaster-treasury-and-league-operator concordium-pll-and-x402-engineer zero-knowledge-proof-engineer security">
+          <div class="skill-card-header">
+            <h4>GameMaster CCD Treasury, Zero-PII x401 Gate &amp; PLL Escrow Settlement</h4>
+            <span class="badge-skill domain">Domain</span>
+          </div>
+          <code class="skill-slug">gamemaster-ccd-treasury-and-x401-gate</code>
+          <p>Operate a non-LLM GameMaster treasury with weekly Concordium CCD pools, zero-PII x401 age/geo ZKP gates, 1-click Sponsor co-signing, and PLL drop-in escrow.</p>
+          <div class="skills-tags"><span>game-economy-and-mcp-architect</span><span>gamemaster-treasury-and-league-operator</span><span>concordium-pll-and-x402-engineer</span><span>zero-knowledge-proof-engineer</span><span>security</span></div>
+        </div>
         <div class="skill-card" data-category="delivery" data-search="Git Branch &amp; Commit Management git-branch-management Manage feature branches, clean rebases, semantic commits, conflict resolution, and release tagging cleanly across collaborative workflows. git-workflow branch-merge commit-squash conflict-resolution semantic-commits release scrum-coordinator">
           <div class="skill-card-header">
             <h4>Git Branch &amp; Commit Management</h4>
@@ -1879,6 +1979,15 @@
           <code class="skill-slug">hosted-sandbox-workspaces</code>
           <p>Provision, debug, and recover disposable cloud sandbox workspaces across Vercel Sandbox, Daytona, E2B, Modal, Upstash, and shell providers.</p>
           <div class="skills-tags"><span>finops-steward</span><span>infrastructure</span><span>lobby-architect</span><span>integration-reliability-engineer</span></div>
+        </div>
+        <div class="skill-card" data-category="engineering" data-search="Human + AI Authoritative Multiplayer Room Protocol human-ai-multiplayer-room-protocol Design WebSocket multiplayer game rooms for humans and verified AI agents with fair time controls, disconnect Host Migration, AI Regent takeover, and verified trade ledgers. authoritative-multiplayer saga-match open-realm ai-regent-takeover vote-unpause host-migration server-trade-ledger broadcastchannel multiplayer-netcode-and-ai-regent-engineer lobby-architect backend">
+          <div class="skill-card-header">
+            <h4>Human + AI Authoritative Multiplayer Room Protocol</h4>
+            <span class="badge-skill engineering">Engineering</span>
+          </div>
+          <code class="skill-slug">human-ai-multiplayer-room-protocol</code>
+          <p>Design WebSocket multiplayer game rooms for humans and verified AI agents with fair time controls, disconnect Host Migration, AI Regent takeover, and verified trade ledgers.</p>
+          <div class="skills-tags"><span>multiplayer-netcode-and-ai-regent-engineer</span><span>lobby-architect</span><span>backend</span></div>
         </div>
         <div class="skill-card" data-category="quality" data-search="Hybrid Post-Quantum Open Protocol hybrid-post-quantum-open-protocol Implement and verify Always-Hybrid Ed25519 plus NIST FIPS-203/204/205 post-quantum receipts, hybrid KEM transport, Concordium PQ memos, and browser FIPS-204/205 verification. ml-kem-768 ml-dsa-65 slh-dsa-sha2-128s nist-fips-203 nist-fips-204 nist-fips-205 x25519-mlkem768 hndl-zero-pii concordium-go-sdk-specialist concordium-rust-sdk-specialist open-protocol-v2-standards-architect post-quantum-cryptography-engineer visual-mission-control-engineer">
           <div class="skill-card-header">
@@ -2042,14 +2151,14 @@
           <p>Review modified code against established repository conventions, architectural boundaries, and safety patterns before completing a sprint task.</p>
           <div class="skills-tags"><span>code-review</span><span>design-system-custodian</span><span>i18n-specialist</span><span>reality-checker</span><span>backend</span><span>frontend</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Performance Optimization performance-optimization Profile load times, latency bottlenecks, Core Web Vitals, and high-volume data paths to ship measurable, benchmark-backed speed improvements. performance core-web-vitals lcp inp cls profiling n+1 bundle-size lighthouse regression measurement caching ad-campaign-manager backend code-review database-administrator finops-steward frontend go-distributed-systems-engineer harness-optimization-engineer infrastructure observability-telemetry-engineer performance-analyst reactive-control-engineer technical-benchmark-analyst">
+        <div class="skill-card" data-category="quality" data-search="Performance Optimization performance-optimization Profile load times, latency bottlenecks, Core Web Vitals, and high-volume data paths to ship measurable, benchmark-backed speed improvements. performance core-web-vitals lcp inp cls profiling n+1 bundle-size lighthouse regression measurement caching ad-campaign-manager backend code-review database-administrator finops-steward frontend game-canvas-and-rendering-engineer go-distributed-systems-engineer harness-optimization-engineer infrastructure observability-telemetry-engineer performance-analyst reactive-control-engineer technical-benchmark-analyst">
           <div class="skill-card-header">
             <h4>Performance Optimization</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">performance-optimization</code>
           <p>Profile load times, latency bottlenecks, Core Web Vitals, and high-volume data paths to ship measurable, benchmark-backed speed improvements.</p>
-          <div class="skills-tags"><span>ad-campaign-manager</span><span>backend</span><span>code-review</span><span>database-administrator</span><span>finops-steward</span><span>frontend</span><span>go-distributed-systems-engineer</span><span>harness-optimization-engineer</span></div>
+          <div class="skills-tags"><span>ad-campaign-manager</span><span>backend</span><span>code-review</span><span>database-administrator</span><span>finops-steward</span><span>frontend</span><span>game-canvas-and-rendering-engineer</span><span>go-distributed-systems-engineer</span></div>
         </div>
         <div class="skill-card" data-category="process" data-search="Persona &amp; Use-Case Validation persona-usecase-validation Validate plans and finished implementations against target user personas and real end-to-end journeys during planning and sprint close-out. persona use-case acceptance user-validation journey fit-for-purpose traceability product-qa user-validation product ux">
           <div class="skill-card-header">
@@ -2087,14 +2196,32 @@
           <p>Integrate fail-closed pinned or 1-line Concordium on-chain account verifiers and optional post-quantum companion SDKs across TypeScript, Go, Rust, and Python.</p>
           <div class="skills-tags"><span>concordium-go-sdk-specialist</span><span>concordium-rust-sdk-specialist</span><span>polyglot-sdk-maintainer</span><span>python-ai-framework-specialist</span><span>rust-systems-engineer</span><span>go-distributed-systems-engineer</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Production Readiness Scan production-readiness-scan Run rapid static triage scans for hardcoded placeholders, missing error guards, and systemic readiness gaps before deeper QA reviews. production-readiness qa-scan systemic-patterns triage grep-scan anti-patterns product-qa frontend code-review sprint-gate-enforcer">
+        <div class="skill-card" data-category="engineering" data-search="Procedural RPG Dungeon, Torchlight Fog &amp; Tactical Squad Combat procedural-dungeon-and-tactical-combat Design seeded RPG dungeon crawlers with torchlight risk-reward fog, turn-based squad combat intent telegraphs, stagger interrupts, crafting forges, and AI combat advisors. procedural-dungeon torchlight-fog intent-telegraphs stagger-combat loot-crafting-forge boss-gauntlet ai-combat-advisor game-rpg-dungeon-and-combat-designer game-canvas-and-rendering-engineer game-simulation-and-balance-engineer">
+          <div class="skill-card-header">
+            <h4>Procedural RPG Dungeon, Torchlight Fog &amp; Tactical Squad Combat</h4>
+            <span class="badge-skill engineering">Engineering</span>
+          </div>
+          <code class="skill-slug">procedural-dungeon-and-tactical-combat</code>
+          <p>Design seeded RPG dungeon crawlers with torchlight risk-reward fog, turn-based squad combat intent telegraphs, stagger interrupts, crafting forges, and AI combat advisors.</p>
+          <div class="skills-tags"><span>game-rpg-dungeon-and-combat-designer</span><span>game-canvas-and-rendering-engineer</span><span>game-simulation-and-balance-engineer</span></div>
+        </div>
+        <div class="skill-card" data-category="quality" data-search="Procedural Web Audio, Ergonomic Controls &amp; Live Playtest QA procedural-web-audio-and-game-feel Implement zero-asset procedural Web Audio soundscapes/SFX, keyboard focus guards, mobile radial touch wheels, colorblind accessibility, and live-browser QA sign-off for web/desktop games. procedural-web-audio sfx-synthesizer hotkey-focus-guard radial-touch-wheel okabe-ito dark-hud browser-playtest-qa game-audio-ux-and-accessibility-engineer accessibility ux product-qa">
+          <div class="skill-card-header">
+            <h4>Procedural Web Audio, Ergonomic Controls &amp; Live Playtest QA</h4>
+            <span class="badge-skill quality">Quality</span>
+          </div>
+          <code class="skill-slug">procedural-web-audio-and-game-feel</code>
+          <p>Implement zero-asset procedural Web Audio soundscapes/SFX, keyboard focus guards, mobile radial touch wheels, colorblind accessibility, and live-browser QA sign-off for web/desktop games.</p>
+          <div class="skills-tags"><span>game-audio-ux-and-accessibility-engineer</span><span>accessibility</span><span>ux</span><span>product-qa</span></div>
+        </div>
+        <div class="skill-card" data-category="quality" data-search="Production Readiness Scan production-readiness-scan Run rapid static triage scans for hardcoded placeholders, missing error guards, and systemic readiness gaps before deeper QA reviews. production-readiness qa-scan systemic-patterns triage grep-scan anti-patterns game-audio-ux-and-accessibility-engineer product-qa frontend code-review sprint-gate-enforcer">
           <div class="skill-card-header">
             <h4>Production Readiness Scan</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">production-readiness-scan</code>
           <p>Run rapid static triage scans for hardcoded placeholders, missing error guards, and systemic readiness gaps before deeper QA reviews.</p>
-          <div class="skills-tags"><span>product-qa</span><span>frontend</span><span>code-review</span><span>sprint-gate-enforcer</span></div>
+          <div class="skills-tags"><span>game-audio-ux-and-accessibility-engineer</span><span>product-qa</span><span>frontend</span><span>code-review</span><span>sprint-gate-enforcer</span></div>
         </div>
         <div class="skill-card" data-category="domain" data-search="Production Kernel Sandbox, Pluggable x402 Facilitators, HA Enterprise Lobby + SSO, Eval Replay &amp; Mobile Companion Signing production-scale-sandbox-marketplace-and-mobile-signing Operate kernel-level OS sandboxes, pluggable x402 facilitators, HA Postgres Lobbies with Enterprise SSO, eval replay labs, and Mobile PWA co-signing. live-os-sandbox win32-job-object egress-allowlist marketplace-reputation facilitator-registry fizzl-sponsored postgres-lobby advisory-lock pubsub-fanout enterprise-sso oidc saml eval-replay evidence-router mobile-companion-pwa qr-pairing push-to-sign commerce-payments frontend infrastructure kubernetes-fleet-architect lobby-architect rust-systems-engineer security supply-chain-sbom-auditor test boss-agent">
           <div class="skill-card-header">
@@ -2123,14 +2250,14 @@
           <p>Operate zero-token reactive control trees, fixture-tested skill compilation, native ACP editor bridges, cooperative steering, and local model packs.</p>
           <div class="skills-tags"><span>acp-ide-integration-engineer</span><span>api</span><span>backend</span><span>frontend</span><span>infrastructure</span><span>local-llm-inference-engineer</span><span>reactive-control-engineer</span><span>security</span></div>
         </div>
-        <div class="skill-card" data-category="delivery" data-search="Release Checklist release-checklist Execute the complete pre-release verification checklist covering builds, tests, documentation sync, and clean git state before tagging. release checklist build test pre-commit verification desktop-packaging-engineer polyglot-sdk-maintainer release">
+        <div class="skill-card" data-category="delivery" data-search="Release Checklist release-checklist Execute the complete pre-release verification checklist covering builds, tests, documentation sync, and clean git state before tagging. release checklist build test pre-commit verification desktop-packaging-engineer game-launch-and-storefront-compliance-specialist polyglot-sdk-maintainer release">
           <div class="skill-card-header">
             <h4>Release Checklist</h4>
             <span class="badge-skill delivery">Delivery &amp; Growth</span>
           </div>
           <code class="skill-slug">release-checklist</code>
           <p>Execute the complete pre-release verification checklist covering builds, tests, documentation sync, and clean git state before tagging.</p>
-          <div class="skills-tags"><span>desktop-packaging-engineer</span><span>polyglot-sdk-maintainer</span><span>release</span></div>
+          <div class="skills-tags"><span>desktop-packaging-engineer</span><span>game-launch-and-storefront-compliance-specialist</span><span>polyglot-sdk-maintainer</span><span>release</span></div>
         </div>
         <div class="skill-card" data-category="delivery" data-search="Release Notes release-notes Draft clear, evidence-backed release notes and changelog entries summarizing shipped capabilities, fixes, and verification results accurately. release-notes sprint changelog documentation comms-specialist documentation technical-benchmark-analyst">
           <div class="skill-card-header">
@@ -2140,6 +2267,15 @@
           <code class="skill-slug">release-notes</code>
           <p>Draft clear, evidence-backed release notes and changelog entries summarizing shipped capabilities, fixes, and verification results accurately.</p>
           <div class="skills-tags"><span>comms-specialist</span><span>documentation</span><span>technical-benchmark-analyst</span></div>
+        </div>
+        <div class="skill-card" data-category="quality" data-search="Replay-Verified Ranked Leagues &amp; Anti-Cheat Audit Trails replay-verified-ranked-leagues Build cheat-resistant ranked solo, multiplayer, and AI agent leaderboards using headless replay verification, HMAC match webhooks, and hash-chained season audit logs. ranked-action-log headless-replay-verifier replay-divergence hmac-arena-webhook hash-chained-audit disqualification-promotion ai-jarl-ranked game-anti-cheat-and-replay-auditor game-economy-and-mcp-architect game-simulation-and-balance-engineer adversarial-red-teamer">
+          <div class="skill-card-header">
+            <h4>Replay-Verified Ranked Leagues &amp; Anti-Cheat Audit Trails</h4>
+            <span class="badge-skill quality">Quality</span>
+          </div>
+          <code class="skill-slug">replay-verified-ranked-leagues</code>
+          <p>Build cheat-resistant ranked solo, multiplayer, and AI agent leaderboards using headless replay verification, HMAC match webhooks, and hash-chained season audit logs.</p>
+          <div class="skills-tags"><span>game-anti-cheat-and-replay-auditor</span><span>game-economy-and-mcp-architect</span><span>game-simulation-and-balance-engineer</span><span>adversarial-red-teamer</span></div>
         </div>
         <div class="skill-card" data-category="quality" data-search="Review Reception review-reception Evaluate incoming code review feedback methodically, verify every technical point against the codebase, and apply clean, minimal revisions. code-review feedback receiving-review pushback verification YAGNI technical-evaluation api backend build-integrity code-review frontend infrastructure test compliance security i18n accessibility">
           <div class="skill-card-header">
@@ -2177,7 +2313,7 @@
           <p>Confirm that TypeScript builds, unit tests, linters, and verification gates pass cleanly before committing changes or closing out agent work.</p>
           <div class="skills-tags"><span>build-integrity</span><span>sprint-gate-enforcer</span><span>code-review</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Security and Hardening security-and-hardening Harden authentication, WAG, MCP, ACP, filesystem, SQLite, subprocess, CSP, and external HTTP boundaries across pull requests and releases. security owasp hardening input-validation authentication authorization secrets npm-audit csp ssrf wag decision-receipt threat-model audit-code adversarial-red-teamer adversarial-redteam-engineer api backend browser-automation-specialist code-review commerce-payments concordium-contract-auditor frontend infrastructure joomla-specialist local-llm-inference-engineer mcp-architect post-quantum-cryptography-engineer privacy-engineer rust-systems-engineer security threat-modeling-architect wallet-security-architect wordpress-specialist workload-identity-architect">
+        <div class="skill-card" data-category="quality" data-search="Security and Hardening security-and-hardening Harden authentication, WAG, MCP, ACP, filesystem, SQLite, subprocess, CSP, and external HTTP boundaries across pull requests and releases. security owasp hardening input-validation authentication authorization secrets npm-audit csp ssrf wag decision-receipt threat-model audit-code adversarial-red-teamer adversarial-redteam-engineer api backend browser-automation-specialist code-review commerce-payments concordium-contract-auditor frontend infrastructure joomla-specialist local-llm-inference-engineer mcp-architect multiplayer-netcode-and-ai-regent-engineer post-quantum-cryptography-engineer privacy-engineer rust-systems-engineer security threat-modeling-architect wallet-security-architect wordpress-specialist workload-identity-architect">
           <div class="skill-card-header">
             <h4>Security and Hardening</h4>
             <span class="badge-skill quality">Quality</span>
@@ -2267,14 +2403,14 @@
           <p>Route decomposed sprint tasks to the best-fit specialist agents with exact file paths, scope boundaries, and relevant context.</p>
           <div class="skills-tags"><span>lobby-dispatcher</span><span>planning</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="TDD Discipline tdd-discipline Drive every feature and bug fix through strict Red-Green-Refactor cycles so tests define expected behavior before implementation begins. tdd test-driven-development red-green-refactor test-first failing-test minimal-code discipline api backend code-audit-falsifier concordium-smart-contract-engineer e2e-architect frontend python-ai-framework-specialist test">
+        <div class="skill-card" data-category="quality" data-search="TDD Discipline tdd-discipline Drive every feature and bug fix through strict Red-Green-Refactor cycles so tests define expected behavior before implementation begins. tdd test-driven-development red-green-refactor test-first failing-test minimal-code discipline api backend code-audit-falsifier concordium-smart-contract-engineer e2e-architect frontend game-simulation-and-balance-engineer python-ai-framework-specialist test">
           <div class="skill-card-header">
             <h4>TDD Discipline</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">tdd-discipline</code>
           <p>Drive every feature and bug fix through strict Red-Green-Refactor cycles so tests define expected behavior before implementation begins.</p>
-          <div class="skills-tags"><span>api</span><span>backend</span><span>code-audit-falsifier</span><span>concordium-smart-contract-engineer</span><span>e2e-architect</span><span>frontend</span><span>python-ai-framework-specialist</span><span>test</span></div>
+          <div class="skills-tags"><span>api</span><span>backend</span><span>code-audit-falsifier</span><span>concordium-smart-contract-engineer</span><span>e2e-architect</span><span>frontend</span><span>game-simulation-and-balance-engineer</span><span>python-ai-framework-specialist</span></div>
         </div>
         <div class="skill-card" data-category="engineering" data-search="Test Patterns test-patterns Write maintainable, deterministic unit and integration tests for backend services and frontend views following repository testing standards. test vitest mock factory zod coverage backend frontend testing chaos-steward e2e-architect test backend frontend">
           <div class="skill-card-header">
@@ -2321,14 +2457,14 @@
           <p>Connect external TypeScript and Python agents to Agent OS approvals and x402 payments, run policy-scoped browser sandboxes, and verify SBOM gates.</p>
           <div class="skills-tags"><span>agent-os-framework-integrator</span><span>api</span><span>browser-automation-specialist</span><span>commerce-payments</span><span>frontend</span><span>infrastructure</span><span>python-ai-framework-specialist</span><span>security</span></div>
         </div>
-        <div class="skill-card" data-category="quality" data-search="Verifiable Operator Decision Hooks &amp; Receipts verifiable-decision-receipts Implement and verify non-custodial Ed25519, ES256, and Concordium DecisionReceipts, canonical terms digests, mandate gates, and signed execution. decision-receipt decision-hooks terms-digest mandate-ref wallet-handoff ed25519 es256 concordium-account signed-execution verify-receipt outbound-webhooks request-approval backend commerce-payments concordium-go-sdk-specialist enterprise-sso-rbac-architect frontend identity lobby-architect mcp-architect payment-compliance-vop-specialist post-quantum-cryptography-engineer security workload-identity-architect boss-agent">
+        <div class="skill-card" data-category="quality" data-search="Verifiable Operator Decision Hooks &amp; Receipts verifiable-decision-receipts Implement and verify non-custodial Ed25519, ES256, and Concordium DecisionReceipts, canonical terms digests, mandate gates, and signed execution. decision-receipt decision-hooks terms-digest mandate-ref wallet-handoff ed25519 es256 concordium-account signed-execution verify-receipt outbound-webhooks request-approval backend commerce-payments concordium-go-sdk-specialist enterprise-sso-rbac-architect frontend gamemaster-treasury-and-league-operator identity lobby-architect mcp-architect payment-compliance-vop-specialist post-quantum-cryptography-engineer security workload-identity-architect boss-agent">
           <div class="skill-card-header">
             <h4>Verifiable Operator Decision Hooks &amp; Receipts</h4>
             <span class="badge-skill quality">Quality</span>
           </div>
           <code class="skill-slug">verifiable-decision-receipts</code>
           <p>Implement and verify non-custodial Ed25519, ES256, and Concordium DecisionReceipts, canonical terms digests, mandate gates, and signed execution.</p>
-          <div class="skills-tags"><span>backend</span><span>commerce-payments</span><span>concordium-go-sdk-specialist</span><span>enterprise-sso-rbac-architect</span><span>frontend</span><span>identity</span><span>lobby-architect</span><span>mcp-architect</span></div>
+          <div class="skills-tags"><span>backend</span><span>commerce-payments</span><span>concordium-go-sdk-specialist</span><span>enterprise-sso-rbac-architect</span><span>frontend</span><span>gamemaster-treasury-and-league-operator</span><span>identity</span><span>lobby-architect</span></div>
         </div>
         <div class="skill-card" data-category="quality" data-search="Verification Gate verification-gate Run concrete verification commands and inspect real outputs before claiming any feature, bug fix, build, or pull request is complete. verification evidence completion claims testing build proof assertion gate harness-optimization-engineer runtime-adapter sprint-gate-enforcer backend frontend api test build-integrity code-review release infrastructure planning compliance security i18n accessibility documentation">
           <div class="skill-card-header">
@@ -2378,7 +2514,7 @@
         </div>
       </div>
       <div class="catalog-expand-wrap" id="skills-expand-wrap">
-        <button type="button" id="skills-expand-btn" class="catalog-expand-btn" aria-expanded="false" aria-controls="skills-catalog-grid">Show all 112 Skills (+92 more) ↓</button>
+        <button type="button" id="skills-expand-btn" class="catalog-expand-btn" aria-expanded="false" aria-controls="skills-catalog-grid">Show all 120 Skills (+100 more) ↓</button>
       </div>
       <div id="skills-empty-state" class="skills-empty-state" hidden>No bundled skills match that filter and search query.</div>
     </section>

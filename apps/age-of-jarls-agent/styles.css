@@ -302,3 +302,88 @@ pre {
 .log-warn { color: var(--gold); }
 .log-err { color: var(--danger); }
 .log-info { color: #d6d3d1; }
+
+.ver-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--gold-soft);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  vertical-align: middle;
+}
+
+.pill-link {
+  color: var(--gold-soft);
+  text-decoration: none;
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.pill-link:hover {
+  border-color: var(--gold);
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.explorer-link {
+  color: var(--sky);
+  text-decoration: none;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.explorer-link:hover {
+  text-decoration: underline;
+}
+
+.hidden {
+  display: none;
+}
+
+.tag-muted {
+  background: rgba(168, 162, 158, 0.12);
+  color: var(--muted);
+  border-color: rgba(168, 162, 158, 0.3);
+}
+
+.preset-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 4px 8px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.preset-btn.active {
+  background: var(--gold);
+  color: #0c0a09;
+}
+
+.checkbox-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid #3f362f;
+  background: #0c0a09;
+  font-size: 0.78rem;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.checkbox-pill input {
+  flex: 0 0 auto;
+  min-width: auto;
+  margin: 0;
+}
+
+.btn-group {
+  display: inline-flex;
+  gap: 6px;
+}

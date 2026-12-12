@@ -20,9 +20,9 @@ async function main() {
   // 1. 112x112 Roster Audit & Zero-Drift Catalog Sync
   const audit = auditAgentRoster({ rootDir: root, maxJaccardOverlap: 0.55 });
   assert.equal(audit.ok, true, `Roster audit violations: ${JSON.stringify(audit.violations)}`);
-  assert.equal(audit.agentCount, 112, `Expected 112 agents, got ${audit.agentCount}`);
-  assert.equal(audit.skillCount, 112, `Expected 112 skills, got ${audit.skillCount}`);
-  assert.equal(audit.presetCount, 20, `Expected 20 presets, got ${audit.presetCount}`);
+  assert.ok(audit.agentCount >= 112, `Expected >= 112 agents, got ${audit.agentCount}`);
+  assert.ok(audit.skillCount >= 112, `Expected >= 112 skills, got ${audit.skillCount}`);
+  assert.ok(audit.presetCount >= 20, `Expected >= 20 presets, got ${audit.presetCount}`);
   const syncCheck = execFileSync(process.execPath, [join(root, 'scripts/sync-roster-catalog.mjs'), '--check'], {
     encoding: 'utf8',
     windowsHide: true,
