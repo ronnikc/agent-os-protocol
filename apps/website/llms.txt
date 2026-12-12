@@ -1,60 +1,72 @@
 # Agent OS Protocol — Machine-Readable Index (llms.txt)
-> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams.
+> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v4.0.1 · Open Protocol v2.0 · 120 Specialist Agents × 120 Bundled Skills × 22 Team Presets).
 > License: Apache-2.0 | Website: https://agent-os-protocol.com | Repository: https://github.com/ronnikc/agent-os-protocol
 
-## Interactive Zero-Wallet Tour
-- Live Client-Side WebCrypto Tour: https://agent-os-protocol.com/try/
+## Interactive Zero-Wallet Portals
+- Live Client-Side WebCrypto Playground (5 Tabs, 120-Agent Composer, Hybrid PQC): https://agent-os-protocol.com/try/
+- Visual Swarm Mission Control & AgentPassport v2 Showcase: https://agent-os-protocol.com/try/mission-control.html
+- Public Air-Gapped Cryptographic Proof Verifier (`/verify/`): https://agent-os-protocol.com/verify/
+- Persona KYC → Concordium Identity & ZKP Partner Showcase: https://agent-os-protocol.com/demo/persona-concordium/
 - Release News & Engineering Chronicle: https://agent-os-protocol.com/news/
 - Hosted Swarm Lobby: https://lobby.agent-os-protocol.com
 
-## Normative Open Protocol v1.0 Specifications (`spec/v1/`)
+## Normative Open Protocol Specifications (`spec/v1/`, `spec/v1.1/`, `spec/v1.2/`, `spec/v2/`)
+- `spec/v2/` — **Open Protocol v2.0** (100% backward-compatible with v1.0–v1.2): Always-Hybrid Ed25519 + NIST FIPS-204 `ML-DSA-65` `AgentPassport` (`agent-os-passport/v2`), `GovernanceResilienceCertificate`, Hardware WebAuthn/FIDO2 ES256 & Air-Gapped QR (`aosqr1`) receipts, and unconditional pinned/on-chain key verification (`@agent-os-protocol/conformance --v2.0`)
+- `spec/v1.2/` — Production Hybrid Post-Quantum Cryptography (`ML-KEM-768` FIPS-203, `ML-DSA-65` FIPS-204, `SLH-DSA-SHA2-128s` FIPS-205) & Hybrid PQ `ExecutionAttestation` (`@agent-os-protocol/conformance --v1.2`)
+- `spec/v1.1/` — Additive schemas & 6 golden vectors for `workload-identity-v1.1`, `pq-cosignature-v1.1`, and `vop-close-match-v1.1`
 - `spec/v1/canonical-json-and-digests.md` — Deterministic Canonical JSON, `agent-os-decision-terms-v1:` & `agent-os-decision-receipt-v1:` SHA-256 digests
 - `spec/v1/decision-receipts.md` — Ed25519, ES256, Concordium account & M-of-N Quorum `DecisionReceipt` wire format
 - `spec/v1/delegation-chains.md` — Hierarchical sub-agent `DelegationChain` attenuation (`DELEGATION_ATTENUATION_VIOLATION`, `DELEGATION_DEPTH_EXCEEDED`, `DELEGATION_CHAIN_REVOKED`)
 - `spec/v1/audit-bundle-and-packages.md` — Hash-chained `.agent-os-audit.json` bundles and signed `agent-os-package/v1` marketplace manifests
-- `spec/v1/pq-hybrid-extension.md` — Optional Hybrid Post-Quantum Co-Signature extension (`ML-DSA-65` FIPS-204 / `SLH-DSA-SHA2-128s` FIPS-205, `agent-os-pq-cosig-v1:`)
-- JSON Schemas (Draft 2020-12): `spec/v1/schemas/` (6 normative schemas)
-- Golden Cryptographic Vectors: `spec/v1/vectors/` (18 positive & negative vectors)
-- Additive Open Protocol v1.1 Schemas & Vectors: `spec/v1.1/` (3 additive schemas + 6 golden vectors for `workload-identity-v1.1`, `pq-cosignature-v1.1`, `vop-close-match-v1.1`; 100% `v1.0` backward compatible)
+- `spec/v1/pq-hybrid-extension.md` — Hybrid Post-Quantum Co-Signature extension (`ML-DSA-65` FIPS-204 / `SLH-DSA-SHA2-128s` FIPS-205, `agent-os-pq-cosig-v1:`)
 
-## Published SDKs & Polyglot Bridges
-### npm (`@agent-os-protocol/*`)
-- `@agent-os-protocol/protocol-core` — Canonical digests, DecisionReceipts, Hybrid PQ receipts, DelegationChains, ExecutionGovernancePipeline, ReactiveBehaviorEngine, HarnessAuditor
-- `@agent-os-protocol/governance-bridge` — Drop-in governance bridge & MCP proxy for LangGraph, CrewAI, Vercel AI SDK, OpenAI Agents SDK
-- `@agent-os-protocol/concordium-commerce` — Receipt-gated x402 facilitator router, EU Reg 2024/886 VoP (`evaluatePayeeVerificationGate` + live PayOnce VoP & `payable_registry_v3` interop), Fizzl x402 Doctor badge/seller verifiers, `PayOnceIdempotencyLedger`, Proof-of-Delivery Merkle verifiers (incl. `fizzl-fzdl-v1` + TypeSafe Jev verdict escrow gate), PLL-ready escrow transport (zero custom smart contracts)
+## Published SDKs & Polyglot Bridges (7 npm + PyPI + crates.io + Go)
+### npm (`@agent-os-protocol/*` @ `4.0.1`)
+- `@agent-os-protocol/protocol-core` — Canonical digests, DecisionReceipts, AgentPassport v2, WebAuthn/FIDO2 & Air-Gapped QR signing, Hybrid PQ receipts, DelegationChains, ExecutionGovernancePipeline, ReactiveBehaviorEngine, HarnessAuditor, KillSwitchController, BehavioralCircuitBreaker
+- `@agent-os-protocol/pq-crypto` — Production NIST FIPS-203 (`ML-KEM-768`), FIPS-204 (`ML-DSA-65`), and FIPS-205 (`SLH-DSA-SHA2-128s`) hybrid post-quantum primitives
+- `@agent-os-protocol/governance-bridge` — Drop-in governance bridge, MCP proxy, async `ApprovalWaitBroker`, and framework adapters (Vercel AI SDK, OpenAI Agents SDK, Claude hooks, LangGraph)
+- `@agent-os-protocol/concordium-commerce` — Receipt-gated x402 facilitator router, `payGovernedX402`, commit-reveal sealed-bid Autonomous RFQ, EU Reg 2024/886 VoP (`evaluatePayeeVerificationGate` + live PayOnce VoP & `payable_registry_v3` interop), Fizzl x402 Doctor badge/seller verifiers, x402 `buyer-requirements` / `concordium-buyer-proof` v1 & v2 cross-chain verifier (fail-closed `BUYER_PROOF_CHAIN_VERIFIER_REQUIRED` + locked Fizzl vectors), `PayOnceIdempotencyLedger`, Proof-of-Delivery Merkle verifiers (incl. `fizzl-fzdl-v1` + TypeSafe Jev verdict escrow gate), and zero-contract PLL-ready escrow transport
 - `@agent-os-protocol/lobby-client` — Remote Swarm Lobby WebSocket/HTTP client
 - `@agent-os-protocol/local-wallet` — AES-256-GCM local vault & Passkey recovery
-- `@agent-os-protocol/conformance` — Standalone Open Protocol v1.0 conformance runner (`agent-os-conformance`)
+- `@agent-os-protocol/conformance` — Standalone Open Protocol v1.0–v2.0 conformance runner (`agent-os-conformance --v1.2|--v2.0`)
 
 ### Python, Go & Rust
-- PyPI: `agent-os-bridge` (`pip install agent-os-bridge`) — Zero-dependency pure-stdlib RFC 8032 Ed25519, Open Protocol v1.0 & v1.1, and `DelegationChain` verification
-- Go: `sdks/go/agentosbridge` — Zero-dependency Go 1.22+ `crypto/ed25519`, Open Protocol v1.0 & v1.1, and `DelegationChain` verifier
-- Rust: `agent-os-protocol-bridge` (`sdks/rust/agent-os-bridge`) — Minimal Rust 2021 `ed25519-dalek` + `sha2`, Open Protocol v1.0 & v1.1, and `DelegationChain` verifier (`crates.io` publish workflow ready)
+- PyPI: `agent-os-bridge` (`pip install agent-os-bridge`) — Zero-dependency pure-stdlib RFC 8032 Ed25519, W3C WebAuthn/FIDO2 ES256, Open Protocol v1.0–v2.0, `DelegationChain`, and framework adapters (LangGraph, CrewAI, OpenAI Agents, Google ADK) + optional `[pq]` extra
+- Go: `sdks/go/agentosbridge` (+ `agentosbridge-pq`, `agentosbridge-concordium`) — Zero-dependency Go 1.22+ `crypto/ed25519`, WebAuthn ES256, Open Protocol v1.0–v2.0, and `DelegationChain` verifier (strict pinned/on-chain verification only)
+- Rust: `crates.io` `agent-os-protocol-bridge` (`sdks/rust/agent-os-bridge`, + `agent-os-protocol-pq`, `agent-os-protocol-concordium`) — Minimal Rust 2021 `ed25519-dalek` + `sha2`, Open Protocol v1.0–v2.0, and `DelegationChain` verifier (strict pinned/on-chain verification only)
+
+## Specialist Roster & Reference Apps (120 × 120 × 22)
+- **120 Specialist Agents × 120 Bundled Skills × 22 Curated Team Presets** (`0` violations, `0.2083` max pairwise Jaccard overlap, `100.0%` `SmartDispatch-120` top-1/top-3 precision, `0` catalog drift) spanning Engineering, Security/Auditing, Concordium Smart Contracts & ZKPs, Post-Quantum Cryptography, Polyglot SDKs, Enterprise SaaS, and the **Game Studio Swarm Pack** (`indie-game-studio` & `web3-gamemaster-leagues`).
+- **`apps/age-of-jarls-agent/` (`v7.0.0` "Odin's Treasury"):** Standalone zero-dependency Concordium CIS-8004 + BYOK AI Jarl deployer for live multiplayer realms (`https://age-of-jarls.gothard.dk/`, `wss://age-of-jarls.gothard.dk/ws`) with strict `script-src 'self'` CSP, header-authenticated live model discovery (incl. Gemini 4), Ranked League `agentWallet` binding, and downloadable 1-file zero-npm Node 22+ `.mjs` runners.
 
 ## Core CLI Commands (`agent-os`)
-- `agent-os init` — Initialize workspace governance config
+- `agent-os quickstart` — 30-second guided governance, policy & receipt quickstart
+- `agent-os init [--framework]` — Initialize workspace governance config and framework guardrails
 - `agent-os run "<task>"` — Governed single-command agent run
+- `agent-os watch` — Live kill-switch and behavioral circuit-breaker telemetry watch
 - `agent-os acp` — Native Agent Client Protocol (JSON-RPC 2.0 stdio) server for IDEs
+- `agent-os policy compile|simulate|route` — Deterministic NL-to-Policy compiler, offline policy impact simulator (`POLICY_SIMULATION_WEAKENS_SECURITY`), and risk-tiered approval router
+- `agent-os redteam` — 60-probe isolated Red-Team Arena minting Hybrid PQ `GovernanceResilienceCertificate`s
 - `agent-os harness audit [--json]` — 3-bucket Keep / Retune / Ablate scaffolding bloat audit (`removable: false` on governance gates)
 - `agent-os eval ablate <fixture.json>` — Automated harness ablation lab (`GOVERNANCE_ABLATION_FORBIDDEN`, `EVAL_REGRESSION_BLOCKED`)
 - `agent-os audit export|verify|attacks|code` — Export/verify `.agent-os-audit.json`, execute the 42-attack adversarial scoreboard + 1,000 impostor fuzz trials, or run the 6-stage deterministic multi-pass security code audit harness
 - `agent-os eval security-recall` — Run the locked 9-fixture planted-vulnerability + clean-control security recall benchmark (`SECURITY_RECALL_REGRESSION_BLOCKED`)
-- `agent-os doctor --x402|--wag` — Facilitator, Concordium badge, PayOnce VoP, and IETF/MCP WAG (`oauth-wag+jwt`) diagnostics
+- `agent-os doctor --x402|--wag|--fix` — Facilitator, Concordium badge, PayOnce VoP, IETF/MCP WAG (`oauth-wag+jwt`), and non-destructive local remediation diagnostics
 - `agent-os concordium contract init|audit|verify-abi` — Scaffold `concordium-std` Rust/WASM contracts, run 8-rule static security audits (`CCD-SC-001..008`), and verify byte-exact `Serial` binary ABIs (while keeping Agent OS Core escrow strictly zero-contract `pll-ready-no-custom-contract`)
-- `agent-os roster audit [--format json|sarif|junit]` — Audit the 100-Agent Century Roster, 100 Bundled Skills, and 16 Team Presets for schema validity, zero orphan/dangling skills, and Jaccard non-overlap
-- `agent-os policy simulate|route` — Replay historical traces and adversarial fixtures against candidate policies offline (`POLICY_SIMULATION_WEAKENS_SECURITY`, `POLICY_CANNOT_BYPASS_HUMAN_RECEIPT`) and evaluate risk-tiered approval routing
-- `agent-os compose "<goal>"` — Dynamically compose a 2–6 specialist Maker-Checker DAG across the 100-agent roster with budget conservation and `DelegationChain` scopes
+- `agent-os roster audit [--format json|sarif|junit]` — Audit the 120 Specialist Agents, 120 Bundled Skills, and 22 Team Presets for schema validity, zero orphan/dangling skills, and Jaccard non-overlap
+- `agent-os compose "<goal>"` — Dynamically compose a 2–6 specialist Maker-Checker DAG across the 120-agent roster with budget conservation and `DelegationChain` scopes
 - `agent-os connect <claude|codex|cursor|vscode|mcp>` — Dry-run-first, reversible IDE & MCP governance wiring (`CONNECT_SECRET_EXPOSURE_BLOCKED`)
-- `agent-os doctor --fix` / `agent-os memory compact` — Safe non-destructive local remediation (`DOCTOR_FIX_FORBIDDEN_TARGET`) and digest-preserving trace compaction (`COMPACT_CHAIN_BREAK_PREVENTED`)
+- `agent-os memory compact` — Digest-preserving trace compaction (`COMPACT_CHAIN_BREAK_PREVENTED`)
 - `agent-os install <pack>` / `agent-os list` — Signed on-demand capability packs (`browser-cdp`, `local-models`, `acp-bridge`, `enterprise-auditor`, `commerce-x402`, `pq-receipts`)
 - `agent-os models status|up|down|health` — Loopback-guarded local model service manager
 - `agent-os airgap bundle|verify` — Deterministic zero-egress enterprise audit bundles
 
 ## Key Security Invariants (Always Fail-Closed)
 1. Governance gates (`DecisionReceipt`, `DelegationChain`, `InboundPromptFirewall`, `PayeeVerificationGate`, `PayOnceIdempotencyLedger`, `TaskVerifierContract`) are permanently non-removable (`removable: false`, `GOVERNANCE_ABLATION_FORBIDDEN`).
-2. Voice transcripts (`VOICE_CANNOT_SIGN`) and bare SSO cookies (`VOICE_OR_SSO_APPROVAL_BLOCKED`) can never authorize mutating operations.
-3. Concordium escrow remains PLL-ready (`PROTOCOL_LEVEL_ESCROW_MODE = 'pll-ready-no-custom-contract'`) with zero custom Rust/WASM smart contracts.
-4. All local model/browser/panel services enforce loopback-only SSRF guards and secret redaction before audit export.
-5. IETF/MCP Workload Authorization Grants (`oauth-wag+jwt`, `agent-os doctor --wag`) authenticate workloads but can never replace human-signed `DecisionReceipt` approvals (`WAG_CANNOT_REPLACE_HUMAN_RECEIPT`).
-6. Deterministic multi-pass security code audits (`agent-os audit code`, `THREAT_MODEL.md`, `agent-os eval security-recall`) verify every cited file/line on disk (`UNVERIFIED_EVIDENCE_REJECTED`) and block recall regressions (`SECURITY_RECALL_REGRESSION_BLOCKED`).
-7. The Concordium Smart Contract Toolkit (`agent-os concordium contract init|audit|verify-abi`) never touches custodial keys (`CONTRACT_TOOLKIT_NO_CUSTODIAL_KEYS`) and preserves Agent OS Core's zero-contract PLL escrow; `agent-os roster audit` enforces 100 non-overlapping agents × 100 skills × 16 presets with zero catalog drift.
+2. Voice transcripts (`VOICE_CANNOT_SIGN`), chat notifications (`CHAT_NOTIFICATION_CANNOT_SIGN`), and bare SSO cookies (`VOICE_OR_SSO_APPROVAL_BLOCKED`) can never authorize mutating operations.
+3. Receipt verification fails closed unless signers are pinned or verified against an on-chain Concordium root of trust (`NO_TRUSTED_SIGNERS_CONFIGURED`, `BUYER_PROOF_CHAIN_VERIFIER_REQUIRED`).
+4. Concordium escrow remains PLL-ready (`PROTOCOL_LEVEL_ESCROW_MODE = 'pll-ready-no-custom-contract'`) with zero custom Rust/WASM smart contracts and zero on-chain PII (`ONCHAIN_PII_REJECTED`).
+5. All local model/browser/panel services enforce loopback-only SSRF guards and secret redaction before audit export.
+6. IETF/MCP Workload Authorization Grants (`oauth-wag+jwt`, `agent-os doctor --wag`) authenticate workloads but can never replace human-signed `DecisionReceipt` approvals (`WAG_CANNOT_REPLACE_HUMAN_RECEIPT`).
+7. Multi-tenant enterprise isolation enforces PostgreSQL `FORCE ROW LEVEL SECURITY` (`TENANT_ISOLATION_VIOLATION`) and `QUOTA_CANNOT_BYPASS_SECURITY_GATE` while keeping `free-self-hosted` permanently free and unlimited.
+8. `agent-os roster audit` enforces 120 non-overlapping agents × 120 skills × 22 presets with zero catalog drift.
