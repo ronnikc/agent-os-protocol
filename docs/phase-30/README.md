@@ -3,7 +3,7 @@
 
 # Phase 30 (`v4.1.0`) — Live Governed Swarms, A2A/x402 Interop & Visual v4 Cockpit
 
-> **Status:** Active Execution (`AO-30A` – `AO-30F`)
+> **Status:** Delivered in `v4.1.0` (`AO-30A` – `AO-30F`, PR #573)
 > **Baseline:** `v4.0.1` (`Open Protocol v2.0`, `120 × 120 × 22` Specialist Roster)
 
 ## Strategic Goals

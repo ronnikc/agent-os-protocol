@@ -9,6 +9,29 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [4.1.0] — 2026-12-13
+
+Phase 30 — Live Governed Swarms, Turnkey x402 Chain Verifiers, Google A2A Gateway & MCP Streamable-HTTP `2025-03-26`, Visual v4 Panel Cockpit & Hosted `/apps/age-of-jarls/`, OpenTelemetry GenAI Semantic Conventions & Benchmarks, 4-Language `Open Protocol v2.0` Vector Parity, and the Symmetrical `120 × 120 × 22` Game Studio Swarm Pack.
+
+### Added
+- **Turnkey x402 Buyer-Proof Chain Verifiers & Interop Kit (`AO-30A`, #573):**
+  - Added SSRF-guarded `createConcordiumNodeBuyerProofChainVerifier()` & `validateConcordiumNodeUrl()` in `packages/concordium-commerce/src/x402-buyer-proof-chain-verifier.ts` (live HTTP gateway or pluggable Concordium gRPC provider, active credential check, v1 `payer-account` / v2 CIS-8 `payer-key` binding, verified `ipIdentity`, and mandatory ZKP presentation callback).
+  - Added matching polyglot chain verifiers in Go (`sdks/go/agentosbridge-concordium/buyer_proof_verifier.go`) and Rust (`sdks/rust/agent-os-protocol-concordium/src/buyer_proof.rs`) locked to `x402-foundation/x402#4182` v1 & v2 fixed challenge vectors, plus `v4-cli.ts delivery` for Fizzl `/delivery/:tx` and `examples/x402-buyer-proof-interop/` (`npm run verify-x402-chain-verifier`).
+- **Live Checkpoint-Resumable `SwarmSessionRuntime` (`AO-30B`, #573):**
+  - Added `packages/protocol-core/src/swarm-session-runtime.ts`: parallel-wave DAG runner with cycle detection (`SWARM_DAG_CYCLE_DETECTED`), budget conservation (`SWARM_BUDGET_OVERFLOW`), per-node delegation attenuation (`SWARM_DELEGATION_ATTENUATION_VIOLATION`), real-time SSE event stream, serializable checkpoints (`exportCheckpoint` / `fromCheckpoint`), time-travel `forkFromWave()`, `< 50 ms` fail-closed `KillSwitchController` halt (`0.15–0.17 ms` measured), and signed `.agent-os-swarm-run.json` bundle verification, plus `examples/swarm-mission-control-demo/` (`npm run verify-swarm-session-runtime`).
+- **Google A2A Gateway & MCP Streamable-HTTP `2025-03-26` (`AO-30C`, #573):**
+  - Added `packages/governance-bridge/src/a2a-gateway.ts` (`GovernedA2aGatewayServer` & SSRF-guarded `A2aGovernedClient`) publishing `GET /.well-known/agent.json` with embedded `agent-os-passport/v2`, fail-closed `DecisionReceipt` mutation gating (`A2A_RECEIPT_REQUIRED`), and `examples/a2a-governed-gateway/`.
+  - Upgraded `packages/governance-bridge/src/mcp-proxy.ts` with Streamable-HTTP `Mcp-Session-Id` creation on `initialize`, resumption checks (`404 UNKNOWN_MCP_SESSION`), and `DELETE /mcp` session termination (`npm run verify-a2a-and-mcp-v2025`).
+- **Visual v4 Panel Cockpit & Hosted `/apps/age-of-jarls/` (`AO-30D`, #573):**
+  - Added 6 loopback-guarded `/api/ops/*` routes (`policy/compile`, `redteam/run`, `passport/inspect`, `rfq/preview`, `swarm/run`, `swarm/halt`) in `agent-os/scripts/panel-routes/ops-routes.ts` and `apps/panel/js/v4-cockpit.js`.
+  - Published `apps/age-of-jarls-agent/` `v7.0.0` live at `apps/website/apps/age-of-jarls/` (`/apps/age-of-jarls/`) (`npm run verify-v4-panel-cockpit`).
+- **OpenTelemetry GenAI Semantic Conventions & v4 Benchmarks (`AO-30E`, #573):**
+  - Added `packages/protocol-core/src/otel-genai.ts` emitting `gen_ai.*` + `agent_os.governance.*` OTLP/JSON spans with automatic inline secret scrubbing (`[REDACTED_SECRET]`) and Prometheus governance counters, plus reproducible `scripts/benchmark-v4.ts` (`npm run benchmark-v4`) and `docs/benchmarks.md` (`npm run verify-otel-genai-and-benchmarks`).
+- **4-Language `Open Protocol v2.0` Vector Parity & `agent-os demo` (`AO-30F`, #573):**
+  - Added 4 shared cryptographic golden vectors in `spec/v2/vectors/` verified fail-closed across TypeScript, Go (`sdks/go/agentosbridge/v2_artifacts.go`), Rust (`sdks/rust/agent-os-bridge/src/v2_artifacts.rs`), and zero-dep Python (`sdks/python/agent_os_bridge/agent_os_bridge/v2_artifacts.py`), plus single-command `v4-cli.ts demo` (`npm run verify-phase30-e2e`).
+- **Symmetrical `120 × 120 × 22` Game Studio Swarm Pack & `apps/age-of-jarls-agent` `v7.0.0` (#570, #571, #572):**
+  - Expanded roster to **120 specialist agents × 120 bundled skills × 22 curated team presets** (`0` violations, `0.2083` max pairwise Jaccard overlap, `100.0%` `SmartDispatch-120` top-1/top-3 precision, `0` drift), hardened `apps/age-of-jarls-agent/` (`x-goog-api-key` header discovery, Gemini 4 models, strict `script-src 'self'` CSP, syntax-verified 1-file `.mjs` Node 22+ runner), and wired `npm run verify-game-studio-pack` into `verify-all`.
+
 ## [4.0.1] — 2026-12-12
 
 Maintenance security hardening for x402 `concordium-buyer-proof` (`x402-foundation/x402#4182`) following cross-implementation review with Fizzl.

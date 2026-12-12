@@ -529,6 +529,10 @@ function renderSitemap(posts) {
   const urls = [
     `  <url>\n    <loc>${SITE_ORIGIN}/</loc>\n  </url>`,
     `  <url>\n    <loc>${SITE_ORIGIN}/try/</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
+    `  <url>\n    <loc>${SITE_ORIGIN}/try/mission-control.html</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
+    `  <url>\n    <loc>${SITE_ORIGIN}/verify/</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
+    `  <url>\n    <loc>${SITE_ORIGIN}/apps/age-of-jarls/</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
+    `  <url>\n    <loc>${SITE_ORIGIN}/demo/persona-concordium/</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
     `  <url>\n    <loc>${SITE_ORIGIN}/llms.txt</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
     `  <url>\n    <loc>${SITE_ORIGIN}/news/</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
     ...posts.map(
