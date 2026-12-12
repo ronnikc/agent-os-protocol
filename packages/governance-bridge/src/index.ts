@@ -790,3 +790,4 @@ export * from './wag-token-endpoint.js';
 export * from './wag-mcp-client.js';
 export * from './approval-channels.js';
 export * from './framework-adapters.js';
+export * from './a2a-gateway.js';

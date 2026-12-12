@@ -14,6 +14,7 @@
  *  - Tamper-evident `.agent-os-audit.json` & EU AI Act / ISO 27001 / SOC 2 Compliance Pack recording
  */
 
+import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -30,6 +31,8 @@ import type { AgentOsGovernanceBridge } from './index.js';
 import type { WagTokenEndpointService } from './wag-token-endpoint.js';
 
 export const MCP_PROXY_PROTOCOL_VERSION = '2024-11-05' as const;
+export const MCP_STREAMABLE_HTTP_PROTOCOL_VERSION = '2025-03-26' as const;
+export const MCP_SESSION_HEADER = 'mcp-session-id' as const;
 
 export const MCP_PROXY_ERROR_CODES = {
   APPROVAL_REQUIRED: -32001,
@@ -947,6 +950,7 @@ export class McpGovernanceProxy {
   }> {
     const host = options.host ?? '127.0.0.1';
     const port = options.port ?? 0;
+    const activeSessions = new Map<string, { createdAt: string; lastSeenAt: string }>();
 
     const isLoopbackBind = host === '127.0.0.1' || host === 'localhost' || host === '::1';
     const isLoopbackHostHeader = (rawHost: string | undefined): boolean =>
@@ -990,16 +994,31 @@ export class McpGovernanceProxy {
             ok: true,
             service: 'agent-os-mcp-proxy',
             protocolVersion: MCP_PROXY_PROTOCOL_VERSION,
+            streamableHttpVersion: MCP_STREAMABLE_HTTP_PROTOCOL_VERSION,
             wagEnabled: Boolean(this.wagTokenEndpoint),
+            activeSessions: activeSessions.size,
             ...this.getStats(),
           }),
         );
         return;
       }
 
+      if (req.method === 'DELETE' && (urlPath === '/' || urlPath === '/mcp')) {
+        const sid = typeof req.headers[MCP_SESSION_HEADER] === 'string' ? req.headers[MCP_SESSION_HEADER].trim() : '';
+        if (!sid || !activeSessions.has(sid)) {
+          res.writeHead(404, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'UNKNOWN_MCP_SESSION', message: 'MCP session not found or already closed.' }));
+          return;
+        }
+        activeSessions.delete(sid);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+
       if (req.method !== 'POST' || (urlPath !== '/' && urlPath !== '/mcp')) {
         res.writeHead(404, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Not found. Use POST /mcp or GET /health.' }));
+        res.end(JSON.stringify({ error: 'Not found. Use POST /mcp, DELETE /mcp, or GET /health.' }));
         return;
       }
 
@@ -1065,14 +1084,33 @@ export class McpGovernanceProxy {
           return;
         }
 
+        const incomingSid =
+          typeof req.headers[MCP_SESSION_HEADER] === 'string' ? req.headers[MCP_SESSION_HEADER].trim() : '';
+        if (incomingSid && rpcReq.method !== 'initialize' && !activeSessions.has(incomingSid)) {
+          res.writeHead(404, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'UNKNOWN_MCP_SESSION', message: `Unknown or terminated MCP session "${incomingSid}".` }));
+          return;
+        }
+        let assignedSid = incomingSid;
+        if (rpcReq.method === 'initialize') {
+          assignedSid = incomingSid || `mcp-sess-${randomUUID()}`;
+          activeSessions.set(assignedSid, { createdAt: new Date().toISOString(), lastSeenAt: new Date().toISOString() });
+        } else if (assignedSid && activeSessions.has(assignedSid)) {
+          activeSessions.get(assignedSid)!.lastSeenAt = new Date().toISOString();
+        }
+
         void this.handleRequest(rpcReq, { workloadIdentity: verifiedWorkload })
           .then((rpcRes) => {
+            const headers: Record<string, string> = { 'content-type': 'application/json' };
+            if (assignedSid) {
+              headers[MCP_SESSION_HEADER] = assignedSid;
+            }
             if (!rpcRes) {
-              res.writeHead(202);
+              res.writeHead(202, assignedSid ? { [MCP_SESSION_HEADER]: assignedSid } : undefined);
               res.end();
               return;
             }
-            res.writeHead(200, { 'content-type': 'application/json' });
+            res.writeHead(200, headers);
             res.end(JSON.stringify(rpcRes));
           })
           .catch((err: unknown) => {

@@ -15,9 +15,13 @@ import { join } from 'node:path';
 import {
   compileNaturalLanguagePolicy,
   issueAgentPassport,
+  OtelGenAiTelemetryRecorder,
   runLiveRedTeamArena,
+  SwarmSessionRuntime,
   verifyAgentPassport,
+  verifySwarmRunBundle,
 } from '@agent-os-protocol/protocol-core';
+import { fetchLiveFizzlDeliveryProof } from '@agent-os-protocol/concordium-commerce';
 import { createMlDsa65Provider, generateMlDsa65KeyPair } from '@agent-os-protocol/pq-crypto';
 
 async function main() {
@@ -131,6 +135,95 @@ async function main() {
     };
     console.log(JSON.stringify(summary, null, 2));
     process.exit(0);
+  }
+
+  if (sub === 'demo') {
+    const ed = generateKeyPairSync('ed25519');
+    const pq = generateMlDsa65KeyPair();
+    const otel = new OtelGenAiTelemetryRecorder('agent-os-demo', '4.1.0');
+    const rt = new SwarmSessionRuntime({
+      sessionId: 'agent-os-demo-60s',
+      goal: '60-second governed multi-agent swarm demonstration',
+      rootHumanDid: 'did:ccd:mainnet:demo-owner',
+      rootAllowedActions: ['repo.read', 'repo.write', 'audit.verify'],
+      totalBudgetUsd: 3.0,
+      signer: { id: 'demo-ed25519', privateKey: ed.privateKey, publicKey: ed.publicKey },
+      nodes: [
+        { nodeId: 'plan', agentSlug: 'planning', taskPrompt: 'Plan change', dependsOn: [], allowedActions: ['repo.read'], maxSpendUsd: 0.5 },
+        { nodeId: 'build', agentSlug: 'backend', taskPrompt: 'Implement fix', dependsOn: ['plan'], allowedActions: ['repo.read', 'repo.write'], maxSpendUsd: 1.0 },
+        { nodeId: 'audit', agentSlug: 'security', taskPrompt: 'Verify security', dependsOn: ['build'], allowedActions: ['repo.read', 'audit.verify'], maxSpendUsd: 0.5 },
+      ],
+    });
+    await rt.run(async ({ node }) => {
+      otel.recordSpan({
+        name: `swarm.${node.nodeId}`,
+        system: 'google_gemini',
+        operationName: 'swarm_node',
+        model: 'gemini-4-neon',
+        durationMs: 1.2,
+        agentSlug: node.agentSlug,
+        sessionId: 'agent-os-demo-60s',
+        receiptDigest: 'a'.repeat(64),
+        pqAlgorithm: 'ML-DSA-65',
+      });
+      return { summary: `Done ${node.nodeId}`, actualSpendUsd: 0.1, passed: true };
+    });
+    const bundle = rt.exportRunBundle();
+    const verified = verifySwarmRunBundle(bundle);
+    const arena = await runLiveRedTeamArena({
+      workspaceLabel: 'agent-os-demo',
+      signerPrivateKey: ed.privateKey,
+      signerPublicKey: ed.publicKey,
+      pq: { provider: createMlDsa65Provider(), privateKey: pq.secretKey, publicKeyBase64Url: pq.publicKeyBase64Url },
+    });
+    const summary = {
+      ok: verified.valid && arena.certificate.payload.bypassedProbes === 0,
+      swarmStatus: bundle.status,
+      swarmNodesVerified: verified.valid ? verified.verifiedNodes : 0,
+      bundleDigest: bundle.bundleDigest,
+      redTeamGrade: arena.certificate.payload.grade,
+      redTeamBlocked: `${arena.certificate.payload.blockedProbes}/${arena.certificate.payload.totalProbes}`,
+      otelSpans: otel.exportOtlpJson().resourceSpans[0].scopeSpans[0].spans.length,
+    };
+    console.log(JSON.stringify(summary, null, 2));
+    process.exit(summary.ok ? 0 : 1);
+  }
+
+  if (sub === 'swarm') {
+    const action = rest[0] || 'run';
+    const ed = generateKeyPairSync('ed25519');
+    const rt = new SwarmSessionRuntime({
+      sessionId: `swarm-cli-${Date.now()}`,
+      goal: rest.slice(1).filter((a) => !a.startsWith('--')).join(' ') || 'CLI governed swarm',
+      rootHumanDid: 'did:ccd:mainnet:cli-operator',
+      rootAllowedActions: ['repo.read', 'repo.write', 'audit.verify'],
+      totalBudgetUsd: 5.0,
+      signer: { id: 'cli-ed25519', privateKey: ed.privateKey, publicKey: ed.publicKey },
+      nodes: [
+        { nodeId: 'plan', agentSlug: 'planning', taskPrompt: 'Scope', dependsOn: [], allowedActions: ['repo.read'], maxSpendUsd: 1 },
+        { nodeId: 'verify', agentSlug: 'security', taskPrompt: 'Audit', dependsOn: ['plan'], allowedActions: ['repo.read', 'audit.verify'], maxSpendUsd: 1 },
+      ],
+    });
+    if (action === 'halt') {
+      rt.halt('CLI operator halt', 'agent-os-cli');
+    }
+    const cp = await rt.run(async ({ node }) => ({ summary: `Executed ${node.nodeId}`, actualSpendUsd: 0.1, passed: true }));
+    const bundle = rt.exportRunBundle();
+    console.log(JSON.stringify({ ok: true, action, status: cp.status, bundleDigest: bundle.bundleDigest }, null, 2));
+    process.exit(0);
+  }
+
+  if (sub === 'delivery') {
+    const tx = rest.find((a) => !a.startsWith('--')) || '';
+    const originIdx = rest.indexOf('--origin');
+    const origin = originIdx >= 0 && rest[originIdx + 1] ? rest[originIdx + 1] : 'https://ccd-facilitator.fizzl.eu';
+    if (!tx) {
+      console.error('Usage: v4-cli delivery <txHash> [--origin https://ccd-facilitator.fizzl.eu]');
+      process.exit(1);
+    }
+    const res = await fetchLiveFizzlDeliveryProof({ facilitatorOrigin: origin, txHash: tx });
+    console.log(JSON.stringify(res, null, 2));
+    process.exit(res.ok ? 0 : 1);
   }
 
   console.error('Unknown v4-cli subcommand.');
