@@ -1,0 +1,1053 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * x402 `buyer-requirements` & `concordium-buyer-proof` (v1 & v2) Extensions
+ * (`@agent-os-protocol/concordium-commerce` — aligned with `x402-foundation/x402#4182`).
+ *
+ * Implements the agent-client and verifier sides of:
+ *  - `buyer-requirements`: top-level `PaymentRequired.extensions["buyer-requirements"]` declaring
+ *    required buyer facts (`adult`, `eu-residence`, `eu-nationality`, `id-document-valid`,
+ *    `outside-embargo`) once across every entry in `accepts[]`, plus accepted proof types,
+ *    bindings (`payer-account`, `origin+payer`, `payer-key`, `request`), verifiers, and issuers.
+ *  - `concordium-buyer-proof`: Concordium zero-knowledge proof presentation fulfilling
+ *    `buyer-requirements` on Concordium (v1 `payer-account`) AND cross-chain on Base / Solana /
+ *    any CAIP-2 network (v2 `origin+payer` and `payer-key` with CIS-8 external key binding).
+ *
+ * Agent-Side Hardening:
+ *  - Strictly validates the 5-fact vocabulary (refuses unknown facts fail-closed).
+ *  - Enforces SSRF & same-origin guardrails on `binding: "request"` `challenge.url`.
+ *  - Evaluates date-dependent facts (`adult`, `id-document-valid`) strictly in UTC (`YYYYMMDD`).
+ *  - Enforces explicit linkability consent before disclosing a linkable `concordium-buyer-proof`
+ *    credential ID to an unapproved seller origin (`BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED`).
+ */
+
+import { createHash } from 'node:crypto';
+import type { ConcordiumZkpAtomicStatement } from './identity-evidence-bridge.js';
+
+export const X402_BUYER_REQUIREMENTS_EXTENSION_KEY = 'buyer-requirements' as const;
+export const X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY = 'concordium-buyer-proof' as const;
+export const CONCORDIUM_BUYER_PROOF_INFO_TYPE = 'concordium-x402-buyer-proof' as const;
+
+export const BUYER_PROOF_REQUIRED_CODE = 'buyer_proof_required' as const;
+export const BUYER_PROOF_INVALID_CODE = 'buyer_proof_invalid' as const;
+export const BUYER_PROOF_VERIFIER_UNAVAILABLE_CODE = 'buyer_proof_verifier_unavailable' as const;
+export const BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE = 'BUYER_PROOF_CHALLENGE_UNSAFE_URL' as const;
+export const BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED_CODE =
+  'BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED' as const;
+
+export const X402_BUYER_REQUIREMENT_FACTS = [
+  'adult',
+  'eu-residence',
+  'eu-nationality',
+  'id-document-valid',
+  'outside-embargo',
+] as const;
+
+export type X402BuyerRequirementFact = (typeof X402_BUYER_REQUIREMENT_FACTS)[number];
+
+export const X402_BUYER_PROOF_BINDINGS = [
+  'payer-account',
+  'origin+payer',
+  'payer-key',
+  'request',
+] as const;
+
+export type X402BuyerProofBinding = (typeof X402_BUYER_PROOF_BINDINGS)[number];
+
+export type X402BuyerProofVerifierRole = 'seller' | 'facilitator';
+
+/** Exact 27 ISO 3166-1 alpha-2 EU member state codes. */
+export const EU27_COUNTRY_CODES = [
+  'AT', 'BE', 'BG', 'CY', 'CZ', 'DE', 'DK', 'EE', 'ES',
+  'FI', 'FR', 'GR', 'HR', 'HU', 'IE', 'IT', 'LT', 'LU',
+  'LV', 'MT', 'NL', 'PL', 'PT', 'RO', 'SE', 'SI', 'SK',
+] as const;
+
+const EU27_SET: ReadonlySet<string> = new Set(EU27_COUNTRY_CODES);
+
+/** Minimum required embargo exclusion set per `extension-concordium-buyer-proof.md`. */
+export const REQUIRED_EMBARGO_COUNTRY_CODES = ['CU', 'IR', 'KP'] as const;
+
+export const CONCORDIUM_MAINNET_GENESIS_CAIP2 = 'ccd:9dd9ca4d19e9393877d2c44b70f89acb' as const;
+export const CONCORDIUM_TESTNET_GENESIS_CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27' as const;
+
+export interface X402BuyerProofChallengeSpec {
+  url?: string;
+  value?: string;
+  expiresAt?: string;
+}
+
+export interface X402AcceptedBuyerProof {
+  proof: string;
+  version?: number;
+  binding: X402BuyerProofBinding;
+  verifier: X402BuyerProofVerifierRole;
+  networks?: string[];
+  issuers?: Record<string, unknown>;
+  minimumLevel?: string;
+  challenge?: X402BuyerProofChallengeSpec;
+}
+
+export interface X402BuyerRequirementsInfo {
+  facts: X402BuyerRequirementFact[];
+  accepted: X402AcceptedBuyerProof[];
+}
+
+export interface X402BuyerRequirementsExtensionEnvelope {
+  info: X402BuyerRequirementsInfo;
+  schema?: Record<string, unknown>;
+}
+
+export interface ConcordiumBuyerProofV1Info {
+  type: typeof CONCORDIUM_BUYER_PROOF_INFO_TYPE;
+  version: 1;
+  network: 'mainnet' | 'testnet';
+  account: string;
+  presentation: {
+    presentationContext: string;
+    verifiableCredential: unknown[];
+    proof?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
+  created?: string;
+}
+
+export interface ConcordiumBuyerProofPayerKey {
+  namespace: string;
+  key_type: string;
+  public_key_hex: string;
+}
+
+export interface ConcordiumBuyerProofV2Info {
+  type: typeof CONCORDIUM_BUYER_PROOF_INFO_TYPE;
+  version: 2;
+  network: 'mainnet' | 'testnet';
+  origin: string;
+  payer: {
+    network: string;
+    address: string;
+    key?: ConcordiumBuyerProofPayerKey;
+  };
+  presentation: {
+    presentationContext: string;
+    verifiableCredential: unknown[];
+    proof?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
+  created?: string;
+}
+
+export type ConcordiumBuyerProofInfo = ConcordiumBuyerProofV1Info | ConcordiumBuyerProofV2Info;
+
+export interface X402PaymentRequiredLike {
+  x402Version?: number;
+  resource?: { url?: string };
+  accepts?: Array<{
+    scheme: string;
+    network: string;
+    amount: string;
+    asset: string;
+    payTo: string;
+    maxTimeoutSeconds?: number;
+    extra?: Record<string, unknown>;
+  }>;
+  extensions?: Record<string, unknown>;
+}
+
+export interface X402PaymentPayloadLike {
+  x402Version?: number;
+  accepted?: {
+    scheme?: string;
+    network: string;
+    amount?: string;
+    asset?: string;
+    payTo?: string;
+  };
+  payload?: Record<string, unknown>;
+  extensions?: Record<string, unknown>;
+}
+
+const VALID_FACTS_SET: ReadonlySet<string> = new Set(X402_BUYER_REQUIREMENT_FACTS);
+const VALID_BINDINGS_SET: ReadonlySet<string> = new Set(X402_BUYER_PROOF_BINDINGS);
+
+function sha256Hex(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function isPrivateOrMetadataHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  if (h === '169.254.169.254' || h === 'metadata.google.internal' || h.startsWith('169.254.')) {
+    return true;
+  }
+  if (h.startsWith('10.') || h.startsWith('192.168.') || h === '0.0.0.0' || h === '::') {
+    return true;
+  }
+  const m172 = h.match(/^172\.(\d+)\./);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  if (h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:')) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Normalizes a Concordium network identifier (`"mainnet"`, `"testnet"`, `"ccd:mainnet"`,
+ * `"ccd:testnet"`, or CAIP-2 genesis hash `ccd:9dd9ca4d...` / `ccd:4221332d...`) into the
+ * literal `"mainnet"` | `"testnet"` used in `concordium-buyer-proof` challenges.
+ */
+export function normalizeConcordiumBuyerProofNetwork(
+  network: string,
+): 'mainnet' | 'testnet' | null {
+  const n = String(network || '').trim().toLowerCase();
+  if (n === 'mainnet' || n === 'ccd:mainnet' || n === CONCORDIUM_MAINNET_GENESIS_CAIP2) {
+    return 'mainnet';
+  }
+  if (n === 'testnet' || n === 'ccd:testnet' || n === CONCORDIUM_TESTNET_GENESIS_CAIP2) {
+    return 'testnet';
+  }
+  return null;
+}
+
+/**
+ * Validates a `binding: "request"` `challenge.url` against SSRF and cross-origin exfiltration.
+ * Requires `https://` (unless `allowLoopbackHttp: true` for local dev), blocks cloud metadata
+ * and private RFC1918 hosts, and enforces same-origin with `resourceUrl` when `verifier === "seller"`.
+ */
+export function validateBuyerProofChallengeUrl(
+  challengeUrl: string,
+  options: {
+    verifier: X402BuyerProofVerifierRole;
+    resourceUrl?: string;
+    facilitatorUrl?: string;
+    allowLoopbackHttp?: boolean;
+  },
+): { ok: true; url: string } | { ok: false; code: typeof BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE; reason: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(challengeUrl);
+  } catch {
+    return { ok: false, code: BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE, reason: 'Invalid challenge.url.' };
+  }
+  if (parsed.username || parsed.password || parsed.hash) {
+    return {
+      ok: false,
+      code: BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE,
+      reason: 'challenge.url must not contain credentials or URL fragments.',
+    };
+  }
+  const isLoopback =
+    parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '::1';
+  if (parsed.protocol !== 'https:' && !(options.allowLoopbackHttp && parsed.protocol === 'http:' && isLoopback)) {
+    return {
+      ok: false,
+      code: BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE,
+      reason: 'challenge.url must use https:// (or loopback http:// only when allowLoopbackHttp is enabled).',
+    };
+  }
+  if (!isLoopback && isPrivateOrMetadataHost(parsed.hostname)) {
+    return {
+      ok: false,
+      code: BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE,
+      reason: `challenge.url host "${parsed.hostname}" is a blocked private/metadata address (SSRF guard).`,
+    };
+  }
+  if (options.verifier === 'seller' && options.resourceUrl) {
+    try {
+      const resourceOrigin = new URL(options.resourceUrl).origin.toLowerCase();
+      if (parsed.origin.toLowerCase() !== resourceOrigin) {
+        return {
+          ok: false,
+          code: BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE,
+          reason: `Seller challenge.url origin "${parsed.origin}" must match resource origin "${resourceOrigin}".`,
+        };
+      }
+    } catch {
+      return { ok: false, code: BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE, reason: 'Invalid resourceUrl for origin check.' };
+    }
+  }
+  if (options.verifier === 'facilitator' && options.facilitatorUrl) {
+    try {
+      const facOrigin = new URL(options.facilitatorUrl).origin.toLowerCase();
+      if (parsed.origin.toLowerCase() !== facOrigin) {
+        return {
+          ok: false,
+          code: BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE,
+          reason: `Facilitator challenge.url origin "${parsed.origin}" must match facilitator origin "${facOrigin}".`,
+        };
+      }
+    } catch {
+      return {
+        ok: false,
+        code: BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE,
+        reason: 'Invalid facilitatorUrl for origin check.',
+      };
+    }
+  }
+  return { ok: true, url: parsed.href };
+}
+
+export type ParseBuyerRequirementsResult =
+  | { present: false; valid: true }
+  | {
+      present: true;
+      valid: true;
+      envelope: X402BuyerRequirementsExtensionEnvelope;
+      info: X402BuyerRequirementsInfo;
+    }
+  | {
+      present: true;
+      valid: false;
+      code: string;
+      errors: string[];
+    };
+
+/**
+ * Parses and strictly validates top-level `PaymentRequired.extensions["buyer-requirements"]`.
+ * Fails closed on unknown facts, missing/empty `accepted`, invalid bindings, empty `challenge: {}`,
+ * or SSRF-unsafe `challenge.url`.
+ */
+export function parseBuyerRequirementsFrom402(
+  paymentRequired: X402PaymentRequiredLike,
+  options: { resourceUrl?: string; facilitatorUrl?: string; allowLoopbackHttp?: boolean } = {},
+): ParseBuyerRequirementsResult {
+  const rawExt = paymentRequired?.extensions?.[X402_BUYER_REQUIREMENTS_EXTENSION_KEY];
+  if (rawExt === undefined || rawExt === null) {
+    return { present: false, valid: true };
+  }
+  if (typeof rawExt !== 'object' || Array.isArray(rawExt)) {
+    return {
+      present: true,
+      valid: false,
+      code: BUYER_PROOF_INVALID_CODE,
+      errors: ['extensions["buyer-requirements"] must be an object.'],
+    };
+  }
+  const extObj = rawExt as Record<string, unknown>;
+  const infoRaw = extObj.info;
+  if (!infoRaw || typeof infoRaw !== 'object' || Array.isArray(infoRaw)) {
+    return {
+      present: true,
+      valid: false,
+      code: BUYER_PROOF_INVALID_CODE,
+      errors: ['extensions["buyer-requirements"].info must be an object.'],
+    };
+  }
+  const infoObj = infoRaw as Record<string, unknown>;
+  const errors: string[] = [];
+
+  if (!Array.isArray(infoObj.facts) || infoObj.facts.length === 0) {
+    errors.push('buyer-requirements.info.facts must be a non-empty array.');
+  }
+  const facts: X402BuyerRequirementFact[] = [];
+  const seenFacts = new Set<string>();
+  if (Array.isArray(infoObj.facts)) {
+    for (const f of infoObj.facts) {
+      if (typeof f !== 'string' || !VALID_FACTS_SET.has(f)) {
+        errors.push(`Unsupported buyer-requirements fact: ${String(f)}`);
+      } else if (seenFacts.has(f)) {
+        errors.push(`Duplicate buyer-requirements fact: ${f}`);
+      } else {
+        seenFacts.add(f);
+        facts.push(f as X402BuyerRequirementFact);
+      }
+    }
+  }
+
+  if (!Array.isArray(infoObj.accepted) || infoObj.accepted.length === 0) {
+    errors.push('buyer-requirements.info.accepted must be a non-empty array.');
+  }
+  const accepted: X402AcceptedBuyerProof[] = [];
+  let unsafeChallengeCode: string | null = null;
+
+  if (Array.isArray(infoObj.accepted)) {
+    infoObj.accepted.forEach((rawEntry, idx) => {
+      if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+        errors.push(`accepted[${idx}] must be an object.`);
+        return;
+      }
+      const entry = rawEntry as Record<string, unknown>;
+      if (typeof entry.proof !== 'string' || !entry.proof.trim()) {
+        errors.push(`accepted[${idx}].proof must be a non-empty string.`);
+      }
+      if (entry.version !== undefined && (!Number.isInteger(entry.version) || (entry.version as number) < 1)) {
+        errors.push(`accepted[${idx}].version must be an integer >= 1.`);
+      }
+      if (typeof entry.binding !== 'string' || !VALID_BINDINGS_SET.has(entry.binding)) {
+        errors.push(`accepted[${idx}].binding invalid: ${String(entry.binding)}`);
+      }
+      if (entry.verifier !== 'seller' && entry.verifier !== 'facilitator') {
+        errors.push(`accepted[${idx}].verifier must be "seller" or "facilitator".`);
+      }
+      if (entry.networks !== undefined) {
+        if (!Array.isArray(entry.networks) || entry.networks.some((n) => typeof n !== 'string' || !n.trim())) {
+          errors.push(`accepted[${idx}].networks must be an array of CAIP-2 strings.`);
+        }
+      }
+      if (entry.binding === 'request') {
+        const ch = entry.challenge as X402BuyerProofChallengeSpec | undefined;
+        if (!ch || typeof ch !== 'object' || Array.isArray(ch)) {
+          errors.push(`accepted[${idx}].challenge is required when binding="request".`);
+        } else {
+          const hasUrl = typeof ch.url === 'string' && ch.url.trim().length > 0;
+          const hasInline =
+            typeof ch.value === 'string' &&
+            ch.value.trim().length > 0 &&
+            typeof ch.expiresAt === 'string' &&
+            ch.expiresAt.trim().length > 0;
+          if (!hasUrl && !hasInline) {
+            errors.push(`accepted[${idx}].challenge must supply either "url" or both "value" and "expiresAt".`);
+          }
+          if (hasUrl) {
+            const urlCheck = validateBuyerProofChallengeUrl(ch.url!, {
+              verifier: (entry.verifier === 'facilitator' ? 'facilitator' : 'seller'),
+              resourceUrl: options.resourceUrl ?? paymentRequired.resource?.url,
+              facilitatorUrl: options.facilitatorUrl,
+              allowLoopbackHttp: options.allowLoopbackHttp,
+            });
+            if (!urlCheck.ok) {
+              unsafeChallengeCode = urlCheck.code;
+              errors.push(`accepted[${idx}].challenge.url rejected: ${urlCheck.reason}`);
+            }
+          }
+        }
+      }
+
+      accepted.push({
+        proof: String(entry.proof || '').trim(),
+        ...(typeof entry.version === 'number' ? { version: entry.version } : {}),
+        binding: entry.binding as X402BuyerProofBinding,
+        verifier: entry.verifier as X402BuyerProofVerifierRole,
+        ...(Array.isArray(entry.networks) ? { networks: entry.networks as string[] } : {}),
+        ...(entry.issuers && typeof entry.issuers === 'object'
+          ? { issuers: entry.issuers as Record<string, unknown> }
+          : {}),
+        ...(typeof entry.minimumLevel === 'string' ? { minimumLevel: entry.minimumLevel } : {}),
+        ...(entry.challenge && typeof entry.challenge === 'object'
+          ? { challenge: entry.challenge as X402BuyerProofChallengeSpec }
+          : {}),
+      });
+    });
+  }
+
+  if (errors.length > 0) {
+    return {
+      present: true,
+      valid: false,
+      code: unsafeChallengeCode ?? BUYER_PROOF_INVALID_CODE,
+      errors,
+    };
+  }
+
+  const info: X402BuyerRequirementsInfo = { facts, accepted };
+  const envelope: X402BuyerRequirementsExtensionEnvelope = {
+    info,
+    ...(extObj.schema && typeof extObj.schema === 'object'
+      ? { schema: extObj.schema as Record<string, unknown> }
+      : {}),
+  };
+  return { present: true, valid: true, envelope, info };
+}
+
+/**
+ * Computes the exact `concordium-buyer-proof` v1 (`payer-account`) challenge:
+ * `hex(sha256("concordium-x402-buyer-proof:v1|" + network + "|" + account))`
+ */
+export function computeConcordiumBuyerProofChallengeV1(
+  network: string,
+  account: string,
+): string {
+  const normNet = normalizeConcordiumBuyerProofNetwork(network);
+  if (!normNet) {
+    throw new Error(`Unsupported Concordium network for buyer-proof v1: "${network}"`);
+  }
+  const acct = account.trim();
+  if (!acct) {
+    throw new Error('Concordium account address is required for buyer-proof v1 challenge.');
+  }
+  return sha256Hex(`concordium-x402-buyer-proof:v1|${normNet}|${acct}`);
+}
+
+/**
+ * Computes the exact `concordium-buyer-proof` v2 (`origin+payer` / `payer-key`) challenge:
+ * `hex(sha256("concordium-x402-buyer-proof:v2|" + network + "|" + origin + "|" + payer.network + "|" + payer.address))`
+ *
+ * Per spec: `origin` is lowercased; on `eip155` networks `payer.address` is lowercased;
+ * on other networks (e.g. Solana) `payer.address` is preserved as given.
+ */
+export function computeConcordiumBuyerProofChallengeV2(params: {
+  network: string;
+  origin: string;
+  payerNetwork: string;
+  payerAddress: string;
+}): string {
+  const normNet = normalizeConcordiumBuyerProofNetwork(params.network);
+  if (!normNet) {
+    throw new Error(`Unsupported Concordium network for buyer-proof v2: "${params.network}"`);
+  }
+  const parsedOrigin = new URL(params.origin).origin.toLowerCase();
+  const payerNet = params.payerNetwork.trim();
+  const rawAddr = params.payerAddress.trim();
+  if (!payerNet || !rawAddr) {
+    throw new Error('payerNetwork and payerAddress are required for buyer-proof v2 challenge.');
+  }
+  const normAddr = payerNet.toLowerCase().startsWith('eip155:') ? rawAddr.toLowerCase() : rawAddr;
+  return sha256Hex(
+    `concordium-x402-buyer-proof:v2|${normNet}|${parsedOrigin}|${payerNet}|${normAddr}`,
+  );
+}
+
+function formatUtcYyyymmdd(date: Date, yearOffset = 0): string {
+  const yyyy = String(date.getUTCFullYear() + yearOffset);
+  const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(date.getUTCDate()).padStart(2, '0');
+  return `${yyyy}${mm}${dd}`;
+}
+
+/**
+ * Maps every normative `buyer-requirements` fact into Concordium `AtomicStatementV2`
+ * statements evaluated strictly on the **UTC** calendar day of payment.
+ */
+export function buildConcordiumBuyerProofStatements(
+  facts: readonly X402BuyerRequirementFact[],
+  referenceDate: Date = new Date(),
+): ConcordiumZkpAtomicStatement[] {
+  const statements: ConcordiumZkpAtomicStatement[] = [];
+  const todayUtc = formatUtcYyyymmdd(referenceDate, 0);
+  const adultCutoffUtc = formatUtcYyyymmdd(referenceDate, -18);
+
+  for (const fact of facts) {
+    switch (fact) {
+      case 'adult':
+        statements.push({
+          type: 'AttributeInRange',
+          attributeTag: 'dob',
+          lower: '19000101',
+          upper: adultCutoffUtc,
+        });
+        break;
+      case 'eu-residence':
+        statements.push({
+          type: 'AttributeInSet',
+          attributeTag: 'countryOfResidence',
+          set: [...EU27_COUNTRY_CODES],
+        });
+        break;
+      case 'eu-nationality':
+        statements.push({
+          type: 'AttributeInSet',
+          attributeTag: 'nationality',
+          set: [...EU27_COUNTRY_CODES],
+        });
+        break;
+      case 'id-document-valid':
+        statements.push({
+          type: 'AttributeInRange',
+          attributeTag: 'idDocExpiresAt',
+          lower: todayUtc,
+          upper: '99991231',
+        });
+        break;
+      case 'outside-embargo':
+        statements.push(
+          {
+            type: 'AttributeNotInSet',
+            attributeTag: 'nationality',
+            set: [...REQUIRED_EMBARGO_COUNTRY_CODES],
+          },
+          {
+            type: 'AttributeNotInSet',
+            attributeTag: 'countryOfResidence',
+            set: [...REQUIRED_EMBARGO_COUNTRY_CODES],
+          },
+        );
+        break;
+    }
+  }
+  return statements;
+}
+
+/**
+ * Verifies fail-closed that a set of Concordium ZKP statements establishes every required
+ * `buyer-requirements` fact on the UTC day of payment.
+ */
+export function verifyConcordiumBuyerProofStatementsCoverFacts(
+  statements: readonly ConcordiumZkpAtomicStatement[],
+  requiredFacts: readonly X402BuyerRequirementFact[],
+  referenceDate: Date = new Date(),
+): { ok: true } | { ok: false; missingFacts: X402BuyerRequirementFact[] } {
+  const todayUtc = formatUtcYyyymmdd(referenceDate, 0);
+  const adultCutoffUtc = formatUtcYyyymmdd(referenceDate, -18);
+  const missingFacts: X402BuyerRequirementFact[] = [];
+
+  for (const fact of requiredFacts) {
+    let satisfied = false;
+    if (fact === 'adult') {
+      satisfied = statements.some(
+        (s) => s.type === 'AttributeInRange' && s.attributeTag === 'dob' && s.upper <= adultCutoffUtc,
+      );
+    } else if (fact === 'eu-residence') {
+      satisfied = statements.some(
+        (s) =>
+          s.type === 'AttributeInSet' &&
+          s.attributeTag === 'countryOfResidence' &&
+          s.set.length > 0 &&
+          s.set.every((c) => EU27_SET.has(c.toUpperCase())),
+      );
+    } else if (fact === 'eu-nationality') {
+      satisfied = statements.some(
+        (s) =>
+          s.type === 'AttributeInSet' &&
+          s.attributeTag === 'nationality' &&
+          s.set.length > 0 &&
+          s.set.every((c) => EU27_SET.has(c.toUpperCase())),
+      );
+    } else if (fact === 'id-document-valid') {
+      satisfied = statements.some(
+        (s) =>
+          s.type === 'AttributeInRange' &&
+          s.attributeTag === 'idDocExpiresAt' &&
+          s.lower >= todayUtc,
+      );
+    } else if (fact === 'outside-embargo') {
+      const hasNat = statements.some(
+        (s) =>
+          s.type === 'AttributeNotInSet' &&
+          s.attributeTag === 'nationality' &&
+          REQUIRED_EMBARGO_COUNTRY_CODES.every((code) =>
+            s.set.map((c) => c.toUpperCase()).includes(code),
+          ),
+      );
+      const hasRes = statements.some(
+        (s) =>
+          s.type === 'AttributeNotInSet' &&
+          s.attributeTag === 'countryOfResidence' &&
+          REQUIRED_EMBARGO_COUNTRY_CODES.every((code) =>
+            s.set.map((c) => c.toUpperCase()).includes(code),
+          ),
+      );
+      satisfied = hasNat && hasRes;
+    }
+
+    if (!satisfied) missingFacts.push(fact);
+  }
+
+  return missingFacts.length === 0 ? { ok: true } : { ok: false, missingFacts };
+}
+
+/**
+ * Selects the best matching `accepted` entry for a chosen `accepts` CAIP-2 payment network.
+ */
+export function selectAcceptedBuyerProof(
+  requirements: X402BuyerRequirementsInfo,
+  paymentNetwork: string,
+  options: { preferredProof?: string } = {},
+): X402AcceptedBuyerProof | null {
+  const preferred = options.preferredProof ?? X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY;
+  const matching = requirements.accepted.filter((entry) => {
+    if (entry.networks && entry.networks.length > 0) {
+      return entry.networks.includes(paymentNetwork);
+    }
+    return true;
+  });
+  return matching.find((e) => e.proof === preferred) ?? matching[0] ?? null;
+}
+
+export interface ConcordiumBuyerProofProviderRequest {
+  acceptedEntry: X402AcceptedBuyerProof;
+  facts: X402BuyerRequirementFact[];
+  statements: ConcordiumZkpAtomicStatement[];
+  challenge: string;
+  concordiumNetwork: 'mainnet' | 'testnet';
+  paymentNetwork: string;
+  payerAddress: string;
+  resourceOrigin: string;
+  payerKey?: ConcordiumBuyerProofPayerKey;
+}
+
+export type ConcordiumBuyerProofProvider = (
+  req: ConcordiumBuyerProofProviderRequest,
+) => Promise<ConcordiumBuyerProofInfo | null> | ConcordiumBuyerProofInfo | null;
+
+export interface AttachBuyerProofInput {
+  paymentRequired: X402PaymentRequiredLike;
+  paymentPayload: X402PaymentPayloadLike;
+  resourceUrl: string;
+  payerAddress: string;
+  /** Optional external payer key required when the matched `accepted` entry uses `binding: "payer-key"`. */
+  payerKey?: ConcordiumBuyerProofPayerKey;
+  /** Callback resolving a cached or wallet-generated `concordium-buyer-proof` presentation. */
+  proofProvider: ConcordiumBuyerProofProvider;
+  /**
+   * Origins pre-approved by the operator for disclosing a linkable `concordium-buyer-proof`
+   * credential ID. If the resource origin is not listed and `allowLinkableProofDisclosure` is
+   * not `true`, attachment fails closed with `BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED`.
+   */
+  trustedLinkableOrigins?: readonly string[];
+  /** Explicit per-request human consent (e.g. backed by a signed Agent OS `DecisionReceipt`). */
+  allowLinkableProofDisclosure?: boolean;
+  /** Optional UTC reference date override for deterministic tests. */
+  referenceDate?: Date;
+  allowLoopbackHttp?: boolean;
+}
+
+export type AttachBuyerProofResult =
+  | {
+      ok: true;
+      attached: boolean;
+      paymentPayload: X402PaymentPayloadLike;
+      matchedEntry?: X402AcceptedBuyerProof;
+      challenge?: string;
+    }
+  | {
+      ok: false;
+      code: string;
+      reason: string;
+      missingFacts?: X402BuyerRequirementFact[];
+    };
+
+/**
+ * Agent-side end-to-end handler: reads `buyer-requirements` from a `402 PaymentRequired`,
+ * verifies linkability consent for the seller's origin, computes the normative v1 or v2
+ * `concordium-buyer-proof` challenge & `AtomicStatementV2` list, invokes `proofProvider`,
+ * validates the returned proof's binding/challenge, echoes `buyer-requirements` verbatim,
+ * and attaches `extensions["concordium-buyer-proof"] = { info }` to `paymentPayload`.
+ */
+export async function attachBuyerProofToPaymentPayload(
+  input: AttachBuyerProofInput,
+): Promise<AttachBuyerProofResult> {
+  const parsed = parseBuyerRequirementsFrom402(input.paymentRequired, {
+    resourceUrl: input.resourceUrl,
+    allowLoopbackHttp: input.allowLoopbackHttp,
+  });
+  if (!parsed.present) {
+    return { ok: true, attached: false, paymentPayload: input.paymentPayload };
+  }
+  if (!parsed.valid) {
+    return {
+      ok: false,
+      code: parsed.code,
+      reason: parsed.errors.join('; '),
+    };
+  }
+
+  const paymentNetwork = input.paymentPayload.accepted?.network?.trim() || '';
+  if (!paymentNetwork) {
+    return {
+      ok: false,
+      code: BUYER_PROOF_INVALID_CODE,
+      reason: 'paymentPayload.accepted.network is required to satisfy buyer-requirements.',
+    };
+  }
+
+  const matched = selectAcceptedBuyerProof(parsed.info, paymentNetwork, {
+    preferredProof: X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY,
+  });
+  if (!matched || matched.proof !== X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY) {
+    return {
+      ok: false,
+      code: BUYER_PROOF_REQUIRED_CODE,
+      reason: `No accepted concordium-buyer-proof entry matches payment network "${paymentNetwork}".`,
+    };
+  }
+
+  const resourceOrigin = new URL(input.resourceUrl).origin.toLowerCase();
+  const originTrusted = (input.trustedLinkableOrigins ?? []).some((o) => {
+    try {
+      return new URL(o).origin.toLowerCase() === resourceOrigin;
+    } catch {
+      return o.trim().toLowerCase() === resourceOrigin;
+    }
+  });
+  if (!originTrusted && !input.allowLinkableProofDisclosure) {
+    return {
+      ok: false,
+      code: BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED_CODE,
+      reason: `concordium-buyer-proof discloses a linkable credential ID to "${resourceOrigin}"; obtain operator consent or add origin to trustedLinkableOrigins.`,
+    };
+  }
+
+  const issuerNetwork =
+    typeof matched.issuers?.network === 'string'
+      ? normalizeConcordiumBuyerProofNetwork(matched.issuers.network)
+      : normalizeConcordiumBuyerProofNetwork(paymentNetwork);
+  const concordiumNetwork = issuerNetwork ?? 'mainnet';
+
+  const isV1 =
+    matched.binding === 'payer-account' ||
+    (matched.version === 1 && normalizeConcordiumBuyerProofNetwork(paymentNetwork) !== null);
+
+  if (matched.binding === 'payer-key' && !input.payerKey) {
+    return {
+      ok: false,
+      code: BUYER_PROOF_REQUIRED_CODE,
+      reason: 'binding="payer-key" requires payerKey (public key bound in Concordium CIS-8 registry).',
+    };
+  }
+
+  const challenge = isV1
+    ? computeConcordiumBuyerProofChallengeV1(concordiumNetwork, input.payerAddress)
+    : computeConcordiumBuyerProofChallengeV2({
+        network: concordiumNetwork,
+        origin: resourceOrigin,
+        payerNetwork: paymentNetwork,
+        payerAddress: input.payerAddress,
+      });
+
+  const statements = buildConcordiumBuyerProofStatements(
+    parsed.info.facts,
+    input.referenceDate ?? new Date(),
+  );
+
+  const proofInfo = await input.proofProvider({
+    acceptedEntry: matched,
+    facts: parsed.info.facts,
+    statements,
+    challenge,
+    concordiumNetwork,
+    paymentNetwork,
+    payerAddress: input.payerAddress,
+    resourceOrigin,
+    ...(input.payerKey ? { payerKey: input.payerKey } : {}),
+  });
+
+  if (!proofInfo) {
+    return {
+      ok: false,
+      code: BUYER_PROOF_REQUIRED_CODE,
+      reason: 'No Concordium buyer proof returned by proofProvider.',
+    };
+  }
+
+  // Self-verify structural & challenge binding fail-closed before attaching
+  const check = verifyConcordiumBuyerProofEnvelope({
+    requirements: parsed.info,
+    paymentNetwork,
+    payerAddress: input.payerAddress,
+    resourceOrigin,
+    proofInfo,
+    extractedStatements: statements,
+    referenceDate: input.referenceDate,
+  });
+  if (!check.valid) {
+    return {
+      ok: false,
+      code: check.code,
+      reason: check.reason,
+      ...(check.missingFacts ? { missingFacts: check.missingFacts } : {}),
+    };
+  }
+
+  const nextPayload: X402PaymentPayloadLike = {
+    ...input.paymentPayload,
+    extensions: {
+      ...(input.paymentPayload.extensions ?? {}),
+      // Echo buyer-requirements verbatim as received per spec
+      [X402_BUYER_REQUIREMENTS_EXTENSION_KEY]: input.paymentRequired.extensions![
+        X402_BUYER_REQUIREMENTS_EXTENSION_KEY
+      ],
+      [X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY]: {
+        info: proofInfo,
+      },
+    },
+  };
+
+  return {
+    ok: true,
+    attached: true,
+    paymentPayload: nextPayload,
+    matchedEntry: matched,
+    challenge,
+  };
+}
+
+/**
+ * Verifies a `concordium-buyer-proof` (v1 or v2) envelope against `buyer-requirements`,
+ * checking accepted entry matching, issuer network, exact challenge recomputation,
+ * `payer.key` presence for `payer-key`, and full UTC fact statement coverage.
+ *
+ * (Cryptographic ZK proof verification against Concordium global parameters & active on-chain
+ * credential status is performed by the verifier's Concordium node client.)
+ */
+export function verifyConcordiumBuyerProofEnvelope(params: {
+  requirements: X402BuyerRequirementsInfo;
+  paymentNetwork: string;
+  payerAddress: string;
+  resourceOrigin: string;
+  proofInfo: ConcordiumBuyerProofInfo | undefined;
+  extractedStatements?: readonly ConcordiumZkpAtomicStatement[];
+  issuerIdentityProviderIndex?: number;
+  referenceDate?: Date;
+}):
+  | { valid: true; matchedEntry: X402AcceptedBuyerProof; expectedChallenge: string }
+  | { valid: false; code: string; reason: string; missingFacts?: X402BuyerRequirementFact[] } {
+  if (!params.proofInfo) {
+    return {
+      valid: false,
+      code: BUYER_PROOF_REQUIRED_CODE,
+      reason: 'Missing concordium-buyer-proof extension.',
+    };
+  }
+  const { proofInfo } = params;
+  if (proofInfo.type !== CONCORDIUM_BUYER_PROOF_INFO_TYPE) {
+    return {
+      valid: false,
+      code: BUYER_PROOF_INVALID_CODE,
+      reason: `Unexpected proof info type: ${String((proofInfo as unknown as Record<string, unknown>).type)}`,
+    };
+  }
+
+  const candidates = params.requirements.accepted.filter((entry) => {
+    if (entry.proof !== X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY) return false;
+    if (entry.version !== undefined && entry.version !== proofInfo.version) return false;
+    if (entry.networks && entry.networks.length > 0 && !entry.networks.includes(params.paymentNetwork)) {
+      return false;
+    }
+    return true;
+  });
+
+  if (candidates.length === 0) {
+    return {
+      valid: false,
+      code: BUYER_PROOF_INVALID_CODE,
+      reason: `No accepted entry permits concordium-buyer-proof v${proofInfo.version} on ${params.paymentNetwork}.`,
+    };
+  }
+
+  const matchedEntry = candidates[0];
+
+  // Check issuers.network & optional issuers.identityProviders
+  if (matchedEntry.issuers) {
+    if (typeof matchedEntry.issuers.network === 'string') {
+      const reqNet = normalizeConcordiumBuyerProofNetwork(matchedEntry.issuers.network);
+      if (reqNet && reqNet !== proofInfo.network) {
+        return {
+          valid: false,
+          code: BUYER_PROOF_INVALID_CODE,
+          reason: `Proof network "${proofInfo.network}" does not match required issuer network "${reqNet}".`,
+        };
+      }
+    }
+    if (
+      Array.isArray(matchedEntry.issuers.identityProviders) &&
+      typeof params.issuerIdentityProviderIndex === 'number'
+    ) {
+      if (!matchedEntry.issuers.identityProviders.includes(params.issuerIdentityProviderIndex)) {
+        return {
+          valid: false,
+          code: BUYER_PROOF_INVALID_CODE,
+          reason: `Credential identityProvider ${params.issuerIdentityProviderIndex} is not in accepted issuers.identityProviders.`,
+        };
+      }
+    }
+  }
+
+  // Recompute normative v1 or v2 challenge and verify binding
+  let expectedChallenge: string;
+  if (proofInfo.version === 1) {
+    if (matchedEntry.binding !== 'payer-account') {
+      return {
+        valid: false,
+        code: BUYER_PROOF_INVALID_CODE,
+        reason: `concordium-buyer-proof v1 only supports binding="payer-account", not "${matchedEntry.binding}".`,
+      };
+    }
+    const payNetNorm = normalizeConcordiumBuyerProofNetwork(params.paymentNetwork);
+    if (!payNetNorm || payNetNorm !== proofInfo.network) {
+      return {
+        valid: false,
+        code: BUYER_PROOF_INVALID_CODE,
+        reason: 'v1 proof network must match the Concordium payment network.',
+      };
+    }
+    if (proofInfo.account !== params.payerAddress) {
+      return {
+        valid: false,
+        code: BUYER_PROOF_INVALID_CODE,
+        reason: 'v1 proof account does not match the paying Concordium account.',
+      };
+    }
+    expectedChallenge = computeConcordiumBuyerProofChallengeV1(proofInfo.network, proofInfo.account);
+  } else {
+    if (matchedEntry.binding !== 'origin+payer' && matchedEntry.binding !== 'payer-key') {
+      return {
+        valid: false,
+        code: BUYER_PROOF_INVALID_CODE,
+        reason: `concordium-buyer-proof v2 requires binding "origin+payer" or "payer-key", not "${matchedEntry.binding}".`,
+      };
+    }
+    const expectedOrigin = new URL(params.resourceOrigin).origin.toLowerCase();
+    const proofOrigin = new URL(proofInfo.origin).origin.toLowerCase();
+    if (proofOrigin !== expectedOrigin) {
+      return {
+        valid: false,
+        code: BUYER_PROOF_INVALID_CODE,
+        reason: `v2 proof origin "${proofOrigin}" does not match resource origin "${expectedOrigin}".`,
+      };
+    }
+    const isEip155 = params.paymentNetwork.toLowerCase().startsWith('eip155:');
+    const normExpectedPayer = isEip155 ? params.payerAddress.toLowerCase() : params.payerAddress;
+    const normProofPayer = isEip155 ? proofInfo.payer.address.toLowerCase() : proofInfo.payer.address;
+    if (proofInfo.payer.network !== params.paymentNetwork || normProofPayer !== normExpectedPayer) {
+      return {
+        valid: false,
+        code: BUYER_PROOF_INVALID_CODE,
+        reason: 'v2 proof payer.network or payer.address does not match the payment.',
+      };
+    }
+    if (matchedEntry.binding === 'payer-key' && !proofInfo.payer.key?.public_key_hex) {
+      return {
+        valid: false,
+        code: BUYER_PROOF_INVALID_CODE,
+        reason: 'binding="payer-key" requires payer.key.public_key_hex for CIS-8 verification.',
+      };
+    }
+    expectedChallenge = computeConcordiumBuyerProofChallengeV2({
+      network: proofInfo.network,
+      origin: expectedOrigin,
+      payerNetwork: params.paymentNetwork,
+      payerAddress: normExpectedPayer,
+    });
+  }
+
+  if (proofInfo.presentation?.presentationContext !== expectedChallenge) {
+    return {
+      valid: false,
+      code: BUYER_PROOF_INVALID_CODE,
+      reason: 'presentation.presentationContext does not match the expected SHA-256 challenge.',
+    };
+  }
+
+  if (
+    !Array.isArray(proofInfo.presentation.verifiableCredential) ||
+    proofInfo.presentation.verifiableCredential.length !== 1
+  ) {
+    return {
+      valid: false,
+      code: BUYER_PROOF_INVALID_CODE,
+      reason: 'presentation.verifiableCredential must hold exactly one Concordium account credential.',
+    };
+  }
+
+  if (params.extractedStatements) {
+    const coverage = verifyConcordiumBuyerProofStatementsCoverFacts(
+      params.extractedStatements,
+      params.requirements.facts,
+      params.referenceDate ?? new Date(),
+    );
+    if (!coverage.ok) {
+      return {
+        valid: false,
+        code: BUYER_PROOF_INVALID_CODE,
+        reason: `Proof statements do not establish required facts: ${coverage.missingFacts.join(', ')}.`,
+        missingFacts: coverage.missingFacts,
+      };
+    }
+  }
+
+  return { valid: true, matchedEntry, expectedChallenge };
+}
