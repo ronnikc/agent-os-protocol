@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>News &amp; Releases | Agent OS Protocol</title>
-  <meta name="description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v4.0.0.">
+  <meta name="description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v4.0.1.">
   <link rel="canonical" href="https://agent-os-protocol.com/news/">
   <link rel="alternate" type="application/rss+xml" title="Agent OS Protocol — Release News" href="https://agent-os-protocol.com/news/rss.xml">
   <meta property="og:site_name" content="Agent OS Protocol">
@@ -12,7 +12,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://agent-os-protocol.com/news/">
   <meta property="og:title" content="News &amp; Releases — Agent OS Protocol">
-  <meta property="og:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v4.0.0.">
+  <meta property="og:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v4.0.1.">
   <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta property="og:image:type" content="image/jpeg">
@@ -21,7 +21,7 @@
   <meta property="og:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v1.0, Cryptographic Receipts, Apache-2.0)">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="News &amp; Releases — Agent OS Protocol">
-  <meta name="twitter:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v4.0.0.">
+  <meta name="twitter:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v4.0.1.">
   <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta name="twitter:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v1.0, Cryptographic Receipts, Apache-2.0)">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -96,9 +96,9 @@
       <div class="hero-glow"></div>
       <span class="news-eyebrow">Release News &amp; Engineering Chronicle</span>
       <h1>Agent OS Protocol News</h1>
-      <p class="news-hero-lead">Release announcements and technical retrospectives covering every shipped milestone from <strong>v1.0.0</strong> through <strong>v4.0.0</strong>.</p>
+      <p class="news-hero-lead">Release announcements and technical retrospectives covering every shipped milestone from <strong>v1.0.0</strong> through <strong>v4.0.1</strong>.</p>
       <div class="news-hero-actions">
-        <a href="/news/v4.0.0.html" class="btn-primary">Read Latest: v4.0.0 →</a>
+        <a href="/news/v4.0.1.html" class="btn-primary">Read Latest: v4.0.1 →</a>
         <a href="/news/rss.xml" class="btn-secondary">RSS Feed (XML)</a>
         <a href="https://github.com/ronnikc/agent-os-protocol/releases" class="btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
       </div>
@@ -106,38 +106,51 @@
 
     <section class="news-featured glass-panel" aria-labelledby="featured-release-title">
       <div class="news-card-meta">
-        <span class="news-version-pill featured">Latest · v4.0.0</span>
-        <span class="news-phase-pill">Phase 29 — The Verifiable Autonomous Economy, Open Protocol v2.0 &amp; 112×112 Roster</span>
+        <span class="news-version-pill featured">Latest · v4.0.1</span>
+        <span class="news-phase-pill">x402 Buyer Proof Hardening &amp; Cross-Implementation Vectors</span>
         <time datetime="2026-12-12">December 12, 2026</time>
-        <span class="news-read-time">3 min read</span>
+        <span class="news-read-time">2 min read</span>
       </div>
-      <h2 id="featured-release-title"><a href="/news/v4.0.0.html">Agent OS Protocol v4.0.0: Visual Live Swarm Mission Control, Cryptographic AgentPassport v2, Hardware FIDO2 &amp; Air-Gapped QR Signing, Autonomous RFQ Escrow, Live Red-Team Arena, Open Protocol v2.0 &amp; 112×112 Ecosystem Roster</a></h2>
-      <p class="news-featured-summary">v4.0.0 is our flagship major release uniting the verifiable autonomous agent economy: a zero-CDN Visual Swarm Mission Control canvas with &lt; 50 ms Kill-Switch shockwaves and Time-Travel scrubbing, Always-Hybrid ML-DSA-65 AgentPassport v2 credentials, cross-language WebAuthn/FIDO2 hardware signing (TS, Go, Python) and multi-frame air-gapped QR ceremonies, commit-reveal multi-agent sealed-bid RFQ escrow trades, a deterministic NL-to-Policy Compiler and 60-probe Red-Team Adversarial Arena, unified Open Protocol v2.0 with fail-closed breaking removal of deprecated unpinned verifiers, public /verify trust badges, and an expanded 112-agent / 112-skill / 20-preset catalog covering every Concordium, polyglot SDK, and governance workflow.</p>
+      <h2 id="featured-release-title"><a href="/news/v4.0.1.html">Agent OS Protocol v4.0.1: Fail-Closed Concordium Chain Verifier Requirement &amp; Locked Cross-Implementation Vectors for x402 Buyer Proofs</a></h2>
+      <p class="news-featured-summary">v4.0.1 hardens @agent-os-protocol/concordium-commerce following cross-implementation review with Fizzl on x402-foundation/x402#4182: splits structural-only checks into validateConcordiumBuyerProofEnvelopeStructure (structureValid only), requires an explicit on-chain chainVerifier callback in verifyConcordiumBuyerProofEnvelope (failing closed with BUYER_PROOF_CHAIN_VERIFIER_REQUIRED if omitted), and locks both fixed v1 and v2 SHA-256 challenge vectors into CI.</p>
       <div class="news-card-footer">
-        <div class="skills-tags"><span>v4.0.0</span><span>Major Release</span><span>Open Protocol v2.0</span><span>Mission Control</span><span>AgentPassport v2</span><span>FIDO2 &amp; Air-Gap QR</span><span>Autonomous RFQ</span><span>Red-Team Arena</span><span>112x112 Roster</span></div>
-        <a class="news-read-more" href="/news/v4.0.0.html">Read full announcement →</a>
+        <div class="skills-tags"><span>v4.0.1</span><span>Security Patch</span><span>x402 Buyer Proofs</span><span>Concordium ZKP</span><span>Fail-Closed</span></div>
+        <a class="news-read-more" href="/news/v4.0.1.html">Read full announcement →</a>
       </div>
     </section>
 
     <section class="news-archive" aria-labelledby="news-archive-title">
       <div class="news-archive-header">
-        <h2 id="news-archive-title" class="section-title" style="margin-bottom: 12px;">All Releases (v1.0.0 – v4.0.0)</h2>
+        <h2 id="news-archive-title" class="section-title" style="margin-bottom: 12px;">All Releases (v1.0.0 – v4.0.1)</h2>
         <div class="skills-toolbar" style="margin-bottom: 24px;">
           <div class="roster-filters" style="margin-bottom: 0;">
-            <button class="news-filter-btn active" data-category="all" aria-pressed="true">All (32)</button>
+            <button class="news-filter-btn active" data-category="all" aria-pressed="true">All (33)</button>
             <button class="news-filter-btn" data-category="milestones" aria-pressed="false">Major Milestones (9)</button>
-            <button class="news-filter-btn" data-category="governance" aria-pressed="false">Governance &amp; Security (12)</button>
+            <button class="news-filter-btn" data-category="governance" aria-pressed="false">Governance &amp; Security (13)</button>
             <button class="news-filter-btn" data-category="desktop" aria-pressed="false">Desktop &amp; Local AI (5)</button>
             <button class="news-filter-btn" data-category="swarms" aria-pressed="false">Swarms &amp; Commerce (5)</button>
           </div>
           <div class="skills-search-wrap">
             <input type="search" id="news-search" class="skills-search-input" placeholder="Search releases by version, phase, or feature..." aria-label="Search release posts" />
-            <span id="news-visible-count" class="skills-count-meta" aria-live="polite">Showing 31 archive releases</span>
+            <span id="news-visible-count" class="skills-count-meta" aria-live="polite">Showing 32 archive releases</span>
           </div>
         </div>
       </div>
 
       <div class="news-grid" id="news-grid">
+        <article class="news-card glass-panel" data-category="major" data-search="4.0.0 phase 29 — the verifiable autonomous economy, open protocol v2.0 &amp; 112×112 roster agent os protocol v4.0.0: visual live swarm mission control, cryptographic agentpassport v2, hardware fido2 &amp; air-gapped qr signing, autonomous rfq escrow, live red-team arena, open protocol v2.0 &amp; 112×112 ecosystem roster v4.0.0 is our flagship major release uniting the verifiable autonomous agent economy: a zero-cdn visual swarm mission control canvas with &lt; 50 ms kill-switch shockwaves and time-travel scrubbing, always-hybrid ml-dsa-65 agentpassport v2 credentials, cross-language webauthn/fido2 hardware signing (ts, go, python) and multi-frame air-gapped qr ceremonies, commit-reveal multi-agent sealed-bid rfq escrow trades, a deterministic nl-to-policy compiler and 60-probe red-team adversarial arena, unified open protocol v2.0 with fail-closed breaking removal of deprecated unpinned verifiers, public /verify trust badges, and an expanded 112-agent / 112-skill / 20-preset catalog covering every concordium, polyglot sdk, and governance workflow. v4.0.0 major release open protocol v2.0 mission control agentpassport v2 fido2 &amp; air-gap qr autonomous rfq red-team arena 112x112 roster">
+          <div class="news-card-meta">
+            <span class="news-version-pill">v4.0.0</span>
+            <span class="news-phase-pill">Phase 29 — The Verifiable Autonomous Economy, Open Protocol v2.0 &amp; 112×112 Roster</span>
+            <time datetime="2026-12-12">December 12, 2026</time>
+          </div>
+          <h3><a href="/news/v4.0.0.html">Agent OS Protocol v4.0.0: Visual Live Swarm Mission Control, Cryptographic AgentPassport v2, Hardware FIDO2 &amp; Air-Gapped QR Signing, Autonomous RFQ Escrow, Live Red-Team Arena, Open Protocol v2.0 &amp; 112×112 Ecosystem Roster</a></h3>
+          <p>v4.0.0 is our flagship major release uniting the verifiable autonomous agent economy: a zero-CDN Visual Swarm Mission Control canvas with &lt; 50 ms Kill-Switch shockwaves and Time-Travel scrubbing, Always-Hybrid ML-DSA-65 AgentPassport v2 credentials, cross-language WebAuthn/FIDO2 hardware signing (TS, Go, Python) and multi-frame air-gapped QR ceremonies, commit-reveal multi-agent sealed-bid RFQ escrow trades, a deterministic NL-to-Policy Compiler and 60-probe Red-Team Adversarial Arena, unified Open Protocol v2.0 with fail-closed breaking removal of deprecated unpinned verifiers, public /verify trust badges, and an expanded 112-agent / 112-skill / 20-preset catalog covering every Concordium, polyglot SDK, and governance workflow.</p>
+          <div class="news-card-footer">
+            <div class="skills-tags"><span>v4.0.0</span><span>Major Release</span><span>Open Protocol v2.0</span><span>Mission Control</span></div>
+            <a class="news-read-more" href="/news/v4.0.0.html">Read release notes →</a>
+          </div>
+        </article>
         <article class="news-card glass-panel" data-category="governance" data-search="3.9.0 phase 28 — multi-tenant enterprise saas, dual-rail billing, persona partner demo &amp; live concordium pll/fizzl harness agent os protocol v3.9.0: multi-tenant postgresql rls control plane, dual-rail stripe + concordium billing, persona → concordium partner showcase, live pll/fizzl harness &amp; external auditor workspaces v3.9.0 operationalizes agent os protocol for multi-tenant enterprise saas deployments, formal idp partnerships, and live on-chain commerce: postgresql force row level security tenant isolation with zero-custody guarantees and scim 2.0 rbac sync, deterministic usage metering and dual-rail stripe + concordium x402/plt billing (keeping apache-2.0 self-hosted free forever), a zero-pii persona kyc live sandbox &amp; /demo/persona-concordium/ partner showcase, a live concordiumpllescrowtransport &amp; fizzl /delivery/:tx daily-anchor harness, zero-pii enterprise governance analytics with killswitch-linked read-only external auditor workspaces, and multi-region ha terraform/helm blueprints. v3.9.0 multi-tenant saas postgresql rls dual-rail billing persona kyc concordium pll fizzl delivery enterprise analytics">
           <div class="news-card-meta">
             <span class="news-version-pill">v3.9.0</span>

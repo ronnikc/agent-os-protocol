@@ -350,6 +350,7 @@ export {
   type PreIdentityBindingInput,
 } from './identity-evidence-bridge.js';
 export {
+  BUYER_PROOF_CHAIN_VERIFIER_REQUIRED_CODE,
   BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE,
   BUYER_PROOF_INVALID_CODE,
   BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED_CODE,
@@ -372,10 +373,13 @@ export {
   parseBuyerRequirementsFrom402,
   selectAcceptedBuyerProof,
   validateBuyerProofChallengeUrl,
+  validateConcordiumBuyerProofEnvelopeStructure,
   verifyConcordiumBuyerProofEnvelope,
   verifyConcordiumBuyerProofStatementsCoverFacts,
   type AttachBuyerProofInput,
   type AttachBuyerProofResult,
+  type ConcordiumBuyerProofChainVerificationResult,
+  type ConcordiumBuyerProofChainVerifier,
   type ConcordiumBuyerProofInfo,
   type ConcordiumBuyerProofPayerKey,
   type ConcordiumBuyerProofProvider,

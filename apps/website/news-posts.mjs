@@ -9,6 +9,31 @@
 
 export const NEWS_POSTS = [
   {
+    version: '4.0.1',
+    slug: 'v4.0.1',
+    date: '2026-12-12',
+    phase: 'x402 Buyer Proof Hardening & Cross-Implementation Vectors',
+    category: 'governance',
+    badge: 'Patch Release',
+    headline: 'Agent OS Protocol v4.0.1: Fail-Closed Concordium Chain Verifier Requirement & Locked Cross-Implementation Vectors for x402 Buyer Proofs',
+    summary:
+      'v4.0.1 hardens @agent-os-protocol/concordium-commerce following cross-implementation review with Fizzl on x402-foundation/x402#4182: splits structural-only checks into validateConcordiumBuyerProofEnvelopeStructure (structureValid only), requires an explicit on-chain chainVerifier callback in verifyConcordiumBuyerProofEnvelope (failing closed with BUYER_PROOF_CHAIN_VERIFIER_REQUIRED if omitted), and locks both fixed v1 and v2 SHA-256 challenge vectors into CI.',
+    whyItMatters:
+      'Structural envelope validation must never be mistaken for cryptographic ZKP proof verification. By requiring a chainVerifier callback that checks the presentation against Concordium chain global parameters, active credential status, account or CIS-8 binding, and verified identityProviders, sellers and facilitators fail closed by default.',
+    highlights: [
+      {
+        title: 'Explicit Structural vs. Fail-Closed On-Chain ZKP Verification',
+        body: 'Exposed validateConcordiumBuyerProofEnvelopeStructure() returning structureValid (never valid) for client preflight, and upgraded verifyConcordiumBuyerProofEnvelope() to fail closed with BUYER_PROOF_CHAIN_VERIFIER_REQUIRED unless a chainVerifier callback verifies presentationValid, credentialActive, accountOrCis8Bound, and credentialIdentityProviderIndex.',
+      },
+      {
+        title: 'Byte-for-Byte Cross-Implementation Fixed Challenge Vectors Locked in CI',
+        body: 'Locked both fixed v1 (Concordium mainnet payer-account) and v2 (Base eip155:8453 origin+payer) SHA-256 challenge vectors agreed with Fizzl into npm run verify-x402-buyer-requirements so both independent implementations stay byte-identical.',
+      },
+    ],
+    verifyCmd: 'npm run verify-x402-buyer-requirements && npm run verify-governed-x402-pipeline',
+    tags: ['v4.0.1', 'Security Patch', 'x402 Buyer Proofs', 'Concordium ZKP', 'Fail-Closed'],
+  },
+  {
     version: '4.0.0',
     slug: 'v4.0.0',
     date: '2026-12-12',

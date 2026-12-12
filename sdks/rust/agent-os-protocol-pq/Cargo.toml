@@ -1,6 +1,6 @@
 [package]
 name = "agent-os-protocol-pq"
-version = "4.0.0"
+version = "4.0.1"
 edition = "2021"
 license = "Apache-2.0"
 description = "Optional NIST FIPS-203 (ML-KEM-768), FIPS-204 (ML-DSA-65), and FIPS-205 (SLH-DSA-SHA2-128s) companion verifier for agent-os-protocol-bridge implementing Agent OS Open Protocol v1.2."
