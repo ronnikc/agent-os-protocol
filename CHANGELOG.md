@@ -9,6 +9,24 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [3.9.0] — 2026-12-12
+
+Phase 28 — Multi-Tenant Enterprise SaaS Control Plane, Usage Metering & Dual-Rail Billing (Stripe + Concordium x402/PLT), Persona KYC Live Sandbox Partnership Demo & Native IdP Showcase, Live Concordium PLL Escrow & Fizzl `/delivery/:tx` Harness, Enterprise Governance Analytics & External Auditor Workspaces, and Multi-Region HA Blueprints.
+
+### Added
+- **Multi-Tenant Enterprise SaaS Control Plane, PostgreSQL RLS & SCIM 2.0 Onboarding (`packages/lobby-server/src/saas-multitenancy.ts`, `AO-28A`, #564):**
+  - Added PostgreSQL `FORCE ROW LEVEL SECURITY` schema (`current_setting('app.current_tenant_id', true)`), `TenantScopedRepository` (`TENANT_ISOLATION_VIOLATION`), zero-custody SaaS payload guard (`ZERO_CUSTODY_SECRET_REJECTED`), self-service `OrgOnboardingService` with DNS TXT domain verification (`DOMAIN_VERIFICATION_FAILED`) and Concordium/Passkey owner root-of-trust binding, and SCIM 2.0 RBAC group sync (`npm run verify-saas-multitenancy`).
+- **Usage-Based Metering, Orthogonal Entitlements & Dual-Rail Billing (`packages/lobby-server/src/saas-billing.ts`, `AO-28B`, #564):**
+  - Added deterministic `UsageMeteringLedger`, orthogonal `EntitlementPolicyEvaluator` guaranteeing plan quotas or billing outages never bypass governance security gates (`QUOTA_CANNOT_BYPASS_SECURITY_GATE`, `QUOTA_EXCEEDED_READ_ONLY`, with `free-self-hosted` always free & unlimited), constant-time `StripeBillingWebhookVerifier` (`STRIPE_SIGNATURE_INVALID`, `STRIPE_WEBHOOK_EXPIRED`, `STRIPE_EVENT_REPLAYED`), and `ConcordiumEnterpriseBillingAdapter` backed by `PayOnceIdempotencyLedger` (`CONCORDIUM_INVOICE_UNVERIFIED`, `PAYABLE_ALREADY_PAID`) (`npm run verify-saas-billing`).
+- **Persona KYC Live Sandbox Partnership Demo & Native Concordium IdP Showcase (`services/concordium-identity-bridge/src/server.mjs`, `apps/website/demo/persona-concordium/index.html`, `docs/partners/persona-concordium-idp-kit.md`, `AO-28C`, #564):**
+  - Added zero-PII `POST /api/v1/persona/webhook` and SSRF-pinned `POST /api/v1/persona/sandbox-inquiry` endpoints stripping all raw PII immediately (`zeroPiiPersisted: true`), zero-CDN client-side WebCrypto `/demo/persona-concordium/` partner showcase walking through Stage 1 permissionless CIS-4 ZKPs and Stage 2 Native Concordium Base ID + L1 Accountability Anchor handoff, and the co-branded Partner Integration Kit (`npm run verify-persona-sandbox-demo`).
+- **Live Concordium PLL Escrow Transport & Fizzl `/delivery/:tx` Harness (`packages/concordium-commerce/src/concordium-pll-transport.ts`, `spec/v1.2/vectors/fizzl-live-delivery-replay.json`, `AO-28D`, #564):**
+  - Added `ConcordiumPllEscrowTransport` (`transportKind: 'concordium-pll-node'`, preserving `PROTOCOL_LEVEL_ESCROW_MODE = 'pll-ready-no-custom-contract'`), SSRF-guarded `fetchLiveFizzlDeliveryProof` (`FIZZL_DELIVERY_URL_UNSAFE`), daily mainnet `{"FZDL":1,...}` anchor memo verifier (`FIZZL_ANCHOR_MEMO_INVALID`), `releaseWithFizzlDeliveryProof`, M-of-N arbitration, and deterministic CI replay fixture (`npm run verify-live-pll-and-fizzl`).
+- **Enterprise Governance Analytics, Read-Only External Auditor Workspaces & Scheduled Compliance Drops (`packages/lobby-server/src/enterprise-analytics.ts`, `AO-28E`, #564):**
+  - Added zero-PII `EnterpriseGovernanceAnalyticsEngine` (approval latency p50/p95, refusal breakdown, Hybrid PQ `v1.2` coverage %, FinOps spend by team/agent/model), tenant-scoped read-only `ExternalAuditorWorkspaceService` (`AUDITOR_WRITE_FORBIDDEN`, `AUDITOR_TOKEN_EXPIRED`, instant `KillSwitchController` revocation `AUDITOR_TOKEN_REVOKED`), and `ScheduledComplianceDropExporter` (`npm run verify-enterprise-analytics`).
+- **Multi-Region HA Blueprints, Cross-Tenant & Billing-Abuse Chaos Suite (`deploy/enterprise/multi-region/`, `agent-os/scripts/verify-phase28-e2e.ts`, `docs/phase-28/release-evidence.md`, `AO-28F`, #564):**
+  - Added active-active multi-region Terraform & Helm blueprints enforcing PostgreSQL RLS and TLS 1.3 `X25519MLKEM768` ingress, plus a cross-tenant & billing-abuse chaos suite verifying 0 leaks and 0 fail-open governance bypasses (`npm run verify-phase28-e2e`).
+
 ## [3.8.0] — 2026-12-12
 
 Phase 27 — Live Operational Governance, Drop-In Framework Adoption, Unified Governed x402 Commerce Pipeline, Cryptographic Execution Attestations, Real-Time Fleet Kill-Switch & Browser-Side Real FIPS-204/205 Verification.

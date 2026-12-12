@@ -8,6 +8,21 @@
     <language>en-us</language>
     <lastBuildDate>Sat, 12 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v3.9.0: Multi-Tenant PostgreSQL RLS Control Plane, Dual-Rail Stripe + Concordium Billing, Persona → Concordium Partner Showcase, Live PLL/Fizzl Harness &amp; External Auditor Workspaces</title>
+      <link>https://agent-os-protocol.com/news/v3.9.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.9.0.html</guid>
+      <pubDate>Sat, 12 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v3.9.0 operationalizes Agent OS Protocol for multi-tenant Enterprise SaaS deployments, formal IdP partnerships, and live on-chain commerce: PostgreSQL FORCE ROW LEVEL SECURITY tenant isolation with zero-custody guarantees and SCIM 2.0 RBAC sync, deterministic usage metering and dual-rail Stripe + Concordium x402/PLT billing (keeping Apache-2.0 self-hosted free forever), a zero-PII Persona KYC live sandbox &amp; /demo/persona-concordium/ partner showcase, a live ConcordiumPllEscrowTransport &amp; Fizzl /delivery/:tx daily-anchor harness, zero-PII Enterprise Governance Analytics with KillSwitch-linked read-only External Auditor Workspaces, and multi-region HA Terraform/Helm blueprints. Scaling AI agent governance across regulated enterprises requires strict cryptographic tenant isolation where the hosted control plane never touches customer signing keys, billing systems that can never cause governance gates to fail open, turnkey partner showcases for identity issuers like Persona on Concordium, and read-only auditor portals backed by real browser-side Ed25519 + NIST FIPS-204/205 verification.</description>
+      <category>v3.9.0</category>
+      <category>Multi-Tenant SaaS</category>
+      <category>PostgreSQL RLS</category>
+      <category>Dual-Rail Billing</category>
+      <category>Persona KYC</category>
+      <category>Concordium PLL</category>
+      <category>Fizzl Delivery</category>
+      <category>Enterprise Analytics</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v3.8.0: Async Slack/Discord Approval Channels, 1-Line TS &amp; Python Framework Adapters, Unified Governed x402 Pipeline, Hybrid PQ Execution Attestations, Kill-Switch &amp; Real Browser FIPS-204/205 Verification</title>
       <link>https://agent-os-protocol.com/news/v3.8.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v3.8.0.html</guid>
