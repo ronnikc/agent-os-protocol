@@ -7,6 +7,8 @@ import { resolve } from 'node:path';
 import {
   loadSpecSchemas,
   runProtocolConformanceSuite,
+  runProtocolV11AdditiveSuite,
+  runProtocolV12AdditiveSuite,
   validateArtifactAgainstSchema,
 } from './runner.js';
 
@@ -18,7 +20,11 @@ function argValue(args: string[], flag: string): string | undefined {
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
-  const specDir = argValue(args, '--spec-dir') || resolve(process.cwd(), 'spec/v1');
+  const isV12 = args.includes('--v1.2');
+  const isV11 = args.includes('--v1.1');
+  const specDir =
+    argValue(args, '--spec-dir') ||
+    resolve(process.cwd(), isV12 ? 'spec/v1.2' : isV11 ? 'spec/v1.1' : 'spec/v1');
   const vectorsPath = argValue(args, '--vectors');
   const artifactPath = argValue(args, '--artifact');
   const schemaName = argValue(args, '--schema');
@@ -38,7 +44,42 @@ async function main(): Promise<void> {
     process.exit(res.valid ? 0 : 1);
   }
 
-  const report = await runProtocolConformanceSuite({ specDir, vectorsPath });
+  let report: {
+    specVersion: string;
+    ok: boolean;
+    schemasValidated: string[];
+    totalVectors: number;
+    passed: number;
+    failed: number;
+    results: Array<{ id: string; kind: string; expectValid: boolean; passed: boolean; errors: string[] }>;
+    reportSha256: string;
+  };
+
+  if (isV12) {
+    let pqProviders: Record<string, unknown> | undefined;
+    try {
+      const pqMod = (await import('@agent-os-protocol/pq-crypto' as string)) as {
+        createMlDsa65Provider: () => unknown;
+        createSlhDsaSha2_128sProvider: () => unknown;
+      };
+      pqProviders = {
+        'ML-DSA-65': pqMod.createMlDsa65Provider(),
+        'SLH-DSA-SHA2-128s': pqMod.createSlhDsaSha2_128sProvider(),
+      };
+    } catch {
+      pqProviders = undefined;
+    }
+    report = await runProtocolV12AdditiveSuite({
+      specV12Dir: specDir,
+      vectorsPath,
+      pqProviders: pqProviders as never,
+      productionMode: true,
+    });
+  } else if (isV11) {
+    report = await runProtocolV11AdditiveSuite({ specV11Dir: specDir, vectorsPath });
+  } else {
+    report = await runProtocolConformanceSuite({ specDir, vectorsPath });
+  }
   if (asJson) {
     console.log(JSON.stringify(report, null, 2));
   } else {

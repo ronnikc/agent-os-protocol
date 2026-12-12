@@ -15,8 +15,12 @@
 
 import { randomUUID, type KeyObject } from 'node:crypto';
 import {
+  BehavioralCircuitBreaker,
+  CIRCUIT_BREAKER_TRIPPED_CODE,
   computeRequestTermsDigest,
   ExecutionGovernancePipeline,
+  KILL_SWITCH_ACTIVE_CODE,
+  KillSwitchController,
   PQ_COSIGNATURE_DOMAIN_PREFIX,
   runTaskVerifier,
   verifyDecisionReceipt,
@@ -34,6 +38,15 @@ import {
   type TaskVerifierContract,
   type VerificationVerdict,
 } from '@agent-os-protocol/protocol-core';
+import {
+  APPROVAL_WAIT_TIMEOUT_CODE,
+  ApprovalChannelDispatcher,
+  ApprovalWaitBroker,
+  buildApprovalHandoffUrl,
+  type ApprovalChannelDeliveryResult,
+  type ApprovalChannelTarget,
+  type ApprovalNotificationPayload,
+} from './approval-channels.js';
 import {
   CONCORDIUM_PUBLIC_GRPC_ENDPOINTS,
   createConcordiumOnChainAccountResolver,
@@ -110,6 +123,14 @@ export interface GovernanceBridgeConfig {
   trustedPqKeyHashes?: readonly string[];
   /** When true, forbids offline HMAC reference providers (`PQ_VERIFIER_UNAVAILABLE`). */
   pqProductionMode?: boolean;
+  /** Optional real-time fleet kill-switch checked O(1) before every approval or tool execution. */
+  killSwitch?: KillSwitchController;
+  /** Optional deterministic zero-token behavioral circuit breaker guarding velocity/refusals/spend. */
+  circuitBreaker?: BehavioralCircuitBreaker;
+  /** Optional outbound non-authorizing approval notification channels (Slack, Discord, Panel, PWA, Webhook). */
+  approvalChannels?: ApprovalChannelTarget[];
+  /** Optional shared async waiter broker for `requestAndWaitForApproval()`. */
+  approvalBroker?: ApprovalWaitBroker;
 }
 
 export interface ApprovalGateRequest {
@@ -117,6 +138,11 @@ export interface ApprovalGateRequest {
   title: string;
   category?: string;
   terms: Record<string, unknown>;
+  /** Optional mandate or delegation IDs checked against `killSwitch`. */
+  mandateRef?: string;
+  delegationGrantIds?: readonly string[];
+  /** Optional USD spend reported to `circuitBreaker`. */
+  spendUsd?: number;
   /** Verified cryptographic DecisionReceipt (Passkey ES256, Ed25519, Concordium, or Hybrid PQ v1.2). */
   decisionReceipt?: HybridDecisionReceipt;
 }
@@ -137,7 +163,10 @@ export type ApprovalGateResult =
         | 'PQ_DIGEST_BINDING_MISMATCH'
         | 'PQ_PROVIDER_REQUIRED'
         | 'UNTRUSTED_PQ_SIGNER'
-        | 'PQ_VERIFIER_UNAVAILABLE';
+        | 'PQ_VERIFIER_UNAVAILABLE'
+        | typeof KILL_SWITCH_ACTIVE_CODE
+        | typeof CIRCUIT_BREAKER_TRIPPED_CODE
+        | typeof APPROVAL_WAIT_TIMEOUT_CODE;
       requestId: string;
       termsDigest: string;
       error: string;
@@ -177,7 +206,10 @@ export type X402AuthorizationResult =
         | 'PQ_DIGEST_BINDING_MISMATCH'
         | 'PQ_PROVIDER_REQUIRED'
         | 'UNTRUSTED_PQ_SIGNER'
-        | 'PQ_VERIFIER_UNAVAILABLE';
+        | 'PQ_VERIFIER_UNAVAILABLE'
+        | typeof KILL_SWITCH_ACTIVE_CODE
+        | typeof CIRCUIT_BREAKER_TRIPPED_CODE
+        | typeof APPROVAL_WAIT_TIMEOUT_CODE;
       error: string;
       refusal: CapabilityRefusalRecord;
     };
@@ -201,6 +233,10 @@ export class AgentOsGovernanceBridge {
   private readonly pqProvider?: PqSignatureProvider;
   private readonly pqProviders?: Partial<Record<PqAlgorithm, PqSignatureProvider>>;
   private readonly resolveConcordiumAccountInfo?: ConcordiumAccountInfoResolver;
+  private readonly killSwitch?: KillSwitchController;
+  private readonly circuitBreaker?: BehavioralCircuitBreaker;
+  private readonly approvalDispatcher: ApprovalChannelDispatcher;
+  private readonly approvalBroker: ApprovalWaitBroker;
   private readonly pipeline: ExecutionGovernancePipeline;
 
   constructor(config: GovernanceBridgeConfig) {
@@ -223,6 +259,10 @@ export class AgentOsGovernanceBridge {
     this.trustedPqPublicKeys = config.trustedPqPublicKeys ? [...config.trustedPqPublicKeys] : [];
     this.trustedPqKeyHashes = config.trustedPqKeyHashes ? [...config.trustedPqKeyHashes] : [];
     this.pqProductionMode = Boolean(config.pqProductionMode);
+    this.killSwitch = config.killSwitch;
+    this.circuitBreaker = config.circuitBreaker;
+    this.approvalDispatcher = new ApprovalChannelDispatcher(config.approvalChannels ?? []);
+    this.approvalBroker = config.approvalBroker ?? new ApprovalWaitBroker();
     this.pipeline =
       config.pipeline ??
       new ExecutionGovernancePipeline({
@@ -235,6 +275,92 @@ export class AgentOsGovernanceBridge {
 
   getPipeline(): ExecutionGovernancePipeline {
     return this.pipeline;
+  }
+
+  getApprovalBroker(): ApprovalWaitBroker {
+    return this.approvalBroker;
+  }
+
+  /**
+   * Publishes a non-authorizing approval notification across configured channels (Slack, Discord,
+   * Panel, Mobile PWA, Webhook) and asynchronously waits for a human operator to submit a
+   * cryptographically verified `DecisionReceipt` (Passkey / Ed25519 / Concordium / Hybrid PQ).
+   */
+  async requestAndWaitForApproval(
+    req: Omit<ApprovalGateRequest, 'decisionReceipt'> & {
+      timeoutMs?: number;
+      vopVerdict?: string;
+      onPending?: (notification: ApprovalNotificationPayload) => Promise<void> | void;
+    },
+  ): Promise<
+    ApprovalGateResult & {
+      notifications?: ApprovalChannelDeliveryResult[];
+      approvalUrl?: string;
+    }
+  > {
+    const requestId = req.requestId?.trim() || `req_hitl_${randomUUID().slice(0, 8)}`;
+    const category = req.category?.trim() || 'general';
+    const termsDigest = computeRequestTermsDigest({
+      title: req.title,
+      category,
+      terms: req.terms,
+    });
+    const timeoutMs = req.timeoutMs ?? 60_000;
+    const now = new Date();
+    const approvalUrl = buildApprovalHandoffUrl(this.lobbyUrl || 'http://127.0.0.1:4720', {
+      requestId,
+      termsDigest,
+      lobbyId: this.lobbyId,
+    });
+    const notification: ApprovalNotificationPayload = {
+      requestId,
+      organizationId: this.organizationId,
+      lobbyId: this.lobbyId,
+      agentId: this.agentId,
+      title: req.title,
+      category,
+      termsDigest,
+      ...(typeof req.spendUsd === 'number' ? { spendUsd: req.spendUsd } : {}),
+      ...(req.vopVerdict ? { vopVerdict: req.vopVerdict } : {}),
+      approvalUrl,
+      createdAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + timeoutMs).toISOString(),
+      cryptographicReceiptRequired: true,
+    };
+
+    const waitPromise = this.approvalBroker.registerPending(requestId, termsDigest, timeoutMs);
+    const notifications = await this.approvalDispatcher.notifyAll(notification);
+    if (req.onPending) {
+      await req.onPending(notification);
+    }
+
+    try {
+      const receipt = await waitPromise;
+      const verified = await this.requireApproval({
+        ...req,
+        requestId,
+        decisionReceipt: receipt,
+      });
+      return { ...verified, notifications, approvalUrl };
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : `${APPROVAL_WAIT_TIMEOUT_CODE}: Approval timed out.`;
+      const refusal = this.recordRefusal({
+        action: category,
+        resource: req.title,
+        reasonCode: 'POLICY_DENIED',
+        reason,
+      });
+      return {
+        ok: false,
+        code: APPROVAL_WAIT_TIMEOUT_CODE,
+        requestId,
+        termsDigest,
+        error: reason,
+        refusal,
+        notifications,
+        approvalUrl,
+      };
+    }
   }
 
   async executeGoverned<TResult>(
@@ -270,7 +396,52 @@ export class AgentOsGovernanceBridge {
       terms: req.terms,
     });
 
+    if (this.killSwitch) {
+      const ks = this.killSwitch.check({
+        agentId: this.agentId,
+        mandateRef: req.mandateRef,
+        delegationGrantIds: req.delegationGrantIds,
+      });
+      if (!ks.allowed) {
+        const refusal = this.recordRefusal({
+          action: category,
+          resource: req.title,
+          reasonCode: 'POLICY_DENIED',
+          reason: ks.reason,
+        });
+        return {
+          ok: false,
+          code: KILL_SWITCH_ACTIVE_CODE,
+          requestId,
+          termsDigest,
+          error: ks.reason,
+          refusal,
+        };
+      }
+    }
+
+    if (this.circuitBreaker) {
+      const cb = this.circuitBreaker.checkAndRecordAttempt(this.agentId, req.spendUsd ?? 0);
+      if (!cb.allowed) {
+        const refusal = this.recordRefusal({
+          action: category,
+          resource: req.title,
+          reasonCode: 'POLICY_DENIED',
+          reason: cb.reason,
+        });
+        return {
+          ok: false,
+          code: CIRCUIT_BREAKER_TRIPPED_CODE,
+          requestId,
+          termsDigest,
+          error: cb.reason,
+          refusal,
+        };
+      }
+    }
+
     if (!req.decisionReceipt) {
+      this.circuitBreaker?.recordOutcome(this.agentId, 'refused');
       const refusal = this.recordRefusal({
         action: category,
         resource: req.title,
@@ -454,6 +625,7 @@ export class AgentOsGovernanceBridge {
       pqVerified = pqCheck.pqVerified;
     }
 
+    this.circuitBreaker?.recordOutcome(this.agentId, 'allowed');
     this.pipeline.recordReceipt(req.decisionReceipt);
     return { ok: true, requestId, termsDigest, receipt: req.decisionReceipt, pqVerified };
   }
@@ -616,3 +788,5 @@ export function wrapGovernedTool<TArgs extends Record<string, unknown>, TResult>
 export * from './mcp-proxy.js';
 export * from './wag-token-endpoint.js';
 export * from './wag-mcp-client.js';
+export * from './approval-channels.js';
+export * from './framework-adapters.js';

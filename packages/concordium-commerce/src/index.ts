@@ -393,3 +393,10 @@ export {
   type X402PaymentPayloadLike,
   type X402PaymentRequiredLike,
 } from './x402-buyer-requirements.js';
+export {
+  SELLER_BADGE_INVALID_CODE,
+  payGovernedX402,
+  type GovernedCommerceProofChain,
+  type GovernedX402PipelineInput,
+  type GovernedX402PipelineResult,
+} from './governed-x402-pipeline.js';

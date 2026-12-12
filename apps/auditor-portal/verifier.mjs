@@ -10,9 +10,36 @@
  * and inside Node 22+ `globalThis.crypto.subtle` automated verification.
  */
 
+import { verifyMlDsa65, verifySlhDsaSha2_128s } from './pq-browser-verifier.mjs';
+
 const DECISION_RECEIPT_DOMAIN_PREFIX = 'agent-os-decision-receipt-v1:';
+const EXECUTION_ATTESTATION_DOMAIN_PREFIX = 'agent-os-execution-attestation-v1:';
 const COMPLIANCE_PACK_PREFIX = 'agent-os-compliance-pack-v1:';
 const AUDIT_CHAIN_GENESIS_HASH = '0'.repeat(64);
+
+function verifyRealPqEnvelopeBrowser(pq, expectedDigest, expectedDomainPrefix) {
+  const validPairs = { 'ML-DSA-65': 'FIPS-204', 'SLH-DSA-SHA2-128s': 'FIPS-205' };
+  if (!pq || typeof pq !== 'object') return { ok: false, code: 'PQ_COSIGNATURE_INVALID' };
+  if (pq.domainPrefix !== expectedDomainPrefix) return { ok: false, code: 'PQ_COSIGNATURE_INVALID' };
+  if (String(pq.classicalPayloadDigest || '').toLowerCase() !== String(expectedDigest || '').toLowerCase()) {
+    return { ok: false, code: 'PQ_DIGEST_BINDING_MISMATCH' };
+  }
+  if (!validPairs[pq.algorithm] || pq.nistFips !== validPairs[pq.algorithm]) {
+    return { ok: false, code: 'PQ_COSIGNATURE_INVALID' };
+  }
+  if (typeof pq.publicKeyBase64Url !== 'string' || !pq.publicKeyBase64Url || typeof pq.signatureBase64Url !== 'string' || !pq.signatureBase64Url) {
+    return { ok: false, code: 'PQ_COSIGNATURE_INVALID' };
+  }
+  const msgBytes = encoder.encode(`${expectedDomainPrefix}${String(expectedDigest).toLowerCase()}`);
+  const pubBytes = base64ToBytes(pq.publicKeyBase64Url);
+  const sigBytes = base64ToBytes(pq.signatureBase64Url);
+  const cryptoOk =
+    pq.algorithm === 'ML-DSA-65'
+      ? verifyMlDsa65(sigBytes, msgBytes, pubBytes)
+      : verifySlhDsaSha2_128s(sigBytes, msgBytes, pubBytes);
+  if (!cryptoOk) return { ok: false, code: 'PQ_COSIGNATURE_INVALID' };
+  return { ok: true };
+}
 
 const FORBIDDEN_SECRET_PATTERNS = [
   /\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}\b/,
@@ -166,20 +193,9 @@ export async function verifyDecisionReceiptWebCrypto(receipt) {
   let pqStatus = 'classical-only';
   if (receipt.pq_cosignature) {
     const pq = receipt.pq_cosignature;
-    const validPairs = { 'ML-DSA-65': 'FIPS-204', 'SLH-DSA-SHA2-128s': 'FIPS-205' };
-    if (pq.domainPrefix !== 'agent-os-pq-cosig-v1:') {
-      errors.push('PQ_COSIGNATURE_INVALID');
-    } else if (pq.classicalPayloadDigest !== receipt.payload_digest) {
-      errors.push('PQ_DIGEST_BINDING_MISMATCH');
-    } else if (
-      !validPairs[pq.algorithm] ||
-      pq.nistFips !== validPairs[pq.algorithm] ||
-      typeof pq.publicKeyBase64Url !== 'string' ||
-      pq.publicKeyBase64Url.length === 0 ||
-      typeof pq.signatureBase64Url !== 'string' ||
-      pq.signatureBase64Url.length === 0
-    ) {
-      errors.push('PQ_COSIGNATURE_INVALID');
+    const pqCheck = verifyRealPqEnvelopeBrowser(pq, receipt.payload_digest, 'agent-os-pq-cosig-v1:');
+    if (!pqCheck.ok) {
+      errors.push(pqCheck.code);
     } else {
       pqStatus = `hybrid-bound:${pq.algorithm}(${pq.nistFips})`;
     }
@@ -197,6 +213,7 @@ export async function verifyDecisionReceiptWebCrypto(receipt) {
       payloadDigest: receipt.payload_digest,
       termsDigest: p.terms_digest,
       pqCosignature: pqStatus,
+      pqCryptoVerified: Boolean(receipt.pq_cosignature && errors.length === 0),
     },
   };
 }
@@ -383,9 +400,71 @@ export async function verifyCodeAuditReportWebCrypto(report) {
   };
 }
 
+export async function verifyExecutionAttestationWebCrypto(attestation) {
+  const errors = [];
+  if (!attestation?.payload || attestation.payload.schema !== 'agent-os-execution-attestation/v1.2') {
+    return { valid: false, artifactKind: 'execution-attestation', errors: ['INVALID_ATTESTATION_SCHEMA'] };
+  }
+  scanSecrets(attestation.payload, 'attestation.payload', errors);
+  const signingText = `${EXECUTION_ATTESTATION_DOMAIN_PREFIX}${canonicalJson(attestation.payload)}`;
+  const expectedDigest = await sha256Hex(signingText);
+  if (expectedDigest !== attestation.payload_digest) {
+    errors.push('PAYLOAD_DIGEST_MISMATCH');
+  }
+  try {
+    const key = await globalThis.crypto.subtle.importKey(
+      'spki',
+      pemToSpkiDer(attestation.signer.public_key),
+      { name: 'Ed25519' },
+      false,
+      ['verify'],
+    );
+    const sigOk = await globalThis.crypto.subtle.verify(
+      { name: 'Ed25519' },
+      key,
+      decodeSignature(attestation.signature),
+      encoder.encode(signingText),
+    );
+    if (!sigOk) errors.push('INVALID_ATTESTATION_SIGNATURE');
+  } catch {
+    errors.push('INVALID_ATTESTATION_SIGNATURE');
+  }
+
+  let pqCryptoVerified = false;
+  if (attestation.pq_cosignature) {
+    const pqCheck = verifyRealPqEnvelopeBrowser(
+      attestation.pq_cosignature,
+      attestation.payload_digest,
+      'agent-os-pq-attestation-v1:',
+    );
+    if (!pqCheck.ok) {
+      errors.push(pqCheck.code);
+    } else {
+      pqCryptoVerified = true;
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    artifactKind: 'execution-attestation',
+    errors,
+    summary: {
+      attestationId: attestation.payload.attestation_id,
+      taskId: attestation.payload.task_id,
+      agentId: attestation.payload.agent_id,
+      decisionReceiptDigest: attestation.payload.intent?.decisionReceiptDigest,
+      toolCallsMerkleRoot: attestation.payload.execution?.toolCallsMerkleRoot,
+      pqCryptoVerified,
+    },
+  };
+}
+
 export async function verifyAnyAuditArtifactWebCrypto(artifact) {
   if (!artifact || typeof artifact !== 'object') {
     return { valid: false, artifactKind: 'unknown', errors: ['INVALID_JSON_OBJECT'] };
+  }
+  if (artifact.payload?.schema === 'agent-os-execution-attestation/v1.2') {
+    return verifyExecutionAttestationWebCrypto(artifact);
   }
   if (artifact.schema === 'agent-os-code-audit/v1') {
     return verifyCodeAuditReportWebCrypto(artifact);

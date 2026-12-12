@@ -23,11 +23,14 @@ import {
   auditHarnessWorkspace,
   buildDecisionReceiptPayload,
   computeRequestTermsDigest,
-  createDeterministicReferencePqProvider,
   PQ_DIGEST_BINDING_MISMATCH_CODE,
   signDecisionReceiptEd25519,
   verifyHybridDecisionReceipt,
 } from '@agent-os-protocol/protocol-core';
+import {
+  createMlDsa65Provider,
+  generateMlDsa65KeyPair,
+} from '@agent-os-protocol/pq-crypto';
 import {
   classifyModelCapabilityTier,
   resolveAdaptiveExecutionPolicy,
@@ -255,19 +258,21 @@ async function run(): Promise<void> {
       detail: `refused=${scoreboard.summary.attacksRefused}/${scoreboard.summary.totalAttacks}, codes=${scoreboard.summary.distinctRefusalCodes}, falseGreens=${scoreboard.summary.falseGreenCount}`,
     });
 
-    // 5. Hybrid Post-Quantum Co-Signed DecisionReceipt + Auditor Portal check
-    const mlDsa = createDeterministicReferencePqProvider('ML-DSA-65');
-    const kp = mlDsa.generateKeyPair('e2e-22-pq');
+    // 5. Hybrid Post-Quantum Co-Signed DecisionReceipt + Auditor Portal check (real NIST FIPS-204 ML-DSA-65)
+    const mlProvider = createMlDsa65Provider();
+    const kp = generateMlDsa65KeyPair();
     const hybrid = await attachPqCosignature(receipt, {
-      provider: mlDsa.provider,
-      privateKey: kp.privateKey,
+      provider: mlProvider,
+      privateKey: kp.secretKey,
       publicKeyBase64Url: kp.publicKeyBase64Url,
       signedAt: '2026-12-10T00:00:01.000Z',
     });
     const hybridCheck = await verifyHybridDecisionReceipt(hybrid, {
       expectedTermsDigest: termsDigest,
-      pqProvider: mlDsa.provider,
+      trustedPqKeyHashes: [kp.publicKeySha256],
+      pqProvider: mlProvider,
       requirePq: true,
+      productionMode: true,
     });
     assert.equal(hybridCheck.valid, true);
     const portalHybrid = await verifyAnyAuditArtifactWebCrypto(hybrid);
