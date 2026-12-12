@@ -24,6 +24,7 @@ import { createHash } from 'node:crypto';
 import {
   attachBuyerProofToPaymentPayload,
   buildConcordiumBuyerProofStatements,
+  BUYER_PROOF_CHAIN_VERIFIER_REQUIRED_CODE,
   BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE,
   BUYER_PROOF_INVALID_CODE,
   BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED_CODE,
@@ -32,6 +33,7 @@ import {
   CONCORDIUM_BUYER_PROOF_INFO_TYPE,
   CONCORDIUM_MAINNET_GENESIS_CAIP2,
   parseBuyerRequirementsFrom402,
+  validateConcordiumBuyerProofEnvelopeStructure,
   verifyConcordiumBuyerProofEnvelope,
   verifyConcordiumBuyerProofStatementsCoverFacts,
   X402_BUYER_REQUIREMENTS_EXTENSION_KEY,
@@ -240,7 +242,7 @@ async function run(): Promise<void> {
   const v2ProofInfo = (
     v2Attached.paymentPayload.extensions?.[X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY] as { info: unknown }
   ).info as Parameters<typeof verifyConcordiumBuyerProofEnvelope>[0]['proofInfo'];
-  const replayCheck = verifyConcordiumBuyerProofEnvelope({
+  const replayCheck = await verifyConcordiumBuyerProofEnvelope({
     requirements: parsed.info,
     paymentNetwork: 'eip155:8453',
     payerAddress: mixedCaseBaseAddr,
@@ -251,12 +253,88 @@ async function run(): Promise<void> {
   assert.equal(replayCheck.valid, false);
   if (!replayCheck.valid) assert.equal(replayCheck.code, BUYER_PROOF_INVALID_CODE);
 
+  // 6. Cross-implementation fixed golden challenge vectors locked with Fizzl / x402#4182
+  assert.equal(
+    computeConcordiumBuyerProofChallengeV1('mainnet', '4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW'),
+    '76d655feba3d50015bc4df00e3fdf6b010b2ab25d6d3528a7592fd8c444a5a2c',
+  );
+  assert.equal(
+    computeConcordiumBuyerProofChallengeV2({
+      network: 'mainnet',
+      origin: 'https://api.example.com',
+      payerNetwork: 'eip155:8453',
+      payerAddress: '0x857b06519e91e3a54538791bdbb0e22373e36b66',
+    }),
+    '9856d5040622f0c7db8610e4e8a396bebebdde6f440ee494df5ec1ebd533192b',
+  );
+
+  // 7. Structural-only vs fail-closed on-chain chainVerifier enforcement
+  const structCheck = validateConcordiumBuyerProofEnvelopeStructure({
+    requirements: parsed.info,
+    paymentNetwork: 'eip155:8453',
+    payerAddress: mixedCaseBaseAddr,
+    resourceOrigin: 'https://api.example.com',
+    proofInfo: v2ProofInfo,
+    referenceDate: fixedUtc,
+  });
+  assert.equal(structCheck.structureValid, true);
+
+  // Without chainVerifier, verifyConcordiumBuyerProofEnvelope MUST fail closed!
+  const missingChainVerifier = await verifyConcordiumBuyerProofEnvelope({
+    requirements: parsed.info,
+    paymentNetwork: 'eip155:8453',
+    payerAddress: mixedCaseBaseAddr,
+    resourceOrigin: 'https://api.example.com',
+    proofInfo: v2ProofInfo,
+    referenceDate: fixedUtc,
+  });
+  assert.equal(missingChainVerifier.valid, false);
+  if (!missingChainVerifier.valid) {
+    assert.equal(missingChainVerifier.code, BUYER_PROOF_CHAIN_VERIFIER_REQUIRED_CODE);
+  }
+
+  // With chainVerifier returning inactive credential -> fail closed
+  const revokedCred = await verifyConcordiumBuyerProofEnvelope({
+    requirements: parsed.info,
+    paymentNetwork: 'eip155:8453',
+    payerAddress: mixedCaseBaseAddr,
+    resourceOrigin: 'https://api.example.com',
+    proofInfo: v2ProofInfo,
+    referenceDate: fixedUtc,
+    chainVerifier: async () => ({
+      presentationValid: true,
+      credentialActive: false,
+      accountOrCis8Bound: true,
+      credentialIdentityProviderIndex: 0,
+    }),
+  });
+  assert.equal(revokedCred.valid, false);
+  if (!revokedCred.valid) assert.equal(revokedCred.code, BUYER_PROOF_INVALID_CODE);
+
+  // With chainVerifier passing all 4 on-chain checks -> valid: true & chainVerified: true
+  const verifiedOnChain = await verifyConcordiumBuyerProofEnvelope({
+    requirements: parsed.info,
+    paymentNetwork: 'eip155:8453',
+    payerAddress: mixedCaseBaseAddr,
+    resourceOrigin: 'https://api.example.com',
+    proofInfo: v2ProofInfo,
+    referenceDate: fixedUtc,
+    chainVerifier: async () => ({
+      presentationValid: true,
+      credentialActive: true,
+      accountOrCis8Bound: true,
+      credentialIdentityProviderIndex: 0,
+    }),
+  });
+  assert.equal(verifiedOnChain.valid, true);
+  if (verifiedOnChain.valid) assert.equal(verifiedOnChain.chainVerified, true);
+
   console.log('\n=== x402 buyer-requirements & concordium-buyer-proof Verification (x402#4182) ===');
   console.log('  [PASS] Multi-network 402 buyer-requirements parsing & strict 5-fact vocabulary guard');
-  console.log('  [PASS] Normative v1 (payer-account) & v2 (Base eip155:8453 origin+payer) SHA-256 challenges');
+  console.log('  [PASS] Normative v1 (payer-account) & v2 (Base eip155:8453 origin+payer) SHA-256 challenges + locked Fizzl vectors');
   console.log('  [PASS] All 5 facts -> UTC Concordium AtomicStatementV2 mapping & incomplete-coverage fail-closed');
   console.log('  [PASS] SSRF challenge.url guard & linkability consent guard (BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED)');
-  console.log('  [PASS] Verbatim buyer-requirements echo, v1/v2 proof attachment & cross-origin replay rejection\n');
+  console.log('  [PASS] Fail-closed chainVerifier requirement (BUYER_PROOF_CHAIN_VERIFIER_REQUIRED) & structural-only separation\n');
 }
 
 run().catch((err) => {

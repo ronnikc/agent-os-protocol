@@ -1,6 +1,6 @@
 {
   "name": "agent-os-protocol",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "private": true,
   "description": "An open, runtime-agnostic operating system for agentic software development â€” orchestrate specialized AI agents locally or across an accountable remote swarm.",
   "license": "Apache-2.0",

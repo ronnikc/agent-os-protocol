@@ -32,6 +32,7 @@ export const CONCORDIUM_BUYER_PROOF_INFO_TYPE = 'concordium-x402-buyer-proof' as
 export const BUYER_PROOF_REQUIRED_CODE = 'buyer_proof_required' as const;
 export const BUYER_PROOF_INVALID_CODE = 'buyer_proof_invalid' as const;
 export const BUYER_PROOF_VERIFIER_UNAVAILABLE_CODE = 'buyer_proof_verifier_unavailable' as const;
+export const BUYER_PROOF_CHAIN_VERIFIER_REQUIRED_CODE = 'BUYER_PROOF_CHAIN_VERIFIER_REQUIRED' as const;
 export const BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE = 'BUYER_PROOF_CHALLENGE_UNSAFE_URL' as const;
 export const BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED_CODE =
   'BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED' as const;
@@ -824,7 +825,7 @@ export async function attachBuyerProofToPaymentPayload(
   }
 
   // Self-verify structural & challenge binding fail-closed before attaching
-  const check = verifyConcordiumBuyerProofEnvelope({
+  const check = validateConcordiumBuyerProofEnvelopeStructure({
     requirements: parsed.info,
     paymentNetwork,
     payerAddress: input.payerAddress,
@@ -833,7 +834,7 @@ export async function attachBuyerProofToPaymentPayload(
     extractedStatements: statements,
     referenceDate: input.referenceDate,
   });
-  if (!check.valid) {
+  if (!check.structureValid) {
     return {
       ok: false,
       code: check.code,
@@ -866,14 +867,41 @@ export async function attachBuyerProofToPaymentPayload(
 }
 
 /**
- * Verifies a `concordium-buyer-proof` (v1 or v2) envelope against `buyer-requirements`,
- * checking accepted entry matching, issuer network, exact challenge recomputation,
- * `payer.key` presence for `payer-key`, and full UTC fact statement coverage.
- *
- * (Cryptographic ZK proof verification against Concordium global parameters & active on-chain
- * credential status is performed by the verifier's Concordium node client.)
+ * On-chain cryptographic verification result returned by a Concordium node verifier callback.
+ * Every boolean check MUST hold for `verifyConcordiumBuyerProofEnvelope` to return `valid: true`.
  */
-export function verifyConcordiumBuyerProofEnvelope(params: {
+export interface ConcordiumBuyerProofChainVerificationResult {
+  /** Cryptographic ZK presentation verified against Concordium chain global parameters. */
+  presentationValid: boolean;
+  /** Credential is active (not revoked / expired) on the Concordium chain. */
+  credentialActive: boolean;
+  /** Credential belongs to `payer` account (v1) or verified CIS-8 external key registration (v2). */
+  accountOrCis8Bound: boolean;
+  /** Verified Concordium identity provider index extracted from the on-chain credential. */
+  credentialIdentityProviderIndex?: number;
+  /** Optional human-readable refusal reason. */
+  reason?: string;
+}
+
+export type ConcordiumBuyerProofChainVerifier = (ctx: {
+  proofInfo: ConcordiumBuyerProofInfo;
+  matchedEntry: X402AcceptedBuyerProof;
+  expectedChallenge: string;
+  paymentNetwork: string;
+  payerAddress: string;
+  resourceOrigin: string;
+}) => Promise<ConcordiumBuyerProofChainVerificationResult> | ConcordiumBuyerProofChainVerificationResult;
+
+/**
+ * Validates ONLY the wire structure, accepted entry matching, issuer network, exact SHA-256
+ * challenge recomputation, `payer.key` presence for `payer-key`, and UTC fact statement coverage
+ * of a `concordium-buyer-proof` (v1 or v2) envelope.
+ *
+ * SECURITY NOTICE: Does NOT cryptographically verify the ZK presentation against Concordium chain
+ * parameters or check active on-chain credential status. Returns `structureValid` (never `valid`).
+ * Sellers and facilitators MUST use `verifyConcordiumBuyerProofEnvelope` with a `chainVerifier`.
+ */
+export function validateConcordiumBuyerProofEnvelopeStructure(params: {
   requirements: X402BuyerRequirementsInfo;
   paymentNetwork: string;
   payerAddress: string;
@@ -883,11 +911,11 @@ export function verifyConcordiumBuyerProofEnvelope(params: {
   issuerIdentityProviderIndex?: number;
   referenceDate?: Date;
 }):
-  | { valid: true; matchedEntry: X402AcceptedBuyerProof; expectedChallenge: string }
-  | { valid: false; code: string; reason: string; missingFacts?: X402BuyerRequirementFact[] } {
+  | { structureValid: true; matchedEntry: X402AcceptedBuyerProof; expectedChallenge: string }
+  | { structureValid: false; code: string; reason: string; missingFacts?: X402BuyerRequirementFact[] } {
   if (!params.proofInfo) {
     return {
-      valid: false,
+      structureValid: false,
       code: BUYER_PROOF_REQUIRED_CODE,
       reason: 'Missing concordium-buyer-proof extension.',
     };
@@ -895,7 +923,7 @@ export function verifyConcordiumBuyerProofEnvelope(params: {
   const { proofInfo } = params;
   if (proofInfo.type !== CONCORDIUM_BUYER_PROOF_INFO_TYPE) {
     return {
-      valid: false,
+      structureValid: false,
       code: BUYER_PROOF_INVALID_CODE,
       reason: `Unexpected proof info type: ${String((proofInfo as unknown as Record<string, unknown>).type)}`,
     };
@@ -912,7 +940,7 @@ export function verifyConcordiumBuyerProofEnvelope(params: {
 
   if (candidates.length === 0) {
     return {
-      valid: false,
+      structureValid: false,
       code: BUYER_PROOF_INVALID_CODE,
       reason: `No accepted entry permits concordium-buyer-proof v${proofInfo.version} on ${params.paymentNetwork}.`,
     };
@@ -926,7 +954,7 @@ export function verifyConcordiumBuyerProofEnvelope(params: {
       const reqNet = normalizeConcordiumBuyerProofNetwork(matchedEntry.issuers.network);
       if (reqNet && reqNet !== proofInfo.network) {
         return {
-          valid: false,
+          structureValid: false,
           code: BUYER_PROOF_INVALID_CODE,
           reason: `Proof network "${proofInfo.network}" does not match required issuer network "${reqNet}".`,
         };
@@ -938,7 +966,7 @@ export function verifyConcordiumBuyerProofEnvelope(params: {
     ) {
       if (!matchedEntry.issuers.identityProviders.includes(params.issuerIdentityProviderIndex)) {
         return {
-          valid: false,
+          structureValid: false,
           code: BUYER_PROOF_INVALID_CODE,
           reason: `Credential identityProvider ${params.issuerIdentityProviderIndex} is not in accepted issuers.identityProviders.`,
         };
@@ -951,7 +979,7 @@ export function verifyConcordiumBuyerProofEnvelope(params: {
   if (proofInfo.version === 1) {
     if (matchedEntry.binding !== 'payer-account') {
       return {
-        valid: false,
+        structureValid: false,
         code: BUYER_PROOF_INVALID_CODE,
         reason: `concordium-buyer-proof v1 only supports binding="payer-account", not "${matchedEntry.binding}".`,
       };
@@ -959,14 +987,14 @@ export function verifyConcordiumBuyerProofEnvelope(params: {
     const payNetNorm = normalizeConcordiumBuyerProofNetwork(params.paymentNetwork);
     if (!payNetNorm || payNetNorm !== proofInfo.network) {
       return {
-        valid: false,
+        structureValid: false,
         code: BUYER_PROOF_INVALID_CODE,
         reason: 'v1 proof network must match the Concordium payment network.',
       };
     }
     if (proofInfo.account !== params.payerAddress) {
       return {
-        valid: false,
+        structureValid: false,
         code: BUYER_PROOF_INVALID_CODE,
         reason: 'v1 proof account does not match the paying Concordium account.',
       };
@@ -975,7 +1003,7 @@ export function verifyConcordiumBuyerProofEnvelope(params: {
   } else {
     if (matchedEntry.binding !== 'origin+payer' && matchedEntry.binding !== 'payer-key') {
       return {
-        valid: false,
+        structureValid: false,
         code: BUYER_PROOF_INVALID_CODE,
         reason: `concordium-buyer-proof v2 requires binding "origin+payer" or "payer-key", not "${matchedEntry.binding}".`,
       };
@@ -984,7 +1012,7 @@ export function verifyConcordiumBuyerProofEnvelope(params: {
     const proofOrigin = new URL(proofInfo.origin).origin.toLowerCase();
     if (proofOrigin !== expectedOrigin) {
       return {
-        valid: false,
+        structureValid: false,
         code: BUYER_PROOF_INVALID_CODE,
         reason: `v2 proof origin "${proofOrigin}" does not match resource origin "${expectedOrigin}".`,
       };
@@ -994,14 +1022,14 @@ export function verifyConcordiumBuyerProofEnvelope(params: {
     const normProofPayer = isEip155 ? proofInfo.payer.address.toLowerCase() : proofInfo.payer.address;
     if (proofInfo.payer.network !== params.paymentNetwork || normProofPayer !== normExpectedPayer) {
       return {
-        valid: false,
+        structureValid: false,
         code: BUYER_PROOF_INVALID_CODE,
         reason: 'v2 proof payer.network or payer.address does not match the payment.',
       };
     }
     if (matchedEntry.binding === 'payer-key' && !proofInfo.payer.key?.public_key_hex) {
       return {
-        valid: false,
+        structureValid: false,
         code: BUYER_PROOF_INVALID_CODE,
         reason: 'binding="payer-key" requires payer.key.public_key_hex for CIS-8 verification.',
       };
@@ -1016,7 +1044,7 @@ export function verifyConcordiumBuyerProofEnvelope(params: {
 
   if (proofInfo.presentation?.presentationContext !== expectedChallenge) {
     return {
-      valid: false,
+      structureValid: false,
       code: BUYER_PROOF_INVALID_CODE,
       reason: 'presentation.presentationContext does not match the expected SHA-256 challenge.',
     };
@@ -1027,7 +1055,7 @@ export function verifyConcordiumBuyerProofEnvelope(params: {
     proofInfo.presentation.verifiableCredential.length !== 1
   ) {
     return {
-      valid: false,
+      structureValid: false,
       code: BUYER_PROOF_INVALID_CODE,
       reason: 'presentation.verifiableCredential must hold exactly one Concordium account credential.',
     };
@@ -1041,7 +1069,7 @@ export function verifyConcordiumBuyerProofEnvelope(params: {
     );
     if (!coverage.ok) {
       return {
-        valid: false,
+        structureValid: false,
         code: BUYER_PROOF_INVALID_CODE,
         reason: `Proof statements do not establish required facts: ${coverage.missingFacts.join(', ')}.`,
         missingFacts: coverage.missingFacts,
@@ -1049,5 +1077,130 @@ export function verifyConcordiumBuyerProofEnvelope(params: {
     }
   }
 
-  return { valid: true, matchedEntry, expectedChallenge };
+  return { structureValid: true, matchedEntry, expectedChallenge };
+}
+
+/**
+ * Full fail-closed verifier for `concordium-buyer-proof` (v1 & v2).
+ *
+ * Performs structural + challenge + UTC fact validation AND strictly requires a
+ * `chainVerifier` callback that verifies:
+ *  1. Cryptographic ZKP presentation against Concordium chain global parameters,
+ *  2. Active (non-revoked/non-expired) on-chain credential status,
+ *  3. Credential ownership by `payer` account (v1) or CIS-8 registration (v2), and
+ *  4. Credential's verified `identityProviders` index against `accepted.issuers.identityProviders`.
+ *
+ * Fails closed with `BUYER_PROOF_CHAIN_VERIFIER_REQUIRED` if `chainVerifier` is omitted
+ * so structural validation can never be mistaken for cryptographic verification.
+ */
+export async function verifyConcordiumBuyerProofEnvelope(params: {
+  requirements: X402BuyerRequirementsInfo;
+  paymentNetwork: string;
+  payerAddress: string;
+  resourceOrigin: string;
+  proofInfo: ConcordiumBuyerProofInfo | undefined;
+  extractedStatements?: readonly ConcordiumZkpAtomicStatement[];
+  referenceDate?: Date;
+  /** Mandatory on-chain Concordium ZKP + active credential + account/CIS-8 + IdP verifier callback. */
+  chainVerifier?: ConcordiumBuyerProofChainVerifier;
+}): Promise<
+  | {
+      valid: true;
+      chainVerified: true;
+      matchedEntry: X402AcceptedBuyerProof;
+      expectedChallenge: string;
+      credentialIdentityProviderIndex?: number;
+    }
+  | { valid: false; code: string; reason: string; missingFacts?: X402BuyerRequirementFact[] }
+> {
+  const structural = validateConcordiumBuyerProofEnvelopeStructure({
+    requirements: params.requirements,
+    paymentNetwork: params.paymentNetwork,
+    payerAddress: params.payerAddress,
+    resourceOrigin: params.resourceOrigin,
+    proofInfo: params.proofInfo,
+    extractedStatements: params.extractedStatements,
+    referenceDate: params.referenceDate,
+  });
+  if (!structural.structureValid) {
+    return {
+      valid: false,
+      code: structural.code,
+      reason: structural.reason,
+      ...(structural.missingFacts ? { missingFacts: structural.missingFacts } : {}),
+    };
+  }
+
+  if (typeof params.chainVerifier !== 'function') {
+    return {
+      valid: false,
+      code: BUYER_PROOF_CHAIN_VERIFIER_REQUIRED_CODE,
+      reason:
+        'verifyConcordiumBuyerProofEnvelope requires a chainVerifier callback (presentation against Concordium chain, active credential, account/CIS-8 binding, and identityProviders). Use validateConcordiumBuyerProofEnvelopeStructure() for structural-only preflight.',
+    };
+  }
+
+  let chainRes: ConcordiumBuyerProofChainVerificationResult;
+  try {
+    chainRes = await params.chainVerifier({
+      proofInfo: params.proofInfo!,
+      matchedEntry: structural.matchedEntry,
+      expectedChallenge: structural.expectedChallenge,
+      paymentNetwork: params.paymentNetwork,
+      payerAddress: params.payerAddress,
+      resourceOrigin: params.resourceOrigin,
+    });
+  } catch (err) {
+    return {
+      valid: false,
+      code: BUYER_PROOF_VERIFIER_UNAVAILABLE_CODE,
+      reason: `Concordium chain verifier failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  if (!chainRes.presentationValid) {
+    return {
+      valid: false,
+      code: BUYER_PROOF_INVALID_CODE,
+      reason: chainRes.reason ?? 'Concordium ZKP presentation cryptographic check failed against chain parameters.',
+    };
+  }
+  if (!chainRes.credentialActive) {
+    return {
+      valid: false,
+      code: BUYER_PROOF_INVALID_CODE,
+      reason: chainRes.reason ?? 'Concordium account credential is revoked or inactive on chain.',
+    };
+  }
+  if (!chainRes.accountOrCis8Bound) {
+    return {
+      valid: false,
+      code: BUYER_PROOF_INVALID_CODE,
+      reason: chainRes.reason ?? 'Concordium credential is not bound to the paying account or CIS-8 registration.',
+    };
+  }
+
+  const requiredIdps = structural.matchedEntry.issuers?.identityProviders;
+  if (Array.isArray(requiredIdps) && requiredIdps.length > 0) {
+    if (
+      typeof chainRes.credentialIdentityProviderIndex !== 'number' ||
+      !requiredIdps.includes(chainRes.credentialIdentityProviderIndex)
+    ) {
+      return {
+        valid: false,
+        code: BUYER_PROOF_INVALID_CODE,
+        reason: `Verified credential identityProvider (${String(chainRes.credentialIdentityProviderIndex ?? 'missing')}) is not in accepted issuers.identityProviders.`,
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    chainVerified: true,
+    matchedEntry: structural.matchedEntry,
+    expectedChallenge: structural.expectedChallenge,
+    ...(typeof chainRes.credentialIdentityProviderIndex === 'number'
+      ? { credentialIdentityProviderIndex: chainRes.credentialIdentityProviderIndex }
+      : {}),
+  };
 }

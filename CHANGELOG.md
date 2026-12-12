@@ -9,6 +9,17 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [4.0.1] — 2026-12-12
+
+Maintenance security hardening for x402 `concordium-buyer-proof` (`x402-foundation/x402#4182`) following cross-implementation review with Fizzl.
+
+### Security & Fixed
+- **Fail-Closed On-Chain `chainVerifier` Requirement for `concordium-buyer-proof` (`packages/concordium-commerce/src/x402-buyer-requirements.ts`):**
+  - Split structural-only envelope checking explicitly into `validateConcordiumBuyerProofEnvelopeStructure(...)` (returning `structureValid`, never `valid`).
+  - Hardened `verifyConcordiumBuyerProofEnvelope(...)` to fail closed with `BUYER_PROOF_CHAIN_VERIFIER_REQUIRED` unless a `chainVerifier` callback verifies the cryptographic ZKP presentation against Concordium chain parameters, active credential status, account (`v1`) or CIS-8 (`v2`) binding, and the credential's verified `identityProviders` index.
+- **Cross-Implementation Fixed Golden Challenge Vectors Locked in CI (`agent-os/scripts/verify-x402-buyer-requirements.ts`):**
+  - Locked both byte-for-byte `v1` (`mainnet`, `4FmiTW2L...`) and `v2` (`mainnet`, `https://api.example.com`, `eip155:8453`, `0x857b...`) fixed challenge vectors agreed with Fizzl into CI.
+
 ## [4.0.0] — 2026-12-12
 
 Phase 29 — Flagship Major Release: The Verifiable Autonomous Economy, Visual Live Swarm Mission Control, Cryptographic `AgentPassport` v2, Hardware FIDO2/Passkey Receipts & Air-Gapped QR Co-Signing Ceremony, Autonomous Multi-Agent Sealed-Bid RFQ Commerce, NL-to-Policy Compiler & 60-Probe Live Red-Team Adversarial Arena, `Open Protocol v2.0`, Public `/verify` Trust Badge, and the `112 × 112` Ecosystem Mastery Roster.
