@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+# Drop-in Docker Compose overlay for https://github.com/Concordium/concordium-local-stack
+#
+# Usage inside a checkout of Concordium/concordium-local-stack:
+#   docker compose -f docker-compose.yml -f docker-compose.external-wallet.yml up -d
+#
+# Adds the prebuilt Agent OS Concordium Identity Evidence Bridge alongside the standard
+# P10 local-node and identity-provider-service without modifying Concordium/concordium-local-stack.
+
+services:
+  external-wallet-verifier:
+    image: ghcr.io/ronnikc/agent-os-concordium-identity-bridge:latest
+    container_name: external-wallet-verifier
+    restart: ${RESTART_POLICY:-unless-stopped}
+    ports:
+      - "7022:7022"
+    environment:
+      - PORT=7022
+      - LOCAL_GENESIS_HASH=${LOCAL_GENESIS_HASH:-localnet-p10-test-genesis}
+      - IDENTITY_PROVIDER_URL=http://identity-provider-service:7011
+      - ENABLE_TEST_FIXTURES=${ENABLE_TEST_FIXTURES:-true}
+      - PERSONA_WEBHOOK_SECRET=${PERSONA_WEBHOOK_SECRET:-}
+    depends_on:
+      - identity-provider-service
