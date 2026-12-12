@@ -444,8 +444,8 @@
         W3C <code>crypto.subtle</code>.
       </p>
       <div class="try-badges">
-        <span class="try-badge">Open Protocol v1.0, v1.1 &amp; v1.2 (PQC)</span>
-        <span class="try-badge">100-Agent SmartDispatch</span>
+        <span class="try-badge">Open Protocol v1.0–v2.0 (Hybrid PQC)</span>
+        <span class="try-badge">120-Agent SmartDispatch</span>
         <span class="try-badge">Concordium CCD-SC-001..008</span>
         <span class="try-badge">Zero External CDNs</span>
       </div>
@@ -453,7 +453,7 @@
 
     <div class="try-mode-tabs" role="tablist" aria-label="Playground Modes">
       <button type="button" class="try-mode-tab active" role="tab" id="tab-btn-receipts" aria-selected="true" aria-controls="try-pane-receipts" data-try-tab="receipts">1. DecisionReceipt &amp; VoP Tour</button>
-      <button type="button" class="try-mode-tab" role="tab" id="tab-btn-composer" aria-selected="false" aria-controls="try-pane-composer" data-try-tab="composer">2. 100-Agent Team Composer</button>
+      <button type="button" class="try-mode-tab" role="tab" id="tab-btn-composer" aria-selected="false" aria-controls="try-pane-composer" data-try-tab="composer">2. 120-Agent Team Composer</button>
       <button type="button" class="try-mode-tab" role="tab" id="tab-btn-auditor" aria-selected="false" aria-controls="try-pane-auditor" data-try-tab="auditor">3. Concordium Auditor &amp; Policy Simulator</button>
       <button type="button" class="try-mode-tab" role="tab" id="tab-btn-identity" aria-selected="false" aria-controls="try-pane-identity" data-try-tab="identity">4. Identity Bridge (Persona / EUDI → CIS-4 ZKP)</button>
       <button type="button" class="try-mode-tab" role="tab" id="tab-btn-pqc" aria-selected="false" aria-controls="try-pane-pqc" data-try-tab="pqc">5. Hybrid Post-Quantum v1.2 (ML-DSA-65 / ML-KEM-768)</button>
@@ -583,29 +583,30 @@
     </div>
     </div>
 
-    <!-- Tab 2: 100-Agent SmartDispatch & Dynamic Team Composer -->
+    <!-- Tab 2: 120-Agent SmartDispatch & Dynamic Team Composer -->
     <div id="try-pane-composer" class="try-pane" role="tabpanel" aria-labelledby="tab-btn-composer" hidden>
       <div class="try-grid">
         <div class="try-step-card">
           <div class="try-step-top">
-            <span class="try-step-kicker">100-Agent Century Roster · Pure Browser IDF Routing</span>
-            <span class="try-status-pill" id="composer-status">Ready (100 agents loaded)</span>
+            <span class="try-step-kicker">120-Agent Specialist Roster · Pure Browser IDF Routing</span>
+            <span class="try-status-pill" id="composer-status">Ready (120 agents loaded)</span>
           </div>
           <h2>Dynamic Team Composer &amp; Maker-Checker DAG</h2>
           <p class="try-step-desc">
-            Type any multi-domain engineering, security, or commerce goal below. The browser runs IDF-weighted
-            SmartDispatch across all 100 specialist agents, pairs high-risk work with an independent auditor,
+            Type any multi-domain engineering, security, game studio, or commerce goal below. The browser runs IDF-weighted
+            SmartDispatch across all 120 specialist agents, pairs high-risk work with an independent auditor,
             slices your USD budget, and computes a deterministic SHA-256 plan digest locally in milliseconds.
           </p>
           <input type="text" id="composer-goal-input" class="try-input" value="Audit our Concordium CIS-2 smart contract, wire x402 VoP billing, and verify WAG auth" aria-label="Multi-domain goal" />
           <div class="try-actions">
             <button type="button" class="try-btn" id="btn-compose-run">Compose Specialist DAG</button>
+            <button type="button" class="try-btn secondary" data-preset-goal="Build an isometric browser strategy game with deterministic 1000-day soak tests, authoritative WebSocket AI Regent rooms, and a Concordium CCD GameMaster treasury">Preset: Game Studio + CCD Treasury</button>
             <button type="button" class="try-btn secondary" data-preset-goal="Build a Tauri v2 desktop release pipeline with CycloneDX 1.5 SBOM and SLSA provenance">Preset: Desktop + SBOM</button>
             <button type="button" class="try-btn secondary" data-preset-goal="Deploy hardened rootless Kubernetes Helm fleet with HA PostgreSQL and SSO RBAC">Preset: K8s Fleet + SSO</button>
             <button type="button" class="try-btn secondary" data-preset-goal="Design WCAG 2.1 AA accessible frontend components and build zero-Python citation RAG search">Preset: Frontend + RAG</button>
           </div>
           <div id="composer-dag-cards" class="try-dag-grid"></div>
-          <pre class="try-output" id="out-composer">Click "Compose Specialist DAG" to route across all 100 specialists locally...</pre>
+          <pre class="try-output" id="out-composer">Click "Compose Specialist DAG" to route across all 120 specialists locally...</pre>
         </div>
       </div>
     </div>
@@ -794,7 +795,7 @@ Companion SDKs:   @agent-os-protocol/pq-crypto | agentosbridge-pq (Go) | agent-o
     </div>
   </footer>
 
-  <script src="./roster-index.js?v=catalog-fold"></script>
+  <script src="./roster-index.js?v=120-roster"></script>
   <script>
     (function () {
       const encoder = new TextEncoder();

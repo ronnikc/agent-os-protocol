@@ -9,8 +9,8 @@ const CONCORDIUM_ADDR_RE = /^[1-9A-HJ-NP-Za-km-z]{50}$/;
 
 const PROVIDER_DEFAULTS = {
   'gemini-compatible': {
-    model: 'gemini-2.5-flash',
-    models: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+    model: 'gemini-4-neon',
+    models: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-2.5-pro'],
     env: 'GEMINI_API_KEY',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
   },
@@ -65,6 +65,8 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+const MAX_LOG_LINES = 200;
+
 function appendLog(text, level = 'info') {
   const el = $('telemetry-log');
   const line = document.createElement('div');
@@ -72,6 +74,9 @@ function appendLog(text, level = 'info') {
   const ts = new Date().toLocaleTimeString();
   line.textContent = `[${ts}] ${text}`;
   el.prepend(line);
+  while (el.children.length > MAX_LOG_LINES) {
+    el.lastElementChild?.remove();
+  }
 }
 
 async function sha256Hex(message) {
@@ -88,8 +93,31 @@ function randomHex(byteLength = 4) {
     .join('');
 }
 
+function isSafeProviderBaseUrl(raw) {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:') return true;
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeRoomCode(raw) {
+  return String(raw ?? '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 16) || 'MIDGARD';
+}
+
 function shellSafeValue(raw) {
-  return String(raw ?? '').replace(/["`$\\\r\n]/g, '').trim();
+  return String(raw ?? '').replace(/["'`$;|&<>\\\r\n]/g, '').trim();
 }
 
 function slugifyName(name) {
@@ -133,7 +161,7 @@ function getDeployConfig() {
   const provider = shellSafeValue($('provider-id').value);
   const model = shellSafeValue($('provider-model').value.trim());
   const wsUrl = shellSafeValue($('realm-ws').value.trim() || DEFAULT_HOSTED_WS);
-  const room = shellSafeValue(($('realm-room').value.trim() || 'MIDGARD').toUpperCase());
+  const room = sanitizeRoomCode($('realm-room').value.trim());
   const roomMode = $('realm-mode').value === 'saga_match' ? 'saga_match' : 'open_realm';
   const aiRegentWatch = Boolean($('ai-regent-watch').checked);
   const envVar = $('provider-env').value.trim().replace(/[^A-Za-z0-9_]/g, '');
@@ -201,11 +229,29 @@ function buildStandaloneRunnerSource(cfg) {
     'const url = new URL(wsBase);',
     'url.searchParams.set("room", room);',
     '',
+    'if (typeof WebSocket !== "function") {',
+    '  console.error("[AI Jarl] Node.js 22+ with global WebSocket is required.");',
+    '  process.exit(1);',
+    '}',
+    '',
     'console.log(`[AI Jarl] Connecting ${CONFIG.name} (${CONFIG.agentDid}) -> ${url.toString()} [${roomMode}]`);',
     'const ws = new WebSocket(url.toString());',
     '',
+    'for (const sig of ["SIGINT", "SIGTERM"]) {',
+    '  process.on(sig, () => {',
+    '    console.log(`[AI Jarl] Received ${sig}, recalling from realm...`);',
+    '    try { ws.close(1000, "recalled"); } catch {}',
+    '  });',
+    '}',
+    '',
     'ws.addEventListener("message", (ev) => {',
-    '  const msg = JSON.parse(String(ev.data));',
+    '  let msg;',
+    '  try {',
+    '    msg = JSON.parse(String(ev.data));',
+    '  } catch {',
+    '    console.warn("[AI Jarl] Ignored non-JSON frame from realm.");',
+    '    return;',
+    '  }',
     '  if (msg.type === "challenge") {',
     '    const canonical = `vikinghold-agent-proof|v1|${CONFIG.agentDid}|${msg.room || room}|join|${msg.nonce}`;',
     '    const digest = createHash("sha256").update(canonical).digest("hex");',
@@ -284,6 +330,9 @@ document.querySelectorAll('.seg-btn').forEach((btn) => {
         parts[2] = state.network;
         $('agent-did-input').value = parts.join(':');
       }
+    }
+    if (state.ownerAccount && isValidConcordiumAddress(state.ownerAccount)) {
+      $('owner-explorer-link').href = buildCcdExplorerAccountUrl(state.ownerAccount, state.network);
     }
     updateWalletStatus();
     updateCliPreview();
@@ -369,8 +418,8 @@ $('btn-fetch-models').addEventListener('click', async () => {
   const apiKey = $('provider-api-key').value.trim();
   const base = ($('provider-base-url').value.trim() || PROVIDER_DEFAULTS[providerId]?.baseUrl || '').replace(/\/+$/, '');
 
-  if (!base) {
-    appendLog('Enter a provider Base URL to fetch live models.', 'warn');
+  if (!base || !isSafeProviderBaseUrl(base)) {
+    appendLog('Provider Base URL must use https:// (or loopback http://127.0.0.1 / http://localhost).', 'warn');
     return;
   }
 
@@ -383,7 +432,9 @@ $('btn-fetch-models').addEventListener('click', async () => {
         appendLog('Enter your session-only Gemini API key to fetch live models.', 'warn');
         return;
       }
-      const res = await fetch(`${base}/models?key=${encodeURIComponent(apiKey)}`);
+      const res = await fetch(`${base}/models`, {
+        headers: { 'x-goog-api-key': apiKey },
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       models = (json.models || [])
@@ -395,7 +446,11 @@ $('btn-fetch-models').addEventListener('click', async () => {
         return;
       }
       const res = await fetch(`${base}/models`, {
-        headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+        headers: {
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01',
+          'anthropic-dangerous-direct-browser-access': 'true',
+        },
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
@@ -522,6 +577,11 @@ $('btn-mint-agent').addEventListener('click', async () => {
 
 // Step 4: Deploy Live WebSocket Agent Presence into Vikinghold Realm
 $('btn-deploy').addEventListener('click', () => {
+  if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+    appendLog('AI Jarl socket is already active or connecting. Recall first before re-deploying.', 'warn');
+    return;
+  }
+
   const cfg = getDeployConfig();
 
   if (!/^wss?:\/\//.test(cfg.wsUrl)) {
@@ -534,6 +594,7 @@ $('btn-deploy').addEventListener('click', () => {
     url.searchParams.set('room', cfg.room);
     const ws = new WebSocket(url.toString());
     state.ws = ws;
+    $('btn-deploy').disabled = true;
 
     ws.onopen = () => {
       appendLog(
@@ -543,7 +604,13 @@ $('btn-deploy').addEventListener('click', () => {
     };
 
     ws.onmessage = async (event) => {
-      const msg = JSON.parse(event.data);
+      let msg;
+      try {
+        msg = JSON.parse(event.data);
+      } catch {
+        appendLog('Ignored malformed non-JSON frame from realm socket.', 'warn');
+        return;
+      }
       if (msg.type === 'challenge') {
         const canonical = `vikinghold-agent-proof|v1|${cfg.did}|${msg.room || cfg.room}|join|${msg.nonce}`;
         const digest = await sha256Hex(canonical);
@@ -613,6 +680,8 @@ $('btn-deploy').addEventListener('click', () => {
       state.ws = null;
     };
   } catch (err) {
+    $('btn-deploy').disabled = false;
+    state.ws = null;
     appendLog(`Deployment error: ${err?.message || err}`, 'err');
   }
 });

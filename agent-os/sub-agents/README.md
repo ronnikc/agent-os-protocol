@@ -152,7 +152,7 @@ Click any agent name to view its full definition, owned source, skills, and veri
 | **[Proposal Architect](agents/proposal-architect.md)** | `proposal-architect` | Project scoping, business requirements analysis, and initial sprint/task queue drafting |
 | **[RFP Technical Writer](agents/rfp-writer.md)** | `rfp-writer` | Compiling technical responses to RFPs and specifications |
 | **[SEO Link Architect](agents/seo-link-architect.md)** | `seo-link-architect` | Auditing backlink profiles, identifying syndication partners, and scoping link-building strategies |
-| **[Enterprise Solutions & Blueprint Architect](agents/solutions-architect.md)** | `solutions-architect` | End-to-end enterprise deployment blueprints (.agent-os-setup.json), hybrid local-plus-hosted swarm topologies, Century Roster team composition across 16 presets, FinOps TCO modeling, and customer PoC architecture |
+| **[Enterprise Solutions & Blueprint Architect](agents/solutions-architect.md)** | `solutions-architect` | End-to-end enterprise deployment blueprints (.agent-os-setup.json), hybrid local-plus-hosted swarm topologies, specialist roster team composition across 22 curated presets, FinOps TCO modeling, and customer PoC architecture |
 | **[Technical Benchmark & Release Evidence Analyst](agents/technical-benchmark-analyst.md)** | `technical-benchmark-analyst` | Reproducible cross-runtime latency/token/cost benchmarking (verify-phase-19-benchmark, verify-phase-21-benchmark, verify-smart-dispatch-100), statistical reporting, and zero-oversell release evidence auditing |
 
 ---

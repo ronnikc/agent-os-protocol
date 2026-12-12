@@ -97,7 +97,7 @@
       </p>
       <div class="row">
         <select id="provider-id" aria-label="AI Provider">
-          <option value="gemini-compatible">Google Gemini (gemini-2.5-flash)</option>
+          <option value="gemini-compatible">Google Gemini (gemini-4-neon / 2.5)</option>
           <option value="anthropic-compatible">Anthropic Claude (claude-sonnet-4-6)</option>
           <option value="openai-compatible">OpenAI (gpt-4o-mini)</option>
           <option value="openrouter-compatible">OpenRouter (Multi-Model)</option>
@@ -109,13 +109,13 @@
       </div>
       <div class="row">
         <select id="provider-model-select" aria-label="Available Models">
-          <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+          <option value="gemini-4-neon">gemini-4-neon</option>
         </select>
         <button id="btn-fetch-models" type="button" class="btn btn-sky">Fetch Models</button>
         <button id="btn-wipe-key" type="button" class="btn btn-danger">Wipe Key</button>
       </div>
       <div class="row">
-        <input id="provider-model" type="text" value="gemini-2.5-flash" placeholder="Custom Model ID" aria-label="Custom Model ID" />
+        <input id="provider-model" type="text" value="gemini-4-neon" placeholder="Custom Model ID" aria-label="Custom Model ID" />
         <input id="provider-env" type="text" value="GEMINI_API_KEY" placeholder="Env Var Name" aria-label="Env Var Name" />
         <input id="provider-base-url" type="text" placeholder="Optional Custom Base URL" aria-label="Optional Custom Base URL" />
       </div>

@@ -8,8 +8,10 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import vm from 'node:vm';
 import { auditAgentRoster, routeTaskAcrossRoster } from '@agent-os-protocol/protocol-core';
 
 const NEW_AGENTS = [
@@ -107,8 +109,51 @@ async function main() {
   assert.ok(appJs.includes('ccdexplorer.io'), 'CCDExplorer link missing in app.js');
   assert.ok(!appJs.includes('ccdscan.io'), 'Deprecated ccdscan.io found in app.js');
   assert.ok(!appJs.includes('npm run agent:play'), 'Stale npm run agent:play command still present in app.js');
+  assert.ok(!appJs.includes('?key='), 'Gemini API key must not be passed in URL query string (?key=)');
+  assert.ok(appJs.includes("'x-goog-api-key'"), 'Gemini live model discovery must use x-goog-api-key header');
+  assert.ok(appJs.includes('isSafeProviderBaseUrl'), 'Provider base URL scheme guard missing in app.js');
+  assert.ok(appJs.includes('gemini-4-neon'), 'Canonical Gemini 4 default missing in app.js');
   assert.ok(existsSync(join(root, 'docs/game-studio-swarm-pack-spec.md')), 'Spec doc missing');
-  console.log('  [PASS] apps/age-of-jarls-agent v7.0.0 CSP, live WS, Fetch Models, 1-file runner & zero-private-leak verified');
+
+  // 5. Generated 1-File Standalone Node 22+ Runner Syntax Check (node --check)
+  const runnerFnMatch = appJs.match(/function buildStandaloneRunnerSource\(cfg\) \{[\s\S]*?\n\}/);
+  assert.ok(runnerFnMatch, 'buildStandaloneRunnerSource(cfg) not found in app.js');
+  const buildRunner = vm.runInNewContext(`(${runnerFnMatch[0]})`, {});
+  const runnerCode = buildRunner({
+    did: 'did:ccd:mainnet:jarl-test-001',
+    name: 'Ragnar AI Jarl',
+    doctrine: 'balanced',
+    provider: 'gemini-compatible',
+    model: 'gemini-4-neon',
+    wsUrl: 'wss://age-of-jarls.gothard.dk/ws',
+    room: 'MIDGARD',
+    roomMode: 'open_realm',
+    aiRegentWatch: true,
+    agentWallet: '',
+    gameMasterApiUrl: 'https://age-of-jarls.gothard.dk/gamemaster',
+  }) as string;
+  const tmpDir = mkdtempSync(join(tmpdir(), 'ao-jarls-runner-'));
+  try {
+    const tmpRunner = join(tmpDir, 'vikinghold-agent-test.mjs');
+    writeFileSync(tmpRunner, runnerCode, 'utf8');
+    execFileSync(process.execPath, ['--check', tmpRunner], { encoding: 'utf8', windowsHide: true });
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 6. Website & Repo 120x120x22 Parity
+  const rootReadme = readFileSync(join(root, 'README.md'), 'utf8');
+  const websiteIndex = readFileSync(join(root, 'apps/website/index.html'), 'utf8');
+  const tryIndex = readFileSync(join(root, 'apps/website/try/index.html'), 'utf8');
+  const llmsTxt = readFileSync(join(root, 'apps/website/llms.txt'), 'utf8');
+  assert.ok(rootReadme.includes('120 specialist agents'), 'README.md must reflect 120 specialist agents');
+  assert.ok(rootReadme.includes('22 curated team presets'), 'README.md must reflect 22 curated team presets');
+  assert.ok(websiteIndex.includes('The 120-Role Agent Catalog'), 'apps/website/index.html must reflect 120-Role Agent Catalog');
+  assert.ok(websiteIndex.includes('120 bundled skills'), 'apps/website/index.html must reflect 120 bundled skills');
+  assert.ok(tryIndex.includes('120-Agent SmartDispatch'), 'apps/website/try/index.html must reflect 120-Agent SmartDispatch');
+  assert.ok(llmsTxt.includes('120 Specialist Agents'), 'apps/website/llms.txt must reflect 120 Specialist Agents');
+
+  console.log('  [PASS] apps/age-of-jarls-agent v7.0.0 CSP, header-auth Fetch Models, syntax-checked .mjs runner & repo/website 120x120x22 parity verified');
 }
 
 main().catch((err) => {
