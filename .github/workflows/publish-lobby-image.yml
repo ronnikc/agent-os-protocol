@@ -38,11 +38,18 @@ jobs:
             .
       - name: Live container smoke test (/health & /metrics)
         run: |
-          docker run -d --rm --name agent-os-lobby-smoke -p 127.0.0.1:4810:4810 \
+          docker run -d --name agent-os-lobby-smoke -p 127.0.0.1:4810:4810 \
             ghcr.io/ronnikc/agent-os-lobby:ci-smoke
-          trap 'docker stop agent-os-lobby-smoke || true' EXIT
-          sleep 3
-          curl -fsS http://127.0.0.1:4810/health | grep -q '"ok":true'
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then docker logs agent-os-lobby-smoke || true; fi; docker rm -f agent-os-lobby-smoke >/dev/null 2>&1 || true' EXIT
+          ready=0
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:4810/health | grep -q '"ok":true'; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" -eq 1
           curl -fsS http://127.0.0.1:4810/metrics | grep -q 'agent_os_'
           echo "All-in-one Lobby container smoke test passed."
       - name: Log in to GitHub Container Registry (GHCR)
