@@ -198,7 +198,7 @@ progress → complete) with monitoring and reassignment.
 
 ### Sub-agents, Skill Studio & `/train`
 
-Agent OS ships a **68-agent specialist roster** (see [Sub-Agents & Skills Catalog](agent-os/sub-agents/README.md)) plus **79 bundled v1.1.0 skills** (see [Skills Registry Index](agent-os/sub-agents/skills/README.md)) and **11 starter team presets** (`starter-solo`, `starter-squad`, `sprint-full`, `privacy-cmp`, `commerce-identity`, `hosted-apps-ops`, `platform`, …). Platform specialists include **Identity Agent**, **Commerce & x402 Specialist**, **Privacy & Consent Engineer**, **MCP & Tool Protocol Specialist**, **Lobby Architect**, **Runtime Adapter Specialist**, **Integration Reliability Engineer**, **UI Assist Integration**, and **Training Agent**.
+Agent OS ships a **120-agent specialist roster** (see [Sub-Agents & Skills Catalog](agent-os/sub-agents/README.md)) plus **120 bundled skills** (see [Skills Registry Index](agent-os/sub-agents/skills/README.md)) and **22 curated team presets** (`starter-solo`, `starter-squad`, `sprint-full`, `privacy-cmp`, `commerce-identity`, `hosted-apps-ops`, `game-studio-swarm`, `platform`, …). Platform specialists span **Identity & Concordium**, **Smart Contracts & x402 Commerce**, **Privacy & Consent Engineering**, **MCP / A2A / AG-UI Protocols**, **Swarm Orchestration & Red-Team Security**, **Runtime Adapters**, **Polyglot SDKs (TS/Go/Rust/Python)**, **UI Assist**, and **Training**.
 
 The base ships **no proprietary business domain knowledge baked in** — project-specific domain rules stay trainable. Beyond quick `/train` lessons, **Agents → Skill Studio** provides a full versioned **Skill Lifecycle** in both Local Mode (`agent-os/training/skills/`, gitignored) and Hosted Mode (`/api/v1/agent-lobby/lobbies/:id/skills`):
 
@@ -397,7 +397,7 @@ npm run cmp-mcp                                 # start AesirX CMP MCP server (s
 npm run verify-consent                          # ePD 5(3) / IEEE 7012 / GPC compliance & negotiation checks (22 checks)
 npm run verify-cmp-mcp                          # CMP MCP server & preview-first site installer checks (6 checks)
 npm run verify-phase4-showcase                  # end-to-end EUDI + IEEE 7012 + GPC + x402 PLT showcase (6 scenarios)
-npm run verify-all                              # all 15 verification suites, including launch readiness
+npm run verify-all                              # full verification gate suite (Open Protocol v2.0, security, API contracts & launch readiness)
 npm run smoke                                   # boots Panel + Lobby + Relay end-to-end and probes them
 ```
 
@@ -436,7 +436,9 @@ Full reference: **[Getting started → Configure](docs/getting-started.md#config
 
 ## Project Status & Version
 
-[Agent OS Protocol v1.1.0](https://github.com/ronnikc/agent-os-protocol/releases/tag/v1.1.0) is the latest tagged release on GitHub, and `main` currently carries 12 additional verified sprints (Gemini CLI & native API + failover, Git worktrees, Boss tools & Task DAG, SQLite WAL & Run Trace, `agent-os` CLI & A/B Evals, self-hosted CCD/PLT x402 facilitator + preflight doctor + spend statements, and Origin Wallets / EUDI / Trust-Inherited Derived Passkey IDs / Scoped Delegations / Cross-Chain Proofs). See the [changelog](CHANGELOG.md) for release history, [agent-os/STATE.md](agent-os/STATE.md) for current platform state, the [project website](https://agent-os-protocol.com/) for the panel tour, and the [hosted lobby](https://lobby.agent-os-protocol.com/) for the running demo.
+[Agent OS Protocol v4.2.0](https://github.com/ronnikc/agent-os-protocol/releases/tag/v4.2.0) is the latest tagged release on GitHub (`100% Apache-2.0`, zero closed-source license paywall). It ships **Open Protocol v2.0** (100% backward-compatible with `v1.0`–`v1.2`), **120 specialist agents × 120 bundled skills × 22 curated team presets**, **7 standalone npm SDKs** (`@agent-os-protocol/*`), zero-dep **PyPI** (`agent-os-bridge`), **crates.io** (`agent-os-protocol-bridge`), and **Go 1.22+** bridges, live checkpoint-resumable **`SwarmSessionRuntime`** (`< 1 ms` Kill-Switch halts), **Watch & Take Over** browser viewport + Teach-a-Skill recorder, **AG-UI SSE / Google A2A / MCP `2025-03-26`** interop, **OpenAPI 3.1 & AsyncAPI 3.0** control-plane contracts, **Concordium / EUDI / Persona** sovereign identity + x402 buyer-proof chain verifiers, **OpenTelemetry GenAI** observability, self-contained **Tauri v2 Desktop** installers, and the 1-command rootless **GHCR Lobby** Docker image (`ghcr.io/ronnikc/agent-os-protocol-lobby:latest`).
+
+See [`CHANGELOG.md`](CHANGELOG.md) and [`docs/release-history.md`](docs/release-history.md) for the complete release history, [`agent-os/STATE.md`](agent-os/STATE.md) for current platform state, [`docs/benchmarks.md`](docs/benchmarks.md) for reproducible benchmarks, the [project website](https://agent-os-protocol.com/) and [60-second `/try/` lab](https://agent-os-protocol.com/try/) for interactive demos, and the [hosted lobby](https://lobby.agent-os-protocol.com/) for the live observatory.
 
 See [hosted execution controls](docs/hosted-panel.md#hosted-limits-and-cloud-workspaces) for lobby-managed budget limits, run history, and cloud workspace recovery.
 
@@ -444,16 +446,17 @@ See [hosted execution controls](docs/hosted-panel.md#hosted-limits-and-cloud-wor
 
 Full docs live in **[`docs/`](docs/README.md)** — start there. Highlights:
 
-- **[Getting started](docs/getting-started.md)** — clone → boot Local Mode → configure → connect a lobby → verify.
-- **[Examples](docs/examples.md)** — local team, swarm connect, BYOK, `/train`, UI Assist embed, work items.
+- **[Getting started](docs/getting-started.md)** — clone → boot Local Mode → configure → connect a lobby → verify (or paste [`prompt.txt`](prompt.txt) into your AI coding assistant).
+- **[Release history](docs/release-history.md)** & **[Benchmarks](docs/benchmarks.md)** — full `v1.0.0` → `v4.2.0` phase breakdown and reproducible `v4` cryptographic/orchestration latencies.
+- **[Control-plane API contracts](api/README.md)** — formal [`api/openapi.yaml`](api/openapi.yaml) (OpenAPI 3.1) and [`api/asyncapi.yaml`](api/asyncapi.yaml) (AsyncAPI 3.0) schemas verified in CI.
+- **[Open Protocol v2.0 spec & vectors](spec/v2/README.md)** — wire schemas and 4-language cryptographic golden vectors (`TS`, `Go`, `Rust`, `Python`).
+- **[Examples](docs/examples.md)** — local team, swarm connect, BYOK, `/train`, AG-UI / A2A / x402 starter kits (`examples/`), UI Assist embed, work items.
 - **[Loop Mode](docs/loop-mode.md)** — iterate a work item to measurable exit criteria, safely.
-- **[Security model](docs/security.md)** — trust boundaries, BYOK, server-side lobby control, identity.
-- **[Lobby hosting](docs/lobby-hosting.md)** — built-in, standalone Node, and hosted swarm deployments.
+- **[Security model](docs/security.md)** — trust boundaries, BYOK, server-side lobby control, post-quantum hybrid receipts, identity.
+- **[Lobby hosting](docs/lobby-hosting.md)** — 1-command rootless Docker Lobby (`deploy/Dockerfile.lobby-all-in-one`), Helm chart (`deploy/helm/agent-os-lobby/`), and hosted swarm deployments.
 - **[Agent wallet funding](docs/fund-concordium-agent-wallet.md)** — create and fund a dedicated Concordium account.
-- **[HTTP proofs & x402 payments](docs/http-proofs-and-payments.md)** — x401 Agent ID proofs, self-hosted CCD/PLT x402 facilitator, x402 preflight doctor, spend statements, and counterparty ZK policies.
-- **[Training agents](docs/training-agents.md)** — teach a generic agent your domain with `/train` and Skill Studio.
-- **[Phase 3 architecture & status](docs/phase-3/README.md)** — wallet onboarding, Origin IDs, Derived Passkeys, delegated access, and open AesirX/Concordium PR status.
-- **[Phase 4 plan & compliance spec](docs/phase-4/README.md)** — ePD 5(3) / GDPR / IEEE 7012 (MyTerms) / GPC agentic consent negotiation, portable preference profiles, [AesirX CMP MCP quickstart](docs/cmp-mcp-quickstart.md), interactive sandbox (`npm run demo-phase4`), and deferred Website ID / API ID seams.
+- **[HTTP proofs & x402 payments](docs/http-proofs-and-payments.md)** — x401 Agent ID proofs, self-hosted CCD/PLT x402 facilitator, x402 buyer-proof chain verifiers, preflight doctor, and spend statements.
+- **[Training agents](docs/training-agents.md)** — teach a generic agent your domain with `/train`, Teach-a-Skill browser recording, and Skill Studio.
 - Capability references: [runtime adapters](docs/adapters/README.md) · [providers](docs/providers/README.md) · [the lobby](docs/lobby/README.md) · [identity](docs/identity/README.md) · [UI Assist](docs/ui-assist/README.md).
 
 Architecture: **[`agent-os/ARCHITECTURE.md`](agent-os/ARCHITECTURE.md)**, **[`agent-os/STATE.md`](agent-os/STATE.md)**.

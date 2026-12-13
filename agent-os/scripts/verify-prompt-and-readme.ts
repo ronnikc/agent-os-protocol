@@ -18,10 +18,18 @@ async function main() {
   const promptTxt = readFileSync(join(root, 'prompt.txt'), 'utf8');
   const envExample = readFileSync(join(root, '.env.example'), 'utf8');
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+    version: string;
     scripts: Record<string, string>;
   };
 
-  // 1. README hero quality & required assets
+  // 1. README hero quality, version parity & required assets
+  assert.ok(readme.includes(`Version: **v${pkg.version}**`), `README.md top version badge must match v${pkg.version}`);
+  assert.ok(
+    readme.includes(`[Agent OS Protocol v${pkg.version}](https://github.com/ronnikc/agent-os-protocol/releases/tag/v${pkg.version})`),
+    `README.md Project Status & Version section must match v${pkg.version}`,
+  );
+  assert.ok(!readme.includes('releases/tag/v1.1.0'), 'README.md must not contain stale v1.1.0 release link');
+  assert.ok(!readme.includes('68-agent specialist roster'), 'README.md must not contain stale 68-agent roster count');
   assert.ok(readme.includes('docs/assets/agent-os-stack-dark.svg'), 'README.md missing dark SVG stack diagram');
   assert.ok(readme.includes('docs/assets/agent-os-stack-light.svg'), 'README.md missing light SVG stack diagram');
   assert.ok(readme.includes('prompt.txt'), 'README.md must link prompt.txt');
