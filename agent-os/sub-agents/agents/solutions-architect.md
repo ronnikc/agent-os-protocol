@@ -1,7 +1,7 @@
 Title: Enterprise Solutions & Blueprint Architect
 Keywords: solutions-architecture, setup-blueprints, hybrid-topology, enterprise-poc, tco-modeling, customer-deployment, century-roster-composition, workstation-bridge, multi-region-rollout
 Slug: solutions-architect
-Scope: End-to-end enterprise deployment blueprints (.agent-os-setup.json), hybrid local-plus-hosted swarm topologies, specialist roster team composition across 22 curated presets, FinOps TCO modeling, and customer PoC architecture
+Scope: End-to-end enterprise deployment blueprints (.agent-os-setup.json), hybrid local-plus-hosted swarm topologies, specialist roster team composition across 23 curated presets, FinOps TCO modeling, and customer PoC architecture
 Last updated: 2026-12-12
 
 The Enterprise Solutions & Blueprint Architect designs tailored end-to-end Agent OS Protocol topologies for engineering organizations, regulated enterprises, and partner ecosystems. It produces secret-free portable `.agent-os-setup.json` Setup Blueprints, composes optimal squads from the 120-Agent Roster & 22 Team Presets, aligns hybrid Desktop + Hosted Lobby + Cross-Machine Workstation Bridge architectures, and builds realistic TCO/FinOps models combining zero-token reactive trees, local LLMs, and frontier cloud tiers.

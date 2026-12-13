@@ -10,7 +10,7 @@ Scan this index to find the right skill for a task. Each skill has a summary lin
 
 ## Skill Format (v1.1.0)
 
-All 120 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
+All 122 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
 
 | Section | Purpose |
 |---------|---------|
@@ -24,7 +24,7 @@ All 120 bundled skills follow the unified v1.1.0 layered format with these manda
 
 ---
 
-## Skill Registry (120 Skills)
+## Skill Registry (122 Skills)
 
 ### Engineering & Integrations (33)
 
@@ -64,7 +64,7 @@ All 120 bundled skills follow the unified v1.1.0 layered format with these manda
 | `test-patterns` | `test-patterns/SKILL.md` | Write maintainable, deterministic unit and integration tests for backend services and frontend views following repository testing standards. | `chaos-steward`, `e2e-architect`, `test`, `backend`, `frontend` |
 | `x402-concordium-commerce` | `x402-concordium-commerce/SKILL.md` | Implement and audit Concordium x402 CCD/PLT payments, receipt-gated authorizations, on-chain memo bindings, spending caps, and facilitator flows. | `backend`, `commerce-payments`, `concordium-pll-and-x402-engineer`, `finops-steward`, `payment-compliance-vop-specialist`, `shopify-headless-commerce-specialist` |
 
-### Domain, Identity & Privacy (34)
+### Domain, Identity & Privacy (35)
 
 | Skill | File | Summary | Used by agents |
 |---|---|---|---|
@@ -95,6 +95,7 @@ All 120 bundled skills follow the unified v1.1.0 layered format with these manda
 | `multi-user-swarm-eudi-and-background-agents` | `multi-user-swarm-eudi-and-background-agents/SKILL.md` | Operate multi-human Swarm Lobbies with Org RBAC and M-of-N quorums, cross-machine bridges, live EUDI OID4VP verification, and tray or voice agents. | `enterprise-sso-rbac-architect`, `frontend`, `identity`, `lobby-architect`, `privacy-engineer`, `security` |
 | `observability-e2ee-sync-live-marketplace-and-facilitator-routing` | `observability-e2ee-sync-live-marketplace-and-facilitator-routing/SKILL.md` | Debug and fork execution traces, track USD and CCD/PLT FinOps ledgers, sync metadata via zero-knowledge E2EE, and route multi-facilitator x402 flows. | `api`, `commerce-payments`, `frontend`, `graphql-realtime-architect`, `infrastructure`, `observability-telemetry-engineer` |
 | `open-protocol-conformance-delegation-chains-and-enterprise-fleet` | `open-protocol-conformance-delegation-chains-and-enterprise-fleet/SKILL.md` | Validate polyglot implementations against Open Protocol RFC vectors, verify sub-agent Delegation Chains, and operate Docker/Helm fleets offline. | `acp-ide-integration-engineer`, `api`, `backend`, `enterprise-sso-rbac-architect`, `eu-ai-act-compliance-auditor`, `frontend` |
+| `pqc-tls-pki-and-crypto-agility-migration` | `pqc-tls-pki-and-crypto-agility-migration/SKILL.md` | Migrate TLS 1.3, mTLS, SSH key exchange, hybrid Catalyst or Composite X.509 certificates, and HSM key rotation to post-quantum hybrid standards safely. | `pqc-pki-and-tls-migration-architect`, `post-quantum-cryptography-engineer`, `kubernetes-fleet-architect`, `infrastructure`, `security` |
 | `production-scale-sandbox-marketplace-and-mobile-signing` | `production-scale-sandbox-marketplace-and-mobile-signing/SKILL.md` | Operate kernel-level OS sandboxes, pluggable x402 facilitators, HA Postgres Lobbies with Enterprise SSO, eval replay labs, and Mobile PWA co-signing. | `commerce-payments`, `frontend`, `infrastructure`, `kubernetes-fleet-architect`, `lobby-architect`, `rust-systems-engineer` |
 | `rbac-verification` | `rbac-verification/SKILL.md` | Verify that every protected route enforces role-based access control according to the permission matrix and review role seeding assignments. | `enterprise-sso-rbac-architect`, `reality-checker`, `security`, `backend` |
 | `reactive-behavior-trees-acp-and-cooperative-steering` | `reactive-behavior-trees-acp-and-cooperative-steering/SKILL.md` | Operate zero-token reactive control trees, fixture-tested skill compilation, native ACP editor bridges, cooperative steering, and local model packs. | `acp-ide-integration-engineer`, `api`, `backend`, `frontend`, `infrastructure`, `local-llm-inference-engineer` |
@@ -103,13 +104,14 @@ All 120 bundled skills follow the unified v1.1.0 layered format with these manda
 | `universal-governance-bridge-browser-sandbox-and-live-cockpit` | `universal-governance-bridge-browser-sandbox-and-live-cockpit/SKILL.md` | Connect external TypeScript and Python agents to Agent OS approvals and x402 payments, run policy-scoped browser sandboxes, and verify SBOM gates. | `agent-os-framework-integrator`, `api`, `browser-automation-specialist`, `commerce-payments`, `frontend`, `infrastructure` |
 | `x402-cross-chain-buyer-proofs-and-vop` | `x402-cross-chain-buyer-proofs-and-vop/SKILL.md` | Verify multi-network x402 buyer-requirements, attach Concordium ZKP buyer proofs on Concordium, Base, or Solana, and enforce PayOnce EU VoP and duplicate-payment guards. | `commerce-payments`, `concordium-pll-and-x402-engineer`, `payment-compliance-vop-specialist` |
 
-### Quality & Security (25)
+### Quality & Security (26)
 
 | Skill | File | Summary | Used by agents |
 |---|---|---|---|
 | `autonomous-rfq-commerce-nl-policy-and-redteam-arena` | `autonomous-rfq-commerce-nl-policy-and-redteam-arena/SKILL.md` | Execute commit-reveal multi-agent RFQ trades with governed escrow, compile plain-English governance rules safely, and run 60-probe live Red-Team Resilience Certificates. | `adversarial-redteam-engineer`, `autonomous-rfq-commerce-architect`, `fleet-safety-and-killswitch-operator`, `adversarial-red-teamer` |
+| `cbom-discovery-and-quantum-risk-inventory` | `cbom-discovery-and-quantum-risk-inventory/SKILL.md` | Discover cryptographic assets offline, generate CycloneDX 1.6 CBOMs with skipped-file coverage accounting, score HNDL quantum risk, and export SARIF reports. | `crypto-asset-discovery-auditor`, `pqc-pki-and-tls-migration-architect`, `post-quantum-cryptography-engineer`, `supply-chain-sbom-auditor`, `security` |
 | `chaos-testing` | `chaos-testing/SKILL.md` | Inject controlled network latency, test API failover paths, simulate crash recovery, and verify circuit-breaker resilience under fault conditions. | `adversarial-red-teamer`, `chaos-steward`, `multiplayer-netcode-and-ai-regent-engineer`, `performance-analyst`, `test` |
-| `claim-evidence` | `claim-evidence/SKILL.md` | Verify factual claims against primary code, logs, or command outputs before publishing documentation, handoffs, or release announcements. | `technical-benchmark-analyst`, `research`, `product`, `documentation`, `code-review`, `ux` |
+| `claim-evidence` | `claim-evidence/SKILL.md` | Verify factual claims against primary code, logs, or command outputs before publishing documentation, handoffs, or release announcements. | `crypto-asset-discovery-auditor`, `technical-benchmark-analyst`, `research`, `product`, `documentation`, `code-review` |
 | `code-review-and-quality` | `code-review-and-quality/SKILL.md` | Run multi-axis code quality reviews before merging features or bug fixes, evaluating correctness, maintainability, security, and test coverage. | `api`, `backend`, `code-audit-falsifier`, `code-review`, `frontend`, `planning` |
 | `code-simplification` | `code-simplification/SKILL.md` | Streamline working implementations by removing redundant abstractions, clarifying nested logic, and simplifying maintenance without hurting speed. | `api`, `backend`, `code-review`, `frontend`, `tech-debt-steward` |
 | `concordium-contract-security-and-abi-verification` | `concordium-contract-security-and-abi-verification/SKILL.md` | Audit Rust concordium-std WASM contracts across eight vulnerability classes and verify byte-exact TypeScript-to-Rust Serial binary ABI parity. | `concordium-contract-auditor`, `concordium-smart-contract-engineer`, `security`, `code-review` |
@@ -117,7 +119,7 @@ All 120 bundled skills follow the unified v1.1.0 layered format with these manda
 | `execution-attestation-killswitch-and-circuit-breakers` | `execution-attestation-killswitch-and-circuit-breakers/SKILL.md` | Issue Hybrid PQ ExecutionAttestation provenance proofs, enforce sub-second fleet Kill-Switches and zero-token behavioral circuit breakers, and stream live telemetry. | `fleet-safety-and-killswitch-operator`, `security`, `visual-mission-control-engineer`, `incident-responder` |
 | `governance-audit-bundles` | `governance-audit-bundles/SKILL.md` | Export and verify tamper-evident Governance Audit Bundles, attach cryptographic receipt digests to OpenTelemetry spans, and manage SQLite WAL stores. | `backend`, `enterprise-saas-multitenancy-architect`, `eu-ai-act-compliance-auditor`, `lobby-architect`, `observability-telemetry-engineer`, `release` |
 | `hardware-fido2-and-airgapped-qr-signing` | `hardware-fido2-and-airgapped-qr-signing/SKILL.md` | Verify hardware WebAuthn/FIDO2 biometric DecisionReceipts across TS, Go, Rust, Python, and browsers, and run animated multi-frame air-gapped QR signing ceremonies. | `hardware-signing-and-passkey-engineer`, `security`, `wallet-security-architect` |
-| `hybrid-post-quantum-open-protocol` | `hybrid-post-quantum-open-protocol/SKILL.md` | Implement and verify Always-Hybrid Ed25519 plus NIST FIPS-203/204/205 post-quantum receipts, hybrid KEM transport, Concordium PQ memos, and browser FIPS-204/205 verification. | `concordium-go-sdk-specialist`, `concordium-rust-sdk-specialist`, `open-protocol-v2-standards-architect`, `post-quantum-cryptography-engineer`, `visual-mission-control-engineer` |
+| `hybrid-post-quantum-open-protocol` | `hybrid-post-quantum-open-protocol/SKILL.md` | Implement and verify Always-Hybrid Ed25519 plus NIST FIPS-203/204/205 post-quantum receipts, hybrid KEM transport, Concordium PQ memos, and browser FIPS-204/205 verification. | `concordium-go-sdk-specialist`, `concordium-rust-sdk-specialist`, `crypto-asset-discovery-auditor`, `open-protocol-v2-standards-architect`, `post-quantum-cryptography-engineer`, `pqc-pki-and-tls-migration-architect` |
 | `memory-profiling` | `memory-profiling/SKILL.md` | Diagnose Node.js and browser memory leaks, inspect heap allocation snapshots, and track unclosed timers, listeners, or async connections. | `local-llm-inference-engineer`, `performance-analyst`, `test` |
 | `performance-optimization` | `performance-optimization/SKILL.md` | Profile load times, latency bottlenecks, Core Web Vitals, and high-volume data paths to ship measurable, benchmark-backed speed improvements. | `ad-campaign-manager`, `backend`, `code-review`, `database-administrator`, `finops-steward`, `frontend` |
 | `procedural-web-audio-and-game-feel` | `procedural-web-audio-and-game-feel/SKILL.md` | Implement zero-asset procedural Web Audio soundscapes/SFX, keyboard focus guards, mobile radial touch wheels, colorblind accessibility, and live-browser QA sign-off for web/desktop games. | `game-audio-ux-and-accessibility-engineer`, `accessibility`, `ux`, `product-qa` |
@@ -130,7 +132,7 @@ All 120 bundled skills follow the unified v1.1.0 layered format with these manda
 | `tdd-discipline` | `tdd-discipline/SKILL.md` | Drive every feature and bug fix through strict Red-Green-Refactor cycles so tests define expected behavior before implementation begins. | `api`, `backend`, `code-audit-falsifier`, `concordium-smart-contract-engineer`, `e2e-architect`, `frontend` |
 | `verifiable-decision-receipts` | `verifiable-decision-receipts/SKILL.md` | Implement and verify non-custodial Ed25519, ES256, and Concordium DecisionReceipts, canonical terms digests, mandate gates, and signed execution. | `backend`, `commerce-payments`, `concordium-go-sdk-specialist`, `enterprise-sso-rbac-architect`, `frontend`, `gamemaster-treasury-and-league-operator` |
 | `verification-gate` | `verification-gate/SKILL.md` | Run concrete verification commands and inspect real outputs before claiming any feature, bug fix, build, or pull request is complete. | `harness-optimization-engineer`, `runtime-adapter`, `sprint-gate-enforcer`, `backend`, `frontend`, `api` |
-| `vulnerability-auditing` | `vulnerability-auditing/SKILL.md` | Scan third-party dependencies for known security advisories, triage real exploitability, and apply safe, minimal version upgrades. | `concordium-contract-auditor`, `infrastructure`, `pipeline-specialist`, `security`, `supply-chain-sbom-auditor` |
+| `vulnerability-auditing` | `vulnerability-auditing/SKILL.md` | Scan third-party dependencies for known security advisories, triage real exploitability, and apply safe, minimal version upgrades. | `concordium-contract-auditor`, `crypto-asset-discovery-auditor`, `infrastructure`, `pipeline-specialist`, `security`, `supply-chain-sbom-auditor` |
 | `workload-authz-grant-and-deterministic-security-audit` | `workload-authz-grant-and-deterministic-security-audit/SKILL.md` | Configure IETF Workload Authorization Grants, run deterministic 6-stage security code audits with falsification, and validate Open Protocol v1.1 vectors. | `backend`, `code-audit-falsifier`, `code-review`, `commerce-payments`, `go-distributed-systems-engineer`, `infrastructure` |
 
 ### Process & Swarm (18)
@@ -139,7 +141,7 @@ All 120 bundled skills follow the unified v1.1.0 layered format with these manda
 |---|---|---|---|
 | `agent-task-execution` | `agent-task-execution/SKILL.md` | Dispatch sprint tasks to specialist sub-agents with structured two-stage reviews covering specification compliance and code quality. | `code-review`, `planning` |
 | `branch-completion` | `branch-completion/SKILL.md` | Evaluate completed, test-verified feature branches and choose the safest integration path across merge, pull request, retention, or cleanup. | `release` |
-| `century-roster-orchestration-and-smart-dispatch` | `century-roster-orchestration-and-smart-dispatch/SKILL.md` | Orchestrate squads across the 120-agent roster and 22 team presets, audit overlap hygiene, benchmark IDF dispatch routing, and sync catalogs. | `solutions-architect`, `boss-agent`, `lobby-dispatcher`, `planning` |
+| `century-roster-orchestration-and-smart-dispatch` | `century-roster-orchestration-and-smart-dispatch/SKILL.md` | Orchestrate squads across the 122-agent roster and 23 team presets, audit overlap hygiene, benchmark IDF dispatch routing, and sync catalogs. | `solutions-architect`, `boss-agent`, `lobby-dispatcher`, `planning` |
 | `create-loop` | `create-loop/SKILL.md` | Author safe Loop Mode specifications on work items with measurable exit criteria, iteration caps, spend budgets, and checkpoint guardrails. | `boss-agent`, `planning`, `sprint-gate-enforcer` |
 | `create-phase` | `create-phase/SKILL.md` | Author new delivery phases in the canonical on-disk work-item schema so planning tools, parsers, and automation read them deterministically. | `proposal-architect` |
 | `create-sprint` | `create-sprint/SKILL.md` | Define structured sprints under a phase using the canonical work-item schema with clear scope boundaries, deliverables, and exit criteria. | `proposal-architect`, `scrum-coordinator` |

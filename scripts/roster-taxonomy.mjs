@@ -157,6 +157,10 @@ export const AGENT_COHORT_MAP = {
   'game-anti-cheat-and-replay-auditor': 'auditing',
   'gamemaster-treasury-and-league-operator': 'cms',
   'game-launch-and-storefront-compliance-specialist': 'growth',
+
+  // PQC CADI/CBOM & PKI/TLS Migration Pack (+2 -> 122)
+  'crypto-asset-discovery-auditor': 'auditing',
+  'pqc-pki-and-tls-migration-architect': 'cms',
 };
 
 export const SKILL_CATEGORY_MAP = {
@@ -287,4 +291,8 @@ export const SKILL_CATEGORY_MAP = {
   'replay-verified-ranked-leagues': 'quality',
   'gamemaster-ccd-treasury-and-x401-gate': 'domain',
   'game-launch-steam-rule13-and-sef-chronicles': 'delivery',
+
+  // PQC CADI/CBOM & PKI/TLS Migration Skills #121-#122
+  'cbom-discovery-and-quantum-risk-inventory': 'quality',
+  'pqc-tls-pki-and-crypto-agility-migration': 'domain',
 };
