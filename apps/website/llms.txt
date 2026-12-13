@@ -1,5 +1,5 @@
 # Agent OS Protocol — Machine-Readable Index (llms.txt)
-> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v4.2.0 · Open Protocol v2.0 · 120 Specialist Agents × 120 Bundled Skills × 22 Team Presets).
+> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v4.2.0 · Open Protocol v2.0 · 122 Specialist Agents × 122 Bundled Skills × 23 Team Presets).
 > License: Apache-2.0 | Website: https://agent-os-protocol.com | Repository: https://github.com/ronnikc/agent-os-protocol
 
 ## Interactive Zero-Wallet Portals
@@ -54,8 +54,9 @@
 - `agent-os eval security-recall` — Run the locked 9-fixture planted-vulnerability + clean-control security recall benchmark (`SECURITY_RECALL_REGRESSION_BLOCKED`)
 - `agent-os doctor --x402|--wag|--fix` — Facilitator, Concordium badge, PayOnce VoP, IETF/MCP WAG (`oauth-wag+jwt`), and non-destructive local remediation diagnostics
 - `agent-os concordium contract init|audit|verify-abi` — Scaffold `concordium-std` Rust/WASM contracts, run 8-rule static security audits (`CCD-SC-001..008`), and verify byte-exact `Serial` binary ABIs (while keeping Agent OS Core escrow strictly zero-contract `pll-ready-no-custom-contract`)
-- `agent-os roster audit [--format json|sarif|junit]` — Audit the 120 Specialist Agents, 120 Bundled Skills, and 22 Team Presets for schema validity, zero orphan/dangling skills, and Jaccard non-overlap
-- `agent-os compose "<goal>"` — Dynamically compose a 2–6 specialist Maker-Checker DAG across the 120-agent roster with budget conservation and `DelegationChain` scopes
+- `agent-os roster audit [--format json|sarif|junit]` — Audit the 122 Specialist Agents, 122 Bundled Skills, and 23 Team Presets for schema validity, zero orphan/dangling skills, and Jaccard non-overlap
+- `agent-os compose "<goal>"` — Dynamically compose a 2–6 specialist Maker-Checker DAG across the 122-agent roster with budget conservation and `DelegationChain` scopes
+- `agent-os cbom [dir] [--json|--sarif|--mcp]` — Offline read-only CycloneDX 1.6 CBOM & quantum-risk discovery scanner (with skipped-file coverage accounting and read-only MCP server)
 - `agent-os connect <claude|codex|cursor|vscode|mcp>` — Dry-run-first, reversible IDE & MCP governance wiring (`CONNECT_SECRET_EXPOSURE_BLOCKED`)
 - `agent-os memory compact` — Digest-preserving trace compaction (`COMPACT_CHAIN_BREAK_PREVENTED`)
 - `agent-os install <pack>` / `agent-os list` — Signed on-demand capability packs (`browser-cdp`, `local-models`, `acp-bridge`, `enterprise-auditor`, `commerce-x402`, `pq-receipts`)

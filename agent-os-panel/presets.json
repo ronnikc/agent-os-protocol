@@ -108,5 +108,10 @@
     "name": "GameMaster Treasury, x401 Leagues & Anti-Cheat Arena",
     "agents": ["boss-agent", "gamemaster-treasury-and-league-operator", "game-anti-cheat-and-replay-auditor", "game-economy-and-mcp-architect", "concordium-pll-and-x402-engineer", "zero-knowledge-proof-engineer", "security"],
     "description": "Operate replay-verified ranked solo/MP/AI leagues, zero-PII Concordium x401 18+/geo gates, configurable Top-10 CCD pools, 1-click Sponsor DecisionReceipt co-signing, and PLL drop-in escrow (7 agents)"
+  },
+  "pqc-transition-and-cbom-squad": {
+    "name": "PQC Transition, CBOM Discovery & Hybrid PKI",
+    "agents": ["boss-agent", "crypto-asset-discovery-auditor", "pqc-pki-and-tls-migration-architect", "post-quantum-cryptography-engineer", "supply-chain-sbom-auditor", "security"],
+    "description": "Discover classical crypto assets via offline CycloneDX 1.6 CBOM scans, score Harvest-Now-Decrypt-Later risk, migrate TLS 1.3/SSH/X.509 PKI to hybrid PQC, and verify NIST FIPS-203/204/205 receipts (6 agents)"
   }
 }

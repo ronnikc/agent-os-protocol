@@ -27,6 +27,7 @@
  *   agent-os acp                    Start native Agent Client Protocol (ACP) JSON-RPC 2.0 stdio server
  *   agent-os run "<task>" [--json]  Execute a governed headless task (or `agent-os run rpc` for JSONL RPC)
  *   agent-os replay <file>          Replay a recorded ExecutionTrace or .agent-os-audit.json timeline
+ *   agent-os cbom [dir] [--json]    Offline CycloneDX 1.6 CBOM & quantum-risk scanner (or --mcp stdio server)
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -261,7 +262,10 @@ switch (cmd) {
   case 'watch':
     delegateTsx('agent-os/scripts/watch-cli.ts', rest);
     break;
+  case 'cbom':
+    delegateTsx('agent-os/scripts/cbom-cli.ts', rest);
+    break;
   default:
-    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|memory|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
+    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|memory|cbom|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }

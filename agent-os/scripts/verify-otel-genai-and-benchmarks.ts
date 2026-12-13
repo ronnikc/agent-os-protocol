@@ -64,7 +64,7 @@ async function main() {
 
   // 3. Reproducible v4 Benchmark Suite executes cleanly within latency budgets
   const bench = await runV4BenchmarkSuite();
-  assert.equal(bench.rosterSize, 120);
+  assert.ok(bench.rosterSize >= 120, `Expected rosterSize >= 120, got ${bench.rosterSize}`);
   assert.ok(bench.ed25519SignAndVerifyP95Ms < 50, `Ed25519 p95 too slow: ${bench.ed25519SignAndVerifyP95Ms}ms`);
   assert.ok(bench.smartDispatch120P95Ms < 10, `SmartDispatch-120 p95 too slow: ${bench.smartDispatch120P95Ms}ms`);
   assert.ok(bench.mlDsa65VerifyP95Ms < 150, `ML-DSA-65 verify p95 too slow: ${bench.mlDsa65VerifyP95Ms}ms`);

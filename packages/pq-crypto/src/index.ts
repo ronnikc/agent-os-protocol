@@ -184,3 +184,6 @@ export function probePqcCapabilities(): {
     fips205SlhDsaSha2_128s: 'noble-fips205-slh-dsa-sha2-128s',
   };
 }
+
+export * from './cbom-scanner.js';
+export * from './cbom-mcp-server.js';

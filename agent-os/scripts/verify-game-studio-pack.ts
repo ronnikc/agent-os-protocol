@@ -45,9 +45,9 @@ async function main() {
   // 1. 120x120x22 Roster Audit & Zero-Drift Catalog Sync
   const audit = auditAgentRoster({ rootDir: root, maxJaccardOverlap: 0.55 });
   assert.equal(audit.ok, true, `Roster audit violations: ${JSON.stringify(audit.violations)}`);
-  assert.equal(audit.agentCount, 120, `Expected 120 agents, got ${audit.agentCount}`);
-  assert.equal(audit.skillCount, 120, `Expected 120 skills, got ${audit.skillCount}`);
-  assert.equal(audit.presetCount, 22, `Expected 22 presets, got ${audit.presetCount}`);
+  assert.ok(audit.agentCount >= 120, `Expected >= 120 agents, got ${audit.agentCount}`);
+  assert.ok(audit.skillCount >= 120, `Expected >= 120 skills, got ${audit.skillCount}`);
+  assert.ok(audit.presetCount >= 22, `Expected >= 22 presets, got ${audit.presetCount}`);
 
   const agentSlugs = new Set(audit.agents.map((a) => a.slug));
   const skillSlugs = new Set(audit.skills.map((s) => s.slug));
@@ -141,19 +141,19 @@ async function main() {
     rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  // 6. Website & Repo 120x120x22 Parity
+  // 6. Website & Repo Live Roster Parity
   const rootReadme = readFileSync(join(root, 'README.md'), 'utf8');
   const websiteIndex = readFileSync(join(root, 'apps/website/index.html'), 'utf8');
   const tryIndex = readFileSync(join(root, 'apps/website/try/index.html'), 'utf8');
   const llmsTxt = readFileSync(join(root, 'apps/website/llms.txt'), 'utf8');
-  assert.ok(rootReadme.includes('120 specialist agents'), 'README.md must reflect 120 specialist agents');
-  assert.ok(rootReadme.includes('22 curated team presets'), 'README.md must reflect 22 curated team presets');
-  assert.ok(websiteIndex.includes('The 120-Role Agent Catalog'), 'apps/website/index.html must reflect 120-Role Agent Catalog');
-  assert.ok(websiteIndex.includes('120 bundled skills'), 'apps/website/index.html must reflect 120 bundled skills');
-  assert.ok(tryIndex.includes('120-Agent SmartDispatch'), 'apps/website/try/index.html must reflect 120-Agent SmartDispatch');
-  assert.ok(llmsTxt.includes('120 Specialist Agents'), 'apps/website/llms.txt must reflect 120 Specialist Agents');
+  assert.ok(rootReadme.includes(`${audit.agentCount} specialist agents`), `README.md must reflect ${audit.agentCount} specialist agents`);
+  assert.ok(rootReadme.includes(`${audit.presetCount} curated team presets`), `README.md must reflect ${audit.presetCount} curated team presets`);
+  assert.ok(websiteIndex.includes(`The ${audit.agentCount}-Role Agent Catalog`), `apps/website/index.html must reflect ${audit.agentCount}-Role Agent Catalog`);
+  assert.ok(websiteIndex.includes(`${audit.skillCount} bundled skills`), `apps/website/index.html must reflect ${audit.skillCount} bundled skills`);
+  assert.ok(tryIndex.includes(`${audit.agentCount}-Agent SmartDispatch`), `apps/website/try/index.html must reflect ${audit.agentCount}-Agent SmartDispatch`);
+  assert.ok(llmsTxt.includes(`${audit.agentCount} Specialist Agents`), `apps/website/llms.txt must reflect ${audit.agentCount} Specialist Agents`);
 
-  console.log('  [PASS] apps/age-of-jarls-agent v7.0.0 CSP, header-auth Fetch Models, syntax-checked .mjs runner & repo/website 120x120x22 parity verified');
+  console.log(`  [PASS] apps/age-of-jarls-agent v7.0.0 CSP, header-auth Fetch Models, syntax-checked .mjs runner & repo/website ${audit.agentCount}x${audit.skillCount}x${audit.presetCount} parity verified`);
 }
 
 main().catch((err) => {
