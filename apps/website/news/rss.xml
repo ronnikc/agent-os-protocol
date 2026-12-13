@@ -8,6 +8,22 @@
     <language>en-us</language>
     <lastBuildDate>Sun, 13 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v4.2.0: Live Watch &amp; Take Over Browser Viewport, Teach-a-Skill Recorder, Bidirectional AG-UI + Generative UI, 6 New BYOA Harnesses, OpenAPI 3.1 / AsyncAPI 3.0 Contracts &amp; 1-Command Docker Lobby</title>
+      <link>https://agent-os-protocol.com/news/v4.2.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v4.2.0.html</guid>
+      <pubDate>Sun, 13 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v4.2.0 brings human-in-the-loop live browser supervision and frictionless developer adoption to Agent OS Protocol: ships a Watch &amp; Take Over browser viewport with a secret-scrubbing Teach-a-Skill recorder, a bidirectional AG-UI SSE adapter with XSS-checked governed Generative UI cards, thin governed BYOA harnesses for Mastra, PydanticAI, LlamaIndex, Microsoft Agent Framework, AWS Strands, and AG2 across TypeScript and zero-dep Python, a redesigned README with light/dark SVG stack diagrams and CI-verified prompt.txt, formal OpenAPI 3.1 &amp; AsyncAPI 3.0 control-plane contract gates, and a 1-command rootless Docker Lobby image live on GHCR. Teams adopt governed agents fastest when they can watch and take over live browser runs, stream rich approval UI cards into any frontend via AG-UI, wrap whichever agent framework they already use, and spin up the full control plane in a single Docker command—all backed by formal machine-readable OpenAPI/AsyncAPI contracts.</description>
+      <category>v4.2.0</category>
+      <category>Phase 31</category>
+      <category>Browser Takeover</category>
+      <category>AG-UI</category>
+      <category>Generative UI</category>
+      <category>BYOA</category>
+      <category>OpenAPI 3.1</category>
+      <category>AsyncAPI 3.0</category>
+      <category>Docker</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v4.1.0: Live SwarmSessionRuntime, Turnkey x402 Chain Verifiers (TS/Go/Rust), Google A2A Gateway &amp; MCP v2025, Visual v4 Cockpit, Hosted Age of Jarls Deployer, OTel GenAI &amp; 120×120×22 Roster</title>
       <link>https://agent-os-protocol.com/news/v4.1.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v4.1.0.html</guid>

@@ -9,7 +9,7 @@ Orchestrate **120 specialist agents**, **120 bundled skills**, and **22 curated 
 [Website](https://agent-os-protocol.com) · [Try Live in 60s (Zero Wallet)](https://agent-os-protocol.com/try/) · [Verify Proof Air-Gapped](https://agent-os-protocol.com/verify/) · [Docs](docs/README.md) · [AI Setup (`prompt.txt`)](prompt.txt)
 
 ![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)
-&nbsp;Version: **v4.1.0**
+&nbsp;Version: **v4.2.0**
 &nbsp;Status: **Stable**
 [![Deploy sites](https://github.com/ronnikc/agent-os-protocol/actions/workflows/deploy.yml/badge.svg)](https://github.com/ronnikc/agent-os-protocol/actions/workflows/deploy.yml)
 
@@ -41,7 +41,7 @@ Orchestrate **120 specialist agents**, **120 bundled skills**, and **22 curated 
 | **3. Local Source** | Full Panel, CLI, SDKs & 120×120 catalog | `git clone https://github.com/ronnikc/agent-os-protocol.git && cd agent-os-protocol && npm ci && npm run agent-os-panel -- --no-relay` |
 | **4. Setting up with an AI Assistant?** | Claude Code, Codex, Antigravity, Cursor | Paste [`prompt.txt`](prompt.txt) into your agent first (every claim is CI-verified against this repo). |
 
-> **Project status (`v4.1.0` + Phase 31).** Agent OS Protocol ships **120 specialist agents**, **120 bundled skills** in Skill Studio, **22 curated team presets**, **7 Publishable Standalone SDKs** (`npm` + `PyPI` + `crates.io` + Go), **Open Protocol v2.0** (100% backward-compatible with `v1.0`–`v1.2`), **Live `SwarmSessionRuntime`** (`0.15 ms` Kill-Switch halts), **Watch & Take Over** browser viewport + Teach-a-Skill recorder, **AG-UI / A2A / MCP `2025-03-26`** interop, **OpenAPI 3.1 + AsyncAPI 3.0** control-plane contracts, and **OpenTelemetry GenAI** observability — all **100% Apache-2.0 with zero closed-source license paywall**. See [`docs/release-history.md`](docs/release-history.md) and [`CHANGELOG.md`](CHANGELOG.md) for the complete phase-by-phase breakdown, and [`docs/benchmarks.md`](docs/benchmarks.md) for reproducible performance benchmarks.
+> **Project status (`v4.2.0`).** Agent OS Protocol ships **120 specialist agents**, **120 bundled skills** in Skill Studio, **22 curated team presets**, **7 Publishable Standalone SDKs** (`npm` + `PyPI` + `crates.io` + Go), **Open Protocol v2.0** (100% backward-compatible with `v1.0`–`v1.2`), **Live `SwarmSessionRuntime`** (`0.15 ms` Kill-Switch halts), **Watch & Take Over** browser viewport + Teach-a-Skill recorder, **AG-UI / A2A / MCP `2025-03-26`** interop, **OpenAPI 3.1 + AsyncAPI 3.0** control-plane contracts, and **OpenTelemetry GenAI** observability — all **100% Apache-2.0 with zero closed-source license paywall**. See [`docs/release-history.md`](docs/release-history.md) and [`CHANGELOG.md`](CHANGELOG.md) for the complete phase-by-phase breakdown, and [`docs/benchmarks.md`](docs/benchmarks.md) for reproducible performance benchmarks.
 
 ---
 
