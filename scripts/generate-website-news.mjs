@@ -24,7 +24,7 @@ const WEBSITE_DIR = join(REPO_ROOT, 'apps', 'website');
 const NEWS_DIR = join(WEBSITE_DIR, 'news');
 const SITE_ORIGIN = 'https://agent-os-protocol.com';
 const OG_IMAGE_URL = `${SITE_ORIGIN}/images/og-card.jpg`;
-const OG_IMAGE_ALT = 'Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v1.0, Cryptographic Receipts, Apache-2.0)';
+const OG_IMAGE_ALT = 'Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)';
 
 function truncateMeta(str, maxLen) {
   const clean = String(str).replace(/\s+/g, ' ').trim();
