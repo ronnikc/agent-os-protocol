@@ -1,5 +1,5 @@
 # Agent OS Protocol — Machine-Readable Index (llms.txt)
-> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v4.2.0 · Open Protocol v2.0 · 122 Specialist Agents × 122 Bundled Skills × 23 Team Presets).
+> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v4.3.0 · Open Protocol v2.0 · 122 Specialist Agents × 122 Bundled Skills × 23 Team Presets).
 > License: Apache-2.0 | Website: https://agent-os-protocol.com | Repository: https://github.com/ronnikc/agent-os-protocol
 
 ## Interactive Zero-Wallet Portals
@@ -22,7 +22,7 @@
 - `spec/v1/pq-hybrid-extension.md` — Hybrid Post-Quantum Co-Signature extension (`ML-DSA-65` FIPS-204 / `SLH-DSA-SHA2-128s` FIPS-205, `agent-os-pq-cosig-v1:`)
 
 ## Published SDKs & Polyglot Bridges (7 npm + PyPI + crates.io + Go)
-### npm (`@agent-os-protocol/*` @ `4.2.0`)
+### npm (`@agent-os-protocol/*` @ `4.3.0`)
 - `@agent-os-protocol/protocol-core` — Canonical digests, DecisionReceipts, AgentPassport v2, WebAuthn/FIDO2 & Air-Gapped QR signing, Hybrid PQ receipts, DelegationChains, ExecutionGovernancePipeline, ReactiveBehaviorEngine, HarnessAuditor, KillSwitchController, BehavioralCircuitBreaker
 - `@agent-os-protocol/pq-crypto` — Production NIST FIPS-203 (`ML-KEM-768`), FIPS-204 (`ML-DSA-65`), and FIPS-205 (`SLH-DSA-SHA2-128s`) hybrid post-quantum primitives
 - `@agent-os-protocol/governance-bridge` — Drop-in governance bridge, MCP Streamable-HTTP `2025-03-26` proxy, Google A2A Gateway, AG-UI SSE + Generative UI adapter, async `ApprovalWaitBroker`, and BYOA framework adapters (Vercel AI SDK, OpenAI Agents SDK, Claude hooks, LangGraph, Mastra, LlamaIndex, Microsoft Agent, AWS Strands)

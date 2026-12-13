@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '4.3.0',
+    slug: 'v4.3.0',
+    date: '2026-12-14',
+    phase: 'Offline CycloneDX 1.6 CBOM Scanner, Read-Only CBOM MCP Server & 122×122×23 PQC Transition Pack',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v4.3.0: Offline CycloneDX 1.6 CBOM Scanner (agent-os cbom), Read-Only CBOM MCP Server & 122×122×23 PQC Transition Roster',
+    summary:
+      'v4.3.0 completes the full post-quantum migration lifecycle—from discovery to implementation: ships a clean-room, zero-dependency, offline read-only CycloneDX 1.6 CBOM & quantum-risk scanner inside @agent-os-protocol/pq-crypto (agent-os cbom --json|--sarif|--mcp) with explicit skipped-file coverage accounting and zero private-key leakage, a read-only CbomMcpServer with fail-closed path confinement, and expands the specialist catalog symmetrically to 122 agents × 122 skills × 23 curated team presets with Crypto Asset Discovery & CBOM Auditor, PQC PKI & TLS Migration Architect, and the PQC Transition & CBOM Squad preset.',
+    whyItMatters:
+      'Enterprises cannot safely migrate to NIST FIPS-203/204/205 until they first inventory every RSA, ECDSA/ECDHE, SHA-1/MD5, and legacy TLS asset across code, IaC, certificates, and manifests. v4.3.0 pairs Agent OS Protocol’s Always-Hybrid PQC implementation with offline CycloneDX 1.6 CBOM discovery and AI-native MCP scanning.',
+    highlights: [
+      {
+        title: 'Offline CycloneDX 1.6 CBOM Scanner & SARIF 2.1.0 Exporter (agent-os cbom)',
+        body: 'Added scanWorkspaceForCbom() and renderCbomSarif() in @agent-os-protocol/pq-crypto scanning code, Terraform/YAML/nginx/SSH configs, X.509/PEM materials, and manifests offline to emit CycloneDX 1.6 cryptographic-asset components, 0–100 HNDL quantum readiness scores, deterministic cbomSha256 digests, explicit skippedFiles coverage accounting, and zero private-key output.',
+      },
+      {
+        title: 'Read-Only CBOM MCP Server for AI Coding Agents (CbomMcpServer)',
+        body: 'Shipped node bin/agent-os.mjs cbom --mcp exposing JSON-RPC 2.0 tools (cbom_scan_workspace, cbom_summarize_quantum_risk) confined strictly to the pinned workspace root (failing closed with CBOM_PATH_TRAVERSAL_BLOCKED on symlink or parent-directory escapes).',
+      },
+      {
+        title: 'Symmetrical 122 × 122 × 23 PQC Transition Roster Expansion',
+        body: 'Added crypto-asset-discovery-auditor, pqc-pki-and-tls-migration-architect, cbom-discovery-and-quantum-risk-inventory, pqc-tls-pki-and-crypto-agility-migration, and the pqc-transition-and-cbom-squad preset—verified at 0 violations, 0.2083 max overlap, 0 drift, and 100.0% SmartDispatch-122 top-1/top-3 precision.',
+      },
+      {
+        title: 'Open Protocol v2.0 OG Social Card & Full README / Docs Refresh',
+        body: 'Updated the 1200×630 Open Graph social card and news metadata to Open Protocol v2.0, refreshed README runtime adapter / ACP / MCP proxy / BYOA / Gemini 4 / local LLM tables, and added permanent CI version-parity guards.',
+      },
+    ],
+    verifyCmd: 'npm run verify-cbom-and-pqc-pack && node bin/agent-os.mjs cbom packages/pq-crypto',
+    tags: ['v4.3.0', 'CBOM', 'CycloneDX 1.6', 'PQC', 'CADI', 'MCP', 'ML-KEM-768', 'ML-DSA-65', '122×122 Roster'],
+  },
+  {
     version: '4.2.0',
     slug: 'v4.2.0',
     date: '2026-12-13',

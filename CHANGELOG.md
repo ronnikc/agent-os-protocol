@@ -9,6 +9,25 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [4.3.0] — 2026-12-14
+
+Offline Cryptographic Asset Discovery & CycloneDX 1.6 CBOM Scanner (`agent-os cbom`), Read-Only CBOM MCP Server (`CbomMcpServer`), Symmetrical `122 × 122 × 23` PQC Transition & PKI/TLS Migration Roster Expansion, Open Protocol v2.0 OG Social Card, and Updated Runtime Adapter & Local LLM Provider Documentation.
+
+### Added
+- **Offline CycloneDX 1.6 CBOM Scanner & SARIF 2.1.0 Exporter (`packages/pq-crypto/src/cbom-scanner.ts`, `agent-os/scripts/cbom-cli.ts`, #581):**
+  - Added clean-room, zero-dependency, offline read-only Cryptographic Asset Discovery (`scanWorkspaceForCbom` + `renderCbomSarif`) across source code, IaC/TLS/SSH configs, X.509/PEM materials, and dependency manifests.
+  - Emits valid CycloneDX 1.6 `cryptographic-asset` components with OIDs, NIST quantum security levels, Harvest-Now-Decrypt-Later (HNDL) risk prioritization, deterministic `cbomSha256`, explicit skipped-file coverage accounting, and zero private-key or secret leakage.
+  - Wired `agent-os cbom [dir] [--json|--sarif|--out <file>|--fail-on-critical|--mcp]` into `bin/agent-os.mjs` and `npm run cbom`.
+- **Read-Only CBOM MCP Server (`packages/pq-crypto/src/cbom-mcp-server.ts`, #581):**
+  - Added `CbomMcpServer` (JSON-RPC 2.0 stdio MCP server exposing `cbom_scan_workspace` and `cbom_summarize_quantum_risk`) with fail-closed workspace root confinement (`CBOM_PATH_TRAVERSAL_BLOCKED`).
+- **Symmetrical `122 × 122 × 23` PQC Transition Roster Expansion (#581):**
+  - Added specialist agents `crypto-asset-discovery-auditor` & `pqc-pki-and-tls-migration-architect`, bundled skills `cbom-discovery-and-quantum-risk-inventory` & `pqc-tls-pki-and-crypto-agility-migration`, and team preset `pqc-transition-and-cbom-squad` (`0` violations, `maxOverlap=0.2083`, `0` drift, `100.0%` SmartDispatch-122 top-1/top-3 precision; `npm run verify-cbom-and-pqc-pack`).
+
+### Changed
+- **Documentation & Website Parity (#578, #579, #580):**
+  - Refreshed `README.md` (`Project Status & Version`, Runtime Adapters / ACP / MCP Proxy / BYOA Bridges, and API / Local LLM Provider tables) with a permanent CI version-parity check in `verify-prompt-and-readme.ts`.
+  - Updated `apps/website/images/og-card.jpg` (`1200×630`) and website news OG alt metadata to **Open Protocol v2.0**.
+
 ## [4.2.0] — 2026-12-13
 
 Phase 31 — Live "Watch & Take Over" Browser Viewport + Teach-a-Skill Recorder, Bidirectional AG-UI SSE + Governed Generative UI + Expanded BYOA Harnesses, Redesigned First-Impression README + SVG Stack Diagrams, CI-Verified `prompt.txt`, Contract-First OpenAPI 3.1 & AsyncAPI 3.0 Specs, and 1-Command Rootless All-in-One Lobby Docker Image.

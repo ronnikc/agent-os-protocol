@@ -6,7 +6,23 @@
     <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
     <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
     <language>en-us</language>
-    <lastBuildDate>Sun, 13 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Mon, 14 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v4.3.0: Offline CycloneDX 1.6 CBOM Scanner (agent-os cbom), Read-Only CBOM MCP Server &amp; 122×122×23 PQC Transition Roster</title>
+      <link>https://agent-os-protocol.com/news/v4.3.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v4.3.0.html</guid>
+      <pubDate>Mon, 14 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v4.3.0 completes the full post-quantum migration lifecycle—from discovery to implementation: ships a clean-room, zero-dependency, offline read-only CycloneDX 1.6 CBOM &amp; quantum-risk scanner inside @agent-os-protocol/pq-crypto (agent-os cbom --json|--sarif|--mcp) with explicit skipped-file coverage accounting and zero private-key leakage, a read-only CbomMcpServer with fail-closed path confinement, and expands the specialist catalog symmetrically to 122 agents × 122 skills × 23 curated team presets with Crypto Asset Discovery &amp; CBOM Auditor, PQC PKI &amp; TLS Migration Architect, and the PQC Transition &amp; CBOM Squad preset. Enterprises cannot safely migrate to NIST FIPS-203/204/205 until they first inventory every RSA, ECDSA/ECDHE, SHA-1/MD5, and legacy TLS asset across code, IaC, certificates, and manifests. v4.3.0 pairs Agent OS Protocol’s Always-Hybrid PQC implementation with offline CycloneDX 1.6 CBOM discovery and AI-native MCP scanning.</description>
+      <category>v4.3.0</category>
+      <category>CBOM</category>
+      <category>CycloneDX 1.6</category>
+      <category>PQC</category>
+      <category>CADI</category>
+      <category>MCP</category>
+      <category>ML-KEM-768</category>
+      <category>ML-DSA-65</category>
+      <category>122×122 Roster</category>
+    </item>
     <item>
       <title>Agent OS Protocol v4.2.0: Live Watch &amp; Take Over Browser Viewport, Teach-a-Skill Recorder, Bidirectional AG-UI + Generative UI, 6 New BYOA Harnesses, OpenAPI 3.1 / AsyncAPI 3.0 Contracts &amp; 1-Command Docker Lobby</title>
       <link>https://agent-os-protocol.com/news/v4.2.0.html</link>
