@@ -49,7 +49,19 @@ export interface CbomFinding {
 
 export interface CbomSkippedFile {
   path: string;
-  reason: 'ignored-dir' | 'binary-or-unsupported-ext' | 'too-large' | 'symlink-escape' | 'unreadable';
+  reason: 'ignored-dir' | 'lockfile' | 'binary-or-unsupported-ext' | 'too-large' | 'symlink-escape' | 'unreadable';
+}
+
+export interface CbomAllowlistEntry {
+  ruleId: string;
+  path: string;
+  line?: number;
+  reason: string;
+}
+
+export interface CbomSuppressedFinding extends CbomFinding {
+  suppressionSource: 'allowlist' | 'inline-comment';
+  suppressionReason: string;
 }
 
 export interface CycloneDxCbomComponent {
@@ -93,6 +105,7 @@ export interface CbomScanSummary {
   filesScanned: number;
   filesSkipped: number;
   totalFindings: number;
+  suppressedFindings: number;
   countsByRisk: Record<QuantumRiskLevel, number>;
   quantumReadinessScore: number;
   hasHybridOrPqc: boolean;
@@ -102,6 +115,7 @@ export interface CbomScanResult {
   rootDir: string;
   summary: CbomScanSummary;
   findings: CbomFinding[];
+  suppressedFindings: CbomSuppressedFinding[];
   skippedFiles: CbomSkippedFile[];
   cbom: CycloneDx16CbomDocument;
   cbomSha256: string;
@@ -113,6 +127,12 @@ export interface CbomScanOptions {
   maxFiles?: number;
   includeTimestamp?: string;
   toolVersion?: string;
+  /** Explicit allow-list entries (`{ ruleId, path, line?, reason }`). */
+  allowlist?: CbomAllowlistEntry[];
+  /** Optional path to a JSON allow-list file (defaults to `<rootDir>/.agent-os-cbom-allow.json` if present). */
+  allowlistPath?: string;
+  /** If true, also flag public-only PEM blocks (`BEGIN [RSA|EC] PUBLIC KEY`). Default: false. */
+  includePublicKeyPems?: boolean;
 }
 
 interface CryptoDetectionRule {
@@ -164,6 +184,34 @@ const SCANNABLE_BASENAMES = new Set([
   'package.json',
 ]);
 
+const LOCKFILE_BASENAMES = new Set([
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'yarn.lock',
+  'pnpm-lock.yaml',
+  'Cargo.lock',
+  'go.sum',
+  'poetry.lock',
+  'uv.lock',
+  'composer.lock',
+  'Gemfile.lock',
+  'Pipfile.lock',
+]);
+
+const DEFAULT_ALLOWLIST_FILENAME = '.agent-os-cbom-allow.json';
+
+const PUBLIC_PEM_RULE: CryptoDetectionRule = {
+  ruleId: 'CBOM-X509-PUBLIC-PEM',
+  algorithm: 'Public Key PEM Material',
+  primitive: 'x509-material',
+  nistQuantumSecurityLevel: 0,
+  quantumRisk: 'medium',
+  hndlExposure: 'low',
+  nistReplacement: 'Optional inventory of public verification keys',
+  assetType: 'certificate',
+  pattern: /-----BEGIN (?:(?:RSA|EC) )?PUBLIC KEY-----/,
+};
+
 const CRYPTO_RULES: CryptoDetectionRule[] = [
   // Critical: Broken or Harvest-Now-Decrypt-Later key exchange / PKE / deprecated hashes
   {
@@ -177,7 +225,7 @@ const CRYPTO_RULES: CryptoDetectionRule[] = [
     hndlExposure: 'high',
     nistReplacement: 'ML-KEM-768 (FIPS-203) for key establishment; ML-DSA-65 (FIPS-204) for signatures',
     assetType: 'algorithm',
-    pattern: /(?:\b(?:RSASSA-PKCS1-v1_5|RSA-OAEP|RSA-PSS|RS256|RS384|RS512|rsa\.GenerateKey|RSA_generate_key|BEGIN RSA (?:PRIVATE|PUBLIC) KEY)\b|generateKeyPairSync\(\s*['"]rsa['"])/i,
+    pattern: /(?:\b(?:RSASSA-PKCS1-v1_5|RSA-OAEP|RSA-PSS|RS256|RS384|RS512|rsa\.GenerateKey|RSA_generate_key|BEGIN RSA PRIVATE KEY)\b|generateKeyPairSync\(\s*['"]rsa['"])/i,
   },
   {
     ruleId: 'CBOM-ECDSA-ECDH-CLASSICAL',
@@ -190,7 +238,7 @@ const CRYPTO_RULES: CryptoDetectionRule[] = [
     hndlExposure: 'high',
     nistReplacement: 'X25519+ML-KEM-768 hybrid KEM (FIPS-203) and Ed25519+ML-DSA-65 hybrid signatures (FIPS-204)',
     assetType: 'algorithm',
-    pattern: /(?:\b(?:prime256v1|secp256r1|secp384r1|secp256k1|ECDHE-RSA|ECDHE-ECDSA|elliptic\.P256|BEGIN EC (?:PRIVATE|PUBLIC) KEY)\b|createECDH\()/i,
+    pattern: /(?:\b(?:prime256v1|secp256r1|secp384r1|secp256k1|ECDHE-RSA|ECDHE-ECDSA|elliptic\.P256|BEGIN EC PRIVATE KEY)\b|createECDH\()/i,
   },
   {
     ruleId: 'CBOM-BROKEN-HASH-MD5-SHA1',
@@ -232,14 +280,14 @@ const CRYPTO_RULES: CryptoDetectionRule[] = [
   },
   {
     ruleId: 'CBOM-X509-PEM-MATERIAL',
-    algorithm: 'X.509 PEM Certificate / Key Material',
+    algorithm: 'X.509 PEM Certificate / Private Key Material',
     primitive: 'x509-material',
     nistQuantumSecurityLevel: 0,
     quantumRisk: 'medium',
     hndlExposure: 'moderate',
     nistReplacement: 'Inventory certificate chain & migrate to hybrid Catalyst/Composite X.509 PQC certificates',
     assetType: 'certificate',
-    pattern: /-----BEGIN (?:CERTIFICATE|PRIVATE KEY|PUBLIC KEY)-----/,
+    pattern: /-----BEGIN (?:CERTIFICATE|(?:ENCRYPTED )?PRIVATE KEY)-----/,
   },
   // Quantum-safe / Hybrid PQC primitives
   {
@@ -330,6 +378,157 @@ function isScannableFileName(fileName: string): boolean {
   return SCANNABLE_EXTENSIONS.has(ext);
 }
 
+const HASH_COMMENT_EXTS = new Set(['.py', '.rb', '.sh', '.toml', '.yaml', '.yml', '.conf', '.cfg', '.ini', '.env']);
+const SLASH_COMMENT_EXTS = new Set([
+  '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs',
+  '.go', '.rs', '.java', '.kt', '.cs', '.php', '.c', '.h', '.cpp', '.hpp',
+]);
+
+interface InlineSuppression {
+  ruleId: string;
+  reason: string;
+}
+
+/**
+ * Parses explicit inline suppression directives from a raw line:
+ *   `cbom-ignore: CBOM-BROKEN-HASH-MD5-SHA1 reason="Git blob SHA-1 for GitHub contents API"`
+ * Fail-closed: directives without a non-empty `reason="..."` (or `reason='...'`) are ignored.
+ */
+function parseInlineSuppression(rawLine: string): InlineSuppression | null {
+  const m = /cbom-ignore:\s*([A-Z0-9_-]+|\*)\s+reason=(?:"([^"]+)"|'([^']+)')/i.exec(rawLine);
+  if (!m) return null;
+  const ruleId = m[1]!.trim();
+  const reason = (m[2] ?? m[3] ?? '').trim();
+  if (!ruleId || !reason) return null;
+  return { ruleId, reason };
+}
+
+/**
+ * Strips comment-only text from source lines while preserving string literals (e.g. `https://...`)
+ * so prose comments mentioning algorithms like `secp256k1` do not create false-positive findings.
+ */
+function stripCommentsFromLines(lines: string[], ext: string): string[] {
+  const supportsSlash = SLASH_COMMENT_EXTS.has(ext);
+  const supportsHash = HASH_COMMENT_EXTS.has(ext);
+  if (!supportsSlash && !supportsHash) return lines;
+
+  const out: string[] = [];
+  let inBlockComment = false;
+
+  for (const rawLine of lines) {
+    let result = '';
+    let inQuote: '"' | "'" | '`' | null = null;
+    let escaped = false;
+
+    for (let i = 0; i < rawLine.length; i += 1) {
+      const ch = rawLine[i]!;
+      const next = rawLine[i + 1];
+
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') {
+          inBlockComment = false;
+          i += 1;
+        }
+        continue;
+      }
+
+      if (inQuote) {
+        result += ch;
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === inQuote) {
+          inQuote = null;
+        }
+        continue;
+      }
+
+      if (ch === '"' || ch === "'" || ch === '`') {
+        inQuote = ch;
+        result += ch;
+        continue;
+      }
+
+      if (supportsSlash && ch === '/' && next === '/') {
+        break;
+      }
+      if (supportsSlash && ch === '/' && next === '*') {
+        inBlockComment = true;
+        i += 1;
+        continue;
+      }
+      if (supportsHash && ch === '#') {
+        break;
+      }
+
+      result += ch;
+    }
+
+    out.push(result);
+  }
+
+  return out;
+}
+
+function loadAllowlistEntries(canonicalRoot: string, options: CbomScanOptions): CbomAllowlistEntry[] {
+  const entries: CbomAllowlistEntry[] = [];
+  const candidatePath = options.allowlistPath
+    ? resolve(options.allowlistPath)
+    : join(canonicalRoot, DEFAULT_ALLOWLIST_FILENAME);
+
+  if (existsSync(candidatePath)) {
+    const raw = JSON.parse(readFileSync(candidatePath, 'utf8')) as unknown;
+    const list = Array.isArray(raw)
+      ? raw
+      : raw && typeof raw === 'object' && Array.isArray((raw as { allow?: unknown }).allow)
+        ? (raw as { allow: unknown[] }).allow
+        : [];
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const e = item as Record<string, unknown>;
+      const ruleId = typeof e.ruleId === 'string' ? e.ruleId.trim() : typeof e.rule === 'string' ? e.rule.trim() : '';
+      const path = typeof e.path === 'string' ? e.path.trim().replaceAll('\\', '/') : '';
+      const reason = typeof e.reason === 'string' ? e.reason.trim() : '';
+      const line = typeof e.line === 'number' && Number.isInteger(e.line) && e.line > 0 ? e.line : undefined;
+      if (ruleId && path && reason) {
+        entries.push({ ruleId, path, ...(line !== undefined ? { line } : {}), reason });
+      }
+    }
+  }
+
+  if (options.allowlist) {
+    for (const item of options.allowlist) {
+      const ruleId = item.ruleId?.trim();
+      const path = item.path?.trim().replaceAll('\\', '/');
+      const reason = item.reason?.trim();
+      if (ruleId && path && reason) {
+        entries.push({ ruleId, path, ...(item.line !== undefined ? { line: item.line } : {}), reason });
+      }
+    }
+  }
+
+  return entries;
+}
+
+function matchAllowlistEntry(
+  entries: CbomAllowlistEntry[],
+  ruleId: string,
+  relPath: string,
+  lineNum: number,
+): CbomAllowlistEntry | undefined {
+  for (const entry of entries) {
+    if (entry.ruleId !== '*' && entry.ruleId !== ruleId) continue;
+    const pathMatches = entry.path.endsWith('*')
+      ? relPath.startsWith(entry.path.slice(0, -1))
+      : entry.path === relPath;
+    if (!pathMatches) continue;
+    if (entry.line !== undefined && entry.line !== lineNum) continue;
+    return entry;
+  }
+  return undefined;
+}
+
 /**
  * Computes a deterministic 0–100 Quantum Readiness Score:
  * - Starts at 100 when no findings exist or only quantum-safe findings exist.
@@ -373,8 +572,11 @@ export function scanWorkspaceForCbom(options: CbomScanOptions): CbomScanResult {
   const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
   const maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
   const toolVersion = options.toolVersion ?? '4.3.0';
+  const activeRules = options.includePublicKeyPems ? [...CRYPTO_RULES, PUBLIC_PEM_RULE] : CRYPTO_RULES;
+  const allowlistEntries = loadAllowlistEntries(canonicalRoot, options);
 
   const findings: CbomFinding[] = [];
+  const suppressedFindings: CbomSuppressedFinding[] = [];
   const skippedFiles: CbomSkippedFile[] = [];
   let filesScanned = 0;
 
@@ -419,6 +621,16 @@ export function scanWorkspaceForCbom(options: CbomScanOptions): CbomScanResult {
         }
       }
 
+      if (LOCKFILE_BASENAMES.has(entry.name)) {
+        skippedFiles.push({ path: relPath, reason: 'lockfile' });
+        continue;
+      }
+
+      if (entry.name === DEFAULT_ALLOWLIST_FILENAME) {
+        skippedFiles.push({ path: relPath, reason: 'ignored-dir' });
+        continue;
+      }
+
       if (!isScannableFileName(entry.name)) {
         skippedFiles.push({ path: relPath, reason: 'binary-or-unsupported-ext' });
         continue;
@@ -453,18 +665,24 @@ export function scanWorkspaceForCbom(options: CbomScanOptions): CbomScanResult {
 
       filesScanned += 1;
       const category = classifyFileCategory(relPath);
-      const lines = raw.split(/\r?\n/);
+      const rawLines = raw.split(/\r?\n/);
+      const fileExt = extname(entry.name).toLowerCase();
+      const scanLines = category === 'code' || category === 'iac-config'
+        ? stripCommentsFromLines(rawLines, fileExt)
+        : rawLines;
+      const inlineDirectives = rawLines.map((l) => parseInlineSuppression(l));
 
-      for (let idx = 0; idx < lines.length; idx += 1) {
-        const lineText = lines[idx] ?? '';
-        for (const rule of CRYPTO_RULES) {
+      for (let idx = 0; idx < scanLines.length; idx += 1) {
+        const lineText = scanLines[idx] ?? '';
+        if (!lineText.trim()) continue;
+        for (const rule of activeRules) {
           if (rule.pattern.test(lineText)) {
             const lineNum = idx + 1;
             const id = createHash('sha256')
               .update(`${rule.ruleId}:${relPath}:${lineNum}`)
               .digest('hex')
               .slice(0, 16);
-            findings.push({
+            const finding: CbomFinding = {
               id,
               ruleId: rule.ruleId,
               algorithm: rule.algorithm,
@@ -477,7 +695,33 @@ export function scanWorkspaceForCbom(options: CbomScanOptions): CbomScanResult {
               file: relPath,
               line: lineNum,
               category,
-            });
+            };
+
+            const allowMatch = matchAllowlistEntry(allowlistEntries, rule.ruleId, relPath, lineNum);
+            const sameLineDir = inlineDirectives[idx];
+            const prevLineDir = idx > 0 ? inlineDirectives[idx - 1] : null;
+            const inlineMatch =
+              sameLineDir && (sameLineDir.ruleId === '*' || sameLineDir.ruleId === rule.ruleId)
+                ? sameLineDir
+                : prevLineDir && (prevLineDir.ruleId === '*' || prevLineDir.ruleId === rule.ruleId)
+                  ? prevLineDir
+                  : null;
+
+            if (allowMatch) {
+              suppressedFindings.push({
+                ...finding,
+                suppressionSource: 'allowlist',
+                suppressionReason: allowMatch.reason,
+              });
+            } else if (inlineMatch) {
+              suppressedFindings.push({
+                ...finding,
+                suppressionSource: 'inline-comment',
+                suppressionReason: inlineMatch.reason,
+              });
+            } else {
+              findings.push(finding);
+            }
           }
         }
       }
@@ -506,7 +750,7 @@ export function scanWorkspaceForCbom(options: CbomScanOptions): CbomScanResult {
   }
 
   const components: CycloneDxCbomComponent[] = [];
-  for (const rule of CRYPTO_RULES) {
+  for (const rule of activeRules) {
     const group = byRule.get(rule.ruleId);
     if (!group || group.length === 0) continue;
     components.push({
@@ -559,6 +803,7 @@ export function scanWorkspaceForCbom(options: CbomScanOptions): CbomScanResult {
       properties: [
         { name: 'agent-os:filesScanned', value: String(filesScanned) },
         { name: 'agent-os:filesSkipped', value: String(skippedFiles.length) },
+        { name: 'agent-os:suppressedFindings', value: String(suppressedFindings.length) },
         { name: 'agent-os:quantumReadinessScore', value: String(quantumReadinessScore) },
         { name: 'agent-os:hasHybridOrPqc', value: String(hasHybridOrPqc) },
       ],
@@ -566,9 +811,17 @@ export function scanWorkspaceForCbom(options: CbomScanOptions): CbomScanResult {
     components,
   };
 
-  // Deterministic digest over components + coverage (excluding wall-clock timestamp)
+  // Deterministic digest over components + coverage + suppressions (excluding wall-clock timestamp)
   const cbomSha256 = createHash('sha256')
-    .update(JSON.stringify({ specVersion: cbom.specVersion, components: cbom.components, filesScanned, skippedCount: skippedFiles.length }))
+    .update(
+      JSON.stringify({
+        specVersion: cbom.specVersion,
+        components: cbom.components,
+        filesScanned,
+        skippedCount: skippedFiles.length,
+        suppressedCount: suppressedFindings.length,
+      }),
+    )
     .digest('hex');
 
   return {
@@ -577,11 +830,13 @@ export function scanWorkspaceForCbom(options: CbomScanOptions): CbomScanResult {
       filesScanned,
       filesSkipped: skippedFiles.length,
       totalFindings: findings.length,
+      suppressedFindings: suppressedFindings.length,
       countsByRisk,
       quantumReadinessScore,
       hasHybridOrPqc,
     },
     findings,
+    suppressedFindings,
     skippedFiles,
     cbom,
     cbomSha256,
