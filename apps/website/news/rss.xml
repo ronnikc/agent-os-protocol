@@ -8,6 +8,18 @@
     <language>en-us</language>
     <lastBuildDate>Mon, 14 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v4.3.1: CBOM Allow-Lists, Reason-Required Inline Ignore, Comment Stripping, Public-PEM &amp; Lockfile Filters</title>
+      <link>https://agent-os-protocol.com/news/v4.3.1.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v4.3.1.html</guid>
+      <pubDate>Mon, 14 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v4.3.1 refines @agent-os-protocol/pq-crypto’s offline CycloneDX 1.6 CBOM scanner following real-world multi-repo testing: adds structured .agent-os-cbom-allow.json allow-lists and fail-closed reason-required inline cbom-ignore comments for non-security hashes (such as Git blob SHA-1 and bucket IDs), quote-aware comment stripping so prose mentions of secp256k1 stop creating false positives, skips public-key-only PEMs by default (preserving private-key and X.509 cert detection), and skips dependency lockfiles with explicit skippedFiles coverage accounting. A cryptographic inventory tool is only actionable when real-world repositories get high-signal scores without false alarms from comments, public test vectors, lockfiles, or Git blob SHA-1 hashes—while keeping every suppression explicitly justified and auditable.</description>
+      <category>v4.3.1</category>
+      <category>CBOM</category>
+      <category>CycloneDX 1.6</category>
+      <category>PQC</category>
+      <category>pq-crypto</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v4.3.0: Offline CycloneDX 1.6 CBOM Scanner (agent-os cbom), Read-Only CBOM MCP Server &amp; 122×122×23 PQC Transition Roster</title>
       <link>https://agent-os-protocol.com/news/v4.3.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v4.3.0.html</guid>
