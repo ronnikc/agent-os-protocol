@@ -19,7 +19,9 @@ function main(): void {
   let asSarif = false;
   let asMcp = false;
   let failOnCritical = false;
+  let includePublicKeyPems = false;
   let outFile: string | null = null;
+  let allowlistPath: string | null = null;
 
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
@@ -27,11 +29,15 @@ function main(): void {
     else if (a === '--sarif') asSarif = true;
     else if (a === '--mcp') asMcp = true;
     else if (a === '--fail-on-critical') failOnCritical = true;
-    else if (a === '--out' && args[i + 1]) {
+    else if (a === '--include-public-pems') includePublicKeyPems = true;
+    else if (a === '--allowlist' && args[i + 1]) {
+      allowlistPath = resolve(args[i + 1]!);
+      i += 1;
+    } else if (a === '--out' && args[i + 1]) {
       outFile = resolve(args[i + 1]!);
       i += 1;
     } else if (a === '--help' || a === '-h') {
-      console.log('Usage: agent-os cbom [dir] [--json] [--sarif] [--out <file>] [--fail-on-critical] [--mcp]');
+      console.log('Usage: agent-os cbom [dir] [--json] [--sarif] [--allowlist <file>] [--include-public-pems] [--out <file>] [--fail-on-critical] [--mcp]');
       process.exit(0);
     } else if (!a.startsWith('-')) {
       targetDir = resolve(a);
@@ -44,7 +50,11 @@ function main(): void {
     return;
   }
 
-  const result = scanWorkspaceForCbom({ rootDir: targetDir });
+  const result = scanWorkspaceForCbom({
+    rootDir: targetDir,
+    ...(allowlistPath ? { allowlistPath } : {}),
+    ...(includePublicKeyPems ? { includePublicKeyPems: true } : {}),
+  });
 
   if (asSarif) {
     const sarif = JSON.stringify(renderCbomSarif(result), null, 2);
@@ -56,6 +66,7 @@ function main(): void {
         cbomSha256: result.cbomSha256,
         summary: result.summary,
         cbom: result.cbom,
+        suppressedFindings: result.suppressedFindings,
         skippedFiles: result.skippedFiles,
       },
       null,
@@ -70,7 +81,7 @@ function main(): void {
     console.log(`  Files scanned:          ${summary.filesScanned} (skipped: ${summary.filesSkipped})`);
     console.log(`  Quantum readiness:      ${summary.quantumReadinessScore}/100 (hybrid/PQC present: ${summary.hasHybridOrPqc})`);
     console.log(
-      `  Findings:               ${summary.totalFindings} (critical=${summary.countsByRisk.critical}, high=${summary.countsByRisk.high}, medium=${summary.countsByRisk.medium}, quantum-safe=${summary.countsByRisk['quantum-safe']})`,
+      `  Findings:               ${summary.totalFindings} (critical=${summary.countsByRisk.critical}, high=${summary.countsByRisk.high}, medium=${summary.countsByRisk.medium}, quantum-safe=${summary.countsByRisk['quantum-safe']}, suppressed=${summary.suppressedFindings})`,
     );
     console.log(`  Deterministic CBOM SHA: ${result.cbomSha256}\n`);
     if (outFile) {

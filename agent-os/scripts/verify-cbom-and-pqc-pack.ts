@@ -93,7 +93,97 @@ async function main(): Promise<void> {
       `  [PASS] CycloneDX 1.6 CBOM scanner verified (readiness=${scan1.summary.quantumReadinessScore}/100, sha=${scan1.cbomSha256.slice(0, 12)}, 0 secret leaks)`,
     );
 
-    // 2. Read-only CBOM MCP server + fail-closed path-traversal guard
+    // 2. Precision & Noise Reduction Verification (allowlist, inline ignore, comments, public PEMs, lockfiles)
+    const precisionDir = join(tempDir, 'precision-repo');
+    mkdirSync(join(precisionDir, 'src'), { recursive: true });
+    mkdirSync(join(precisionDir, 'vectors'), { recursive: true });
+
+    writeFileSync(
+      join(precisionDir, '.agent-os-cbom-allow.json'),
+      JSON.stringify(
+        {
+          allow: [
+            {
+              ruleId: 'CBOM-BROKEN-HASH-MD5-SHA1',
+              path: 'src/git-blob.ts',
+              line: 4,
+              reason: 'Git blob object SHA-1 required by GitHub Contents API',
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    writeFileSync(
+      join(precisionDir, 'src', 'git-blob.ts'),
+      [
+        "import { createHash } from 'node:crypto';",
+        "// Comment mentioning secp256k1 key decoding must NOT trigger a finding",
+        "/* Multi-line comment mentioning prime256v1 and RSA-OAEP must NOT trigger */",
+        "export const gitBlobSha = (b: Buffer) => createHash('sha1').update(`blob ${b.length}\\0`).update(b).digest('hex');",
+        "// cbom-ignore: CBOM-BROKEN-HASH-MD5-SHA1 reason='Non-security short bucket id'",
+        "export const bucketId = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 8);",
+        "// Trailing comment mentioning secp256k1 should be stripped too",
+        "export const apiUrl = 'https://example.com/v1'; // secp256k1 note",
+      ].join('\n'),
+      'utf8',
+    );
+    writeFileSync(
+      join(precisionDir, 'src', 'unjustified-ignore.ts'),
+      [
+        "// cbom-ignore: CBOM-BROKEN-HASH-MD5-SHA1",
+        "export const bad = createHash('md5').update('x').digest('hex');",
+      ].join('\n'),
+      'utf8',
+    );
+    writeFileSync(
+      join(precisionDir, 'vectors', 'conformance-pub.pem'),
+      '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAexamplepublickeybytes\n-----END PUBLIC KEY-----\n' +
+        '-----BEGIN RSA PUBLIC KEY-----\nMIIBCgKCAQEAexample\n-----END RSA PUBLIC KEY-----\n' +
+        '-----BEGIN EC PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQc=\n-----END EC PUBLIC KEY-----\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(precisionDir, 'package-lock.json'),
+      JSON.stringify({ packages: { 'node_modules/secp256k1': { version: '5.0.0' } } }),
+      'utf8',
+    );
+    writeFileSync(join(precisionDir, 'Cargo.lock'), 'name = "ed25519_dalek"\n', 'utf8');
+
+    const precScan = scanWorkspaceForCbom({ rootDir: precisionDir });
+    assert.equal(precScan.findings.length, 1, `Expected ONLY the unjustified md5 finding, got: ${JSON.stringify(precScan.findings)}`);
+    assert.equal(precScan.findings[0]?.file, 'src/unjustified-ignore.ts');
+    assert.equal(precScan.findings[0]?.ruleId, 'CBOM-BROKEN-HASH-MD5-SHA1');
+    assert.equal(precScan.suppressedFindings.length, 2, `Expected 2 suppressed findings, got ${precScan.suppressedFindings.length}`);
+    assert.ok(
+      precScan.suppressedFindings.some((s) => s.suppressionSource === 'allowlist' && s.file === 'src/git-blob.ts'),
+      'Allowlist suppression must be recorded transparently',
+    );
+    assert.ok(
+      precScan.suppressedFindings.some((s) => s.suppressionSource === 'inline-comment' && s.suppressionReason.includes('bucket')),
+      'Inline reason-backed suppression must be recorded transparently',
+    );
+    assert.ok(
+      precScan.skippedFiles.some((s) => s.path === 'package-lock.json' && s.reason === 'lockfile'),
+      'package-lock.json must be skipped with reason=lockfile',
+    );
+    assert.ok(
+      precScan.skippedFiles.some((s) => s.path === 'Cargo.lock' && s.reason === 'lockfile'),
+      'Cargo.lock must be skipped with reason=lockfile',
+    );
+    // Opt-in includePublicKeyPems should surface public PEMs when requested
+    const pubOptIn = scanWorkspaceForCbom({ rootDir: precisionDir, includePublicKeyPems: true });
+    assert.ok(
+      pubOptIn.findings.some((f) => f.ruleId === 'CBOM-X509-PUBLIC-PEM' && f.file === 'vectors/conformance-pub.pem'),
+      'includePublicKeyPems=true should inventory public key PEMs when explicitly requested',
+    );
+    console.log(
+      '  [PASS] Precision fixes verified (allowlist, reason-required inline ignore, comment stripping, public-PEM skip & lockfile skip)',
+    );
+
+    // 3. Read-only CBOM MCP server + fail-closed path-traversal guard
     const mcp = new CbomMcpServer(fixtureDir);
     const listRes = mcp.handleRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
     const tools = (listRes.result as { tools: Array<{ name: string }> }).tools;

@@ -116,13 +116,19 @@ export class CbomMcpServer {
 
       try {
         const targetDir = this.resolveSafeTarget(args.subpath);
-        const scan = scanWorkspaceForCbom({ rootDir: targetDir });
+        const allowlistPath = args.allowlist_path ? this.resolveSafeTarget(args.allowlist_path) : undefined;
+        const scan = scanWorkspaceForCbom({
+          rootDir: targetDir,
+          ...(allowlistPath ? { allowlistPath } : {}),
+          ...(args.include_public_key_pems === true ? { includePublicKeyPems: true } : {}),
+        });
 
         if (toolName === 'cbom_scan_workspace') {
           const payload = {
             cbomSha256: scan.cbomSha256,
             summary: scan.summary,
             cbom: scan.cbom,
+            suppressedFindings: scan.suppressedFindings,
             skippedFiles: scan.skippedFiles,
             ...(args.include_sarif ? { sarif: renderCbomSarif(scan) } : {}),
           };
