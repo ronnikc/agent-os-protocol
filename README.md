@@ -59,8 +59,8 @@ Orchestrate **120 specialist agents**, **120 bundled skills**, and **22 curated 
   - [Work items: Phases, Sprints, Tasks](#work-items-phases-sprints-tasks)
   - [Two execution modes: Sprint Mode & Loop Mode](#two-execution-modes-sprint-mode--loop-mode)
   - [Agent OS UI Assist](#agent-os-ui-assist)
-  - [Runtime adapters (CLI)](#runtime-adapters-cli)
-  - [API providers (fuel, BYOK)](#api-providers-fuel-byok)
+  - [Runtime adapters, ACP & governed BYOA bridges](#runtime-adapters-acp--governed-byoa-bridges)
+  - [API providers & local LLM runtimes (fuel, BYOK)](#api-providers--local-llm-runtimes-fuel-byok)
   - [Agent identity & accountability](#agent-identity--accountability)
 - [How a request flows](#how-a-request-flows)
 - [Agent wallets and HTTP commerce](#agent-wallets-and-http-commerce)
@@ -251,37 +251,34 @@ and **cannot modify your project without explicit permission**. The **Integratio
 (`npm run ui-assist-integrate -- /path/to/app`) detects your framework and prints the embed snippet,
 install checks, and secure-connect summary; guides live in [`docs/ui-assist/`](docs/ui-assist/README.md).
 
-### Runtime adapters (CLI)
+### Runtime adapters, ACP & governed BYOA bridges
 
-Drive different agent **CLI runtimes** through one interface, behind the adapter registry. Adding a
-runtime never touches the lobby or panel.
+Drive CLI runtimes, IDE agents, MCP clients, and external agent frameworks through one stable governance interface — adding a runtime never touches the lobby or panel.
 
-| CLI runtime | Status |
+| Runtime / Bridge | Status |
 |---|---|
-| Claude CLI / Claude Code | ✅ shipped — first-class (via the relay) |
-| Codex CLI | ✅ shipped (`codex exec --experimental-json`, thread resume) |
-| Gemini CLI | ✅ shipped (`gemini --output-format stream-json`, `--resume`, MCP allow-list) |
-| OpenCode | 🔜 next spike (no hard blocker) |
-| Cursor CLI | ⛔ blocked — needs a PTY shim (TTY-only) |
-| Hermes · OpenClaw | 🔍 unconfirmed CLI surface |
+| **Claude CLI / Claude Code** | ✅ shipped — first-class (relay + Claude Agent SDK + native MCP) |
+| **Codex CLI** | ✅ shipped (`codex exec --experimental-json`, thread resume, native MCP) |
+| **Gemini CLI** | ✅ shipped (`gemini --output-format stream-json`, `--resume`, MCP allow-list) |
+| **Native ACP Editors & Runtimes (`agent-os acp`)** | ✅ shipped — bi-directional ACP JSON-RPC 2.0 (Zed, JetBrains, Antigravity, VS Code, ACP-compatible CLIs like OpenCode) |
+| **MCP Governance Proxy (`agent-os mcp-proxy`)** | ✅ shipped — stdio & Streamable-HTTP `2025-03-26` (`Mcp-Session-Id` + OAuth WAG JWT) for Cursor, OpenClaw, Hermes, Claude Desktop, Windsurf, or any MCP client |
+| **Headless CLI & RPC (`agent-os run`)** | ✅ shipped — scriptable CI/headless execution (`agent-os run rpc`) & deterministic `agent-os replay` |
+| **Governed BYOA Frameworks (TS & zero-dep Python)** | ✅ shipped — LangGraph, CrewAI, OpenAI Agents SDK, Google ADK, Vercel AI SDK, Mastra, PydanticAI, LlamaIndex, Microsoft Agent Framework, AWS Strands, AG2 + **AG-UI SSE** & **Google A2A Gateway** (`/.well-known/agent.json`) |
 
-Verified by `npm run verify-adapters`. Per-runtime spikes + blockers live in
-[`docs/adapters/`](docs/adapters/README.md).
+Verified by `npm run verify-adapters`, `npm run verify-acp-and-cli`, `npm run verify-mcp-proxy`, and `npm run verify-ag-ui-and-byoa`. Details live in [`docs/adapters/`](docs/adapters/README.md).
 
-### API providers (fuel, BYOK)
+### API providers & local LLM runtimes (fuel, BYOK)
 
-Bring your own model API as **fuel** for an agent — a separate layer from the CLI runtimes above.
-**BYOK is structural:** a config stores only the env-var *name*; the key resolves locally at call
-time and never serializes, logs, or reaches a lobby.
+Bring your own model API or local GPU runtime as **fuel** for an agent — a separate layer from the CLI runtimes above. **BYOK is structural:** configs store only the env-var *name*; keys resolve locally at call time and never serialize, log, or reach a lobby.
 
-| Provider | Status |
+| Provider / Runtime | Status |
 |---|---|
-| OpenAI-compatible (Chat Completions) | ✅ shipped (BYOK) |
-| Anthropic-compatible (Messages) | ✅ shipped (BYOK) |
-| Native Google Gemini API (`generateContent` + SSE + tools) | ✅ shipped (BYOK + automatic failover) |
+| **OpenAI-compatible (Chat Completions)** | ✅ shipped (BYOK — OpenAI, OpenRouter, Groq, Together, DeepSeek, Fireworks) |
+| **Anthropic-compatible (Messages)** | ✅ shipped (BYOK — Claude Opus / Sonnet / Haiku + prompt caching) |
+| **Native Google Gemini API** | ✅ shipped (BYOK + automatic failover — Gemini 4 & 2.5 `generateContent`, SSE, tools, `thoughtSignature` & `thinkingLevel`) |
+| **Local / Offline LLMs (`agent-os models`)** | ✅ shipped — loopback-guarded Ollama, LM Studio, Unsloth, vLLM & llama.cpp + automatic **Hybrid Tier Router** (local → frontier with FinOps metering) |
 
-Verified by `npm run verify-providers`. Contract + BYOK model in
-[`docs/providers/`](docs/providers/README.md).
+Verified by `npm run verify-providers` and `npm run verify-capability-packs-and-models`. Contract + BYOK model in [`docs/providers/`](docs/providers/README.md).
 
 ### Agent identity & accountability
 

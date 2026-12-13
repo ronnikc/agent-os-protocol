@@ -62,16 +62,17 @@ Status legend: ✅ adapter shipped · 🔜 next spike · ⚠️ blocked (see not
 Capability cells for runtimes without a shipped adapter are **provisional** until confirmed in a
 live discovery spike (charter §8).
 
-| Runtime | Status | Install / Auth | Interactive | Headless | JSON stream | Resume | MCP | Spike |
+| Runtime / Bridge | Status | Install / Auth | Interactive | Headless | JSON stream | Resume | MCP / Protocol | Notes |
 |---|---|---|---|---|---|---|---|---|
-| **Claude CLI** | ✅ Phase 4 | `npm i -g @anthropic-ai/claude-code`; `claude login` | ✅ | ✅ | ✅ | ✅ | ✅ | (relay/SDK) |
-| **Codex CLI** | ✅ Phase 5 | `npm i -g @openai/codex`; ChatGPT login / `OPENAI_API_KEY` | ✅ | ✅ `codex exec` | ✅ `--experimental-json` (JSONL) | ✅ `resume <id>` | ✅ | [codex-cli.md](codex-cli.md) |
+| **Claude CLI** | ✅ Shipped | `npm i -g @anthropic-ai/claude-code`; `claude login` | ✅ | ✅ | ✅ | ✅ | ✅ | `claude-cli.ts` (relay/SDK) |
+| **Codex CLI** | ✅ Shipped | `npm i -g @openai/codex`; ChatGPT login / `OPENAI_API_KEY` | ✅ | ✅ `codex exec` | ✅ `--experimental-json` (JSONL) | ✅ `resume <id>` | ✅ | [codex-cli.md](codex-cli.md) |
 | **Gemini CLI** | ✅ Shipped | `npm i -g @google/gemini-cli`; Google login / `GEMINI_API_KEY` | ✅ | ✅ `gemini -p ""` | ✅ `--output-format stream-json` | ✅ `--resume <id>` | ✅ | `gemini-cli.ts` |
-| **OpenCode** | 🔜 next | `npm i -g opencode-ai` / curl | ✅ | ✅ `opencode run` | ✅ `--format json` / ACP nd-JSON | ✅ sessions | ✅ | [runtime-spikes.md](runtime-spikes.md#opencode) |
-| **Cursor CLI** | ⚠️ TTY | `cursor login` | ✅ | ✅ `cursor-agent -p` | ✅ `--output-format json\|stream-json` | ✅ `--resume` | ✅ | [runtime-spikes.md](runtime-spikes.md#cursor-cli) |
-| **Hermes** | ⬜ | _to confirm_ | ? | ? | ? | ? | ? | [runtime-spikes.md](runtime-spikes.md#hermes) |
-| **OpenClaw** | ⬜ | _to confirm_ | ? | ? | ? | ? | ? | [runtime-spikes.md](runtime-spikes.md#openclaw) |
-| **Anthropic / OpenAI / Gemini API** | ✅ Shipped | BYOK (local) or encrypted custody (hosted) + failover | n/a | ✅ | ✅ | ✅ | tool-use | (provider layer) |
+| **Native ACP (`agent-os acp`)** | ✅ Shipped | Built-in (`acp-client-adapter.ts` / `AcpGovernanceServer`) | ✅ | ✅ | ✅ ACP JSON-RPC 2.0 | ✅ | ✅ ACP | Zed, JetBrains, Antigravity, VS Code, OpenCode (ACP) |
+| **MCP Governance Proxy (`agent-os mcp-proxy`)** | ✅ Shipped | Built-in (`@agent-os-protocol/governance-bridge`) | ✅ | ✅ | ✅ stdio / SSE | ✅ `Mcp-Session-Id` | ✅ MCP `2025-03-26` + WAG JWT | Cursor, OpenClaw, Hermes, Claude Desktop, Windsurf, any MCP client |
+| **Headless CLI & RPC (`agent-os run`)** | ✅ Shipped | Built-in (`bin/agent-os.mjs`) | n/a | ✅ | ✅ JSON-RPC | ✅ `agent-os replay` | ✅ | CI / scripted pipelines |
+| **BYOA Frameworks + AG-UI / A2A** | ✅ Shipped | `@agent-os-protocol/governance-bridge` · `pip install agent-os-bridge` | n/a | ✅ | ✅ AG-UI SSE | ✅ | A2A `/.well-known/agent.json` | LangGraph, CrewAI, OpenAI Agents, Google ADK, Vercel AI, Mastra, PydanticAI, LlamaIndex, Microsoft Agent, AWS Strands, AG2 |
+| **Anthropic / OpenAI / Gemini / Local LLM API** | ✅ Shipped | BYOK (local), Local GPU (`agent-os models`), or encrypted custody (hosted) + failover | n/a | ✅ | ✅ | ✅ | tool-use | [providers/README.md](../providers/README.md) |
+| **Direct spawn-only Cursor CLI / standalone OpenCode CLI** | ℹ️ Use MCP Proxy / ACP above | Direct PTY spawn deferred; use `agent-os mcp-proxy` (Cursor) or `agent-os acp` (OpenCode) | ✅ via bridge | ✅ via bridge | ✅ via bridge | ✅ | ✅ | [runtime-spikes.md](runtime-spikes.md) |
 
 **Phase 5 exit:** ≥1 new runtime PoC (Codex ✅) + the others documented with blockers
 ([runtime-spikes.md](runtime-spikes.md)).
