@@ -9,6 +9,19 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [4.3.1] — 2026-12-14
+
+Precision & signal-to-noise patch for the offline CycloneDX 1.6 CBOM scanner (`@agent-os-protocol/pq-crypto`, `agent-os cbom`, `CbomMcpServer`) based on real-world multi-repo field testing.
+
+### Fixed & Improved
+- **Structured CBOM Allow-List & Reason-Required Inline Suppressions (`packages/pq-crypto/src/cbom-scanner.ts`, `agent-os/scripts/cbom-cli.ts`, #583):**
+  - Added `.agent-os-cbom-allow.json` auto-loading (plus `--allowlist <file>` and `options.allowlist` accepting `{ ruleId, path, line?, reason }` with prefix globs) and same-line/preceding-line `cbom-ignore: <RULE_ID|*> reason="..."` inline directives (fail-closed if `reason` is omitted) for vetted non-security uses such as Git blob SHA-1 and short bucket IDs.
+  - Suppressed findings are excluded from quantum readiness penalties and logged transparently in `suppressedFindings[]` and `cbom.metadata.properties` (`agent-os:suppressedFindings`).
+- **Comment Stripping, Public-Key-Only PEM Skipping & Lockfile Skipping (#583):**
+  - Added quote-aware stripping of `//`, `/* ... */`, and `#` comments in source/config files so prose comments mentioning `secp256k1` or `RSA-OAEP` no longer create false positives.
+  - Skipped public-key-only PEM blocks (`BEGIN [RSA|EC] PUBLIC KEY`) by default (opt-in via `includePublicKeyPems: true` / `--include-public-pems`), while continuing to flag private keys and X.509 certificates.
+  - Skipped dependency lockfiles (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Cargo.lock`, `go.sum`, `poetry.lock`, `uv.lock`, `composer.lock`, `Gemfile.lock`, `Pipfile.lock`) with explicit `reason: "lockfile"` coverage accounting in `skippedFiles[]`.
+
 ## [4.3.0] — 2026-12-14
 
 Offline Cryptographic Asset Discovery & CycloneDX 1.6 CBOM Scanner (`agent-os cbom`), Read-Only CBOM MCP Server (`CbomMcpServer`), Symmetrical `122 × 122 × 23` PQC Transition & PKI/TLS Migration Roster Expansion, Open Protocol v2.0 OG Social Card, and Updated Runtime Adapter & Local LLM Provider Documentation.

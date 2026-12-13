@@ -9,6 +9,31 @@
 
 export const NEWS_POSTS = [
   {
+    version: '4.3.1',
+    slug: 'v4.3.1',
+    date: '2026-12-14',
+    phase: 'CBOM Scanner Precision Patch (Allow-List, Inline Ignore, Comment, Public-PEM & Lockfile Filters)',
+    category: 'governance',
+    badge: 'Patch Release',
+    headline: 'Agent OS Protocol v4.3.1: CBOM Allow-Lists, Reason-Required Inline Ignore, Comment Stripping, Public-PEM & Lockfile Filters',
+    summary:
+      'v4.3.1 refines @agent-os-protocol/pq-crypto’s offline CycloneDX 1.6 CBOM scanner following real-world multi-repo testing: adds structured .agent-os-cbom-allow.json allow-lists and fail-closed reason-required inline cbom-ignore comments for non-security hashes (such as Git blob SHA-1 and bucket IDs), quote-aware comment stripping so prose mentions of secp256k1 stop creating false positives, skips public-key-only PEMs by default (preserving private-key and X.509 cert detection), and skips dependency lockfiles with explicit skippedFiles coverage accounting.',
+    whyItMatters:
+      'A cryptographic inventory tool is only actionable when real-world repositories get high-signal scores without false alarms from comments, public test vectors, lockfiles, or Git blob SHA-1 hashes—while keeping every suppression explicitly justified and auditable.',
+    highlights: [
+      {
+        title: 'Auditable Allow-Lists & Fail-Closed Inline Suppressions',
+        body: 'Added .agent-os-cbom-allow.json (--allowlist / options.allowlist) supporting { ruleId, path, line?, reason } plus inline cbom-ignore: <RULE_ID> reason="..." comments; directives without a non-empty reason fail closed, and all suppressed entries are recorded in suppressedFindings[] and CycloneDX metadata.',
+      },
+      {
+        title: 'Comment Stripping, Public-Key PEM & Lockfile Filtering',
+        body: 'Added quote-aware //, /* */, and # comment stripping for source/config files, skipped public-only PEM blocks (BEGIN [RSA|EC] PUBLIC KEY) by default with opt-in --include-public-pems, and skipped package-lock.json / Cargo.lock / go.sum / yarn.lock with explicit reason="lockfile" coverage accounting.',
+      },
+    ],
+    verifyCmd: 'npm run verify-cbom-and-pqc-pack && node bin/agent-os.mjs cbom packages/pq-crypto',
+    tags: ['v4.3.1', 'CBOM', 'CycloneDX 1.6', 'PQC', 'pq-crypto'],
+  },
+  {
     version: '4.3.0',
     slug: 'v4.3.0',
     date: '2026-12-14',
