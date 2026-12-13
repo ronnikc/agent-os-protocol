@@ -48,9 +48,10 @@ So a key flows **local env → provider API** directly; it does **not** flow int
 
 | Provider | `id` | Endpoint | Auth header | Streaming | Works with |
 |---|---|---|---|---|---|
-| OpenAI-compatible | `openai-compatible` | `POST {baseUrl}/chat/completions` | `Authorization: Bearer …` | SSE `choices[].delta.content` | OpenAI, OpenRouter, Together, vLLM, LM Studio, Ollama's OpenAI shim |
-| Anthropic-compatible | `anthropic-compatible` | `POST {baseUrl}/v1/messages` | `x-api-key` + `anthropic-version` | SSE `content_block_delta` | Anthropic API + compatible gateways |
-| Google Gemini API | `gemini-compatible` | `POST {baseUrl}/models/{model}:generateContent` | `x-goog-api-key` (header only) | SSE `:streamGenerateContent?alt=sse` | Google AI Studio (`gemini-2.5-pro`, `gemini-2.5-flash`) + Vertex AI gateways |
+| OpenAI-compatible | `openai-compatible` | `POST {baseUrl}/chat/completions` | `Authorization: Bearer …` | SSE `choices[].delta.content` | OpenAI, OpenRouter, Groq, Together, DeepSeek, Fireworks, vLLM |
+| Anthropic-compatible | `anthropic-compatible` | `POST {baseUrl}/v1/messages` | `x-api-key` + `anthropic-version` | SSE `content_block_delta` | Anthropic API (Claude Opus / Sonnet / Haiku) + compatible gateways |
+| Google Gemini API | `gemini-compatible` | `POST {baseUrl}/models/{model}:generateContent` | `x-goog-api-key` (header only) | SSE `:streamGenerateContent?alt=sse` | Google AI Studio (**Gemini 4** with `thoughtSignature` & `thinkingLevel`, `gemini-2.5-pro`, `gemini-2.5-flash`) + Vertex AI gateways |
+| Local / Offline AI Runtimes | `local-offline` (`LocalModelServiceManager`) | Loopback-only (`127.0.0.1` / `::1`) | None (loopback-guarded) | SSE + tool calls | **Ollama**, **LM Studio**, **Unsloth**, **vLLM**, **llama.cpp** via `agent-os models` + automatic **Hybrid Tier Router** (local → frontier) |
 
 Capabilities are declared per provider (`validateConfig().capabilities`): tool use, function
 calling, streaming, JSON mode (OpenAI), vision.
