@@ -1,7 +1,7 @@
 replicaCount: 2
 
 image:
-  repository: ghcr.io/ronnikc/agent-os-lobby
+  repository: ghcr.io/ronnikc/agent-os-protocol-lobby
   tag: "3.0.0"
   pullPolicy: IfNotPresent
 

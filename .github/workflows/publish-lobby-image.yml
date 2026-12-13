@@ -34,12 +34,12 @@ jobs:
             -f deploy/Dockerfile.lobby-all-in-one \
             --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
             --label "org.opencontainers.image.revision=${{ github.sha }}" \
-            -t ghcr.io/ronnikc/agent-os-lobby:ci-smoke \
+            -t ghcr.io/ronnikc/agent-os-protocol-lobby:ci-smoke \
             .
       - name: Live container smoke test (/health & /metrics)
         run: |
           docker run -d --name agent-os-lobby-smoke -p 127.0.0.1:4810:4810 \
-            ghcr.io/ronnikc/agent-os-lobby:ci-smoke
+            ghcr.io/ronnikc/agent-os-protocol-lobby:ci-smoke
           trap 'rc=$?; if [ "$rc" -ne 0 ]; then docker logs agent-os-lobby-smoke || true; fi; docker rm -f agent-os-lobby-smoke >/dev/null 2>&1 || true' EXIT
           ready=0
           for i in $(seq 1 20); do
@@ -62,7 +62,7 @@ jobs:
       - name: Push image to GHCR
         if: github.event_name != 'pull_request'
         run: |
-          IMAGE="ghcr.io/ronnikc/agent-os-lobby"
+          IMAGE="ghcr.io/ronnikc/agent-os-protocol-lobby"
           SHA_TAG="${IMAGE}:sha-${GITHUB_SHA::7}"
           docker tag "${IMAGE}:ci-smoke" "${IMAGE}:latest"
           docker tag "${IMAGE}:ci-smoke" "${SHA_TAG}"

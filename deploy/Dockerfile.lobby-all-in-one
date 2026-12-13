@@ -3,7 +3,7 @@
 # 1-Command All-in-One Agent OS Protocol Lobby Server (Phase 31 / AO-31F)
 #
 # Quick start:
-#   docker run -p 4810:4810 -v agent-os-data:/data ghcr.io/ronnikc/agent-os-lobby:latest
+#   docker run -p 4810:4810 -v agent-os-data:/data ghcr.io/ronnikc/agent-os-protocol-lobby:latest
 
 FROM node:22-slim AS builder
 WORKDIR /app

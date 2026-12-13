@@ -17,7 +17,7 @@ There are 4 supported paths:
      Runs the compiled Lobby server with persistent SQLite WAL out of the box
      (no PostgreSQL required unless DATABASE_URL is supplied):
        docker run -p 4810:4810 -v agent-os-data:/data \
-         ghcr.io/ronnikc/agent-os-lobby:latest
+         ghcr.io/ronnikc/agent-os-protocol-lobby:latest
      Build locally from source:
        docker build -f deploy/Dockerfile.lobby-all-in-one -t agent-os-lobby .
 

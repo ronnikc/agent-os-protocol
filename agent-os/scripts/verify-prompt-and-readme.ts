@@ -26,7 +26,7 @@ async function main() {
   assert.ok(readme.includes('docs/assets/agent-os-stack-light.svg'), 'README.md missing light SVG stack diagram');
   assert.ok(readme.includes('prompt.txt'), 'README.md must link prompt.txt');
   assert.ok(readme.includes('docs/release-history.md'), 'README.md must link docs/release-history.md');
-  assert.ok(readme.includes('ghcr.io/ronnikc/agent-os-lobby:latest'), 'README.md missing 1-command Docker trial');
+  assert.ok(readme.includes('ghcr.io/ronnikc/agent-os-protocol-lobby:latest'), 'README.md missing 1-command Docker trial');
 
   for (const rel of [
     'docs/assets/agent-os-stack-dark.svg',
