@@ -1,0 +1,112 @@
+asyncapi: 3.0.0
+info:
+  title: Agent OS Protocol — Real-Time Event & Streaming API
+  version: 4.1.0
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+  description: >
+    Formal AsyncAPI 3.0 specification for Agent OS Protocol real-time channels:
+    Swarm Lobby WebSocket, Panel SSE, SwarmSessionRuntime SSE, AG-UI SSE, and
+    Watch & Take Over Browser Viewport streams.
+channels:
+  lobbyWs:
+    address: /ws
+    description: Scoped Swarm Lobby WebSocket channel (tasks, messages, presence, kill-switch)
+    messages:
+      lobbyEvent:
+        $ref: '#/components/messages/LobbyEvent'
+  panelEventsSse:
+    address: /api/events
+    description: Loopback Panel Server-Sent Events stream
+    messages:
+      panelEvent:
+        $ref: '#/components/messages/PanelEvent'
+  swarmRuntimeSse:
+    address: /api/ops/swarm/events
+    description: Live SwarmSessionRuntime parallel-wave & Kill-Switch shockwave stream
+    messages:
+      swarmRuntimeEvent:
+        $ref: '#/components/messages/SwarmRuntimeEvent'
+  agUiStreamSse:
+    address: /ag-ui
+    description: Standard AG-UI SSE lifecycle & governed Generative UI stream
+    messages:
+      agUiEvent:
+        $ref: '#/components/messages/AgUiEvent'
+  browserViewportSse:
+    address: /api/ops/browser/session/events
+    description: Live redacted CDP viewport frame & Human Take Over event stream
+    messages:
+      browserTakeoverEvent:
+        $ref: '#/components/messages/BrowserTakeoverEvent'
+components:
+  messages:
+    LobbyEvent:
+      name: LobbyEvent
+      contentType: application/json
+      payload:
+        type: object
+        required: [type, timestamp]
+        properties:
+          type:
+            type: string
+          room:
+            type: string
+          timestamp:
+            type: string
+    PanelEvent:
+      name: PanelEvent
+      contentType: application/json
+      payload:
+        type: object
+        required: [event, data]
+        properties:
+          event:
+            type: string
+          data:
+            type: object
+    SwarmRuntimeEvent:
+      name: SwarmRuntimeEvent
+      contentType: application/json
+      payload:
+        type: object
+        required: [seq, type, sessionId, timestamp]
+        properties:
+          seq:
+            type: integer
+          type:
+            type: string
+            enum: [run_started, wave_started, node_started, node_completed, node_halted, checkpoint_saved, kill_switch_halt, run_finished]
+          sessionId:
+            type: string
+          timestamp:
+            type: string
+    AgUiEvent:
+      name: AgUiEvent
+      contentType: application/json
+      payload:
+        type: object
+        required: [type, timestamp]
+        properties:
+          type:
+            type: string
+            enum: [RUN_STARTED, TEXT_MESSAGE_START, TEXT_MESSAGE_CONTENT, TEXT_MESSAGE_END, TOOL_CALL_START, TOOL_CALL_ARGS, TOOL_CALL_END, STATE_SNAPSHOT, STATE_DELTA, CUSTOM, RUN_FINISHED, RUN_ERROR]
+          timestamp:
+            type: integer
+    BrowserTakeoverEvent:
+      name: BrowserTakeoverEvent
+      contentType: application/json
+      payload:
+        type: object
+        required: [seq, type, sessionId, timestamp]
+        properties:
+          seq:
+            type: integer
+          type:
+            type: string
+            enum: [session_started, frame_updated, takeover_started, handback_completed, step_recorded, session_closed]
+          sessionId:
+            type: string
+          timestamp:
+            type: string

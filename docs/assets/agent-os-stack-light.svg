@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" role="img" aria-label="Agent OS Protocol 4-Layer Architecture Stack (Light)">
+  <rect width="960" height="420" rx="18" fill="#f8fafc"/>
+  <text x="480" y="38" text-anchor="middle" fill="#0f172a" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="20" font-weight="700">Agent OS Protocol — 100% Apache-2.0 Accountable Agent Stack</text>
+  <text x="480" y="60" text-anchor="middle" fill="#475569" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="12">Local-First · Zero Closed-Source Paywall · Open Protocol v2.0 (Ed25519 + NIST FIPS-204 ML-DSA-65)</text>
+
+  <rect x="36" y="80" width="888" height="68" rx="12" fill="#ffffff" stroke="#0891b2" stroke-width="1.5"/>
+  <text x="56" y="104" fill="#0e7490" font-family="system-ui,sans-serif" font-size="12" font-weight="700">EXPERIENCE &amp; CONTROL PLANES</text>
+  <text x="56" y="128" fill="#1e293b" font-family="system-ui,sans-serif" font-size="13">Desktop App (Tauri v2 · Zero Node/Docker)  ·  Visual Mission Control  ·  Watch &amp; Take Over Browser  ·  /try/ &amp; /verify/  ·  Mobile Companion PWA</text>
+
+  <rect x="36" y="164" width="888" height="68" rx="12" fill="#ffffff" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="56" y="188" fill="#6d28d9" font-family="system-ui,sans-serif" font-size="12" font-weight="700">INTEROP &amp; BRING-YOUR-OWN-AGENT (BYOA) PROTOCOLS</text>
+  <text x="56" y="212" fill="#1e293b" font-family="system-ui,sans-serif" font-size="13">AG-UI + Generative UI  ·  Google A2A (/.well-known/agent.json)  ·  MCP Streamable-HTTP 2025-03-26  ·  ACP  ·  OpenAPI 3.1 / AsyncAPI 3.0  ·  OTel GenAI</text>
+
+  <rect x="36" y="248" width="888" height="68" rx="12" fill="#ffffff" stroke="#059669" stroke-width="1.5"/>
+  <text x="56" y="272" fill="#047857" font-family="system-ui,sans-serif" font-size="12" font-weight="700">OPEN PROTOCOL v2.0 CRYPTOGRAPHIC GOVERNANCE (TS · GO · RUST · PYTHON)</text>
+  <text x="56" y="296" fill="#1e293b" font-family="system-ui,sans-serif" font-size="13">DecisionReceipt (Ed25519 / FIDO2 / QR / ML-DSA-65)  ·  AgentPassport v2  ·  DelegationChain  ·  Kill-Switch (&lt;1 ms)  ·  60-Probe Red-Team Arena</text>
+
+  <rect x="36" y="332" width="888" height="68" rx="12" fill="#ffffff" stroke="#d97706" stroke-width="1.5"/>
+  <text x="56" y="356" fill="#b45309" font-family="system-ui,sans-serif" font-size="12" font-weight="700">EXECUTION, MEMORY, IDENTITY &amp; COMMERCE</text>
+  <text x="56" y="380" fill="#1e293b" font-family="system-ui,sans-serif" font-size="13">120 Agents × 120 Skills × 22 Presets  ·  SwarmSessionRuntime  ·  SQLite WAL / Postgres RLS  ·  Concordium CIS-8004 &amp; EUDI  ·  x402 VoP &amp; PLL Escrow</text>
+</svg>

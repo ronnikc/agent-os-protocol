@@ -47,6 +47,12 @@ from .v2_artifacts import (
     verify_agent_passport_v2,
     verify_execution_attestation_v12,
 )
+from .byoa_harnesses import (
+    wrap_ag2_tool,
+    wrap_llamaindex_tool,
+    wrap_pydantic_ai_tool,
+    wrap_strands_tool,
+)
 
 __all__ = [
     "AgentOsGovernanceClient",
@@ -81,6 +87,10 @@ __all__ = [
     "verify_pq_cosignature_v12",
     "verify_webauthn_fido2_envelope",
     "verify_workload_identity",
+    "wrap_ag2_tool",
     "wrap_crewai_tool",
     "wrap_langgraph_tool",
+    "wrap_llamaindex_tool",
+    "wrap_pydantic_ai_tool",
+    "wrap_strands_tool",
 ]

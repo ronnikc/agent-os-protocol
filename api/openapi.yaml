@@ -1,0 +1,499 @@
+openapi: 3.1.0
+info:
+  title: Agent OS Protocol — Control Plane & Interop API
+  version: 4.1.0
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+  description: >
+    Formal contract-first OpenAPI 3.1 specification covering the Agent OS Panel loopback
+    Operations Cockpit, Live Browser Takeover & Skill Recorder, SwarmSessionRuntime,
+    Lobby HTTP control plane, MCP Streamable-HTTP 2025-03-26, Google A2A, and AG-UI endpoints.
+servers:
+  - url: http://127.0.0.1:4800
+    description: Local Agent OS Panel (loopback-only mutations)
+  - url: http://127.0.0.1:4810
+    description: Agent OS Swarm Lobby Server (SQLite WAL / PostgreSQL RLS)
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Service liveness and store telemetry
+      responses:
+        '200':
+          description: Healthy service response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /metrics:
+    get:
+      operationId: getMetrics
+      summary: Zero-PII Prometheus / OpenMetrics governance counters
+      responses:
+        '200':
+          description: Prometheus text exposition
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/ops/system-health:
+    get:
+      operationId: getOpsSystemHealth
+      summary: Local Panel runtime & SQLite WAL health diagnostics
+      responses:
+        '200':
+          description: System health report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkEnvelope'
+  /api/ops/policy/compile:
+    post:
+      operationId: compileNaturalLanguagePolicy
+      summary: Compile plain-English governance intent into a verifiable PolicyRuleSet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PolicyCompileRequest'
+      responses:
+        '200':
+          description: Compiled policy ruleset with blast-radius diff
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkEnvelope'
+        '403':
+          description: Monotonic security invariant violation (fail-closed)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefusalError'
+  /api/ops/redteam/run:
+    post:
+      operationId: runRedTeamArena
+      summary: Execute 60 isolated adversarial attack probes and mint a signed GovernanceResilienceCertificate
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RedTeamRunRequest'
+      responses:
+        '200':
+          description: Red-Team Arena report and signed certificate
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkEnvelope'
+  /api/ops/passport/inspect:
+    post:
+      operationId: inspectAgentPassportV2
+      summary: Verify an Open Protocol v2.0 AgentPassport (Ed25519 + optional ML-DSA-65)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PassportInspectRequest'
+      responses:
+        '200':
+          description: Verified passport result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkEnvelope'
+        '403':
+          description: Verification failed closed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefusalError'
+  /api/ops/rfq/preview:
+    post:
+      operationId: previewGovernedRfq
+      summary: Compute deterministic Autonomous RFQ digest and sealed quote commitment
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: RFQ and commitment hashes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkEnvelope'
+  /api/ops/swarm/run:
+    post:
+      operationId: runSwarmSession
+      summary: Execute a parallel-wave SwarmSessionRuntime DAG and return checkpoint + signed SwarmRunBundle
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SwarmRunRequest'
+      responses:
+        '200':
+          description: Swarm run checkpoint and signed bundle
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkEnvelope'
+        '403':
+          description: DAG cycle, budget overflow, or delegation attenuation refusal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefusalError'
+  /api/ops/swarm/halt:
+    post:
+      operationId: haltSwarmSession
+      summary: Trigger sub-50ms fleet or session KillSwitchController emergency halt
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SwarmHaltRequest'
+      responses:
+        '200':
+          description: Kill-switch activated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkEnvelope'
+  /api/ops/browser/session/start:
+    post:
+      operationId: startBrowserTakeoverSession
+      summary: Start a policy-scoped Watch & Take Over browser session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BrowserSessionStartRequest'
+      responses:
+        '200':
+          description: Browser takeover session started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkEnvelope'
+  /api/ops/browser/session/takeover:
+    post:
+      operationId: triggerBrowserHumanTakeover
+      summary: Pause autonomous browser actions and hand live viewport control to a human operator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BrowserSessionActionRequest'
+      responses:
+        '200':
+          description: Session entered human_takeover mode
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkEnvelope'
+  /api/ops/browser/session/handback:
+    post:
+      operationId: handBackBrowserToAgent
+      summary: Return viewport control to the governed agent (mutations remain receipt-gated)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BrowserSessionActionRequest'
+      responses:
+        '200':
+          description: Session returned to watching mode
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkEnvelope'
+  /api/ops/browser/session/record-step:
+    post:
+      operationId: recordBrowserDemoStep
+      summary: Record a demonstrated browser step with automatic password and secret scrubbing
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BrowserRecordStepRequest'
+      responses:
+        '200':
+          description: Step recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkEnvelope'
+  /api/ops/browser/session/compile-skill:
+    post:
+      operationId: compileBrowserRecordedSkill
+      summary: Compile recorded browser steps into a safety-linted Skill Studio SKILL.md v1.1.0 candidate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BrowserCompileSkillRequest'
+      responses:
+        '200':
+          description: Safety-linted skill candidate compiled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkEnvelope'
+  /.well-known/agent.json:
+    get:
+      operationId: getA2aAgentCard
+      summary: Google A2A Agent Card embedding signed Open Protocol v2.0 AgentPassport
+      responses:
+        '200':
+          description: A2A Agent Card JSON
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/A2aAgentCard'
+  /a2a:
+    post:
+      operationId: invokeA2aJsonRpc
+      summary: Governed Google A2A JSON-RPC 2.0 endpoint (tasks/send, tasks/get, tasks/cancel)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JsonRpcRequest'
+      responses:
+        '200':
+          description: JSON-RPC 2.0 response
+          content:
+            application/json:
+              schema:
+                type: object
+  /mcp:
+    post:
+      operationId: invokeMcpStreamableHttp
+      summary: Governed MCP Streamable-HTTP (2024-11-05 & 2025-03-26) JSON-RPC endpoint
+      parameters:
+        - name: Mcp-Session-Id
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JsonRpcRequest'
+      responses:
+        '200':
+          description: MCP JSON-RPC response
+          content:
+            application/json:
+              schema:
+                type: object
+    delete:
+      operationId: terminateMcpSession
+      summary: Terminate an active MCP Streamable-HTTP session
+      parameters:
+        - name: Mcp-Session-Id
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Session terminated
+        '404':
+          description: Unknown or already-closed session
+  /ag-ui:
+    post:
+      operationId: runAgUiStream
+      summary: Governed AG-UI SSE endpoint with fail-closed DecisionReceipt approval cards
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgUiRunRequest'
+      responses:
+        '200':
+          description: AG-UI text/event-stream events
+          content:
+            text/event-stream:
+              schema:
+                type: string
+components:
+  schemas:
+    OkEnvelope:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+    HealthResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        service:
+          type: string
+        version:
+          type: string
+    RefusalError:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        code:
+          type: string
+        error:
+          type: string
+    PolicyCompileRequest:
+      type: object
+      required: [intentText]
+      properties:
+        intentText:
+          type: string
+        baseline:
+          type: object
+    RedTeamRunRequest:
+      type: object
+      properties:
+        workspaceLabel:
+          type: string
+    PassportInspectRequest:
+      type: object
+      required: [passport]
+      properties:
+        passport:
+          type: object
+        options:
+          type: object
+    SwarmRunRequest:
+      type: object
+      properties:
+        sessionId:
+          type: string
+        goal:
+          type: string
+        totalBudgetUsd:
+          type: number
+        nodes:
+          type: array
+          items:
+            type: object
+    SwarmHaltRequest:
+      type: object
+      properties:
+        sessionId:
+          type: string
+        reason:
+          type: string
+    BrowserSessionStartRequest:
+      type: object
+      required: [allowedOrigins]
+      properties:
+        sessionId:
+          type: string
+        allowedOrigins:
+          type: array
+          items:
+            type: string
+    BrowserSessionActionRequest:
+      type: object
+      required: [sessionId]
+      properties:
+        sessionId:
+          type: string
+        reason:
+          type: string
+        note:
+          type: string
+    BrowserRecordStepRequest:
+      type: object
+      required: [sessionId, action, url]
+      properties:
+        sessionId:
+          type: string
+        actor:
+          type: string
+          enum: [human, agent]
+        action:
+          type: string
+          enum: [navigate, click, type, select, assert]
+        url:
+          type: string
+        selector:
+          type: string
+        value:
+          type: string
+    BrowserCompileSkillRequest:
+      type: object
+      required: [sessionId, title, whenToUse]
+      properties:
+        sessionId:
+          type: string
+        title:
+          type: string
+        whenToUse:
+          type: string
+    A2aAgentCard:
+      type: object
+      required: [name, url, protocolVersion, skills, extensions]
+      properties:
+        name:
+          type: string
+        url:
+          type: string
+        protocolVersion:
+          type: string
+        skills:
+          type: array
+          items:
+            type: object
+        extensions:
+          type: object
+    JsonRpcRequest:
+      type: object
+      required: [jsonrpc, method]
+      properties:
+        jsonrpc:
+          type: string
+          const: '2.0'
+        id:
+          type: [string, integer, 'null']
+        method:
+          type: string
+        params:
+          type: object
+    AgUiRunRequest:
+      type: object
+      required: [prompt]
+      properties:
+        threadId:
+          type: string
+        runId:
+          type: string
+        prompt:
+          type: string
+        toolCall:
+          type: object
+        decisionReceipt:
+          type: object
+        genUiCard:
+          type: object

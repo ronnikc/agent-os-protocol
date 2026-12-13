@@ -62,6 +62,7 @@ import {
 } from '@agent-os/lobby-server';
 import type { MemoryStore, OutcomeTelemetryStore } from '@agent-os/memory';
 import { probeOsSandboxCapabilities } from '@agent-os/adapters';
+import { BrowserTakeoverSession } from '@agent-os/browser-tools';
 import type { PanelRouteContext } from './types.js';
 import { runAdversarialAttackCatalogue } from '../attack-catalogue.js';
 import { runDoctorFix } from '../doctor-fix.js';
@@ -99,6 +100,7 @@ const defaultMetricsRegistry = new AgentOsMetricsRegistry();
 const defaultLocalModelManager = new LocalModelServiceManager();
 const defaultOpsKillSwitch = new KillSwitchController();
 const activeSwarmSessions = new Map<string, SwarmSessionRuntime>();
+const activeBrowserTakeoverSessions = new Map<string, BrowserTakeoverSession>();
 let ephemeralCockpitSigner: ReturnType<typeof generateKeyPairSync> | null = null;
 function getCockpitSigner() {
   if (!ephemeralCockpitSigner) {
@@ -1073,6 +1075,100 @@ export async function handleOpsRoutes(
       defaultOpsKillSwitch.activate({ scope: 'global', reason, activatedBy: 'panel-cockpit' });
     }
     sendJson(res, { ok: true, code: 'KILL_SWITCH_ACTIVE', sessionId: sid || 'global', reason }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/ops/browser/session/start' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden non-loopback browser session request' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as { sessionId?: string; allowedOrigins?: string[] };
+    const sid = String(body?.sessionId ?? `browser-${Date.now()}`).slice(0, 64);
+    const allowedOrigins = Array.isArray(body?.allowedOrigins) ? body.allowedOrigins.map(String) : [];
+    const sess = new BrowserTakeoverSession({ sessionId: sid, allowedOrigins });
+    activeBrowserTakeoverSessions.set(sid, sess);
+    sendJson(res, { ok: true, sessionId: sid, mode: sess.getMode(), allowedOrigins }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/ops/browser/session/takeover' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden non-loopback browser takeover request' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as { sessionId?: string; operatorId?: string; reason?: string };
+    const sess = activeBrowserTakeoverSessions.get(String(body?.sessionId ?? ''));
+    if (!sess) {
+      sendJson(res, { ok: false, error: 'Browser session not found' }, 404, req);
+      return true;
+    }
+    const resMode = sess.requestHumanTakeover(String(body?.operatorId ?? 'panel-operator'), String(body?.reason ?? 'Operator takeover'));
+    sendJson(res, resMode, 200, req);
+    return true;
+  }
+
+  if (path === '/api/ops/browser/session/handback' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden non-loopback browser handback request' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as { sessionId?: string; operatorId?: string; note?: string };
+    const sess = activeBrowserTakeoverSessions.get(String(body?.sessionId ?? ''));
+    if (!sess) {
+      sendJson(res, { ok: false, error: 'Browser session not found' }, 404, req);
+      return true;
+    }
+    const resMode = sess.handBackToAgent(String(body?.operatorId ?? 'panel-operator'), String(body?.note ?? 'Resumed'));
+    sendJson(res, resMode, 200, req);
+    return true;
+  }
+
+  if (path === '/api/ops/browser/session/record-step' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden non-loopback browser record-step request' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as {
+      sessionId?: string;
+      actor?: 'human' | 'agent';
+      action?: 'navigate' | 'click' | 'type' | 'select' | 'assert';
+      url?: string;
+      selector?: string;
+      value?: string;
+    };
+    const sess = activeBrowserTakeoverSessions.get(String(body?.sessionId ?? ''));
+    if (!sess) {
+      sendJson(res, { ok: false, error: 'Browser session not found' }, 404, req);
+      return true;
+    }
+    const stepRes = sess.recordStep({
+      actor: body?.actor === 'agent' ? 'agent' : 'human',
+      action: body?.action ?? 'click',
+      url: String(body?.url ?? ''),
+      selector: body?.selector,
+      value: body?.value,
+    });
+    sendJson(res, stepRes, stepRes.ok ? 200 : 403, req);
+    return true;
+  }
+
+  if (path === '/api/ops/browser/session/compile-skill' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Forbidden non-loopback browser compile-skill request' }, 403, req);
+      return true;
+    }
+    const body = (await parseBody(req)) as { sessionId?: string; title?: string; whenToUse?: string };
+    const sess = activeBrowserTakeoverSessions.get(String(body?.sessionId ?? ''));
+    if (!sess) {
+      sendJson(res, { ok: false, error: 'Browser session not found' }, 404, req);
+      return true;
+    }
+    const compiled = sess.compileRecordedSkill({
+      title: String(body?.title ?? 'Recorded Browser Workflow'),
+      whenToUse: String(body?.whenToUse ?? 'Execute demonstrated browser workflow with receipt gating.'),
+    });
+    sendJson(res, compiled, compiled.ok ? 200 : 403, req);
     return true;
   }
 

@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 R Digital
+# 1-Command All-in-One Agent OS Protocol Lobby Server (Phase 31 / AO-31F)
+#
+# Quick start:
+#   docker run -p 4810:4810 -v agent-os-data:/data ghcr.io/ronnikc/agent-os-lobby:latest
+
+FROM node:22-slim AS builder
+WORKDIR /app
+
+COPY package.json package-lock.json tsconfig.json tsconfig.base.json ./
+COPY packages ./packages
+COPY scripts ./scripts
+
+RUN npm ci --ignore-scripts && npx tsc -b
+
+FROM node:22-slim AS runtime
+WORKDIR /app
+
+ENV NODE_ENV=production
+ENV AGENT_OS_LOBBY_PORT=4810
+ENV AGENT_OS_LOBBY_STORE_FILE=/data/lobby.sqlite
+ENV AGENT_OS_ALLOW_REMOTE_EXECUTION=0
+
+RUN mkdir -p /data && chown -R node:node /data /app
+
+COPY --from=builder --chown=node:node /app/package.json /app/package-lock.json ./
+COPY --from=builder --chown=node:node /app/node_modules ./node_modules
+COPY --from=builder --chown=node:node /app/packages ./packages
+COPY --chown=node:node apps/lobby-web ./apps/lobby-web
+
+USER node
+EXPOSE 4810
+VOLUME ["/data"]
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.AGENT_OS_LOBBY_PORT||4810)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+
+CMD ["node", "/app/node_modules/tsx/dist/cli.mjs", "/app/packages/lobby-server/src/server.ts"]
