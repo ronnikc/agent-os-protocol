@@ -37,7 +37,7 @@ Orchestrate **120 specialist agents**, **120 bundled skills**, and **22 curated 
 | Path | Best For | Command / Link |
 |---|---|---|
 | **1. Desktop App** | Zero terminal, zero Node, zero Docker | [Download latest Win / Mac / Linux installer](https://github.com/ronnikc/agent-os-protocol/releases/latest) |
-| **2. 1-Command Server (Docker)** | Instant self-hosted Lobby + SQLite WAL | `docker run -p 4810:4810 -v agent-os-data:/data ghcr.io/ronnikc/agent-os-lobby:latest` |
+| **2. 1-Command Server (Docker)** | Instant self-hosted Lobby + SQLite WAL | `docker run -p 4810:4810 -v agent-os-data:/data ghcr.io/ronnikc/agent-os-protocol-lobby:latest` |
 | **3. Local Source** | Full Panel, CLI, SDKs & 120×120 catalog | `git clone https://github.com/ronnikc/agent-os-protocol.git && cd agent-os-protocol && npm ci && npm run agent-os-panel -- --no-relay` |
 | **4. Setting up with an AI Assistant?** | Claude Code, Codex, Antigravity, Cursor | Paste [`prompt.txt`](prompt.txt) into your agent first (every claim is CI-verified against this repo). |
 

@@ -150,7 +150,7 @@ async function main() {
   assert.ok(dockerfile.includes('AGENT_OS_ALLOW_REMOTE_EXECUTION=0'), 'Dockerfile must default AGENT_OS_ALLOW_REMOTE_EXECUTION=0');
 
   const wf = readFileSync(join(root, '.github/workflows/publish-lobby-image.yml'), 'utf8');
-  assert.ok(wf.includes('ghcr.io/ronnikc/agent-os-lobby'), 'GHCR workflow missing target image');
+  assert.ok(wf.includes('ghcr.io/ronnikc/agent-os-protocol-lobby'), 'GHCR workflow missing target image');
   assert.ok(wf.includes('/health'), 'GHCR workflow must smoke test /health');
 
   // 4. All Phase 31 artifacts present
