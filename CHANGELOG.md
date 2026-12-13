@@ -9,6 +9,25 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [4.2.0] — 2026-12-13
+
+Phase 31 — Live "Watch & Take Over" Browser Viewport + Teach-a-Skill Recorder, Bidirectional AG-UI SSE + Governed Generative UI + Expanded BYOA Harnesses, Redesigned First-Impression README + SVG Stack Diagrams, CI-Verified `prompt.txt`, Contract-First OpenAPI 3.1 & AsyncAPI 3.0 Specs, and 1-Command Rootless All-in-One Lobby Docker Image.
+
+### Added
+- **Live "Watch & Take Over" Browser Viewport & "Teach a Skill" Recorder (`AO-31A`, #575):**
+  - Added `BrowserTakeoverSession` & `SkillRecorderSession` in `packages/browser-tools/src/takeover-and-recorder.ts`, `apps/panel/js/browser-viewport.js`, and 5 loopback `/api/ops/browser/session/*` routes (`start`, `takeover`, `handback`, `record-step`, `compile-skill`) in `agent-os/scripts/panel-routes/ops-routes.ts`.
+  - Enforces fail-closed `BROWSER_HUMAN_TAKEOVER_ACTIVE` while a human holds control, `BROWSER_MUTATION_RECEIPT_REQUIRED` on browser mutations, automatic password/secret scrubbing during step recording, and deterministic `SKILL.md` compilation through the skill safety linter (`npm run verify-browser-takeover-and-recorder`).
+- **Bidirectional AG-UI SSE + Governed Generative UI + Expanded BYOA Harnesses (`AO-31B`, #575):**
+  - Added `GovernedAgUiServer` & SSRF-guarded `AgUiGovernedClient` in `packages/governance-bridge/src/ag-ui-adapter.ts` implementing AG-UI SSE (`RUN_STARTED`, `TOOL_CALL_START`, `STATE_SNAPSHOT`, `CUSTOM` governed Generative UI cards, `RUN_FINISHED`), fail-closed `AGUI_RECEIPT_REQUIRED` approval cards, XSS-rejected Generative UI payloads (`GENUI_UNSAFE_PAYLOAD_REJECTED`), and runnable `examples/ag-ui-governed-agent/`.
+  - Added thin governed BYOA wrappers for **Mastra**, **PydanticAI**, **LlamaIndex**, **Microsoft Agent Framework**, **AWS Strands**, and **AG2** in `packages/governance-bridge/src/byoa-harnesses.ts` and zero-dep Python `sdks/python/agent_os_bridge/agent_os_bridge/byoa_harnesses.py` (`npm run verify-ag-ui-and-byoa`).
+- **First-Impression README Hero Redesign, SVG Stack Diagrams & `prompt.txt` (`AO-31C` & `AO-31D`, #575):**
+  - Redesigned `README.md` with scannable hero, 3-row quickstart table (1-command desktop, 1-command Docker, zero-install `/try/`), light/dark `<picture>` SVG stack diagrams (`docs/assets/agent-os-stack-{dark,light}.svg`), and `docs/release-history.md`.
+  - Added root `prompt.txt` AI-assistant setup guide verified against live `package.json` scripts and repo paths in CI (`npm run verify-prompt-and-readme`).
+- **Contract-First OpenAPI 3.1 & AsyncAPI 3.0 Control-Plane Specs (`AO-31E`, #575):**
+  - Added `api/openapi.yaml` (OpenAPI 3.1, 18 paths, 15 schemas), `api/asyncapi.yaml` (AsyncAPI 3.0, 5 event channels), `api/accepted-breaking-changes.md`, and CI breaking-change + `$ref` + live route parity validator (`npm run verify-api-contracts`).
+- **1-Command Rootless All-in-One Lobby Docker Trial Image (`AO-31F`, #575, #576):**
+  - Added rootless multi-stage `deploy/Dockerfile.lobby-all-in-one` (`USER node`, `HEALTHCHECK`, `AGENT_OS_ALLOW_REMOTE_EXECUTION=0`, SQLite WAL default on `/data/lobby.sqlite`, bundled `apps/lobby-web`) and `.github/workflows/publish-lobby-image.yml` publishing `ghcr.io/ronnikc/agent-os-protocol-lobby:latest` with live `/health` and `/metrics` CI smoke tests (`npm run verify-phase31-e2e`).
+
 ## [4.1.0] — 2026-12-13
 
 Phase 30 — Live Governed Swarms, Turnkey x402 Chain Verifiers, Google A2A Gateway & MCP Streamable-HTTP `2025-03-26`, Visual v4 Panel Cockpit & Hosted `/apps/age-of-jarls/`, OpenTelemetry GenAI Semantic Conventions & Benchmarks, 4-Language `Open Protocol v2.0` Vector Parity, and the Symmetrical `120 × 120 × 22` Game Studio Swarm Pack.

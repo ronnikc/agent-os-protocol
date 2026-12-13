@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '4.2.0',
+    slug: 'v4.2.0',
+    date: '2026-12-13',
+    phase: 'Phase 31 — Live Browser Takeover & Skill Recorder, AG-UI + Generative UI, OpenAPI/AsyncAPI Contracts & 1-Command Docker Lobby',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v4.2.0: Live Watch & Take Over Browser Viewport, Teach-a-Skill Recorder, Bidirectional AG-UI + Generative UI, 6 New BYOA Harnesses, OpenAPI 3.1 / AsyncAPI 3.0 Contracts & 1-Command Docker Lobby',
+    summary:
+      'v4.2.0 brings human-in-the-loop live browser supervision and frictionless developer adoption to Agent OS Protocol: ships a Watch & Take Over browser viewport with a secret-scrubbing Teach-a-Skill recorder, a bidirectional AG-UI SSE adapter with XSS-checked governed Generative UI cards, thin governed BYOA harnesses for Mastra, PydanticAI, LlamaIndex, Microsoft Agent Framework, AWS Strands, and AG2 across TypeScript and zero-dep Python, a redesigned README with light/dark SVG stack diagrams and CI-verified prompt.txt, formal OpenAPI 3.1 & AsyncAPI 3.0 control-plane contract gates, and a 1-command rootless Docker Lobby image live on GHCR.',
+    whyItMatters:
+      'Teams adopt governed agents fastest when they can watch and take over live browser runs, stream rich approval UI cards into any frontend via AG-UI, wrap whichever agent framework they already use, and spin up the full control plane in a single Docker command—all backed by formal machine-readable OpenAPI/AsyncAPI contracts.',
+    highlights: [
+      {
+        title: 'Live "Watch & Take Over" Browser Viewport & "Teach a Skill" Recorder (AO-31A)',
+        body: 'Added BrowserTakeoverSession, SkillRecorderSession, apps/panel/js/browser-viewport.js, and loopback /api/ops/browser/session/* routes enforcing fail-closed BROWSER_HUMAN_TAKEOVER_ACTIVE while a human holds control, BROWSER_MUTATION_RECEIPT_REQUIRED on mutations, automatic password/secret scrubbing, and deterministic safety-linted SKILL.md compilation.',
+      },
+      {
+        title: 'Bidirectional AG-UI SSE, Governed Generative UI & 6 New BYOA Harnesses (AO-31B)',
+        body: 'Shipped GovernedAgUiServer and SSRF-guarded AgUiGovernedClient emitting AG-UI SSE events with fail-closed AGUI_RECEIPT_REQUIRED approval cards and XSS-checked Generative UI cards (GENUI_UNSAFE_PAYLOAD_REJECTED), runnable examples/ag-ui-governed-agent/, and governed BYOA wrappers for Mastra, PydanticAI, LlamaIndex, Microsoft Agent Framework, AWS Strands, and AG2 across TypeScript and zero-dep Python.',
+      },
+      {
+        title: 'Formal OpenAPI 3.1 & AsyncAPI 3.0 Control-Plane Contracts (AO-31E)',
+        body: 'Published api/openapi.yaml (18 paths, 15 schemas), api/asyncapi.yaml (5 streaming channels), and api/accepted-breaking-changes.md, enforced in CI by npm run verify-api-contracts for $ref integrity, live route parity, and breaking-change prevention.',
+      },
+      {
+        title: 'Redesigned README, CI-Verified prompt.txt & 1-Command Rootless Docker Lobby (AO-31C, AO-31D, AO-31F)',
+        body: 'Redesigned README.md with light/dark SVG architecture diagrams and docs/release-history.md, added root prompt.txt validated against live npm scripts and repo paths in CI, and published the rootless all-in-one Lobby Docker image (ghcr.io/ronnikc/agent-os-protocol-lobby:latest) with SQLite WAL persistence and live /health + /metrics CI smoke tests.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase31-e2e && npm run verify-api-contracts && npm run verify-prompt-and-readme',
+    tags: ['v4.2.0', 'Phase 31', 'Browser Takeover', 'AG-UI', 'Generative UI', 'BYOA', 'OpenAPI 3.1', 'AsyncAPI 3.0', 'Docker'],
+  },
+  {
     version: '4.1.0',
     slug: 'v4.1.0',
     date: '2026-12-13',
