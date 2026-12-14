@@ -2,7 +2,8 @@
 > Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v4.4.1 · Open Protocol v2.0 · 124 Specialist Agents × 124 Bundled Skills × 24 Team Presets).
 > License: Apache-2.0 | Website: https://agent-os-protocol.com | Repository: https://github.com/ronnikc/agent-os-protocol
 
-## Interactive Zero-Wallet Portals
+## Interactive Portals & Launchers
+- Personal Agent Launcher (Concordium ID + 1-Click ETH/Base & Solana Multi-Wallet, Plain-English Caps, 5-Tool E-Commerce Chain & 1-File Zero-npm Runner): https://agent-os-protocol.com/launch/
 - Live Client-Side WebCrypto Playground (5 Tabs, 124-Agent Composer, Hybrid PQC): https://agent-os-protocol.com/try/
 - Visual Swarm Mission Control & AgentPassport v2 Showcase: https://agent-os-protocol.com/try/mission-control.html
 - Public Air-Gapped Cryptographic Proof Verifier (`/verify/`): https://agent-os-protocol.com/verify/
@@ -28,7 +29,7 @@
 - `@agent-os-protocol/governance-bridge` — Drop-in governance bridge, MCP Streamable-HTTP `2025-03-26` proxy, Google A2A Gateway, AG-UI SSE + Generative UI adapter, async `ApprovalWaitBroker`, and BYOA framework adapters (Vercel AI SDK, OpenAI Agents SDK, Claude hooks, LangGraph, Mastra, LlamaIndex, Microsoft Agent, AWS Strands)
 - `@agent-os-protocol/concordium-commerce` — Receipt-gated x402 facilitator router, `payGovernedX402`, commit-reveal sealed-bid Autonomous RFQ, EU Reg 2024/886 VoP (`evaluatePayeeVerificationGate` + live PayOnce VoP & `payable_registry_v3` interop), Fizzl x402 Doctor badge/seller verifiers, x402 `buyer-requirements` / `concordium-buyer-proof` v1 & v2 cross-chain verifier (fail-closed `BUYER_PROOF_CHAIN_VERIFIER_REQUIRED` + locked Fizzl vectors), `PayOnceIdempotencyLedger`, Proof-of-Delivery Merkle verifiers (incl. `fizzl-fzdl-v1` + TypeSafe Jev verdict escrow gate), and zero-contract PLL-ready escrow transport
 - `@agent-os-protocol/lobby-client` — Remote Swarm Lobby WebSocket/HTTP client
-- `@agent-os-protocol/local-wallet` — AES-256-GCM local vault & Passkey recovery
+- `@agent-os-protocol/local-wallet` — AES-256-GCM local vault, Passkey recovery, CAIP-397 CLI Wallet Protocol (`wallet-agent-os` provider + consumer for `wallet-walletconnect`/`wallet-companion`), 1-click multi-wallet linking (`LinkedWalletRegistry` for Concordium + ETH/Base + Solana), `AgentWalletLockManager`, and non-custodial `AgentWalletMcpServer` (`agent-os wallet mcp`)
 - `@agent-os-protocol/conformance` — Standalone Open Protocol v1.0–v2.0 conformance runner (`agent-os-conformance --v1.2|--v2.0`)
 
 ### Python, Go & Rust
