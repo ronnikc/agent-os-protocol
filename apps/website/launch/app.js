@@ -84,7 +84,15 @@ function normalizeConcordiumAddress(raw) {
 function updateAgentDid() {
   const slug = sanitizeAgentSlug($('agent-slug')?.value || $('agent-name')?.value);
   if ($('agent-slug')) $('agent-slug').value = slug;
-  if ($('runner-cli-hint')) $('runner-cli-hint').textContent = `node ${slug}-runner.mjs`;
+  const provider = $('model-provider')?.value || 'openai';
+  const envPrefix = provider === 'anthropic'
+    ? 'ANTHROPIC_API_KEY=sk-ant-... '
+    : provider === 'gemini'
+      ? 'GEMINI_API_KEY=AIza... '
+      : provider === 'ollama'
+        ? ''
+        : 'OPENAI_API_KEY=sk-... ';
+  if ($('runner-cli-hint')) $('runner-cli-hint').textContent = `${envPrefix}node ${slug}-runner.mjs`;
   const suffix = launcherState.ownerAddress ? launcherState.ownerAddress.slice(0, 10).toLowerCase() : 'preview';
   launcherState.agentDid = `did:ccd:${launcherState.network}:agent:${slug}-${suffix}`;
 }
@@ -529,18 +537,61 @@ function initLauncher() {
   $('model-provider')?.addEventListener('change', (ev) => {
     const provider = ev.target?.value || 'openai';
     if ($('model-id')) $('model-id').value = MODEL_DEFAULTS[provider] || 'gpt-4o-mini';
+    if ($('fetched-models-select')) $('fetched-models-select').hidden = true;
+    updateAgentDid();
+  });
+
+  $('fetched-models-select')?.addEventListener('change', (ev) => {
+    const chosen = ev.target?.value;
+    if (chosen && $('model-id')) $('model-id').value = chosen;
   });
 
   $('btn-fetch-models')?.addEventListener('click', async () => {
     const provider = $('model-provider')?.value || 'openai';
     const key = $('byok-temp-key')?.value?.trim() || '';
     const status = $('models-fetch-status');
+    const selectEl = $('fetched-models-select');
+    const datalistEl = $('fetched-models-list');
+    const populateModels = (ids) => {
+      const unique = [...new Set(ids.filter(Boolean))].slice(0, 80);
+      if (datalistEl) {
+        datalistEl.textContent = '';
+        for (const id of unique) {
+          const opt = document.createElement('option');
+          opt.value = id;
+          datalistEl.appendChild(opt);
+        }
+      }
+      if (selectEl && unique.length > 0) {
+        selectEl.textContent = '';
+        for (const id of unique) {
+          const opt = document.createElement('option');
+          opt.value = id;
+          opt.textContent = id;
+          selectEl.appendChild(opt);
+        }
+        selectEl.hidden = false;
+        const preferred = unique.find((m) => /^(gpt-4o|gpt-5|claude-3-7|claude-sonnet|gemini-2\.5|llama3)/i.test(m)) || unique[0];
+        selectEl.value = preferred;
+        if ($('model-id')) $('model-id').value = preferred;
+      }
+      return unique.length;
+    };
+
     if (provider === 'ollama') {
-      if (status) status.textContent = 'Using local Ollama (http://localhost:11434) — no API key needed.';
+      if (status) status.textContent = 'Querying local Ollama (http://localhost:11434/api/tags)…';
+      try {
+        const res = await fetch('http://localhost:11434/api/tags');
+        const data = await res.json();
+        const count = populateModels((data?.models || []).map((m) => m?.name));
+        if (status) status.textContent = count ? `Loaded ${count} local Ollama model(s) — no API key needed.` : 'Ollama reachable, no models pulled yet (run: ollama pull llama3.2).';
+      } catch {
+        if (status) status.textContent = 'Using local Ollama (http://localhost:11434) — start Ollama locally to list installed models.';
+      }
       return;
     }
     if (!key) {
-      if (status) status.textContent = 'Enter a temporary key to query live models (or keep default model ID).';
+      if (status) status.textContent = 'Paste your API key above to fetch live models and enable Step 4 AI answers.';
       return;
     }
     if (status) status.textContent = 'Fetching live models…';
@@ -549,16 +600,20 @@ function initLauncher() {
       let headers = { Authorization: `Bearer ${key}` };
       if (provider === 'anthropic') {
         url = 'https://api.anthropic.com/v1/models';
-        headers = { 'x-api-key': key, 'anthropic-version': '2023-06-01' };
+        headers = { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' };
       } else if (provider === 'gemini') {
         url = 'https://generativelanguage.googleapis.com/v1beta/models';
         headers = { 'x-goog-api-key': key };
       }
       const res = await fetch(url, { headers });
       const data = await res.json();
-      const first = data?.data?.[0]?.id || data?.models?.[0]?.name?.replace(/^models\//, '');
-      if (first && $('model-id')) $('model-id').value = first;
-      if (status) status.textContent = first ? `Loaded live model list (selected: ${first}).` : `HTTP ${res.status} — check key permissions.`;
+      const ids = Array.isArray(data?.data)
+        ? data.data.map((m) => m?.id).sort()
+        : Array.isArray(data?.models)
+          ? data.models.map((m) => String(m?.name || '').replace(/^models\//, '')).sort()
+          : [];
+      const count = populateModels(ids);
+      if (status) status.textContent = count ? `Loaded ${count} live model(s) — pick one from the dropdown.` : `HTTP ${res.status} — check key permissions.`;
     } catch (err) {
       if (status) status.textContent = `Could not fetch models from browser (CORS/network): ${err instanceof Error ? err.message : String(err)}`;
     }

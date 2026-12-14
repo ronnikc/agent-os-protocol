@@ -316,17 +316,22 @@
               <option value="ollama">Local Ollama (Free, Offline)</option>
             </select>
           </label>
-          <label class="launch-field">Model ID
-            <input id="model-id" value="gpt-4o-mini" />
+          <label class="launch-field">Model ID (type any model or click Fetch Live Models)
+            <input id="model-id" value="gpt-4o-mini" list="fetched-models-list" />
+            <datalist id="fetched-models-list"></datalist>
           </label>
-          <label class="launch-field">Optional Temporary API Key (only for Fetch Models — NEVER embedded in download!)
-            <input id="byok-temp-key" type="password" placeholder="Optional: fetch live models (never saved)" />
+          <label class="launch-field">BYOK API Key (session-only for Live Run &amp; Fetch Models — never saved)
+            <input id="byok-temp-key" type="password" placeholder="Paste sk-... / AIza... to test live in Step 4" />
           </label>
         </div>
-        <div class="launch-actions" style="margin-bottom:12px;">
+        <div class="launch-actions" style="margin-bottom:8px;align-items:center;">
           <button type="button" class="launch-btn secondary" id="btn-fetch-models">Fetch Live Models</button>
+          <select id="fetched-models-select" hidden style="background:#050b18;border:1px solid var(--color-border);color:var(--color-text);border-radius:8px;padding:8px 10px;font-size:12px;max-width:300px;"></select>
           <span id="models-fetch-status" style="font-size:12px;color:var(--color-text-muted);align-self:center;"></span>
         </div>
+        <p style="font-size:12px;color:var(--color-text-muted);margin:0 0 12px 0;">
+          <strong>How BYOK works:</strong> Paste a key above to fetch your account's live models and run real AI answers immediately in Step 4 (RAM-only, never sent to Agent OS servers). Your downloaded 1-file <code>.mjs</code> runner keeps zero hardcoded keys and reads <code>OPENAI_API_KEY</code> / <code>ANTHROPIC_API_KEY</code> / <code>GEMINI_API_KEY</code> from your local environment (or connects free to local Ollama).
+        </p>
 
         <div class="tool-grid">
           <div class="tool-card">

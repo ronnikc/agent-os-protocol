@@ -376,6 +376,54 @@ function startApprovalServer() {
   });
 }
 
+// BYOK AI Model Runner (reads API key strictly from process.env at runtime — zero hardcoded keys)
+async function runModelAsk(prompt) {
+  const provider = CONFIG.model.provider;
+  const modelId = CONFIG.model.modelId;
+  const apiKey = CONFIG.model.apiKeyEnvVar ? process.env[CONFIG.model.apiKeyEnvVar] : '';
+  const searchHits = CONFIG.tools.webSearch.enabled ? await runWebSearch(prompt).catch(() => []) : [];
+  const systemPrompt = \`\${CONFIG.agent.instructions}\\nSpend caps: max $\${CONFIG.guardrails.maxPerPaymentUsd}/tx, $\${CONFIG.guardrails.maxPerDayUsd}/day, auto-approve <= $\${CONFIG.guardrails.autoApproveMaxUsd}.\`;
+
+  if (provider === 'ollama') {
+    const base = CONFIG.model.ollamaBaseUrl || 'http://127.0.0.1:11434';
+    const res = await fetch(\`\${base}/api/generate\`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: modelId, prompt: \`\${systemPrompt}\\n\\nTask: \${prompt}\\n\\nWeb search results:\\n\${JSON.stringify(searchHits)}\`, stream: false }),
+    });
+    const data = await res.json();
+    return { provider, modelId, searchHits: searchHits.length, reply: data?.response || '' };
+  }
+  if (!apiKey) {
+    throw new Error(\`Set \${CONFIG.model.apiKeyEnvVar} in your environment to call \${provider} (\${modelId}).\`);
+  }
+  if (provider === 'anthropic') {
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: modelId, max_tokens: 1024, system: systemPrompt, messages: [{ role: 'user', content: \`\${prompt}\\n\\nWeb results:\\n\${JSON.stringify(searchHits)}\` }] }),
+    });
+    const data = await res.json();
+    return { provider, modelId, searchHits: searchHits.length, reply: data?.content?.[0]?.text || data?.error?.message || \`HTTP \${res.status}\` };
+  }
+  if (provider === 'gemini') {
+    const res = await fetch(\`https://generativelanguage.googleapis.com/v1beta/models/\${encodeURIComponent(modelId)}:generateContent\`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify({ contents: [{ parts: [{ text: \`\${systemPrompt}\\n\\nTask: \${prompt}\\n\\nWeb results:\\n\${JSON.stringify(searchHits)}\` }] }] }),
+    });
+    const data = await res.json();
+    return { provider, modelId, searchHits: searchHits.length, reply: data?.candidates?.[0]?.content?.parts?.[0]?.text || data?.error?.message || \`HTTP \${res.status}\` };
+  }
+  const res = await fetch('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', Authorization: \`Bearer \${apiKey}\` },
+    body: JSON.stringify({ model: modelId, messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: \`\${prompt}\\n\\nWeb results:\\n\${JSON.stringify(searchHits)}\` }] }),
+  });
+  const data = await res.json();
+  return { provider, modelId, searchHits: searchHits.length, reply: data?.choices?.[0]?.message?.content || data?.error?.message || \`HTTP \${res.status}\` };
+}
+
 async function main() {
   if (process.argv.includes('--dry-run')) {
     const okCheck = evaluateSpendPolicy({ amountUsd: Math.min(1, CONFIG.guardrails.autoApproveMaxUsd || 1), seller: CONFIG.guardrails.allowedSellers[0] || 'shop.example.com', summary: 'Dry-run check' });
@@ -386,23 +434,26 @@ async function main() {
   const { srv, port } = await startApprovalServer();
   console.log(\`\\nAgent OS Personal Runner Ready — \${CONFIG.agent.name} (\${CONFIG.agent.did})\`);
   console.log(\`  Owner DID:   \${CONFIG.identity.ownerDid}\`);
+  console.log(\`  Model:       \${CONFIG.model.provider} / \${CONFIG.model.modelId} (\${CONFIG.model.apiKeyEnvVar || 'local Ollama'})\`);
   console.log(\`  Wallets:     \${CONFIG.identity.wallets.map((w) => \`\${w.chain}:\${w.address.slice(0, 10)}…\`).join(', ') || 'Demo'}\`);
   console.log(\`  Caps:        max $\${CONFIG.guardrails.maxPerPaymentUsd}/tx · $\${CONFIG.guardrails.maxPerDayUsd}/day · auto-approve <= $\${CONFIG.guardrails.autoApproveMaxUsd}\`);
   console.log(\`  Approvals:   http://127.0.0.1:\${port}/health\`);
-  console.log('  Commands:    search <q> | inspect <https-url> | checkout <https-url> <usd> | pay <usd> <seller> | quit\\n');
+  console.log('  Commands:    ask <prompt> | search <q> | inspect <https-url> | checkout <https-url> <usd> | pay <usd> <seller> | quit\\n');
 
   const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: 'agent> ' });
   rl.prompt();
   for await (const line of rl) {
-    const parts = line.trim().split(/\\s+/);
+    const trimmed = line.trim();
+    const parts = trimmed.split(/\\s+/);
     const cmd = parts[0];
     try {
       if (cmd === 'quit' || cmd === 'exit') break;
-      if (cmd === 'search') console.log(JSON.stringify(await runWebSearch(parts.slice(1).join(' ')), null, 2));
+      if (cmd === 'ask') console.log(JSON.stringify(await runModelAsk(parts.slice(1).join(' ')), null, 2));
+      else if (cmd === 'search') console.log(JSON.stringify(await runWebSearch(parts.slice(1).join(' ')), null, 2));
       else if (cmd === 'inspect') console.log(JSON.stringify(await inspectStorefront(parts[1]), null, 2));
       else if (cmd === 'checkout') console.log(JSON.stringify(await previewBrowserCheckout({ merchantUrl: parts[1], itemName: 'Selected item', amountUsd: Number(parts[2] || 1) }), null, 2));
       else if (cmd === 'pay') console.log(JSON.stringify(await runGovernedPay({ amountUsd: Number(parts[1]), seller: parts[2] || 'merchant.example', summary: parts.slice(3).join(' ') || 'Order', approvalPort: port }), null, 2));
-      else if (cmd) console.log('Commands: search <q> | inspect <https-url> | checkout <https-url> <usd> | pay <usd> <seller> | quit');
+      else if (trimmed) console.log(JSON.stringify(await runModelAsk(trimmed), null, 2));
     } catch (err) {
       console.error('Error:', err.message);
     }
