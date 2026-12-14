@@ -61,3 +61,4 @@ export * from './nl-policy-compiler.js';
 export * from './redteam-arena.js';
 export * from './swarm-session-runtime.js';
 export * from './otel-genai.js';
+export * from './harness-reliability.js';

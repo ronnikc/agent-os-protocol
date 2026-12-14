@@ -15,3 +15,6 @@ export * from './local-api-runtime.js';
 export * from './voice-provider.js';
 export * from './os-process-sandbox.js';
 export * from './acp-client-adapter.js';
+export * from './harness-tool-scheduler.js';
+export * from './harness-context-guard.js';
+export * from './harness-turn-controller.js';

@@ -219,7 +219,7 @@ async function main(): Promise<void> {
       }
       await adapter.stopAgent(handle);
 
-      assert.deepEqual(seenToolNames.sort(), ['context_manage', 'poll_shell_job', 'run_shell']);
+      assert.deepEqual(seenToolNames.sort(), ['context_manage', 'poll_shell_job', 'run_shell', 'wait_shell_job']);
       assert.ok(seenSystem.includes('[ADAPTIVE HARNESS: minimal-shell | mode=hosted]'));
       assert.equal(seenMeterInToolResult, true, 'ResourceMeter line must be appended to tool output');
       assert.ok(statusLines.some((s) => s.includes('[meter: ctx ') && s.includes('turn 1/25')));

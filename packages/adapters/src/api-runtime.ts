@@ -39,6 +39,9 @@ import {
   type ResolvedHarnessProfile,
 } from './harness-profiles.js';
 import { ResourceMeter } from './resource-meter.js';
+import { executeToolBatch } from './harness-tool-scheduler.js';
+import { buildCacheStablePrompt, sanitizeToolOutputAttachmentSyntax } from './harness-context-guard.js';
+import { TurnLifecycleController } from './harness-turn-controller.js';
 
 export interface LobbyToolsProvider {
   getRoster(): Promise<string>;
@@ -107,6 +110,8 @@ export interface ApiRuntimeConfig {
   accessAgentIdResource?: () => Promise<string>;
   readCiEvidence?: () => Promise<string>;
   readWorkspaceEvidence?: () => Promise<string>;
+  /** Keep static system prefix byte-identical across turns by placing dynamic taskContext in a trailing delta message. */
+  cacheStablePrompt?: boolean;
 }
 
 interface Session {
@@ -115,6 +120,7 @@ interface Session {
   queue: string[];
   aborted: boolean;
   meter: ResourceMeter;
+  turnController: TurnLifecycleController;
 }
 
 /** Build the concrete provider for a config, with the key injected (never read from env). */
@@ -418,13 +424,23 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
       spendCapUsd: this.cfg.spendCapUsd,
       contextWindowTokens: this.cfg.contextWindowTokens,
     });
-    this.sessions.set(id, { system: config.systemPrompt, messages: [], queue: [], aborted: false, meter });
+    this.sessions.set(id, {
+      system: config.systemPrompt,
+      messages: [],
+      queue: [],
+      aborted: false,
+      meter,
+      turnController: new TurnLifecycleController(),
+    });
     return { id, runtime: this.id };
   }
 
   async stopAgent(handle: AgentProcessHandle): Promise<void> {
     const s = this.sessions.get(handle.id);
-    if (s) s.aborted = true;
+    if (s) {
+      s.aborted = true;
+      s.turnController.stopTurn('user_stop');
+    }
     this.sessions.delete(handle.id);
     this.cfg.localTools?.dispose();
   }
@@ -540,6 +556,7 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
     const next = s.queue.shift();
     if (next === undefined) { yield { type: 'done' }; return; }
 
+    const priorMessageCount = s.messages.length;
     s.messages.push({ role: 'user', content: next });
 
     const hasTools = Boolean(
@@ -562,27 +579,56 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
             hasShell: Boolean(this.cfg.localTools && !this.cfg.readOnlyTools),
           })
         : '';
-    const system = [s.system, minimalPrompt, this.cfg.taskContext?.()].filter(Boolean).join('\n\n');
+    const dynamicTaskCtx = this.cfg.taskContext?.();
+    const cacheStable = this.cfg.cacheStablePrompt
+      ? buildCacheStablePrompt({
+          baseSystemPrompt: s.system ?? '',
+          minimalShellPrompt: minimalPrompt,
+          dynamicTaskContext: dynamicTaskCtx,
+        })
+      : null;
+    const system = cacheStable
+      ? cacheStable.staticSystemPrompt
+      : [s.system, minimalPrompt, dynamicTaskCtx].filter(Boolean).join('\n\n');
+    const trailingDelta = cacheStable?.trailingContextMessage ? [cacheStable.trailingContextMessage] : [];
+    const activeTurn = s.turnController.beginTurn({ acceptsSteer: true });
+    const finishActiveTurn = () => s.turnController.finishTurn(activeTurn.turnId);
     if (!this.cfg.guardedCompletion && !hasTools) {
       // Normal streaming path when no repoClient or localTools is injected
       const messages: CompletionMessage[] = [
         ...(system ? [{ role: 'system' as const, content: system }] : []),
         ...s.messages,
+        ...trailingDelta,
       ];
       let assistant = '';
+      let streamFailed = false;
       try {
         for await (const ev of this.provider.stream({ messages, stream: true })) {
-          if (s.aborted) { yield { type: 'error', content: 'aborted' }; return; }
+          if (s.aborted || activeTurn.signal.aborted) {
+            s.messages.length = priorMessageCount;
+            yield { type: 'error', content: 'aborted' };
+            return;
+          }
           if (ev.type === 'text' && ev.content) { assistant += ev.content; yield { type: 'output', content: ev.content }; }
-          else if (ev.type === 'error') { yield { type: 'error', content: ev.content ?? 'provider error' }; }
+          else if (ev.type === 'error') {
+            streamFailed = true;
+            if (!assistant) s.messages.length = priorMessageCount;
+            yield { type: 'error', content: ev.content ?? 'provider error' };
+          }
         }
+        if (streamFailed && !assistant) {
+          s.messages.length = priorMessageCount;
+        } else if (assistant) {
+          s.messages.push({ role: 'assistant', content: assistant });
+        }
+        yield { type: 'done', content: assistant };
       } catch (err) {
+        s.messages.length = priorMessageCount;
         yield { type: 'error', content: err instanceof Error ? err.message : 'API runtime error' };
         yield { type: 'done' };
-        return;
+      } finally {
+        finishActiveTurn();
       }
-      if (assistant) s.messages.push({ role: 'assistant', content: assistant });
-      yield { type: 'done', content: assistant };
       return;
     }
 
@@ -598,11 +644,16 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
     const maxLoops = Math.max(1, this.cfg.maxToolTurns ?? 25);
 
     while (loopCount < maxLoops) {
-      if (s.aborted) { yield { type: 'error', content: 'aborted' }; return; }
+      if (s.aborted || activeTurn.signal.aborted) {
+        finishActiveTurn();
+        yield { type: 'error', content: 'aborted' };
+        return;
+      }
 
       const messages: CompletionMessage[] = [
         ...(system ? [{ role: 'system' as const, content: system }] : []),
         ...s.messages,
+        ...trailingDelta,
       ];
 
       yield { type: 'status', content: 'Thinking...' };
@@ -637,12 +688,18 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
           if (!recovered) throw lastErr;
         }
       } catch (err) {
+        if (loopCount === 0) s.messages.length = priorMessageCount;
+        finishActiveTurn();
         yield { type: 'error', content: err instanceof Error ? err.message : 'Provider execution error' };
         yield { type: 'done' };
         return;
       }
 
-      if (s.aborted || signal?.aborted) { yield { type: 'error', content: 'aborted' }; return; }
+      if (s.aborted || signal?.aborted || activeTurn.signal.aborted) {
+        finishActiveTurn();
+        yield { type: 'error', content: 'aborted' };
+        return;
+      }
 
       s.meter.recordTurn(result?.usage);
       const meterLine = s.meter.formatLine();
@@ -652,6 +709,7 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
 
       const budgetCheck = s.meter.isOverBudget();
       if (budgetCheck.exceeded) {
+        finishActiveTurn();
         yield { type: 'error', content: budgetCheck.reason ?? 'FinOps spend cap reached.' };
         yield { type: 'done', content: assistantText.trim() };
         return;
@@ -669,32 +727,36 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
           tool_calls: result.toolCalls,
         });
 
-        for (let idx = 0; idx < result.toolCalls.length; idx++) {
-          const tc = result.toolCalls[idx];
-          const isLastTool = idx === result.toolCalls.length - 1;
-          if (s.aborted || signal?.aborted) { yield { type: 'error', content: 'aborted' }; return; }
+        for (const tc of result.toolCalls) {
           yield { type: 'tool_call', content: `Calling tool ${tc.name}`, data: tc };
-          try {
-            const rawOutput = await this.executeTool(tc.name, tc.arguments, s);
-            const output = meterEnabled && isLastTool ? `${rawOutput}\n${meterLine}` : rawOutput;
-            s.messages.push({
-              role: 'tool',
-              tool_call_id: tc.id,
-              name: tc.name,
-              content: output,
-            });
-            yield { type: 'status', content: `Tool ${tc.name} returned output` };
-          } catch (err: any) {
-            const errText = `Error: ${err.message}`;
-            const output = meterEnabled && isLastTool ? `${errText}\n${meterLine}` : errText;
-            s.messages.push({
-              role: 'tool',
-              tool_call_id: tc.id,
-              name: tc.name,
-              content: output,
-            });
-            yield { type: 'status', content: `Tool ${tc.name} failed: ${err.message}` };
-          }
+        }
+
+        const batchResults = await executeToolBatch(
+          result.toolCalls.map((tc: any) => ({
+            id: String(tc.id),
+            name: String(tc.name),
+            arguments: (tc.arguments && typeof tc.arguments === 'object' ? tc.arguments : {}) as Record<string, unknown>,
+          })),
+          {
+            signal: signal ?? activeTurn.signal,
+            executor: async (call) => sanitizeToolOutputAttachmentSyntax(await this.executeTool(call.name, call.arguments, s)),
+          },
+        );
+
+        for (let idx = 0; idx < batchResults.length; idx += 1) {
+          const br = batchResults[idx]!;
+          const isLastTool = idx === batchResults.length - 1;
+          const output = meterEnabled && isLastTool ? `${br.output}\n${meterLine}` : br.output;
+          s.messages.push({
+            role: 'tool',
+            tool_call_id: br.toolCallId,
+            name: br.name,
+            content: output,
+          });
+          yield {
+            type: 'status',
+            content: br.ok ? `Tool ${br.name} returned output` : `Tool ${br.name} failed: ${br.output}`,
+          };
         }
         loopCount++;
       } else {
@@ -706,6 +768,7 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
       }
     }
 
+    finishActiveTurn();
     yield { type: 'done', content: assistantText.trim() };
   }
 }
