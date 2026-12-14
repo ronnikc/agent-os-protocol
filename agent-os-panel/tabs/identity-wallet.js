@@ -16,11 +16,19 @@ import { closeModal, escapeHtml, fetchJson, postJson, showModal, state } from '.
 
 let cachedWallet = null;
 let cachedPresets = [];
+let cachedLockPresets = [];
+let cachedLinkedWallets = [];
+let cachedPrimaryConcordium = null;
+let cachedOwnerDid = '';
+let cachedCwpProviders = [];
+let cachedAgentSessions = [];
+let cachedPendingApprovals = [];
 let cachedBalance = null;
 let cachedSignerPreference = 'auto';
 let cachedResolvedSigner = { provider: 'chrome-wallet', fallbackToHandoff: true, reason: '' };
 let cachedWalletConnect = { configured: false, paired: false };
-let activeStep = 1; // 1 | 2 | 3 | 4
+let activeStep = 1; // 1 | 2 | 3 | 4 | 5
+let selectedLockPresetId = 'standard-commerce';
 let oneTimeSeedDisplay = '';
 let pendingCallbackCodeUri = '';
 
@@ -47,10 +55,30 @@ async function refreshWalletStatus() {
     if (res?.ok) {
       cachedWallet = res.wallet;
       if (Array.isArray(res.presets)) cachedPresets = res.presets;
+      if (Array.isArray(res.lockPresets)) cachedLockPresets = res.lockPresets;
+      if (Array.isArray(res.linkedWallets)) cachedLinkedWallets = res.linkedWallets;
       if (typeof res.signerPreference === 'string') cachedSignerPreference = res.signerPreference;
       if (res.resolvedSigner) cachedResolvedSigner = res.resolvedSigner;
       if (res.walletConnect) cachedWalletConnect = res.walletConnect;
       updateHeaderPill(cachedWallet);
+    }
+    const [lwRes, sessRes, cwpRes] = await Promise.all([
+      fetchJson('/api/wallet/linked-wallets').catch(() => null),
+      fetchJson('/api/wallet/agents/sessions').catch(() => null),
+      fetchJson('/api/wallet/cwp/providers').catch(() => null),
+    ]);
+    if (lwRes?.ok) {
+      cachedOwnerDid = lwRes.ownerDid || '';
+      cachedPrimaryConcordium = lwRes.primaryConcordium || null;
+      cachedLinkedWallets = Array.isArray(lwRes.wallets) ? lwRes.wallets : [];
+      if (Array.isArray(lwRes.lockPresets)) cachedLockPresets = lwRes.lockPresets;
+    }
+    if (sessRes?.ok) {
+      cachedAgentSessions = Array.isArray(sessRes.sessions) ? sessRes.sessions : [];
+      cachedPendingApprovals = Array.isArray(sessRes.pendingApprovals) ? sessRes.pendingApprovals : [];
+    }
+    if (cwpRes?.ok) {
+      cachedCwpProviders = Array.isArray(cwpRes.discovered) ? cwpRes.discovered : [];
     }
   } catch {
     // Non-fatal in hosted/static preview mode
@@ -79,6 +107,7 @@ async function renderWizardModal() {
     [2, '2. Human ID'],
     [3, '3. Passkey & Recovery'],
     [4, '4. Agent IDs'],
+    [5, '5. Multi-Wallet & Agent Lock'],
   ].map(([num, label]) => `
     <button type="button" class="btn btn-sm ${activeStep === num ? 'btn-primary' : 'btn-secondary'}" data-iw-step="${num}">${label}</button>
   `).join('');
@@ -232,7 +261,7 @@ async function renderWizardModal() {
         </div>
       </div>
     `;
-  } else {
+  } else if (activeStep === 4) {
     const roles = (state.agents || []).slice(0, 12);
     const presets = cachedPresets.length ? cachedPresets : [
       { id: 'read-only', label: 'Read-Only Assistant', description: 'Safe reading & answers only.' },
@@ -256,8 +285,171 @@ async function renderWizardModal() {
             ${presets.map(p => `<option value="${escapeHtml(p.id)}" ${p.id === 'workspace-builder' ? 'selected' : ''}>${escapeHtml(p.label)} — ${escapeHtml(p.description)}</option>`).join('')}
           </select>
         </label>
-        <button type="button" class="btn btn-primary btn-sm" id="iw-btn-mint-agents">Mint Verified Agent IDs (Gasless)</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" id="iw-btn-mint-agents">Mint Verified Agent IDs (Gasless)</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-iw-step="5">Configure Multi-Wallet Spending Limits →</button>
+        </div>
         <div id="iw-mint-results" style="margin-top:10px;font-size:11px;"></div>
+      </div>
+    `;
+  } else {
+    const roles = (state.agents || []).length ? state.agents.slice(0, 20) : [{ slug: 'commerce-agent', name: 'Commerce Agent', role: 'commerce' }];
+    const lockPresets = cachedLockPresets.length ? cachedLockPresets : [
+      { id: 'safe-read-only', label: 'Safe ($0 Read-Only)', maxPerPaymentHuman: '0', maxPerDayHuman: '0', autoApproveMaxHuman: '0', mandatePreset: 'read-only' },
+      { id: 'standard-commerce', label: 'Standard ($5/tx · $25/day)', maxPerPaymentHuman: '5', maxPerDayHuman: '25', autoApproveMaxHuman: '2', mandatePreset: 'commerce-capped' },
+      { id: 'power-commerce', label: 'Power ($25/tx · $100/day)', maxPerPaymentHuman: '25', maxPerDayHuman: '100', autoApproveMaxHuman: '10', mandatePreset: 'commerce-capped' },
+    ];
+    const activePreset = lockPresets.find(p => p.id === selectedLockPresetId) || lockPresets[1] || lockPresets[0];
+    const allRails = [
+      ...(cachedPrimaryConcordium ? [{
+        id: 'primary-ccd',
+        family: 'concordium',
+        chain: cachedPrimaryConcordium.chain,
+        address: cachedPrimaryConcordium.address,
+        label: cachedPrimaryConcordium.label || 'Concordium Root Account',
+        assetSymbol: 'CCD',
+        decimals: 6,
+        provider: 'agent-os',
+        primary: true,
+      }] : []),
+      ...cachedLinkedWallets.map(lw => ({ ...lw, provider: lw.connector === 'cwp-cli' ? 'walletconnect' : lw.connector, primary: false })),
+    ];
+    const formatRawSimple = (raw, dec = 6) => {
+      try {
+        const v = BigInt(raw || '0');
+        const d = 10n ** BigInt(dec);
+        const whole = v / d;
+        const frac = (v % d).toString().padStart(dec, '0').replace(/0+$/, '');
+        return frac ? `${whole}.${frac}` : `${whole}`;
+      } catch { return '0'; }
+    };
+    stepHtml = `
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+        <div class="skill-subcard">
+          <h3 style="margin:0 0 6px 0;font-size:13px;">1. Connected Wallets (Same Concordium Account)</h3>
+          <p style="font-size:11px;color:var(--text-muted);margin:0 0 8px 0;">Anchor multiple wallets to your Concordium ID with 1 click — zero raw private keys ever leave your wallet.</p>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+            <button type="button" class="btn btn-primary btn-sm" id="iw-btn-connect-eth">+ Add Ethereum / Base Wallet</button>
+            <button type="button" class="btn btn-primary btn-sm" id="iw-btn-connect-sol">+ Add Solana Wallet</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="iw-btn-refresh-cwp">Discover WalletConnect CLI</button>
+          </div>
+          <div id="iw-manual-wallet-box" style="display:none;margin-bottom:8px;padding:8px;border:1px solid var(--border);border-radius:6px;font-size:11px;">
+            <div style="font-weight:600;margin-bottom:4px;">Link External Wallet Address (WalletConnect / Watch Binding)</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
+              <select class="form-input" id="iw-manual-chain">
+                <option value="eip155:8453">Base (eip155:8453)</option>
+                <option value="eip155:1">Ethereum (eip155:1)</option>
+                <option value="eip155:42161">Arbitrum (eip155:42161)</option>
+                <option value="eip155:10">Optimism (eip155:10)</option>
+                <option value="solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp">Solana Mainnet</option>
+              </select>
+              <input class="form-input" id="iw-manual-label" placeholder="Label (e.g. Base Treasury)" />
+            </div>
+            <input class="form-input" id="iw-manual-address" placeholder="0x... or Solana Base58 address" style="margin-bottom:6px;" />
+            <button type="button" class="btn btn-primary btn-sm" id="iw-btn-manual-save">Bind Wallet to Concordium ID</button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;font-size:11px;">
+            ${allRails.length ? allRails.map(r => `
+              <div style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <div style="min-width:0;">
+                  <span class="badge ${r.family === 'concordium' ? 'badge-success' : 'badge-info'}">${escapeHtml(r.family.toUpperCase())}</span>
+                  <strong>${escapeHtml(r.label)}</strong>
+                  <div style="font-family:var(--mono);font-size:10px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;">${escapeHtml(r.chain)} · ${escapeHtml(r.address)}</div>
+                </div>
+                ${r.primary ? '<span class="badge badge-success">Root ID</span>' : `<button type="button" class="btn btn-secondary btn-sm" data-iw-remove-wallet="${escapeHtml(r.id)}">Remove</button>`}
+              </div>
+            `).join('') : '<div style="color:var(--text-muted);">Create/unlock your Concordium vault in Step 1, or click Add Ethereum / Solana above.</div>'}
+          </div>
+          ${cachedCwpProviders.length ? `
+            <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);font-size:11px;">
+              <strong>CAIP-397 CLI Providers on PATH:</strong>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+                ${cachedCwpProviders.map(p => `
+                  <button type="button" class="btn btn-secondary btn-sm" data-iw-link-cwp="${escapeHtml(p.shortName)}">Link wallet-${escapeHtml(p.shortName)}</button>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+        </div>
+        <div class="skill-subcard">
+          <h3 style="margin:0 0 6px 0;font-size:13px;">2. 1-Click Mint Agent ID &amp; Lock Wallets</h3>
+          <label class="form-label">Agent
+            <select class="form-input" id="iw-lock-agent-select">
+              ${roles.map(a => `<option value="${escapeHtml(a.slug)}" data-name="${escapeHtml(a.name)}">${escapeHtml(a.name)} (${escapeHtml(a.slug)})</option>`).join('')}
+            </select>
+          </label>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px 0;">
+            ${lockPresets.map(p => `
+              <button type="button" class="btn btn-sm ${p.id === activePreset.id ? 'btn-primary' : 'btn-secondary'}" data-iw-lock-preset="${escapeHtml(p.id)}">${escapeHtml(p.label)}</button>
+            `).join('')}
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-bottom:6px;">
+            <label class="form-label">Max / tx<input class="form-input" id="iw-lock-max-tx" value="${escapeHtml(activePreset.maxPerPaymentHuman)}" /></label>
+            <label class="form-label">Max / day<input class="form-input" id="iw-lock-max-day" value="${escapeHtml(activePreset.maxPerDayHuman)}" /></label>
+            <label class="form-label">Auto-approve ≤<input class="form-input" id="iw-lock-auto-max" value="${escapeHtml(activePreset.autoApproveMaxHuman)}" /></label>
+          </div>
+          <label class="form-label">Allowed Sellers / Payees (optional comma-separated addresses)
+            <input class="form-input" id="iw-lock-sellers" placeholder="Leave blank for any verified seller, or paste ATA / 0x / CCD addresses" />
+          </label>
+          <div style="margin:6px 0 8px 0;font-size:11px;">
+            <strong>Attach Wallets to This Agent:</strong>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+              ${allRails.map((r, idx) => `
+                <label style="display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border:1px solid var(--border);border-radius:6px;">
+                  <input type="checkbox" data-iw-bind-rail="${idx}" checked />
+                  ${escapeHtml(r.family.toUpperCase())}: ${escapeHtml(r.address.slice(0, 8))}…
+                </label>
+              `).join('') || '<span style="color:var(--text-muted);">No unlocked wallets yet.</span>'}
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="iw-btn-lock-agent-wallet">Mint Concordium Agent ID &amp; Lock Wallets</button>
+        </div>
+      </div>
+      <div class="skill-subcard" style="margin-top:10px;">
+        <h3 style="margin:0 0 6px 0;font-size:13px;">3. Locked Agent Wallets, Spend Meters &amp; 5-Min Approvals (${cachedAgentSessions.length})</h3>
+        ${cachedPendingApprovals.length ? `
+          <div style="margin-bottom:8px;padding:8px;border:1px solid var(--color-cyan);border-radius:6px;font-size:11px;">
+            <strong>Pending Human Spend Approvals (${cachedPendingApprovals.length}):</strong>
+            ${cachedPendingApprovals.map(a => `
+              <div style="margin-top:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <div><strong>${escapeHtml(a.agentName)}</strong>: ${escapeHtml(a.summary)} (<code>${escapeHtml(formatRawSimple(a.amountRaw, a.decimals))} ${escapeHtml(a.assetSymbol)}</code>)</div>
+                <div style="display:flex;gap:4px;">
+                  <button type="button" class="btn btn-primary btn-sm" data-iw-approve-spend="${escapeHtml(a.approvalId)}">Approve</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-iw-reject-spend="${escapeHtml(a.approvalId)}">Reject</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+        <div style="display:flex;flex-direction:column;gap:6px;font-size:11px;">
+          ${cachedAgentSessions.length ? cachedAgentSessions.map(s => {
+            const rails = Array.isArray(s.boundWallets) && s.boundWallets.length ? s.boundWallets : [{ family: 'concordium', chain: s.chain, address: s.account }];
+            const maxD = BigInt(s.maxPerDayRaw || '0');
+            const sp = BigInt(s.spentTodayRaw || '0');
+            const pct = maxD > 0n ? Math.min(100, Number((sp * 100n) / maxD)) : 0;
+            return `
+              <div style="padding:8px;border:1px solid var(--border);border-radius:6px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <div>
+                    <strong>${escapeHtml(s.agentName)}</strong> · <code>${escapeHtml(s.agentDid)}</code>
+                    ${s.revoked ? '<span class="badge badge-danger">REVOKED</span>' : s.frozen ? '<span class="badge badge-warning">FROZEN</span>' : '<span class="badge badge-success">ACTIVE</span>'}
+                    <div style="margin-top:2px;color:var(--text-muted);">
+                      Rails: ${rails.map(r => `<span class="badge badge-info">${escapeHtml(r.chain)}</span>`).join(' ')}
+                      · Today: <strong>${escapeHtml(formatRawSimple(s.spentTodayRaw, s.decimals))} / ${escapeHtml(formatRawSimple(s.maxPerDayRaw, s.decimals))} ${escapeHtml(s.assetSymbol)} (${pct}%)</strong>
+                    </div>
+                  </div>
+                  ${!s.revoked ? `
+                    <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                      <button type="button" class="btn btn-secondary btn-sm" data-iw-freeze-session="${escapeHtml(s.sessionId)}" data-iw-unfreeze="${s.frozen ? '1' : '0'}">${s.frozen ? 'Unfreeze' : 'Freeze'}</button>
+                      <button type="button" class="btn btn-secondary btn-sm" data-iw-revoke-session="${escapeHtml(s.sessionId)}">Revoke</button>
+                      <button type="button" class="btn btn-secondary btn-sm" data-iw-drain-session="${escapeHtml(s.sessionId)}">Drain All Rails</button>
+                    </div>
+                  ` : ''}
+                </div>
+              </div>
+            `;
+          }).join('') : '<div style="color:var(--text-muted);">No locked agent wallets yet. Select an agent above and click Mint & Lock!</div>'}
+        </div>
       </div>
     `;
   }
@@ -585,6 +777,218 @@ async function renderWizardModal() {
       `).join('');
     }
     setStatus(`✓ Minted ${(minted.minted || []).length} verified Agent ID(s) with scoped mandates!`);
+  });
+
+  // --- Step 5: 1-Click Multi-Wallet (ETH/Base + Solana + CWP) & Agent Wallet Lock ---
+  document.querySelectorAll('[data-iw-lock-preset]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      selectedLockPresetId = btn.dataset.iwLockPreset || 'standard-commerce';
+      void renderWizardModal();
+    });
+  });
+
+  document.getElementById('iw-btn-connect-eth')?.addEventListener('click', async () => {
+    if (window.ethereum && typeof window.ethereum.request === 'function') {
+      try {
+        const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+        const address = Array.isArray(accounts) && accounts[0] ? String(accounts[0]) : '';
+        let chain = 'eip155:8453';
+        try {
+          const hexChain = await window.ethereum.request({ method: 'eth_chainId' });
+          if (typeof hexChain === 'string' && hexChain.startsWith('0x')) chain = `eip155:${parseInt(hexChain, 16)}`;
+        } catch {}
+        const msg = `Agent OS Protocol — Multi-Wallet Ownership Binding\nConcordium Owner DID: ${cachedOwnerDid || 'local'}\nLinked Chain: ${chain}\nLinked Address: ${address}`;
+        let ownershipProof;
+        try {
+          const sig = await window.ethereum.request({ method: 'personal_sign', params: [msg, address] });
+          if (typeof sig === 'string' && sig) ownershipProof = { message: msg, signature: sig };
+        } catch {}
+        const res = await postJson('/api/wallet/linked-wallets/add', {
+          chain, address, label: 'Ethereum / Base Wallet', connector: 'browser-injected', ownershipProof,
+        });
+        if (!res?.ok) { setStatus(res?.error || 'Failed to bind ETH wallet', true); return; }
+        await refreshWalletStatus();
+        void renderWizardModal();
+        setStatus(`✓ Connected ${chain} wallet ${address.slice(0, 10)}… to your Concordium ID!`);
+        return;
+      } catch (err) {
+        setStatus(err instanceof Error ? err.message : 'Browser EVM wallet connection cancelled', true);
+      }
+    }
+    const box = document.getElementById('iw-manual-wallet-box');
+    const sel = document.getElementById('iw-manual-chain');
+    if (box) box.style.display = 'block';
+    if (sel) sel.value = 'eip155:8453';
+    setStatus('No browser ETH extension detected — paste your EVM address or link WalletConnect CLI below.');
+  });
+
+  document.getElementById('iw-btn-connect-sol')?.addEventListener('click', async () => {
+    const sol = window.phantom?.solana || window.solflare || window.solana;
+    if (sol && typeof sol.connect === 'function') {
+      try {
+        const connected = await sol.connect();
+        const address = String(connected?.publicKey?.toString?.() || sol.publicKey?.toString?.() || '');
+        const chain = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp';
+        const msg = `Agent OS Protocol — Multi-Wallet Ownership Binding\nConcordium Owner DID: ${cachedOwnerDid || 'local'}\nLinked Chain: ${chain}\nLinked Address: ${address}`;
+        let ownershipProof;
+        try {
+          if (typeof sol.signMessage === 'function') {
+            const signed = await sol.signMessage(new TextEncoder().encode(msg), 'utf8');
+            const sigBytes = signed?.signature || signed;
+            if (sigBytes) ownershipProof = { message: msg, signature: `0x${bytesToHex(sigBytes)}` };
+          }
+        } catch {}
+        const res = await postJson('/api/wallet/linked-wallets/add', {
+          chain, address, label: 'Solana Wallet', connector: 'browser-injected', ownershipProof,
+        });
+        if (!res?.ok) { setStatus(res?.error || 'Failed to bind Solana wallet', true); return; }
+        await refreshWalletStatus();
+        void renderWizardModal();
+        setStatus(`✓ Connected Solana wallet ${address.slice(0, 10)}… to your Concordium ID!`);
+        return;
+      } catch (err) {
+        setStatus(err instanceof Error ? err.message : 'Browser Solana wallet connection cancelled', true);
+      }
+    }
+    const box = document.getElementById('iw-manual-wallet-box');
+    const sel = document.getElementById('iw-manual-chain');
+    if (box) box.style.display = 'block';
+    if (sel) sel.value = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp';
+    setStatus('No browser Solana extension detected — paste your Solana pubkey or link WalletConnect CLI below.');
+  });
+
+  document.getElementById('iw-btn-manual-save')?.addEventListener('click', async () => {
+    const chain = document.getElementById('iw-manual-chain')?.value || 'eip155:8453';
+    const address = document.getElementById('iw-manual-address')?.value?.trim() || '';
+    const label = document.getElementById('iw-manual-label')?.value?.trim() || undefined;
+    const res = await postJson('/api/wallet/linked-wallets/add', { chain, address, label, connector: 'walletconnect-qr' });
+    if (!res?.ok) { setStatus(res?.error || 'Could not bind wallet', true); return; }
+    await refreshWalletStatus();
+    void renderWizardModal();
+    setStatus(`✓ Bound ${chain} wallet ${address.slice(0, 10)}… to your Concordium account.`);
+  });
+
+  document.querySelectorAll('[data-iw-remove-wallet]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const res = await postJson('/api/wallet/linked-wallets/remove', { id: btn.dataset.iwRemoveWallet });
+      if (res?.ok) {
+        await refreshWalletStatus();
+        void renderWizardModal();
+        setStatus('Removed linked external wallet.');
+      }
+    });
+  });
+
+  document.getElementById('iw-btn-refresh-cwp')?.addEventListener('click', async () => {
+    await refreshWalletStatus();
+    void renderWizardModal();
+    setStatus(`✓ Discovered ${cachedCwpProviders.length} CAIP-397 CLI wallet provider(s) on PATH.`);
+  });
+
+  document.querySelectorAll('[data-iw-link-cwp]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const shortName = btn.dataset.iwLinkCwp;
+      const res = await postJson('/api/wallet/cwp/link', { shortName });
+      if (!res?.ok) { setStatus(res?.error || `Could not link wallet-${shortName}`, true); return; }
+      for (const acc of res.linked?.accounts || []) {
+        await postJson('/api/wallet/linked-wallets/add', {
+          chain: acc.chain, address: acc.address, label: `WalletConnect (${shortName})`, connector: 'cwp-cli',
+        }).catch(() => {});
+      }
+      await refreshWalletStatus();
+      void renderWizardModal();
+      setStatus(`✓ Linked CAIP-397 provider wallet-${shortName}.`);
+    });
+  });
+
+  document.getElementById('iw-btn-lock-agent-wallet')?.addEventListener('click', async () => {
+    const sel = document.getElementById('iw-lock-agent-select');
+    const slug = sel?.value || 'commerce-agent';
+    const name = sel?.selectedOptions?.[0]?.dataset?.name || slug;
+    const maxPerPaymentHuman = document.getElementById('iw-lock-max-tx')?.value?.trim() || '5';
+    const maxPerDayHuman = document.getElementById('iw-lock-max-day')?.value?.trim() || '25';
+    const autoApproveMaxHuman = document.getElementById('iw-lock-auto-max')?.value?.trim() || '2';
+    const sellersRaw = document.getElementById('iw-lock-sellers')?.value?.trim() || '';
+    const allowedRecipients = sellersRaw ? sellersRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
+    const allRails = [
+      ...(cachedPrimaryConcordium ? [{
+        family: 'concordium', chain: cachedPrimaryConcordium.chain, address: cachedPrimaryConcordium.address,
+        provider: 'agent-os', assetSymbol: 'CCD', decimals: 6, label: cachedPrimaryConcordium.label || 'Concordium Root',
+      }] : []),
+      ...cachedLinkedWallets.map(lw => ({
+        id: lw.id, family: lw.family, chain: lw.chain, address: lw.address,
+        provider: lw.connector === 'cwp-cli' ? 'walletconnect' : lw.connector,
+        assetSymbol: lw.assetSymbol, decimals: lw.decimals, label: lw.label,
+      })),
+    ];
+    const selectedIndices = Array.from(document.querySelectorAll('[data-iw-bind-rail]:checked')).map(el => Number(el.dataset.iwBindRail));
+    const boundWallets = selectedIndices.map(i => allRails[i]).filter(Boolean);
+    const prep = await postJson('/api/wallet/sign/prepare', {
+      action: 'sign_message',
+      summary: `Mint Concordium Agent ID & lock ${boundWallets.length || 1} wallet rail(s) for ${name} (max ${maxPerPaymentHuman}/tx, ${maxPerDayHuman}/day)`,
+    });
+    if (!prep?.ok) { setStatus(prep?.error || 'Unlock your Concordium wallet in Step 1 first', true); return; }
+    const locked = await postJson('/api/wallet/agents/lock', {
+      agent: { slug, name },
+      mandatePreset: maxPerPaymentHuman === '0' ? 'read-only' : 'commerce-capped',
+      boundWallets,
+      maxPerPaymentHuman,
+      maxPerDayHuman,
+      autoApproveMaxHuman,
+      allowedRecipients,
+      confirmationToken: prep.challenge.confirmationToken,
+    });
+    if (!locked?.ok) { setStatus(locked?.error || 'Failed to lock agent wallet', true); return; }
+    await refreshWalletStatus();
+    void renderWizardModal();
+    setStatus(`✓ Minted ${locked.mintedAgent?.agentDid} & locked ${boundWallets.length || 1} wallet rail(s)!`);
+  });
+
+  document.querySelectorAll('[data-iw-approve-spend]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const res = await postJson('/api/wallet/agents/approvals/resolve', { approvalId: btn.dataset.iwApproveSpend, decision: 'approve' });
+      if (!res?.ok) { setStatus(res?.reason || res?.error || 'Approval failed', true); return; }
+      await refreshWalletStatus();
+      void renderWizardModal();
+      setStatus('✓ Approved pending spend with signed DecisionReceipt.');
+    });
+  });
+
+  document.querySelectorAll('[data-iw-reject-spend]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      await postJson('/api/wallet/agents/approvals/resolve', { approvalId: btn.dataset.iwRejectSpend, decision: 'reject' });
+      await refreshWalletStatus();
+      void renderWizardModal();
+      setStatus('Rejected pending spend request.');
+    });
+  });
+
+  document.querySelectorAll('[data-iw-freeze-session]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const unfreeze = btn.dataset.iwUnfreeze === '1';
+      await postJson('/api/wallet/agents/freeze', { sessionId: btn.dataset.iwFreezeSession, unfreeze });
+      await refreshWalletStatus();
+      void renderWizardModal();
+      setStatus(unfreeze ? '✓ Unfroze agent wallet session.' : '✓ Froze agent wallet session immediately.');
+    });
+  });
+
+  document.querySelectorAll('[data-iw-revoke-session]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      await postJson('/api/wallet/agents/revoke', { sessionId: btn.dataset.iwRevokeSession });
+      await refreshWalletStatus();
+      void renderWizardModal();
+      setStatus('✓ Permanently revoked agent wallet session.');
+    });
+  });
+
+  document.querySelectorAll('[data-iw-drain-session]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const res = await postJson('/api/wallet/agents/drain', { sessionId: btn.dataset.iwDrainSession });
+      await refreshWalletStatus();
+      void renderWizardModal();
+      setStatus(`✓ Revoked & generated drain plans for ${(res?.drainPlans || []).length || 1} wallet rail(s).`);
+    });
   });
 }
 

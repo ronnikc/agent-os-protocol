@@ -12,20 +12,103 @@
  */
 
 export async function fetchWalletWizardState(fetchFn = fetch) {
-  const [statusRes, providersRes, sessionsRes] = await Promise.all([
+  const [statusRes, providersRes, sessionsRes, linkedRes] = await Promise.all([
     fetchFn('/api/wallet/status').then((r) => r.json()),
     fetchFn('/api/wallet/cwp/providers').then((r) => r.json()),
     fetchFn('/api/wallet/agents/sessions').then((r) => r.json()),
+    fetchFn('/api/wallet/linked-wallets').then((r) => r.json()),
   ]);
   return {
     wallet: statusRes.wallet ?? null,
     walletConnect: statusRes.walletConnect ?? null,
     presets: statusRes.presets ?? [],
+    lockPresets: linkedRes.lockPresets ?? statusRes.lockPresets ?? [],
+    ownerDid: linkedRes.ownerDid ?? null,
+    primaryConcordium: linkedRes.primaryConcordium ?? null,
+    linkedWallets: linkedRes.wallets ?? [],
     discoveredProviders: providersRes.discovered ?? [],
     linkedProviders: providersRes.linked ?? [],
     sessions: sessionsRes.sessions ?? [],
     pendingApprovals: sessionsRes.pendingApprovals ?? [],
   };
+}
+
+export async function addPanelLinkedWallet(params, fetchFn = fetch) {
+  const res = await fetchFn('/api/wallet/linked-wallets/add', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  return res.json();
+}
+
+export async function removePanelLinkedWallet(id, fetchFn = fetch) {
+  const res = await fetchFn('/api/wallet/linked-wallets/remove', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id }),
+  });
+  return res.json();
+}
+
+/**
+ * 1-Click Browser EVM Wallet connector (MetaMask / Rabby / Coinbase / Brave via `window.ethereum`).
+ * Requests account access, optionally signs an ownership binding message to the Concordium Owner DID,
+ * and saves the linked ETH/Base wallet immediately.
+ */
+export async function connectInjectedEvmWallet({ ownerDid, preferredChain = 'eip155:8453', label = 'Ethereum / Base Wallet', ethereum = globalThis.ethereum, fetchFn = fetch } = {}) {
+  if (!ethereum || typeof ethereum.request !== 'function') {
+    return { ok: false, fallbackRequired: true, reason: 'No browser EVM wallet extension detected (MetaMask/Rabby/Coinbase). Use WalletConnect QR or paste address.' };
+  }
+  const accounts = await ethereum.request({ method: 'eth_requestAccounts' });
+  const address = Array.isArray(accounts) && accounts[0] ? String(accounts[0]) : '';
+  if (!address) return { ok: false, reason: 'Wallet returned no Ethereum account.' };
+  let chain = preferredChain;
+  try {
+    const hexChainId = await ethereum.request({ method: 'eth_chainId' });
+    if (typeof hexChainId === 'string' && hexChainId.startsWith('0x')) {
+      chain = `eip155:${parseInt(hexChainId, 16)}`;
+    }
+  } catch {
+    // keep preferredChain
+  }
+  const message = `Agent OS Protocol — Multi-Wallet Ownership Binding\nConcordium Owner DID: ${ownerDid || 'local'}\nLinked Chain: ${chain}\nLinked Address: ${address}`;
+  let ownershipProof;
+  try {
+    const signature = await ethereum.request({ method: 'personal_sign', params: [message, address] });
+    if (typeof signature === 'string' && signature) ownershipProof = { message, signature };
+  } catch {
+    // Allow linking without signature if user declined optional attestation
+  }
+  return addPanelLinkedWallet({ ownerDid, chain, address, label, connector: 'browser-injected', ownershipProof }, fetchFn);
+}
+
+/**
+ * 1-Click Browser Solana Wallet connector (Phantom / Solflare via `window.phantom?.solana || window.solana`).
+ */
+export async function connectInjectedSolanaWallet({ ownerDid, chain = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', label = 'Solana Wallet', solana = globalThis.phantom?.solana || globalThis.solana, fetchFn = fetch } = {}) {
+  if (!solana || typeof solana.connect !== 'function') {
+    return { ok: false, fallbackRequired: true, reason: 'No browser Solana wallet detected (Phantom/Solflare). Use WalletConnect QR or paste address.' };
+  }
+  const connected = await solana.connect();
+  const address = String(connected?.publicKey?.toString?.() || solana.publicKey?.toString?.() || '');
+  if (!address) return { ok: false, reason: 'Wallet returned no Solana public key.' };
+  const message = `Agent OS Protocol — Multi-Wallet Ownership Binding\nConcordium Owner DID: ${ownerDid || 'local'}\nLinked Chain: ${chain}\nLinked Address: ${address}`;
+  let ownershipProof;
+  try {
+    if (typeof solana.signMessage === 'function') {
+      const encoded = new TextEncoder().encode(message);
+      const res = await solana.signMessage(encoded, 'utf8');
+      const sigBytes = res?.signature || res;
+      if (sigBytes) {
+        const hex = Array.from(new Uint8Array(sigBytes), (b) => b.toString(16).padStart(2, '0')).join('');
+        ownershipProof = { message, signature: `0x${hex}` };
+      }
+    }
+  } catch {
+    // Optional attestation
+  }
+  return addPanelLinkedWallet({ ownerDid, chain, address, label, connector: 'browser-injected', ownershipProof }, fetchFn);
 }
 
 export async function linkPanelCwpProvider(shortName, accounts = undefined, fetchFn = fetch) {
@@ -47,7 +130,7 @@ export async function lockPanelAgentWallet(params, fetchFn = fetch) {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       action: 'sign_message',
-      summary: `Mint Concordium Agent ID & lock wallet for ${params.agent?.name || params.agent?.slug} (max/tx ${params.maxPerPaymentRaw}, max/day ${params.maxPerDayRaw})`,
+      summary: `Mint Concordium Agent ID & lock wallet for ${params.agent?.name || params.agent?.slug} (max/tx ${params.maxPerPaymentHuman ?? params.maxPerPaymentRaw}, max/day ${params.maxPerDayHuman ?? params.maxPerDayRaw})`,
     }),
   });
   const prep = await prepRes.json();

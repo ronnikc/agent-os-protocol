@@ -24,9 +24,11 @@ import {
 import {
   AgentWalletSessionStore,
   type AgentWalletSession,
+  type BoundAgentWalletRail,
   type CwpErrorCode,
   type CwpOperation,
 } from './cwp-protocol.js';
+import { parseHumanAmountToRaw } from './multi-wallet-registry.js';
 import type { ConcordiumNetwork, LocalConcordiumVault } from './vault.js';
 
 export const SPEND_APPROVAL_TTL_MS = 5 * 60_000;
@@ -61,14 +63,20 @@ export interface LockAgentWalletInput {
   chain?: string;
   /** Optional external wallet address (e.g. from WalletConnect CWP) to bind instead of the Concordium account. */
   boundWalletAccount?: string;
+  /** Multiple wallets (Concordium + linked Ethereum/Base + Solana) attached to this single agent lock. */
+  boundWallets?: BoundAgentWalletRail[];
   /** Provider name (`agent-os`, `walletconnect`, `companion`, etc.). */
   provider?: string;
   assetSymbol?: string;
   decimals?: number;
-  maxPerPaymentRaw: string | bigint;
-  maxPerDayRaw: string | bigint;
+  maxPerPaymentRaw?: string | bigint;
+  maxPerDayRaw?: string | bigint;
   /** Spends <= autoApproveMaxRaw run autonomously; spends above this up to maxPerPaymentRaw pause for human approval. */
   autoApproveMaxRaw?: string | bigint;
+  /** Plain-English human amounts (e.g. `"5"`, `"25"`, `"2"`), converted via BigInt using `decimals` (default 6). */
+  maxPerPaymentHuman?: string | number;
+  maxPerDayHuman?: string | number;
+  autoApproveMaxHuman?: string | number;
   allowedRecipients?: string[];
   allowAnyRecipient?: boolean;
   maxCalls?: number;
@@ -198,7 +206,36 @@ export class AgentWalletLockManager {
 
     const chain = input.chain?.trim() || (status.network === 'testnet' ? 'ccd:testnet' : 'ccd:mainnet');
     const boundAccount = input.boundWalletAccount?.trim() || mintedAgent.ownerAddress;
+    const decimals = input.decimals ?? 6;
+    const maxPerPaymentRaw =
+      input.maxPerPaymentRaw !== undefined
+        ? input.maxPerPaymentRaw
+        : parseHumanAmountToRaw(input.maxPerPaymentHuman ?? '5', decimals);
+    const maxPerDayRaw =
+      input.maxPerDayRaw !== undefined
+        ? input.maxPerDayRaw
+        : parseHumanAmountToRaw(input.maxPerDayHuman ?? '25', decimals);
+    const autoApproveMaxRaw =
+      input.autoApproveMaxRaw !== undefined
+        ? input.autoApproveMaxRaw
+        : input.autoApproveMaxHuman !== undefined
+          ? parseHumanAmountToRaw(input.autoApproveMaxHuman, decimals)
+          : undefined;
     const authorityFingerprint = computeVaultAuthorityFingerprint(vault);
+
+    const normalizedRails: BoundAgentWalletRail[] =
+      input.boundWallets && input.boundWallets.length > 0
+        ? input.boundWallets.map((w) => ({ ...w }))
+        : [
+            {
+              family: chain.startsWith('eip155:') ? 'evm' : chain.startsWith('solana:') ? 'solana' : 'concordium',
+              chain,
+              address: boundAccount,
+              provider: input.provider ?? (chain.startsWith('ccd:') ? 'agent-os' : 'walletconnect'),
+              assetSymbol: input.assetSymbol ?? (chain.startsWith('ccd:') ? 'CCD' : 'USDC'),
+              decimals,
+            },
+          ];
 
     const session = this.store.grantSession({
       ownerDid: mintedAgent.ownerDid,
@@ -209,11 +246,12 @@ export class AgentWalletLockManager {
       account: boundAccount,
       chain,
       provider: input.provider ?? (chain.startsWith('ccd:') ? 'agent-os' : 'walletconnect'),
+      boundWallets: normalizedRails,
       assetSymbol: input.assetSymbol,
-      decimals: input.decimals,
-      maxPerPaymentRaw: input.maxPerPaymentRaw,
-      maxPerDayRaw: input.maxPerDayRaw,
-      autoApproveMaxRaw: input.autoApproveMaxRaw,
+      decimals,
+      maxPerPaymentRaw,
+      maxPerDayRaw,
+      autoApproveMaxRaw,
       allowedRecipients: input.allowedRecipients,
       allowAnyRecipient: input.allowAnyRecipient,
       maxCalls: input.maxCalls,

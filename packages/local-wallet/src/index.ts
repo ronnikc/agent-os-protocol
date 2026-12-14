@@ -16,3 +16,4 @@ export * from './cwp-protocol.js';
 export * from './agent-wallet-lock.js';
 export * from './cwp-bin.js';
 export * from './wallet-mcp-server.js';
+export * from './multi-wallet-registry.js';
