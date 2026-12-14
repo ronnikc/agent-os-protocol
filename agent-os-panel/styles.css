@@ -1625,8 +1625,14 @@ body.workspace-mode #tab-more-toggle {
   outline-offset: -6px;
 }
 
+/* Respect native HTML hidden attribute even when classes set display:flex/inline-flex */
+[hidden] {
+  display: none !important;
+}
+
 /* Hosted Mode Header Hygiene (Phase 33 / AO-33H):
  * Hide local-only desktop buttons so #status-bar never clips off the right edge. */
+body.hosted-mode #header-workspace-pill,
 body.hosted-mode #btn-voice-ptt,
 body.hosted-mode #sse-live-indicator,
 body.hosted-mode #btn-open-sandbox-diff,
