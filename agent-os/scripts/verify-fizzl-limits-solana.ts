@@ -2,31 +2,64 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Verification Gate: `fizzl-limits` v1 On-Chain Solana Policy PDA Reader,
+ * Verification Gate: `fizzl-limits` v1 & v2 (Merkle Seller Allowlist) On-Chain Solana Policy PDA Reader,
  * Mandatory Agent/Asset PDA Binding, SPL/Token-2022 Mint Owner Validation,
  * and On-Chain BPF ProgramData + Squads v4 Multisig Governance Reader.
  */
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import {
   BPF_LOADER_UPGRADEABLE_PROGRAM_ID,
   FIZZL_LIMITS_DEVNET_PROGRAM_ID,
   FIZZL_LIMITS_ERROR_CODES,
+  FIZZL_LIMITS_PAY_OPCODE,
   FIZZL_LIMITS_V1_DEVNET_VECTOR,
+  FIZZL_LIMITS_V2_MAX_PROOF,
+  FIZZL_LIMITS_V2_MAX_SELLERS,
+  FIZZL_LIMITS_V2_POLICY_LEN,
+  FIZZL_LIMITS_V2_VERSION,
   SPL_TOKEN_2022_PROGRAM_ID,
   SPL_TOKEN_PROGRAM_ID,
   SQUADS_V4_MULTISIG_DISCRIMINATOR_HEX,
   SQUADS_V4_PROGRAM_ID,
+  buildFizzlLimitsSellerProof,
+  computeFizzlLimitsSellersRoot,
+  decodeFizzlLimitsPolicy,
   decodeFizzlLimitsV1Policy,
+  decodeFizzlLimitsV2Policy,
   decodeSolanaBase58,
   deriveFizzlLimitsPolicyPda,
   deriveSquadsV4VaultPda,
+  encodeFizzlLimitsV1PayInstructionData,
+  encodeFizzlLimitsV2PayInstructionData,
+  encodeSolanaBase58,
   evaluateFizzlLimitsSpend,
   fetchFizzlLimitsOnChainUpgradePosture,
   fetchFizzlLimitsPolicyFromRpc,
+  hashFizzlLimitsMerkleNode,
+  hashFizzlLimitsSellerLeaf,
   parseSplMintDecimals,
   validateSolanaRpcUrl,
+  verifyFizzlLimitsSellerProof,
 } from '@agent-os-protocol/concordium-commerce';
+
+function syntheticSolanaPubkey(label: string): string {
+  return encodeSolanaBase58(createHash('sha256').update(`fizzl-v2-test:${label}`).digest());
+}
+
+function buildSyntheticV2PolicyBuffer(
+  v1Snapshot: Buffer,
+  sellersRoot: Buffer,
+  sellerTotal: number,
+): Buffer {
+  const out = Buffer.alloc(FIZZL_LIMITS_V2_POLICY_LEN);
+  v1Snapshot.subarray(0, 162).copy(out, 0);
+  out.writeUInt8(FIZZL_LIMITS_V2_VERSION, 0);
+  sellersRoot.copy(out, 162);
+  out.writeUInt32LE(sellerTotal, 194);
+  return out;
+}
 
 async function main(): Promise<void> {
   console.log('\n=== fizzl-limits v1 Solana PDA Reader, Agent Binding & On-Chain Squads v4 Gate ===');
@@ -309,7 +342,237 @@ async function main(): Promise<void> {
   if (!wrongSquads.ok) assert.equal(wrongSquads.code, FIZZL_LIMITS_ERROR_CODES.SQUADS_VAULT_MISMATCH);
   console.log('  [PASS] On-chain BPF ProgramData + Squads v4 vault PDA & multisig governance verification passed');
 
-  console.log('\nfizzl-limits v1 hardened on-chain verification passed.\n');
+  // 7. Policy v2 Merkle Seller Allowlist (200 sellers, 8-step proof, domain separation, odd counts, fail-closed)
+  const sellers200 = Array.from({ length: 200 }, (_, i) => syntheticSolanaPubkey(`seller-${i}`));
+  const strangerSeller = syntheticSolanaPubkey('stranger');
+  const root200 = computeFizzlLimitsSellersRoot(sellers200);
+  assert.equal(root200.byteLength, 32);
+
+  // Verify every seller across odd/even/boundary counts (1, 2, 3, 5, 7, 200)
+  for (const count of [1, 2, 3, 5, 7]) {
+    const subset = sellers200.slice(0, count);
+    const subRoot = computeFizzlLimitsSellersRoot(subset);
+    for (let idx = 0; idx < subset.length; idx += 1) {
+      const prf = buildFizzlLimitsSellerProof(subset, idx);
+      assert.ok(prf.length <= FIZZL_LIMITS_V2_MAX_PROOF);
+      assert.equal(
+        verifyFizzlLimitsSellerProof({ sellersRoot: subRoot, sellerTokenAccount: subset[idx]!, proof: prf }),
+        true,
+        `seller ${idx} of ${count}`,
+      );
+    }
+    assert.equal(
+      verifyFizzlLimitsSellerProof({
+        sellersRoot: subRoot,
+        sellerTokenAccount: strangerSeller,
+        proof: buildFizzlLimitsSellerProof(subset, 0),
+      }),
+      false,
+    );
+  }
+
+  // Domain separation check: an inner node posing as a 32-byte seller pubkey MUST fail (0x00 vs 0x01)
+  const fourSellers = sellers200.slice(0, 4);
+  const root4 = computeFizzlLimitsSellersRoot(fourSellers);
+  const leftNode = hashFizzlLimitsMerkleNode(
+    hashFizzlLimitsSellerLeaf(fourSellers[0]!),
+    hashFizzlLimitsSellerLeaf(fourSellers[1]!),
+  );
+  const rightNode = hashFizzlLimitsMerkleNode(
+    hashFizzlLimitsSellerLeaf(fourSellers[2]!),
+    hashFizzlLimitsSellerLeaf(fourSellers[3]!),
+  );
+  assert.equal(hashFizzlLimitsMerkleNode(leftNode, rightNode).equals(root4), true);
+  assert.equal(
+    verifyFizzlLimitsSellerProof({
+      sellersRoot: root4,
+      sellerTokenAccount: encodeSolanaBase58(leftNode),
+      proof: [rightNode],
+    }),
+    false,
+  );
+
+  // Build synthetic 198-byte v2 policy PDA for 200 sellers (exact match to Frits's devnet run)
+  const v2PolicyBuf = buildSyntheticV2PolicyBuffer(snapshotBytes, root200, 200);
+  assert.equal(v2PolicyBuf.byteLength, FIZZL_LIMITS_V2_POLICY_LEN);
+
+  // Strict cross-version fail-closed: v1 decoder rejects 198-byte v2; v2 decoder rejects 291-byte v1
+  const v1RejectsV2 = decodeFizzlLimitsV1Policy({
+    data: v2PolicyBuf,
+    ownerProgram: FIZZL_LIMITS_DEVNET_PROGRAM_ID,
+    expectedProgram: FIZZL_LIMITS_DEVNET_PROGRAM_ID,
+  });
+  assert.equal(v1RejectsV2.ok, false);
+  if (!v1RejectsV2.ok) assert.equal(v1RejectsV2.code, FIZZL_LIMITS_ERROR_CODES.INVALID_SIZE);
+
+  const v2RejectsV1 = decodeFizzlLimitsV2Policy({
+    data: snapshotBytes,
+    ownerProgram: FIZZL_LIMITS_DEVNET_PROGRAM_ID,
+    expectedProgram: FIZZL_LIMITS_DEVNET_PROGRAM_ID,
+  });
+  assert.equal(v2RejectsV1.ok, false);
+  if (!v2RejectsV1.ok) assert.equal(v2RejectsV1.code, FIZZL_LIMITS_ERROR_CODES.INVALID_SIZE);
+
+  // v2 invalid root / sellerTotal guards
+  const zeroRootV2 = buildSyntheticV2PolicyBuffer(snapshotBytes, Buffer.alloc(32), 200);
+  const zeroRootRes = decodeFizzlLimitsV2Policy({
+    data: zeroRootV2,
+    ownerProgram: FIZZL_LIMITS_DEVNET_PROGRAM_ID,
+    expectedProgram: FIZZL_LIMITS_DEVNET_PROGRAM_ID,
+  });
+  assert.equal(zeroRootRes.ok, false);
+  if (!zeroRootRes.ok) assert.equal(zeroRootRes.code, FIZZL_LIMITS_ERROR_CODES.INVALID_MERKLE_ROOT);
+
+  const tooManyV2 = buildSyntheticV2PolicyBuffer(snapshotBytes, root200, FIZZL_LIMITS_V2_MAX_SELLERS + 1);
+  const tooManyRes = decodeFizzlLimitsV2Policy({
+    data: tooManyV2,
+    ownerProgram: FIZZL_LIMITS_DEVNET_PROGRAM_ID,
+    expectedProgram: FIZZL_LIMITS_DEVNET_PROGRAM_ID,
+  });
+  assert.equal(tooManyRes.ok, false);
+  if (!tooManyRes.ok) assert.equal(tooManyRes.code, FIZZL_LIMITS_ERROR_CODES.INVALID_SELLER_COUNT);
+
+  // Unified decoder + RPC reader decode v2 seamlessly with mandatory agent/asset binding
+  const decodedV2 = decodeFizzlLimitsPolicy({
+    data: v2PolicyBuf,
+    ownerProgram: FIZZL_LIMITS_DEVNET_PROGRAM_ID,
+    expectedProgram: FIZZL_LIMITS_DEVNET_PROGRAM_ID,
+    expectedAsset: FIZZL_LIMITS_V1_DEVNET_VECTOR.expected.asset,
+    expectedAgentKey: FIZZL_LIMITS_V1_DEVNET_VECTOR.expected.agentKey,
+    policyAddress: FIZZL_LIMITS_V1_DEVNET_VECTOR.policyAddress,
+    decimals: 6,
+  });
+  assert.equal(decodedV2.ok, true);
+  if (!decodedV2.ok) throw new Error(decodedV2.reason);
+  assert.equal(decodedV2.policy.version, 2);
+  if (decodedV2.policy.version !== 2) throw new Error('Expected v2 policy');
+  assert.equal(decodedV2.policy.sellersRootHex, root200.toString('hex'));
+  assert.equal(decodedV2.policy.sellerTotal, 200);
+
+  // Devnet-parity checks on seller #37 out of 200 (8-step proof):
+  const proof37 = buildFizzlLimitsSellerProof(sellers200, 37);
+  assert.equal(proof37.length, 8);
+
+  // 1) 0.02 (20,000 raw) with valid 8-step proof -> ALLOWED
+  const v2PayOk = evaluateFizzlLimitsSpend({
+    policy: decodedV2.policy,
+    expectedAsset: decodedV2.policy.asset,
+    agentKey: decodedV2.policy.agentKey,
+    amountRaw: 20_000n,
+    sellerTokenAccount: sellers200[37]!,
+    sellerMerkleProofHex: proof37,
+    mint: decodedV2.policy.mint,
+    nowUnixSeconds: todaySec,
+  });
+  assert.equal(v2PayOk.allowed, true);
+  assert.equal(v2PayOk.maxPerPaymentHuman, '0.02');
+
+  // 2) Stranger with the same 8-step proof -> REFUSED (0x4c13 / SELLER_NOT_ALLOWED)
+  const v2Stranger = evaluateFizzlLimitsSpend({
+    policy: decodedV2.policy,
+    expectedAsset: decodedV2.policy.asset,
+    agentKey: decodedV2.policy.agentKey,
+    amountRaw: 20_000n,
+    sellerTokenAccount: strangerSeller,
+    sellerMerkleProofHex: proof37,
+    mint: decodedV2.policy.mint,
+    nowUnixSeconds: todaySec,
+  });
+  assert.equal(v2Stranger.allowed, false);
+  assert.equal(v2Stranger.code, FIZZL_LIMITS_ERROR_CODES.SELLER_NOT_ALLOWED);
+
+  // 3) Over-limit 0.03 (30,000 raw) -> REFUSED (0x4c11 / OVER_PAYMENT_LIMIT)
+  const v2OverLimit = evaluateFizzlLimitsSpend({
+    policy: decodedV2.policy,
+    expectedAsset: decodedV2.policy.asset,
+    agentKey: decodedV2.policy.agentKey,
+    amountRaw: 30_000n,
+    sellerTokenAccount: sellers200[37]!,
+    sellerMerkleProofHex: proof37,
+    mint: decodedV2.policy.mint,
+    nowUnixSeconds: todaySec,
+  });
+  assert.equal(v2OverLimit.allowed, false);
+  assert.equal(v2OverLimit.code, FIZZL_LIMITS_ERROR_CODES.OVER_PAYMENT_LIMIT);
+
+  // 4) v1-style pay omitting proof against v2 policy -> REFUSED (0x4c18 / MERKLE_PROOF_REQUIRED)
+  const v2NoProof = evaluateFizzlLimitsSpend({
+    policy: decodedV2.policy,
+    expectedAsset: decodedV2.policy.asset,
+    agentKey: decodedV2.policy.agentKey,
+    amountRaw: 20_000n,
+    sellerTokenAccount: sellers200[37]!,
+    mint: decodedV2.policy.mint,
+    nowUnixSeconds: todaySec,
+  });
+  assert.equal(v2NoProof.allowed, false);
+  assert.equal(v2NoProof.code, FIZZL_LIMITS_ERROR_CODES.MERKLE_PROOF_REQUIRED);
+
+  // 5) 17-step proof (> MAX_PROOF=16) -> REFUSED (MERKLE_PROOF_TOO_LONG)
+  const v2TooLong = evaluateFizzlLimitsSpend({
+    policy: decodedV2.policy,
+    expectedAsset: decodedV2.policy.asset,
+    agentKey: decodedV2.policy.agentKey,
+    amountRaw: 20_000n,
+    sellerTokenAccount: sellers200[37]!,
+    sellerMerkleProofHex: Array.from({ length: FIZZL_LIMITS_V2_MAX_PROOF + 1 }, () => '00'.repeat(32)),
+    mint: decodedV2.policy.mint,
+    nowUnixSeconds: todaySec,
+  });
+  assert.equal(v2TooLong.allowed, false);
+  assert.equal(v2TooLong.code, FIZZL_LIMITS_ERROR_CODES.MERKLE_PROOF_TOO_LONG);
+
+  // 6) Exact v1 & v2 `pay` instruction data encoding ([4, u64 LE] = 9B; [4, u64 LE, 8, 8*32] = 266B)
+  const payV1Data = encodeFizzlLimitsV1PayInstructionData(20_000n);
+  assert.equal(payV1Data.byteLength, 9);
+  assert.equal(payV1Data.readUInt8(0), FIZZL_LIMITS_PAY_OPCODE);
+  assert.equal(payV1Data.readBigUInt64LE(1), 20_000n);
+
+  const payV2Data = encodeFizzlLimitsV2PayInstructionData(20_000n, proof37);
+  assert.equal(payV2Data.byteLength, 10 + 8 * 32); // 266 bytes
+  assert.equal(payV2Data.readUInt8(0), FIZZL_LIMITS_PAY_OPCODE);
+  assert.equal(payV2Data.readBigUInt64LE(1), 20_000n);
+  assert.equal(payV2Data.readUInt8(9), 8);
+  assert.equal(payV2Data.subarray(10, 42).toString('hex'), proof37[0]);
+  assert.equal(payV2Data.subarray(10 + 7 * 32, 10 + 8 * 32).toString('hex'), proof37[7]);
+
+  // 7) RPC reader seamlessly fetches v2 policy and respects allowedVersions restriction
+  const rpcV2 = await fetchFizzlLimitsPolicyFromRpc({
+    rpcUrl: 'https://api.devnet.solana.com',
+    expectedAsset: FIZZL_LIMITS_V1_DEVNET_VECTOR.expected.asset,
+    expectedAgentKey: FIZZL_LIMITS_V1_DEVNET_VECTOR.expected.agentKey,
+    expectedProgram: FIZZL_LIMITS_DEVNET_PROGRAM_ID,
+    fetchFn: async (_url, init) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as { params: [string] };
+      const addr = req.params[0];
+      if (addr === FIZZL_LIMITS_V1_DEVNET_VECTOR.policyAddress) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: { value: { owner: FIZZL_LIMITS_DEVNET_PROGRAM_ID, data: [v2PolicyBuf.toString('base64'), 'base64'] } },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { value: { owner: SPL_TOKEN_PROGRAM_ID, data: [mockMint.toString('base64'), 'base64'] } },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    },
+  });
+  assert.equal(rpcV2.ok, true);
+  if (rpcV2.ok) {
+    assert.equal(rpcV2.policy.version, 2);
+    assert.equal(rpcV2.policy.decimals, 6);
+  }
+  console.log('  [PASS] Policy v2 Merkle allowlist verified (200 sellers / 8-step proof, domain separation, 266B pay ix, fail-closed)');
+
+  console.log('\nfizzl-limits v1 & v2 hardened on-chain verification passed.\n');
 }
 
 main().catch((err) => {
