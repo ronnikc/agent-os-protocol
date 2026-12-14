@@ -292,10 +292,13 @@ async function openSetupWizardModal() {
       const ghLabel = ghRes?.connected && ghRes?.repo
         ? `✓ ${escapeHtml(ghRes.repo)}@${escapeHtml(ghRes.branch || 'main')}`
         : 'Optional — click Connect GitHub in header';
+      const keySummary = keysRes?.error
+        ? `<span style="color:var(--color-yellow);">⚠ ${escapeHtml(keysRes.error)} — re-sign with your Concordium Wallet to view/manage saved keys</span>`
+        : (keyCount > 0 ? `${keyCount} key(s) active` : 'None yet (add one below)');
       stBox.innerHTML = `
         <div><strong>Concordium Wallet:</strong> ${walletLabel}</div>
         <div style="margin-top:4px;"><strong>GitHub Repo:</strong> ${ghLabel}</div>
-        <div style="margin-top:4px;"><strong>Configured Provider Keys:</strong> ${keyCount > 0 ? `${keyCount} key(s) active` : 'None yet (add one below)'}</div>
+        <div style="margin-top:4px;"><strong>Configured Provider Keys:</strong> ${keySummary}</div>
       `;
     }
     return;
@@ -1455,9 +1458,21 @@ async function refreshProviderKeys() {
   const tbody = document.getElementById('hosted-keys-table-body');
   if (!tbody) return;
 
-  const token = localStorage.getItem('agent-os-lobby-token');
-  const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
-  const data = await fetchJson('/api/lobby/remote/provider-keys', { headers });
+  const data = await fetchJson('/api/lobby/remote/provider-keys');
+  if (data?.error) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="6" style="text-align:center;color:var(--color-yellow);padding:12px;">
+          ⚠ Cannot read encrypted keys (${escapeHtml(data.error)}). Your saved keys are still safely stored on the server —
+          <button type="button" class="btn btn-sm btn-primary" id="pk-resign-wallet" style="margin-left:6px;">Re-Sign with Concordium Wallet</button>
+        </td>
+      </tr>
+    `;
+    document.getElementById('pk-resign-wallet')?.addEventListener('click', () => {
+      void signInToLobby().then(() => refreshProviderKeys());
+    });
+    return;
+  }
   const keys = data?.provider_keys || [];
 
   tbody.innerHTML = keys.length === 0
