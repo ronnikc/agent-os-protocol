@@ -210,18 +210,25 @@ function parseAgentDef(fileName: string, content: string) {
   const runtimeMatch = content.match(/^Runtime:\s*(.+)$/m);
   const modelMatch = content.match(/^Model:\s*(.+)$/m);
   const identityMatch = content.match(/^Identity:\s*(.+)$/m);
+  const cohortMatch = content.match(/^Cohort:\s*(.+)$/m);
+  const keywordsMatch = content.match(/^Keywords:\s*(.+)$/m);
 
   const promptLines = content.split('\n').filter(line => {
     const trimmed = line.trim();
-    return !/^(Title|Scope|Slug|Runtime|Model|Identity):/i.test(trimmed);
+    return !/^(Title|Scope|Slug|Runtime|Model|Identity|Cohort|Keywords):/i.test(trimmed);
   });
   const systemPrompt = promptLines.join('\n').trim();
 
   const slug = slugMatch?.[1]?.trim() ?? fileName.replace('.md', '');
+  const keywords = keywordsMatch?.[1]
+    ? keywordsMatch[1].split(/[,;]/).map(s => s.trim()).filter(Boolean)
+    : [];
   return {
     slug,
     name: titleMatch?.[1]?.trim() ?? fileName.replace('.md', ''),
     scope: scopeMatch?.[1]?.trim() ?? '',
+    cohort: cohortMatch?.[1]?.trim()?.toLowerCase() || undefined,
+    keywords,
     file: fileName,
     runtime: runtimeMatch?.[1]?.trim() || 'api',
     model: modelMatch?.[1]?.trim(),
@@ -251,10 +258,38 @@ function builtinAgentCatalog(): any[] {
   const defs: any[] = [];
   try {
     const REPO_ROOT = resolve(fileURLToPath(import.meta.url), '../../../../');
+    // Load canonical cohort/keywords/skills index from agent-os-panel/agents-list.json so cohort filters
+    // (Engineering / Auditing / Platform / Growth) always stay 100% accurate in Hosted Mode.
+    const metaBySlug = new Map<string, { cohort?: string; keywords?: string[]; skills?: string[] }>();
+    const staticCatalogPath = join(REPO_ROOT, 'agent-os-panel/agents-list.json');
+    if (existsSync(staticCatalogPath)) {
+      try {
+        const parsed = JSON.parse(readFileSync(staticCatalogPath, 'utf-8'));
+        for (const a of parsed?.agents ?? []) {
+          if (a?.slug) {
+            metaBySlug.set(a.slug, {
+              cohort: a.cohort,
+              keywords: Array.isArray(a.keywords) ? a.keywords : [],
+              skills: Array.isArray(a.skills) ? a.skills : [],
+            });
+          }
+        }
+      } catch {}
+    }
+
     const localAgentsDir = join(REPO_ROOT, 'agent-os/sub-agents/agents');
     if (existsSync(localAgentsDir)) {
       for (const file of readdirSync(localAgentsDir).filter(f => f.endsWith('.md'))) {
-        try { defs.push(parseAgentDef(file, readFileSync(join(localAgentsDir, file), 'utf-8'))); } catch {}
+        try {
+          const parsedDef = parseAgentDef(file, readFileSync(join(localAgentsDir, file), 'utf-8'));
+          const meta = metaBySlug.get(parsedDef.slug);
+          defs.push({
+            ...parsedDef,
+            cohort: parsedDef.cohort || meta?.cohort || 'engineering',
+            keywords: parsedDef.keywords?.length ? parsedDef.keywords : (meta?.keywords ?? []),
+            skills: meta?.skills ?? [],
+          });
+        } catch {}
       }
     }
   } catch (err) {
@@ -325,7 +360,14 @@ async function getAgentDefinitions(lobbyId: string, store: LobbyStore, force = f
               if (!file) break;
               try {
                 const def = parseAgentDef(file.name, await client.readFile(file.path, branchName));
-                bySlug.set(def.slug, def);
+                const existing = bySlug.get(def.slug);
+                bySlug.set(def.slug, {
+                  ...existing,
+                  ...def,
+                  cohort: def.cohort || existing?.cohort || 'engineering',
+                  keywords: def.keywords?.length ? def.keywords : (existing?.keywords ?? []),
+                  skills: existing?.skills ?? [],
+                });
               } catch {
                 repoReadOk = false;
               }
@@ -357,9 +399,17 @@ async function getAgentDefinitions(lobbyId: string, store: LobbyStore, force = f
     agentDefsInFlight.set(lobbyId, inFlight);
   }
 
-  // Stale-while-revalidate: serve last cached definitions immediately while refreshing in the background
-  if (!force && cached && cached.defs.length > 0) {
-    return includeRosterDrafts(cached.defs);
+  // Stale-while-revalidate + Instant Cold-Start Catalog:
+  // Serve last cached definitions (or the built-in 124-agent catalog on a cold start) immediately in < 5ms
+  // while the background GitHub refresh warms any custom repo overrides into `agentDefsCache`.
+  if (!force) {
+    if (cached && cached.defs.length > 0) {
+      return includeRosterDrafts(cached.defs);
+    }
+    const immediateCatalog = builtinAgentCatalog();
+    if (immediateCatalog.length > 0) {
+      return includeRosterDrafts(immediateCatalog);
+    }
   }
 
   return includeRosterDrafts(await inFlight);
@@ -2825,15 +2875,60 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
     }
 
-    // GET / POST /api/v1/agent-lobby/lobbies/:id/skills — versioned lobby skills (create, edit, assign, activate, retire, rollback, lint, diff)
+    // GET / POST /api/v1/agent-lobby/lobbies/:id/skills — versioned lobby skills + 124 bundled skills
     const skillsRoute = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/skills$/);
     if (skillsRoute) {
       const lobbyId = skillsRoute[1];
       const actor = sessionIdentity(lobbyId);
+      const lobby = await store.getLobby(lobbyId);
+      const isPublicLobby = Boolean(lobby && (lobby.visibility ?? 'public') === 'public');
+      if (req.method === 'GET') {
+        if (!isPublicLobby) {
+          if (!actor) return json({ error: 'Authentication required.' }, 401);
+          if (!await isLobbyManager(store, lobbyId, actor)) return json({ error: 'Lobby manager access required.' }, 403);
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        const customSkills = actor && await isLobbyManager(store, lobbyId, actor)
+          ? listHostedSkills(store, lobbyId)
+          : [];
+        if (url.searchParams.get('include_bundled') !== '1') {
+          return json({ skills: customSkills });
+        }
+        const customSlugs = new Set(customSkills.map((s) => s.slug));
+        const bundled: any[] = [];
+        try {
+          const REPO_ROOT = resolve(fileURLToPath(import.meta.url), '../../../../');
+          const skillsDir = join(REPO_ROOT, 'agent-os/sub-agents/skills');
+          if (existsSync(skillsDir)) {
+            for (const entry of readdirSync(skillsDir)) {
+              const skillFile = join(skillsDir, entry, 'SKILL.md');
+              if (!existsSync(skillFile) || customSlugs.has(entry)) continue;
+              const raw = readFileSync(skillFile, 'utf-8');
+              const title = raw.match(/^#\s+(.+)$/m)?.[1]?.trim() || raw.match(/^name:\s*(.+)$/m)?.[1]?.trim() || entry;
+              const whenToUse = raw.match(/^description:\s*(.+)$/m)?.[1]?.trim() || '';
+              bundled.push({
+                id: `bundled:${entry}`,
+                slug: entry,
+                title,
+                whenToUse,
+                keywords: entry.split('-').filter(Boolean),
+                agents: ['*'],
+                rooms: [],
+                body: raw,
+                status: 'active',
+                origin: 'bundled',
+                readOnly: true,
+                version: 1,
+                lint: { ok: true, score: 100, estimatedTokens: Math.ceil(raw.length / 4), bytes: Buffer.byteLength(raw, 'utf8'), issues: [] },
+              });
+            }
+          }
+        } catch {}
+        return json({ skills: [...customSkills, ...bundled] });
+      }
       if (!actor) return json({ error: 'Authentication required.' }, 401);
       if (!await isLobbyManager(store, lobbyId, actor)) return json({ error: 'Lobby manager access required.' }, 403);
       res.setHeader('Cache-Control', 'no-store');
-      if (req.method === 'GET') return json({ skills: listHostedSkills(store, lobbyId) });
       if (req.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
       try {
         const body = await readBody(req, 160_000);

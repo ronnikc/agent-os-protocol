@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*;">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' chrome-extension: moz-extension:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'self';">
   <title>Launch Your Personal AI Agent | Agent OS Protocol</title>
   <meta name="description" content="Launch a governed personal AI agent anchored to your Concordium ID &amp; multi-chain wallets (Concordium, Ethereum/Base, Solana) with spending limits, 5-minute async human approval, Web Search, e-commerce checkout, x402, WalletConnect CAIP-397, and MCP connectors.">
   <link rel="canonical" href="https://agent-os-protocol.com/launch/">
@@ -16,22 +16,22 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css?v=catalog-fold">
   <style>
-    .launch-main { max-width: 1080px; margin: 0 auto; padding: 112px 24px 80px; }
-    .launch-hero { text-align: center; margin-bottom: 36px; }
+    .launch-main { max-width: 1080px; margin: 0 auto; padding: 112px 24px 80px; box-sizing: border-box; }
+    .launch-hero { text-align: center; margin: 0 auto 36px; padding: 0; max-width: none; width: 100%; }
     .launch-eyebrow { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--color-cyan); margin-bottom: 10px; }
     .launch-hero h1 { font-size: clamp(2rem, 4vw, 3rem); background: var(--gradient-primary); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; margin-bottom: 12px; line-height: 1.15; }
     .launch-hero p { max-width: 740px; margin: 0 auto 18px; color: var(--color-text-muted); font-size: 16px; }
     .launch-badges { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
     .launch-badge { font-size: 12px; font-weight: 600; padding: 5px 12px; border-radius: 999px; background: rgba(0, 229, 212, 0.08); border: 1px solid rgba(0, 229, 212, 0.3); color: var(--color-cyan); }
-    .launch-grid { display: flex; flex-direction: column; gap: 22px; }
-    .launch-card { background: rgba(11, 19, 38, 0.78); border: 1px solid var(--color-border); border-radius: 16px; padding: 24px; }
+    .launch-grid { display: flex; flex-direction: column; align-items: stretch; gap: 22px; width: 100%; }
+    .launch-card { width: 100%; max-width: none; margin: 0; box-sizing: border-box; background: rgba(11, 19, 38, 0.78); border: 1px solid var(--color-border); border-radius: 16px; padding: 24px; }
     .launch-card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
     .launch-kicker { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: var(--color-cyan); }
     .launch-pill { font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: rgba(49, 140, 255, 0.12); border: 1px solid rgba(49, 140, 255, 0.35); color: #93c5fd; }
     .launch-pill.ok { background: rgba(34, 197, 94, 0.12); border-color: rgba(34, 197, 94, 0.4); color: #4ade80; }
     .launch-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
-    .launch-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--color-text-muted); }
-    .launch-field input, .launch-field select, .launch-field textarea { background: #050b18; border: 1px solid var(--color-border); border-radius: 8px; padding: 9px 11px; color: var(--color-text); font-size: 13px; font-family: inherit; }
+    .launch-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--color-text-muted); min-width: 0; }
+    .launch-field input, .launch-field select, .launch-field textarea { width: 100%; box-sizing: border-box; background: #050b18; border: 1px solid var(--color-border); border-radius: 8px; padding: 9px 11px; color: var(--color-text); font-size: 13px; font-family: inherit; }
     .launch-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
     .launch-btn { cursor: pointer; border: none; border-radius: 8px; padding: 9px 14px; font-size: 13px; font-weight: 600; background: linear-gradient(135deg, #00e5d4, #318cff); color: #04101f; }
     .launch-btn.secondary { background: rgba(49, 140, 255, 0.12); border: 1px solid rgba(49, 140, 255, 0.35); color: var(--color-text); }
@@ -124,10 +124,11 @@
         <div class="launch-actions">
           <button type="button" class="launch-btn" id="btn-connect-ccd">Connect Concordium Wallet</button>
           <button type="button" class="launch-btn secondary" id="btn-open-ccd-wizard">New to Concordium? Setup Wizard</button>
-          <button type="button" class="launch-btn secondary" id="btn-add-eth">+ Add Ethereum / Base Wallet</button>
-          <button type="button" class="launch-btn secondary" id="btn-add-sol">+ Add Solana Wallet</button>
+          <button type="button" class="launch-btn secondary" id="btn-add-eth">+ Add Ethereum / Base (Optional)</button>
+          <button type="button" class="launch-btn secondary" id="btn-add-sol">+ Add Solana (Optional)</button>
           <button type="button" class="launch-btn secondary" id="btn-demo-wallet">Try Demo Identity (No Extension)</button>
         </div>
+        <div id="ccd-connect-feedback" role="status" style="margin-top:8px;font-size:12px;color:var(--color-cyan);"></div>
 
         <div class="ccd-notice-banner" id="ccd-missing-banner" hidden>
           <span><strong>No Concordium Browser Wallet detected yet.</strong> Follow our 3-minute guided wizard to get your private Concordium ID &amp; Wallet, use the Desktop App (no Chrome extension needed), or click <em>Try Demo Identity</em> to test right now.</span>
@@ -359,16 +360,38 @@
       <!-- STEP 4 -->
       <section class="launch-card" id="launch-step-4">
         <div class="launch-card-head">
-          <span class="launch-kicker">Step 4 of 4 · Rehearse Commerce Guardrails Live &amp; Download 1-File Runner</span>
-          <span class="launch-pill ok" id="pill-step-4">Zero-npm Node 22+</span>
+          <span class="launch-kicker">Step 4 of 4 · Launch &amp; Run Your Personal Agent Live</span>
+          <span class="launch-pill ok" id="pill-step-4">Live Agent · Zero-npm Node 22+</span>
         </div>
-        <div class="launch-actions">
-          <button type="button" class="launch-btn" id="btn-sim-under-cap">Test Flow: Search → Cart → Auto-Pay ($1.50)</button>
-          <button type="button" class="launch-btn secondary" id="btn-sim-escalate">Test Flow: Async Human Approval ($4.00)</button>
-          <button type="button" class="launch-btn danger" id="btn-sim-over-cap">Test Flow: Over-Cap Refusal ($12.00)</button>
-          <button type="button" class="launch-btn" id="btn-download-runner">Download 1-File Runner (.mjs)</button>
+        <p style="font-size:13px;color:var(--color-text-muted);margin:0 0 12px 0;">
+          Run a live web-search &amp; AI task right here in your browser (using your BYOK model key or keyless live web search), or launch 24/7 via your standalone 1-file local runner (full Chromium checkout + CAIP-397 wallet signing + 5-min loopback approval server) or the Hosted Swarm Lobby.
+        </p>
+
+        <div class="launch-row" style="grid-template-columns:1fr auto;align-items:end;">
+          <label class="launch-field">Live Task Prompt (real web search + BYOK AI model if key entered in Step 3)
+            <input id="live-agent-task" value="Search the web for Concordium Web3 ID zero knowledge proofs" placeholder="Ask your agent to research a product, compare prices, or inspect a topic..." />
+          </label>
+          <button type="button" class="launch-btn" id="btn-run-live-task" style="height:38px;">▶ Run Live Agent Task</button>
+        </div>
+
+        <div class="launch-actions" style="margin-top:12px;">
+          <button type="button" class="launch-btn" id="btn-download-runner">Download 1-File Local Runner (.mjs)</button>
+          <a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer" class="launch-btn secondary" style="text-decoration:none;display:inline-flex;align-items:center;">Launch in Hosted Swarm Lobby →</a>
           <button type="button" class="launch-btn secondary" id="btn-download-blueprint">Download Config (.json)</button>
         </div>
+        <div style="margin-top:8px;font-size:12px;color:var(--color-text-muted);">
+          Local 24/7 run command (zero <code>npm install</code>): <code id="runner-cli-hint" style="color:var(--color-cyan);">node my-shopping-agent-runner.mjs</code>
+        </div>
+
+        <details style="margin-top:14px;padding:10px 12px;border-radius:10px;background:rgba(5,11,24,0.65);border:1px solid var(--color-border);">
+          <summary style="cursor:pointer;font-size:12px;font-weight:600;color:var(--color-text-muted);">Verify Spend Caps &amp; Safety Gates (Optional Dry-Run Check — Zero Funds Spent)</summary>
+          <div class="launch-actions" style="margin-top:10px;">
+            <button type="button" class="launch-btn secondary" id="btn-sim-under-cap">Check Under-Cap Auto-Pay ($1.50)</button>
+            <button type="button" class="launch-btn secondary" id="btn-sim-escalate">Check Async Human Approval ($4.00)</button>
+            <button type="button" class="launch-btn danger" id="btn-sim-over-cap">Check Over-Cap Refusal ($12.00)</button>
+          </div>
+        </details>
+
         <div class="approval-box" id="async-approval-card">
           <div id="async-approval-text" style="margin-bottom:8px;"></div>
           <div class="launch-actions">
@@ -376,7 +399,7 @@
             <button type="button" class="launch-btn danger" id="btn-reject-live">Reject Order</button>
           </div>
         </div>
-        <pre class="launch-log" id="launch-output">Connect your Concordium Wallet (or click "Try Demo Identity") above, then test the full Search → Checkout → Governed Pay flow or download your standalone zero-npm runner.</pre>
+        <pre class="launch-log" id="launch-output">Ready. Connect your Concordium Wallet above (optional: add ETH/Base or Solana), enter a task above and click "Run Live Agent Task", or download your 1-file zero-npm local runner.</pre>
       </section>
     </div>
   </main>

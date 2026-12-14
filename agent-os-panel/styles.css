@@ -303,6 +303,13 @@ body {
   display: inline-flex;
   gap: 4px;
 }
+#tab-agents.active {
+  overflow-y: auto;
+}
+#tab-agents .scroll-panel {
+  min-height: 360px;
+  flex: 1 0 auto;
+}
 .room-chip-bar {
   display: flex;
   flex-wrap: wrap;
