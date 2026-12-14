@@ -8,6 +8,20 @@
     <language>en-us</language>
     <lastBuildDate>Mon, 14 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v4.5.0: Seamless Concordium Agent Wallets, WalletConnect CAIP-397, 1-Click Multi-Wallet &amp; Personal Agent Launcher (/launch/)</title>
+      <link>https://agent-os-protocol.com/news/v4.5.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v4.5.0.html</guid>
+      <pubDate>Mon, 14 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v4.5.0 makes sovereign agent wallets effortless across Concordium, Ethereum/Base, and Solana: ships bidirectional WalletConnect CAIP-397 (CLI Wallet Protocol) support (both as a governed consumer of wallet-walletconnect / 700+ wallets and as the wallet-agent-os provider + non-custodial agent-os wallet mcp server), 1-click multi-wallet linking anchored to a single Concordium Human ID, an instant &lt; 80 ms hosted /panel/ upgrade with multi-wallet parity, Solana fizzl-limits v2 Merkle seller allowlists (up to 65,536 sellers), and the zero-terminal Personal Agent Launcher at /launch/ with a complete 5-tool e-commerce chain and 1-file zero-npm Node 22+ runner download. Giving an AI agent wallet access should never require pasting raw private keys into prompts or wrestling with CLI ceremonies. With v4.5.0, any Concordium ID &amp; Wallet holder can attach ETH/Base and Solana wallets in 1 click, mint a locked Concordium Agent ID (DID) with plain-English spending caps and 5-minute async human approval, and launch a real web-searching, checkout-capable personal agent in 60 seconds.</description>
+      <category>v4.5.0</category>
+      <category>Concordium</category>
+      <category>WalletConnect</category>
+      <category>CAIP-397</category>
+      <category>Multi-Wallet</category>
+      <category>Agent Launcher</category>
+      <category>x402</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v4.4.1: Agent-Bound Solana fizzl-limits PDA Derivation, On-Chain Squads v4 Reader &amp; Zero-Advisory SDK Upgrades</title>
       <link>https://agent-os-protocol.com/news/v4.4.1.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v4.4.1.html</guid>

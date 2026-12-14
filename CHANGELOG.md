@@ -9,6 +9,27 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [4.5.0] — 2026-12-14
+
+Phase 33 **Seamless Concordium Agent Wallets, WalletConnect CAIP-397 (CWP), 1-Click Multi-Wallet Linking, Hosted `/panel/` Speed & Parity, and the Personal Agent Launcher (`/launch/`)**, plus `fizzl-limits` v2 Merkle Seller Allowlist support.
+
+### Added
+- **Phase 33 — Seamless Concordium Agent Wallets & WalletConnect CAIP-397 (CWP) (`AO-33A`–`AO-33F`, #597, #598):**
+  - **CAIP-397 CLI Wallet Protocol Core (`packages/local-wallet/src/cwp-protocol.ts`):** Zero-dependency CAIP-397 standard exit codes (`0..6`), cross-platform Windows (`;`) + POSIX (`:`) `wallet-*` binary discovery (`~/.config/wallet/config.json`), governed `executeCwpOperation` client, and fail-closed `AgentWalletSessionStore` enforcing mandatory `agentDid` lock, per-tx/UTC-daily caps, seller allowlists, call limits, TTL, and authority-fingerprint instant revocation.
+  - **Multi-Chain WalletConnect Bridge & Governed x402 Signer (`packages/local-wallet/src/walletconnect-bridge.ts`, `packages/concordium-commerce/src/cwp-x402-signer.ts`):** Multi-chain CAIP-2 support (`ccd:mainnet`, `ccd:testnet`, `eip155:*`, `solana:*`) routing EVM/Solana signing through `wallet-walletconnect` (700+ wallets) or `wallet-companion` *behind* Agent OS policy gates, spend caps, Concordium buyer ZKP proofs, and `DecisionReceipt`s.
+  - **1-Click Atomic Mint Agent ID & Lock Wallet (`packages/local-wallet/src/agent-wallet-lock.ts`, `agent-os/scripts/panel-routes/wallet-vault-routes.ts`):** Mints a Concordium Agent ID (DID), creates an agent-locked CAIP-397 session, and emits `DelegationChain` + optional `setAgentWallet` (`[10082, 0]`) binding in one confirmation; adds `/api/wallet/agents/{lock,sessions,spend,approvals,freeze,revoke,drain}` & `/api/wallet/cwp/providers`.
+  - **Bidirectional `wallet-agent-os` Provider Binary & Wallet MCP Server (`packages/local-wallet/src/cwp-bin.ts`, `bin/wallet-agent-os.mjs`, `packages/local-wallet/src/wallet-mcp-server.ts`):** Exposes Agent OS as a CAIP-397 provider (`rdns: "com.agent-os-protocol.wallet"`) for external AI agents plus a non-custodial `AgentWalletMcpServer` (`agent-os wallet mcp` & `agent-os wallet providers`) enforcing 5-minute expiring spend plans and `VOICE_CANNOT_SIGN`.
+- **1-Click Multi-Wallet Linking (Concordium + ETH/Base + Solana) & Live Panel Tab 5 (`AO-33G`, #599):**
+  - Added `LinkedWalletRegistry` (`packages/local-wallet/src/multi-wallet-registry.ts`), pure BigInt `parseHumanAmountToRaw`, plain-English presets (`Safe $0`, `Standard $5/tx · $25/day`, `Power $25/tx · $100/day`), multi-rail `boundWallets[]` locking + atomic multi-rail `Drain All Rails`, `/api/wallet/linked-wallets/{,add,remove}`, and live Tab 5 (`5. Multi-Wallet & Agent Lock`) inside `agent-os-panel/tabs/identity-wallet.js` + `apps/panel/js/agent-wallet-wizard.js`.
+- **Hosted Lobby & `/panel/` Speed, Zero-404 Reliability & Full Parity (`AO-33H`, #600):**
+  - Eliminated the 3-minute hosted `/panel/` load hang in `packages/lobby-server/src/server.ts` by replacing serial 124-file GitHub reads with a 12-way parallel worker pool, in-flight promise deduplication, stale-while-revalidate caching, gzip compression, `.json`/`.mjs`/`.webmanifest` MIME types, and a `?summary=1` slim 124-agent catalog (~7 KB gzipped in `< 80 ms`).
+  - Enabled read-only guest access on public lobbies while keeping private lobbies fail-closed (`401`); added single-flight `loadHostedAgentDefinitionsCached()`, live `/overview-stats` KPI hydration, clean hosted header (hiding local-only buttons & silencing local 404 polls), and hosted `/linked-wallets` & `/agent-wallet-locks` parity across `/` and `/panel/` (`npm run verify-hosted-panel-parity`).
+- **Personal Agent Launcher (`/launch/`) & 5-Tool E-Commerce Chain (`AO-33I`, #601):**
+  - Shipped a simplified, non-technical, strict-CSP (`script-src 'self'`), zero-CDN launcher at `https://agent-os-protocol.com/launch/` (`apps/website/launch/`) wired into the homepage, `/try/`, sitemap, and `llms.txt`.
+  - Connects Concordium ID + optional ETH/Base & Solana wallets in 1 click, sets plain-English spending limits & 5-minute async human approval (`CHAT_NOTIFICATION_CANNOT_SIGN`), configures BYOK AI models (OpenAI/Anthropic/Gemini live Fetch Models or Ollama) and a full 5-tool e-commerce chain (`web_search`, SSRF-guarded `inspect_storefront` with HTTP 402/x402 detection, fail-closed `browser_checkout` with Human Takeover, `governed_pay` via CAIP-397, and policy-gated Streamable-HTTP `mcp_call` connectors), rehearses live via W3C WebCrypto, and downloads a secret-free 1-file zero-npm Node 22+ `.mjs` runner (`npm run verify-personal-agent-launcher`).
+- **`fizzl-limits` v2 Merkle Seller Allowlist Support (`packages/concordium-commerce/src/fizzl-limits-solana.ts`, #596):**
+  - Added zero-dependency 198-byte v2 Policy PDA decoding (`version === 2`, 32-byte `sellersRoot`, `sellerTotal`, up to 65,536 sellers), domain-separated SHA-256 sorted-pair Merkle proof generation & verification (`MAX_PROOF = 16`), and v2 `pay` instruction encoding while keeping strict v1/v2 version isolation and locked devnet snapshot `c619a0f9...5e5c`.
+
 ## [4.4.1] — 2026-12-14
 
 Security hardening for the zero-dependency `fizzl-limits` v1 Solana on-chain spend policy reader (`@agent-os-protocol/concordium-commerce`) and major SDK dependency upgrades with zero advisories.
