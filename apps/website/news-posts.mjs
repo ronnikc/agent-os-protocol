@@ -9,6 +9,35 @@
 
 export const NEWS_POSTS = [
   {
+    version: '4.4.1',
+    slug: 'v4.4.1',
+    date: '2026-12-14',
+    phase: 'fizzl-limits v1 On-Chain PDA Binding, Squads v4 Governance Reader & Zero-Advisory Major SDK Upgrades',
+    category: 'governance',
+    badge: 'Patch Release',
+    headline: 'Agent OS Protocol v4.4.1: Agent-Bound Solana fizzl-limits PDA Derivation, On-Chain Squads v4 Reader & Zero-Advisory SDK Upgrades',
+    summary:
+      'v4.4.1 hardens @agent-os-protocol/concordium-commerce’s zero-dependency fizzl-limits v1 Solana reader based on direct protocol review: adds pure-Node Ed25519 off-curve PDA derivation (["policy", asset]) with mandatory expectedAsset and agentKey binding so no agent can be pointed at a looser policy, reads BPF ProgramData and Squads v4 Multisig upgrade posture directly on chain with zero server trust, verifies SPL Token / Token-2022 mint ownership before reading decimals, and completes major SDK migrations (@scure/bip39 v2.5, @vercel/sandbox v5.3, @daytona/sdk v2.11) with 0 security advisories.',
+    whyItMatters:
+      'Reading spending policies from chain only removes server trust when every link in the chain is verified cryptographically: PDA derivation from the agent’s own Core asset, mandatory agent key matching, SPL mint program ownership, and direct on-chain inspection of BPF ProgramData and Squads v4 multisig upgrade authority.',
+    highlights: [
+      {
+        title: 'Pure-Node Ed25519 PDA Derivation & Mandatory Agent Binding',
+        body: 'Added deriveFizzlLimitsPolicyPda() and made expectedAsset + agentKey mandatory across fetchFizzlLimitsPolicyFromRpc() and evaluateFizzlLimitsSpend(), failing closed on FIZZL_LIMITS_PDA_MISMATCH, FIZZL_LIMITS_ASSET_MISMATCH, or FIZZL_LIMITS_NOT_AGENT_KEY.',
+      },
+      {
+        title: 'Direct On-Chain ProgramData + Squads v4 Multisig Reader & Mint Owner Check',
+        body: 'Added fetchFizzlLimitsOnChainUpgradePosture() verifying BPF Program -> ProgramData -> Squads v4 Vault PDA -> Squads v4 Multisig (threshold, members, time_lock_s, config_authority) directly from Solana RPC, plus SPL Token / Token-2022 mint owner validation (FIZZL_LIMITS_INVALID_MINT_OWNER).',
+      },
+      {
+        title: 'Zero-Advisory Major SDK Upgrades',
+        body: 'Upgraded @scure/bip39 to 2.5.0, @vercel/sandbox to 5.3.0, @daytona/sdk to 2.11.0, @anthropic-ai/claude-agent-sdk to 0.3.345, and @x402/concordium + @x402/core to 2.34.0 while maintaining 0 vulnerabilities across npm, RustSec, Go, and Python.',
+      },
+    ],
+    verifyCmd: 'npm run verify-fizzl-limits-solana && npm run verify-local-wallet && npm run verify-hosted',
+    tags: ['v4.4.1', 'Solana', 'fizzl-limits', 'Squads v4', 'PDA', 'Security'],
+  },
+  {
     version: '4.4.0',
     slug: 'v4.4.0',
     date: '2026-12-14',

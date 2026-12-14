@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>News &amp; Releases | Agent OS Protocol</title>
-  <meta name="description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v4.4.0.">
+  <meta name="description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v4.4.1.">
   <link rel="canonical" href="https://agent-os-protocol.com/news/">
   <link rel="alternate" type="application/rss+xml" title="Agent OS Protocol — Release News" href="https://agent-os-protocol.com/news/rss.xml">
   <meta property="og:site_name" content="Agent OS Protocol">
@@ -12,7 +12,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://agent-os-protocol.com/news/">
   <meta property="og:title" content="News &amp; Releases — Agent OS Protocol">
-  <meta property="og:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v4.4.0.">
+  <meta property="og:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v4.4.1.">
   <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta property="og:image:type" content="image/jpeg">
@@ -21,7 +21,7 @@
   <meta property="og:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="News &amp; Releases — Agent OS Protocol">
-  <meta name="twitter:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v4.4.0.">
+  <meta name="twitter:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v4.4.1.">
   <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta name="twitter:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -96,9 +96,9 @@
       <div class="hero-glow"></div>
       <span class="news-eyebrow">Release News &amp; Engineering Chronicle</span>
       <h1>Agent OS Protocol News</h1>
-      <p class="news-hero-lead">Release announcements and technical retrospectives covering every shipped milestone from <strong>v1.0.0</strong> through <strong>v4.4.0</strong>.</p>
+      <p class="news-hero-lead">Release announcements and technical retrospectives covering every shipped milestone from <strong>v1.0.0</strong> through <strong>v4.4.1</strong>.</p>
       <div class="news-hero-actions">
-        <a href="/news/v4.4.0.html" class="btn-primary">Read Latest: v4.4.0 →</a>
+        <a href="/news/v4.4.1.html" class="btn-primary">Read Latest: v4.4.1 →</a>
         <a href="/news/rss.xml" class="btn-secondary">RSS Feed (XML)</a>
         <a href="https://github.com/ronnikc/agent-os-protocol/releases" class="btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
       </div>
@@ -106,38 +106,51 @@
 
     <section class="news-featured glass-panel" aria-labelledby="featured-release-title">
       <div class="news-card-meta">
-        <span class="news-version-pill featured">Latest · v4.4.0</span>
-        <span class="news-phase-pill">Phase 32 Production Harness Hardening, MSV-Gated SOC &amp; Detection-as-Code (124×124×24), and On-Chain Solana fizzl-limits v1 PDA Reader</span>
+        <span class="news-version-pill featured">Latest · v4.4.1</span>
+        <span class="news-phase-pill">fizzl-limits v1 On-Chain PDA Binding, Squads v4 Governance Reader &amp; Zero-Advisory Major SDK Upgrades</span>
         <time datetime="2026-12-14">December 14, 2026</time>
         <span class="news-read-time">2 min read</span>
       </div>
-      <h2 id="featured-release-title"><a href="/news/v4.4.0.html">Agent OS Protocol v4.4.0: Production Harness Hardening, MSV-Gated SOC &amp; Detection-as-Code (124×124×24), and On-Chain Solana fizzl-limits Reader</a></h2>
-      <p class="news-featured-summary">v4.4.0 delivers three major upgrades across runtime resilience, Blue-Team SOC automation, and on-chain spending governance: Phase 32 Production Harness Hardening covering 74 battle-tested execution invariants (parallel read / ordered write tool scheduling, prompt-cache prefix stability, per-model auto vs. manual compaction, monotonic turn-fenced Stop cancellation &amp; non-duplicating mid-stream recovery, background shell promotion/wait + CAS edits, and full operational reliability &amp; browser submit guards); MSV-gated SOC triage &amp; offline Detection-as-Code (agent-os soc, SocMcpServer, CVSS-style MSV capability attenuation, and a symmetrical 124 × 124 × 24 Blue-Team roster pack); and a zero-dependency fizzl-limits v1 on-chain Solana Policy PDA reader treating owner-signed spending limits as ground truth directly from Solana JSON-RPC.</p>
+      <h2 id="featured-release-title"><a href="/news/v4.4.1.html">Agent OS Protocol v4.4.1: Agent-Bound Solana fizzl-limits PDA Derivation, On-Chain Squads v4 Reader &amp; Zero-Advisory SDK Upgrades</a></h2>
+      <p class="news-featured-summary">v4.4.1 hardens @agent-os-protocol/concordium-commerce’s zero-dependency fizzl-limits v1 Solana reader based on direct protocol review: adds pure-Node Ed25519 off-curve PDA derivation ([&quot;policy&quot;, asset]) with mandatory expectedAsset and agentKey binding so no agent can be pointed at a looser policy, reads BPF ProgramData and Squads v4 Multisig upgrade posture directly on chain with zero server trust, verifies SPL Token / Token-2022 mint ownership before reading decimals, and completes major SDK migrations (@scure/bip39 v2.5, @vercel/sandbox v5.3, @daytona/sdk v2.11) with 0 security advisories.</p>
       <div class="news-card-footer">
-        <div class="skills-tags"><span>v4.4.0</span><span>Harness Hardening</span><span>SOC</span><span>Detection-as-Code</span><span>MSV</span><span>Solana</span><span>fizzl-limits</span><span>124x124</span></div>
-        <a class="news-read-more" href="/news/v4.4.0.html">Read full announcement →</a>
+        <div class="skills-tags"><span>v4.4.1</span><span>Solana</span><span>fizzl-limits</span><span>Squads v4</span><span>PDA</span><span>Security</span></div>
+        <a class="news-read-more" href="/news/v4.4.1.html">Read full announcement →</a>
       </div>
     </section>
 
     <section class="news-archive" aria-labelledby="news-archive-title">
       <div class="news-archive-header">
-        <h2 id="news-archive-title" class="section-title" style="margin-bottom: 12px;">All Releases (v1.0.0 – v4.4.0)</h2>
+        <h2 id="news-archive-title" class="section-title" style="margin-bottom: 12px;">All Releases (v1.0.0 – v4.4.1)</h2>
         <div class="skills-toolbar" style="margin-bottom: 24px;">
           <div class="roster-filters" style="margin-bottom: 0;">
-            <button class="news-filter-btn active" data-category="all" aria-pressed="true">All (38)</button>
+            <button class="news-filter-btn active" data-category="all" aria-pressed="true">All (39)</button>
             <button class="news-filter-btn" data-category="milestones" aria-pressed="false">Major Milestones (9)</button>
-            <button class="news-filter-btn" data-category="governance" aria-pressed="false">Governance &amp; Security (14)</button>
+            <button class="news-filter-btn" data-category="governance" aria-pressed="false">Governance &amp; Security (15)</button>
             <button class="news-filter-btn" data-category="desktop" aria-pressed="false">Desktop &amp; Local AI (5)</button>
             <button class="news-filter-btn" data-category="swarms" aria-pressed="false">Swarms &amp; Commerce (5)</button>
           </div>
           <div class="skills-search-wrap">
             <input type="search" id="news-search" class="skills-search-input" placeholder="Search releases by version, phase, or feature..." aria-label="Search release posts" />
-            <span id="news-visible-count" class="skills-count-meta" aria-live="polite">Showing 37 archive releases</span>
+            <span id="news-visible-count" class="skills-count-meta" aria-live="polite">Showing 38 archive releases</span>
           </div>
         </div>
       </div>
 
       <div class="news-grid" id="news-grid">
+        <article class="news-card glass-panel" data-category="minor" data-search="4.4.0 phase 32 production harness hardening, msv-gated soc &amp; detection-as-code (124×124×24), and on-chain solana fizzl-limits v1 pda reader agent os protocol v4.4.0: production harness hardening, msv-gated soc &amp; detection-as-code (124×124×24), and on-chain solana fizzl-limits reader v4.4.0 delivers three major upgrades across runtime resilience, blue-team soc automation, and on-chain spending governance: phase 32 production harness hardening covering 74 battle-tested execution invariants (parallel read / ordered write tool scheduling, prompt-cache prefix stability, per-model auto vs. manual compaction, monotonic turn-fenced stop cancellation &amp; non-duplicating mid-stream recovery, background shell promotion/wait + cas edits, and full operational reliability &amp; browser submit guards); msv-gated soc triage &amp; offline detection-as-code (agent-os soc, socmcpserver, cvss-style msv capability attenuation, and a symmetrical 124 × 124 × 24 blue-team roster pack); and a zero-dependency fizzl-limits v1 on-chain solana policy pda reader treating owner-signed spending limits as ground truth directly from solana json-rpc. v4.4.0 harness hardening soc detection-as-code msv solana fizzl-limits 124x124">
+          <div class="news-card-meta">
+            <span class="news-version-pill">v4.4.0</span>
+            <span class="news-phase-pill">Phase 32 Production Harness Hardening, MSV-Gated SOC &amp; Detection-as-Code (124×124×24), and On-Chain Solana fizzl-limits v1 PDA Reader</span>
+            <time datetime="2026-12-14">December 14, 2026</time>
+          </div>
+          <h3><a href="/news/v4.4.0.html">Agent OS Protocol v4.4.0: Production Harness Hardening, MSV-Gated SOC &amp; Detection-as-Code (124×124×24), and On-Chain Solana fizzl-limits Reader</a></h3>
+          <p>v4.4.0 delivers three major upgrades across runtime resilience, Blue-Team SOC automation, and on-chain spending governance: Phase 32 Production Harness Hardening covering 74 battle-tested execution invariants (parallel read / ordered write tool scheduling, prompt-cache prefix stability, per-model auto vs. manual compaction, monotonic turn-fenced Stop cancellation &amp; non-duplicating mid-stream recovery, background shell promotion/wait + CAS edits, and full operational reliability &amp; browser submit guards); MSV-gated SOC triage &amp; offline Detection-as-Code (agent-os soc, SocMcpServer, CVSS-style MSV capability attenuation, and a symmetrical 124 × 124 × 24 Blue-Team roster pack); and a zero-dependency fizzl-limits v1 on-chain Solana Policy PDA reader treating owner-signed spending limits as ground truth directly from Solana JSON-RPC.</p>
+          <div class="news-card-footer">
+            <div class="skills-tags"><span>v4.4.0</span><span>Harness Hardening</span><span>SOC</span><span>Detection-as-Code</span></div>
+            <a class="news-read-more" href="/news/v4.4.0.html">Read release notes →</a>
+          </div>
+        </article>
         <article class="news-card glass-panel" data-category="governance" data-search="4.3.1 cbom scanner precision patch (allow-list, inline ignore, comment, public-pem &amp; lockfile filters) agent os protocol v4.3.1: cbom allow-lists, reason-required inline ignore, comment stripping, public-pem &amp; lockfile filters v4.3.1 refines @agent-os-protocol/pq-crypto’s offline cyclonedx 1.6 cbom scanner following real-world multi-repo testing: adds structured .agent-os-cbom-allow.json allow-lists and fail-closed reason-required inline cbom-ignore comments for non-security hashes (such as git blob sha-1 and bucket ids), quote-aware comment stripping so prose mentions of secp256k1 stop creating false positives, skips public-key-only pems by default (preserving private-key and x.509 cert detection), and skips dependency lockfiles with explicit skippedfiles coverage accounting. v4.3.1 cbom cyclonedx 1.6 pqc pq-crypto">
           <div class="news-card-meta">
             <span class="news-version-pill">v4.3.1</span>

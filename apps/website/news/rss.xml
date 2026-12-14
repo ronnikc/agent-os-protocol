@@ -8,6 +8,19 @@
     <language>en-us</language>
     <lastBuildDate>Mon, 14 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v4.4.1: Agent-Bound Solana fizzl-limits PDA Derivation, On-Chain Squads v4 Reader &amp; Zero-Advisory SDK Upgrades</title>
+      <link>https://agent-os-protocol.com/news/v4.4.1.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v4.4.1.html</guid>
+      <pubDate>Mon, 14 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v4.4.1 hardens @agent-os-protocol/concordium-commerce’s zero-dependency fizzl-limits v1 Solana reader based on direct protocol review: adds pure-Node Ed25519 off-curve PDA derivation ([&quot;policy&quot;, asset]) with mandatory expectedAsset and agentKey binding so no agent can be pointed at a looser policy, reads BPF ProgramData and Squads v4 Multisig upgrade posture directly on chain with zero server trust, verifies SPL Token / Token-2022 mint ownership before reading decimals, and completes major SDK migrations (@scure/bip39 v2.5, @vercel/sandbox v5.3, @daytona/sdk v2.11) with 0 security advisories. Reading spending policies from chain only removes server trust when every link in the chain is verified cryptographically: PDA derivation from the agent’s own Core asset, mandatory agent key matching, SPL mint program ownership, and direct on-chain inspection of BPF ProgramData and Squads v4 multisig upgrade authority.</description>
+      <category>v4.4.1</category>
+      <category>Solana</category>
+      <category>fizzl-limits</category>
+      <category>Squads v4</category>
+      <category>PDA</category>
+      <category>Security</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v4.4.0: Production Harness Hardening, MSV-Gated SOC &amp; Detection-as-Code (124×124×24), and On-Chain Solana fizzl-limits Reader</title>
       <link>https://agent-os-protocol.com/news/v4.4.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v4.4.0.html</guid>

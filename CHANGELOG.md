@@ -9,6 +9,22 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [4.4.1] — 2026-12-14
+
+Security hardening for the zero-dependency `fizzl-limits` v1 Solana on-chain spend policy reader (`@agent-os-protocol/concordium-commerce`) and major SDK dependency upgrades with zero advisories.
+
+### Security & Hardening
+- **`fizzl-limits` v1 On-Chain Policy-to-Agent Binding, SPL Mint Owner Validation & Squads v4 Governance Reader (`packages/concordium-commerce/src/fizzl-limits-solana.ts`, #594):**
+  - Added pure-Node zero-dependency Ed25519 off-curve Solana PDA derivation (`findSolanaProgramAddress`, `deriveFizzlLimitsPolicyPda` for `["policy", asset]`, `deriveSquadsV4VaultPda` for `["multisig", multisig, "vault", [vaultIndex]]`).
+  - Bound policy decoding and spend evaluation mandatorily to the agent's own Core `asset` and `agentKey` (`FIZZL_LIMITS_PDA_MISMATCH`, `FIZZL_LIMITS_ASSET_REQUIRED`, `FIZZL_LIMITS_ASSET_MISMATCH`, `FIZZL_LIMITS_AGENT_KEY_REQUIRED`, `FIZZL_LIMITS_NOT_AGENT_KEY`) so a config pointing at another agent's looser policy always fails closed.
+  - Added direct on-chain upgrade posture reader (`fetchFizzlLimitsOnChainUpgradePosture`) reading BPF Upgradeable `Program` -> `ProgramData` (`upgradeAuthority`) -> cryptographically verifying `deriveSquadsV4VaultPda(multisig, 0) === upgradeAuthority` (`FIZZL_LIMITS_SQUADS_VAULT_MISMATCH`) -> decoding Squads v4 `Multisig` (`threshold`, `members`, `time_lock_s`, `config_authority`) directly from Solana JSON-RPC with zero off-chain server trust.
+  - Added fail-closed SPL Token (`Tokenkeg...`) / Token-2022 (`TokenzQd...`) mint owner verification (`FIZZL_LIMITS_INVALID_MINT_OWNER`) inside `parseSplMintDecimals` prior to reading decimals at offset 44.
+
+### Dependencies
+- **Major & Minor SDK Upgrades (#589, #593):**
+  - Migrated `@scure/bip39` `1.6.0 → 2.5.0`, `@vercel/sandbox` `4.0.0 → 5.3.0` (`image: 'vercel/sandbox/python:3.14'`), and `@daytona/sdk` `0.231.1 → 2.11.0` (`DaytonaV0Client`).
+  - Updated `@anthropic-ai/claude-agent-sdk` `0.3.345`, `@x402/core` & `@x402/concordium` `2.34.0`, `e2b` `2.67.1`, `@upstash/box` `0.8.3`, and `@types/node` `22.20.8` with **0 advisories** across npm, RustSec, Go, and Python.
+
 ## [4.4.0] — 2026-12-14
 
 Phase 32 Production Harness Hardening (`AO-32A`–`AO-32F`), MSV-Gated SOC Triage & Offline Detection-as-Code (`agent-os soc` + `SocMcpServer` + `124 × 124 × 24` Blue-Team Pack), and Zero-Dependency `fizzl-limits` v1 On-Chain Solana Policy PDA Reader.
