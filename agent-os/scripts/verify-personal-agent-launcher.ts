@@ -72,14 +72,20 @@ async function main(): Promise<void> {
     'launch/index.html must link to official Concordium Browser Wallet setup guide',
   );
   assert.match(launchHtml, /id="ccd-path-desktop"/, 'launch/index.html must include zero-extension Desktop App onboarding path');
+  assert.match(launchHtml, /id="btn-mint-agent-id"/, 'launch/index.html must include explicit Mint & Sign Agent ID (CIS-8004) button');
+  assert.match(launchHtml, /<select[^>]*id="model-id"/, 'launch/index.html must expose a dropdown <select id="model-id"> instead of manual text typing');
+  assert.match(launchHtml, /<select[^>]*id="model-effort"/, 'launch/index.html must expose a Reasoning Effort <select id="model-effort"> dropdown');
   assert.doesNotMatch(launchHtml, /\bonclick\s*=/i, 'launch/index.html must not use inline onclick handlers (strict CSP)');
-  checks.push('1. /launch/index.html strict CSP, zero CDN, zero inline scripts, Concordium onboarding wizard, multi-wallet & 5-tool UI');
+  checks.push('1. /launch/index.html wallet-compatible CSP, zero CDN, zero inline scripts, Concordium onboarding wizard, CIS-8004 mint button, Model+Effort dropdowns & 5-tool UI');
 
   // 2. Inspect /launch/app.js imports & security copy
   const launchAppJs = readFileSync(join(ROOT, 'apps/website/launch/app.js'), 'utf8');
-  assert.match(launchAppJs, /from '\.\/runner-template\.js'/, 'app.js must import runner-template.js');
+  assert.match(launchAppJs, /from '\.\/runner-template\.js(\?[^']+)?'/, 'app.js must import runner-template.js');
   assert.match(launchAppJs, /CHAT_NOTIFICATION_CANNOT_SIGN/, 'app.js must enforce CHAT_NOTIFICATION_CANNOT_SIGN invariant');
   assert.match(launchAppJs, /function detectConcordiumExtension/, 'app.js must auto-detect Concordium Browser Wallet extension');
+  assert.match(launchAppJs, /async function mintAgentIdentity/, 'app.js must implement explicit CIS-8004 Agent ID minting');
+  assert.match(launchAppJs, /wallet-standard:app-ready/, 'app.js must support Wallet Standard Solana discovery (MetaMask Solana / Phantom / Solflare)');
+  assert.match(launchAppJs, /EVM_CHAIN_NAMES/, 'app.js must map connected EVM chain IDs to human-readable network names');
   const saveDraftBody = launchAppJs.match(/function saveDraftToSession\(\)[\s\S]*?\n\}/)?.[0] || '';
   assert.ok(saveDraftBody.includes('sessionStorage.setItem'), 'app.js must implement saveDraftToSession()');
   assert.doesNotMatch(
@@ -118,7 +124,14 @@ async function main(): Promise<void> {
     autoApproveMaxUsd: 2,
     allowedSellers: ['shop.example.com', 'api.fizzl.eu'],
     modelProvider: 'openai',
-    modelId: 'gpt-4o-mini',
+    modelId: 'o4-mini',
+    reasoningEffort: 'high',
+    mintProof: {
+      schema: 'agent-os-cis8004-mint-proof/v1',
+      agentDid: 'did:ccd:mainnet:agent:nordic-shopping-assistant',
+      cardSha256: 'a'.repeat(64),
+      signatureType: 'concordium-wallet',
+    },
     apiKey: secretCanaryModel,
     searchProvider: 'tavily',
     searchApiKey: secretCanarySearch,
@@ -129,7 +142,12 @@ async function main(): Promise<void> {
     mcpServers: ['https://store.example.com/mcp'],
   };
 
-  const blueprint = templateMod.buildLauncherBlueprint(sampleConfig);
+  const blueprint = templateMod.buildLauncherBlueprint(sampleConfig) as {
+    model?: { reasoningEffort?: string };
+    identity?: { mintProof?: { cardSha256?: string } | null };
+  };
+  assert.equal(blueprint.model?.reasoningEffort, 'high', 'Blueprint must preserve selected reasoningEffort');
+  assert.equal(blueprint.identity?.mintProof?.cardSha256, 'a'.repeat(64), 'Blueprint must preserve CIS-8004 mintProof');
   const blueprintJson = JSON.stringify(blueprint);
   assert.equal(blueprintJson.includes(secretCanaryModel), false, 'Blueprint must NEVER contain model API keys');
   assert.equal(blueprintJson.includes(secretCanarySearch), false, 'Blueprint must NEVER contain search API keys');

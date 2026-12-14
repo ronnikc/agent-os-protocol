@@ -43,6 +43,7 @@ export function buildLauncherBlueprint(config) {
       ownerAddress: String(config.ownerAddress || ''),
       network: config.network === 'testnet' ? 'testnet' : 'mainnet',
       wallets: Array.isArray(config.wallets) ? config.wallets : [],
+      mintProof: config.mintProof && typeof config.mintProof === 'object' ? config.mintProof : null,
     },
     guardrails: {
       maxPerPaymentUsd: Number(config.maxPerPaymentUsd ?? 5),
@@ -56,6 +57,9 @@ export function buildLauncherBlueprint(config) {
     model: {
       provider: String(config.modelProvider || 'openai'),
       modelId: String(config.modelId || 'gpt-4o-mini'),
+      reasoningEffort: ['low', 'medium', 'high'].includes(String(config.reasoningEffort || '').toLowerCase())
+        ? String(config.reasoningEffort).toLowerCase()
+        : 'auto',
       apiKeyEnvVar:
         config.modelProvider === 'anthropic'
           ? 'ANTHROPIC_API_KEY'
@@ -380,6 +384,7 @@ function startApprovalServer() {
 async function runModelAsk(prompt) {
   const provider = CONFIG.model.provider;
   const modelId = CONFIG.model.modelId;
+  const effort = CONFIG.model.reasoningEffort || 'auto';
   const apiKey = CONFIG.model.apiKeyEnvVar ? process.env[CONFIG.model.apiKeyEnvVar] : '';
   const searchHits = CONFIG.tools.webSearch.enabled ? await runWebSearch(prompt).catch(() => []) : [];
   const systemPrompt = \`\${CONFIG.agent.instructions}\\nSpend caps: max $\${CONFIG.guardrails.maxPerPaymentUsd}/tx, $\${CONFIG.guardrails.maxPerDayUsd}/day, auto-approve <= $\${CONFIG.guardrails.autoApproveMaxUsd}.\`;
@@ -392,36 +397,57 @@ async function runModelAsk(prompt) {
       body: JSON.stringify({ model: modelId, prompt: \`\${systemPrompt}\\n\\nTask: \${prompt}\\n\\nWeb search results:\\n\${JSON.stringify(searchHits)}\`, stream: false }),
     });
     const data = await res.json();
-    return { provider, modelId, searchHits: searchHits.length, reply: data?.response || '' };
+    return { provider, modelId, effort, searchHits: searchHits.length, reply: data?.response || '' };
   }
   if (!apiKey) {
     throw new Error(\`Set \${CONFIG.model.apiKeyEnvVar} in your environment to call \${provider} (\${modelId}).\`);
   }
   if (provider === 'anthropic') {
+    const payload = {
+      model: modelId,
+      max_tokens: effort === 'high' ? 8192 : effort === 'medium' ? 4096 : 1536,
+      system: systemPrompt,
+      messages: [{ role: 'user', content: \`\${prompt}\\n\\nWeb results:\\n\${JSON.stringify(searchHits)}\` }],
+    };
+    if ((effort === 'medium' || effort === 'high') && /claude-(3-7|sonnet-4|opus-4)/i.test(modelId)) {
+      payload.thinking = { type: 'enabled', budget_tokens: effort === 'high' ? 4096 : 1536 };
+    }
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: modelId, max_tokens: 1024, system: systemPrompt, messages: [{ role: 'user', content: \`\${prompt}\\n\\nWeb results:\\n\${JSON.stringify(searchHits)}\` }] }),
+      body: JSON.stringify(payload),
     });
     const data = await res.json();
-    return { provider, modelId, searchHits: searchHits.length, reply: data?.content?.[0]?.text || data?.error?.message || \`HTTP \${res.status}\` };
+    const textPart = Array.isArray(data?.content) ? data.content.find((p) => p?.type === 'text')?.text : '';
+    return { provider, modelId, effort, searchHits: searchHits.length, reply: textPart || data?.error?.message || \`HTTP \${res.status}\` };
   }
   if (provider === 'gemini') {
+    const body = { contents: [{ parts: [{ text: \`\${systemPrompt}\\n\\nTask: \${prompt}\\n\\nWeb results:\\n\${JSON.stringify(searchHits)}\` }] }] };
+    if (effort !== 'auto' && /gemini-2\\.5|gemini-3|gemini-4/i.test(modelId)) {
+      body.generationConfig = { thinkingConfig: { thinkingBudget: effort === 'low' ? 512 : effort === 'medium' ? 2048 : 8192 } };
+    }
     const res = await fetch(\`https://generativelanguage.googleapis.com/v1beta/models/\${encodeURIComponent(modelId)}:generateContent\`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-      body: JSON.stringify({ contents: [{ parts: [{ text: \`\${systemPrompt}\\n\\nTask: \${prompt}\\n\\nWeb results:\\n\${JSON.stringify(searchHits)}\` }] }] }),
+      body: JSON.stringify(body),
     });
     const data = await res.json();
-    return { provider, modelId, searchHits: searchHits.length, reply: data?.candidates?.[0]?.content?.parts?.[0]?.text || data?.error?.message || \`HTTP \${res.status}\` };
+    return { provider, modelId, effort, searchHits: searchHits.length, reply: data?.candidates?.[0]?.content?.parts?.[0]?.text || data?.error?.message || \`HTTP \${res.status}\` };
+  }
+  const openaiBody = {
+    model: modelId,
+    messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: \`\${prompt}\\n\\nWeb results:\\n\${JSON.stringify(searchHits)}\` }],
+  };
+  if (effort !== 'auto' && /^(o1|o3|o4|gpt-5)/i.test(modelId)) {
+    openaiBody.reasoning_effort = effort;
   }
   const res = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: { 'content-type': 'application/json', Authorization: \`Bearer \${apiKey}\` },
-    body: JSON.stringify({ model: modelId, messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: \`\${prompt}\\n\\nWeb results:\\n\${JSON.stringify(searchHits)}\` }] }),
+    body: JSON.stringify(openaiBody),
   });
   const data = await res.json();
-  return { provider, modelId, searchHits: searchHits.length, reply: data?.choices?.[0]?.message?.content || data?.error?.message || \`HTTP \${res.status}\` };
+  return { provider, modelId, effort, searchHits: searchHits.length, reply: data?.choices?.[0]?.message?.content || data?.error?.message || \`HTTP \${res.status}\` };
 }
 
 async function main() {
@@ -434,7 +460,8 @@ async function main() {
   const { srv, port } = await startApprovalServer();
   console.log(\`\\nAgent OS Personal Runner Ready — \${CONFIG.agent.name} (\${CONFIG.agent.did})\`);
   console.log(\`  Owner DID:   \${CONFIG.identity.ownerDid}\`);
-  console.log(\`  Model:       \${CONFIG.model.provider} / \${CONFIG.model.modelId} (\${CONFIG.model.apiKeyEnvVar || 'local Ollama'})\`);
+  console.log(\`  Mint Proof:  \${CONFIG.identity.mintProof ? \`✓ CIS-8004 Signed (sha256:\${String(CONFIG.identity.mintProof.cardSha256 || '').slice(0, 16)}…)\` : 'Draft (unminted)'}\`);
+  console.log(\`  Model:       \${CONFIG.model.provider} / \${CONFIG.model.modelId} (effort: \${CONFIG.model.reasoningEffort || 'auto'}, \${CONFIG.model.apiKeyEnvVar || 'local Ollama'})\`);
   console.log(\`  Wallets:     \${CONFIG.identity.wallets.map((w) => \`\${w.chain}:\${w.address.slice(0, 10)}…\`).join(', ') || 'Demo'}\`);
   console.log(\`  Caps:        max $\${CONFIG.guardrails.maxPerPaymentUsd}/tx · $\${CONFIG.guardrails.maxPerDayUsd}/day · auto-approve <= $\${CONFIG.guardrails.autoApproveMaxUsd}\`);
   console.log(\`  Approvals:   http://127.0.0.1:\${port}/health\`);
