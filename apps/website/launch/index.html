@@ -45,6 +45,20 @@
     .tool-card label { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--color-text); cursor: pointer; }
     .launch-log { margin-top: 12px; padding: 14px; border-radius: 10px; background: #040914; border: 1px solid var(--color-border); font-family: 'Fira Code', monospace; font-size: 12px; color: #cbd5e1; white-space: pre-wrap; max-height: 280px; overflow: auto; }
     .approval-box { margin-top: 12px; padding: 14px; border-radius: 10px; background: rgba(0, 229, 212, 0.08); border: 1px solid rgba(0, 229, 212, 0.4); font-size: 13px; display: none; }
+    .ccd-notice-banner { margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: rgba(251, 191, 36, 0.08); border: 1px solid rgba(251, 191, 36, 0.35); font-size: 12.5px; color: #fde68a; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .ccd-wizard { margin-top: 14px; padding: 18px; border-radius: 14px; background: linear-gradient(180deg, rgba(6, 15, 34, 0.96), rgba(9, 18, 38, 0.92)); border: 1px solid rgba(0, 229, 212, 0.42); }
+    .ccd-wizard[hidden] { display: none; }
+    .ccd-wizard-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+    .ccd-wizard-head h3 { margin: 0; font-size: 16px; color: var(--color-text); }
+    .ccd-wizard-paths { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+    .ccd-wizard-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin-bottom: 14px; }
+    .ccd-step-tab { cursor: pointer; text-align: left; padding: 9px 11px; border-radius: 9px; background: rgba(5, 11, 24, 0.8); border: 1px solid var(--color-border); color: var(--color-text-muted); font-size: 12px; font-weight: 600; }
+    .ccd-step-tab.active { border-color: #00e5d4; color: var(--color-text); background: rgba(0, 229, 212, 0.1); }
+    .ccd-step-tab.done { border-color: rgba(34, 197, 94, 0.5); color: #86efac; }
+    .ccd-wizard-pane { padding: 14px; border-radius: 10px; background: rgba(4, 9, 20, 0.82); border: 1px solid var(--color-border); font-size: 13px; line-height: 1.6; color: #cbd5e1; }
+    .ccd-wizard-pane h4 { margin: 0 0 8px 0; font-size: 14px; color: var(--color-text); }
+    .ccd-wizard-pane a { color: #38bdf8; text-decoration: underline; }
+    .ccd-trust-chain { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(0, 229, 212, 0.07); border: 1px solid rgba(0, 229, 212, 0.28); font-size: 12px; color: #a5f3fc; }
   </style>
 </head>
 <body>
@@ -109,10 +123,129 @@
         </p>
         <div class="launch-actions">
           <button type="button" class="launch-btn" id="btn-connect-ccd">Connect Concordium Wallet</button>
+          <button type="button" class="launch-btn secondary" id="btn-open-ccd-wizard">New to Concordium? Setup Wizard</button>
           <button type="button" class="launch-btn secondary" id="btn-add-eth">+ Add Ethereum / Base Wallet</button>
           <button type="button" class="launch-btn secondary" id="btn-add-sol">+ Add Solana Wallet</button>
           <button type="button" class="launch-btn secondary" id="btn-demo-wallet">Try Demo Identity (No Extension)</button>
         </div>
+
+        <div class="ccd-notice-banner" id="ccd-missing-banner" hidden>
+          <span><strong>No Concordium Browser Wallet detected yet.</strong> Follow our 3-minute guided wizard to get your private Concordium ID &amp; Wallet, use the Desktop App (no Chrome extension needed), or click <em>Try Demo Identity</em> to test right now.</span>
+          <button type="button" class="launch-btn secondary" id="btn-banner-open-wizard">Open Setup Wizard →</button>
+        </div>
+
+        <!-- Guided Concordium ID & Wallet Onboarding Wizard -->
+        <div class="ccd-wizard" id="ccd-onboarding-wizard" hidden aria-label="Concordium ID and Wallet Onboarding Wizard">
+          <div class="ccd-wizard-head">
+            <div>
+              <span class="launch-kicker">Guided Onboarding · ~3 Minutes · Zero Raw PII On-Chain</span>
+              <h3>Get Your Concordium ID &amp; Wallet</h3>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="launch-pill" id="ccd-detect-status">Checking browser extension…</span>
+              <button type="button" class="launch-btn secondary" id="btn-close-ccd-wizard">Hide Wizard</button>
+            </div>
+          </div>
+
+          <div class="ccd-wizard-paths" role="tablist" aria-label="Concordium Setup Path">
+            <button type="button" class="launch-btn secondary active" role="tab" aria-selected="true" id="btn-ccd-path-browser" data-ccd-path="browser">Path A: Browser Wallet (Chrome / Brave / Edge)</button>
+            <button type="button" class="launch-btn secondary" role="tab" aria-selected="false" id="btn-ccd-path-desktop" data-ccd-path="desktop">Path B: Agent OS Desktop App (No Browser Extension)</button>
+          </div>
+
+          <!-- Path A: Browser Wallet 4-Step Wizard -->
+          <div id="ccd-path-browser">
+            <div class="ccd-wizard-steps" role="tablist" aria-label="Browser Wallet Setup Steps">
+              <button type="button" class="ccd-step-tab active" data-ccd-step="1">1. Install Extension</button>
+              <button type="button" class="ccd-step-tab" data-ccd-step="2">2. Verify Concordium ID</button>
+              <button type="button" class="ccd-step-tab" data-ccd-step="3">3. Create Account</button>
+              <button type="button" class="ccd-step-tab" data-ccd-step="4">4. Connect &amp; Mint</button>
+            </div>
+
+            <div class="ccd-wizard-pane" data-ccd-pane="1">
+              <h4>Step 1 of 4 · Install Concordium Wallet for Web (~30 seconds)</h4>
+              <p style="margin:0 0 10px 0;">
+                Install the official <strong>Concordium Wallet for Web</strong> extension in Chrome, Brave, or Edge (or install Concordium Mobile Wallet if you prefer mobile):
+              </p>
+              <ul style="margin:0 0 12px 0;padding-left:20px;">
+                <li><a href="https://chromewebstore.google.com/detail/concordium-wallet/odfbpeocbbpdnneocdnlphceeapeglne" target="_blank" rel="noopener noreferrer">Install Concordium Wallet for Web (Chrome Web Store ↗)</a></li>
+                <li><a href="https://docs.concordium.com/en/mainnet/docs/browser-wallet/setup-browser-wallet.html" target="_blank" rel="noopener noreferrer">Official Concordium Browser Wallet Setup Guide ↗</a></li>
+                <li><a href="https://www.concordium.com/wallets" target="_blank" rel="noopener noreferrer">All Official Concordium Wallets (Mobile &amp; Web ↗)</a></li>
+              </ul>
+              <p style="margin:0 0 10px 0;font-size:12px;color:var(--color-text-muted);">
+                After adding the extension, click <strong>Re-Check Extension</strong> (or <strong>Save Draft &amp; Reload Page</strong> so Chrome injects the wallet into this tab). Your agent settings are saved automatically in this tab.
+              </p>
+              <div class="launch-actions">
+                <button type="button" class="launch-btn" id="btn-recheck-ccd">Re-Check Browser Extension</button>
+                <button type="button" class="launch-btn secondary" id="btn-reload-for-ccd">Save Draft &amp; Reload Page</button>
+                <button type="button" class="launch-btn secondary" data-ccd-next="2">Next: Verify Concordium ID →</button>
+              </div>
+            </div>
+
+            <div class="ccd-wizard-pane" data-ccd-pane="2" hidden>
+              <h4>Step 2 of 4 · Create Your Private Concordium ID (~2 minutes)</h4>
+              <p style="margin:0 0 10px 0;">
+                Open the Concordium Wallet extension, choose <strong>Mainnet</strong> (or <strong>Testnet</strong> for free sandbox testing), set a local passcode, back up your 24-word recovery phrase offline, and complete the one-time Identity Provider check.
+              </p>
+              <ul style="margin:0 0 12px 0;padding-left:20px;">
+                <li><strong>Private by design:</strong> Your passport or national ID stays strictly with the licensed Identity Provider — Agent OS and blockchains <em>never</em> see or store your raw documents.</li>
+                <li><strong>Reusable Zero-Knowledge Proofs:</strong> Once verified, your agent can prove facts like <code>adult (18+)</code>, <code>EU resident</code>, or <code>outside embargo</code> to x402 &amp; e-commerce merchants without revealing your name or address.</li>
+              </ul>
+              <div class="launch-actions">
+                <button type="button" class="launch-btn secondary" data-ccd-prev="1">← Back</button>
+                <button type="button" class="launch-btn" data-ccd-next="3">Next: Create Account →</button>
+              </div>
+            </div>
+
+            <div class="ccd-wizard-pane" data-ccd-pane="3" hidden>
+              <h4>Step 3 of 4 · Create Your Account (0 CCD Needed to Mint Your Agent ID)</h4>
+              <p style="margin:0 0 10px 0;">
+                Inside the Concordium Wallet, click <strong>Create Account</strong> under your verified identity. Your account address looks like <code>4Fmi…MbWW</code>.
+              </p>
+              <ul style="margin:0 0 12px 0;padding-left:20px;">
+                <li><strong>Gasless Agent ID minting:</strong> You do <em>not</em> need CCD to connect or mint your Concordium Agent ID (DID) — sponsored minting covers the fee.</li>
+                <li><strong>Optional funding for real purchases:</strong> When you are ready for live shopping or x402 payments, fund a small capped budget via the <a href="https://www.concordium.com/ccd-token" target="_blank" rel="noopener noreferrer">official Concordium CCD guide ↗</a> (or attach an existing Ethereum/Base or Solana wallet in Step 1).</li>
+              </ul>
+              <div class="launch-actions">
+                <button type="button" class="launch-btn secondary" data-ccd-prev="2">← Back</button>
+                <button type="button" class="launch-btn" data-ccd-next="4">Next: Connect &amp; Mint →</button>
+              </div>
+            </div>
+
+            <div class="ccd-wizard-pane" data-ccd-pane="4" hidden>
+              <h4>Step 4 of 4 · Connect Wallet &amp; Mint Your Personal Agent ID (DID)</h4>
+              <p style="margin:0 0 10px 0;">
+                Click <strong>Connect Concordium Wallet Now</strong> below. Approve the connection prompt in your wallet extension — your private keys never leave your wallet.
+              </p>
+              <div class="ccd-trust-chain">
+                <strong>Trust Chain:</strong> Verified Human Owner (Concordium ID) → Concordium Account → Personal Agent ID (DID) → Linked ETH/Base &amp; Solana Wallets + Hard Spend Caps
+              </div>
+              <div class="launch-actions" style="margin-top:12px;">
+                <button type="button" class="launch-btn secondary" data-ccd-prev="3">← Back</button>
+                <button type="button" class="launch-btn" id="btn-wizard-connect-now">Connect Concordium Wallet Now</button>
+                <button type="button" class="launch-btn secondary" id="btn-wizard-use-demo">Continue with Demo Identity Instead</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Path B: Agent OS Desktop App (Zero Chrome Extension) -->
+          <div id="ccd-path-desktop" hidden>
+            <div class="ccd-wizard-pane">
+              <h4>Zero-Chrome Path · Use the Agent OS Desktop App (Built-In Non-Custodial Concordium Wallet)</h4>
+              <p style="margin:0 0 10px 0;">
+                Prefer not to install a Chrome extension? The self-contained <strong>Agent OS Desktop App</strong> (Windows, macOS, Linux) ships with a built-in non-custodial 24-word AES-256-GCM Concordium Vault sealed in your OS Keychain — guiding you through Concordium Human ID verification, 1-tap Passkey recovery, multi-wallet linking, and gasless Agent ID minting in one window.
+              </p>
+              <ul style="margin:0 0 12px 0;padding-left:20px;">
+                <li>Zero Chrome extension, zero terminal, zero Node.js or Docker install required.</li>
+                <li>100% non-custodial: keys stay encrypted on your machine and never touch a remote server.</li>
+              </ul>
+              <div class="launch-actions">
+                <a href="https://github.com/ronnikc/agent-os-protocol/releases/latest" target="_blank" rel="noopener noreferrer" class="launch-btn" style="text-decoration:none;display:inline-flex;align-items:center;">Download Agent OS Desktop (Win / Mac / Linux ↗)</a>
+                <button type="button" class="launch-btn secondary" id="btn-desktop-use-demo">Preview Launcher with Demo Identity</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="wallet-list" id="connected-wallets-list"></div>
       </section>
 

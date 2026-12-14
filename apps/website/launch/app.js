@@ -208,11 +208,121 @@ async function simulateCommerceFlow(amountUsd, merchant) {
   logLine(`3) governed_pay($${amountUsd.toFixed(2)}) -> EXECUTED AUTONOMOUSLY! DecisionReceipt signed (digest=${receipt.termsDigest.slice(0, 16)}…, spent today=$${launcherState.spentTodayUsd.toFixed(2)}/$${cfg.maxPerDayUsd}).`);
 }
 
+const DRAFT_STORAGE_KEY = 'agent_os_personal_launcher_draft_v1';
+
+function saveDraftToSession() {
+  try {
+    // Store ONLY non-secret configuration fields so reloading after extension install preserves progress.
+    // API keys (#byok-temp-key) are intentionally NEVER persisted.
+    const draft = {
+      agentName: $('agent-name')?.value || '',
+      template: $('agent-template')?.value || 'research-shopping',
+      instructions: $('agent-instructions')?.value || '',
+      maxTx: $('cap-per-tx')?.value || '5',
+      maxDay: $('cap-per-day')?.value || '25',
+      autoMax: $('cap-auto-max')?.value || '2',
+      allowedSellers: $('allowed-sellers')?.value || '',
+      modelProvider: $('model-provider')?.value || 'openai',
+      modelId: $('model-id')?.value || 'gpt-4o-mini',
+      searchProvider: $('search-provider')?.value || 'duckduckgo',
+      mcpServers: $('mcp-servers')?.value || '',
+    };
+    sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+  } catch {}
+}
+
+function restoreDraftFromSession() {
+  try {
+    const raw = sessionStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return;
+    const d = JSON.parse(raw);
+    if (d.agentName && $('agent-name')) $('agent-name').value = d.agentName;
+    if (d.template && $('agent-template')) $('agent-template').value = d.template;
+    if (d.instructions && $('agent-instructions')) $('agent-instructions').value = d.instructions;
+    if (d.maxTx && $('cap-per-tx')) $('cap-per-tx').value = d.maxTx;
+    if (d.maxDay && $('cap-per-day')) $('cap-per-day').value = d.maxDay;
+    if (d.autoMax && $('cap-auto-max')) $('cap-auto-max').value = d.autoMax;
+    if (typeof d.allowedSellers === 'string' && $('allowed-sellers')) $('allowed-sellers').value = d.allowedSellers;
+    if (d.modelProvider && $('model-provider')) $('model-provider').value = d.modelProvider;
+    if (d.modelId && $('model-id')) $('model-id').value = d.modelId;
+    if (d.searchProvider && $('search-provider')) $('search-provider').value = d.searchProvider;
+    if (typeof d.mcpServers === 'string' && $('mcp-servers')) $('mcp-servers').value = d.mcpServers;
+  } catch {}
+}
+
+function setCcdWizardOpen(open) {
+  const wiz = $('ccd-onboarding-wizard');
+  if (!wiz) return;
+  wiz.hidden = !open;
+  if (open) wiz.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function setCcdWizardPath(path) {
+  const isDesktop = path === 'desktop';
+  const browserPane = $('ccd-path-browser');
+  const desktopPane = $('ccd-path-desktop');
+  const btnBrowser = $('btn-ccd-path-browser');
+  const btnDesktop = $('btn-ccd-path-desktop');
+  if (browserPane) browserPane.hidden = isDesktop;
+  if (desktopPane) desktopPane.hidden = !isDesktop;
+  if (btnBrowser) {
+    btnBrowser.classList.toggle('active', !isDesktop);
+    btnBrowser.setAttribute('aria-selected', String(!isDesktop));
+  }
+  if (btnDesktop) {
+    btnDesktop.classList.toggle('active', isDesktop);
+    btnDesktop.setAttribute('aria-selected', String(isDesktop));
+  }
+}
+
+function setCcdWizardStep(stepNum) {
+  const n = Math.max(1, Math.min(4, Number(stepNum) || 1));
+  document.querySelectorAll('[data-ccd-step]').forEach((btn) => {
+    const idx = Number(btn.getAttribute('data-ccd-step'));
+    btn.classList.toggle('active', idx === n);
+    btn.classList.toggle('done', idx < n);
+  });
+  document.querySelectorAll('[data-ccd-pane]').forEach((pane) => {
+    const idx = Number(pane.getAttribute('data-ccd-pane'));
+    pane.hidden = idx !== n;
+  });
+}
+
+function detectConcordiumExtension(quiet = false) {
+  const hasCcd = Boolean(globalThis.concordium && typeof globalThis.concordium.connect === 'function');
+  const statusPill = $('ccd-detect-status');
+  const missingBanner = $('ccd-missing-banner');
+  if (statusPill) {
+    statusPill.textContent = hasCcd ? '✓ Concordium Wallet Detected' : 'Extension Not Detected Yet';
+    statusPill.classList.toggle('ok', hasCcd);
+  }
+  if (missingBanner) {
+    missingBanner.hidden = hasCcd || launcherState.wallets.length > 0;
+  }
+  if (!quiet) {
+    if (hasCcd) {
+      logLine('✓ Concordium Wallet for Web extension detected! Advance to Step 4 or click "Connect Concordium Wallet".');
+      setCcdWizardStep(4);
+    } else {
+      logLine('Concordium Browser Wallet not detected in this tab yet. After installing from the Chrome Web Store, click "Save Draft & Reload Page".');
+    }
+  }
+  return hasCcd;
+}
+
 function initLauncher() {
-  $('btn-connect-ccd')?.addEventListener('click', async () => {
+  restoreDraftFromSession();
+  detectConcordiumExtension(true);
+  setTimeout(() => detectConcordiumExtension(true), 1200);
+
+  async function handleConnectConcordium() {
     const ccd = globalThis.concordium;
     if (!ccd || typeof ccd.connect !== 'function') {
-      logLine('Concordium Browser Wallet extension not detected — click "Try Demo Identity" to preview immediately, or install Concordium Wallet for Web.');
+      detectConcordiumExtension(true);
+      setCcdWizardOpen(true);
+      setCcdWizardPath('browser');
+      setCcdWizardStep(1);
+      logLine('Concordium Browser Wallet extension not detected — opened the 3-minute Concordium ID & Wallet Setup Wizard above (or click "Try Demo Identity" to preview immediately).');
       return;
     }
     try {
@@ -226,13 +336,42 @@ function initLauncher() {
         ...launcherState.wallets.filter((w) => !w.primary),
       ];
       renderWallets();
+      if ($('ccd-missing-banner')) $('ccd-missing-banner').hidden = true;
+      setCcdWizardOpen(false);
       logLine(`Connected Concordium Mainnet account ${addr} -> minted Agent ID ${launcherState.agentDid}.`);
     } catch (err) {
       logLine(`Concordium connection cancelled: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  $('btn-connect-ccd')?.addEventListener('click', () => { void handleConnectConcordium(); });
+  $('btn-wizard-connect-now')?.addEventListener('click', () => { void handleConnectConcordium(); });
+  $('btn-open-ccd-wizard')?.addEventListener('click', () => {
+    const wiz = $('ccd-onboarding-wizard');
+    setCcdWizardOpen(wiz ? wiz.hidden : true);
+  });
+  $('btn-banner-open-wizard')?.addEventListener('click', () => { setCcdWizardOpen(true); });
+  $('btn-close-ccd-wizard')?.addEventListener('click', () => { setCcdWizardOpen(false); });
+  $('btn-recheck-ccd')?.addEventListener('click', () => { detectConcordiumExtension(false); });
+  $('btn-reload-for-ccd')?.addEventListener('click', () => {
+    saveDraftToSession();
+    globalThis.location?.reload();
   });
 
-  $('btn-demo-wallet')?.addEventListener('click', () => {
+  document.querySelectorAll('[data-ccd-path]').forEach((btn) => {
+    btn.addEventListener('click', () => setCcdWizardPath(btn.getAttribute('data-ccd-path') || 'browser'));
+  });
+  document.querySelectorAll('[data-ccd-step]').forEach((btn) => {
+    btn.addEventListener('click', () => setCcdWizardStep(Number(btn.getAttribute('data-ccd-step') || '1')));
+  });
+  document.querySelectorAll('[data-ccd-next]').forEach((btn) => {
+    btn.addEventListener('click', () => setCcdWizardStep(Number(btn.getAttribute('data-ccd-next') || '2')));
+  });
+  document.querySelectorAll('[data-ccd-prev]').forEach((btn) => {
+    btn.addEventListener('click', () => setCcdWizardStep(Number(btn.getAttribute('data-ccd-prev') || '1')));
+  });
+
+  function loadDemoIdentity() {
     const demoAddr = '4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW';
     launcherState.ownerAddress = demoAddr;
     launcherState.ownerDid = `did:ccd:mainnet:${demoAddr}`;
@@ -243,8 +382,14 @@ function initLauncher() {
       { family: 'solana', chain: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', address: '3RtTjV5afsbDDHJPwhhf95k1yuN486uDPdQzsoBR5hhj', label: 'Solana USDC Wallet (Demo)', primary: false, proofSigned: true },
     ];
     renderWallets();
+    if ($('ccd-missing-banner')) $('ccd-missing-banner').hidden = true;
+    setCcdWizardOpen(false);
     logLine(`Loaded demo multi-wallet identity (Concordium + Base + Solana) anchored to ${launcherState.agentDid}.`);
-  });
+  }
+
+  $('btn-demo-wallet')?.addEventListener('click', loadDemoIdentity);
+  $('btn-wizard-use-demo')?.addEventListener('click', loadDemoIdentity);
+  $('btn-desktop-use-demo')?.addEventListener('click', loadDemoIdentity);
 
   $('btn-add-eth')?.addEventListener('click', async () => {
     const eth = globalThis.ethereum;
