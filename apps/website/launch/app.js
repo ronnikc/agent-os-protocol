@@ -78,8 +78,20 @@ const EVM_CHAIN_NAMES = {
 
 const SOLANA_CHAIN_NAMES = {
   'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp': 'Solana Mainnet',
+  'solana:mainnet': 'Solana Mainnet',
   'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1': 'Solana Devnet',
+  'solana:devnet': 'Solana Devnet',
   'solana:4uhcVJyU9pJkvQyS88uRDiswHXSCkY3z': 'Solana Testnet',
+  'solana:testnet': 'Solana Testnet',
+};
+
+const EVM_SWITCH_PARAMS = {
+  1: { chainId: '0x1', chainName: 'Ethereum Mainnet' },
+  10: { chainId: '0xa', chainName: 'Optimism', rpcUrls: ['https://mainnet.optimism.io'], nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, blockExplorerUrls: ['https://optimistic.etherscan.io'] },
+  56: { chainId: '0x38', chainName: 'BNB Smart Chain', rpcUrls: ['https://bsc-dataseed.binance.org'], nativeCurrency: { name: 'BNB', symbol: 'BNB', decimals: 18 }, blockExplorerUrls: ['https://bscscan.com'] },
+  137: { chainId: '0x89', chainName: 'Polygon', rpcUrls: ['https://polygon-rpc.com'], nativeCurrency: { name: 'POL', symbol: 'POL', decimals: 18 }, blockExplorerUrls: ['https://polygonscan.com'] },
+  8453: { chainId: '0x2105', chainName: 'Base', rpcUrls: ['https://mainnet.base.org'], nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, blockExplorerUrls: ['https://basescan.org'] },
+  42161: { chainId: '0xa4b1', chainName: 'Arbitrum One', rpcUrls: ['https://arb1.arbitrum.io/rpc'], nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, blockExplorerUrls: ['https://arbiscan.io'] },
 };
 
 // Captures Wallet Standard Solana wallets (MetaMask Solana, Phantom, Solflare, Backpack, etc.)
@@ -282,6 +294,20 @@ function renderWallets() {
   const pill = $('pill-step-1');
   if (!list) return;
   list.textContent = '';
+
+  const evmBar = $('evm-multi-network-bar');
+  const linkedEvmChains = new Set(launcherState.wallets.filter((w) => w.family === 'evm').map((w) => w.chain));
+  if (evmBar) {
+    evmBar.hidden = linkedEvmChains.size === 0;
+  }
+  document.querySelectorAll('[data-add-evm-chain]').forEach((btn) => {
+    const cid = btn.getAttribute('data-add-evm-chain');
+    const caip = `eip155:${cid}`;
+    const linked = linkedEvmChains.has(caip);
+    const baseName = EVM_CHAIN_NAMES[Number(cid)] || `Chain #${cid}`;
+    btn.textContent = linked ? `✓ ${baseName}` : `+ ${baseName}`;
+    btn.classList.toggle('active', linked);
+  });
 
   if (launcherState.wallets.length === 0) {
     if (pill) { pill.textContent = 'Not Connected'; pill.classList.remove('ok'); }
@@ -873,7 +899,7 @@ function initLauncher() {
   $('btn-wizard-use-demo')?.addEventListener('click', loadDemoIdentity);
   $('btn-desktop-use-demo')?.addEventListener('click', loadDemoIdentity);
 
-  $('btn-add-eth')?.addEventListener('click', async () => {
+  async function connectOrAddEvmWallet({ targetChainId = null, requestAccountPicker = false } = {}) {
     const eth = globalThis.ethereum;
     if (!eth || typeof eth.request !== 'function') {
       const msg = 'No browser EVM wallet (MetaMask/Rabby/Coinbase) detected — use "Try Demo Identity" or connect via WalletConnect CAIP-397 in the downloaded runner.';
@@ -883,13 +909,43 @@ function initLauncher() {
     }
     try {
       const walletName = detectEvmWalletName(eth);
+      if (requestAccountPicker) {
+        try {
+          await eth.request({ method: 'wallet_requestPermissions', params: [{ eth_accounts: {} }] });
+        } catch {
+          // User closed picker or wallet does not support wallet_requestPermissions
+        }
+      }
       const accounts = await eth.request({ method: 'eth_requestAccounts' });
       const addr = String(accounts?.[0] || '');
-      let chain = 'eip155:1';
-      try {
-        const hex = await eth.request({ method: 'eth_chainId' });
-        if (typeof hex === 'string' && hex.startsWith('0x')) chain = `eip155:${parseInt(hex, 16)}`;
-      } catch {}
+      if (!addr) {
+        setStep1Feedback('No EVM account selected in wallet.', true);
+        return;
+      }
+
+      let chain = targetChainId ? `eip155:${targetChainId}` : 'eip155:1';
+      if (targetChainId) {
+        const spec = EVM_SWITCH_PARAMS[targetChainId];
+        if (spec) {
+          try {
+            await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: spec.chainId }] });
+          } catch (switchErr) {
+            if (switchErr?.code === 4902 && spec.rpcUrls) {
+              try {
+                await eth.request({ method: 'wallet_addEthereumChain', params: [spec] });
+              } catch {
+                // Even if user skips adding chain to MetaMask UI, EVM address is valid on target CAIP-2 chain
+              }
+            }
+          }
+        }
+      } else {
+        try {
+          const hex = await eth.request({ method: 'eth_chainId' });
+          if (typeof hex === 'string' && hex.startsWith('0x')) chain = `eip155:${parseInt(hex, 16)}`;
+        } catch {}
+      }
+
       const networkName = getNetworkDisplayName(chain);
       const { additionalEvmNetworks, discoveredSolanaAccounts } = await inspectEvmPermittedChainsAndSolana(eth, chain);
 
@@ -905,7 +961,6 @@ function initLauncher() {
         chain,
         networkName,
         walletName,
-        additionalNetworks: additionalEvmNetworks,
         address: addr,
         label: `${walletName} — ${networkName}`,
         primary: false,
@@ -928,15 +983,10 @@ function initLauncher() {
       }
 
       renderWallets();
-      const extraList = [
-        ...additionalEvmNetworks,
-        ...discoveredSolanaAccounts.map((s) => getNetworkDisplayName(s.chain)),
-      ];
-      const summary = extraList.length > 0
-        ? `${networkName} (+ ${extraList.join(', ')})`
-        : `${networkName} (${chain})`;
-      setStep1Feedback(`✓ Linked ${walletName} on ${summary} (${addr.slice(0, 8)}…${addr.slice(-6)}).`);
-      logLine(`Bound ${walletName} on ${summary} (${addr}) to your Concordium Agent ID.`);
+      const totalEvm = launcherState.wallets.filter((w) => w.family === 'evm').length;
+      const extraHint = additionalEvmNetworks.length > 0 ? ` · Use the quick-add network buttons below to bind additional chains.` : '';
+      setStep1Feedback(`✓ Linked ${walletName} on ${networkName} (${chain} · ${addr.slice(0, 8)}…${addr.slice(-6)}). ${totalEvm} EVM network(s) linked.${extraHint}`);
+      logLine(`Bound ${walletName} on ${networkName} (${chain} · ${addr}) to your Concordium Agent ID.`);
 
       if (typeof eth.on === 'function' && !eth._agentOsChainBound) {
         eth._agentOsChainBound = true;
@@ -944,14 +994,8 @@ function initLauncher() {
           if (typeof newHex === 'string' && newHex.startsWith('0x')) {
             const nextChain = `eip155:${parseInt(newHex, 16)}`;
             const nextName = getNetworkDisplayName(nextChain);
-            const evmWallet = launcherState.wallets.find((w) => w.family === 'evm' && String(w.address).toLowerCase() === addr.toLowerCase());
-            if (evmWallet) {
-              evmWallet.chain = nextChain;
-              evmWallet.networkName = nextName;
-              evmWallet.label = `${walletName} — ${nextName}`;
-              renderWallets();
-              setStep1Feedback(`✓ ${walletName} switched active network to ${nextName} (${nextChain}).`);
-            }
+            // Keep all previously bound EVM networks intact — never overwrite existing chains!
+            setStep1Feedback(`${walletName} active network is now ${nextName} (${nextChain}). Click "+ Add EVM Wallet" or "+ ${nextName}" below to bind it alongside your existing networks.`);
           }
         });
       }
@@ -960,6 +1004,15 @@ function initLauncher() {
       setStep1Feedback(msg, true);
       logLine(msg);
     }
+  }
+
+  $('btn-add-eth')?.addEventListener('click', () => { void connectOrAddEvmWallet(); });
+  $('btn-add-another-evm-account')?.addEventListener('click', () => { void connectOrAddEvmWallet({ requestAccountPicker: true }); });
+  document.querySelectorAll('[data-add-evm-chain]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const cid = Number(btn.getAttribute('data-add-evm-chain') || '1');
+      void connectOrAddEvmWallet({ targetChainId: cid });
+    });
   });
 
   $('btn-add-sol')?.addEventListener('click', async () => {

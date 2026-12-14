@@ -139,6 +139,21 @@
         </div>
         <div id="ccd-connect-feedback" role="status" style="margin-top:8px;font-size:12px;color:var(--color-cyan);"></div>
 
+        <div id="evm-multi-network-bar" hidden style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(49,140,255,0.07);border:1px solid rgba(49,140,255,0.28);">
+          <div style="font-size:11.5px;color:var(--color-text-muted);margin-bottom:6px;">
+            <strong style="color:var(--color-text);">Add More EVM Networks or Accounts to This Agent</strong> (keeps all existing wallets linked):
+          </div>
+          <div class="launch-actions" style="margin-top:0;">
+            <button type="button" class="launch-btn secondary" data-add-evm-chain="1">+ Ethereum</button>
+            <button type="button" class="launch-btn secondary" data-add-evm-chain="8453">+ Base</button>
+            <button type="button" class="launch-btn secondary" data-add-evm-chain="56">+ BNB Smart Chain</button>
+            <button type="button" class="launch-btn secondary" data-add-evm-chain="137">+ Polygon</button>
+            <button type="button" class="launch-btn secondary" data-add-evm-chain="42161">+ Arbitrum</button>
+            <button type="button" class="launch-btn secondary" data-add-evm-chain="10">+ Optimism</button>
+            <button type="button" class="launch-btn secondary" id="btn-add-another-evm-account">+ Pick Another EVM Account</button>
+          </div>
+        </div>
+
         <div class="ccd-notice-banner" id="ccd-missing-banner" hidden>
           <span><strong>No Concordium Browser Wallet detected yet.</strong> Follow our 3-minute guided wizard to get your private Concordium ID &amp; Wallet, use the Desktop App (no Chrome extension needed), or click <em>Try Demo Identity</em> to test right now.</span>
           <button type="button" class="launch-btn secondary" id="btn-banner-open-wizard">Open Setup Wizard →</button>
@@ -468,6 +483,6 @@
     </div>
   </main>
 
-  <script type="module" src="/launch/app.js?v=4.5.0-ux3"></script>
+  <script type="module" src="/launch/app.js?v=4.5.0-ux4"></script>
 </body>
 </html>
