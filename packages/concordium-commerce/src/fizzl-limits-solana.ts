@@ -2,15 +2,16 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Zero-Dependency `fizzl-limits` v1 On-Chain Solana Policy PDA Reader,
- * Agent-Bound Spend-Cap Guard, and On-Chain ProgramData / Squads v4 Governance Reader.
+ * Zero-Dependency `fizzl-limits` v1 & v2 On-Chain Solana Policy PDA Reader,
+ * Merkle Seller Allowlist Builder/Verifier, Agent-Bound Spend-Cap Guard,
+ * and On-Chain ProgramData / Squads v4 Governance Reader.
  *
- * Reads the frozen 291-byte `fizzl-limits` v1 policy PDA, SPL/Token-2022 Mint decimals,
- * and BPF Upgradeable ProgramData + Squads v4 Multisig upgrade posture directly from
- * Solana JSON-RPC — ZERO trust in any off-chain server.
+ * Reads the frozen 291-byte `fizzl-limits` v1 policy PDA, the 198-byte v2 Merkle-root
+ * policy PDA, SPL/Token-2022 Mint decimals, and BPF Upgradeable ProgramData + Squads v4
+ * Multisig upgrade posture directly from Solana JSON-RPC — ZERO trust in any off-chain server.
  *
- * Frozen v1 binary layout (291 bytes, little-endian; `programs/fizzl-limits/src/lib.rs`):
- *   - 0..1     : version (u8 = 1)
+ * Shared prefix (bytes 0..162, little-endian; `programs/fizzl-limits/src/lib.rs`):
+ *   - 0..1     : version (u8: 1 = v1 inline sellers, 2 = v2 Merkle seller allowlist)
  *   - 1..2     : bump (u8)
  *   - 2..34    : owner (32-byte Pubkey)
  *   - 34..66   : asset (32-byte Metaplex Core asset Pubkey)
@@ -20,8 +21,14 @@
  *   - 138..146 : max_per_day (u64 LE, raw mint base units)
  *   - 146..154 : day (i64 LE, UTC day = floor(unix_seconds / 86400))
  *   - 154..162 : spent (u64 LE, counts ONLY when `day === todayUtcDay`, else 0)
+ *
+ * v1 suffix (total 291 bytes):
  *   - 162..163 : seller_count (u8, 1..4)
  *   - 163..291 : sellers (4 x 32-byte seller TOKEN ACCOUNT / ATA Pubkeys of `mint`)
+ *
+ * v2 suffix (total 198 bytes):
+ *   - 162..194 : sellers_root (32-byte domain-separated SHA-256 Merkle root of seller ATAs)
+ *   - 194..198 : seller_total (u32 LE, 1..65,536; display only — `pay` trusts the Merkle proof)
  *
  * Fail-closed invariants:
  *   - Missing/closed account -> `FIZZL_LIMITS_POLICY_CLOSED` (closed policy is deleted, never version 0)
@@ -30,9 +37,8 @@
  *   - policy.asset != expectedAsset -> `FIZZL_LIMITS_ASSET_MISMATCH`
  *   - policy.agentKey != expectedAgentKey (mandatory!) -> `FIZZL_LIMITS_NOT_AGENT_KEY` / `FIZZL_LIMITS_AGENT_KEY_REQUIRED`
  *   - mint.owner not in {SPL Token, Token-2022} -> `FIZZL_LIMITS_INVALID_MINT_OWNER`
- *   - byteLength != 291 -> `FIZZL_LIMITS_INVALID_SIZE`
- *   - version != 1 -> `FIZZL_LIMITS_UNSUPPORTED_VERSION`
- *   - sellerCount < 1 || sellerCount > 4 -> `FIZZL_LIMITS_INVALID_SELLER_COUNT`
+ *   - v1 reader rejects byteLength != 291 or version != 1 (refuses v2 fail-closed)
+ *   - v2 reader rejects byteLength != 198, version != 2, zero root, sellerTotal == 0 or > 65,536
  *   - maxPerPayment == 0 || maxPerDay < maxPerPayment -> `FIZZL_LIMITS_INVALID_BOUNDS`
  */
 
@@ -41,6 +47,11 @@ import { createHash } from 'node:crypto';
 export const FIZZL_LIMITS_V1_VERSION = 1 as const;
 export const FIZZL_LIMITS_V1_POLICY_LEN = 291 as const;
 export const FIZZL_LIMITS_MAX_SELLERS = 4 as const;
+export const FIZZL_LIMITS_V2_VERSION = 2 as const;
+export const FIZZL_LIMITS_V2_POLICY_LEN = 198 as const;
+export const FIZZL_LIMITS_V2_MAX_PROOF = 16 as const;
+export const FIZZL_LIMITS_V2_MAX_SELLERS = 65_536 as const;
+export const FIZZL_LIMITS_PAY_OPCODE = 4 as const;
 export const FIZZL_LIMITS_SPL_MINT_DECIMALS_OFFSET = 44 as const;
 export const FIZZL_LIMITS_SPL_MINT_MIN_LEN = 82 as const;
 
@@ -65,6 +76,10 @@ export const FIZZL_LIMITS_ERROR_CODES = {
   INVALID_SIZE: 'FIZZL_LIMITS_INVALID_SIZE',
   UNSUPPORTED_VERSION: 'FIZZL_LIMITS_UNSUPPORTED_VERSION',
   INVALID_SELLER_COUNT: 'FIZZL_LIMITS_INVALID_SELLER_COUNT',
+  INVALID_MERKLE_ROOT: 'FIZZL_LIMITS_INVALID_MERKLE_ROOT',
+  MERKLE_PROOF_REQUIRED: 'FIZZL_LIMITS_MERKLE_PROOF_REQUIRED',
+  MERKLE_PROOF_TOO_LONG: 'FIZZL_LIMITS_MERKLE_PROOF_TOO_LONG',
+  INVALID_MERKLE_PROOF: 'FIZZL_LIMITS_INVALID_MERKLE_PROOF',
   INVALID_BOUNDS: 'FIZZL_LIMITS_INVALID_BOUNDS',
   INVALID_MINT_OWNER: 'FIZZL_LIMITS_INVALID_MINT_OWNER',
   INVALID_MINT_ACCOUNT: 'FIZZL_LIMITS_INVALID_MINT_ACCOUNT',
@@ -268,6 +283,198 @@ export function deriveSquadsV4VaultPda(
 }
 
 // ---------------------------------------------------------------------------
+// Policy v2 Domain-Separated Merkle Seller Allowlist (`lib.rs` byte-exact)
+// ---------------------------------------------------------------------------
+
+const ZERO_HASH_32 = Buffer.alloc(32);
+const HEX_64_RE = /^(?:0x)?([0-9a-fA-F]{64})$/;
+
+function toSolanaPubkey32(pubkey: string | Uint8Array | Buffer): Buffer {
+  if (typeof pubkey === 'string') {
+    const decoded = decodeSolanaBase58(pubkey);
+    if (decoded.byteLength !== 32) {
+      throw new Error(`Invalid 32-byte Solana pubkey "${pubkey}" (decoded ${decoded.byteLength} bytes).`);
+    }
+    return decoded;
+  }
+  const buf = Buffer.isBuffer(pubkey) ? pubkey : Buffer.from(pubkey);
+  if (buf.byteLength !== 32) {
+    throw new Error(`Invalid 32-byte Solana pubkey buffer (got ${buf.byteLength} bytes).`);
+  }
+  return buf;
+}
+
+function toHash32(hash: string | Uint8Array | Buffer): Buffer {
+  if (typeof hash === 'string') {
+    const match = HEX_64_RE.exec(hash.trim());
+    if (!match) {
+      throw new Error(`Invalid 32-byte hex hash "${hash}".`);
+    }
+    return Buffer.from(match[1]!, 'hex');
+  }
+  const buf = Buffer.isBuffer(hash) ? hash : Buffer.from(hash);
+  if (buf.byteLength !== 32) {
+    throw new Error(`Invalid 32-byte hash buffer (got ${buf.byteLength} bytes).`);
+  }
+  return buf;
+}
+
+/**
+ * Merkle leaf of a seller token account: `sha256(0x00 || seller_token_account_32bytes)`.
+ * Matches `seller_leaf` in `programs/fizzl-limits/src/lib.rs`.
+ */
+export function hashFizzlLimitsSellerLeaf(sellerTokenAccount: string | Uint8Array | Buffer): Buffer {
+  const pubkey = toSolanaPubkey32(sellerTokenAccount);
+  return createHash('sha256').update(Buffer.from([0x00])).update(pubkey).digest();
+}
+
+/**
+ * Sorted inner Merkle node: `sha256(0x01 || lower || higher)`.
+ * Pair is ordered lexicographically (`Buffer.compare(a, b) <= 0`), so proofs require no left/right flags.
+ * The `0x00` / `0x01` domain prefixes prevent an inner node from posing as a seller leaf.
+ * Matches `merkle_node` in `programs/fizzl-limits/src/lib.rs`.
+ */
+export function hashFizzlLimitsMerkleNode(
+  a: string | Uint8Array | Buffer,
+  b: string | Uint8Array | Buffer,
+): Buffer {
+  const ba = toHash32(a);
+  const bb = toHash32(b);
+  const [lo, hi] = Buffer.compare(ba, bb) <= 0 ? [ba, bb] : [bb, ba];
+  return createHash('sha256').update(Buffer.from([0x01])).update(lo).update(hi).digest();
+}
+
+/**
+ * Computes the v2 Merkle root of a seller token account list (odd node at a level is carried up unchanged).
+ * Empty list returns 32 zero bytes (matches `sellers_root` in `lib.rs`).
+ */
+export function computeFizzlLimitsSellersRoot(
+  sellers: ReadonlyArray<string | Uint8Array | Buffer>,
+): Buffer {
+  if (sellers.length === 0) return Buffer.alloc(32);
+  let level: Buffer[] = sellers.map((seller) => hashFizzlLimitsSellerLeaf(seller));
+  while (level.length > 1) {
+    const next: Buffer[] = [];
+    for (let i = 0; i < level.length; i += 2) {
+      if (i + 1 < level.length) {
+        next.push(hashFizzlLimitsMerkleNode(level[i]!, level[i + 1]!));
+      } else {
+        next.push(level[i]!);
+      }
+    }
+    level = next;
+  }
+  return level[0]!;
+}
+
+/**
+ * Builds the Merkle inclusion proof (as lowercase 64-char hex hashes) for `sellers[index]`,
+ * in the exact folding order checked on chain by `pay` (`seller_proof` in `lib.rs`).
+ */
+export function buildFizzlLimitsSellerProof(
+  sellers: ReadonlyArray<string | Uint8Array | Buffer>,
+  index: number,
+): string[] {
+  if (sellers.length === 0 || sellers.length > FIZZL_LIMITS_V2_MAX_SELLERS) {
+    throw new Error(
+      `Invalid seller list length ${sellers.length}; must be in 1..${FIZZL_LIMITS_V2_MAX_SELLERS}.`,
+    );
+  }
+  if (!Number.isInteger(index) || index < 0 || index >= sellers.length) {
+    throw new Error(`Seller index ${index} out of range 0..${sellers.length - 1}.`);
+  }
+  let level: Buffer[] = sellers.map((seller) => hashFizzlLimitsSellerLeaf(seller));
+  let i = index;
+  const proof: string[] = [];
+  while (level.length > 1) {
+    const sibling = i ^ 1;
+    if (sibling < level.length) {
+      proof.push(level[sibling]!.toString('hex'));
+    }
+    const next: Buffer[] = [];
+    for (let j = 0; j < level.length; j += 2) {
+      if (j + 1 < level.length) {
+        next.push(hashFizzlLimitsMerkleNode(level[j]!, level[j + 1]!));
+      } else {
+        next.push(level[j]!);
+      }
+    }
+    level = next;
+    i = Math.floor(i / 2);
+  }
+  return proof;
+}
+
+/**
+ * Verifies a v2 Merkle inclusion proof for `sellerTokenAccount` against `sellersRoot`
+ * (matches `on_root` + `proof.len() <= MAX_PROOF` in `lib.rs`). Fails closed on malformed inputs.
+ */
+export function verifyFizzlLimitsSellerProof(input: {
+  sellersRoot: string | Uint8Array | Buffer;
+  sellerTokenAccount: string | Uint8Array | Buffer;
+  proof: ReadonlyArray<string | Uint8Array | Buffer>;
+}): boolean {
+  if (!Array.isArray(input.proof) || input.proof.length > FIZZL_LIMITS_V2_MAX_PROOF) {
+    return false;
+  }
+  let rootBuf: Buffer;
+  let hash: Buffer;
+  const stepBufs: Buffer[] = [];
+  try {
+    rootBuf = toHash32(input.sellersRoot);
+    if (rootBuf.equals(ZERO_HASH_32)) return false;
+    hash = hashFizzlLimitsSellerLeaf(input.sellerTokenAccount);
+    for (const step of input.proof) {
+      stepBufs.push(toHash32(step));
+    }
+  } catch {
+    return false;
+  }
+  for (const step of stepBufs) {
+    hash = hashFizzlLimitsMerkleNode(hash, step);
+  }
+  return hash.equals(rootBuf);
+}
+
+/**
+ * Encodes `fizzl-limits` v1 `pay` instruction data: `[4 (pay opcode), amount u64 LE]` (9 bytes).
+ */
+export function encodeFizzlLimitsV1PayInstructionData(amountRaw: bigint): Buffer {
+  if (amountRaw <= 0n || amountRaw > 0xffffffffffffffffn) {
+    throw new Error(`Invalid u64 payment amountRaw ${amountRaw}.`);
+  }
+  const out = Buffer.alloc(9);
+  out.writeUInt8(FIZZL_LIMITS_PAY_OPCODE, 0);
+  out.writeBigUInt64LE(amountRaw, 1);
+  return out;
+}
+
+/**
+ * Encodes `fizzl-limits` v2 `pay` instruction data:
+ * `[4 (pay opcode), amount u64 LE, n u8 (n <= 16), n x 32-byte proof]` (`10 + 32 * n` bytes).
+ */
+export function encodeFizzlLimitsV2PayInstructionData(
+  amountRaw: bigint,
+  proof: ReadonlyArray<string | Uint8Array | Buffer>,
+): Buffer {
+  if (amountRaw <= 0n || amountRaw > 0xffffffffffffffffn) {
+    throw new Error(`Invalid u64 payment amountRaw ${amountRaw}.`);
+  }
+  if (proof.length > FIZZL_LIMITS_V2_MAX_PROOF) {
+    throw new Error(`Merkle proof length ${proof.length} exceeds MAX_PROOF (${FIZZL_LIMITS_V2_MAX_PROOF}).`);
+  }
+  const stepBufs = proof.map((step) => toHash32(step));
+  const out = Buffer.alloc(10 + stepBufs.length * 32);
+  out.writeUInt8(FIZZL_LIMITS_PAY_OPCODE, 0);
+  out.writeBigUInt64LE(amountRaw, 1);
+  out.writeUInt8(stepBufs.length, 9);
+  for (let i = 0; i < stepBufs.length; i += 1) {
+    stepBufs[i]!.copy(out, 10 + i * 32);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Policy Decoding & SPL/Token-2022 Mint Decimals Extraction
 // ---------------------------------------------------------------------------
 
@@ -291,16 +498,42 @@ export interface DecodedFizzlLimitsV1Policy {
   snapshotSha256: string;
 }
 
-export type DecodeFizzlLimitsResult =
+export interface DecodedFizzlLimitsV2Policy {
+  version: 2;
+  bump: number;
+  ownerProgram: string;
+  policyAddress?: string;
+  owner: string;
+  asset: string;
+  agentKey: string;
+  mint: string;
+  maxPerPayment: bigint;
+  maxPerDay: bigint;
+  day: bigint;
+  spent: bigint;
+  /** 32-byte lowercase hex Merkle root of allowed seller SPL token accounts (ATAs of `mint`). */
+  sellersRootHex: string;
+  /** Display-only count of sellers under `sellersRootHex` (1..65,536; `pay` trusts the Merkle proof, not this counter). */
+  sellerTotal: number;
+  decimals?: number;
+  snapshotSha256: string;
+}
+
+export type DecodedFizzlLimitsPolicy = DecodedFizzlLimitsV1Policy | DecodedFizzlLimitsV2Policy;
+
+export type DecodeFizzlLimitsV1Result =
   | { ok: true; policy: DecodedFizzlLimitsV1Policy }
   | { ok: false; code: FizzlLimitsErrorCode; reason: string };
 
-/**
- * Fail-closed binary decoder for a 291-byte `fizzl-limits` v1 policy PDA.
- * When `expectedAsset` / `expectedAgentKey` / `policyAddress` are provided, binds
- * the decoded policy strictly to that agent and verifies canonical PDA derivation `["policy", asset]`.
- */
-export function decodeFizzlLimitsV1Policy(input: {
+export type DecodeFizzlLimitsV2Result =
+  | { ok: true; policy: DecodedFizzlLimitsV2Policy }
+  | { ok: false; code: FizzlLimitsErrorCode; reason: string };
+
+export type DecodeFizzlLimitsResult =
+  | { ok: true; policy: DecodedFizzlLimitsPolicy }
+  | { ok: false; code: FizzlLimitsErrorCode; reason: string };
+
+export interface DecodeFizzlLimitsInput {
   data: Uint8Array | Buffer | null | undefined;
   ownerProgram: string | null | undefined;
   expectedProgram: string;
@@ -308,7 +541,15 @@ export function decodeFizzlLimitsV1Policy(input: {
   expectedAgentKey?: string;
   policyAddress?: string;
   decimals?: number;
-}): DecodeFizzlLimitsResult {
+}
+
+/**
+ * Fail-closed binary decoder for a 291-byte `fizzl-limits` v1 policy PDA.
+ * Strictly refuses v2 (198-byte / version 2) accounts.
+ * When `expectedAsset` / `expectedAgentKey` / `policyAddress` are provided, binds
+ * the decoded policy strictly to that agent and verifies canonical PDA derivation `["policy", asset]`.
+ */
+export function decodeFizzlLimitsV1Policy(input: DecodeFizzlLimitsInput): DecodeFizzlLimitsV1Result {
   if (!input.data) {
     return {
       ok: false,
@@ -434,6 +675,183 @@ export function decodeFizzlLimitsV1Policy(input: {
 }
 
 /**
+ * Fail-closed binary decoder for a 198-byte `fizzl-limits` v2 Merkle-root policy PDA.
+ * Strictly refuses v1 (291-byte / version 1) accounts, zero Merkle roots, and invalid `seller_total`.
+ */
+export function decodeFizzlLimitsV2Policy(input: DecodeFizzlLimitsInput): DecodeFizzlLimitsV2Result {
+  if (!input.data) {
+    return {
+      ok: false,
+      code: FIZZL_LIMITS_ERROR_CODES.POLICY_CLOSED,
+      reason: 'Policy PDA account does not exist (closed or never initialized).',
+    };
+  }
+
+  const expectedProgram = input.expectedProgram.trim();
+  const actualOwner = String(input.ownerProgram ?? '').trim();
+  if (!expectedProgram || actualOwner !== expectedProgram) {
+    return {
+      ok: false,
+      code: FIZZL_LIMITS_ERROR_CODES.OWNER_MISMATCH,
+      reason: `Policy PDA owner "${actualOwner || '(missing)'}" does not match expected program "${expectedProgram}".`,
+    };
+  }
+
+  const buf = Buffer.isBuffer(input.data) ? input.data : Buffer.from(input.data);
+  if (buf.byteLength !== FIZZL_LIMITS_V2_POLICY_LEN) {
+    return {
+      ok: false,
+      code: FIZZL_LIMITS_ERROR_CODES.INVALID_SIZE,
+      reason: `Policy PDA byte length is ${buf.byteLength}; fizzl-limits v2 requires exactly ${FIZZL_LIMITS_V2_POLICY_LEN} bytes.`,
+    };
+  }
+
+  const version = buf.readUInt8(0);
+  if (version !== FIZZL_LIMITS_V2_VERSION) {
+    return {
+      ok: false,
+      code: FIZZL_LIMITS_ERROR_CODES.UNSUPPORTED_VERSION,
+      reason: `Unsupported fizzl-limits policy version ${version}; v2 reader only accepts version 2.`,
+    };
+  }
+
+  const bump = buf.readUInt8(1);
+  const owner = encodeSolanaBase58(buf.subarray(2, 34));
+  const asset = encodeSolanaBase58(buf.subarray(34, 66));
+  const agentKey = encodeSolanaBase58(buf.subarray(66, 98));
+  const mint = encodeSolanaBase58(buf.subarray(98, 130));
+  const maxPerPayment = buf.readBigUInt64LE(130);
+  const maxPerDay = buf.readBigUInt64LE(138);
+  const day = buf.readBigInt64LE(146);
+  const spent = buf.readBigUInt64LE(154);
+  const sellersRootBuf = buf.subarray(162, 194);
+  const sellerTotal = buf.readUInt32LE(194);
+
+  if (maxPerPayment === 0n || maxPerDay < maxPerPayment) {
+    return {
+      ok: false,
+      code: FIZZL_LIMITS_ERROR_CODES.INVALID_BOUNDS,
+      reason: `Invalid spend bounds (maxPerPayment=${maxPerPayment}, maxPerDay=${maxPerDay}).`,
+    };
+  }
+
+  if (sellersRootBuf.equals(ZERO_HASH_32)) {
+    return {
+      ok: false,
+      code: FIZZL_LIMITS_ERROR_CODES.INVALID_MERKLE_ROOT,
+      reason: 'Policy v2 sellers_root cannot be all-zero.',
+    };
+  }
+
+  if (sellerTotal < 1 || sellerTotal > FIZZL_LIMITS_V2_MAX_SELLERS) {
+    return {
+      ok: false,
+      code: FIZZL_LIMITS_ERROR_CODES.INVALID_SELLER_COUNT,
+      reason: `Invalid v2 seller_total=${sellerTotal}; must be in 1..${FIZZL_LIMITS_V2_MAX_SELLERS}.`,
+    };
+  }
+
+  const derivedPda = deriveFizzlLimitsPolicyPda(asset, expectedProgram);
+  if (derivedPda.bump !== bump) {
+    return {
+      ok: false,
+      code: FIZZL_LIMITS_ERROR_CODES.PDA_MISMATCH,
+      reason: `Policy bump ${bump} does not match canonical PDA bump ${derivedPda.bump} for asset "${asset}".`,
+    };
+  }
+  if (input.policyAddress && input.policyAddress.trim() !== derivedPda.address) {
+    return {
+      ok: false,
+      code: FIZZL_LIMITS_ERROR_CODES.PDA_MISMATCH,
+      reason: `Policy address "${input.policyAddress}" does not match derived PDA "${derivedPda.address}" for asset "${asset}".`,
+    };
+  }
+  if (input.expectedAsset && input.expectedAsset.trim() !== asset) {
+    return {
+      ok: false,
+      code: FIZZL_LIMITS_ERROR_CODES.ASSET_MISMATCH,
+      reason: `Policy asset "${asset}" does not match agent Core asset "${input.expectedAsset}".`,
+    };
+  }
+  if (input.expectedAgentKey && input.expectedAgentKey.trim() !== agentKey) {
+    return {
+      ok: false,
+      code: FIZZL_LIMITS_ERROR_CODES.NOT_AGENT_KEY,
+      reason: `Policy agent_key "${agentKey}" does not match expected agent key "${input.expectedAgentKey}".`,
+    };
+  }
+
+  const snapshotSha256 = createHash('sha256').update(buf).digest('hex');
+  return {
+    ok: true,
+    policy: {
+      version: 2,
+      bump,
+      ownerProgram: actualOwner,
+      policyAddress: derivedPda.address,
+      owner,
+      asset,
+      agentKey,
+      mint,
+      maxPerPayment,
+      maxPerDay,
+      day,
+      spent,
+      sellersRootHex: sellersRootBuf.toString('hex'),
+      sellerTotal,
+      ...(input.decimals !== undefined ? { decimals: input.decimals } : {}),
+      snapshotSha256,
+    },
+  };
+}
+
+/**
+ * Unified fail-closed decoder accepting `fizzl-limits` v1 (291 bytes) and v2 (198 bytes) policy PDAs.
+ * Fails closed on any version/length mismatch or disallowed version.
+ */
+export function decodeFizzlLimitsPolicy(
+  input: DecodeFizzlLimitsInput & { allowedVersions?: ReadonlyArray<1 | 2> },
+): DecodeFizzlLimitsResult {
+  if (!input.data) {
+    return {
+      ok: false,
+      code: FIZZL_LIMITS_ERROR_CODES.POLICY_CLOSED,
+      reason: 'Policy PDA account does not exist (closed or never initialized).',
+    };
+  }
+  const expectedProgram = input.expectedProgram.trim();
+  const actualOwner = String(input.ownerProgram ?? '').trim();
+  if (!expectedProgram || actualOwner !== expectedProgram) {
+    return {
+      ok: false,
+      code: FIZZL_LIMITS_ERROR_CODES.OWNER_MISMATCH,
+      reason: `Policy PDA owner "${actualOwner || '(missing)'}" does not match expected program "${expectedProgram}".`,
+    };
+  }
+  const buf = Buffer.isBuffer(input.data) ? input.data : Buffer.from(input.data);
+  if (buf.byteLength === 0) {
+    return {
+      ok: false,
+      code: FIZZL_LIMITS_ERROR_CODES.INVALID_SIZE,
+      reason: 'Policy PDA account data is empty.',
+    };
+  }
+  const version = buf.readUInt8(0);
+  const allowed = input.allowedVersions ?? [1, 2];
+  if (version === FIZZL_LIMITS_V1_VERSION && allowed.includes(1)) {
+    return decodeFizzlLimitsV1Policy(input);
+  }
+  if (version === FIZZL_LIMITS_V2_VERSION && allowed.includes(2)) {
+    return decodeFizzlLimitsV2Policy(input);
+  }
+  return {
+    ok: false,
+    code: FIZZL_LIMITS_ERROR_CODES.UNSUPPORTED_VERSION,
+    reason: `Unsupported or disallowed fizzl-limits policy version ${version} (allowed: [${allowed.join(', ')}]).`,
+  };
+}
+
+/**
  * Extracts `decimals` (`u8` at byte offset 44) from an SPL Token or Token-2022 Mint account.
  * Verifies the mint account is owned by `Tokenkeg...` (SPL Token) or `TokenzQd...` (Token-2022)
  * before reading any bytes.
@@ -492,7 +910,7 @@ export function getFizzlUtcDay(unixSeconds: number): bigint {
 }
 
 export function computeEffectiveSpentToday(
-  policy: Pick<DecodedFizzlLimitsV1Policy, 'day' | 'spent'>,
+  policy: Pick<DecodedFizzlLimitsPolicy, 'day' | 'spent'>,
   nowUnixSeconds: number,
 ): bigint {
   const todayUtcDay = getFizzlUtcDay(nowUnixSeconds);
@@ -500,7 +918,7 @@ export function computeEffectiveSpentToday(
 }
 
 export interface EvaluateFizzlLimitsSpendInput {
-  policy: DecodedFizzlLimitsV1Policy;
+  policy: DecodedFizzlLimitsPolicy;
   /** Mandatory: the agent's own Metaplex Core asset pubkey (prevents pointing at another agent's looser policy). */
   expectedAsset: string;
   /** Mandatory: the agent's own runtime signing key pubkey. */
@@ -509,6 +927,8 @@ export interface EvaluateFizzlLimitsSpendInput {
   amountRaw: bigint;
   /** Seller SPL token account (ATA of `policy.mint`), NOT wallet pubkey. */
   sellerTokenAccount: string;
+  /** Required when `policy.version === 2`: Merkle inclusion proof (0..16 x 32-byte hashes, hex or Buffer). */
+  sellerMerkleProofHex?: ReadonlyArray<string | Uint8Array | Buffer>;
   mint?: string;
   nowUnixSeconds?: number;
 }
@@ -585,11 +1005,48 @@ export function evaluateFizzlLimitsSpend(input: EvaluateFizzlLimitsSpendInput): 
       `Mint "${input.mint}" does not match on-chain policy mint "${input.policy.mint}".`,
     );
   }
-  if (!input.policy.sellers.includes(input.sellerTokenAccount.trim())) {
-    return reject(
-      FIZZL_LIMITS_ERROR_CODES.SELLER_NOT_ALLOWED,
-      `Seller token account (ATA) "${input.sellerTokenAccount}" is not in the on-chain allowlist.`,
-    );
+  if (input.policy.version === 1) {
+    if (!input.policy.sellers.includes(input.sellerTokenAccount.trim())) {
+      return reject(
+        FIZZL_LIMITS_ERROR_CODES.SELLER_NOT_ALLOWED,
+        `Seller token account (ATA) "${input.sellerTokenAccount}" is not in the on-chain allowlist.`,
+      );
+    }
+  } else {
+    if (input.sellerMerkleProofHex === undefined) {
+      return reject(
+        FIZZL_LIMITS_ERROR_CODES.MERKLE_PROOF_REQUIRED,
+        'Policy v2 requires sellerMerkleProofHex (v1-style pay without proof is rejected on chain with 0x4c18).',
+      );
+    }
+    if (input.sellerMerkleProofHex.length > FIZZL_LIMITS_V2_MAX_PROOF) {
+      return reject(
+        FIZZL_LIMITS_ERROR_CODES.MERKLE_PROOF_TOO_LONG,
+        `Merkle proof length ${input.sellerMerkleProofHex.length} exceeds v2 MAX_PROOF (${FIZZL_LIMITS_V2_MAX_PROOF}).`,
+      );
+    }
+    for (const step of input.sellerMerkleProofHex) {
+      try {
+        toHash32(step);
+      } catch {
+        return reject(
+          FIZZL_LIMITS_ERROR_CODES.INVALID_MERKLE_PROOF,
+          'Merkle proof contains a malformed 32-byte hash entry.',
+        );
+      }
+    }
+    if (
+      !verifyFizzlLimitsSellerProof({
+        sellersRoot: input.policy.sellersRootHex,
+        sellerTokenAccount: input.sellerTokenAccount.trim(),
+        proof: input.sellerMerkleProofHex,
+      })
+    ) {
+      return reject(
+        FIZZL_LIMITS_ERROR_CODES.SELLER_NOT_ALLOWED,
+        `Seller token account (ATA) "${input.sellerTokenAccount}" failed v2 Merkle proof verification against sellers_root "${input.policy.sellersRootHex}".`,
+      );
+    }
   }
   if (input.amountRaw > input.policy.maxPerPayment) {
     return reject(
@@ -933,9 +1390,10 @@ async function fetchSolanaAccountInfo(
 }
 
 /**
- * Fetches and fail-closed verifies a `fizzl-limits` v1 policy PDA directly from Solana JSON-RPC:
+ * Fetches and fail-closed verifies a `fizzl-limits` v1 (291-byte) or v2 (198-byte Merkle-root)
+ * policy PDA directly from Solana JSON-RPC:
  *  1. Derives canonical `["policy", expectedAsset]` PDA (rejecting any mismatched `policyAddress`).
- *  2. Verifies account owner === `expectedProgram`, size === 291, version === 1,
+ *  2. Verifies account owner === `expectedProgram`, exact v1/v2 size & version,
  *     `policy.asset === expectedAsset`, and `policy.agentKey === expectedAgentKey`.
  *  3. Verifies the SPL mint account is owned by SPL Token or Token-2022 before reading `decimals` @44.
  */
@@ -948,6 +1406,8 @@ export async function fetchFizzlLimitsPolicyFromRpc(options: {
   expectedProgram: string;
   /** Optional explicit policy address; if supplied, must match canonical `deriveFizzlLimitsPolicyPda(expectedAsset, expectedProgram)`. */
   policyAddress?: string;
+  /** Restrict accepted policy versions (defaults to `[1, 2]`). */
+  allowedVersions?: ReadonlyArray<1 | 2>;
   fetchMintDecimals?: boolean;
   allowLoopback?: boolean;
   fetchFn?: typeof fetch;
@@ -983,20 +1443,22 @@ export async function fetchFizzlLimitsPolicyFromRpc(options: {
   const doFetch = options.fetchFn ?? fetch;
   const account = await fetchSolanaAccountInfo(urlCheck.url, derived.address, doFetch);
   if (!account) {
-    return decodeFizzlLimitsV1Policy({
+    return decodeFizzlLimitsPolicy({
       data: null,
       ownerProgram: null,
       expectedProgram: options.expectedProgram,
+      allowedVersions: options.allowedVersions,
     });
   }
 
-  const decoded = decodeFizzlLimitsV1Policy({
+  const decoded = decodeFizzlLimitsPolicy({
     data: account.bytes,
     ownerProgram: account.owner,
     expectedProgram: options.expectedProgram,
     expectedAsset: options.expectedAsset,
     expectedAgentKey: options.expectedAgentKey,
     policyAddress: derived.address,
+    allowedVersions: options.allowedVersions,
   });
   if (!decoded.ok) return decoded;
 
