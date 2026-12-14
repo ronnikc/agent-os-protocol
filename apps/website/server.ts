@@ -88,7 +88,9 @@ const server = createServer((req, res) => {
         ? 'public, max-age=86400'
         : ext === '.css' || ext === '.js' || ext === '.mjs'
           ? 'public, max-age=3600'
-          : 'public, max-age=300';
+          : ext === '.html'
+            ? 'no-cache, must-revalidate'
+            : 'public, max-age=300';
     res.writeHead(200, {
       'Content-Type': mime,
       'Content-Length': String(content.byteLength),

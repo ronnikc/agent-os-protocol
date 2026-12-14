@@ -306,8 +306,36 @@ function setCcdWizardStep(stepNum) {
   });
 }
 
+function getConcordiumProvider() {
+  return (typeof window !== 'undefined' && window.concordium) || globalThis.concordium || null;
+}
+
+async function waitForConcordiumProvider(timeoutMs = 1500) {
+  const existing = getConcordiumProvider();
+  if (existing) return existing;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (p) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('concordium#initialized', onInit);
+      clearInterval(poll);
+      clearTimeout(timer);
+      resolve(p || getConcordiumProvider());
+    };
+    const onInit = () => finish(getConcordiumProvider());
+    window.addEventListener('concordium#initialized', onInit, { once: true });
+    const poll = setInterval(() => {
+      const p = getConcordiumProvider();
+      if (p) finish(p);
+    }, 150);
+    const timer = setTimeout(() => finish(null), timeoutMs);
+  });
+}
+
 function detectConcordiumExtension(quiet = false) {
-  const hasCcd = Boolean(globalThis.concordium && typeof globalThis.concordium.connect === 'function');
+  const provider = getConcordiumProvider();
+  const hasCcd = Boolean(provider);
   const statusPill = $('ccd-detect-status');
   const missingBanner = $('ccd-missing-banner');
   if (statusPill) {
@@ -319,10 +347,13 @@ function detectConcordiumExtension(quiet = false) {
   }
   if (!quiet) {
     if (hasCcd) {
+      setStep1Feedback('✓ Concordium Browser Wallet detected! Click "Connect Concordium Wallet" to approve.');
       logLine('✓ Concordium Wallet for Web extension detected! Advance to Step 4 or click "Connect Concordium Wallet".');
       setCcdWizardStep(4);
     } else {
-      logLine('Concordium Browser Wallet not detected in this tab yet. After installing from the Chrome Web Store, click "Save Draft & Reload Page".');
+      const tip = 'Concordium Browser Wallet not detected on this origin yet. If already installed in Chrome, click the Extensions (puzzle) icon and ensure Concordium Wallet has access to agent-os-protocol.com, then click "Save Draft & Reload Page".';
+      setStep1Feedback(tip, true);
+      logLine(tip);
     }
   }
   return hasCcd;
@@ -331,23 +362,31 @@ function detectConcordiumExtension(quiet = false) {
 function initLauncher() {
   restoreDraftFromSession();
   detectConcordiumExtension(true);
-  setTimeout(() => detectConcordiumExtension(true), 1200);
+  window.addEventListener('concordium#initialized', () => detectConcordiumExtension(true));
+  setTimeout(() => detectConcordiumExtension(true), 500);
+  setTimeout(() => detectConcordiumExtension(true), 1500);
 
   async function handleConnectConcordium() {
-    const ccd = globalThis.concordium;
-    if (!ccd || typeof ccd.connect !== 'function') {
+    let ccd = getConcordiumProvider();
+    if (!ccd) {
+      setStep1Feedback('Checking for Concordium Browser Wallet extension…');
+      ccd = await waitForConcordiumProvider(1200);
+    }
+    if (!ccd) {
       detectConcordiumExtension(true);
       setCcdWizardOpen(true);
       setCcdWizardPath('browser');
       setCcdWizardStep(1);
-      const msg = 'Concordium Browser Wallet extension not detected in this tab — follow the 3-minute Setup Wizard below (or click "Try Demo Identity").';
+      const msg = 'Concordium Browser Wallet was not detected on agent-os-protocol.com. If it is already installed, check Chrome Extensions → Concordium Wallet → Site access ("On all sites" or allow agent-os-protocol.com), or follow the Setup Wizard below.';
       setStep1Feedback(msg, true);
       logLine(msg);
       return;
     }
     setStep1Feedback('Requesting approval in Concordium Browser Wallet extension…');
     try {
-      let rawAddr = await ccd.connect();
+      let rawAddr = typeof ccd.connect === 'function'
+        ? await ccd.connect()
+        : (typeof ccd.requestAccounts === 'function' ? (await ccd.requestAccounts())?.[0] : null);
       if (!rawAddr && typeof ccd.getMostRecentlySelectedAccount === 'function') {
         rawAddr = await ccd.getMostRecentlySelectedAccount().catch(() => null);
       }

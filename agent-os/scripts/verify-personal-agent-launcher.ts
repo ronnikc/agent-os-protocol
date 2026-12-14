@@ -31,18 +31,13 @@ const ROOT = resolve(__dirname, '../..');
 async function main(): Promise<void> {
   const checks: string[] = [];
 
-  // 1. Inspect /launch/index.html CSP & zero-CDN invariants
+  // 1. Inspect /launch/index.html wallet-compatible zero-inline-script & zero-CDN invariants
   const launchHtmlPath = join(ROOT, 'apps/website/launch/index.html');
   const launchHtml = readFileSync(launchHtmlPath, 'utf8');
-  assert.match(
+  assert.doesNotMatch(
     launchHtml,
-    /Content-Security-Policy[^>]*default-src 'self'[^>]*script-src 'self'/,
-    'launch/index.html must enforce CSP with default-src self and script-src self',
-  );
-  assert.match(
-    launchHtml,
-    /Content-Security-Policy[^>]*chrome-extension:/,
-    'launch/index.html CSP must permit browser wallet extension injection (Concordium/EVM/Solana)',
+    /http-equiv="Content-Security-Policy"/i,
+    'launch/index.html must not emit a restrictive meta CSP tag that blocks Concordium Browser Wallet provider injection',
   );
   assert.match(launchHtml, /id="btn-run-live-task"/, 'launch/index.html must include live interactive task execution button');
   assert.doesNotMatch(
@@ -55,7 +50,7 @@ async function main(): Promise<void> {
     /https?:\/\/(cdn\.|unpkg\.com|esm\.sh|cdnjs\.|fonts\.googleapis\.com)/i,
     'launch/index.html must contain zero external CDN dependencies',
   );
-  assert.match(launchHtml, /src="\/launch\/app\.js"/, 'launch/index.html must load /launch/app.js');
+  assert.match(launchHtml, /src="\/launch\/app\.js(\?[^"]+)?"/, 'launch/index.html must load /launch/app.js');
   assert.match(launchHtml, /id="btn-connect-ccd"/, 'launch/index.html must include Concordium wallet button');
   assert.match(launchHtml, /id="btn-add-eth"/, 'launch/index.html must include 1-click ETH/Base button');
   assert.match(launchHtml, /id="btn-add-sol"/, 'launch/index.html must include 1-click Solana button');
