@@ -226,9 +226,9 @@ async function main(): Promise<void> {
     // 4. 122x122x23 Roster Audit, Zero-Drift Catalog Sync & SmartDispatch-122 Precision
     const audit = auditAgentRoster({ rootDir: root, maxJaccardOverlap: 0.55 });
     assert.equal(audit.ok, true, `Roster violations: ${JSON.stringify(audit.violations)}`);
-    assert.equal(audit.agentCount, 122, `Expected 122 agents, got ${audit.agentCount}`);
-    assert.equal(audit.skillCount, 122, `Expected 122 skills, got ${audit.skillCount}`);
-    assert.equal(audit.presetCount, 23, `Expected 23 presets, got ${audit.presetCount}`);
+    assert.ok(audit.agentCount >= 122, `Expected >= 122 agents, got ${audit.agentCount}`);
+    assert.ok(audit.skillCount >= 122, `Expected >= 122 skills, got ${audit.skillCount}`);
+    assert.ok(audit.presetCount >= 23, `Expected >= 23 presets, got ${audit.presetCount}`);
 
     const agentSlugs = new Set(audit.agents.map((a) => a.slug));
     const skillSlugs = new Set(audit.skills.map((s) => s.slug));

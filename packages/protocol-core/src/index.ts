@@ -62,3 +62,5 @@ export * from './redteam-arena.js';
 export * from './swarm-session-runtime.js';
 export * from './otel-genai.js';
 export * from './harness-reliability.js';
+export * from './mcp-skill-vector.js';
+export * from './soc-triage-and-dac.js';

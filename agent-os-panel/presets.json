@@ -113,5 +113,10 @@
     "name": "PQC Transition, CBOM Discovery & Hybrid PKI",
     "agents": ["boss-agent", "crypto-asset-discovery-auditor", "pqc-pki-and-tls-migration-architect", "post-quantum-cryptography-engineer", "supply-chain-sbom-auditor", "security"],
     "description": "Discover classical crypto assets via offline CycloneDX 1.6 CBOM scans, score Harvest-Now-Decrypt-Later risk, migrate TLS 1.3/SSH/X.509 PKI to hybrid PQC, and verify NIST FIPS-203/204/205 receipts (6 agents)"
+  },
+  "autonomous-soc-blue-team": {
+    "name": "Autonomous SOC Triage & Detection-as-Code Squad",
+    "agents": ["boss-agent", "soc-triage-and-cti-analyst", "detection-engineering-architect", "incident-responder", "threat-modeling-architect", "crypto-asset-discovery-auditor"],
+    "description": "Operate MSV-gated SOC1/SOC2 alert triage, offline IOC defanging, 'Is this you?' confirmation workflows, Sigma/Elastic Detection-as-Code validation, and DecisionReceipt-gated containment (6 agents)"
   }
 }
