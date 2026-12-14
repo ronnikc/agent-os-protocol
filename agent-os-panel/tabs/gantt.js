@@ -15,7 +15,7 @@ function renderGantt() {
   const el = document.getElementById('gantt-content');
   if (!el) return;
 
-  if (!ganttData.phases.length) {
+  if (!Array.isArray(ganttData?.phases) || !ganttData.phases.length) {
     if (typeof window !== 'undefined' && window.AGENT_OS_HOSTED) {
       el.innerHTML = ganttData.repo
         ? `<div class="empty-state" style="padding:32px;line-height:1.6;">

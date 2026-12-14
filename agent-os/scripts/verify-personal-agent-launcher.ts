@@ -36,9 +36,15 @@ async function main(): Promise<void> {
   const launchHtml = readFileSync(launchHtmlPath, 'utf8');
   assert.match(
     launchHtml,
-    /Content-Security-Policy[^>]*script-src 'self'/,
-    'launch/index.html must enforce script-src self CSP',
+    /Content-Security-Policy[^>]*default-src 'self'[^>]*script-src 'self'/,
+    'launch/index.html must enforce CSP with default-src self and script-src self',
   );
+  assert.match(
+    launchHtml,
+    /Content-Security-Policy[^>]*chrome-extension:/,
+    'launch/index.html CSP must permit browser wallet extension injection (Concordium/EVM/Solana)',
+  );
+  assert.match(launchHtml, /id="btn-run-live-task"/, 'launch/index.html must include live interactive task execution button');
   assert.doesNotMatch(
     launchHtml,
     /<script(?![^>]*\bsrc=)[^>]*>/i,

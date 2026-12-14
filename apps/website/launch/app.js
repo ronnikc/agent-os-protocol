@@ -64,9 +64,27 @@ async function signWebCryptoReceipt(payload) {
   return { payload, termsDigest, signatureHex: sigHex };
 }
 
+function setStep1Feedback(msg, isError = false) {
+  const el = $('ccd-connect-feedback');
+  if (!el) return;
+  el.textContent = msg;
+  el.style.color = isError ? '#fca5a5' : 'var(--color-cyan)';
+}
+
+function normalizeConcordiumAddress(raw) {
+  if (!raw) return '';
+  if (typeof raw === 'string') return raw.trim();
+  if (typeof raw === 'object') {
+    const candidate = raw.address || raw.accountAddress || raw.account || (typeof raw.toString === 'function' ? raw.toString() : '');
+    return typeof candidate === 'string' && candidate !== '[object Object]' ? candidate.trim() : '';
+  }
+  return '';
+}
+
 function updateAgentDid() {
   const slug = sanitizeAgentSlug($('agent-slug')?.value || $('agent-name')?.value);
   if ($('agent-slug')) $('agent-slug').value = slug;
+  if ($('runner-cli-hint')) $('runner-cli-hint').textContent = `node ${slug}-runner.mjs`;
   const suffix = launcherState.ownerAddress ? launcherState.ownerAddress.slice(0, 10).toLowerCase() : 'preview';
   launcherState.agentDid = `did:ccd:${launcherState.network}:agent:${slug}-${suffix}`;
 }
@@ -322,25 +340,38 @@ function initLauncher() {
       setCcdWizardOpen(true);
       setCcdWizardPath('browser');
       setCcdWizardStep(1);
-      logLine('Concordium Browser Wallet extension not detected — opened the 3-minute Concordium ID & Wallet Setup Wizard above (or click "Try Demo Identity" to preview immediately).');
+      const msg = 'Concordium Browser Wallet extension not detected in this tab — follow the 3-minute Setup Wizard below (or click "Try Demo Identity").';
+      setStep1Feedback(msg, true);
+      logLine(msg);
       return;
     }
+    setStep1Feedback('Requesting approval in Concordium Browser Wallet extension…');
     try {
-      const addr = await ccd.connect();
-      if (!addr) return;
-      launcherState.ownerAddress = String(addr);
+      let rawAddr = await ccd.connect();
+      if (!rawAddr && typeof ccd.getMostRecentlySelectedAccount === 'function') {
+        rawAddr = await ccd.getMostRecentlySelectedAccount().catch(() => null);
+      }
+      const addr = normalizeConcordiumAddress(rawAddr);
+      if (!addr) {
+        setStep1Feedback('Wallet prompt was closed without selecting an account. Approve the prompt in Concordium Wallet to connect.', true);
+        return;
+      }
+      launcherState.ownerAddress = addr;
       launcherState.ownerDid = `did:ccd:mainnet:${addr}`;
       launcherState.network = 'mainnet';
       launcherState.wallets = [
-        { family: 'concordium', chain: 'ccd:mainnet', address: String(addr), label: 'Concordium Root ID', primary: true, proofSigned: true },
+        { family: 'concordium', chain: 'ccd:mainnet', address: addr, label: 'Concordium Root ID', primary: true, proofSigned: true },
         ...launcherState.wallets.filter((w) => !w.primary),
       ];
       renderWallets();
       if ($('ccd-missing-banner')) $('ccd-missing-banner').hidden = true;
       setCcdWizardOpen(false);
+      setStep1Feedback(`✓ Connected Concordium Mainnet account ${addr.slice(0, 8)}…${addr.slice(-6)} · Agent ID: ${launcherState.agentDid}`);
       logLine(`Connected Concordium Mainnet account ${addr} -> minted Agent ID ${launcherState.agentDid}.`);
     } catch (err) {
-      logLine(`Concordium connection cancelled: ${err instanceof Error ? err.message : String(err)}`);
+      const msg = `Concordium connection cancelled: ${err instanceof Error ? err.message : String(err)}`;
+      setStep1Feedback(msg, true);
+      logLine(msg);
     }
   }
 
@@ -494,6 +525,99 @@ function initLauncher() {
     }
   });
 
+  async function runLiveBrowserAgentTask() {
+    const prompt = $('live-agent-task')?.value?.trim();
+    if (!prompt) {
+      logLine('Enter a task prompt above first.');
+      return;
+    }
+    const cfg = readConfigFromForm();
+    const apiKey = $('byok-temp-key')?.value?.trim() || '';
+    const btn = $('btn-run-live-task');
+    if (btn) btn.disabled = true;
+    logLine(`▶ Running live task as ${cfg.agentName} (${cfg.agentDid}): "${prompt}"`);
+    try {
+      // 1. Real live web search via Wikipedia OpenSearch API (CORS-enabled, zero API key required)
+      let searchHits = [];
+      if (cfg.enableWebSearch) {
+        try {
+          const cleanQuery = prompt.replace(/^search(\s+the\s+web)?(\s+for)?\s+/i, '').trim() || prompt;
+          const wikiRes = await fetch(
+            `https://en.wikipedia.org/w/api.php?action=opensearch&origin=*&limit=4&format=json&search=${encodeURIComponent(cleanQuery)}`,
+          );
+          if (wikiRes.ok) {
+            const [, titles = [], descs = [], urls = []] = await wikiRes.json();
+            searchHits = titles.map((t, i) => ({ title: t, snippet: descs[i] || '', url: urls[i] || '' }));
+          }
+        } catch {}
+        logLine(
+          searchHits.length
+            ? `1) web_search (live): found ${searchHits.length} result(s) — ${searchHits.map((h) => `${h.title} (${h.url})`).join(' | ')}`
+            : '1) web_search (live): completed (no direct Wikipedia OpenSearch titles — pass a Tavily/Brave/Serper key in the downloaded runner for full web index).',
+        );
+      }
+
+      // 2. If user provided a BYOK model key or Ollama, run a real live LLM completion
+      if (cfg.modelProvider === 'openai' && apiKey) {
+        logLine(`2) Calling live OpenAI model ${cfg.modelId}…`);
+        const res = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Authorization: `Bearer ${apiKey}` },
+          body: JSON.stringify({
+            model: cfg.modelId,
+            messages: [
+              { role: 'system', content: `${cfg.instructions}\nSpend caps: max $${cfg.maxPerPaymentUsd}/tx, $${cfg.maxPerDayUsd}/day, auto-approve <= $${cfg.autoApproveMaxUsd}.` },
+              { role: 'user', content: `${prompt}\n\nLive web search results:\n${JSON.stringify(searchHits, null, 2)}` },
+            ],
+          }),
+        });
+        const data = await res.json();
+        const reply = data?.choices?.[0]?.message?.content || data?.error?.message || `HTTP ${res.status}`;
+        logLine(`3) Live Agent Reply (${cfg.modelId}):\n${reply}`);
+      } else if (cfg.modelProvider === 'gemini' && apiKey) {
+        logLine(`2) Calling live Gemini model ${cfg.modelId}…`);
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.modelId)}:generateContent`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: `${cfg.instructions}\n\nTask: ${prompt}\n\nLive web results:\n${JSON.stringify(searchHits)}` }] }],
+            }),
+          },
+        );
+        const data = await res.json();
+        const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text || data?.error?.message || `HTTP ${res.status}`;
+        logLine(`3) Live Agent Reply (${cfg.modelId}):\n${reply}`);
+      } else if (cfg.modelProvider === 'ollama') {
+        logLine(`2) Calling local Ollama (${cfg.modelId} @ http://localhost:11434)…`);
+        const res = await fetch('http://localhost:11434/api/generate', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model: cfg.modelId, prompt: `${cfg.instructions}\n\nTask: ${prompt}\n\nLive web results:\n${JSON.stringify(searchHits)}`, stream: false }),
+        });
+        const data = await res.json();
+        logLine(`3) Live Ollama Reply:\n${data?.response || JSON.stringify(data)}`);
+      } else {
+        const receipt = await signWebCryptoReceipt({
+          version: 1,
+          agent_id: cfg.agentDid,
+          owner_did: cfg.ownerDid || 'did:ccd:mainnet:preview',
+          action: 'live_web_search',
+          prompt,
+          hits: searchHits.length,
+          decided_at: new Date().toISOString(),
+        });
+        logLine(`2) Signed live task receipt (digest=${receipt.termsDigest.slice(0, 16)}…). Tip: paste an OpenAI/Gemini key in Step 3 (session-only, never stored) or choose Ollama to get a full live LLM answer here, or download the 1-file .mjs runner for full Anthropic/OpenAI/Gemini + Chromium checkout + CAIP-397 wallet execution.`);
+      }
+    } catch (err) {
+      logLine(`Live task error: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  $('btn-run-live-task')?.addEventListener('click', () => { void runLiveBrowserAgentTask(); });
   $('btn-sim-under-cap')?.addEventListener('click', () => { void simulateCommerceFlow(1.5, 'checkout.fizzl.eu'); });
   $('btn-sim-escalate')?.addEventListener('click', () => { void simulateCommerceFlow(4.0, 'shop.nordicgear.example'); });
   $('btn-sim-over-cap')?.addEventListener('click', () => { void simulateCommerceFlow(12.0, 'luxury.example.com'); });

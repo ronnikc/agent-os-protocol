@@ -35,8 +35,9 @@ let simRoom = 'general';
 let simTaskText = '';
 let onStudioChanged = null;
 
-function skillsEndpoint() {
-  return window.AGENT_OS_HOSTED ? '/api/lobby/remote/skills' : '/api/skills';
+function skillsEndpoint(includeBundled = false) {
+  if (!window.AGENT_OS_HOSTED) return '/api/skills';
+  return includeBundled ? '/api/lobby/remote/skills?include_bundled=1' : '/api/lobby/remote/skills';
 }
 
 function roomsEndpoint() {
@@ -556,20 +557,29 @@ function toggleInCommaInput(id, value) {
 }
 
 async function reloadSkills(selectSlugAfter) {
-  const [skRes, rmRes] = await Promise.all([
-    fetchJson(skillsEndpoint()),
-    fetchJson(roomsEndpoint()).catch(() => null),
-  ]);
-  studioSkills = Array.isArray(skRes?.skills) ? skRes.skills : [];
-  if (Array.isArray(rmRes?.rooms) && rmRes.rooms.length) studioRooms = rmRes.rooms;
-  if (selectSlugAfter) {
-    selectedSlug = selectSlugAfter;
-    rightMode = 'view';
-  } else if (!selectedSlug && studioSkills.length) {
-    selectedSlug = studioSkills[0].slug;
+  let loadError = '';
+  try {
+    const [skRes, rmRes] = await Promise.all([
+      fetchJson(skillsEndpoint(true)).catch((err) => ({ error: err instanceof Error ? err.message : 'Failed to load skills' })),
+      fetchJson(roomsEndpoint()).catch(() => null),
+    ]);
+    if (skRes?.error) loadError = String(skRes.error);
+    studioSkills = Array.isArray(skRes?.skills) ? skRes.skills : [];
+    if (Array.isArray(rmRes?.rooms) && rmRes.rooms.length) studioRooms = rmRes.rooms;
+    if (selectSlugAfter) {
+      selectedSlug = selectSlugAfter;
+      rightMode = 'view';
+    } else if ((!selectedSlug || !studioSkills.some(s => s.slug === selectedSlug)) && studioSkills.length) {
+      selectedSlug = studioSkills[0].slug;
+    }
+  } catch (err) {
+    loadError = err instanceof Error ? err.message : 'Failed to load skills';
   }
   renderStudio();
-  if (typeof onStudioChanged === 'function') await onStudioChanged();
+  if (loadError) setStatus(loadError, true);
+  if (typeof onStudioChanged === 'function') {
+    try { await onStudioChanged(); } catch {}
+  }
 }
 
 function wireStudioEvents() {
@@ -877,16 +887,23 @@ function wireStudioEvents() {
 }
 
 export async function openSkillStudio({ filterAgent = '', initialSkillSlug = '' } = {}) {
-  if (window.AGENT_OS_HOSTED && isGuest()) {
-    promptGuestUpgrade();
-    return;
-  }
   studioAgentFilter = filterAgent;
   selectedSlug = initialSkillSlug;
   rightMode = 'view';
   refinePreview = null;
   diffPreview = null;
   importPreview = null;
+  showModal(`
+    <div class="skill-studio-header">
+      <div>
+        <h2 style="margin:0;">Skill Studio</h2>
+        <div style="font-size:11px;color:var(--text-muted);">Loading bundled &amp; custom skills…</div>
+      </div>
+      <button type="button" class="btn btn-secondary btn-sm" id="skill-studio-loading-close">Close</button>
+    </div>
+    <div style="padding:24px;text-align:center;color:var(--text-muted);font-size:13px;">Loading 124 bundled skills and lobby skills…</div>
+  `, { wide: true, keyboardDialog: true });
+  document.getElementById('skill-studio-loading-close')?.addEventListener('click', closeModal);
   await reloadSkills(initialSkillSlug || undefined);
 }
 

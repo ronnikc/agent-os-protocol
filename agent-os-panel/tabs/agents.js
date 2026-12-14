@@ -7,7 +7,9 @@ import { initRosterDrafts } from './roster-drafts.js';
 import { initSkillStudio, openSkillStudio } from './skills.js';
 
 let selected = new Set();
-let lobbyMode = 'local';
+let lobbyMode = (typeof window !== 'undefined' && window.AGENT_OS_HOSTED) ? 'swarm' : 'local';
+let setProviderKeysExpanded = null;
+let _refreshInFlight = false;
 let rosterFilterMode = 'starter'; // 'starter' | 'all' | 'cohort:engineering' | 'cohort:auditing' | 'cohort:cms' | 'cohort:growth'
 let rosterSearchQuery = '';
 let onboardingReadiness = null;
@@ -152,7 +154,7 @@ function renderOnboardingQuickstart() {
       : `<span class="readiness-pill warn" title="Install claude, codex, or gemini CLI, or set an API key env var">⚠ No CLI detected (using API fallback)</span>`;
 
   const providerPill = lobbyMode === 'swarm'
-    ? `<span class="readiness-pill">🔑 Manage keys below</span>`
+    ? `<button type="button" class="readiness-pill" data-open-provider-keys="true" style="cursor:pointer;">🔑 Manage API Keys &amp; Models</button>`
     : providers.length > 0
       ? `<span class="readiness-pill ok">✓ Providers: ${escapeHtml(providers.join(', '))}</span>`
       : `<span class="readiness-pill warn" title="Set ANTHROPIC_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY for API-runtime agents">ℹ Optional BYOK env keys not set</span>`;
@@ -168,14 +170,18 @@ function renderOnboardingQuickstart() {
   `).join('');
 
   const hasAiReady = lobbyMode === 'swarm' || runtimes.length > 0 || providers.length > 0;
+  const subtitleText = lobbyMode === 'swarm'
+    ? '① Connect your GitHub repo &amp; add an AI Provider API key (Anthropic, OpenAI, Gemini, or OpenAI-Compatible) → ② Start a starter team or custom agent → ③ Chat in Rooms.'
+    : '① Connect a Local AI (Unsloth / Ollama / LM Studio) or API key → ② Launch a starter team or custom agent → ③ Chat in Rooms.';
+  const wizardBtnLabel = lobbyMode === 'swarm' ? '🔑 Hosted Setup &amp; API Keys' : '⚙ Setup Wizard';
   card.innerHTML = `
     <div class="onboarding-header">
       <div>
         <div class="onboarding-title">Day-1 Quickstart — Launch your AI team in 3 easy steps</div>
-        <div class="onboarding-subtitle">① Connect a Local AI (Unsloth / Ollama / LM Studio) or API key → ② Launch a starter team or custom agent → ③ Chat in Rooms.</div>
+        <div class="onboarding-subtitle">${subtitleText}</div>
       </div>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-        <button type="button" class="btn btn-sm btn-primary" data-open-setup-wizard="true">⚙ Setup Wizard</button>
+        <button type="button" class="btn btn-sm btn-primary" data-open-setup-wizard="true">${wizardBtnLabel}</button>
         <button type="button" class="btn btn-sm btn-secondary" data-quickstart-nav="messages">Open Rooms &amp; Chat →</button>
         <button type="button" class="btn btn-sm btn-secondary" data-quickstart-dismiss="true" title="Hide quickstart banner">Dismiss</button>
       </div>
@@ -194,7 +200,107 @@ function renderOnboardingQuickstart() {
   `;
 }
 
+function focusHostedProviderKeys() {
+  const pkDiv = document.getElementById('agents-provider-keys');
+  if (pkDiv) {
+    pkDiv.style.display = 'block';
+    if (typeof setProviderKeysExpanded === 'function') setProviderKeysExpanded(true);
+    pkDiv.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    void refreshProviderKeys();
+  }
+}
+
 async function openSetupWizardModal() {
+  if (window.AGENT_OS_HOSTED || lobbyMode === 'swarm') {
+    showModal(`
+      <h2 style="margin-top:0;">Hosted Lobby Setup &amp; AI Provider API Keys</h2>
+      <p style="font-size:12px;color:var(--text-muted);margin-top:0;">Configure server-side encrypted API keys (Anthropic, OpenAI, Google Gemini, or OpenAI-Compatible) and check your Concordium Wallet &amp; GitHub repository status.</p>
+      <div id="hosted-setup-status" style="font-size:12px;margin-bottom:12px;padding:10px 12px;border-radius:8px;background:var(--bg-surface);border:1px solid var(--border);">Loading hosted lobby status…</div>
+      <div style="background:var(--bg-surface);border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:12px;">
+        <h3 style="margin:0 0 8px 0;font-size:13px;">Add AI Provider API Key (Encrypted Custody)</h3>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <label class="form-label">Provider
+            <select class="form-input" id="hw-provider">
+              <option value="anthropic">Anthropic (Claude)</option>
+              <option value="openai">OpenAI</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="openai-compatible">OpenAI-Compatible (OpenRouter / Groq / Fireworks)</option>
+            </select>
+          </label>
+          <label class="form-label">Model (Optional)
+            <input class="form-input" id="hw-model" placeholder="e.g. claude-sonnet-4-5, gpt-4o, gemini-2.5-flash" />
+          </label>
+          <label class="form-label">API Key
+            <input class="form-input" id="hw-key" type="password" placeholder="sk-... / AIza..." />
+          </label>
+          <label class="form-label">Base URL (Optional, for OpenAI-Compatible)
+            <input class="form-input" id="hw-base-url" placeholder="https://openrouter.ai/api/v1" />
+          </label>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" id="hw-save-key">Save Encrypted API Key</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="hw-open-inline-keys">Open Full Keys Table</button>
+          <span id="hw-save-status" role="status" style="font-size:12px;"></span>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" class="btn btn-primary" id="setup-wizard-close">Done</button>
+      </div>
+    `, { wide: true, keyboardDialog: true });
+
+    document.getElementById('setup-wizard-close')?.addEventListener('click', closeModal);
+    document.getElementById('hw-open-inline-keys')?.addEventListener('click', () => {
+      closeModal();
+      focusHostedProviderKeys();
+    });
+    document.getElementById('hw-save-key')?.addEventListener('click', async () => {
+      const st = document.getElementById('hw-save-status');
+      const provider = document.getElementById('hw-provider')?.value || 'anthropic';
+      const api_key = document.getElementById('hw-key')?.value?.trim();
+      const base_url = document.getElementById('hw-base-url')?.value?.trim() || undefined;
+      const model = document.getElementById('hw-model')?.value?.trim() || undefined;
+      if (!api_key) {
+        if (st) { st.style.color = 'var(--color-red)'; st.textContent = 'Enter an API key first.'; }
+        return;
+      }
+      if (st) { st.style.color = 'var(--text-muted)'; st.textContent = 'Encrypting and saving key…'; }
+      const res = await fetchJson('/api/lobby/remote/provider-keys', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider, api_key, base_url, model }),
+      });
+      if (res && !res.error) {
+        if (document.getElementById('hw-key')) document.getElementById('hw-key').value = '';
+        if (st) { st.style.color = 'var(--color-green)'; st.textContent = `✓ Saved ${provider} key!`; }
+        await refreshProviderKeys();
+      } else if (st) {
+        st.style.color = 'var(--color-red)';
+        st.textContent = `✗ ${res?.error || 'Sign in with your Concordium Wallet as lobby owner to save keys.'}`;
+      }
+    });
+
+    const [keysRes, ghRes] = await Promise.all([
+      fetchJson('/api/lobby/remote/provider-keys').catch(() => null),
+      fetchJson('/api/lobby/remote/integrations/github').catch(() => null),
+    ]);
+    const stBox = document.getElementById('hosted-setup-status');
+    if (stBox?.isConnected) {
+      const keyCount = Array.isArray(keysRes?.provider_keys) ? keysRes.provider_keys.length : 0;
+      const walletLabel = state.wallet?.connected && state.wallet?.address
+        ? `✓ Connected (${escapeHtml(state.wallet.address.slice(0, 8))}…${escapeHtml(state.wallet.address.slice(-4))})`
+        : '⚠ Guest / Not signed in (connect Concordium Wallet in header to save keys)';
+      const ghLabel = ghRes?.connected && ghRes?.repo
+        ? `✓ ${escapeHtml(ghRes.repo)}@${escapeHtml(ghRes.branch || 'main')}`
+        : 'Optional — click Connect GitHub in header';
+      stBox.innerHTML = `
+        <div><strong>Concordium Wallet:</strong> ${walletLabel}</div>
+        <div style="margin-top:4px;"><strong>GitHub Repo:</strong> ${ghLabel}</div>
+        <div style="margin-top:4px;"><strong>Configured Provider Keys:</strong> ${keyCount > 0 ? `${keyCount} key(s) active` : 'None yet (add one below)'}</div>
+      `;
+    }
+    return;
+  }
+
   showModal(`
     <h2 style="margin-top:0;">Setup Wizard — Local AI, Prerequisites &amp; Remote Lobby Bridge</h2>
     <p style="font-size:12px;color:var(--text-muted);margin-top:0;">Check your computer’s tools, connect Unsloth Desktop / Ollama / LM Studio or a cloud API with a live tool-calling test, and optionally link a Remote Lobby.</p>
@@ -438,6 +544,13 @@ function renderAgents() {
       }<button type="button" class="btn btn-sm btn-secondary" data-action="agent-skills" data-slug="${escapeHtml(a.slug)}" title="Manage skills bound to ${escapeHtml(a.name)}">Skills</button>${idBtn}${a.remoteAgentId && a.identity ? `<button type="button" class="btn btn-sm" data-action="agent-wallet" data-slug="${escapeHtml(a.slug)}">Wallet</button>` : ''}</div></td>
     </tr>`;
   }).join('');
+
+  // Hydrate the Agents Online KPI card immediately from loaded state (never leave it blank '—')
+  const onlineEl = document.getElementById('stat-online-val');
+  if (onlineEl && (state.agents || []).length > 0) {
+    const runningNow = state.agents.filter(a => a.status === 'running').length;
+    onlineEl.textContent = `${runningNow} / ${state.agents.length}`;
+  }
 }
 
 async function showAgentWallet(agent, trigger) {
@@ -1034,50 +1147,58 @@ async function updateOverviewStats() {
 }
 
 async function refresh() {
+  if (_refreshInFlight) return;
+  _refreshInFlight = true;
+  try {
   const modeData = await fetchJson('/api/mode');
   lobbyMode = (window.AGENT_OS_HOSTED || modeData?.mode === 'swarm') ? 'swarm' : 'local';
 
-  const data = await fetchJson('/api/agents');
-  if (data) {
-    const localAgents = data.agents || [];
-    if (lobbyMode === 'swarm') {
-      const token = localStorage.getItem('agent-os-lobby-token');
-      const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
-      try {
-        const nk = await fetchJson('/api/lobby/remote/agent-nicknames', { headers });
-        window.__agentNicknames = (nk && !nk.error && nk.nicknames) || {};
-      } catch { window.__agentNicknames = window.__agentNicknames || {}; }
-      const remoteData = await fetchJson('/api/lobby/remote/agents', { headers });
-      const remoteRoster = remoteData?.agents || [];
-
-      state.agents = localAgents.map(la => {
-        const activeRemote = remoteRoster.find(ra => ra.agent_role === la.slug && ra.status !== 'disconnected');
-        return {
-          ...la,
-          status: activeRemote ? 'running' : 'stopped',
-          roster_status: activeRemote?.status,
-          is_boss: activeRemote?.is_boss,
-          identity_status: activeRemote?.identity_status || la.identity_status,
-          runtime: activeRemote?.runtime || la.runtime,
-          model: activeRemote?.model || la.model,
-          identity: activeRemote?.identity_ref || la.identity,
-          remoteAgentId: activeRemote?.agent_id,
-          identity_registry_links: activeRemote?.identity_ref ? activeRemote.identity_registry_links : undefined,
-        };
-      });
-    } else {
-      state.agents = localAgents;
-    }
-    renderAgents();
-  }
-  await updateOverviewStats();
+  const keysToolbarBtn = document.getElementById('open-provider-keys');
+  if (keysToolbarBtn) keysToolbarBtn.style.display = lobbyMode === 'swarm' ? 'inline-flex' : 'none';
 
   const pkDiv = document.getElementById('agents-provider-keys');
   if (pkDiv) {
     pkDiv.style.display = lobbyMode === 'swarm' ? 'block' : 'none';
-    if (lobbyMode === 'swarm') {
-      await refreshProviderKeys();
+  }
+
+  if (lobbyMode === 'swarm') {
+    const token = localStorage.getItem('agent-os-lobby-token');
+    const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+    const [data, nk, remoteData] = await Promise.all([
+      fetchJson('/api/agents').catch(() => null),
+      fetchJson('/api/lobby/remote/agent-nicknames', { headers }).catch(() => null),
+      fetchJson('/api/lobby/remote/agents', { headers }).catch(() => null),
+    ]);
+    window.__agentNicknames = (nk && !nk.error && nk.nicknames) || {};
+    const localAgents = data?.agents || [];
+    const remoteRoster = remoteData?.agents || [];
+    state.agents = localAgents.map(la => {
+      const activeRemote = remoteRoster.find(ra => ra.agent_role === la.slug && ra.status !== 'disconnected');
+      return {
+        ...la,
+        status: activeRemote ? 'running' : 'stopped',
+        roster_status: activeRemote?.status,
+        is_boss: activeRemote?.is_boss,
+        identity_status: activeRemote?.identity_status || la.identity_status,
+        runtime: activeRemote?.runtime || la.runtime,
+        model: activeRemote?.model || la.model,
+        identity: activeRemote?.identity_ref || la.identity,
+        remoteAgentId: activeRemote?.agent_id,
+        identity_registry_links: activeRemote?.identity_ref ? activeRemote.identity_registry_links : undefined,
+      };
+    });
+    renderAgents();
+    await Promise.allSettled([updateOverviewStats(), refreshProviderKeys()]);
+  } else {
+    const data = await fetchJson('/api/agents');
+    if (data) {
+      state.agents = data.agents || [];
+      renderAgents();
     }
+    await updateOverviewStats();
+  }
+  } finally {
+    _refreshInFlight = false;
   }
 }
 
@@ -1090,6 +1211,7 @@ function init() {
   void loadOnboardingReadiness();
 
   document.getElementById('onboarding-quickstart')?.addEventListener('click', (e) => {
+    if (e.target.closest('[data-open-provider-keys]')) { focusHostedProviderKeys(); return; }
     if (e.target.closest('[data-open-setup-wizard]')) { void openSetupWizardModal(); return; }
     const teamBtn = e.target.closest('[data-starter-team]');
     if (teamBtn) { void launchStarterTeam(teamBtn.dataset.starterTeam); return; }
@@ -1099,6 +1221,10 @@ function init() {
       try { localStorage.setItem(ONBOARDING_DISMISSED_KEY, 'true'); } catch {}
       renderOnboardingQuickstart();
     }
+  });
+
+  document.getElementById('open-provider-keys')?.addEventListener('click', () => {
+    focusHostedProviderKeys();
   });
 
   document.getElementById('btn-show-quickstart')?.addEventListener('click', () => {
@@ -1315,6 +1441,7 @@ function initProviderKeysLayout() {
     if (content) content.style.display = exp ? 'block' : 'none';
     if (icon) icon.textContent = exp ? '▲ Collapse' : '▼ Expand';
   };
+  setProviderKeysExpanded = setExpanded;
   setExpanded(expanded);
 
   header?.addEventListener('click', () => {

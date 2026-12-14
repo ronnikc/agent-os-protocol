@@ -169,6 +169,7 @@
       <button class="btn btn-secondary" data-draft-kind="list">Manage drafts</button>
       <button type="button" class="btn btn-secondary" id="open-team-composer" data-team-composer="open">Compose Team</button>
       <button type="button" class="btn btn-primary" id="open-skill-studio" data-skill-studio="open">Skills Studio</button>
+      <button type="button" class="btn btn-secondary" id="open-provider-keys" data-open-provider-keys="true" style="display:none;">🔑 API Keys &amp; Models</button>
     </div></div>
     <div class="toolbar roster-filter-bar" id="roster-filter-bar">
       <div class="roster-filter-pills" role="group" aria-label="Roster scope filter">
@@ -182,13 +183,13 @@
       <input type="search" id="agent-search-input" placeholder="Search 124 roles by name, slug, keyword, skill, or scope..." aria-label="Filter roles" style="flex:1;max-width:360px;" />
       <span id="roster-count-label" style="font-size:11px;color:var(--text-muted);"></span>
     </div>
+    <div id="agents-provider-keys" style="display:none;margin:10px 0 14px 0;"></div>
     <div class="scroll-panel">
       <table class="data-table">
         <thead><tr><th style="width:30px"></th><th>Agent</th><th>Scope</th><th>Identity</th><th>Status</th><th>Activity</th><th>Runtime</th><th>Model</th><th>Action</th></tr></thead>
         <tbody id="agentList"></tbody>
       </table>
     </div>
-    <div id="agents-provider-keys" style="display:none;margin-top:20px;border-top:1px solid var(--border);padding-top:20px;"></div>
   </div>
 
   <!-- Lobby Tab (agent roster + controls only, no sub-tabs) -->
