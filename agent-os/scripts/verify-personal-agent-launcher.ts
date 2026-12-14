@@ -57,13 +57,36 @@ async function main(): Promise<void> {
   assert.match(launchHtml, /id="tool-browser-checkout"/, 'launch/index.html must include Browser Checkout tool');
   assert.match(launchHtml, /id="tool-governed-pay"/, 'launch/index.html must include Governed Pay tool');
   assert.match(launchHtml, /id="mcp-servers"/, 'launch/index.html must include external MCP Commerce Connectors input');
-  checks.push('1. /launch/index.html strict CSP, zero CDN, zero inline scripts, multi-wallet & 5-tool UI');
+  assert.match(launchHtml, /id="ccd-onboarding-wizard"/, 'launch/index.html must include Concordium ID & Wallet onboarding wizard');
+  assert.match(launchHtml, /id="btn-open-ccd-wizard"/, 'launch/index.html must include Setup Wizard trigger button');
+  assert.match(launchHtml, /id="btn-recheck-ccd"/, 'launch/index.html must include live extension Re-Check button');
+  assert.match(
+    launchHtml,
+    /chromewebstore\.google\.com\/detail\/concordium-wallet\/odfbpeocbbpdnneocdnlphceeapeglne/,
+    'launch/index.html must link to official Concordium Wallet for Web on Chrome Web Store',
+  );
+  assert.match(
+    launchHtml,
+    /docs\.concordium\.com\/en\/mainnet\/docs\/browser-wallet\/setup-browser-wallet\.html/,
+    'launch/index.html must link to official Concordium Browser Wallet setup guide',
+  );
+  assert.match(launchHtml, /id="ccd-path-desktop"/, 'launch/index.html must include zero-extension Desktop App onboarding path');
+  assert.doesNotMatch(launchHtml, /\bonclick\s*=/i, 'launch/index.html must not use inline onclick handlers (strict CSP)');
+  checks.push('1. /launch/index.html strict CSP, zero CDN, zero inline scripts, Concordium onboarding wizard, multi-wallet & 5-tool UI');
 
   // 2. Inspect /launch/app.js imports & security copy
   const launchAppJs = readFileSync(join(ROOT, 'apps/website/launch/app.js'), 'utf8');
   assert.match(launchAppJs, /from '\.\/runner-template\.js'/, 'app.js must import runner-template.js');
   assert.match(launchAppJs, /CHAT_NOTIFICATION_CANNOT_SIGN/, 'app.js must enforce CHAT_NOTIFICATION_CANNOT_SIGN invariant');
-  checks.push('2. /launch/app.js imports runner-template.js & enforces CHAT_NOTIFICATION_CANNOT_SIGN');
+  assert.match(launchAppJs, /function detectConcordiumExtension/, 'app.js must auto-detect Concordium Browser Wallet extension');
+  const saveDraftBody = launchAppJs.match(/function saveDraftToSession\(\)[\s\S]*?\n\}/)?.[0] || '';
+  assert.ok(saveDraftBody.includes('sessionStorage.setItem'), 'app.js must implement saveDraftToSession()');
+  assert.doesNotMatch(
+    saveDraftBody,
+    /\$\(['"]byok-temp-key['"]\)/,
+    'saveDraftToSession() must never read or persist temporary BYOK API keys in sessionStorage',
+  );
+  checks.push('2. /launch/app.js imports runner-template.js, wires Concordium onboarding wizard & enforces zero-key storage + CHAT_NOTIFICATION_CANNOT_SIGN');
 
   // 3. Generate standalone .mjs runner & verify zero secret leakage, syntax, and --dry-run execution
   const templateUrl = pathToFileURL(join(ROOT, 'apps/website/launch/runner-template.js')).href;
