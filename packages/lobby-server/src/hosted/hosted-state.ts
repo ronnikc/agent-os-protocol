@@ -50,10 +50,57 @@ export interface HostedRun {
   };
 }
 
+export interface HostedLinkedWallet {
+  id: string;
+  ownerDid: string;
+  family: 'concordium' | 'evm' | 'solana';
+  chain: string;
+  address: string;
+  label: string;
+  connector: string;
+  assetSymbol: string;
+  decimals: number;
+  ownershipProof?: { message: string; signature: string; verifiedAt: string };
+  linkedAt: string;
+}
+
+export interface HostedAgentWalletLock {
+  sessionId: string;
+  ownerDid: string;
+  agentDid: string;
+  agentSlug: string;
+  agentName: string;
+  chain: string;
+  account: string;
+  boundWallets: Array<{
+    id?: string;
+    family: 'concordium' | 'evm' | 'solana';
+    chain: string;
+    address: string;
+    provider: string;
+    assetSymbol: string;
+    decimals: number;
+    label?: string;
+  }>;
+  assetSymbol: string;
+  decimals: number;
+  maxPerPaymentRaw: string;
+  maxPerDayRaw: string;
+  autoApproveMaxRaw: string;
+  allowedRecipients: string[];
+  spentTodayRaw: string;
+  revoked: boolean;
+  frozen: boolean;
+  issuedAt: string;
+  revokedAt?: string;
+}
+
 export interface HostedState {
   rosterDrafts?: import('./roster-drafts.js').RosterDraft[];
   skills?: SkillRecord[];
   wallets?: AgentWalletRecord[];
+  linkedExternalWallets?: HostedLinkedWallet[];
+  agentWalletLocks?: HostedAgentWalletLock[];
   policy?: HostedPolicy;
   runs: HostedRun[];
   connections: HostedConnection[];

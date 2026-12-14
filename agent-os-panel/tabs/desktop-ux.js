@@ -395,6 +395,7 @@ export async function openSandboxDiffDrawer() {
 }
 
 async function refreshDesktopHeader() {
+  if (typeof window !== 'undefined' && window.AGENT_OS_HOSTED) return;
   const pill = document.getElementById('header-workspace-pill');
   if (!pill) return;
   const health = await fetchJson('/api/desktop/health').catch(() => null);

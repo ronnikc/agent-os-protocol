@@ -2722,5 +2722,77 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
   }
-  setInterval(() => { void refreshOrgGovernancePanel(); }, 8000);
+
+  // Phase 33 (AO-33H): 1-Click Multi-Wallet Linking (ETH/Base + Solana) on Hosted Lobby
+  async function refreshLobbyMultiWallets() {
+    const lobbyId = typeof selectedLobbyId === 'string' ? selectedLobbyId : '';
+    const listEl = document.getElementById('lobby-linked-wallets-list');
+    if (!lobbyId || !listEl) return;
+    const token = typeof lobbySessionTokens === 'object' && lobbySessionTokens ? lobbySessionTokens[lobbyId] : '';
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    try {
+      const [lwRes, lockRes] = await Promise.all([
+        fetch(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/linked-wallets`, { headers }).then(r => r.ok ? r.json() : null).catch(() => null),
+        fetch(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/agent-wallet-locks`, { headers }).then(r => r.ok ? r.json() : null).catch(() => null),
+      ]);
+      const wallets = Array.isArray(lwRes?.wallets) ? lwRes.wallets : [];
+      const locks = Array.isArray(lockRes?.sessions) ? lockRes.sessions : [];
+      const rows = [
+        ...wallets.map((w) => `<div style="padding:4px 6px;border-bottom:1px solid rgba(255,255,255,0.06);"><strong>${String(w.family || '').toUpperCase()}</strong> · <code>${String(w.chain || '')}</code> · <code>${String(w.address || '').slice(0, 12)}…</code></div>`),
+        ...locks.map((s) => `<div style="padding:4px 6px;border-bottom:1px solid rgba(255,255,255,0.06);color:#00E5D4;">🔒 <strong>${String(s.agentName || s.agentSlug)}</strong> (${(s.boundWallets || []).length || 1} rail(s)) · ${s.revoked ? 'REVOKED' : s.frozen ? 'FROZEN' : 'ACTIVE'}</div>`),
+      ];
+      listEl.innerHTML = rows.length ? rows.join('') : '<div class="empty-state">No external ETH/Solana wallets linked yet. Click + Add above or open Panel ↗.</div>';
+    } catch {}
+  }
+
+  const setMwStatus = (msg) => {
+    const el = document.getElementById('lobby-multi-wallet-status');
+    if (el) el.textContent = msg;
+  };
+
+  document.getElementById('btn-lobby-add-eth')?.addEventListener('click', async () => {
+    const lobbyId = typeof selectedLobbyId === 'string' ? selectedLobbyId : '';
+    const token = typeof lobbySessionTokens === 'object' && lobbySessionTokens ? lobbySessionTokens[lobbyId] : '';
+    if (!lobbyId || !token) { setMwStatus('Connect your Concordium Wallet and sign in to this lobby first.'); return; }
+    if (!window.ethereum || typeof window.ethereum.request !== 'function') { setMwStatus('No MetaMask/Rabby extension detected — open Panel ↗ Tab 5 to link via WalletConnect.'); return; }
+    try {
+      const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+      const address = Array.isArray(accounts) && accounts[0] ? String(accounts[0]) : '';
+      let chain = 'eip155:8453';
+      try { const hex = await window.ethereum.request({ method: 'eth_chainId' }); if (typeof hex === 'string' && hex.startsWith('0x')) chain = `eip155:${parseInt(hex, 16)}`; } catch {}
+      const res = await fetch(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/linked-wallets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ chain, address, label: 'Ethereum / Base Wallet', connector: 'browser-injected' }),
+      });
+      const data = await res.json();
+      setMwStatus(data?.ok ? `✓ Linked ${chain} (${address.slice(0, 10)}…)` : `Error: ${data?.error || res.status}`);
+      void refreshLobbyMultiWallets();
+    } catch (err) { setMwStatus(`Cancelled: ${err.message || err}`); }
+  });
+
+  document.getElementById('btn-lobby-add-sol')?.addEventListener('click', async () => {
+    const lobbyId = typeof selectedLobbyId === 'string' ? selectedLobbyId : '';
+    const token = typeof lobbySessionTokens === 'object' && lobbySessionTokens ? lobbySessionTokens[lobbyId] : '';
+    if (!lobbyId || !token) { setMwStatus('Connect your Concordium Wallet and sign in to this lobby first.'); return; }
+    const sol = window.phantom?.solana || window.solflare || window.solana;
+    if (!sol || typeof sol.connect !== 'function') { setMwStatus('No Phantom/Solflare extension detected — open Panel ↗ Tab 5 to link via WalletConnect.'); return; }
+    try {
+      const conn = await sol.connect();
+      const address = String(conn?.publicKey?.toString?.() || sol.publicKey?.toString?.() || '');
+      const res = await fetch(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/linked-wallets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ chain: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', address, label: 'Solana Wallet', connector: 'browser-injected' }),
+      });
+      const data = await res.json();
+      setMwStatus(data?.ok ? `✓ Linked Solana (${address.slice(0, 10)}…)` : `Error: ${data?.error || res.status}`);
+      void refreshLobbyMultiWallets();
+    } catch (err) { setMwStatus(`Cancelled: ${err.message || err}`); }
+  });
+
+  setInterval(() => {
+    void refreshOrgGovernancePanel();
+    void refreshLobbyMultiWallets();
+  }, 8000);
 });

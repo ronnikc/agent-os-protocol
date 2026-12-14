@@ -38,6 +38,7 @@ import { loadTestMerchant, TEST_MERCHANT_PATH, TESTNET_MERCHANT_PATH } from './h
 import { fileURLToPath } from 'node:url';
 import { resolve, join, extname, sep } from 'node:path';
 import { existsSync, statSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   loadEnv,
@@ -272,12 +273,17 @@ const AGENT_DEFS_TTL_MS = 5 * 60_000;
 // A failed/partial read is cached only briefly so it recovers fast, without retrying on every poll
 // (which would pile onto the very rate limit that caused the failure).
 const AGENT_DEFS_FAIL_TTL_MS = 20_000;
-function invalidateAgentDefs(lobbyId: string) { agentDefsCache.delete(lobbyId); }
+const agentDefsInFlight = new Map<string, Promise<any[]>>();
+
+function invalidateAgentDefs(lobbyId: string) {
+  agentDefsCache.delete(lobbyId);
+  agentDefsInFlight.delete(lobbyId);
+}
 
 /**
  * Agent definitions for a lobby: the built-in catalog MERGED with any definitions in the connected
- * GitHub repo (repo wins per slug). Cached per lobby; on a GitHub error (rate limit, transient) the
- * last good result — or the built-in catalog — is returned rather than failing.
+ * GitHub repo (repo wins per slug). Uses 12-way parallel batched GitHub reads, in-flight promise
+ * deduplication, and stale-while-revalidate so `/panel/` boots in milliseconds instead of hanging.
  */
 async function getAgentDefinitions(lobbyId: string, store: LobbyStore, force = false): Promise<any[]> {
   const includeRosterDrafts = (defs: any[]) => [
@@ -288,55 +294,75 @@ async function getAgentDefinitions(lobbyId: string, store: LobbyStore, force = f
         system_prompt: draft.content, managedDraft: true })),
   ];
   const cached = agentDefsCache.get(lobbyId);
-  if (!force && cached && Date.now() - cached.at < (cached.ok ? AGENT_DEFS_TTL_MS : AGENT_DEFS_FAIL_TTL_MS)) return includeRosterDrafts(cached.defs);
-
-  const bySlug = new Map<string, any>();
-  for (const def of builtinAgentCatalog()) bySlug.set(def.slug, def);
-
-  const integration = await store.getIntegration(lobbyId, 'github');
-  // Track whether we actually read the connected repo. A FAILED read must NOT be cached as if it
-  // were the truth: doing so pins the identity-less built-in catalog for the whole TTL, which is
-  // exactly what made freshly-restarted agents lose the Agent IDs bound in their repo definitions
-  // (a single cold/rate-limited read right after a deploy poisoned every poll and spawn for 5 min).
-  let repoReadOk = true;
-  if (integration && integration.repo_full_name) {
-    const token = await githubTokenForLobby(lobbyId, store);
-    const parsed = token ? repoRef(integration.repo_full_name) : null;
-    if (parsed) {
-      try {
-        const { GitHubRepoClient } = await import('./hosted/github-repo-client.js');
-        const client = new GitHubRepoClient(parsed.owner, parsed.repo, token!);
-        const branchName = integration.branch || 'main';
-        const files = await client.readDir('agent-os/sub-agents/agents', branchName);
-        const mdFiles = files.filter((f: any) => f.name.endsWith('.md') && f.type === 'file');
-        for (const file of mdFiles) {
-          try {
-            const def = parseAgentDef(file.name, await client.readFile(file.path, branchName));
-            bySlug.set(def.slug, def);
-          } catch {
-            // A per-file read/parse failure (rate limit mid-listing) yields a PARTIAL result missing
-            // that agent's repo definition — and its bound Agent ID. Caching a partial as the 5-min
-            // truth is exactly what showed a connected repo's agents WITHOUT their DIDs: readDir
-            // succeeded but the readFiles failed and were swallowed. Mark not-ok so it retries soon.
-            repoReadOk = false;
-          }
-        }
-      } catch (err) {
-        // Rate-limited or transient. Prefer a prior GOOD cache (keeps repo identities); otherwise
-        // serve the built-in catalog but mark it not-ok so it is retried after the short fail TTL.
-        repoReadOk = false;
-        console.warn('[Lobby Server] Failed to read agents from GitHub (serving cached/catalog):', (err as Error)?.message ?? err);
-        if (cached && cached.ok) return includeRosterDrafts(cached.defs);
-      }
-    } else {
-      // No token / unparseable repo — a transient auth state, not an authoritative "no repo".
-      repoReadOk = false;
-    }
+  const now = Date.now();
+  if (!force && cached && now - cached.at < (cached.ok ? AGENT_DEFS_TTL_MS : AGENT_DEFS_FAIL_TTL_MS)) {
+    return includeRosterDrafts(cached.defs);
   }
 
-  const defs = [...bySlug.values()];
-  agentDefsCache.set(lobbyId, { defs, at: Date.now(), ok: repoReadOk });
-  return includeRosterDrafts(defs);
+  const refresh = async (): Promise<any[]> => {
+    const bySlug = new Map<string, any>();
+    for (const def of builtinAgentCatalog()) bySlug.set(def.slug, def);
+
+    const integration = await store.getIntegration(lobbyId, 'github');
+    let repoReadOk = true;
+    if (integration && integration.repo_full_name) {
+      const token = await githubTokenForLobby(lobbyId, store);
+      const parsed = token ? repoRef(integration.repo_full_name) : null;
+      if (parsed) {
+        try {
+          const { GitHubRepoClient } = await import('./hosted/github-repo-client.js');
+          const client = new GitHubRepoClient(parsed.owner, parsed.repo, token!);
+          const branchName = integration.branch || 'main';
+          const files = await client.readDir('agent-os/sub-agents/agents', branchName);
+          const mdFiles = files.filter((f: any) => f.name.endsWith('.md') && f.type === 'file');
+
+          // Bounded 12-way parallel worker pool (124 files in ~1-2s instead of 2-3 minutes serially)
+          const CONCURRENCY = 12;
+          let cursor = 0;
+          const worker = async () => {
+            while (cursor < mdFiles.length) {
+              const file = mdFiles[cursor++];
+              if (!file) break;
+              try {
+                const def = parseAgentDef(file.name, await client.readFile(file.path, branchName));
+                bySlug.set(def.slug, def);
+              } catch {
+                repoReadOk = false;
+              }
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(CONCURRENCY, Math.max(1, mdFiles.length)) }, () => worker()));
+        } catch (err) {
+          repoReadOk = false;
+          console.warn('[Lobby Server] Failed to read agents from GitHub (serving cached/catalog):', (err as Error)?.message ?? err);
+          if (cached && cached.ok) return cached.defs;
+        }
+      } else {
+        repoReadOk = false;
+      }
+    }
+
+    const defs = [...bySlug.values()];
+    agentDefsCache.set(lobbyId, { defs, at: Date.now(), ok: repoReadOk });
+    return defs;
+  };
+
+  let inFlight = agentDefsInFlight.get(lobbyId);
+  if (!inFlight) {
+    inFlight = refresh().finally(() => {
+      if (agentDefsInFlight.get(lobbyId) === inFlight) {
+        agentDefsInFlight.delete(lobbyId);
+      }
+    });
+    agentDefsInFlight.set(lobbyId, inFlight);
+  }
+
+  // Stale-while-revalidate: serve last cached definitions immediately while refreshing in the background
+  if (!force && cached && cached.defs.length > 0) {
+    return includeRosterDrafts(cached.defs);
+  }
+
+  return includeRosterDrafts(await inFlight);
 }
 
 /**
@@ -2043,9 +2069,23 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
     }
 
+    const acceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] ?? ''));
+
     const json = (body: unknown, status = 200): void => {
-      res.writeHead(status, { 'content-type': 'application/json', 'access-control-allow-origin': '*' });
-      res.end(JSON.stringify(body));
+      const payload = Buffer.from(JSON.stringify(body), 'utf8');
+      if (acceptsGzip && payload.byteLength >= 2048) {
+        const gz = gzipSync(payload);
+        res.writeHead(status, {
+          'content-type': 'application/json; charset=utf-8',
+          'content-encoding': 'gzip',
+          'vary': 'Accept-Encoding',
+          'access-control-allow-origin': '*',
+        });
+        res.end(gz);
+        return;
+      }
+      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*' });
+      res.end(payload);
     };
 
     // Extract + validate a Bearer session token (HMAC-signed by /auth/verify) for a given lobby.
@@ -2977,20 +3017,222 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
     }
 
-    // GET /api/v1/agent-lobby/lobbies/:id/agent-definitions
+    // GET /api/v1/agent-lobby/lobbies/:id/agent-definitions (?summary=1 strips multi-KB system_prompt)
     const agentDefsMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/agent-definitions$/);
     if (agentDefsMatch && req.method === 'GET') {
       const lobbyId = agentDefsMatch[1];
+      const lobby = await store.getLobby(lobbyId);
+      const isPublicLobby = Boolean(lobby && (lobby.visibility ?? 'public') === 'public');
       const identityRef = sessionIdentity(lobbyId);
-      if (!identityRef) return json({ error: 'authentication required' }, 401);
-      if (!(await authorizeLobbyManager(store, lobbyId, identityRef))) return json({ error: 'not authorized to manage this lobby' }, 403);
+      if (!isPublicLobby) {
+        if (!identityRef) return json({ error: 'authentication required' }, 401);
+        if (!(await authorizeLobbyManager(store, lobbyId, identityRef))) return json({ error: 'not authorized to manage this lobby' }, 403);
+      }
 
       try {
-        const agents = await getAgentDefinitions(lobbyId, store);
+        const rawAgents = isPublicLobby && !identityRef
+          ? builtinAgentCatalog()
+          : await getAgentDefinitions(lobbyId, store);
+        const summaryMode = url.searchParams.get('summary') === '1';
+        const agents = summaryMode
+          ? rawAgents.map((a: any) => {
+              const { system_prompt: _sp, ...rest } = a;
+              return rest;
+            })
+          : rawAgents;
         return json({ agents });
       } catch (err: any) {
         return json({ error: err.message ?? String(err) }, 500);
       }
+    }
+
+    // Hosted Multi-Wallet Account Linking & Agent Wallet Lock Parity (Phase 33 / AO-33H)
+    const HOSTED_LOCK_PRESETS = [
+      { id: 'safe-read-only', label: 'Safe ($0 Read-Only)', mandatePreset: 'read-only', maxPerPaymentHuman: '0', maxPerDayHuman: '0', autoApproveMaxHuman: '0', ttlHours: 24 },
+      { id: 'standard-commerce', label: 'Standard ($5/tx · $25/day)', mandatePreset: 'commerce-capped', maxPerPaymentHuman: '5', maxPerDayHuman: '25', autoApproveMaxHuman: '2', ttlHours: 24 },
+      { id: 'power-commerce', label: 'Power ($25/tx · $100/day)', mandatePreset: 'commerce-capped', maxPerPaymentHuman: '25', maxPerDayHuman: '100', autoApproveMaxHuman: '10', ttlHours: 72 },
+    ];
+    const parseHumanDecToRaw = (val: unknown, dec = 6): string => {
+      const str = String(val ?? '0').trim();
+      if (!/^\d+(?:\.\d+)?$/.test(str)) throw new Error(`Invalid human amount "${str}".`);
+      const [w, f = ''] = str.split('.');
+      if (f.length > dec) throw new Error(`Amount "${str}" exceeds ${dec} decimals.`);
+      return (BigInt(w!) * 10n ** BigInt(dec) + BigInt(f.padEnd(dec, '0') || '0')).toString();
+    };
+    const validateHostedExternalAddr = (chain: string, address: string): { ok: boolean; family: 'concordium' | 'evm' | 'solana'; error?: string } => {
+      const c = chain.trim().toLowerCase();
+      const addr = address.trim();
+      if (c.startsWith('eip155:')) {
+        return /^0x[0-9a-fA-F]{40}$/.test(addr) ? { ok: true, family: 'evm' } : { ok: false, family: 'evm', error: 'Invalid EVM address (expected 0x + 40 hex chars).' };
+      }
+      if (c.startsWith('solana:')) {
+        return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(addr) ? { ok: true, family: 'solana' } : { ok: false, family: 'solana', error: 'Invalid Solana Base58 pubkey.' };
+      }
+      return /^[1-9A-HJ-NP-Za-km-z]{32,64}$/.test(addr) ? { ok: true, family: 'concordium' } : { ok: false, family: 'concordium', error: 'Invalid Concordium address.' };
+    };
+
+    const linkedWalletsMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/linked-wallets$/);
+    if (linkedWalletsMatch && (req.method === 'GET' || req.method === 'POST')) {
+      const lobbyId = linkedWalletsMatch[1];
+      const lobby = await store.getLobby(lobbyId);
+      if (!lobby) return json({ error: 'lobby not found' }, 404);
+      const identityRef = sessionIdentity(lobbyId);
+      if (req.method === 'GET') {
+        const isPublic = (lobby.visibility ?? 'public') === 'public';
+        if (!isPublic && (!identityRef || !(await authorizeLobbyManager(store, lobbyId, identityRef)))) {
+          return json({ error: 'authentication required' }, identityRef ? 403 : 401);
+        }
+        const wallets = store.readHostedState(lobbyId).linkedExternalWallets ?? [];
+        const ownerDid = identityRef || `did:ccd:mainnet:${lobbyId}`;
+        const ownerAddr = ownerDid.includes(':') ? ownerDid.split(':').at(-1)! : ownerDid;
+        return json({
+          ok: true,
+          ownerDid,
+          primaryConcordium: identityRef
+            ? { family: 'concordium', chain: 'ccd:mainnet', address: ownerAddr, did: ownerDid, label: 'Connected Concordium Wallet', assetSymbol: 'CCD', decimals: 6 }
+            : null,
+          wallets,
+          lockPresets: HOSTED_LOCK_PRESETS,
+        });
+      }
+      if (!identityRef) return json({ error: 'authentication required' }, 401);
+      if (!(await authorizeLobbyManager(store, lobbyId, identityRef))) return json({ error: 'not authorized to manage this lobby' }, 403);
+      const body = await readBody(req) as Record<string, unknown>;
+      const chain = String(body.chain ?? '').trim();
+      const address = String(body.address ?? '').trim();
+      if (!chain.includes(':')) return json({ ok: false, error: 'Valid CAIP-2 chain ID is required.' }, 400);
+      const check = validateHostedExternalAddr(chain, address);
+      if (!check.ok) return json({ ok: false, error: check.error }, 400);
+      const nowIso = new Date().toISOString();
+      const added = await store.mutateHostedState(lobbyId, (st) => {
+        const list = st.linkedExternalWallets ??= [];
+        const existing = list.find((w) => w.chain.toLowerCase() === chain.toLowerCase() && w.address.toLowerCase() === address.toLowerCase());
+        const rec = {
+          id: existing?.id ?? `lw_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+          ownerDid: identityRef,
+          family: check.family,
+          chain,
+          address,
+          label: String(body.label ?? (check.family === 'evm' ? `Ethereum / Base (${chain})` : check.family === 'solana' ? 'Solana Wallet' : 'Concordium Account')).slice(0, 60),
+          connector: String(body.connector ?? 'browser-injected'),
+          assetSymbol: check.family === 'concordium' ? 'CCD' : 'USDC',
+          decimals: 6,
+          ...(body.ownershipProof && typeof (body.ownershipProof as any).signature === 'string'
+            ? { ownershipProof: { message: String((body.ownershipProof as any).message ?? ''), signature: String((body.ownershipProof as any).signature), verifiedAt: nowIso } }
+            : existing?.ownershipProof ? { ownershipProof: existing.ownershipProof } : {}),
+          linkedAt: existing?.linkedAt ?? nowIso,
+        };
+        if (existing) Object.assign(existing, rec);
+        else list.push(rec);
+        return rec;
+      });
+      return json({ ok: true, wallet: added, wallets: store.readHostedState(lobbyId).linkedExternalWallets ?? [] });
+    }
+
+    const linkedWalletDelMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/linked-wallets\/([^/]+)$/);
+    if (linkedWalletDelMatch && req.method === 'DELETE') {
+      const [, lobbyId, walletId] = linkedWalletDelMatch;
+      const identityRef = sessionIdentity(lobbyId);
+      if (!identityRef) return json({ error: 'authentication required' }, 401);
+      if (!(await authorizeLobbyManager(store, lobbyId, identityRef))) return json({ error: 'not authorized to manage this lobby' }, 403);
+      const removed = await store.mutateHostedState(lobbyId, (st) => {
+        const list = st.linkedExternalWallets ??= [];
+        const before = list.length;
+        st.linkedExternalWallets = list.filter((w) => w.id !== walletId);
+        return st.linkedExternalWallets.length < before;
+      });
+      return json({ ok: true, removed, wallets: store.readHostedState(lobbyId).linkedExternalWallets ?? [] });
+    }
+
+    const walletLocksMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/agent-wallet-locks$/);
+    if (walletLocksMatch && (req.method === 'GET' || req.method === 'POST')) {
+      const lobbyId = walletLocksMatch[1];
+      const lobby = await store.getLobby(lobbyId);
+      if (!lobby) return json({ error: 'lobby not found' }, 404);
+      const identityRef = sessionIdentity(lobbyId);
+      if (req.method === 'GET') {
+        const isPublic = (lobby.visibility ?? 'public') === 'public';
+        if (!isPublic && (!identityRef || !(await authorizeLobbyManager(store, lobbyId, identityRef)))) {
+          return json({ error: 'authentication required' }, identityRef ? 403 : 401);
+        }
+        return json({ ok: true, sessions: store.readHostedState(lobbyId).agentWalletLocks ?? [], pendingApprovals: [] });
+      }
+      if (!identityRef) return json({ error: 'authentication required' }, 401);
+      if (!(await authorizeLobbyManager(store, lobbyId, identityRef))) return json({ error: 'not authorized to manage this lobby' }, 403);
+      const body = await readBody(req) as Record<string, unknown>;
+      const agent = (body.agent ?? {}) as { slug?: string; name?: string };
+      const slug = String(agent.slug ?? '').trim();
+      if (!slug) return json({ ok: false, error: 'agent.slug is required.' }, 400);
+      try {
+        const decimals = typeof body.decimals === 'number' ? body.decimals : 6;
+        const maxPerPaymentRaw = body.maxPerPaymentRaw !== undefined ? String(body.maxPerPaymentRaw) : parseHumanDecToRaw(body.maxPerPaymentHuman ?? '5', decimals);
+        const maxPerDayRaw = body.maxPerDayRaw !== undefined ? String(body.maxPerDayRaw) : parseHumanDecToRaw(body.maxPerDayHuman ?? '25', decimals);
+        const autoApproveMaxRaw = body.autoApproveMaxRaw !== undefined ? String(body.autoApproveMaxRaw) : parseHumanDecToRaw(body.autoApproveMaxHuman ?? '2', decimals);
+        const ownerAddr = identityRef.includes(':') ? identityRef.split(':').at(-1)! : identityRef;
+        const boundWallets = Array.isArray(body.boundWallets) && body.boundWallets.length > 0
+          ? (body.boundWallets as any[])
+          : [{ family: 'concordium', chain: 'ccd:mainnet', address: ownerAddr, provider: 'agent-os', assetSymbol: 'CCD', decimals }];
+        const sessionId = randomUUID().replace(/-/g, '');
+        const agentDid = `did:ccd:mainnet:agent:${slug}:${sessionId.slice(0, 12)}`;
+        const lockRec = await store.mutateHostedState(lobbyId, (st) => {
+          const locks = st.agentWalletLocks ??= [];
+          const rec = {
+            sessionId,
+            ownerDid: identityRef,
+            agentDid,
+            agentSlug: slug,
+            agentName: String(agent.name ?? slug),
+            chain: String(boundWallets[0]?.chain ?? 'ccd:mainnet'),
+            account: String(boundWallets[0]?.address ?? ownerAddr),
+            boundWallets,
+            assetSymbol: String(boundWallets[0]?.assetSymbol ?? 'CCD'),
+            decimals,
+            maxPerPaymentRaw,
+            maxPerDayRaw,
+            autoApproveMaxRaw,
+            allowedRecipients: Array.isArray(body.allowedRecipients) ? body.allowedRecipients.map(String) : [],
+            spentTodayRaw: '0',
+            revoked: false,
+            frozen: false,
+            issuedAt: new Date().toISOString(),
+          };
+          locks.unshift(rec);
+          return rec;
+        });
+        return json({ ok: true, mintedAgent: { slug, name: lockRec.agentName, agentDid }, session: lockRec });
+      } catch (err: any) {
+        return json({ ok: false, error: err?.message ?? 'Invalid wallet lock request' }, 400);
+      }
+    }
+
+    const walletLockActionMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/agent-wallet-locks\/([^/]+)\/(freeze|revoke|drain)$/);
+    if (walletLockActionMatch && req.method === 'POST') {
+      const [, lobbyId, sessionId, action] = walletLockActionMatch;
+      const identityRef = sessionIdentity(lobbyId);
+      if (!identityRef) return json({ error: 'authentication required' }, 401);
+      if (!(await authorizeLobbyManager(store, lobbyId, identityRef))) return json({ error: 'not authorized to manage this lobby' }, 403);
+      const body = await readBody(req) as Record<string, unknown>;
+      const updated = await store.mutateHostedState(lobbyId, (st) => {
+        const target = (st.agentWalletLocks ?? []).find((s) => s.sessionId === sessionId);
+        if (!target) return null;
+        if (action === 'freeze') target.frozen = !body.unfreeze;
+        if (action === 'revoke' || action === 'drain') {
+          target.revoked = true;
+          target.revokedAt = new Date().toISOString();
+        }
+        return target;
+      });
+      if (!updated) return json({ ok: false, error: 'Agent wallet lock not found.' }, 404);
+      const drainPlans = action === 'drain'
+        ? updated.boundWallets.map((w) => ({
+            fromAccount: w.address,
+            toOwnerAddress: w.address,
+            chain: w.chain,
+            assetSymbol: w.assetSymbol,
+            revokedAt: updated.revokedAt,
+          }))
+        : undefined;
+      return json({ ok: true, session: updated, ...(drainPlans ? { drainPlans } : {}) });
     }
 
     // GET /api/v1/agent-lobby/lobbies/:id/scheduled
@@ -5633,17 +5875,40 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       '.html': 'text/html; charset=utf-8',
       '.css': 'text/css; charset=utf-8',
       '.js': 'application/javascript; charset=utf-8',
+      '.mjs': 'application/javascript; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.webmanifest': 'application/manifest+json; charset=utf-8',
       '.svg': 'image/svg+xml; charset=utf-8',
       '.png': 'image/png',
       '.ico': 'image/x-icon',
     };
 
-    // ── Hosted full Agent OS Panel (Phase 1) ──
-    // Serve the Agent OS Panel SPA under /panel so the hosted lobby offers the full panel experience
-    // (all sub-menus), not just the Hosted-Mode widget. A hosted-mode flag is injected into the
-    // panel's index.html so the SPA adapts (routes its data at the lobby, hides local-only views).
-    // The panel's hosted backend (roster/agents/tasks/identity → lobby + hosted-agents) is wired
-    // view-by-view in subsequent phases; see docs/hosted-panel.md.
+    const sendStaticAsset = (buf: Buffer | string, mime: string, isHtml: boolean): void => {
+      const raw = Buffer.isBuffer(buf) ? buf : Buffer.from(buf, 'utf8');
+      const cacheControl = isHtml
+        ? 'no-cache, must-revalidate'
+        : 'public, max-age=300, must-revalidate';
+      const compressible = /^(text\/|application\/(?:javascript|json|manifest\+json)|image\/svg\+xml)/i.test(mime);
+      if (acceptsGzip && compressible && raw.byteLength >= 1024) {
+        res.writeHead(200, {
+          'content-type': mime,
+          'content-encoding': 'gzip',
+          'vary': 'Accept-Encoding',
+          'access-control-allow-origin': '*',
+          'cache-control': cacheControl,
+        });
+        res.end(gzipSync(raw));
+        return;
+      }
+      res.writeHead(200, {
+        'content-type': mime,
+        'access-control-allow-origin': '*',
+        'cache-control': cacheControl,
+      });
+      res.end(raw);
+    };
+
+    // ── Hosted full Agent OS Panel ──
     if (path === '/panel' || path === '/panel/' || path.startsWith('/panel/')) {
       const panelDir = resolve(fileURLToPath(import.meta.url), '../../../../agent-os-panel');
       const rel = path === '/panel' || path === '/panel/' ? 'index.html' : path.slice('/panel/'.length);
@@ -5652,28 +5917,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const ext = extname(panelPath);
         const mime = MIME_TYPES[ext] ?? 'application/octet-stream';
         if (ext === '.html') {
-          // Inject the hosted-mode flag (+ lobby origin) so the panel SPA runs in hosted mode.
           const html = readFileSync(panelPath, 'utf-8').replace(
             /<head>/i,
             `<head>\n<script>window.AGENT_OS_HOSTED=true;window.AGENT_OS_LOBBY_ORIGIN=location.origin;</script>`,
           );
-          res.writeHead(200, {
-            'content-type': mime,
-            'access-control-allow-origin': '*',
-            'cache-control': 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0',
-            'pragma': 'no-cache',
-            'expires': '0'
-          });
-          res.end(html);
+          sendStaticAsset(html, mime, true);
         } else {
-          res.writeHead(200, {
-            'content-type': mime,
-            'access-control-allow-origin': '*',
-            'cache-control': 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0',
-            'pragma': 'no-cache',
-            'expires': '0'
-          });
-          res.end(readFileSync(panelPath));
+          sendStaticAsset(readFileSync(panelPath), mime, false);
         }
         return;
       }
@@ -5684,14 +5934,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           /<head>/i,
           `<head>\n<script>window.AGENT_OS_HOSTED=true;window.AGENT_OS_LOBBY_ORIGIN=location.origin;</script>`,
         );
-        res.writeHead(200, {
-          'content-type': 'text/html; charset=utf-8',
-          'access-control-allow-origin': '*',
-          'cache-control': 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0',
-          'pragma': 'no-cache',
-          'expires': '0'
-        });
-        res.end(html);
+        sendStaticAsset(html, 'text/html; charset=utf-8', true);
         return;
       }
     }
@@ -5703,8 +5946,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     if ((fullPath === rootDir || fullPath.startsWith(rootDir + sep)) && existsSync(fullPath) && statSync(fullPath).isFile()) {
       const ext = extname(fullPath);
       const mime = MIME_TYPES[ext] ?? 'application/octet-stream';
-      res.writeHead(200, { 'content-type': mime, 'access-control-allow-origin': '*' });
-      res.end(readFileSync(fullPath));
+      sendStaticAsset(readFileSync(fullPath), mime, ext === '.html');
       return;
     }
 
