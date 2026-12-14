@@ -15,6 +15,7 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css?v=catalog-fold">
   <style>
+    [hidden] { display: none !important; }
     .launch-main { max-width: 1080px; margin: 0 auto; padding: 112px 24px 80px; box-sizing: border-box; }
     .launch-hero { text-align: center; margin: 0 auto 36px; padding: 0; max-width: none; width: 100%; }
     .launch-eyebrow { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--color-cyan); margin-bottom: 10px; }
@@ -58,6 +59,15 @@
     .ccd-wizard-pane h4 { margin: 0 0 8px 0; font-size: 14px; color: var(--color-text); }
     .ccd-wizard-pane a { color: #38bdf8; text-decoration: underline; }
     .ccd-trust-chain { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(0, 229, 212, 0.07); border: 1px solid rgba(0, 229, 212, 0.28); font-size: 12px; color: #a5f3fc; }
+    .mint-panel { margin: 14px 0; padding: 14px 16px; border-radius: 12px; background: rgba(4, 11, 26, 0.85); border: 1px solid rgba(0, 229, 212, 0.32); display: flex; flex-direction: column; gap: 10px; }
+    .mint-panel.minted { border-color: rgba(34, 197, 94, 0.55); background: rgba(8, 28, 22, 0.45); }
+    .mint-panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .mint-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; font-size: 12px; }
+    .mint-meta-item { padding: 8px 10px; border-radius: 8px; background: rgba(5, 11, 24, 0.78); border: 1px solid var(--color-border); min-width: 0; }
+    .mint-meta-item span { display: block; font-size: 11px; color: var(--color-text-muted); margin-bottom: 3px; }
+    .mint-meta-item code { font-size: 11.5px; color: var(--color-cyan); word-break: break-all; }
+    .mint-meta-item a { color: #38bdf8; text-decoration: underline; font-size: 11.5px; }
+    .net-badge { display: inline-block; font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: rgba(49, 140, 255, 0.16); border: 1px solid rgba(49, 140, 255, 0.35); color: #93c5fd; margin-left: 6px; vertical-align: middle; }
   </style>
 </head>
 <body>
@@ -123,8 +133,8 @@
         <div class="launch-actions">
           <button type="button" class="launch-btn" id="btn-connect-ccd">Connect Concordium Wallet</button>
           <button type="button" class="launch-btn secondary" id="btn-open-ccd-wizard">New to Concordium? Setup Wizard</button>
-          <button type="button" class="launch-btn secondary" id="btn-add-eth">+ Add Ethereum / Base (Optional)</button>
-          <button type="button" class="launch-btn secondary" id="btn-add-sol">+ Add Solana (Optional)</button>
+          <button type="button" class="launch-btn secondary" id="btn-add-eth">+ Add EVM Wallet (MetaMask / ETH / Base / BNB)</button>
+          <button type="button" class="launch-btn secondary" id="btn-add-sol">+ Add Solana (MetaMask / Phantom)</button>
           <button type="button" class="launch-btn secondary" id="btn-demo-wallet">Try Demo Identity (No Extension)</button>
         </div>
         <div id="ccd-connect-feedback" role="status" style="margin-top:8px;font-size:12px;color:var(--color-cyan);"></div>
@@ -274,6 +284,40 @@
         <label class="launch-field" style="margin-bottom:12px;">Plain-English Agent Rules &amp; Instructions
           <textarea id="agent-instructions" rows="2">Search the web for the best verified offers, compare prices, check merchant x402 / WalletConnect support, and never exceed my spending caps without my explicit wallet approval.</textarea>
         </label>
+
+        <!-- Explicit CIS-8004 Agent ID Mint & Owner Signature Card -->
+        <div class="mint-panel" id="agent-mint-panel">
+          <div class="mint-panel-head">
+            <div>
+              <strong style="font-size:13.5px;color:var(--color-text);">Concordium CIS-8004 Agent ID (DID)</strong>
+              <div style="font-size:12px;color:var(--color-text-muted);margin-top:2px;">
+                Sign with your connected Concordium Wallet to cryptographically mint &amp; anchor this Agent ID and its spending caps (0 CCD / gasless).
+              </div>
+            </div>
+            <span class="launch-pill" id="pill-mint-status">Unminted Draft</span>
+          </div>
+          <div class="mint-meta-grid">
+            <div class="mint-meta-item">
+              <span>Agent ID (DID)</span>
+              <code id="agent-did-preview">did:ccd:mainnet:agent:my-shopping-agent-preview</code>
+            </div>
+            <div class="mint-meta-item">
+              <span>CIS-8004 Agent Card SHA-256</span>
+              <code id="agent-card-sha256">Not minted yet — click Mint &amp; Sign below</code>
+            </div>
+            <div class="mint-meta-item">
+              <span>Owner Proof &amp; Bound Networks</span>
+              <div id="agent-mint-owner-proof" style="font-size:11.5px;color:var(--color-text-muted);">Connect Concordium Wallet in Step 1 first</div>
+            </div>
+          </div>
+          <div class="launch-actions" style="margin-top:2px;">
+            <button type="button" class="launch-btn" id="btn-mint-agent-id">Mint &amp; Sign Agent ID (CIS-8004)</button>
+            <button type="button" class="launch-btn secondary" id="btn-copy-agent-did">Copy Agent DID</button>
+            <a id="mint-explorer-link" class="launch-btn secondary" href="https://ccdexplorer.io/mainnet" target="_blank" rel="noopener noreferrer" hidden style="text-decoration:none;display:inline-flex;align-items:center;">View Owner on CCDExplorer ↗</a>
+          </div>
+          <div id="mint-feedback" role="status" style="font-size:12px;color:var(--color-cyan);"></div>
+        </div>
+
         <div class="launch-actions" style="margin-bottom:12px;">
           <button type="button" class="launch-btn secondary" data-cap-preset="safe">Safe ($0 Read-Only)</button>
           <button type="button" class="launch-btn secondary active" data-cap-preset="standard">Standard ($5/tx · $25/day)</button>
@@ -306,26 +350,47 @@
           <span class="launch-kicker">Step 3 of 4 · Connect AI Brain (BYOK) &amp; 5-Tool E-Commerce Chain</span>
           <span class="launch-pill ok" id="pill-step-3">5 Commerce Tools Ready</span>
         </div>
-        <div class="launch-row">
-          <label class="launch-field">AI Model Provider (BYOK — keys stay strictly local)
+        <div class="launch-row" style="grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));">
+          <label class="launch-field">AI Provider (BYOK — stays local)
             <select id="model-provider">
-              <option value="openai">OpenAI (ChatGPT / GPT-4o)</option>
+              <option value="openai">OpenAI (GPT / o-series)</option>
               <option value="anthropic">Anthropic (Claude)</option>
               <option value="gemini">Google Gemini</option>
               <option value="ollama">Local Ollama (Free, Offline)</option>
             </select>
           </label>
-          <label class="launch-field">Model ID
-            <input id="model-id" value="gpt-4o-mini" />
+          <label class="launch-field">API Key (Session-Only — auto-loads models)
+            <input id="byok-temp-key" type="password" autocomplete="off" placeholder="Paste sk-... / sk-ant-... / AIza..." />
           </label>
-          <label class="launch-field">Optional Temporary API Key (only for Fetch Models — NEVER embedded in download!)
-            <input id="byok-temp-key" type="password" placeholder="Optional: fetch live models (never saved)" />
+          <label class="launch-field">Model (Pick from list — no typing)
+            <select id="model-id" aria-label="AI Model">
+              <option value="gpt-4o-mini">gpt-4o-mini (Recommended · Fast)</option>
+              <option value="gpt-4o">gpt-4o</option>
+              <option value="gpt-4.1">gpt-4.1</option>
+              <option value="gpt-4.1-mini">gpt-4.1-mini</option>
+              <option value="o4-mini">o4-mini (Reasoning)</option>
+              <option value="o3-mini">o3-mini (Reasoning)</option>
+              <option value="o3">o3 (Reasoning)</option>
+              <option value="gpt-5">gpt-5</option>
+            </select>
+          </label>
+          <label class="launch-field">Reasoning Effort
+            <select id="model-effort" aria-label="Reasoning Effort">
+              <option value="auto">Auto (Provider Default)</option>
+              <option value="low">Low — Fast &amp; Economical</option>
+              <option value="medium">Medium — Balanced</option>
+              <option value="high">High — Deep Reasoning</option>
+            </select>
           </label>
         </div>
-        <div class="launch-actions" style="margin-bottom:12px;">
-          <button type="button" class="launch-btn secondary" id="btn-fetch-models">Fetch Live Models</button>
+        <div class="launch-actions" style="margin-bottom:8px;align-items:center;">
+          <button type="button" class="launch-btn secondary" id="btn-fetch-models">Refresh Live Models</button>
+          <button type="button" class="launch-btn secondary" id="btn-clear-key">Clear Key</button>
           <span id="models-fetch-status" style="font-size:12px;color:var(--color-text-muted);align-self:center;"></span>
         </div>
+        <p style="font-size:12px;color:var(--color-text-muted);margin:0 0 12px 0;">
+          <strong>How BYOK works:</strong> Paste your API key above to automatically populate your account's live models, pick your model and reasoning effort from the dropdowns, and run real AI tasks in Step 4 (RAM-only, never sent to Agent OS servers). Your downloaded 1-file <code>.mjs</code> runner embeds zero keys and reads <code>OPENAI_API_KEY</code> / <code>ANTHROPIC_API_KEY</code> / <code>GEMINI_API_KEY</code> from your local environment (or connects free to local Ollama).
+        </p>
 
         <div class="tool-grid">
           <div class="tool-card">
@@ -403,6 +468,6 @@
     </div>
   </main>
 
-  <script type="module" src="/launch/app.js?v=4.5.0-ccd"></script>
+  <script type="module" src="/launch/app.js?v=4.5.0-ux3"></script>
 </body>
 </html>
