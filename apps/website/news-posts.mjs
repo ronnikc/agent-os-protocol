@@ -9,6 +9,35 @@
 
 export const NEWS_POSTS = [
   {
+    version: '4.4.0',
+    slug: 'v4.4.0',
+    date: '2026-12-14',
+    phase: 'Phase 32 Production Harness Hardening, MSV-Gated SOC & Detection-as-Code (124×124×24), and On-Chain Solana fizzl-limits v1 PDA Reader',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v4.4.0: Production Harness Hardening, MSV-Gated SOC & Detection-as-Code (124×124×24), and On-Chain Solana fizzl-limits Reader',
+    summary:
+      'v4.4.0 delivers three major upgrades across runtime resilience, Blue-Team SOC automation, and on-chain spending governance: Phase 32 Production Harness Hardening covering 74 battle-tested execution invariants (parallel read / ordered write tool scheduling, prompt-cache prefix stability, per-model auto vs. manual compaction, monotonic turn-fenced Stop cancellation & non-duplicating mid-stream recovery, background shell promotion/wait + CAS edits, and full operational reliability & browser submit guards); MSV-gated SOC triage & offline Detection-as-Code (agent-os soc, SocMcpServer, CVSS-style MSV capability attenuation, and a symmetrical 124 × 124 × 24 Blue-Team roster pack); and a zero-dependency fizzl-limits v1 on-chain Solana Policy PDA reader treating owner-signed spending limits as ground truth directly from Solana JSON-RPC.',
+    whyItMatters:
+      'Production autonomous agents fail in the seams—prompt-cache busts, stale workers overwriting replacements, duplicate browser submits after timeouts, unverified containment actions, or trusting mutable off-chain budget servers. v4.4.0 hardens every one of those seams with deterministic, fail-closed, zero-dependency primitives.',
+    highlights: [
+      {
+        title: 'Phase 32 Production Harness Hardening (74 Invariants, 24/24 Gate)',
+        body: 'Ships parallel independent reads with sequential write barriers, byte-overrun & non-JSON-Schema validation, paginated lazy ToolCatalogManager, cache-stable prompt prefixes, per-model compaction with screenshot & deleted-file hygiene, turn-fenced AbortController cancellation, non-duplicating mid-stream recovery, run_shell(promote_on_timeout) + wait_shell_job + edit_file CAS, plus IdempotentRequestTracker, WorkerFenceGuard, ApprovalBatcher, BillingHoldManager, ArtifactDeliveryTracker, SandboxLivenessMonitor, OTP-safe redaction, and BrowserSubmitGuard.',
+      },
+      {
+        title: 'MSV-Gated SOC Triage, Offline Detection-as-Code & 124×124×24 Blue-Team Pack',
+        body: 'Adds CVSS-style MCP Skill Vector (MSV:1/...) with strict subset delegation attenuation (MSV_ATTENUATION_VIOLATION) and unconditional DecisionReceipt containment gating (SOC_CONTAINMENT_RECEIPT_REQUIRED), offline IOC extraction/defanging, "Is this you?" user verification cards, Elastic JSON & Sigma YAML validation, non-mutating exception diffs, SocMcpServer + agent-os soc CLI, and expands symmetrically to 124 agents × 124 skills × 24 presets (autonomous-soc-blue-team, 0 drift, 100.0% SmartDispatch-124).',
+      },
+      {
+        title: 'Zero-Dependency On-Chain Solana fizzl-limits v1 Policy PDA Reader',
+        body: 'Reads frozen 291-byte fizzl-limits v1 owner-signed spending policies directly from Solana JSON-RPC (no server trust), failing closed on closed/deleted accounts, owner mismatch, size != 291, or version != 1, with UTC day rollover on spent, seller ATA allowlists, SPL mint offset-44 decimals, Squads v4 upgrade_multisig posture checks, and a locked devnet snapshot vector (sha256 c619a0f9...).',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase32-harness && npm run verify-soc-blue-team-pack && npm run verify-fizzl-limits-solana',
+    tags: ['v4.4.0', 'Harness Hardening', 'SOC', 'Detection-as-Code', 'MSV', 'Solana', 'fizzl-limits', '124x124'],
+  },
+  {
     version: '4.3.1',
     slug: 'v4.3.1',
     date: '2026-12-14',
