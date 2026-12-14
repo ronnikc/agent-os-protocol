@@ -53,6 +53,8 @@ async function main(): Promise<void> {
   assert.match(launchHtml, /src="\/launch\/app\.js(\?[^"]+)?"/, 'launch/index.html must load /launch/app.js');
   assert.match(launchHtml, /id="btn-connect-ccd"/, 'launch/index.html must include Concordium wallet button');
   assert.match(launchHtml, /id="btn-add-eth"/, 'launch/index.html must include 1-click ETH/Base button');
+  assert.match(launchHtml, /id="evm-multi-network-bar"/, 'launch/index.html must include multi-EVM network quick-add bar');
+  assert.match(launchHtml, /data-add-evm-chain="56"/, 'launch/index.html must allow adding BNB Smart Chain alongside Ethereum/Base');
   assert.match(launchHtml, /id="btn-add-sol"/, 'launch/index.html must include 1-click Solana button');
   assert.match(launchHtml, /id="tool-storefront"/, 'launch/index.html must include Storefront/x402 Inspector tool');
   assert.match(launchHtml, /id="tool-browser-checkout"/, 'launch/index.html must include Browser Checkout tool');

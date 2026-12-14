@@ -2138,6 +2138,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       res.end(payload);
     };
 
+    if (req.method === 'OPTIONS' && path.startsWith('/api/v1/agent-lobby/')) {
+      res.writeHead(204, {
+        'access-control-allow-origin': '*',
+        'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+        'access-control-allow-headers': 'content-type, authorization',
+        'access-control-max-age': '86400',
+      });
+      res.end();
+      return;
+    }
+
     // Extract + validate a Bearer session token (HMAC-signed by /auth/verify) for a given lobby.
     // Returns the wallet identity_ref the token is bound to, or null. This is the wallet-lock: a
     // request may only act as the wallet it proved control of. (Exposed to gated endpoints below.)
