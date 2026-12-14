@@ -179,7 +179,11 @@ switch (cmd) {
     delegateTsx('agent-os/scripts/x402-facilitator-cli.ts', rest);
     break;
   case 'wallet':
-    delegateTsx('agent-os/scripts/wallet-statement-cli.ts', rest);
+    if (rest[0] === 'mcp' || rest[0] === 'providers') {
+      delegateTsx('agent-os/scripts/wallet-mcp-cli.ts', rest);
+    } else {
+      delegateTsx('agent-os/scripts/wallet-statement-cli.ts', rest);
+    }
     break;
   case 'cmp-mcp':
     delegateTsx('packages/aesirx-cmp-mcp/src/mcp-server.ts', rest);
