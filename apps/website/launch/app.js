@@ -232,6 +232,8 @@ function renderMintPanel() {
   const hashEl = $('agent-card-sha256');
   const proofEl = $('agent-mint-owner-proof');
   const explorerEl = $('mint-explorer-link');
+  const mintBtn = $('btn-mint-agent-id');
+  const anchorBtn = $('btn-anchor-onchain-lobby');
 
   if (didEl) didEl.textContent = launcherState.agentDid || 'did:ccd:mainnet:agent:my-shopping-agent-preview';
 
@@ -239,9 +241,14 @@ function renderMintPanel() {
   if (mp && mp.agentDid === launcherState.agentDid) {
     if (panel) panel.classList.add('minted');
     if (pill) {
-      pill.textContent = mp.signatureType === 'concordium-wallet' ? '✓ Minted & Signed (CIS-8004)' : '✓ Minted (Demo Proof)';
+      pill.textContent = mp.signatureType === 'concordium-wallet' ? '✓ Signed & Ready (CIS-8004)' : '✓ Signed (Demo Proof)';
       pill.classList.add('ok');
     }
+    if (mintBtn) {
+      mintBtn.textContent = '✓ Agent ID Signed (Re-Sign if Edited)';
+      mintBtn.classList.add('secondary');
+    }
+    if (anchorBtn) anchorBtn.hidden = false;
     if (hashEl) hashEl.textContent = `sha256:${mp.cardSha256}`;
     if (proofEl) {
       const signerLabel = mp.signatureType === 'concordium-wallet'
@@ -260,7 +267,12 @@ function renderMintPanel() {
       pill.textContent = mp ? 'Settings Changed — Re-Sign' : 'Unminted Draft';
       pill.classList.remove('ok');
     }
-    if (hashEl) hashEl.textContent = 'Not minted yet — click "Mint & Sign Agent ID (CIS-8004)" below';
+    if (mintBtn) {
+      mintBtn.textContent = 'Sign Agent ID & Mandate (CIS-8004)';
+      mintBtn.classList.remove('secondary');
+    }
+    if (anchorBtn) anchorBtn.hidden = true;
+    if (hashEl) hashEl.textContent = 'Not signed yet — click "Sign Agent ID & Mandate (CIS-8004)" below (1 wallet prompt)';
     if (proofEl) {
       proofEl.textContent = launcherState.ownerAddress
         ? `Owner ready (${launcherState.ownerAddress.slice(0, 8)}…${launcherState.ownerAddress.slice(-6)}) · Networks: ${formatBoundNetworksSummary()}`
@@ -826,8 +838,8 @@ function initLauncher() {
       };
       renderMintPanel();
       const statusText = signatureType === 'concordium-wallet'
-        ? `✓ Minted & Signed Agent ID ${cfg.agentDid} with Concordium Wallet (0 CCD / gasless · sha256:${cardSha256.slice(0, 16)}…). Embedded in your Step 4 runner & blueprint.`
-        : `✓ Minted Demo Agent ID ${cfg.agentDid} (sha256:${cardSha256.slice(0, 16)}…). Connect a real Concordium Wallet to sign with your Mainnet identity.`;
+        ? `✓ Done! Single-step CIS-8004 Agent ID & spend mandate signed (${cfg.agentDid}, sha256:${cardSha256.slice(0, 16)}…). No 2nd popup needed here — your signed proof is embedded in Step 4. For optional on-chain <10082,0> registration, click "Anchor On-Chain (<10082,0> Gasless) ↗".`
+        : `✓ Done! Demo Agent ID signed (${cfg.agentDid}, sha256:${cardSha256.slice(0, 16)}…). Connect a real Concordium Wallet to sign with your Mainnet identity.`;
       setMintFeedback(statusText, false);
       logLine(statusText);
     } finally {
