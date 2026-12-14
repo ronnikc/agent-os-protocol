@@ -474,6 +474,7 @@ function wireBackgroundControls(container) {
 }
 
 async function loadBackgroundState() {
+  if (typeof window !== 'undefined' && window.AGENT_OS_HOSTED) return;
   try {
     const data = await fetchJson('/api/background/jobs');
     if (data?.ok) {

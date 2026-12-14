@@ -1105,7 +1105,10 @@ if (typeof window !== 'undefined') {
 function initIdentityWalletDrawer() {
   const btn = document.getElementById('btn-open-identity-wallet');
   if (btn) {
-    btn.addEventListener('click', () => { void openIdentityWalletWizard(1); });
+    btn.addEventListener('click', () => {
+      const defaultStep = typeof window !== 'undefined' && window.AGENT_OS_HOSTED ? 5 : 1;
+      void openIdentityWalletWizard(defaultStep);
+    });
   }
   void (async () => {
     const w = await refreshWalletStatus();

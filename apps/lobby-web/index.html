@@ -233,6 +233,27 @@
         </div>
       </div>
     </div>
+
+    <!-- Phase 33 (AO-33H): Multi-Wallet Account Linking (Concordium + 1-Click ETH/Base + Solana) & Agent Locks -->
+    <div class="card" id="multi-wallet-card" style="margin-top: 12px;">
+      <div class="card-header flex-row">
+        <h2 class="card-title">Multi-Wallet &amp; Agent Locks (CAIP-397)</h2>
+        <a href="/panel/" target="_blank" class="badge" style="text-decoration:none;">Open Panel ↗</a>
+      </div>
+      <div style="padding: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 12px;">
+        <div style="color: var(--text-muted); font-size: 11px;">
+          Attach Ethereum/Base and Solana wallets to your Concordium ID with 1 click, then lock multi-rail spending limits to your agents.
+        </div>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+          <button class="btn btn-primary btn-sm" id="btn-lobby-add-eth" type="button">+ Add ETH / Base Wallet</button>
+          <button class="btn btn-primary btn-sm" id="btn-lobby-add-sol" type="button">+ Add Solana Wallet</button>
+        </div>
+        <div id="lobby-multi-wallet-status" role="status" style="font-size: 11px; color: #00E5D4; min-height: 14px;"></div>
+        <div id="lobby-linked-wallets-list" class="scroll-list" style="max-height: 100px;">
+          <div class="empty-state">Select a lobby to view linked multi-chain wallets &amp; active agent locks.</div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Right Column: Message Board & Events -->

@@ -1617,3 +1617,20 @@ body.workspace-mode #tab-more-toggle {
   outline: 2px dashed var(--color-cyan, #00e5d4);
   outline-offset: -6px;
 }
+
+/* Hosted Mode Header Hygiene (Phase 33 / AO-33H):
+ * Hide local-only desktop buttons so #status-bar never clips off the right edge. */
+body.hosted-mode #btn-voice-ptt,
+body.hosted-mode #sse-live-indicator,
+body.hosted-mode #btn-open-sandbox-diff,
+body.hosted-mode #btn-open-onboarding,
+body.hosted-mode #btn-open-welcome-wizard,
+body.hosted-mode #btn-open-ops-cockpit,
+body.hosted-mode #btn-ux-mode-toggle {
+  display: none !important;
+}
+
+body.hosted-mode .header {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}

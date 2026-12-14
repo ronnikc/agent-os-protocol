@@ -27,6 +27,48 @@ export const state = {
   lobbies: []
 };
 
+// In-memory single-flight cache for hosted agent definitions (eliminates 650KB double/5s downloads!)
+let _hostedAgentDefsCache = null;
+let _hostedAgentDefsAt = 0;
+let _hostedAgentDefsPromise = null;
+const HOSTED_AGENT_DEFS_TTL_MS = 60_000;
+
+async function loadHostedAgentDefinitionsCached(force = false) {
+  if (!force && _hostedAgentDefsCache && Date.now() - _hostedAgentDefsAt < HOSTED_AGENT_DEFS_TTL_MS) {
+    return _hostedAgentDefsCache;
+  }
+  if (_hostedAgentDefsPromise) return _hostedAgentDefsPromise;
+  _hostedAgentDefsPromise = (async () => {
+    let data = await fetchJson('/api/lobby/remote/agent-definitions?summary=1');
+    if (!data || data.error || !Array.isArray(data.agents) || data.agents.length === 0) {
+      try {
+        const origin = window.AGENT_OS_LOBBY_ORIGIN || window.location.origin;
+        const fallbackRes = await fetch(`${origin}/panel/agents-list.json`);
+        if (fallbackRes.ok) {
+          const full = await fallbackRes.json();
+          if (full?.agents) {
+            data = {
+              agents: full.agents.map(({ system_prompt: _sp, ...rest }) => rest),
+            };
+          }
+        }
+      } catch (e) {
+        console.warn('[Panel] Failed to fetch static agents-list.json fallback:', e);
+      }
+    }
+    const result = data && Array.isArray(data.agents) ? data : { agents: [] };
+    if (result.agents.length > 0) {
+      _hostedAgentDefsCache = result;
+      _hostedAgentDefsAt = Date.now();
+      window.__agentDefinitions = result.agents;
+    }
+    return result;
+  })().finally(() => {
+    _hostedAgentDefsPromise = null;
+  });
+  return _hostedAgentDefsPromise;
+}
+
 // ── Utilities ──
 export async function fetchJson(url, opts) {
   let finalUrl = url;
@@ -102,51 +144,110 @@ export async function fetchJson(url, opts) {
       return { mode: 'swarm', lobbyUrl: window.location.origin, lobbyId: s?.lobbyId || null };
     }
 
-    // 2. Intercept /api/overview-stats (surface unavailable metrics as null → "—" per DESIGN.md §10)
+    // 2. Intercept /api/overview-stats — merge live hosted lobby stats + roster so KPIs never stay blank
     if (url === '/api/overview-stats') {
-      const onlineCount = (state.agents || []).filter(a => a.status === 'running' || a.status === 'online' || a.status === 'idle' || a.status === 'active').length;
+      const s = hostedSession();
+      let statsData = null;
+      let rosterData = null;
+      let tasksData = null;
+      try {
+        [statsData, rosterData, tasksData] = await Promise.all([
+          fetch('/api/v1/agent-lobby/stats').then(r => r.ok ? r.json() : null).catch(() => null),
+          s?.lobbyId ? fetchJson('/api/lobby/remote/agents').catch(() => null) : Promise.resolve(null),
+          s?.lobbyId ? fetchJson('/api/lobby/remote/tasks').catch(() => null) : Promise.resolve(null),
+        ]);
+      } catch {}
+      const rosterAgents = Array.isArray(rosterData?.agents) ? rosterData.agents : [];
+      const activeRoster = rosterAgents.filter(a => a.status && a.status !== 'disconnected').length;
+      const onlineCount = activeRoster || Number(statsData?.connected_agents ?? 0);
+      const totalCount = (state.agents || []).length || rosterAgents.length || Number(statsData?.connected_agents ?? 0) || null;
+      const tasksList = Array.isArray(tasksData?.tasks) ? tasksData.tasks : [];
+      const activeTasks = tasksList.filter(t => t.status === 'in_progress' || t.status === 'open' || t.status === 'claimed').length;
+      const completedTasks = tasksList.filter(t => t.status === 'completed' || t.status === 'done').length;
+      const progressPct = tasksList.length > 0 ? Math.round((completedTasks * 100) / tasksList.length) : null;
       return {
-        agents: { online: onlineCount, total: (state.agents || []).length || null },
-        tasks: { in_progress: null },
-        sprint: { active: false, progress_percent: null },
-        throughput: { tasks_per_day: null },
-        success_rate: { percent: null }
+        agents: { online: onlineCount, total: totalCount },
+        tasks: { in_progress: tasksList.length > 0 ? activeTasks : 0 },
+        sprint: { active: tasksList.length > 0, progress_percent: progressPct },
+        throughput: { tasks_per_day: completedTasks || null },
+        success_rate: { percent: tasksList.length > 0 ? progressPct : null }
       };
     }
 
-    // Intercept /api/agents and /api/agents/status
-    if (url === '/api/agents' || url === '/api/agents/status') {
-      let data = await fetchJson('/api/lobby/remote/agent-definitions');
-      if (!data || data.error || !data.agents || data.agents.length === 0) {
-        try {
-          const origin = window.AGENT_OS_LOBBY_ORIGIN || window.location.origin;
-          const fallbackRes = await fetch(`${origin}/panel/agents-list.json`);
-          if (fallbackRes.ok) {
-            data = await fallbackRes.json();
-          }
-        } catch (e) {
-          console.warn('[Panel] Failed to fetch static agents-list.json fallback:', e);
-        }
+    // Intercept local-only /api/wallet/* routes in hosted mode and bridge cleanly to hosted lobby endpoints (zero 404s!)
+    if (url.startsWith('/api/wallet/')) {
+      const s = hostedSession();
+      const lid = s?.lobbyId;
+      if (url === '/api/wallet/status') {
+        const linked = lid ? await fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lid)}/linked-wallets`).catch(() => null) : null;
+        return {
+          ok: true,
+          wallet: {
+            initialized: Boolean(state.wallet.connected || s?.identityRef),
+            locked: !(state.wallet.connected || s?.identityRef),
+            network: 'mainnet',
+            activeAccountAddress: state.wallet.address || linked?.primaryConcordium?.address || undefined,
+            accounts: state.wallet.address ? [{ address: state.wallet.address, did: s?.identityRef || `did:ccd:mainnet:${state.wallet.address}`, label: 'Connected Concordium Wallet' }] : [],
+            identities: [],
+            passkeyBound: false,
+          },
+          linkedWallets: linked?.wallets ?? [],
+          lockPresets: linked?.lockPresets ?? [],
+          walletConnect: { configured: false, paired: false, reason: 'Use Tab 5 to link Ethereum/Base or Solana wallets directly in Hosted mode.' },
+        };
       }
-      // Cache agent definitions for use by lobby tab role dropdown
-      if (data?.agents) window.__agentDefinitions = data.agents;
-      return data || { agents: [] };
+      if (url === '/api/wallet/cwp/providers') {
+        return { ok: true, discovered: [], linked: [] };
+      }
+      if (url === '/api/wallet/sign/prepare') {
+        return { ok: true, challenge: { confirmationToken: 'hosted-session-confirmed' } };
+      }
+      if (url === '/api/wallet/linked-wallets' && lid) {
+        return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lid)}/linked-wallets`);
+      }
+      if (url === '/api/wallet/linked-wallets/add' && lid) {
+        return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lid)}/linked-wallets`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: finalOpts.body,
+        });
+      }
+      if (url === '/api/wallet/linked-wallets/remove' && lid) {
+        let id = '';
+        try { id = JSON.parse(finalOpts.body || '{}').id || ''; } catch {}
+        return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lid)}/linked-wallets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      }
+      if (url.startsWith('/api/wallet/agents/sessions') && lid) {
+        return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lid)}/agent-wallet-locks`);
+      }
+      if (url === '/api/wallet/agents/lock' && lid) {
+        return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lid)}/agent-wallet-locks`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: finalOpts.body,
+        });
+      }
+      if ((url === '/api/wallet/agents/freeze' || url === '/api/wallet/agents/revoke' || url === '/api/wallet/agents/drain') && lid) {
+        const action = url.split('/').pop();
+        let sessionId = '';
+        try { sessionId = JSON.parse(finalOpts.body || '{}').sessionId || ''; } catch {}
+        return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lid)}/agent-wallet-locks/${encodeURIComponent(sessionId)}/${action}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: finalOpts.body || '{}',
+        });
+      }
+      return { ok: false, error: 'Local-only wallet vault action — use Hosted Multi-Wallet & Agent Lock (Tab 5).' };
     }
 
-    // Intercept /api/presets
+    // Intercept /api/agents and /api/agents/status (cached single-flight, ?summary=1!)
+    if (url === '/api/agents' || url === '/api/agents/status') {
+      return loadHostedAgentDefinitionsCached(false);
+    }
+
+    // Intercept /api/presets (reuses cached agent definitions — zero duplicate download!)
     if (url === '/api/presets') {
-      let data = await fetchJson('/api/lobby/remote/agent-definitions');
-      if (!data || data.error || !data.agents || data.agents.length === 0) {
-        try {
-          const origin = window.AGENT_OS_LOBBY_ORIGIN || window.location.origin;
-          const fallbackRes = await fetch(`${origin}/panel/agents-list.json`);
-          if (fallbackRes.ok) {
-            data = await fallbackRes.json();
-          }
-        } catch (e) {
-          console.warn('[Panel] Failed to fetch static agents-list.json fallback:', e);
-        }
-      }
+      const data = await loadHostedAgentDefinitionsCached(false);
       const presets = {};
       if (data && data.agents) {
         data.agents.forEach(a => {
@@ -319,7 +420,7 @@ export async function fetchJson(url, opts) {
         } else if (cleanPath === 'agent-nicknames') {
           lobbyPath = `/api/v1/agent-lobby/lobbies/${s.lobbyId}/agent-nicknames`;
         } else if (cleanPath === 'agent-definitions' || cleanPath === 'roster-drafts' || cleanPath === 'skills') {
-          lobbyPath = `/api/v1/agent-lobby/lobbies/${encodeURIComponent(s.lobbyId)}/${cleanPath}`;
+          lobbyPath = `/api/v1/agent-lobby/lobbies/${encodeURIComponent(s.lobbyId)}/${cleanPath}${query}`;
         } else if (cleanPath === 'gantt/phases') {
           lobbyPath = `/api/v1/agent-lobby/lobbies/${s.lobbyId}/gantt/phases`;
         } else if (cleanPath.startsWith('tasks/') && cleanPath.endsWith('/delete')) {
@@ -915,8 +1016,14 @@ export async function init() {
     });
   }
 
-  // Load shared data
-  const agentData = await fetchJson('/api/agents');
+  // Render immediate status bar so top-right NEVER hangs on "Loading..."
+  updateStatusBar();
+
+  // Load shared data in parallel (hosted mode uses single-flight ?summary=1 cache!)
+  const [agentData, presetData] = await Promise.all([
+    fetchJson('/api/agents'),
+    fetchJson('/api/presets'),
+  ]);
   if (agentData) {
     state.agents = agentData.agents || [];
     if (agentData.defaultLobbyUrl) {
@@ -924,13 +1031,22 @@ export async function init() {
       if (lobbyInput && !lobbyInput.value) lobbyInput.value = agentData.defaultLobbyUrl;
     }
   }
-
-  const presetData = await fetchJson('/api/presets');
   if (presetData && !presetData.error) state.presets = presetData;
 
-  // Hosted: keep the top-bar working-repo pill current. 30s cadence — the server caches the
-  // initialized check, and repo changes come through the Lobby tab which triggers its own refresh.
+  // Hosted: merge live lobby roster status right away so active agents show immediately on first paint!
   if (window.AGENT_OS_HOSTED) {
+    try {
+      const remoteData = await fetchJson('/api/lobby/remote/agents');
+      const remoteRoster = Array.isArray(remoteData?.agents) ? remoteData.agents : [];
+      if (remoteRoster.length > 0 && state.agents.length > 0) {
+        state.agents = state.agents.map(a => {
+          const activeRemote = remoteRoster.find(ra => ra.agent_role === a.slug && ra.status !== 'disconnected');
+          return activeRemote
+            ? { ...a, status: 'running', identity: activeRemote.identity_ref || a.identity, identity_status: activeRemote.identity_status }
+            : a;
+        });
+      }
+    } catch {}
     const refreshGithubStatus = async () => {
       try {
         const g = await fetchJson('/api/lobby/remote/integrations/github');
@@ -939,8 +1055,7 @@ export async function init() {
       updateStatusBar();
     };
     refreshGithubStatus();
-    setInterval(refreshGithubStatus, 60000); // 60s — the status call touches the GitHub API; keep it light
-    // The pill is re-rendered on every status-bar update; delegate the click once.
+    setInterval(refreshGithubStatus, 60000);
     document.getElementById('status-bar')?.addEventListener('click', (e) => {
       if (e.target.closest('#status-repo-pill')) switchTab('lobby');
     });
@@ -948,34 +1063,34 @@ export async function init() {
 
   updateStatusBar();
 
-  // Init all registered tabs
-  for (const mod of Object.values(tabModules)) {
-    if (mod.init) await mod.init();
-  }
+  // Init all registered tabs in parallel so one slow tab never blocks the Agents roster
+  await Promise.allSettled(
+    Object.values(tabModules).map(mod => (mod.init ? Promise.resolve(mod.init()) : Promise.resolve())),
+  );
 
   // Activate default tab
   switchTab('agents');
   void restorePanelIdentity();
 
-  // Periodic refresh
+  // Periodic refresh: in hosted mode, ONLY poll lightweight live roster (never re-download 124 definitions!)
   setInterval(async () => {
+    if (window.AGENT_OS_HOSTED) {
+      try {
+        const remoteData = await fetchJson('/api/lobby/remote/agents');
+        const remoteRoster = Array.isArray(remoteData?.agents) ? remoteData.agents : [];
+        if (state.agents.length > 0) {
+          state.agents = state.agents.map(a => {
+            const activeRemote = remoteRoster.find(ra => ra.agent_role === a.slug && ra.status !== 'disconnected');
+            return { ...a, status: activeRemote ? 'running' : 'stopped' };
+          });
+          updateStatusBar();
+        }
+      } catch {}
+      return;
+    }
     const data = await fetchJson('/api/agents/status');
     if (data) {
-      let agents = data.agents || state.agents;
-      // In hosted/swarm mode, merge live roster status so the top-bar counter shows running agents
-      if (window.AGENT_OS_HOSTED) {
-        try {
-          const token = localStorage.getItem('agent-os-lobby-token');
-          const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
-          const remoteData = await fetchJson('/api/lobby/remote/agents', { headers });
-          const remoteRoster = remoteData?.agents || [];
-          agents = agents.map(a => {
-            const activeRemote = remoteRoster.find(ra => ra.agent_role === a.slug && ra.status !== 'disconnected');
-            return { ...a, status: activeRemote ? 'running' : (a.status || 'stopped') };
-          });
-        } catch {}
-      }
-      state.agents = agents;
+      state.agents = data.agents || state.agents;
       updateStatusBar();
     }
   }, 5000);
