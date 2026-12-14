@@ -18,3 +18,4 @@ export * from './acp-client-adapter.js';
 export * from './harness-tool-scheduler.js';
 export * from './harness-context-guard.js';
 export * from './harness-turn-controller.js';
+export * from './soc-mcp-server.js';
