@@ -300,13 +300,13 @@
           <textarea id="agent-instructions" rows="2">Search the web for the best verified offers, compare prices, check merchant x402 / WalletConnect support, and never exceed my spending caps without my explicit wallet approval.</textarea>
         </label>
 
-        <!-- Explicit CIS-8004 Agent ID Mint & Owner Signature Card -->
+        <!-- Explicit CIS-8004 Agent ID Mint & On-Chain <10082,0> Anchor Card -->
         <div class="mint-panel" id="agent-mint-panel">
           <div class="mint-panel-head">
             <div>
-              <strong style="font-size:13.5px;color:var(--color-text);">Concordium CIS-8004 Agent ID (DID)</strong>
+              <strong style="font-size:13.5px;color:var(--color-text);">Concordium Agent Registry — CIS-8004 Agent ID (2-Step Gasless Mint)</strong>
               <div style="font-size:12px;color:var(--color-text-muted);margin-top:2px;">
-                Sign with your connected Concordium Wallet to cryptographically mint &amp; anchor this Agent ID and its spending caps (0 CCD / gasless).
+                <strong>Step 1:</strong> Sign &amp; host your Agent Card in Concordium Wallet · <strong>Step 2:</strong> Co-sign the sponsored on-chain <code>&lt;10082,0&gt;</code> transaction (0 CCD gas — shows up live in the Concordium Agent Registry).
               </div>
             </div>
             <span class="launch-pill" id="pill-mint-status">Unminted Draft</span>
@@ -318,16 +318,16 @@
             </div>
             <div class="mint-meta-item">
               <span>CIS-8004 Agent Card SHA-256</span>
-              <code id="agent-card-sha256">Not minted yet — click Mint &amp; Sign below</code>
+              <code id="agent-card-sha256">Not minted yet — click Mint On-Chain below</code>
             </div>
             <div class="mint-meta-item">
-              <span>Owner Proof &amp; Bound Networks</span>
+              <span>On-Chain Registry Status (&lt;10082,0&gt;)</span>
               <div id="agent-mint-owner-proof" style="font-size:11.5px;color:var(--color-text-muted);">Connect Concordium Wallet in Step 1 first</div>
             </div>
           </div>
           <div class="launch-actions" style="margin-top:2px;">
-            <button type="button" class="launch-btn" id="btn-mint-agent-id">Sign Agent ID &amp; Mandate (CIS-8004)</button>
-            <a id="btn-anchor-onchain-lobby" class="launch-btn secondary" href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer" hidden style="text-decoration:none;display:inline-flex;align-items:center;">Anchor On-Chain (&lt;10082,0&gt; Gasless) ↗</a>
+            <button type="button" class="launch-btn" id="btn-mint-agent-id">Mint Agent ID On-Chain (2-Step Gasless · &lt;10082,0&gt;)</button>
+            <a id="mint-tx-link" class="launch-btn secondary" href="https://ccdexplorer.io/mainnet" target="_blank" rel="noopener noreferrer" hidden style="text-decoration:none;display:inline-flex;align-items:center;">View Mint Tx on CCDExplorer ↗</a>
             <button type="button" class="launch-btn secondary" id="btn-copy-agent-did">Copy Agent DID</button>
             <a id="mint-explorer-link" class="launch-btn secondary" href="https://ccdexplorer.io/mainnet" target="_blank" rel="noopener noreferrer" hidden style="text-decoration:none;display:inline-flex;align-items:center;">View Owner on CCDExplorer ↗</a>
           </div>
@@ -484,6 +484,6 @@
     </div>
   </main>
 
-  <script type="module" src="/launch/app.js?v=4.5.0-ux4"></script>
+  <script type="module" src="/launch/app.js?v=4.5.0-ux5"></script>
 </body>
 </html>

@@ -225,6 +225,261 @@ function formatBoundNetworksSummary() {
   return names.join(' · ');
 }
 
+const LOBBY_API_BASE = 'https://lobby.agent-os-protocol.com';
+const CCD_WALLET_PROXY_BASE = 'https://wallet-proxy.mainnet.concordium.software';
+const CCD_SCAN_GRAPHQL_URL = 'https://api-ccdscan.mainnet.concordium.software/api/graphql';
+const CCD_MAINNET_GENESIS_HASH = '9dd9ca4d19e9393877d2c44b70f89acbfc0883c2243e5eeaecc0d1cd0503f478';
+const CCD_SDK_VERSION = '12.0.2';
+const CCD_SDK_URL = `https://esm.sh/@concordium/web-sdk@${CCD_SDK_VERSION}`;
+const CCD_CONNECTORS_URL = `https://esm.sh/@concordium/wallet-connectors@0.9.0-alpha.0?deps=@concordium/web-sdk@${CCD_SDK_VERSION}`;
+
+let _ccdSdkPromise = null;
+function loadConcordiumSdk() {
+  if (!_ccdSdkPromise) {
+    _ccdSdkPromise = import(/* @vite-ignore */ CCD_SDK_URL).catch((err) => {
+      _ccdSdkPromise = null;
+      throw new Error(`Could not load Concordium SDK (${CCD_SDK_URL}): ${err?.message || err}`);
+    });
+  }
+  return _ccdSdkPromise;
+}
+
+let _ccdConnectorsPromise = null;
+function loadConcordiumConnectors() {
+  if (!_ccdConnectorsPromise) {
+    _ccdConnectorsPromise = import(/* @vite-ignore */ CCD_CONNECTORS_URL).catch((err) => {
+      _ccdConnectorsPromise = null;
+      throw new Error(`Could not load Concordium wallet-connectors: ${err?.message || err}`);
+    });
+  }
+  return _ccdConnectorsPromise;
+}
+
+function normalizeConcordiumSignature(signature) {
+  if (typeof signature === 'string') return signature;
+  if (signature && typeof signature === 'object') {
+    const firstKey = Object.keys(signature)[0];
+    if (firstKey !== undefined) {
+      const inner = signature[firstKey];
+      if (typeof inner === 'string') return inner;
+      const innerKey = inner && Object.keys(inner)[0];
+      if (innerKey !== undefined) return inner[innerKey];
+    }
+    return JSON.stringify(signature);
+  }
+  return null;
+}
+
+async function lobbyFetchJson(path) {
+  const res = await fetch(`${LOBBY_API_BASE}${path}`);
+  if (!res.ok) throw new Error(`Lobby API HTTP ${res.status} on ${path}`);
+  return res.json();
+}
+
+async function lobbyPostJson(path, body) {
+  const res = await fetch(`${LOBBY_API_BASE}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || `Lobby API HTTP ${res.status} on ${path}`);
+  return data;
+}
+
+function deepFindHexString(obj, pred, depth = 0) {
+  if (!obj || typeof obj !== 'object' || depth > 5) return null;
+  for (const [k, v] of Object.entries(obj)) {
+    if (typeof v === 'string') {
+      if (pred(k, v)) return v;
+    } else if (v && typeof v === 'object') {
+      const found = deepFindHexString(v, pred, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function mapRegistryBuilderArgs(inputSchema, fields) {
+  const props = inputSchema?.properties || {};
+  const required = Array.isArray(inputSchema?.required) ? inputSchema.required : [];
+  const args = {};
+  const typeOf = (p) => {
+    const t = p?.type;
+    if (Array.isArray(t)) return t.filter((x) => x !== 'null');
+    return t ? [t] : [];
+  };
+  const isStringy = (p) => {
+    const t = typeOf(p);
+    return t.length === 0 || t.includes('string');
+  };
+
+  for (const key of Object.keys(props)) {
+    const prop = props[key];
+    if (/hash/i.test(key)) args[key] = fields.cardHash;
+    else if (/network/i.test(key)) args[key] = fields.network;
+    else if (isStringy(prop) && /(uri|url)/i.test(key)) args[key] = fields.metadataUrl;
+    else if (/sender|owner|account/i.test(key) || /^address$/i.test(key)) args[key] = fields.owner;
+    else if (isStringy(prop) && /agent.*(id|key|ref|reference|token|address|did)|external.*ref|^reference$|^token(_?id)?$|^did$/i.test(key)) args[key] = fields.agentDid;
+    else if (isStringy(prop) && /name$/i.test(key)) args[key] = fields.agentName;
+  }
+  const unmapped = required.filter((k) => args[k] === undefined);
+  if (unmapped.length > 0) {
+    throw new Error(`Registry builder requires unmapped parameters: ${unmapped.join(', ')}`);
+  }
+  return args;
+}
+
+async function fetchConcordiumAccountNonce(address) {
+  const res = await fetch(`${CCD_WALLET_PROXY_BASE}/v0/accNonce/${encodeURIComponent(address)}`);
+  if (!res.ok) throw new Error(`Could not fetch Concordium account nonce (HTTP ${res.status})`);
+  const data = await res.json();
+  const nonce = Number(data?.nonce);
+  if (!Number.isInteger(nonce) || nonce <= 0) throw new Error(`Wallet proxy returned invalid nonce: ${data?.nonce}`);
+  return nonce;
+}
+
+async function anchorAgentOnChainSponsored(fields) {
+  const status = await lobbyFetchJson(`/api/v1/agent-lobby/registry/status?network=${encodeURIComponent(fields.network)}`);
+  if (!status?.configured) return null;
+  if (status.error) throw new Error(`Concordium Registry MCP unreachable: ${status.error}`);
+  if (!status.sponsored) throw new Error('Sponsored gasless minting is not currently enabled on the registry relay.');
+
+  const toolsRes = await lobbyFetchJson('/api/v1/agent-lobby/registry/tools');
+  const tools = toolsRes?.tools || [];
+  const names = new Set(tools.map((t) => t.name));
+
+  let exists = false;
+  try {
+    const lookup = await lobbyPostJson('/api/v1/agent-lobby/registry/call', {
+      tool: 'agent_by_external_reference',
+      arguments: { network: fields.network, external_reference: fields.agentDid, reference: fields.agentDid },
+    });
+    const r = lookup?.result;
+    exists = Boolean(lookup?.ok && r && (r.token_id || r.agent || r.owner || r.exists === true));
+  } catch {}
+
+  const builder = (exists && names.has('build_set_agent_uri'))
+    ? tools.find((t) => t.name === 'build_set_agent_uri')
+    : tools.find((t) => t.name === 'build_register');
+  if (!builder) throw new Error('Registry MCP does not expose build_register');
+  const mode = builder.name === 'build_set_agent_uri' ? 'update' : 'register';
+
+  const args = mapRegistryBuilderArgs(builder.inputSchema, fields);
+  const call = await lobbyPostJson('/api/v1/agent-lobby/registry/call', { tool: builder.name, arguments: args });
+  if (!call?.ok) throw new Error(call?.error || `${builder.name} failed`);
+  const payload = call.result || {};
+
+  const looksHex = (v) => typeof v === 'string' && v.length > 0 && v.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(v);
+  const hex = [payload.hex, payload.parameter_hex, payload.payload_hex, payload.message_hex].find(looksHex)
+    || deepFindHexString(payload, (k, v) => /hex|param/i.test(k) && looksHex(v))
+    || null;
+  if (!hex) throw new Error(`${builder.name} did not return pre-encoded parameter hex.`);
+
+  let index = payload.contract_index ?? payload.contract?.index ?? payload.contract_address?.index;
+  let subindex = payload.contract_subindex ?? payload.contract?.subindex ?? payload.contract_address?.subindex;
+  let receiveName = payload.receive_name ?? payload.receiveName;
+  if (index === undefined || !receiveName) {
+    const infoCall = await lobbyPostJson('/api/v1/agent-lobby/registry/call', {
+      tool: 'contract_info',
+      arguments: { network: fields.network },
+    });
+    const info = infoCall?.result || {};
+    const cis = info.cis8004 || info['cis-8004'] || info;
+    index = index ?? cis.index ?? cis.contract_index ?? cis.contract_address?.index ?? 10082;
+    subindex = subindex ?? cis.subindex ?? cis.contract_subindex ?? cis.contract_address?.subindex ?? 0;
+    const entrypoint = builder.name === 'build_set_agent_uri' ? 'setAgentURI' : 'register';
+    receiveName = receiveName || cis.receive_name || (cis.contract_name ? `${cis.contract_name}.${entrypoint}` : `cis_8004_registry.${entrypoint}`);
+  }
+
+  const maxEnergy = Number(payload.max_energy ?? payload.energy ?? 30000);
+  const sdk = await loadConcordiumSdk();
+  const connectors = await loadConcordiumConnectors();
+  const { Transaction, AccountAddress, Parameter } = sdk;
+  const BrowserWalletConnector = connectors.BrowserWalletConnector;
+  if (!BrowserWalletConnector) throw new Error('Concordium wallet-connectors did not export BrowserWalletConnector');
+
+  const paramBytes = Parameter.toBuffer(Parameter.fromHexString(hex));
+  if (!paramBytes || paramBytes.length === 0) {
+    throw new Error(`Refusing to submit empty ${builder.name} parameter.`);
+  }
+
+  const nonce = await fetchConcordiumAccountNonce(fields.owner);
+  const unsignedTx = {
+    header: { executionEnergyAmount: maxEnergy },
+    payload: {
+      type: 'update',
+      amount: 0,
+      address: { index: Number(index), subindex: Number(subindex ?? 0) },
+      receiveName,
+      message: hex,
+    },
+  };
+
+  const sponsorRes = await lobbyPostJson('/api/v1/agent-lobby/registry/sponsor', {
+    genesisHash: CCD_MAINNET_GENESIS_HASH,
+    sender: fields.owner,
+    nonce,
+    payload: unsignedTx,
+  });
+  if (!sponsorRes?.ok || !sponsorRes?.transaction) {
+    throw new Error(sponsorRes?.error || 'Concordium sponsor service did not return a co-signed transaction.');
+  }
+
+  const signable = Transaction.signableFromJSON(sponsorRes.transaction);
+  const noop = () => {};
+  const connector = await BrowserWalletConnector.create({
+    onChainChanged: noop,
+    onAccountChanged: noop,
+    onConnected: noop,
+    onDisconnected: noop,
+  });
+  const txHash = await connector.signAndSendSponsoredTransaction(AccountAddress.fromBase58(fields.owner), signable);
+  return {
+    txHash: String(txHash),
+    contract: { index: Number(index), subindex: Number(subindex ?? 0) },
+    receiveName,
+    mode,
+    sponsored: true,
+  };
+}
+
+async function pollOnChainMintFinalization(txHash, agentDid) {
+  const query = `{ transactionByTransactionHash(transactionHash:"${txHash}"){ result{ __typename ... on Rejected{ reason{ __typename ... on RejectedReceive{ rejectReason receiveName } } } } } }`;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    await new Promise((r) => setTimeout(r, 5000));
+    try {
+      const res = await fetch(CCD_SCAN_GRAPHQL_URL, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query }),
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const result = data?.data?.transactionByTransactionHash?.result;
+      if (!result) continue;
+      if (result.__typename === 'Rejected') {
+        const reason = result.reason?.rejectReason ?? result.reason?.__typename ?? 'unknown';
+        if (launcherState.mintProof && launcherState.mintProof.txHash === txHash) {
+          launcherState.mintProof.onChainStatus = 'rejected';
+          launcherState.mintProof.onChainError = `Rejected on-chain (${reason})`;
+          renderMintPanel();
+        }
+        setMintFeedback(`⚠ On-chain mint for ${agentDid} was rejected (reason ${reason}). Check Tx ${txHash.slice(0, 16)}… on CCDExplorer.`, true);
+        logLine(`⚠ On-chain CIS-8004 mint rejected (reason ${reason}) — tx=${txHash}`);
+        return;
+      }
+      if (launcherState.mintProof && launcherState.mintProof.txHash === txHash) {
+        launcherState.mintProof.onChainStatus = 'finalized';
+        renderMintPanel();
+      }
+      setMintFeedback(`✓ Finalized On-Chain in Concordium Agent Registry (<10082,0>)! Tx ${txHash.slice(0, 16)}… (0 CCD gas).`, false);
+      logLine(`✓ Concordium Agent Registry <10082,0> mint FINALIZED on-chain for ${agentDid} (tx=${txHash}).`);
+      return;
+    } catch {}
+  }
+}
+
 function renderMintPanel() {
   const panel = $('agent-mint-panel');
   const pill = $('pill-mint-status');
@@ -232,8 +487,8 @@ function renderMintPanel() {
   const hashEl = $('agent-card-sha256');
   const proofEl = $('agent-mint-owner-proof');
   const explorerEl = $('mint-explorer-link');
+  const txLinkEl = $('mint-tx-link');
   const mintBtn = $('btn-mint-agent-id');
-  const anchorBtn = $('btn-anchor-onchain-lobby');
 
   if (didEl) didEl.textContent = launcherState.agentDid || 'did:ccd:mainnet:agent:my-shopping-agent-preview';
 
@@ -241,21 +496,48 @@ function renderMintPanel() {
   if (mp && mp.agentDid === launcherState.agentDid) {
     if (panel) panel.classList.add('minted');
     if (pill) {
-      pill.textContent = mp.signatureType === 'concordium-wallet' ? '✓ Signed & Ready (CIS-8004)' : '✓ Signed (Demo Proof)';
+      if (mp.onChainStatus === 'finalized') {
+        pill.textContent = '✓ Finalized On-Chain (<10082,0>)';
+      } else if (mp.txHash) {
+        pill.textContent = '✓ Submitted On-Chain (<10082,0> · Pending)';
+      } else if (mp.signatureType === 'concordium-wallet') {
+        pill.textContent = '✓ Signed Off-Chain (Card Hosted)';
+      } else {
+        pill.textContent = '✓ Minted (Demo Proof)';
+      }
       pill.classList.add('ok');
     }
     if (mintBtn) {
-      mintBtn.textContent = '✓ Agent ID Signed (Re-Sign if Edited)';
-      mintBtn.classList.add('secondary');
+      mintBtn.textContent = mp.txHash
+        ? '✓ Minted On-Chain (Update / Re-Mint)'
+        : 'Retry Step 2: Anchor On-Chain (<10082,0>)';
+      mintBtn.classList.toggle('secondary', Boolean(mp.txHash));
     }
-    if (anchorBtn) anchorBtn.hidden = false;
     if (hashEl) hashEl.textContent = `sha256:${mp.cardSha256}`;
     if (proofEl) {
-      const signerLabel = mp.signatureType === 'concordium-wallet'
-        ? `✓ Signed by Concordium Wallet (${mp.ownerAddress.slice(0, 8)}…${mp.ownerAddress.slice(-6)})`
-        : '✓ Signed by Local WebCrypto Key (Demo)';
-      proofEl.textContent = `${signerLabel} · Networks: ${formatBoundNetworksSummary()}`;
-      proofEl.style.color = '#86efac';
+      if (mp.txHash) {
+        const stateTag = mp.onChainStatus === 'finalized'
+          ? '✓ Finalized on Concordium Mainnet <10082,0>'
+          : mp.onChainStatus === 'rejected'
+            ? `⚠ Rejected (${mp.onChainError || 'check explorer'})`
+            : '⏳ Submitted on Concordium Mainnet <10082,0> (finalizing…)';
+        proofEl.textContent = `${stateTag} · Tx ${mp.txHash.slice(0, 16)}… · Networks: ${formatBoundNetworksSummary()}`;
+        proofEl.style.color = mp.onChainStatus === 'rejected' ? '#fca5a5' : '#86efac';
+      } else {
+        const signerLabel = mp.signatureType === 'concordium-wallet'
+          ? `✓ Signed by Concordium Wallet (${mp.ownerAddress.slice(0, 8)}…${mp.ownerAddress.slice(-6)})`
+          : '✓ Signed by Local WebCrypto Key (Demo)';
+        proofEl.textContent = `${signerLabel} · Networks: ${formatBoundNetworksSummary()}`;
+        proofEl.style.color = '#86efac';
+      }
+    }
+    if (txLinkEl) {
+      if (mp.txHash) {
+        txLinkEl.href = `https://ccdexplorer.io/${launcherState.network}/transaction/${encodeURIComponent(mp.txHash)}`;
+        txLinkEl.hidden = false;
+      } else {
+        txLinkEl.hidden = true;
+      }
     }
     if (explorerEl && mp.ownerAddress && !launcherState.isDemoIdentity) {
       explorerEl.href = `https://ccdexplorer.io/${launcherState.network}/account/${encodeURIComponent(mp.ownerAddress)}`;
@@ -264,15 +546,15 @@ function renderMintPanel() {
   } else {
     if (panel) panel.classList.remove('minted');
     if (pill) {
-      pill.textContent = mp ? 'Settings Changed — Re-Sign' : 'Unminted Draft';
+      pill.textContent = mp ? 'Settings Changed — Re-Mint' : 'Unminted Draft';
       pill.classList.remove('ok');
     }
     if (mintBtn) {
-      mintBtn.textContent = 'Sign Agent ID & Mandate (CIS-8004)';
+      mintBtn.textContent = 'Mint Agent ID On-Chain (2-Step Gasless · <10082,0>)';
       mintBtn.classList.remove('secondary');
     }
-    if (anchorBtn) anchorBtn.hidden = true;
-    if (hashEl) hashEl.textContent = 'Not signed yet — click "Sign Agent ID & Mandate (CIS-8004)" below (1 wallet prompt)';
+    if (txLinkEl) txLinkEl.hidden = true;
+    if (hashEl) hashEl.textContent = 'Not minted yet — click Mint On-Chain below (2 wallet prompts, 0 CCD gas)';
     if (proofEl) {
       proofEl.textContent = launcherState.ownerAddress
         ? `Owner ready (${launcherState.ownerAddress.slice(0, 8)}…${launcherState.ownerAddress.slice(-6)}) · Networks: ${formatBoundNetworksSummary()}`
@@ -760,15 +1042,19 @@ function initLauncher() {
     const btn = $('btn-mint-agent-id');
     if (btn) btn.disabled = true;
     try {
-      const card = {
-        schema: 'agent-os-cis8004-card/v1',
-        registryContract: launcherState.network === 'mainnet' ? '<10082,0>' : '<testnet>',
-        did: cfg.agentDid,
+      const nowIso = new Date().toISOString();
+      const rawCard = {
+        mediaType: 'application/a2a-agent-card+json',
         name: cfg.agentName,
-        slug: cfg.agentSlug,
-        template: cfg.template,
-        ownerDid: cfg.ownerDid,
+        description: cfg.instructions || `Personal governed AI agent (${cfg.template}).`,
+        did: cfg.agentDid,
+        owner: cfg.ownerDid,
         ownerAddress: cfg.ownerAddress,
+        runtime: 'agent-os',
+        capabilities: [cfg.template, 'web-search', 'governed-commerce'],
+        ownerPolicy: 'self',
+        supportedProtocols: ['agent-os-lobby', 'x402', 'caip-397'],
+        allowedScopes: [],
         network: cfg.network,
         boundWallets: cfg.wallets.map((w) => ({
           family: w.family,
@@ -776,7 +1062,6 @@ function initLauncher() {
           networkName: w.networkName || getNetworkDisplayName(w.chain),
           walletName: w.walletName || w.label,
           address: w.address,
-          additionalNetworks: w.additionalNetworks || [],
         })),
         guardrails: {
           maxPerPaymentUsd: cfg.maxPerPaymentUsd,
@@ -789,38 +1074,76 @@ function initLauncher() {
           modelId: cfg.modelId,
           reasoningEffort: cfg.reasoningEffort,
         },
-        mintedAt: new Date().toISOString(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
       };
-      const cardSha256 = await sha256Hex(JSON.stringify(card));
-      const signStatement = [
-        'Agent OS Protocol — CIS-8004 Agent ID Mint & Spend Mandate',
-        `Agent DID: ${cfg.agentDid}`,
-        `Agent Name: ${cfg.agentName}`,
-        `Owner DID: ${cfg.ownerDid}`,
-        `Bound Networks: ${formatBoundNetworksSummary()}`,
-        `Spend Caps: $${cfg.maxPerPaymentUsd}/tx · $${cfg.maxPerDayUsd}/day · auto-approve <= $${cfg.autoApproveMaxUsd}`,
-        `Card SHA-256: ${cardSha256}`,
-      ].join('\n');
+      // Sort keys canonically so hosted bytes match on-chain SHA-256 hash byte-for-byte
+      const sortedCard = {};
+      for (const k of Object.keys(rawCard).sort()) sortedCard[k] = rawCard[k];
 
+      const ccd = getConcordiumProvider();
       let signatureType = 'webcrypto-demo';
       let ownerSignature = null;
-      const ccd = getConcordiumProvider();
 
       if (ccd && !launcherState.isDemoIdentity && typeof ccd.signMessage === 'function') {
-        setMintFeedback('Approve the gasless CIS-8004 Mint signature in your Concordium Browser Wallet…');
+        if (btn) btn.textContent = 'Step 1/2: Sign Agent Card in Wallet…';
+        setMintFeedback('Step 1 of 2: Approve the Agent Card signature in your Concordium Browser Wallet…', false);
         try {
-          ownerSignature = await ccd.signMessage(cfg.ownerAddress, signStatement);
+          const signPayload = `Agent OS Agent Card\nDID: ${cfg.agentDid}\nName: ${cfg.agentName}\nRole: ${cfg.template}\nOwner: ${cfg.ownerDid}`;
+          ownerSignature = normalizeConcordiumSignature(await ccd.signMessage(cfg.ownerAddress, signPayload));
           signatureType = 'concordium-wallet';
         } catch (err) {
-          const msg = `Concordium Wallet signature declined (${err instanceof Error ? err.message : String(err)}). Approve the prompt to sign your Agent ID.`;
+          const msg = `Step 1/2 declined in Concordium Wallet (${err instanceof Error ? err.message : String(err)}).`;
           setMintFeedback(msg, true);
           logLine(msg);
           return;
         }
       } else {
-        const receipt = await signWebCryptoReceipt({ agentDid: cfg.agentDid, cardSha256, ownerDid: cfg.ownerDid });
+        const receipt = await signWebCryptoReceipt({ agentDid: cfg.agentDid, ownerDid: cfg.ownerDid, mintedAt: nowIso });
         ownerSignature = receipt.signatureHex;
         signatureType = 'webcrypto-demo';
+      }
+
+      // Attach signature BEFORE hashing so cardSha256 matches the exact hosted bytes
+      sortedCard.signature = ownerSignature;
+      sortedCard.signedBy = cfg.ownerAddress;
+      const cardSha256 = await sha256Hex(JSON.stringify(sortedCard));
+
+      let metadataUrl = `${LOBBY_API_BASE}/agent-cards/${encodeURIComponent(cfg.agentDid)}`;
+      let txHash = null;
+      let onChainStatus = null;
+      let onChainError = null;
+      let registryContract = '<10082,0>';
+
+      if (signatureType === 'concordium-wallet') {
+        try {
+          if (btn) btn.textContent = 'Step 1/2: Hosting Signed Agent Card…';
+          setMintFeedback('Step 1 of 2 complete — publishing signed Agent Card to public metadata host…', false);
+          const hostRes = await lobbyPostJson('/api/v1/agent-lobby/agent-cards', {
+            did: cfg.agentDid,
+            card: sortedCard,
+          });
+          if (hostRes?.url) metadataUrl = hostRes.url;
+
+          if (btn) btn.textContent = 'Step 2/2: Co-Sign Sponsored <10082,0> Tx in Wallet…';
+          setMintFeedback('Step 2 of 2: Requesting Concordium gasless sponsor co-signature — approve the 2nd prompt in your Concordium Browser Wallet (0 CCD)…', false);
+          const anchor = await anchorAgentOnChainSponsored({
+            metadataUrl,
+            cardHash: cardSha256,
+            owner: cfg.ownerAddress,
+            network: cfg.network,
+            agentName: cfg.agentName,
+            agentDid: cfg.agentDid,
+          });
+          if (anchor?.txHash) {
+            txHash = anchor.txHash;
+            onChainStatus = 'pending';
+            registryContract = `<${anchor.contract.index},${anchor.contract.subindex}>`;
+          }
+        } catch (anchorErr) {
+          onChainError = anchorErr instanceof Error ? anchorErr.message : String(anchorErr);
+          logLine(`⚠ Step 2 on-chain anchoring error: ${onChainError}`);
+        }
       }
 
       launcherState.mintProof = {
@@ -829,21 +1152,32 @@ function initLauncher() {
         ownerDid: cfg.ownerDid,
         ownerAddress: cfg.ownerAddress,
         network: cfg.network,
-        registryContract: card.registryContract,
+        registryContract,
+        metadataUrl,
         cardSha256,
         signatureType,
         ownerSignature,
+        txHash,
+        onChainStatus,
+        onChainError,
         boundNetworks: formatBoundNetworksSummary(),
-        mintedAt: card.mintedAt,
+        mintedAt: nowIso,
       };
       renderMintPanel();
-      const statusText = signatureType === 'concordium-wallet'
-        ? `✓ Done! Single-step CIS-8004 Agent ID & spend mandate signed (${cfg.agentDid}, sha256:${cardSha256.slice(0, 16)}…). No 2nd popup needed here — your signed proof is embedded in Step 4. For optional on-chain <10082,0> registration, click "Anchor On-Chain (<10082,0> Gasless) ↗".`
-        : `✓ Done! Demo Agent ID signed (${cfg.agentDid}, sha256:${cardSha256.slice(0, 16)}…). Connect a real Concordium Wallet to sign with your Mainnet identity.`;
-      setMintFeedback(statusText, false);
-      logLine(statusText);
+
+      if (txHash) {
+        setMintFeedback(`✓ Step 2/2 submitted! Sponsored tx ${txHash.slice(0, 16)}… sent to Concordium Agent Registry ${registryContract} (0 CCD gas) — waiting for on-chain finalization…`, false);
+        logLine(`✓ Submitted gasless CIS-8004 mint for ${cfg.agentDid} on ${registryContract} — tx=${txHash} (https://ccdexplorer.io/${cfg.network}/transaction/${txHash}).`);
+        void pollOnChainMintFinalization(txHash, cfg.agentDid);
+      } else if (onChainError) {
+        setMintFeedback(`Step 1/2 signed & hosted (sha256:${cardSha256.slice(0, 16)}…), but Step 2/2 on-chain sponsor failed: ${onChainError}. Click "Retry Step 2" above to complete on-chain registration.`, true);
+      } else {
+        setMintFeedback(`✓ Demo Agent ID signed (${cfg.agentDid}, sha256:${cardSha256.slice(0, 16)}…). Connect a real Concordium Wallet to mint on-chain on Mainnet <10082,0>.`, false);
+        logLine(`Demo Agent ID signed (${cfg.agentDid}). Connect Concordium Wallet for real 2-step on-chain <10082,0> minting.`);
+      }
     } finally {
       if (btn) btn.disabled = false;
+      renderMintPanel();
     }
   }
 
