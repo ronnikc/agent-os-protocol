@@ -307,7 +307,7 @@ const CRYPTO_RULES: CryptoDetectionRule[] = [
     ruleId: 'CBOM-PQC-ML-DSA-65',
     algorithm: 'ML-DSA-65 (NIST FIPS-204)',
     primitive: 'signature',
-    oid: '2.16.840.1.101.3.4.4.08',
+    oid: '2.16.840.1.101.3.4.4.18',
     nistQuantumSecurityLevel: 3,
     classicalSecurityLevel: 192,
     quantumRisk: 'quantum-safe',
@@ -571,7 +571,7 @@ export function scanWorkspaceForCbom(options: CbomScanOptions): CbomScanResult {
   const canonicalRoot = realpathSync(resolvedRoot);
   const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
   const maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
-  const toolVersion = options.toolVersion ?? '4.4.0';
+  const toolVersion = options.toolVersion ?? '4.4.1';
   const activeRules = options.includePublicKeyPems ? [...CRYPTO_RULES, PUBLIC_PEM_RULE] : CRYPTO_RULES;
   const allowlistEntries = loadAllowlistEntries(canonicalRoot, options);
 
@@ -846,7 +846,7 @@ export function scanWorkspaceForCbom(options: CbomScanOptions): CbomScanResult {
 /**
  * Exports CBOM findings (excluding quantum-safe findings) as SARIF 2.1.0 for GitHub Code Scanning / CI gates.
  */
-export function renderCbomSarif(result: CbomScanResult, toolVersion = '4.4.0'): Record<string, unknown> {
+export function renderCbomSarif(result: CbomScanResult, toolVersion = '4.4.1'): Record<string, unknown> {
   const vulnerable = result.findings.filter((f) => f.quantumRisk !== 'quantum-safe');
   const rules = CRYPTO_RULES.filter((r) => r.quantumRisk !== 'quantum-safe').map((r) => ({
     id: r.ruleId,
