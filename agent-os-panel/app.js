@@ -180,6 +180,8 @@ export async function fetchJson(url, opts) {
       const lid = s?.lobbyId;
       if (url === '/api/wallet/status') {
         const linked = lid ? await fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lid)}/linked-wallets`).catch(() => null) : null;
+        let hostedPk = null;
+        try { hostedPk = JSON.parse(localStorage.getItem('agentos.hosted.passkey') || 'null'); } catch {}
         return {
           ok: true,
           wallet: {
@@ -189,11 +191,91 @@ export async function fetchJson(url, opts) {
             activeAccountAddress: state.wallet.address || linked?.primaryConcordium?.address || undefined,
             accounts: state.wallet.address ? [{ address: state.wallet.address, did: s?.identityRef || `did:ccd:mainnet:${state.wallet.address}`, label: 'Connected Concordium Wallet' }] : [],
             identities: [],
-            passkeyBound: false,
+            passkeyBound: Boolean(hostedPk?.credentialId),
+            passkeyCredentialId: hostedPk?.credentialId || undefined,
           },
           linkedWallets: linked?.wallets ?? [],
           lockPresets: linked?.lockPresets ?? [],
           walletConnect: { configured: false, paired: false, reason: 'Use Tab 5 to link Ethereum/Base or Solana wallets directly in Hosted mode.' },
+        };
+      }
+      if (url === '/api/wallet/passkey/bind') {
+        let body = {};
+        try { body = JSON.parse(finalOpts.body || '{}'); } catch {}
+        const acct = state.wallet.address || s?.identityRef || 'concordium-hosted-account';
+        const record = {
+          credentialId: String(body.credentialId || `pk_${Date.now().toString(16)}`),
+          publicKeyJwk: body.publicKeyJwk || null,
+          boundAccountAddress: acct,
+          hardwareWebAuthn: Boolean(body.hardwareWebAuthn),
+          boundAt: new Date().toISOString(),
+          revokedCredentialIds: [],
+        };
+        try { localStorage.setItem('agentos.hosted.passkey', JSON.stringify(record)); } catch {}
+        return {
+          ok: true,
+          bound: record,
+          wallet: {
+            initialized: true,
+            locked: false,
+            network: 'mainnet',
+            activeAccountAddress: state.wallet.address || undefined,
+            accounts: state.wallet.address ? [{ address: state.wallet.address, did: s?.identityRef || `did:ccd:mainnet:${state.wallet.address}`, label: 'Connected Concordium Wallet' }] : [],
+            identities: [],
+            passkeyBound: true,
+            passkeyCredentialId: record.credentialId,
+          },
+        };
+      }
+      if (url === '/api/wallet/passkey/export-recovery') {
+        let hostedPk = null;
+        try { hostedPk = JSON.parse(localStorage.getItem('agentos.hosted.passkey') || 'null'); } catch {}
+        if (!hostedPk?.credentialId) {
+          return { ok: false, error: 'Bind a Device Passkey first.' };
+        }
+        return {
+          ok: true,
+          recoveryEnvelope: {
+            schema: 'agent-os-passkey-recovery/v1',
+            mode: 'hosted-browser-webauthn',
+            network: 'mainnet',
+            accountAddress: hostedPk.boundAccountAddress,
+            credentialId: hostedPk.credentialId,
+            publicKeyJwk: hostedPk.publicKeyJwk,
+            hardwareWebAuthn: Boolean(hostedPk.hardwareWebAuthn),
+            exportedAt: new Date().toISOString(),
+          },
+        };
+      }
+      if (url === '/api/wallet/passkey/rotate') {
+        let body = {};
+        try { body = JSON.parse(finalOpts.body || '{}'); } catch {}
+        let prev = null;
+        try { prev = JSON.parse(localStorage.getItem('agentos.hosted.passkey') || 'null'); } catch {}
+        const revoked = [...(prev?.revokedCredentialIds || []), ...(prev?.credentialId ? [prev.credentialId] : [])];
+        const acct = state.wallet.address || s?.identityRef || 'concordium-hosted-account';
+        const record = {
+          credentialId: String(body.newCredentialId || `pk_${Date.now().toString(16)}`),
+          publicKeyJwk: body.newPublicKeyJwk || null,
+          boundAccountAddress: acct,
+          hardwareWebAuthn: Boolean(body.hardwareWebAuthn),
+          boundAt: new Date().toISOString(),
+          revokedCredentialIds: revoked,
+        };
+        try { localStorage.setItem('agentos.hosted.passkey', JSON.stringify(record)); } catch {}
+        return {
+          ok: true,
+          rotated: { credentialId: record.credentialId, revokedCredentialIds: revoked },
+          wallet: {
+            initialized: true,
+            locked: false,
+            network: 'mainnet',
+            activeAccountAddress: state.wallet.address || undefined,
+            accounts: state.wallet.address ? [{ address: state.wallet.address, did: s?.identityRef || `did:ccd:mainnet:${state.wallet.address}`, label: 'Connected Concordium Wallet' }] : [],
+            identities: [],
+            passkeyBound: true,
+            passkeyCredentialId: record.credentialId,
+          },
         };
       }
       if (url === '/api/wallet/cwp/providers') {

@@ -704,10 +704,42 @@ async function renderWizardModal() {
     const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
     const publicKeyJwk = await crypto.subtle.exportKey('jwk', kp.publicKey);
     const prfBytes = crypto.getRandomValues(new Uint8Array(32));
+    let credentialId = `pk_${bytesToHex(crypto.getRandomValues(new Uint8Array(12)))}`;
+    let hardwareWebAuthn = false;
+
+    // Enroll a real platform hardware Passkey (Windows Hello / Touch ID / FIDO2) when available in browser
+    if (window.PublicKeyCredential && navigator.credentials?.create) {
+      try {
+        const challenge = crypto.getRandomValues(new Uint8Array(32));
+        const userBytes = new TextEncoder().encode(state.wallet?.address || 'agent-os-owner').slice(0, 64);
+        const cred = await navigator.credentials.create({
+          publicKey: {
+            challenge,
+            rp: { name: 'Agent OS Protocol', id: location.hostname || 'localhost' },
+            user: {
+              id: userBytes,
+              name: state.wallet?.address || 'agent-os-owner',
+              displayName: state.wallet?.address ? `${state.wallet.address.slice(0, 10)}…` : 'Agent OS Owner',
+            },
+            pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+            authenticatorSelection: { userVerification: 'preferred' },
+            timeout: 60_000,
+          },
+        });
+        if (cred?.id) {
+          credentialId = cred.id;
+          hardwareWebAuthn = true;
+        }
+      } catch {
+        // Fallback cleanly to W3C WebCrypto ES256 if user cancels or platform authenticator is unavailable
+      }
+    }
+
     return {
-      credentialId: `pk_${bytesToHex(crypto.getRandomValues(new Uint8Array(12)))}`,
+      credentialId,
       publicKeyJwk,
       prfOutputHex: bytesToHex(prfBytes),
+      hardwareWebAuthn,
     };
   }
 
