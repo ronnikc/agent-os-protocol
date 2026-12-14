@@ -1,9 +1,9 @@
 # Agent OS Protocol — Machine-Readable Index (llms.txt)
-> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v4.3.1 · Open Protocol v2.0 · 122 Specialist Agents × 122 Bundled Skills × 23 Team Presets).
+> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v4.3.1 · Open Protocol v2.0 · 124 Specialist Agents × 124 Bundled Skills × 24 Team Presets).
 > License: Apache-2.0 | Website: https://agent-os-protocol.com | Repository: https://github.com/ronnikc/agent-os-protocol
 
 ## Interactive Zero-Wallet Portals
-- Live Client-Side WebCrypto Playground (5 Tabs, 120-Agent Composer, Hybrid PQC): https://agent-os-protocol.com/try/
+- Live Client-Side WebCrypto Playground (5 Tabs, 124-Agent Composer, Hybrid PQC): https://agent-os-protocol.com/try/
 - Visual Swarm Mission Control & AgentPassport v2 Showcase: https://agent-os-protocol.com/try/mission-control.html
 - Public Air-Gapped Cryptographic Proof Verifier (`/verify/`): https://agent-os-protocol.com/verify/
 - Live Hosted Age of Jarls Agent Deployer (`v7.0.0`): https://agent-os-protocol.com/apps/age-of-jarls/
@@ -36,8 +36,8 @@
 - Go: `sdks/go/agentosbridge` (+ `agentosbridge-pq`, `agentosbridge-concordium`) — Zero-dependency Go 1.22+ `crypto/ed25519`, WebAuthn ES256, Open Protocol v1.0–v2.0, and `DelegationChain` verifier (strict pinned/on-chain verification only)
 - Rust: `crates.io` `agent-os-protocol-bridge` (`sdks/rust/agent-os-bridge`, + `agent-os-protocol-pq`, `agent-os-protocol-concordium`) — Minimal Rust 2021 `ed25519-dalek` + `sha2`, Open Protocol v1.0–v2.0, and `DelegationChain` verifier (strict pinned/on-chain verification only)
 
-## Specialist Roster & Reference Apps (120 × 120 × 22)
-- **120 Specialist Agents × 120 Bundled Skills × 22 Curated Team Presets** (`0` violations, `0.2083` max pairwise Jaccard overlap, `100.0%` `SmartDispatch-120` top-1/top-3 precision, `0` catalog drift) spanning Engineering, Security/Auditing, Concordium Smart Contracts & ZKPs, Post-Quantum Cryptography, Polyglot SDKs, Enterprise SaaS, and the **Game Studio Swarm Pack** (`indie-game-studio` & `web3-gamemaster-leagues`).
+## Specialist Roster & Reference Apps (124 × 124 × 24)
+- **124 Specialist Agents × 124 Bundled Skills × 24 Curated Team Presets** (`0` violations, `0.2083` max pairwise Jaccard overlap, `100.0%` `SmartDispatch-124` top-1/top-3 precision, `0` catalog drift) spanning Engineering, Autonomous SOC & Detection-as-Code (`autonomous-soc-blue-team`), Security/Auditing, Concordium Smart Contracts & ZKPs, Post-Quantum Cryptography (`pqc-transition-and-cbom-squad`), Polyglot SDKs, Enterprise SaaS, and the **Game Studio Swarm Pack** (`indie-game-studio` & `web3-gamemaster-leagues`).
 - **`apps/age-of-jarls-agent/` (`v7.0.0` "Odin's Treasury"):** Standalone zero-dependency Concordium CIS-8004 + BYOK AI Jarl deployer for live multiplayer realms (`https://age-of-jarls.gothard.dk/`, `wss://age-of-jarls.gothard.dk/ws`) with strict `script-src 'self'` CSP, header-authenticated live model discovery (incl. Gemini 4), Ranked League `agentWallet` binding, and downloadable 1-file zero-npm Node 22+ `.mjs` runners.
 
 ## Core CLI Commands (`agent-os`)
@@ -54,9 +54,10 @@
 - `agent-os eval security-recall` — Run the locked 9-fixture planted-vulnerability + clean-control security recall benchmark (`SECURITY_RECALL_REGRESSION_BLOCKED`)
 - `agent-os doctor --x402|--wag|--fix` — Facilitator, Concordium badge, PayOnce VoP, IETF/MCP WAG (`oauth-wag+jwt`), and non-destructive local remediation diagnostics
 - `agent-os concordium contract init|audit|verify-abi` — Scaffold `concordium-std` Rust/WASM contracts, run 8-rule static security audits (`CCD-SC-001..008`), and verify byte-exact `Serial` binary ABIs (while keeping Agent OS Core escrow strictly zero-contract `pll-ready-no-custom-contract`)
-- `agent-os roster audit [--format json|sarif|junit]` — Audit the 122 Specialist Agents, 122 Bundled Skills, and 23 Team Presets for schema validity, zero orphan/dangling skills, and Jaccard non-overlap
-- `agent-os compose "<goal>"` — Dynamically compose a 2–6 specialist Maker-Checker DAG across the 122-agent roster with budget conservation and `DelegationChain` scopes
+- `agent-os roster audit [--format json|sarif|junit]` — Audit the 124 Specialist Agents, 124 Bundled Skills, and 24 Team Presets for schema validity, zero orphan/dangling skills, and Jaccard non-overlap
+- `agent-os compose "<goal>"` — Dynamically compose a 2–6 specialist Maker-Checker DAG across the 124-agent roster with budget conservation and `DelegationChain` scopes
 - `agent-os cbom [dir] [--json|--sarif|--mcp]` — Offline read-only CycloneDX 1.6 CBOM & quantum-risk discovery scanner (with skipped-file coverage accounting and read-only MCP server)
+- `agent-os soc <iocs|triage|validate-rule|msv|--mcp>` — MSV-gated SOC alert triage, offline IOC defanging, Sigma/Elastic Detection-as-Code validation, and fail-closed containment MCP server
 - `agent-os connect <claude|codex|cursor|vscode|mcp>` — Dry-run-first, reversible IDE & MCP governance wiring (`CONNECT_SECRET_EXPOSURE_BLOCKED`)
 - `agent-os memory compact` — Digest-preserving trace compaction (`COMPACT_CHAIN_BREAK_PREVENTED`)
 - `agent-os install <pack>` / `agent-os list` — Signed on-demand capability packs (`browser-cdp`, `local-models`, `acp-bridge`, `enterprise-auditor`, `commerce-x402`, `pq-receipts`)
@@ -71,4 +72,4 @@
 5. All local model/browser/panel services enforce loopback-only SSRF guards and secret redaction before audit export.
 6. IETF/MCP Workload Authorization Grants (`oauth-wag+jwt`, `agent-os doctor --wag`) authenticate workloads but can never replace human-signed `DecisionReceipt` approvals (`WAG_CANNOT_REPLACE_HUMAN_RECEIPT`).
 7. Multi-tenant enterprise isolation enforces PostgreSQL `FORCE ROW LEVEL SECURITY` (`TENANT_ISOLATION_VIOLATION`) and `QUOTA_CANNOT_BYPASS_SECURITY_GATE` while keeping `free-self-hosted` permanently free and unlimited.
-8. `agent-os roster audit` enforces 120 non-overlapping agents × 120 skills × 22 presets with zero catalog drift.
+8. `agent-os roster audit` enforces 124 non-overlapping agents × 124 skills × 24 presets with zero catalog drift.
