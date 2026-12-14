@@ -38,7 +38,7 @@
     "@agent-os-protocol/protocol-core": "^4.4.0",
     "@concordium/web-sdk": "^12.1.0",
     "@proof.com/x401-node": "0.3.4",
-    "@x402/concordium": "2.33.0",
-    "@x402/core": "2.33.0"
+    "@x402/concordium": "2.34.0",
+    "@x402/core": "2.34.0"
   }
 }
