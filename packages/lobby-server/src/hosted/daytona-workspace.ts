@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
-import { Daytona, DaytonaNotFoundError } from '@daytona/sdk';
+import { Daytona, DaytonaNotFoundError, type DaytonaV0Client } from '@daytona/sdk';
 import type { WorkspaceAdapter, WorkspaceProfile } from '@agent-os-protocol/protocol-core';
 import { createShellWorkspace } from './shell-workspace.js';
 import { WorkspaceAllocationRecovery } from './workspace-allocation.js';
@@ -26,8 +26,8 @@ export function createDaytonaWorkspace(config: {
   profile: WorkspaceProfile;
   command: string;
   maxMicrosPerSecond: number;
-}, client: (apiKey: string) => Pick<Daytona, 'get' | 'create' | 'delete' | 'list'> =
-  apiKey => new Daytona({ apiKey, apiUrl: 'https://app.daytona.io/api' })): WorkspaceAdapter {
+}, client: (apiKey: string) => Pick<DaytonaV0Client, 'get' | 'create' | 'delete' | 'list'> =
+  apiKey => new Daytona({ apiKey }).v0): WorkspaceAdapter {
   const profile = config.profile;
   const target = profile.regions[0];
   const expectedClass = profile.isolation === 'vm' ? 'linux-vm' : 'container';

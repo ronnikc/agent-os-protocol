@@ -31,7 +31,7 @@ import { createVercelWorkspace } from '../../packages/lobby-server/src/hosted/ve
 import { BoxError } from '@upstash/box';
 import { APIError } from '@vercel/sandbox';
 import type { ModalClient, SandboxCreateParams } from 'modal';
-import { DaytonaNotFoundError, type Daytona } from '@daytona/sdk';
+import { DaytonaNotFoundError, type DaytonaV0Client } from '@daytona/sdk';
 
 const policy = { workspaceEnabled: true, periodHours: 1, modelPerRun: 5000, modelPerPeriod: 5000,
   computePerRun: 100, computePerPeriod: 100, concurrency: 4, deadlineMs: 30_000 };
@@ -81,7 +81,7 @@ export async function verifyHostedControls() {
         if (daytonaCleanupDenied) throw new Error('Daytona cleanup denied');
         daytonaExists = false;
       },
-    } as unknown as Daytona;
+    } as unknown as DaytonaV0Client;
   });
   let daytonaRecord: { createRequestedAt?: number; providerId?: string } = {};
   const daytonaJournal = {
