@@ -21,12 +21,15 @@ import {
 import { dirname, join } from 'node:path';
 import {
   AGENT_MANDATE_PRESETS,
+  AgentWalletLockManager,
   WalletConnectPairingBridge,
   bindPasskeyToConcordiumAccount,
   completeIdentityIssuance,
   createConcordiumNetworkTransport,
   createSponsoredAgentMintTransport,
   deployConcordiumAccount,
+  discoverCwpProviders,
+  executeCwpOperation,
   exportPasskeyRecoveryEnvelope,
   listIdentityProviders,
   mintAgentIdsWithEmbeddedWallet,
@@ -38,6 +41,7 @@ import {
   type AgentMintCandidate,
   type ConcordiumNetwork,
   type ConcordiumNetworkTransport,
+  type CwpAccountEntry,
   type IdentityProviderEntry,
   type LocalConcordiumVault,
 } from '@agent-os-protocol/local-wallet';
@@ -53,6 +57,8 @@ export interface WalletVaultRouteDeps {
   fetchFn?: typeof fetch;
   networkTransport?: ConcordiumNetworkTransport;
   walletConnectBridge?: WalletConnectPairingBridge;
+  agentWalletLockManager?: AgentWalletLockManager;
+  cwpSearchDirs?: string[];
   buildIdentityRequest?: Parameters<typeof startIdentityIssuance>[1]['buildIdentityRequest'];
   buildRecoveryRequest?: Parameters<typeof recoverIdentitiesAndAccounts>[1]['buildRecoveryRequest'];
   submitCredentialDeployment?: Parameters<typeof deployConcordiumAccount>[1]['submitCredentialDeployment'];
@@ -61,6 +67,19 @@ export interface WalletVaultRouteDeps {
 
 const inMemorySignerPreferences = new WeakMap<LocalConcordiumVault, SigningProviderPreference>();
 const inMemoryWcBridges = new WeakMap<LocalConcordiumVault, WalletConnectPairingBridge>();
+const inMemoryLockManagers = new WeakMap<LocalConcordiumVault, AgentWalletLockManager>();
+
+function resolveLockManager(vault: LocalConcordiumVault, deps: WalletVaultRouteDeps): AgentWalletLockManager {
+  if (deps.agentWalletLockManager) return deps.agentWalletLockManager;
+  let existing = inMemoryLockManagers.get(vault);
+  if (!existing) {
+    const vp = deps.getVaultPath?.();
+    const sessionsDir = vp ? join(dirname(vp), 'agent-wallet-sessions') : undefined;
+    existing = new AgentWalletLockManager({ sessionsDir });
+    inMemoryLockManagers.set(vault, existing);
+  }
+  return existing;
+}
 
 function resolveWcBridge(vault: LocalConcordiumVault, deps: WalletVaultRouteDeps): WalletConnectPairingBridge {
   if (deps.walletConnectBridge) return deps.walletConnectBridge;
@@ -87,6 +106,7 @@ export async function handleWalletVaultRoutes(
 
   const vault = deps.getVault();
   const wcBridge = resolveWcBridge(vault, deps);
+  const lockManager = resolveLockManager(vault, deps);
   const prefPath = resolvePrefPath(deps);
   const getSignerPref = (): SigningProviderPreference => {
     if (prefPath) return readSignerPreferenceFile(prefPath).preference;
@@ -131,6 +151,52 @@ export async function handleWalletVaultRoutes(
 
   if (path === '/api/wallet/walletconnect/status' && method === 'GET') {
     sendJson(res, { ok: true, walletConnect: wcBridge.getStatus() }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/wallet/cwp/providers' && method === 'GET') {
+    const discovered = await discoverCwpProviders({
+      ...(deps.cwpSearchDirs ? { searchDirs: deps.cwpSearchDirs } : {}),
+    });
+    sendJson(
+      res,
+      {
+        ok: true,
+        discovered,
+        linked: wcBridge.listLinkedCwpProviders(),
+      },
+      200,
+      req,
+    );
+    return true;
+  }
+
+  if (path === '/api/wallet/agents/sessions' && method === 'GET') {
+    const agentDid = ctx.url.searchParams.get('agentDid') || undefined;
+    const activeOnly = ctx.url.searchParams.get('activeOnly') === '1';
+    sendJson(
+      res,
+      {
+        ok: true,
+        sessions: lockManager.store.listSessions({ agentDid, activeOnly }),
+        pendingApprovals: lockManager.listPendingApprovals(ctx.url.searchParams.get('includeResolved') === '1'),
+      },
+      200,
+      req,
+    );
+    return true;
+  }
+
+  if (path === '/api/wallet/agents/approvals' && method === 'GET') {
+    sendJson(
+      res,
+      {
+        ok: true,
+        approvals: lockManager.listPendingApprovals(ctx.url.searchParams.get('includeResolved') === '1'),
+      },
+      200,
+      req,
+    );
     return true;
   }
 
@@ -204,6 +270,10 @@ export async function handleWalletVaultRoutes(
     method === 'POST' &&
     (path.startsWith('/api/wallet/sign/') ||
       path.startsWith('/api/wallet/agents/mint') ||
+      path.startsWith('/api/wallet/agents/lock') ||
+      path.startsWith('/api/wallet/agents/spend') ||
+      path.startsWith('/api/wallet/agents/approvals') ||
+      path.startsWith('/api/wallet/agents/drain') ||
       path === '/api/wallet/account/deploy' ||
       path === '/api/wallet/faucet' ||
       path === '/api/wallet/export-backup' ||
@@ -604,6 +674,125 @@ export async function handleWalletVaultRoutes(
         ...(sponsorSubmitFn ? { submitSponsoredMint: sponsorSubmitFn } : {}),
       });
       sendJson(res, { ...result, wallet: vault.getStatus() }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/cwp/link' && method === 'POST') {
+      const body = await parseBody(req);
+      const shortName = String(body.shortName ?? '').trim();
+      if (!shortName) {
+        sendJson(res, { ok: false, error: 'shortName is required to link a CAIP-397 provider.' }, 400, req);
+        return true;
+      }
+      const discovered = await discoverCwpProviders({
+        ...(deps.cwpSearchDirs ? { searchDirs: deps.cwpSearchDirs } : {}),
+      });
+      const provider = discovered.find((p) => p.shortName === shortName && p.info);
+      if (!provider) {
+        sendJson(res, { ok: false, error: `CAIP-397 provider "wallet-${shortName}" not found on PATH.` }, 404, req);
+        return true;
+      }
+      let accounts: CwpAccountEntry[] = Array.isArray(body.accounts) ? (body.accounts as CwpAccountEntry[]) : [];
+      if (accounts.length === 0) {
+        const resAcc = await executeCwpOperation<{ accounts?: CwpAccountEntry[] }>(provider.path, 'accounts');
+        accounts = Array.isArray(resAcc.accounts) ? resAcc.accounts : [];
+      }
+      const linked = wcBridge.linkCwpProvider(provider, accounts);
+      sendJson(res, { ok: true, linked, walletConnect: wcBridge.getStatus() }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/agents/lock' && method === 'POST') {
+      const body = await parseBody(req);
+      const agent = body.agent as AgentMintCandidate;
+      if (!agent?.slug) {
+        sendJson(res, { ok: false, error: 'agent.slug is required.' }, 400, req);
+        return true;
+      }
+      const sponsorSubmitFn =
+        deps.submitSponsoredMint ??
+        (process.env.AGENT_OS_REGISTRY_SPONSOR_URL || process.env.AGENT_OS_AGENT_REGISTRY_MCP_URL
+          ? createSponsoredAgentMintTransport({ ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}) })
+          : undefined);
+      const locked = await lockManager.lockAgentWallet(vault, {
+        agent,
+        mandatePreset: (typeof body.mandatePreset === 'string' ? body.mandatePreset : 'commerce-capped') as AgentMandatePresetId,
+        chain: typeof body.chain === 'string' ? body.chain : undefined,
+        boundWalletAccount: typeof body.boundWalletAccount === 'string' ? body.boundWalletAccount : undefined,
+        provider: typeof body.provider === 'string' ? body.provider : undefined,
+        assetSymbol: typeof body.assetSymbol === 'string' ? body.assetSymbol : undefined,
+        decimals: typeof body.decimals === 'number' ? body.decimals : undefined,
+        maxPerPaymentRaw: String(body.maxPerPaymentRaw ?? '5000000'),
+        maxPerDayRaw: String(body.maxPerDayRaw ?? '25000000'),
+        autoApproveMaxRaw: body.autoApproveMaxRaw !== undefined ? String(body.autoApproveMaxRaw) : undefined,
+        allowedRecipients: Array.isArray(body.allowedRecipients) ? body.allowedRecipients.map(String) : undefined,
+        allowAnyRecipient: typeof body.allowAnyRecipient === 'boolean' ? body.allowAnyRecipient : undefined,
+        maxCalls: typeof body.maxCalls === 'number' ? body.maxCalls : undefined,
+        ttlMs: typeof body.ttlMs === 'number' ? body.ttlMs : undefined,
+        concordiumBindingTokenId: typeof body.concordiumBindingTokenId === 'string' ? body.concordiumBindingTokenId : undefined,
+        confirmationToken: String(body.confirmationToken ?? ''),
+        ownerAccountAddress: typeof body.ownerAccountAddress === 'string' ? body.ownerAccountAddress : undefined,
+        ...(sponsorSubmitFn ? { submitSponsoredMint: sponsorSubmitFn } : {}),
+      });
+      sendJson(res, { ...locked, wallet: vault.getStatus() }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/agents/spend' && method === 'POST') {
+      const body = await parseBody(req);
+      const result = await lockManager.proposeAgentSpend({
+        sessionId: String(body.sessionId ?? ''),
+        callerAgentDid: String(body.callerAgentDid ?? ''),
+        operation: typeof body.operation === 'string' ? body.operation : 'send-transaction',
+        amountRaw: String(body.amountRaw ?? '0'),
+        recipient: typeof body.recipient === 'string' ? body.recipient : undefined,
+        summary: String(body.summary ?? ''),
+        vault,
+      });
+      const status = result.status === 'denied' ? 403 : result.status === 'approval_required' ? 202 : 200;
+      sendJson(res, { ok: result.status !== 'denied', ...result }, status, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/agents/approvals/resolve' && method === 'POST') {
+      const body = await parseBody(req);
+      const resolved = await lockManager.resolveSpendApproval({
+        approvalId: String(body.approvalId ?? ''),
+        decision: body.decision === 'reject' ? 'reject' : 'approve',
+        confirmationToken: typeof body.confirmationToken === 'string' ? body.confirmationToken : undefined,
+        vault,
+      });
+      sendJson(res, resolved, resolved.ok ? 200 : 400, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/agents/freeze' && method === 'POST') {
+      const body = await parseBody(req);
+      const sessionId = String(body.sessionId ?? '');
+      const session = body.unfreeze
+        ? lockManager.store.unfreezeSession(sessionId)
+        : lockManager.store.freezeSession(sessionId, typeof body.reason === 'string' ? body.reason : undefined);
+      sendJson(res, { ok: true, session }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/agents/revoke' && method === 'POST') {
+      const body = await parseBody(req);
+      const session = lockManager.store.revokeSession(
+        String(body.sessionId ?? ''),
+        typeof body.reason === 'string' ? body.reason : undefined,
+      );
+      sendJson(res, { ok: true, session }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/wallet/agents/drain' && method === 'POST') {
+      const body = await parseBody(req);
+      const drained = lockManager.store.drainAndRevokeSession(
+        String(body.sessionId ?? ''),
+        typeof body.destinationAddress === 'string' ? body.destinationAddress : undefined,
+      );
+      sendJson(res, { ok: true, ...drained }, 200, req);
       return true;
     }
 

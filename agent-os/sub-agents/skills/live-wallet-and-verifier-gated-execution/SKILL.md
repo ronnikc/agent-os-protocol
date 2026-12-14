@@ -2,10 +2,10 @@ Title: Live Concordium Wallet Transport, Configurable Signing & Verifier-Gated E
 Keywords: concordium-grpc, wallet-proxy, testnet-faucet, signing-provider, chrome-fallback, walletconnect, os-keychain, task-verifier, verification-verdict, capability-refusal, setup-blueprint, auto-updater, explore-demo, npm-oidc
 Agents: identity, security, frontend, developer-experience-engineer, lobby-architect, boss-agent, test
 When to use: Configure live Concordium network transports, multi-wallet signing preferences, OS Keychain unlock, WalletConnect pairing, and verifier completion gates.
-Version: 1.1.0
-Last updated: 2026-12-08
+Version: 1.2.0
+Last updated: 2026-12-14
 
-Operate and verify Phase 13 live Concordium execution, configurable multi-wallet signing, verifier-gated task completion, and turnkey Setup Blueprints across Local, Desktop, and Remote Lobby surfaces.
+Operate and verify live Concordium execution, seamless 1-click Agent ID wallet locking, bidirectional WalletConnect CAIP-397 (CWP) interoperability (`wallet-agent-os` + `wallet-walletconnect`), non-custodial Wallet MCP tools, and verifier-gated task completion across Local, Desktop, and Remote Lobby surfaces.
 
 ---
 
@@ -21,9 +21,10 @@ Operate and verify Phase 13 live Concordium execution, configurable multi-wallet
    - Local/Desktop `auto` uses Embedded Concordium Wallet in-app (zero browser tabs) when initialized & unlocked, and falls back cleanly to Chrome Browser Wallet (`/wallet-handoff`) when unconfigured or explicitly selected.
    - Remote Lobby (`apps/lobby-web`) defaults natively to Chrome Browser Wallet / Device Passkey / WalletConnect v2.
 
-3. **OS Keychain Auto-Unlock, Optional WalletConnect v2 & Multi-Account**
+3. **OS Keychain Auto-Unlock, WalletConnect CAIP-397 (CWP) & 1-Click Agent Wallet Lock**
    - Desktop IPC (`/api/wallet/keychain/export-key`, `/api/wallet/unlock-with-key`) seals/unseals the 256-bit unlock key via Rust OS Keychain while preserving mandatory single-use `requestSigningConfirmation()` tokens on every signature.
-   - `WalletConnectPairingBridge` remains dormant when `AGENT_OS_WALLETCONNECT_PROJECT_ID` is unset and enables `wc:<topic>@2` pairing (`ccd:mainnet` / `ccd:testnet`) when configured.
+   - `WalletConnectPairingBridge` pairs Concordium Mobile (`ccd:mainnet`/`ccd:testnet`) AND links external CAIP-397 (`wallet-walletconnect`, `wallet-companion`) providers for 700+ EVM/Solana wallets (`discoverCwpProviders`, `createGovernedCwpX402Signer`).
+   - `AgentWalletLockManager` (`/api/wallet/agents/lock`, `apps/panel/js/agent-wallet-wizard.js`) atomically mints a Concordium Agent ID (DID), issues a fail-closed CAIP-397 agent-locked session (`agentDid`, per-tx/daily caps, recipient allowlist, 2-tier autonomous vs. 5-min human approval escalation, `VOICE_CANNOT_SIGN`), and exposes both `wallet-agent-os` (CAIP-397 CLI) and `AgentWalletMcpServer` (`agent-os wallet mcp`).
 
 4. **Verifier-Gated Completion, Recomputed Mandate Gate & Typed Refusal Ledger (`packages/protocol-core/src/task-verifiers.ts`)**
    - `enforceTaskCompletionGate()` blocks task completion (`409 VERIFICATION_REQUIRED`) unless all required `TaskVerifierContract` checks (`file-exists`, `json-schema`, `command`, approved `skill-verifier`) pass and emit `VerificationVerdict` records.

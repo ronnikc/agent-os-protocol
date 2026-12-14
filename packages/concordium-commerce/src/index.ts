@@ -509,3 +509,12 @@ export {
   type FizzlLimitsUpgradeMultisig,
   type UpgradeAuthorityAssessment,
 } from './fizzl-limits-solana.js';
+export {
+  createGovernedCwpX402Signer,
+  type CwpX402SpendGate,
+  type CwpX402SpendGateDecision,
+  type GovernedCwpOutcome,
+  type GovernedCwpRefusalResult,
+  type GovernedCwpSignResult,
+  type GovernedCwpX402SignerOptions,
+} from './cwp-x402-signer.js';

@@ -12,3 +12,7 @@ export * from './passkey-recovery.js';
 export * from './agent-mint.js';
 export * from './network-client.js';
 export * from './walletconnect-bridge.js';
+export * from './cwp-protocol.js';
+export * from './agent-wallet-lock.js';
+export * from './cwp-bin.js';
+export * from './wallet-mcp-server.js';
