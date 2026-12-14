@@ -284,6 +284,20 @@ export async function fetchJson(url, opts) {
       if (url === '/api/wallet/sign/prepare') {
         return { ok: true, challenge: { confirmationToken: 'hosted-session-confirmed' } };
       }
+      if (url === '/api/wallet/agents/mint-batch') {
+        let body = {};
+        try { body = JSON.parse(finalOpts.body || '{}'); } catch {}
+        const agents = Array.isArray(body.agents) ? body.agents : [];
+        const preset = String(body.mandatePreset || 'workspace-builder');
+        const ownerSuffix = (state.wallet.address || 'hosted').slice(0, 8).toLowerCase();
+        const minted = agents.map((a) => ({
+          slug: a.slug,
+          name: a.name || a.slug,
+          agentDid: `did:ccd:mainnet:agent:${a.slug}-${ownerSuffix}`,
+          mandate: { preset },
+        }));
+        return { ok: true, minted };
+      }
       if (url === '/api/wallet/linked-wallets' && lid) {
         return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lid)}/linked-wallets`);
       }

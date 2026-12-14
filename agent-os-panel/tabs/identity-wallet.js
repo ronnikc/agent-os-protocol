@@ -262,7 +262,7 @@ async function renderWizardModal() {
       </div>
     `;
   } else if (activeStep === 4) {
-    const roles = (state.agents || []).slice(0, 12);
+    const roles = (state.agents || []).slice(0, 24);
     const presets = cachedPresets.length ? cachedPresets : [
       { id: 'read-only', label: 'Read-Only Assistant', description: 'Safe reading & answers only.' },
       { id: 'workspace-builder', label: 'Workspace Builder', description: 'Can edit files inside local sandbox.' },
@@ -271,12 +271,12 @@ async function renderWizardModal() {
     stepHtml = `
       <div class="skill-subcard">
         <h3 style="margin:0 0 6px 0;font-size:13px;">1-Click Gasless Agent ID Minting &amp; Scoped Mandates</h3>
-        <p style="font-size:11px;color:var(--text-muted);margin:0 0 8px 0;">Select agents to anchor to your verified Human Identity (sponsored / gasless on CIS-8004) with clear plain-English permissions.</p>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;" id="iw-agent-picks">
+        <p style="font-size:11px;color:var(--text-muted);margin:0 0 10px 0;">Select agents to anchor to your verified Human Identity (sponsored / gasless on CIS-8004) with clear plain-English permissions.</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:8px;margin-bottom:12px;max-height:240px;overflow-y:auto;padding-right:4px;" id="iw-agent-picks">
           ${roles.map((a, idx) => `
-            <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:4px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg-base);">
-              <input type="checkbox" data-iw-agent-slug="${escapeHtml(a.slug)}" data-iw-agent-name="${escapeHtml(a.name)}" ${idx < 2 ? 'checked' : ''} />
-              ${escapeHtml(a.name)}
+            <label style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:500;text-transform:none;letter-spacing:0;margin:0;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-base);color:var(--text-primary);cursor:pointer;box-sizing:border-box;">
+              <input type="checkbox" data-iw-agent-slug="${escapeHtml(a.slug)}" data-iw-agent-name="${escapeHtml(a.name)}" ${idx < 2 ? 'checked' : ''} style="width:15px;height:15px;min-width:15px;flex-shrink:0;margin:0;padding:0;" />
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(a.name)}">${escapeHtml(a.name)}</span>
             </label>
           `).join('')}
         </div>
@@ -285,7 +285,7 @@ async function renderWizardModal() {
             ${presets.map(p => `<option value="${escapeHtml(p.id)}" ${p.id === 'workspace-builder' ? 'selected' : ''}>${escapeHtml(p.label)} — ${escapeHtml(p.description)}</option>`).join('')}
           </select>
         </label>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
           <button type="button" class="btn btn-primary btn-sm" id="iw-btn-mint-agents">Mint Verified Agent IDs (Gasless)</button>
           <button type="button" class="btn btn-secondary btn-sm" data-iw-step="5">Configure Multi-Wallet Spending Limits →</button>
         </div>
