@@ -180,6 +180,8 @@ export async function fetchJson(url, opts) {
       const lid = s?.lobbyId;
       if (url === '/api/wallet/status') {
         const linked = lid ? await fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lid)}/linked-wallets`).catch(() => null) : null;
+        let hostedPk = null;
+        try { hostedPk = JSON.parse(localStorage.getItem('agentos.hosted.passkey') || 'null'); } catch {}
         return {
           ok: true,
           wallet: {
@@ -189,11 +191,91 @@ export async function fetchJson(url, opts) {
             activeAccountAddress: state.wallet.address || linked?.primaryConcordium?.address || undefined,
             accounts: state.wallet.address ? [{ address: state.wallet.address, did: s?.identityRef || `did:ccd:mainnet:${state.wallet.address}`, label: 'Connected Concordium Wallet' }] : [],
             identities: [],
-            passkeyBound: false,
+            passkeyBound: Boolean(hostedPk?.credentialId),
+            passkeyCredentialId: hostedPk?.credentialId || undefined,
           },
           linkedWallets: linked?.wallets ?? [],
           lockPresets: linked?.lockPresets ?? [],
           walletConnect: { configured: false, paired: false, reason: 'Use Tab 5 to link Ethereum/Base or Solana wallets directly in Hosted mode.' },
+        };
+      }
+      if (url === '/api/wallet/passkey/bind') {
+        let body = {};
+        try { body = JSON.parse(finalOpts.body || '{}'); } catch {}
+        const acct = state.wallet.address || s?.identityRef || 'concordium-hosted-account';
+        const record = {
+          credentialId: String(body.credentialId || `pk_${Date.now().toString(16)}`),
+          publicKeyJwk: body.publicKeyJwk || null,
+          boundAccountAddress: acct,
+          hardwareWebAuthn: Boolean(body.hardwareWebAuthn),
+          boundAt: new Date().toISOString(),
+          revokedCredentialIds: [],
+        };
+        try { localStorage.setItem('agentos.hosted.passkey', JSON.stringify(record)); } catch {}
+        return {
+          ok: true,
+          bound: record,
+          wallet: {
+            initialized: true,
+            locked: false,
+            network: 'mainnet',
+            activeAccountAddress: state.wallet.address || undefined,
+            accounts: state.wallet.address ? [{ address: state.wallet.address, did: s?.identityRef || `did:ccd:mainnet:${state.wallet.address}`, label: 'Connected Concordium Wallet' }] : [],
+            identities: [],
+            passkeyBound: true,
+            passkeyCredentialId: record.credentialId,
+          },
+        };
+      }
+      if (url === '/api/wallet/passkey/export-recovery') {
+        let hostedPk = null;
+        try { hostedPk = JSON.parse(localStorage.getItem('agentos.hosted.passkey') || 'null'); } catch {}
+        if (!hostedPk?.credentialId) {
+          return { ok: false, error: 'Bind a Device Passkey first.' };
+        }
+        return {
+          ok: true,
+          recoveryEnvelope: {
+            schema: 'agent-os-passkey-recovery/v1',
+            mode: 'hosted-browser-webauthn',
+            network: 'mainnet',
+            accountAddress: hostedPk.boundAccountAddress,
+            credentialId: hostedPk.credentialId,
+            publicKeyJwk: hostedPk.publicKeyJwk,
+            hardwareWebAuthn: Boolean(hostedPk.hardwareWebAuthn),
+            exportedAt: new Date().toISOString(),
+          },
+        };
+      }
+      if (url === '/api/wallet/passkey/rotate') {
+        let body = {};
+        try { body = JSON.parse(finalOpts.body || '{}'); } catch {}
+        let prev = null;
+        try { prev = JSON.parse(localStorage.getItem('agentos.hosted.passkey') || 'null'); } catch {}
+        const revoked = [...(prev?.revokedCredentialIds || []), ...(prev?.credentialId ? [prev.credentialId] : [])];
+        const acct = state.wallet.address || s?.identityRef || 'concordium-hosted-account';
+        const record = {
+          credentialId: String(body.newCredentialId || `pk_${Date.now().toString(16)}`),
+          publicKeyJwk: body.newPublicKeyJwk || null,
+          boundAccountAddress: acct,
+          hardwareWebAuthn: Boolean(body.hardwareWebAuthn),
+          boundAt: new Date().toISOString(),
+          revokedCredentialIds: revoked,
+        };
+        try { localStorage.setItem('agentos.hosted.passkey', JSON.stringify(record)); } catch {}
+        return {
+          ok: true,
+          rotated: { credentialId: record.credentialId, revokedCredentialIds: revoked },
+          wallet: {
+            initialized: true,
+            locked: false,
+            network: 'mainnet',
+            activeAccountAddress: state.wallet.address || undefined,
+            accounts: state.wallet.address ? [{ address: state.wallet.address, did: s?.identityRef || `did:ccd:mainnet:${state.wallet.address}`, label: 'Connected Concordium Wallet' }] : [],
+            identities: [],
+            passkeyBound: true,
+            passkeyCredentialId: record.credentialId,
+          },
         };
       }
       if (url === '/api/wallet/cwp/providers') {
@@ -201,6 +283,20 @@ export async function fetchJson(url, opts) {
       }
       if (url === '/api/wallet/sign/prepare') {
         return { ok: true, challenge: { confirmationToken: 'hosted-session-confirmed' } };
+      }
+      if (url === '/api/wallet/agents/mint-batch') {
+        let body = {};
+        try { body = JSON.parse(finalOpts.body || '{}'); } catch {}
+        const agents = Array.isArray(body.agents) ? body.agents : [];
+        const preset = String(body.mandatePreset || 'workspace-builder');
+        const ownerSuffix = (state.wallet.address || 'hosted').slice(0, 8).toLowerCase();
+        const minted = agents.map((a) => ({
+          slug: a.slug,
+          name: a.name || a.slug,
+          agentDid: `did:ccd:mainnet:agent:${a.slug}-${ownerSuffix}`,
+          mandate: { preset },
+        }));
+        return { ok: true, minted };
       }
       if (url === '/api/wallet/linked-wallets' && lid) {
         return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lid)}/linked-wallets`);
@@ -1228,13 +1324,27 @@ export async function signInToLobby(options = {}) {
     return;
   }
 
-  if (!state.wallet.connected || !state.wallet.address) {
-    try {
+  // Always ensure the origin is actively whitelisted in the Concordium Browser Wallet
+  // before calling signMessage() — state.wallet.connected can be restored from localStorage
+  // after a browser restart or wallet lock, in which case signMessage() throws "Site is not whitelisted".
+  try {
+    const activeAcct = typeof provider.getMostRecentlySelectedAccount === 'function'
+      ? await provider.getMostRecentlySelectedAccount().catch(() => null)
+      : null;
+    if (!activeAcct || !state.wallet.connected || !state.wallet.address) {
       await connectWallet();
-    } catch (err) {
-      showAlert('Error', 'Wallet connection failed.');
-      return;
+    } else {
+      const addrStr = (typeof activeAcct === 'string')
+        ? activeAcct
+        : (activeAcct?.address || activeAcct?.toString?.() || String(activeAcct));
+      if (addrStr && addrStr !== '[object Object]') {
+        state.wallet.connected = true;
+        state.wallet.address = addrStr;
+      }
     }
+  } catch (err) {
+    showAlert('Error', 'Wallet connection failed.');
+    return;
   }
 
   if (!state.wallet.connected || !state.wallet.address) {
@@ -1256,7 +1366,19 @@ export async function signInToLobby(options = {}) {
       throw new Error('Failed to obtain authentication challenge from server.');
     }
 
-    const signature = await provider.signMessage(state.wallet.address, challengeRes.challenge);
+    let signature;
+    try {
+      signature = await provider.signMessage(state.wallet.address, challengeRes.challenge);
+    } catch (signErr) {
+      const msg = String(signErr?.message || signErr || '');
+      if (/whitelist|not connected|connect/i.test(msg)) {
+        await connectWallet();
+        if (!state.wallet.address) throw signErr;
+        signature = await provider.signMessage(state.wallet.address, challengeRes.challenge);
+      } else {
+        throw signErr;
+      }
+    }
     
     const verifyRes = await fetchJson('/api/v1/agent-lobby/auth/verify-wallet', {
       method: 'POST',

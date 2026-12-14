@@ -111,25 +111,53 @@ export async function openPairPhoneModal() {
   }
 
   showModal(
-    'Pair Mobile Companion (QR)',
-    '<div id="pair-phone-modal-root" style="min-height:220px;color:var(--color-text-soft);">Generating short-lived pairing token and inline SVG QR...</div>',
+    `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px;">
+       <h2 style="margin:0;">Pair Mobile Companion (QR)</h2>
+       <button type="button" class="btn btn-secondary btn-sm" id="pair-phone-close-btn">Close</button>
+     </div>
+     <div id="pair-phone-modal-root" style="min-height:180px;color:var(--color-text-soft);">Generating short-lived pairing token…</div>`,
+    { keyboardDialog: true },
   );
+  document.getElementById('pair-phone-close-btn')?.addEventListener('click', () => {
+    if (pairCountdownTimer) { clearInterval(pairCountdownTimer); pairCountdownTimer = null; }
+    document.getElementById('modal-overlay')?.click();
+  });
 
   const root = document.getElementById('pair-phone-modal-root');
   if (!root) return;
 
   try {
-    const [pairRes, sessRes] = await Promise.all([
-      fetchJson('/api/companion/pair', {
+    let pairRes;
+    let sessRes = { sessions: [] };
+    if (typeof window !== 'undefined' && window.AGENT_OS_HOSTED) {
+      let sess = null;
+      try { sess = JSON.parse(localStorage.getItem('agentos.hosted.session') || 'null'); } catch {}
+      const lobbyId = sess?.lobbyId || 'default';
+      const memberDid = sess?.identityRef || (window.state?.wallet?.address ? `did:ccd:mainnet:${window.state.wallet.address}` : `did:ccd:mainnet:owner`);
+      pairRes = await fetchJson(`/api/v1/agent-lobby/${encodeURIComponent(lobbyId)}/companion/pair`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ memberRole: 'owner', ttlMs: 120_000 }),
-      }),
-      fetchJson('/api/companion/sessions').catch(() => ({ sessions: [] })),
-    ]);
+        body: JSON.stringify({ memberDid, memberRole: 'owner', lobbyOrigin: window.location.origin, ttlMs: 120_000 }),
+      });
+      if (pairRes?.ok && !pairRes.pairUrl && pairRes.pairingUrl) {
+        pairRes.pairUrl = pairRes.pairingUrl;
+      }
+      if (pairRes?.ok && !pairRes.pairUrl && pairRes.token) {
+        pairRes.pairUrl = `${window.location.origin}/companion.html#pair=${encodeURIComponent(pairRes.token)}&lobby=${encodeURIComponent(lobbyId)}`;
+      }
+    } else {
+      [pairRes, sessRes] = await Promise.all([
+        fetchJson('/api/companion/pair', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ memberRole: 'owner', ttlMs: 120_000 }),
+        }),
+        fetchJson('/api/companion/sessions').catch(() => ({ sessions: [] })),
+      ]);
+    }
 
     if (!pairRes?.ok) {
-      root.innerHTML = `<div style="color:var(--color-red,#ef4444);">Failed to mint pairing QR: ${escapeHtml(pairRes?.error || 'unknown error')}</div>`;
+      root.innerHTML = `<div style="color:var(--color-red,#ef4444);">Failed to mint pairing link: ${escapeHtml(pairRes?.error || 'unknown error')}</div>`;
       return;
     }
 
@@ -140,19 +168,21 @@ export async function openPairPhoneModal() {
     root.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:12px;align-items:center;text-align:center;">
         <div style="font-size:12px;color:var(--color-text-soft);max-width:440px;">
-          Scan with your phone to pair <strong>Agent OS Mobile Companion</strong> (inspect &amp; Passkey/WalletConnect co-sign approvals only — remote workstation execution stays disabled).
+          Open or scan on your phone to pair <strong>Agent OS Mobile Companion</strong> (inspect &amp; Passkey/WalletConnect co-sign approvals only — remote workstation execution stays disabled).
         </div>
-        <div id="pair-phone-qr-box" style="padding:12px;background:#ffffff;border-radius:10px;border:1px solid var(--color-border);display:inline-flex;">
-          ${safeSvg}
-        </div>
+        ${safeSvg
+          ? `<div id="pair-phone-qr-box" style="padding:12px;background:#ffffff;border-radius:10px;border:1px solid var(--color-border);display:inline-flex;">${safeSvg}</div>`
+          : `<div style="padding:12px 16px;border-radius:10px;background:rgba(0,229,212,0.08);border:1px solid rgba(0,229,212,0.3);font-size:12px;color:var(--color-cyan);">Short-lived pairing link ready — open on your phone or copy below.</div>`
+        }
         <div style="font-size:12px;">
           <span class="badge badge-info">Role: ${escapeHtml(pairRes.memberRole || 'owner')}</span>
           <span id="pair-phone-ttl" class="badge badge-info" style="margin-left:6px;">Expires in ${escapeHtml(String(pairRes.ttlSeconds || 120))}s</span>
         </div>
-        <div style="display:flex;gap:6px;width:100%;max-width:460px;">
-          <input type="text" id="pair-phone-url-input" readonly value="${escapeHtml(pairRes.pairUrl || '')}" style="flex:1;font-size:11px;font-family:monospace;padding:5px 8px;" />
+        <div style="display:flex;gap:6px;width:100%;max-width:480px;flex-wrap:wrap;justify-content:center;">
+          <input type="text" id="pair-phone-url-input" readonly value="${escapeHtml(pairRes.pairUrl || '')}" style="flex:1;min-width:220px;font-size:11px;font-family:monospace;padding:5px 8px;" />
           <button type="button" class="btn btn-secondary btn-sm" id="pair-phone-copy-btn">Copy Link</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="pair-phone-refresh-btn">New QR</button>
+          ${pairRes.pairUrl ? `<a href="${escapeHtml(pairRes.pairUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="text-decoration:none;">Open Companion ↗</a>` : ''}
+          <button type="button" class="btn btn-secondary btn-sm" id="pair-phone-refresh-btn">New Token</button>
         </div>
         <div id="pair-phone-live-status" role="status" style="font-size:12px;color:var(--color-text-soft);">Waiting for Mobile Companion scan or co-sign via live SSE...</div>
         <div style="width:100%;text-align:left;padding-top:8px;border-top:1px solid var(--color-border);">
