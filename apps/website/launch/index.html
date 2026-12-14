@@ -16,22 +16,22 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css?v=catalog-fold">
   <style>
-    .launch-main { max-width: 1080px; margin: 0 auto; padding: 112px 24px 80px; }
-    .launch-hero { text-align: center; margin-bottom: 36px; }
+    .launch-main { max-width: 1080px; margin: 0 auto; padding: 112px 24px 80px; box-sizing: border-box; }
+    .launch-hero { text-align: center; margin: 0 auto 36px; padding: 0; max-width: none; width: 100%; }
     .launch-eyebrow { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--color-cyan); margin-bottom: 10px; }
     .launch-hero h1 { font-size: clamp(2rem, 4vw, 3rem); background: var(--gradient-primary); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; margin-bottom: 12px; line-height: 1.15; }
     .launch-hero p { max-width: 740px; margin: 0 auto 18px; color: var(--color-text-muted); font-size: 16px; }
     .launch-badges { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
     .launch-badge { font-size: 12px; font-weight: 600; padding: 5px 12px; border-radius: 999px; background: rgba(0, 229, 212, 0.08); border: 1px solid rgba(0, 229, 212, 0.3); color: var(--color-cyan); }
-    .launch-grid { display: flex; flex-direction: column; gap: 22px; }
-    .launch-card { background: rgba(11, 19, 38, 0.78); border: 1px solid var(--color-border); border-radius: 16px; padding: 24px; }
+    .launch-grid { display: flex; flex-direction: column; align-items: stretch; gap: 22px; width: 100%; }
+    .launch-card { width: 100%; max-width: none; margin: 0; box-sizing: border-box; background: rgba(11, 19, 38, 0.78); border: 1px solid var(--color-border); border-radius: 16px; padding: 24px; }
     .launch-card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
     .launch-kicker { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: var(--color-cyan); }
     .launch-pill { font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: rgba(49, 140, 255, 0.12); border: 1px solid rgba(49, 140, 255, 0.35); color: #93c5fd; }
     .launch-pill.ok { background: rgba(34, 197, 94, 0.12); border-color: rgba(34, 197, 94, 0.4); color: #4ade80; }
     .launch-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
-    .launch-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--color-text-muted); }
-    .launch-field input, .launch-field select, .launch-field textarea { background: #050b18; border: 1px solid var(--color-border); border-radius: 8px; padding: 9px 11px; color: var(--color-text); font-size: 13px; font-family: inherit; }
+    .launch-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--color-text-muted); min-width: 0; }
+    .launch-field input, .launch-field select, .launch-field textarea { width: 100%; box-sizing: border-box; background: #050b18; border: 1px solid var(--color-border); border-radius: 8px; padding: 9px 11px; color: var(--color-text); font-size: 13px; font-family: inherit; }
     .launch-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
     .launch-btn { cursor: pointer; border: none; border-radius: 8px; padding: 9px 14px; font-size: 13px; font-weight: 600; background: linear-gradient(135deg, #00e5d4, #318cff); color: #04101f; }
     .launch-btn.secondary { background: rgba(49, 140, 255, 0.12); border: 1px solid rgba(49, 140, 255, 0.35); color: var(--color-text); }
