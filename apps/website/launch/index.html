@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*;">
+  <title>Launch Your Personal AI Agent | Agent OS Protocol</title>
+  <meta name="description" content="Launch a governed personal AI agent anchored to your Concordium ID &amp; multi-chain wallets (Concordium, Ethereum/Base, Solana) with spending limits, 5-minute async human approval, Web Search, e-commerce checkout, x402, WalletConnect CAIP-397, and MCP connectors.">
+  <link rel="canonical" href="https://agent-os-protocol.com/launch/">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://agent-os-protocol.com/launch/">
+  <meta property="og:title" content="Launch Your Personal AI Agent — Concordium ID, Multi-Wallet &amp; Spending Caps">
+  <meta property="og:description" content="Zero terminal required. Connect your Concordium ID + ETH/Solana wallets, set plain-English spending caps, enable Web Search, Browser Checkout, x402 &amp; MCP tools, test live in-browser, and download a 1-file zero-npm runner.">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css?v=catalog-fold">
+  <style>
+    .launch-main { max-width: 1080px; margin: 0 auto; padding: 112px 24px 80px; }
+    .launch-hero { text-align: center; margin-bottom: 36px; }
+    .launch-eyebrow { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--color-cyan); margin-bottom: 10px; }
+    .launch-hero h1 { font-size: clamp(2rem, 4vw, 3rem); background: var(--gradient-primary); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; margin-bottom: 12px; line-height: 1.15; }
+    .launch-hero p { max-width: 740px; margin: 0 auto 18px; color: var(--color-text-muted); font-size: 16px; }
+    .launch-badges { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+    .launch-badge { font-size: 12px; font-weight: 600; padding: 5px 12px; border-radius: 999px; background: rgba(0, 229, 212, 0.08); border: 1px solid rgba(0, 229, 212, 0.3); color: var(--color-cyan); }
+    .launch-grid { display: flex; flex-direction: column; gap: 22px; }
+    .launch-card { background: rgba(11, 19, 38, 0.78); border: 1px solid var(--color-border); border-radius: 16px; padding: 24px; }
+    .launch-card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+    .launch-kicker { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: var(--color-cyan); }
+    .launch-pill { font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: rgba(49, 140, 255, 0.12); border: 1px solid rgba(49, 140, 255, 0.35); color: #93c5fd; }
+    .launch-pill.ok { background: rgba(34, 197, 94, 0.12); border-color: rgba(34, 197, 94, 0.4); color: #4ade80; }
+    .launch-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
+    .launch-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--color-text-muted); }
+    .launch-field input, .launch-field select, .launch-field textarea { background: #050b18; border: 1px solid var(--color-border); border-radius: 8px; padding: 9px 11px; color: var(--color-text); font-size: 13px; font-family: inherit; }
+    .launch-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .launch-btn { cursor: pointer; border: none; border-radius: 8px; padding: 9px 14px; font-size: 13px; font-weight: 600; background: linear-gradient(135deg, #00e5d4, #318cff); color: #04101f; }
+    .launch-btn.secondary { background: rgba(49, 140, 255, 0.12); border: 1px solid rgba(49, 140, 255, 0.35); color: var(--color-text); }
+    .launch-btn.danger { background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; }
+    .launch-btn.active { box-shadow: 0 0 0 2px #00e5d4; }
+    .wallet-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+    .wallet-chip { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(5, 11, 24, 0.75); border: 1px solid var(--color-border); font-size: 12px; }
+    .wallet-chip code { font-size: 11px; color: var(--color-cyan); word-break: break-all; }
+    .tool-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin: 12px 0; }
+    .tool-card { padding: 12px; border-radius: 10px; background: rgba(5, 11, 24, 0.72); border: 1px solid var(--color-border); font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
+    .tool-card label { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--color-text); cursor: pointer; }
+    .launch-log { margin-top: 12px; padding: 14px; border-radius: 10px; background: #040914; border: 1px solid var(--color-border); font-family: 'Fira Code', monospace; font-size: 12px; color: #cbd5e1; white-space: pre-wrap; max-height: 280px; overflow: auto; }
+    .approval-box { margin-top: 12px; padding: 14px; border-radius: 10px; background: rgba(0, 229, 212, 0.08); border: 1px solid rgba(0, 229, 212, 0.4); font-size: 13px; display: none; }
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <header>
+    <a href="/" class="header-left" style="text-decoration:none;color:inherit;">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28" style="vertical-align: middle;">
+        <defs>
+          <linearGradient id="grad-cyan-blue" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4" /><stop offset="100%" stop-color="#318CFF" /></linearGradient>
+          <linearGradient id="grad-blue-violet" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF" /><stop offset="100%" stop-color="#9B5CFF" /></linearGradient>
+          <linearGradient id="grad-violet-purple" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF" /><stop offset="100%" stop-color="#C85BFF" /></linearGradient>
+          <linearGradient id="grad-cyan" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4" /><stop offset="100%" stop-color="#00C0B0" /></linearGradient>
+        </defs>
+        <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#grad-cyan)" />
+        <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#grad-cyan-blue)" />
+        <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#grad-blue-violet)" />
+        <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#grad-violet-purple)" />
+        <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#grad-blue-violet)" />
+        <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#grad-cyan-blue)" />
+        <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5" />
+      </svg>
+      <span class="brand-title" style="font-weight:bold;font-size:20px;">Agent OS Protocol</span>
+    </a>
+    <nav id="primary-nav" class="nav-links" aria-label="Main Navigation">
+      <a href="/">Home</a>
+      <a href="/launch/" class="nav-link-active" aria-current="page">Launch Agent</a>
+      <a href="/try/">Try Live</a>
+      <a href="/news/">News</a>
+      <a href="https://lobby.agent-os-protocol.com/" class="btn-lobby" target="_blank" rel="noopener noreferrer">Swarm Lobby</a>
+      <a href="https://github.com/ronnikc/agent-os-protocol" class="btn-github" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </nav>
+  </header>
+
+  <main id="main-content" class="launch-main">
+    <section class="launch-hero">
+      <span class="launch-eyebrow">Personal Agent Launcher · Zero Terminal · Zero Server Custody</span>
+      <h1>Launch Your Own Verified AI Agent in 60 Seconds</h1>
+      <p>
+        Built for Concordium ID &amp; Wallet holders (plus Ethereum/Base &amp; Solana wallets). Mint your personal Agent ID (DID),
+        lock plain-English spending limits &amp; async human approval, attach Web Search, E-Commerce Checkout, x402 / WalletConnect CAIP-397 &amp; MCP tools,
+        and run immediately — without touching a terminal or sharing private keys.
+      </p>
+      <div class="launch-badges">
+        <span class="launch-badge">Concordium ID Accountability</span>
+        <span class="launch-badge">1-Click ETH / Base + Solana</span>
+        <span class="launch-badge">WalletConnect CAIP-397</span>
+        <span class="launch-badge">5-Tool Commerce Chain</span>
+        <span class="launch-badge">Zero-npm 1-File Runner</span>
+      </div>
+    </section>
+
+    <div class="launch-grid">
+      <!-- STEP 1 -->
+      <section class="launch-card" id="launch-step-1">
+        <div class="launch-card-head">
+          <span class="launch-kicker">Step 1 of 4 · Connect Your Concordium ID &amp; Optional Multi-Chain Wallets</span>
+          <span class="launch-pill" id="pill-step-1">Not Connected</span>
+        </div>
+        <p style="font-size:13px;color:var(--color-text-muted);margin:0 0 12px 0;">
+          Your Concordium ID anchors legal accountability and zero-knowledge buyer proofs (age, EU residency, sanctions).
+          Optionally attach Ethereum/Base and Solana wallets to the same agent with 1 click.
+        </p>
+        <div class="launch-actions">
+          <button type="button" class="launch-btn" id="btn-connect-ccd">Connect Concordium Wallet</button>
+          <button type="button" class="launch-btn secondary" id="btn-add-eth">+ Add Ethereum / Base Wallet</button>
+          <button type="button" class="launch-btn secondary" id="btn-add-sol">+ Add Solana Wallet</button>
+          <button type="button" class="launch-btn secondary" id="btn-demo-wallet">Try Demo Identity (No Extension)</button>
+        </div>
+        <div class="wallet-list" id="connected-wallets-list"></div>
+      </section>
+
+      <!-- STEP 2 -->
+      <section class="launch-card" id="launch-step-2">
+        <div class="launch-card-head">
+          <span class="launch-kicker">Step 2 of 4 · Name Agent, Rules, Spending Caps &amp; Async Human Approval</span>
+          <span class="launch-pill" id="pill-step-2">Standard ($5/tx · $25/day)</span>
+        </div>
+        <div class="launch-row">
+          <label class="launch-field">Starter Template
+            <select id="agent-template">
+              <option value="research-shopping">Personal Research &amp; Shopping Assistant</option>
+              <option value="web3-analyst">Crypto &amp; x402 Commerce Analyst</option>
+              <option value="daily-briefing">Daily Briefing &amp; Price Monitor</option>
+              <option value="custom">Custom Personal Agent</option>
+            </select>
+          </label>
+          <label class="launch-field">Agent Name
+            <input id="agent-name" value="My Shopping & Research Agent" />
+          </label>
+          <label class="launch-field">Agent Slug (used for DID &amp; runner filename)
+            <input id="agent-slug" value="my-shopping-agent" />
+          </label>
+        </div>
+        <label class="launch-field" style="margin-bottom:12px;">Plain-English Agent Rules &amp; Instructions
+          <textarea id="agent-instructions" rows="2">Search the web for the best verified offers, compare prices, check merchant x402 / WalletConnect support, and never exceed my spending caps without my explicit wallet approval.</textarea>
+        </label>
+        <div class="launch-actions" style="margin-bottom:12px;">
+          <button type="button" class="launch-btn secondary" data-cap-preset="safe">Safe ($0 Read-Only)</button>
+          <button type="button" class="launch-btn secondary active" data-cap-preset="standard">Standard ($5/tx · $25/day)</button>
+          <button type="button" class="launch-btn secondary" data-cap-preset="power">Power ($25/tx · $100/day)</button>
+        </div>
+        <div class="launch-row">
+          <label class="launch-field">Max Per Order / Payment (USD)
+            <input id="cap-per-tx" type="number" min="0" step="0.5" value="5" />
+          </label>
+          <label class="launch-field">Max Per Day (USD, UTC Reset)
+            <input id="cap-per-day" type="number" min="0" step="1" value="25" />
+          </label>
+          <label class="launch-field">Autonomous Auto-Approve Up To (USD)
+            <input id="cap-auto-max" type="number" min="0" step="0.5" value="2" />
+          </label>
+        </div>
+        <div class="launch-row">
+          <label class="launch-field">Trusted Merchant Domains / Seller Addresses (optional, comma-separated)
+            <input id="allowed-sellers" placeholder="e.g. checkout.fizzl.eu, shop.example.com (new merchants always ask approval)" />
+          </label>
+          <label class="launch-field">Async Approval Alert Webhook (optional Slack / Discord / Telegram HTTPS URL — read-only alert)
+            <input id="approval-webhook" placeholder="Optional HTTPS webhook (CHAT_NOTIFICATION_CANNOT_SIGN enforced)" />
+          </label>
+        </div>
+      </section>
+
+      <!-- STEP 3 -->
+      <section class="launch-card" id="launch-step-3">
+        <div class="launch-card-head">
+          <span class="launch-kicker">Step 3 of 4 · Connect AI Brain (BYOK) &amp; 5-Tool E-Commerce Chain</span>
+          <span class="launch-pill ok" id="pill-step-3">5 Commerce Tools Ready</span>
+        </div>
+        <div class="launch-row">
+          <label class="launch-field">AI Model Provider (BYOK — keys stay strictly local)
+            <select id="model-provider">
+              <option value="openai">OpenAI (ChatGPT / GPT-4o)</option>
+              <option value="anthropic">Anthropic (Claude)</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="ollama">Local Ollama (Free, Offline)</option>
+            </select>
+          </label>
+          <label class="launch-field">Model ID
+            <input id="model-id" value="gpt-4o-mini" />
+          </label>
+          <label class="launch-field">Optional Temporary API Key (only for Fetch Models — NEVER embedded in download!)
+            <input id="byok-temp-key" type="password" placeholder="Optional: fetch live models (never saved)" />
+          </label>
+        </div>
+        <div class="launch-actions" style="margin-bottom:12px;">
+          <button type="button" class="launch-btn secondary" id="btn-fetch-models">Fetch Live Models</button>
+          <span id="models-fetch-status" style="font-size:12px;color:var(--color-text-muted);align-self:center;"></span>
+        </div>
+
+        <div class="tool-grid">
+          <div class="tool-card">
+            <label><input type="checkbox" id="tool-web-search" checked /> 1. Web Search</label>
+            <select id="search-provider" style="background:#0b1326;border:1px solid var(--color-border);color:var(--color-text);border-radius:6px;padding:6px;font-size:12px;">
+              <option value="duckduckgo">DuckDuckGo / Wikipedia (Zero API Key)</option>
+              <option value="tavily">Tavily Search API (TAVILY_API_KEY)</option>
+              <option value="brave">Brave Search API (BRAVE_API_KEY)</option>
+              <option value="serper">Serper Google API (SERPER_API_KEY)</option>
+            </select>
+            <span style="color:var(--color-text-muted);">Finds merchants, prices, and product pages.</span>
+          </div>
+          <div class="tool-card">
+            <label><input type="checkbox" id="tool-storefront" checked /> 2. Storefront &amp; x402 Inspector</label>
+            <span style="color:var(--color-text-muted);">SSRF-guarded HTTPS reader extracting product prices (<code>schema.org/Product</code>) and HTTP 402 quotes.</span>
+          </div>
+          <div class="tool-card">
+            <label><input type="checkbox" id="tool-browser-checkout" checked /> 3. Governed Browser Checkout</label>
+            <span style="color:var(--color-text-muted);">Adds items to cart via local Chromium CDP and pauses fail-closed before "Place Order" (1-click Human Takeover).</span>
+          </div>
+          <div class="tool-card">
+            <label><input type="checkbox" id="tool-governed-pay" checked /> 4. x402 + WalletConnect CAIP-397 Pay</label>
+            <span style="color:var(--color-text-muted);">Preflights Concordium ZKP buyer-requirements &amp; pays under cap via <code>wallet-agent-os</code> / <code>wallet-walletconnect</code>.</span>
+          </div>
+        </div>
+        <label class="launch-field">5. Optional External MCP Commerce Connectors (comma-separated HTTPS URLs — e.g. Shopify Storefront MCP, Stripe MCP)
+          <input id="mcp-servers" placeholder="Optional: https://store.example.com/mcp (wrapped automatically by your spend caps)" />
+        </label>
+      </section>
+
+      <!-- STEP 4 -->
+      <section class="launch-card" id="launch-step-4">
+        <div class="launch-card-head">
+          <span class="launch-kicker">Step 4 of 4 · Rehearse Commerce Guardrails Live &amp; Download 1-File Runner</span>
+          <span class="launch-pill ok" id="pill-step-4">Zero-npm Node 22+</span>
+        </div>
+        <div class="launch-actions">
+          <button type="button" class="launch-btn" id="btn-sim-under-cap">Test Flow: Search → Cart → Auto-Pay ($1.50)</button>
+          <button type="button" class="launch-btn secondary" id="btn-sim-escalate">Test Flow: Async Human Approval ($4.00)</button>
+          <button type="button" class="launch-btn danger" id="btn-sim-over-cap">Test Flow: Over-Cap Refusal ($12.00)</button>
+          <button type="button" class="launch-btn" id="btn-download-runner">Download 1-File Runner (.mjs)</button>
+          <button type="button" class="launch-btn secondary" id="btn-download-blueprint">Download Config (.json)</button>
+        </div>
+        <div class="approval-box" id="async-approval-card">
+          <div id="async-approval-text" style="margin-bottom:8px;"></div>
+          <div class="launch-actions">
+            <button type="button" class="launch-btn" id="btn-approve-live">Sign &amp; Approve (WebCrypto DecisionReceipt)</button>
+            <button type="button" class="launch-btn danger" id="btn-reject-live">Reject Order</button>
+          </div>
+        </div>
+        <pre class="launch-log" id="launch-output">Connect your Concordium Wallet (or click "Try Demo Identity") above, then test the full Search → Checkout → Governed Pay flow or download your standalone zero-npm runner.</pre>
+      </section>
+    </div>
+  </main>
+
+  <script type="module" src="/launch/app.js"></script>
+</body>
+</html>

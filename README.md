@@ -6,7 +6,7 @@
 
 Orchestrate **124 specialist agents**, **124 bundled skills**, and **24 curated team presets** locally or across a hosted Swarm Lobby — with **Open Protocol v2.0** cryptographic receipts (`Ed25519` + Hardware `FIDO2` + NIST FIPS-204 `ML-DSA-65`), **AG-UI / A2A / MCP `2025-03-26`** interop, live **Watch & Take Over** browser sessions, offline **CycloneDX 1.6 CBOM** (`agent-os cbom`) & **MSV-gated SOC / Detection-as-Code** (`agent-os soc`), and **Concordium & EUDI** sovereign identity.
 
-[Website](https://agent-os-protocol.com) · [Try Live in 60s (Zero Wallet)](https://agent-os-protocol.com/try/) · [Verify Proof Air-Gapped](https://agent-os-protocol.com/verify/) · [Docs](docs/README.md) · [AI Setup (`prompt.txt`)](prompt.txt)
+[Website](https://agent-os-protocol.com) · [Launch Personal Agent](https://agent-os-protocol.com/launch/) · [Try Live in 60s (Zero Wallet)](https://agent-os-protocol.com/try/) · [Verify Proof Air-Gapped](https://agent-os-protocol.com/verify/) · [Docs](docs/README.md) · [AI Setup (`prompt.txt`)](prompt.txt)
 
 ![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)
 &nbsp;Version: **v4.4.1**
@@ -299,6 +299,8 @@ The Concordium Agent Registry links a DID and Agent ID Card to an active on-chai
 
 | Capability | Status |
 |---|---|
+| **Personal Agent Launcher (`/launch/`)** | Non-technical Concordium ID & multi-wallet (ETH/Base + Solana) launcher at [agent-os-protocol.com/launch/](https://agent-os-protocol.com/launch/) with plain-English spending caps, 5-minute async human approval, live WebCrypto rehearsal, 5-tool e-commerce chain (`web_search`, `inspect_storefront`, `browser_checkout`, `governed_pay`, `mcp_call`), and 1-file zero-npm Node 22+ `.mjs` runner download. |
+| **WalletConnect CAIP-397 (`wallet-agent-os`) & Multi-Wallet Lock** | Bidirectional CAIP-397 CLI Wallet Protocol support: routes EVM/Solana signing through `wallet-walletconnect` / `wallet-companion` behind Agent OS spend caps, exposes Agent OS itself as `wallet-agent-os` + `agent-os wallet mcp`, and links multiple ETH/Base & Solana wallets to a single Concordium Human ID (`verify-phase33-agent-wallet`). |
 | **x401 credential proofs** | The [hosted proof test](https://lobby.agent-os-protocol.com/panel/x401-test.html) accepts a synthetic Agent ID presentation and rejects replay. A hosted agent exchange with an independent verifier remains a release gate. |
 | **x402 v2 sponsored payments & self-hosted facilitator** | Includes a reusable self-hosted Concordium x402 facilitator (`agent-os facilitator`) supporting native **CCD** and **PLT stablecoins** (`EURR`, `USDR`) with daily quotas, seller allow-lists, energy caps, pre-sponsor PLT pause/allow/deny checks, memo-hash receipts, spend statements (`agent-os wallet statement`), pre-spend preflight (`agent-os doctor --x402 <url>`), and composable seller/buyer Concordium identity & ZK proof policies. The [Testnet Merchant](https://lobby.agent-os-protocol.com/panel/x402-merchant.html) shows quote availability and links to facilitator setup. The public Mainnet merchant is disabled. |
 | **Concordium Verify & Pay** | A local HTTP test settled 10 CCD on mainnet from a QA wallet. The verifier checked the finalized sender, recipient, and amount before granting access and rejected replay. |

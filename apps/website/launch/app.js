@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+import {
+  buildLauncherBlueprint,
+  generatePersonalAgentRunnerSource,
+  sanitizeAgentSlug,
+} from './runner-template.js';
+
+const $ = (id) => document.getElementById(id);
+
+const launcherState = {
+  ownerDid: '',
+  ownerAddress: '',
+  agentDid: '',
+  network: 'mainnet',
+  wallets: [],
+  spentTodayUsd: 0,
+  pendingApproval: null,
+  ephemeralKeyPair: null,
+};
+
+const CAP_PRESETS = {
+  safe: { maxTx: 0, maxDay: 0, autoMax: 0, label: 'Safe ($0 Read-Only)' },
+  standard: { maxTx: 5, maxDay: 25, autoMax: 2, label: 'Standard ($5/tx · $25/day)' },
+  power: { maxTx: 25, maxDay: 100, autoMax: 10, label: 'Power ($25/tx · $100/day)' },
+};
+
+const MODEL_DEFAULTS = {
+  openai: 'gpt-4o-mini',
+  anthropic: 'claude-3-7-sonnet-latest',
+  gemini: 'gemini-2.5-flash',
+  ollama: 'llama3.2',
+};
+
+function logLine(text) {
+  const out = $('launch-output');
+  if (!out) return;
+  const stamp = new Date().toISOString().slice(11, 19);
+  out.textContent = `[${stamp}] ${text}\n${out.textContent === 'Connect your Concordium Wallet (or click "Try Demo Identity") above, then test the full Search → Checkout → Governed Pay flow or download your standalone zero-npm runner.' ? '' : out.textContent}`;
+}
+
+async function sha256Hex(str) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function signWebCryptoReceipt(payload) {
+  if (!launcherState.ephemeralKeyPair) {
+    launcherState.ephemeralKeyPair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify'],
+    );
+  }
+  const canonical = JSON.stringify(payload);
+  const termsDigest = await sha256Hex(canonical);
+  const sigBuf = await crypto.subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    launcherState.ephemeralKeyPair.privateKey,
+    new TextEncoder().encode(`agent-os-decision-receipt-v1:${termsDigest}`),
+  );
+  const sigHex = Array.from(new Uint8Array(sigBuf), (b) => b.toString(16).padStart(2, '0')).join('');
+  return { payload, termsDigest, signatureHex: sigHex };
+}
+
+function updateAgentDid() {
+  const slug = sanitizeAgentSlug($('agent-slug')?.value || $('agent-name')?.value);
+  if ($('agent-slug')) $('agent-slug').value = slug;
+  const suffix = launcherState.ownerAddress ? launcherState.ownerAddress.slice(0, 10).toLowerCase() : 'preview';
+  launcherState.agentDid = `did:ccd:${launcherState.network}:agent:${slug}-${suffix}`;
+}
+
+function renderWallets() {
+  updateAgentDid();
+  const list = $('connected-wallets-list');
+  const pill = $('pill-step-1');
+  if (!list) return;
+  list.textContent = '';
+
+  if (launcherState.wallets.length === 0) {
+    if (pill) { pill.textContent = 'Not Connected'; pill.classList.remove('ok'); }
+    return;
+  }
+
+  if (pill) {
+    pill.textContent = `${launcherState.wallets.length} Wallet(s) Linked · ${launcherState.agentDid.slice(0, 34)}…`;
+    pill.classList.add('ok');
+  }
+
+  for (const w of launcherState.wallets) {
+    const row = document.createElement('div');
+    row.className = 'wallet-chip';
+
+    const left = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = `${w.family.toUpperCase()} · ${w.label}`;
+    const addr = document.createElement('div');
+    const code = document.createElement('code');
+    code.textContent = `${w.chain} · ${w.address}${w.proofSigned ? ' ✓ Signed Binding' : ''}`;
+    addr.appendChild(code);
+    left.appendChild(title);
+    left.appendChild(addr);
+
+    row.appendChild(left);
+    if (!w.primary) {
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'launch-btn secondary';
+      rm.textContent = 'Remove';
+      rm.addEventListener('click', () => {
+        launcherState.wallets = launcherState.wallets.filter((x) => x !== w);
+        renderWallets();
+      });
+      row.appendChild(rm);
+    }
+    list.appendChild(row);
+  }
+}
+
+function readConfigFromForm() {
+  updateAgentDid();
+  const sellersRaw = $('allowed-sellers')?.value?.trim() || '';
+  const mcpRaw = $('mcp-servers')?.value?.trim() || '';
+  return {
+    agentName: $('agent-name')?.value?.trim() || 'Personal Agent',
+    agentSlug: $('agent-slug')?.value?.trim() || 'my-personal-agent',
+    agentDid: launcherState.agentDid,
+    template: $('agent-template')?.value || 'research-shopping',
+    instructions: $('agent-instructions')?.value?.trim() || '',
+    ownerDid: launcherState.ownerDid || 'did:ccd:mainnet:demo-owner',
+    ownerAddress: launcherState.ownerAddress || '4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW',
+    network: launcherState.network,
+    wallets: launcherState.wallets,
+    maxPerPaymentUsd: Number($('cap-per-tx')?.value ?? 5),
+    maxPerDayUsd: Number($('cap-per-day')?.value ?? 25),
+    autoApproveMaxUsd: Number($('cap-auto-max')?.value ?? 2),
+    allowedSellers: sellersRaw ? sellersRaw.split(',').map((s) => s.trim()).filter(Boolean) : [],
+    approvalWebhookUrl: $('approval-webhook')?.value?.trim() || '',
+    modelProvider: $('model-provider')?.value || 'openai',
+    modelId: $('model-id')?.value?.trim() || 'gpt-4o-mini',
+    searchProvider: $('search-provider')?.value || 'duckduckgo',
+    enableWebSearch: Boolean($('tool-web-search')?.checked),
+    enableStorefront: Boolean($('tool-storefront')?.checked),
+    enableBrowserCheckout: Boolean($('tool-browser-checkout')?.checked),
+    enableGovernedPay: Boolean($('tool-governed-pay')?.checked),
+    mcpServers: mcpRaw ? mcpRaw.split(',').map((s) => s.trim()).filter(Boolean) : [],
+  };
+}
+
+function downloadTextFile(filename, text, mime = 'text/javascript;charset=utf-8') {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function simulateCommerceFlow(amountUsd, merchant) {
+  const cfg = readConfigFromForm();
+  if (launcherState.wallets.length === 0) {
+    $('btn-demo-wallet')?.click();
+  }
+  logLine(`1) web_search("best verified offer at ${merchant}") -> matched product listing ($${amountUsd.toFixed(2)})`);
+  logLine(`2) inspect_storefront("https://${merchant}/checkout") -> HTTP 402 x402 + WalletConnect CAIP-397 accepted`);
+
+  if (cfg.maxPerPaymentUsd <= 0) {
+    logLine(`3) governed_pay($${amountUsd.toFixed(2)}) -> REFUSED [READ_ONLY_AGENT]: agent has $0 spending cap.`);
+    return;
+  }
+  if (amountUsd > cfg.maxPerPaymentUsd) {
+    logLine(`3) governed_pay($${amountUsd.toFixed(2)}) -> REFUSED [OVER_PAYMENT_LIMIT]: exceeds $${cfg.maxPerPaymentUsd} per-order cap.`);
+    return;
+  }
+  if (launcherState.spentTodayUsd + amountUsd > cfg.maxPerDayUsd) {
+    logLine(`3) governed_pay($${amountUsd.toFixed(2)}) -> REFUSED [OVER_DAY_LIMIT]: exceeds $${cfg.maxPerDayUsd} daily cap.`);
+    return;
+  }
+
+  if (amountUsd > cfg.autoApproveMaxUsd) {
+    const approvalId = `apr_${Math.random().toString(16).slice(2, 10)}`;
+    launcherState.pendingApproval = { approvalId, amountUsd, merchant, expiresAt: new Date(Date.now() + 300_000).toISOString() };
+    const card = $('async-approval-card');
+    const txt = $('async-approval-text');
+    if (txt) {
+      txt.textContent = `Async Human Approval Required (${approvalId}, 5-min TTL): ${cfg.agentName} wants to place a $${amountUsd.toFixed(2)} order at ${merchant} (above $${cfg.autoApproveMaxUsd} autonomous threshold). Chat alerts notify only (CHAT_NOTIFICATION_CANNOT_SIGN) — cryptographic approval happens here.`;
+    }
+    if (card) card.style.display = 'block';
+    logLine(`3) governed_pay($${amountUsd.toFixed(2)}) -> PAUSED [APPROVAL_REQUIRED]: sent 5-minute async human approval card (${approvalId}; CHAT_NOTIFICATION_CANNOT_SIGN enforced).`);
+    return;
+  }
+
+  launcherState.spentTodayUsd += amountUsd;
+  const receipt = await signWebCryptoReceipt({
+    version: 1,
+    agent_id: cfg.agentDid,
+    owner_did: cfg.ownerDid,
+    merchant,
+    amount_usd: amountUsd,
+    decision: 'approved',
+    mode: 'autonomous_under_cap',
+    decided_at: new Date().toISOString(),
+  });
+  logLine(`3) governed_pay($${amountUsd.toFixed(2)}) -> EXECUTED AUTONOMOUSLY! DecisionReceipt signed (digest=${receipt.termsDigest.slice(0, 16)}…, spent today=$${launcherState.spentTodayUsd.toFixed(2)}/$${cfg.maxPerDayUsd}).`);
+}
+
+function initLauncher() {
+  $('btn-connect-ccd')?.addEventListener('click', async () => {
+    const ccd = globalThis.concordium;
+    if (!ccd || typeof ccd.connect !== 'function') {
+      logLine('Concordium Browser Wallet extension not detected — click "Try Demo Identity" to preview immediately, or install Concordium Wallet for Web.');
+      return;
+    }
+    try {
+      const addr = await ccd.connect();
+      if (!addr) return;
+      launcherState.ownerAddress = String(addr);
+      launcherState.ownerDid = `did:ccd:mainnet:${addr}`;
+      launcherState.network = 'mainnet';
+      launcherState.wallets = [
+        { family: 'concordium', chain: 'ccd:mainnet', address: String(addr), label: 'Concordium Root ID', primary: true, proofSigned: true },
+        ...launcherState.wallets.filter((w) => !w.primary),
+      ];
+      renderWallets();
+      logLine(`Connected Concordium Mainnet account ${addr} -> minted Agent ID ${launcherState.agentDid}.`);
+    } catch (err) {
+      logLine(`Concordium connection cancelled: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+
+  $('btn-demo-wallet')?.addEventListener('click', () => {
+    const demoAddr = '4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW';
+    launcherState.ownerAddress = demoAddr;
+    launcherState.ownerDid = `did:ccd:mainnet:${demoAddr}`;
+    launcherState.network = 'mainnet';
+    launcherState.wallets = [
+      { family: 'concordium', chain: 'ccd:mainnet', address: demoAddr, label: 'Concordium Root ID (Demo)', primary: true, proofSigned: true },
+      { family: 'evm', chain: 'eip155:8453', address: '0x857b06519e91e3a54538791bdbb0e22373e36b66', label: 'Base USDC Wallet (Demo)', primary: false, proofSigned: true },
+      { family: 'solana', chain: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', address: '3RtTjV5afsbDDHJPwhhf95k1yuN486uDPdQzsoBR5hhj', label: 'Solana USDC Wallet (Demo)', primary: false, proofSigned: true },
+    ];
+    renderWallets();
+    logLine(`Loaded demo multi-wallet identity (Concordium + Base + Solana) anchored to ${launcherState.agentDid}.`);
+  });
+
+  $('btn-add-eth')?.addEventListener('click', async () => {
+    const eth = globalThis.ethereum;
+    if (!eth || typeof eth.request !== 'function') {
+      logLine('No browser EVM wallet (MetaMask/Rabby/Coinbase) detected — use "Try Demo Identity" or connect via WalletConnect CAIP-397 in the downloaded runner.');
+      return;
+    }
+    try {
+      const accounts = await eth.request({ method: 'eth_requestAccounts' });
+      const addr = String(accounts?.[0] || '');
+      let chain = 'eip155:8453';
+      try {
+        const hex = await eth.request({ method: 'eth_chainId' });
+        if (typeof hex === 'string' && hex.startsWith('0x')) chain = `eip155:${parseInt(hex, 16)}`;
+      } catch {}
+      let proofSigned = false;
+      try {
+        const msg = `Bind ${chain}:${addr} to Concordium Owner ${launcherState.ownerDid || 'pending'}`;
+        const sig = await eth.request({ method: 'personal_sign', params: [msg, addr] });
+        proofSigned = Boolean(sig);
+      } catch {}
+      launcherState.wallets.push({ family: 'evm', chain, address: addr, label: 'Ethereum / Base Wallet', primary: false, proofSigned });
+      renderWallets();
+      logLine(`Bound ${chain} wallet ${addr.slice(0, 10)}… to your Concordium Agent ID.`);
+    } catch (err) {
+      logLine(`EVM wallet cancelled: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+
+  $('btn-add-sol')?.addEventListener('click', async () => {
+    const sol = globalThis.phantom?.solana || globalThis.solflare || globalThis.solana;
+    if (!sol || typeof sol.connect !== 'function') {
+      logLine('No browser Solana wallet (Phantom/Solflare) detected — use "Try Demo Identity" or connect via WalletConnect CAIP-397 in the downloaded runner.');
+      return;
+    }
+    try {
+      const conn = await sol.connect();
+      const addr = String(conn?.publicKey?.toString?.() || sol.publicKey?.toString?.() || '');
+      let proofSigned = false;
+      try {
+        if (typeof sol.signMessage === 'function') {
+          const msg = new TextEncoder().encode(`Bind solana:${addr} to Concordium Owner ${launcherState.ownerDid || 'pending'}`);
+          const sig = await sol.signMessage(msg, 'utf8');
+          proofSigned = Boolean(sig);
+        }
+      } catch {}
+      launcherState.wallets.push({ family: 'solana', chain: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', address: addr, label: 'Solana Wallet', primary: false, proofSigned });
+      renderWallets();
+      logLine(`Bound Solana wallet ${addr.slice(0, 10)}… to your Concordium Agent ID.`);
+    } catch (err) {
+      logLine(`Solana wallet cancelled: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+
+  document.querySelectorAll('[data-cap-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.getAttribute('data-cap-preset') || 'standard';
+      const p = CAP_PRESETS[key] || CAP_PRESETS.standard;
+      if ($('cap-per-tx')) $('cap-per-tx').value = String(p.maxTx);
+      if ($('cap-per-day')) $('cap-per-day').value = String(p.maxDay);
+      if ($('cap-auto-max')) $('cap-auto-max').value = String(p.autoMax);
+      if ($('pill-step-2')) $('pill-step-2').textContent = p.label;
+      document.querySelectorAll('[data-cap-preset]').forEach((b) => b.classList.toggle('active', b === btn));
+    });
+  });
+
+  $('model-provider')?.addEventListener('change', (ev) => {
+    const provider = ev.target?.value || 'openai';
+    if ($('model-id')) $('model-id').value = MODEL_DEFAULTS[provider] || 'gpt-4o-mini';
+  });
+
+  $('btn-fetch-models')?.addEventListener('click', async () => {
+    const provider = $('model-provider')?.value || 'openai';
+    const key = $('byok-temp-key')?.value?.trim() || '';
+    const status = $('models-fetch-status');
+    if (provider === 'ollama') {
+      if (status) status.textContent = 'Using local Ollama (http://localhost:11434) — no API key needed.';
+      return;
+    }
+    if (!key) {
+      if (status) status.textContent = 'Enter a temporary key to query live models (or keep default model ID).';
+      return;
+    }
+    if (status) status.textContent = 'Fetching live models…';
+    try {
+      let url = 'https://api.openai.com/v1/models';
+      let headers = { Authorization: `Bearer ${key}` };
+      if (provider === 'anthropic') {
+        url = 'https://api.anthropic.com/v1/models';
+        headers = { 'x-api-key': key, 'anthropic-version': '2023-06-01' };
+      } else if (provider === 'gemini') {
+        url = 'https://generativelanguage.googleapis.com/v1beta/models';
+        headers = { 'x-goog-api-key': key };
+      }
+      const res = await fetch(url, { headers });
+      const data = await res.json();
+      const first = data?.data?.[0]?.id || data?.models?.[0]?.name?.replace(/^models\//, '');
+      if (first && $('model-id')) $('model-id').value = first;
+      if (status) status.textContent = first ? `Loaded live model list (selected: ${first}).` : `HTTP ${res.status} — check key permissions.`;
+    } catch (err) {
+      if (status) status.textContent = `Could not fetch models from browser (CORS/network): ${err instanceof Error ? err.message : String(err)}`;
+    }
+  });
+
+  $('btn-sim-under-cap')?.addEventListener('click', () => { void simulateCommerceFlow(1.5, 'checkout.fizzl.eu'); });
+  $('btn-sim-escalate')?.addEventListener('click', () => { void simulateCommerceFlow(4.0, 'shop.nordicgear.example'); });
+  $('btn-sim-over-cap')?.addEventListener('click', () => { void simulateCommerceFlow(12.0, 'luxury.example.com'); });
+
+  $('btn-approve-live')?.addEventListener('click', async () => {
+    const apr = launcherState.pendingApproval;
+    if (!apr) return;
+    const cfg = readConfigFromForm();
+    launcherState.spentTodayUsd += apr.amountUsd;
+    const receipt = await signWebCryptoReceipt({
+      version: 1,
+      request_id: apr.approvalId,
+      agent_id: cfg.agentDid,
+      owner_did: cfg.ownerDid,
+      merchant: apr.merchant,
+      amount_usd: apr.amountUsd,
+      decision: 'approved',
+      mode: 'human_async_approval',
+      decided_at: new Date().toISOString(),
+    });
+    launcherState.pendingApproval = null;
+    if ($('async-approval-card')) $('async-approval-card').style.display = 'none';
+    logLine(`✓ Human approved ${apr.approvalId} ($${apr.amountUsd.toFixed(2)} at ${apr.merchant})! Signed DecisionReceipt digest=${receipt.termsDigest.slice(0, 16)}…, spent today=$${launcherState.spentTodayUsd.toFixed(2)}/$${cfg.maxPerDayUsd}.`);
+  });
+
+  $('btn-reject-live')?.addEventListener('click', () => {
+    const apr = launcherState.pendingApproval;
+    launcherState.pendingApproval = null;
+    if ($('async-approval-card')) $('async-approval-card').style.display = 'none';
+    if (apr) logLine(`✗ Human rejected ${apr.approvalId} ($${apr.amountUsd.toFixed(2)} at ${apr.merchant}) — zero funds spent.`);
+  });
+
+  $('btn-download-runner')?.addEventListener('click', () => {
+    const cfg = readConfigFromForm();
+    const src = generatePersonalAgentRunnerSource(cfg);
+    downloadTextFile(`${cfg.agentSlug}-runner.mjs`, src, 'text/javascript;charset=utf-8');
+    logLine(`Downloaded zero-npm 1-file runner "${cfg.agentSlug}-runner.mjs" (zero hardcoded API keys — run with: node ${cfg.agentSlug}-runner.mjs).`);
+  });
+
+  $('btn-download-blueprint')?.addEventListener('click', () => {
+    const cfg = readConfigFromForm();
+    const bp = buildLauncherBlueprint(cfg);
+    downloadTextFile(`${cfg.agentSlug}.agent-os-launcher.json`, JSON.stringify(bp, null, 2), 'application/json;charset=utf-8');
+    logLine(`Downloaded secret-free launcher blueprint "${cfg.agentSlug}.agent-os-launcher.json".`);
+  });
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initLauncher);
+} else {
+  initLauncher();
+}
