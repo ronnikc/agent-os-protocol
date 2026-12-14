@@ -72,7 +72,7 @@ export function createVercelWorkspace(config: {
           const timeout = (attempt?.deadline ?? 0) - Date.now();
           if (timeout <= 0) throw new Error('Vercel Sandbox workspace deadline has elapsed.');
           const sandbox = await sdk.create({ ...credentials(credential), name, signal, timeout,
-            runtime: 'python3.13', persistent: false, networkPolicy: 'deny-all', ports: [],
+            image: 'vercel/sandbox/python:3.14', persistent: false, networkPolicy: 'deny-all', ports: [],
             region: attempt?.region as SandboxRegion, resources: { vcpus: config.profile.cpu } });
           return sandbox.name;
         },

@@ -37,6 +37,6 @@
   "dependencies": {
     "@agent-os-protocol/protocol-core": "^4.4.0",
     "@concordium/web-sdk": "^12.1.0",
-    "@scure/bip39": "^1.6.0"
+    "@scure/bip39": "^2.5.0"
   }
 }
