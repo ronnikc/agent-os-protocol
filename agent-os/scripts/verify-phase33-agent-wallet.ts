@@ -18,17 +18,23 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createGovernedCwpX402Signer } from '@agent-os-protocol/concordium-commerce';
 import {
+  AGENT_WALLET_LOCK_PRESETS,
   AgentWalletLockManager,
   AgentWalletMcpServer,
   CWP_EXIT_CODES,
   CwpExecError,
+  LinkedWalletRegistry,
   LocalConcordiumVault,
   WalletConnectPairingBridge,
   discoverCwpProviders,
   executeCwpOperation,
+  parseHumanAmountToRaw,
+  validateWalletAddressForChain,
 } from '@agent-os-protocol/local-wallet';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 import {
+  connectInjectedEvmWallet,
+  connectInjectedSolanaWallet,
   drainPanelAgentSession,
   fetchWalletWizardState,
   formatWizardSpendBar,
@@ -36,6 +42,7 @@ import {
   linkPanelCwpProvider,
   lockPanelAgentWallet,
   proposePanelAgentSpend,
+  removePanelLinkedWallet,
   resolvePanelSpendApproval,
 } from '../../apps/panel/js/agent-wallet-wizard.js';
 
@@ -172,6 +179,7 @@ process.exit(2);
     const vault = new LocalConcordiumVault({ vaultPath });
     vault.create({ passphrase: 'phase33-strong-passphrase', network: 'testnet', label: 'Owner Vault' });
     const lockManager = new AgentWalletLockManager({ sessionsDir });
+    const linkedWallets = new LinkedWalletRegistry({ filePath: join(tmpDir, 'linked-wallets.json') });
 
     const server = createServer(async (req, res) => {
       const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
@@ -199,6 +207,7 @@ process.exit(2);
           getVaultPath: () => vaultPath,
           walletConnectBridge: wcBridge,
           agentWalletLockManager: lockManager,
+          linkedWalletRegistry: linkedWallets,
           cwpSearchDirs: [mockBinDir],
         },
       );
@@ -343,6 +352,116 @@ process.exit(2);
       assert.equal(postRevoke.status, 'denied');
       assert.equal(postRevoke.code, 'SESSION_REVOKED');
       console.log('  [PASS] AO-33C & AO-33E: 1-Click Agent ID mint + wallet lock, 2-tier spend, VOICE_CANNOT_SIGN, freeze/drain verified');
+
+      // ---------------------------------------------------------------------
+      // 3b. AO-33G: 1-Click Multi-Wallet (ETH/Base + Solana) on same Concordium ID + Multi-Rail Lock + Human Caps
+      // ---------------------------------------------------------------------
+      assert.equal(parseHumanAmountToRaw('5', 6), 5_000_000n);
+      assert.equal(parseHumanAmountToRaw('0.025', 6), 25_000n);
+      assert.equal(parseHumanAmountToRaw('0', 6), 0n);
+      assert.throws(() => parseHumanAmountToRaw('-1', 6));
+      assert.equal(validateWalletAddressForChain('eip155:8453', 'not-an-eth-addr').ok, false);
+      assert.equal(validateWalletAddressForChain('solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', 'bad').ok, false);
+      assert.equal(AGENT_WALLET_LOCK_PRESETS.length, 3);
+
+      // 1-Click simulated MetaMask / Base wallet connect + ownership proof
+      const evmRes = await connectInjectedEvmWallet({
+        ownerDid: wizardState.ownerDid,
+        label: 'Base Treasury',
+        ethereum: {
+          request: async ({ method }: { method: string }) => {
+            if (method === 'eth_requestAccounts') return ['0x857b06519e91e3a54538791bdbb0e22373e36b66'];
+            if (method === 'eth_chainId') return '0x2105'; // 8453 (Base)
+            if (method === 'personal_sign') return '0xabcd1234sig';
+            return null;
+          },
+        },
+        fetchFn: localFetch as typeof fetch,
+      });
+      assert.equal(evmRes.ok, true);
+      assert.equal(evmRes.wallet.chain, 'eip155:8453');
+      assert.equal(evmRes.wallet.ownershipProof.signature, '0xabcd1234sig');
+
+      // 1-Click simulated Phantom / Solana wallet connect + ownership proof
+      const solRes = await connectInjectedSolanaWallet({
+        ownerDid: wizardState.ownerDid,
+        label: 'Solana Hot Wallet',
+        solana: {
+          connect: async () => ({ publicKey: { toString: () => '3RtTjV5afsbDDHJPwhhf95k1yuN486uDPdQzsoBR5hhj' } }),
+          signMessage: async () => ({ signature: new Uint8Array([0xde, 0xad, 0xbe, 0xef]) }),
+        },
+        fetchFn: localFetch as typeof fetch,
+      });
+      assert.equal(solRes.ok, true);
+      assert.equal(solRes.wallet.family, 'solana');
+      assert.equal(solRes.wallet.ownershipProof.signature, '0xdeadbeef');
+
+      const stateWithWallets = await fetchWalletWizardState(localFetch as typeof fetch);
+      assert.equal(stateWithWallets.linkedWallets.length, 2);
+
+      // 1-Click Multi-Rail Lock using plain-English human caps (no raw zeroes!) across Concordium + Base + Solana
+      const multiLock = await lockPanelAgentWallet(
+        {
+          agent: { slug: 'multi-chain-buyer', name: 'Multi-Chain Buyer', role: 'commerce' },
+          boundWallets: [
+            {
+              family: 'concordium',
+              chain: stateWithWallets.primaryConcordium.chain,
+              address: stateWithWallets.primaryConcordium.address,
+              provider: 'agent-os',
+              assetSymbol: 'CCD',
+              decimals: 6,
+            },
+            {
+              id: evmRes.wallet.id,
+              family: 'evm',
+              chain: evmRes.wallet.chain,
+              address: evmRes.wallet.address,
+              provider: 'browser-injected',
+              assetSymbol: 'USDC',
+              decimals: 6,
+            },
+            {
+              id: solRes.wallet.id,
+              family: 'solana',
+              chain: solRes.wallet.chain,
+              address: solRes.wallet.address,
+              provider: 'browser-injected',
+              assetSymbol: 'USDC',
+              decimals: 6,
+            },
+          ],
+          maxPerPaymentHuman: '5',
+          maxPerDayHuman: '25',
+          autoApproveMaxHuman: '2',
+        },
+        localFetch as typeof fetch,
+      );
+      assert.equal(multiLock.ok, true, JSON.stringify(multiLock));
+      assert.equal(multiLock.session.boundWallets.length, 3);
+      assert.equal(multiLock.session.maxPerPaymentRaw, '5000000');
+      assert.equal(multiLock.session.maxPerDayRaw, '25000000');
+      assert.equal(multiLock.session.autoApproveMaxRaw, '2000000');
+
+      // 1-Click Drain All Rails returns drain plans for Concordium + Base + Solana
+      const multiDrain = await drainPanelAgentSession(multiLock.session.sessionId, undefined, localFetch as typeof fetch);
+      assert.equal(multiDrain.ok, true);
+      assert.equal(multiDrain.drainPlans.length, 3);
+
+      // Remove linked wallet cleanly
+      const removed = await removePanelLinkedWallet(solRes.wallet.id, localFetch as typeof fetch);
+      assert.equal(removed.ok, true);
+      assert.equal(removed.wallets.length, 1);
+
+      // Verify live Panel Identity & Wallet Drawer wires Tab 5 & 1-click ETH/Solana/Agent Lock controls
+      const iwPanelSrc = readFileSync(resolve(process.cwd(), 'agent-os-panel', 'tabs', 'identity-wallet.js'), 'utf8');
+      assert.ok(iwPanelSrc.includes('5. Multi-Wallet & Agent Lock'));
+      assert.ok(iwPanelSrc.includes('iw-btn-connect-eth'));
+      assert.ok(iwPanelSrc.includes('iw-btn-connect-sol'));
+      assert.ok(iwPanelSrc.includes('iw-btn-lock-agent-wallet'));
+      assert.ok(iwPanelSrc.includes('/api/wallet/linked-wallets/add'));
+      assert.ok(iwPanelSrc.includes('/api/wallet/agents/lock'));
+      console.log('  [PASS] AO-33G: 1-Click Multi-Wallet (ETH/Base + Solana) on Concordium ID, human caps, 3-rail lock/drain & live Panel Tab 5 verified');
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }

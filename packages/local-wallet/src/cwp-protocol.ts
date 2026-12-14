@@ -136,6 +136,17 @@ export interface CwpSessionAuditEntry {
   txHash?: string;
 }
 
+export interface BoundAgentWalletRail {
+  id?: string;
+  family: 'concordium' | 'evm' | 'solana';
+  chain: string;
+  address: string;
+  provider: string;
+  assetSymbol: string;
+  decimals: number;
+  label?: string;
+}
+
 export interface AgentWalletSession {
   sessionId: string;
   schema: 'agent-os-cwp-session/v1';
@@ -147,6 +158,8 @@ export interface AgentWalletSession {
   account: string;
   chain: string;
   provider: string;
+  /** All wallets (Concordium + linked Ethereum/Base + Solana) locked to this agent session. */
+  boundWallets?: BoundAgentWalletRail[];
   assetSymbol: string;
   decimals: number;
   maxPerPaymentRaw: string;
@@ -464,6 +477,7 @@ export interface GrantAgentWalletSessionInput {
   account: string;
   chain: string;
   provider?: string;
+  boundWallets?: BoundAgentWalletRail[];
   assetSymbol?: string;
   decimals?: number;
   maxPerPaymentRaw: string | bigint;
@@ -640,6 +654,9 @@ export class AgentWalletSessionStore {
       account,
       chain,
       provider: input.provider ?? 'agent-os',
+      ...(input.boundWallets && input.boundWallets.length > 0
+        ? { boundWallets: input.boundWallets.map((w) => ({ ...w })) }
+        : {}),
       assetSymbol: input.assetSymbol ?? (chain.startsWith('ccd:') ? 'CCD' : 'USDC'),
       decimals: input.decimals ?? 6,
       maxPerPaymentRaw: maxPerPayment.toString(),
@@ -913,8 +930,8 @@ export class AgentWalletSessionStore {
   }
 
   /**
-   * Revokes the agent session immediately and constructs a deterministic drain plan
-   * sweeping any remaining funds back to the human owner address.
+   * Revokes the agent session immediately across ALL bound wallet rails (Concordium + ETH/Base + Solana)
+   * and constructs deterministic drain plans sweeping any remaining funds back to the human owner.
    */
   drainAndRevokeSession(sessionId: string, destinationAddress?: string): {
     session: AgentWalletSession;
@@ -925,18 +942,38 @@ export class AgentWalletSessionStore {
       assetSymbol: string;
       revokedAt: string;
     };
+    drainPlans: Array<{
+      fromAccount: string;
+      toOwnerAddress: string;
+      chain: string;
+      assetSymbol: string;
+      revokedAt: string;
+    }>;
   } {
     const session = this.revokeSession(sessionId, 'Drained & revoked by owner');
     const toOwnerAddress = destinationAddress?.trim() || session.ownerAddress;
+    const primaryPlan = {
+      fromAccount: session.account,
+      toOwnerAddress,
+      chain: session.chain,
+      assetSymbol: session.assetSymbol,
+      revokedAt: session.revokedAt!,
+    };
+    const rails = session.boundWallets && session.boundWallets.length > 0 ? session.boundWallets : null;
+    const drainPlans = rails
+      ? rails.map((rail) => ({
+          fromAccount: rail.address,
+          toOwnerAddress:
+            rail.family === 'concordium' ? toOwnerAddress : rail.address,
+          chain: rail.chain,
+          assetSymbol: rail.assetSymbol,
+          revokedAt: session.revokedAt!,
+        }))
+      : [primaryPlan];
     return {
       session,
-      drainPlan: {
-        fromAccount: session.account,
-        toOwnerAddress,
-        chain: session.chain,
-        assetSymbol: session.assetSymbol,
-        revokedAt: session.revokedAt!,
-      },
+      drainPlan: primaryPlan,
+      drainPlans,
     };
   }
 }

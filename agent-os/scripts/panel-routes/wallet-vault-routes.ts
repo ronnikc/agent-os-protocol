@@ -21,7 +21,9 @@ import {
 import { dirname, join } from 'node:path';
 import {
   AGENT_MANDATE_PRESETS,
+  AGENT_WALLET_LOCK_PRESETS,
   AgentWalletLockManager,
+  LinkedWalletRegistry,
   WalletConnectPairingBridge,
   bindPasskeyToConcordiumAccount,
   completeIdentityIssuance,
@@ -39,11 +41,13 @@ import {
   startIdentityIssuance,
   type AgentMandatePresetId,
   type AgentMintCandidate,
+  type BoundAgentWalletRail,
   type ConcordiumNetwork,
   type ConcordiumNetworkTransport,
   type CwpAccountEntry,
   type IdentityProviderEntry,
   type LocalConcordiumVault,
+  type WalletConnectorKind,
 } from '@agent-os-protocol/local-wallet';
 import { assertNotVoiceSigned } from '@agent-os/adapters';
 import type { PanelRouteContext } from './types.js';
@@ -58,6 +62,7 @@ export interface WalletVaultRouteDeps {
   networkTransport?: ConcordiumNetworkTransport;
   walletConnectBridge?: WalletConnectPairingBridge;
   agentWalletLockManager?: AgentWalletLockManager;
+  linkedWalletRegistry?: LinkedWalletRegistry;
   cwpSearchDirs?: string[];
   buildIdentityRequest?: Parameters<typeof startIdentityIssuance>[1]['buildIdentityRequest'];
   buildRecoveryRequest?: Parameters<typeof recoverIdentitiesAndAccounts>[1]['buildRecoveryRequest'];
@@ -68,6 +73,19 @@ export interface WalletVaultRouteDeps {
 const inMemorySignerPreferences = new WeakMap<LocalConcordiumVault, SigningProviderPreference>();
 const inMemoryWcBridges = new WeakMap<LocalConcordiumVault, WalletConnectPairingBridge>();
 const inMemoryLockManagers = new WeakMap<LocalConcordiumVault, AgentWalletLockManager>();
+const inMemoryLinkedWallets = new WeakMap<LocalConcordiumVault, LinkedWalletRegistry>();
+
+function resolveLinkedWallets(vault: LocalConcordiumVault, deps: WalletVaultRouteDeps): LinkedWalletRegistry {
+  if (deps.linkedWalletRegistry) return deps.linkedWalletRegistry;
+  let existing = inMemoryLinkedWallets.get(vault);
+  if (!existing) {
+    const vp = deps.getVaultPath?.();
+    const filePath = vp ? join(dirname(vp), 'linked-wallets.json') : undefined;
+    existing = new LinkedWalletRegistry({ filePath });
+    inMemoryLinkedWallets.set(vault, existing);
+  }
+  return existing;
+}
 
 function resolveLockManager(vault: LocalConcordiumVault, deps: WalletVaultRouteDeps): AgentWalletLockManager {
   if (deps.agentWalletLockManager) return deps.agentWalletLockManager;
@@ -107,6 +125,15 @@ export async function handleWalletVaultRoutes(
   const vault = deps.getVault();
   const wcBridge = resolveWcBridge(vault, deps);
   const lockManager = resolveLockManager(vault, deps);
+  const linkedWallets = resolveLinkedWallets(vault, deps);
+  const getPrimaryOwnerDid = (): string => {
+    const st = vault.getStatus();
+    const acct = st.accounts.find((a) => a.address === st.activeAccountAddress) ?? st.accounts[0];
+    if (acct?.did) return acct.did;
+    const wcSess = wcBridge.getStatus().session;
+    if (wcSess?.did) return wcSess.did;
+    return `did:ccd:${st.network}:unlinked`;
+  };
   const prefPath = resolvePrefPath(deps);
   const getSignerPref = (): SigningProviderPreference => {
     if (prefPath) return readSignerPreferenceFile(prefPath).preference;
@@ -138,6 +165,8 @@ export async function handleWalletVaultRoutes(
         ok: true,
         wallet: vault.getStatus(),
         presets: AGENT_MANDATE_PRESETS,
+        lockPresets: AGENT_WALLET_LOCK_PRESETS,
+        linkedWallets: linkedWallets.listWallets(getPrimaryOwnerDid()),
         signerPreference: signer.preference,
         resolvedSigner: signer.resolved,
         signerLabels: signer.labels,
@@ -151,6 +180,35 @@ export async function handleWalletVaultRoutes(
 
   if (path === '/api/wallet/walletconnect/status' && method === 'GET') {
     sendJson(res, { ok: true, walletConnect: wcBridge.getStatus() }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/wallet/linked-wallets' && method === 'GET') {
+    const st = vault.getStatus();
+    const primaryAcct = st.accounts.find((a) => a.address === st.activeAccountAddress) ?? st.accounts[0] ?? null;
+    const ownerDid = getPrimaryOwnerDid();
+    sendJson(
+      res,
+      {
+        ok: true,
+        ownerDid,
+        primaryConcordium: primaryAcct
+          ? {
+              family: 'concordium',
+              chain: st.network === 'testnet' ? 'ccd:testnet' : 'ccd:mainnet',
+              address: primaryAcct.address,
+              did: primaryAcct.did,
+              label: primaryAcct.label || 'Primary Concordium Account',
+              assetSymbol: 'CCD',
+              decimals: 6,
+            }
+          : null,
+        wallets: linkedWallets.listWallets(ownerDid),
+        lockPresets: AGENT_WALLET_LOCK_PRESETS,
+      },
+      200,
+      req,
+    );
     return true;
   }
 
@@ -702,6 +760,51 @@ export async function handleWalletVaultRoutes(
       return true;
     }
 
+    if (path === '/api/wallet/linked-wallets/add' && method === 'POST') {
+      const body = await parseBody(req);
+      const ownerDid = typeof body.ownerDid === 'string' && body.ownerDid.trim() ? body.ownerDid.trim() : getPrimaryOwnerDid();
+      const added = linkedWallets.addWallet({
+        ownerDid,
+        chain: String(body.chain ?? ''),
+        address: String(body.address ?? ''),
+        label: typeof body.label === 'string' ? body.label : undefined,
+        connector: (typeof body.connector === 'string' ? body.connector : 'browser-injected') as WalletConnectorKind,
+        assetSymbol: typeof body.assetSymbol === 'string' ? body.assetSymbol : undefined,
+        decimals: typeof body.decimals === 'number' ? body.decimals : undefined,
+        ownershipProof:
+          body.ownershipProof && typeof (body.ownershipProof as any).signature === 'string'
+            ? {
+                message: String((body.ownershipProof as any).message ?? ''),
+                signature: String((body.ownershipProof as any).signature ?? ''),
+              }
+            : undefined,
+      });
+      sendJson(
+        res,
+        { ok: true, wallet: added, wallets: linkedWallets.listWallets(ownerDid) },
+        200,
+        req,
+      );
+      return true;
+    }
+
+    if (path === '/api/wallet/linked-wallets/remove' && method === 'POST') {
+      const body = await parseBody(req);
+      const id = String(body.id ?? '').trim();
+      if (!id) {
+        sendJson(res, { ok: false, error: 'Linked wallet id is required.' }, 400, req);
+        return true;
+      }
+      const removed = linkedWallets.removeWallet(id);
+      sendJson(
+        res,
+        { ok: true, removed, wallets: linkedWallets.listWallets(getPrimaryOwnerDid()) },
+        200,
+        req,
+      );
+      return true;
+    }
+
     if (path === '/api/wallet/agents/lock' && method === 'POST') {
       const body = await parseBody(req);
       const agent = body.agent as AgentMintCandidate;
@@ -719,12 +822,16 @@ export async function handleWalletVaultRoutes(
         mandatePreset: (typeof body.mandatePreset === 'string' ? body.mandatePreset : 'commerce-capped') as AgentMandatePresetId,
         chain: typeof body.chain === 'string' ? body.chain : undefined,
         boundWalletAccount: typeof body.boundWalletAccount === 'string' ? body.boundWalletAccount : undefined,
+        boundWallets: Array.isArray(body.boundWallets) ? (body.boundWallets as BoundAgentWalletRail[]) : undefined,
         provider: typeof body.provider === 'string' ? body.provider : undefined,
         assetSymbol: typeof body.assetSymbol === 'string' ? body.assetSymbol : undefined,
         decimals: typeof body.decimals === 'number' ? body.decimals : undefined,
-        maxPerPaymentRaw: String(body.maxPerPaymentRaw ?? '5000000'),
-        maxPerDayRaw: String(body.maxPerDayRaw ?? '25000000'),
-        autoApproveMaxRaw: body.autoApproveMaxRaw !== undefined ? String(body.autoApproveMaxRaw) : undefined,
+        ...(body.maxPerPaymentRaw !== undefined ? { maxPerPaymentRaw: String(body.maxPerPaymentRaw) } : {}),
+        ...(body.maxPerDayRaw !== undefined ? { maxPerDayRaw: String(body.maxPerDayRaw) } : {}),
+        ...(body.autoApproveMaxRaw !== undefined ? { autoApproveMaxRaw: String(body.autoApproveMaxRaw) } : {}),
+        ...(body.maxPerPaymentHuman !== undefined ? { maxPerPaymentHuman: String(body.maxPerPaymentHuman) } : {}),
+        ...(body.maxPerDayHuman !== undefined ? { maxPerDayHuman: String(body.maxPerDayHuman) } : {}),
+        ...(body.autoApproveMaxHuman !== undefined ? { autoApproveMaxHuman: String(body.autoApproveMaxHuman) } : {}),
         allowedRecipients: Array.isArray(body.allowedRecipients) ? body.allowedRecipients.map(String) : undefined,
         allowAnyRecipient: typeof body.allowAnyRecipient === 'boolean' ? body.allowAnyRecipient : undefined,
         maxCalls: typeof body.maxCalls === 'number' ? body.maxCalls : undefined,
