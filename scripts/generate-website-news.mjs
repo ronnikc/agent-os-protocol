@@ -119,6 +119,7 @@ function renderHeader(isNewsIndex) {
     <nav id="primary-nav" class="nav-links" aria-label="Main Navigation">
       <a href="/#problem">The Problem</a>
       <a href="/#solution">The Solution</a>
+      <a href="/launch/">Launch Agent</a>
       <a href="/try/">Try Live</a>
       <a href="/#docs-detail">Documentation</a>
       <a href="/news/" class="nav-link-active"${isNewsIndex ? ' aria-current="page"' : ''}>News</a>
@@ -528,6 +529,7 @@ ${items}
 function renderSitemap(posts) {
   const urls = [
     `  <url>\n    <loc>${SITE_ORIGIN}/</loc>\n  </url>`,
+    `  <url>\n    <loc>${SITE_ORIGIN}/launch/</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
     `  <url>\n    <loc>${SITE_ORIGIN}/try/</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
     `  <url>\n    <loc>${SITE_ORIGIN}/try/mission-control.html</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
     `  <url>\n    <loc>${SITE_ORIGIN}/verify/</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
