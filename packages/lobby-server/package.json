@@ -17,7 +17,7 @@
     "@agent-os/identity-derived": "*",
     "@agent-os-protocol/protocol-core": "*",
     "@agent-os/providers": "*",
-    "@daytona/sdk": "0.231.1",
+    "@daytona/sdk": "2.11.0",
     "@upstash/box": "0.8.3",
     "@vercel/sandbox": "4.0.0",
     "@x402/concordium": "2.34.0",
