@@ -8,6 +8,21 @@
     <language>en-us</language>
     <lastBuildDate>Mon, 14 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v4.4.0: Production Harness Hardening, MSV-Gated SOC &amp; Detection-as-Code (124×124×24), and On-Chain Solana fizzl-limits Reader</title>
+      <link>https://agent-os-protocol.com/news/v4.4.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v4.4.0.html</guid>
+      <pubDate>Mon, 14 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v4.4.0 delivers three major upgrades across runtime resilience, Blue-Team SOC automation, and on-chain spending governance: Phase 32 Production Harness Hardening covering 74 battle-tested execution invariants (parallel read / ordered write tool scheduling, prompt-cache prefix stability, per-model auto vs. manual compaction, monotonic turn-fenced Stop cancellation &amp; non-duplicating mid-stream recovery, background shell promotion/wait + CAS edits, and full operational reliability &amp; browser submit guards); MSV-gated SOC triage &amp; offline Detection-as-Code (agent-os soc, SocMcpServer, CVSS-style MSV capability attenuation, and a symmetrical 124 × 124 × 24 Blue-Team roster pack); and a zero-dependency fizzl-limits v1 on-chain Solana Policy PDA reader treating owner-signed spending limits as ground truth directly from Solana JSON-RPC. Production autonomous agents fail in the seams—prompt-cache busts, stale workers overwriting replacements, duplicate browser submits after timeouts, unverified containment actions, or trusting mutable off-chain budget servers. v4.4.0 hardens every one of those seams with deterministic, fail-closed, zero-dependency primitives.</description>
+      <category>v4.4.0</category>
+      <category>Harness Hardening</category>
+      <category>SOC</category>
+      <category>Detection-as-Code</category>
+      <category>MSV</category>
+      <category>Solana</category>
+      <category>fizzl-limits</category>
+      <category>124x124</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v4.3.1: CBOM Allow-Lists, Reason-Required Inline Ignore, Comment Stripping, Public-PEM &amp; Lockfile Filters</title>
       <link>https://agent-os-protocol.com/news/v4.3.1.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v4.3.1.html</guid>
