@@ -366,3 +366,135 @@ export class BrowserTakeoverSession {
     this.emit('session_closed');
   }
 }
+
+export const BROWSER_DOUBLE_SUBMIT_BLOCKED_CODE = 'BROWSER_DOUBLE_SUBMIT_BLOCKED' as const;
+export const BROWSER_LOCALHOST_REMOTE_UNREACHABLE_CODE = 'BROWSER_LOCALHOST_REMOTE_UNREACHABLE' as const;
+
+export interface BrowserSubmitRecord {
+  submitKey: string;
+  url: string;
+  selector: string;
+  state: 'in_flight' | 'timed_out_unknown' | 'confirmed_succeeded' | 'confirmed_not_submitted';
+  attempts: number;
+  lastAttemptAt: string;
+}
+
+/**
+ * Prevents clicking submit twice after a browser timeout (Phase 32 / AO-32E).
+ * Once a form submit times out in an unknown state, retries fail closed until the
+ * caller inspects the page/server and calls `confirmNotSubmitted()` or `confirmSucceeded()`.
+ */
+export class BrowserSubmitGuard {
+  private readonly submits = new Map<string, BrowserSubmitRecord>();
+
+  static buildSubmitKey(url: string, selector: string, formFingerprint = ''): string {
+    return createHash('sha256')
+      .update(`${url.trim()}|${selector.trim()}|${formFingerprint}`)
+      .digest('hex')
+      .slice(0, 24);
+  }
+
+  beginSubmit(input: {
+    url: string;
+    selector: string;
+    formFingerprint?: string;
+  }):
+    | { allowed: true; submitKey: string; record: BrowserSubmitRecord }
+    | { allowed: false; code: typeof BROWSER_DOUBLE_SUBMIT_BLOCKED_CODE; submitKey: string; reason: string; record: BrowserSubmitRecord } {
+    const submitKey = BrowserSubmitGuard.buildSubmitKey(input.url, input.selector, input.formFingerprint);
+    const existing = this.submits.get(submitKey);
+    if (existing) {
+      if (existing.state === 'in_flight') {
+        return {
+          allowed: false,
+          code: BROWSER_DOUBLE_SUBMIT_BLOCKED_CODE,
+          submitKey,
+          reason: `Submit "${input.selector}" on "${input.url}" is already in flight.`,
+          record: { ...existing },
+        };
+      }
+      if (existing.state === 'timed_out_unknown') {
+        return {
+          allowed: false,
+          code: BROWSER_DOUBLE_SUBMIT_BLOCKED_CODE,
+          submitKey,
+          reason: `Submit "${input.selector}" timed out with unknown outcome; inspect page/server state and call confirmNotSubmitted() before clicking submit again.`,
+          record: { ...existing },
+        };
+      }
+      if (existing.state === 'confirmed_succeeded') {
+        return {
+          allowed: false,
+          code: BROWSER_DOUBLE_SUBMIT_BLOCKED_CODE,
+          submitKey,
+          reason: `Submit "${input.selector}" already succeeded; duplicate submission blocked.`,
+          record: { ...existing },
+        };
+      }
+    }
+
+    const record: BrowserSubmitRecord = {
+      submitKey,
+      url: input.url,
+      selector: input.selector,
+      state: 'in_flight',
+      attempts: (existing?.attempts ?? 0) + 1,
+      lastAttemptAt: new Date().toISOString(),
+    };
+    this.submits.set(submitKey, record);
+    return { allowed: true, submitKey, record: { ...record } };
+  }
+
+  markTimedOut(submitKey: string): void {
+    const rec = this.submits.get(submitKey);
+    if (rec) rec.state = 'timed_out_unknown';
+  }
+
+  confirmSucceeded(submitKey: string): void {
+    const rec = this.submits.get(submitKey);
+    if (rec) rec.state = 'confirmed_succeeded';
+  }
+
+  confirmNotSubmitted(submitKey: string): void {
+    const rec = this.submits.get(submitKey);
+    if (rec) rec.state = 'confirmed_not_submitted';
+  }
+
+  getRecord(submitKey: string): BrowserSubmitRecord | undefined {
+    const rec = this.submits.get(submitKey);
+    return rec ? { ...rec } : undefined;
+  }
+}
+
+/**
+ * Ensures loopback URLs (`localhost`, `127.0.0.1`, `[::1]`) are routed to a browser
+ * executing on the same host/network namespace that can actually reach them.
+ */
+export function selectReachableBrowserRuntime(
+  rawUrl: string,
+  availableBrowsers: { localAvailable: boolean; remoteAvailable: boolean },
+):
+  | { ok: true; target: 'local' | 'remote'; isLoopback: boolean }
+  | { ok: false; code: typeof BROWSER_LOCALHOST_REMOTE_UNREACHABLE_CODE | 'NO_BROWSER_AVAILABLE'; reason: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { ok: false, code: 'NO_BROWSER_AVAILABLE', reason: `Invalid URL "${rawUrl}".` };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host.endsWith('.localhost');
+  if (isLoopback) {
+    if (availableBrowsers.localAvailable) {
+      return { ok: true, target: 'local', isLoopback: true };
+    }
+    return {
+      ok: false,
+      code: BROWSER_LOCALHOST_REMOTE_UNREACHABLE_CODE,
+      reason: `Loopback URL "${rawUrl}" requires a local browser; a remote browser cannot reach the user's localhost.`,
+    };
+  }
+  if (availableBrowsers.localAvailable) return { ok: true, target: 'local', isLoopback: false };
+  if (availableBrowsers.remoteAvailable) return { ok: true, target: 'remote', isLoopback: false };
+  return { ok: false, code: 'NO_BROWSER_AVAILABLE', reason: 'No local or remote browser runtime is available.' };
+}

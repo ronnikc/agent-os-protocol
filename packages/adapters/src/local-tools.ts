@@ -12,7 +12,7 @@
  */
 
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
@@ -69,6 +69,8 @@ export interface LocalWorkspaceToolOptions {
   maxTimeoutMs?: number;
   /** Maximum returned output bytes per tool call (default 32_768). */
   maxOutputBytes?: number;
+  /** Maximum number of concurrent background shell jobs allowed at once (default 8). */
+  maxBackgroundJobs?: number;
   /** Optional MCP tool bridge exposing `lobby-mcp-server` or user-enabled local MCP servers. */
   mcpBridge?: McpToolBridgeProvider;
   /** Optional non-secret extra env vars injected into shell commands. */
@@ -186,6 +188,16 @@ export function resolveLocalShell(opts: {
   return makePosix('/bin/sh', 'sh', 'POSIX sh');
 }
 
+export type ShellExitStatus = 'running' | 'exited' | 'signaled' | 'lost' | 'timed_out';
+
+export interface TruncatedOutputResult {
+  text: string;
+  truncated: boolean;
+  originalBytes: number;
+  returnedBytes: number;
+  bytesOverLimit: number;
+}
+
 interface BackgroundJob {
   id: string;
   command: string;
@@ -195,13 +207,36 @@ interface BackgroundJob {
   stderr: string;
   exited: boolean;
   exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  exitStatus: ShellExitStatus;
+  waiters: Array<() => void>;
+}
+
+export function truncateAndRedactDetailed(raw: string, maxBytes: number): TruncatedOutputResult {
+  const safe = redactSensitiveText(raw).text;
+  const originalBytes = Buffer.byteLength(safe, 'utf8');
+  if (originalBytes <= maxBytes) {
+    return {
+      text: safe,
+      truncated: false,
+      originalBytes,
+      returnedBytes: originalBytes,
+      bytesOverLimit: 0,
+    };
+  }
+  const bytesOverLimit = originalBytes - maxBytes;
+  const slice = Buffer.from(safe, 'utf8').subarray(0, maxBytes).toString('utf8');
+  return {
+    text: `${slice}\n...[output truncated at ${maxBytes} bytes; ${bytesOverLimit} bytes over limit (original=${originalBytes} bytes)]`,
+    truncated: true,
+    originalBytes,
+    returnedBytes: maxBytes,
+    bytesOverLimit,
+  };
 }
 
 function truncateAndRedact(raw: string, maxBytes: number): string {
-  const safe = redactSensitiveText(raw).text;
-  if (Buffer.byteLength(safe, 'utf8') <= maxBytes) return safe;
-  const slice = Buffer.from(safe, 'utf8').subarray(0, maxBytes).toString('utf8');
-  return `${slice}\n...[output truncated at ${maxBytes} bytes]`;
+  return truncateAndRedactDetailed(raw, maxBytes).text;
 }
 
 /**
@@ -336,6 +371,7 @@ export class LocalWorkspaceToolExecutor {
   private readonly readOnly: boolean;
   private readonly maxTimeoutMs: number;
   private readonly maxOutputBytes: number;
+  private readonly maxBackgroundJobs: number;
   private readonly mcpBridge?: McpToolBridgeProvider;
   private readonly extraEnv?: Record<string, string>;
   private readonly sandboxTier?: SandboxTier;
@@ -353,6 +389,7 @@ export class LocalWorkspaceToolExecutor {
     this.readOnly = opts.readOnly ?? false;
     this.maxTimeoutMs = Math.max(1_000, opts.maxTimeoutMs ?? DEFAULT_MAX_TIMEOUT_MS);
     this.maxOutputBytes = Math.max(1_024, opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES);
+    this.maxBackgroundJobs = Math.max(1, Math.floor(opts.maxBackgroundJobs ?? 8));
     this.shell = resolveLocalShell({ preferredShell: opts.preferredShell });
     this.mcpBridge = opts.mcpBridge;
     this.extraEnv = opts.extraEnv;
@@ -373,20 +410,30 @@ export class LocalWorkspaceToolExecutor {
     const shellDefs: LocalToolDefinition[] = [
       {
         name: 'run_shell',
-        description: `Execute a command in the local workspace using ${this.shell.label}. Choose an appropriate timeout_ms or set background=true for long-running servers/builds.`,
+        description: `Execute a command in the local workspace using ${this.shell.label}. Choose an appropriate timeout_ms, set background=true for long-running servers/builds, or set promote_on_timeout=true to convert timed-out commands into background jobs.`,
         properties: {
           command: { type: 'string', description: 'Shell command to execute inside the workspace directory' },
-          timeout_ms: { type: 'number', description: `Optional timeout in ms (1000..${this.maxTimeoutMs}, default 30000)` },
-          background: { type: 'boolean', description: 'Run detached in background and return a job_id for poll_shell_job' },
+          timeout_ms: { type: 'number', description: `Optional timeout in ms (100..${this.maxTimeoutMs}, default 30000)` },
+          background: { type: 'boolean', description: 'Run detached in background and return a job_id for wait_shell_job/poll_shell_job' },
+          promote_on_timeout: { type: 'boolean', description: 'Convert a timed-out foreground command into a background job instead of killing it' },
         },
         required: ['command'],
       },
       {
         name: 'poll_shell_job',
-        description: 'Check status and buffered output of a background shell job started with run_shell(background=true), or terminate it.',
+        description: 'Check status and buffered output of a background shell job started with run_shell(background=true) or promoted on timeout, or terminate it.',
         properties: {
           job_id: { type: 'string', description: 'Background job ID returned by run_shell' },
           kill: { type: 'boolean', description: 'Set true to terminate the background job' },
+        },
+        required: ['job_id'],
+      },
+      {
+        name: 'wait_shell_job',
+        description: 'Wait for a background shell job to exit (up to timeout_ms) without polling in a loop, returning honest exit_code, signal, exit_status, and truncation flags.',
+        properties: {
+          job_id: { type: 'string', description: 'Background job ID returned by run_shell' },
+          timeout_ms: { type: 'number', description: `Max wait duration in ms (100..${this.maxTimeoutMs}, default 15000)` },
         },
         required: ['job_id'],
       },
@@ -414,12 +461,13 @@ export class LocalWorkspaceToolExecutor {
       },
       {
         name: 'edit_file',
-        description: 'Replace an exact text target in an existing workspace file.',
+        description: 'Replace an exact text target in an existing workspace file. Optionally supply expected_sha256 for compare-and-swap concurrency protection.',
         properties: {
           path: { type: 'string', description: 'Relative file path inside the workspace' },
           target: { type: 'string', description: 'Exact existing text to replace' },
           replacement: { type: 'string', description: 'Replacement text' },
           replace_all: { type: 'boolean', description: 'Replace every occurrence if true (default false requires unique match)' },
+          expected_sha256: { type: 'string', description: 'Optional SHA-256 hex of expected current file content; fails closed with CONCURRENT_EDIT_CONFLICT if file changed' },
         },
         required: ['path', 'target', 'replacement'],
       },
@@ -459,7 +507,7 @@ export class LocalWorkspaceToolExecutor {
 
     const baseDefs = mode === 'minimal-shell' ? shellDefs : structuredDefs;
     const filtered = this.readOnly
-      ? baseDefs.filter((d) => !['write_file', 'edit_file', 'run_shell', 'poll_shell_job'].includes(d.name))
+      ? baseDefs.filter((d) => !['write_file', 'edit_file', 'run_shell', 'poll_shell_job', 'wait_shell_job'].includes(d.name))
       : baseDefs;
 
     const mcpDefs: LocalToolDefinition[] = [];
@@ -537,6 +585,7 @@ export class LocalWorkspaceToolExecutor {
         'search_files',
         'run_shell',
         'poll_shell_job',
+        'wait_shell_job',
         'git_status',
         'git_diff',
       ].includes(name) || this.mcpToolNames.has(name)
@@ -559,7 +608,7 @@ export class LocalWorkspaceToolExecutor {
       if (this.mcpBridge && this.mcpToolNames.has(name)) {
         return this.mcpBridge.callTool(name, args);
       }
-      if (this.readOnly && ['write_file', 'edit_file', 'run_shell', 'poll_shell_job'].includes(name)) {
+      if (this.readOnly && ['write_file', 'edit_file', 'run_shell', 'poll_shell_job', 'wait_shell_job'].includes(name)) {
         return `Error: tool "${name}" is disabled in read-only mode.`;
       }
 
@@ -589,6 +638,8 @@ export class LocalWorkspaceToolExecutor {
           return this.execRunShell(args);
         case 'poll_shell_job':
           return this.execPollJob(args);
+        case 'wait_shell_job':
+          return this.execWaitJob(args);
         case 'browser_inspect':
           return this.execBrowserInspect(args);
         case 'browser_submit':
@@ -606,7 +657,7 @@ export class LocalWorkspaceToolExecutor {
 
     const isBrowserTool = ['browser_inspect', 'browser_submit', 'browser_assert'].includes(name);
     const isMutating =
-      ['write_file', 'edit_file', 'run_shell', 'poll_shell_job', 'browser_submit'].includes(name) ||
+      ['write_file', 'edit_file', 'run_shell', 'poll_shell_job', 'wait_shell_job', 'browser_submit'].includes(name) ||
       this.mcpToolNames.has(name);
     const resource =
       typeof args.url === 'string' && args.url.trim()
@@ -676,11 +727,19 @@ export class LocalWorkspaceToolExecutor {
     const rel = String(args.path ?? '');
     const target = String(args.target ?? '');
     const replacement = String(args.replacement ?? '');
+    const expectedSha256 =
+      typeof args.expected_sha256 === 'string' && args.expected_sha256.trim()
+        ? args.expected_sha256.trim().toLowerCase()
+        : undefined;
     if (!target) return 'Error: target text must be non-empty.';
     const safe = resolveWorkspaceSafePath(this.workspaceDir, rel);
     if (!safe.ok) return `Error: ${safe.error}`;
     if (!safe.relPath || !existsSync(safe.fullPath)) return `Error: file not found (${rel}).`;
     const current = readFileSync(safe.fullPath, 'utf8');
+    const currentSha256 = createHash('sha256').update(current, 'utf8').digest('hex');
+    if (expectedSha256 && expectedSha256 !== currentSha256) {
+      return `Error [CONCURRENT_EDIT_CONFLICT]: ${safe.relPath} changed since read (expected_sha256=${expectedSha256}, actual_sha256=${currentSha256}). Re-read before retrying.`;
+    }
     const count = current.split(target).length - 1;
     if (count === 0) return `Error: target text not found in ${safe.relPath}.`;
     if (count > 1 && !args.replace_all) {
@@ -688,7 +747,8 @@ export class LocalWorkspaceToolExecutor {
     }
     const updated = args.replace_all ? current.split(target).join(replacement) : current.replace(target, replacement);
     writeFileSync(safe.fullPath, updated, 'utf8');
-    return `Updated ${safe.relPath} (${args.replace_all ? count : 1} replacement(s)).`;
+    const updatedSha256 = createHash('sha256').update(updated, 'utf8').digest('hex');
+    return `Updated ${safe.relPath} (${args.replace_all ? count : 1} replacement(s), sha256=${updatedSha256}).`;
   }
 
   private execListFiles(args: Record<string, unknown>): string {
@@ -744,12 +804,43 @@ export class LocalWorkspaceToolExecutor {
     }
   }
 
+  getActiveBackgroundJobCount(): number {
+    let active = 0;
+    for (const job of this.jobs.values()) {
+      if (!job.exited) active += 1;
+    }
+    return active;
+  }
+
+  private finalizeBackgroundJob(job: BackgroundJob, code: number | null, signal: NodeJS.Signals | null): void {
+    if (job.exited) return;
+    job.exited = true;
+    job.exitCode = code;
+    job.signal = signal;
+    job.exitStatus = code !== null ? 'exited' : signal ? 'signaled' : 'lost';
+    const waiters = job.waiters.splice(0, job.waiters.length);
+    for (const wake of waiters) {
+      try {
+        wake();
+      } catch {
+        // Ignore waiter errors
+      }
+    }
+  }
+
   private execRunShell(args: Record<string, unknown>): Promise<string> {
     const command = String(args.command ?? '').trim();
     if (!command) return Promise.resolve('Error: command is required.');
     const requestedTimeout = Number(args.timeout_ms ?? 30_000);
-    const timeoutMs = Math.min(this.maxTimeoutMs, Math.max(1_000, Number.isFinite(requestedTimeout) ? requestedTimeout : 30_000));
+    const timeoutMs = Math.min(this.maxTimeoutMs, Math.max(100, Number.isFinite(requestedTimeout) ? requestedTimeout : 30_000));
     const background = Boolean(args.background);
+    const promoteOnTimeout = Boolean(args.promote_on_timeout);
+
+    if (background && this.getActiveBackgroundJobCount() >= this.maxBackgroundJobs) {
+      return Promise.resolve(
+        `Error [MAX_BACKGROUND_JOBS_EXCEEDED]: ${this.getActiveBackgroundJobCount()} active background jobs already running (max=${this.maxBackgroundJobs}). Wait for or kill an existing job first.`,
+      );
+    }
 
     let spawnCmd = this.shell.command;
     let spawnArgs = this.shell.argsFor(command);
@@ -789,6 +880,11 @@ export class LocalWorkspaceToolExecutor {
       windowsHide: true,
     });
 
+    const appendCapped = (cur: string, chunk: Buffer) => {
+      const next = cur + chunk.toString('utf8');
+      return next.length > this.maxOutputBytes * 2 ? next.slice(-this.maxOutputBytes * 2) : next;
+    };
+
     if (background) {
       const id = `job_${randomUUID().slice(0, 8)}`;
       const job: BackgroundJob = {
@@ -800,16 +896,32 @@ export class LocalWorkspaceToolExecutor {
         stderr: '',
         exited: false,
         exitCode: null,
+        signal: null,
+        exitStatus: 'running',
+        waiters: [],
       };
-      const append = (cur: string, chunk: Buffer) => {
-        const next = cur + chunk.toString('utf8');
-        return next.length > this.maxOutputBytes * 2 ? next.slice(-this.maxOutputBytes * 2) : next;
-      };
-      proc.stdout?.on('data', (c: Buffer) => { job.stdout = append(job.stdout, c); });
-      proc.stderr?.on('data', (c: Buffer) => { job.stderr = append(job.stderr, c); });
-      proc.on('exit', (code) => { job.exited = true; job.exitCode = code; });
+      proc.stdout?.on('data', (c: Buffer) => {
+        job.stdout = appendCapped(job.stdout, c);
+      });
+      proc.stderr?.on('data', (c: Buffer) => {
+        job.stderr = appendCapped(job.stderr, c);
+      });
+      proc.on('close', (code, signal) => {
+        this.finalizeBackgroundJob(job, code, signal);
+      });
+      proc.on('error', () => {
+        this.finalizeBackgroundJob(job, null, null);
+      });
       this.jobs.set(id, job);
-      return Promise.resolve(JSON.stringify({ job_id: id, status: 'running', shell: this.shell.id }));
+      return Promise.resolve(
+        JSON.stringify({
+          job_id: id,
+          status: 'running',
+          active_background_jobs: this.getActiveBackgroundJobCount(),
+          max_background_jobs: this.maxBackgroundJobs,
+          shell: this.shell.id,
+        }),
+      );
     }
 
     const startedAt = Date.now();
@@ -817,36 +929,143 @@ export class LocalWorkspaceToolExecutor {
       let stdout = '';
       let stderr = '';
       let timedOut = false;
+      let promotedJob: BackgroundJob | null = null;
+      let promotionDenied = false;
 
       const timer = setTimeout(() => {
+        if (promoteOnTimeout) {
+          if (this.getActiveBackgroundJobCount() < this.maxBackgroundJobs) {
+            const id = `job_${randomUUID().slice(0, 8)}`;
+            promotedJob = {
+              id,
+              command,
+              proc,
+              startedAt,
+              stdout,
+              stderr,
+              exited: false,
+              exitCode: null,
+              signal: null,
+              exitStatus: 'running',
+              waiters: [],
+            };
+            this.jobs.set(id, promotedJob);
+            const stdoutDet = truncateAndRedactDetailed(stdout.trim(), Math.floor(this.maxOutputBytes / 2));
+            const stderrDet = truncateAndRedactDetailed(stderr.trim(), Math.floor(this.maxOutputBytes / 4));
+            resolveOut(
+              JSON.stringify(
+                {
+                  job_id: id,
+                  status: 'promoted_to_background',
+                  shell: this.shell.id,
+                  elapsed_ms: Date.now() - startedAt,
+                  active_background_jobs: this.getActiveBackgroundJobCount(),
+                  max_background_jobs: this.maxBackgroundJobs,
+                  stdout: stdoutDet.text,
+                  stdout_truncated: stdoutDet.truncated,
+                  stderr: stderrDet.text,
+                  stderr_truncated: stderrDet.truncated,
+                  note: 'Command exceeded timeout_ms and was promoted to a background job; use wait_shell_job(job_id) to await completion.',
+                },
+                null,
+                2,
+              ),
+            );
+            return;
+          }
+          promotionDenied = true;
+        }
         timedOut = true;
-        try { proc.kill('SIGTERM'); } catch {}
-        setTimeout(() => { try { if (!proc.killed) proc.kill('SIGKILL'); } catch {} }, 1000).unref();
+        try {
+          proc.kill('SIGTERM');
+        } catch {}
+        setTimeout(() => {
+          try {
+            if (!proc.killed) proc.kill('SIGKILL');
+          } catch {}
+        }, 1000).unref();
       }, timeoutMs);
 
       proc.stdout?.on('data', (c: Buffer) => {
-        if (stdout.length < this.maxOutputBytes * 2) stdout += c.toString('utf8');
+        if (promotedJob) {
+          promotedJob.stdout = appendCapped(promotedJob.stdout, c);
+        } else if (stdout.length < this.maxOutputBytes * 2) {
+          stdout += c.toString('utf8');
+        }
       });
       proc.stderr?.on('data', (c: Buffer) => {
-        if (stderr.length < this.maxOutputBytes * 2) stderr += c.toString('utf8');
+        if (promotedJob) {
+          promotedJob.stderr = appendCapped(promotedJob.stderr, c);
+        } else if (stderr.length < this.maxOutputBytes * 2) {
+          stderr += c.toString('utf8');
+        }
       });
       proc.on('error', (err) => {
         clearTimeout(timer);
+        if (promotedJob) {
+          this.finalizeBackgroundJob(promotedJob, null, null);
+          return;
+        }
         resolveOut(`Shell spawn error (${this.shell.command}): ${err.message}`);
       });
-      proc.on('close', (code) => {
+      proc.on('close', (code, signal) => {
         clearTimeout(timer);
+        if (promotedJob) {
+          this.finalizeBackgroundJob(promotedJob, code, signal);
+          return;
+        }
         const elapsedMs = Date.now() - startedAt;
-        const combined = [
-          `exit_code=${code ?? -1} elapsed_ms=${elapsedMs}${timedOut ? ' TIMED_OUT=true' : ''} shell=${this.shell.id}`,
+        const exitStatus: ShellExitStatus = timedOut
+          ? 'timed_out'
+          : code !== null
+            ? 'exited'
+            : signal
+              ? 'signaled'
+              : 'lost';
+        const exitCodeLabel = code === null ? 'unknown' : String(code);
+        const bodyRaw = [
           stdout.trim() ? `--- stdout ---\n${stdout.trim()}` : '',
           stderr.trim() ? `--- stderr ---\n${stderr.trim()}` : '',
         ]
           .filter(Boolean)
           .join('\n');
-        resolveOut(truncateAndRedact(combined, this.maxOutputBytes));
+        const bodyDet = truncateAndRedactDetailed(bodyRaw, this.maxOutputBytes);
+        const header = [
+          `exit_code=${exitCodeLabel}`,
+          `exit_status=${exitStatus}`,
+          signal ? `signal=${signal}` : '',
+          `elapsed_ms=${elapsedMs}`,
+          timedOut ? 'TIMED_OUT=true' : '',
+          promotionDenied ? 'PROMOTION_DENIED=MAX_BACKGROUND_JOBS_EXCEEDED' : '',
+          `output_truncated=${bodyDet.truncated}`,
+          bodyDet.truncated ? `bytes_over_limit=${bodyDet.bytesOverLimit}` : '',
+          `shell=${this.shell.id}`,
+        ]
+          .filter(Boolean)
+          .join(' ');
+        resolveOut(bodyDet.text ? `${header}\n${bodyDet.text}` : header);
       });
     });
+  }
+
+  private formatJobSummary(job: BackgroundJob, waitedMs?: number): Record<string, unknown> {
+    const stdoutDet = truncateAndRedactDetailed(job.stdout.trim(), Math.floor(this.maxOutputBytes / 2));
+    const stderrDet = truncateAndRedactDetailed(job.stderr.trim(), Math.floor(this.maxOutputBytes / 4));
+    return {
+      job_id: job.id,
+      status: job.exited ? job.exitStatus : 'running',
+      exit_status: job.exitStatus,
+      exit_code: job.exitCode,
+      signal: job.signal,
+      ...(waitedMs !== undefined ? { waited_ms: waitedMs } : {}),
+      elapsed_ms: Date.now() - job.startedAt,
+      stdout: stdoutDet.text,
+      stdout_truncated: stdoutDet.truncated,
+      stdout_bytes_over_limit: stdoutDet.bytesOverLimit,
+      stderr: stderrDet.text,
+      stderr_truncated: stderrDet.truncated,
+      stderr_bytes_over_limit: stderrDet.bytesOverLimit,
+    };
   }
 
   private execPollJob(args: Record<string, unknown>): string {
@@ -854,17 +1073,41 @@ export class LocalWorkspaceToolExecutor {
     const job = this.jobs.get(id);
     if (!job) return `Error: unknown background job "${id}".`;
     if (args.kill && !job.exited) {
-      try { job.proc.kill('SIGTERM'); } catch {}
-      job.exited = true;
+      try {
+        job.proc.kill('SIGTERM');
+      } catch {}
+      this.finalizeBackgroundJob(job, null, 'SIGTERM');
     }
-    const summary = {
-      job_id: job.id,
-      status: job.exited ? 'exited' : 'running',
-      exit_code: job.exitCode,
-      elapsed_ms: Date.now() - job.startedAt,
-      stdout: truncateAndRedact(job.stdout.trim(), Math.floor(this.maxOutputBytes / 2)),
-      stderr: truncateAndRedact(job.stderr.trim(), Math.floor(this.maxOutputBytes / 4)),
-    };
+    const summary = this.formatJobSummary(job);
+    if (job.exited) this.jobs.delete(id);
+    return JSON.stringify(summary, null, 2);
+  }
+
+  private async execWaitJob(args: Record<string, unknown>): Promise<string> {
+    const id = String(args.job_id ?? '').trim();
+    const job = this.jobs.get(id);
+    if (!job) return `Error: unknown background job "${id}".`;
+    const requestedTimeout = Number(args.timeout_ms ?? 15_000);
+    const waitMs = Math.min(this.maxTimeoutMs, Math.max(100, Number.isFinite(requestedTimeout) ? requestedTimeout : 15_000));
+    const waitStart = Date.now();
+    if (!job.exited) {
+      await new Promise<void>((resolveWait) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolveWait();
+        };
+        const timer = setTimeout(() => {
+          const idx = job.waiters.indexOf(done);
+          if (idx >= 0) job.waiters.splice(idx, 1);
+          done();
+        }, waitMs);
+        job.waiters.push(done);
+      });
+    }
+    const summary = this.formatJobSummary(job, Date.now() - waitStart);
     if (job.exited) this.jobs.delete(id);
     return JSON.stringify(summary, null, 2);
   }

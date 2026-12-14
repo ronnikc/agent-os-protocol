@@ -231,7 +231,7 @@ async function main(): Promise<void> {
         if (turn === 1) {
           assert.deepEqual(
             (body.tools ?? []).map((t) => t.name).sort(),
-            ['context_manage', 'poll_shell_job', 'run_shell'],
+            ['context_manage', 'poll_shell_job', 'run_shell', 'wait_shell_job'],
           );
           return new Response(
             JSON.stringify({
