@@ -1228,13 +1228,27 @@ export async function signInToLobby(options = {}) {
     return;
   }
 
-  if (!state.wallet.connected || !state.wallet.address) {
-    try {
+  // Always ensure the origin is actively whitelisted in the Concordium Browser Wallet
+  // before calling signMessage() — state.wallet.connected can be restored from localStorage
+  // after a browser restart or wallet lock, in which case signMessage() throws "Site is not whitelisted".
+  try {
+    const activeAcct = typeof provider.getMostRecentlySelectedAccount === 'function'
+      ? await provider.getMostRecentlySelectedAccount().catch(() => null)
+      : null;
+    if (!activeAcct || !state.wallet.connected || !state.wallet.address) {
       await connectWallet();
-    } catch (err) {
-      showAlert('Error', 'Wallet connection failed.');
-      return;
+    } else {
+      const addrStr = (typeof activeAcct === 'string')
+        ? activeAcct
+        : (activeAcct?.address || activeAcct?.toString?.() || String(activeAcct));
+      if (addrStr && addrStr !== '[object Object]') {
+        state.wallet.connected = true;
+        state.wallet.address = addrStr;
+      }
     }
+  } catch (err) {
+    showAlert('Error', 'Wallet connection failed.');
+    return;
   }
 
   if (!state.wallet.connected || !state.wallet.address) {
@@ -1256,7 +1270,19 @@ export async function signInToLobby(options = {}) {
       throw new Error('Failed to obtain authentication challenge from server.');
     }
 
-    const signature = await provider.signMessage(state.wallet.address, challengeRes.challenge);
+    let signature;
+    try {
+      signature = await provider.signMessage(state.wallet.address, challengeRes.challenge);
+    } catch (signErr) {
+      const msg = String(signErr?.message || signErr || '');
+      if (/whitelist|not connected|connect/i.test(msg)) {
+        await connectWallet();
+        if (!state.wallet.address) throw signErr;
+        signature = await provider.signMessage(state.wallet.address, challengeRes.challenge);
+      } else {
+        throw signErr;
+      }
+    }
     
     const verifyRes = await fetchJson('/api/v1/agent-lobby/auth/verify-wallet', {
       method: 'POST',
