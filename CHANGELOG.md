@@ -9,6 +9,26 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [4.6.0] — 2026-12-15
+
+Phase 34 **T3-Inspired Thread Workbench, Agent OS Commerce MCP (`/mcp/commerce` + Claude `.mcpb` + ChatGPT / Codex Apps), Live `x402-list.com` Service Discovery, Consumer-Grade `/launch/` Shopping Chat, 1-Step Mobile Wizard, Universal WalletConnect v2 QR & Deep-Links (Concordium Mobile + 700+ EVM/Solana Wallets)**, and `128 × 128 × 26` Roster & Skills Pack.
+
+### Added
+- **Phase 34 — T3-Inspired Thread Workbench (`AO-34A`, #609):**
+  - Added `ThreadWorkbenchManager` (`packages/protocol-core/src/thread-workbench.ts`) and browser UI helpers (`apps/panel/js/thread-workbench.js`): isolated worktree threads, mid-thread model handoffs, parallel 2–4 model worktree compare, SHA-256 diff recording, 1-click PR planning, and 4 governance-bounded permission modes (`supervised`, `auto-accept-edits`, `policy-auto`, `full-access`) where financial spends, PR pushes, and destructive deletions permanently require verified `DecisionReceipt`s (`GOVERNANCE_RECEIPT_NON_REMOVABLE`).
+- **Agent OS Commerce MCP (`POST /mcp/commerce`), Claude `.mcpb`, ChatGPT Apps / Codex Connectors & Dual-Rail Checkout Router (`AO-34B`, #609):**
+  - Added `AgentOsCommerceMcpServer` (`packages/concordium-commerce/src/commerce-mcp-server.ts`, MCP `2025-03-26`) with both stdio CLI (`agent-os commerce mcp|connect` via `agent-os/scripts/commerce-mcp-cli.ts` & `bin/agent-os.mjs`) and hosted Streamable-HTTP `OPTIONS/GET/POST /mcp/commerce` on `packages/lobby-server/src/server.ts` (`Mcp-Session-Id`, CORS `204`, zero key custody).
+  - Implemented `routeDualRailCheckout` uniting tokenized fiat cards (compatible with OpenAI ChatGPT Wallet) with governed crypto x402 / WalletConnect CAIP-397 / Concordium ZKP buyer proofs and Web2 human takeover, enforcing fail-closed `DUAL_RAIL_CARD_PAN_FORBIDDEN` and `COMMERCE_SSRF_BLOCKED`.
+  - Added zero-secret Claude `.mcpb.json` manifest builder (`buildClaudeMcpbManifest`) and ChatGPT / Codex / Claude Code connect snippet generators (`buildClientConnectSnippets`).
+- **Live `x402-list.com` (`state-of-x402`) Service Discovery (`AO-34C`, #609):**
+  - Added live `https://x402-list.com/api/v1/stats` ecosystem pulse strip and chain/budget-filtered payment-ready x402 Service Browser (`fetchX402ListStats`, `fetchX402ListServices`) with offline deterministic fallback across `/launch/`, `runner-template.js` (`discoverX402Services`), and `AgentOsCommerceMcpServer`.
+- **Consumer-Grade `/launch/` Shopping UX, 1-Step Mobile Wizard & Universal WalletConnect v2 QR / Deep-Links (`AO-34D`, #606–#609):**
+  - Upgraded `apps/website/launch/` with in-browser Shopping Chat, Visual Service Cards, Cart, live Spend Meter, instant Freeze toggle, plain-English Order Approval Card, Receipts History, non-secret `localStorage` Welcome Back profile (never storing `#byok-temp-key`), 3 zero-API-key AI paths, 1-click Claude/ChatGPT/Codex/Desktop connect cards, and collapsed Advanced `.mjs` runner drawer.
+  - Added true **2-step gasless on-chain Concordium Agent Registry `<10082,0>` minting** (hosting signed CIS-8004 Agent Cards + sponsored mint transaction + CCDScan polling) and multi-network EVM binding (`+ Ethereum / Base / BNB / Polygon / Arbitrum / Optimism` without overwriting connected chains) + Wallet Standard Solana discovery.
+  - Added **1-Step-at-a-Time Mobile Wizard** (auto-engaged `<= 768px` with Back/Continue navigation + `"Show All 4 Steps"` toggle), **Concordium Mobile Wallet (WalletConnect v2)** QR + `concordiumwallet://wc` deep-link + direct 50-char Mainnet address link, and **Universal WalletConnect v2 QR & Deep-Links for 700+ EVM & Solana Wallets** (MetaMask, Phantom, Trust Wallet, Rainbow, Coinbase Wallet, Ledger, Safe) powered by `GET /api/public-config.json` (`AGENT_OS_WALLETCONNECT_PROJECT_ID`).
+- **`128 × 128 × 26` Roster & Skills Expansion (#608):**
+  - Expanded symmetrically from `124 × 124 × 24` to **128 specialist agents × 128 bundled skills × 26 curated team presets** adding `walletconnect-multichain-agent-architect`, `personal-agent-commerce-engineer`, `solana-onchain-policy-and-multisig-auditor`, and `harness-reliability-and-recovery-engineer` (`0` overlap violations, `0` drift, `100.0%` `SmartDispatch-128` top-1/top-3 precision).
+
 ## [4.5.0] — 2026-12-14
 
 Phase 33 **Seamless Concordium Agent Wallets, WalletConnect CAIP-397 (CWP), 1-Click Multi-Wallet Linking, Hosted `/panel/` Speed & Parity, and the Personal Agent Launcher (`/launch/`)**, plus `fizzl-limits` v2 Merkle Seller Allowlist support.

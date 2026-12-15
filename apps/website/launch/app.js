@@ -757,6 +757,61 @@ function goToWizardStep(stepNum, scrollTop = true) {
   }
 }
 
+let _qrModulePromise = null;
+function loadQrCodeModule() {
+  if (!_qrModulePromise) {
+    _qrModulePromise = import(/* @vite-ignore */ 'https://esm.sh/qrcode@1.5.4').catch(() => null);
+  }
+  return _qrModulePromise;
+}
+
+async function renderQrSvgInto(container, text) {
+  if (!container || !text) return;
+  container.textContent = 'Generating QR…';
+  try {
+    const mod = await loadQrCodeModule();
+    const toStringFn = mod?.toString || mod?.default?.toString;
+    if (typeof toStringFn !== 'function') {
+      container.textContent = 'Use Deep Link or Copy URI';
+      return;
+    }
+    const svgText = await toStringFn(text, { type: 'svg', margin: 1, width: 160, color: { dark: '#040914', light: '#ffffff' } });
+    const parsed = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+    const svgEl = parsed.documentElement;
+    if (svgEl && svgEl.tagName.toLowerCase() === 'svg') {
+      container.textContent = '';
+      container.appendChild(document.importNode(svgEl, true));
+    } else {
+      container.textContent = 'Use Deep Link or Copy URI';
+    }
+  } catch {
+    container.textContent = 'Use Deep Link or Copy URI';
+  }
+}
+
+let _wcSignClientModulePromise = null;
+function loadWalletConnectSignClientModule() {
+  if (!_wcSignClientModulePromise) {
+    _wcSignClientModulePromise = import(/* @vite-ignore */ 'https://esm.sh/@walletconnect/sign-client@2.20.2').catch((err) => {
+      _wcSignClientModulePromise = null;
+      throw new Error(`Could not load @walletconnect/sign-client: ${err?.message || err}`);
+    });
+  }
+  return _wcSignClientModulePromise;
+}
+
+function syncWcProjectIdUi() {
+  const hasServerId = Boolean(launcherState.wcProjectId);
+  if ($('wc-project-id-input') && hasServerId) $('wc-project-id-input').value = launcherState.wcProjectId;
+  if ($('wc-universal-project-input') && hasServerId) $('wc-universal-project-input').value = launcherState.wcProjectId;
+  if ($('wc-project-id-row')) $('wc-project-id-row').hidden = hasServerId;
+  if ($('wc-relay-ready-badge')) $('wc-relay-ready-badge').hidden = !hasServerId;
+  if ($('wc-server-restart-row')) $('wc-server-restart-row').hidden = !hasServerId;
+  if ($('wc-universal-project-row')) $('wc-universal-project-row').hidden = hasServerId;
+  if ($('wc-universal-relay-badge')) $('wc-universal-relay-badge').hidden = !hasServerId;
+  if ($('wc-universal-restart-row')) $('wc-universal-restart-row').hidden = !hasServerId;
+}
+
 async function fetchPublicLaunchConfig() {
   try {
     const res = await fetch('/api/public-config.json');
@@ -764,9 +819,30 @@ async function fetchPublicLaunchConfig() {
     const data = await res.json();
     if (typeof data?.walletConnectProjectId === 'string' && data.walletConnectProjectId.trim()) {
       launcherState.wcProjectId = data.walletConnectProjectId.trim();
-      if ($('wc-project-id-input')) $('wc-project-id-input').value = launcherState.wcProjectId;
+      syncWcProjectIdUi();
     }
   } catch {}
+}
+
+async function getOrInitWcSignClient(projectId) {
+  const mod = await loadWalletConnectSignClientModule();
+  const SignClient = mod?.SignClient || mod?.default;
+  if (!SignClient || typeof SignClient.init !== 'function') {
+    throw new Error('SignClient.init not available in @walletconnect/sign-client');
+  }
+  if (!_universalWcClient || _universalWcClientProjectId !== projectId) {
+    _universalWcClient = await SignClient.init({
+      projectId,
+      metadata: {
+        name: 'Agent OS Protocol — Personal Agent Launcher',
+        description: 'Launch and govern your verified personal AI shopping agent (Concordium ID + x402 + WalletConnect CAIP-397).',
+        url: 'https://agent-os-protocol.com/launch/',
+        icons: ['https://agent-os-protocol.com/favicon.svg'],
+      },
+    });
+    _universalWcClientProjectId = projectId;
+  }
+  return _universalWcClient;
 }
 
 async function startConcordiumWalletConnectPairing() {
@@ -774,6 +850,7 @@ async function startConcordiumWalletConnectPairing() {
   const uriContainer = $('wc-uri-container');
   const uriText = $('wc-uri-text');
   const deepLinkBtn = $('wc-deeplink-btn');
+  const qrBox = $('ccd-wc-qr-box');
   const projectId = ($('wc-project-id-input')?.value?.trim() || launcherState.wcProjectId || '').trim();
 
   if (!projectId) {
@@ -786,62 +863,178 @@ async function startConcordiumWalletConnectPairing() {
 
   if (statusEl) {
     statusEl.style.color = 'var(--color-cyan)';
-    statusEl.textContent = 'Loading Concordium WalletConnect v2 connector…';
+    statusEl.textContent = 'Generating Concordium WalletConnect v2 QR & deep link…';
   }
   try {
-    const connectors = await loadConcordiumConnectors();
-    const WalletConnectConnector = connectors.WalletConnectConnector;
-    const MAINNET = connectors.MAINNET;
-    if (!WalletConnectConnector) throw new Error('WalletConnectConnector not exported by @concordium/wallet-connectors');
-
-    const delegate = {
-      onChainChanged: () => {},
-      onAccountChanged: (acc) => {
-        const addr = normalizeConcordiumAddress(acc);
-        if (addr) bindConcordiumMobileAccount(addr, 'Concordium Mobile (WalletConnect)', true);
-      },
-      onConnected: (_conn, acc) => {
-        const addr = normalizeConcordiumAddress(acc);
-        if (addr) bindConcordiumMobileAccount(addr, 'Concordium Mobile (WalletConnect)', true);
-      },
-      onDisconnected: () => {
-        launcherState.activeWcConnector = null;
-      },
-    };
-
-    const connector = await WalletConnectConnector.create(
-      {
-        projectId,
-        metadata: {
-          name: 'Agent OS Protocol — Personal Agent Launcher',
-          description: 'Launch and govern your verified personal AI shopping agent with Concordium ID.',
-          url: 'https://agent-os-protocol.com/launch/',
-          icons: ['https://agent-os-protocol.com/favicon.svg'],
+    const signClient = await getOrInitWcSignClient(projectId);
+    const { uri, approval } = await signClient.connect({
+      requiredNamespaces: {
+        ccd: {
+          chains: ['ccd:mainnet'],
+          methods: [
+            'sign_and_send_transaction',
+            'sign_and_send_sponsored_transaction',
+            'sign_message',
+            'request_verifiable_presentation',
+          ],
+          events: ['chain_changed', 'accounts_changed'],
         },
       },
-      delegate,
-      MAINNET,
-      {
-        onDisplayUri: (uri) => {
-          if (uriText) uriText.textContent = uri;
-          if (deepLinkBtn) deepLinkBtn.href = `concordiumwallet://wc?uri=${encodeURIComponent(uri)}`;
-          if (uriContainer) uriContainer.hidden = false;
-          if (statusEl) statusEl.textContent = '✓ WalletConnect v2 pairing ready! Tap "Open Concordium Mobile App" or copy the URI into Concordium Mobile / CryptoX.';
-        },
-      },
-    );
-    launcherState.activeWcConnector = connector;
-    const connected = await connector.connect();
-    const addr = normalizeConcordiumAddress(connected);
-    if (addr) {
-      bindConcordiumMobileAccount(addr, 'Concordium Mobile (WalletConnect)', true);
-      if (uriContainer) uriContainer.hidden = true;
-      if (statusEl) statusEl.textContent = `✓ Connected Concordium Mobile account ${addr.slice(0, 8)}…${addr.slice(-6)} via WalletConnect v2!`;
+    });
+    if (uri) {
+      if (uriText) uriText.textContent = uri;
+      if (deepLinkBtn) deepLinkBtn.href = `concordiumwallet://wc?uri=${encodeURIComponent(uri)}`;
+      if (uriContainer) uriContainer.hidden = false;
+      void renderQrSvgInto(qrBox, uri);
+      if (statusEl) statusEl.textContent = '✓ QR code & deep link ready! Scan with Concordium Mobile / CryptoX or tap "Open Concordium Mobile App".';
     }
+    const session = await approval();
+    const rawAccount = session?.namespaces?.ccd?.accounts?.[0] || '';
+    const addr = normalizeConcordiumAddress(rawAccount.includes(':') ? rawAccount.split(':').pop() : rawAccount);
+    if (!addr) throw new Error('No Concordium Mainnet account returned by mobile wallet');
+
+    // Wrap session in official @concordium/wallet-connectors WalletConnectConnection for Step 1 & Step 2 (<10082,0>) signing
+    const connectors = await loadConcordiumConnectors();
+    const WalletConnectConnection = connectors.WalletConnectConnection;
+    if (WalletConnectConnection) {
+      const shimConnector = {
+        client: signClient,
+        chainId: 'ccd:mainnet',
+        onDisconnect: () => { launcherState.activeWcConnector = null; },
+      };
+      launcherState.activeWcConnector = new WalletConnectConnection(shimConnector, session);
+    } else {
+      launcherState.activeWcConnector = {
+        signMessage: (_acc, msg) => signClient.request({
+          topic: session.topic,
+          chainId: 'ccd:mainnet',
+          request: { method: 'sign_message', params: { message: typeof msg === 'string' ? msg : (msg?.data || '') } },
+        }),
+      };
+    }
+
+    bindConcordiumMobileAccount(addr, 'Concordium Mobile (WalletConnect)', true);
+    if (uriContainer) uriContainer.hidden = true;
+    if (statusEl) statusEl.textContent = `✓ Connected Concordium Mobile account ${addr.slice(0, 8)}…${addr.slice(-6)} via WalletConnect v2!`;
   } catch (err) {
     if (statusEl) {
       statusEl.style.color = '#fca5a5';
       statusEl.textContent = `WalletConnect pairing did not complete: ${err instanceof Error ? err.message : String(err)}. You can still link your 50-char Concordium address directly below.`;
+    }
+  }
+}
+
+let _universalWcClient = null;
+let _universalWcClientProjectId = '';
+
+async function startUniversalWalletConnectPairing() {
+  const statusEl = $('wc-universal-status');
+  const uriContainer = $('wc-universal-uri-container');
+  const uriText = $('wc-universal-uri-text');
+  const qrBox = $('wc-universal-qr-box');
+  const projectId = ($('wc-universal-project-input')?.value?.trim() || launcherState.wcProjectId || '').trim();
+
+  if (!projectId) {
+    if (statusEl) {
+      statusEl.style.color = '#fde68a';
+      statusEl.textContent = 'Enter a free Reown / WalletConnect Project ID above (from dashboard.reown.com) to generate a QR code & deep links for 700+ wallets.';
+    }
+    return;
+  }
+
+  if (statusEl) {
+    statusEl.style.color = 'var(--color-cyan)';
+    statusEl.textContent = 'Initializing WalletConnect v2 relay for 700+ EVM & Solana wallets…';
+  }
+  try {
+    const signClient = await getOrInitWcSignClient(projectId);
+    const { uri, approval } = await signClient.connect({
+      optionalNamespaces: {
+        eip155: {
+          chains: ['eip155:1', 'eip155:8453', 'eip155:56', 'eip155:137', 'eip155:42161', 'eip155:10'],
+          methods: ['personal_sign', 'eth_sendTransaction', 'wallet_grantPermissions'],
+          events: ['chainChanged', 'accountsChanged'],
+        },
+        solana: {
+          chains: ['solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp'],
+          methods: ['solana_signMessage', 'solana_signTransaction'],
+          events: [],
+        },
+      },
+    });
+
+    if (uri) {
+      const enc = encodeURIComponent(uri);
+      if (uriText) uriText.textContent = uri;
+      if ($('wc-uni-link-native')) $('wc-uni-link-native').href = uri;
+      if ($('wc-uni-link-metamask')) $('wc-uni-link-metamask').href = `https://metamask.app.link/wc?uri=${enc}`;
+      if ($('wc-uni-link-phantom')) $('wc-uni-link-phantom').href = `https://phantom.app/ul/v1/wc?uri=${enc}`;
+      if ($('wc-uni-link-trust')) $('wc-uni-link-trust').href = `https://link.trustwallet.com/wc?uri=${enc}`;
+      if ($('wc-uni-link-rainbow')) $('wc-uni-link-rainbow').href = `https://rnbwapp.com/wc?uri=${enc}`;
+      if ($('wc-uni-link-coinbase')) $('wc-uni-link-coinbase').href = `https://go.cb-w.com/wc?uri=${enc}`;
+      if (uriContainer) uriContainer.hidden = false;
+      void renderQrSvgInto(qrBox, uri);
+      if (statusEl) statusEl.textContent = '✓ Scan the QR code with any WalletConnect v2 wallet (MetaMask, Phantom, Trust, Rainbow, Coinbase, Ledger, Safe…) or tap a mobile app button below.';
+    }
+
+    const session = await approval();
+    const peerName = session?.peer?.metadata?.name || 'WalletConnect Wallet';
+    const boundSummary = [];
+    const evmAccounts = session?.namespaces?.eip155?.accounts || [];
+    for (const caip10 of evmAccounts) {
+      const parts = String(caip10).split(':');
+      if (parts.length < 3) continue;
+      const chainId = Number(parts[1]);
+      const addr = parts.slice(2).join(':');
+      const caip2 = `eip155:${chainId}`;
+      const netName = EVM_CHAIN_NAMES[chainId] || `EVM Chain #${chainId}`;
+      upsertWallet({
+        family: 'evm',
+        chain: caip2,
+        networkName: netName,
+        walletName: `${peerName} (WalletConnect)`,
+        address: addr,
+        label: `${peerName} — ${netName}`,
+        primary: false,
+        proofSigned: true,
+      });
+      boundSummary.push(`${netName} (${addr.slice(0, 6)}…${addr.slice(-4)})`);
+    }
+    const solAccounts = session?.namespaces?.solana?.accounts || [];
+    for (const caip10 of solAccounts) {
+      const parts = String(caip10).split(':');
+      if (parts.length < 3) continue;
+      const addr = parts.slice(2).join(':');
+      upsertWallet({
+        family: 'solana',
+        chain: 'solana:mainnet',
+        networkName: 'Solana',
+        walletName: `${peerName} (WalletConnect)`,
+        address: addr,
+        label: `${peerName} — Solana`,
+        primary: false,
+        proofSigned: true,
+      });
+      boundSummary.push(`Solana (${addr.slice(0, 6)}…${addr.slice(-4)})`);
+    }
+
+    if (boundSummary.length > 0) {
+      renderWallets();
+      saveProfileToLocalStorage();
+      if (uriContainer) uriContainer.hidden = true;
+      if ($('wc-universal-panel')) $('wc-universal-panel').hidden = true;
+      const msg = `✓ Linked ${peerName} via WalletConnect v2: ${boundSummary.join(', ')}.`;
+      if (statusEl) statusEl.textContent = msg;
+      setStep1Feedback(msg);
+      logLine(msg);
+    } else if (statusEl) {
+      statusEl.style.color = '#fde68a';
+      statusEl.textContent = `Connected ${peerName}, but no EVM or Solana accounts were shared. Approve at least one chain account in your wallet.`;
+    }
+  } catch (err) {
+    if (statusEl) {
+      statusEl.style.color = '#fca5a5';
+      statusEl.textContent = `WalletConnect pairing did not complete: ${err instanceof Error ? err.message : String(err)}`;
     }
   }
 }
@@ -1832,7 +2025,9 @@ function initLauncher() {
         setMintFeedback('Step 1 of 2: Approve the Agent Card signature in your Concordium Mobile Wallet…', false);
         try {
           const signPayload = `Agent OS Agent Card\nDID: ${cfg.agentDid}\nName: ${cfg.agentName}\nRole: ${cfg.template}\nOwner: ${cfg.ownerDid}`;
-          ownerSignature = normalizeConcordiumSignature(await launcherState.activeWcConnector.signMessage(cfg.ownerAddress, { data: signPayload, schema: undefined }));
+          const wcConnectors = await loadConcordiumConnectors().catch(() => null);
+          const msgArg = wcConnectors?.stringMessage ? wcConnectors.stringMessage(signPayload) : { data: signPayload, schema: undefined };
+          ownerSignature = normalizeConcordiumSignature(await launcherState.activeWcConnector.signMessage(cfg.ownerAddress, msgArg));
           signatureType = 'concordium-wallet';
         } catch (err) {
           const msg = `Step 1/2 declined in Concordium Mobile Wallet (${err instanceof Error ? err.message : String(err)}).`;
@@ -1943,6 +2138,7 @@ function initLauncher() {
   $('btn-connect-ccd')?.addEventListener('click', () => { void handleConnectConcordium(); });
   $('btn-connect-ccd-mobile')?.addEventListener('click', () => {
     const panel = $('ccd-mobile-wc-panel');
+    if ($('wc-universal-panel')) $('wc-universal-panel').hidden = true;
     if (panel) panel.hidden = !panel.hidden;
     if (panel && !panel.hidden && launcherState.wcProjectId) {
       void startConcordiumWalletConnectPairing();
@@ -1952,11 +2148,33 @@ function initLauncher() {
     if ($('ccd-mobile-wc-panel')) $('ccd-mobile-wc-panel').hidden = true;
   });
   $('btn-start-wc-pair')?.addEventListener('click', () => { void startConcordiumWalletConnectPairing(); });
+  $('btn-restart-ccd-wc')?.addEventListener('click', () => { void startConcordiumWalletConnectPairing(); });
   $('btn-copy-wc-uri')?.addEventListener('click', async () => {
     const uri = $('wc-uri-text')?.textContent?.trim() || '';
     if (!uri) return;
     try { await navigator.clipboard.writeText(uri); } catch {}
     if ($('wc-pairing-status')) $('wc-pairing-status').textContent = '✓ Copied WalletConnect v2 URI — paste into Concordium Mobile / CryptoX.';
+  });
+
+  // Universal WalletConnect v2 (700+ EVM & Solana wallets)
+  $('btn-connect-wc-universal')?.addEventListener('click', () => {
+    const panel = $('wc-universal-panel');
+    if ($('ccd-mobile-wc-panel')) $('ccd-mobile-wc-panel').hidden = true;
+    if (panel) panel.hidden = !panel.hidden;
+    if (panel && !panel.hidden && launcherState.wcProjectId) {
+      void startUniversalWalletConnectPairing();
+    }
+  });
+  $('btn-close-wc-universal')?.addEventListener('click', () => {
+    if ($('wc-universal-panel')) $('wc-universal-panel').hidden = true;
+  });
+  $('btn-start-wc-universal')?.addEventListener('click', () => { void startUniversalWalletConnectPairing(); });
+  $('btn-restart-wc-universal')?.addEventListener('click', () => { void startUniversalWalletConnectPairing(); });
+  $('btn-copy-wc-universal-uri')?.addEventListener('click', async () => {
+    const uri = $('wc-universal-uri-text')?.textContent?.trim() || '';
+    if (!uri) return;
+    try { await navigator.clipboard.writeText(uri); } catch {}
+    if ($('wc-universal-status')) $('wc-universal-status').textContent = '✓ Copied WalletConnect v2 URI — paste into MetaMask, Phantom, Trust, Rainbow, or any WalletConnect app.';
   });
   $('btn-link-ccd-mobile-address')?.addEventListener('click', () => {
     const raw = $('ccd-mobile-address-input')?.value?.trim() || '';

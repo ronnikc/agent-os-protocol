@@ -65,6 +65,7 @@ module.exports = {
         NODE_ENV: 'production',
         AGENT_OS_REVISION: process.env.AGENT_OS_REVISION || '',
         AGENT_OS_WEBSITE_PORT: '4802',
+        AGENT_OS_WALLETCONNECT_PROJECT_ID: process.env.AGENT_OS_WALLETCONNECT_PROJECT_ID || '',
       },
       autorestart: true,
       max_restarts: 10,

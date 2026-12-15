@@ -135,6 +135,11 @@
     .ccd-mobile-panel { margin-top: 12px; padding: 14px 16px; border-radius: 12px; background: rgba(4, 11, 26, 0.9); border: 1px solid rgba(49, 140, 255, 0.4); font-size: 12.5px; }
     .ccd-mobile-panel h4 { margin: 0 0 6px 0; font-size: 14px; color: var(--color-text); }
     .wc-uri-box { margin-top: 10px; padding: 10px; border-radius: 8px; background: #040914; border: 1px solid rgba(0, 229, 212, 0.35); word-break: break-all; font-family: 'Fira Code', monospace; font-size: 11px; color: #a5f3fc; }
+    .wc-qr-row { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 10px; }
+    .wc-qr-box { width: 176px; height: 176px; flex: 0 0 176px; padding: 8px; border-radius: 12px; background: #ffffff; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35); }
+    .wc-qr-box svg { width: 100%; height: 100%; display: block; }
+    .wc-qr-meta { flex: 1 1 220px; min-width: 0; }
+    .wc-relay-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.42); color: #86efac; font-size: 11.5px; font-weight: 600; margin-bottom: 8px; }
     @media (max-width: 768px) {
       .launch-stepper { grid-template-columns: repeat(2, 1fr); top: 64px; gap: 6px; padding: 8px; }
       .stepper-btn { font-size: 11.5px; padding: 8px 6px; }
@@ -236,6 +241,7 @@
           <button type="button" class="launch-btn secondary" id="btn-open-ccd-wizard">New to Concordium? Setup Wizard</button>
           <button type="button" class="launch-btn secondary" id="btn-add-eth">+ Add EVM Wallet (MetaMask / ETH / Base / BNB)</button>
           <button type="button" class="launch-btn secondary" id="btn-add-sol">+ Add Solana (MetaMask / Phantom)</button>
+          <button type="button" class="launch-btn secondary" id="btn-connect-wc-universal">+ WalletConnect QR / 700+ Wallets</button>
           <button type="button" class="launch-btn secondary" id="btn-demo-wallet">Try Demo Identity (No Wallet Needed)</button>
         </div>
         <div id="ccd-connect-feedback" role="status" style="margin-top:8px;font-size:12px;color:var(--color-cyan);"></div>
@@ -247,33 +253,81 @@
             <button type="button" class="launch-btn secondary sm" id="btn-close-ccd-mobile">Close</button>
           </div>
           <p style="margin:0 0 10px 0;color:var(--color-text-muted);line-height:1.5;">
-            On a phone, browser extensions aren't available — pair directly with <strong>Concordium Mobile Wallet / CryptoX</strong> via WalletConnect v2, or link your 50-character Concordium Mainnet account below to configure your agent &amp; export to Claude/ChatGPT right now.
+            Scan the QR code from desktop or tap <strong>Open Concordium Mobile App</strong> on your phone to pair with <strong>Concordium Mobile Wallet / CryptoX</strong> via WalletConnect v2 — supports live gasless Agent ID minting on <code>&lt;10082,0&gt;</code>.
           </p>
           <div id="wc-live-pairing-area" style="margin-bottom:10px;">
-            <div class="launch-row" style="grid-template-columns:1fr auto;align-items:end;margin-bottom:6px;">
+            <div id="wc-relay-ready-badge" class="wc-relay-badge" hidden>✓ WalletConnect v2 Relay Active · Scan QR or Tap Deep Link</div>
+            <div id="wc-project-id-row" class="launch-row" style="grid-template-columns:1fr auto;align-items:end;margin-bottom:6px;">
               <label class="launch-field">Optional Reown / WalletConnect Project ID (free at <a href="https://dashboard.reown.com" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;">dashboard.reown.com ↗</a> — public client ID, not a secret)
                 <input id="wc-project-id-input" placeholder="Auto-filled if set on server, or paste free Reown Project ID for live QR/deep-link pairing" />
               </label>
               <button type="button" class="launch-btn sm" id="btn-start-wc-pair" style="height:36px;">Start WalletConnect v2</button>
             </div>
+            <div class="launch-actions" id="wc-server-restart-row" hidden style="margin:0 0 6px 0;">
+              <button type="button" class="launch-btn sm" id="btn-restart-ccd-wc">Generate Fresh Pairing QR</button>
+            </div>
             <div id="wc-pairing-status" style="font-size:12px;color:var(--color-cyan);"></div>
             <div id="wc-uri-container" hidden>
-              <div class="wc-uri-box" id="wc-uri-text"></div>
-              <div class="launch-actions" style="margin-top:8px;">
-                <a id="wc-deeplink-btn" href="#" class="launch-btn sm" style="text-decoration:none;display:inline-flex;align-items:center;">Open Concordium Mobile App ↗</a>
-                <button type="button" class="launch-btn secondary sm" id="btn-copy-wc-uri">Copy WalletConnect URI</button>
+              <div class="wc-qr-row">
+                <div class="wc-qr-box" id="ccd-wc-qr-box" aria-label="Concordium WalletConnect QR Code"></div>
+                <div class="wc-qr-meta">
+                  <div class="launch-actions" style="margin-top:0;">
+                    <a id="wc-deeplink-btn" href="#" class="launch-btn sm" style="text-decoration:none;display:inline-flex;align-items:center;">Open Concordium Mobile App ↗</a>
+                    <button type="button" class="launch-btn secondary sm" id="btn-copy-wc-uri">Copy WalletConnect URI</button>
+                  </div>
+                  <div class="wc-uri-box" id="wc-uri-text"></div>
+                </div>
               </div>
             </div>
           </div>
           <div style="padding-top:10px;border-top:1px solid rgba(148,163,184,0.18);">
             <div class="launch-row" style="grid-template-columns:1fr auto;align-items:end;margin-bottom:4px;">
-              <label class="launch-field">No WalletConnect Relay Yet? Link Your Concordium Mobile Account Address Directly
+              <label class="launch-field">Or Link Your Concordium Mobile Account Address Directly (View / Configure Mode)
                 <input id="ccd-mobile-address-input" maxlength="56" placeholder="Paste your 50-char Concordium Mainnet address (starts with 4...)" />
               </label>
               <button type="button" class="launch-btn secondary sm" id="btn-link-ccd-mobile-address" style="height:36px;">Link Mobile Account</button>
             </div>
             <div style="font-size:11.5px;color:var(--color-text-muted);">
-              Using EVM or Solana on mobile? Open this page inside the <strong>MetaMask Mobile</strong> or <strong>Phantom Mobile</strong> in-app browser for 1-tap signing, or get <a href="https://www.concordium.com/wallets" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;">Concordium Mobile Wallet ↗</a>.
+              Need the Concordium mobile app? Get <a href="https://www.concordium.com/wallets" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;">Concordium Mobile Wallet ↗</a>.
+            </div>
+          </div>
+        </div>
+
+        <!-- Universal WalletConnect v2 Panel (700+ EVM & Solana Wallets: MetaMask, Phantom, Trust, Rainbow, Coinbase, Ledger, Safe) -->
+        <div class="ccd-mobile-panel" id="wc-universal-panel" hidden>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <h4>Connect Any of 700+ Wallets via WalletConnect v2 (QR &amp; Mobile Deep Link)</h4>
+            <button type="button" class="launch-btn secondary sm" id="btn-close-wc-universal">Close</button>
+          </div>
+          <p style="margin:0 0 10px 0;color:var(--color-text-muted);line-height:1.5;">
+            Pair <strong>MetaMask Mobile, Phantom, Trust Wallet, Rainbow, Coinbase Wallet, Ledger Live, Safe</strong>, or any WalletConnect v2 wallet across Ethereum, Base, BNB, Polygon, Arbitrum, Optimism &amp; Solana — scan the QR code or tap your wallet app below.
+          </p>
+          <div id="wc-universal-relay-badge" class="wc-relay-badge" hidden>✓ WalletConnect v2 Relay Active · 700+ Wallets Ready</div>
+          <div id="wc-universal-project-row" class="launch-row" style="grid-template-columns:1fr auto;align-items:end;margin-bottom:6px;">
+            <label class="launch-field">Reown / WalletConnect Project ID (auto-filled when configured on server)
+              <input id="wc-universal-project-input" placeholder="Paste free Reown Project ID from dashboard.reown.com" />
+            </label>
+            <button type="button" class="launch-btn sm" id="btn-start-wc-universal" style="height:36px;">Generate QR &amp; Deep Links</button>
+          </div>
+          <div class="launch-actions" id="wc-universal-restart-row" hidden style="margin:0 0 6px 0;">
+            <button type="button" class="launch-btn sm" id="btn-restart-wc-universal">Generate Fresh QR Code</button>
+          </div>
+          <div id="wc-universal-status" style="font-size:12px;color:var(--color-cyan);"></div>
+          <div id="wc-universal-uri-container" hidden>
+            <div class="wc-qr-row">
+              <div class="wc-qr-box" id="wc-universal-qr-box" aria-label="WalletConnect v2 Multi-Chain QR Code"></div>
+              <div class="wc-qr-meta">
+                <div class="launch-actions" style="margin-top:0;">
+                  <a id="wc-uni-link-native" href="#" class="launch-btn sm" style="text-decoration:none;display:inline-flex;align-items:center;">Open Mobile Wallet (wc:) ↗</a>
+                  <a id="wc-uni-link-metamask" href="#" target="_blank" rel="noopener noreferrer" class="launch-btn secondary sm" style="text-decoration:none;display:inline-flex;align-items:center;">MetaMask ↗</a>
+                  <a id="wc-uni-link-phantom" href="#" target="_blank" rel="noopener noreferrer" class="launch-btn secondary sm" style="text-decoration:none;display:inline-flex;align-items:center;">Phantom ↗</a>
+                  <a id="wc-uni-link-trust" href="#" target="_blank" rel="noopener noreferrer" class="launch-btn secondary sm" style="text-decoration:none;display:inline-flex;align-items:center;">Trust Wallet ↗</a>
+                  <a id="wc-uni-link-rainbow" href="#" target="_blank" rel="noopener noreferrer" class="launch-btn secondary sm" style="text-decoration:none;display:inline-flex;align-items:center;">Rainbow ↗</a>
+                  <a id="wc-uni-link-coinbase" href="#" target="_blank" rel="noopener noreferrer" class="launch-btn secondary sm" style="text-decoration:none;display:inline-flex;align-items:center;">Coinbase Wallet ↗</a>
+                  <button type="button" class="launch-btn secondary sm" id="btn-copy-wc-universal-uri">Copy Pairing URI</button>
+                </div>
+                <div class="wc-uri-box" id="wc-universal-uri-text"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -773,6 +827,6 @@
     </div>
   </main>
 
-  <script type="module" src="/launch/app.js?v=4.6.0-mobile1"></script>
+  <script type="module" src="/launch/app.js?v=4.6.0-wc701"></script>
 </body>
 </html>
