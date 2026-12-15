@@ -799,7 +799,7 @@ export class AgentOsCommerceMcpServer {
       // 1. Prioritize live verified Agent OS Marketplace x402 services (Concordium Mainnet, ETH, BNB, Base, Solana)
       const marketplaceMatches: X402ListService[] = [];
       if (this.marketplaceServicesProvider) {
-        const localSvcs = this.marketplaceServicesProvider().filter((s) => s.status === 'active');
+        const localSvcs = this.marketplaceServicesProvider().filter((s) => s.status === 'active' && s.backendReady);
         for (const s of localSvcs) {
           const minUsd = Math.min(...s.paymentRails.map((r) => r.amountUsdEstimate));
           if (maxPriceUsd !== undefined && minUsd > maxPriceUsd) continue;

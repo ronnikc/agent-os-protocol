@@ -5,7 +5,7 @@
 ## Interactive Portals & Launchers
 - Personal Agent Launcher (Concordium ID + 1-Click ETH/Base & Solana Multi-Wallet, Plain-English Caps, 5-Tool E-Commerce Chain & 1-File Zero-npm Runner): https://agent-os-protocol.com/launch/
 - Verified x402 AI Services & Agent Marketplace (Buy or Offer Paid AI Services on Concordium CCD/PLT, ETH, BNB, Base & Solana + Seller Studio + Signed Packages): https://agent-os-protocol.com/marketplace/
-- Public x402 Services Discovery Feed: https://lobby.agent-os-protocol.com/.well-known/x402.json
+- Public x402 Services Discovery Feed: https://lobby.agent-os-protocol.com/x402/directory.json
 - Live Client-Side WebCrypto Playground (5 Tabs, 130-Agent Composer, Hybrid PQC): https://agent-os-protocol.com/try/
 - Visual Swarm Mission Control & AgentPassport v2 Showcase: https://agent-os-protocol.com/try/mission-control.html
 - Public Air-Gapped Cryptographic Proof Verifier (`/verify/`): https://agent-os-protocol.com/verify/

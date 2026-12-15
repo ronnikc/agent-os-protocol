@@ -143,20 +143,40 @@ async function main(): Promise<void> {
     assert.equal(optRes.headers.get('access-control-allow-origin'), '*');
     assert.ok((optRes.headers.get('access-control-allow-headers') || '').includes('payment-signature'));
 
-    // Public discovery feed
-    const wkRes = await fetch(`${baseUrl}/.well-known/x402.json`);
-    assert.equal(wkRes.status, 200);
-    const wk = (await wkRes.json()) as { services: Array<{ slug: string; networks_caip2: string[] }> };
-    assert.ok(wk.services.some((s) => s.slug === 'agent-avatar-studio' && s.networks_caip2.includes('ccd:mainnet')));
+    // Zero fake seeded listings on clean boot + public /x402/directory.json discovery feed
+    const initList = (await (await fetch(`${baseUrl}/api/v1/marketplace/services`)).json()) as { services: unknown[]; stats: { liveReadyServices: number } };
+    assert.equal(initList.services.length, 0, 'Production marketplace must start with 0 fake seeded listings');
+    assert.equal(initList.stats.liveReadyServices, 0);
 
-    // Publish custom service via HTTP POST
-    const pubRes = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
+    const dirRes = await fetch(`${baseUrl}/x402/directory.json`);
+    assert.equal(dirRes.status, 200);
+    const dirJson = (await dirRes.json()) as { services: unknown[]; directoryUrl: string };
+    assert.equal(dirJson.services.length, 0);
+    assert.ok(dirJson.directoryUrl.endsWith('/x402/directory.json'));
+
+    // Free reference template preview works with zero fake listings
+    const tplPrevRes = await fetch(`${baseUrl}/x402/templates/avatar-studio/preview`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ input: { agentName: 'Odin Bot', prompt: 'Nordic crest', style: 'nordic' } }),
+    });
+    assert.equal(tplPrevRes.status, 200);
+    const tplPrev = (await tplPrevRes.json()) as { ok: boolean; previewOnly: boolean; output: { artifactUrl: string; sha256: string } };
+    assert.equal(tplPrev.ok, true);
+    assert.equal(tplPrev.previewOnly, true);
+    const tplArt = await fetch(tplPrev.output.artifactUrl);
+    assert.equal(tplArt.status, 200);
+    assert.equal(tplArt.headers.get('content-type'), 'image/svg+xml');
+    assert.equal(tplArt.headers.get('x-agent-os-artifact-sha256'), tplPrev.output.sha256);
+
+    // Publish Draft service (no Lobby API key yet) -> 201 with backendReady: false; live paid invoke fails closed with 503 BEFORE consuming payment
+    const draftPubRes = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        slug: 'ronni-custom-avatars',
-        title: 'Ronni Custom Agent Avatars',
-        description: 'Live Concordium + ETH + BNB AI avatar generator.',
+        slug: 'ronni-draft-avatars',
+        title: 'Ronni Draft Agent Avatars',
+        description: 'Draft Concordium + BNB AI avatar generator (no lobby key yet).',
         templateId: 'avatar-studio',
         publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
         agentRoleId: 'game-ui-and-2d-asset-designer',
@@ -170,70 +190,99 @@ async function main(): Promise<void> {
         ],
       }),
     });
-    assert.equal(pubRes.status, 201);
-
-    // HTTP 402 quote
-    const quoteRes = await fetch(`${baseUrl}/x402/services/agent-avatar-studio`);
-    assert.equal(quoteRes.status, 402);
-    const quote = (await quoteRes.json()) as { x402Version: number; paymentId: string; accepts: Array<{ network: string; asset: string; payTo: string; amountDisplay: string }> };
-    assert.equal(quote.x402Version, 2);
-    assert.ok(quote.accepts.some((a) => a.network === 'ccd:mainnet' && a.asset === 'CCD'));
-    assert.ok(quote.accepts.some((a) => a.network === 'eip155:56'));
+    assert.equal(draftPubRes.status, 201);
+    const draftPub = (await draftPubRes.json()) as { backendReady: boolean };
+    assert.equal(draftPub.backendReady, false);
 
     // Unpaid POST -> 402
-    const unpaidRes = await fetch(`${baseUrl}/x402/services/agent-avatar-studio/invoke`, {
+    const unpaidRes = await fetch(`${baseUrl}/x402/services/ronni-draft-avatars/invoke`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ input: { agentName: 'Odin Bot', prompt: 'Nordic crest', style: 'nordic' } }),
+      body: JSON.stringify({ input: { agentName: 'Odin Bot', prompt: 'Nordic crest' } }),
     });
     assert.equal(unpaidRes.status, 402);
 
-    // Free dry-run preview -> 200 + SVG artifact URL + SHA-256
-    const dryRes = await fetch(`${baseUrl}/x402/services/agent-avatar-studio/invoke?dryRun=1`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ dryRun: true, input: { agentName: 'Odin Bot', prompt: 'Nordic crest', style: 'nordic' } }),
-    });
-    assert.equal(dryRes.status, 200);
-    const dryData = (await dryRes.json()) as { ok: boolean; output: { artifactUrl: string; sha256: string }; deliveryReceipt: { dryRun: boolean; outputSha256: string } };
-    assert.equal(dryData.ok, true);
-    assert.equal(dryData.deliveryReceipt.dryRun, true);
-    assert.ok(dryData.output.artifactUrl.includes('/x402/artifacts/'));
-    const artRes = await fetch(dryData.output.artifactUrl);
-    assert.equal(artRes.status, 200);
-    assert.equal(artRes.headers.get('content-type'), 'image/svg+xml');
-    assert.equal(artRes.headers.get('x-agent-os-artifact-sha256'), dryData.output.sha256);
-
-    // Paid invocation + Pay-Once replay refusal (409)
-    const ccdRail = quote.accepts.find((a) => a.network === 'ccd:mainnet')!;
-    const paymentHeader = JSON.stringify({
-      paymentId: quote.paymentId,
+    // Paid POST against unconfigured Draft service -> 503 X402_SERVICE_PROVIDER_KEY_MISSING (no payment consumed!)
+    const draftQuote = (await (await fetch(`${baseUrl}/x402/services/ronni-draft-avatars`)).json()) as {
+      x402Version: number;
+      paymentId: string;
+      accepts: Array<{ network: string; asset: string; payTo: string; amountDisplay: string }>;
+    };
+    assert.equal(draftQuote.x402Version, 2);
+    const ccdRail = draftQuote.accepts.find((a) => a.network === 'ccd:mainnet')!;
+    const draftPayHeader = JSON.stringify({
+      paymentId: draftQuote.paymentId,
       network: ccdRail.network,
       asset: ccdRail.asset,
       payTo: ccdRail.payTo,
       amountDisplay: ccdRail.amountDisplay,
       payer: SAMPLE_CCD_ADDR,
+      txHash: 'b'.repeat(64),
+    });
+    const unconfiguredPaidRes = await fetch(`${baseUrl}/x402/services/ronni-draft-avatars/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'payment-signature': draftPayHeader },
+      body: JSON.stringify({ input: { agentName: 'Odin Bot' } }),
+    });
+    assert.equal(unconfiguredPaidRes.status, 503);
+
+    // Free dry-run preview on draft service still succeeds (200 + SVG artifact)
+    const dryRes = await fetch(`${baseUrl}/x402/services/ronni-draft-avatars/invoke?dryRun=1`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dryRun: true, input: { agentName: 'Odin Bot', prompt: 'Nordic crest', style: 'nordic' } }),
+    });
+    assert.equal(dryRes.status, 200);
+    const dryData = (await dryRes.json()) as { ok: boolean; output: { artifactUrl: string; sha256: string }; deliveryReceipt: { dryRun: boolean } };
+    assert.equal(dryData.ok, true);
+    assert.equal(dryData.deliveryReceipt.dryRun, true);
+    assert.ok(dryData.output.artifactUrl.includes('/x402/artifacts/'));
+
+    // Publish backend-ready Concordium MCP-backed service -> backendReady: true -> appears in /x402/directory.json & /mcp/commerce!
+    const liveMcpPub = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        slug: 'agent-avatar-studio',
+        title: 'Agent OS Avatar Studio (Concordium + Multi-Chain x402)',
+        description: 'Live Concordium + ETH + BNB AI avatar generator backed by MCP.',
+        templateId: 'avatar-studio',
+        publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        executionMode: 'mcp-tool',
+        mcpConnectors: [{ url: 'https://mcp.example.com/avatar', toolName: 'generate_avatar' }],
+        paymentRails: [
+          { chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '5', amountUsdEstimate: 0.05, payTo: SAMPLE_CCD_ADDR },
+          { chain: 'eip155:56', asset: 'BNB', amountDisplay: '0.0001', amountUsdEstimate: 0.05, payTo: SAMPLE_EVM_ADDR },
+        ],
+      }),
+    });
+    assert.equal(liveMcpPub.status, 201);
+    assert.equal(((await liveMcpPub.json()) as { backendReady: boolean }).backendReady, true);
+
+    const dirAfter = (await (await fetch(`${baseUrl}/x402/directory.json`)).json()) as { services: Array<{ slug: string; networks_caip2: string[] }> };
+    assert.equal(dirAfter.services.length, 1);
+    assert.equal(dirAfter.services[0].slug, 'agent-avatar-studio');
+
+    // Pay-Once Replay Refusal (409) verified directly on store
+    const replayStore = new X402ServiceMarketplaceStore({ seedDefaults: true });
+    const replayQuote = replayStore.buildHttp402Quote('agent-avatar-studio', baseUrl);
+    const firstCcd = replayQuote.accepts.find((a) => a.network === 'ccd:mainnet')!;
+    const payObj = {
+      paymentId: replayQuote.paymentId,
+      network: firstCcd.network,
+      asset: firstCcd.asset,
+      payTo: firstCcd.payTo,
+      amountDisplay: firstCcd.amountDisplay,
+      payer: SAMPLE_CCD_ADDR,
       txHash: 'a'.repeat(64),
-    });
-    const paidRes = await fetch(`${baseUrl}/x402/services/agent-avatar-studio/invoke`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'payment-signature': paymentHeader },
-      body: JSON.stringify({ input: { agentName: 'Odin Bot', prompt: 'Nordic crest', style: 'cyberpunk' } }),
-    });
-    assert.equal(paidRes.status, 200);
-    const paidData = (await paidRes.json()) as { ok: boolean; deliveryReceipt: { dryRun: boolean; network: string; txHash: string } };
-    assert.equal(paidData.ok, true);
-    assert.equal(paidData.deliveryReceipt.dryRun, false);
-    assert.equal(paidData.deliveryReceipt.network, 'ccd:mainnet');
+    };
+    replayStore.verifyAndConsumePayment('agent-avatar-studio', payObj);
+    assert.throws(
+      () => replayStore.verifyAndConsumePayment('agent-avatar-studio', payObj),
+      new RegExp(X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED),
+    );
 
-    const replayRes = await fetch(`${baseUrl}/x402/services/agent-avatar-studio/invoke`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'payment-signature': paymentHeader },
-      body: JSON.stringify({ input: { agentName: 'Odin Bot', prompt: 'Replay attempt' } }),
-    });
-    assert.equal(replayRes.status, 409);
-
-    // Commerce MCP Concordium-only discovery returns verified Agent OS services (never 0!) + explicit sellerPolicy
+    // Commerce MCP Concordium-only discovery returns ONLY backendReady services (agent-avatar-studio, not ronni-draft-avatars) + explicit sellerPolicy
     const mcpDiscover = await fetch(`${baseUrl}/mcp/commerce?chains=ccd:mainnet&maxTx=5&maxDay=25&autoMax=2`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -243,9 +292,29 @@ async function main(): Promise<void> {
         method: 'tools/call',
         params: { name: 'discover_x402_services', arguments: { query: 'avatar image', match_connected_chains: true } },
       }),
-    }).then((r) => r.json()) as { result: { structuredContent: { verifiedAgentOsCount: number; services: Array<{ slug: string; networksCaip2: string[] }> } } };
-    assert.ok(mcpDiscover.result.structuredContent.verifiedAgentOsCount >= 1);
+    }).then((r) => r.json()) as { result: { structuredContent: { verifiedAgentOsCount: number; services: Array<{ slug: string }> } } };
+    assert.equal(mcpDiscover.result.structuredContent.verifiedAgentOsCount, 1);
     assert.ok(mcpDiscover.result.structuredContent.services.some((s) => s.slug === 'agent-avatar-studio'));
+    assert.ok(!mcpDiscover.result.structuredContent.services.some((s) => s.slug === 'ronni-draft-avatars'));
+
+    // Seller Pause/Resume (PATCH) & Delete (DELETE) ownership enforcement
+    const badPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-draft-avatars`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ publisherDid: 'did:ccd:mainnet:wrong-owner', status: 'paused' }),
+    });
+    assert.equal(badPatch.status, 403);
+    const okPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-draft-avatars`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, status: 'paused' }),
+    });
+    assert.equal(okPatch.status, 200);
+    const okDelete = await fetch(
+      `${baseUrl}/api/v1/marketplace/services/ronni-draft-avatars?publisherDid=${encodeURIComponent(`did:ccd:mainnet:${SAMPLE_CCD_ADDR}`)}`,
+      { method: 'DELETE' },
+    );
+    assert.equal(okDelete.status, 200);
 
     const mcpBudget = await fetch(`${baseUrl}/mcp/commerce?chains=ccd:mainnet&maxTx=5&maxDay=25&autoMax=2`, {
       method: 'POST',
@@ -281,7 +350,114 @@ async function main(): Promise<void> {
     assert.equal(fetchedAvatar.status, 200);
     assert.equal(fetchedAvatar.headers.get('content-type'), 'image/svg+xml');
 
-    console.log('  [PASS] AO-35B & AO-35C Live HTTP 402 Quotes, Dry-Run SVG Artifacts, Avatar Upload, Pay-Once Replay Refusal (409) & Concordium-First Commerce MCP');
+    // Seller Lobby Discovery, Creation, Encrypted Key Binding & Auto-Promotion of Draft Services
+    const unauthLobbyRes = await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ownerDid: 'not-a-did', name: 'Bad Lobby' }),
+    });
+    assert.equal(unauthLobbyRes.status, 403);
+
+    const testSecretKey = 'sk-test-seller-never-echo-9999';
+    const createLobbyRes = await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ownerDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        name: 'Ronni Live Avatar Studio Lobby',
+        visibility: 'private',
+        provider: 'openai',
+        apiKey: testSecretKey,
+      }),
+    });
+    assert.equal(createLobbyRes.status, 201);
+    const createLobbyText = await createLobbyRes.text();
+    assert.ok(!createLobbyText.includes(testSecretKey), 'seller-lobbies POST response must never echo raw apiKey');
+    const createdLobby = JSON.parse(createLobbyText) as { ok: boolean; lobby: { lobbyId: string; name: string; configuredProviders: string[] } };
+    assert.equal(createdLobby.ok, true);
+    assert.ok(createdLobby.lobby.configuredProviders.includes('openai'));
+
+    // Raw 50-char Concordium address query finds the same Lobby owned by did:ccd:mainnet:<addr>
+    const listLobbiesRes = await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies?owner=${encodeURIComponent(SAMPLE_CCD_ADDR)}`);
+    assert.equal(listLobbiesRes.status, 200);
+    const listLobbies = (await listLobbiesRes.json()) as { ok: boolean; lobbies: Array<{ lobbyId: string; name: string; configuredProviders: string[] }> };
+    assert.ok(listLobbies.lobbies.some((l) => l.lobbyId === createdLobby.lobby.lobbyId && l.configuredProviders.includes('openai')));
+
+    // Publishing a lobby-api service bound to that newly created Lobby immediately becomes backendReady: true!
+    const liveBoundRes = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        slug: 'ronni-live-avatars',
+        title: 'Ronni Live AI Avatars',
+        publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        lobbyId: createdLobby.lobby.lobbyId,
+        provider: 'openai',
+        modelId: 'gpt-image-1',
+        executionMode: 'lobby-api',
+        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '5', amountUsdEstimate: 0.05, payTo: SAMPLE_CCD_ADDR }],
+      }),
+    });
+    assert.equal(liveBoundRes.status, 201);
+    const liveBound = (await liveBoundRes.json()) as { ok: boolean; backendReady: boolean };
+    assert.equal(liveBound.backendReady, true);
+
+    // Creating a second Lobby without a key, publishing a Draft service, then binding a key auto-promotes it!
+    const emptyLobby = (await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ownerDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, name: 'Gemini Research Lobby', visibility: 'private' }),
+    }).then((r) => r.json())) as { lobby: { lobbyId: string } };
+    const draftGemRes = (await fetch(`${baseUrl}/api/v1/marketplace/services`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        slug: 'ronni-gemini-research',
+        title: 'Ronni Gemini Research',
+        publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        lobbyId: emptyLobby.lobby.lobbyId,
+        provider: 'gemini',
+        modelId: 'gemini-2.5-pro',
+        executionMode: 'lobby-api',
+        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '3', amountUsdEstimate: 0.03, payTo: SAMPLE_CCD_ADDR }],
+      }),
+    }).then((r) => r.json())) as { backendReady: boolean };
+    assert.equal(draftGemRes.backendReady, false);
+
+    // Stranger cannot bind a key to Ronni's Lobby (403)
+    const strangerKeyRes = await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(emptyLobby.lobby.lobbyId)}/provider-key`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ownerDid: 'did:ccd:mainnet:3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK0mN2pQ4rS6tV1w',
+        provider: 'gemini',
+        apiKey: 'AIza-stranger-nope',
+      }),
+    });
+    assert.equal(strangerKeyRes.status, 403);
+
+    const gemSecret = 'AIza-test-never-echo-7777';
+    const bindKeyRes = await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(emptyLobby.lobby.lobbyId)}/provider-key`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ownerDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        provider: 'gemini',
+        apiKey: gemSecret,
+      }),
+    });
+    assert.equal(bindKeyRes.status, 200);
+    const bindKeyText = await bindKeyRes.text();
+    assert.ok(!bindKeyText.includes(gemSecret), 'provider-key response must never echo raw apiKey');
+    const bindKeyJson = JSON.parse(bindKeyText) as { ok: boolean; promotedServices: number };
+    assert.equal(bindKeyJson.promotedServices, 1);
+
+    const promotedDetail = (await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-gemini-research`).then((r) => r.json())) as {
+      service: { backendReady: boolean };
+    };
+    assert.equal(promotedDetail.service.backendReady, true);
+
+    console.log('  [PASS] AO-35B & AO-35C Live HTTP 402 Quotes, Seller Lobby Picker/Creation/Key-Binding, Dry-Run SVG Artifacts, Avatar Upload, Pay-Once Replay Refusal (409) & Concordium-First Commerce MCP');
   } finally {
     await lobby.close();
   }
@@ -304,6 +480,11 @@ async function main(): Promise<void> {
     'svc-grid',
     'svc-try-drawer',
     'seller-template',
+    'seller-lobby-select',
+    'btn-open-create-lobby',
+    'btn-open-bind-key',
+    'create-lobby-modal',
+    'bind-key-modal',
     'seller-agent-role',
     'seller-provider',
     'seller-model',
@@ -321,7 +502,7 @@ async function main(): Promise<void> {
   ]) {
     assert.ok(mktHtml.includes(`id="${id}"`), `/marketplace/index.html missing #${id}`);
   }
-  assert.ok(mktJs.includes('/api/v1/marketplace/services'));
+  assert.ok(mktJs.includes('/api/v1/marketplace/services') && mktJs.includes('/api/v1/marketplace/seller-lobbies'));
   assert.ok(websiteServerTs.includes("urlPath === '/marketplace'"));
   assert.ok(panelMktJs.includes('mkt-modal-pane-x402') && panelMktJs.includes('/api/v1/marketplace/services'));
   assert.ok(launchHtml.includes('id="btn-open-mcp-help"') && launchHtml.includes('id="mcp-connect-help-modal"') && launchHtml.includes('id="btn-copy-claude-mcp-url"'));

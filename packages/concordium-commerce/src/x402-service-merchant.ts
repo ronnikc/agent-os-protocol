@@ -106,6 +106,7 @@ export interface X402ServiceListing {
   sampleInput: Record<string, unknown>;
   status: 'active' | 'paused';
   verified: boolean;
+  backendReady: boolean;
   invocationsCount: number;
   createdAt: string;
   updatedAt: string;
@@ -135,6 +136,7 @@ export interface PublishX402ServiceInput {
   inputSchema?: Record<string, unknown>;
   sampleInput?: Record<string, unknown>;
   status?: 'active' | 'paused';
+  backendReady?: boolean;
 }
 
 export interface X402ServiceFilter {
@@ -167,6 +169,7 @@ export interface X402QuoteResponse {
     mcpConnectors: X402ServiceMcpConnector[];
     settlementMode: 'x402-instant' | 'pll-escrow';
     verified: boolean;
+    backendReady: boolean;
   };
   paymentId: string;
   expiresAt: string;
@@ -947,6 +950,7 @@ function buildDefaultShowcaseListings(): X402ServiceListing[] {
       sampleInput: avatarTpl.sampleInput,
       status: 'active',
       verified: true,
+      backendReady: false,
       invocationsCount: 0,
       createdAt: now,
       updatedAt: now,
@@ -994,6 +998,7 @@ function buildDefaultShowcaseListings(): X402ServiceListing[] {
       sampleInput: cbomTpl.sampleInput,
       status: 'active',
       verified: true,
+      backendReady: false,
       invocationsCount: 0,
       createdAt: now,
       updatedAt: now,
@@ -1050,6 +1055,7 @@ function buildDefaultShowcaseListings(): X402ServiceListing[] {
       sampleInput: researchTpl.sampleInput,
       status: 'active',
       verified: true,
+      backendReady: false,
       invocationsCount: 0,
       createdAt: now,
       updatedAt: now,
@@ -1073,7 +1079,7 @@ export class X402ServiceMarketplaceStore {
 
   constructor(options?: { persistPath?: string; seedDefaults?: boolean }) {
     this.persistPath = options?.persistPath;
-    if (options?.seedDefaults !== false) {
+    if (options?.seedDefaults === true) {
       for (const svc of buildDefaultShowcaseListings()) {
         this.services.set(svc.slug, svc);
       }
@@ -1211,6 +1217,9 @@ export class X402ServiceMarketplaceStore {
       sampleInput: input.sampleInput ?? template.sampleInput,
       status: input.status || 'active',
       verified: true,
+      backendReady: typeof input.backendReady === 'boolean'
+        ? input.backendReady
+        : (executionMode === 'mcp-tool' && normalizedMcpConnectors.length > 0),
       invocationsCount: existing?.invocationsCount ?? 0,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -1219,6 +1228,61 @@ export class X402ServiceMarketplaceStore {
     this.services.set(slug, listing);
     this.saveToDisk();
     return listing;
+  }
+
+  updateServiceStatus(slug: string, publisherDid: string, status: 'active' | 'paused'): X402ServiceListing {
+    const svc = this.getService(slug);
+    if (!svc) {
+      throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".`);
+    }
+    if (svc.publisherDid !== String(publisherDid || '').trim()) {
+      throw new Error(`${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Only the service publisher (${svc.publisherDid}) can modify "${slug}".`);
+    }
+    svc.status = status;
+    svc.updatedAt = new Date().toISOString();
+    this.saveToDisk();
+    return svc;
+  }
+
+  deleteService(slug: string, publisherDid: string): boolean {
+    const svc = this.getService(slug);
+    if (!svc) {
+      throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".`);
+    }
+    if (svc.publisherDid !== String(publisherDid || '').trim()) {
+      throw new Error(`${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Only the service publisher (${svc.publisherDid}) can delete "${slug}".`);
+    }
+    const removed = this.services.delete(svc.slug);
+    this.saveToDisk();
+    return removed;
+  }
+
+  /**
+   * Called after a seller binds/rotates an encrypted provider API key in a Swarm Lobby.
+   * Automatically promotes any Draft services owned by this publisher & bound to this (lobbyId, provider)
+   * so they immediately become live & discoverable in `/x402/directory.json` and `/mcp/commerce`.
+   */
+  markLobbyProviderReady(lobbyId: string, publisherDid: string, provider: string): number {
+    const targetLobby = String(lobbyId || '').trim();
+    const targetPub = String(publisherDid || '').trim();
+    const targetProv = String(provider || '').trim().toLowerCase();
+    if (!targetLobby || !targetPub || !targetProv) return 0;
+    let promoted = 0;
+    const now = new Date().toISOString();
+    for (const svc of this.services.values()) {
+      if (
+        svc.lobbyId === targetLobby &&
+        svc.publisherDid === targetPub &&
+        svc.provider.toLowerCase() === targetProv &&
+        !svc.backendReady
+      ) {
+        svc.backendReady = true;
+        svc.updatedAt = now;
+        promoted++;
+      }
+    }
+    if (promoted > 0) this.saveToDisk();
+    return promoted;
   }
 
   getService(slug: string): X402ServiceListing | undefined {
@@ -1310,6 +1374,7 @@ export class X402ServiceMarketplaceStore {
         mcpConnectors: svc.mcpConnectors,
         settlementMode: svc.settlementMode,
         verified: svc.verified,
+        backendReady: svc.backendReady,
       },
       paymentId,
       expiresAt,
@@ -1453,11 +1518,12 @@ export class X402ServiceMarketplaceStore {
 
   buildWellKnownX402Manifest(origin: string): Record<string, unknown> {
     const cleanOrigin = origin.replace(/\/$/, '');
-    const active = this.listServices({ activeOnly: true, limit: 100 });
+    const active = this.listServices({ activeOnly: true, limit: 100 }).filter((s) => s.backendReady);
     return {
       x402Version: 2,
       provider: 'Agent OS Protocol Verified x402 Services Marketplace',
       website: 'https://agent-os-protocol.com/marketplace/',
+      directoryUrl: `${cleanOrigin}/x402/directory.json`,
       generatedAt: new Date().toISOString(),
       services: active.map((s) => ({
         slug: s.slug,
