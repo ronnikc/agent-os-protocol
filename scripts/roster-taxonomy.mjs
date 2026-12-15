@@ -171,6 +171,10 @@ export const AGENT_COHORT_MAP = {
   'personal-agent-commerce-engineer': 'cms',
   'solana-onchain-policy-and-multisig-auditor': 'auditing',
   'harness-reliability-and-recovery-engineer': 'engineering',
+
+  // v4.6/v4.7 x402 Services Marketplace & Thread Workbench / Commerce MCP Pack (+2 -> 130)
+  'x402-merchant-and-marketplace-architect': 'cms',
+  'thread-workbench-and-commerce-mcp-engineer': 'engineering',
 };
 
 export const SKILL_CATEGORY_MAP = {
@@ -315,4 +319,8 @@ export const SKILL_CATEGORY_MAP = {
   'personal-agent-launcher-and-5-tool-commerce': 'engineering',
   'solana-fizzl-limits-merkle-and-squads-v4': 'quality',
   'agent-harness-reliability-streams-and-idempotency': 'quality',
+
+  // v4.6/v4.7 x402 Services Marketplace & Thread Workbench / Commerce MCP Skills #129-#130
+  'x402-service-merchant-and-marketplace': 'domain',
+  'thread-workbench-and-commerce-mcp-apps': 'engineering',
 };

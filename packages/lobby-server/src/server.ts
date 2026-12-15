@@ -33,6 +33,7 @@ import { handleMainnetProof, MAINNET_PROOF_PATH } from './mainnet-proof.js';
 import { createX401TestFacility, X401_TEST_PATH } from './hosted/x401-test.js';
 import type { GitHubRepoClient } from './hosted/github-repo-client.js';
 import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
 import { loadHostedAgentIdAccess } from './hosted/agent-id-access.js';
 import { loadTestMerchant, TEST_MERCHANT_PATH, TESTNET_MERCHANT_PATH } from './hosted/test-merchant.js';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +43,7 @@ import { gzipSync } from 'node:zlib';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   AgentOsCommerceMcpServer,
+  X402ServiceMarketplaceStore,
   type JsonRpcRequest as CommerceJsonRpcRequest,
 } from '@agent-os-protocol/concordium-commerce';
 import {
@@ -145,6 +147,7 @@ import {
   handleMarketplaceRegistryRoutes,
   LiveMarketplaceRegistry,
 } from './routes/marketplace-registry-routes.js';
+import { handleX402ServicesRoutes } from './routes/x402-services-routes.js';
 import {
   handleFleetPolicyRoutes,
   OrgPolicyDistributor,
@@ -611,6 +614,7 @@ export interface LobbyServerOptions {
   syncBlobStore?: E2eeSyncBlobStore;
   /** Optional Live Hosted Signed Marketplace Registry (Phase 19 / AO-19D). */
   marketplaceRegistry?: LiveMarketplaceRegistry;
+  x402ServiceMarketplace?: X402ServiceMarketplaceStore;
   /** Optional Signed Org Fleet Policy Distributor (Phase 20 / AO-20C). */
   orgPolicyDistributor?: OrgPolicyDistributor;
   /** Optional refusal/verdict provider for org-wide governance audit exports. */
@@ -642,6 +646,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const metricsRegistry = options.metricsRegistry ?? new AgentOsMetricsRegistry();
   const syncBlobStore = options.syncBlobStore ?? new E2eeSyncBlobStore();
   const marketplaceRegistry = options.marketplaceRegistry ?? new LiveMarketplaceRegistry();
+  const x402ServiceMarketplace =
+    options.x402ServiceMarketplace ??
+    new X402ServiceMarketplaceStore({
+      persistPath: options.store ? undefined : join(homedir(), '.agent-os-lobby', 'x402-services.json'),
+      seedDefaults: true,
+    });
   const orgPolicyDistributor = options.orgPolicyDistributor ?? new OrgPolicyDistributor();
   const resolvedGithubSecret = options.githubWebhookSecret ?? process.env.AGENT_OS_GITHUB_WEBHOOK_SECRET ?? '';
   const githubConnector =
@@ -2142,17 +2152,32 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       res.end(payload);
     };
 
-    if (req.method === 'OPTIONS' && (path.startsWith('/api/v1/agent-lobby/') || path === '/mcp/commerce')) {
+    if (
+      req.method === 'OPTIONS' &&
+      (path.startsWith('/api/v1/agent-lobby/') ||
+        path.startsWith('/api/v1/marketplace/') ||
+        path.startsWith('/x402/') ||
+        path === '/.well-known/x402.json' ||
+        path === '/mcp/commerce')
+    ) {
       res.writeHead(204, {
         'access-control-allow-origin': '*',
         'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-        'access-control-allow-headers': 'content-type, authorization, mcp-session-id',
-        'access-control-expose-headers': 'mcp-session-id',
+        'access-control-allow-headers': 'content-type, authorization, mcp-session-id, x-payment, payment-signature',
+        'access-control-expose-headers': 'mcp-session-id, x-payment-protocol, x-agent-os-artifact-sha256',
         'access-control-max-age': '86400',
       });
       res.end();
       return;
     }
+
+    const resolvePublicOrigin = (): string => {
+      const configured = (process.env.AGENT_OS_AGENT_CARD_ORIGIN || '').trim();
+      if (configured && /^https?:\/\//.test(configured)) return configured.replace(/\/$/, '');
+      const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+      const host = String(req.headers['host'] || `127.0.0.1:${port}`).trim();
+      return `${proto}://${host}`;
+    };
 
     // Hosted Streamable-HTTP Commerce MCP (MCP 2025-03-26) for ChatGPT Apps, Claude Connectors & Codex
     // Zero key custody: operates strictly as a read/discover/policy-evaluation & dual-rail checkout gate.
@@ -2173,7 +2198,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         connectedChains: chainsRaw.split(',').map((s) => s.trim()).filter(Boolean),
         allowedSellers: sellersRaw.split(',').map((s) => s.trim()).filter(Boolean),
         clientHost: 'chatgpt',
-      }, { sessionId: String(req.headers['mcp-session-id'] || '') || undefined });
+      }, {
+        sessionId: String(req.headers['mcp-session-id'] || '') || undefined,
+        marketplaceServicesProvider: () => x402ServiceMarketplace.listServices({ activeOnly: true, limit: 100 }),
+        marketplaceOrigin: resolvePublicOrigin(),
+      });
 
       if (req.method === 'GET') {
         res.writeHead(200, {
@@ -2332,6 +2361,21 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     }
 
     if (await handleSyncRoutes({ path, url, req, syncStore: syncBlobStore, readBody, json })) return;
+    if (
+      await handleX402ServicesRoutes({
+        path,
+        url,
+        req,
+        res,
+        store,
+        x402Store: x402ServiceMarketplace,
+        publicOrigin: resolvePublicOrigin(),
+        readBody,
+        json,
+      })
+    ) {
+      return;
+    }
     if (
       await handleMarketplaceRegistryRoutes({
         path,

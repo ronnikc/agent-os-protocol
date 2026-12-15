@@ -1062,6 +1062,19 @@ function bindConcordiumMobileAccount(addr, walletLabel, proofSigned) {
   saveProfileToLocalStorage();
 }
 
+function updateAgentAvatarPreview(url) {
+  const clean = String(url || '').trim();
+  const img = $('agent-avatar-preview-img');
+  const ph = $('agent-avatar-placeholder');
+  if (clean && /^https?:\/\//i.test(clean)) {
+    if (img) { img.src = clean; img.hidden = false; }
+    if (ph) ph.hidden = true;
+  } else {
+    if (img) { img.removeAttribute('src'); img.hidden = true; }
+    if (ph) ph.hidden = false;
+  }
+}
+
 function saveProfileToLocalStorage() {
   try {
     // Persists ONLY non-secret shopping profile & receipts so returning shoppers resume instantly.
@@ -1069,6 +1082,7 @@ function saveProfileToLocalStorage() {
     const profile = {
       agentName: $('agent-name')?.value || '',
       agentSlug: $('agent-slug')?.value || '',
+      avatarUrl: $('agent-avatar-url')?.value?.trim() || '',
       template: $('agent-template')?.value || 'research-shopping',
       instructions: $('agent-instructions')?.value || '',
       maxTx: $('cap-per-tx')?.value || '5',
@@ -1098,6 +1112,10 @@ function restoreProfileFromLocalStorage() {
     if (!p || typeof p !== 'object') return false;
     if (p.agentName && $('agent-name')) $('agent-name').value = p.agentName;
     if (p.agentSlug && $('agent-slug')) $('agent-slug').value = p.agentSlug;
+    if (typeof p.avatarUrl === 'string' && p.avatarUrl && $('agent-avatar-url')) {
+      $('agent-avatar-url').value = p.avatarUrl;
+      updateAgentAvatarPreview(p.avatarUrl);
+    }
     if (p.template && $('agent-template')) $('agent-template').value = p.template;
     if (p.instructions && $('agent-instructions')) $('agent-instructions').value = p.instructions;
     if (p.maxTx !== undefined && $('cap-per-tx')) $('cap-per-tx').value = String(p.maxTx);
@@ -1423,11 +1441,12 @@ function renderX402Directory() {
 
 async function loadLiveX402Directory() {
   const status = $('x402-directory-status');
-  if (status) status.textContent = 'Refreshing live payment-ready services from x402-list.com…';
+  if (status) status.textContent = 'Refreshing live Concordium & multi-chain x402 services from Agent OS Marketplace + x402-list.com…';
   try {
-    const [statsRes, svcRes] = await Promise.all([
+    const [statsRes, svcRes, mktRes] = await Promise.all([
       fetch(X402_LIST_STATS_URL, { headers: { Accept: 'application/json' } }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
       fetch(X402_LIST_SERVICES_URL, { headers: { Accept: 'application/json' } }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetch(`${LOBBY_API_BASE}/api/v1/marketplace/services`, { headers: { Accept: 'application/json' } }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
     ]);
     if (statsRes?.data) {
       const d = statsRes.data;
@@ -1437,11 +1456,31 @@ async function loadLiveX402Directory() {
       if ($('x402-stat-uptime') && d.avg_uptime_24h) $('x402-stat-uptime').textContent = `${Number(d.avg_uptime_24h).toFixed(1)}% Uptime`;
       if ($('x402-stat-median') && d.pricing?.median_price_usd !== undefined) $('x402-stat-median').textContent = `$${Number(d.pricing.median_price_usd).toFixed(2)} Median`;
     }
-    if (Array.isArray(svcRes?.data) && svcRes.data.length > 0) {
-      const safeLive = svcRes.data.filter((s) => typeof s?.base_url === 'string' && s.base_url.startsWith('https://') && s.name);
-      if (safeLive.length > 0) {
-        launcherState.x402Services = [...FALLBACK_X402_SERVICES.slice(0, 1), ...safeLive];
-      }
+    const agentOsVerified = Array.isArray(mktRes?.services)
+      ? mktRes.services.map((s) => ({
+          slug: s.slug,
+          name: s.title,
+          description: s.description,
+          base_url: s.quoteUrl || `${LOBBY_API_BASE}/x402/services/${encodeURIComponent(s.slug)}`,
+          category: s.category === 'image-avatars' ? 'AI' : 'Data',
+          verified: Boolean(s.verified),
+          payment_ready: true,
+          min_price_usd: Math.min(...(s.paymentRails || [{ amountUsdEstimate: 0.05 }]).map((r) => Number(r.amountUsdEstimate || 0.05))),
+          networks_caip2: [...new Set((s.paymentRails || []).map((r) => r.chain))],
+          network_names: [...new Set((s.paymentRails || []).map((r) => r.networkName))],
+          uptime_24h: 100,
+        }))
+      : [];
+    const safeLive = Array.isArray(svcRes?.data)
+      ? svcRes.data.filter((s) => typeof s?.base_url === 'string' && s.base_url.startsWith('https://') && s.name)
+      : [];
+    if (agentOsVerified.length > 0 || safeLive.length > 0) {
+      const seen = new Set(agentOsVerified.map((s) => s.slug));
+      launcherState.x402Services = [
+        ...agentOsVerified,
+        ...FALLBACK_X402_SERVICES.slice(0, 1).filter((s) => !seen.has(s.slug)),
+        ...safeLive.filter((s) => !seen.has(s.slug)),
+      ];
     }
   } catch {
     // Keep graceful fallback list
@@ -1977,10 +2016,20 @@ function initLauncher() {
     if (btn) btn.disabled = true;
     try {
       const nowIso = new Date().toISOString();
+      const avatarUrlVal = ($('agent-avatar-url')?.value || '').trim();
+      const safeAvatarUrl = /^https?:\/\//i.test(avatarUrlVal) ? avatarUrlVal : '';
       const rawCard = {
         mediaType: 'application/a2a-agent-card+json',
         name: cfg.agentName,
         description: cfg.instructions || `Personal governed AI agent (${cfg.template}).`,
+        ...(safeAvatarUrl
+          ? {
+              image: safeAvatarUrl,
+              avatarUrl: safeAvatarUrl,
+              display: { url: safeAvatarUrl },
+              thumbnail: { url: safeAvatarUrl },
+            }
+          : {}),
         did: cfg.agentDid,
         owner: cfg.ownerDid,
         ownerAddress: cfg.ownerAddress,
@@ -2059,7 +2108,26 @@ function initLauncher() {
       sortedCard.signedBy = cfg.ownerAddress;
       const cardSha256 = await sha256Hex(JSON.stringify(sortedCard));
 
-      let metadataUrl = `${LOBBY_API_BASE}/agent-cards/${encodeURIComponent(cfg.agentDid)}`;
+      // Non-colliding Agent Card hosting: never overwrite a previously minted <10082,0> token's hosted card hash
+      let effectiveDid = cfg.agentDid;
+      if (signatureType === 'concordium-wallet') {
+        try {
+          const existingRes = await fetch(`${LOBBY_API_BASE}/agent-cards/${encodeURIComponent(effectiveDid)}`);
+          if (existingRes.ok) {
+            const existingBody = await existingRes.text();
+            const existingSha = await sha256Hex(existingBody);
+            if (existingSha !== cardSha256) {
+              const uniqueSuffix = Date.now().toString(36).slice(-4);
+              effectiveDid = `${cfg.agentDid}-${uniqueSuffix}`;
+              sortedCard.did = effectiveDid;
+              launcherState.agentDid = effectiveDid;
+            }
+          }
+        } catch {}
+      }
+      const finalCardSha256 = await sha256Hex(JSON.stringify(sortedCard));
+
+      let metadataUrl = `${LOBBY_API_BASE}/agent-cards/${encodeURIComponent(effectiveDid)}`;
       let txHash = null;
       let onChainStatus = null;
       let onChainError = null;
@@ -2070,7 +2138,7 @@ function initLauncher() {
           if (btn) btn.textContent = 'Step 1/2: Hosting Signed Agent Card…';
           setMintFeedback('Step 1 of 2 complete — publishing signed Agent Card to public metadata host…', false);
           const hostRes = await lobbyPostJson('/api/v1/agent-lobby/agent-cards', {
-            did: cfg.agentDid,
+            did: effectiveDid,
             card: sortedCard,
           });
           if (hostRes?.url) metadataUrl = hostRes.url;
@@ -2079,11 +2147,11 @@ function initLauncher() {
           setMintFeedback('Step 2 of 2: Requesting Concordium gasless sponsor co-signature — approve the 2nd prompt in your Concordium Browser Wallet (0 CCD)…', false);
           const anchor = await anchorAgentOnChainSponsored({
             metadataUrl,
-            cardHash: cardSha256,
+            cardHash: finalCardSha256,
             owner: cfg.ownerAddress,
             network: cfg.network,
             agentName: cfg.agentName,
-            agentDid: cfg.agentDid,
+            agentDid: effectiveDid,
           });
           if (anchor?.txHash) {
             txHash = anchor.txHash;
@@ -2098,13 +2166,13 @@ function initLauncher() {
 
       launcherState.mintProof = {
         schema: 'agent-os-cis8004-mint-proof/v1',
-        agentDid: cfg.agentDid,
+        agentDid: effectiveDid,
         ownerDid: cfg.ownerDid,
         ownerAddress: cfg.ownerAddress,
         network: cfg.network,
         registryContract,
         metadataUrl,
-        cardSha256,
+        cardSha256: finalCardSha256,
         signatureType,
         ownerSignature,
         txHash,
@@ -2343,10 +2411,35 @@ function initLauncher() {
     try { await navigator.clipboard.writeText(cmd); } catch {}
     setClientFeedback(`✓ Copied Claude Code command: ${cmd}`);
   });
+  $('btn-copy-claude-mcp-url')?.addEventListener('click', async () => {
+    const url = buildHostedCommerceMcpUrlFromForm();
+    try { await navigator.clipboard.writeText(url); } catch {}
+    setClientFeedback(`✓ Copied Claude Connector URL! Add it in Claude → Settings → Connectors → Add custom connector (don't paste in chat): ${url}`);
+  });
   $('btn-copy-chatgpt-mcp')?.addEventListener('click', async () => {
     const url = buildHostedCommerceMcpUrlFromForm();
     try { await navigator.clipboard.writeText(url); } catch {}
-    setClientFeedback(`✓ Copied ChatGPT Custom Connector URL! Paste in ChatGPT → Settings → Apps → Add Custom Connector: ${url}`);
+    setClientFeedback(`✓ Copied ChatGPT / Codex Plugin URL! Add it in Settings → Apps & Connectors → Create Custom Plugin/App (Auth: None): ${url}`);
+  });
+  $('btn-open-mcp-help')?.addEventListener('click', () => {
+    const modal = $('mcp-connect-help-modal');
+    if (modal) modal.hidden = !modal.hidden;
+    if (modal && !modal.hidden && $('mcp-help-url-preview')) {
+      $('mcp-help-url-preview').textContent = buildHostedCommerceMcpUrlFromForm();
+    }
+  });
+  $('btn-close-mcp-help')?.addEventListener('click', () => {
+    if ($('mcp-connect-help-modal')) $('mcp-connect-help-modal').hidden = true;
+  });
+  $('btn-mcp-help-copy-url')?.addEventListener('click', async () => {
+    const url = buildHostedCommerceMcpUrlFromForm();
+    try { await navigator.clipboard.writeText(url); } catch {}
+    setClientFeedback(`✓ Copied Hosted MCP Connector URL! Register it under Settings → Connectors / Custom Plugins.`);
+  });
+  $('btn-mcp-help-copy-test-prompt')?.addEventListener('click', async () => {
+    const testPrompt = 'Check my Agent OS spend budget and find live Concordium and multi-chain x402 services for AI avatars under my limit.';
+    try { await navigator.clipboard.writeText(testPrompt); } catch {}
+    setClientFeedback(`✓ Copied first test prompt — paste it in Claude or ChatGPT right after adding the connector!`);
   });
   $('btn-copy-codex-cli')?.addEventListener('click', async () => {
     const url = buildHostedCommerceMcpUrlFromForm();
@@ -2357,6 +2450,54 @@ function initLauncher() {
   $('btn-export-receipts')?.addEventListener('click', () => {
     const cfg = readConfigFromForm();
     downloadTextFile(`${cfg.agentSlug}-receipts.json`, JSON.stringify({ agentDid: cfg.agentDid, ownerDid: cfg.ownerDid, receipts: launcherState.receipts }, null, 2), 'application/json;charset=utf-8');
+  });
+
+  // Apply ?avatar=<url> handoff from /marketplace/ Avatar Studio
+  try {
+    const qAvatar = new URLSearchParams(window.location.search).get('avatar');
+    if (qAvatar && /^https?:\/\//i.test(qAvatar.trim()) && $('agent-avatar-url')) {
+      $('agent-avatar-url').value = qAvatar.trim();
+      updateAgentAvatarPreview(qAvatar.trim());
+      if ($('agent-avatar-status')) $('agent-avatar-status').textContent = '✓ Loaded AI Avatar from Agent OS Marketplace! Mint in Step 2 to embed it on your on-chain Agent ID card.';
+      saveProfileToLocalStorage();
+    }
+  } catch {}
+
+  $('agent-avatar-url')?.addEventListener('input', () => {
+    const v = $('agent-avatar-url')?.value?.trim() || '';
+    updateAgentAvatarPreview(v);
+    saveProfileToLocalStorage();
+  });
+
+  $('agent-avatar-file')?.addEventListener('change', async (ev) => {
+    const file = ev.target?.files?.[0];
+    const statusEl = $('agent-avatar-status');
+    if (!file) return;
+    if (!/^image\/(png|jpeg|webp|svg\+xml)$/.test(file.type)) {
+      if (statusEl) statusEl.textContent = 'Please upload a PNG, JPEG, WebP, or SVG image.';
+      return;
+    }
+    if (file.size > 512 * 1024) {
+      if (statusEl) statusEl.textContent = 'Avatar image must be 512 KB or smaller.';
+      return;
+    }
+    if (statusEl) statusEl.textContent = 'Uploading avatar to public Agent Card host…';
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Could not read file'));
+        reader.readAsDataURL(file);
+      });
+      const res = await lobbyPostJson('/api/v1/agent-lobby/agent-avatars', { dataUrl });
+      if (!res?.ok || !res?.url) throw new Error(res?.error || 'Avatar upload failed');
+      if ($('agent-avatar-url')) $('agent-avatar-url').value = res.url;
+      updateAgentAvatarPreview(res.url);
+      saveProfileToLocalStorage();
+      if (statusEl) statusEl.textContent = `✓ Avatar uploaded & ready (SHA-256: ${String(res.sha256 || '').slice(0, 14)}…). Click "Mint Agent ID On-Chain" to embed it!`;
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Avatar upload error: ${err instanceof Error ? err.message : String(err)}`;
+    }
   });
 
   $('btn-open-ccd-wizard')?.addEventListener('click', () => {

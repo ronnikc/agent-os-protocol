@@ -14,6 +14,10 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
+import {
+  normalizeMerchantChain,
+  type X402ServiceListing,
+} from './x402-service-merchant.js';
 
 export const X402_LIST_BASE_URL = 'https://x402-list.com';
 export const X402_LIST_SERVICES_URL = `${X402_LIST_BASE_URL}/api/v1/services`;
@@ -633,8 +637,18 @@ export class AgentOsCommerceMcpServer {
   private readonly policy: DualRailPolicyConfig;
   private readonly fetchImpl: typeof fetch;
   private readonly sessionId: string;
+  private readonly marketplaceServicesProvider?: () => X402ServiceListing[];
+  private readonly marketplaceOrigin: string;
 
-  constructor(policy: DualRailPolicyConfig, options?: { fetchImpl?: typeof fetch; sessionId?: string }) {
+  constructor(
+    policy: DualRailPolicyConfig,
+    options?: {
+      fetchImpl?: typeof fetch;
+      sessionId?: string;
+      marketplaceServicesProvider?: () => X402ServiceListing[];
+      marketplaceOrigin?: string;
+    },
+  ) {
     this.policy = {
       ...policy,
       spentTodayUsd: Number(policy.spentTodayUsd ?? 0),
@@ -643,6 +657,8 @@ export class AgentOsCommerceMcpServer {
     };
     this.fetchImpl = options?.fetchImpl ?? fetch;
     this.sessionId = options?.sessionId ?? `aos_cmcp_${randomUUID().slice(0, 12)}`;
+    this.marketplaceServicesProvider = options?.marketplaceServicesProvider;
+    this.marketplaceOrigin = (options?.marketplaceOrigin || 'https://lobby.agent-os-protocol.com').replace(/\/$/, '');
   }
 
   getSessionId(): string {
@@ -653,12 +669,12 @@ export class AgentOsCommerceMcpServer {
     return [
       {
         name: 'discover_x402_services',
-        description: 'Discover live x402-payable APIs & services from x402-list.com filtered by category, connected wallet chains, and your agent spend cap.',
+        description: 'Discover live x402-payable AI services from the verified Agent OS Marketplace (Concordium Mainnet, ETH, BNB, Base, Solana) AND x402-list.com filtered by keyword, category, connected wallet chains, and your agent spend cap.',
         inputSchema: {
           type: 'object',
           properties: {
-            query: { type: 'string', description: 'Optional keyword search (e.g. "logo", "search", "weather", "solana")' },
-            category: { type: 'string', description: 'Optional category filter (All, Data, AI, Crypto, Search, Infrastructure)' },
+            query: { type: 'string', description: 'Optional keyword search (e.g. "avatar", "image", "cbom", "research", "logo", "solana")' },
+            category: { type: 'string', description: 'Optional category filter (All, image-avatars, security-cbom, research, Data, AI, Crypto, Search)' },
             max_price_usd: { type: 'number', description: 'Maximum price per call in USD (defaults to agent maxPerPaymentUsd)' },
             match_connected_chains: { type: 'boolean', description: 'Filter to services supporting your connected wallet chains' },
             limit: { type: 'integer', description: 'Max services to return (1-25, default 10)' },
@@ -773,22 +789,81 @@ export class AgentOsCommerceMcpServer {
       const maxPriceUsd = typeof args.max_price_usd === 'number'
         ? args.max_price_usd
         : (this.policy.maxPerPaymentUsd > 0 ? this.policy.maxPerPaymentUsd : undefined);
+      const limit = Math.max(1, Math.min(25, typeof args.limit === 'number' ? args.limit : 10));
+      const q = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+      const cat = typeof args.category === 'string' ? args.category.trim().toLowerCase() : '';
+      const allowedChains = matchChains && Array.isArray(this.policy.connectedChains) && this.policy.connectedChains.length > 0
+        ? new Set(this.policy.connectedChains.map((c) => normalizeMerchantChain(c)))
+        : null;
+
+      // 1. Prioritize live verified Agent OS Marketplace x402 services (Concordium Mainnet, ETH, BNB, Base, Solana)
+      const marketplaceMatches: X402ListService[] = [];
+      if (this.marketplaceServicesProvider) {
+        const localSvcs = this.marketplaceServicesProvider().filter((s) => s.status === 'active');
+        for (const s of localSvcs) {
+          const minUsd = Math.min(...s.paymentRails.map((r) => r.amountUsdEstimate));
+          if (maxPriceUsd !== undefined && minUsd > maxPriceUsd) continue;
+          if (cat && cat !== 'all' && !s.category.toLowerCase().includes(cat) && !(cat === 'ai' && (s.category === 'image-avatars' || s.category === 'research'))) {
+            continue;
+          }
+          if (allowedChains) {
+            const chainOk = s.paymentRails.some((r) => {
+              const norm = normalizeMerchantChain(r.chain);
+              if (allowedChains.has(norm)) return true;
+              if (norm.startsWith('solana:') && [...allowedChains].some((c) => c.startsWith('solana:'))) return true;
+              return false;
+            });
+            if (!chainOk) continue;
+          }
+          if (q) {
+            const hay = `${s.slug} ${s.title} ${s.description} ${s.category} ${s.agentName} ${s.agentRoleId} image avatar ai png ${s.paymentRails.map((r) => `${r.networkName} ${r.asset} ${r.chain}`).join(' ')}`.toLowerCase();
+            const tokens = q.split(/\s+/).filter(Boolean);
+            const matchesQuery = hay.includes(q) || tokens.some((tok) => tok.length >= 3 && hay.includes(tok));
+            if (!matchesQuery) continue;
+          }
+          marketplaceMatches.push({
+            slug: s.slug,
+            name: s.title,
+            description: `${s.description} [Agent OS Verified Marketplace · ${s.paymentRails.map((r) => `${r.amountDisplay} ${r.asset} (${r.networkName})`).join(', ')}]`,
+            baseUrl: `${this.marketplaceOrigin}/x402/services/${encodeURIComponent(s.slug)}`,
+            category: s.category,
+            verified: s.verified,
+            paymentReady: true,
+            minPriceUsd: minUsd,
+            networksCaip2: [...new Set(s.paymentRails.map((r) => r.chain))],
+            networkNames: [...new Set(s.paymentRails.map((r) => r.networkName))],
+            uptime24h: 100,
+            avgResponseTimeMs: 120,
+          });
+        }
+      }
+
       const res = await fetchX402ListServices({
         query: typeof args.query === 'string' ? args.query : undefined,
         category: typeof args.category === 'string' ? args.category : undefined,
         networksCaip2: matchChains ? this.policy.connectedChains : undefined,
         maxPriceUsd,
         paymentReadyOnly: true,
-        limit: typeof args.limit === 'number' ? args.limit : 10,
+        limit,
         fetchImpl: this.fetchImpl,
         allowFallback: true,
       });
+
+      const seenSlugs = new Set(marketplaceMatches.map((m) => m.slug));
+      const merged = [
+        ...marketplaceMatches,
+        ...res.services.filter((s) => !seenSlugs.has(s.slug)),
+      ].slice(0, limit);
+
       return {
         ok: true,
-        live: res.live,
-        source: res.sourceUrl,
-        count: res.services.length,
-        services: res.services,
+        live: res.live || marketplaceMatches.length > 0,
+        source: marketplaceMatches.length > 0
+          ? `Agent OS Verified Marketplace (https://agent-os-protocol.com/marketplace/) + ${res.sourceUrl}`
+          : res.sourceUrl,
+        verifiedAgentOsCount: marketplaceMatches.length,
+        count: merged.length,
+        services: merged,
       };
     }
 
@@ -823,6 +898,7 @@ export class AgentOsCommerceMcpServer {
 
     if (name === 'check_spend_budget') {
       const spent = Number(this.policy.spentTodayUsd ?? 0);
+      const allowlist = this.policy.allowedSellers ?? [];
       return {
         ok: true,
         agentDid: this.policy.agentDid,
@@ -834,7 +910,11 @@ export class AgentOsCommerceMcpServer {
         spentTodayUsd: spent,
         remainingDailyUsd: Math.max(0, Number((this.policy.maxPerDayUsd - spent).toFixed(4))),
         connectedChains: this.policy.connectedChains ?? [],
-        allowedSellers: this.policy.allowedSellers ?? [],
+        allowedSellers: allowlist,
+        sellerPolicy: allowlist.length > 0 ? 'allowlist_enforced' : 'any_https_seller_within_caps',
+        sellerPolicyExplanation: allowlist.length > 0
+          ? `Restricted strictly to ${allowlist.length} allowlisted seller domain(s).`
+          : 'Any public HTTPS or verified x402 seller is permitted within per-payment and daily USD caps (add seller domains in /launch/ to enforce a strict allowlist).',
         chatNotificationCannotSign: true,
       };
     }
