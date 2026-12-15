@@ -92,6 +92,12 @@ export function buildLauncherBlueprint(config) {
       governedPay: {
         enabled: config.enableGovernedPay !== false,
         cwpProvider: String(config.cwpProvider || 'wallet-agent-os'),
+        dualRailFiatTokenizedSupported: true,
+      },
+      x402Directory: {
+        enabled: true,
+        source: 'https://x402-list.com/api/v1/services',
+        statsUrl: 'https://x402-list.com/api/v1/stats',
       },
       mcpServers: Array.isArray(config.mcpServers) ? config.mcpServers : [],
     },
@@ -243,6 +249,31 @@ async function runWebSearch(query) {
     abstract: data.AbstractText || '',
     url: data.AbstractURL || '',
     related: (data.RelatedTopics || []).slice(0, 5).map((t) => ({ text: t.Text, url: t.FirstURL })).filter((t) => t.text),
+  };
+}
+
+// Tool 1b: Live x402-list.com Service Discovery (filtered by agent cap & optional query)
+async function discoverX402Services(query = '') {
+  const safeUrl = assertSafePublicUrl('https://x402-list.com/api/v1/services?payment_ready=true&limit=25');
+  const res = await fetch(safeUrl, { headers: { Accept: 'application/json' } });
+  const data = await res.json();
+  const q = String(query || '').trim().toLowerCase();
+  const maxUsd = CONFIG.guardrails.maxPerPaymentUsd;
+  const list = (Array.isArray(data?.data) ? data.data : []).filter((s) => {
+    if (typeof s.min_price_usd === 'number' && maxUsd > 0 && s.min_price_usd > maxUsd) return false;
+    if (!q) return true;
+    return \`\${s.name || ''} \${s.description || ''} \${s.category || ''} \${(s.network_names || []).join(' ')}\`.toLowerCase().includes(q);
+  });
+  return {
+    source: 'https://x402-list.com/state-of-x402',
+    count: list.length,
+    services: list.slice(0, 10).map((s) => ({
+      name: s.name,
+      category: s.category,
+      minPriceUsd: s.min_price_usd,
+      networks: s.network_names || s.networks_caip2 || [],
+      baseUrl: s.base_url,
+    })),
   };
 }
 
@@ -465,7 +496,7 @@ async function main() {
   console.log(\`  Wallets:     \${CONFIG.identity.wallets.map((w) => \`\${w.chain}:\${w.address.slice(0, 10)}…\`).join(', ') || 'Demo'}\`);
   console.log(\`  Caps:        max $\${CONFIG.guardrails.maxPerPaymentUsd}/tx · $\${CONFIG.guardrails.maxPerDayUsd}/day · auto-approve <= $\${CONFIG.guardrails.autoApproveMaxUsd}\`);
   console.log(\`  Approvals:   http://127.0.0.1:\${port}/health\`);
-  console.log('  Commands:    ask <prompt> | search <q> | inspect <https-url> | checkout <https-url> <usd> | pay <usd> <seller> | quit\\n');
+  console.log('  Commands:    ask <prompt> | x402 [query] | search <q> | inspect <https-url> | checkout <https-url> <usd> | pay <usd> <seller> | quit\\n');
 
   const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: 'agent> ' });
   rl.prompt();
@@ -476,6 +507,7 @@ async function main() {
     try {
       if (cmd === 'quit' || cmd === 'exit') break;
       if (cmd === 'ask') console.log(JSON.stringify(await runModelAsk(parts.slice(1).join(' ')), null, 2));
+      else if (cmd === 'x402') console.log(JSON.stringify(await discoverX402Services(parts.slice(1).join(' ')), null, 2));
       else if (cmd === 'search') console.log(JSON.stringify(await runWebSearch(parts.slice(1).join(' ')), null, 2));
       else if (cmd === 'inspect') console.log(JSON.stringify(await inspectStorefront(parts[1]), null, 2));
       else if (cmd === 'checkout') console.log(JSON.stringify(await previewBrowserCheckout({ merchantUrl: parts[1], itemName: 'Selected item', amountUsd: Number(parts[2] || 1) }), null, 2));

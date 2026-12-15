@@ -64,3 +64,4 @@ export * from './otel-genai.js';
 export * from './harness-reliability.js';
 export * from './mcp-skill-vector.js';
 export * from './soc-triage-and-dac.js';
+export * from './thread-workbench.js';

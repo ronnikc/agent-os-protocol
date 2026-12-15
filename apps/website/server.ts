@@ -34,6 +34,16 @@ const server = createServer((req, res) => {
     res.writeHead(302, { location: 'https://lobby.agent-os-protocol.com/panel/mainnet-proof.html' }).end();
     return;
   }
+  if (urlPath === '/api/public-config.json') {
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-cache, must-revalidate',
+    });
+    res.end(JSON.stringify({
+      walletConnectProjectId: String(process.env.AGENT_OS_WALLETCONNECT_PROJECT_ID || '').trim(),
+    }));
+    return;
+  }
   if (urlPath === '/news') {
     res.writeHead(301, { location: '/news/' }).end();
     return;

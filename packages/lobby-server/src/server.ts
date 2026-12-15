@@ -41,6 +41,10 @@ import { existsSync, statSync, readFileSync, writeFileSync, readdirSync } from '
 import { gzipSync } from 'node:zlib';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  AgentOsCommerceMcpServer,
+  type JsonRpcRequest as CommerceJsonRpcRequest,
+} from '@agent-os-protocol/concordium-commerce';
+import {
   loadEnv,
   isRegistryResolved,
   DEFAULT_ROOM_ID,
@@ -2138,14 +2142,67 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       res.end(payload);
     };
 
-    if (req.method === 'OPTIONS' && path.startsWith('/api/v1/agent-lobby/')) {
+    if (req.method === 'OPTIONS' && (path.startsWith('/api/v1/agent-lobby/') || path === '/mcp/commerce')) {
       res.writeHead(204, {
         'access-control-allow-origin': '*',
         'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-        'access-control-allow-headers': 'content-type, authorization',
+        'access-control-allow-headers': 'content-type, authorization, mcp-session-id',
+        'access-control-expose-headers': 'mcp-session-id',
         'access-control-max-age': '86400',
       });
       res.end();
+      return;
+    }
+
+    // Hosted Streamable-HTTP Commerce MCP (MCP 2025-03-26) for ChatGPT Apps, Claude Connectors & Codex
+    // Zero key custody: operates strictly as a read/discover/policy-evaluation & dual-rail checkout gate.
+    if (path === '/mcp/commerce' && (req.method === 'GET' || req.method === 'POST')) {
+      const agentDid = url.searchParams.get('agentDid')?.trim() || 'did:ccd:mainnet:agent:personal-shopping-agent';
+      const ownerDid = url.searchParams.get('ownerDid')?.trim() || 'did:ccd:mainnet:owner';
+      const maxTx = Math.max(0, Number(url.searchParams.get('maxTx') ?? 5) || 0);
+      const maxDay = Math.max(0, Number(url.searchParams.get('maxDay') ?? 25) || 0);
+      const autoMax = Math.max(0, Number(url.searchParams.get('autoMax') ?? 2) || 0);
+      const chainsRaw = url.searchParams.get('chains') || 'ccd:mainnet,eip155:8453';
+      const sellersRaw = url.searchParams.get('sellers') || '';
+      const mcpServer = new AgentOsCommerceMcpServer({
+        agentDid,
+        ownerDid,
+        maxPerPaymentUsd: maxTx,
+        maxPerDayUsd: maxDay,
+        autoApproveMaxUsd: autoMax,
+        connectedChains: chainsRaw.split(',').map((s) => s.trim()).filter(Boolean),
+        allowedSellers: sellersRaw.split(',').map((s) => s.trim()).filter(Boolean),
+        clientHost: 'chatgpt',
+      }, { sessionId: String(req.headers['mcp-session-id'] || '') || undefined });
+
+      if (req.method === 'GET') {
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'access-control-allow-origin': '*',
+          'access-control-expose-headers': 'mcp-session-id',
+          'mcp-session-id': mcpServer.getSessionId(),
+        });
+        res.end(JSON.stringify({
+          name: 'agent-os-commerce-mcp',
+          protocolVersion: '2025-03-26',
+          transport: 'streamable-http',
+          custodialKeys: false,
+          agentDid,
+          caps: { maxPerPaymentUsd: maxTx, maxPerDayUsd: maxDay, autoApproveMaxUsd: autoMax },
+          tools: mcpServer.listTools().map((t) => t.name),
+        }));
+        return;
+      }
+
+      const rpcBody = (await readBody(req)) as unknown as CommerceJsonRpcRequest;
+      const rpcResp = await mcpServer.handleRequest(rpcBody);
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'access-control-allow-origin': '*',
+        'access-control-expose-headers': 'mcp-session-id',
+        'mcp-session-id': mcpServer.getSessionId(),
+      });
+      res.end(JSON.stringify(rpcResp));
       return;
     }
 
