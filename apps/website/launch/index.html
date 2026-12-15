@@ -3,48 +3,107 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Launch Your Personal AI Agent | Agent OS Protocol</title>
-  <meta name="description" content="Launch a governed personal AI agent anchored to your Concordium ID &amp; multi-chain wallets (Concordium, Ethereum/Base, Solana) with spending limits, 5-minute async human approval, Web Search, e-commerce checkout, x402, WalletConnect CAIP-397, and MCP connectors.">
+  <title>Launch Your Personal AI Shopping Agent | Agent OS Protocol</title>
+  <meta name="description" content="Launch a governed personal AI shopping &amp; research agent in 60 seconds — zero terminal, zero API key required. Connect your Concordium ID &amp; multi-chain wallets, browse 1,800+ live x402 services, shop live in-browser or inside Claude &amp; ChatGPT with hard spending limits.">
   <link rel="canonical" href="https://agent-os-protocol.com/launch/">
   <meta property="og:site_name" content="Agent OS Protocol">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://agent-os-protocol.com/launch/">
-  <meta property="og:title" content="Launch Your Personal AI Agent — Concordium ID, Multi-Wallet &amp; Spending Caps">
-  <meta property="og:description" content="Zero terminal required. Connect your Concordium ID + ETH/Solana wallets, set plain-English spending caps, enable Web Search, Browser Checkout, x402 &amp; MCP tools, test live in-browser, and download a 1-file zero-npm runner.">
+  <meta property="og:title" content="Launch Your Personal AI Shopping Agent — Zero Terminal, Zero Server Custody">
+  <meta property="og:description" content="Connect your Concordium ID + ETH/Base/BNB/Solana wallets, set plain-English spending caps, browse 1,800+ live x402 services, and shop directly in your browser, Claude Desktop, or ChatGPT Apps.">
   <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css?v=catalog-fold">
   <style>
     [hidden] { display: none !important; }
-    .launch-main { max-width: 1080px; margin: 0 auto; padding: 112px 24px 80px; box-sizing: border-box; }
-    .launch-hero { text-align: center; margin: 0 auto 36px; padding: 0; max-width: none; width: 100%; }
+    .launch-main { max-width: 1080px; margin: 0 auto; padding: 106px 24px 80px; box-sizing: border-box; }
+    .launch-hero { text-align: center; margin: 0 auto 24px; padding: 0; max-width: none; width: 100%; }
     .launch-eyebrow { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--color-cyan); margin-bottom: 10px; }
     .launch-hero h1 { font-size: clamp(2rem, 4vw, 3rem); background: var(--gradient-primary); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; margin-bottom: 12px; line-height: 1.15; }
-    .launch-hero p { max-width: 740px; margin: 0 auto 18px; color: var(--color-text-muted); font-size: 16px; }
+    .launch-hero p { max-width: 760px; margin: 0 auto 16px; color: var(--color-text-muted); font-size: 15.5px; }
     .launch-badges { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
     .launch-badge { font-size: 12px; font-weight: 600; padding: 5px 12px; border-radius: 999px; background: rgba(0, 229, 212, 0.08); border: 1px solid rgba(0, 229, 212, 0.3); color: var(--color-cyan); }
+
+    /* Sticky 4-step progress bar */
+    .launch-stepper { position: sticky; top: 72px; z-index: 30; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 0 0 18px 0; padding: 10px; border-radius: 14px; background: rgba(6, 13, 28, 0.92); backdrop-filter: blur(10px); border: 1px solid rgba(49, 140, 255, 0.28); }
+    .stepper-btn { cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 9px 10px; border-radius: 9px; background: rgba(11, 19, 38, 0.78); border: 1px solid var(--color-border); color: var(--color-text-muted); font-size: 12.5px; font-weight: 600; text-decoration: none; }
+    .stepper-btn:hover { border-color: rgba(0, 229, 212, 0.5); color: var(--color-text); }
+    .stepper-btn.done { border-color: rgba(34, 197, 94, 0.48); color: #86efac; background: rgba(20, 83, 45, 0.22); }
+    .stepper-btn.active { border-color: #00e5d4; color: var(--color-text); background: rgba(0, 229, 212, 0.12); }
+    .stepper-num { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 999px; font-size: 11px; font-weight: 700; background: rgba(49, 140, 255, 0.2); color: #93c5fd; flex-shrink: 0; }
+    .stepper-btn.done .stepper-num { background: rgba(34, 197, 94, 0.28); color: #4ade80; }
+
+    /* Welcome back banner */
+    .saved-profile-banner { margin-bottom: 18px; padding: 14px 18px; border-radius: 14px; background: linear-gradient(135deg, rgba(0, 229, 212, 0.11), rgba(49, 140, 255, 0.11)); border: 1px solid rgba(0, 229, 212, 0.42); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
+
     .launch-grid { display: flex; flex-direction: column; align-items: stretch; gap: 22px; width: 100%; }
-    .launch-card { width: 100%; max-width: none; margin: 0; box-sizing: border-box; background: rgba(11, 19, 38, 0.78); border: 1px solid var(--color-border); border-radius: 16px; padding: 24px; }
+    .launch-card { width: 100%; max-width: none; margin: 0; box-sizing: border-box; background: rgba(11, 19, 38, 0.8); border: 1px solid var(--color-border); border-radius: 16px; padding: 24px; scroll-margin-top: 140px; }
     .launch-card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
     .launch-kicker { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: var(--color-cyan); }
     .launch-pill { font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: rgba(49, 140, 255, 0.12); border: 1px solid rgba(49, 140, 255, 0.35); color: #93c5fd; }
     .launch-pill.ok { background: rgba(34, 197, 94, 0.12); border-color: rgba(34, 197, 94, 0.4); color: #4ade80; }
+    .launch-pill.frozen { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.5); color: #fca5a5; }
     .launch-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
     .launch-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--color-text-muted); min-width: 0; }
     .launch-field input, .launch-field select, .launch-field textarea { width: 100%; box-sizing: border-box; background: #050b18; border: 1px solid var(--color-border); border-radius: 8px; padding: 9px 11px; color: var(--color-text); font-size: 13px; font-family: inherit; }
     .launch-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
     .launch-btn { cursor: pointer; border: none; border-radius: 8px; padding: 9px 14px; font-size: 13px; font-weight: 600; background: linear-gradient(135deg, #00e5d4, #318cff); color: #04101f; }
+    .launch-btn:disabled { opacity: 0.55; cursor: not-allowed; }
     .launch-btn.secondary { background: rgba(49, 140, 255, 0.12); border: 1px solid rgba(49, 140, 255, 0.35); color: var(--color-text); }
     .launch-btn.danger { background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; }
     .launch-btn.active { box-shadow: 0 0 0 2px #00e5d4; }
+    .launch-btn.sm { padding: 6px 10px; font-size: 12px; }
     .wallet-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
     .wallet-chip { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(5, 11, 24, 0.75); border: 1px solid var(--color-border); font-size: 12px; }
     .wallet-chip code { font-size: 11px; color: var(--color-cyan); word-break: break-all; }
-    .tool-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin: 12px 0; }
+    .tool-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 12px 0; }
     .tool-card { padding: 12px; border-radius: 10px; background: rgba(5, 11, 24, 0.72); border: 1px solid var(--color-border); font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
     .tool-card label { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--color-text); cursor: pointer; }
-    .launch-log { margin-top: 12px; padding: 14px; border-radius: 10px; background: #040914; border: 1px solid var(--color-border); font-family: 'Fira Code', monospace; font-size: 12px; color: #cbd5e1; white-space: pre-wrap; max-height: 280px; overflow: auto; }
-    .approval-box { margin-top: 12px; padding: 14px; border-radius: 10px; background: rgba(0, 229, 212, 0.08); border: 1px solid rgba(0, 229, 212, 0.4); font-size: 13px; display: none; }
+    .budget-summary-box { margin: 10px 0 12px 0; padding: 11px 14px; border-radius: 10px; background: rgba(0, 229, 212, 0.07); border: 1px solid rgba(0, 229, 212, 0.28); font-size: 13px; color: #e2e8f0; }
+
+    /* Step 3 AI mode selector + x402-list browser */
+    .ai-mode-bar { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .ai-mode-card { cursor: pointer; text-align: left; padding: 12px 14px; border-radius: 11px; background: rgba(5, 11, 24, 0.78); border: 1px solid var(--color-border); color: var(--color-text); display: flex; flex-direction: column; gap: 4px; }
+    .ai-mode-card.active { border-color: #00e5d4; background: rgba(0, 229, 212, 0.1); box-shadow: 0 0 0 1px rgba(0, 229, 212, 0.45); }
+    .ai-mode-card strong { font-size: 13px; }
+    .ai-mode-card span { font-size: 11.5px; color: var(--color-text-muted); line-height: 1.4; }
+
+    .x402-box { margin: 16px 0 12px 0; padding: 16px; border-radius: 12px; background: rgba(4, 11, 26, 0.85); border: 1px solid rgba(49, 140, 255, 0.34); }
+    .x402-pulse-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid rgba(148, 163, 184, 0.16); font-size: 12px; }
+    .x402-pulse-metrics { display: flex; flex-wrap: wrap; gap: 8px; }
+    .x402-metric { padding: 4px 9px; border-radius: 999px; background: rgba(0, 229, 212, 0.08); border: 1px solid rgba(0, 229, 212, 0.25); color: #a5f3fc; font-weight: 600; font-size: 11.5px; }
+    .x402-filter-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .x402-filter-row input[type="search"], .x402-filter-row select { background: #050b18; border: 1px solid var(--color-border); color: var(--color-text); border-radius: 8px; padding: 7px 10px; font-size: 12.5px; }
+    .x402-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 10px; }
+    .x402-service-card { padding: 12px; border-radius: 10px; background: rgba(11, 19, 38, 0.9); border: 1px solid var(--color-border); display: flex; flex-direction: column; justify-content: space-between; gap: 8px; font-size: 12px; }
+    .x402-service-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .x402-price-pill { font-size: 11.5px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.38); color: #86efac; white-space: nowrap; }
+    .x402-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+    .x402-tag { font-size: 10.5px; padding: 2px 7px; border-radius: 999px; background: rgba(49, 140, 255, 0.14); color: #93c5fd; border: 1px solid rgba(49, 140, 255, 0.28); }
+
+    /* Step 4 Consumer Shopping Chat + Spend Meter + Connect Everywhere */
+    .spend-meter-card { padding: 14px 16px; border-radius: 12px; background: rgba(5, 11, 24, 0.88); border: 1px solid var(--color-border); margin-bottom: 14px; }
+    .spend-meter-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 12.5px; }
+    .spend-meter-track { width: 100%; height: 8px; border-radius: 999px; background: rgba(148, 163, 184, 0.18); overflow: hidden; }
+    .spend-meter-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #00e5d4, #318cff); transition: width 0.25s ease; }
+    .prompt-chips { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0 12px 0; }
+    .prompt-chip { cursor: pointer; padding: 6px 11px; border-radius: 999px; background: rgba(49, 140, 255, 0.1); border: 1px solid rgba(49, 140, 255, 0.32); color: #cbd5e1; font-size: 12px; }
+    .prompt-chip:hover { border-color: #00e5d4; color: #fff; }
+    .shopping-chat-stream { display: flex; flex-direction: column; gap: 10px; max-height: 400px; overflow-y: auto; padding: 14px; border-radius: 12px; background: #040914; border: 1px solid var(--color-border); margin-top: 12px; }
+    .chat-msg { padding: 10px 13px; border-radius: 10px; font-size: 13px; line-height: 1.5; max-width: 92%; white-space: pre-wrap; }
+    .chat-msg.user { align-self: flex-end; background: rgba(49, 140, 255, 0.2); border: 1px solid rgba(49, 140, 255, 0.45); color: #f8fafc; }
+    .chat-msg.agent { align-self: flex-start; background: rgba(11, 22, 44, 0.92); border: 1px solid var(--color-border); color: #e2e8f0; width: 100%; max-width: 100%; box-sizing: border-box; }
+    .chat-cards-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; margin-top: 10px; }
+    .shopping-cart-bar { margin-top: 10px; padding: 10px 14px; border-radius: 10px; background: rgba(0, 229, 212, 0.08); border: 1px solid rgba(0, 229, 212, 0.35); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; }
+
+    .connect-clients-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 16px; }
+    .connect-client-card { padding: 14px; border-radius: 12px; background: rgba(5, 11, 24, 0.82); border: 1px solid var(--color-border); display: flex; flex-direction: column; justify-content: space-between; gap: 8px; font-size: 12.5px; }
+    .connect-client-card h4 { margin: 0; font-size: 14px; color: var(--color-text); }
+    .connect-client-card p { margin: 0; color: var(--color-text-muted); line-height: 1.45; }
+
+    .approval-box { margin-top: 12px; padding: 16px; border-radius: 12px; background: linear-gradient(135deg, rgba(0, 229, 212, 0.1), rgba(49, 140, 255, 0.09)); border: 1px solid rgba(0, 229, 212, 0.48); font-size: 13px; display: none; }
+    .receipt-item { padding: 9px 12px; border-radius: 8px; background: rgba(5, 11, 24, 0.8); border: 1px solid var(--color-border); font-size: 12px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+    .launch-log { margin-top: 10px; padding: 12px; border-radius: 10px; background: #040914; border: 1px solid var(--color-border); font-family: 'Fira Code', monospace; font-size: 11.5px; color: #94a3b8; white-space: pre-wrap; max-height: 200px; overflow: auto; }
     .ccd-notice-banner { margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: rgba(251, 191, 36, 0.08); border: 1px solid rgba(251, 191, 36, 0.35); font-size: 12.5px; color: #fde68a; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
     .ccd-wizard { margin-top: 14px; padding: 18px; border-radius: 14px; background: linear-gradient(180deg, rgba(6, 15, 34, 0.96), rgba(9, 18, 38, 0.92)); border: 1px solid rgba(0, 229, 212, 0.42); }
     .ccd-wizard[hidden] { display: none; }
@@ -68,6 +127,10 @@
     .mint-meta-item code { font-size: 11.5px; color: var(--color-cyan); word-break: break-all; }
     .mint-meta-item a { color: #38bdf8; text-decoration: underline; font-size: 11.5px; }
     .net-badge { display: inline-block; font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: rgba(49, 140, 255, 0.16); border: 1px solid rgba(49, 140, 255, 0.35); color: #93c5fd; margin-left: 6px; vertical-align: middle; }
+    @media (max-width: 720px) {
+      .launch-stepper { grid-template-columns: repeat(2, 1fr); top: 64px; }
+      .launch-main { padding: 92px 14px 64px; }
+    }
   </style>
 </head>
 <body>
@@ -103,39 +166,59 @@
 
   <main id="main-content" class="launch-main">
     <section class="launch-hero">
-      <span class="launch-eyebrow">Personal Agent Launcher · Zero Terminal · Zero Server Custody</span>
-      <h1>Launch Your Own Verified AI Agent in 60 Seconds</h1>
+      <span class="launch-eyebrow">Personal AI Shopping &amp; Research Agent · Zero Terminal · Zero Key Custody</span>
+      <h1>Launch Your Verified Shopping Agent in 60 Seconds</h1>
       <p>
-        Built for Concordium ID &amp; Wallet holders (plus Ethereum/Base &amp; Solana wallets). Mint your personal Agent ID (DID),
-        lock plain-English spending limits &amp; async human approval, attach Web Search, E-Commerce Checkout, x402 / WalletConnect CAIP-397 &amp; MCP tools,
-        and run immediately — without touching a terminal or sharing private keys.
+        No coding, no terminal, and no developer API key required. Connect your Concordium ID &amp; crypto wallets,
+        set clear spending limits, browse <strong>1,800+ live x402 services</strong>, and shop directly right here in your browser
+        — or connect your agent in 1 click to <strong>Claude Desktop</strong> or <strong>ChatGPT Apps</strong>.
       </p>
       <div class="launch-badges">
-        <span class="launch-badge">Concordium ID Accountability</span>
-        <span class="launch-badge">1-Click ETH / Base + Solana</span>
-        <span class="launch-badge">WalletConnect CAIP-397</span>
-        <span class="launch-badge">5-Tool Commerce Chain</span>
-        <span class="launch-badge">Zero-npm 1-File Runner</span>
+        <span class="launch-badge">Shop Live in Browser</span>
+        <span class="launch-badge">1-Click Claude &amp; ChatGPT Apps</span>
+        <span class="launch-badge">1,800+ Live x402 Services</span>
+        <span class="launch-badge">Concordium ID + Multi-Chain Wallets</span>
+        <span class="launch-badge">Hard Spend Caps &amp; Instant Freeze</span>
       </div>
     </section>
+
+    <!-- Sticky 4-Step Progress Bar -->
+    <nav class="launch-stepper" aria-label="Setup Progress">
+      <a href="#launch-step-1" class="stepper-btn active" id="stepper-1"><span class="stepper-num">1</span> Wallets</a>
+      <a href="#launch-step-2" class="stepper-btn" id="stepper-2"><span class="stepper-num">2</span> Agent ID &amp; Budget</a>
+      <a href="#launch-step-3" class="stepper-btn" id="stepper-3"><span class="stepper-num">3</span> AI &amp; x402 Stores</a>
+      <a href="#launch-step-4" class="stepper-btn" id="stepper-4"><span class="stepper-num">4</span> Shop Live</a>
+    </nav>
+
+    <!-- Welcome Back Saved Non-Secret Profile Banner -->
+    <div class="saved-profile-banner" id="saved-profile-banner" hidden>
+      <div>
+        <strong id="saved-profile-title">Welcome back! Your saved agent profile is ready.</strong>
+        <div id="saved-profile-meta" style="font-size:12px;color:var(--color-text-muted);margin-top:2px;"></div>
+      </div>
+      <div class="launch-actions" style="margin-top:0;">
+        <a href="#launch-step-4" class="launch-btn sm" style="text-decoration:none;display:inline-flex;align-items:center;">Jump to Live Shopping Chat →</a>
+        <button type="button" class="launch-btn secondary sm" id="btn-reset-saved-profile">Start Fresh</button>
+      </div>
+    </div>
 
     <div class="launch-grid">
       <!-- STEP 1 -->
       <section class="launch-card" id="launch-step-1">
         <div class="launch-card-head">
-          <span class="launch-kicker">Step 1 of 4 · Connect Your Concordium ID &amp; Optional Multi-Chain Wallets</span>
+          <span class="launch-kicker">Step 1 of 4 · Connect Your Identity &amp; Payment Wallets</span>
           <span class="launch-pill" id="pill-step-1">Not Connected</span>
         </div>
         <p style="font-size:13px;color:var(--color-text-muted);margin:0 0 12px 0;">
-          Your Concordium ID anchors legal accountability and zero-knowledge buyer proofs (age, EU residency, sanctions).
-          Optionally attach Ethereum/Base and Solana wallets to the same agent with 1 click.
+          Your Concordium ID proves your agent belongs to a real verified human (supporting private age/EU/sanctions proofs without sharing your name).
+          Optionally link MetaMask (Ethereum, Base, BNB, Polygon, Arbitrum, Optimism) and Solana wallets to the same agent.
         </p>
         <div class="launch-actions">
           <button type="button" class="launch-btn" id="btn-connect-ccd">Connect Concordium Wallet</button>
           <button type="button" class="launch-btn secondary" id="btn-open-ccd-wizard">New to Concordium? Setup Wizard</button>
           <button type="button" class="launch-btn secondary" id="btn-add-eth">+ Add EVM Wallet (MetaMask / ETH / Base / BNB)</button>
           <button type="button" class="launch-btn secondary" id="btn-add-sol">+ Add Solana (MetaMask / Phantom)</button>
-          <button type="button" class="launch-btn secondary" id="btn-demo-wallet">Try Demo Identity (No Extension)</button>
+          <button type="button" class="launch-btn secondary" id="btn-demo-wallet">Try Demo Identity (No Wallet Needed)</button>
         </div>
         <div id="ccd-connect-feedback" role="status" style="margin-top:8px;font-size:12px;color:var(--color-cyan);"></div>
 
@@ -144,13 +227,13 @@
             <strong style="color:var(--color-text);">Add More EVM Networks or Accounts to This Agent</strong> (keeps all existing wallets linked):
           </div>
           <div class="launch-actions" style="margin-top:0;">
-            <button type="button" class="launch-btn secondary" data-add-evm-chain="1">+ Ethereum</button>
-            <button type="button" class="launch-btn secondary" data-add-evm-chain="8453">+ Base</button>
-            <button type="button" class="launch-btn secondary" data-add-evm-chain="56">+ BNB Smart Chain</button>
-            <button type="button" class="launch-btn secondary" data-add-evm-chain="137">+ Polygon</button>
-            <button type="button" class="launch-btn secondary" data-add-evm-chain="42161">+ Arbitrum</button>
-            <button type="button" class="launch-btn secondary" data-add-evm-chain="10">+ Optimism</button>
-            <button type="button" class="launch-btn secondary" id="btn-add-another-evm-account">+ Pick Another EVM Account</button>
+            <button type="button" class="launch-btn secondary sm" data-add-evm-chain="1">+ Ethereum</button>
+            <button type="button" class="launch-btn secondary sm" data-add-evm-chain="8453">+ Base</button>
+            <button type="button" class="launch-btn secondary sm" data-add-evm-chain="56">+ BNB Smart Chain</button>
+            <button type="button" class="launch-btn secondary sm" data-add-evm-chain="137">+ Polygon</button>
+            <button type="button" class="launch-btn secondary sm" data-add-evm-chain="42161">+ Arbitrum</button>
+            <button type="button" class="launch-btn secondary sm" data-add-evm-chain="10">+ Optimism</button>
+            <button type="button" class="launch-btn secondary sm" id="btn-add-another-evm-account">+ Pick Another EVM Account</button>
           </div>
         </div>
 
@@ -177,7 +260,6 @@
             <button type="button" class="launch-btn secondary" role="tab" aria-selected="false" id="btn-ccd-path-desktop" data-ccd-path="desktop">Path B: Agent OS Desktop App (No Browser Extension)</button>
           </div>
 
-          <!-- Path A: Browser Wallet 4-Step Wizard -->
           <div id="ccd-path-browser">
             <div class="ccd-wizard-steps" role="tablist" aria-label="Browser Wallet Setup Steps">
               <button type="button" class="ccd-step-tab active" data-ccd-step="1">1. Install Extension</button>
@@ -189,16 +271,13 @@
             <div class="ccd-wizard-pane" data-ccd-pane="1">
               <h4>Step 1 of 4 · Install Concordium Wallet for Web (~30 seconds)</h4>
               <p style="margin:0 0 10px 0;">
-                Install the official <strong>Concordium Wallet for Web</strong> extension in Chrome, Brave, or Edge (or install Concordium Mobile Wallet if you prefer mobile):
+                Install the official <strong>Concordium Wallet for Web</strong> extension in Chrome, Brave, or Edge:
               </p>
               <ul style="margin:0 0 12px 0;padding-left:20px;">
                 <li><a href="https://chromewebstore.google.com/detail/concordium-wallet/odfbpeocbbpdnneocdnlphceeapeglne" target="_blank" rel="noopener noreferrer">Install Concordium Wallet for Web (Chrome Web Store ↗)</a></li>
                 <li><a href="https://docs.concordium.com/en/mainnet/docs/browser-wallet/setup-browser-wallet.html" target="_blank" rel="noopener noreferrer">Official Concordium Browser Wallet Setup Guide ↗</a></li>
                 <li><a href="https://www.concordium.com/wallets" target="_blank" rel="noopener noreferrer">All Official Concordium Wallets (Mobile &amp; Web ↗)</a></li>
               </ul>
-              <p style="margin:0 0 10px 0;font-size:12px;color:var(--color-text-muted);">
-                After adding the extension, click <strong>Re-Check Extension</strong> (or <strong>Save Draft &amp; Reload Page</strong> so Chrome injects the wallet into this tab). Your agent settings are saved automatically in this tab.
-              </p>
               <div class="launch-actions">
                 <button type="button" class="launch-btn" id="btn-recheck-ccd">Re-Check Browser Extension</button>
                 <button type="button" class="launch-btn secondary" id="btn-reload-for-ccd">Save Draft &amp; Reload Page</button>
@@ -209,11 +288,11 @@
             <div class="ccd-wizard-pane" data-ccd-pane="2" hidden>
               <h4>Step 2 of 4 · Create Your Private Concordium ID (~2 minutes)</h4>
               <p style="margin:0 0 10px 0;">
-                Open the Concordium Wallet extension, choose <strong>Mainnet</strong> (or <strong>Testnet</strong> for free sandbox testing), set a local passcode, back up your 24-word recovery phrase offline, and complete the one-time Identity Provider check.
+                Open the Concordium Wallet extension, choose <strong>Mainnet</strong>, set a local passcode, back up your 24-word recovery phrase offline, and complete the one-time Identity Provider check.
               </p>
               <ul style="margin:0 0 12px 0;padding-left:20px;">
-                <li><strong>Private by design:</strong> Your passport or national ID stays strictly with the licensed Identity Provider — Agent OS and blockchains <em>never</em> see or store your raw documents.</li>
-                <li><strong>Reusable Zero-Knowledge Proofs:</strong> Once verified, your agent can prove facts like <code>adult (18+)</code>, <code>EU resident</code>, or <code>outside embargo</code> to x402 &amp; e-commerce merchants without revealing your name or address.</li>
+                <li><strong>Private by design:</strong> Your passport/ID stays strictly with the licensed Identity Provider — Agent OS and merchants never see your personal details.</li>
+                <li><strong>Reusable Proofs:</strong> Prove <code>18+</code>, <code>EU resident</code>, or <code>outside embargo</code> automatically during checkout.</li>
               </ul>
               <div class="launch-actions">
                 <button type="button" class="launch-btn secondary" data-ccd-prev="1">← Back</button>
@@ -222,13 +301,13 @@
             </div>
 
             <div class="ccd-wizard-pane" data-ccd-pane="3" hidden>
-              <h4>Step 3 of 4 · Create Your Account (0 CCD Needed to Mint Your Agent ID)</h4>
+              <h4>Step 3 of 4 · Create Your Account (Free — 0 CCD Needed to Mint Your Agent ID)</h4>
               <p style="margin:0 0 10px 0;">
-                Inside the Concordium Wallet, click <strong>Create Account</strong> under your verified identity. Your account address looks like <code>4Fmi…MbWW</code>.
+                Inside the Concordium Wallet, click <strong>Create Account</strong> under your verified identity.
               </p>
               <ul style="margin:0 0 12px 0;padding-left:20px;">
-                <li><strong>Gasless Agent ID minting:</strong> You do <em>not</em> need CCD to connect or mint your Concordium Agent ID (DID) — sponsored minting covers the fee.</li>
-                <li><strong>Optional funding for real purchases:</strong> When you are ready for live shopping or x402 payments, fund a small capped budget via the <a href="https://www.concordium.com/ccd-token" target="_blank" rel="noopener noreferrer">official Concordium CCD guide ↗</a> (or attach an existing Ethereum/Base or Solana wallet in Step 1).</li>
+                <li><strong>Gasless Agent ID minting:</strong> Sponsored minting covers the network fee so registering your Agent ID costs 0 CCD.</li>
+                <li><strong>Optional funding for real purchases:</strong> Fund a small budget whenever ready via the <a href="https://www.concordium.com/ccd-token" target="_blank" rel="noopener noreferrer">official Concordium CCD guide ↗</a>, or attach an existing MetaMask/Solana wallet.</li>
               </ul>
               <div class="launch-actions">
                 <button type="button" class="launch-btn secondary" data-ccd-prev="2">← Back</button>
@@ -237,12 +316,12 @@
             </div>
 
             <div class="ccd-wizard-pane" data-ccd-pane="4" hidden>
-              <h4>Step 4 of 4 · Connect Wallet &amp; Mint Your Personal Agent ID (DID)</h4>
+              <h4>Step 4 of 4 · Connect Wallet &amp; Register Your Agent ID</h4>
               <p style="margin:0 0 10px 0;">
-                Click <strong>Connect Concordium Wallet Now</strong> below. Approve the connection prompt in your wallet extension — your private keys never leave your wallet.
+                Click <strong>Connect Concordium Wallet Now</strong> below — your private keys never leave your wallet.
               </p>
               <div class="ccd-trust-chain">
-                <strong>Trust Chain:</strong> Verified Human Owner (Concordium ID) → Concordium Account → Personal Agent ID (DID) → Linked ETH/Base &amp; Solana Wallets + Hard Spend Caps
+                <strong>Trust Chain:</strong> Verified Human (Concordium ID) → Concordium Account → On-Chain Agent ID → Linked Multi-Chain Wallets + Hard Spend Caps
               </div>
               <div class="launch-actions" style="margin-top:12px;">
                 <button type="button" class="launch-btn secondary" data-ccd-prev="3">← Back</button>
@@ -252,17 +331,12 @@
             </div>
           </div>
 
-          <!-- Path B: Agent OS Desktop App (Zero Chrome Extension) -->
           <div id="ccd-path-desktop" hidden>
             <div class="ccd-wizard-pane">
-              <h4>Zero-Chrome Path · Use the Agent OS Desktop App (Built-In Non-Custodial Concordium Wallet)</h4>
+              <h4>Zero-Chrome Path · Use the Agent OS Desktop App (Built-In Non-Custodial Wallet)</h4>
               <p style="margin:0 0 10px 0;">
-                Prefer not to install a Chrome extension? The self-contained <strong>Agent OS Desktop App</strong> (Windows, macOS, Linux) ships with a built-in non-custodial 24-word AES-256-GCM Concordium Vault sealed in your OS Keychain — guiding you through Concordium Human ID verification, 1-tap Passkey recovery, multi-wallet linking, and gasless Agent ID minting in one window.
+                Prefer not to install a Chrome extension? The self-contained <strong>Agent OS Desktop App</strong> (Windows, macOS, Linux) includes a built-in non-custodial Concordium Vault sealed in your OS Keychain — zero Chrome extension, zero terminal, zero Node.js required.
               </p>
-              <ul style="margin:0 0 12px 0;padding-left:20px;">
-                <li>Zero Chrome extension, zero terminal, zero Node.js or Docker install required.</li>
-                <li>100% non-custodial: keys stay encrypted on your machine and never touch a remote server.</li>
-              </ul>
               <div class="launch-actions">
                 <a href="https://github.com/ronnikc/agent-os-protocol/releases/latest" target="_blank" rel="noopener noreferrer" class="launch-btn" style="text-decoration:none;display:inline-flex;align-items:center;">Download Agent OS Desktop (Win / Mac / Linux ↗)</a>
                 <button type="button" class="launch-btn secondary" id="btn-desktop-use-demo">Preview Launcher with Demo Identity</button>
@@ -277,14 +351,14 @@
       <!-- STEP 2 -->
       <section class="launch-card" id="launch-step-2">
         <div class="launch-card-head">
-          <span class="launch-kicker">Step 2 of 4 · Name Agent, Rules, Spending Caps &amp; Async Human Approval</span>
+          <span class="launch-kicker">Step 2 of 4 · Name Your Agent, Register Its ID &amp; Set Your Spending Budget</span>
           <span class="launch-pill" id="pill-step-2">Standard ($5/tx · $25/day)</span>
         </div>
         <div class="launch-row">
-          <label class="launch-field">Starter Template
+          <label class="launch-field">What should this agent help you with?
             <select id="agent-template">
-              <option value="research-shopping">Personal Research &amp; Shopping Assistant</option>
-              <option value="web3-analyst">Crypto &amp; x402 Commerce Analyst</option>
+              <option value="research-shopping">Personal Shopping &amp; Deal Finder</option>
+              <option value="web3-analyst">Crypto &amp; x402 API Research Assistant</option>
               <option value="daily-briefing">Daily Briefing &amp; Price Monitor</option>
               <option value="custom">Custom Personal Agent</option>
             </select>
@@ -292,21 +366,21 @@
           <label class="launch-field">Agent Name
             <input id="agent-name" value="My Shopping & Research Agent" />
           </label>
-          <label class="launch-field">Agent Slug (used for DID &amp; runner filename)
+          <label class="launch-field">Short Handle (used for Agent ID)
             <input id="agent-slug" value="my-shopping-agent" />
           </label>
         </div>
-        <label class="launch-field" style="margin-bottom:12px;">Plain-English Agent Rules &amp; Instructions
-          <textarea id="agent-instructions" rows="2">Search the web for the best verified offers, compare prices, check merchant x402 / WalletConnect support, and never exceed my spending caps without my explicit wallet approval.</textarea>
+        <label class="launch-field" style="margin-bottom:12px;">Plain-English Shopping Rules
+          <textarea id="agent-instructions" rows="2">Search the web and live x402 services for the best verified offers, compare prices, and never spend above my budget limits without my explicit wallet approval.</textarea>
         </label>
 
         <!-- Explicit CIS-8004 Agent ID Mint & On-Chain <10082,0> Anchor Card -->
         <div class="mint-panel" id="agent-mint-panel">
           <div class="mint-panel-head">
             <div>
-              <strong style="font-size:13.5px;color:var(--color-text);">Concordium Agent Registry — CIS-8004 Agent ID (2-Step Gasless Mint)</strong>
+              <strong style="font-size:13.5px;color:var(--color-text);">Register Your Agent ID on Concordium (Free · 2 Quick Wallet Prompts)</strong>
               <div style="font-size:12px;color:var(--color-text-muted);margin-top:2px;">
-                <strong>Step 1:</strong> Sign &amp; host your Agent Card in Concordium Wallet · <strong>Step 2:</strong> Co-sign the sponsored on-chain <code>&lt;10082,0&gt;</code> transaction (0 CCD gas — shows up live in the Concordium Agent Registry).
+                <strong>Prompt 1:</strong> Sign your Agent Card · <strong>Prompt 2:</strong> Confirm the free gasless on-chain registration on Concordium Agent Registry (<code>&lt;10082,0&gt;</code>, 0 CCD).
               </div>
             </div>
             <span class="launch-pill" id="pill-mint-status">Unminted Draft</span>
@@ -317,8 +391,8 @@
               <code id="agent-did-preview">did:ccd:mainnet:agent:my-shopping-agent-preview</code>
             </div>
             <div class="mint-meta-item">
-              <span>CIS-8004 Agent Card SHA-256</span>
-              <code id="agent-card-sha256">Not minted yet — click Mint On-Chain below</code>
+              <span>Verified Card Fingerprint (SHA-256)</span>
+              <code id="agent-card-sha256">Not registered yet — click Mint On-Chain below</code>
             </div>
             <div class="mint-meta-item">
               <span>On-Chain Registry Status (&lt;10082,0&gt;)</span>
@@ -334,27 +408,31 @@
           <div id="mint-feedback" role="status" style="font-size:12px;color:var(--color-cyan);"></div>
         </div>
 
+        <div class="budget-summary-box" id="budget-plain-english">
+          <strong>Your Guardrail:</strong> This agent can spend up to <strong>$5.00 per order</strong> and <strong>$25.00 per day</strong>. Orders up to <strong>$2.00</strong> at trusted stores run automatically; anything higher pauses and asks for your wallet approval.
+        </div>
+
         <div class="launch-actions" style="margin-bottom:12px;">
-          <button type="button" class="launch-btn secondary" data-cap-preset="safe">Safe ($0 Read-Only)</button>
-          <button type="button" class="launch-btn secondary active" data-cap-preset="standard">Standard ($5/tx · $25/day)</button>
-          <button type="button" class="launch-btn secondary" data-cap-preset="power">Power ($25/tx · $100/day)</button>
+          <button type="button" class="launch-btn secondary" data-cap-preset="safe">Safe ($0 Browse-Only)</button>
+          <button type="button" class="launch-btn secondary active" data-cap-preset="standard">Standard ($5/order · $25/day)</button>
+          <button type="button" class="launch-btn secondary" data-cap-preset="power">Power ($25/order · $100/day)</button>
         </div>
         <div class="launch-row">
-          <label class="launch-field">Max Per Order / Payment (USD)
+          <label class="launch-field">Max Per Order (USD)
             <input id="cap-per-tx" type="number" min="0" step="0.5" value="5" />
           </label>
           <label class="launch-field">Max Per Day (USD, UTC Reset)
             <input id="cap-per-day" type="number" min="0" step="1" value="25" />
           </label>
-          <label class="launch-field">Autonomous Auto-Approve Up To (USD)
+          <label class="launch-field">Auto-Approve Small Orders Up To (USD)
             <input id="cap-auto-max" type="number" min="0" step="0.5" value="2" />
           </label>
         </div>
         <div class="launch-row">
-          <label class="launch-field">Trusted Merchant Domains / Seller Addresses (optional, comma-separated)
-            <input id="allowed-sellers" placeholder="e.g. checkout.fizzl.eu, shop.example.com (new merchants always ask approval)" />
+          <label class="launch-field">Trusted Stores &amp; x402 Services (comma-separated — or pick from the live directory below)
+            <input id="allowed-sellers" placeholder="e.g. x402-doctor.fizzl.eu, logolark.cybermaxtools.com (new merchants always ask first)" />
           </label>
-          <label class="launch-field">Async Approval Alert Webhook (optional Slack / Discord / Telegram HTTPS URL — read-only alert)
+          <label class="launch-field">Optional Approval Alert Webhook (Slack / Discord / Telegram — notify-only, can never sign)
             <input id="approval-webhook" placeholder="Optional HTTPS webhook (CHAT_NOTIFICATION_CANNOT_SIGN enforced)" />
           </label>
         </div>
@@ -363,127 +441,266 @@
       <!-- STEP 3 -->
       <section class="launch-card" id="launch-step-3">
         <div class="launch-card-head">
-          <span class="launch-kicker">Step 3 of 4 · Connect AI Brain (BYOK) &amp; 5-Tool E-Commerce Chain</span>
-          <span class="launch-pill ok" id="pill-step-3">5 Commerce Tools Ready</span>
+          <span class="launch-kicker">Step 3 of 4 · Choose How You Want to Run &amp; Browse Live x402 Stores</span>
+          <span class="launch-pill ok" id="pill-step-3">Zero API Key Needed</span>
         </div>
-        <div class="launch-row" style="grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));">
-          <label class="launch-field">AI Provider (BYOK — stays local)
-            <select id="model-provider">
-              <option value="openai">OpenAI (GPT / o-series)</option>
-              <option value="anthropic">Anthropic (Claude)</option>
-              <option value="gemini">Google Gemini</option>
-              <option value="ollama">Local Ollama (Free, Offline)</option>
-            </select>
-          </label>
-          <label class="launch-field">API Key (Session-Only — auto-loads models)
-            <input id="byok-temp-key" type="password" autocomplete="off" placeholder="Paste sk-... / sk-ant-... / AIza..." />
-          </label>
-          <label class="launch-field">Model (Pick from list — no typing)
-            <select id="model-id" aria-label="AI Model">
-              <option value="gpt-4o-mini">gpt-4o-mini (Recommended · Fast)</option>
-              <option value="gpt-4o">gpt-4o</option>
-              <option value="gpt-4.1">gpt-4.1</option>
-              <option value="gpt-4.1-mini">gpt-4.1-mini</option>
-              <option value="o4-mini">o4-mini (Reasoning)</option>
-              <option value="o3-mini">o3-mini (Reasoning)</option>
-              <option value="o3">o3 (Reasoning)</option>
-              <option value="gpt-5">gpt-5</option>
-            </select>
-          </label>
-          <label class="launch-field">Reasoning Effort
-            <select id="model-effort" aria-label="Reasoning Effort">
-              <option value="auto">Auto (Provider Default)</option>
-              <option value="low">Low — Fast &amp; Economical</option>
-              <option value="medium">Medium — Balanced</option>
-              <option value="high">High — Deep Reasoning</option>
-            </select>
-          </label>
-        </div>
-        <div class="launch-actions" style="margin-bottom:8px;align-items:center;">
-          <button type="button" class="launch-btn secondary" id="btn-fetch-models">Refresh Live Models</button>
-          <button type="button" class="launch-btn secondary" id="btn-clear-key">Clear Key</button>
-          <span id="models-fetch-status" style="font-size:12px;color:var(--color-text-muted);align-self:center;"></span>
-        </div>
-        <p style="font-size:12px;color:var(--color-text-muted);margin:0 0 12px 0;">
-          <strong>How BYOK works:</strong> Paste your API key above to automatically populate your account's live models, pick your model and reasoning effort from the dropdowns, and run real AI tasks in Step 4 (RAM-only, never sent to Agent OS servers). Your downloaded 1-file <code>.mjs</code> runner embeds zero keys and reads <code>OPENAI_API_KEY</code> / <code>ANTHROPIC_API_KEY</code> / <code>GEMINI_API_KEY</code> from your local environment (or connects free to local Ollama).
-        </p>
 
-        <div class="tool-grid">
-          <div class="tool-card">
-            <label><input type="checkbox" id="tool-web-search" checked /> 1. Web Search</label>
-            <select id="search-provider" style="background:#0b1326;border:1px solid var(--color-border);color:var(--color-text);border-radius:6px;padding:6px;font-size:12px;">
-              <option value="duckduckgo">DuckDuckGo / Wikipedia (Zero API Key)</option>
-              <option value="tavily">Tavily Search API (TAVILY_API_KEY)</option>
-              <option value="brave">Brave Search API (BRAVE_API_KEY)</option>
-              <option value="serper">Serper Google API (SERPER_API_KEY)</option>
-            </select>
-            <span style="color:var(--color-text-muted);">Finds merchants, prices, and product pages.</span>
+        <!-- 3 Zero-Friction Non-Tech AI Modes -->
+        <div class="ai-mode-bar" role="tablist" aria-label="How to power your shopping agent">
+          <button type="button" class="ai-mode-card active" data-ai-mode="browser-free" role="tab" aria-selected="true">
+            <strong>1. Shop Live Here (Free · No API Key)</strong>
+            <span>Search 1,800+ live x402 services &amp; web products right in Step 4 immediately — zero setup.</span>
+          </button>
+          <button type="button" class="ai-mode-card" data-ai-mode="claude-chatgpt" role="tab" aria-selected="false">
+            <strong>2. Use Inside Claude or ChatGPT (No API Key)</strong>
+            <span>Connect directly to the Claude Desktop or ChatGPT App you already use via 1-click MCP.</span>
+          </button>
+          <button type="button" class="ai-mode-card" data-ai-mode="byok" role="tab" aria-selected="false">
+            <strong>3. Bring Your Own API Key / Local Ollama</strong>
+            <span>Paste an OpenAI, Anthropic, or Gemini key (RAM-only) or use local Ollama for live LLM chat here.</span>
+          </button>
+        </div>
+
+        <div id="byok-config-panel" style="padding:12px 14px;border-radius:10px;background:rgba(5,11,24,0.65);border:1px solid var(--color-border);margin-bottom:14px;">
+          <div class="launch-row" style="grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));">
+            <label class="launch-field">AI Provider (Optional BYOK — stays in your browser)
+              <select id="model-provider">
+                <option value="openai">OpenAI (GPT / o-series)</option>
+                <option value="anthropic">Anthropic (Claude)</option>
+                <option value="gemini">Google Gemini</option>
+                <option value="ollama">Local Ollama (Free, Offline)</option>
+              </select>
+            </label>
+            <label class="launch-field">API Key (Optional · Session-Only — auto-loads models)
+              <input id="byok-temp-key" type="password" autocomplete="off" placeholder="Optional: paste sk-... / sk-ant-... / AIza..." />
+            </label>
+            <label class="launch-field">Model (Pick from list — no typing)
+              <select id="model-id" aria-label="AI Model">
+                <option value="gpt-4o-mini">gpt-4o-mini (Recommended · Fast)</option>
+                <option value="gpt-4o">gpt-4o</option>
+                <option value="gpt-4.1">gpt-4.1</option>
+                <option value="gpt-4.1-mini">gpt-4.1-mini</option>
+                <option value="o4-mini">o4-mini (Reasoning)</option>
+                <option value="o3-mini">o3-mini (Reasoning)</option>
+                <option value="o3">o3 (Reasoning)</option>
+                <option value="gpt-5">gpt-5</option>
+              </select>
+            </label>
+            <label class="launch-field">Reasoning Effort
+              <select id="model-effort" aria-label="Reasoning Effort">
+                <option value="auto">Auto (Provider Default)</option>
+                <option value="low">Low — Fast &amp; Economical</option>
+                <option value="medium">Medium — Balanced</option>
+                <option value="high">High — Deep Reasoning</option>
+              </select>
+            </label>
           </div>
-          <div class="tool-card">
-            <label><input type="checkbox" id="tool-storefront" checked /> 2. Storefront &amp; x402 Inspector</label>
-            <span style="color:var(--color-text-muted);">SSRF-guarded HTTPS reader extracting product prices (<code>schema.org/Product</code>) and HTTP 402 quotes.</span>
-          </div>
-          <div class="tool-card">
-            <label><input type="checkbox" id="tool-browser-checkout" checked /> 3. Governed Browser Checkout</label>
-            <span style="color:var(--color-text-muted);">Adds items to cart via local Chromium CDP and pauses fail-closed before "Place Order" (1-click Human Takeover).</span>
-          </div>
-          <div class="tool-card">
-            <label><input type="checkbox" id="tool-governed-pay" checked /> 4. x402 + WalletConnect CAIP-397 Pay</label>
-            <span style="color:var(--color-text-muted);">Preflights Concordium ZKP buyer-requirements &amp; pays under cap via <code>wallet-agent-os</code> / <code>wallet-walletconnect</code>.</span>
+          <div class="launch-actions" style="margin-top:4px;align-items:center;">
+            <button type="button" class="launch-btn secondary sm" id="btn-fetch-models">Refresh Live Models</button>
+            <button type="button" class="launch-btn secondary sm" id="btn-clear-key">Clear Key</button>
+            <span id="models-fetch-status" style="font-size:12px;color:var(--color-text-muted);align-self:center;"></span>
           </div>
         </div>
-        <label class="launch-field">5. Optional External MCP Commerce Connectors (comma-separated HTTPS URLs — e.g. Shopify Storefront MCP, Stripe MCP)
-          <input id="mcp-servers" placeholder="Optional: https://store.example.com/mcp (wrapped automatically by your spend caps)" />
-        </label>
+
+        <!-- Live x402-list.com (State of x402) Verified Storefront Directory -->
+        <div class="x402-box" id="x402-directory-box">
+          <div class="x402-pulse-strip">
+            <div>
+              <strong style="font-size:13.5px;color:var(--color-text);">Live x402 Services Your Agent Can Use Right Now</strong>
+              <span style="color:var(--color-text-muted);margin-left:6px;">Powered by <a href="https://x402-list.com/state-of-x402" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">x402-list.com / State of x402 ↗</a></span>
+            </div>
+            <div class="x402-pulse-metrics" id="x402-stats-strip">
+              <span class="x402-metric" id="x402-stat-services">1,821+ Services</span>
+              <span class="x402-metric" id="x402-stat-endpoints">15,249 Endpoints</span>
+              <span class="x402-metric" id="x402-stat-uptime">93.1% Uptime</span>
+              <span class="x402-metric" id="x402-stat-median">$0.01 Median</span>
+            </div>
+          </div>
+
+          <div class="x402-filter-row">
+            <input type="search" id="x402-search-input" placeholder="Search x402 stores &amp; APIs (e.g. logo, data, crypto, weather, search)..." style="flex:1;min-width:200px;" />
+            <select id="x402-category-select" aria-label="x402 Service Category">
+              <option value="all">All Categories</option>
+              <option value="Data">Data</option>
+              <option value="AI">AI</option>
+              <option value="Crypto">Crypto</option>
+              <option value="Infrastructure">Infrastructure</option>
+              <option value="Search">Search</option>
+            </select>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1;cursor:pointer;">
+              <input type="checkbox" id="x402-filter-budget" checked /> Within my budget
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1;cursor:pointer;">
+              <input type="checkbox" id="x402-filter-chains" /> Match my linked wallets
+            </label>
+            <button type="button" class="launch-btn secondary sm" id="btn-refresh-x402">Refresh Live List</button>
+          </div>
+          <div id="x402-directory-status" style="font-size:12px;color:var(--color-text-muted);margin-bottom:8px;">Loading live payment-ready x402 services…</div>
+          <div class="x402-grid" id="x402-directory-grid"></div>
+        </div>
+
+        <details style="margin-top:12px;padding:10px 12px;border-radius:10px;background:rgba(5,11,24,0.65);border:1px solid var(--color-border);">
+          <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--color-text);">5-Tool Governed Commerce Chain &amp; Custom MCP Connectors (All Enabled by Default)</summary>
+          <div class="tool-grid">
+            <div class="tool-card">
+              <label><input type="checkbox" id="tool-web-search" checked /> 1. Web &amp; x402 Discovery</label>
+              <select id="search-provider" style="background:#0b1326;border:1px solid var(--color-border);color:var(--color-text);border-radius:6px;padding:6px;font-size:12px;">
+                <option value="duckduckgo">DuckDuckGo / Wikipedia + x402-list (Zero Key)</option>
+                <option value="tavily">Tavily Search API (TAVILY_API_KEY)</option>
+                <option value="brave">Brave Search API (BRAVE_API_KEY)</option>
+                <option value="serper">Serper Google API (SERPER_API_KEY)</option>
+              </select>
+              <span style="color:var(--color-text-muted);">Finds verified x402 services, merchants, and product prices.</span>
+            </div>
+            <div class="tool-card">
+              <label><input type="checkbox" id="tool-storefront" checked /> 2. Storefront &amp; Quote Inspector</label>
+              <span style="color:var(--color-text-muted);">SSRF-guarded HTTPS reader checking product prices and HTTP 402 quotes before paying.</span>
+            </div>
+            <div class="tool-card">
+              <label><input type="checkbox" id="tool-browser-checkout" checked /> 3. Safe Checkout &amp; Human Takeover</label>
+              <span style="color:var(--color-text-muted);">Pauses fail-closed before "Place Order" so you always control Web2 card checkouts.</span>
+            </div>
+            <div class="tool-card">
+              <label><input type="checkbox" id="tool-governed-pay" checked /> 4. Dual-Rail Governed Pay (x402 + Card)</label>
+              <span style="color:var(--color-text-muted);">Routes crypto via x402 / WalletConnect CAIP-397 under your caps and Web2 cards via tokenized checkout (e.g. ChatGPT Wallet).</span>
+            </div>
+          </div>
+          <label class="launch-field">5. Optional External MCP Commerce Connectors (comma-separated HTTPS URLs — e.g. Shopify Storefront MCP, Stripe MCP)
+            <input id="mcp-servers" placeholder="Optional: https://store.example.com/mcp (wrapped automatically by your spend caps)" />
+          </label>
+        </details>
       </section>
 
       <!-- STEP 4 -->
       <section class="launch-card" id="launch-step-4">
         <div class="launch-card-head">
-          <span class="launch-kicker">Step 4 of 4 · Launch &amp; Run Your Personal Agent Live</span>
-          <span class="launch-pill ok" id="pill-step-4">Live Agent · Zero-npm Node 22+</span>
-        </div>
-        <p style="font-size:13px;color:var(--color-text-muted);margin:0 0 12px 0;">
-          Run a live web-search &amp; AI task right here in your browser (using your BYOK model key or keyless live web search), or launch 24/7 via your standalone 1-file local runner (full Chromium checkout + CAIP-397 wallet signing + 5-min loopback approval server) or the Hosted Swarm Lobby.
-        </p>
-
-        <div class="launch-row" style="grid-template-columns:1fr auto;align-items:end;">
-          <label class="launch-field">Live Task Prompt (real web search + BYOK AI model if key entered in Step 3)
-            <input id="live-agent-task" value="Search the web for Concordium Web3 ID zero knowledge proofs" placeholder="Ask your agent to research a product, compare prices, or inspect a topic..." />
-          </label>
-          <button type="button" class="launch-btn" id="btn-run-live-task" style="height:38px;">▶ Run Live Agent Task</button>
+          <span class="launch-kicker">Step 4 of 4 · Shop Live in Your Browser or Connect Claude &amp; ChatGPT</span>
+          <span class="launch-pill ok" id="pill-step-4">Ready to Shop · Zero Terminal</span>
         </div>
 
-        <div class="launch-actions" style="margin-top:12px;">
-          <button type="button" class="launch-btn" id="btn-download-runner">Download 1-File Local Runner (.mjs)</button>
-          <a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer" class="launch-btn secondary" style="text-decoration:none;display:inline-flex;align-items:center;">Launch in Hosted Swarm Lobby →</a>
-          <button type="button" class="launch-btn secondary" id="btn-download-blueprint">Download Config (.json)</button>
-        </div>
-        <div style="margin-top:8px;font-size:12px;color:var(--color-text-muted);">
-          Local 24/7 run command (zero <code>npm install</code>): <code id="runner-cli-hint" style="color:var(--color-cyan);">node my-shopping-agent-runner.mjs</code>
-        </div>
-
-        <details style="margin-top:14px;padding:10px 12px;border-radius:10px;background:rgba(5,11,24,0.65);border:1px solid var(--color-border);">
-          <summary style="cursor:pointer;font-size:12px;font-weight:600;color:var(--color-text-muted);">Verify Spend Caps &amp; Safety Gates (Optional Dry-Run Check — Zero Funds Spent)</summary>
-          <div class="launch-actions" style="margin-top:10px;">
-            <button type="button" class="launch-btn secondary" id="btn-sim-under-cap">Check Under-Cap Auto-Pay ($1.50)</button>
-            <button type="button" class="launch-btn secondary" id="btn-sim-escalate">Check Async Human Approval ($4.00)</button>
-            <button type="button" class="launch-btn danger" id="btn-sim-over-cap">Check Over-Cap Refusal ($12.00)</button>
+        <!-- Live Spend Meter & Instant Panic Freeze Switch -->
+        <div class="spend-meter-card" id="spend-meter-card">
+          <div class="spend-meter-top">
+            <div>
+              <strong id="spend-meter-label">Spent Today: $0.00 / $25.00 daily cap</strong>
+              <span id="spend-meter-sub" style="color:var(--color-text-muted);margin-left:8px;">Per-order max: $5.00 · Auto-approve ≤ $2.00</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="launch-pill ok" id="agent-active-pill">Active</span>
+              <button type="button" class="launch-btn danger sm" id="btn-freeze-agent">Freeze Agent</button>
+            </div>
           </div>
-        </details>
+          <div class="spend-meter-track" role="progressbar" aria-label="Daily spending budget used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="spend-meter-bar">
+            <div class="spend-meter-fill" id="spend-meter-fill"></div>
+          </div>
+        </div>
 
+        <!-- Consumer Shopping Chat Input + 1-Click Starter Prompts -->
+        <div class="launch-row" style="grid-template-columns:1fr auto;align-items:end;margin-bottom:4px;">
+          <label class="launch-field">Ask Your Shopping Agent (searches 1,800+ live x402 services + web + your optional BYOK AI model)
+            <input id="live-agent-task" value="Find verified x402 services under $0.05 on Base" placeholder="e.g. Find data APIs under $0.05, compare prices, or check my budget..." />
+          </label>
+          <button type="button" class="launch-btn" id="btn-run-live-task" style="height:38px;">Ask Agent →</button>
+        </div>
+
+        <div class="prompt-chips" aria-label="Suggested shopping prompts">
+          <button type="button" class="prompt-chip" data-starter-prompt="Find verified x402 services under $0.05 on Base">x402 services under $0.05 on Base</button>
+          <button type="button" class="prompt-chip" data-starter-prompt="Find x402 services accepting Solana">x402 services on Solana</button>
+          <button type="button" class="prompt-chip" data-starter-prompt="Search for Concordium Web3 ID zero knowledge proofs">Research Concordium Web3 ID</button>
+          <button type="button" class="prompt-chip" data-starter-prompt="Check my remaining daily spending budget and linked wallets">Check my budget &amp; wallets</button>
+        </div>
+
+        <!-- Visual Shopping Cart -->
+        <div class="shopping-cart-bar" id="shopping-cart-bar" hidden>
+          <span id="shopping-cart-summary"><strong>Cart:</strong> 0 item(s) · $0.00</span>
+          <div class="launch-actions" style="margin-top:0;">
+            <button type="button" class="launch-btn sm" id="btn-checkout-cart">Review &amp; Checkout Cart</button>
+            <button type="button" class="launch-btn secondary sm" id="btn-clear-cart">Clear Cart</button>
+          </div>
+        </div>
+
+        <!-- Plain-English Order Approval Card -->
         <div class="approval-box" id="async-approval-card">
-          <div id="async-approval-text" style="margin-bottom:8px;"></div>
-          <div class="launch-actions">
-            <button type="button" class="launch-btn" id="btn-approve-live">Sign &amp; Approve (WebCrypto DecisionReceipt)</button>
+          <div id="async-approval-text" style="margin-bottom:10px;line-height:1.5;"></div>
+          <div class="launch-actions" style="margin-top:0;">
+            <button type="button" class="launch-btn" id="btn-approve-live">Approve &amp; Sign with Connected Wallet</button>
             <button type="button" class="launch-btn danger" id="btn-reject-live">Reject Order</button>
           </div>
         </div>
-        <pre class="launch-log" id="launch-output">Ready. Connect your Concordium Wallet above (optional: add ETH/Base or Solana), enter a task above and click "Run Live Agent Task", or download your 1-file zero-npm local runner.</pre>
+
+        <!-- Interactive Shopping Chat Stream -->
+        <div class="shopping-chat-stream" id="shopping-chat-stream" aria-live="polite">
+          <div class="chat-msg agent"><strong>Shopping Agent Ready.</strong> Ask me to find verified x402 services, compare options, or check your spending budget — click any starter prompt above or pick a live service from Step 3.</div>
+        </div>
+
+        <!-- 1-Click Connect Everywhere (Claude Desktop, ChatGPT Apps / Codex, Desktop App — Zero Terminal!) -->
+        <div style="margin-top:18px;">
+          <strong style="font-size:13.5px;color:var(--color-text);">Use This Shopping Agent Everywhere (No Terminal Required)</strong>
+          <div class="connect-clients-grid">
+            <div class="connect-client-card">
+              <div>
+                <h4>Claude Desktop &amp; Claude Code</h4>
+                <p>Use your existing Claude subscription — zero API key needed. Connects your minted Agent ID, spend caps &amp; x402 discovery tools directly inside Claude.</p>
+              </div>
+              <div class="launch-actions" style="margin-top:4px;">
+                <button type="button" class="launch-btn sm" id="btn-download-claude-mcpb">Download Claude Extension (.mcpb.json)</button>
+                <button type="button" class="launch-btn secondary sm" id="btn-copy-claude-cli">Copy Claude Code Cmd</button>
+              </div>
+            </div>
+            <div class="connect-client-card">
+              <div>
+                <h4>ChatGPT Apps &amp; Codex (Dual-Rail)</h4>
+                <p>Paste 1 URL into <strong>ChatGPT → Settings → Apps → Add Custom Connector</strong>. Uses ChatGPT Wallet for Visa/Mastercard and Agent OS caps for crypto x402.</p>
+              </div>
+              <div class="launch-actions" style="margin-top:4px;">
+                <button type="button" class="launch-btn sm" id="btn-copy-chatgpt-mcp">Copy ChatGPT Connector URL</button>
+                <button type="button" class="launch-btn secondary sm" id="btn-copy-codex-cli">Copy Codex CLI Cmd</button>
+              </div>
+            </div>
+            <div class="connect-client-card">
+              <div>
+                <h4>Agent OS Desktop App (24/7 Zero-CLI)</h4>
+                <p>Want 24/7 background shopping, built-in Chromium cart checkout with Human Takeover, and zero Chrome extensions? Run the 1-click Desktop App.</p>
+              </div>
+              <div class="launch-actions" style="margin-top:4px;">
+                <a href="https://github.com/ronnikc/agent-os-protocol/releases/latest" target="_blank" rel="noopener noreferrer" class="launch-btn sm" style="text-decoration:none;display:inline-flex;align-items:center;">Download Desktop App ↗</a>
+                <a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer" class="launch-btn secondary sm" style="text-decoration:none;display:inline-flex;align-items:center;">Open Swarm Panel ↗</a>
+              </div>
+            </div>
+          </div>
+          <div id="client-connect-feedback" role="status" style="margin-top:8px;font-size:12px;color:var(--color-cyan);"></div>
+        </div>
+
+        <!-- Receipts & Spend History -->
+        <details style="margin-top:14px;padding:10px 12px;border-radius:10px;background:rgba(5,11,24,0.65);border:1px solid var(--color-border);" id="receipts-drawer">
+          <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--color-text);">Purchase Receipts &amp; Guardrail History (<span id="receipts-count">0</span>)</summary>
+          <div id="receipts-history-list" style="display:flex;flex-direction:column;gap:6px;margin-top:10px;">
+            <span style="font-size:12px;color:var(--color-text-muted);">No orders approved or blocked yet. Every wallet approval or guardrail refusal is recorded here with a verifiable SHA-256 digest.</span>
+          </div>
+          <div class="launch-actions">
+            <button type="button" class="launch-btn secondary sm" id="btn-export-receipts">Export Receipts (.json)</button>
+          </div>
+        </details>
+
+        <!-- Advanced / Developer 24/7 Self-Hosted Runner Accordion -->
+        <details style="margin-top:12px;padding:10px 12px;border-radius:10px;background:rgba(5,11,24,0.65);border:1px solid var(--color-border);" id="advanced-runner-drawer">
+          <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--color-text-muted);">Advanced / Developer: 24/7 Self-Hosted Runner (Node 22+ CLI) &amp; Guardrail Dry-Run</summary>
+          <div class="launch-actions" style="margin-top:10px;">
+            <button type="button" class="launch-btn sm" id="btn-download-runner">Download 1-File Local Runner (.mjs)</button>
+            <button type="button" class="launch-btn secondary sm" id="btn-download-blueprint">Download Config (.json)</button>
+            <button type="button" class="launch-btn secondary sm" id="btn-sim-under-cap">Test Under-Cap Auto-Pay ($1.50)</button>
+            <button type="button" class="launch-btn secondary sm" id="btn-sim-escalate">Test Human Approval ($4.00)</button>
+            <button type="button" class="launch-btn danger sm" id="btn-sim-over-cap">Test Over-Cap Refusal ($12.00)</button>
+          </div>
+          <div style="margin-top:8px;font-size:12px;color:var(--color-text-muted);">
+            Optional 24/7 CLI command (zero <code>npm install</code>): <code id="runner-cli-hint" style="color:var(--color-cyan);">node my-shopping-agent-runner.mjs</code>
+          </div>
+          <pre class="launch-log" id="launch-output">Ready. Activity log for developers and guardrail dry-runs.</pre>
+        </details>
       </section>
     </div>
   </main>
 
-  <script type="module" src="/launch/app.js?v=4.5.0-ux5"></script>
+  <script type="module" src="/launch/app.js?v=4.6.0-shop2"></script>
 </body>
 </html>
