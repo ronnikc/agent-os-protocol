@@ -2,14 +2,14 @@ Title: Personal Agent Launcher & 5-Tool Governed Commerce Chain
 Keywords: personal-agent-launcher, five-tool-commerce-chain, governed-browser-checkout, human-takeover-checkout, storefront-x402-inspector, zero-npm-runner, sponsored-cis8004-mint, byok-model-effort, concordium-onboarding-wizard, shopping-agent-blueprint
 Agents: personal-agent-commerce-engineer, walletconnect-multichain-agent-architect, commerce-payments, frontend
 When to use: Build and verify the /launch/ Personal Agent Launcher, 2-step gasless <10082,0> minting, BYOK Model+Effort pickers, and zero-npm 5-tool e-commerce runners.
-Version: 1.0.0
-Last updated: 2026-12-15
+Version: 1.1.0
+Last updated: 2026-12-16
 
 # Personal Agent Launcher & 5-Tool Governed Commerce Chain
 
 ## Overview
 
-Build, extend, and verify Agent OS Protocol's zero-terminal Personal Agent Launcher (`https://agent-os-protocol.com/launch/`), enabling Concordium ID & multi-chain wallet holders to onboard, mint an on-chain `<10082,0>` CIS-8004 Agent ID, configure BYOK Model + Reasoning Effort without typing model IDs, and run or download a zero-npm Node 22+ 5-tool commerce agent.
+Build, extend, and verify Agent OS Protocol's zero-terminal Personal Agent Launcher (`https://agent-os-protocol.com/launch/`), enabling Concordium ID & multi-chain wallet holders (desktop extensions, Concordium Mobile WalletConnect v2 QR/deep-link, and Universal WalletConnect v2 across 700+ EVM & Solana wallets) to onboard via the 1-step mobile wizard, mint non-colliding on-chain `<10082,0>` CIS-8004 Agent IDs, shop directly in-browser via live Shopping Chat + `x402-list.com` + Agent OS Marketplace services, connect in 1 click to Claude Desktop/Claude.ai, ChatGPT Apps, and Codex (with step-by-step Custom Connector/Plugin help), or download a zero-npm Node 22+ 5-tool commerce agent.
 
 ## Workflow
 

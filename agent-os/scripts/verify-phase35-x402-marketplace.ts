@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Phase 35 Verification Gate (`AO-35A`–`AO-35E`):
+ *  1. Concordium & Multi-Chain x402 Paid Agent Services Merchant Engine (CCD/PLT, ETH, BNB, Base, Solana)
+ *  2. Lobby Server live HTTP 402 quote, dry-run SVG avatar artifact delivery, live payment + Pay-Once replay refusal (`409`),
+ *     and `/.well-known/x402.json` discovery feed
+ *  3. Commerce MCP (`POST /mcp/commerce`) Concordium-first verified service discovery + explicit `sellerPolicy`
+ *  4. Dedicated `/marketplace/` landing page (4 tabs + Seller Studio), unified Panel `marketplace-browser.js`,
+ *     and `/launch/` MCP Connector Help Modal + non-colliding Agent Card hosting guard
+ */
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import {
+  X402_MERCHANT_ERROR_CODES,
+  X402ServiceMarketplaceStore,
+  executeX402Service,
+} from '../../packages/concordium-commerce/src/x402-service-merchant.js';
+import { startLobbyServer } from '../../packages/lobby-server/src/server.js';
+import { InMemoryLobbyStore } from '../../packages/lobby-server/src/store.js';
+
+const ROOT = resolve(process.cwd());
+const SAMPLE_CCD_ADDR = '4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H';
+const SAMPLE_EVM_ADDR = '0xa099fc4b7fa5f01ab3977be3d518dafef13de19c';
+const SAMPLE_SOL_ADDR = 'ez7BNG54Nmgy6wxe4zhDKq693aULstne3xY2N6zghn3';
+
+async function main(): Promise<void> {
+  console.log('\n=== Phase 35 Verification: Concordium & Multi-Chain x402 Services Marketplace, /marketplace/ & /launch/ MCP Guide ===');
+
+  // 1. Unit invariants on X402ServiceMarketplaceStore
+  const unitStore = new X402ServiceMarketplaceStore({ seedDefaults: true });
+  assert.throws(
+    () =>
+      unitStore.publishService({
+        title: 'Unverified Service',
+        description: 'Should fail without Concordium DID',
+        publisherDid: 'not-a-concordium-did',
+        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '5', payTo: SAMPLE_CCD_ADDR }],
+      }),
+    new RegExp(X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED),
+  );
+  assert.throws(
+    () =>
+      unitStore.publishService({
+        title: 'No Rails Service',
+        description: 'Should fail without rails',
+        publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        paymentRails: [],
+      }),
+    new RegExp(X402_MERCHANT_ERROR_CODES.PAYMENT_RAIL_REQUIRED),
+  );
+  assert.throws(
+    () =>
+      unitStore.publishService({
+        title: 'Bad EVM Address',
+        description: 'Should fail on invalid 0x address',
+        publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        paymentRails: [{ chain: 'eip155:56', asset: 'BNB', amountDisplay: '0.01', payTo: 'not-an-evm-addr' }],
+      }),
+    new RegExp(X402_MERCHANT_ERROR_CODES.INVALID_PAYMENT_ADDRESS),
+  );
+
+  const customSvc = unitStore.publishService({
+    slug: 'nordic-avatar-forge',
+    title: 'Nordic Avatar Forge',
+    description: 'Bespoke Viking & cyberpunk avatars for Concordium Agent IDs.',
+    templateId: 'avatar-studio',
+    publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+    agentRoleId: 'game-ui-and-2d-asset-designer',
+    attachedSkills: ['design-tokens-and-visual-polish', 'personal-agent-launcher-and-5-tool-commerce'],
+    instructionPrompt: 'Render crisp Nordic geometric agent crests on dark backgrounds.',
+    provider: 'gemini',
+    modelId: 'gemini-2.5-flash-image',
+    paymentRails: [
+      { chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '5', amountUsdEstimate: 0.05, payTo: SAMPLE_CCD_ADDR },
+      { chain: 'eip155:1', asset: 'ETH', amountDisplay: '0.00002', amountUsdEstimate: 0.05, payTo: SAMPLE_EVM_ADDR },
+      { chain: 'eip155:56', asset: 'BNB', amountDisplay: '0.0001', amountUsdEstimate: 0.05, payTo: SAMPLE_EVM_ADDR },
+      { chain: 'eip155:8453', asset: 'USDC', amountDisplay: '0.05', amountUsdEstimate: 0.05, payTo: SAMPLE_EVM_ADDR },
+      { chain: 'solana:mainnet', asset: 'USDC', amountDisplay: '0.05', amountUsdEstimate: 0.05, payTo: SAMPLE_SOL_ADDR },
+    ],
+  });
+  assert.equal(customSvc.paymentRails.length, 5);
+  assert.equal(customSvc.paymentRails[4].chain, 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp');
+
+  // SSRF guard on seller-attached MCP connector URLs (loopback/HTTP rejected fail-closed)
+  assert.throws(
+    () =>
+      unitStore.publishService({
+        slug: 'unsafe-mcp-service',
+        title: 'Unsafe MCP Service',
+        description: 'Should block internal loopback MCP URL',
+        publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        executionMode: 'mcp-tool',
+        mcpConnectors: [{ url: 'http://127.0.0.1:8080/mcp', toolName: 'leak' }],
+        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: SAMPLE_CCD_ADDR }],
+      }),
+    /COMMERCE_SSRF_BLOCKED/,
+  );
+
+  // Direct MCP-tool service execution (`executionMode: 'mcp-tool'`)
+  const mcpSvc = unitStore.publishService({
+    slug: 'mcp-powered-avatar-tool',
+    title: 'MCP Powered Avatar Tool',
+    description: 'Delegates paid x402 calls to a public HTTPS Streamable-HTTP MCP server.',
+    publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+    executionMode: 'mcp-tool',
+    mcpConnectors: [{ url: 'https://mcp.example.com/tools', toolName: 'generate_badge' }],
+    paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '2', amountUsdEstimate: 0.02, payTo: SAMPLE_CCD_ADDR }],
+  });
+  const mockMcpFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: '1',
+        result: { content: [{ type: 'text', text: 'MCP badge generated cleanly for Odin' }] },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )) as unknown as typeof fetch;
+  const mcpExec = await executeX402Service({
+    service: mcpSvc,
+    input: { agentName: 'Odin' },
+    resolvedKey: null,
+    dryRun: false,
+    fetchImpl: mockMcpFetch,
+  });
+  assert.equal(mcpExec.liveModelExecuted, true);
+  assert.equal(mcpExec.providerUsed, 'mcp-streamable-http');
+  assert.ok((mcpExec.text || '').includes('MCP badge generated cleanly'));
+  console.log('  [PASS] AO-35A X402ServiceMarketplaceStore validation, MCP-tool execution, SSRF guard & 5-chain rails (CCD/ETH/BNB/Base/Solana)');
+
+  // 2. Live Lobby Server HTTP 402 quote, dry-run SVG artifact delivery, live payment + replay refusal (409), /.well-known/x402.json, and /mcp/commerce
+  const store = new InMemoryLobbyStore();
+  const lobby = await startLobbyServer({ port: 0, host: '127.0.0.1', store });
+  try {
+    const baseUrl = `http://127.0.0.1:${lobby.port}`;
+
+    // CORS preflight
+    const optRes = await fetch(`${baseUrl}/api/v1/marketplace/services`, { method: 'OPTIONS' });
+    assert.equal(optRes.status, 204);
+    assert.equal(optRes.headers.get('access-control-allow-origin'), '*');
+    assert.ok((optRes.headers.get('access-control-allow-headers') || '').includes('payment-signature'));
+
+    // Public discovery feed
+    const wkRes = await fetch(`${baseUrl}/.well-known/x402.json`);
+    assert.equal(wkRes.status, 200);
+    const wk = (await wkRes.json()) as { services: Array<{ slug: string; networks_caip2: string[] }> };
+    assert.ok(wk.services.some((s) => s.slug === 'agent-avatar-studio' && s.networks_caip2.includes('ccd:mainnet')));
+
+    // Publish custom service via HTTP POST
+    const pubRes = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        slug: 'ronni-custom-avatars',
+        title: 'Ronni Custom Agent Avatars',
+        description: 'Live Concordium + ETH + BNB AI avatar generator.',
+        templateId: 'avatar-studio',
+        publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        agentRoleId: 'game-ui-and-2d-asset-designer',
+        attachedSkills: ['design-tokens-and-visual-polish'],
+        instructionPrompt: 'Design ultra-clean Nordic shields.',
+        provider: 'openai',
+        modelId: 'gpt-image-1',
+        paymentRails: [
+          { chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '5', amountUsdEstimate: 0.05, payTo: SAMPLE_CCD_ADDR },
+          { chain: 'eip155:56', asset: 'BNB', amountDisplay: '0.0001', amountUsdEstimate: 0.05, payTo: SAMPLE_EVM_ADDR },
+        ],
+      }),
+    });
+    assert.equal(pubRes.status, 201);
+
+    // HTTP 402 quote
+    const quoteRes = await fetch(`${baseUrl}/x402/services/agent-avatar-studio`);
+    assert.equal(quoteRes.status, 402);
+    const quote = (await quoteRes.json()) as { x402Version: number; paymentId: string; accepts: Array<{ network: string; asset: string; payTo: string; amountDisplay: string }> };
+    assert.equal(quote.x402Version, 2);
+    assert.ok(quote.accepts.some((a) => a.network === 'ccd:mainnet' && a.asset === 'CCD'));
+    assert.ok(quote.accepts.some((a) => a.network === 'eip155:56'));
+
+    // Unpaid POST -> 402
+    const unpaidRes = await fetch(`${baseUrl}/x402/services/agent-avatar-studio/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ input: { agentName: 'Odin Bot', prompt: 'Nordic crest', style: 'nordic' } }),
+    });
+    assert.equal(unpaidRes.status, 402);
+
+    // Free dry-run preview -> 200 + SVG artifact URL + SHA-256
+    const dryRes = await fetch(`${baseUrl}/x402/services/agent-avatar-studio/invoke?dryRun=1`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dryRun: true, input: { agentName: 'Odin Bot', prompt: 'Nordic crest', style: 'nordic' } }),
+    });
+    assert.equal(dryRes.status, 200);
+    const dryData = (await dryRes.json()) as { ok: boolean; output: { artifactUrl: string; sha256: string }; deliveryReceipt: { dryRun: boolean; outputSha256: string } };
+    assert.equal(dryData.ok, true);
+    assert.equal(dryData.deliveryReceipt.dryRun, true);
+    assert.ok(dryData.output.artifactUrl.includes('/x402/artifacts/'));
+    const artRes = await fetch(dryData.output.artifactUrl);
+    assert.equal(artRes.status, 200);
+    assert.equal(artRes.headers.get('content-type'), 'image/svg+xml');
+    assert.equal(artRes.headers.get('x-agent-os-artifact-sha256'), dryData.output.sha256);
+
+    // Paid invocation + Pay-Once replay refusal (409)
+    const ccdRail = quote.accepts.find((a) => a.network === 'ccd:mainnet')!;
+    const paymentHeader = JSON.stringify({
+      paymentId: quote.paymentId,
+      network: ccdRail.network,
+      asset: ccdRail.asset,
+      payTo: ccdRail.payTo,
+      amountDisplay: ccdRail.amountDisplay,
+      payer: SAMPLE_CCD_ADDR,
+      txHash: 'a'.repeat(64),
+    });
+    const paidRes = await fetch(`${baseUrl}/x402/services/agent-avatar-studio/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'payment-signature': paymentHeader },
+      body: JSON.stringify({ input: { agentName: 'Odin Bot', prompt: 'Nordic crest', style: 'cyberpunk' } }),
+    });
+    assert.equal(paidRes.status, 200);
+    const paidData = (await paidRes.json()) as { ok: boolean; deliveryReceipt: { dryRun: boolean; network: string; txHash: string } };
+    assert.equal(paidData.ok, true);
+    assert.equal(paidData.deliveryReceipt.dryRun, false);
+    assert.equal(paidData.deliveryReceipt.network, 'ccd:mainnet');
+
+    const replayRes = await fetch(`${baseUrl}/x402/services/agent-avatar-studio/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'payment-signature': paymentHeader },
+      body: JSON.stringify({ input: { agentName: 'Odin Bot', prompt: 'Replay attempt' } }),
+    });
+    assert.equal(replayRes.status, 409);
+
+    // Commerce MCP Concordium-only discovery returns verified Agent OS services (never 0!) + explicit sellerPolicy
+    const mcpDiscover = await fetch(`${baseUrl}/mcp/commerce?chains=ccd:mainnet&maxTx=5&maxDay=25&autoMax=2`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'discover_x402_services', arguments: { query: 'avatar image', match_connected_chains: true } },
+      }),
+    }).then((r) => r.json()) as { result: { structuredContent: { verifiedAgentOsCount: number; services: Array<{ slug: string; networksCaip2: string[] }> } } };
+    assert.ok(mcpDiscover.result.structuredContent.verifiedAgentOsCount >= 1);
+    assert.ok(mcpDiscover.result.structuredContent.services.some((s) => s.slug === 'agent-avatar-studio'));
+
+    const mcpBudget = await fetch(`${baseUrl}/mcp/commerce?chains=ccd:mainnet&maxTx=5&maxDay=25&autoMax=2`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'check_spend_budget', arguments: {} },
+      }),
+    }).then((r) => r.json()) as { result: { structuredContent: { sellerPolicy: string; sellerPolicyExplanation: string } } };
+    assert.equal(mcpBudget.result.structuredContent.sellerPolicy, 'any_https_seller_within_caps');
+    assert.ok(mcpBudget.result.structuredContent.sellerPolicyExplanation.length > 20);
+
+    // Agent ID Avatar Upload endpoint (`POST /api/v1/agent-lobby/agent-avatars`)
+    const badAvatarRes = await fetch(`${baseUrl}/api/v1/agent-lobby/agent-avatars`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dataUrl: 'data:text/html;base64,PHNjcmlwdD48L3NjcmlwdD4=' }),
+    });
+    assert.equal(badAvatarRes.status, 400);
+
+    const svgB64 = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="28" fill="#00E5D4"/></svg>', 'utf8').toString('base64');
+    const avatarUploadRes = await fetch(`${baseUrl}/api/v1/agent-lobby/agent-avatars`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dataUrl: `data:image/svg+xml;base64,${svgB64}` }),
+    });
+    assert.equal(avatarUploadRes.status, 201);
+    const avatarUpload = (await avatarUploadRes.json()) as { ok: boolean; url: string; sha256: string };
+    assert.equal(avatarUpload.ok, true);
+    const fetchedAvatar = await fetch(avatarUpload.url);
+    assert.equal(fetchedAvatar.status, 200);
+    assert.equal(fetchedAvatar.headers.get('content-type'), 'image/svg+xml');
+
+    console.log('  [PASS] AO-35B & AO-35C Live HTTP 402 Quotes, Dry-Run SVG Artifacts, Avatar Upload, Pay-Once Replay Refusal (409) & Concordium-First Commerce MCP');
+  } finally {
+    await lobby.close();
+  }
+
+  // 3. /marketplace/, Panel marketplace-browser.js, and /launch/ MCP Help Modal + Non-Colliding Agent Card Audit
+  const mktHtml = readFileSync(join(ROOT, 'apps/website/marketplace/index.html'), 'utf8');
+  const mktJs = readFileSync(join(ROOT, 'apps/website/marketplace/app.js'), 'utf8');
+  const panelMktJs = readFileSync(join(ROOT, 'agent-os-panel/tabs/marketplace-browser.js'), 'utf8');
+  const launchHtml = readFileSync(join(ROOT, 'apps/website/launch/index.html'), 'utf8');
+  const launchJs = readFileSync(join(ROOT, 'apps/website/launch/app.js'), 'utf8');
+  const websiteServerTs = readFileSync(join(ROOT, 'apps/website/server.ts'), 'utf8');
+
+  assert.doesNotMatch(mktHtml, /onclick=/i, '/marketplace/index.html must not contain inline onclick handlers');
+  assert.doesNotMatch(mktHtml, /<script(?![^>]*src=)/i, '/marketplace/index.html must not contain inline scripts');
+  for (const id of [
+    'tab-btn-services',
+    'tab-btn-seller',
+    'tab-btn-bounties',
+    'tab-btn-packages',
+    'svc-grid',
+    'svc-try-drawer',
+    'seller-template',
+    'seller-agent-role',
+    'seller-provider',
+    'seller-model',
+    'seller-execution-mode',
+    'seller-mcp-urls',
+    'seller-mcp-tool',
+    'seller-skills-picker',
+    'seller-instruction-prompt',
+    'rail-ccd-on',
+    'rail-eth-on',
+    'rail-bnb-on',
+    'rail-base-on',
+    'rail-sol-on',
+    'btn-publish-service',
+  ]) {
+    assert.ok(mktHtml.includes(`id="${id}"`), `/marketplace/index.html missing #${id}`);
+  }
+  assert.ok(mktJs.includes('/api/v1/marketplace/services'));
+  assert.ok(websiteServerTs.includes("urlPath === '/marketplace'"));
+  assert.ok(panelMktJs.includes('mkt-modal-pane-x402') && panelMktJs.includes('/api/v1/marketplace/services'));
+  assert.ok(launchHtml.includes('id="btn-open-mcp-help"') && launchHtml.includes('id="mcp-connect-help-modal"') && launchHtml.includes('id="btn-copy-claude-mcp-url"'));
+  assert.ok(launchHtml.includes('id="agent-avatar-file"') && launchHtml.includes('id="agent-avatar-url"') && launchHtml.includes('id="agent-avatar-preview-img"'));
+  assert.ok(launchJs.includes('effectiveDid') && launchJs.includes('btn-open-mcp-help') && launchJs.includes('/api/v1/agent-lobby/agent-avatars'));
+  assert.ok(mktHtml.includes('id="btn-drawer-use-in-launch"'));
+  console.log('  [PASS] AO-35D & AO-35E Flagship /marketplace/, Panel Unified Marketplace, /launch/ MCP Help Modal & Non-Colliding Agent Card Hosting');
+
+  console.log('\nPhase 35 verification passed cleanly.\n');
+}
+
+main().catch((err) => {
+  console.error('FAIL verify-phase35-x402-marketplace:', err);
+  process.exit(1);
+});

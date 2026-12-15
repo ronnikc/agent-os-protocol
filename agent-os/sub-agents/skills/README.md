@@ -10,7 +10,7 @@ Scan this index to find the right skill for a task. Each skill has a summary lin
 
 ## Skill Format (v1.1.0)
 
-All 128 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
+All 130 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
 
 | Section | Purpose |
 |---------|---------|
@@ -24,9 +24,9 @@ All 128 bundled skills follow the unified v1.1.0 layered format with these manda
 
 ---
 
-## Skill Registry (128 Skills)
+## Skill Registry (130 Skills)
 
-### Engineering & Integrations (34)
+### Engineering & Integrations (35)
 
 | Skill | File | Summary | Used by agents |
 |---|---|---|---|
@@ -53,7 +53,7 @@ All 128 bundled skills follow the unified v1.1.0 layered format with these manda
 | `mcp-server-config` | `mcp-server-config/SKILL.md` | Build, audit, and wire MCP servers, JSON-RPC 2.0 tool schemas, preview-first write guards, and multi-IDE configs for Claude, Codex, and Cursor. | `age-of-jarls-player`, `agent-os-framework-integrator`, `drupal-specialist`, `game-economy-and-mcp-architect`, `infrastructure`, `joomla-specialist` |
 | `mock-api-specification` | `mock-api-specification/SKILL.md` | Build deterministic mock servers, MSW request handlers, and client interceptors to decouple frontend verification from live external APIs. | `api`, `crm-integration-engineer`, `e2e-architect`, `test` |
 | `pattern-compliance` | `pattern-compliance/SKILL.md` | Review modified code against established repository conventions, architectural boundaries, and safety patterns before completing a sprint task. | `code-review`, `design-system-custodian`, `i18n-specialist`, `reality-checker`, `backend`, `frontend` |
-| `personal-agent-launcher-and-5-tool-commerce` | `personal-agent-launcher-and-5-tool-commerce/SKILL.md` | Build and verify the /launch/ Personal Agent Launcher, 2-step gasless <10082,0> minting, BYOK Model+Effort pickers, and zero-npm 5-tool e-commerce runners. | `personal-agent-commerce-engineer`, `walletconnect-multichain-agent-architect`, `commerce-payments`, `frontend` |
+| `personal-agent-launcher-and-5-tool-commerce` | `personal-agent-launcher-and-5-tool-commerce/SKILL.md` | Build and verify the /launch/ Personal Agent Launcher, 2-step gasless <10082,0> minting, BYOK Model+Effort pickers, and zero-npm 5-tool e-commerce runners. | `personal-agent-commerce-engineer`, `thread-workbench-and-commerce-mcp-engineer`, `x402-merchant-and-marketplace-architect`, `walletconnect-multichain-agent-architect`, `commerce-payments`, `frontend` |
 | `polyglot-concordium-and-pq-sdks` | `polyglot-concordium-and-pq-sdks/SKILL.md` | Integrate fail-closed pinned or 1-line Concordium on-chain account verifiers and optional post-quantum companion SDKs across TypeScript, Go, Rust, and Python. | `concordium-go-sdk-specialist`, `concordium-rust-sdk-specialist`, `polyglot-sdk-maintainer`, `python-ai-framework-specialist`, `rust-systems-engineer`, `go-distributed-systems-engineer` |
 | `procedural-dungeon-and-tactical-combat` | `procedural-dungeon-and-tactical-combat/SKILL.md` | Design seeded RPG dungeon crawlers with torchlight risk-reward fog, turn-based squad combat intent telegraphs, stagger interrupts, crafting forges, and AI combat advisors. | `game-rpg-dungeon-and-combat-designer`, `game-canvas-and-rendering-engineer`, `game-simulation-and-balance-engineer` |
 | `service-pattern` | `service-pattern/SKILL.md` | Implement new backend services or review existing business-logic layers for clean separation of concerns, error typing, and testability. | `backend`, `crm-integration-engineer`, `drupal-specialist`, `joomla-specialist` |
@@ -63,9 +63,10 @@ All 128 bundled skills follow the unified v1.1.0 layered format with these manda
 | `sprint-decomposition` | `sprint-decomposition/SKILL.md` | Break a sprint specification into right-sized, ordered engineering tasks with explicit file ownership, dependencies, and specialist assignments. | `planning`, `product`, `proposal-architect`, `scrum-coordinator` |
 | `task-routing` | `task-routing/SKILL.md` | Route decomposed sprint tasks to the best-fit specialist agents with exact file paths, scope boundaries, and relevant context. | `lobby-dispatcher`, `planning` |
 | `test-patterns` | `test-patterns/SKILL.md` | Write maintainable, deterministic unit and integration tests for backend services and frontend views following repository testing standards. | `chaos-steward`, `e2e-architect`, `test`, `backend`, `frontend` |
+| `thread-workbench-and-commerce-mcp-apps` | `thread-workbench-and-commerce-mcp-apps/SKILL.md` | Build or verify T3 worktree Thread Workbench, hosted Commerce MCP (/mcp/commerce), Claude/ChatGPT/Codex apps, Dual-Rail checkout, and x402-list discovery. | `thread-workbench-and-commerce-mcp-engineer`, `x402-merchant-and-marketplace-architect`, `personal-agent-commerce-engineer`, `frontend` |
 | `x402-concordium-commerce` | `x402-concordium-commerce/SKILL.md` | Implement and audit Concordium x402 CCD/PLT payments, receipt-gated authorizations, on-chain memo bindings, spending caps, and facilitator flows. | `backend`, `commerce-payments`, `concordium-pll-and-x402-engineer`, `finops-steward`, `payment-compliance-vop-specialist`, `personal-agent-commerce-engineer` |
 
-### Domain, Identity & Privacy (36)
+### Domain, Identity & Privacy (37)
 
 | Skill | File | Summary | Used by agents |
 |---|---|---|---|
@@ -103,8 +104,9 @@ All 128 bundled skills follow the unified v1.1.0 layered format with these manda
 | `unhobbled-adaptive-harness-vop-and-adversarial-proof` | `unhobbled-adaptive-harness-vop-and-adversarial-proof/SKILL.md` | Audit harness bloat with automated ablations, enforce EU Verification of Payee and Pay-Once checks, run 42-attack proofs, and verify hybrid PQ receipts. | `adversarial-red-teamer`, `adversarial-redteam-engineer`, `api`, `backend`, `commerce-payments`, `frontend` |
 | `unified-execution-spine-mcp-proxy-and-live-control-plane` | `unified-execution-spine-mcp-proxy-and-live-control-plane/SKILL.md` | Operate the 6-stage governance pipeline, wrap MCP servers with zero-code proxy gates, drive CDP browsers, and monitor live SSE Panel controls. | `api`, `backend`, `browser-automation-specialist`, `frontend`, `graphql-realtime-architect`, `infrastructure` |
 | `universal-governance-bridge-browser-sandbox-and-live-cockpit` | `universal-governance-bridge-browser-sandbox-and-live-cockpit/SKILL.md` | Connect external TypeScript and Python agents to Agent OS approvals and x402 payments, run policy-scoped browser sandboxes, and verify SBOM gates. | `agent-os-framework-integrator`, `api`, `browser-automation-specialist`, `commerce-payments`, `frontend`, `infrastructure` |
-| `walletconnect-caip397-and-multichain-agent-wallets` | `walletconnect-caip397-and-multichain-agent-wallets/SKILL.md` | Connect WalletConnect CAIP-397 and multi-chain EVM/Solana/Concordium wallets to an Agent ID with spend locks, 5-minute async approval, and freeze/revoke/drain controls. | `personal-agent-commerce-engineer`, `walletconnect-multichain-agent-architect`, `wallet-security-architect`, `commerce-payments` |
+| `walletconnect-caip397-and-multichain-agent-wallets` | `walletconnect-caip397-and-multichain-agent-wallets/SKILL.md` | Connect WalletConnect CAIP-397 and multi-chain EVM/Solana/Concordium wallets to an Agent ID with spend locks, 5-minute async approval, and freeze/revoke/drain controls. | `personal-agent-commerce-engineer`, `thread-workbench-and-commerce-mcp-engineer`, `walletconnect-multichain-agent-architect`, `wallet-security-architect`, `commerce-payments` |
 | `x402-cross-chain-buyer-proofs-and-vop` | `x402-cross-chain-buyer-proofs-and-vop/SKILL.md` | Verify multi-network x402 buyer-requirements, attach Concordium ZKP buyer proofs on Concordium, Base, or Solana, and enforce PayOnce EU VoP and duplicate-payment guards. | `commerce-payments`, `concordium-pll-and-x402-engineer`, `solana-onchain-policy-and-multisig-auditor`, `payment-compliance-vop-specialist` |
+| `x402-service-merchant-and-marketplace` | `x402-service-merchant-and-marketplace/SKILL.md` | Build, publish, or verify Concordium and multi-chain x402 paid AI services, Seller Studio (/marketplace/), MCP service execution, and Avatar Studio. | `thread-workbench-and-commerce-mcp-engineer`, `x402-merchant-and-marketplace-architect`, `personal-agent-commerce-engineer`, `commerce-payments` |
 
 ### Quality & Security (30)
 
