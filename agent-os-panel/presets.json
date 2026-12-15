@@ -118,5 +118,15 @@
     "name": "Autonomous SOC Triage & Detection-as-Code Squad",
     "agents": ["boss-agent", "soc-triage-and-cti-analyst", "detection-engineering-architect", "incident-responder", "threat-modeling-architect", "crypto-asset-discovery-auditor"],
     "description": "Operate MSV-gated SOC1/SOC2 alert triage, offline IOC defanging, 'Is this you?' confirmation workflows, Sigma/Elastic Detection-as-Code validation, and DecisionReceipt-gated containment (6 agents)"
+  },
+  "personal-commerce-and-multiwallet-launch": {
+    "name": "Personal Commerce & Multi-Wallet Launch Squad",
+    "agents": ["boss-agent", "personal-agent-commerce-engineer", "walletconnect-multichain-agent-architect", "concordium-identity-bridge-architect", "wallet-security-architect"],
+    "description": "Ship and govern personal shopping & research agents with 2-step gasless <10082,0> CIS-8004 minting, WalletConnect CAIP-397, multi-network EVM/Solana/Concordium binding, 5-tool commerce chains, and zero-npm runners (5 agents)"
+  },
+  "onchain-spend-policy-and-harness-reliability": {
+    "name": "On-Chain Spend Policy & Harness Reliability Squad",
+    "agents": ["boss-agent", "solana-onchain-policy-and-multisig-auditor", "harness-reliability-and-recovery-engineer", "concordium-pll-and-x402-engineer", "security"],
+    "description": "Verify Solana fizzl-limits v1/v2 Merkle seller policies and Squads v4 upgrade posture directly from RPC while hardening agent harnesses across stream recovery, idempotency, prompt-cache stability, and version-bound approvals (5 agents)"
   }
 }

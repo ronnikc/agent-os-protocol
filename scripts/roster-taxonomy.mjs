@@ -161,6 +161,16 @@ export const AGENT_COHORT_MAP = {
   // PQC CADI/CBOM & PKI/TLS Migration Pack (+2 -> 122)
   'crypto-asset-discovery-auditor': 'auditing',
   'pqc-pki-and-tls-migration-architect': 'cms',
+
+  // Autonomous SOC Blue-Team Pack (+2 -> 124)
+  'soc-triage-and-cti-analyst': 'engineering',
+  'detection-engineering-architect': 'engineering',
+
+  // v4.5 Multi-Wallet, Personal Commerce Launcher, Solana Spend Policy & Harness Reliability Pack (+4 -> 128)
+  'walletconnect-multichain-agent-architect': 'cms',
+  'personal-agent-commerce-engineer': 'cms',
+  'solana-onchain-policy-and-multisig-auditor': 'auditing',
+  'harness-reliability-and-recovery-engineer': 'engineering',
 };
 
 export const SKILL_CATEGORY_MAP = {
@@ -295,4 +305,14 @@ export const SKILL_CATEGORY_MAP = {
   // PQC CADI/CBOM & PKI/TLS Migration Skills #121-#122
   'cbom-discovery-and-quantum-risk-inventory': 'quality',
   'pqc-tls-pki-and-crypto-agility-migration': 'domain',
+
+  // Autonomous SOC Blue-Team Skills #123-#124
+  'soc-alert-triage-ioc-and-case-response': 'quality',
+  'detection-as-code-and-siem-rule-engineering': 'quality',
+
+  // v4.5 Multi-Wallet, Personal Commerce Launcher, Solana Spend Policy & Harness Reliability Skills #125-#128
+  'walletconnect-caip397-and-multichain-agent-wallets': 'domain',
+  'personal-agent-launcher-and-5-tool-commerce': 'engineering',
+  'solana-fizzl-limits-merkle-and-squads-v4': 'quality',
+  'agent-harness-reliability-streams-and-idempotency': 'quality',
 };

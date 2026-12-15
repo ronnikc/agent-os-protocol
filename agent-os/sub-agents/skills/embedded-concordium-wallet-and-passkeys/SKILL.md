@@ -2,8 +2,8 @@ Title: Embedded Concordium Wallet, Zero-Chrome Identity & Passkey Recovery
 Keywords: local-wallet, concordium, embedded-wallet, human-id, zero-chrome, passkey, webauthn-prf, account-recovery, seed-phrase, ccd-wallet, agent-id, gasless-mint, decision-receipt, os-keychain, bundled-node
 Agents: identity, security, frontend, developer-experience-engineer, lobby-architect, boss-agent
 When to use: Operate the embedded non-custodial Concordium wallet with zero-Chrome Human ID, WebAuthn PRF Passkey recovery, and gasless CIS-8004 minting.
-Version: 1.1.0
-Last updated: 2026-12-07
+Version: 1.2.0
+Last updated: 2026-12-15
 
 Build, audit, and operate Agent OS Protocol's zero-Chrome sovereign identity stack (`@agent-os-protocol/local-wallet` + Tauri OS Keychain + bundled Node.js 22 Desktop runtime).
 
@@ -27,8 +27,10 @@ Build, audit, and operate Agent OS Protocol's zero-Chrome sovereign identity sta
    - **Path A (1-Tap Passkey Recovery):** `exportPasskeyRecoveryEnvelope()` writes `.agent-os-recovery.json` (zero plaintext seed); `recoverVaultWithPasskey()` unwraps in 1 tap via Passkey PRF or falls back seamlessly to passphrase on non-PRF WebViews (e.g. Linux WebKitGTK).
    - **Path B (24-Word Seed Recovery + Revocation):** `recoverIdentitiesAndAccounts()` + `rotatePasskeyAfterSeedRecovery()` restores identities/accounts on a replacement device and atomically revokes lost-device Passkeys in `DerivedPasskeyRegistry`.
 
-4. **1-Click Gasless Agent ID Minting & Self-Contained Desktop Runtime**
-   - `mintAgentIdsWithEmbeddedWallet()` signs Concordium ownership proofs locally, invokes optional gasless CIS-8004 sponsors, and issues scoped plain-English mandates (`read-only`, `workspace-builder`, `commerce-capped`).
+4. **1-Click Gasless Agent ID Minting, Hosted WebAuthn Passkeys & Onboarding Wizard**
+   - `mintAgentIdsWithEmbeddedWallet()` signs Concordium ownership proofs locally, invokes optional gasless CIS-8004 `<10082,0>` sponsors, and issues scoped plain-English mandates (`read-only`, `workspace-builder`, `commerce-capped`).
+   - In Hosted Mode (`https://lobby.agent-os-protocol.com/panel/`), Tab 3 supports direct browser WebAuthn ES256 Device Passkey binding (`navigator.credentials.create`), recovery JSON export, and device revocation without requiring the local loopback daemon.
+   - Non-technical users on `/launch/` can complete either Path A (4-step Concordium Browser Wallet Onboarding Wizard with live extension auto-detection & secret-free session draft persistence) or Path B (zero-Chrome Agent OS Desktop App installer).
    - `scripts/fetch-bundled-node.mjs` + `apps/desktop/src-tauri/src/sidecar.rs` (`resolve_node_binary`) ship a SHA-256-verified Node.js 22 runtime (`binaries/agent-os-node`) inside Win/Mac/Linux installers so fresh laptops require zero Node, Chrome, or CLI.
 
 ---
