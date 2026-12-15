@@ -5,6 +5,9 @@
  * Phase 35 (`AO-35A`–`AO-35C`): Hosted Concordium & Multi-Chain x402 Paid Services Marketplace Routes.
  *
  * Endpoints:
+ *  - GET  /api/v1/marketplace/seller-lobbies          — list Swarm Lobbies accessible by seller's Concordium wallet + configured AI providers
+ *  - POST /api/v1/marketplace/seller-lobbies          — create a dedicated Service Lobby owned by seller's Concordium wallet (+ optional encrypted AI key)
+ *  - POST /api/v1/marketplace/seller-lobbies/:id/provider-key — seal/update an encrypted AI provider API key into a seller-owned Lobby
  *  - GET  /api/v1/marketplace/services                — public searchable catalog + templates + supported chains
  *  - POST /api/v1/marketplace/services                — publish/update x402 paid service (verified did:ccd: required)
  *  - GET  /api/v1/marketplace/services/:slug          — single service details + recent verifiable receipts
@@ -15,8 +18,9 @@
  *  - GET  /x402/artifacts/:id                         — serves generated PNG/SVG deliverable artifacts
  */
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { LobbySession } from '@agent-os-protocol/protocol-core';
 import {
   SUPPORTED_X402_MERCHANT_CHAINS,
   X402_MERCHANT_ERROR_CODES,
@@ -27,8 +31,81 @@ import {
   type X402DeliveryReceipt,
   type X402ServiceMarketplaceStore,
 } from '@agent-os-protocol/concordium-commerce';
-import { resolveProviderKey } from '../providers/key-custody.js';
+import { listProviderKeys, resolveProviderKey, setProviderKey } from '../providers/key-custody.js';
 import type { LobbyStore } from '../store.js';
+
+const CONCORDIUM_BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{40,60}$/;
+
+function parseConcordiumOwner(rawInput: string): { canonicalDid: string; address: string; equivalents: Set<string> } | null {
+  const raw = String(rawInput || '').trim();
+  if (!raw) return null;
+  let address = '';
+  let network = 'mainnet';
+  const didMatch = raw.match(/^did:ccd:(mainnet|testnet):([1-9A-HJ-NP-Za-km-z]{40,60})$/);
+  if (didMatch) {
+    network = didMatch[1];
+    address = didMatch[2];
+  } else if (CONCORDIUM_BASE58_RE.test(raw)) {
+    address = raw;
+  } else {
+    return null;
+  }
+  const canonicalDid = `did:ccd:${network}:${address}`;
+  const equivalents = new Set<string>([
+    raw,
+    address,
+    `did:ccd:mainnet:${address}`,
+    `did:ccd:testnet:${address}`,
+    `concordium:${address}`,
+  ]);
+  return { canonicalDid, address, equivalents };
+}
+
+async function canSellerAccessLobby(
+  store: LobbyStore,
+  lobby: LobbySession,
+  equivalents: Set<string>,
+  requireManager = false,
+): Promise<{ allowed: boolean; role: string }> {
+  if (lobby.status === 'closed') return { allowed: false, role: 'none' };
+  if (lobby.created_by && equivalents.has(lobby.created_by)) {
+    return { allowed: true, role: 'owner' };
+  }
+  const members = await store.listMembers(lobby.lobby_id);
+  const nowMs = Date.now();
+  const allowedRoles = requireManager
+    ? new Set(['owner', 'admin'])
+    : new Set(['owner', 'admin', 'operator', 'contributor', 'approver']);
+  for (const m of members) {
+    if (!m || m.status !== 'active') continue;
+    if (m.expires_at && Date.parse(m.expires_at) <= nowMs) continue;
+    if (equivalents.has(m.identity_ref) && allowedRoles.has(m.role)) {
+      return { allowed: true, role: m.role };
+    }
+  }
+  return { allowed: false, role: 'none' };
+}
+
+async function summarizeSellerLobby(store: LobbyStore, lobby: LobbySession, role: string) {
+  const keys = await listProviderKeys(store, lobby.lobby_id);
+  const configuredProviders = [...new Set(keys.map((k) => k.provider))];
+  return {
+    lobbyId: lobby.lobby_id,
+    name: lobby.name,
+    visibility: lobby.visibility || 'public',
+    status: lobby.status,
+    role,
+    createdAt: lobby.created_at,
+    configuredProviders,
+    providerKeys: keys.map((k) => ({
+      provider: k.provider,
+      keyHint: k.key_hint,
+      model: k.model,
+      scope: k.scope,
+      updatedAt: k.updated_at,
+    })),
+  };
+}
 
 export interface X402ServicesRouteContext {
   path: string;
@@ -45,9 +122,77 @@ export interface X402ServicesRouteContext {
 export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): Promise<boolean> {
   const { path, url, req, res, store, x402Store, publicOrigin, readBody, json } = ctx;
 
-  // 1. Standard /.well-known/x402.json discovery feed for x402-list.com & external agents
-  if (path === '/.well-known/x402.json' && req.method === 'GET') {
+  // 1. Standard /.well-known/x402.json AND Apache-proxied /x402/directory.json discovery feeds
+  if ((path === '/.well-known/x402.json' || path === '/x402/directory.json') && req.method === 'GET') {
     json(x402Store.buildWellKnownX402Manifest(publicOrigin), 200);
+    return true;
+  }
+
+  // 1a. Free reference template preview (zero payment, zero fake listing required)
+  const tplPreviewMatch = path.match(/^\/x402\/templates\/([a-z0-9-]+)\/preview$/);
+  if (tplPreviewMatch && req.method === 'POST') {
+    const tpl = X402_SERVICE_TEMPLATES.find((t) => t.id === tplPreviewMatch[1]);
+    if (!tpl) {
+      json({ ok: false, error: `Unknown service template "${tplPreviewMatch[1]}".` }, 404);
+      return true;
+    }
+    const body = await readBody(req);
+    const input = (body.input && typeof body.input === 'object' ? body.input : body) as Record<string, unknown>;
+    const previewListing = {
+      slug: tpl.id,
+      title: tpl.title,
+      description: tpl.description,
+      category: tpl.category,
+      templateId: tpl.id,
+      outputType: tpl.outputType,
+      publisherDid: 'did:ccd:mainnet:preview-template',
+      agentDid: `did:ccd:mainnet:agent:preview-${tpl.id}`,
+      agentName: String(input.agentName || tpl.title),
+      agentRoleId: tpl.defaultAgentRoleId,
+      attachedSkills: tpl.defaultSkills,
+      instructionPrompt: tpl.defaultInstructionPrompt,
+      provider: tpl.defaultProvider,
+      modelId: tpl.defaultModelId,
+      executionMode: 'lobby-api' as const,
+      mcpConnectors: [],
+      paymentRails: [],
+      settlementMode: 'x402-instant' as const,
+      inputSchema: tpl.inputSchema,
+      sampleInput: tpl.sampleInput,
+      status: 'active' as const,
+      verified: false,
+      backendReady: false,
+      invocationsCount: 0,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const execResult = await executeX402Service({
+      service: previewListing,
+      input,
+      resolvedKey: null,
+      dryRun: true,
+    });
+    let artifactUrl: string | undefined;
+    let outputSha256: string;
+    if (execResult.base64Data) {
+      const stored = x402Store.storeArtifact(`tpl-${tpl.id}`, execResult.contentType, execResult.base64Data);
+      artifactUrl = `${publicOrigin}/x402/artifacts/${stored.id}`;
+      outputSha256 = stored.sha256;
+    } else {
+      outputSha256 = createHash('sha256').update(execResult.text || '').digest('hex');
+    }
+    json({
+      ok: true,
+      previewOnly: true,
+      templateId: tpl.id,
+      output: {
+        contentType: execResult.contentType,
+        text: execResult.contentType.startsWith('image/') ? undefined : execResult.text,
+        artifactUrl,
+        sha256: outputSha256,
+        modelUsed: execResult.modelUsed,
+      },
+    });
     return true;
   }
 
@@ -102,6 +247,142 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     return true;
   }
 
+  // 2b. Seller Studio Lobby Discovery, Creation & Encrypted Provider Key Binding
+  if (path === '/api/v1/marketplace/seller-lobbies' && req.method === 'GET') {
+    const ownerRaw = url.searchParams.get('owner') || url.searchParams.get('publisherDid') || '';
+    const parsed = parseConcordiumOwner(ownerRaw);
+    if (!parsed) {
+      json({ ok: false, error: 'Valid Concordium wallet address or did:ccd: owner parameter is required.' }, 400);
+      return true;
+    }
+    const allLobbies = await store.listLobbies();
+    const accessible: Array<Awaited<ReturnType<typeof summarizeSellerLobby>>> = [];
+    for (const lobby of allLobbies) {
+      const access = await canSellerAccessLobby(store, lobby, parsed.equivalents, false);
+      if (access.allowed) {
+        accessible.push(await summarizeSellerLobby(store, lobby, access.role));
+      }
+    }
+    accessible.sort((a, b) => {
+      if (a.configuredProviders.length > 0 && b.configuredProviders.length === 0) return -1;
+      if (b.configuredProviders.length > 0 && a.configuredProviders.length === 0) return 1;
+      return String(b.createdAt).localeCompare(String(a.createdAt));
+    });
+    json({ ok: true, owner: parsed.canonicalDid, count: accessible.length, lobbies: accessible }, 200);
+    return true;
+  }
+
+  if (path === '/api/v1/marketplace/seller-lobbies' && req.method === 'POST') {
+    const body = await readBody(req);
+    const parsed = parseConcordiumOwner(String(body.ownerDid || body.publisherDid || body.owner || ''));
+    if (!parsed) {
+      json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Connect a verified Concordium wallet (did:ccd:) to create a Service Lobby.` }, 403);
+      return true;
+    }
+    const name = String(body.name || '').trim();
+    if (name.length < 2 || name.length > 80) {
+      json({ ok: false, error: 'Lobby name must be between 2 and 80 characters.' }, 400);
+      return true;
+    }
+    const now = new Date().toISOString();
+    const lobbyId = randomUUID();
+    const lobby: LobbySession = {
+      lobby_id: lobbyId,
+      org_id: 'seller-studio',
+      name,
+      status: 'active',
+      visibility: body.visibility === 'public' ? 'public' : 'private',
+      join_policy: body.visibility === 'public' ? 'none' : 'allowlisted',
+      connected_agent_ids: [],
+      message_seq: 0,
+      created_at: now,
+      updated_at: now,
+      created_by: parsed.canonicalDid,
+    };
+    await store.createLobby(lobby, false);
+    await store.addMember({
+      id: `mem_${randomUUID()}`,
+      lobby_id: lobbyId,
+      identity_ref: parsed.canonicalDid,
+      role: 'owner',
+      status: 'active',
+    });
+
+    const provider = typeof body.provider === 'string' ? body.provider.trim().toLowerCase() : '';
+    const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined;
+    if (provider && apiKey) {
+      try {
+        await setProviderKey(store, {
+          lobbyId,
+          provider,
+          apiKey,
+          model,
+          identityRef: parsed.canonicalDid,
+        });
+      } catch (err) {
+        json({ ok: false, error: `Lobby created, but AI key failed validation: ${err instanceof Error ? err.message : String(err)}` }, 400);
+        return true;
+      }
+    }
+
+    const summary = await summarizeSellerLobby(store, lobby, 'owner');
+    json({ ok: true, lobby: summary }, 201);
+    return true;
+  }
+
+  const sellerKeyMatch = path.match(/^\/api\/v1\/marketplace\/seller-lobbies\/([^/]+)\/provider-key$/);
+  if (sellerKeyMatch && req.method === 'POST') {
+    const lobbyId = decodeURIComponent(sellerKeyMatch[1]);
+    const body = await readBody(req);
+    const parsed = parseConcordiumOwner(String(body.ownerDid || body.publisherDid || body.owner || ''));
+    if (!parsed) {
+      json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Connect your Concordium wallet (did:ccd:) to bind an AI provider key.` }, 403);
+      return true;
+    }
+    const lobby = await store.getLobby(lobbyId);
+    if (!lobby) {
+      json({ ok: false, error: `Lobby "${lobbyId}" not found.` }, 404);
+      return true;
+    }
+    const access = await canSellerAccessLobby(store, lobby, parsed.equivalents, true);
+    if (!access.allowed) {
+      json({ ok: false, error: 'Only the Lobby owner or admin can bind an AI provider key to this Lobby.' }, 403);
+      return true;
+    }
+    const provider = String(body.provider || '').trim().toLowerCase();
+    const apiKey = String(body.apiKey || '').trim();
+    const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined;
+    try {
+      const keyView = await setProviderKey(store, {
+        lobbyId,
+        provider,
+        apiKey,
+        model,
+        identityRef: parsed.canonicalDid,
+      });
+      const promotedServices = x402Store.markLobbyProviderReady(lobbyId, parsed.canonicalDid, provider);
+      const summary = await summarizeSellerLobby(store, lobby, access.role);
+      json(
+        {
+          ok: true,
+          lobby: summary,
+          keyView: {
+            provider: keyView.provider,
+            keyHint: keyView.key_hint,
+            model: keyView.model,
+            scope: keyView.scope,
+          },
+          promotedServices,
+        },
+        200,
+      );
+    } catch (err) {
+      json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+    return true;
+  }
+
   // 3. Catalog list & publish (/api/v1/marketplace/services)
   if (path === '/api/v1/marketplace/services' && req.method === 'GET') {
     const maxPriceRaw = url.searchParams.get('maxPriceUsd');
@@ -118,15 +399,18 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       limit: Number(url.searchParams.get('limit') ?? 50),
     });
     const allActive = x402Store.listServices({ activeOnly: true, limit: 100 });
-    const concordiumCount = allActive.filter((s) => s.paymentRails.some((r) => r.chain.startsWith('ccd:'))).length;
+    const liveReady = allActive.filter((s) => s.backendReady);
+    const concordiumCount = liveReady.filter((s) => s.paymentRails.some((r) => r.chain.startsWith('ccd:'))).length;
     json({
       ok: true,
       count: services.length,
       stats: {
         totalActiveServices: allActive.length,
+        liveReadyServices: liveReady.length,
         concordiumServices: concordiumCount,
         supportedChainsCount: Object.keys(SUPPORTED_X402_MERCHANT_CHAINS).length,
       },
+      directoryUrl: `${publicOrigin}/x402/directory.json`,
       services: services.map((s) => ({
         ...s,
         quoteUrl: `${publicOrigin}/x402/services/${encodeURIComponent(s.slug)}`,
@@ -141,10 +425,36 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
   if (path === '/api/v1/marketplace/services' && req.method === 'POST') {
     const body = await readBody(req);
     try {
-      const published = x402Store.publishService(body as unknown as PublishX402ServiceInput);
+      const input = body as unknown as PublishX402ServiceInput;
+      const execMode = input.executionMode || (Array.isArray(input.mcpConnectors) && input.mcpConnectors.length > 0 ? 'hybrid-api-and-mcp' : 'lobby-api');
+      let hasLiveLobbyKey = false;
+      if (input.lobbyId) {
+        const keyCheck = await resolveProviderKey(
+          store,
+          String(input.lobbyId).trim(),
+          String(input.provider || 'openai'),
+          input.agentRoleId || null,
+        ).catch(() => null);
+        hasLiveLobbyKey = Boolean(keyCheck?.apiKey);
+      }
+      const backendReady =
+        execMode === 'mcp-tool'
+          ? Boolean(Array.isArray(input.mcpConnectors) && input.mcpConnectors.some((c) => c?.url))
+          : execMode === 'agent-runtime-cli'
+            ? Boolean(input.lobbyId && String(input.lobbyId).trim())
+            : hasLiveLobbyKey;
+
+      const published = x402Store.publishService({
+        ...input,
+        backendReady,
+      });
       json(
         {
           ok: true,
+          backendReady: published.backendReady,
+          notice: published.backendReady
+            ? 'Service is LIVE and ready to accept real x402 payments!'
+            : 'Saved as Preview/Draft — connect an API key for this provider inside your Swarm Lobby (or switch to MCP Server Tool mode) to activate live paid x402 invocations.',
           service: {
             ...published,
             quoteUrl: `${publicOrigin}/x402/services/${encodeURIComponent(published.slug)}`,
@@ -161,11 +471,46 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     return true;
   }
 
-  // 4. Service details & receipts (/api/v1/marketplace/services/:slug[/receipts])
+  // 4. Service details, pause/resume (PATCH), delete (DELETE) & receipts (/api/v1/marketplace/services/:slug[/receipts])
   const detailMatch = path.match(/^\/api\/v1\/marketplace\/services\/([^/]+)(?:\/(receipts))?$/);
-  if (detailMatch && req.method === 'GET') {
+  if (detailMatch && (req.method === 'GET' || req.method === 'PATCH' || req.method === 'DELETE')) {
     const slug = decodeURIComponent(detailMatch[1]);
     const sub = detailMatch[2];
+    if (req.method === 'PATCH' && !sub) {
+      const body = await readBody(req);
+      try {
+        const publisherDid = String(body.publisherDid || '').trim();
+        const nextStatus = body.status === 'paused' ? 'paused' : 'active';
+        const updated = x402Store.updateServiceStatus(slug, publisherDid, nextStatus);
+        json({ ok: true, service: updated }, 200);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const status = msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND)
+          ? 404
+          : msg.includes(X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED)
+            ? 403
+            : 400;
+        json({ ok: false, error: msg }, status);
+      }
+      return true;
+    }
+    if (req.method === 'DELETE' && !sub) {
+      const body = await readBody(req).catch(() => ({} as Record<string, unknown>));
+      const publisherDid = String(body.publisherDid || url.searchParams.get('publisherDid') || '').trim();
+      try {
+        x402Store.deleteService(slug, publisherDid);
+        json({ ok: true, deleted: slug }, 200);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const status = msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND)
+          ? 404
+          : msg.includes(X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED)
+            ? 403
+            : 400;
+        json({ ok: false, error: msg }, status);
+      }
+      return true;
+    }
     const svc = x402Store.getService(slug);
     if (!svc) {
       json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".` }, 404);
@@ -314,6 +659,25 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         return true;
       }
 
+      // Resolve seller's encrypted Lobby API key BEFORE consuming payment (fail-closed — never charge for an unconfigured service!)
+      const resolvedKey = svc.lobbyId
+        ? await resolveProviderKey(store, svc.lobbyId, svc.provider, svc.agentRoleId).catch(() => null)
+        : null;
+      const hasLiveExecutionBackend =
+        (svc.executionMode === 'mcp-tool' && Array.isArray(svc.mcpConnectors) && svc.mcpConnectors.length > 0) ||
+        Boolean(resolvedKey?.apiKey);
+      if (!hasLiveExecutionBackend) {
+        json(
+          {
+            ok: false,
+            code: X402_MERCHANT_ERROR_CODES.PROVIDER_KEY_MISSING,
+            error: `Service "${svc.slug}" is in Draft / Preview Only mode (no live AI provider key in Lobby or MCP server tool configured yet). No payment was consumed. Use ?dryRun=1 for a free preview.`,
+          },
+          503,
+        );
+        return true;
+      }
+
       let consumed: { rail: (typeof svc.paymentRails)[number]; paymentId: string; txHash: string; payer: string };
       try {
         consumed = x402Store.verifyAndConsumePayment(svc.slug, parsedPayment);
@@ -323,11 +687,6 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         json({ ok: false, error: msg }, status);
         return true;
       }
-
-      // Resolve seller's encrypted Lobby API key in-process (never returned or logged!)
-      const resolvedKey = svc.lobbyId
-        ? await resolveProviderKey(store, svc.lobbyId, svc.provider, svc.agentRoleId).catch(() => null)
-        : null;
 
       try {
         const execResult = await executeX402Service({

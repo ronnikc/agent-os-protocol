@@ -1457,7 +1457,9 @@ async function loadLiveX402Directory() {
       if ($('x402-stat-median') && d.pricing?.median_price_usd !== undefined) $('x402-stat-median').textContent = `$${Number(d.pricing.median_price_usd).toFixed(2)} Median`;
     }
     const agentOsVerified = Array.isArray(mktRes?.services)
-      ? mktRes.services.map((s) => ({
+      ? mktRes.services
+          .filter((s) => s && s.backendReady === true && s.status !== 'paused')
+          .map((s) => ({
           slug: s.slug,
           name: s.title,
           description: s.description,

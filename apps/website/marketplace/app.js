@@ -87,39 +87,52 @@ const FEATURED_SIGNED_PACKAGES = [
   },
 ];
 
-const FALLBACK_SERVICES = [
+const DEFAULT_STARTER_TEMPLATES = [
   {
-    slug: 'agent-avatar-studio',
-    title: 'Agent OS Avatar Studio (Concordium + Multi-Chain x402)',
-    description: 'Generates custom AI Agent ID avatars (1024x1024 PNG / crisp SVG badge) ready for Concordium CIS-8004 Agent Cards, Swarm Lobbies, and /launch/ profiles.',
+    id: 'avatar-studio',
+    title: 'AI Agent Avatar Studio',
     category: 'image-avatars',
-    templateId: 'avatar-studio',
-    agentDid: 'did:ccd:mainnet:agent:agent-avatar-studio-4dcywkkv7j',
-    agentName: 'Avatar Forge Specialist',
-    agentRoleId: 'game-ui-and-2d-asset-designer',
-    attachedSkills: ['personal-agent-launcher-and-5-tool-commerce', 'design-tokens-and-visual-polish'],
-    provider: 'openai',
-    modelId: 'gpt-image-1',
-    verified: true,
-    paymentRails: [
-      { chain: 'ccd:mainnet', networkName: 'Concordium Mainnet', asset: 'CCD', amountDisplay: '5', amountUsdEstimate: 0.05, payTo: '4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H' },
-      { chain: 'eip155:8453', networkName: 'Base', asset: 'USDC', amountDisplay: '0.05', amountUsdEstimate: 0.05, payTo: '0xa099fc4b7fa5f01ab3977be3d518dafef13de19c' },
-      { chain: 'eip155:1', networkName: 'Ethereum Mainnet', asset: 'USDC', amountDisplay: '0.05', amountUsdEstimate: 0.05, payTo: '0xa099fc4b7fa5f01ab3977be3d518dafef13de19c' },
-      { chain: 'eip155:56', networkName: 'BNB Smart Chain', asset: 'USDC', amountDisplay: '0.05', amountUsdEstimate: 0.05, payTo: '0xa099fc4b7fa5f01ab3977be3d518dafef13de19c' },
-    ],
-    sampleInput: {
-      agentName: 'Nordic Shopper',
-      prompt: 'Futuristic cyan and cobalt Nordic shield crest with subtle geometric runes',
-      style: 'nordic',
-    },
+    defaultProvider: 'openai',
+    defaultModelId: 'gpt-image-1',
+    defaultAgentRoleId: 'game-ui-and-2d-asset-designer',
+    defaultSkills: ['personal-agent-launcher-and-5-tool-commerce', 'design-tokens-and-visual-polish'],
+    defaultInstructionPrompt: 'Generate a crisp, high-contrast square 1024x1024 emblem/avatar portrait for an autonomous AI agent identity card.',
+    description: 'Generates custom AI Agent ID avatars (1024x1024 PNG / SVG) for Concordium CIS-8004 Agent Cards, Swarm Lobbies, and /launch/ profiles.',
+    sampleInput: { agentName: 'Nordic Shopper', prompt: 'Futuristic cyan and cobalt Nordic shield crest with subtle geometric runes', style: 'nordic' },
+  },
+  {
+    id: 'cbom-security-audit',
+    title: 'CBOM & Post-Quantum Risk Brief',
+    category: 'security-cbom',
+    defaultProvider: 'anthropic',
+    defaultModelId: 'claude-sonnet-4-5',
+    defaultAgentRoleId: 'crypto-asset-discovery-auditor',
+    defaultSkills: ['cbom-discovery-and-quantum-risk-inventory', 'pqc-tls-pki-and-crypto-agility-migration'],
+    defaultInstructionPrompt: 'Analyze the provided stack or code snippet for classical cryptography exposure and produce a NIST FIPS-203/204/205 migration checklist.',
+    description: 'Pay-per-call cryptographic bill of materials (CBOM) and NIST FIPS-203/204/205 post-quantum readiness assessment.',
+    sampleInput: { targetSummary: 'Node 22 API using TLS 1.3, Ed25519 webhooks, JWT RS256, and Concordium wallet auth' },
+  },
+  {
+    id: 'web-research-brief',
+    title: 'Verified Market & Vendor Research Brief',
+    category: 'research',
+    defaultProvider: 'gemini',
+    defaultModelId: 'gemini-2.5-pro',
+    defaultAgentRoleId: 'personal-agent-commerce-engineer',
+    defaultSkills: ['personal-agent-launcher-and-5-tool-commerce', 'research-synthesis-and-briefing'],
+    defaultInstructionPrompt: 'Produce a concise, decision-ready structured research brief comparing vendors, pricing, and technical tradeoffs.',
+    description: 'On-demand structured vendor comparison, pricing audit, or technical market brief with SHA-256 delivery receipts.',
+    sampleInput: { topic: 'Compare Concordium Mainnet, Base, BNB Smart Chain, and Solana for micro-payment AI agent commerce' },
   },
 ];
 
 const state = {
   services: [],
-  templates: [],
+  templates: DEFAULT_STARTER_TEMPLATES.slice(),
+  sellerLobbies: [],
   chainFilter: 'all',
   activeDrawerService: null,
+  activeDrawerTemplateId: null,
   selectedSkills: new Set(['design-tokens-and-visual-polish', 'personal-agent-launcher-and-5-tool-commerce']),
 };
 
@@ -176,16 +189,7 @@ function renderSellerSkillsPicker() {
 
 function applySellerTemplate(templateId) {
   const tpl = state.templates.find((t) => t.id === templateId);
-  if (!tpl) {
-    if (templateId === 'avatar-studio') {
-      if ($('seller-title')) $('seller-title').value = 'AI Agent Avatar Studio';
-      if ($('seller-description')) $('seller-description').value = FALLBACK_SERVICES[0].description;
-      if ($('seller-instruction-prompt')) $('seller-instruction-prompt').value = 'Generate a crisp, high-contrast square 1024x1024 emblem/avatar portrait for an autonomous AI agent identity card.';
-      if ($('seller-provider')) $('seller-provider').value = 'openai';
-      populateSellerModels('openai', 'gpt-image-1');
-    }
-    return;
-  }
+  if (!tpl) return;
   if ($('seller-title')) $('seller-title').value = tpl.title;
   if ($('seller-description')) $('seller-description').value = tpl.description;
   if ($('seller-instruction-prompt')) $('seller-instruction-prompt').value = tpl.defaultInstructionPrompt;
@@ -194,6 +198,65 @@ function applySellerTemplate(templateId) {
   populateSellerModels(tpl.defaultProvider || 'openai', tpl.defaultModelId);
   state.selectedSkills = new Set(Array.isArray(tpl.defaultSkills) ? tpl.defaultSkills : []);
   renderSellerSkillsPicker();
+  updateSellerLobbyReadiness();
+}
+
+function renderStarterTemplatesGrid() {
+  const grid = $('tpl-grid');
+  if (!grid) return;
+  const list = state.templates.filter((t) => t.id !== 'custom-agent-service');
+  grid.innerHTML = '';
+  for (const tpl of list) {
+    const card = document.createElement('article');
+    card.className = 'svc-card';
+    card.innerHTML = `
+      <div class="svc-card-head">
+        <h3>${escapeHtml(tpl.title)}</h3>
+        <span class="svc-badge" style="background:rgba(251,191,36,0.12);border-color:rgba(251,191,36,0.4);color:#fde68a;">Preview Template · $0</span>
+      </div>
+      <div class="svc-meta">${escapeHtml(tpl.description)}</div>
+      <div class="svc-meta" style="font-size:11.5px;">
+        <strong>Default Agent:</strong> <code>${escapeHtml(tpl.defaultAgentRoleId || 'specialist')}</code> · <strong>Model:</strong> <code>${escapeHtml(tpl.defaultProvider || 'openai')} / ${escapeHtml(tpl.defaultModelId || 'gpt-4o-mini')}</code>
+      </div>
+      <div class="svc-actions">
+        <button type="button" class="mkt-btn secondary sm" data-preview-tpl="${escapeHtml(tpl.id)}">Try Free Demo Preview</button>
+        <button type="button" class="mkt-btn sm" data-clone-tpl="${escapeHtml(tpl.id)}">Configure &amp; Sell This →</button>
+      </div>
+    `;
+    grid.appendChild(card);
+  }
+  grid.querySelectorAll('[data-preview-tpl]').forEach((btn) => {
+    btn.addEventListener('click', () => openTemplatePreviewDrawer(btn.getAttribute('data-preview-tpl')));
+  });
+  grid.querySelectorAll('[data-clone-tpl]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-clone-tpl') || 'avatar-studio';
+      if ($('seller-template')) $('seller-template').value = id;
+      applySellerTemplate(id);
+      switchTab('seller');
+    });
+  });
+}
+
+function openTemplatePreviewDrawer(tplId) {
+  const tpl = state.templates.find((t) => t.id === tplId);
+  if (!tpl) return;
+  state.activeDrawerService = null;
+  state.activeDrawerTemplateId = tpl.id;
+  const drawer = $('svc-try-drawer');
+  if (drawer) drawer.hidden = false;
+  if ($('drawer-svc-title')) $('drawer-svc-title').textContent = `${tpl.title} (Free Template Preview — Not Accepting Payments)`;
+  const sample = tpl.sampleInput || {};
+  if ($('drawer-input-name')) $('drawer-input-name').value = sample.agentName || 'Nordic Shopper';
+  if ($('drawer-input-prompt')) $('drawer-input-prompt').value = sample.prompt || sample.topic || sample.targetSummary || '';
+  if ($('drawer-style-wrap')) $('drawer-style-wrap').hidden = tpl.category !== 'image-avatars';
+  if ($('drawer-rail-select')) $('drawer-rail-select').innerHTML = '<option value="0">Free Preview Only (Publish in Seller Studio to accept x402)</option>';
+  if ($('btn-drawer-quote')) $('btn-drawer-quote').hidden = true;
+  if ($('btn-drawer-copy-prompt')) $('btn-drawer-copy-prompt').hidden = true;
+  if ($('drawer-avatar-wrap')) $('drawer-avatar-wrap').hidden = true;
+  if ($('btn-drawer-use-in-launch')) $('btn-drawer-use-in-launch').hidden = true;
+  void runDrawerDryRun();
+  drawer?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function renderServicesGrid() {
@@ -222,16 +285,41 @@ function renderServicesGrid() {
   });
 
   if (statusEl) {
-    statusEl.textContent = filtered.length > 0
-      ? `Showing ${filtered.length} verified x402 AI service(s) — click "Try Free Preview" or "Inspect HTTP 402 Quote" on any service.`
-      : 'No x402 services match this filter yet. Be the first to launch one in "2. Offer a Service (Seller Studio)"!';
+    if (state.services.length === 0) {
+      statusEl.textContent = 'No live seller-published x402 services yet — be the first to launch your Concordium & multi-chain AI service in "2. Offer a Service (Seller Studio)", or try a free starter template below.';
+    } else if (filtered.length > 0) {
+      statusEl.textContent = `Showing ${filtered.length} seller-published x402 AI service(s) — only services marked "✓ Live & Accepting x402" accept real payments.`;
+    } else {
+      statusEl.textContent = 'No published services match this filter yet.';
+    }
   }
 
   grid.innerHTML = '';
+  if (state.services.length === 0) {
+    const emptyCard = document.createElement('article');
+    emptyCard.className = 'svc-card';
+    emptyCard.style.gridColumn = '1 / -1';
+    emptyCard.innerHTML = `
+      <div class="svc-card-head">
+        <h3>No Live x402 AI Services Published Yet</h3>
+        <span class="svc-badge">Zero Fake Listings</span>
+      </div>
+      <div class="svc-meta">
+        Agent OS Marketplace only lists real services explicitly configured and published by verified Concordium ID holders with a connected Lobby AI provider key or HTTPS MCP server tool.
+      </div>
+      <div class="svc-actions">
+        <button type="button" class="mkt-btn sm" id="btn-empty-open-seller">Launch the First Concordium x402 Service →</button>
+      </div>
+    `;
+    grid.appendChild(emptyCard);
+    emptyCard.querySelector('#btn-empty-open-seller')?.addEventListener('click', () => switchTab('seller'));
+    return;
+  }
   for (const svc of filtered) {
     const hasCcd = (svc.paymentRails || []).some((r) => String(r.chain || '').startsWith('ccd:'));
+    const isLivePaid = Boolean(svc.backendReady);
     const card = document.createElement('article');
-    card.className = `svc-card${hasCcd ? ' concordium-featured' : ''}`;
+    card.className = `svc-card${hasCcd && isLivePaid ? ' concordium-featured' : ''}`;
     const railsHtml = (svc.paymentRails || [])
       .map((r) => {
         const cls = String(r.chain || '').startsWith('ccd:') ? 'svc-badge ccd' : 'svc-badge chain';
@@ -252,12 +340,15 @@ function renderServicesGrid() {
     const mcpBadge = (svc.executionMode === 'mcp-tool' || svc.executionMode === 'hybrid-api-and-mcp' || (svc.mcpConnectors || []).length > 0)
       ? `<span class="svc-badge">${escapeHtml(modeLabel)}</span>`
       : '';
+    const liveBadge = isLivePaid
+      ? `<span class="svc-badge ccd">✓ Live &amp; Accepting x402</span>`
+      : `<span class="svc-badge" style="background:rgba(251,191,36,0.12);border-color:rgba(251,191,36,0.4);color:#fde68a;">Draft · Preview Only (Connect Lobby Key)</span>`;
     card.innerHTML = `
       <div class="svc-card-head">
         <h3>${escapeHtml(svc.title)}</h3>
         <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
           ${mcpBadge}
-          <span class="svc-badge${hasCcd ? ' ccd' : ''}">${svc.verified ? '✓ Verified Agent ID' : 'x402 Service'}</span>
+          ${liveBadge}
         </div>
       </div>
       <div class="svc-meta">${escapeHtml(svc.description)}</div>
@@ -287,8 +378,11 @@ function openServiceDrawer(slug, mode) {
   const svc = state.services.find((s) => s.slug === slug);
   if (!svc) return;
   state.activeDrawerService = svc;
+  state.activeDrawerTemplateId = null;
   const drawer = $('svc-try-drawer');
   if (drawer) drawer.hidden = false;
+  if ($('btn-drawer-quote')) $('btn-drawer-quote').hidden = false;
+  if ($('btn-drawer-copy-prompt')) $('btn-drawer-copy-prompt').hidden = false;
   if ($('drawer-svc-title')) $('drawer-svc-title').textContent = svc.title;
   const sample = svc.sampleInput || {};
   if ($('drawer-input-name')) $('drawer-input-name').value = sample.agentName || svc.agentName || 'My Shopping Agent';
@@ -323,8 +417,12 @@ async function runDrawerQuote() {
 
 async function runDrawerDryRun() {
   const svc = state.activeDrawerService;
-  if (!svc) return;
-  if ($('drawer-status')) $('drawer-status').textContent = `Invoking free dry-run preview on /x402/services/${svc.slug}/invoke?dryRun=1…`;
+  const tplId = state.activeDrawerTemplateId;
+  if (!svc && !tplId) return;
+  const endpoint = svc
+    ? `${LOBBY_ORIGIN}/x402/services/${encodeURIComponent(svc.slug)}/invoke?dryRun=1`
+    : `${LOBBY_ORIGIN}/x402/templates/${encodeURIComponent(tplId)}/preview`;
+  if ($('drawer-status')) $('drawer-status').textContent = `Running free preview on ${endpoint}…`;
   try {
     const input = {
       agentName: $('drawer-input-name')?.value?.trim() || 'My Shopping Agent',
@@ -333,7 +431,7 @@ async function runDrawerDryRun() {
       targetSummary: $('drawer-input-prompt')?.value?.trim() || '',
       style: $('drawer-input-style')?.value || 'nordic',
     };
-    const res = await fetch(`${LOBBY_ORIGIN}/x402/services/${encodeURIComponent(svc.slug)}/invoke?dryRun=1`, {
+    const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ dryRun: true, input }),
@@ -369,18 +467,79 @@ async function loadMarketplaceCatalog() {
     const res = await fetch(`${LOBBY_ORIGIN}/api/v1/marketplace/services`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    state.services = Array.isArray(data.services) && data.services.length > 0 ? data.services : FALLBACK_SERVICES.slice();
-    state.templates = Array.isArray(data.templates) ? data.templates : [];
-    if ($('metric-total-services')) $('metric-total-services').textContent = String(data.stats?.totalActiveServices ?? state.services.length);
-    if ($('metric-ccd-services')) $('metric-ccd-services').textContent = String(data.stats?.concordiumServices ?? state.services.length);
+    state.services = Array.isArray(data.services) ? data.services : [];
+    state.templates = Array.isArray(data.templates) && data.templates.length > 0 ? data.templates : DEFAULT_STARTER_TEMPLATES.slice();
+    if ($('metric-total-services')) $('metric-total-services').textContent = String(data.stats?.liveReadyServices ?? 0);
+    if ($('metric-ccd-services')) $('metric-ccd-services').textContent = String(data.stats?.concordiumServices ?? 0);
     if ($('metric-chains-count')) $('metric-chains-count').textContent = `${data.stats?.supportedChainsCount ?? 8} Chains`;
   } catch {
-    state.services = FALLBACK_SERVICES.slice();
-    if ($('metric-total-services')) $('metric-total-services').textContent = String(state.services.length);
-    if ($('metric-ccd-services')) $('metric-ccd-services').textContent = String(state.services.length);
+    state.services = [];
+    state.templates = DEFAULT_STARTER_TEMPLATES.slice();
+    if ($('metric-total-services')) $('metric-total-services').textContent = '0';
+    if ($('metric-ccd-services')) $('metric-ccd-services').textContent = '0';
   }
   applySellerTemplate($('seller-template')?.value || 'avatar-studio');
   renderServicesGrid();
+  renderStarterTemplatesGrid();
+  void renderMyPublishedServices();
+}
+
+async function renderMyPublishedServices() {
+  const listEl = $('seller-my-services-list');
+  if (!listEl) return;
+  const did = ($('seller-publisher-did')?.value || '').trim();
+  if (!did) {
+    listEl.textContent = 'Connect your Concordium Wallet above (or enter your Publisher DID) to pause, resume, or delete your published services.';
+    return;
+  }
+  try {
+    const res = await fetch(`${LOBBY_ORIGIN}/api/v1/marketplace/services?includePaused=1&publisherDid=${encodeURIComponent(did)}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const mine = Array.isArray(data.services) ? data.services : [];
+    if (mine.length === 0) {
+      listEl.textContent = `No published services found for ${did} yet.`;
+      return;
+    }
+    listEl.innerHTML = mine
+      .map(
+        (s) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border-radius:8px;background:rgba(4,9,20,0.85);border:1px solid var(--color-border);margin-bottom:6px;">
+          <div>
+            <strong>${escapeHtml(s.title)}</strong> (<code>${escapeHtml(s.slug)}</code>)
+            · <span style="color:${s.status === 'active' && s.backendReady ? '#86efac' : '#fde68a'};">${s.status === 'paused' ? 'Paused' : s.backendReady ? 'Live & Accepting x402' : 'Draft · Preview Only'}</span>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="mkt-btn secondary sm" data-toggle-slug="${escapeHtml(s.slug)}" data-next-status="${s.status === 'paused' ? 'active' : 'paused'}">${s.status === 'paused' ? 'Resume' : 'Pause'}</button>
+            <button type="button" class="mkt-btn secondary sm" data-delete-slug="${escapeHtml(s.slug)}" style="border-color:rgba(248,113,113,0.45);color:#fca5a5;">Delete</button>
+          </div>
+        </div>`,
+      )
+      .join('');
+    listEl.querySelectorAll('[data-toggle-slug]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slug = btn.getAttribute('data-toggle-slug');
+        const nextStatus = btn.getAttribute('data-next-status');
+        await fetch(`${LOBBY_ORIGIN}/api/v1/marketplace/services/${encodeURIComponent(slug)}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ publisherDid: did, status: nextStatus }),
+        });
+        await loadMarketplaceCatalog();
+      });
+    });
+    listEl.querySelectorAll('[data-delete-slug]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slug = btn.getAttribute('data-delete-slug');
+        await fetch(`${LOBBY_ORIGIN}/api/v1/marketplace/services/${encodeURIComponent(slug)}?publisherDid=${encodeURIComponent(did)}`, {
+          method: 'DELETE',
+        });
+        await loadMarketplaceCatalog();
+      });
+    });
+  } catch (err) {
+    listEl.textContent = `Could not load your services: ${err instanceof Error ? err.message : String(err)}`;
+  }
 }
 
 async function loadSignedPackages(query = '') {
@@ -428,6 +587,248 @@ async function loadSignedPackages(query = '') {
     .join('');
 }
 
+async function loadSellerLobbies(preferredLobbyId = '') {
+  const selectEl = $('seller-lobby-select');
+  const readinessEl = $('seller-lobby-readiness');
+  const bindBtn = $('btn-open-bind-key');
+  if (!selectEl) return;
+
+  const did = ($('seller-publisher-did')?.value || '').trim();
+  if (!did) {
+    state.sellerLobbies = [];
+    selectEl.innerHTML = '<option value="">Connect your Concordium Wallet above to load your Lobbies — or click "+ Create New Lobby"</option>';
+    if (bindBtn) bindBtn.disabled = true;
+    if (readinessEl) {
+      readinessEl.style.color = 'var(--color-text-muted)';
+      readinessEl.textContent = 'Connect your Concordium Wallet to list Lobbies you own/access, or create a dedicated Service Lobby in 1 click.';
+    }
+    return;
+  }
+
+  if (readinessEl) {
+    readinessEl.style.color = 'var(--color-cyan)';
+    readinessEl.textContent = 'Loading Swarm Lobbies accessible by your Concordium Wallet…';
+  }
+  try {
+    const res = await fetch(`${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies?owner=${encodeURIComponent(did)}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    const lobbies = Array.isArray(data.lobbies) ? data.lobbies : [];
+    state.sellerLobbies = lobbies;
+
+    const currentVal = preferredLobbyId || selectEl.value || '';
+    selectEl.innerHTML = '';
+    if (lobbies.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'No Lobbies found for this wallet yet — click "+ Create New Lobby" above';
+      selectEl.appendChild(opt);
+    } else {
+      const noneOpt = document.createElement('option');
+      noneOpt.value = '';
+      noneOpt.textContent = '— No Lobby Selected (MCP-only or Draft Preview) —';
+      selectEl.appendChild(noneOpt);
+      for (const l of lobbies) {
+        const opt = document.createElement('option');
+        opt.value = l.lobbyId;
+        const providersText = Array.isArray(l.configuredProviders) && l.configuredProviders.length > 0
+          ? `✓ Keys: ${l.configuredProviders.join(', ')}`
+          : 'No AI Key Yet';
+        opt.textContent = `${l.name} (${l.visibility === 'private' ? 'Private' : 'Public'}) — ${providersText}`;
+        selectEl.appendChild(opt);
+      }
+      const wantedProvider = ($('seller-provider')?.value || 'openai').toLowerCase();
+      const autoPick =
+        (currentVal && lobbies.some((l) => l.lobbyId === currentVal) ? currentVal : '') ||
+        lobbies.find((l) => (l.configuredProviders || []).includes(wantedProvider))?.lobbyId ||
+        lobbies[0].lobbyId;
+      selectEl.value = autoPick;
+    }
+    updateSellerLobbyReadiness();
+  } catch (err) {
+    state.sellerLobbies = [];
+    selectEl.innerHTML = '<option value="">Could not load Lobbies — click "+ Create New Lobby" or Refresh</option>';
+    if (bindBtn) bindBtn.disabled = true;
+    if (readinessEl) {
+      readinessEl.style.color = '#fca5a5';
+      readinessEl.textContent = `Could not load Lobbies: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+}
+
+function updateSellerLobbyReadiness() {
+  const selectEl = $('seller-lobby-select');
+  const readinessEl = $('seller-lobby-readiness');
+  const bindBtn = $('btn-open-bind-key');
+  if (!selectEl || !readinessEl) return;
+
+  const lobbyId = selectEl.value || '';
+  const execMode = $('seller-execution-mode')?.value || 'hybrid-api-and-mcp';
+  const provider = ($('seller-provider')?.value || 'openai').toLowerCase();
+  const lobby = state.sellerLobbies.find((l) => l.lobbyId === lobbyId) || null;
+  if (bindBtn) bindBtn.disabled = !lobby;
+
+  if (execMode === 'mcp-tool') {
+    readinessEl.style.color = '#86efac';
+    readinessEl.textContent = '✓ Direct MCP Server Tool mode selected — no Lobby AI key required (attach a public HTTPS MCP server URL in Step 2).';
+    return;
+  }
+  if (!lobby) {
+    readinessEl.style.color = '#fde68a';
+    readinessEl.textContent = state.sellerLobbies.length === 0
+      ? 'No Service Lobby yet — click "+ Create New Lobby" above to create one & seal your AI key in 1 step.'
+      : 'Select a Lobby above (or click "+ Create New Lobby") to bind an encrypted AI key for live paid x402 calls.';
+    return;
+  }
+  const matchingKey = (lobby.providerKeys || []).find((k) => String(k.provider || '').toLowerCase() === provider);
+  if (matchingKey) {
+    readinessEl.style.color = '#86efac';
+    readinessEl.textContent = `✓ Ready for Live x402 Payments — "${lobby.name}" has an encrypted ${provider} key sealed (${matchingKey.keyHint || 'sealed'}).`;
+  } else {
+    const others = (lobby.configuredProviders || []).length > 0
+      ? ` (currently sealed: ${lobby.configuredProviders.join(', ')})`
+      : '';
+    readinessEl.style.color = '#fde68a';
+    readinessEl.textContent = `"${lobby.name}" does not have a "${provider}" key yet${others}. Click "+ Add / Update AI Key" to seal one now.`;
+  }
+}
+
+function openCreateLobbyModal() {
+  const did = ($('seller-publisher-did')?.value || '').trim();
+  const statusEl = $('seller-wallet-status');
+  if (!did) {
+    if (statusEl) statusEl.textContent = 'Connect your Concordium Wallet first (or click "Fill Demo Seller Identity") before creating a Service Lobby.';
+    return;
+  }
+  const titleVal = ($('seller-title')?.value || '').trim();
+  if ($('modal-lobby-name')) {
+    $('modal-lobby-name').value = titleVal ? `${titleVal} Lobby` : 'My AI Service Lobby';
+  }
+  if ($('modal-lobby-provider') && $('seller-provider')) {
+    $('modal-lobby-provider').value = $('seller-provider').value || 'openai';
+  }
+  if ($('modal-lobby-apikey-wrap') && $('modal-lobby-provider')) {
+    $('modal-lobby-apikey-wrap').hidden = !$('modal-lobby-provider').value;
+  }
+  if ($('modal-lobby-apikey')) $('modal-lobby-apikey').value = '';
+  if ($('modal-lobby-status')) $('modal-lobby-status').textContent = '';
+  if ($('create-lobby-modal')) $('create-lobby-modal').hidden = false;
+  $('modal-lobby-name')?.focus();
+}
+
+function closeCreateLobbyModal() {
+  if ($('modal-lobby-apikey')) $('modal-lobby-apikey').value = '';
+  if ($('create-lobby-modal')) $('create-lobby-modal').hidden = true;
+}
+
+async function submitCreateLobbyModal() {
+  const statusEl = $('modal-lobby-status');
+  const did = ($('seller-publisher-did')?.value || '').trim();
+  const name = ($('modal-lobby-name')?.value || '').trim();
+  const visibility = $('modal-lobby-visibility')?.value || 'private';
+  const provider = $('modal-lobby-provider')?.value || '';
+  const apiKey = ($('modal-lobby-apikey')?.value || '').trim();
+
+  if (!did) {
+    if (statusEl) statusEl.textContent = 'Connect your Concordium Wallet first.';
+    return;
+  }
+  if (name.length < 2) {
+    if (statusEl) statusEl.textContent = 'Enter a Lobby name (at least 2 characters).';
+    return;
+  }
+  if (statusEl) statusEl.textContent = apiKey ? 'Creating Lobby & encrypting your AI key via AES-256-GCM…' : 'Creating your private Service Lobby…';
+  try {
+    const res = await fetch(`${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ownerDid: did,
+        name,
+        visibility,
+        provider: provider && apiKey ? provider : undefined,
+        apiKey: provider && apiKey ? apiKey : undefined,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    if ($('modal-lobby-apikey')) $('modal-lobby-apikey').value = '';
+    if (provider && apiKey && $('seller-provider')) {
+      $('seller-provider').value = provider;
+      populateSellerModels(provider);
+    }
+    closeCreateLobbyModal();
+    await loadSellerLobbies(data.lobby?.lobbyId || '');
+    if ($('seller-wallet-status')) {
+      $('seller-wallet-status').textContent = `✓ Created Lobby "${data.lobby?.name}"${apiKey ? ` with encrypted ${provider} key sealed` : ''}! Selected and ready below.`;
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `Could not create Lobby: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+function openBindKeyModal() {
+  const lobbyId = $('seller-lobby-select')?.value || '';
+  const lobby = state.sellerLobbies.find((l) => l.lobbyId === lobbyId);
+  if (!lobby) return;
+  if ($('bind-key-lobby-label')) $('bind-key-lobby-label').textContent = `${lobby.name} (${lobby.visibility})`;
+  if ($('bind-key-provider') && $('seller-provider')) $('bind-key-provider').value = $('seller-provider').value || 'openai';
+  if ($('bind-key-apikey')) $('bind-key-apikey').value = '';
+  if ($('bind-key-status')) $('bind-key-status').textContent = '';
+  if ($('bind-key-modal')) $('bind-key-modal').hidden = false;
+  $('bind-key-apikey')?.focus();
+}
+
+function closeBindKeyModal() {
+  if ($('bind-key-apikey')) $('bind-key-apikey').value = '';
+  if ($('bind-key-modal')) $('bind-key-modal').hidden = true;
+}
+
+async function submitBindKeyModal() {
+  const statusEl = $('bind-key-status');
+  const did = ($('seller-publisher-did')?.value || '').trim();
+  const lobbyId = $('seller-lobby-select')?.value || '';
+  const provider = $('bind-key-provider')?.value || 'openai';
+  const apiKey = ($('bind-key-apikey')?.value || '').trim();
+
+  if (!did || !lobbyId) {
+    if (statusEl) statusEl.textContent = 'Select a Lobby and connect your Concordium Wallet first.';
+    return;
+  }
+  if (!apiKey) {
+    if (statusEl) statusEl.textContent = 'Paste a provider API key to seal into this Lobby.';
+    return;
+  }
+  if (statusEl) statusEl.textContent = `Encrypting ${provider} key into Lobby via AES-256-GCM…`;
+  try {
+    const res = await fetch(`${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(lobbyId)}/provider-key`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ownerDid: did, provider, apiKey }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    if ($('bind-key-apikey')) $('bind-key-apikey').value = '';
+    if ($('seller-provider')) {
+      $('seller-provider').value = provider;
+      populateSellerModels(provider);
+    }
+    closeBindKeyModal();
+    await loadSellerLobbies(lobbyId);
+    if (Number(data.promotedServices || 0) > 0) {
+      await loadMarketplaceCatalog();
+    }
+    if ($('seller-wallet-status')) {
+      const promo = Number(data.promotedServices || 0) > 0
+        ? ` Auto-activated ${data.promotedServices} existing Draft service(s)!`
+        : '';
+      $('seller-wallet-status').textContent = `✓ Sealed encrypted ${provider} key (${data.keyView?.keyHint || 'sealed'}) into "${data.lobby?.name}".${promo}`;
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `Could not seal key: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
 async function connectSellerConcordium() {
   const statusEl = $('seller-wallet-status');
   const ccd = window.concordium;
@@ -443,6 +844,7 @@ async function connectSellerConcordium() {
     if ($('rail-ccd-payto')) $('rail-ccd-payto').value = addr;
     if ($('rail-ccd-on')) $('rail-ccd-on').checked = true;
     if (statusEl) statusEl.textContent = `✓ Connected Concordium Mainnet seller wallet ${addr.slice(0, 8)}…${addr.slice(-6)}.`;
+    await Promise.all([loadSellerLobbies(), renderMyPublishedServices()]);
   } catch (err) {
     if (statusEl) statusEl.textContent = `Concordium connect failed: ${err instanceof Error ? err.message : String(err)}`;
   }
@@ -532,7 +934,7 @@ async function publishSellerService() {
     agentRoleId: $('seller-agent-role')?.value || 'solutions-architect',
     attachedSkills: [...state.selectedSkills],
     instructionPrompt: $('seller-instruction-prompt')?.value?.trim() || '',
-    lobbyId: $('seller-lobby-id')?.value?.trim() || undefined,
+    lobbyId: $('seller-lobby-select')?.value?.trim() || undefined,
     provider: $('seller-provider')?.value || 'openai',
     modelId: $('seller-model')?.value || 'gpt-4o-mini',
     executionMode: $('seller-execution-mode')?.value || 'hybrid-api-and-mcp',
@@ -554,7 +956,7 @@ async function publishSellerService() {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-    if (statusEl) statusEl.textContent = `✓ Published! Live HTTP 402 quote: ${data.service.quoteUrl}`;
+    if (statusEl) statusEl.textContent = data.notice ? `✓ ${data.notice}` : `✓ Published! Live HTTP 402 quote: ${data.service.quoteUrl}`;
     if (outEl) {
       outEl.hidden = false;
       outEl.textContent = JSON.stringify(
@@ -602,7 +1004,36 @@ function initMarketplace() {
   });
 
   $('seller-template')?.addEventListener('change', (e) => applySellerTemplate(e.target.value));
-  $('seller-provider')?.addEventListener('change', (e) => populateSellerModels(e.target.value));
+  $('seller-provider')?.addEventListener('change', (e) => {
+    populateSellerModels(e.target.value);
+    updateSellerLobbyReadiness();
+  });
+  $('seller-execution-mode')?.addEventListener('change', () => updateSellerLobbyReadiness());
+  $('seller-lobby-select')?.addEventListener('change', () => updateSellerLobbyReadiness());
+  $('btn-refresh-seller-lobbies')?.addEventListener('click', () => { void loadSellerLobbies(); });
+  $('btn-open-create-lobby')?.addEventListener('click', openCreateLobbyModal);
+  $('btn-close-create-lobby')?.addEventListener('click', closeCreateLobbyModal);
+  $('btn-cancel-create-lobby')?.addEventListener('click', closeCreateLobbyModal);
+  $('btn-submit-create-lobby')?.addEventListener('click', () => { void submitCreateLobbyModal(); });
+  $('modal-lobby-provider')?.addEventListener('change', (e) => {
+    if ($('modal-lobby-apikey-wrap')) $('modal-lobby-apikey-wrap').hidden = !e.target.value;
+  });
+  $('create-lobby-modal')?.addEventListener('click', (e) => {
+    if (e.target === $('create-lobby-modal')) closeCreateLobbyModal();
+  });
+  $('btn-open-bind-key')?.addEventListener('click', openBindKeyModal);
+  $('btn-close-bind-key')?.addEventListener('click', closeBindKeyModal);
+  $('btn-cancel-bind-key')?.addEventListener('click', closeBindKeyModal);
+  $('btn-submit-bind-key')?.addEventListener('click', () => { void submitBindKeyModal(); });
+  $('bind-key-modal')?.addEventListener('click', (e) => {
+    if (e.target === $('bind-key-modal')) closeBindKeyModal();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if ($('create-lobby-modal') && !$('create-lobby-modal').hidden) closeCreateLobbyModal();
+      if ($('bind-key-modal') && !$('bind-key-modal').hidden) closeBindKeyModal();
+    }
+  });
   $('btn-seller-connect-ccd')?.addEventListener('click', () => { void connectSellerConcordium(); });
   $('btn-seller-connect-evm')?.addEventListener('click', () => { void connectSellerEvm(); });
   $('btn-seller-connect-sol')?.addEventListener('click', () => { void connectSellerSolana(); });
@@ -616,8 +1047,16 @@ function initMarketplace() {
     if ($('rail-bnb-on')) $('rail-bnb-on').checked = true;
     if ($('rail-base-on')) $('rail-base-on').checked = true;
     if ($('seller-wallet-status')) $('seller-wallet-status').textContent = '✓ Loaded demo Concordium + ETH + BNB + Base seller wallets.';
+    void loadSellerLobbies();
+    void renderMyPublishedServices();
   });
   $('btn-publish-service')?.addEventListener('click', () => { void publishSellerService(); });
+  $('btn-jump-seller-studio')?.addEventListener('click', () => switchTab('seller'));
+  $('btn-refresh-my-services')?.addEventListener('click', () => { void renderMyPublishedServices(); });
+  $('seller-publisher-did')?.addEventListener('change', () => {
+    void loadSellerLobbies();
+    void renderMyPublishedServices();
+  });
   $('btn-pkg-search')?.addEventListener('click', () => { void loadSignedPackages($('pkg-search-input')?.value?.trim() || ''); });
 
   populateSellerModels('openai', 'gpt-image-1');

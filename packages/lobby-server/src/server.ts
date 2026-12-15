@@ -650,7 +650,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     options.x402ServiceMarketplace ??
     new X402ServiceMarketplaceStore({
       persistPath: options.store ? undefined : join(homedir(), '.agent-os-lobby', 'x402-services.json'),
-      seedDefaults: true,
+      seedDefaults: false,
     });
   const orgPolicyDistributor = options.orgPolicyDistributor ?? new OrgPolicyDistributor();
   const resolvedGithubSecret = options.githubWebhookSecret ?? process.env.AGENT_OS_GITHUB_WEBHOOK_SECRET ?? '';
