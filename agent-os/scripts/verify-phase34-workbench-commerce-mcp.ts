@@ -295,6 +295,13 @@ async function main(): Promise<void> {
     'btn-start-wc-pair',
     'wc-uri-container',
     'wc-uri-text',
+    'ccd-wc-qr-box',
+    'btn-connect-wc-universal',
+    'wc-universal-panel',
+    'wc-universal-qr-box',
+    'wc-uni-link-native',
+    'wc-uni-link-metamask',
+    'wc-uni-link-phantom',
   ]) {
     assert.ok(launchHtml.includes(`id="${id}"`), `/launch/index.html missing consumer UX element #${id}`);
   }
@@ -307,6 +314,8 @@ async function main(): Promise<void> {
     'apps/website/server.ts must expose /api/public-config.json for optional Reown/WalletConnect project ID',
   );
   assert.ok(launchJs.includes('startConcordiumWalletConnectPairing'), 'app.js must wire Concordium Mobile WalletConnect v2 pairing');
+  assert.ok(launchJs.includes('startUniversalWalletConnectPairing'), 'app.js must wire universal 700+ wallets WalletConnect v2 pairing');
+  assert.ok(launchJs.includes('renderQrSvgInto'), 'app.js must render inline QR SVG for WalletConnect v2 pairing');
   assert.ok(launchJs.includes('applyWizardLayoutMode'), 'app.js must wire 1-step-at-a-time mobile wizard mode');
   assert.ok(runnerTemplate.includes('async function discoverX402Services'), 'runner-template.js must include discoverX402Services tool');
   assert.ok(panelWorkbenchJs.includes('PANEL_PERMISSION_MODES') && panelWorkbenchJs.includes('renderDiffToPrDrawerHtml'));

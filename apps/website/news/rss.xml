@@ -6,7 +6,23 @@
     <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
     <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
     <language>en-us</language>
-    <lastBuildDate>Mon, 14 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Tue, 15 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v4.6.0: Consumer Shopping Chat in /launch/, Hosted Commerce MCP for Claude &amp; ChatGPT, Live x402-list Discovery, T3 Thread Workbench &amp; Universal WalletConnect v2 (700+ Wallets)</title>
+      <link>https://agent-os-protocol.com/news/v4.6.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v4.6.0.html</guid>
+      <pubDate>Tue, 15 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v4.6.0 turns /launch/ into a consumer-grade personal AI shopping experience on desktop and mobile while bringing Agent OS governance directly into Claude Desktop, ChatGPT Apps, and Codex: ships a T3-inspired Thread Workbench (parallel 2-4 model worktree compare, Diff-to-PR, 4 governance-bounded permission modes), hosted Streamable-HTTP &amp; stdio Agent OS Commerce MCP (POST /mcp/commerce + Claude .mcpb + ChatGPT/Codex connectors + Dual-Rail Fiat/x402 Checkout Router), live x402-list.com discovery (1,800+ payment-ready services), in-browser Shopping Chat with Spend Meter &amp; instant Freeze, 2-step gasless &lt;10082,0&gt; Concordium Agent Registry minting, a 1-step-at-a-time mobile wizard, Universal WalletConnect v2 QR &amp; deep-links for Concordium Mobile + 700+ EVM/Solana wallets, and the 128 x 128 x 26 roster expansion. Everyday users should be able to connect their Concordium ID and crypto wallets from a laptop or phone, browse live x402 services, and let their personal shopping agent work inside their browser, Claude Desktop, or ChatGPT Apps without ever touching a terminal or sharing a private key. Every spend, pull request push, and destructive action remains cryptographically bounded by hard spending caps and verified DecisionReceipts.</description>
+      <category>v4.6.0</category>
+      <category>Shopping Agent</category>
+      <category>MCP</category>
+      <category>Claude</category>
+      <category>ChatGPT</category>
+      <category>x402</category>
+      <category>WalletConnect</category>
+      <category>Concordium</category>
+      <category>Thread Workbench</category>
+    </item>
     <item>
       <title>Agent OS Protocol v4.5.0: Seamless Concordium Agent Wallets, WalletConnect CAIP-397, 1-Click Multi-Wallet &amp; Personal Agent Launcher (/launch/)</title>
       <link>https://agent-os-protocol.com/news/v4.5.0.html</link>

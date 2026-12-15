@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '4.6.0',
+    slug: 'v4.6.0',
+    date: '2026-12-15',
+    phase: 'T3-Inspired Thread Workbench, Hosted Commerce MCP (/mcp/commerce), Live x402-list Discovery, Consumer /launch/ Shopping Chat, 1-Step Mobile Wizard & Universal WalletConnect v2 (700+ Wallets)',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v4.6.0: Consumer Shopping Chat in /launch/, Hosted Commerce MCP for Claude & ChatGPT, Live x402-list Discovery, T3 Thread Workbench & Universal WalletConnect v2 (700+ Wallets)',
+    summary:
+      'v4.6.0 turns /launch/ into a consumer-grade personal AI shopping experience on desktop and mobile while bringing Agent OS governance directly into Claude Desktop, ChatGPT Apps, and Codex: ships a T3-inspired Thread Workbench (parallel 2-4 model worktree compare, Diff-to-PR, 4 governance-bounded permission modes), hosted Streamable-HTTP & stdio Agent OS Commerce MCP (POST /mcp/commerce + Claude .mcpb + ChatGPT/Codex connectors + Dual-Rail Fiat/x402 Checkout Router), live x402-list.com discovery (1,800+ payment-ready services), in-browser Shopping Chat with Spend Meter & instant Freeze, 2-step gasless <10082,0> Concordium Agent Registry minting, a 1-step-at-a-time mobile wizard, Universal WalletConnect v2 QR & deep-links for Concordium Mobile + 700+ EVM/Solana wallets, and the 128 x 128 x 26 roster expansion.',
+    whyItMatters:
+      'Everyday users should be able to connect their Concordium ID and crypto wallets from a laptop or phone, browse live x402 services, and let their personal shopping agent work inside their browser, Claude Desktop, or ChatGPT Apps without ever touching a terminal or sharing a private key. Every spend, pull request push, and destructive action remains cryptographically bounded by hard spending caps and verified DecisionReceipts.',
+    highlights: [
+      {
+        title: 'Consumer Shopping Chat, 1-Step Mobile Wizard & Universal WalletConnect v2 (700+ Wallets)',
+        body: 'Upgraded agent-os-protocol.com/launch/ with in-browser Shopping Chat, Visual Cart, live Spend Meter, instant Freeze toggle, Order Approval Cards, non-secret Welcome Back profiles, 2-step gasless <10082,0> Concordium Agent Registry minting, a 1-step mobile wizard (<= 768px), Concordium Mobile WalletConnect v2 QR/deep-link pairing, and Universal WalletConnect v2 QR & deep-links across 700+ EVM & Solana wallets.',
+      },
+      {
+        title: 'Hosted & Local Agent OS Commerce MCP (/mcp/commerce), Claude .mcpb & ChatGPT/Codex Apps',
+        body: 'Added AgentOsCommerceMcpServer (MCP 2025-03-26) over stdio (agent-os commerce mcp|connect) and hosted Streamable-HTTP POST /mcp/commerce on lobby-server, zero-secret Claude .mcpb.json manifests, 1-click ChatGPT/Codex connectors, and the Dual-Rail Checkout Policy Router uniting tokenized fiat cards (OpenAI ChatGPT Wallet compatible) with governed x402 crypto and Concordium ZKP buyer proofs.',
+      },
+      {
+        title: 'Live x402-list.com (state-of-x402) Service Browser & Discovery Tool',
+        body: 'Integrated live x402-list.com/api/v1/stats and chain/budget-filtered payment-ready service browsing directly into /launch/, runner-template.js (discoverX402Services), and AgentOsCommerceMcpServer with deterministic offline fallback.',
+      },
+      {
+        title: 'T3-Inspired Thread Workbench & 128 x 128 x 26 Roster Expansion',
+        body: 'Added ThreadWorkbenchManager (isolated worktree threads, mid-thread model handoffs, parallel 2-4 model compare, SHA-256 diff-to-PR, and 4 permission modes with non-removable DecisionReceipt gates) alongside 4 new specialist agents, 4 skills, and 2 team presets (128 x 128 x 26, 0 drift, 100% SmartDispatch-128).',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase34-workbench-commerce-mcp && npm run verify-personal-agent-launcher && npm run verify-ui',
+    tags: ['v4.6.0', 'Shopping Agent', 'MCP', 'Claude', 'ChatGPT', 'x402', 'WalletConnect', 'Concordium', 'Thread Workbench'],
+  },
+  {
     version: '4.5.0',
     slug: 'v4.5.0',
     date: '2026-12-14',
