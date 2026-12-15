@@ -2,8 +2,8 @@ Title: Concordium Wallet Integration
 Keywords: concordium, wallet, browser-wallet, web-sdk, ccd, balance, account-transaction, sponsored-transaction, cis-3, did-ccd, wallet-handoff, decision-sign, decision-receipt
 Agents: frontend, backend, api, infrastructure, identity, commerce-payments
 When to use: Connect browser apps to Concordium wallets to read balances, sign non-custodial approval receipts, and submit regular or sponsored transactions.
-Version: 1.1.0
-Last updated: 2026-12-07
+Version: 1.2.0
+Last updated: 2026-12-15
 
 Integrate a Concordium browser wallet the right way: detect the provider, read balances without NaN, and build **real SDK-typed** transaction payloads so `sendTransaction` serializes correctly. Encodes the hard-won failure modes from the Agent OS lobby wallet work (NaN balance, `A.mod is not a function`, gas paid by the user instead of the sponsor). Keys never leave the wallet — the app only ever assembles payloads and calls the wallet to sign.
 
@@ -38,8 +38,12 @@ const txHash = await provider.sendTransaction(
 ```
 Log the exact payload (contract, entrypoint, hex, energy) before submit so a contract rejection can be diagnosed against the parameter. Surface `txHash` and poll finalization; render explorer link `<explorer>/transaction/<txHash>`.
 
-### Step 5 — Prefer sponsored (gasless) transactions when the contract supports them
-If the target contract implements CIS-3 sponsored transactions / a `permit` entrypoint (the hosted Concordium registries do), the user signs a **message** and a sponsor account submits + pays the energy. Build the CIS-3 `permit` message (nonce from the contract's `nonceOf`, signature over the message), call the sponsor's submit endpoint with `{ signature, signer, message }` instead of `sendTransaction`. This spends 0 CCD from the user's wallet. Only fall back to a direct `AccountTransactionType.Update` (user pays energy) when no sponsor/permit path exists.
+### Step 5 — Prefer 2-step gasless sponsored transactions on `<10082,0>`
+The live Concordium Mainnet CIS-8004 Agent Registry (`<10082,0>`) is **sponsor-gated**: self-paid calls reject on-chain, while sponsored mints cost **0 CCD**. Follow the 2-step flow used in `apps/lobby-web/app.js` and `apps/website/launch/app.js`:
+1. **Step 1 (Sign & Host Card):** Sign the canonical `application/a2a-agent-card+json` identity fields via `provider.signMessage(account, payload)`, attach `signature`/`signedBy`, compute `cardSha256` over the exact hosted bytes, and POST to `/api/v1/agent-lobby/agent-cards` (CORS `OPTIONS` enabled).
+2. **Step 2 (Sponsor Co-Sign + Submit):** Call `/api/v1/agent-lobby/registry/call` (`build_register` or `build_set_agent_uri`), fetch live nonce from `wallet-proxy` `/v0/accNonce/<account>`, POST the unsigned update to `/api/v1/agent-lobby/registry/sponsor`, load `@concordium/wallet-connectors` sharing the exact `@concordium/web-sdk@12.0.2` instance via `?deps=`, call `connector.signAndSendSponsoredTransaction(AccountAddress.fromBase58(sender), Transaction.signableFromJSON(partiallySigned))`, and poll CCDScan GraphQL until finalized.
+
+Note: Never emit a restrictive `<meta http-equiv="Content-Security-Policy">` tag on wallet-enabled pages (it blocks Concordium Browser Wallet's injected `window.concordium` script); listen for `concordium#initialized` and always check `getMostRecentlySelectedAccount()` / `connect()` before calling `signMessage()` so whitelisting succeeds cleanly.
 
 ### Step 6 — Non-custodial `DecisionReceipt` signing via `/wallet-handoff` (Phase 9–10)
 - Start a handoff session via `POST /api/wallet-handoff/start` with `action: 'decision_sign'`, `request_id`, `decision`, `terms`, and `terms_digest`.

@@ -190,20 +190,38 @@ async function main(): Promise<void> {
   assert.equal((JSON.parse(cliMsv) as { parsed: { canonical: string } }).parsed.canonical, DEFAULT_SOC_READONLY_MSV);
   console.log('  [PASS] MSV-gated SocMcpServer JSON-RPC 2.0 & `agent-os soc` CLI verified');
 
-  // 5. 124x124x24 Roster Audit, Zero-Drift Catalog Sync & SmartDispatch-124 Precision
+  // 5. 128x128x26 Roster Audit, Zero-Drift Catalog Sync & SmartDispatch-128 Precision
   const audit = auditAgentRoster({ rootDir: root, maxJaccardOverlap: 0.55 });
   assert.equal(audit.ok, true, `Roster violations: ${JSON.stringify(audit.violations)}`);
-  assert.equal(audit.agentCount, 124, `Expected 124 agents, got ${audit.agentCount}`);
-  assert.equal(audit.skillCount, 124, `Expected 124 skills, got ${audit.skillCount}`);
-  assert.equal(audit.presetCount, 24, `Expected 24 presets, got ${audit.presetCount}`);
+  assert.equal(audit.agentCount, 128, `Expected 128 agents, got ${audit.agentCount}`);
+  assert.equal(audit.skillCount, 128, `Expected 128 skills, got ${audit.skillCount}`);
+  assert.equal(audit.presetCount, 26, `Expected 26 presets, got ${audit.presetCount}`);
 
   const agentSlugs = new Set(audit.agents.map((a) => a.slug));
   const skillSlugs = new Set(audit.skills.map((s) => s.slug));
   for (const slug of NEW_SOC_AGENTS) assert.ok(agentSlugs.has(slug), `Missing agent: ${slug}`);
   for (const slug of NEW_SOC_SKILLS) assert.ok(skillSlugs.has(slug), `Missing skill: ${slug}`);
+  for (const slug of [
+    'walletconnect-multichain-agent-architect',
+    'personal-agent-commerce-engineer',
+    'solana-onchain-policy-and-multisig-auditor',
+    'harness-reliability-and-recovery-engineer',
+  ]) {
+    assert.ok(agentSlugs.has(slug), `Missing v4.5 specialist agent: ${slug}`);
+  }
+  for (const slug of [
+    'walletconnect-caip397-and-multichain-agent-wallets',
+    'personal-agent-launcher-and-5-tool-commerce',
+    'solana-fizzl-limits-merkle-and-squads-v4',
+    'agent-harness-reliability-streams-and-idempotency',
+  ]) {
+    assert.ok(skillSlugs.has(slug), `Missing v4.5 bundled skill: ${slug}`);
+  }
 
   const presets = JSON.parse(readFileSync(join(root, 'agent-os-panel/presets.json'), 'utf8')) as Record<string, unknown>;
   assert.ok(presets['autonomous-soc-blue-team'], 'Missing autonomous-soc-blue-team preset');
+  assert.ok(presets['personal-commerce-and-multiwallet-launch'], 'Missing personal-commerce-and-multiwallet-launch preset');
+  assert.ok(presets['onchain-spend-policy-and-harness-reliability'], 'Missing onchain-spend-policy-and-harness-reliability preset');
 
   const syncCheck = execFileSync(process.execPath, [join(root, 'scripts/sync-roster-catalog.mjs'), '--check'], {
     encoding: 'utf8',
@@ -229,6 +247,50 @@ async function main(): Promise<void> {
     `Expected detection-engineering-architect, got ${r2[0]?.slug}`,
   );
 
+  const r3 = routeTaskAcrossRoster(
+    'Wire WalletConnect CAIP-397 wallet-agent-os multi-chain EVM and Solana spend-locked sessions with async human approval',
+    audit.agents,
+    3,
+  );
+  assert.equal(
+    r3[0]?.slug,
+    'walletconnect-multichain-agent-architect',
+    `Expected walletconnect-multichain-agent-architect, got ${r3[0]?.slug}`,
+  );
+
+  const r4 = routeTaskAcrossRoster(
+    'Build Personal Agent Launcher 5-tool governed browser checkout with Human Takeover, 2-step gasless CIS-8004 mint, and zero-npm runner',
+    audit.agents,
+    3,
+  );
+  assert.equal(
+    r4[0]?.slug,
+    'personal-agent-commerce-engineer',
+    `Expected personal-agent-commerce-engineer, got ${r4[0]?.slug}`,
+  );
+
+  const r5 = routeTaskAcrossRoster(
+    'Verify Solana fizzl-limits v1 v2 Merkle seller proofs, canonical PDA policy binding, Token-2022 mint gate, and Squads v4 multisig upgrade authority',
+    audit.agents,
+    3,
+  );
+  assert.equal(
+    r5[0]?.slug,
+    'solana-onchain-policy-and-multisig-auditor',
+    `Expected solana-onchain-policy-and-multisig-auditor, got ${r5[0]?.slug}`,
+  );
+
+  const r6 = routeTaskAcrossRoster(
+    'Harden agent harness reliability with tool-call batching, prompt-cache stability, mid-stream recovery, idempotency backoff, and approval version binding',
+    audit.agents,
+    3,
+  );
+  assert.equal(
+    r6[0]?.slug,
+    'harness-reliability-and-recovery-engineer',
+    `Expected harness-reliability-and-recovery-engineer, got ${r6[0]?.slug}`,
+  );
+
   let top1 = 0;
   let top3 = 0;
   for (const a of audit.agents) {
@@ -239,10 +301,10 @@ async function main(): Promise<void> {
   }
   const top1Pct = (top1 / audit.agents.length) * 100;
   const top3Pct = (top3 / audit.agents.length) * 100;
-  assert.ok(top1Pct >= 95, `SmartDispatch-124 top-1 ${top1Pct.toFixed(1)}% < 95%`);
-  assert.ok(top3Pct >= 98, `SmartDispatch-124 top-3 ${top3Pct.toFixed(1)}% < 98%`);
+  assert.ok(top1Pct >= 95, `SmartDispatch-128 top-1 ${top1Pct.toFixed(1)}% < 95%`);
+  assert.ok(top3Pct >= 98, `SmartDispatch-128 top-3 ${top3Pct.toFixed(1)}% < 98%`);
   console.log(
-    `  [PASS] 124x124x24 Roster audited (0 violations, maxOverlap=${audit.maxObservedOverlap?.jaccard}, 0 drift, top1=${top1Pct.toFixed(1)}%, top3=${top3Pct.toFixed(1)}%)`,
+    `  [PASS] 128x128x26 Roster audited (0 violations, maxOverlap=${audit.maxObservedOverlap?.jaccard}, 0 drift, top1=${top1Pct.toFixed(1)}%, top3=${top3Pct.toFixed(1)}%)`,
   );
 
   console.log('\nSOC Blue-Team, MSV & Detection-as-Code verification passed.\n');

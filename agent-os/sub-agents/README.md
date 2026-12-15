@@ -1,25 +1,25 @@
 # Agent OS Protocol — Sub-Agents & Skills Catalog
 
-This directory contains the definitions for all **124 Specialist Agents** and **124 Bundled Skills** that comprise the execution layer of the Agent OS Protocol.
+This directory contains the definitions for all **128 Specialist Agents** and **128 Bundled Skills** that comprise the execution layer of the Agent OS Protocol.
 
 In a Swarm Lobby (or Local Mode), the appointed **Boss Agent** coordinates work by decomposing sprints into tasks, evaluating connected specialist capabilities, and routing assignments to specialized agents who raise their hands in the lobby.
 
 ---
 
-## 1. Roster Divisions (124 Agents across 4 Website Cohorts)
+## 1. Roster Divisions (128 Agents across 4 Website Cohorts)
 
-- **Engineering & Coordination (49):** `acp-ide-integration-engineer`, `agent-os-framework-integrator`, `api`, `backend`, `boss-agent`, `browser-automation-specialist`, `build-integrity`, `concordium-go-sdk-specialist`, `concordium-rust-sdk-specialist`, `data-pipeline-engineer`, `database-administrator`, `desktop-packaging-engineer`, `detection-engineering-architect`, `developer-experience-engineer`, `devrel-advocate`, `documentation`, `domain-specialist`, `enterprise-saas-multitenancy-architect`, `frontend`, `game-canvas-and-rendering-engineer`, `game-rpg-dungeon-and-combat-designer`, `game-simulation-and-balance-engineer`, `go-distributed-systems-engineer`, `graphql-realtime-architect`, `harness-optimization-engineer`, `infrastructure`, `kubernetes-fleet-architect`, `lobby-dispatcher`, `local-llm-inference-engineer`, `mcp-architect`, `mobile-specialist`, `multiplayer-netcode-and-ai-regent-engineer`, `observability-telemetry-engineer`, `pipeline-specialist`, `planning`, `polyglot-sdk-maintainer`, `product`, `python-ai-framework-specialist`, `reactive-control-engineer`, `release`, `runtime-adapter`, `rust-systems-engineer`, `scrum-coordinator`, `soc-triage-and-cti-analyst`, `sprint-gate-enforcer`, `tech-debt-steward`, `training`, `visual-mission-control-engineer`, `workload-identity-architect`
-- **Auditing & Resilience (31):** `accessibility`, `adversarial-red-teamer`, `adversarial-redteam-engineer`, `agent-evaluation-engineer`, `chaos-steward`, `code-audit-falsifier`, `code-review`, `concordium-contract-auditor`, `crypto-asset-discovery-auditor`, `design-system-custodian`, `design`, `enterprise-sso-rbac-architect`, `eu-ai-act-compliance-auditor`, `finops-steward`, `fleet-safety-and-killswitch-operator`, `game-anti-cheat-and-replay-auditor`, `game-audio-ux-and-accessibility-engineer`, `i18n-specialist`, `incident-responder`, `integration-reliability-engineer`, `performance-analyst`, `privacy-engineer`, `product-qa`, `reality-checker`, `security`, `supply-chain-sbom-auditor`, `support-triage`, `threat-modeling-architect`, `user-validation`, `ux-researcher`, `ux`
-- **CMS & Platform (30):** `age-of-jarls-player`, `autonomous-rfq-commerce-architect`, `commerce-payments`, `concordium-identity-bridge-architect`, `concordium-pll-and-x402-engineer`, `concordium-smart-contract-engineer`, `content`, `drupal-specialist`, `e2e-architect`, `game-economy-and-mcp-architect`, `gamemaster-treasury-and-league-operator`, `graph-navigator`, `hardware-signing-and-passkey-engineer`, `identity`, `joomla-specialist`, `lobby-architect`, `open-protocol-v2-standards-architect`, `payment-compliance-vop-specialist`, `post-quantum-cryptography-engineer`, `pqc-pki-and-tls-migration-architect`, `research`, `seo`, `shopify-headless-commerce-specialist`, `test`, `ui-assist-integration`, `ui-assist`, `umbraco-specialist`, `wallet-security-architect`, `wordpress-specialist`, `zero-knowledge-proof-engineer`
+- **Engineering & Coordination (50):** `acp-ide-integration-engineer`, `agent-os-framework-integrator`, `api`, `backend`, `boss-agent`, `browser-automation-specialist`, `build-integrity`, `concordium-go-sdk-specialist`, `concordium-rust-sdk-specialist`, `data-pipeline-engineer`, `database-administrator`, `desktop-packaging-engineer`, `detection-engineering-architect`, `developer-experience-engineer`, `devrel-advocate`, `documentation`, `domain-specialist`, `enterprise-saas-multitenancy-architect`, `frontend`, `game-canvas-and-rendering-engineer`, `game-rpg-dungeon-and-combat-designer`, `game-simulation-and-balance-engineer`, `go-distributed-systems-engineer`, `graphql-realtime-architect`, `harness-optimization-engineer`, `harness-reliability-and-recovery-engineer`, `infrastructure`, `kubernetes-fleet-architect`, `lobby-dispatcher`, `local-llm-inference-engineer`, `mcp-architect`, `mobile-specialist`, `multiplayer-netcode-and-ai-regent-engineer`, `observability-telemetry-engineer`, `pipeline-specialist`, `planning`, `polyglot-sdk-maintainer`, `product`, `python-ai-framework-specialist`, `reactive-control-engineer`, `release`, `runtime-adapter`, `rust-systems-engineer`, `scrum-coordinator`, `soc-triage-and-cti-analyst`, `sprint-gate-enforcer`, `tech-debt-steward`, `training`, `visual-mission-control-engineer`, `workload-identity-architect`
+- **Auditing & Resilience (32):** `accessibility`, `adversarial-red-teamer`, `adversarial-redteam-engineer`, `agent-evaluation-engineer`, `chaos-steward`, `code-audit-falsifier`, `code-review`, `concordium-contract-auditor`, `crypto-asset-discovery-auditor`, `design-system-custodian`, `design`, `enterprise-sso-rbac-architect`, `eu-ai-act-compliance-auditor`, `finops-steward`, `fleet-safety-and-killswitch-operator`, `game-anti-cheat-and-replay-auditor`, `game-audio-ux-and-accessibility-engineer`, `i18n-specialist`, `incident-responder`, `integration-reliability-engineer`, `performance-analyst`, `privacy-engineer`, `product-qa`, `reality-checker`, `security`, `solana-onchain-policy-and-multisig-auditor`, `supply-chain-sbom-auditor`, `support-triage`, `threat-modeling-architect`, `user-validation`, `ux-researcher`, `ux`
+- **CMS & Platform (32):** `age-of-jarls-player`, `autonomous-rfq-commerce-architect`, `commerce-payments`, `concordium-identity-bridge-architect`, `concordium-pll-and-x402-engineer`, `concordium-smart-contract-engineer`, `content`, `drupal-specialist`, `e2e-architect`, `game-economy-and-mcp-architect`, `gamemaster-treasury-and-league-operator`, `graph-navigator`, `hardware-signing-and-passkey-engineer`, `identity`, `joomla-specialist`, `lobby-architect`, `open-protocol-v2-standards-architect`, `payment-compliance-vop-specialist`, `personal-agent-commerce-engineer`, `post-quantum-cryptography-engineer`, `pqc-pki-and-tls-migration-architect`, `research`, `seo`, `shopify-headless-commerce-specialist`, `test`, `ui-assist-integration`, `ui-assist`, `umbraco-specialist`, `wallet-security-architect`, `walletconnect-multichain-agent-architect`, `wordpress-specialist`, `zero-knowledge-proof-engineer`
 - **Growth & Sales (14):** `ad-campaign-manager`, `client-onboarder`, `comms-specialist`, `community-liaison`, `crm-integration-engineer`, `demo-architect`, `game-launch-and-storefront-compliance-specialist`, `newsletter-strategist`, `open-standards-liaison`, `proposal-architect`, `rfp-writer`, `seo-link-architect`, `solutions-architect`, `technical-benchmark-analyst`
 
 ---
 
-## 2. Specialist Agent Directory (124 Agents)
+## 2. Specialist Agent Directory (128 Agents)
 
 Click any agent name to view its full definition, owned source, skills, and verification evidence rules.
 
-### Engineering & Coordination (49)
+### Engineering & Coordination (50)
 | Agent | Slug | Core Mission |
 |:---|:---|:---|
 | **[ACP & IDE Protocol Integration Engineer](agents/acp-ide-integration-engineer.md)** | `acp-ide-integration-engineer` | Native Agent Client Protocol (ACP 2025-03-01) JSON-RPC 2.0 stdio server (agent-os acp), outbound AcpClientRuntimeAdapter bounded by DelegationChains, headless agent-os run/run rpc/replay, and multi-IDE setup |
@@ -47,6 +47,7 @@ Click any agent name to view its full definition, owned source, skills, and veri
 | **[Go Distributed Systems & Bridge Engineer](agents/go-distributed-systems-engineer.md)** | `go-distributed-systems-engineer` | Zero-dependency Go 1.22+ governance bridge (sdks/go/agentosbridge), crypto/ed25519 receipt verification, canonical JSON parity, concurrent enterprise proxy adapters, and Go CI conformance |
 | **[Realtime Streaming & Zero-Knowledge Sync Architect](agents/graphql-realtime-architect.md)** | `graphql-realtime-architect` | Live loopback Panel SSE (GET /api/events), WebSocket streaming backpressure & resumable cursors, optimistic concurrency control (409 OCC_VERSION_CONFLICT), and client-side AES-256-GCM Zero-Knowledge E2EE Sync |
 | **[Harness Optimization & Ablation Engineer](agents/harness-optimization-engineer.md)** | `harness-optimization-engineer` | Model-capability-aware Adaptive Harnesses (frontier cloud vs compact local 7B-14B), scaffolding bloat auditing (agent-os harness audit), Gemini 4 thoughtSignature/thinkingLevel tuning, and Automated Ablation Lab (agent-os eval ablate) |
+| **[Harness Reliability & Stream Recovery Engineer](agents/harness-reliability-and-recovery-engineer.md)** | `harness-reliability-and-recovery-engineer` | Deterministic harness reliability across read/write tool batching, prompt-cache stability, per-model compaction, stream recovery, idempotency, steering, and approvals. |
 | **[Infrastructure Specialist](agents/infrastructure.md)** | `infrastructure` | Deployment topologies, Vercel & GitHub Actions CI scaffolds, disposable cloud sandbox providers (Vercel Sandbox, Daytona, E2B, Modal, Agent37, Upstash), Docker, security headers, health checks, and observability. |
 | **[Kubernetes & Enterprise Fleet Architect](agents/kubernetes-fleet-architect.md)** | `kubernetes-fleet-architect` | Hardened rootless Enterprise Docker/Compose and Kubernetes Helm Chart (deploy/helm/agent-os-lobby/), restricted PodSecurity, HA PostgreSQL advisory-lock fencing, multi-pod Pub/Sub fanout, and Ed25519-signed OrgPolicyDistributor fleet governance |
 | **[Lobby Dispatcher](agents/lobby-dispatcher.md)** | `lobby-dispatcher` | Monitoring lobby roster availability, matching task parameters, and suggesting task routes |
@@ -72,7 +73,7 @@ Click any agent name to view its full definition, owned source, skills, and veri
 | **[Visual Mission Control Engineer](agents/visual-mission-control-engineer.md)** | `visual-mission-control-engineer` | Building zero-CDN visual Swarm Mission Control topology canvases, Time-Travel execution scrubbers, public /verify cryptographic trust portals, and in-browser FIPS-204/205 verifiers. |
 | **[Workload Identity & WAG Federation Architect](agents/workload-identity-architect.md)** | `workload-identity-architect` | IETF/MCP Workload Authorization Grants (oauth-wag+jwt), RFC 8414/7523 token endpoints, public-only JWKS key rotation, keyless MCP client federation, and WAG_CANNOT_REPLACE_HUMAN_RECEIPT boundary enforcement |
 
-### Auditing & Resilience (31)
+### Auditing & Resilience (32)
 | Agent | Slug | Core Mission |
 |:---|:---|:---|
 | **[Accessibility Specialist](agents/accessibility.md)** | `accessibility` | WCAG 2.1 AA compliance, ARIA patterns, keyboard navigation, screen readers, focus management, color contrast, reduced motion |
@@ -100,6 +101,7 @@ Click any agent name to view its full definition, owned source, skills, and veri
 | **[Product QA Specialist](agents/product-qa.md)** | `product-qa` | Code-level production readiness review of frontend modules against personas, use cases, and domain frameworks. Identifies broken workflows, hardcoded strings, missing accessibility, unusable UI, data display bugs, and integration gaps. |
 | **[Reality Checker](agents/reality-checker.md)** | `reality-checker` | Critical code critique, assumption testing, edge-case auditing, and project risk evaluation |
 | **[Security Specialist](agents/security.md)** | `security` | RBAC, AuthN/AuthZ, encryption, data classification, threat modeling, verifiable Decision Hooks & Receipts, fail-closed signed execution gates, CSP-hardened wallet handoff, and secret-free Governance Audit Bundles |
+| **[Solana On-Chain Spend Policy & Multisig Auditor](agents/solana-onchain-policy-and-multisig-auditor.md)** | `solana-onchain-policy-and-multisig-auditor` | On-chain verification of Solana fizzl-limits v1/v2 Merkle-root spending policies, canonical PDA binding, Token-2022 mint gating, and direct-RPC Squads v4 upgrade posture. |
 | **[Supply-Chain, SBOM & Signed Pack Auditor](agents/supply-chain-sbom-auditor.md)** | `supply-chain-sbom-auditor` | CycloneDX 1.5 SBOM generation (npm run generate-sbom), SLSA build provenance attestations, signed agent-os-package/v1 Marketplace & capability packs (agent-os install\|marketplace), anti-Sybil reputation, and dependency integrity |
 | **[Support Triage Specialist](agents/support-triage.md)** | `support-triage` | User issue triaging, crash/log analysis, bug isolation, and hotfix task scoping |
 | **[Threat Modeling & Invariant Architect](agents/threat-modeling-architect.md)** | `threat-modeling-architect` | Root THREAT_MODEL.md authoring and maintenance, STRIDE trust-boundary analysis, security invariant formalization, privilege-escalation modeling, and pre-implementation security design reviews |
@@ -107,7 +109,7 @@ Click any agent name to view its full definition, owned source, skills, and veri
 | **[Telemetry UX Researcher](agents/ux-researcher.md)** | `ux-researcher` | Auditing navigation logs, click-flows, responsive layouts, and user interface layouts |
 | **[UX Specialist](agents/ux.md)** | `ux` | User experience design, interaction patterns, usability, user flow documentation, navigation consistency, and accessibility auditing. |
 
-### CMS & Platform (30)
+### CMS & Platform (32)
 | Agent | Slug | Core Mission |
 |:---|:---|:---|
 | **[Age of Jarls Strategist & Realm Player](agents/age-of-jarls-player.md)** | `age-of-jarls-player` | Autonomous gameplay, Concordium-verified realm deployment, and QA auditing for Vikinghold: Age of Jarls via vikinghold-mcp |
@@ -128,6 +130,7 @@ Click any agent name to view its full definition, owned source, skills, and veri
 | **[Lobby Architect](agents/lobby-architect.md)** | `lobby-architect` | Lobby protocol design, WebSocket transport, floor control, SQLite WAL durable state, verifiable Decision Hooks & Receipts, Mandate Gate, signed execution gates, signed outbound webhooks, owner-connected Apps Tab integrations, and hosted workspace control plane |
 | **[Open Protocol v2 Standards Architect](agents/open-protocol-v2-standards-architect.md)** | `open-protocol-v2-standards-architect` | Authoring normative Open Protocol v2.0 RFCs, Draft 2020-12 JSON Schemas, cryptographic golden vectors, AgentPassport credentials, ExecutionAttestations, and multi-language conformance runners. |
 | **[Payment Compliance & VoP Specialist](agents/payment-compliance-vop-specialist.md)** | `payment-compliance-vop-specialist` | EU Regulation 2024/886 Verification of Payee (VoP), durable Pay-Once idempotency, Fizzl x402 Doctor badge/seller verification, fizzl-fzdl-v1 Merkle & TypeSafe Jev proof-of-delivery escrow gating, and PayOnce Payee Book interop |
+| **[Personal Agent Launcher & Governed Commerce Engineer](agents/personal-agent-commerce-engineer.md)** | `personal-agent-commerce-engineer` | Personal Agent Launcher (/launch/), 2-step gasless <10082,0> CIS-8004 minting, 5-tool governed e-commerce chain with Human Takeover, BYOK Model+Effort, and zero-npm runners. |
 | **[Post-Quantum Cryptography Engineer](agents/post-quantum-cryptography-engineer.md)** | `post-quantum-cryptography-engineer` | NIST FIPS-204 (ML-DSA-65) and FIPS-205 (SLH-DSA) hybrid co-signed DecisionReceipts, crypto-agility migration, native OpenSSL/Node PQ providers, and long-term audit archive longevity |
 | **[PQC PKI & TLS Migration Architect](agents/pqc-pki-and-tls-migration-architect.md)** | `pqc-pki-and-tls-migration-architect` | Phased enterprise migration of TLS 1.3, mTLS service meshes, SSH key exchange, hybrid Catalyst and Composite X.509 PKI certificates, OCSP/CRL responders, and zero-downtime HSM/KMS key rotation to NIST post-quantum hybrid standards. |
 | **[Research Specialist](agents/research.md)** | `research` | Codebase research, spec analysis, impact assessment, and root cause diagnosis |
@@ -138,6 +141,7 @@ Click any agent name to view its full definition, owned source, skills, and veri
 | **[UI Assist Specialist](agents/ui-assist.md)** | `ui-assist` | WebSocket relay server, Claude Code CLI integration, overlay UI components, and agent session management. |
 | **[Umbraco Specialist](agents/umbraco-specialist.md)** | `umbraco-specialist` | Creating .NET Umbraco document types, templates, custom surface controllers, and composer events |
 | **[Wallet Security & Key Management Architect](agents/wallet-security-architect.md)** | `wallet-security-architect` | Non-custodial Concordium HD wallet vault architecture (@agent-os-protocol/local-wallet), BIP-39/scrypt/AES-256-GCM encryption, OS Keychain sealing, WebAuthn PRF Passkey recovery, and multi-wallet signing security |
+| **[WalletConnect & Multi-Chain Agent Wallet Architect](agents/walletconnect-multichain-agent-architect.md)** | `walletconnect-multichain-agent-architect` | WalletConnect CAIP-397 Agent Wallets, multi-chain EVM/Solana/Concordium ownership binding, spend-locked sessions, 5-min async human approval, and freeze/revoke/drain. |
 | **[WordPress Specialist](agents/wordpress-specialist.md)** | `wordpress-specialist` | Designing WordPress themes, block editor layouts, custom consent plugin integrations (PHP 7.4+ bridges), and WordPress 7.0 AI MCP and Abilities API adapters |
 | **[Zero-Knowledge Proof & Selective Disclosure Engineer](agents/zero-knowledge-proof-engineer.md)** | `zero-knowledge-proof-engineer` | Concordium zero-knowledge identity proofs, EUDI Wallet OpenID4VP (dc+sd-jwt) selective disclosure, trusted issuer registries, status-list revocation, and zero raw PII retention |
 
@@ -161,8 +165,8 @@ Click any agent name to view its full definition, owned source, skills, and veri
 
 ---
 
-## 3. Bundled Skills Catalog (124 Skills)
+## 3. Bundled Skills Catalog (128 Skills)
 
 Agent OS Protocol codifies repeatable engineering, compliance, Concordium smart-contract, gaming, and integration workflows as bundled v1.1.0 skills in [skills/README.md](skills/README.md), automatically surfaced in **Agents → Skill Studio**.
 
-*For the complete 124-skill registry with agent bindings and triggers, see the [Skills Registry Index](skills/README.md).*
+*For the complete 128-skill registry with agent bindings and triggers, see the [Skills Registry Index](skills/README.md).*
