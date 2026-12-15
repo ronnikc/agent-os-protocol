@@ -287,10 +287,27 @@ async function main(): Promise<void> {
     'btn-copy-codex-cli',
     'receipts-drawer',
     'advanced-runner-drawer',
+    'btn-toggle-wizard-mode',
+    'btn-connect-ccd-mobile',
+    'ccd-mobile-wc-panel',
+    'ccd-mobile-address-input',
+    'btn-link-ccd-mobile-address',
+    'btn-start-wc-pair',
+    'wc-uri-container',
+    'wc-uri-text',
   ]) {
     assert.ok(launchHtml.includes(`id="${id}"`), `/launch/index.html missing consumer UX element #${id}`);
   }
+  assert.ok(launchHtml.includes('data-wizard-goto='), '/launch/index.html must include mobile wizard Back/Continue navigation');
+  assert.ok(launchHtml.includes('.wizard-focused'), '/launch/index.html must include .wizard-focused 1-step-at-a-time mobile CSS');
   assert.ok(launchHtml.includes('https://x402-list.com/state-of-x402'), '/launch/index.html must attribute x402-list.com/state-of-x402');
+  const websiteServerTs = readFileSync(join(ROOT, 'apps/website/server.ts'), 'utf8');
+  assert.ok(
+    websiteServerTs.includes('/api/public-config.json') && websiteServerTs.includes('AGENT_OS_WALLETCONNECT_PROJECT_ID'),
+    'apps/website/server.ts must expose /api/public-config.json for optional Reown/WalletConnect project ID',
+  );
+  assert.ok(launchJs.includes('startConcordiumWalletConnectPairing'), 'app.js must wire Concordium Mobile WalletConnect v2 pairing');
+  assert.ok(launchJs.includes('applyWizardLayoutMode'), 'app.js must wire 1-step-at-a-time mobile wizard mode');
   assert.ok(runnerTemplate.includes('async function discoverX402Services'), 'runner-template.js must include discoverX402Services tool');
   assert.ok(panelWorkbenchJs.includes('PANEL_PERMISSION_MODES') && panelWorkbenchJs.includes('renderDiffToPrDrawerHtml'));
 

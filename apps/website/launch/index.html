@@ -127,9 +127,22 @@
     .mint-meta-item code { font-size: 11.5px; color: var(--color-cyan); word-break: break-all; }
     .mint-meta-item a { color: #38bdf8; text-decoration: underline; font-size: 11.5px; }
     .net-badge { display: inline-block; font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: rgba(49, 140, 255, 0.16); border: 1px solid rgba(49, 140, 255, 0.35); color: #93c5fd; margin-left: 6px; vertical-align: middle; }
-    @media (max-width: 720px) {
-      .launch-stepper { grid-template-columns: repeat(2, 1fr); top: 64px; }
-      .launch-main { padding: 92px 14px 64px; }
+    .wizard-mode-bar { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin: -10px 0 14px 0; font-size: 12px; color: var(--color-text-muted); }
+    .step-nav-footer { display: none; justify-content: space-between; align-items: center; gap: 10px; margin-top: 18px; padding-top: 14px; border-top: 1px solid rgba(148, 163, 184, 0.18); }
+    .launch-grid.wizard-focused .launch-card { display: none; }
+    .launch-grid.wizard-focused .launch-card.wizard-step-visible { display: block; }
+    .launch-grid.wizard-focused .step-nav-footer { display: flex; }
+    .ccd-mobile-panel { margin-top: 12px; padding: 14px 16px; border-radius: 12px; background: rgba(4, 11, 26, 0.9); border: 1px solid rgba(49, 140, 255, 0.4); font-size: 12.5px; }
+    .ccd-mobile-panel h4 { margin: 0 0 6px 0; font-size: 14px; color: var(--color-text); }
+    .wc-uri-box { margin-top: 10px; padding: 10px; border-radius: 8px; background: #040914; border: 1px solid rgba(0, 229, 212, 0.35); word-break: break-all; font-family: 'Fira Code', monospace; font-size: 11px; color: #a5f3fc; }
+    @media (max-width: 768px) {
+      .launch-stepper { grid-template-columns: repeat(2, 1fr); top: 64px; gap: 6px; padding: 8px; }
+      .stepper-btn { font-size: 11.5px; padding: 8px 6px; }
+      .launch-main { padding: 86px 12px 64px; }
+      .launch-card { padding: 16px; }
+      .launch-hero h1 { font-size: 1.65rem; }
+      .launch-hero p { font-size: 14px; }
+      .launch-actions .launch-btn { flex: 1 1 auto; text-align: center; justify-content: center; }
     }
   </style>
 </head>
@@ -184,11 +197,15 @@
 
     <!-- Sticky 4-Step Progress Bar -->
     <nav class="launch-stepper" aria-label="Setup Progress">
-      <a href="#launch-step-1" class="stepper-btn active" id="stepper-1"><span class="stepper-num">1</span> Wallets</a>
-      <a href="#launch-step-2" class="stepper-btn" id="stepper-2"><span class="stepper-num">2</span> Agent ID &amp; Budget</a>
-      <a href="#launch-step-3" class="stepper-btn" id="stepper-3"><span class="stepper-num">3</span> AI &amp; x402 Stores</a>
-      <a href="#launch-step-4" class="stepper-btn" id="stepper-4"><span class="stepper-num">4</span> Shop Live</a>
+      <a href="#launch-step-1" class="stepper-btn active" id="stepper-1" data-wizard-goto="1"><span class="stepper-num">1</span> Wallets</a>
+      <a href="#launch-step-2" class="stepper-btn" id="stepper-2" data-wizard-goto="2"><span class="stepper-num">2</span> Agent ID &amp; Budget</a>
+      <a href="#launch-step-3" class="stepper-btn" id="stepper-3" data-wizard-goto="3"><span class="stepper-num">3</span> AI &amp; x402 Stores</a>
+      <a href="#launch-step-4" class="stepper-btn" id="stepper-4" data-wizard-goto="4"><span class="stepper-num">4</span> Shop Live</a>
     </nav>
+    <div class="wizard-mode-bar">
+      <span id="wizard-mode-hint">Viewing all 4 steps</span>
+      <button type="button" class="launch-btn secondary sm" id="btn-toggle-wizard-mode">Focus 1 Step at a Time</button>
+    </div>
 
     <!-- Welcome Back Saved Non-Secret Profile Banner -->
     <div class="saved-profile-banner" id="saved-profile-banner" hidden>
@@ -215,12 +232,51 @@
         </p>
         <div class="launch-actions">
           <button type="button" class="launch-btn" id="btn-connect-ccd">Connect Concordium Wallet</button>
+          <button type="button" class="launch-btn secondary" id="btn-connect-ccd-mobile">Connect Mobile Wallet (WalletConnect)</button>
           <button type="button" class="launch-btn secondary" id="btn-open-ccd-wizard">New to Concordium? Setup Wizard</button>
           <button type="button" class="launch-btn secondary" id="btn-add-eth">+ Add EVM Wallet (MetaMask / ETH / Base / BNB)</button>
           <button type="button" class="launch-btn secondary" id="btn-add-sol">+ Add Solana (MetaMask / Phantom)</button>
           <button type="button" class="launch-btn secondary" id="btn-demo-wallet">Try Demo Identity (No Wallet Needed)</button>
         </div>
         <div id="ccd-connect-feedback" role="status" style="margin-top:8px;font-size:12px;color:var(--color-cyan);"></div>
+
+        <!-- Concordium Mobile Wallet (WalletConnect v2) & Mobile Address Quick-Connect Panel -->
+        <div class="ccd-mobile-panel" id="ccd-mobile-wc-panel" hidden>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <h4>Connect Concordium Mobile Wallet (iOS / Android)</h4>
+            <button type="button" class="launch-btn secondary sm" id="btn-close-ccd-mobile">Close</button>
+          </div>
+          <p style="margin:0 0 10px 0;color:var(--color-text-muted);line-height:1.5;">
+            On a phone, browser extensions aren't available — pair directly with <strong>Concordium Mobile Wallet / CryptoX</strong> via WalletConnect v2, or link your 50-character Concordium Mainnet account below to configure your agent &amp; export to Claude/ChatGPT right now.
+          </p>
+          <div id="wc-live-pairing-area" style="margin-bottom:10px;">
+            <div class="launch-row" style="grid-template-columns:1fr auto;align-items:end;margin-bottom:6px;">
+              <label class="launch-field">Optional Reown / WalletConnect Project ID (free at <a href="https://dashboard.reown.com" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;">dashboard.reown.com ↗</a> — public client ID, not a secret)
+                <input id="wc-project-id-input" placeholder="Auto-filled if set on server, or paste free Reown Project ID for live QR/deep-link pairing" />
+              </label>
+              <button type="button" class="launch-btn sm" id="btn-start-wc-pair" style="height:36px;">Start WalletConnect v2</button>
+            </div>
+            <div id="wc-pairing-status" style="font-size:12px;color:var(--color-cyan);"></div>
+            <div id="wc-uri-container" hidden>
+              <div class="wc-uri-box" id="wc-uri-text"></div>
+              <div class="launch-actions" style="margin-top:8px;">
+                <a id="wc-deeplink-btn" href="#" class="launch-btn sm" style="text-decoration:none;display:inline-flex;align-items:center;">Open Concordium Mobile App ↗</a>
+                <button type="button" class="launch-btn secondary sm" id="btn-copy-wc-uri">Copy WalletConnect URI</button>
+              </div>
+            </div>
+          </div>
+          <div style="padding-top:10px;border-top:1px solid rgba(148,163,184,0.18);">
+            <div class="launch-row" style="grid-template-columns:1fr auto;align-items:end;margin-bottom:4px;">
+              <label class="launch-field">No WalletConnect Relay Yet? Link Your Concordium Mobile Account Address Directly
+                <input id="ccd-mobile-address-input" maxlength="56" placeholder="Paste your 50-char Concordium Mainnet address (starts with 4...)" />
+              </label>
+              <button type="button" class="launch-btn secondary sm" id="btn-link-ccd-mobile-address" style="height:36px;">Link Mobile Account</button>
+            </div>
+            <div style="font-size:11.5px;color:var(--color-text-muted);">
+              Using EVM or Solana on mobile? Open this page inside the <strong>MetaMask Mobile</strong> or <strong>Phantom Mobile</strong> in-app browser for 1-tap signing, or get <a href="https://www.concordium.com/wallets" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;">Concordium Mobile Wallet ↗</a>.
+            </div>
+          </div>
+        </div>
 
         <div id="evm-multi-network-bar" hidden style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(49,140,255,0.07);border:1px solid rgba(49,140,255,0.28);">
           <div style="font-size:11.5px;color:var(--color-text-muted);margin-bottom:6px;">
@@ -346,6 +402,10 @@
         </div>
 
         <div class="wallet-list" id="connected-wallets-list"></div>
+        <div class="step-nav-footer">
+          <span style="font-size:12px;color:var(--color-text-muted);">Step 1 of 4</span>
+          <button type="button" class="launch-btn" data-wizard-goto="2">Continue: Agent ID &amp; Budget →</button>
+        </div>
       </section>
 
       <!-- STEP 2 -->
@@ -435,6 +495,10 @@
           <label class="launch-field">Optional Approval Alert Webhook (Slack / Discord / Telegram — notify-only, can never sign)
             <input id="approval-webhook" placeholder="Optional HTTPS webhook (CHAT_NOTIFICATION_CANNOT_SIGN enforced)" />
           </label>
+        </div>
+        <div class="step-nav-footer">
+          <button type="button" class="launch-btn secondary" data-wizard-goto="1">← Back: Wallets</button>
+          <button type="button" class="launch-btn" data-wizard-goto="3">Continue: AI &amp; x402 Stores →</button>
         </div>
       </section>
 
@@ -569,6 +633,10 @@
             <input id="mcp-servers" placeholder="Optional: https://store.example.com/mcp (wrapped automatically by your spend caps)" />
           </label>
         </details>
+        <div class="step-nav-footer">
+          <button type="button" class="launch-btn secondary" data-wizard-goto="2">← Back: Agent ID &amp; Budget</button>
+          <button type="button" class="launch-btn" data-wizard-goto="4">Continue: Shop Live →</button>
+        </div>
       </section>
 
       <!-- STEP 4 -->
@@ -697,10 +765,14 @@
           </div>
           <pre class="launch-log" id="launch-output">Ready. Activity log for developers and guardrail dry-runs.</pre>
         </details>
+        <div class="step-nav-footer">
+          <button type="button" class="launch-btn secondary" data-wizard-goto="3">← Back: AI &amp; x402 Stores</button>
+          <span style="font-size:12px;color:#86efac;font-weight:600;">✓ All 4 Steps Ready</span>
+        </div>
       </section>
     </div>
   </main>
 
-  <script type="module" src="/launch/app.js?v=4.6.0-shop2"></script>
+  <script type="module" src="/launch/app.js?v=4.6.0-mobile1"></script>
 </body>
 </html>

@@ -86,6 +86,10 @@ const launcherState = {
   x402Services: FALLBACK_X402_SERVICES.slice(),
   x402Stats: null,
   hasChatted: false,
+  wizardFocusedMode: false,
+  activeWizardStep: 1,
+  wcProjectId: '',
+  activeWcConnector: null,
   pendingApproval: null,
   ephemeralKeyPair: null,
 };
@@ -495,13 +499,16 @@ async function anchorAgentOnChainSponsored(fields) {
   }
 
   const signable = Transaction.signableFromJSON(sponsorRes.transaction);
-  const noop = () => {};
-  const connector = await BrowserWalletConnector.create({
-    onChainChanged: noop,
-    onAccountChanged: noop,
-    onConnected: noop,
-    onDisconnected: noop,
-  });
+  let connector = launcherState.activeWcConnector;
+  if (!connector) {
+    const noop = () => {};
+    connector = await BrowserWalletConnector.create({
+      onChainChanged: noop,
+      onAccountChanged: noop,
+      onConnected: noop,
+      onDisconnected: noop,
+    });
+  }
   const txHash = await connector.signAndSendSponsoredTransaction(AccountAddress.fromBase58(fields.owner), signable);
   return {
     txHash: String(txHash),
@@ -706,9 +713,11 @@ function updateBudgetAndStepperUi() {
     { el: $('stepper-3'), num: '3', done: Boolean(($('allowed-sellers')?.value?.trim()) || ($('byok-temp-key')?.value?.trim()) || launcherState.hasChatted) },
     { el: $('stepper-4'), num: '4', done: launcherState.hasChatted || launcherState.receipts.length > 0 },
   ];
-  // Highlight the first incomplete step as active (or step 4 once all done)
+  // Highlight the first incomplete step as active (or step 4 once all done), unless user explicitly stepped in focused wizard mode
   const firstPendingIdx = stepStates.findIndex((s) => !s.done);
-  const activeIdx = firstPendingIdx === -1 ? 3 : firstPendingIdx;
+  const activeIdx = launcherState.wizardFocusedMode
+    ? Math.max(0, Math.min(3, (launcherState.activeWizardStep || 1) - 1))
+    : (firstPendingIdx === -1 ? 3 : firstPendingIdx);
   stepStates.forEach((s, idx) => {
     if (!s.el) return;
     s.el.classList.toggle('done', s.done);
@@ -716,6 +725,148 @@ function updateBudgetAndStepperUi() {
     const numEl = s.el.querySelector('.stepper-num');
     if (numEl) numEl.textContent = s.done ? '✓' : s.num;
   });
+}
+
+function applyWizardLayoutMode() {
+  const grid = document.querySelector('.launch-grid');
+  const toggleBtn = $('btn-toggle-wizard-mode');
+  const hint = $('wizard-mode-hint');
+  if (grid) grid.classList.toggle('wizard-focused', launcherState.wizardFocusedMode);
+  if (toggleBtn) {
+    toggleBtn.textContent = launcherState.wizardFocusedMode ? 'Show All 4 Steps' : 'Focus 1 Step at a Time';
+  }
+  if (hint) {
+    hint.textContent = launcherState.wizardFocusedMode
+      ? `Step ${launcherState.activeWizardStep} of 4 (Step-by-Step Mode)`
+      : 'Viewing all 4 steps';
+  }
+  for (let i = 1; i <= 4; i++) {
+    const card = $(`launch-step-${i}`);
+    if (card) card.classList.toggle('wizard-step-visible', i === launcherState.activeWizardStep);
+  }
+  updateBudgetAndStepperUi();
+}
+
+function goToWizardStep(stepNum, scrollTop = true) {
+  const n = Math.max(1, Math.min(4, Number(stepNum) || 1));
+  launcherState.activeWizardStep = n;
+  applyWizardLayoutMode();
+  if (scrollTop) {
+    const target = $(`launch-step-${n}`);
+    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
+async function fetchPublicLaunchConfig() {
+  try {
+    const res = await fetch('/api/public-config.json');
+    if (!res.ok) return;
+    const data = await res.json();
+    if (typeof data?.walletConnectProjectId === 'string' && data.walletConnectProjectId.trim()) {
+      launcherState.wcProjectId = data.walletConnectProjectId.trim();
+      if ($('wc-project-id-input')) $('wc-project-id-input').value = launcherState.wcProjectId;
+    }
+  } catch {}
+}
+
+async function startConcordiumWalletConnectPairing() {
+  const statusEl = $('wc-pairing-status');
+  const uriContainer = $('wc-uri-container');
+  const uriText = $('wc-uri-text');
+  const deepLinkBtn = $('wc-deeplink-btn');
+  const projectId = ($('wc-project-id-input')?.value?.trim() || launcherState.wcProjectId || '').trim();
+
+  if (!projectId) {
+    if (statusEl) {
+      statusEl.textContent = 'WalletConnect v2 relay needs a free Reown Project ID (paste one above from dashboard.reown.com, or link your 50-char Concordium address directly below without any Project ID).';
+      statusEl.style.color = '#fde68a';
+    }
+    return;
+  }
+
+  if (statusEl) {
+    statusEl.style.color = 'var(--color-cyan)';
+    statusEl.textContent = 'Loading Concordium WalletConnect v2 connector…';
+  }
+  try {
+    const connectors = await loadConcordiumConnectors();
+    const WalletConnectConnector = connectors.WalletConnectConnector;
+    const MAINNET = connectors.MAINNET;
+    if (!WalletConnectConnector) throw new Error('WalletConnectConnector not exported by @concordium/wallet-connectors');
+
+    const delegate = {
+      onChainChanged: () => {},
+      onAccountChanged: (acc) => {
+        const addr = normalizeConcordiumAddress(acc);
+        if (addr) bindConcordiumMobileAccount(addr, 'Concordium Mobile (WalletConnect)', true);
+      },
+      onConnected: (_conn, acc) => {
+        const addr = normalizeConcordiumAddress(acc);
+        if (addr) bindConcordiumMobileAccount(addr, 'Concordium Mobile (WalletConnect)', true);
+      },
+      onDisconnected: () => {
+        launcherState.activeWcConnector = null;
+      },
+    };
+
+    const connector = await WalletConnectConnector.create(
+      {
+        projectId,
+        metadata: {
+          name: 'Agent OS Protocol — Personal Agent Launcher',
+          description: 'Launch and govern your verified personal AI shopping agent with Concordium ID.',
+          url: 'https://agent-os-protocol.com/launch/',
+          icons: ['https://agent-os-protocol.com/favicon.svg'],
+        },
+      },
+      delegate,
+      MAINNET,
+      {
+        onDisplayUri: (uri) => {
+          if (uriText) uriText.textContent = uri;
+          if (deepLinkBtn) deepLinkBtn.href = `concordiumwallet://wc?uri=${encodeURIComponent(uri)}`;
+          if (uriContainer) uriContainer.hidden = false;
+          if (statusEl) statusEl.textContent = '✓ WalletConnect v2 pairing ready! Tap "Open Concordium Mobile App" or copy the URI into Concordium Mobile / CryptoX.';
+        },
+      },
+    );
+    launcherState.activeWcConnector = connector;
+    const connected = await connector.connect();
+    const addr = normalizeConcordiumAddress(connected);
+    if (addr) {
+      bindConcordiumMobileAccount(addr, 'Concordium Mobile (WalletConnect)', true);
+      if (uriContainer) uriContainer.hidden = true;
+      if (statusEl) statusEl.textContent = `✓ Connected Concordium Mobile account ${addr.slice(0, 8)}…${addr.slice(-6)} via WalletConnect v2!`;
+    }
+  } catch (err) {
+    if (statusEl) {
+      statusEl.style.color = '#fca5a5';
+      statusEl.textContent = `WalletConnect pairing did not complete: ${err instanceof Error ? err.message : String(err)}. You can still link your 50-char Concordium address directly below.`;
+    }
+  }
+}
+
+function bindConcordiumMobileAccount(addr, walletLabel, proofSigned) {
+  launcherState.ownerAddress = addr;
+  launcherState.ownerDid = `did:ccd:mainnet:${addr}`;
+  launcherState.network = 'mainnet';
+  launcherState.isDemoIdentity = false;
+  upsertWallet({
+    family: 'concordium',
+    chain: 'ccd:mainnet',
+    networkName: 'Concordium Mainnet',
+    walletName: walletLabel,
+    address: addr,
+    label: walletLabel,
+    primary: true,
+    proofSigned,
+  });
+  renderWallets();
+  if ($('ccd-missing-banner')) $('ccd-missing-banner').hidden = true;
+  if ($('ccd-mobile-wc-panel')) $('ccd-mobile-wc-panel').hidden = true;
+  setStep1Feedback(`✓ Connected ${walletLabel} (${addr.slice(0, 8)}…${addr.slice(-6)}). Next: continue to Step 2.`);
+  logLine(`Connected ${walletLabel}: ${addr} -> ${launcherState.agentDid}.`);
+  saveProfileToLocalStorage();
 }
 
 function saveProfileToLocalStorage() {
@@ -1008,7 +1159,7 @@ function createServiceCardElement(svc, compact = false) {
   buyBtn.className = 'launch-btn sm';
   buyBtn.textContent = 'Buy Now';
   buyBtn.addEventListener('click', () => {
-    $('launch-step-4')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    goToWizardStep(4, true);
     void proposeGovernedPurchase({
       itemName: svc.name,
       merchant: host || svc.name,
@@ -1548,11 +1699,16 @@ function initLauncher() {
   populateModelSelect($('model-provider')?.value || 'openai');
   restoreProfileFromLocalStorage();
   restoreDraftFromSession();
+  // Automatically engage focused 1-step-at-a-time wizard on mobile phone viewports (<= 768px)
+  launcherState.wizardFocusedMode = typeof window !== 'undefined' && window.innerWidth <= 768;
+  launcherState.activeWizardStep = 1;
+  applyWizardLayoutMode();
   updateAgentDid();
   renderReceiptsHistory();
   renderCartBar();
   renderX402Directory();
   void loadLiveX402Directory();
+  void fetchPublicLaunchConfig();
   detectConcordiumExtension(true);
   window.addEventListener('concordium#initialized', () => detectConcordiumExtension(true));
   setTimeout(() => detectConcordiumExtension(true), 500);
@@ -1669,8 +1825,22 @@ function initLauncher() {
       const ccd = getConcordiumProvider();
       let signatureType = 'webcrypto-demo';
       let ownerSignature = null;
+      const wcSign = launcherState.activeWcConnector && typeof launcherState.activeWcConnector.signMessage === 'function';
 
-      if (ccd && !launcherState.isDemoIdentity && typeof ccd.signMessage === 'function') {
+      if (wcSign && !launcherState.isDemoIdentity) {
+        if (btn) btn.textContent = 'Step 1/2: Sign Agent Card in Mobile Wallet…';
+        setMintFeedback('Step 1 of 2: Approve the Agent Card signature in your Concordium Mobile Wallet…', false);
+        try {
+          const signPayload = `Agent OS Agent Card\nDID: ${cfg.agentDid}\nName: ${cfg.agentName}\nRole: ${cfg.template}\nOwner: ${cfg.ownerDid}`;
+          ownerSignature = normalizeConcordiumSignature(await launcherState.activeWcConnector.signMessage(cfg.ownerAddress, { data: signPayload, schema: undefined }));
+          signatureType = 'concordium-wallet';
+        } catch (err) {
+          const msg = `Step 1/2 declined in Concordium Mobile Wallet (${err instanceof Error ? err.message : String(err)}).`;
+          setMintFeedback(msg, true);
+          logLine(msg);
+          return;
+        }
+      } else if (ccd && !launcherState.isDemoIdentity && typeof ccd.signMessage === 'function') {
         if (btn) btn.textContent = 'Step 1/2: Sign Agent Card in Wallet…';
         setMintFeedback('Step 1 of 2: Approve the Agent Card signature in your Concordium Browser Wallet…', false);
         try {
@@ -1771,6 +1941,51 @@ function initLauncher() {
   }
 
   $('btn-connect-ccd')?.addEventListener('click', () => { void handleConnectConcordium(); });
+  $('btn-connect-ccd-mobile')?.addEventListener('click', () => {
+    const panel = $('ccd-mobile-wc-panel');
+    if (panel) panel.hidden = !panel.hidden;
+    if (panel && !panel.hidden && launcherState.wcProjectId) {
+      void startConcordiumWalletConnectPairing();
+    }
+  });
+  $('btn-close-ccd-mobile')?.addEventListener('click', () => {
+    if ($('ccd-mobile-wc-panel')) $('ccd-mobile-wc-panel').hidden = true;
+  });
+  $('btn-start-wc-pair')?.addEventListener('click', () => { void startConcordiumWalletConnectPairing(); });
+  $('btn-copy-wc-uri')?.addEventListener('click', async () => {
+    const uri = $('wc-uri-text')?.textContent?.trim() || '';
+    if (!uri) return;
+    try { await navigator.clipboard.writeText(uri); } catch {}
+    if ($('wc-pairing-status')) $('wc-pairing-status').textContent = '✓ Copied WalletConnect v2 URI — paste into Concordium Mobile / CryptoX.';
+  });
+  $('btn-link-ccd-mobile-address')?.addEventListener('click', () => {
+    const raw = $('ccd-mobile-address-input')?.value?.trim() || '';
+    if (!/^[1-9A-HJ-NP-Za-km-z]{50}$/.test(raw)) {
+      if ($('wc-pairing-status')) {
+        $('wc-pairing-status').style.color = '#fca5a5';
+        $('wc-pairing-status').textContent = 'Enter a valid 50-character Concordium Mainnet account address (e.g. starts with 4...).';
+      }
+      return;
+    }
+    bindConcordiumMobileAccount(raw, 'Concordium Mobile (Address Linked)', false);
+  });
+
+  // Mobile / Focused 1-Step-at-a-Time Wizard Navigation
+  $('btn-toggle-wizard-mode')?.addEventListener('click', () => {
+    launcherState.wizardFocusedMode = !launcherState.wizardFocusedMode;
+    applyWizardLayoutMode();
+  });
+  document.querySelectorAll('[data-wizard-goto]').forEach((el) => {
+    el.addEventListener('click', (ev) => {
+      const targetStep = Number(el.getAttribute('data-wizard-goto') || '1');
+      if (launcherState.wizardFocusedMode) {
+        ev.preventDefault();
+        goToWizardStep(targetStep, true);
+      } else {
+        launcherState.activeWizardStep = targetStep;
+      }
+    });
+  });
   $('btn-wizard-connect-now')?.addEventListener('click', () => { void handleConnectConcordium(); });
   $('btn-mint-agent-id')?.addEventListener('click', () => { void mintAgentIdentity(); });
   $('btn-copy-agent-did')?.addEventListener('click', async () => {
