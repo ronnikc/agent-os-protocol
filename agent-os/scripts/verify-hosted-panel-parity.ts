@@ -57,7 +57,7 @@ async function main(): Promise<void> {
     assert.equal(gzCheck.status, 200);
     assert.ok(gzCheck.contentType.includes('application/json'), `Expected application/json, got ${gzCheck.contentType}`);
     assert.equal(gzCheck.encoding, 'gzip');
-    assert.ok(gzCheck.jsonLen >= 130, `Expected >= 130 agents in agents-list.json, got ${gzCheck.jsonLen}`);
+    assert.ok(gzCheck.jsonLen >= 134, `Expected >= 134 agents in agents-list.json, got ${gzCheck.jsonLen}`);
     console.log(`  [PASS] /panel/agents-list.json served gzipped as application/json (${gzCheck.jsonLen} agents, ${Math.round(gzCheck.rawLen / 1024)} KB compressed)`);
 
     // 2. Discover default public lobby & verify unauthenticated Guest gets HTTP 200 on ?summary=1 in < 500 ms
@@ -71,7 +71,7 @@ async function main(): Promise<void> {
     assert.equal(summaryRes.status, 200, 'Public lobby agent-definitions must allow guest read (HTTP 200, never 401)');
     const summaryText = await summaryRes.text();
     const summaryJson = JSON.parse(summaryText) as { agents: Array<{ slug: string; system_prompt?: string }> };
-    assert.ok(summaryJson.agents.length >= 130, `Expected >= 130 agents, got ${summaryJson.agents.length}`);
+    assert.ok(summaryJson.agents.length >= 134, `Expected >= 134 agents, got ${summaryJson.agents.length}`);
     assert.equal(summaryJson.agents[0]!.system_prompt, undefined, 'summary=1 must strip multi-KB system_prompt');
     assert.ok(Buffer.byteLength(summaryText, 'utf8') < 120_000, `Expected compact summary payload (<120KB), got ${summaryText.length}`);
     assert.ok(elapsedMs < 1000, `Expected fast <1s response, took ${elapsedMs}ms`);
@@ -162,9 +162,9 @@ async function main(): Promise<void> {
     assert.ok(appJs.includes('loadHostedAgentDefinitionsCached'));
     assert.ok(appJs.includes('agent-definitions?summary=1'));
     assert.ok(stylesCss.includes('body.hosted-mode #btn-voice-ptt'));
-    assert.ok(panelIdx.includes('Search 130 roles'));
+    assert.ok(panelIdx.includes('Search 134 roles'));
     assert.ok(lobbyIdx.includes('btn-lobby-add-eth') && lobbyIdx.includes('btn-lobby-add-sol'));
-    console.log('  [PASS] Hosted /panel/ & lobby-web UI hygiene, 130-role placeholder & single-flight cache verified');
+    console.log('  [PASS] Hosted /panel/ & lobby-web UI hygiene, 134-role placeholder & single-flight cache verified');
 
     console.log('\nSprint AO-33H hosted lobby & /panel/ speed and parity verification passed.\n');
   } finally {

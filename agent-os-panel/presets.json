@@ -132,6 +132,11 @@
   "x402-merchant-marketplace-and-mcp-commerce": {
     "name": "x402 Merchant Marketplace & MCP Commerce Squad",
     "agents": ["boss-agent", "x402-merchant-and-marketplace-architect", "thread-workbench-and-commerce-mcp-engineer", "personal-agent-commerce-engineer", "walletconnect-multichain-agent-architect"],
-    "description": "Launch and verify two-sided Concordium (CCD/PLT) and multi-chain (ETH/BNB/Base/Solana) x402 paid AI services (API, MCP-tool, hybrid, CLI), Seller Studio (/marketplace/), hosted Commerce MCP (/mcp/commerce) for Claude & ChatGPT/Codex, and T3 Thread Workbench (5 agents)"
+    "description": "Launch and verify two-sided Concordium (CCD/EURQ) and multi-chain (ETH/BNB/Base/Solana) x402 paid AI services (API, MCP-tool, hybrid, CLI), Seller Studio (/services/), hosted Commerce MCP (/mcp/commerce) for Claude & ChatGPT/Codex, and T3 Thread Workbench (5 agents)"
+  },
+  "autonomous-v5-commerce-and-treasury-governance": {
+    "name": "Autonomous v5 Commerce, Spend Control & Treasury Governance",
+    "agents": ["boss-agent", "spend-control-and-order-engine-architect", "hosted-treasury-and-payout-security-engineer", "isolated-browser-wallet-signer-engineer", "x402-delivery-recovery-and-lifecycle-auditor", "x402-merchant-and-marketplace-architect"],
+    "description": "Build and audit zero-preset Spend Control policies, SQLite WAL order engines, isolated Unix-socket Ed25519 treasury signers, isolated-origin WebCrypto self-custody web wallets (wallet.agent-os-protocol.com), and crash-safe x402 delivery-recovery (#4774) across multi-runner deployments (6 agents)"
   }
 }

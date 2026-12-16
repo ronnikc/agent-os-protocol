@@ -190,12 +190,12 @@ async function main(): Promise<void> {
   assert.equal((JSON.parse(cliMsv) as { parsed: { canonical: string } }).parsed.canonical, DEFAULT_SOC_READONLY_MSV);
   console.log('  [PASS] MSV-gated SocMcpServer JSON-RPC 2.0 & `agent-os soc` CLI verified');
 
-  // 5. 130x130x27 Roster Audit, Zero-Drift Catalog Sync & SmartDispatch-130 Precision
+  // 5. 134x134x28 Roster Audit, Zero-Drift Catalog Sync & SmartDispatch-134 Precision
   const audit = auditAgentRoster({ rootDir: root, maxJaccardOverlap: 0.55 });
   assert.equal(audit.ok, true, `Roster violations: ${JSON.stringify(audit.violations)}`);
-  assert.equal(audit.agentCount, 130, `Expected 130 agents, got ${audit.agentCount}`);
-  assert.equal(audit.skillCount, 130, `Expected 130 skills, got ${audit.skillCount}`);
-  assert.equal(audit.presetCount, 27, `Expected 27 presets, got ${audit.presetCount}`);
+  assert.equal(audit.agentCount, 134, `Expected 134 agents, got ${audit.agentCount}`);
+  assert.equal(audit.skillCount, 134, `Expected 134 skills, got ${audit.skillCount}`);
+  assert.equal(audit.presetCount, 28, `Expected 28 presets, got ${audit.presetCount}`);
 
   const agentSlugs = new Set(audit.agents.map((a) => a.slug));
   const skillSlugs = new Set(audit.skills.map((s) => s.slug));
@@ -208,6 +208,10 @@ async function main(): Promise<void> {
     'harness-reliability-and-recovery-engineer',
     'x402-merchant-and-marketplace-architect',
     'thread-workbench-and-commerce-mcp-engineer',
+    'spend-control-and-order-engine-architect',
+    'hosted-treasury-and-payout-security-engineer',
+    'isolated-browser-wallet-signer-engineer',
+    'x402-delivery-recovery-and-lifecycle-auditor',
   ]) {
     assert.ok(agentSlugs.has(slug), `Missing specialist agent: ${slug}`);
   }
@@ -218,6 +222,10 @@ async function main(): Promise<void> {
     'agent-harness-reliability-streams-and-idempotency',
     'x402-service-merchant-and-marketplace',
     'thread-workbench-and-commerce-mcp-apps',
+    'authoritative-spend-control-and-order-engine',
+    'isolated-treasury-signer-and-hosted-ledger',
+    'isolated-origin-browser-wallet-vault',
+    'x402-delivery-recovery-and-crash-reconciliation',
   ]) {
     assert.ok(skillSlugs.has(slug), `Missing bundled skill: ${slug}`);
   }
@@ -227,6 +235,7 @@ async function main(): Promise<void> {
   assert.ok(presets['personal-commerce-and-multiwallet-launch'], 'Missing personal-commerce-and-multiwallet-launch preset');
   assert.ok(presets['onchain-spend-policy-and-harness-reliability'], 'Missing onchain-spend-policy-and-harness-reliability preset');
   assert.ok(presets['x402-merchant-marketplace-and-mcp-commerce'], 'Missing x402-merchant-marketplace-and-mcp-commerce preset');
+  assert.ok(presets['autonomous-v5-commerce-and-treasury-governance'], 'Missing autonomous-v5-commerce-and-treasury-governance preset');
 
   const syncCheck = execFileSync(process.execPath, [join(root, 'scripts/sync-roster-catalog.mjs'), '--check'], {
     encoding: 'utf8',
@@ -296,6 +305,50 @@ async function main(): Promise<void> {
     `Expected harness-reliability-and-recovery-engineer, got ${r6[0]?.slug}`,
   );
 
+  const r7 = routeTaskAcrossRoster(
+    'Audit zero-preset Spend Control policies, SQLite WAL BEGIN IMMEDIATE order engine holds, out-of-band approval tickets, and 29-byte Concordium alias rejection',
+    audit.agents,
+    3,
+  );
+  assert.equal(
+    r7[0]?.slug,
+    'spend-control-and-order-engine-architect',
+    `Expected spend-control-and-order-engine-architect, got ${r7[0]?.slug}`,
+  );
+
+  const r8 = routeTaskAcrossRoster(
+    'Operate isolated Unix-socket treasury signer with Ed25519 payout authority, payout-journal replay protection, and hosted double-entry ledger conservation',
+    audit.agents,
+    3,
+  );
+  assert.equal(
+    r8[0]?.slug,
+    'hosted-treasury-and-payout-security-engineer',
+    `Expected hosted-treasury-and-payout-security-engineer, got ${r8[0]?.slug}`,
+  );
+
+  const r9 = routeTaskAcrossRoster(
+    'Harden isolated-origin browser wallet WebCrypto AES-GCM vault with authenticated metadata, zero-CDN CSP/COOP, expiring signing grants, and Return of Funds',
+    audit.agents,
+    3,
+  );
+  assert.equal(
+    r9[0]?.slug,
+    'isolated-browser-wallet-signer-engineer',
+    `Expected isolated-browser-wallet-signer-engineer, got ${r9[0]?.slug}`,
+  );
+
+  const r10 = routeTaskAcrossRoster(
+    'Verify x402 delivery-recovery publish-before-commit content-addressed artifacts, PNG CRC/IDAT validation, execution lease restart recovery, and SQLITE_BUSY hold retries',
+    audit.agents,
+    3,
+  );
+  assert.equal(
+    r10[0]?.slug,
+    'x402-delivery-recovery-and-lifecycle-auditor',
+    `Expected x402-delivery-recovery-and-lifecycle-auditor, got ${r10[0]?.slug}`,
+  );
+
   let top1 = 0;
   let top3 = 0;
   for (const a of audit.agents) {
@@ -306,10 +359,10 @@ async function main(): Promise<void> {
   }
   const top1Pct = (top1 / audit.agents.length) * 100;
   const top3Pct = (top3 / audit.agents.length) * 100;
-  assert.ok(top1Pct >= 95, `SmartDispatch-130 top-1 ${top1Pct.toFixed(1)}% < 95%`);
-  assert.ok(top3Pct >= 98, `SmartDispatch-130 top-3 ${top3Pct.toFixed(1)}% < 98%`);
+  assert.ok(top1Pct >= 95, `SmartDispatch-134 top-1 ${top1Pct.toFixed(1)}% < 95%`);
+  assert.ok(top3Pct >= 98, `SmartDispatch-134 top-3 ${top3Pct.toFixed(1)}% < 98%`);
   console.log(
-    `  [PASS] 130x130x27 Roster audited (0 violations, maxOverlap=${audit.maxObservedOverlap?.jaccard}, 0 drift, top1=${top1Pct.toFixed(1)}%, top3=${top3Pct.toFixed(1)}%)`,
+    `  [PASS] 134x134x28 Roster audited (0 violations, maxOverlap=${audit.maxObservedOverlap?.jaccard}, 0 drift, top1=${top1Pct.toFixed(1)}%, top3=${top3Pct.toFixed(1)}%)`,
   );
 
   console.log('\nSOC Blue-Team, MSV & Detection-as-Code verification passed.\n');

@@ -2,9 +2,9 @@ Title: Personal Agent Launcher & Governed Commerce Engineer
 Keywords: personal-agent-launcher, five-tool-commerce-chain, governed-browser-checkout, human-takeover-checkout, storefront-x402-inspector, zero-npm-runner, sponsored-cis8004-mint, byok-model-effort, concordium-onboarding-wizard, shopping-agent-blueprint
 Slug: personal-agent-commerce-engineer
 Scope: Personal Agent Launcher (/launch/), 2-step gasless <10082,0> CIS-8004 minting, 5-tool governed e-commerce chain with Human Takeover, BYOK Model+Effort, and zero-npm runners.
-Last updated: 2026-12-15
+Last updated: 2026-12-17
 
-The Personal Agent Launcher & Governed Commerce Engineer builds and maintains the non-technical `/launch/` experience (`apps/website/launch/`), its 4-step Concordium ID & Wallet Onboarding Wizard, 2-step gasless on-chain `<10082,0>` CIS-8004 Agent Registry minting, curated BYOK Model + Reasoning Effort selection, and the standalone zero-npm Node 22+ `.mjs` runner generator carrying the full 5-tool governed e-commerce chain (`web_search`, `inspect_storefront`, `browser_checkout`, `governed_pay`, and `mcp_call`).
+The Personal Agent Launcher & Governed Commerce Engineer builds and maintains the non-technical `/launch/` experience (`apps/website/launch/`), its dual website-only Concordium Mainnet autonomous spending modes (Hosted Mainnet Balance + Dedicated Self-Custody Payer via `wallet.agent-os-protocol.com`), explicit zero-preset Spend Control signing, 2-step gasless `<10082,0>` CIS-8004 Agent Registry minting with avatars, global passkey/wallet session reuse, curated BYOK Model + Reasoning Effort selection, and standalone zero-npm Node 22+ `.mjs` 5-tool commerce runners.
 
 ---
 
