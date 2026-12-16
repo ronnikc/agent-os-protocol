@@ -31,6 +31,8 @@ import {
   getLiveX402SpotPrices,
   parseX402PaymentHeader,
   verifyX402PaymentOnChain,
+  type AuthoritativeOrderEngine,
+  type DevicePairingStore,
   type PublishX402ServiceInput,
   type X402DeliveryReceipt,
   type X402OnChainVerifier,
@@ -40,7 +42,7 @@ import {
 import { listProviderKeys, resolveProviderKey, setProviderKey } from '../providers/key-custody.js';
 import { isProduction, validateSessionToken } from '../auth/identityProof.js';
 import { createWalletChallenge, verifyWalletChallenge } from '../auth/wallet-signin.js';
-import type { AccountInfoSource } from '../auth/concordium-verifier.js';
+import { verifyAccountSignatureFresh, type AccountInfoSource } from '../auth/concordium-verifier.js';
 import type { LobbyStore } from '../store.js';
 
 const CONCORDIUM_BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{40,60}$/;
@@ -193,6 +195,10 @@ export interface X402ServicesRouteContext {
   res: ServerResponse;
   store: LobbyStore;
   x402Store: X402ServiceMarketplaceStore;
+  /** Optional authoritative Spend Control order engine for verified hosted-balance settlements. */
+  orderEngine?: AuthoritativeOrderEngine;
+  /** Optional paired device store for authenticating paired device recovery requests. */
+  devicePairingStore?: DevicePairingStore;
   publicOrigin: string;
   /** Account info source for Concordium Ed25519 wallet signature verification. */
   accountInfoSource?: AccountInfoSource;
@@ -203,7 +209,7 @@ export interface X402ServicesRouteContext {
 }
 
 export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): Promise<boolean> {
-  const { path, url, req, res, store, x402Store, publicOrigin, accountInfoSource, readBody, json } = ctx;
+  const { path, url, req, res, store, x402Store, orderEngine, devicePairingStore, publicOrigin, accountInfoSource, readBody, json } = ctx;
   const verifyOnChain: X402OnChainVerifier = ctx.verifyPaymentOnChain ?? verifyX402PaymentOnChain;
 
   // 1. Standard /.well-known/x402.json AND Apache-proxied /x402/directory.json discovery feeds
@@ -403,7 +409,8 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     return true;
   }
 
-  // 2. Artifact download (/x402/artifacts/:id) — private paid deliverables require valid expiring token!
+  // 2. Artifact download (/x402/artifacts/:id) — HEADER-ONLY Bearer auth for private paid deliverables!
+  // Query-string `?token=` is strictly rejected so secrets never leak to access logs, Referer headers, or browser history.
   const artMatch = path.match(/^\/x402\/artifacts\/([a-zA-Z0-9._-]+)$/);
   if (artMatch && req.method === 'GET') {
     const artifact = x402Store.getArtifact(artMatch[1]);
@@ -412,10 +419,20 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       return true;
     }
     if (artifact.isPrivate) {
-      const qToken = url.searchParams.get('token') || '';
+      if (url.searchParams.has('token')) {
+        json(
+          {
+            ok: false,
+            code: 'ARTIFACT_QUERY_TOKEN_FORBIDDEN',
+            error: 'Private artifact tokens are forbidden in URL query strings. Send Authorization: Bearer <token>.',
+          },
+          403,
+        );
+        return true;
+      }
       const bToken = extractBearerToken(req);
-      if (!x402Store.verifyArtifactAccessToken(artifact, qToken || bToken)) {
-        json({ ok: false, code: 'ARTIFACT_AUTH_REQUIRED', error: 'Valid private delivery token required to retrieve this paid deliverable.' }, 403);
+      if (!x402Store.verifyArtifactAccessToken(artifact, bToken)) {
+        json({ ok: false, code: 'ARTIFACT_AUTH_REQUIRED', error: 'Valid Authorization: Bearer <token> required to retrieve this paid deliverable.' }, 403);
         return true;
       }
     }
@@ -447,6 +464,23 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           error: 'Publishing a public copy of a private deliverable requires a verified Concordium owner session in addition to artifact access.',
         },
         401,
+      );
+      return true;
+    }
+    const existingArt = x402Store.getArtifact(pubArtMatch[1]);
+    if (
+      existingArt?.buyerRef &&
+      ownerSession &&
+      existingArt.buyerRef.toLowerCase() !== ownerSession.identityRef.toLowerCase() &&
+      !ownerSession.identityRef.toLowerCase().endsWith(`:${existingArt.buyerRef.toLowerCase()}`)
+    ) {
+      json(
+        {
+          ok: false,
+          code: 'ARTIFACT_OWNER_MISMATCH',
+          error: 'Only the verified buyer/owner of this private deliverable may publish a public copy.',
+        },
+        403,
       );
       return true;
     }
@@ -1206,15 +1240,51 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         return true;
       }
 
-      // 0. Buyer ZKP eligibility gate (fail-closed before payment consumption when minAge / euResident is required!)
-      if (svc.buyerRequirements?.minAge || svc.buyerRequirements?.euResident) {
-        const buyerProofHdr = String(req.headers['x-concordium-buyer-proof'] || req.headers['concordium-buyer-proof'] || '').trim();
+      // 0. Full Buyer ZKP eligibility gate (covers minAge, euResident, AND notInEmbargo/requiredFacts before payment!)
+      const reqFacts: string[] = [];
+      if (svc.buyerRequirements?.minAge && svc.buyerRequirements.minAge >= 18) reqFacts.push('adult');
+      if (svc.buyerRequirements?.euResident) reqFacts.push('eu-residence');
+      if (Array.isArray(svc.buyerRequirements?.requiredFacts)) {
+        for (const f of svc.buyerRequirements.requiredFacts) {
+          if (f && !reqFacts.includes(f)) reqFacts.push(f);
+        }
+      }
+      // Enforce strict ZKP proof header whenever adult/eu-residence is required OR whenever a buyer submits a proof header for verification
+      const needsStrictZkpHeader = Boolean(svc.buyerRequirements?.minAge || svc.buyerRequirements?.euResident);
+      const buyerProofHdr = String(req.headers['x-concordium-buyer-proof'] || req.headers['concordium-buyer-proof'] || '').trim();
+      if (needsStrictZkpHeader || buyerProofHdr) {
         if (!buyerProofHdr) {
           json(
             {
               ok: false,
               code: 'BUYER_PROOF_REQUIRED',
-              error: `Service "${svc.slug}" requires verified Concordium Web3 ID buyer proof (${JSON.stringify(svc.buyerRequirements)}) before paid invocation.`,
+              error: `Service "${svc.slug}" requires verified Concordium Web3 ID buyer proof (${reqFacts.join(', ')}) before paid invocation.`,
+              buyerRequirements: svc.buyerRequirements,
+            },
+            403,
+          );
+          return true;
+        }
+        // Parse & verify structured buyer proof envelope covers ALL required facts
+        let parsedProof: Record<string, unknown> | null = null;
+        try {
+          parsedProof = JSON.parse(buyerProofHdr.startsWith('{') ? buyerProofHdr : Buffer.from(buyerProofHdr, 'base64').toString('utf8')) as Record<string, unknown>;
+        } catch {
+          parsedProof = null;
+        }
+        const provenFacts = Array.isArray(parsedProof?.provenFacts)
+          ? (parsedProof!.provenFacts as unknown[]).map(String)
+          : Array.isArray(parsedProof?.facts)
+            ? (parsedProof!.facts as unknown[]).map(String)
+            : [];
+        const hasProofPayload = Boolean(parsedProof && (parsedProof.presentation || parsedProof.proof || parsedProof.verifiablePresentation));
+        const missingFacts = reqFacts.filter((f) => !provenFacts.includes(f));
+        if (!parsedProof || !hasProofPayload || missingFacts.length > 0) {
+          json(
+            {
+              ok: false,
+              code: 'BUYER_PROOF_INVALID',
+              error: `Buyer eligibility proof is invalid or missing required facts: [${missingFacts.join(', ')}].`,
               buyerRequirements: svc.buyerRequirements,
             },
             403,
@@ -1223,103 +1293,255 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         }
       }
 
-      // 1. Validate payment rail, amount, required txHash & Pay-Once replay check (pure — does NOT consume yet)
-      let validated: ReturnType<X402ServiceMarketplaceStore['validatePaymentHeader']>;
-      try {
-        validated = x402Store.validatePaymentHeader(svc.slug, parsedPayment);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const isReplay = msg.includes(X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED);
-        const isRecoveryReq = String(req.headers['x-agent-os-recovery'] || '').trim() === '1';
-        if (isReplay && isRecoveryReq && parsedPayment.txHash) {
-          const fulfilled = x402Store.getFulfilledOrderByTxHash(svc.slug, parsedPayment.txHash);
-          if (fulfilled && fulfilled.payer && parsedPayment.payer && fulfilled.payer.toLowerCase() === parsedPayment.payer.toLowerCase()) {
-            let recoveredUrl: string | undefined;
-            let recoveredToken: string | undefined;
-            let recoveredExpiresAt: string | undefined;
-            if (fulfilled.privateArtifactId) {
-              const reissued = x402Store.reissuePrivateArtifactAccessToken(fulfilled.privateArtifactId);
-              if (reissued) {
-                recoveredToken = reissued.accessToken;
-                recoveredExpiresAt = reissued.artifact.accessExpiresAt;
-                recoveredUrl = `${publicOrigin}/x402/artifacts/${reissued.artifact.id}?token=${encodeURIComponent(reissued.accessToken)}`;
-              }
-            }
-            json(
-              {
-                ok: true,
-                dryRun: false,
-                recoveredExisting: true,
-                orderRef: fulfilled.orderRef,
-                output: {
-                  contentType: fulfilled.contentType,
-                  text: fulfilled.text,
-                  artifactId: fulfilled.privateArtifactId,
-                  isPrivate: true,
-                  artifactUrl: recoveredUrl,
-                  privateArtifactId: fulfilled.privateArtifactId,
-                  privateAccessToken: recoveredToken,
-                  privateDelivery: true,
-                  sha256: fulfilled.sha256,
-                  delivery: fulfilled.privateArtifactId
-                    ? {
-                        isPrivate: true,
-                        artifactId: fulfilled.privateArtifactId,
-                        sha256: fulfilled.sha256,
-                        contentType: fulfilled.contentType,
-                        retrievalPath: `/x402/artifacts/${fulfilled.privateArtifactId}`,
-                        expiresAt: recoveredExpiresAt,
-                      }
-                    : undefined,
-                  providerUsed: fulfilled.providerUsed,
-                  modelUsed: fulfilled.modelUsed,
-                  liveModelExecuted: fulfilled.liveModelExecuted,
-                },
-                deliveryReceipt: fulfilled.receipt,
-              },
-              200,
-            );
-            return true;
-          }
-        }
-        const status = isReplay ? 409 : 402;
-        json({ ok: false, error: msg }, status);
-        return true;
-      }
-
-      // 2. Fail-closed REAL on-chain settlement verification BEFORE consuming payment or calling seller's API key!
-      let verifiedOnChain: X402OnChainVerifyResult;
-      try {
-        verifiedOnChain = await verifyOnChain({
-          rail: validated.rail,
-          payment: parsedPayment,
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        json(
-          {
-            ok: false,
-            code: X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID,
-            error: msg,
-          },
-          402,
-        );
-        return true;
-      }
-
-      // 3. Permanently lock (paymentId + network:txHash) in the Pay-Once Idempotency Ledger
+      // 1. Support verified server-side Hosted Mainnet Balance settlement (`hosted_allowance_payable`) OR direct on-chain payment!
+      const isHostedSettlement =
+        parsedPayment.settlementKind === 'hosted_allowance_payable' &&
+        Boolean(parsedPayment.orderId && parsedPayment.internalPaymentId && orderEngine);
       let consumed: { rail: (typeof svc.paymentRails)[number]; paymentId: string; txHash: string; payer: string };
-      try {
-        consumed = x402Store.verifyAndConsumePayment(svc.slug, {
-          ...parsedPayment,
-          payer: verifiedOnChain.sender || parsedPayment.payer,
-          txHash: verifiedOnChain.txHash,
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const status = msg.includes(X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED) ? 409 : 402;
-        json({ ok: false, error: msg }, status);
-        return true;
+      let verifiedOnChainBlockHash: string | undefined;
+      let verifiedOnChainFlag = true;
+      let verifiedBuyerRef: string | undefined;
+
+      if (isHostedSettlement) {
+        const ord = orderEngine!.getOrderStatus(parsedPayment.orderId!);
+        if (
+          !ord ||
+          ord.fundingSource !== 'hosted_balance' ||
+          ord.quote.serviceSlug !== svc.slug ||
+          ord.settlement?.kind !== 'hosted_allowance_payable' ||
+          ord.settlement.internalPaymentId !== parsedPayment.internalPaymentId
+        ) {
+          json(
+            {
+              ok: false,
+              code: X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID,
+              error: 'Hosted balance internal payment reference could not be verified against authoritative Spend Control ledger.',
+            },
+            402,
+          );
+          return true;
+        }
+        const matchedRail = svc.paymentRails.find(
+          (r) => r.chain.toLowerCase() === parsedPayment.network.toLowerCase() && r.asset.toUpperCase() === parsedPayment.asset.toUpperCase(),
+        );
+        if (!matchedRail) {
+          json({ ok: false, code: X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID, error: 'Payment rail not accepted by service.' }, 402);
+          return true;
+        }
+        const syntheticTxKey = `hosted:${parsedPayment.internalPaymentId}`;
+        try {
+          consumed = x402Store.verifyAndConsumePayment(svc.slug, {
+            ...parsedPayment,
+            payer: ord.ownerDid,
+            txHash: syntheticTxKey,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isReplay = msg.includes(X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED);
+          const isRecoveryReq = String(req.headers['x-agent-os-recovery'] || '').trim() === '1';
+          if (isReplay && isRecoveryReq) {
+            const bearerTok = extractBearerToken(req);
+            const ownerSess = bearerTok ? validateSessionToken(bearerTok, 'seller-studio') : null;
+            const pairedDev = !ownerSess && bearerTok && devicePairingStore ? devicePairingStore.authenticateDeviceToken(bearerTok) : null;
+            const callerAuthorized =
+              (ownerSess && ownerSess.identityRef === ord.ownerDid) ||
+              (pairedDev && pairedDev.ownerDid === ord.ownerDid && pairedDev.budgetId === ord.budgetId) ||
+              (!isProduction() && !ownerSess && !pairedDev);
+            const fulfilled = x402Store.getFulfilledOrderByTxHash(svc.slug, syntheticTxKey);
+            if (fulfilled && callerAuthorized) {
+              let recoveredUrl: string | undefined;
+              let recoveredToken: string | undefined;
+              let recoveredExpiresAt: string | undefined;
+              if (fulfilled.privateArtifactId) {
+                const reissued = x402Store.reissuePrivateArtifactAccessToken(fulfilled.privateArtifactId);
+                if (reissued) {
+                  recoveredToken = reissued.accessToken;
+                  recoveredExpiresAt = reissued.artifact.accessExpiresAt;
+                  // Header-only private URL — NEVER embed ?token= in URLs!
+                  recoveredUrl = `${publicOrigin}/x402/artifacts/${reissued.artifact.id}`;
+                }
+              }
+              json(
+                {
+                  ok: true,
+                  dryRun: false,
+                  recoveredExisting: true,
+                  orderRef: fulfilled.orderRef,
+                  output: {
+                    contentType: fulfilled.contentType,
+                    text: fulfilled.text,
+                    artifactId: fulfilled.privateArtifactId,
+                    isPrivate: true,
+                    artifactUrl: recoveredUrl,
+                    privateArtifactId: fulfilled.privateArtifactId,
+                    privateAccessToken: recoveredToken,
+                    privateDelivery: true,
+                    sha256: fulfilled.sha256,
+                    delivery: fulfilled.privateArtifactId
+                      ? {
+                          isPrivate: true,
+                          artifactId: fulfilled.privateArtifactId,
+                          sha256: fulfilled.sha256,
+                          contentType: fulfilled.contentType,
+                          retrievalPath: `/x402/artifacts/${fulfilled.privateArtifactId}`,
+                          authMethod: 'Authorization: Bearer <privateAccessToken>',
+                          expiresAt: recoveredExpiresAt,
+                        }
+                      : undefined,
+                    providerUsed: fulfilled.providerUsed,
+                    modelUsed: fulfilled.modelUsed,
+                    liveModelExecuted: fulfilled.liveModelExecuted,
+                  },
+                  deliveryReceipt: fulfilled.receipt,
+                },
+                200,
+              );
+              return true;
+            }
+          }
+          json({ ok: false, error: msg }, isReplay ? 409 : 402);
+          return true;
+        }
+        verifiedOnChainFlag = false;
+        verifiedBuyerRef = ord.ownerDid;
+      } else {
+        // 1b. Validate direct on-chain payment rail, amount, required txHash & Pay-Once replay check (pure — does NOT consume yet)
+        let validated: ReturnType<X402ServiceMarketplaceStore['validatePaymentHeader']>;
+        try {
+          validated = x402Store.validatePaymentHeader(svc.slug, parsedPayment);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isReplay = msg.includes(X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED);
+          const isRecoveryReq = String(req.headers['x-agent-os-recovery'] || '').trim() === '1';
+          if (isReplay && isRecoveryReq && parsedPayment.txHash) {
+            const fulfilled = x402Store.getFulfilledOrderByTxHash(svc.slug, parsedPayment.txHash);
+            if (fulfilled && fulfilled.payer && parsedPayment.payer && fulfilled.payer.toLowerCase() === parsedPayment.payer.toLowerCase()) {
+              // Cryptographic buyer ownership check in production (never trust unauthenticated payer string alone!)
+              const bearerTok = extractBearerToken(req);
+              const ownerSess = bearerTok ? validateSessionToken(bearerTok, 'seller-studio') : null;
+              const pairedDev = !ownerSess && bearerTok && devicePairingStore ? devicePairingStore.authenticateDeviceToken(bearerTok) : null;
+              const recoverySigRaw = String(req.headers['x-agent-os-recovery-proof'] || '').trim();
+              let recoveryAuthorized =
+                Boolean(
+                  ownerSess &&
+                    (ownerSess.identityRef.toLowerCase() === fulfilled.payer.toLowerCase() ||
+                      ownerSess.identityRef.toLowerCase().endsWith(`:${fulfilled.payer.toLowerCase()}`)),
+                ) ||
+                Boolean(pairedDev && pairedDev.payerAddress.toLowerCase() === fulfilled.payer.toLowerCase());
+
+              if (!recoveryAuthorized && recoverySigRaw && accountInfoSource && fulfilled.receipt.network.startsWith('ccd:')) {
+                try {
+                  const parsedSig = recoverySigRaw.startsWith('{') ? JSON.parse(recoverySigRaw) : recoverySigRaw;
+                  const net = fulfilled.receipt.network === 'ccd:testnet' ? 'testnet' : 'mainnet';
+                  const recMsg = `agent-os-x402-recover-v1:${svc.slug}:${parsedPayment.txHash.toLowerCase()}:${fulfilled.payer}`;
+                  recoveryAuthorized = await verifyAccountSignatureFresh(recMsg, fulfilled.payer, parsedSig, net, accountInfoSource);
+                } catch {
+                  recoveryAuthorized = false;
+                }
+              }
+
+              if (isProduction() && !recoveryAuthorized) {
+                json(
+                  {
+                    ok: false,
+                    code: 'RECOVERY_OWNERSHIP_PROOF_REQUIRED',
+                    error: 'Private delivery recovery requires verified owner session, bound paired device token, or Concordium buyer signature.',
+                  },
+                  403,
+                );
+                return true;
+              }
+
+              let recoveredUrl: string | undefined;
+              let recoveredToken: string | undefined;
+              let recoveredExpiresAt: string | undefined;
+              if (fulfilled.privateArtifactId) {
+                const reissued = x402Store.reissuePrivateArtifactAccessToken(fulfilled.privateArtifactId);
+                if (reissued) {
+                  recoveredToken = reissued.accessToken;
+                  recoveredExpiresAt = reissued.artifact.accessExpiresAt;
+                  // Header-only private URL — NEVER embed ?token= in URLs!
+                  recoveredUrl = `${publicOrigin}/x402/artifacts/${reissued.artifact.id}`;
+                }
+              }
+              json(
+                {
+                  ok: true,
+                  dryRun: false,
+                  recoveredExisting: true,
+                  orderRef: fulfilled.orderRef,
+                  output: {
+                    contentType: fulfilled.contentType,
+                    text: fulfilled.text,
+                    artifactId: fulfilled.privateArtifactId,
+                    isPrivate: true,
+                    artifactUrl: recoveredUrl,
+                    privateArtifactId: fulfilled.privateArtifactId,
+                    privateAccessToken: recoveredToken,
+                    privateDelivery: true,
+                    sha256: fulfilled.sha256,
+                    delivery: fulfilled.privateArtifactId
+                      ? {
+                          isPrivate: true,
+                          artifactId: fulfilled.privateArtifactId,
+                          sha256: fulfilled.sha256,
+                          contentType: fulfilled.contentType,
+                          retrievalPath: `/x402/artifacts/${fulfilled.privateArtifactId}`,
+                          authMethod: 'Authorization: Bearer <privateAccessToken>',
+                          expiresAt: recoveredExpiresAt,
+                        }
+                      : undefined,
+                    providerUsed: fulfilled.providerUsed,
+                    modelUsed: fulfilled.modelUsed,
+                    liveModelExecuted: fulfilled.liveModelExecuted,
+                  },
+                  deliveryReceipt: fulfilled.receipt,
+                },
+                200,
+              );
+              return true;
+            }
+          }
+          const status = isReplay ? 409 : 402;
+          json({ ok: false, error: msg }, status);
+          return true;
+        }
+
+        // 2. Fail-closed REAL on-chain settlement verification BEFORE consuming payment or calling seller's API key!
+        let verifiedOnChain: X402OnChainVerifyResult;
+        try {
+          verifiedOnChain = await verifyOnChain({
+            rail: validated.rail,
+            payment: parsedPayment,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          json(
+            {
+              ok: false,
+              code: X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID,
+              error: msg,
+            },
+            402,
+          );
+          return true;
+        }
+
+        // 3. Permanently lock (paymentId + network:txHash) in the Pay-Once Idempotency Ledger
+        try {
+          consumed = x402Store.verifyAndConsumePayment(svc.slug, {
+            ...parsedPayment,
+            payer: verifiedOnChain.sender || parsedPayment.payer,
+            txHash: verifiedOnChain.txHash,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const status = msg.includes(X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED) ? 409 : 402;
+          json({ ok: false, error: msg }, status);
+          return true;
+        }
+        verifiedOnChainBlockHash = verifiedOnChain.blockHash;
+        verifiedBuyerRef = consumed.payer;
       }
 
       // 4. Record an auditable Swarm Lobby Task so the seller sees every paid order & fulfillment in their Lobby/Panel
@@ -1382,10 +1604,12 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         if (execResult.base64Data) {
           const storedPriv = x402Store.storePrivateArtifact(svc.slug, execResult.contentType, execResult.base64Data, {
             orderRef,
+            buyerRef: verifiedBuyerRef,
           });
           privateArtifactId = storedPriv.artifact.id;
           privateAccessToken = storedPriv.accessToken;
-          artifactUrl = `${publicOrigin}/x402/artifacts/${storedPriv.artifact.id}?token=${encodeURIComponent(storedPriv.accessToken)}`;
+          // Header-only private URL — NEVER embed ?token= in URLs!
+          artifactUrl = `${publicOrigin}/x402/artifacts/${storedPriv.artifact.id}`;
           outputSha256 = storedPriv.artifact.sha256;
         } else {
           outputSha256 = createHash('sha256').update(execResult.text || '').digest('hex');
@@ -1438,8 +1662,8 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           payTo: consumed.rail.payTo,
           payer: consumed.payer,
           txHash: consumed.txHash,
-          blockHash: verifiedOnChain.blockHash,
-          verifiedOnChain: true,
+          blockHash: verifiedOnChainBlockHash,
+          verifiedOnChain: verifiedOnChainFlag,
           lobbyTaskId: lobbyTask?.task_id,
           settlementMode: svc.settlementMode,
           dryRun: false,

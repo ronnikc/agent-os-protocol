@@ -205,6 +205,9 @@ export interface X402ParsedPaymentHeader {
   txHash?: string;
   signature?: string;
   scheme?: string;
+  settlementKind?: 'direct_onchain' | 'hosted_allowance_payable';
+  orderId?: string;
+  internalPaymentId?: string;
   dryRun?: boolean;
 }
 
@@ -244,6 +247,8 @@ export interface X402StoredArtifact {
   privateAccessTokenHash?: string;
   accessExpiresAt?: string;
   orderRef?: string;
+  /** Verified buyer/owner reference bound to this private deliverable for recovery & publish-public checks. */
+  buyerRef?: string;
 }
 
 export interface X402ExecutionResult {
@@ -888,6 +893,14 @@ export function parseX402PaymentHeader(rawHeader: string | undefined | null): X4
         txHash: typeof parsed.txHash === 'string' ? parsed.txHash.trim() : undefined,
         signature: typeof parsed.signature === 'string' ? parsed.signature.trim() : undefined,
         scheme: typeof parsed.scheme === 'string' ? parsed.scheme.trim() : undefined,
+        settlementKind:
+          parsed.settlementKind === 'hosted_allowance_payable'
+            ? 'hosted_allowance_payable'
+            : parsed.settlementKind === 'direct_onchain'
+              ? 'direct_onchain'
+              : undefined,
+        orderId: typeof parsed.orderId === 'string' ? parsed.orderId.trim() : undefined,
+        internalPaymentId: typeof parsed.internalPaymentId === 'string' ? parsed.internalPaymentId.trim() : undefined,
         dryRun: Boolean(parsed.dryRun),
       };
     } catch {
@@ -1637,7 +1650,7 @@ export class X402ServiceMarketplaceStore {
     serviceSlug: string,
     contentType: string,
     base64Data: string,
-    options: { orderRef?: string; ttlMs?: number } = {},
+    options: { orderRef?: string; buyerRef?: string; ttlMs?: number } = {},
   ): { artifact: X402StoredArtifact; accessToken: string } {
     const buf = Buffer.from(base64Data, 'base64');
     const sha256 = createHash('sha256').update(buf).digest('hex');
@@ -1666,6 +1679,7 @@ export class X402ServiceMarketplaceStore {
       privateAccessTokenHash: tokenHash,
       accessExpiresAt,
       ...(options.orderRef ? { orderRef: options.orderRef } : {}),
+      ...(options.buyerRef ? { buyerRef: options.buyerRef } : {}),
     };
     if (this.persistPath) {
       const artDir = join(dirname(this.persistPath), 'x402-artifacts');
@@ -1679,6 +1693,7 @@ export class X402ServiceMarketplaceStore {
           privateAccessTokenHash: tokenHash,
           accessExpiresAt,
           orderRef: options.orderRef,
+          buyerRef: options.buyerRef,
           serviceSlug,
         }),
         { encoding: 'utf8', mode: 0o600 },
@@ -1717,6 +1732,7 @@ export class X402ServiceMarketplaceStore {
           privateAccessTokenHash: tokenHash,
           accessExpiresAt,
           orderRef: art.orderRef,
+          buyerRef: art.buyerRef,
           serviceSlug: art.serviceSlug,
         }),
         { encoding: 'utf8', mode: 0o600 },
@@ -1816,6 +1832,7 @@ export class X402ServiceMarketplaceStore {
                   privateAccessTokenHash: meta.privateAccessTokenHash,
                   accessExpiresAt: meta.accessExpiresAt,
                   orderRef: meta.orderRef,
+                  buyerRef: meta.buyerRef,
                 }
               : {}),
           };

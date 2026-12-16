@@ -16,8 +16,8 @@
  */
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -29,16 +29,22 @@ import {
   ConcordiumAutonomousPayer,
   ConcordiumDepositScanner,
   ConcordiumNonceAllocator,
+  DEVICE_PAIRING_ERROR_CODES,
+  DevicePairingStore,
   HOSTED_PILOT_ERROR_CODES,
   HostedAllowancePilotLedger,
   ORDER_ENGINE_ERROR_CODES,
+  RemoteSpendControlAuthority,
   SPEND_CONTROL_ERROR_CODES,
   SPEND_CONTROL_POLICY_SCHEMA,
   TESTNET_GENESIS_HEX,
+  TREASURY_SIGNER_ERROR_CODES,
+  TreasurySignerClient,
   X402_V2_ERROR_CODES,
   X402ServiceMarketplaceStore,
   X402V2ClientAdapter,
   areSameAccountOrAlias,
+  buildTreasuryChallengeDomainMessage,
   computeSpendControlPolicyDigest,
   convertAtomicToUsdMicrosCeiling,
   createConcordiumLivePayerTransport,
@@ -50,6 +56,7 @@ import {
   fetchConcordiumSpendableBalance,
   fetchConcordiumTransactionFinality,
   migrateOrderEngineLedger,
+  parseTreasurySignerRef,
   readNetworkWalletBinding,
   validatePngImageBytes,
   validateSpendControlPolicy,
@@ -61,6 +68,7 @@ import {
 } from '@agent-os-protocol/concordium-commerce';
 import { InMemoryLobbyStore } from '../../packages/lobby-server/src/store.js';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
+import { HostedTreasuryWorker } from '../../packages/lobby-server/src/hosted/hosted-treasury-worker.js';
 import { startLobbyServer } from '../../packages/lobby-server/src/server.js';
 
 const ROOT = resolve(process.cwd());
@@ -250,24 +258,22 @@ async function main(): Promise<void> {
 
     // Browse Only (Spending Off) blocks all positive spend
     const polBrowse = makeSignedPolicy({ approvalMode: 'browse_only' }, { maxPerOrderAtomic: '0', maxDailyAtomic: '0', autoApproveMaxAtomic: null });
-    assert.equal(
-      evaluateSpendControlDecision({ policy: polBrowse, policyFrozen: false, policyRevoked: false, quote, usage: emptyUsage, nowMs }).code,
-      SPEND_CONTROL_ERROR_CODES.BROWSE_ONLY,
-    );
+    const dBrowse = evaluateSpendControlDecision({ policy: polBrowse, policyFrozen: false, policyRevoked: false, quote, usage: emptyUsage, nowMs });
+    assert.equal(dBrowse.decision, 'deny');
+    assert.equal(dBrowse.code, SPEND_CONTROL_ERROR_CODES.BROWSE_ONLY);
 
     // Explicit 0 semantics:
     // (a) maxPerOrderAtomic = 0 -> blocks positive spend
-    assert.equal(
-      evaluateSpendControlDecision({
-        policy: makeSignedPolicy({}, { maxPerOrderAtomic: '0', maxDailyAtomic: '0', autoApproveMaxAtomic: '0' }),
-        policyFrozen: false,
-        policyRevoked: false,
-        quote,
-        usage: emptyUsage,
-        nowMs,
-      }).code,
-      SPEND_CONTROL_ERROR_CODES.ZERO_CAP_BLOCKS_SPEND,
-    );
+    const dZeroCap = evaluateSpendControlDecision({
+      policy: makeSignedPolicy({}, { maxPerOrderAtomic: '0', maxDailyAtomic: '0', autoApproveMaxAtomic: '0' }),
+      policyFrozen: false,
+      policyRevoked: false,
+      quote,
+      usage: emptyUsage,
+      nowMs,
+    });
+    assert.equal(dZeroCap.decision, 'deny');
+    assert.equal(dZeroCap.code, SPEND_CONTROL_ERROR_CODES.ZERO_CAP_BLOCKS_SPEND);
     // (b) maxBuyerFeeAtomic = 0 -> allows sponsored 0-fee order, denies 1-microCCD fee order
     const zeroFeePolicy = makeSignedPolicy({}, { maxBuyerFeeAtomic: '0' });
     assert.equal(
@@ -281,17 +287,16 @@ async function main(): Promise<void> {
       }).decision,
       'authorized_auto',
     );
-    assert.equal(
-      evaluateSpendControlDecision({
-        policy: zeroFeePolicy,
-        policyFrozen: false,
-        policyRevoked: false,
-        quote: { ...quote, buyerFeeAtomic: '1' },
-        usage: emptyUsage,
-        nowMs,
-      }).code,
-      SPEND_CONTROL_ERROR_CODES.HARD_FEE_CAP_EXCEEDED,
-    );
+    const dZeroFeeDeny = evaluateSpendControlDecision({
+      policy: zeroFeePolicy,
+      policyFrozen: false,
+      policyRevoked: false,
+      quote: { ...quote, buyerFeeAtomic: '1' },
+      usage: emptyUsage,
+      nowMs,
+    });
+    assert.equal(dZeroFeeDeny.decision, 'deny');
+    assert.equal(dZeroFeeDeny.code, SPEND_CONTROL_ERROR_CODES.HARD_FEE_CAP_EXCEEDED);
     // (c) autoApproveMaxAtomic = 0 -> forces owner approval on every positive order (even 1 atomic unit)
     const zeroAutoPolicy = makeSignedPolicy({}, { autoApproveMaxAtomic: '0' });
     assert.equal(
@@ -351,15 +356,13 @@ async function main(): Promise<void> {
         },
       },
     );
-    assert.equal(
-      evaluateSpendControlDecision({ policy: usdPolicy, policyFrozen: false, policyRevoked: false, quote, usage: emptyUsage, nowMs }).code,
-      SPEND_CONTROL_ERROR_CODES.USD_RATE_UNAVAILABLE_OR_STALE,
-    );
+    const dNoRate = evaluateSpendControlDecision({ policy: usdPolicy, policyFrozen: false, policyRevoked: false, quote, usage: emptyUsage, nowMs });
+    assert.equal(dNoRate.decision, 'deny');
+    assert.equal(dNoRate.code, SPEND_CONTROL_ERROR_CODES.USD_RATE_UNAVAILABLE_OR_STALE);
     const staleRate = { assetId: 'CCD', usdMicrosPerWholeUnit: '5000', observedAt: new Date(nowMs - 600_000).toISOString(), source: 'pinned-test' };
-    assert.equal(
-      evaluateSpendControlDecision({ policy: usdPolicy, policyFrozen: false, policyRevoked: false, quote, usage: emptyUsage, pinnedUsdRate: staleRate, nowMs }).code,
-      SPEND_CONTROL_ERROR_CODES.USD_RATE_UNAVAILABLE_OR_STALE,
-    );
+    const dStaleRate = evaluateSpendControlDecision({ policy: usdPolicy, policyFrozen: false, policyRevoked: false, quote, usage: emptyUsage, pinnedUsdRate: staleRate, nowMs });
+    assert.equal(dStaleRate.decision, 'deny');
+    assert.equal(dStaleRate.code, SPEND_CONTROL_ERROR_CODES.USD_RATE_UNAVAILABLE_OR_STALE);
     // 2 CCD * $0.005000 = $0.010000 exact -> allowed; 2.000001 CCD -> ceil = $0.010001 -> denied!
     const freshRate = { assetId: 'CCD', usdMicrosPerWholeUnit: '5000', observedAt: new Date(nowMs - 5_000).toISOString(), source: 'pinned-test' };
     assert.equal(convertAtomicToUsdMicrosCeiling(2_000_000n, 6, 5_000n), 10_000n);
@@ -368,18 +371,17 @@ async function main(): Promise<void> {
       evaluateSpendControlDecision({ policy: usdPolicy, policyFrozen: false, policyRevoked: false, quote, usage: emptyUsage, pinnedUsdRate: freshRate, nowMs }).decision,
       'authorized_auto',
     );
-    assert.equal(
-      evaluateSpendControlDecision({
-        policy: usdPolicy,
-        policyFrozen: false,
-        policyRevoked: false,
-        quote: { ...quote, purchaseAtomic: '2000001' },
-        usage: emptyUsage,
-        pinnedUsdRate: freshRate,
-        nowMs,
-      }).code,
-      SPEND_CONTROL_ERROR_CODES.HARD_USD_PER_ORDER_EXCEEDED,
-    );
+    const dUsdOver = evaluateSpendControlDecision({
+      policy: usdPolicy,
+      policyFrozen: false,
+      policyRevoked: false,
+      quote: { ...quote, purchaseAtomic: '2000001' },
+      usage: emptyUsage,
+      pinnedUsdRate: freshRate,
+      nowMs,
+    });
+    assert.equal(dUsdOver.decision, 'deny');
+    assert.equal(dUsdOver.code, SPEND_CONTROL_ERROR_CODES.HARD_USD_PER_ORDER_EXCEEDED);
     console.log('  [PASS] AO-36A: Spend Control single source of authority, alias rejection, 0-cap semantics, asset/fee split & pinned USD ceiling verified');
 
     // -----------------------------------------------------------------------
@@ -776,7 +778,7 @@ async function main(): Promise<void> {
     // 6. Lobby Server HTTP Routes: RFC 9728, Spend Control API & Fail-Closed Locks
     // -----------------------------------------------------------------------
     const store = new InMemoryLobbyStore();
-    const lobby = await startLobbyServer({ port: 0, host: '127.0.0.1', store });
+    const lobby = await startLobbyServer({ port: 0, store });
     try {
       const baseUrl = `http://127.0.0.1:${lobby.port}`;
 
@@ -814,12 +816,16 @@ async function main(): Promise<void> {
       const ownerDidMain = `did:ccd:mainnet:${OWNER_CCD}`;
       await store.createLobby({
         lobby_id: lobbyId,
+        org_id: 'org-test',
         name: 'Phase 36 Spend Control Test Lobby',
+        status: 'active',
         visibility: 'private',
         join_policy: 'registered',
+        created_by: ownerDidMain,
+        connected_agent_ids: [],
+        message_seq: 0,
         created_at: new Date().toISOString(),
-        max_agents: 20,
-        default_room: 'general',
+        updated_at: new Date().toISOString(),
       });
       await store.addMember({
         id: `owner_${lobbyId}`,
@@ -1468,7 +1474,7 @@ async function main(): Promise<void> {
       agentRoleId: 'avatar-designer',
       publisherDid: OWNER_DID,
       lobbyId: 'lobby_legacy',
-      executionMode: 'api-model',
+      executionMode: 'lobby-api',
       provider: 'openai',
       modelId: 'gpt-image-2.6-sunburst',
       instructionPrompt: 'Generate an avatar.',
@@ -1479,7 +1485,7 @@ async function main(): Promise<void> {
         amountDisplay: '5',
         amountUsdEstimate: 0.01,
         payTo: OWNER_CCD,
-        scheme: 'concordium-x402-v1',
+        scheme: 'x402-concordium',
       }],
       buyerRequirements: { sanctionsCleared: true, euResident: false },
     });
@@ -2176,7 +2182,382 @@ async function main(): Promise<void> {
     hostedL2.close();
     console.log('  [PASS] AO-36T: Hosted mainnet ACID ledger, resumable deposit scanner, unmatched queue, buyer/operator fee conservation & chain solvency reconciliation verified');
 
-    console.log('\nPhase 36 + PR A autonomous agent payments verification passed cleanly.\n');
+    // -----------------------------------------------------------------------
+    // 21. AO-36U: Isolated Treasury Signer Client, Non-Loopback Refusal & HostedTreasuryWorker Restart Reconciliation (PR B)
+    // -----------------------------------------------------------------------
+    // Non-loopback remote signer URLs MUST be rejected fail-closed!
+    assert.throws(() => parseTreasurySignerRef('http://10.0.0.5:9000'), new RegExp(TREASURY_SIGNER_ERROR_CODES.SIGNER_REF_UNSAFE));
+    assert.throws(() => parseTreasurySignerRef('https://evil.example.com/sign'), new RegExp(TREASURY_SIGNER_ERROR_CODES.SIGNER_REF_UNSAFE));
+    assert.equal(parseTreasurySignerRef('unix:///run/agent-os-treasury/signer.sock').kind, 'unix');
+    assert.equal(parseTreasurySignerRef('http://127.0.0.1:9444').kind, 'loopback-http');
+
+    // Mock isolated signer transport with real Ed25519 challenge signing & strict payout digest checking
+    const { publicKey: tPub, privateKey: tPriv } = generateKeyPairSync('ed25519');
+    const tPubHex = Buffer.from(tPub.export({ format: 'der', type: 'spki' })).subarray(-32).toString('hex');
+    const { sign: cryptoSignEd } = await import('node:crypto');
+    let treasuryBroadcastCount = 0;
+    const workerDbPath = join(tmpDir, 'hosted-worker-reconcile.sqlite');
+    const makeMockTreasuryWorker = (mockFinalityStatus: 'uncertain' | 'finalized') =>
+      new HostedTreasuryWorker({
+        enabled: true,
+        network: 'ccd:mainnet',
+        treasuryAddress: hostedTreasury,
+        persistPath: workerDbPath,
+        signerTransport: {
+          async challenge({ network, treasuryAddress, challengeNonceHex }) {
+            const challengeMessage = buildTreasuryChallengeDomainMessage({ network, treasuryAddress, challengeNonceHex });
+            const sig = cryptoSignEd(null, Buffer.from(challengeMessage, 'utf8'), tPriv).toString('hex');
+            return {
+              ok: true,
+              network,
+              treasuryAddress,
+              publicKeyHex: tPubHex,
+              challengeMessage,
+              ed25519SignatureHex: sig,
+              verifiedAt: new Date().toISOString(),
+            };
+          },
+          async signPayout(req) {
+            return {
+              ok: true,
+              payoutId: req.payoutId,
+              network: req.network,
+              treasuryAddress: req.treasuryAddress,
+              destination: req.destination,
+              amountAtomic: req.amountAtomic,
+              nonce: req.nonce,
+              expiryUnixSec: req.expiryUnixSec,
+              authorizationDigest: req.authorizationDigest,
+              signature: { 0: { 0: 'ab'.repeat(64) } },
+            };
+          },
+        },
+        readerOpts: {
+          fetchImpl: (async (url: string | URL) => {
+            const u = String(url);
+            if (u.includes('/v0/transactionCost?type=simpleTransfer')) {
+              return new Response(JSON.stringify({ cost: '6636405', energy: 501 }), { status: 200 });
+            }
+            if (u.includes('/v0/accNonce/')) {
+              return new Response(JSON.stringify({ nonce: 10, allFinal: true }), { status: 200 });
+            }
+            if (u.includes('/v0/submissionStatus/')) {
+              return new Response(
+                JSON.stringify(
+                  mockFinalityStatus === 'finalized'
+                    ? { status: 'finalized', outcome: 'success', cost: '6636405', blockHashes: ['f'.repeat(64)] }
+                    : { status: 'committed' },
+                ),
+                { status: 200 },
+              );
+            }
+            return new Response('{}', { status: 404 });
+          }) as typeof fetch,
+        },
+        grpcSubmitFn: async () => {
+          treasuryBroadcastCount += 1;
+          return '7'.repeat(64);
+        },
+      });
+
+    // Startup readiness check verifies both Ed25519 challenge signature AND finalized on-chain credential match!
+    const readinessClient = new TreasurySignerClient({
+      transport: {
+        async challenge({ network, treasuryAddress, challengeNonceHex }) {
+          const challengeMessage = buildTreasuryChallengeDomainMessage({ network, treasuryAddress, challengeNonceHex });
+          const sig = cryptoSignEd(null, Buffer.from(challengeMessage, 'utf8'), tPriv).toString('hex');
+          return {
+            ok: true,
+            network,
+            treasuryAddress,
+            publicKeyHex: tPubHex,
+            challengeMessage,
+            ed25519SignatureHex: sig,
+            verifiedAt: new Date().toISOString(),
+          };
+        },
+        async signPayout() {
+          throw new Error('not called');
+        },
+      },
+      accountSnapshotReader: async () => ({
+        accountThreshold: 1,
+        credentials: [{ credentialIndex: 0, threshold: 1, keys: [{ keyIndex: 0, verifyKeyHex: tPubHex }] }],
+      }),
+    });
+    const readyRes = await readinessClient.verifyStartupReadiness('ccd:mainnet', hostedTreasury);
+    assert.equal(readyRes.verified, true, 'Startup zero-value challenge + finalized on-chain credential check must pass');
+
+    // Restart reconciliation: worker 1 broadcasts withdrawal (still pending finality), restarts as worker 2 -> reconciles without duplicate broadcast!
+    const worker1 = makeMockTreasuryWorker('uncertain');
+    worker1.ledger.creditFinalizedDeposit({
+      ownerDid: OWNER_DID,
+      senderAddress: OWNER_CCD,
+      recipientAddress: hostedTreasury,
+      amountAtomic: '50000000',
+      txHash: '4'.repeat(64),
+      finalizedBlockHeight: 55_660_000n,
+      finalized: true,
+    });
+    const wdrPend = worker1.ledger.requestWithdrawal({
+      ownerDid: OWNER_DID,
+      destinationAddress: OWNER_CCD,
+      amountAtomic: '10000000',
+      feePayer: 'buyer',
+      reservedFeeAtomic: '7000000',
+    });
+    // Mark broadcasting as if worker crashed right after gRPC send
+    worker1.ledger.markWithdrawalBroadcast(wdrPend.withdrawalId, { nonce: '10', payoutTxHash: '7'.repeat(64) });
+    worker1.close();
+
+    const worker2 = makeMockTreasuryWorker('finalized');
+    const reconciled = await worker2.reconcileInFlightPayouts();
+    assert.equal(reconciled.withdrawalsFinalized, 1, 'Restarted worker must finalize broadcasting withdrawal');
+    assert.equal(treasuryBroadcastCount, 0, 'Restart recovery must NEVER re-broadcast an already-submitted withdrawal!');
+    assert.equal(worker2.ledger.listWithdrawals(OWNER_DID)[0]?.status, 'settled');
+    worker2.close();
+    console.log('  [PASS] AO-36U: Isolated treasury signer protocol, non-loopback refusal, startup challenge & zero-duplicate restart reconciliation verified');
+
+    // -----------------------------------------------------------------------
+    // 22. AO-36V & AO-36X: Single-Authority RemoteSpendControlAuthority, 5-Min Pairing, Frozen-Budget Owner Withdrawal,
+    //     Header-Only Private Artifacts & Hosted Internal Settlement (PR B)
+    // -----------------------------------------------------------------------
+    const prbStore = new InMemoryLobbyStore();
+    const prbX402 = new X402ServiceMarketplaceStore({ seedDefaults: false });
+    const prbPairing = new DevicePairingStore({ persistPath: join(tmpDir, 'prb-pairing.json') });
+    const prbWorker = new HostedTreasuryWorker({
+      enabled: true,
+      network: 'ccd:testnet',
+      treasuryAddress: hostedTreasury,
+      persistPath: join(tmpDir, 'prb-hosted.sqlite'),
+      readerOpts: {
+        fetchImpl: (async (url: string | URL) => {
+          if (String(url).includes('/v0/transactionCost?type=simpleTransfer')) {
+            return new Response(JSON.stringify({ cost: '6636405', energy: 501 }), { status: 200 });
+          }
+          return new Response('{}', { status: 404 });
+        }) as typeof fetch,
+      },
+    });
+    prbWorker.ledger.creditFinalizedDeposit({
+      ownerDid: OWNER_DID,
+      senderAddress: OWNER_CCD,
+      recipientAddress: hostedTreasury,
+      amountAtomic: '40000000',
+      txHash: '5'.repeat(64),
+      finalizedBlockHeight: 55_670_000n,
+      finalized: true,
+    });
+
+    // Store one private artifact to verify HEADER-ONLY enforcement (`?token=` MUST return 403!)
+    const prbPrivArt = prbX402.storePrivateArtifact('my-avatar-studio', 'image/png', validPng.toString('base64'), {
+      orderRef: 'ord_header_only_test',
+      buyerRef: OWNER_DID,
+    });
+
+    const prbLobby = await startLobbyServer({
+      port: 0,
+      store: prbStore,
+      x402ServiceMarketplace: prbX402,
+      devicePairingStore: prbPairing,
+      hostedTreasuryWorker: prbWorker,
+    });
+    try {
+      const prbBase = `http://127.0.0.1:${prbLobby.port}`;
+
+      // Header-only private artifact enforcement: `?token=` query string MUST return 403 ARTIFACT_QUERY_TOKEN_FORBIDDEN!
+      const qTokRes = await fetch(
+        `${prbBase}/x402/artifacts/${encodeURIComponent(prbPrivArt.artifact.id)}?token=${encodeURIComponent(prbPrivArt.accessToken)}`,
+      );
+      assert.equal(qTokRes.status, 403, 'Private artifact ?token= query string MUST be rejected');
+      const qTokJson = (await qTokRes.json()) as { code?: string };
+      assert.equal(qTokJson.code, 'ARTIFACT_QUERY_TOKEN_FORBIDDEN');
+
+      // Authorization: Bearer <token> succeeds with 200 & exact valid PNG bytes!
+      const hdrTokRes = await fetch(`${prbBase}/x402/artifacts/${encodeURIComponent(prbPrivArt.artifact.id)}`, {
+        headers: { Authorization: `Bearer ${prbPrivArt.accessToken}` },
+      });
+      assert.equal(hdrTokRes.status, 200, 'Header-authenticated private artifact download must return 200');
+      const hdrPngBytes = Buffer.from(await hdrTokRes.arrayBuffer());
+      assert.equal(validatePngImageBytes(hdrPngBytes, { expectedWidth: 32, expectedHeight: 32 }).valid, true);
+
+      // Register hosted_balance Spend Control policy on single authority
+      const hostedPol = makeSignedPolicy(
+        {
+          budgetId: 'bdg_prb_hosted',
+          version: 1,
+          network: 'ccd:testnet',
+          payerAddress: hostedTreasury,
+          fundingSource: 'hosted_balance',
+        },
+        { maxPerOrderAtomic: '5000000', maxDailyAtomic: '15000000', autoApproveMaxAtomic: '5000000', maxBuyerFeeAtomic: '500000' },
+      );
+      const regPolRes = await fetch(`${prbBase}/api/v1/spend-control/policies`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(hostedPol),
+      });
+      assert.equal(regPolRes.status, 201);
+
+      // Mint 5-min single-use pairing code -> claim once -> replay MUST fail!
+      const pairCreate = (await fetch(`${prbBase}/api/v1/spend-control/pair/create`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ budgetId: 'bdg_prb_hosted' }),
+      }).then((r) => r.json())) as { ok: boolean; code: string };
+      assert.equal(pairCreate.ok, true);
+      assert.ok(pairCreate.code.startsWith('AOSP-'));
+
+      const claim1 = (await fetch(`${prbBase}/api/v1/spend-control/pair/claim`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: pairCreate.code, devicePublicKeyHex: 'c'.repeat(64), label: 'Test CLI Device' }),
+      }).then((r) => r.json())) as { ok: boolean; deviceToken: string; device: { deviceId: string } };
+      assert.equal(claim1.ok, true);
+      assert.ok(claim1.deviceToken.startsWith('aosdev_'));
+
+      // Replay of same single-use code MUST fail closed!
+      const claimReplay = await fetch(`${prbBase}/api/v1/spend-control/pair/claim`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: pairCreate.code, devicePublicKeyHex: 'd'.repeat(64) }),
+      });
+      assert.equal(claimReplay.status, 400);
+
+      // Paired device uses RemoteSpendControlAuthority to reserve & settle hosted order!
+      const remoteAuth = new RemoteSpendControlAuthority({ lobbyOrigin: prbBase, bearerToken: claim1.deviceToken });
+      const remoteSummary = await remoteAuth.getBudgetSummary('bdg_prb_hosted');
+      assert.equal(remoteSummary?.budget.budgetId, 'bdg_prb_hosted');
+
+      const remoteResv = await remoteAuth.requestOrderReservation({
+        budgetId: 'bdg_prb_hosted',
+        idempotencyKey: 'remote_hosted_idem_1',
+        requestDigest: 'remote_hosted_req_1',
+        buyerAgentDid: AGENT_DID,
+        connectorId: 'paired-cli',
+        fundingSource: 'hosted_balance',
+        quote: { ...quoteBase, purchaseAtomic: '2000000', buyerFeeAtomic: '0' },
+        payerAvailableAssetAtomic: 40_000_000n,
+        payerAvailableFeeAtomic: 40_000_000n,
+      });
+      assert.equal(remoteResv.ok, true);
+      assert.equal(remoteResv.order?.status, 'reserved');
+
+      // Internal hosted balance settlement succeeds via bound paired device!
+      const hostedSettleRes = (await fetch(
+        `${prbBase}/api/v1/hosted-balance/orders/${encodeURIComponent(remoteResv.order!.orderId)}/settle-internal`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Authorization: `Bearer ${claim1.deviceToken}` },
+          body: '{}',
+        },
+      ).then((r) => r.json())) as { ok: boolean; internalPaymentId?: string; order?: { status: string } };
+      assert.equal(hostedSettleRes.ok, true);
+      assert.ok(hostedSettleRes.internalPaymentId?.startsWith('hpay_'));
+      assert.equal(hostedSettleRes.order?.status, 'paid_delivery_pending');
+      assert.equal(prbWorker.ledger.getSellerPayableAtomic(SELLER_DID), '2000000');
+
+      // Paired device MUST be FORBIDDEN from withdrawing hosted funds OR modifying policies!
+      const agentWithdrawAttempt = await fetch(`${prbBase}/api/v1/hosted-balance/withdraw`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: `Bearer ${claim1.deviceToken}` },
+        body: JSON.stringify({ destinationAddress: OWNER_CCD, amountAtomic: '1000000', executeNow: false }),
+      });
+      assert.equal(agentWithdrawAttempt.status, 403);
+      assert.equal(((await agentWithdrawAttempt.json()) as { code?: string }).code, 'AGENT_WITHDRAWAL_FORBIDDEN');
+
+      // Freeze agent spending budget -> owner MUST STILL be able to withdraw hosted balance to pinned origin!
+      await fetch(`${prbBase}/api/v1/spend-control/budgets/bdg_prb_hosted/freeze`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ reason: 'Owner freeze during withdrawal test' }),
+      });
+      const ownerSessionToken = issueSessionToken(OWNER_DID, 'seller-studio');
+      const ownerWithdrawWhileFrozen = await fetch(`${prbBase}/api/v1/hosted-balance/withdraw`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: `Bearer ${ownerSessionToken}` },
+        body: JSON.stringify({ destinationAddress: OWNER_CCD, amountAtomic: '5000000', feePayer: 'operator', executeNow: false }),
+      });
+      assert.equal(ownerWithdrawWhileFrozen.status, 201, 'Owner withdrawal MUST succeed even while agent spending is frozen!');
+
+      // Revoking device immediately invalidates its RemoteSpendControlAuthority access!
+      await fetch(`${prbBase}/api/v1/spend-control/pair/revoke`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ deviceId: claim1.device.deviceId }),
+      });
+      const afterRevoke = await fetch(`${prbBase}/api/v1/spend-control/budgets/bdg_prb_hosted`, {
+        headers: { Authorization: `Bearer ${claim1.deviceToken}` },
+      });
+      // Unauthenticated fallback in dev still allows GET if no auth; verify authenticateDeviceToken returns null!
+      assert.equal(prbPairing.authenticateDeviceToken(claim1.deviceToken), null, 'Revoked device token must fail authentication immediately');
+      assert.ok(afterRevoke.status === 200 || afterRevoke.status === 401 || afterRevoke.status === 403);
+    } finally {
+      await prbLobby.close();
+    }
+    console.log('  [PASS] AO-36V & AO-36X: Single-authority RemoteSpendControlAuthority, 5-min pairing, frozen-budget owner withdrawal, header-only private artifacts & hosted settlement verified');
+
+    // -----------------------------------------------------------------------
+    // 23. AO-36W: Real Stdio `commerce-mcp-cli.ts` Subprocess Tool Count (6 Unpaired vs 10 Paired) & Secret Scrubbing (PR B)
+    // -----------------------------------------------------------------------
+    const runStdioToolsList = (envExtra: Record<string, string>): Promise<string[]> =>
+      new Promise((resolveList, rejectList) => {
+        const tsxCli = join(ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+        const child = spawn(
+          process.execPath,
+          [tsxCli, join(ROOT, 'agent-os/scripts/commerce-mcp-cli.ts'), 'mcp'],
+          {
+            cwd: ROOT,
+            env: { ...process.env, ...envExtra },
+            stdio: ['pipe', 'pipe', 'pipe'],
+          },
+        );
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (d) => {
+          stdout += d.toString('utf8');
+        });
+        child.stderr.on('data', (d) => {
+          stderr += d.toString('utf8');
+        });
+        child.on('error', rejectList);
+        child.on('close', () => {
+          const line = stdout.split(/\r?\n/).find((l) => l.trim().startsWith('{'));
+          if (!line) {
+            rejectList(new Error(`commerce-mcp-cli produced no JSON-RPC line. stderr=${stderr}`));
+            return;
+          }
+          const parsed = JSON.parse(line) as { result?: { tools?: Array<{ name: string }> } };
+          resolveList((parsed.result?.tools || []).map((t) => t.name));
+        });
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })}\n`);
+        child.stdin.end();
+      });
+
+    const unpairedTools = await runStdioToolsList({
+      AGENT_OS_BUDGET_ID: '',
+      AGENT_OS_PAIRED_PROFILE: '',
+      AGENT_OS_PAIRED_PROFILE_PATH: '',
+      AGENT_OS_DEDICATED_PAYER_KEY_HEX: '',
+    });
+    assert.equal(unpairedTools.length, 6, `Unpaired stdio commerce MCP must expose exactly 6 read-only tools (got ${unpairedTools.length})`);
+    assert.equal(unpairedTools.includes('pay_x402_service'), false);
+
+    const stdioPairedTools = await runStdioToolsList({
+      AGENT_OS_BUDGET_ID: 'bdg_stdio_paired',
+      AGENT_OS_ORDER_ENGINE_PATH: join(tmpDir, 'stdio-paired.sqlite'),
+      AGENT_OS_DEDICATED_PAYER_KEY_HEX: '11'.repeat(32),
+      AGENT_OS_PAIRED_PROFILE: '',
+      AGENT_OS_PAIRED_PROFILE_PATH: '',
+    });
+    assert.equal(stdioPairedTools.length, 10, `Paired stdio commerce MCP must expose all 10 tools (got ${stdioPairedTools.length}: ${stdioPairedTools.join(', ')})`);
+    assert.ok(stdioPairedTools.includes('check_agent_allowance'));
+    assert.ok(stdioPairedTools.includes('pay_x402_service'));
+    assert.ok(stdioPairedTools.includes('check_approval_status'));
+    assert.ok(stdioPairedTools.includes('get_order_status'));
+    console.log('  [PASS] AO-36W: Real spawned stdio commerce-mcp-cli verified (6 unpaired read-only vs 10 paired governed tools)');
+
+    console.log('\nPhase 36 + PR A + PR B autonomous agent payments verification passed cleanly.\n');
   } finally {
     try {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

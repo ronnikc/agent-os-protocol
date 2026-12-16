@@ -40,6 +40,7 @@ import {
 } from './concordium-chain-reader.js';
 import { AuthoritativeOrderEngine, type AuthoritativeOrderRecord, type OrderFundingSource } from './order-engine.js';
 import { validatePngImageBytes } from './png-validator.js';
+import { LocalSpendControlAuthority, type SpendControlAuthority } from './spend-control-authority.js';
 import { SPEND_CONTROL_ERROR_CODES, type PinnedUsdRate } from './spend-control-policy.js';
 import { decimalToBaseUnits } from './x402-onchain-verifier.js';
 
@@ -232,20 +233,27 @@ function resolveServiceEndpoints(serviceSlugOrUrl: string, lobbyOrigin: string):
 }
 
 export class ConcordiumAutonomousPayer {
-  private readonly orderEngine: AuthoritativeOrderEngine;
+  private readonly authority: SpendControlAuthority;
   private readonly transport: ConcordiumPayerTransport;
   private readonly fetchImpl: typeof fetch;
   private readonly defaultLobbyOrigin: string;
   private readonly defaultApprovalBaseUrl: string;
 
   constructor(options: {
-    orderEngine: AuthoritativeOrderEngine;
+    authority?: SpendControlAuthority;
+    orderEngine?: AuthoritativeOrderEngine;
     transport: ConcordiumPayerTransport;
     fetchImpl?: typeof fetch;
     defaultLobbyOrigin?: string;
     defaultApprovalBaseUrl?: string;
   }) {
-    this.orderEngine = options.orderEngine;
+    if (options.authority) {
+      this.authority = options.authority;
+    } else if (options.orderEngine) {
+      this.authority = new LocalSpendControlAuthority(options.orderEngine);
+    } else {
+      throw new Error('ConcordiumAutonomousPayer requires either authority or orderEngine.');
+    }
     this.transport = options.transport;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.defaultLobbyOrigin = (options.defaultLobbyOrigin || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
@@ -253,10 +261,10 @@ export class ConcordiumAutonomousPayer {
   }
 
   /**
-   * Executes a full crash-safe autonomous purchase through `AuthoritativeOrderEngine`.
+   * Executes a full crash-safe autonomous purchase through the single `SpendControlAuthority`.
    */
   async executePurchase(req: ExecuteAutonomousPurchaseInput): Promise<ExecuteAutonomousPurchaseResult> {
-    const summary = this.orderEngine.getBudgetSummary(req.budgetId);
+    const summary = await this.authority.getBudgetSummary(req.budgetId);
     if (!summary) {
       return {
         ok: false,
@@ -356,12 +364,23 @@ export class ConcordiumAutonomousPayer {
             ? policy.asset.assetId
             : matchedRail.asset;
 
-    // 3. Reserve atomically in AuthoritativeOrderEngine (persisting full execution context & intentId)
-    const reserve = await this.orderEngine.requestOrderReservation({
+    // Enforce strict funding source binding: never silently switch fundingSource between dedicated_payer and hosted_balance!
+    const policyFundingSource: OrderFundingSource = policy.fundingSource ?? 'dedicated_payer';
+    if (req.fundingSource && req.fundingSource !== policyFundingSource) {
+      return {
+        ok: false,
+        status: 'denied',
+        code: 'FUNDING_SOURCE_MISMATCH',
+        reason: `Requested fundingSource "${req.fundingSource}" does not match signed Spend Control policy fundingSource "${policyFundingSource}". Automatic funding-source fallback is forbidden.`,
+      };
+    }
+
+    // 3. Reserve atomically in the single SpendControlAuthority (persisting full execution context & intentId)
+    const reserve = await this.authority.requestOrderReservation({
       budgetId: req.budgetId,
       idempotencyKey,
       intentId,
-      fundingSource: req.fundingSource ?? 'dedicated_payer',
+      fundingSource: policyFundingSource,
       executionContext: {
         invokeUrl: endpoints.invokeUrl,
         paymentId: quoteBody.paymentId,
@@ -473,7 +492,7 @@ export class ConcordiumAutonomousPayer {
     // 4. Persist submission attempt BEFORE broadcasting to chain (crash safety!)
     let submittedOrder: AuthoritativeOrderRecord;
     try {
-      submittedOrder = await this.orderEngine.markSubmitted(order.orderId, {
+      submittedOrder = await this.authority.markSubmitted(order.orderId, {
         attemptId,
         nonce: params.nextNonce?.toString(),
       });
@@ -502,10 +521,8 @@ export class ConcordiumAutonomousPayer {
       });
     } catch (err: any) {
       if (err?.preBroadcast === true) {
-        // Guaranteed never transmitted -> safe to release reservation cleanly!
-        // Note: markFailedBeforeSubmit only accepts reserved/authorized; if already marked submitted,
-        // keep recovery_pending unless explicitly pre-broadcast safe.
-        const rec = await this.orderEngine.markUncertainRecoveryPending(
+        // Guaranteed never transmitted -> keep recovery_pending unless explicitly pre-broadcast reconciled
+        const rec = await this.authority.markUncertainRecoveryPending(
           order.orderId,
           `Pre-broadcast transport error (reconcile nonce before retrying): ${err instanceof Error ? err.message : String(err)}`,
         );
@@ -517,7 +534,7 @@ export class ConcordiumAutonomousPayer {
           order: rec,
         };
       }
-      const rec = await this.orderEngine.markUncertainRecoveryPending(
+      const rec = await this.authority.markUncertainRecoveryPending(
         order.orderId,
         `Uncertain submission outcome (connection dropped/timed out): ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -530,8 +547,8 @@ export class ConcordiumAutonomousPayer {
       };
     }
 
-    // 5b. Immediately journal returned txHash/nonce in durable SQLite BEFORE waiting for finality!
-    await this.orderEngine.recordSubmittedTxHash(order.orderId, {
+    // 5b. Immediately journal returned txHash/nonce in durable authority BEFORE waiting for finality!
+    await this.authority.recordSubmittedTxHash(order.orderId, {
       txHash: submitRes.txHash,
       nonce: submitRes.nonce,
     });
@@ -547,7 +564,7 @@ export class ConcordiumAutonomousPayer {
     if (finality.status === 'rejected') {
       if (finality.actualFeeAtomic === undefined) {
         // Leave in recovery_pending when rejected tx fee cost was not reported by the node — NEVER silently book 0!
-        const rec = await this.orderEngine.markUncertainRecoveryPending(
+        const rec = await this.authority.markUncertainRecoveryPending(
           order.orderId,
           `On-chain transaction ${submitRes.txHash} rejected (${finality.reason || 'rejected'}), but actual fee cost was unavailable; reconcile fee before closing.`,
           { txHash: submitRes.txHash, nonce: submitRes.nonce },
@@ -561,7 +578,7 @@ export class ConcordiumAutonomousPayer {
           txHash: submitRes.txHash,
         };
       }
-      const failedOrd = await this.orderEngine.markFailedOnChain(order.orderId, {
+      const failedOrd = await this.authority.markFailedOnChain(order.orderId, {
         txHash: submitRes.txHash,
         actualBuyerFeeAtomic: finality.actualFeeAtomic,
         reason: `On-chain transaction ${submitRes.txHash} rejected: ${finality.reason || 'rejected'}`,
@@ -577,7 +594,7 @@ export class ConcordiumAutonomousPayer {
     }
 
     if (finality.status !== 'finalized') {
-      const rec = await this.orderEngine.markUncertainRecoveryPending(
+      const rec = await this.authority.markUncertainRecoveryPending(
         order.orderId,
         `Finality pending/uncertain for tx ${submitRes.txHash}: ${finality.reason || 'timeout'}`,
         { txHash: submitRes.txHash, nonce: submitRes.nonce },
@@ -593,7 +610,7 @@ export class ConcordiumAutonomousPayer {
     }
 
     // 7. Commit verified on-chain settlement -> transitions to `paid_delivery_pending`
-    const settledOrder = await this.orderEngine.markSettled(submittedOrder.orderId, {
+    const settledOrder = await this.authority.markSettled(submittedOrder.orderId, {
       kind: 'direct_onchain',
       txHash: submitRes.txHash,
       verifiedOnChain: true,
@@ -628,7 +645,7 @@ export class ConcordiumAutonomousPayer {
     txHash?: string;
     expectedPngDimensions?: { width: number; height: number };
   }): Promise<ExecuteAutonomousPurchaseResult> {
-    const order = this.orderEngine.getOrderStatus(params.orderId);
+    const order = await this.authority.getOrderStatus(params.orderId);
     if (!order) {
       return {
         ok: false,
@@ -680,7 +697,7 @@ export class ConcordiumAutonomousPayer {
         txHash,
       });
       if (finality.status === 'rejected' && finality.actualFeeAtomic !== undefined) {
-        const failedOrd = await this.orderEngine.markFailedOnChain(order.orderId, {
+        const failedOrd = await this.authority.markFailedOnChain(order.orderId, {
           txHash,
           actualBuyerFeeAtomic: finality.actualFeeAtomic,
           reason: `Recovered rejected on-chain tx ${txHash}: ${finality.reason || 'rejected'}`,
@@ -704,7 +721,7 @@ export class ConcordiumAutonomousPayer {
           txHash,
         };
       }
-      const settled = await this.orderEngine.markSettled(order.orderId, {
+      const settled = await this.authority.markSettled(order.orderId, {
         kind: 'direct_onchain',
         txHash,
         verifiedOnChain: true,
@@ -862,7 +879,7 @@ export class ConcordiumAutonomousPayer {
         }
       }
 
-      const delivered = await this.orderEngine.markDelivered(order.orderId, {
+      const delivered = await this.authority.markDelivered(order.orderId, {
         artifactBytes: rawBytes,
         expectedSha256: expectedSha,
         contentType,

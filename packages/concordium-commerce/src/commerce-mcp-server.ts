@@ -23,6 +23,7 @@ import {
   getLiveX402SpotPrices,
 } from './x402-spot-prices.js';
 import type { AuthoritativeOrderEngine } from './order-engine.js';
+import { LocalSpendControlAuthority, type SpendControlAuthority } from './spend-control-authority.js';
 import type { ConcordiumAutonomousPayer } from './autonomous-payer.js';
 
 export const X402_LIST_BASE_URL = 'https://x402-list.com';
@@ -638,7 +639,7 @@ export class AgentOsCommerceMcpServer {
   private readonly sessionId: string;
   private readonly marketplaceServicesProvider?: () => X402ServiceListing[];
   private readonly marketplaceOrigin: string;
-  private readonly orderEngine?: AuthoritativeOrderEngine;
+  private readonly authority?: SpendControlAuthority;
   private readonly autonomousPayer?: ConcordiumAutonomousPayer;
   private readonly boundBudgetId?: string;
   private readonly connectorId: string;
@@ -650,9 +651,12 @@ export class AgentOsCommerceMcpServer {
       sessionId?: string;
       marketplaceServicesProvider?: () => X402ServiceListing[];
       marketplaceOrigin?: string;
+      authority?: SpendControlAuthority;
       orderEngine?: AuthoritativeOrderEngine;
       autonomousPayer?: ConcordiumAutonomousPayer;
       budgetId?: string;
+      /** Alias accepted for backwards compatibility with callers passing boundBudgetId. */
+      boundBudgetId?: string;
       connectorId?: string;
     },
   ) {
@@ -666,9 +670,9 @@ export class AgentOsCommerceMcpServer {
     this.sessionId = options?.sessionId ?? `aos_cmcp_${randomUUID().slice(0, 12)}`;
     this.marketplaceServicesProvider = options?.marketplaceServicesProvider;
     this.marketplaceOrigin = (options?.marketplaceOrigin || 'https://lobby.agent-os-protocol.com').replace(/\/$/, '');
-    this.orderEngine = options?.orderEngine;
+    this.authority = options?.authority ?? (options?.orderEngine ? new LocalSpendControlAuthority(options.orderEngine) : undefined);
     this.autonomousPayer = options?.autonomousPayer;
-    this.boundBudgetId = options?.budgetId?.trim() || undefined;
+    this.boundBudgetId = (options?.budgetId || options?.boundBudgetId || '').trim() || undefined;
     this.connectorId = options?.connectorId?.trim() || 'commerce-mcp-paired';
   }
 
@@ -742,7 +746,7 @@ export class AgentOsCommerceMcpServer {
           },
         },
       },
-      ...(this.orderEngine && this.boundBudgetId
+      ...(this.authority && this.boundBudgetId
         ? [
             {
               name: 'check_agent_allowance',
@@ -1010,14 +1014,14 @@ export class AgentOsCommerceMcpServer {
     }
 
     if (name === 'check_agent_allowance') {
-      if (!this.orderEngine || !this.boundBudgetId) {
+      if (!this.authority || !this.boundBudgetId) {
         return { ok: false, code: 'PAIRED_BUDGET_REQUIRED', reason: 'Read-only discovery connector has no paired Spend Control budget.' };
       }
       const targetBudgetId = typeof args.budget_id === 'string' && args.budget_id.trim() ? args.budget_id.trim() : this.boundBudgetId;
       if (targetBudgetId !== this.boundBudgetId) {
         return { ok: false, code: 'BUDGET_SCOPE_MISMATCH', reason: 'Connector is restricted strictly to its bound budgetId.' };
       }
-      const summary = this.orderEngine.getBudgetSummary(targetBudgetId);
+      const summary = await this.authority.getBudgetSummary(targetBudgetId);
       if (!summary) {
         return { ok: false, code: 'ORDER_BUDGET_NOT_REGISTERED', reason: `Budget "${targetBudgetId}" not found.` };
       }
@@ -1045,12 +1049,12 @@ export class AgentOsCommerceMcpServer {
     }
 
     if (name === 'check_approval_status' || name === 'get_order_status') {
-      if (!this.orderEngine || !this.boundBudgetId) {
+      if (!this.authority || !this.boundBudgetId) {
         return { ok: false, code: 'PAIRED_BUDGET_REQUIRED', reason: 'Read-only discovery connector has no paired Spend Control budget.' };
       }
       const orderId = String(args.order_id ?? '').trim();
       if (!orderId) return { ok: false, code: 'ORDER_ID_REQUIRED', reason: 'order_id is required.' };
-      const order = this.orderEngine.getOrderStatus(orderId);
+      const order = await this.authority.getOrderStatus(orderId);
       if (!order || order.budgetId !== this.boundBudgetId) {
         return { ok: false, code: 'ORDER_NOT_FOUND', reason: `Order "${orderId}" not found in bound budget.` };
       }
@@ -1088,7 +1092,7 @@ export class AgentOsCommerceMcpServer {
     }
 
     if (name === 'pay_x402_service') {
-      if (!this.orderEngine || !this.autonomousPayer || !this.boundBudgetId) {
+      if (!this.authority || !this.autonomousPayer || !this.boundBudgetId) {
         return {
           ok: false,
           code: 'PAIRED_PAYER_REQUIRED',
