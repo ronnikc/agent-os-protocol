@@ -2310,6 +2310,65 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (!ord) return json({ ok: false, error: 'Order not found.' }, 404);
         return json({ ok: true, order: ord });
       }
+
+      if (path === '/api/v1/spend-control/orders/reserve' && req.method === 'POST') {
+        const body = (await readBody(req)) as Record<string, unknown>;
+        const budgetId = String(body.budgetId ?? '').trim();
+        const existing = orderEngine.getBudgetSummary(budgetId);
+        if (!existing) return json({ ok: false, code: 'ORDER_BUDGET_NOT_REGISTERED', error: 'Budget not found.' }, 404);
+        if (isProduction() && (!actorOwnerDid || actorOwnerDid !== existing.budget.policy.ownerDid)) {
+          return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required.' }, actorOwnerDid ? 403 : 401);
+        }
+        const resv = await orderEngine.requestOrderReservation({
+          budgetId,
+          idempotencyKey: String(body.idempotencyKey ?? ''),
+          requestDigest: String(body.requestDigest ?? ''),
+          buyerAgentDid: String(body.buyerAgentDid ?? existing.budget.policy.agentDid),
+          connectorId: String(body.connectorId ?? 'owner-ui'),
+          quote: body.quote as any,
+          payerAvailableAssetAtomic:
+            body.payerAvailableAssetAtomic !== undefined && body.payerAvailableAssetAtomic !== null
+              ? BigInt(String(body.payerAvailableAssetAtomic))
+              : null,
+          payerAvailableFeeAtomic:
+            body.payerAvailableFeeAtomic !== undefined && body.payerAvailableFeeAtomic !== null
+              ? BigInt(String(body.payerAvailableFeeAtomic))
+              : null,
+          liveBindingNonce: typeof body.liveBindingNonce === 'string' ? body.liveBindingNonce : undefined,
+          livePayerAddress: typeof body.livePayerAddress === 'string' ? body.livePayerAddress : undefined,
+          pinnedUsdRate: (body.pinnedUsdRate as any) ?? undefined,
+        });
+        const status = !resv.ok ? 400 : resv.order?.status === 'approval_pending' ? 202 : 200;
+        return json(resv, status);
+      }
+
+      const approveMatch = path.match(/^\/api\/v1\/spend-control\/orders\/([^/]+)\/approve$/);
+      if (approveMatch && req.method === 'POST') {
+        const orderId = decodeURIComponent(approveMatch[1]);
+        const existingOrd = orderEngine.getOrderStatus(orderId);
+        if (!existingOrd) return json({ ok: false, code: 'ORDER_NOT_FOUND', error: 'Order not found.' }, 404);
+        if (isProduction() && (!actorOwnerDid || actorOwnerDid !== existingOrd.ownerDid)) {
+          return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required for out-of-band approval.' }, actorOwnerDid ? 403 : 401);
+        }
+        const body = (await readBody(req)) as Record<string, unknown>;
+        const resolved = await orderEngine.resolveOwnerApproval({
+          orderId,
+          decision: body.decision as 'approve' | 'reject',
+          evidence: body.evidence as any,
+          payerAvailableAssetAtomic:
+            body.payerAvailableAssetAtomic !== undefined && body.payerAvailableAssetAtomic !== null
+              ? BigInt(String(body.payerAvailableAssetAtomic))
+              : null,
+          payerAvailableFeeAtomic:
+            body.payerAvailableFeeAtomic !== undefined && body.payerAvailableFeeAtomic !== null
+              ? BigInt(String(body.payerAvailableFeeAtomic))
+              : null,
+          liveBindingNonce: typeof body.liveBindingNonce === 'string' ? body.liveBindingNonce : undefined,
+          livePayerAddress: typeof body.livePayerAddress === 'string' ? body.livePayerAddress : undefined,
+          pinnedUsdRate: (body.pinnedUsdRate as any) ?? undefined,
+        });
+        return json(resolved, resolved.ok ? 200 : 400);
+      }
     }
 
     // Extract + validate a Bearer session token (HMAC-signed by /auth/verify) for a given lobby.

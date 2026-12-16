@@ -22,6 +22,8 @@ import {
   applySpotPricesToListing,
   getLiveX402SpotPrices,
 } from './x402-spot-prices.js';
+import type { AuthoritativeOrderEngine } from './order-engine.js';
+import type { ConcordiumAutonomousPayer } from './autonomous-payer.js';
 
 export const X402_LIST_BASE_URL = 'https://x402-list.com';
 export const X402_LIST_SERVICES_URL = `${X402_LIST_BASE_URL}/api/v1/services`;
@@ -636,6 +638,10 @@ export class AgentOsCommerceMcpServer {
   private readonly sessionId: string;
   private readonly marketplaceServicesProvider?: () => X402ServiceListing[];
   private readonly marketplaceOrigin: string;
+  private readonly orderEngine?: AuthoritativeOrderEngine;
+  private readonly autonomousPayer?: ConcordiumAutonomousPayer;
+  private readonly boundBudgetId?: string;
+  private readonly connectorId: string;
 
   constructor(
     policy: DualRailPolicyConfig,
@@ -644,6 +650,10 @@ export class AgentOsCommerceMcpServer {
       sessionId?: string;
       marketplaceServicesProvider?: () => X402ServiceListing[];
       marketplaceOrigin?: string;
+      orderEngine?: AuthoritativeOrderEngine;
+      autonomousPayer?: ConcordiumAutonomousPayer;
+      budgetId?: string;
+      connectorId?: string;
     },
   ) {
     this.policy = {
@@ -656,6 +666,10 @@ export class AgentOsCommerceMcpServer {
     this.sessionId = options?.sessionId ?? `aos_cmcp_${randomUUID().slice(0, 12)}`;
     this.marketplaceServicesProvider = options?.marketplaceServicesProvider;
     this.marketplaceOrigin = (options?.marketplaceOrigin || 'https://lobby.agent-os-protocol.com').replace(/\/$/, '');
+    this.orderEngine = options?.orderEngine;
+    this.autonomousPayer = options?.autonomousPayer;
+    this.boundBudgetId = options?.budgetId?.trim() || undefined;
+    this.connectorId = options?.connectorId?.trim() || 'commerce-mcp-paired';
   }
 
   getSessionId(): string {
@@ -728,6 +742,61 @@ export class AgentOsCommerceMcpServer {
           },
         },
       },
+      ...(this.orderEngine && this.boundBudgetId
+        ? [
+            {
+              name: 'check_agent_allowance',
+              description: 'Read-only inspection of the live Spend Control policy, open holds, settled spend, and remaining daily/total/order allowance for this paired agent budget.',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  budget_id: { type: 'string', description: 'Optional budget ID (defaults to bound paired budgetId)' },
+                },
+              },
+            },
+            {
+              name: 'check_approval_status',
+              description: 'Read-only status check on a pending out-of-band owner approval ticket.',
+              inputSchema: {
+                type: 'object',
+                required: ['order_id'],
+                properties: {
+                  order_id: { type: 'string', description: 'Order ID returned when Spend Control required owner approval' },
+                },
+              },
+            },
+            {
+              name: 'get_order_status',
+              description: 'Read-only inspection of an order lifecycle state (quoted, approval_pending, reserved, submitted, recovery_pending, paid_delivery_pending, delivered) and private delivery metadata.',
+              inputSchema: {
+                type: 'object',
+                required: ['order_id'],
+                properties: {
+                  order_id: { type: 'string', description: 'Authoritative order ID' },
+                },
+              },
+            },
+            ...(this.autonomousPayer
+              ? [
+                  {
+                    name: 'pay_x402_service',
+                    description: 'Execute a governed x402 purchase through the paired dedicated-payer Spend Control engine. Never self-approves: returns approval_required with an out-of-band owner review URL whenever the signed Spend Control policy requires owner review.',
+                    inputSchema: {
+                      type: 'object',
+                      required: ['service', 'network', 'asset'],
+                      properties: {
+                        service: { type: 'string', description: 'Service slug (e.g. "my-avatar-studio") or full HTTPS x402 service URL' },
+                        network: { type: 'string', description: 'Exact CAIP-2 network (e.g. "ccd:mainnet" or "ccd:testnet")' },
+                        asset: { type: 'string', description: 'Exact asset symbol (e.g. "CCD", "EURQ", "USDC")' },
+                        input: { type: 'object', description: 'Service input brief (e.g. { agentName, prompt, style })' },
+                        idempotency_key: { type: 'string', description: 'Optional caller idempotency key to prevent duplicate charges on retries' },
+                      },
+                    },
+                  },
+                ]
+              : []),
+          ]
+        : []),
     ];
   }
 
@@ -938,6 +1007,111 @@ export class AgentOsCommerceMcpServer {
           ? `Concordium Web3 ID ready to generate zero-knowledge proofs for [${requested.join(', ')}] without revealing raw name or address.`
           : 'Connect a Concordium ID Wallet in https://agent-os-protocol.com/launch/ to prove age/residency/sanctions with zero PII.',
       };
+    }
+
+    if (name === 'check_agent_allowance') {
+      if (!this.orderEngine || !this.boundBudgetId) {
+        return { ok: false, code: 'PAIRED_BUDGET_REQUIRED', reason: 'Read-only discovery connector has no paired Spend Control budget.' };
+      }
+      const targetBudgetId = typeof args.budget_id === 'string' && args.budget_id.trim() ? args.budget_id.trim() : this.boundBudgetId;
+      if (targetBudgetId !== this.boundBudgetId) {
+        return { ok: false, code: 'BUDGET_SCOPE_MISMATCH', reason: 'Connector is restricted strictly to its bound budgetId.' };
+      }
+      const summary = this.orderEngine.getBudgetSummary(targetBudgetId);
+      if (!summary) {
+        return { ok: false, code: 'ORDER_BUDGET_NOT_REGISTERED', reason: `Budget "${targetBudgetId}" not found.` };
+      }
+      return {
+        ok: true,
+        budgetId: summary.budget.budgetId,
+        policyVersion: summary.budget.policy.version,
+        policyDigest: summary.budget.policy.policyDigest,
+        approvalMode: summary.budget.policy.approvalMode,
+        network: summary.budget.policy.network,
+        payerAddress: summary.budget.policy.payerAddress,
+        asset: summary.budget.policy.asset,
+        feeAsset: summary.budget.policy.feeAsset,
+        frozen: summary.budget.frozen,
+        revoked: summary.budget.revoked,
+        dailyCommittedAtomic: summary.budget.dailyCommittedAtomic,
+        totalCommittedAtomic: summary.budget.totalCommittedAtomic,
+        distinctCommittedOrders: summary.budget.distinctCommittedOrders,
+        openHolds: summary.openHolds,
+        remainingDailyAtomic: summary.remainingDailyAtomic,
+        remainingTotalAtomic: summary.remainingTotalAtomic,
+        remainingOrderCount: summary.remainingOrderCount,
+        limits: summary.budget.policy.limits,
+      };
+    }
+
+    if (name === 'check_approval_status' || name === 'get_order_status') {
+      if (!this.orderEngine || !this.boundBudgetId) {
+        return { ok: false, code: 'PAIRED_BUDGET_REQUIRED', reason: 'Read-only discovery connector has no paired Spend Control budget.' };
+      }
+      const orderId = String(args.order_id ?? '').trim();
+      if (!orderId) return { ok: false, code: 'ORDER_ID_REQUIRED', reason: 'order_id is required.' };
+      const order = this.orderEngine.getOrderStatus(orderId);
+      if (!order || order.budgetId !== this.boundBudgetId) {
+        return { ok: false, code: 'ORDER_NOT_FOUND', reason: `Order "${orderId}" not found in bound budget.` };
+      }
+      return {
+        ok: true,
+        orderId: order.orderId,
+        status: order.status,
+        decisionActor: order.decisionActor,
+        decisionReason: order.decisionReason,
+        serviceSlug: order.quote.serviceSlug,
+        network: order.quote.network,
+        assetId: order.quote.assetId,
+        purchaseAtomic: order.quote.purchaseAtomic,
+        buyerFeeAtomic: order.quote.buyerFeeAtomic,
+        approvalChallenge: order.approvalChallenge
+          ? {
+              challengeId: order.approvalChallenge.challengeId,
+              expiresAt: order.approvalChallenge.expiresAt,
+              consumed: order.approvalChallenge.consumed,
+            }
+          : undefined,
+        settlement: order.settlement,
+        delivery: order.delivery
+          ? {
+              artifactSha256: order.delivery.artifactSha256,
+              contentType: order.delivery.contentType,
+              byteLength: order.delivery.byteLength,
+              deliveredAt: order.delivery.deliveredAt,
+              retrievalExpiresAt: order.delivery.retrievalExpiresAt,
+              publicAgentCardOptIn: order.delivery.publicAgentCardOptIn,
+            }
+          : undefined,
+        recoveryNote: order.recoveryNote,
+      };
+    }
+
+    if (name === 'pay_x402_service') {
+      if (!this.orderEngine || !this.autonomousPayer || !this.boundBudgetId) {
+        return {
+          ok: false,
+          code: 'PAIRED_PAYER_REQUIRED',
+          reason: 'Autonomous x402 payment requires a paired local signer and owner-signed Spend Control policy (unauthenticated hosted MCP is strictly read-only).',
+        };
+      }
+      const service = String(args.service ?? '').trim();
+      const network = String(args.network ?? '').trim();
+      const asset = String(args.asset ?? '').trim();
+      if (!service || !network || !asset) {
+        return { ok: false, code: 'INVALID_INPUT', reason: 'service, network, and asset are all explicitly required.' };
+      }
+      const res = await this.autonomousPayer.executePurchase({
+        budgetId: this.boundBudgetId,
+        serviceSlugOrUrl: service,
+        lobbyOrigin: this.marketplaceOrigin,
+        selectedNetwork: network,
+        selectedAsset: asset,
+        input: (args.input && typeof args.input === 'object' ? args.input : {}) as Record<string, unknown>,
+        connectorId: this.connectorId,
+        idempotencyKey: typeof args.idempotency_key === 'string' ? args.idempotency_key : undefined,
+      });
+      return { ...res };
     }
 
     throw new Error(`Unknown commerce MCP tool: "${name}"`);

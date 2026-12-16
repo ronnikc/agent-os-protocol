@@ -29,6 +29,7 @@
  *   agent-os replay <file>          Replay a recorded ExecutionTrace or .agent-os-audit.json timeline
  *   agent-os cbom [dir] [--json]    Offline CycloneDX 1.6 CBOM & quantum-risk scanner (or --mcp stdio server)
  *   agent-os soc <iocs|triage|validate-rule|msv|--mcp>  MSV-gated SOC triage & Detection-as-Code engine
+ *   agent-os pay <slug-or-url|status|recover|budget>    Governed autonomous x402 payment & recovery CLI
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -276,7 +277,10 @@ switch (cmd) {
   case 'commerce':
     delegateTsx('agent-os/scripts/commerce-mcp-cli.ts', rest);
     break;
+  case 'pay':
+    delegateTsx('agent-os/scripts/pay-cli.ts', rest);
+    break;
   default:
-    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|commerce|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|memory|cbom|soc|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
+    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|commerce|pay|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|memory|cbom|soc|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }

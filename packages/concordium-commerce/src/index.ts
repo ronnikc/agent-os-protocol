@@ -637,3 +637,17 @@ export {
   readNetworkWalletBinding,
   type NetworkWalletBindingConfig,
 } from './wallet-binding.js';
+export {
+  AUTONOMOUS_PAYER_ERROR_CODES,
+  ConcordiumAutonomousPayer,
+  createConcordiumLivePayerTransport,
+  type ConcordiumPayerFinalityResult,
+  type ConcordiumPayerSubmitResult,
+  type ConcordiumPayerTransferRequest,
+  type ConcordiumPayerTransport,
+  type ExecuteAutonomousPurchaseInput,
+  type ExecuteAutonomousPurchaseResult,
+  type PayerAccountBalanceSnapshot,
+  type QuotedX402Rail,
+  type QuotedX402Service,
+} from './autonomous-payer.js';
