@@ -1546,10 +1546,17 @@ export class HostedTaskRunner {
         if (existingOrd?.status === 'paid_delivery_pending' || existingOrd?.status === 'settled') {
           return await this.completeDeliveryForSettledOrder(task, existingOrd);
         }
-        // A second reservation or a policy edit may have expired this order before this tick.
-        // The order engine has no access to the separate hosted ledger.
-        if (existingOrd?.status === 'expired') {
-          const current = existingOrd;
+        // A different reservation, an owner policy edit or this tick can expire the order.
+        // Reconcile every expiry against the hosted ledger using the same evidence and retry rules.
+        const needsSweep =
+          existingOrd?.status === 'reserved' ||
+          existingOrd?.status === 'authorized' ||
+          existingOrd?.status === 'approval_pending';
+        if (needsSweep) {
+          await this.orderEngine.releaseExpiredUnsubmittedHolds(task.budgetId);
+        }
+        const current = needsSweep ? this.orderEngine.getOrderStatus(task.orderId) : existingOrd;
+        if (current?.status === 'expired') {
           // Expired after submission is a different recovery path. Never infer non-payment from expiry alone.
           if (
             current.fundingSource !== 'hosted_balance' || current.ownerDid !== task.ownerDid ||
@@ -1585,20 +1592,11 @@ export class HostedTaskRunner {
           saveStatus('failed', current.decisionReason || 'Order expired before payment submission.');
           return this.toPublicTaskVerified(task);
         }
-        // Reconcile expired/superseded PRE-SUBMITTED reservations FIRST (releasing BOTH Spend Control hold
-        // AND hosted balance hold without silently re-quoting or charging after an interruption)!
-        if (
-          existingOrd &&
-          (existingOrd.status === 'reserved' ||
-            existingOrd.status === 'authorized' ||
-            existingOrd.status === 'approval_pending')
-        ) {
-          await this.orderEngine.releaseExpiredUnsubmittedHolds(task.budgetId);
-          const afterSweepOrd = this.orderEngine.getOrderStatus(task.orderId);
+        if (needsSweep) {
+          const afterSweepOrd = current;
           if (
             afterSweepOrd &&
-            (afterSweepOrd.status === 'expired' ||
-              afterSweepOrd.status === 'denied' ||
+            (afterSweepOrd.status === 'denied' ||
               afterSweepOrd.status === 'failed_before_submit' ||
               afterSweepOrd.status === 'failed_onchain')
           ) {

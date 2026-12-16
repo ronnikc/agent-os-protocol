@@ -6422,14 +6422,14 @@ async function main(): Promise<void> {
 
     // =========================================================================
     // AO-36AJ: Interleaved stop, legacy rollback, interrupted holds, immutable
-    //          owner requests, repair counts/flags, and unreadable artifact isolation (20 scenarios)
+    //          owner requests, repair counts/flags, and unreadable artifact isolation (22 scenarios)
     // =========================================================================
     {
       const failures: string[] = [];
       for (const scenario of [
         'empty-commit', 'empty-stop', 'lost-index', 'local-stop', 'sibling-stop', 'stale-stop', 'equal-clock-stop', 'parallel-control',
         'legacy-rollback', 'restart-hold', 'restart-submitted-before-debit', 'external-slug', 'external-url-control',
-        'expired-by-other-purchase', 'expired-by-policy-edit',
+        'expired-by-other-purchase', 'expired-by-policy-edit', 'busy-expire-here', 'busy-already-expired',
         'orphan-terms', 'schedule-change', 'repair-count', 'repair-state', 'unreadable',
       ] as const) {
         const dir = mkdtempSync(join(tmpDir, 'aj-' + scenario + '-'));
@@ -6495,8 +6495,9 @@ async function main(): Promise<void> {
             });
           const balance = () => wb.ledger.getOwnerBalances(OWNER_DID).availableAtomic;
           const fresh = () => start(b, wb);
+          const busyRelease = scenario === 'busy-expire-here' || scenario === 'busy-already-expired';
           const preExpired = scenario === 'expired-by-other-purchase' || scenario === 'expired-by-policy-edit';
-          if (scenario === 'legacy-rollback' || preExpired || scenario === 'restart-hold' || scenario === 'restart-submitted-before-debit') {
+          if (scenario === 'legacy-rollback' || preExpired || busyRelease || scenario === 'restart-hold' || scenario === 'restart-submitted-before-debit') {
             const taskId = 'htask_0123456789acbd';
             const iso = new Date(now).toISOString();
             const legacyReserve = () => b.requestOrderReservation({
@@ -6514,7 +6515,7 @@ async function main(): Promise<void> {
               payerAvailableAssetAtomic: BigInt(balance()), payerAvailableFeeAtomic: BigInt(balance()),
             });
             let orderId: string | undefined;
-            if (preExpired || scenario === 'restart-hold' || scenario === 'restart-submitted-before-debit') {
+            if (preExpired || busyRelease || scenario === 'restart-hold' || scenario === 'restart-submitted-before-debit') {
               const res = await legacyReserve();
               assert.equal(res.order?.status, 'reserved');
               assert.ok(res.order);
@@ -6530,7 +6531,7 @@ async function main(): Promise<void> {
                 settlementRoute: 'internal_payable', statusDetail: 'Test', createdAt: iso, updatedAt: iso,
               } },
             }));
-            now += scenario === 'restart-hold' ? 600_000 : 60_000;
+            now += busyRelease || scenario === 'restart-hold' ? 600_000 : 60_000;
             // Another normal operation can invalidate the order before this runner sees it.
             if (scenario === 'expired-by-other-purchase') {
               now += 300_000;
@@ -6548,6 +6549,31 @@ async function main(): Promise<void> {
               assert.ok(orderId);
               assert.equal(b.getOrderStatus(orderId)?.status, 'expired');
               assert.equal(b.getBudgetSummary(input.budgetId)?.openHolds.orderCount, 0);
+            }
+            if (busyRelease) {
+              assert.ok(orderId);
+              if (scenario === 'busy-already-expired') await b.releaseExpiredUnsubmittedHolds(input.budgetId);
+              // Simulate one write timeout, then restart with an independent connection.
+              const original = wa.ledger.releaseHostedOrderHold.bind(wa.ledger);
+              let attempts = 0;
+              wa.ledger.releaseHostedOrderHold = (id: string) => {
+                if (++attempts === 1) throw new Error('SQLITE_BUSY: simulated transient ledger lock');
+                return original(id);
+              };
+              await start(a, wa).tickDueTasks();
+              assert.equal(attempts, 1);
+              assert.equal(b.getOrderStatus(orderId)?.status, 'expired');
+              assert.equal(b.getBudgetSummary(input.budgetId)?.openHolds.orderCount, 0);
+              assert.deepEqual(wb.ledger.listActiveOrderHoldIds(OWNER_DID), [orderId]);
+              now += 60_000;
+              await fresh().tickDueTasks();
+              await fresh().tickDueTasks();
+              assert.deepEqual(wb.ledger.listActiveOrderHoldIds(OWNER_DID), [], 'Release must survive one ledger timeout');
+              assert.equal(balance(), '20000000');
+              assert.equal(providerCalls, 0);
+              assert.equal(wb.ledger.getSellerPayableAtomic(SELLER_DID), '0');
+              assert.equal(wb.ledger.verifyLedgerConservation().balanced, true);
+              continue;
             }
             const upgraded = start(a, wa);
             await upgraded.tickDueTasks();
@@ -6711,7 +6737,7 @@ async function main(): Promise<void> {
         }
       }
       assert.deepEqual(failures, [], 'AO-36AJ hosted task cancellation, restart and identity');
-      console.log('  [PASS] AO-36AJ: 20/20 Stop, restart, rollback, request identity, unreadable artifact, and repair lifecycle scenarios verified');
+      console.log('  [PASS] AO-36AJ: 22/22 Stop, restart, rollback, request identity, unreadable artifact, and repair lifecycle scenarios verified');
     }
 
     console.log('\nPhase 36 + PR A + PR B + PR C + PR D1 + PR D3 + PR D4 + PR D5 + PR D6 + PR D7 autonomous agent payments verification passed cleanly.\n');
