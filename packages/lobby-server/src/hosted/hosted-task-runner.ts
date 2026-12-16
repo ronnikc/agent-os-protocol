@@ -1546,6 +1546,45 @@ export class HostedTaskRunner {
         if (existingOrd?.status === 'paid_delivery_pending' || existingOrd?.status === 'settled') {
           return await this.completeDeliveryForSettledOrder(task, existingOrd);
         }
+        // A second reservation or a policy edit may have expired this order before this tick.
+        // The order engine has no access to the separate hosted ledger.
+        if (existingOrd?.status === 'expired') {
+          const current = existingOrd;
+          // Expired after submission is a different recovery path. Never infer non-payment from expiry alone.
+          if (
+            current.fundingSource !== 'hosted_balance' || current.ownerDid !== task.ownerDid ||
+            current.budgetId !== task.budgetId || current.buyerAgentDid !== task.agentDid ||
+            current.reservationActive || current.submissionAttempt || current.settlement
+          ) {
+            saveStatus('failed', 'Expired order needs payment reconciliation. No automatic hold release.');
+            return this.toPublicTaskVerified(task);
+          }
+          if (!this.hostedTreasuryWorker.isEnabled) {
+            saveStatus('running', 'Expired before submission. Waiting for hosted balance reconciliation.');
+            return this.toPublicTaskVerified(task);
+          }
+          const ledger = this.hostedTreasuryWorker.ledger;
+          const held = () => ledger.listActiveOrderHoldIds(current.ownerDid).includes(current.orderId);
+          try {
+            if (held()) {
+              if (
+                ledger.findInternalOrderPayment(current.orderId) ||
+                ledger.listExternalPayouts(current.ownerDid).some((p) => p.orderId === current.orderId)
+              ) {
+                saveStatus('failed', 'Payment evidence found for expired order. Operator reconciliation required.');
+                return this.toPublicTaskVerified(task);
+              }
+              ledger.releaseHostedOrderHold(current.orderId);
+            }
+            if (held()) throw new Error('Hosted hold is still active.');
+          } catch {
+            // No new payment on retry. A sibling may also have completed the release.
+            saveStatus('running', 'Expired before submission. Retrying hosted balance reconciliation.');
+            return this.toPublicTaskVerified(task);
+          }
+          saveStatus('failed', current.decisionReason || 'Order expired before payment submission.');
+          return this.toPublicTaskVerified(task);
+        }
         // Reconcile expired/superseded PRE-SUBMITTED reservations FIRST (releasing BOTH Spend Control hold
         // AND hosted balance hold without silently re-quoting or charging after an interruption)!
         if (

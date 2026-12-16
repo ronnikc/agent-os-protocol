@@ -6422,13 +6422,14 @@ async function main(): Promise<void> {
 
     // =========================================================================
     // AO-36AJ: Interleaved stop, legacy rollback, interrupted holds, immutable
-    //          owner requests, repair counts/flags, and unreadable artifact isolation (17 scenarios)
+    //          owner requests, repair counts/flags, and unreadable artifact isolation (20 scenarios)
     // =========================================================================
     {
       const failures: string[] = [];
       for (const scenario of [
         'empty-commit', 'empty-stop', 'lost-index', 'local-stop', 'sibling-stop', 'stale-stop', 'equal-clock-stop', 'parallel-control',
         'legacy-rollback', 'restart-hold', 'restart-submitted-before-debit', 'external-slug', 'external-url-control',
+        'expired-by-other-purchase', 'expired-by-policy-edit',
         'orphan-terms', 'schedule-change', 'repair-count', 'repair-state', 'unreadable',
       ] as const) {
         const dir = mkdtempSync(join(tmpDir, 'aj-' + scenario + '-'));
@@ -6494,7 +6495,8 @@ async function main(): Promise<void> {
             });
           const balance = () => wb.ledger.getOwnerBalances(OWNER_DID).availableAtomic;
           const fresh = () => start(b, wb);
-          if (scenario === 'legacy-rollback' || scenario === 'restart-hold' || scenario === 'restart-submitted-before-debit') {
+          const preExpired = scenario === 'expired-by-other-purchase' || scenario === 'expired-by-policy-edit';
+          if (scenario === 'legacy-rollback' || preExpired || scenario === 'restart-hold' || scenario === 'restart-submitted-before-debit') {
             const taskId = 'htask_0123456789acbd';
             const iso = new Date(now).toISOString();
             const legacyReserve = () => b.requestOrderReservation({
@@ -6512,7 +6514,7 @@ async function main(): Promise<void> {
               payerAvailableAssetAtomic: BigInt(balance()), payerAvailableFeeAtomic: BigInt(balance()),
             });
             let orderId: string | undefined;
-            if (scenario === 'restart-hold' || scenario === 'restart-submitted-before-debit') {
+            if (preExpired || scenario === 'restart-hold' || scenario === 'restart-submitted-before-debit') {
               const res = await legacyReserve();
               assert.equal(res.order?.status, 'reserved');
               assert.ok(res.order);
@@ -6529,9 +6531,35 @@ async function main(): Promise<void> {
               } },
             }));
             now += scenario === 'restart-hold' ? 600_000 : 60_000;
+            // Another normal operation can invalidate the order before this runner sees it.
+            if (scenario === 'expired-by-other-purchase') {
+              now += 300_000;
+              const other = fresh();
+              const next = other.createTask({ ...input, intentId: 'aj-independent-purchase' });
+              assert.equal((await other.executeTask(next.taskId)).status, 'delivered');
+            } else if (scenario === 'expired-by-policy-edit') {
+              await b.registerOrUpdatePolicy(makeSignedPolicy({
+                version: 2, fundingSource: 'hosted_balance',
+                sellerScope: { mode: 'explicit_any_verified' },
+                serviceScope: { mode: 'explicit_any_for_seller' },
+              }));
+            }
+            if (preExpired) {
+              assert.ok(orderId);
+              assert.equal(b.getOrderStatus(orderId)?.status, 'expired');
+              assert.equal(b.getBudgetSummary(input.budgetId)?.openHolds.orderCount, 0);
+            }
             const upgraded = start(a, wa);
             await upgraded.tickDueTasks();
-            if (scenario === 'restart-hold') {
+            if (preExpired) {
+              await fresh().tickDueTasks();
+              const paidOnce = scenario === 'expired-by-other-purchase';
+              assert.deepEqual(wb.ledger.listActiveOrderHoldIds(OWNER_DID), [], 'No expired hosted holds');
+              assert.equal(balance(), paidOnce ? '18000000' : '20000000');
+              assert.equal(providerCalls, paidOnce ? 1 : 0);
+              assert.equal(wb.ledger.getSellerPayableAtomic(SELLER_DID), paidOnce ? '2000000' : '0');
+              assert.equal(wb.ledger.verifyLedgerConservation().balanced, true);
+            } else if (scenario === 'restart-hold') {
               assert.equal(wb.ledger.listActiveOrderHoldIds(OWNER_DID).length, 0, 'Expired pre-submit hold was stranded');
               assert.equal(b.getBudgetSummary(input.budgetId)?.openHolds.orderCount, 0);
               assert.equal(balance(), '20000000');
@@ -6683,7 +6711,7 @@ async function main(): Promise<void> {
         }
       }
       assert.deepEqual(failures, [], 'AO-36AJ hosted task cancellation, restart and identity');
-      console.log('  [PASS] AO-36AJ: 18/18 Stop, restart, rollback, request identity, unreadable artifact, and repair lifecycle scenarios verified');
+      console.log('  [PASS] AO-36AJ: 20/20 Stop, restart, rollback, request identity, unreadable artifact, and repair lifecycle scenarios verified');
     }
 
     console.log('\nPhase 36 + PR A + PR B + PR C + PR D1 + PR D3 + PR D4 + PR D5 + PR D6 + PR D7 autonomous agent payments verification passed cleanly.\n');
