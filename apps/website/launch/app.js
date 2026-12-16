@@ -3877,17 +3877,127 @@ function initLauncher() {
     const src = $('spend-funding-source')?.value || 'dedicated_payer';
     const isHosted = src === 'hosted_balance';
     const hostedPanel = $('hosted-balance-panel');
+    const dedicatedPanel = $('dedicated-web-wallet-panel');
     const payerWrap = $('dedicated-payer-field-wrap');
     const custodyBanner = $('funding-custody-banner');
     if (hostedPanel) hostedPanel.hidden = !isHosted;
+    if (dedicatedPanel) dedicatedPanel.hidden = isHosted;
     if (payerWrap) payerWrap.hidden = isHosted;
     if (custodyBanner) {
       custodyBanner.textContent = isHosted
         ? 'Operator Custody (Hosted Mainnet Balance): Funds are held in the verified Concordium Mainnet treasury. Deposits only add funds; your signed Spend Control policy governs spending. Withdrawals return strictly to your pinned originating Concordium account and work even while frozen.'
-        : 'Non-Custodial Dedicated Payer: Your dedicated payer key stays strictly in your local encrypted vault (separate from your main owner wallet). Manual 1-order browser wallet checkout also works anytime in Browse Only mode.';
+        : 'Non-Custodial Dedicated Payer: Your dedicated payer key stays strictly on your device inside the isolated signing origin (wallet.agent-os-protocol.com) or local vault. Manual 1-order browser wallet checkout also works anytime in Browse Only mode.';
     }
     if (isHosted) void refreshHostedBalanceUi(false);
+    updateHostedAgentReadinessUi();
   }
+
+  // ── Isolated-Origin Dedicated Self-Custody Web Wallet Bridge (`wallet.agent-os-protocol.com`, PR D2) ──
+  const ISOLATED_WALLET_SIGNER_ORIGIN =
+    window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost'
+      ? 'http://127.0.0.1:4803'
+      : 'https://wallet.agent-os-protocol.com';
+  let isolatedSignerPopup = null;
+
+  function setDedicatedSignerUiStatus(online, text) {
+    launcherState.dedicatedWebSignerOnline = Boolean(online);
+    const pill = $('dedicated-signer-status-pill');
+    const fb = $('dedicated-signer-feedback');
+    if (pill) {
+      pill.textContent = online ? 'Online & Verified' : 'Wallet offline';
+      pill.classList.toggle('ok', Boolean(online));
+    }
+    if (fb && text) {
+      fb.style.color = online ? '#86efac' : '#fde68a';
+      fb.textContent = text;
+    }
+    updateHostedAgentReadinessUi();
+  }
+
+  function openIsolatedDedicatedWalletPopup() {
+    const railParts = String($('spend-asset-rail')?.value || 'ccd:mainnet|CCD|6').split('|');
+    const network = railParts[0] === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet';
+    const qs = new URLSearchParams({
+      launcherOrigin: window.location.origin,
+      network,
+      ...(launcherState.ownerAddress ? { ownerAddress: launcherState.ownerAddress } : {}),
+    });
+    const url = `${ISOLATED_WALLET_SIGNER_ORIGIN}/?${qs.toString()}`;
+    isolatedSignerPopup = window.open(url, 'agent_os_isolated_wallet_signer', 'width=760,height=860,noopener=no');
+    if (!isolatedSignerPopup) {
+      setDedicatedSignerUiStatus(false, 'Popup was blocked by browser — allow popups for agent-os-protocol.com and click Reconnect Wallet.');
+      return;
+    }
+    setDedicatedSignerUiStatus(false, `Opened isolated signing origin (${ISOLATED_WALLET_SIGNER_ORIGIN}). Complete setup/unlock there and click "Confirm & Send Verified Payer Proof to /launch/".`);
+  }
+
+  window.addEventListener('message', (event) => {
+    if (event.origin !== ISOLATED_WALLET_SIGNER_ORIGIN) return;
+    const msg = event.data;
+    if (!msg || msg.channel !== 'agent-os-wallet-signer/v1') return;
+    if (msg.type === 'DEDICATED_PAYER_PROVEN' && msg.payload?.dedicatedAccountAddress) {
+      const addr = String(msg.payload.dedicatedAccountAddress).trim();
+      if (launcherState.ownerAddress && addr === launcherState.ownerAddress) {
+        setDedicatedSignerUiStatus(false, 'PAYER_IS_OWNER_ACCOUNT: Dedicated payer must differ from your owner account.');
+        return;
+      }
+      if (!msg.payload.backupVerified || msg.payload.accountStatus !== 'confirmed') {
+        setDedicatedSignerUiStatus(false, 'Complete recovery backup verification and finalized on-chain account confirmation in the isolated wallet first.');
+        return;
+      }
+      if ($('spend-dedicated-payer')) $('spend-dedicated-payer').value = addr;
+      launcherState.dedicatedWebSignerAddress = addr;
+      setDedicatedSignerUiStatus(
+        true,
+        `✓ Verified isolated dedicated payer ${addr} (${msg.payload.network}, backup confirmed). Keep wallet window unlocked while autonomous purchases run.`,
+      );
+    } else if (msg.type === 'WALLET_OFFLINE') {
+      setDedicatedSignerUiStatus(
+        false,
+        `Wallet offline (${msg.payload?.reason || 'locked or closed'}). Click "Connect / Reconnect My Agent Wallet" to resume dedicated autonomous signing.`,
+      );
+    }
+  });
+
+  $('btn-open-dedicated-create')?.addEventListener('click', () => openIsolatedDedicatedWalletPopup());
+  $('btn-open-dedicated-reconnect')?.addEventListener('click', () => openIsolatedDedicatedWalletPopup());
+
+  $('btn-fund-dedicated-wallet')?.addEventListener('click', async () => {
+    const fb = $('dedicated-signer-feedback');
+    const amtStr = ($('dedicated-fund-amount')?.value || '').trim();
+    const targetAddr = ($('spend-dedicated-payer')?.value || '').trim();
+    if (!launcherState.ownerAddress) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = 'Connect your Concordium Owner Wallet in Step 1 first.'; }
+      return;
+    }
+    if (!targetAddr || targetAddr === launcherState.ownerAddress) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = 'Verify a separate dedicated Concordium payer account first (distinct from your owner wallet).'; }
+      return;
+    }
+    if (!amtStr || !/^\d+(?:\.\d{1,6})?$/.test(amtStr) || Number(amtStr) <= 0) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = 'Enter your chosen positive CCD amount to transfer to your dedicated payer.'; }
+      return;
+    }
+    try {
+      const railParts = String($('spend-asset-rail')?.value || 'ccd:mainnet|CCD|6').split('|');
+      const network = railParts[0] === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet';
+      const sent = await sendConcordiumDepositWithMemo({
+        network,
+        toAddress: targetAddr,
+        amountDisplay: amtStr,
+        memoText: 'aos:dedicated-fund',
+        expectedPayer: launcherState.ownerAddress,
+        onStatus: (m) => { if (fb) { fb.style.color = 'var(--color-cyan)'; fb.textContent = m; } },
+      });
+      if ($('dedicated-fund-amount')) $('dedicated-fund-amount').value = '';
+      if (fb) {
+        fb.style.color = '#86efac';
+        fb.textContent = `✓ Funded dedicated payer ${targetAddr.slice(0, 12)}… with ${amtStr} CCD (finalized tx ${sent.txHash.slice(0, 12)}…).`;
+      }
+    } catch (err) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = `Funding transfer did not complete: ${err instanceof Error ? err.message : String(err)}`; }
+    }
+  });
 
   async function refreshHostedBalanceUi(interactive = false) {
     const fb = $('hosted-balance-feedback');
@@ -4221,9 +4331,15 @@ function initLauncher() {
       detail.textContent = `Ready to spend from Hosted Mainnet Balance (${(Number(availAtomic) / 1e6).toFixed(4)} CCD available). Tasks run in the background even if you close this browser.`;
       return;
     }
+    if (launcherState.dedicatedWebSignerOnline && launcherState.dedicatedWebSignerAddress) {
+      pill.textContent = 'Ready to spend';
+      pill.classList.add('ok');
+      detail.textContent = `Dedicated self-custody signer (${launcherState.dedicatedWebSignerAddress.slice(0, 12)}…) is online & verified in the isolated signing origin.`;
+      return;
+    }
     pill.textContent = 'Wallet offline';
     pill.classList.remove('ok');
-    detail.textContent = 'Dedicated Payer selected: keep your paired local signer online (or switch to Hosted Mainnet Balance for browser-closed execution).';
+    detail.textContent = 'Dedicated Payer selected: open & unlock your isolated web signer ("Connect / Reconnect My Agent Wallet") or keep your paired local signer online (or switch to Hosted Mainnet Balance for browser-closed execution).';
   }
 
   async function refreshHostedOrdersUi(interactive = false) {

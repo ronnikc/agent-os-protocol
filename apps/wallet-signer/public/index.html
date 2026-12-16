@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agent OS Dedicated Self-Custody Wallet Signer</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #030712;
+      --card: #0b1326;
+      --border: rgba(148, 163, 184, 0.24);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --cyan: #00e5d4;
+      --green: #4ade80;
+      --amber: #fbbf24;
+      --red: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(circle at top, #0f172a 0%, var(--bg) 65%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 20px;
+    }
+    .wrap { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; }
+    .kicker { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--cyan); }
+    h1 { margin: 4px 0 6px; font-size: 20px; }
+    h2 { margin: 0 0 8px; font-size: 15px; }
+    p { margin: 0 0 8px; font-size: 13px; color: var(--muted); line-height: 1.5; }
+    .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 10px; }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #cbd5e1; }
+    input, select, textarea {
+      background: #020617;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 13px;
+    }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    button {
+      cursor: pointer;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      background: var(--cyan);
+      color: #021014;
+    }
+    button.secondary { background: rgba(15, 23, 42, 0.9); color: var(--text); border-color: var(--border); }
+    button.danger { background: rgba(127, 29, 29, 0.8); color: #fecaca; border-color: rgba(248, 113, 113, 0.5); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .pill { display: inline-block; font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+    .pill.ok { color: var(--green); border-color: var(--green); }
+    .pill.warn { color: var(--amber); border-color: var(--amber); }
+    .seed-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 10px 0; }
+    .seed-word { background: #020617; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-family: ui-monospace, monospace; font-size: 12px; }
+    code { font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; color: var(--cyan); }
+    .status { font-size: 12.5px; margin-top: 8px; color: var(--cyan); min-height: 18px; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div>
+          <span class="kicker">Isolated Self-Custody Signing Origin · Zero Third-Party Scripts</span>
+          <h1>Dedicated Agent Wallet (Non-Custodial)</h1>
+        </div>
+        <span class="pill warn" id="vault-state-pill">Locked / Not Created</span>
+      </div>
+      <p>
+        Your signing key is generated and encrypted exclusively inside this isolated browser origin using WebCrypto AES-256-GCM + PBKDF2-SHA256.
+        Neither Agent OS servers, AI models, nor the storefront can read your seed or private key.
+      </p>
+      <div id="connected-grant-banner" style="font-size:12px;color:#cbd5e1;padding:8px 10px;border-radius:8px;background:#020617;border:1px solid var(--border);">
+        Launcher Bridge: Waiting for verified origin handshake from <code>https://agent-os-protocol.com</code>…
+      </div>
+    </section>
+
+    <!-- 1. Create or Restore Vault -->
+    <section class="card" id="section-setup">
+      <h2>1. Create or Restore Dedicated Agent Vault</h2>
+      <div class="row">
+        <label>Network
+          <select id="wallet-network">
+            <option value="ccd:mainnet" selected>Concordium Mainnet</option>
+            <option value="ccd:testnet">Concordium Testnet (Sandbox)</option>
+          </select>
+        </label>
+        <label>Verified Owner Concordium Account (Main Wallet · Rejected as Payer)
+          <input id="wallet-owner-address" placeholder="Auto-filled from /launch/ (e.g. 4...)" />
+        </label>
+      </div>
+      <div class="row">
+        <label>Vault Unlock Passphrase (min 12 chars · never leaves this device)
+          <input id="wallet-passphrase" type="password" autocomplete="new-password" placeholder="Create strong passphrase (12+ chars)" />
+        </label>
+        <label>Confirm Passphrase
+          <input id="wallet-passphrase-confirm" type="password" autocomplete="new-password" placeholder="Repeat passphrase" />
+        </label>
+      </div>
+      <div class="actions">
+        <button type="button" id="btn-create-vault">Create New 24-Word Agent Wallet</button>
+        <button type="button" class="secondary" id="btn-unlock-vault">Unlock Existing Vault</button>
+        <button type="button" class="secondary" id="btn-restore-backup">Restore from Backup File / 24 Words</button>
+      </div>
+
+      <div id="restore-panel" hidden style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+        <label style="margin-bottom:8px;">Paste 24-Word Concordium Recovery Phrase OR Encrypted Backup JSON
+          <textarea id="restore-input" rows="3" placeholder="24 words separated by spaces, OR paste .aos-vault.json backup contents"></textarea>
+        </label>
+        <div class="actions">
+          <button type="button" id="btn-confirm-restore">Restore &amp; Seal Locally</button>
+        </div>
+      </div>
+      <div class="status" id="setup-status" role="status"></div>
+    </section>
+
+    <!-- 2. Mandatory Recovery Backup Verification -->
+    <section class="card" id="section-backup" hidden>
+      <h2>2. Save &amp; Confirm Your Recovery Backup (Required Before Funding)</h2>
+      <p>Write down these 24 words offline or download the encrypted backup file. Browser storage can be cleared by OS updates — recovery verification is mandatory before any funding transfer is shown.</p>
+      <div class="seed-grid" id="seed-grid"></div>
+      <div class="row" id="quiz-row"></div>
+      <div class="actions">
+        <button type="button" id="btn-verify-backup">Confirm Recovery Backup</button>
+        <button type="button" class="secondary" id="btn-download-backup">Download Encrypted Backup (.aos-vault.json)</button>
+      </div>
+      <div class="status" id="backup-status" role="status"></div>
+    </section>
+
+    <!-- 3. Concordium Identity & Finalized Account Deployment / Dedicated Key Import -->
+    <section class="card" id="section-account" hidden>
+      <h2>3. Confirm Finalized Dedicated Concordium Account</h2>
+      <p>Deploy a real on-chain Concordium account via an Identity Provider OR bind an existing separate dedicated Concordium account key (must differ from your owner account and all aliases).</p>
+      <div class="row">
+        <label>Concordium Identity Provider (For New Account Deployment)
+          <select id="ip-select">
+            <option value="">Click "Load Identity Providers"…</option>
+          </select>
+        </label>
+        <div class="actions" style="align-self:end;">
+          <button type="button" class="secondary" id="btn-load-ips">Load Identity Providers</button>
+          <button type="button" id="btn-start-ip">Verify Identity &amp; Deploy Account →</button>
+        </div>
+      </div>
+      <details style="margin-top:8px;">
+        <summary style="cursor:pointer;font-size:12.5px;color:#cbd5e1;">Already have a separate finalized Concordium dedicated account? Import its key locally inside this isolated origin</summary>
+        <div class="row" style="margin-top:8px;">
+          <label>Separate Dedicated Account Address
+            <input id="import-dedicated-addr" placeholder="50-char Concordium address (distinct from owner)" />
+          </label>
+          <label>Dedicated Signing Key (64-hex · sealed in AES-256-GCM IndexedDB only)
+            <input id="import-dedicated-key" type="password" autocomplete="off" placeholder="64-hex Ed25519 signing key" />
+          </label>
+        </div>
+        <button type="button" class="secondary" id="btn-bind-imported-account">Verify On-Chain &amp; Seal Dedicated Account</button>
+      </details>
+      <div class="status" id="account-status" role="status"></div>
+    </section>
+
+    <!-- 4. Active Unlocked Dedicated Signer Session & Return of Funds -->
+    <section class="card" id="section-active" hidden>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <h2 style="margin:0;">4. Dedicated Payer Active &amp; Ready</h2>
+        <div class="actions">
+          <button type="button" class="secondary" id="btn-bind-passkey">Enable Passkey Unlock</button>
+          <button type="button" class="danger" id="btn-lock-vault">Lock Wallet (Go Offline)</button>
+        </div>
+      </div>
+      <div style="font-size:12.5px;color:#cbd5e1;margin-bottom:10px;">
+        <div>Dedicated Payer Address: <code id="active-dedicated-addr">—</code></div>
+        <div>Public Verify Key: <code id="active-dedicated-pubkey">—</code></div>
+        <div>Spendable On-Chain Balance: <strong id="active-dedicated-balance" style="color:var(--green);">Checking…</strong></div>
+      </div>
+      <div class="actions" style="margin-bottom:12px;">
+        <button type="button" id="btn-send-proof-to-launcher">Confirm &amp; Send Verified Payer Proof to /launch/</button>
+        <button type="button" class="secondary" id="btn-export-backup-active">Download Encrypted Backup</button>
+      </div>
+      <div style="border-top:1px solid var(--border);padding-top:10px;">
+        <h2 style="font-size:13.5px;">Owner Return of Unused Funds</h2>
+        <p>Returns unused CCD strictly to your verified owner account (never to any agent or third party).</p>
+        <div class="row">
+          <label>Amount to Return (CCD)
+            <input id="return-funds-amount" type="number" min="0" step="0.1" value="" placeholder="Enter CCD amount" />
+          </label>
+          <div class="actions" style="align-self:end;">
+            <button type="button" class="secondary" id="btn-return-funds">Return Unused CCD to Owner →</button>
+          </div>
+        </div>
+      </div>
+      <div class="status" id="active-status" role="status"></div>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
