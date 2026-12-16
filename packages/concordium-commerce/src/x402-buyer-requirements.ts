@@ -79,6 +79,15 @@ export interface X402BuyerProofChallengeSpec {
   expiresAt?: string;
 }
 
+/**
+ * Trust-framework-qualified assurance level per `x402-foundation/x402#4767`
+ * (e.g. `{ framework: "eidas", level: "substantial" }`).
+ */
+export interface X402BuyerProofMinimumLevel {
+  framework: string;
+  level: string;
+}
+
 export interface X402AcceptedBuyerProof {
   proof: string;
   version?: number;
@@ -86,7 +95,7 @@ export interface X402AcceptedBuyerProof {
   verifier: X402BuyerProofVerifierRole;
   networks?: string[];
   issuers?: Record<string, unknown>;
-  minimumLevel?: string;
+  minimumLevel?: X402BuyerProofMinimumLevel;
   challenge?: X402BuyerProofChallengeSpec;
 }
 
@@ -389,30 +398,57 @@ export function parseBuyerRequirementsFrom402(
           errors.push(`accepted[${idx}].networks must be an array of CAIP-2 strings.`);
         }
       }
-      if (entry.binding === 'request') {
-        const ch = entry.challenge as X402BuyerProofChallengeSpec | undefined;
-        if (!ch || typeof ch !== 'object' || Array.isArray(ch)) {
-          errors.push(`accepted[${idx}].challenge is required when binding="request".`);
+      let parsedMinimumLevel: X402BuyerProofMinimumLevel | undefined;
+      if (entry.minimumLevel !== undefined) {
+        if (!entry.minimumLevel || typeof entry.minimumLevel !== 'object' || Array.isArray(entry.minimumLevel)) {
+          errors.push(`accepted[${idx}].minimumLevel must be an object with non-empty "framework" and "level" strings.`);
         } else {
-          const hasUrl = typeof ch.url === 'string' && ch.url.trim().length > 0;
-          const hasInline =
-            typeof ch.value === 'string' &&
-            ch.value.trim().length > 0 &&
-            typeof ch.expiresAt === 'string' &&
-            ch.expiresAt.trim().length > 0;
-          if (!hasUrl && !hasInline) {
-            errors.push(`accepted[${idx}].challenge must supply either "url" or both "value" and "expiresAt".`);
+          const ml = entry.minimumLevel as Record<string, unknown>;
+          const fw = typeof ml.framework === 'string' ? ml.framework.trim() : '';
+          const lvl = typeof ml.level === 'string' ? ml.level.trim() : '';
+          if (!fw || !lvl) {
+            errors.push(`accepted[${idx}].minimumLevel must specify non-empty "framework" and "level" strings.`);
+          } else {
+            parsedMinimumLevel = { framework: fw, level: lvl };
           }
-          if (hasUrl) {
-            const urlCheck = validateBuyerProofChallengeUrl(ch.url!, {
-              verifier: (entry.verifier === 'facilitator' ? 'facilitator' : 'seller'),
-              resourceUrl: options.resourceUrl ?? paymentRequired.resource?.url,
-              facilitatorUrl: options.facilitatorUrl,
-              allowLoopbackHttp: options.allowLoopbackHttp,
-            });
-            if (!urlCheck.ok) {
-              unsafeChallengeCode = urlCheck.code;
-              errors.push(`accepted[${idx}].challenge.url rejected: ${urlCheck.reason}`);
+        }
+      }
+      if (entry.binding === 'request' || entry.challenge !== undefined) {
+        const ch = entry.challenge as Record<string, unknown> | undefined;
+        if (!ch || typeof ch !== 'object' || Array.isArray(ch)) {
+          errors.push(`accepted[${idx}].challenge is required when binding="request" and must be an object.`);
+        } else {
+          const hasUrlProp = ch.url !== undefined;
+          const hasValueProp = ch.value !== undefined;
+          const hasExpiresAtProp = ch.expiresAt !== undefined;
+          // Strict XOR per x402-foundation/x402#4767: either `url`, OR `value` together with `expiresAt` — never both and never neither!
+          const isUrlMode = hasUrlProp && !hasValueProp && !hasExpiresAtProp;
+          const isInlineMode = !hasUrlProp && hasValueProp && hasExpiresAtProp;
+          if (!isUrlMode && !isInlineMode) {
+            errors.push(
+              `accepted[${idx}].challenge must hold either "url", or "value" together with "expiresAt" — never both and never neither.`,
+            );
+          } else if (isUrlMode) {
+            if (typeof ch.url !== 'string' || !ch.url.trim()) {
+              errors.push(`accepted[${idx}].challenge.url must be a non-empty https:// URL.`);
+            } else {
+              const urlCheck = validateBuyerProofChallengeUrl(ch.url, {
+                verifier: entry.verifier === 'facilitator' ? 'facilitator' : 'seller',
+                resourceUrl: options.resourceUrl ?? paymentRequired.resource?.url,
+                facilitatorUrl: options.facilitatorUrl,
+                allowLoopbackHttp: options.allowLoopbackHttp,
+              });
+              if (!urlCheck.ok) {
+                unsafeChallengeCode = urlCheck.code;
+                errors.push(`accepted[${idx}].challenge.url rejected: ${urlCheck.reason}`);
+              }
+            }
+          } else if (isInlineMode) {
+            if (typeof ch.value !== 'string' || !ch.value.trim()) {
+              errors.push(`accepted[${idx}].challenge.value must be a non-empty string.`);
+            }
+            if (typeof ch.expiresAt !== 'string' || !ch.expiresAt.trim() || !Number.isFinite(Date.parse(ch.expiresAt))) {
+              errors.push(`accepted[${idx}].challenge.expiresAt must be a valid RFC 3339 date-time string.`);
             }
           }
         }
@@ -427,7 +463,7 @@ export function parseBuyerRequirementsFrom402(
         ...(entry.issuers && typeof entry.issuers === 'object'
           ? { issuers: entry.issuers as Record<string, unknown> }
           : {}),
-        ...(typeof entry.minimumLevel === 'string' ? { minimumLevel: entry.minimumLevel } : {}),
+        ...(parsedMinimumLevel ? { minimumLevel: parsedMinimumLevel } : {}),
         ...(entry.challenge && typeof entry.challenge === 'object'
           ? { challenge: entry.challenge as X402BuyerProofChallengeSpec }
           : {}),

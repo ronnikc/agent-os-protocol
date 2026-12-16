@@ -329,12 +329,94 @@ async function run(): Promise<void> {
   assert.equal(verifiedOnChain.valid, true);
   if (verifiedOnChain.valid) assert.equal(verifiedOnChain.chainVerified, true);
 
-  console.log('\n=== x402 buyer-requirements & concordium-buyer-proof Verification (x402#4182) ===');
+  // 8. PR #4767 schema alignment: minimumLevel { framework, level } + strict challenge XOR (url vs value+expiresAt)
+  const validMinLevelAndInline = parseBuyerRequirementsFrom402({
+    resource: { url: 'https://api.example.com/resource' },
+    extensions: {
+      [X402_BUYER_REQUIREMENTS_EXTENSION_KEY]: {
+        info: {
+          facts: ['adult'],
+          accepted: [
+            {
+              proof: 'eudi-sd-jwt',
+              binding: 'request',
+              verifier: 'seller',
+              minimumLevel: { framework: 'eidas', level: 'substantial' },
+              challenge: { value: 'a1b2c3d4', expiresAt: '2026-12-17T00:00:00Z' },
+            },
+          ],
+        },
+      },
+    },
+  });
+  assert.equal(validMinLevelAndInline.valid, true);
+  if (validMinLevelAndInline.present && validMinLevelAndInline.valid) {
+    assert.deepEqual(validMinLevelAndInline.info.accepted[0]?.minimumLevel, {
+      framework: 'eidas',
+      level: 'substantial',
+    });
+  }
+
+  for (const badMinLevel of ['substantial', { framework: '', level: 'high' }, { framework: 'eidas' }, []]) {
+    const res = parseBuyerRequirementsFrom402({
+      resource: { url: 'https://api.example.com/resource' },
+      extensions: {
+        [X402_BUYER_REQUIREMENTS_EXTENSION_KEY]: {
+          info: {
+            facts: ['adult'],
+            accepted: [
+              {
+                proof: 'eudi-sd-jwt',
+                binding: 'request',
+                verifier: 'seller',
+                minimumLevel: badMinLevel,
+                challenge: { url: 'https://api.example.com/x402/challenge' },
+              },
+            ],
+          },
+        },
+      },
+    });
+    assert.equal(res.valid, false, `Invalid minimumLevel (${JSON.stringify(badMinLevel)}) must be rejected!`);
+  }
+
+  for (const badChallenge of [
+    {},
+    { url: 'https://api.example.com/x402/challenge', value: 'a1b2', expiresAt: '2026-12-17T00:00:00Z' },
+    { url: 'https://api.example.com/x402/challenge', value: 'a1b2' },
+    { url: 'https://api.example.com/x402/challenge', expiresAt: '2026-12-17T00:00:00Z' },
+    { value: 'a1b2' },
+    { expiresAt: '2026-12-17T00:00:00Z' },
+    { value: 'a1b2', expiresAt: 'not-an-iso-date' },
+  ]) {
+    const res = parseBuyerRequirementsFrom402({
+      resource: { url: 'https://api.example.com/resource' },
+      extensions: {
+        [X402_BUYER_REQUIREMENTS_EXTENSION_KEY]: {
+          info: {
+            facts: ['adult'],
+            accepted: [
+              {
+                proof: 'eudi-sd-jwt',
+                binding: 'request',
+                verifier: 'seller',
+                challenge: badChallenge,
+              },
+            ],
+          },
+        },
+      },
+    });
+    assert.equal(res.valid, false, `Invalid challenge XOR (${JSON.stringify(badChallenge)}) must be rejected!`);
+  }
+
+  console.log('\n=== x402 buyer-requirements & concordium-buyer-proof Verification (x402#4182 / #4767) ===');
   console.log('  [PASS] Multi-network 402 buyer-requirements parsing & strict 5-fact vocabulary guard');
   console.log('  [PASS] Normative v1 (payer-account) & v2 (Base eip155:8453 origin+payer) SHA-256 challenges + locked Fizzl vectors');
   console.log('  [PASS] All 5 facts -> UTC Concordium AtomicStatementV2 mapping & incomplete-coverage fail-closed');
   console.log('  [PASS] SSRF challenge.url guard & linkability consent guard (BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED)');
-  console.log('  [PASS] Fail-closed chainVerifier requirement (BUYER_PROOF_CHAIN_VERIFIER_REQUIRED) & structural-only separation\n');
+  console.log('  [PASS] Fail-closed chainVerifier requirement (BUYER_PROOF_CHAIN_VERIFIER_REQUIRED) & structural-only separation');
+  console.log('  [PASS] PR #4767 schema alignment: minimumLevel { framework, level } & strict challenge XOR (url vs value+expiresAt)\n');
 }
 
 run().catch((err) => {

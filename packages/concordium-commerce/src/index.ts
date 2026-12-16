@@ -390,6 +390,7 @@ export {
   type X402AcceptedBuyerProof,
   type X402BuyerProofBinding,
   type X402BuyerProofChallengeSpec,
+  type X402BuyerProofMinimumLevel,
   type X402BuyerProofVerifierRole,
   type X402BuyerRequirementFact,
   type X402BuyerRequirementsExtensionEnvelope,
