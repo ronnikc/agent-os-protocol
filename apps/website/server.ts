@@ -56,6 +56,10 @@ const server = createServer((req, res) => {
     res.writeHead(301, { location: '/launch/' }).end();
     return;
   }
+  if (urlPath === '/services') {
+    res.writeHead(301, { location: '/services/' }).end();
+    return;
+  }
   if (urlPath === '/marketplace') {
     res.writeHead(301, { location: '/marketplace/' }).end();
     return;

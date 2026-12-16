@@ -700,7 +700,8 @@ export async function executeX402Service(params: {
     }
     const imgUrl = json?.data?.[0]?.url;
     if (imgUrl) {
-      const imgRes = await fetcher(imgUrl);
+      const safeImgUrl = assertSafeCommerceHttpsUrl(imgUrl);
+      const imgRes = await fetcher(safeImgUrl);
       const buf = Buffer.from(await imgRes.arrayBuffer());
       return {
         ok: true,
@@ -1192,6 +1193,11 @@ export class X402ServiceMarketplaceStore {
 
     const template = X402_SERVICE_TEMPLATES.find((t) => t.id === input.templateId) ?? X402_SERVICE_TEMPLATES[3];
     const existing = this.services.get(slug);
+    if (existing && existing.publisherDid !== publisherDid) {
+      throw new Error(
+        `${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Service slug "${slug}" is already owned by another publisher (${existing.publisherDid}). Choose a different slug.`,
+      );
+    }
     const now = new Date().toISOString();
     const suffix = publisherDid.split(':').pop()?.slice(0, 10).toLowerCase() || 'agent';
 
@@ -1611,7 +1617,7 @@ export class X402ServiceMarketplaceStore {
     return {
       x402Version: 2,
       provider: 'Agent OS Protocol Verified x402 Services Marketplace',
-      website: 'https://agent-os-protocol.com/marketplace/',
+      website: 'https://agent-os-protocol.com/services/',
       directoryUrl: `${cleanOrigin}/x402/directory.json`,
       generatedAt: new Date().toISOString(),
       services: active.map((s) => ({

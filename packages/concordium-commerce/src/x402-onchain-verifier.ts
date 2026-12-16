@@ -179,7 +179,7 @@ async function verifyConcordiumOnChain(params: X402OnChainVerifyParams): Promise
 
   const expectedMicroCcd = decimalToBaseUnits(rail.amountDisplay, 6);
   const actualMicroCcd = BigInt(String(sub.amount || '0'));
-  if (actualMicroCcd < expectedMicroCcd) {
+  if (actualMicroCcd <= 0n || actualMicroCcd < expectedMicroCcd) {
     throw new Error(
       `${X402_ONCHAIN_VERIFY_ERROR_CODES.AMOUNT_INSUFFICIENT}: Concordium tx transferred ${actualMicroCcd.toString()} microCCD, below required ${expectedMicroCcd.toString()} microCCD (${rail.amountDisplay} CCD).`,
     );
@@ -300,7 +300,7 @@ async function verifyEvmOnChain(params: X402OnChainVerifyParams): Promise<X402On
     }
     const expectedWei = decimalToBaseUnits(rail.amountDisplay, 18);
     const actualWei = BigInt(tx.value || '0x0');
-    if (actualWei < expectedWei) {
+    if (actualWei <= 0n || actualWei < expectedWei) {
       throw new Error(
         `${X402_ONCHAIN_VERIFY_ERROR_CODES.AMOUNT_INSUFFICIENT}: EVM tx value ${actualWei.toString()} wei is below required ${expectedWei.toString()} wei (${rail.amountDisplay} ${assetUpper}).`,
       );

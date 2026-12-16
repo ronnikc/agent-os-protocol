@@ -2598,6 +2598,57 @@ async function loadMarketplaceBeta(catalogOffset = 0, listingOffset = 0) {
     };
   });
 }
+async function loadLobbyX402ServicesStrip() {
+  const grid = document.getElementById('lobby-x402-services-grid');
+  if (!grid) return;
+  try {
+    const res = await fetch('/api/v1/marketplace/services');
+    const data = await res.json().catch(() => ({}));
+    const live = Array.isArray(data?.services) ? data.services.filter((s) => s && s.backendReady && s.status === 'active') : [];
+    grid.textContent = '';
+    if (live.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'market-x402-empty';
+      empty.textContent = 'No live pay-per-call x402 AI services published yet — launch yours in Seller Studio in 60 seconds.';
+      grid.appendChild(empty);
+      return;
+    }
+    for (const svc of live.slice(0, 6)) {
+      const card = document.createElement('article');
+      card.className = 'market-x402-card';
+      const title = document.createElement('h3');
+      title.textContent = svc.title || svc.slug;
+      const desc = document.createElement('p');
+      desc.textContent = svc.description || '';
+      const badges = document.createElement('div');
+      badges.className = 'market-x402-badges';
+      for (const r of (svc.paymentRails || []).slice(0, 4)) {
+        const b = document.createElement('span');
+        b.className = String(r.chain || '').startsWith('ccd:') ? 'market-x402-badge' : 'market-x402-badge chain';
+        const usd = Number(r.amountUsdEstimate);
+        const usdTxt = Number.isFinite(usd) && usd > 0 ? ` (~$${usd < 0.1 ? usd.toFixed(4) : usd.toFixed(2)})` : '';
+        b.textContent = `${r.amountDisplay} ${r.asset}${usdTxt} · ${r.networkName}`;
+        badges.appendChild(b);
+      }
+      const actions = document.createElement('div');
+      actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:auto;padding-top:4px;';
+      const buyLink = document.createElement('a');
+      buyLink.href = `https://agent-os-protocol.com/services/?slug=${encodeURIComponent(svc.slug || '')}`;
+      buyLink.target = '_blank';
+      buyLink.rel = 'noopener noreferrer';
+      buyLink.className = 'market-cta-primary';
+      buyLink.style.padding = '6px 11px';
+      buyLink.style.fontSize = '12px';
+      buyLink.textContent = 'Buy & Run Live →';
+      actions.appendChild(buyLink);
+      card.append(title, desc, badges, actions);
+      grid.appendChild(card);
+    }
+  } catch {
+    grid.textContent = 'Live x402 services catalog temporarily unavailable — open agent-os-protocol.com/services/.';
+  }
+}
+
 window.switchView = function(view, moveFocus = false) {
   if (!VIEWS.includes(view)) return;
   VIEWS.forEach(v => {
@@ -2611,7 +2662,10 @@ window.switchView = function(view, moveFocus = false) {
     if (VIEWS.includes(btn.dataset.view)) btn.setAttribute('aria-pressed', String(btn.dataset.view === view));
   });
   if (view === 'marketplace' && moveFocus) document.getElementById('marketplace-beta-title').focus();
-  if (view === 'marketplace') void pollLobbyDetails().then(() => loadMarketplaceBeta());
+  if (view === 'marketplace') {
+    void loadLobbyX402ServicesStrip();
+    void pollLobbyDetails().then(() => loadMarketplaceBeta());
+  }
 };
 
 

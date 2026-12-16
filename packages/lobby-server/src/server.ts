@@ -2373,6 +2373,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         store,
         x402Store: x402ServiceMarketplace,
         publicOrigin: resolvePublicOrigin(),
+        accountInfoSource,
         verifyPaymentOnChain: options.verifyX402PaymentOnChain,
         readBody,
         json,

@@ -120,11 +120,11 @@ function renderHeader(isNewsIndex) {
       <a href="/#problem">The Problem</a>
       <a href="/#solution">The Solution</a>
       <a href="/launch/">Launch Agent</a>
+      <a href="/services/">Services</a>
       <a href="/marketplace/">Marketplace</a>
       <a href="/try/">Try Live</a>
       <a href="/#docs-detail">Documentation</a>
       <a href="/news/" class="nav-link-active"${isNewsIndex ? ' aria-current="page"' : ''}>News</a>
-      <a href="https://lobby.agent-os-protocol.com/#marketplace">Marketplace</a>
       <a href="/#supported-apps">Apps</a>
       <a href="/#modes">Operating Modes</a>
       <a href="/#run-workflows">Run Workflows</a>
@@ -531,6 +531,7 @@ function renderSitemap(posts) {
   const urls = [
     `  <url>\n    <loc>${SITE_ORIGIN}/</loc>\n  </url>`,
     `  <url>\n    <loc>${SITE_ORIGIN}/launch/</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
+    `  <url>\n    <loc>${SITE_ORIGIN}/services/</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
     `  <url>\n    <loc>${SITE_ORIGIN}/marketplace/</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
     `  <url>\n    <loc>${SITE_ORIGIN}/try/</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
     `  <url>\n    <loc>${SITE_ORIGIN}/try/mission-control.html</loc>\n    <lastmod>${posts[0].date}</lastmod>\n  </url>`,
