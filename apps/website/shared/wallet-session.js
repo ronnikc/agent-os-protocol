@@ -68,10 +68,20 @@ export function saveSellerSessionToken({ account, token, identityRef }) {
   } catch {}
 }
 
+function withTimeout(promise, ms = 1500) {
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((resolve) => setTimeout(() => resolve(null), ms)),
+  ]);
+}
+
 /**
  * Silently detects already-authorized browser wallets with ZERO user popups, merged with
- * the shared cross-page Agent OS session (so connecting once on `/launch/` or `/marketplace/`
- * keeps you connected across both pages automatically).
+ * the shared cross-page Agent OS session (so connecting once on `/launch/`, `/services/`, or `/marketplace/`
+ * keeps you connected across all pages automatically).
+ *
+ * All extension probes run in parallel with a strict 1.5s timeout so a locked or stalled
+ * wallet extension never blocks page hydration.
  */
 export async function silentReconnectWallets() {
   const saved = readGlobalWalletSession();
@@ -86,45 +96,51 @@ export async function silentReconnectWallets() {
     autoDetected: [],
   };
 
-  // 1. Concordium Browser Wallet silent check (getMostRecentlySelectedAccount triggers zero popup)
-  try {
-    const ccd = window.concordium;
-    if (ccd && typeof ccd.getMostRecentlySelectedAccount === 'function') {
-      const acc = await ccd.getMostRecentlySelectedAccount();
-      const addr = typeof acc === 'string' ? acc.trim() : String(acc?.address || '').trim();
-      if (addr) {
-        result.concordiumAddress = addr;
-        result.concordiumDid = `did:ccd:mainnet:${addr}`;
-        result.autoDetected.push('concordium');
+  const probeCcd = async () => {
+    try {
+      const ccd = window.concordium;
+      if (ccd && typeof ccd.getMostRecentlySelectedAccount === 'function') {
+        const acc = await withTimeout(ccd.getMostRecentlySelectedAccount(), 1500);
+        const addr = typeof acc === 'string' ? acc.trim() : String(acc?.address || '').trim();
+        if (addr) {
+          result.concordiumAddress = addr;
+          result.concordiumDid = `did:ccd:mainnet:${addr}`;
+          result.autoDetected.push('concordium');
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  };
 
-  // 2. MetaMask / EIP-1193 silent check (eth_accounts triggers zero popup)
-  try {
-    const eth = window.ethereum;
-    if (eth?.request) {
-      const accounts = await eth.request({ method: 'eth_accounts' });
-      if (Array.isArray(accounts) && accounts[0]) {
-        result.evmAddress = String(accounts[0]);
-        result.evmChainId = String((await eth.request({ method: 'eth_chainId' }).catch(() => '0x1')) || '0x1');
-        result.autoDetected.push('evm');
+  const probeEvm = async () => {
+    try {
+      const eth = window.ethereum;
+      if (eth?.request) {
+        const accounts = await withTimeout(eth.request({ method: 'eth_accounts' }), 1500);
+        if (Array.isArray(accounts) && accounts[0]) {
+          result.evmAddress = String(accounts[0]);
+          const cid = await withTimeout(eth.request({ method: 'eth_chainId' }).catch(() => '0x1'), 1000);
+          result.evmChainId = String(cid || '0x1');
+          result.autoDetected.push('evm');
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  };
 
-  // 3. Phantom / Solana trusted-only silent check (zero popup)
-  try {
-    const sol = window.phantom?.solana || window.solana;
-    if (sol?.connect) {
-      const res = await sol.connect({ onlyIfTrusted: true });
-      const addr = res?.publicKey?.toString?.() || '';
-      if (addr) {
-        result.solanaAddress = addr;
-        result.autoDetected.push('solana');
+  const probeSol = async () => {
+    try {
+      const sol = window.phantom?.solana || window.solana;
+      if (sol?.connect) {
+        const res = await withTimeout(sol.connect({ onlyIfTrusted: true }), 1500);
+        const addr = res?.publicKey?.toString?.() || '';
+        if (addr) {
+          result.solanaAddress = addr;
+          result.autoDetected.push('solana');
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  };
+
+  await Promise.allSettled([probeCcd(), probeEvm(), probeSol()]);
 
   if (result.concordiumAddress || result.evmAddress || result.solanaAddress) {
     saveGlobalWalletSession({
