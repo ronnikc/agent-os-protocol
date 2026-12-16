@@ -24,13 +24,22 @@ import {
   AccountAddress,
   AccountTransactionType,
   CcdAmount,
+  SequenceNumber,
   TransactionExpiry,
   buildAccountSigner,
   signTransaction,
   type AccountTransaction,
   type AccountTransactionSignature,
 } from '@concordium/web-sdk';
-import { AuthoritativeOrderEngine, type AuthoritativeOrderRecord } from './order-engine.js';
+import {
+  ConcordiumNonceAllocator,
+  fetchConcordiumNextAccountNonce,
+  fetchConcordiumSimpleTransferCost,
+  fetchConcordiumSpendableBalance,
+  fetchConcordiumTransactionFinality,
+} from './concordium-chain-reader.js';
+import { AuthoritativeOrderEngine, type AuthoritativeOrderRecord, type OrderFundingSource } from './order-engine.js';
+import { validatePngImageBytes } from './png-validator.js';
 import { SPEND_CONTROL_ERROR_CODES, type PinnedUsdRate } from './spend-control-policy.js';
 import { decimalToBaseUnits } from './x402-onchain-verifier.js';
 
@@ -134,10 +143,15 @@ export interface ExecuteAutonomousPurchaseInput {
   selectedAsset: string;
   input: Record<string, unknown>;
   connectorId: string;
+  /** Durable purchase intent ID; reuse on retries of the same purchase, omit for a fresh deliberate purchase. */
+  intentId?: string;
   idempotencyKey?: string;
+  fundingSource?: OrderFundingSource;
   pinnedUsdRate?: PinnedUsdRate | null;
   liveBindingNonce?: string;
+  livePayerAddress?: string;
   approvalBaseUrl?: string;
+  expectedPngDimensions?: { width: number; height: number };
 }
 
 export type ExecuteAutonomousPurchaseResult =
@@ -314,15 +328,21 @@ export class ConcordiumAutonomousPayer {
       };
     }
 
-    const buyerFeeAtomic = matchedRail.buyerFeeAtomic ?? balance.estimatedBuyerFeeAtomic.toString();
+    // Independent network fee verification: a merchant quote can NEVER undercut the live Concordium network fee!
+    const quotedFeeAtomic =
+      matchedRail.buyerFeeAtomic && /^\d+$/.test(String(matchedRail.buyerFeeAtomic))
+        ? BigInt(String(matchedRail.buyerFeeAtomic))
+        : 0n;
+    const effectiveBuyerFeeAtomic =
+      quotedFeeAtomic > balance.estimatedBuyerFeeAtomic ? quotedFeeAtomic : balance.estimatedBuyerFeeAtomic;
+    const buyerFeeAtomic = effectiveBuyerFeeAtomic.toString();
+
     const requestDigest = createHash('sha256')
       .update(JSON.stringify({ slug: endpoints.slug, invokeUrl: endpoints.invokeUrl, input: req.input }))
       .digest('hex');
-    // Blocker #7: Default retry key is derived from purchase intent (budget + service + requestDigest),
-    // NEVER per-quote paymentId — so a repeated command after drop/crash recovers the existing order!
-    const idempotencyKey =
-      req.idempotencyKey?.trim() ||
-      `pay_${createHash('sha256').update(`${req.budgetId}:${endpoints.slug}:${requestDigest}`).digest('hex').slice(0, 24)}`;
+    // Fresh durable intentId per deliberate purchase; callers reuse intentId or idempotencyKey when retrying the same intent!
+    const intentId = req.intentId?.trim() || `int_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const idempotencyKey = req.idempotencyKey?.trim() || `pay_${intentId}`;
 
     const sellerDid = quoteBody.service.publisherDid || quoteBody.service.agentDid || `did:web:${new URL(endpoints.sellerOrigin).hostname}`;
     const quoteExpiresAt = quoteBody.expiresAt || new Date(Date.now() + 5 * 60_000).toISOString();
@@ -336,10 +356,20 @@ export class ConcordiumAutonomousPayer {
             ? policy.asset.assetId
             : matchedRail.asset;
 
-    // 3. Reserve atomically in AuthoritativeOrderEngine
+    // 3. Reserve atomically in AuthoritativeOrderEngine (persisting full execution context & intentId)
     const reserve = await this.orderEngine.requestOrderReservation({
       budgetId: req.budgetId,
       idempotencyKey,
+      intentId,
+      fundingSource: req.fundingSource ?? 'dedicated_payer',
+      executionContext: {
+        invokeUrl: endpoints.invokeUrl,
+        paymentId: quoteBody.paymentId,
+        amountDisplay: matchedRail.amountDisplay,
+        input: req.input,
+        inputSummary: typeof req.input?.prompt === 'string' ? req.input.prompt.slice(0, 120) : undefined,
+        feePayer: 'buyer',
+      },
       requestDigest,
       buyerAgentDid: policy.agentDid,
       connectorId: req.connectorId,
@@ -359,7 +389,7 @@ export class ConcordiumAutonomousPayer {
       payerAvailableAssetAtomic: balance.availableAssetAtomic,
       payerAvailableFeeAtomic: balance.availableFeeAtomic,
       liveBindingNonce: req.liveBindingNonce,
-      livePayerAddress: policy.payerAddress,
+      livePayerAddress: req.livePayerAddress ?? policy.payerAddress,
       pinnedUsdRate: req.pinnedUsdRate,
     });
 
@@ -395,6 +425,7 @@ export class ConcordiumAutonomousPayer {
         paymentId: quoteBody.paymentId,
         amountDisplay: matchedRail.amountDisplay,
         input: req.input,
+        expectedPngDimensions: req.expectedPngDimensions,
       });
     }
 
@@ -405,21 +436,38 @@ export class ConcordiumAutonomousPayer {
       amountDisplay: matchedRail.amountDisplay,
       input: req.input,
       nextNonce: balance.nextNonce,
+      expectedPngDimensions: req.expectedPngDimensions,
     });
   }
 
   /**
    * Executes a previously approved & reserved order (e.g. after out-of-band owner approval).
+   * Resolves invokeUrl, paymentId, amountDisplay, and input from persisted `order.executionContext` when omitted.
    */
   async executeReservedOrder(params: {
     order: AuthoritativeOrderRecord;
-    invokeUrl: string;
-    paymentId: string;
-    amountDisplay: string;
-    input: Record<string, unknown>;
+    invokeUrl?: string;
+    paymentId?: string;
+    amountDisplay?: string;
+    input?: Record<string, unknown>;
     nextNonce?: bigint;
+    expectedPngDimensions?: { width: number; height: number };
   }): Promise<ExecuteAutonomousPurchaseResult> {
-    const { order, invokeUrl, paymentId, amountDisplay, input } = params;
+    const { order } = params;
+    const ctx = order.executionContext;
+    const invokeUrl = params.invokeUrl || ctx?.invokeUrl;
+    const paymentId = params.paymentId || ctx?.paymentId;
+    const amountDisplay = params.amountDisplay || ctx?.amountDisplay;
+    const input = params.input ?? ctx?.input ?? {};
+    if (!invokeUrl || !paymentId || !amountDisplay) {
+      return {
+        ok: false,
+        status: 'denied',
+        code: 'ORDER_EXECUTION_CONTEXT_MISSING',
+        reason: `Order "${order.orderId}" is missing execution context (invokeUrl/paymentId/amountDisplay).`,
+        order,
+      };
+    }
     const attemptId = `att_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
 
     // 4. Persist submission attempt BEFORE broadcasting to chain (crash safety!)
@@ -497,9 +545,25 @@ export class ConcordiumAutonomousPayer {
       }));
 
     if (finality.status === 'rejected') {
+      if (finality.actualFeeAtomic === undefined) {
+        // Leave in recovery_pending when rejected tx fee cost was not reported by the node — NEVER silently book 0!
+        const rec = await this.orderEngine.markUncertainRecoveryPending(
+          order.orderId,
+          `On-chain transaction ${submitRes.txHash} rejected (${finality.reason || 'rejected'}), but actual fee cost was unavailable; reconcile fee before closing.`,
+          { txHash: submitRes.txHash, nonce: submitRes.nonce },
+        );
+        return {
+          ok: false,
+          status: 'recovery_pending',
+          code: AUTONOMOUS_PAYER_ERROR_CODES.TX_REJECTED_ONCHAIN,
+          reason: rec.recoveryNote || 'Rejected transaction fee cost unresolved.',
+          order: rec,
+          txHash: submitRes.txHash,
+        };
+      }
       const failedOrd = await this.orderEngine.markFailedOnChain(order.orderId, {
         txHash: submitRes.txHash,
-        actualBuyerFeeAtomic: finality.actualFeeAtomic ?? '0',
+        actualBuyerFeeAtomic: finality.actualFeeAtomic,
         reason: `On-chain transaction ${submitRes.txHash} rejected: ${finality.reason || 'rejected'}`,
       });
       return {
@@ -547,19 +611,22 @@ export class ConcordiumAutonomousPayer {
       amountDisplay,
       txHash: submitRes.txHash,
       input,
+      expectedPngDimensions: params.expectedPngDimensions,
     });
   }
 
   /**
    * Reconciles a `recovery_pending` or `paid_delivery_pending` order without double-charging!
+   * Needs ONLY `orderId` when executionContext was persisted on reservation.
    */
   async recoverOrder(params: {
     orderId: string;
-    invokeUrl: string;
-    paymentId: string;
-    amountDisplay: string;
-    input: Record<string, unknown>;
+    invokeUrl?: string;
+    paymentId?: string;
+    amountDisplay?: string;
+    input?: Record<string, unknown>;
     txHash?: string;
+    expectedPngDimensions?: { width: number; height: number };
   }): Promise<ExecuteAutonomousPurchaseResult> {
     const order = this.orderEngine.getOrderStatus(params.orderId);
     if (!order) {
@@ -581,6 +648,22 @@ export class ConcordiumAutonomousPayer {
       };
     }
 
+    const ctx = order.executionContext;
+    const invokeUrl = params.invokeUrl || ctx?.invokeUrl;
+    const paymentId = params.paymentId || ctx?.paymentId;
+    const amountDisplay = params.amountDisplay || ctx?.amountDisplay;
+    const input = params.input ?? ctx?.input ?? {};
+
+    if (!invokeUrl || !paymentId || !amountDisplay) {
+      return {
+        ok: false,
+        status: 'denied',
+        code: 'ORDER_EXECUTION_CONTEXT_MISSING',
+        reason: `Order "${order.orderId}" is missing persisted execution context (invokeUrl/paymentId/amountDisplay).`,
+        order,
+      };
+    }
+
     if (order.status === 'recovery_pending' || order.status === 'submitted') {
       const txHash = params.txHash || order.submissionAttempt?.txHash;
       if (!txHash) {
@@ -596,6 +679,21 @@ export class ConcordiumAutonomousPayer {
         network: order.quote.network,
         txHash,
       });
+      if (finality.status === 'rejected' && finality.actualFeeAtomic !== undefined) {
+        const failedOrd = await this.orderEngine.markFailedOnChain(order.orderId, {
+          txHash,
+          actualBuyerFeeAtomic: finality.actualFeeAtomic,
+          reason: `Recovered rejected on-chain tx ${txHash}: ${finality.reason || 'rejected'}`,
+        });
+        return {
+          ok: false,
+          status: 'failed_onchain',
+          code: AUTONOMOUS_PAYER_ERROR_CODES.TX_REJECTED_ONCHAIN,
+          reason: failedOrd.decisionReason,
+          order: failedOrd,
+          txHash,
+        };
+      }
       if (finality.status !== 'finalized') {
         return {
           ok: false,
@@ -617,24 +715,26 @@ export class ConcordiumAutonomousPayer {
       });
       return this.invokeAndDeliverPaidOrder({
         order: settled,
-        invokeUrl: params.invokeUrl,
-        paymentId: params.paymentId,
-        amountDisplay: params.amountDisplay,
+        invokeUrl,
+        paymentId,
+        amountDisplay,
         txHash,
-        input: params.input,
+        input,
         isRecovery: true,
+        expectedPngDimensions: params.expectedPngDimensions,
       });
     }
 
     if (order.status === 'paid_delivery_pending' && order.settlement?.txHash) {
       return this.invokeAndDeliverPaidOrder({
         order,
-        invokeUrl: params.invokeUrl,
-        paymentId: params.paymentId,
-        amountDisplay: params.amountDisplay,
+        invokeUrl,
+        paymentId,
+        amountDisplay,
         txHash: order.settlement.txHash,
-        input: params.input,
+        input,
         isRecovery: true,
+        expectedPngDimensions: params.expectedPngDimensions,
       });
     }
 
@@ -655,6 +755,7 @@ export class ConcordiumAutonomousPayer {
     txHash: string;
     input: Record<string, unknown>;
     isRecovery?: boolean;
+    expectedPngDimensions?: { width: number; height: number };
   }): Promise<ExecuteAutonomousPurchaseResult> {
     const { order, invokeUrl, paymentId, amountDisplay, txHash, input, isRecovery = false } = params;
     const paymentProof = {
@@ -745,13 +846,16 @@ export class ConcordiumAutonomousPayer {
       }
 
       if (contentType === 'image/png') {
-        const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-        if (rawBytes.length < 8 || !rawBytes.subarray(0, 8).equals(pngMagic)) {
+        const pngCheck = validatePngImageBytes(rawBytes, {
+          expectedWidth: params.expectedPngDimensions?.width,
+          expectedHeight: params.expectedPngDimensions?.height,
+        });
+        if (!pngCheck.valid) {
           return {
             ok: false,
             status: 'paid_delivery_pending',
             code: 'ORDER_DELIVERY_FORMAT_INVALID',
-            reason: 'Delivered image/png artifact failed PNG header verification; keeping order in paid_delivery_pending.',
+            reason: `Delivered image/png artifact failed full PNG decode validation (${pngCheck.error}); keeping order in paid_delivery_pending.`,
             order,
             txHash,
           };
@@ -791,7 +895,9 @@ export class ConcordiumAutonomousPayer {
 }
 
 /**
- * Live Concordium native CCD transfer transport using `@concordium/web-sdk` + Concordium wallet-proxy.
+ * Live Concordium native CCD transfer transport using `@concordium/web-sdk` + the single trusted
+ * `concordium-chain-reader` (`/v1/accBalance`, `/v0/transactionCost?type=simpleTransfer`, `/v0/accNonce`,
+ * `/v0/submissionStatus`, serialized per-payer nonce allocation, and `SequenceNumber.create`).
  * Works on both `ccd:mainnet` and `ccd:testnet` using a dedicated owner-controlled account key.
  */
 export function createConcordiumLivePayerTransport(options: {
@@ -799,62 +905,29 @@ export function createConcordiumLivePayerTransport(options: {
   payerPrivateKeyHex: string;
   walletProxyMainnet?: string;
   walletProxyTestnet?: string;
+  nonceAllocator?: ConcordiumNonceAllocator;
   grpcSubmitFn?: (network: 'ccd:mainnet' | 'ccd:testnet', tx: AccountTransaction, sig: AccountTransactionSignature) => Promise<string>;
   fetchImpl?: typeof fetch;
 }): ConcordiumPayerTransport {
-  const fetcher = options.fetchImpl ?? fetch;
-  const proxyFor = (network: string) =>
-    network === 'ccd:testnet'
-      ? (options.walletProxyTestnet || 'https://wallet-proxy.testnet.concordium.com').replace(/\/+$/, '')
-      : (options.walletProxyMainnet || 'https://wallet-proxy.mainnet.concordium.software').replace(/\/+$/, '');
+  const readerOpts = {
+    walletProxyMainnet: options.walletProxyMainnet,
+    walletProxyTestnet: options.walletProxyTestnet,
+    fetchImpl: options.fetchImpl ?? fetch,
+  };
+  const nonceAllocator = options.nonceAllocator ?? new ConcordiumNonceAllocator();
 
   return {
     async getPayerBalance({ network, payerAddress }) {
-      const proxy = proxyFor(network);
-      const [balRes, nonceRes] = await Promise.all([
-        fetcher(`${proxy}/v1/accBalance/${encodeURIComponent(payerAddress)}`),
-        fetcher(`${proxy}/v0/accNonce/${encodeURIComponent(payerAddress)}`),
+      const [bal, cost, nonceRes] = await Promise.all([
+        fetchConcordiumSpendableBalance(network, payerAddress, readerOpts),
+        fetchConcordiumSimpleTransferCost(network, readerOpts),
+        fetchConcordiumNextAccountNonce(network, payerAddress, readerOpts),
       ]);
-      if (!balRes.ok) throw new Error(`Concordium balance lookup failed (HTTP ${balRes.status})`);
-      const balData = (await balRes.json()) as {
-        finalizedBalance?: { accountAmount?: string; accountAtDisposal?: string };
-        currentBalance?: { accountAmount?: string; accountAtDisposal?: string };
-      };
-      const amountStr =
-        balData.finalizedBalance?.accountAtDisposal ??
-        balData.finalizedBalance?.accountAmount ??
-        balData.currentBalance?.accountAtDisposal ??
-        balData.currentBalance?.accountAmount;
-      if (!amountStr || !/^\d+$/.test(amountStr)) {
-        throw new Error('Concordium balance response missing confirmed spendable balance.');
-      }
-      const available = BigInt(amountStr);
-      let nextNonce: bigint | undefined;
-      if (nonceRes.ok) {
-        const nonceData = (await nonceRes.json()) as { nonce?: number | string };
-        if (nonceData?.nonce !== undefined) nextNonce = BigInt(nonceData.nonce);
-      }
-      // Query verified simple-transfer fee bound from wallet-proxy when available
-      let estimatedBuyerFeeAtomic: bigint | null = null;
-      try {
-        const costRes = await fetcher(`${proxy}/v0/costOfSimpleTransfer`);
-        if (costRes.ok) {
-          const costData = (await costRes.json()) as { cost?: string | number };
-          if (costData?.cost !== undefined && /^\d+$/.test(String(costData.cost))) {
-            estimatedBuyerFeeAtomic = BigInt(String(costData.cost));
-          }
-        }
-      } catch {
-        // handled below
-      }
-      if (estimatedBuyerFeeAtomic === null) {
-        throw new Error('Concordium wallet-proxy did not return a verified simple-transfer fee bound (/v0/costOfSimpleTransfer).');
-      }
       return {
-        availableAssetAtomic: available,
-        availableFeeAtomic: available,
-        estimatedBuyerFeeAtomic,
-        nextNonce,
+        availableAssetAtomic: bal.spendableAtDisposalAtomic,
+        availableFeeAtomic: bal.spendableAtDisposalAtomic,
+        estimatedBuyerFeeAtomic: cost.costAtomic,
+        nextNonce: nonceRes.nonce,
       };
     },
 
@@ -864,78 +937,78 @@ export function createConcordiumLivePayerTransport(options: {
         err.preBroadcast = true;
         throw err;
       }
-      const proxy = proxyFor(req.network);
-      let nonce = req.nonce;
-      if (nonce === undefined) {
-        const nonceRes = await fetcher(`${proxy}/v0/accNonce/${encodeURIComponent(req.payerAddress)}`);
-        if (!nonceRes.ok) {
-          const err = new Error(`Could not fetch Concordium account nonce (HTTP ${nonceRes.status})`) as Error & { preBroadcast?: boolean };
-          err.preBroadcast = true;
-          throw err;
-        }
-        const nonceJson = (await nonceRes.json()) as { nonce?: number | string };
-        nonce = BigInt(nonceJson.nonce ?? 1);
-      }
 
-      const tx: AccountTransaction = {
-        header: {
-          expiry: TransactionExpiry.futureMinutes(10),
-          nonce: nonce as unknown as AccountTransaction['header']['nonce'],
-          sender: AccountAddress.fromBase58(req.payerAddress),
+      const { result: txHash, nonce } = await nonceAllocator.withAllocatedNonce(
+        req.network,
+        req.payerAddress,
+        async () => {
+          if (req.nonce !== undefined) return req.nonce;
+          try {
+            const live = await fetchConcordiumNextAccountNonce(req.network, req.payerAddress, readerOpts);
+            return live.nonce;
+          } catch (e) {
+            const err = new Error(e instanceof Error ? e.message : String(e)) as Error & { preBroadcast?: boolean };
+            err.preBroadcast = true;
+            throw err;
+          }
         },
-        payload: {
-          amount: CcdAmount.fromMicroCcd(req.amountAtomic),
-          toAddress: AccountAddress.fromBase58(req.toAddress),
+        async (allocatedNonce) => {
+          const tx: AccountTransaction = {
+            header: {
+              expiry: TransactionExpiry.futureMinutes(10),
+              nonce: SequenceNumber.create(allocatedNonce),
+              sender: AccountAddress.fromBase58(req.payerAddress),
+            },
+            payload: {
+              amount: CcdAmount.fromMicroCcd(req.amountAtomic),
+              toAddress: AccountAddress.fromBase58(req.toAddress),
+            },
+            type: AccountTransactionType.Transfer,
+          };
+
+          let signature: AccountTransactionSignature;
+          try {
+            const signer = buildAccountSigner(options.payerPrivateKeyHex);
+            signature = await signTransaction(tx, signer);
+          } catch (e) {
+            const err = new Error(`Failed to sign Concordium transaction: ${e instanceof Error ? e.message : String(e)}`) as Error & { preBroadcast?: boolean };
+            err.preBroadcast = true;
+            throw err;
+          }
+
+          if (options.grpcSubmitFn) {
+            return options.grpcSubmitFn(req.network, tx, signature);
+          }
+
+          // Built-in live Concordium gRPC broadcast client (`@concordium/web-sdk/nodejs`)
+          const { ConcordiumGRPCNodeClient, credentials } = await import('@concordium/web-sdk/nodejs');
+          const grpcHost =
+            process.env.AGENT_OS_CONCORDIUM_GRPC_HOST?.trim() ||
+            (req.network === 'ccd:testnet' ? 'grpc.testnet.concordium.com' : 'grpc.mainnet.concordium.software');
+          const grpcPort = Number(process.env.AGENT_OS_CONCORDIUM_GRPC_PORT || 20000);
+          const client = new ConcordiumGRPCNodeClient(grpcHost, grpcPort, credentials.createSsl());
+          const hashObj = await client.sendAccountTransaction(tx, signature);
+          return typeof hashObj === 'string'
+            ? hashObj
+            : String((hashObj as { toString?: () => string })?.toString?.() ?? hashObj);
         },
-        type: AccountTransactionType.Transfer,
-      };
+      );
 
-      const signer = buildAccountSigner(options.payerPrivateKeyHex);
-      const signature = await signTransaction(tx, signer);
-
-      if (options.grpcSubmitFn) {
-        const txHash = await options.grpcSubmitFn(req.network, tx, signature);
-        return { txHash, nonce: nonce.toString() };
-      }
-
-      // Built-in live Concordium gRPC broadcast client (`@concordium/web-sdk/nodejs`)
-      const { ConcordiumGRPCNodeClient, credentials } = await import('@concordium/web-sdk/nodejs');
-      const grpcHost =
-        process.env.AGENT_OS_CONCORDIUM_GRPC_HOST?.trim() ||
-        (req.network === 'ccd:testnet' ? 'grpc.testnet.concordium.com' : 'grpc.mainnet.concordium.software');
-      const grpcPort = Number(process.env.AGENT_OS_CONCORDIUM_GRPC_PORT || 20000);
-      const client = new ConcordiumGRPCNodeClient(grpcHost, grpcPort, credentials.createSsl());
-      const hashObj = await client.sendAccountTransaction(tx, signature);
-      const txHash = typeof hashObj === 'string' ? hashObj : String((hashObj as { toString?: () => string })?.toString?.() ?? hashObj);
       return { txHash, nonce: nonce.toString() };
     },
 
     async waitForFinality({ network, txHash, timeoutMs = 60_000 }) {
-      const proxy = proxyFor(network);
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
-        const res = await fetcher(`${proxy}/v0/submissionStatus/${encodeURIComponent(txHash)}`).catch(() => null);
-        if (res && res.ok) {
-          const data = (await res.json().catch(() => null)) as {
-            status?: string;
-            outcome?: string;
-            blockHashes?: string[];
-            cost?: string;
-          } | null;
-          if (data?.status === 'finalized') {
-            if (data.outcome === 'success') {
-              return {
-                status: 'finalized',
-                blockHash: data.blockHashes?.[0],
-                actualFeeAtomic: data.cost,
-              };
-            }
-            return { status: 'rejected', reason: data.outcome || 'rejected' };
-          }
-        }
-        await new Promise((r) => setTimeout(r, 1500));
-      }
-      return { status: 'uncertain', reason: 'Timed out waiting for Concordium finality.' };
+      const res = await fetchConcordiumTransactionFinality(network, txHash, {
+        ...readerOpts,
+        pollTimeoutMs: timeoutMs,
+        pollIntervalMs: 1500,
+      });
+      return {
+        status: res.status,
+        blockHash: res.blockHash,
+        actualFeeAtomic: res.actualFeeAtomic,
+        reason: res.reason,
+      };
     },
   };
 }

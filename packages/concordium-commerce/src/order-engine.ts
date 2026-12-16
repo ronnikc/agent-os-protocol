@@ -25,9 +25,20 @@
  */
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import {
   SPEND_CONTROL_ERROR_CODES,
   evaluateSpendControlDecision,
@@ -51,13 +62,87 @@ interface DatabaseSyncLike {
 
 const requireSqlite = createRequire(import.meta.url);
 
-function tryOpenOrderEngineDb(dbPath: string): DatabaseSyncLike | null {
+function loadNodeSqliteModule(): { DatabaseSync: new (path: string) => DatabaseSyncLike } | null {
   try {
-    const mod = requireSqlite('node:sqlite') as { DatabaseSync: new (path: string) => DatabaseSyncLike };
-    return new mod.DatabaseSync(dbPath);
-  } catch {
-    return null;
+    return requireSqlite('node:sqlite') as { DatabaseSync: new (path: string) => DatabaseSyncLike };
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || '');
+    if (
+      code === 'ERR_UNKNOWN_BUILTIN_MODULE' ||
+      code === 'MODULE_NOT_FOUND' ||
+      msg.includes("No such built-in module: node:sqlite") ||
+      msg.includes("Cannot find module 'node:sqlite'")
+    ) {
+      return null;
+    }
+    throw err;
   }
+}
+
+function tryOpenOrderEngineDb(dbPath: string): { available: false; db: null } | { available: true; db: DatabaseSyncLike } {
+  const mod = loadNodeSqliteModule();
+  if (!mod) return { available: false, db: null };
+  // Never silently swallow a real database-open/corruption error when node:sqlite IS available!
+  return { available: true, db: new mod.DatabaseSync(dbPath) };
+}
+
+export function resolveOrderEngineStorePaths(persistPath?: string): {
+  sqlitePath: string;
+  lockedFilePath?: string;
+} {
+  if (!persistPath) return { sqlitePath: ':memory:' };
+  if (persistPath.endsWith('.json')) {
+    return { sqlitePath: `${persistPath}.sqlite`, lockedFilePath: persistPath };
+  }
+  return { sqlitePath: persistPath, lockedFilePath: `${persistPath}.json` };
+}
+
+function canonicalLedgerStateDigest(state: LegacyJsonPersistedState): string {
+  const sortedBudgets = Object.keys(state.budgets)
+    .sort()
+    .map((k) => [k, state.budgets[k]]);
+  const sortedOrders = Object.keys(state.orders)
+    .sort()
+    .map((k) => [k, state.orders[k]]);
+  const sortedIdem = Object.keys(state.idempotencyIndex)
+    .sort()
+    .map((k) => [k, state.idempotencyIndex[k]]);
+  return createHash('sha256')
+    .update(JSON.stringify({ budgets: sortedBudgets, orders: sortedOrders, idempotencyIndex: sortedIdem }))
+    .digest('hex');
+}
+
+function loadValidatedLockedJsonState(filePath: string): LegacyJsonPersistedState | null {
+  if (!existsSync(filePath)) return null;
+  const raw = readFileSync(filePath, 'utf8').trim();
+  if (!raw) return null;
+  let parsed: LegacyJsonPersistedState;
+  try {
+    parsed = JSON.parse(raw) as LegacyJsonPersistedState;
+  } catch (err) {
+    throw new Error(
+      `ORDER_LEDGER_CORRUPT_STORE: Could not parse JSON order ledger at "${filePath}": ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (parsed?.schema !== 'agent-os-order-engine-state/v1') {
+    throw new Error(`ORDER_LEDGER_CORRUPT_STORE: Unsupported order ledger schema in "${filePath}".`);
+  }
+  return {
+    schema: 'agent-os-order-engine-state/v1',
+    budgets: parsed.budgets || {},
+    orders: parsed.orders || {},
+    idempotencyIndex: parsed.idempotencyIndex || {},
+  };
+}
+
+function isLedgerStateNonEmpty(state: LegacyJsonPersistedState | null): boolean {
+  if (!state) return false;
+  return (
+    Object.keys(state.budgets).length > 0 ||
+    Object.keys(state.orders).length > 0 ||
+    Object.keys(state.idempotencyIndex).length > 0
+  );
 }
 
 interface OrderLedgerBackend {
@@ -122,23 +207,56 @@ class SqliteOrderLedgerBackend implements OrderLedgerBackend {
     }
   }
 
-  private migrateLegacyJsonIfEmpty(legacyJsonPath: string): void {
-    const countRow = this.db.prepare('SELECT COUNT(*) AS cnt FROM budgets').get();
-    if (Number(countRow?.cnt ?? 0) > 0) return;
-    try {
-      const raw = readFileSync(legacyJsonPath, 'utf8');
-      const parsed = JSON.parse(raw) as LegacyJsonPersistedState;
-      if (parsed?.schema !== 'agent-os-order-engine-state/v1') return;
-      this.runImmediateTx(() => {
-        for (const b of Object.values(parsed.budgets || {})) this.saveBudget(b);
-        for (const o of Object.values(parsed.orders || {})) this.saveOrder(o);
-        for (const [k, oid] of Object.entries(parsed.idempotencyIndex || {})) {
-          this.saveIdempotency(k, oid);
-        }
-      });
-    } catch {
-      // Never silently zero corrupt legacy JSON
+  private exportStateSnapshot(): LegacyJsonPersistedState {
+    const budgets: Record<string, AuthoritativeBudgetState> = {};
+    for (const row of this.db.prepare('SELECT payload_json FROM budgets').all()) {
+      if (typeof row.payload_json === 'string') {
+        const b = JSON.parse(row.payload_json) as AuthoritativeBudgetState;
+        budgets[b.budgetId] = b;
+      }
     }
+    const orders: Record<string, AuthoritativeOrderRecord> = {};
+    for (const row of this.db.prepare('SELECT payload_json FROM orders').all()) {
+      if (typeof row.payload_json === 'string') {
+        const o = JSON.parse(row.payload_json) as AuthoritativeOrderRecord;
+        orders[o.orderId] = o;
+      }
+    }
+    const idempotencyIndex: Record<string, string> = {};
+    for (const row of this.db.prepare('SELECT idem_key, order_id FROM idempotency_index').all()) {
+      if (typeof row.idem_key === 'string' && typeof row.order_id === 'string') {
+        idempotencyIndex[row.idem_key] = row.order_id;
+      }
+    }
+    return {
+      schema: 'agent-os-order-engine-state/v1',
+      budgets,
+      orders,
+      idempotencyIndex,
+    };
+  }
+
+  private migrateLegacyJsonIfEmpty(legacyJsonPath: string): void {
+    const jsonState = loadValidatedLockedJsonState(legacyJsonPath);
+    if (!isLedgerStateNonEmpty(jsonState) || !jsonState) return;
+    const sqliteState = this.exportStateSnapshot();
+    if (isLedgerStateNonEmpty(sqliteState)) {
+      const jsonDigest = canonicalLedgerStateDigest(jsonState);
+      const sqliteDigest = canonicalLedgerStateDigest(sqliteState);
+      if (jsonDigest !== sqliteDigest) {
+        throw new Error(
+          `${ORDER_ENGINE_ERROR_CODES.AMBIGUOUS_DUAL_STORE}: Both SQLite and JSON order ledgers are non-empty and diverged (${legacyJsonPath}). Refusing to start; run "agent-os pay migrate-ledger" to reconcile.`,
+        );
+      }
+      return;
+    }
+    this.runImmediateTx(() => {
+      for (const b of Object.values(jsonState.budgets)) this.saveBudget(b);
+      for (const o of Object.values(jsonState.orders)) this.saveOrder(o);
+      for (const [k, oid] of Object.entries(jsonState.idempotencyIndex)) {
+        this.saveIdempotency(k, oid);
+      }
+    });
   }
 
   runImmediateTx<T>(fn: () => T): T {
@@ -276,10 +394,23 @@ class LockedFileOrderLedgerBackend implements OrderLedgerBackend {
 
   constructor(persistPath?: string) {
     if (persistPath) {
-      this.filePath = persistPath.endsWith('.sqlite') ? `${persistPath}.json` : persistPath;
+      const { sqlitePath, lockedFilePath } = resolveOrderEngineStorePaths(persistPath);
+      this.filePath = lockedFilePath ?? persistPath;
       this.lockPath = `${this.filePath}.lock`;
       mkdirSync(dirname(this.filePath), { recursive: true });
       this.reloadFromDisk();
+      // Fail closed if a non-empty SQLite ledger exists at the same base path while locked-file is empty!
+      if (
+        sqlitePath !== ':memory:' &&
+        sqlitePath !== this.filePath &&
+        existsSync(sqlitePath) &&
+        statSync(sqlitePath).size > 0 &&
+        !isLedgerStateNonEmpty(this.state)
+      ) {
+        throw new Error(
+          `${ORDER_ENGINE_ERROR_CODES.SQLITE_REQUIRES_NODE22}: Existing SQLite ledger "${sqlitePath}" is present while "${this.filePath}" is empty. Refusing to boot an empty fallback store; run on Node 22+ or migrate explicitly.`,
+        );
+      }
     }
   }
 
@@ -453,7 +584,21 @@ export const ORDER_ENGINE_ERROR_CODES = {
   DELIVERY_AUTH_REQUIRED: 'ORDER_DELIVERY_AUTH_REQUIRED',
   DELIVERY_DIGEST_MISMATCH: 'ORDER_DELIVERY_DIGEST_MISMATCH',
   SETTLEMENT_EVIDENCE_REQUIRED: 'ORDER_SETTLEMENT_EVIDENCE_REQUIRED',
+  AMBIGUOUS_DUAL_STORE: 'ORDER_LEDGER_AMBIGUOUS_DUAL_STORE',
+  SQLITE_REQUIRES_NODE22: 'ORDER_LEDGER_SQLITE_REQUIRES_NODE22',
+  CORRUPT_STORE: 'ORDER_LEDGER_CORRUPT_STORE',
 } as const;
+
+export type OrderFundingSource = 'dedicated_payer' | 'hosted_balance';
+
+export interface OrderExecutionContext {
+  invokeUrl: string;
+  paymentId: string;
+  amountDisplay: string;
+  input?: Record<string, unknown>;
+  inputSummary?: string;
+  feePayer?: 'buyer' | 'operator';
+}
 
 export type AuthoritativeOrderStatus =
   | 'quoted'
@@ -530,6 +675,9 @@ export interface AuthoritativeOrderRecord {
   buyerAgentDid: string;
   ownerDid: string;
   payerAddress: string;
+  fundingSource: OrderFundingSource;
+  intentId?: string;
+  executionContext?: OrderExecutionContext;
   policyId: string;
   policyVersion: number;
   policyDigest: string;
@@ -607,6 +755,9 @@ export interface RequestOrderReservationInput {
   requestDigest: string;
   buyerAgentDid: string;
   connectorId: string;
+  fundingSource?: OrderFundingSource;
+  intentId?: string;
+  executionContext?: OrderExecutionContext;
   quote: Omit<SpendOrderQuoteForDecision, 'orderId'>;
   payerAvailableAssetAtomic: bigint | null;
   payerAvailableFeeAtomic: bigint | null;
@@ -683,15 +834,15 @@ export class AuthoritativeOrderEngine {
 
     const mode = options.storageBackend ?? 'auto';
     if (mode !== 'locked-file') {
-      const dbPath = resolveOrderEngineSqlitePath(options.persistPath);
-      if (dbPath !== ':memory:') {
-        mkdirSync(dirname(dbPath), { recursive: true });
+      const { sqlitePath, lockedFilePath } = resolveOrderEngineStorePaths(options.persistPath);
+      if (sqlitePath !== ':memory:') {
+        mkdirSync(dirname(sqlitePath), { recursive: true });
       }
-      const db = tryOpenOrderEngineDb(dbPath);
-      if (db) {
+      const opened = tryOpenOrderEngineDb(sqlitePath);
+      if (opened.available) {
         this.backend = new SqliteOrderLedgerBackend(
-          db,
-          options.persistPath && options.persistPath.endsWith('.json') ? options.persistPath : undefined,
+          opened.db,
+          lockedFilePath && lockedFilePath !== sqlitePath ? lockedFilePath : undefined,
         );
       } else if (mode === 'sqlite') {
         throw new Error('SQLite backend explicitly requested, but node:sqlite is unavailable in this Node runtime.');
@@ -987,6 +1138,9 @@ export class AuthoritativeOrderEngine {
 
       this.rollDailyWindowIfNeeded(budget, now);
       this.saveBudgetRow(budget);
+      // Release any expired UNSUBMITTED holds cleanly before computing available budget/holds
+      // (NEVER releases submitted or recovery_pending orders!).
+      this.expireUnsubmittedOrdersInTx(budget, now);
       const holds = this.computeBudgetOpenHolds(budget.budgetId);
       const payerHolds = this.computePayerWideOpenHolds(
         budget.policy.network,
@@ -1035,6 +1189,7 @@ export class AuthoritativeOrderEngine {
         nowMs: now,
       });
 
+      const resolvedFundingSource: OrderFundingSource = input.fundingSource ?? 'dedicated_payer';
       if (decision.decision === 'deny') {
         const deniedOrder: AuthoritativeOrderRecord = {
           orderId,
@@ -1046,6 +1201,9 @@ export class AuthoritativeOrderEngine {
           buyerAgentDid: input.buyerAgentDid,
           ownerDid: budget.policy.ownerDid,
           payerAddress: budget.policy.payerAddress,
+          fundingSource: resolvedFundingSource,
+          intentId: input.intentId,
+          executionContext: input.executionContext ? structuredClone(input.executionContext) : undefined,
           policyId: budget.policy.policyId,
           policyVersion: budget.policy.version,
           policyDigest: budget.policy.policyDigest,
@@ -1096,6 +1254,9 @@ export class AuthoritativeOrderEngine {
           buyerAgentDid: input.buyerAgentDid,
           ownerDid: budget.policy.ownerDid,
           payerAddress: budget.policy.payerAddress,
+          fundingSource: resolvedFundingSource,
+          intentId: input.intentId,
+          executionContext: input.executionContext ? structuredClone(input.executionContext) : undefined,
           policyId: budget.policy.policyId,
           policyVersion: budget.policy.version,
           policyDigest: budget.policy.policyDigest,
@@ -1132,6 +1293,9 @@ export class AuthoritativeOrderEngine {
         buyerAgentDid: input.buyerAgentDid,
         ownerDid: budget.policy.ownerDid,
         payerAddress: budget.policy.payerAddress,
+        fundingSource: resolvedFundingSource,
+        intentId: input.intentId,
+        executionContext: input.executionContext ? structuredClone(input.executionContext) : undefined,
         policyId: budget.policy.policyId,
         policyVersion: budget.policy.version,
         policyDigest: budget.policy.policyDigest,
@@ -1307,6 +1471,9 @@ export class AuthoritativeOrderEngine {
 
       this.rollDailyWindowIfNeeded(budget, now);
       this.saveBudgetRow(budget);
+      // Release any expired UNSUBMITTED holds cleanly before computing available budget/holds
+      // (NEVER releases submitted or recovery_pending orders!).
+      this.expireUnsubmittedOrdersInTx(budget, now);
       const holds = this.computeBudgetOpenHolds(budget.budgetId);
       const payerHolds = this.computePayerWideOpenHolds(
         budget.policy.network,
@@ -1375,26 +1542,88 @@ export class AuthoritativeOrderEngine {
   }
 
   /**
+   * Internal helper executed inside `BEGIN IMMEDIATE` that expires ONLY unsubmitted open orders
+   * (`approval_pending`, `reserved`, `authorized`) whose quote or policy has expired.
+   * NEVER releases `submitted` or `recovery_pending` orders!
+   */
+  private expireUnsubmittedOrdersInTx(budget: AuthoritativeBudgetState, now: number): number {
+    const nowIso = new Date(now).toISOString();
+    const policyExpired = Date.parse(budget.policy.expiresAt) <= now;
+    const openOrders = this.backend.listOpenOrdersForBudget(budget.budgetId);
+    let released = 0;
+    for (const ord of openOrders) {
+      if (ord.status !== 'approval_pending' && ord.status !== 'reserved' && ord.status !== 'authorized') continue;
+      const quoteExpired = Date.parse(ord.quote.quoteExpiresAt) <= now;
+      const approvalExpired = ord.approvalChallenge ? Date.parse(ord.approvalChallenge.expiresAt) <= now : false;
+      const policySuperseded =
+        ord.policyVersion !== budget.policy.version || ord.policyDigest !== budget.policy.policyDigest;
+      if (!policyExpired && !quoteExpired && !approvalExpired && !policySuperseded) continue;
+      ord.status = 'expired';
+      ord.reservationActive = false;
+      if (ord.approvalChallenge) ord.approvalChallenge.consumed = true;
+      ord.decisionReason = policySuperseded
+        ? `Order bound to policy v${ord.policyVersion} superseded by v${budget.policy.version}.`
+        : policyExpired
+          ? 'Spend Control policy expired before submission.'
+          : quoteExpired
+            ? 'Merchant quote expired before submission.'
+            : 'Approval ticket expired before owner decision.';
+      ord.updatedAt = nowIso;
+      this.saveOrderRow(ord);
+      released += 1;
+    }
+    return released;
+  }
+
+  /**
+   * Explicitly sweeps and commits expiry of unsubmitted expired orders (releasing their purchase hold,
+   * fee hold, and order slot atomically). Uncertain `submitted` / `recovery_pending` orders are untouched.
+   */
+  async releaseExpiredUnsubmittedHolds(budgetId?: string): Promise<number> {
+    return this.withImmediateTx(() => {
+      const now = this.nowFn();
+      const targetBudgets = budgetId ? [budgetId] : this.backend.listBudgetIdsForOwner();
+      let totalReleased = 0;
+      for (const bid of targetBudgets) {
+        const b = this.loadBudgetRow(bid);
+        if (b) totalReleased += this.expireUnsubmittedOrdersInTx(b, now);
+      }
+      return totalReleased;
+    });
+  }
+
+  /**
    * Signing-boundary re-check & durable submission journaling BEFORE transmitting to the chain.
    * Reloads durable budget & order inside SQLite `BEGIN IMMEDIATE` and refuses submission if
    * frozen, revoked, policy superseded, quote expired, policy expired, or payer binding rotated!
+   *
+   * IMPORTANT: Expiry state transitions (`expired`, `reservationActive = false`) are COMMITTED first
+   * and rejected AFTER transaction commit so purchase/fee/order-slot holds are never rolled back into limbo!
    */
   async markSubmitted(
     orderId: string,
     attempt: { attemptId: string; txHash?: string; nonce?: string },
     liveChecks?: { liveBindingNonce?: string; livePayerAddress?: string },
   ): Promise<AuthoritativeOrderRecord> {
-    return this.withImmediateTx(() => {
+    const outcome = await this.withImmediateTx<
+      { ok: true; order: AuthoritativeOrderRecord } | { ok: false; errorMessage: string }
+    >(() => {
       const now = this.nowFn();
       const nowIso = new Date(now).toISOString();
       const order = this.loadOrderRow(orderId);
-      if (!order) throw new Error(`${ORDER_ENGINE_ERROR_CODES.ORDER_NOT_FOUND}: Order "${orderId}" not found.`);
+      if (!order) return { ok: false, errorMessage: `${ORDER_ENGINE_ERROR_CODES.ORDER_NOT_FOUND}: Order "${orderId}" not found.` };
       if (order.status !== 'reserved' && order.status !== 'authorized') {
-        throw new Error(`${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot submit order in status "${order.status}".`);
+        return {
+          ok: false,
+          errorMessage: `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot submit order in status "${order.status}".`,
+        };
       }
       const budget = this.loadBudgetRow(order.budgetId);
       if (!budget || budget.frozen || budget.revoked) {
-        throw new Error(`${SPEND_CONTROL_ERROR_CODES.POLICY_FROZEN}: Budget frozen or revoked before submission.`);
+        return {
+          ok: false,
+          errorMessage: `${SPEND_CONTROL_ERROR_CODES.POLICY_FROZEN}: Budget frozen or revoked before submission.`,
+        };
       }
       if (order.policyVersion !== budget.policy.version || order.policyDigest !== budget.policy.policyDigest) {
         order.status = 'expired';
@@ -1402,7 +1631,10 @@ export class AuthoritativeOrderEngine {
         order.decisionReason = `Order bound to policy v${order.policyVersion} superseded by v${budget.policy.version}.`;
         order.updatedAt = nowIso;
         this.saveOrderRow(order);
-        throw new Error(`${SPEND_CONTROL_ERROR_CODES.POLICY_SUPERSEDED}: ${order.decisionReason}`);
+        return {
+          ok: false,
+          errorMessage: `${SPEND_CONTROL_ERROR_CODES.POLICY_SUPERSEDED}: ${order.decisionReason}`,
+        };
       }
       if (Date.parse(budget.policy.expiresAt) <= now) {
         order.status = 'expired';
@@ -1410,7 +1642,10 @@ export class AuthoritativeOrderEngine {
         order.decisionReason = 'Spend Control policy expired before submission.';
         order.updatedAt = nowIso;
         this.saveOrderRow(order);
-        throw new Error(`${SPEND_CONTROL_ERROR_CODES.POLICY_EXPIRED}: ${order.decisionReason}`);
+        return {
+          ok: false,
+          errorMessage: `${SPEND_CONTROL_ERROR_CODES.POLICY_EXPIRED}: ${order.decisionReason}`,
+        };
       }
       if (Date.parse(order.quote.quoteExpiresAt) <= now) {
         order.status = 'expired';
@@ -1418,21 +1653,35 @@ export class AuthoritativeOrderEngine {
         order.decisionReason = 'Merchant quote expired before submission.';
         order.updatedAt = nowIso;
         this.saveOrderRow(order);
-        throw new Error(`${SPEND_CONTROL_ERROR_CODES.POLICY_EXPIRED}: ${order.decisionReason}`);
+        return {
+          ok: false,
+          errorMessage: `${SPEND_CONTROL_ERROR_CODES.POLICY_EXPIRED}: ${order.decisionReason}`,
+        };
       }
       if (liveChecks?.liveBindingNonce !== undefined && liveChecks.liveBindingNonce !== budget.policy.bindingNonce) {
-        throw new Error(`${SPEND_CONTROL_ERROR_CODES.PAYER_BINDING_MISMATCH}: Finalized on-chain binding nonce rotated before submission.`);
+        return {
+          ok: false,
+          errorMessage: `${SPEND_CONTROL_ERROR_CODES.PAYER_BINDING_MISMATCH}: Finalized on-chain binding nonce rotated before submission.`,
+        };
       }
       if (liveChecks?.livePayerAddress !== undefined && liveChecks.livePayerAddress !== budget.policy.payerAddress) {
-        throw new Error(`${SPEND_CONTROL_ERROR_CODES.PAYER_BINDING_MISMATCH}: Connected payer address changed before submission.`);
+        return {
+          ok: false,
+          errorMessage: `${SPEND_CONTROL_ERROR_CODES.PAYER_BINDING_MISMATCH}: Connected payer address changed before submission.`,
+        };
       }
 
       order.status = 'submitted';
       order.submissionAttempt = { ...attempt, submittedAt: nowIso };
       order.updatedAt = nowIso;
       this.saveOrderRow(order);
-      return structuredClone(order);
+      return { ok: true, order: structuredClone(order) };
     });
+
+    if (!outcome.ok) {
+      throw new Error(outcome.errorMessage);
+    }
+    return outcome.order;
   }
 
   /**
@@ -1733,5 +1982,238 @@ export class AuthoritativeOrderEngine {
       remainingTotalAtomic,
       remainingOrderCount,
     };
+  }
+}
+
+export interface MigrateOrderEngineLedgerOptions {
+  sourcePath: string;
+  targetPath: string;
+  backupDir?: string;
+  dryRun?: boolean;
+  overwriteTarget?: boolean;
+}
+
+export interface MigrateOrderEngineLedgerReport {
+  ok: boolean;
+  dryRun: boolean;
+  sourceKind: 'locked-file' | 'sqlite-wal';
+  targetKind: 'locked-file' | 'sqlite-wal';
+  sourcePath: string;
+  targetPath: string;
+  backupFiles: string[];
+  budgetsMigrated: number;
+  ordersMigrated: number;
+  idempotencyKeysMigrated: number;
+  frozenBudgetsVerified: string[];
+  activeHoldOrdersVerified: string[];
+  stateDigestSha256: string;
+}
+
+function readSnapshotFromSourcePath(sourcePath: string): {
+  kind: 'locked-file' | 'sqlite-wal';
+  state: LegacyJsonPersistedState;
+} {
+  if (!existsSync(sourcePath)) {
+    throw new Error(`Migration source ledger not found: ${sourcePath}`);
+  }
+  if (sourcePath.endsWith('.json')) {
+    const parsed = loadValidatedLockedJsonState(sourcePath);
+    if (!parsed) {
+      throw new Error(`Migration source JSON ledger is empty: ${sourcePath}`);
+    }
+    return { kind: 'locked-file', state: parsed };
+  }
+  const opened = tryOpenOrderEngineDb(sourcePath);
+  if (!opened.available) {
+    throw new Error(
+      `Cannot read SQLite source ledger "${sourcePath}" because node:sqlite is unavailable in this Node runtime (requires Node 22+).`,
+    );
+  }
+  const backend = new SqliteOrderLedgerBackend(opened.db);
+  try {
+    const budgets: Record<string, AuthoritativeBudgetState> = {};
+    const orders: Record<string, AuthoritativeOrderRecord> = {};
+    const idempotencyIndex: Record<string, string> = {};
+    for (const row of opened.db.prepare('SELECT payload_json FROM budgets').all()) {
+      if (typeof row.payload_json === 'string') {
+        const b = JSON.parse(row.payload_json) as AuthoritativeBudgetState;
+        budgets[b.budgetId] = b;
+      }
+    }
+    for (const row of opened.db.prepare('SELECT payload_json FROM orders').all()) {
+      if (typeof row.payload_json === 'string') {
+        const o = JSON.parse(row.payload_json) as AuthoritativeOrderRecord;
+        orders[o.orderId] = o;
+      }
+    }
+    for (const row of opened.db.prepare('SELECT idem_key, order_id FROM idempotency_index').all()) {
+      if (typeof row.idem_key === 'string' && typeof row.order_id === 'string') {
+        idempotencyIndex[row.idem_key] = row.order_id;
+      }
+    }
+    return {
+      kind: 'sqlite-wal',
+      state: {
+        schema: 'agent-os-order-engine-state/v1',
+        budgets,
+        orders,
+        idempotencyIndex,
+      },
+    };
+  } finally {
+    backend.close();
+  }
+}
+
+function backupFileIfExists(filePath: string, backupDir: string, stamp: string, backupFiles: string[]): void {
+  if (!existsSync(filePath)) return;
+  mkdirSync(backupDir, { recursive: true });
+  const dest = join(backupDir, `${basename(filePath)}.${stamp}.bak`);
+  copyFileSync(filePath, dest);
+  backupFiles.push(dest);
+}
+
+/**
+ * Safe, verified, backup-first ledger migration utility (e.g., Node 20 `.sqlite.json` -> Node 22+ `.sqlite`).
+ * Always backs up source + existing target (+ WAL/SHM), writes into a staging copy, verifies every
+ * budget, order, freeze flag, active hold, idempotency entry, and SHA-256 state digest, and only then
+ * atomically promotes the staging ledger (leaving source untouched for rollback).
+ */
+export function migrateOrderEngineLedger(options: MigrateOrderEngineLedgerOptions): MigrateOrderEngineLedgerReport {
+  const { sourcePath, targetPath, dryRun = false, overwriteTarget = false } = options;
+  const { kind: sourceKind, state: sourceState } = readSnapshotFromSourcePath(sourcePath);
+  const targetKind: 'locked-file' | 'sqlite-wal' = targetPath.endsWith('.json') ? 'locked-file' : 'sqlite-wal';
+
+  if (existsSync(targetPath) && !overwriteTarget && !dryRun) {
+    // Check if target is non-empty
+    const existingSnap = readSnapshotFromSourcePath(targetPath).state;
+    if (isLedgerStateNonEmpty(existingSnap)) {
+      throw new Error(
+        `Migration target "${targetPath}" already contains ledger records. Pass overwriteTarget=true after verifying backups.`,
+      );
+    }
+  }
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupDir = options.backupDir ?? join(dirname(targetPath), 'backups');
+  const backupFiles: string[] = [];
+
+  if (!dryRun) {
+    backupFileIfExists(sourcePath, backupDir, stamp, backupFiles);
+    backupFileIfExists(`${sourcePath}-wal`, backupDir, stamp, backupFiles);
+    backupFileIfExists(`${sourcePath}-shm`, backupDir, stamp, backupFiles);
+    if (existsSync(targetPath)) {
+      backupFileIfExists(targetPath, backupDir, stamp, backupFiles);
+      backupFileIfExists(`${targetPath}-wal`, backupDir, stamp, backupFiles);
+      backupFileIfExists(`${targetPath}-shm`, backupDir, stamp, backupFiles);
+    }
+  }
+
+  const sourceDigest = canonicalLedgerStateDigest(sourceState);
+  const frozenBudgets = Object.values(sourceState.budgets)
+    .filter((b) => b.frozen || b.revoked)
+    .map((b) => b.budgetId)
+    .sort();
+  const activeHoldOrders = Object.values(sourceState.orders)
+    .filter((o) => o.reservationActive)
+    .map((o) => o.orderId)
+    .sort();
+
+  const stagingPath = `${targetPath}.staging.${process.pid}.${randomBytes(4).toString('hex')}`;
+  mkdirSync(dirname(targetPath), { recursive: true });
+
+  try {
+    if (targetKind === 'sqlite-wal') {
+      const opened = tryOpenOrderEngineDb(stagingPath);
+      if (!opened.available) {
+        throw new Error('Cannot migrate to SQLite target because node:sqlite is unavailable in this Node runtime (requires Node 22+).');
+      }
+      const stagingBackend = new SqliteOrderLedgerBackend(opened.db);
+      try {
+        stagingBackend.runImmediateTx(() => {
+          for (const b of Object.values(sourceState.budgets)) stagingBackend.saveBudget(b);
+          for (const o of Object.values(sourceState.orders)) stagingBackend.saveOrder(o);
+          for (const [k, oid] of Object.entries(sourceState.idempotencyIndex)) {
+            stagingBackend.saveIdempotency(k, oid);
+          }
+        });
+        // Flush WAL into main DB file so the single promoted staging file is self-contained
+        opened.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      } finally {
+        stagingBackend.close();
+      }
+    } else {
+      writeFileSync(stagingPath, JSON.stringify(sourceState, null, 2), { encoding: 'utf8', mode: 0o600 });
+    }
+
+    // Independent read-back verification of staging copy before promote
+    const verified = readSnapshotFromSourcePath(stagingPath);
+    const verifiedDigest = canonicalLedgerStateDigest(verified.state);
+    if (verifiedDigest !== sourceDigest) {
+      throw new Error(
+        `Staging ledger verification failed: digest mismatch (source=${sourceDigest}, staging=${verifiedDigest}). Rollback preserved.`,
+      );
+    }
+
+    if (!dryRun) {
+      // Remove stale WAL/SHM on target before atomic rename
+      for (const sidecar of [`${targetPath}-wal`, `${targetPath}-shm`]) {
+        if (existsSync(sidecar)) {
+          try {
+            unlinkSync(sidecar);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      renameSync(stagingPath, targetPath);
+      // Clean staging sidecars if SQLite created empty wal/shm
+      for (const sidecar of [`${stagingPath}-wal`, `${stagingPath}-shm`]) {
+        if (existsSync(sidecar)) {
+          try {
+            unlinkSync(sidecar);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } else {
+      for (const f of [stagingPath, `${stagingPath}-wal`, `${stagingPath}-shm`]) {
+        if (existsSync(f)) {
+          try {
+            unlinkSync(f);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      dryRun,
+      sourceKind,
+      targetKind,
+      sourcePath,
+      targetPath,
+      backupFiles,
+      budgetsMigrated: Object.keys(sourceState.budgets).length,
+      ordersMigrated: Object.keys(sourceState.orders).length,
+      idempotencyKeysMigrated: Object.keys(sourceState.idempotencyIndex).length,
+      frozenBudgetsVerified: frozenBudgets,
+      activeHoldOrdersVerified: activeHoldOrders,
+      stateDigestSha256: verifiedDigest,
+    };
+  } catch (err) {
+    for (const f of [stagingPath, `${stagingPath}-wal`, `${stagingPath}-shm`]) {
+      if (existsSync(f)) {
+        try {
+          unlinkSync(f);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    throw err;
   }
 }
