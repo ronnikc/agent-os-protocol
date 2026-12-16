@@ -5400,6 +5400,34 @@ async function main(): Promise<void> {
             assert.equal(dualPaid.status, 'paid_retrieving');
             assert.ok(dualPaid.orderId);
 
+            // Companion Patch P0: A failed file publication MUST leave the paid order eligible for retry below
+            // (NEVER marking `delivered` before recoverable bytes exist!).
+            const beforePublishCount = dualEngine1.getBudgetSummary(hostedV2Payload.budgetId)?.budget.distinctCommittedOrders;
+            const beforePublishBalance = d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic;
+            internalFails = false;
+            let blockedPublish = false;
+            Object.defineProperty(runnerA, 'publishDigestArtifact', {
+              configurable: true,
+              value: () => {
+                blockedPublish = true;
+                throw new Error('Injected hosted artifact storage failure');
+              },
+            });
+            try {
+              await runnerA.retryTaskDelivery(dualTask.taskId, d6OwnerDid);
+            } finally {
+              Reflect.deleteProperty(runnerA, 'publishDigestArtifact');
+            }
+            assert.equal(blockedPublish, true, 'Fixture must exercise the publication step');
+            const afterPublishFailure = dualEngine2.getOrderStatus(dualPaid.orderId);
+            assert.equal(
+              afterPublishFailure?.status,
+              'paid_delivery_pending',
+              'Hosted delivery MUST stay retryable until the winning bytes have been stored!',
+            );
+            assert.equal(afterPublishFailure?.delivery, undefined);
+            assert.equal(runnerA.getPrivateArtifactForOwner(dualTask.taskId, d6OwnerDid), null);
+
             // Reload runnerB from the same persisted task file and simulate overlapping delivery attempts!
             const runnerBReloaded = makeD6TaskRunner(dualEngine2, 24);
             internalFails = false;
@@ -5418,13 +5446,20 @@ async function main(): Promise<void> {
             const winArtBefore = runnerA.getPrivateArtifactForOwner(dualTask.taskId, d6OwnerDid);
             assert.ok(winArtBefore && winArtBefore.bytes.byteLength > 0, 'Winning artifact MUST exist!');
 
-            // Even if a stale second runner later calls executeTask/retryTaskDelivery, winning file MUST stay intact & downloadable!
+            // Even if a stale second runner later calls executeTask/retryTaskDelivery, winning file MUST stay intact
+            // AND alternating reads across BOTH runnerA AND runnerBReloaded AND reloadedAfterDual MUST ALL SUCCEED (no token rotation lockout)!
             const afterB = await runnerBReloaded.executeTask(dualTask.taskId);
             assert.equal(afterB.status, 'delivered');
+            const artFromB = runnerBReloaded.getPrivateArtifactForOwner(dualTask.taskId, d6OwnerDid);
+            const artFromAAgain = runnerA.getPrivateArtifactForOwner(dualTask.taskId, d6OwnerDid);
             const reloadedAfterDual = makeD6TaskRunner(dualEngine1, 16);
             const winArtAfterReload = reloadedAfterDual.getPrivateArtifactForOwner(dualTask.taskId, d6OwnerDid);
+            assert.ok(artFromB && artFromB.sha256 === winArtBefore!.sha256, 'Runner B MUST be able to read winning artifact!');
+            assert.ok(artFromAAgain && artFromAAgain.sha256 === winArtBefore!.sha256, 'Runner A MUST NOT lose read access after Runner B syncs!');
             assert.ok(winArtAfterReload, 'Winning artifact MUST remain downloadable after dual-runner overlap & reload!');
             assert.equal(winArtAfterReload!.sha256, winArtBefore!.sha256, 'Winning artifact digest MUST be preserved identically!');
+            assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, beforePublishBalance);
+            assert.equal(dualEngine1.getBudgetSummary(hostedV2Payload.budgetId)?.budget.distinctCommittedOrders, beforePublishCount);
             void runnerB;
           } finally {
             dualEngine1.close();
@@ -5562,16 +5597,28 @@ async function main(): Promise<void> {
       assert.ok(launchJsSrc.includes('QUOTE_EXPIRED_BEFORE_BROADCAST'), 'Dedicated broadcast MUST check live quote validity before first send!');
       assert.ok(launchJsSrc.includes('/resolve-expired-absent'), 'Launch UI MUST resolve expired provably absent transfers cleanly!');
       assert.ok(launchJsSrc.includes('/artifact'), 'Launch UI MUST restore private downloads via /orders/:orderId/artifact!');
+      assert.ok(launchJsSrc.includes('PAID_DOWNLOAD_UNAVAILABLE') && launchJsSrc.includes('Paid, download unavailable'), 'Launch UI MUST surface "Paid, download unavailable" and retain pending intent on download failure!');
+      assert.ok(launchJsSrc.includes("expRes && expRes.ok && expJson?.order?.status === 'expired'"), 'Launch UI MUST only clear pending dedicated intent after confirmed terminal expired response!');
+      const x402RoutesSrc = readFileSync(join(ROOT, 'packages/lobby-server/src/routes/x402-services-routes.ts'), 'utf8');
+      assert.ok(
+        x402RoutesSrc.includes('const initialLockKey = `${svc.slug}:${syntheticTxKey.toLowerCase()}`;') &&
+          x402RoutesSrc.includes('const initialDirectLockKey = `${svc.slug}:${verifiedOnChain.txHash.toLowerCase()}`;'),
+        'x402 merchant route MUST share exclusive fulfillment lock between initial execution and concurrent recovery!',
+      );
 
       // Section 4.1 (P0): Dedicated `/settle` refuses finalized fixture missing sender/to/amount/actualFee;
       // Section 4.2 (P0): `/resolve-expired-absent` cleanly resolves expired absent transfer;
-      // Section 4.5 (P1): `/deliver` rejects bad-CRC PNG and 45-byte IDAT-less PNG, and `/artifact` restores private download!
+      // Section 4.5 (P1) + Companion Patch P0: `/deliver` rejects bad-CRC PNG and 45-byte IDAT-less PNG,
+      // keeps order `paid_delivery_pending` if artifact storage fails, replaces corrupt pre-existing file,
+      // and restores private download via `/artifact`!
       const ahOwnerAddr = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0xb1).buffer).address;
       const ahOwnerDid = `did:ccd:testnet:${ahOwnerAddr}`;
       const ahDedAddr = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0xb2).buffer).address;
       const ahSellerAddr = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0xb3).buffer).address;
       const ahSellerDid = `did:ccd:testnet:${ahSellerAddr}`;
-      const ahOrderPath = join(tmpDir, 'ah-orders.sqlite');
+      const ahFixtureDir = join(tmpDir, 'ah-dedicated-delivery');
+      mkdirSync(ahFixtureDir, { recursive: true });
+      const ahOrderPath = join(ahFixtureDir, 'ah-orders.sqlite');
 
       let mockFinalityResp: any = {
         status: 'finalized',
@@ -5694,6 +5741,42 @@ async function main(): Promise<void> {
           body: JSON.stringify({ artifactBase64: noIdatPng.toString('base64'), contentType: 'image/png', sellerDid: ahSellerDid }),
         });
         assert.equal(noIdatRes.status, 400, '45-byte IDAT-less PNG MUST be rejected!');
+
+        // Companion Patch P0: Make artifact storage unavailable only in this fixture (regular file blocks mkdir).
+        // Dedicated `/deliver` MUST return non-2xx AND leave order in `paid_delivery_pending` (NEVER `delivered` without file)!
+        const blockedArtifactDir = join(ahFixtureDir, 'order-artifacts');
+        writeFileSync(blockedArtifactDir, 'fixture', { flag: 'wx' });
+        try {
+          const failedWrite = await fetch(`http://127.0.0.1:${ahLobby.port}/api/v1/spend-control/orders/${ord1.orderId}/deliver`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', Authorization: `Bearer ${ahOwnerToken}` },
+            body: JSON.stringify({ artifactBase64: validPng.toString('base64'), contentType: 'image/png', sellerDid: ahSellerDid }),
+          });
+          await failedWrite.arrayBuffer();
+          assert.equal(failedWrite.ok, false, 'Unavailable storage MUST NOT acknowledge delivery!');
+        } finally {
+          rmSync(blockedArtifactDir, { force: true });
+        }
+        const afterWriteFailure = await fetch(`http://127.0.0.1:${ahLobby.port}/api/v1/spend-control/orders/${ord1.orderId}`, {
+          headers: { Authorization: `Bearer ${ahOwnerToken}` },
+        });
+        assert.equal(afterWriteFailure.status, 200);
+        const pendingAfterWrite = ((await afterWriteFailure.json()) as any).order;
+        assert.equal(
+          pendingAfterWrite.status,
+          'paid_delivery_pending',
+          'Dedicated order MUST remain retryable when private file storage fails!',
+        );
+        assert.equal(pendingAfterWrite.delivery, undefined);
+        assert.equal(pendingAfterWrite.settlement.txHash, subTx);
+
+        // Pre-seed a CORRUPT file at the exact target `<orderId>.<sha256>.bin` -> `/deliver` MUST detect wrong digest & replace it cleanly!
+        const validPngSha = createHash('sha256').update(validPng).digest('hex');
+        mkdirSync(blockedArtifactDir, { recursive: true });
+        writeFileSync(
+          join(blockedArtifactDir, `${ord1.orderId.replace(/[^a-zA-Z0-9_-]/g, '_')}.${validPngSha}.bin`),
+          Buffer.from('corrupt-wrong-digest-bytes'),
+        );
 
         // Valid PNG delivers cleanly & private download is restorable via `GET /orders/:orderId/artifact`!
         const goodDelivRes = await fetch(`http://127.0.0.1:${ahLobby.port}/api/v1/spend-control/orders/${ord1.orderId}/deliver`, {

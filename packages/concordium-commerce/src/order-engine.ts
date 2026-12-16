@@ -2150,6 +2150,8 @@ export class AuthoritativeOrderEngine {
       retrievalTtlMs?: number;
       expectedWidth?: number;
       expectedHeight?: number;
+      expectedClaimId?: string;
+      preserveExistingToken?: boolean;
     },
   ): Promise<{ order: AuthoritativeOrderRecord; privateRetrievalToken: string }> {
     return this.withImmediateTx(() => {
@@ -2185,6 +2187,10 @@ export class AuthoritativeOrderEngine {
       if (order.status === 'delivered') {
         if (order.delivery?.artifactSha256 === computedSha && order.delivery?.sellerDid === input.sellerDid) {
           const now = this.nowFn();
+          if (input.preserveExistingToken) {
+            // Do NOT rotate existing retrieval token simply to sync another runner — keeps alternating dual-runner reads working!
+            return { order: structuredClone(order), privateRetrievalToken: '' };
+          }
           const rawToken = `dlv_${randomBytes(24).toString('hex')}`;
           order.delivery.deliveryTokenHash = sha256Hex(rawToken);
           order.delivery.retrievalExpiresAt = new Date(now + (input.retrievalTtlMs ?? 24 * 60 * 60_000)).toISOString();
@@ -2196,6 +2202,11 @@ export class AuthoritativeOrderEngine {
       }
       if (order.status !== 'paid_delivery_pending' && order.status !== 'settled') {
         throw new Error(`${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot mark delivered before settlement (status: ${order.status}).`);
+      }
+      if (input.expectedClaimId && order.deliveryClaim && order.deliveryClaim.claimId !== input.expectedClaimId) {
+        throw new Error(
+          `DELIVERY_CLAIM_LOST: Order "${orderId}" delivery claim belongs to "${order.deliveryClaim.claimId}", not "${input.expectedClaimId}".`,
+        );
       }
       const now = this.nowFn();
       const nowIso = new Date(now).toISOString();

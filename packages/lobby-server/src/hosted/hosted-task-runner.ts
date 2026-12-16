@@ -555,7 +555,21 @@ export class HostedTaskRunner {
     const cleanSha = sha256.toLowerCase();
     const finalPath = this.artifactFilePath(taskId, cleanSha);
     if (finalPath && attemptPath) {
+      let existingVerified = false;
       if (existsSync(finalPath)) {
+        try {
+          const existingBuf = readFileSync(finalPath);
+          if (
+            existingBuf.byteLength === bytes.byteLength &&
+            createHash('sha256').update(existingBuf).digest('hex') === cleanSha
+          ) {
+            existingVerified = true;
+          }
+        } catch {
+          existingVerified = false;
+        }
+      }
+      if (existingVerified) {
         this.cleanupAttemptStaging(attemptPath);
       } else {
         renameSync(attemptPath, finalPath);
@@ -657,28 +671,36 @@ export class HostedTaskRunner {
     }
   }
 
-  /** Retrieves private artifact bytes for an authorized owner/paired device (NEVER exposes token in URL or serves refunded orders!). */
+  /**
+   * Retrieves private artifact bytes for an authorized owner/paired device (NEVER exposes token in URL
+   * or serves refunded orders!). Authorizes cleanly across multiple active runners without rotating tokens!
+   */
   getPrivateArtifactForOwner(
     taskId: string,
     ownerDid: string,
   ): { bytes: Buffer; contentType: string; sha256: string; orderId: string } | null {
     const t = this.tasks.get(taskId);
-    if (!t || t.ownerDid !== ownerDid || !t.orderId || !t.privateRetrievalToken) return null;
+    if (!t || t.ownerDid !== ownerDid || !t.orderId) return null;
     if (t.status !== 'delivered') return null;
     const ord = this.orderEngine.getOrderStatus(t.orderId);
-    if (!ord || ord.status !== 'delivered') return null;
+    if (!ord || ord.status !== 'delivered' || ord.ownerDid !== ownerDid || !ord.delivery) return null;
     if (this.hostedTreasuryWorker.isEnabled && this.hostedTreasuryWorker.ledger.isInternalOrderRefunded(t.orderId)) {
       return null;
     }
-    if (!this.orderEngine.verifyPrivateDeliveryToken(t.orderId, t.privateRetrievalToken)) return null;
-    const expectedSha = ord.delivery?.artifactSha256 || t.deliverySha256;
+    const tokenValid =
+      Boolean(t.privateRetrievalToken) &&
+      this.orderEngine.verifyPrivateDeliveryToken(t.orderId, t.privateRetrievalToken!);
+    const ownerWindowValid =
+      Boolean(ord.delivery.retrievalExpiresAt) && Date.parse(ord.delivery.retrievalExpiresAt) > this.nowFn();
+    if (!tokenValid && !ownerWindowValid) return null;
+    const expectedSha = ord.delivery.artifactSha256 || t.deliverySha256;
     const bytes = this.readStoredPrivateArtifactBytes(taskId, expectedSha);
     if (!bytes) return null;
     const actualSha = createHash('sha256').update(bytes).digest('hex');
     if (expectedSha && actualSha !== expectedSha.toLowerCase()) return null;
     return {
       bytes,
-      contentType: ord.delivery?.contentType || t.deliveryContentType || 'application/octet-stream',
+      contentType: ord.delivery.contentType || t.deliveryContentType || 'application/octet-stream',
       sha256: actualSha,
       orderId: t.orderId,
     };
@@ -816,32 +838,56 @@ export class HostedTaskRunner {
           return toPublicTask(task);
         }
         const existingOrd = this.orderEngine.getOrderStatus(task.orderId);
-        if (existingOrd?.status === 'delivered') {
-          const winningSha = existingOrd.delivery?.artifactSha256 || task.deliverySha256;
-          if (task.privateRetrievalToken && this.hasStoredPrivateArtifact(task.taskId, winningSha)) {
-            task.deliverySha256 = winningSha;
-            saveStatus('delivered', 'Order delivered and private result stored.');
-            return toPublicTask(task);
-          }
-          const winningBytes = winningSha ? this.readStoredPrivateArtifactBytes(task.taskId, winningSha) : undefined;
-          if (winningBytes && existingOrd.delivery) {
-            const refreshed = await this.orderEngine.markDelivered(existingOrd.orderId, {
-              artifactBytes: winningBytes,
-              expectedSha256: existingOrd.delivery.artifactSha256,
-              contentType: existingOrd.delivery.contentType,
-              sellerDid: existingOrd.delivery.sellerDid,
-              retrievalTtlMs: 7 * 24 * 60 * 60_000,
-            });
+        if (existingOrd?.status === 'delivered' && existingOrd.delivery) {
+          const winningSha = existingOrd.delivery.artifactSha256;
+          const winningBytes = this.readStoredPrivateArtifactBytes(task.taskId, winningSha);
+          if (winningBytes && createHash('sha256').update(winningBytes).digest('hex') === winningSha.toLowerCase()) {
+            // Sync local task WITHOUT rotating the shared retrieval token so all active runners can serve reads!
             task.deliveryContentType = existingOrd.delivery.contentType;
-            task.deliverySha256 = existingOrd.delivery.artifactSha256;
+            task.deliverySha256 = winningSha;
             task.deliveryBytesLength = winningBytes.byteLength;
-            task.privateRetrievalToken = refreshed.privateRetrievalToken;
             task.completedAt = task.completedAt || existingOrd.delivery.deliveredAt;
             saveStatus('delivered', 'Paid and delivered privately. Open or download below.');
             return toPublicTask(task);
           }
-          // Recovery path if process crashed after receipt or storage was missing: idempotent redelivery!
-          return await this.completeDeliveryForSettledOrder(task, existingOrd);
+          // Repair path for legacy receipts whose bytes are missing: re-fetch from merchant by paid order,
+          // verify exact digest against receipt, or surface "Paid, download unavailable" with a tracked case ID!
+          try {
+            const recovered =
+              task.settlementRoute === 'external_onchain'
+                ? this.fulfillExternalService
+                  ? await this.fulfillExternalService({
+                      task,
+                      order: existingOrd,
+                      payoutTxHash: task.payoutTxHash || existingOrd.settlement?.txHash || '',
+                    })
+                  : null
+                : await this.fulfillInternalService({
+                    task,
+                    order: existingOrd,
+                    internalPaymentId: task.internalPaymentId || existingOrd.settlement?.internalPaymentId || `hpay_${existingOrd.orderId}`,
+                    isRecoveryRetry: true,
+                  });
+            if (recovered && createHash('sha256').update(recovered.artifactBytes).digest('hex') === winningSha.toLowerCase()) {
+              const stagedRep = this.stageAttemptArtifact(task.taskId, `repair_${randomUUID().slice(0, 8)}`, recovered.artifactBytes);
+              this.publishDigestArtifact(task.taskId, winningSha, stagedRep.attemptPath, recovered.artifactBytes);
+              task.deliveryContentType = existingOrd.delivery.contentType;
+              task.deliverySha256 = winningSha;
+              task.deliveryBytesLength = recovered.artifactBytes.byteLength;
+              task.completedAt = task.completedAt || existingOrd.delivery.deliveredAt;
+              saveStatus('delivered', 'Paid and delivered privately (file recovered and verified). Open or download below.');
+              return toPublicTask(task);
+            }
+          } catch {
+            // Fall through to tracked operator escalation case
+          }
+          const missingCaseId = task.supportCaseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+          task.supportCaseId = missingCaseId;
+          saveStatus(
+            'paid_retrieving',
+            `Paid, download unavailable (case ${missingCaseId}) — matching deliverable bytes could not be restored; operator support assigned.`,
+          );
+          return toPublicTask(task);
         }
         if (existingOrd?.status === 'paid_delivery_pending' || existingOrd?.status === 'settled') {
           return await this.completeDeliveryForSettledOrder(task, existingOrd);
@@ -1484,14 +1530,8 @@ export class HostedTaskRunner {
       }
       if (freshOrd?.status === 'delivered' && freshOrd.delivery) {
         const winBytes = this.readStoredPrivateArtifactBytes(task.taskId, freshOrd.delivery.artifactSha256);
-        if (winBytes) {
-          const refreshed = await this.orderEngine.markDelivered(freshOrd.orderId, {
-            artifactBytes: winBytes,
-            expectedSha256: freshOrd.delivery.artifactSha256,
-            contentType: freshOrd.delivery.contentType,
-            sellerDid: freshOrd.delivery.sellerDid,
-            retrievalTtlMs: 7 * 24 * 60 * 60_000,
-          });
+        if (winBytes && createHash('sha256').update(winBytes).digest('hex') === freshOrd.delivery.artifactSha256.toLowerCase()) {
+          // Sync local task WITHOUT rotating the shared retrieval token!
           task.status = 'delivered';
           task.statusDetail = 'Paid and delivered privately. Open or download below.';
           task.nextRetryAfterIso = undefined;
@@ -1499,7 +1539,6 @@ export class HostedTaskRunner {
           task.deliveryContentType = freshOrd.delivery.contentType;
           task.deliverySha256 = freshOrd.delivery.artifactSha256;
           task.deliveryBytesLength = winBytes.byteLength;
-          task.privateRetrievalToken = refreshed.privateRetrievalToken;
           task.completedAt = task.completedAt || freshOrd.delivery.deliveredAt;
           task.updatedAt = new Date(this.nowFn()).toISOString();
           this.persist();
@@ -1595,6 +1634,7 @@ export class HostedTaskRunner {
           contentType: fulfilled.contentType,
           sellerDid: fulfilled.sellerDid,
           retrievalTtlMs: 7 * 24 * 60 * 60_000,
+          expectedClaimId: claimId,
         });
       } catch (markErr) {
         // Losing attempt removes ONLY its own uncommitted digest file (NEVER the winning runner's digest file!)
@@ -1632,14 +1672,8 @@ export class HostedTaskRunner {
       // sync cleanly to the winning immutable digest file instead of deleting it or failing the task!
       if (freshAfterErr?.status === 'delivered' && freshAfterErr.delivery) {
         const winBytes = this.readStoredPrivateArtifactBytes(task.taskId, freshAfterErr.delivery.artifactSha256);
-        if (winBytes) {
-          const refreshed = await this.orderEngine.markDelivered(freshAfterErr.orderId, {
-            artifactBytes: winBytes,
-            expectedSha256: freshAfterErr.delivery.artifactSha256,
-            contentType: freshAfterErr.delivery.contentType,
-            sellerDid: freshAfterErr.delivery.sellerDid,
-            retrievalTtlMs: 7 * 24 * 60 * 60_000,
-          });
+        if (winBytes && createHash('sha256').update(winBytes).digest('hex') === freshAfterErr.delivery.artifactSha256.toLowerCase()) {
+          // Sync cleanly WITHOUT rotating retrieval token!
           task.status = 'delivered';
           task.statusDetail = 'Paid and delivered privately. Open or download below.';
           task.nextRetryAfterIso = undefined;
@@ -1647,7 +1681,6 @@ export class HostedTaskRunner {
           task.deliveryContentType = freshAfterErr.delivery.contentType;
           task.deliverySha256 = freshAfterErr.delivery.artifactSha256;
           task.deliveryBytesLength = winBytes.byteLength;
-          task.privateRetrievalToken = refreshed.privateRetrievalToken;
           task.completedAt = task.completedAt || freshAfterErr.delivery.deliveredAt;
           task.updatedAt = new Date(this.nowFn()).toISOString();
           this.persist();

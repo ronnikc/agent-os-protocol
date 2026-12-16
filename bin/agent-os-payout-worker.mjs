@@ -302,6 +302,28 @@ async function main() {
           }
         }
         for (const ext of worker.ledger.listExternalPayouts()) {
+          if (ext.status === 'cancelled' && orderEnginePath) {
+            // Restart reconciliation: idempotently release Spend Control reservation for any already-cancelled unsent payout!
+            const reconcileEngine = new AuthoritativeOrderEngine({
+              persistPath: orderEnginePath,
+              storageBackend,
+              requireCryptographicVerification: false,
+            });
+            try {
+              const ord = reconcileEngine.getOrderStatus(ext.orderId);
+              if (ord && ord.reservationActive && (ord.status === 'submitted' || ord.status === 'reserved' || ord.status === 'authorized')) {
+                await reconcileEngine.releaseUnsentHostedExternalOrder(
+                  ext.orderId,
+                  ext.cancelReason || 'Unsent external payout cancelled before broadcast',
+                );
+              }
+            } catch {
+              // Ignore non-hosted or already-broadcast orders
+            } finally {
+              reconcileEngine.close?.();
+            }
+            continue;
+          }
           if (ext.status === 'pending_payout') {
             const authCheck = verifyExternalPayoutAuthorization(ext, orderEnginePath, requireOrderEngine);
             if (!authCheck.ok) {

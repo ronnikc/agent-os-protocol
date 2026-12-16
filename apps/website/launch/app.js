@@ -5193,31 +5193,31 @@ function initLauncher() {
     }
 
     if (order?.status === 'delivered') {
+      const listEl = $('hosted-my-orders-list');
+      const card = document.createElement('div');
+      card.style.cssText = 'padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.85);border:1px solid rgba(74,222,128,0.45);display:flex;flex-direction:column;gap:6px;margin-bottom:8px;';
+      const hdr = document.createElement('strong');
+      hdr.textContent = `✓ Dedicated Order ${order.orderId} — Private Deliverable Restored`;
+      card.appendChild(hdr);
+      const dlWrap = document.createElement('div');
+      card.appendChild(dlWrap);
+      // P0 FIX (PR D7): Confirm private download retrieval BEFORE clearing the pending recovery intent!
+      // If retrieval fails (e.g. HTTP 404), keep the pending intent intact and surface "Paid, download unavailable"!
+      try {
+        await downloadAndPreviewOrderArtifact(order.orderId, order.delivery?.contentType, fb, dlWrap);
+      } catch (dlErr) {
+        if (fb) {
+          fb.style.color = '#fbbf24';
+          fb.textContent = `Paid, download unavailable for Order ${order.orderId} (${dlErr?.message || 'artifact unavailable'}). Click Retry to re-attempt retrieval without paying again, or contact support with Order ID ${order.orderId}.`;
+        }
+        throw new Error(`PAID_DOWNLOAD_UNAVAILABLE: Paid, download unavailable for Order ${order.orderId} (${dlErr?.message || 'artifact unavailable'}).`);
+      }
       savePendingDedicatedIntent(null, order.orderId);
       savePendingDedicatedIntent(null, intentSig);
-      const listEl = $('hosted-my-orders-list');
-      let restoredDownload = false;
-      if (listEl) {
-        const card = document.createElement('div');
-        card.style.cssText = 'padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.85);border:1px solid rgba(74,222,128,0.45);display:flex;flex-direction:column;gap:6px;margin-bottom:8px;';
-        const hdr = document.createElement('strong');
-        hdr.textContent = `✓ Dedicated Order ${order.orderId} — Private Deliverable Restored`;
-        card.appendChild(hdr);
-        const dlWrap = document.createElement('div');
-        card.appendChild(dlWrap);
-        try {
-          await downloadAndPreviewOrderArtifact(order.orderId, order.delivery?.contentType, fb, dlWrap);
-          restoredDownload = true;
-          listEl.prepend(card);
-        } catch {
-          // Fall back to durable orders list download button if artifact endpoint temporarily unreachable
-        }
-      }
+      if (listEl) listEl.prepend(card);
       if (fb) {
         fb.style.color = '#86efac';
-        fb.textContent = restoredDownload
-          ? `✓ Dedicated Order ${order.orderId} already delivered — private download restored (SHA-256 ${String(order.delivery?.artifactSha256 || '').slice(0, 12)}…).`
-          : `✓ Dedicated Order ${order.orderId} is already delivered (SHA-256 ${String(order.delivery?.artifactSha256 || '').slice(0, 12)}…). Use "Restore Private Download" below.`;
+        fb.textContent = `✓ Dedicated Order ${order.orderId} already delivered — private download restored (SHA-256 ${String(order.delivery?.artifactSha256 || '').slice(0, 12)}…).`;
       }
       await refreshLiveSpendBudget(false);
       return;
@@ -5489,18 +5489,27 @@ function initLauncher() {
           );
         }
         if (Number(signed.expiryUnixSec || 0) <= nowSec + 5) {
+          let resolvedTerminal = false;
           if (preProbeChainStatus === 'absent') {
-            await ownerAuthorizedFetch(
+            const expRes = await ownerAuthorizedFetch(
               `${LOBBY_API_BASE}/api/v1/spend-control/orders/${encodeURIComponent(order.orderId)}/resolve-expired-absent`,
               { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ txHash: signed.txHash }) },
               fb,
               true,
-            ).catch(() => {});
-            savePendingDedicatedIntent(null, order.orderId);
-            savePendingDedicatedIntent(null, intentSig);
+            ).catch(() => null);
+            const expJson = expRes ? await expRes.json().catch(() => ({})) : {};
+            // P1 FIX (PR D7): Clear local intent ONLY after a confirmed terminal server response!
+            // On HTTP 409 (`TRANSFER_NOT_YET_EXPIRED`), conflict, or timeout, retain orderId & txHash for reconciliation!
+            if (expRes && expRes.ok && expJson?.order?.status === 'expired') {
+              resolvedTerminal = true;
+              savePendingDedicatedIntent(null, order.orderId);
+              savePendingDedicatedIntent(null, intentSig);
+            }
           }
           throw new Error(
-            `Signed transfer ${signed.txHash.slice(0, 12)}… expired before broadcast; resolved absent transfer or reconcile chain status before starting a new order.`,
+            resolvedTerminal
+              ? `Signed transfer ${signed.txHash.slice(0, 12)}… expired provably absent on-chain and hold was released. You may start a fresh order.`
+              : `Signed transfer ${signed.txHash.slice(0, 12)}… is near/past expiry and could not yet be resolved as expired-absent; keeping Order ${order.orderId} saved to reconcile chain status safely.`,
           );
         }
 
