@@ -6145,7 +6145,8 @@ async function main(): Promise<void> {
       const failures: string[] = [];
       for (const scenario of [
         'sequential-control', 'same-intent', 'distinct-intents', 'missing-file', 'wrong-digest',
-        'lost-claim', 'expired-claim', 'current-claim-control',
+        'lost-claim', 'expired-claim', 'current-claim-control', 'cross-runner-stop-during-quote',
+        'legacy-rollback-safety',
       ] as const) {
         const dir = mkdtempSync(join(tmpDir, 'ai-' + scenario + '-'));
         const orderFile = join(dir, 'orders.sqlite');
@@ -6177,16 +6178,26 @@ async function main(): Promise<void> {
           let providerCalls = 0;
           let offline = scenario.endsWith('-claim') || scenario === 'current-claim-control';
           const bytes = Buffer.from('{"result":"original"}');
+          let quoteStartedResolve: (() => void) | null = null;
+          let quoteReleaseResolve: (() => void) | null = null;
+          const quoteStarted = new Promise<void>((r) => { quoteStartedResolve = r; });
           const start = (orderEngine: AuthoritativeOrderEngine, hostedTreasuryWorker: HostedTreasuryWorker) =>
             new HostedTaskRunner({
               orderEngine, hostedTreasuryWorker, persistPath: taskFile, nowMs: clock,
-              resolveServiceQuote: async ({ serviceSlug, network }) => ({
-                route: 'internal_payable', serviceSlug, serviceName: 'Recovery fixture',
-                network, sellerDid: SELLER_DID, sellerOrigin: 'https://seller.example',
-                assetId: 'CCD', feeAssetId: 'CCD', purchaseAtomic: '2000000', buyerFeeAtomic: '0',
-                feePayer: 'operator', payeeAddress: SELLER_CCD, expectedContentType: 'application/json',
-                quoteExpiresAt: new Date(now + 300_000).toISOString(),
-              }),
+              resolveServiceQuote: async ({ serviceSlug, network }) => {
+                if (scenario === 'cross-runner-stop-during-quote') {
+                  quoteStartedResolve?.();
+                  quoteStartedResolve = null;
+                  await new Promise<void>((r) => { quoteReleaseResolve = r; });
+                }
+                return {
+                  route: 'internal_payable', serviceSlug, serviceName: 'Recovery fixture',
+                  network, sellerDid: SELLER_DID, sellerOrigin: 'https://seller.example',
+                  assetId: 'CCD', feeAssetId: 'CCD', purchaseAtomic: '2000000', buyerFeeAtomic: '0',
+                  feePayer: 'operator', payeeAddress: SELLER_CCD, expectedContentType: 'application/json',
+                  quoteExpiresAt: new Date(now + 300_000).toISOString(),
+                };
+              },
               fulfillInternalService: async () => {
                 providerCalls++;
                 if (offline) throw new Error('Provider offline in claim fixture');
@@ -6197,9 +6208,104 @@ async function main(): Promise<void> {
             ownerDid: OWNER_DID, agentDid: policy.agentDid, budgetId: policy.budgetId,
             serviceSlug: 'ai-test', prompt: 'One private result', intentId: 'intent-a',
           };
+          if (scenario === 'legacy-rollback-safety') {
+            // Simulate legacy `255eb69` monolithic `tasks.json` containing a queued task before upgrade!
+            const legacyTaskId = 'htask_legacy_255eb69_1';
+            const nowIsoLegacy = new Date(now).toISOString();
+            writeFileSync(
+              taskFile,
+              JSON.stringify(
+                {
+                  schema: 'agent-os-hosted-tasks/v1',
+                  tasks: {
+                    [legacyTaskId]: {
+                      taskId: legacyTaskId,
+                      intentId: 'legacy-intent-1',
+                      ownerDid: OWNER_DID,
+                      agentDid: policy.agentDid,
+                      budgetId: policy.budgetId,
+                      serviceSlug: 'ai-test',
+                      serviceName: 'ai-test',
+                      prompt: 'Legacy queued task before upgrade',
+                      status: 'queued',
+                      statusDetail: 'Queued by legacy runner',
+                      createdAt: nowIsoLegacy,
+                      updatedAt: nowIsoLegacy,
+                    },
+                  },
+                },
+                null,
+                2,
+              ),
+              'utf8',
+            );
+            const upgraded = start(a, wa);
+            // 1) Legacy monolithic `tasks.json` MUST be retired so rollback never re-reads a stale `queued` file!
+            assert.equal(existsSync(taskFile), false, 'Legacy tasks.json MUST be retired after migration to per-task store!');
+            assert.equal(existsSync(`${taskFile}.migrated-v2`), true, 'Legacy tasks.json MUST be archived as .migrated-v2!');
+            // 2) Upgraded runner executes & delivers the imported task ONCE under legacy key `htask:<taskId>`!
+            const delivLegacy = await upgraded.executeTask(legacyTaskId);
+            assert.equal(delivLegacy.status, 'delivered');
+            assert.equal(wa.ledger.getOwnerBalances(OWNER_DID).availableAtomic, '18000000');
+            // 3) Even if an old binary manually attempted to reserve `htask:<legacyTaskId>`, SQLite MUST deduplicate to the existing delivered order!
+            const reqDigestLegacy = createHash('sha256')
+              .update(JSON.stringify({ serviceSlug: 'ai-test', prompt: 'Legacy queued task before upgrade', agentName: undefined, style: undefined }))
+              .digest('hex');
+            const rollbackProbe = await b.requestOrderReservation({
+              budgetId: policy.budgetId,
+              idempotencyKey: `htask:${legacyTaskId}`,
+              intentId: 'legacy-intent-1',
+              fundingSource: 'hosted_balance',
+              requestDigest: reqDigestLegacy,
+              buyerAgentDid: policy.agentDid,
+              connectorId: 'legacy-rollback-runner',
+              quote: {
+                serviceSlug: 'ai-test',
+                sellerDid: SELLER_DID,
+                sellerOrigin: 'https://seller.example',
+                network: 'ccd:testnet',
+                assetId: 'CCD',
+                feeAssetId: 'CCD',
+                purchaseAtomic: '2000000',
+                buyerFeeAtomic: '0',
+                payeeAddress: SELLER_CCD,
+                operation: 'x402-pay',
+                quoteExpiresAt: new Date(now + 300_000).toISOString(),
+              },
+              payerAvailableAssetAtomic: 18_000_000n,
+              payerAvailableFeeAtomic: 18_000_000n,
+            });
+            assert.equal(rollbackProbe.reusedExisting, true, 'Legacy reservation key `htask:<taskId>` MUST deduplicate to existing delivered order!');
+            assert.equal(rollbackProbe.order?.status, 'delivered');
+            assert.equal(rollbackProbe.order?.orderId, delivLegacy.orderId);
+            assert.equal(wa.ledger.getOwnerBalances(OWNER_DID).availableAtomic, '18000000');
+            assert.equal(wa.ledger.verifyLedgerConservation().balanced, true);
+            continue;
+          }
+
           const first = start(a, wa);
           const other = scenario === 'sequential-control' ? null : start(b, wb);
           const task = first.createTask(input);
+
+          if (scenario === 'cross-runner-stop-during-quote') {
+            // Runner 1 starts executing and blocks awaiting merchant quote; Runner 2 accepts Stop Task!
+            const execPromise = first.executeTask(task.taskId);
+            await quoteStarted;
+            const stoppedOnOther = other!.stopTask(task.taskId, OWNER_DID);
+            assert.equal(stoppedOnOther.status, 'stopped', 'Second runner MUST accept Stop Task while first runner awaits quote!');
+            (quoteReleaseResolve as (() => void) | null)?.();
+            const afterExec = await execPromise;
+            assert.equal(afterExec.status, 'stopped', 'First runner MUST honor cross-runner Stop Task after quote returns!');
+            assert.equal(providerCalls, 0, 'Stopped task MUST NOT call merchant provider!');
+            assert.equal(wa.ledger.getOwnerBalances(OWNER_DID).availableAtomic, '20000000', 'Stopped task MUST charge 0 CCD!');
+            assert.equal(wb.ledger.getSellerPayableAtomic(SELLER_DID), '0', 'Stopped task MUST accrue 0 seller payable!');
+            assert.equal(b.getBudgetSummary(policy.budgetId)?.budget.distinctCommittedOrders, 0, 'Stopped task MUST NOT commit an order!');
+            assert.equal(b.getBudgetSummary(policy.budgetId)?.openHolds.orderCount, 0, 'Stopped task MUST leave 0 open holds!');
+            assert.equal(start(b, wb).getTaskForOwner(task.taskId, OWNER_DID)?.status, 'stopped');
+            assert.equal(wa.ledger.verifyLedgerConservation().balanced, true);
+            continue;
+          }
+
           const paid = await first.executeTask(task.taskId);
           assert.ok(paid.orderId);
           const orderId = paid.orderId;
@@ -6276,6 +6382,15 @@ async function main(): Promise<void> {
             for (const id of [task.taskId, next.taskId]) {
               assert.ok(reloaded.getPrivateArtifactForOwner(id, OWNER_DID)?.bytes.equals(bytes));
             }
+            // Stale stopTask() on another runner AFTER delivery (even at identical clock timestamp!) MUST be rejected
+            // and MUST NEVER hide or overwrite the delivered result!
+            assert.throws(
+              () => second.stopTask(task.taskId, OWNER_DID),
+              /already been delivered|already committed/i,
+              'Stale stopTask() after delivery MUST be rejected!',
+            );
+            assert.equal(start(a, wa).getTaskForOwner(task.taskId, OWNER_DID)?.status, 'delivered');
+            assert.ok(start(a, wa).getPrivateArtifactForOwner(task.taskId, OWNER_DID)?.bytes.equals(bytes), 'Stale stopTask() MUST NOT hide paid result!');
           }
           assert.equal(wa.ledger.verifyLedgerConservation().balanced, true);
         } catch (err) {

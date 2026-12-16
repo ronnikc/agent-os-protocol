@@ -190,12 +190,59 @@ export class HostedTaskRunner {
   }
 
   private reload(): void {
-    // 1) Load legacy monolithic `hosted-tasks.json` if present (migration-compatible)
+    // 1) Load & migrate legacy monolithic `hosted-tasks.json` if present, then retire it to `.migrated-v2`
+    //    so a rollback to an older binary NEVER re-reads a stale `queued` snapshot!
     if (this.persistPath && existsSync(this.persistPath)) {
       try {
         const parsed = JSON.parse(readFileSync(this.persistPath, 'utf8')) as PersistedHostedTaskState;
         if (parsed?.schema === 'agent-os-hosted-tasks/v1' && parsed.tasks) {
-          this.tasks = new Map(Object.entries(parsed.tasks));
+          let allMigratedCleanly = true;
+          for (const legacyTask of Object.values(parsed.tasks)) {
+            if (!legacyTask?.taskId) continue;
+            // Backfill durable intent index for legacy tasks so retries/mixed-version upgrades share the exact same taskId!
+            const ip = this.intentFilePath(legacyTask.ownerDid, legacyTask.intentId);
+            if (ip && !existsSync(ip)) {
+              try {
+                mkdirSync(dirname(ip), { recursive: true, mode: 0o700 });
+                writeFileSync(
+                  ip,
+                  JSON.stringify({
+                    taskId: legacyTask.taskId,
+                    ownerDid: legacyTask.ownerDid,
+                    intentId: legacyTask.intentId,
+                    createdAt: legacyTask.createdAt,
+                  }),
+                  { encoding: 'utf8', mode: 0o600, flag: 'wx' },
+                );
+              } catch (err: any) {
+                if (err?.code !== 'EEXIST') allMigratedCleanly = false;
+              }
+            }
+            const fp = this.taskFilePath(legacyTask.taskId);
+            if (fp && !existsSync(fp)) {
+              try {
+                this.persistTask(legacyTask);
+              } catch {
+                allMigratedCleanly = false;
+              }
+            }
+            const cur = this.tasks.get(legacyTask.taskId);
+            if (HostedTaskRunner.isDiskTaskNewer(legacyTask, cur)) {
+              this.tasks.set(legacyTask.taskId, legacyTask);
+            }
+          }
+          if (allMigratedCleanly) {
+            try {
+              const retiredPath = `${this.persistPath}.migrated-v2`;
+              if (!existsSync(retiredPath)) {
+                renameSync(this.persistPath, retiredPath);
+              } else {
+                unlinkSync(this.persistPath);
+              }
+            } catch {
+              // ignore retirement error if already moved by sibling runner
+            }
+          }
         }
       } catch {
         // Leave empty map if unreadable
@@ -227,6 +274,123 @@ export class HostedTaskRunner {
     return `${dir}/intents/${key}.json`;
   }
 
+  /**
+   * Single OS-atomic boundary file (`O_CREAT | O_EXCL` via `flag: 'wx'`) enforcing strict cross-runner
+   * mutual exclusion between `stopTask()` (`decision: 'stopped'`) and `executeTask()` crossing the
+   * payment commitment boundary (`decision: 'committed'`).
+   */
+  private boundaryDecisionFilePath(taskId: string): string | null {
+    const dir = this.taskStoreDir();
+    if (!dir) return null;
+    return `${dir}/boundaries/${this.safeTaskKey(taskId)}.decision.json`;
+  }
+
+  private readDurableBoundaryDecision(taskId: string): 'stopped' | 'committed' | null {
+    const bp = this.boundaryDecisionFilePath(taskId);
+    if (!bp || !existsSync(bp)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync(bp, 'utf8')) as { decision?: string };
+      if (parsed?.decision === 'stopped' || parsed?.decision === 'committed') {
+        return parsed.decision;
+      }
+    } catch {
+      // ignore transient read error
+    }
+    return null;
+  }
+
+  private tryClaimBoundaryDecision(
+    taskId: string,
+    decision: 'stopped' | 'committed',
+    orderId?: string,
+  ): 'stopped' | 'committed' {
+    const bp = this.boundaryDecisionFilePath(taskId);
+    if (!bp) return decision;
+    mkdirSync(dirname(bp), { recursive: true, mode: 0o700 });
+    try {
+      writeFileSync(
+        bp,
+        JSON.stringify({
+          taskId,
+          decision,
+          ...(orderId ? { orderId } : {}),
+          recordedAt: new Date(this.nowFn()).toISOString(),
+        }),
+        { encoding: 'utf8', mode: 0o600, flag: 'wx' },
+      );
+      return decision;
+    } catch (err: any) {
+      if (err?.code === 'EEXIST') {
+        return this.readDurableBoundaryDecision(taskId) ?? decision;
+      }
+      throw err;
+    }
+  }
+
+  private isTaskDurablyStopped(task: HostedTaskRecord): boolean {
+    if ((task.status as HostedTaskStatus) === 'stopped') return true;
+    if (this.readDurableBoundaryDecision(task.taskId) === 'stopped') {
+      task.status = 'stopped';
+      task.statusDetail = 'Stopped by owner before payment commitment (agent budget remains unchanged).';
+      return true;
+    }
+    const fp = this.taskFilePath(task.taskId);
+    if (fp && existsSync(fp)) {
+      try {
+        const disk = JSON.parse(readFileSync(fp, 'utf8')) as Partial<HostedTaskRecord>;
+        if (disk?.status === 'stopped') {
+          task.status = 'stopped';
+          task.statusDetail = disk.statusDetail || 'Stopped by owner before payment commitment (agent budget remains unchanged).';
+          return true;
+        }
+      } catch {
+        // ignore transient read error
+      }
+    }
+    return false;
+  }
+
+  private static taskStatusRank(status?: HostedTaskStatus): number {
+    switch (status) {
+      case 'delivered':
+      case 'refunded':
+      case 'stopped':
+      case 'failed':
+        return 50;
+      case 'paid_retrieving':
+        return 40;
+      case 'verifying_payment':
+        return 30;
+      case 'waiting_approval':
+      case 'paused':
+      case 'needs_funds':
+      case 'needs_signature':
+        return 25;
+      case 'running':
+        return 20;
+      case 'queued':
+      default:
+        return 10;
+    }
+  }
+
+  private static isDiskTaskNewer(disk: HostedTaskRecord, cur: HostedTaskRecord | undefined): boolean {
+    if (!cur) return true;
+    if (disk.updatedAt && cur.updatedAt) {
+      if (disk.updatedAt > cur.updatedAt) return true;
+      if (disk.updatedAt < cur.updatedAt) return false;
+    } else if (disk.updatedAt && !cur.updatedAt) {
+      return true;
+    }
+    // Equal timestamp tie-breaker: prefer higher lifecycle progression or presence of orderId/delivery!
+    const dRank = HostedTaskRunner.taskStatusRank(disk.status);
+    const cRank = HostedTaskRunner.taskStatusRank(cur.status);
+    if (dRank !== cRank) return dRank > cRank;
+    if (disk.orderId && !cur.orderId) return true;
+    if (disk.deliverySha256 && !cur.deliverySha256) return true;
+    return false;
+  }
+
   /** Syncs per-task JSON files written by sibling/overlapping runners into memory without losing local tasks. */
   private syncTasksFromDiskStore(): void {
     const dir = this.taskStoreDir();
@@ -241,7 +405,7 @@ export class HostedTaskRunner {
           if (!parsed?.taskId) continue;
           if (this.activeTaskIds.has(parsed.taskId) || this.deliveringTaskIds.has(parsed.taskId)) continue;
           const cur = this.tasks.get(parsed.taskId);
-          if (!cur || (parsed.updatedAt && (!cur.updatedAt || parsed.updatedAt > cur.updatedAt))) {
+          if (HostedTaskRunner.isDiskTaskNewer(parsed, cur)) {
             this.tasks.set(parsed.taskId, parsed);
           }
         } catch {
@@ -263,7 +427,7 @@ export class HostedTaskRunner {
       const parsed = JSON.parse(readFileSync(fp, 'utf8')) as HostedTaskRecord;
       if (parsed?.taskId) {
         const cur = this.tasks.get(parsed.taskId);
-        if (!cur || (parsed.updatedAt && (!cur.updatedAt || parsed.updatedAt > cur.updatedAt))) {
+        if (HostedTaskRunner.isDiskTaskNewer(parsed, cur)) {
           this.tasks.set(parsed.taskId, parsed);
         }
         return this.tasks.get(parsed.taskId) ?? parsed;
@@ -578,8 +742,9 @@ export class HostedTaskRunner {
     return this.toPublicTaskVerified(rec);
   }
 
-  /** Stops an unexecuted or waiting task WITHOUT freezing the agent's budget. Mutually exclusive with payment commitment. */
+  /** Stops an unexecuted or waiting task WITHOUT freezing the agent's budget. Mutually exclusive with payment commitment across ALL runners! */
   stopTask(taskId: string, ownerDid: string): PublicHostedTaskRecord {
+    this.loadTaskFromDiskById(taskId);
     const rec = this.tasks.get(taskId);
     if (!rec || rec.ownerDid !== ownerDid) {
       throw new Error(`Hosted task "${taskId}" not found.`);
@@ -587,8 +752,12 @@ export class HostedTaskRunner {
     if (rec.status === 'delivered') {
       throw new Error('Cannot stop a task that has already been delivered.');
     }
+    if (rec.status === 'refunded') {
+      throw new Error('Cannot stop a task that has already been refunded.');
+    }
     if (
       this.committingTaskIds.has(taskId) ||
+      this.readDurableBoundaryDecision(taskId) === 'committed' ||
       rec.status === 'verifying_payment' ||
       rec.status === 'paid_retrieving' ||
       Boolean(rec.internalPaymentId) ||
@@ -614,6 +783,11 @@ export class HostedTaskRunner {
       if (existingExt || this.hostedTreasuryWorker.ledger.findInternalOrderPayment(rec.orderId)) {
         throw new Error('Payment is already committed on-chain or settled; delivery recovery will complete without charging again.');
       }
+    }
+    // Atomically win the cross-runner decision file BEFORE acknowledging `stopped`!
+    const boundaryOutcome = this.tryClaimBoundaryDecision(taskId, 'stopped', rec.orderId);
+    if (boundaryOutcome === 'committed') {
+      throw new Error('Payment is already committed on-chain or settled; delivery recovery will complete without charging again.');
     }
     rec.status = 'stopped';
     rec.statusDetail = 'Stopped by owner before payment commitment (agent budget remains unchanged).';
@@ -1187,8 +1361,9 @@ export class HostedTaskRunner {
         return toPublicTask(task);
       }
 
-      if ((task.status as HostedTaskStatus) === 'stopped') {
-        return toPublicTask(task);
+      if (this.isTaskDurablyStopped(task)) {
+        this.persistTask(task);
+        return this.toPublicTaskVerified(task);
       }
 
       saveStatus('running', `Fetching fresh quote for ${task.serviceName}…`);
@@ -1198,9 +1373,10 @@ export class HostedTaskRunner {
         externalEndpointUrl: task.externalEndpointUrl,
         network,
       });
-      // Re-check stopTask() immediately after async quote fetch (mutually exclusive with payment commitment!)
-      if ((task.status as HostedTaskStatus) === 'stopped') {
-        return toPublicTask(task);
+      // Re-check durable cross-runner stopTask() immediately after async quote fetch!
+      if (this.isTaskDurablyStopped(task)) {
+        this.persistTask(task);
+        return this.toPublicTaskVerified(task);
       }
       if (!quote) {
         saveStatus('failed', `Live service "${task.serviceSlug}" is unavailable or does not accept ${network} CCD.`);
@@ -1232,10 +1408,13 @@ export class HostedTaskRunner {
           .update(JSON.stringify({ serviceSlug: quote.serviceSlug, prompt: task.prompt, agentName: task.agentName, style: task.style }))
           .digest('hex');
 
-        const intentIdemKey = `htask_intent:${createHash('sha256').update(`${task.ownerDid}\0${task.intentId}`, 'utf8').digest('hex').slice(0, 32)}`;
+        // Keep `htask:${task.taskId}` as the canonical reservation idempotencyKey!
+        // Because `taskId` is already uniquely & atomically claimed per `(ownerDid, intentId)`,
+        // this guarantees single-charge deduplication BOTH across two new runners AND across a
+        // mixed-version rolling upgrade where an old runner and a new runner pick up the same queued task!
         const resv = await this.orderEngine.requestOrderReservation({
           budgetId: task.budgetId,
-          idempotencyKey: intentIdemKey,
+          idempotencyKey: `htask:${task.taskId}`,
           intentId: task.intentId,
           fundingSource: 'hosted_balance',
           requestDigest,
@@ -1289,12 +1468,13 @@ export class HostedTaskRunner {
         return this.toPublicTaskVerified(task);
       }
 
-      // Re-check stopTask() right before crossing the payment commitment boundary!
-      if ((task.status as HostedTaskStatus) === 'stopped') {
+      // Re-check durable cross-runner stopTask() right before crossing the payment commitment boundary!
+      if (this.isTaskDurablyStopped(task)) {
         if (order.status === 'reserved' || order.status === 'authorized') {
           await this.orderEngine.markFailedBeforeSubmit(order.orderId, 'Stopped by owner before payment commitment.').catch(() => {});
         }
-        return toPublicTask(task);
+        this.persistTask(task);
+        return this.toPublicTaskVerified(task);
       }
 
       if (order.status === 'approval_pending') {
@@ -1302,15 +1482,27 @@ export class HostedTaskRunner {
           'waiting_approval',
           `Waiting for your approval before paying ${quote.purchaseAtomic} micro${quote.assetId} to ${quote.serviceName}.`,
         );
-        return toPublicTask(task);
+        return this.toPublicTaskVerified(task);
       }
 
       if (order.status !== 'reserved' && order.status !== 'authorized' && order.status !== 'submitted') {
         saveStatus('failed', order.decisionReason || `Order is in non-executable state "${order.status}".`);
-        return toPublicTask(task);
+        return this.toPublicTaskVerified(task);
       }
 
-      // Lock out `stopTask()` atomically as we enter the payment commitment boundary!
+      // Atomically lock out `stopTask()` across ALL runners via OS-atomic boundary decision file!
+      // If another runner won `decision: 'stopped'`, abort cleanly without charging or holding funds!
+      const commitDecision = this.tryClaimBoundaryDecision(taskId, 'committed', order.orderId);
+      if (commitDecision === 'stopped') {
+        if (order.status === 'reserved' || order.status === 'authorized') {
+          await this.orderEngine.markFailedBeforeSubmit(order.orderId, 'Stopped by owner before payment commitment.').catch(() => {});
+        }
+        task.status = 'stopped';
+        task.statusDetail = 'Stopped by owner before payment commitment (agent budget remains unchanged).';
+        task.updatedAt = new Date(this.nowFn()).toISOString();
+        this.persistTask(task);
+        return this.toPublicTaskVerified(task);
+      }
       this.committingTaskIds.add(taskId);
 
       // Reserve funds in THIS owner's hosted balance atomically (competes safely with other agents & withdrawals!)
