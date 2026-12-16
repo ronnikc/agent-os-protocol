@@ -610,6 +610,7 @@ export type AuthoritativeOrderStatus =
   | 'paid_delivery_pending'
   | 'settled'
   | 'delivered'
+  | 'refunded'
   | 'denied'
   | 'expired'
   | 'failed_before_submit'
@@ -699,6 +700,12 @@ export interface AuthoritativeOrderRecord {
   };
   settlement?: OrderSettlementEvidence;
   delivery?: OrderPrivateDeliveryRecord;
+  refund?: {
+    caseId: string;
+    refundedAtomic: string;
+    refundedAt: string;
+    reason: string;
+  };
   recoveryNote?: string;
   createdAt: string;
   updatedAt: string;
@@ -2023,6 +2030,11 @@ export class AuthoritativeOrderEngine {
       if (input.expectedSha256 && input.expectedSha256.toLowerCase() !== computedSha) {
         throw new Error(`${ORDER_ENGINE_ERROR_CODES.DELIVERY_DIGEST_MISMATCH}: Delivered artifact SHA-256 does not match expected digest.`);
       }
+      if (order.status === 'refunded') {
+        throw new Error(
+          `ORDER_ALREADY_REFUNDED: Order "${orderId}" was already refunded (case ${order.refund?.caseId ?? 'recorded'}); refusing to mark delivered.`,
+        );
+      }
       if (order.status === 'delivered') {
         if (order.delivery?.artifactSha256 === computedSha && order.delivery?.sellerDid === input.sellerDid) {
           const now = this.nowFn();
@@ -2067,6 +2079,46 @@ export class AuthoritativeOrderEngine {
       order.updatedAt = nowIso;
       this.saveOrderRow(order);
       return { order: structuredClone(order), privateRetrievalToken: rawToken };
+    });
+  }
+
+  /**
+   * Single durable terminal refund decision inside SQLite `BEGIN IMMEDIATE`, strictly mutually exclusive
+   * with `markDelivered()` so an order can NEVER be both refunded and delivered!
+   */
+  async markRefunded(
+    orderId: string,
+    input: { caseId: string; refundedAtomic: string; reason: string },
+  ): Promise<AuthoritativeOrderRecord> {
+    return this.withImmediateTx(() => {
+      const order = this.loadOrderRow(orderId);
+      if (!order) throw new Error(`${ORDER_ENGINE_ERROR_CODES.ORDER_NOT_FOUND}: Order "${orderId}" not found.`);
+      if (order.status === 'refunded') {
+        return structuredClone(order);
+      }
+      if (order.status === 'delivered') {
+        throw new Error(
+          `REFUND_DENIED_ALREADY_DELIVERED: Order "${orderId}" has already been verified delivered and cannot be refunded.`,
+        );
+      }
+      if (order.status !== 'paid_delivery_pending' && order.status !== 'settled') {
+        throw new Error(
+          `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot mark order refunded in status "${order.status}".`,
+        );
+      }
+      const nowIso = new Date(this.nowFn()).toISOString();
+      order.status = 'refunded';
+      order.reservationActive = false;
+      order.delivery = undefined;
+      order.refund = {
+        caseId: input.caseId,
+        refundedAtomic: input.refundedAtomic,
+        refundedAt: nowIso,
+        reason: input.reason,
+      };
+      order.updatedAt = nowIso;
+      this.saveOrderRow(order);
+      return structuredClone(order);
     });
   }
 

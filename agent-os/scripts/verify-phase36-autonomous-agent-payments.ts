@@ -4992,7 +4992,7 @@ async function main(): Promise<void> {
           approvalMode: 'auto_within_limits',
           limits: {
             maxPerOrderAtomic: '5000000',
-            maxDailyAtomic: '10000000',
+            maxDailyAtomic: '20000000',
             dailyResetTz: 'UTC',
             maxTotalPolicy: { mode: 'capped', atomic: '20000000' },
             maxOrderCountPolicy: { mode: 'capped', count: 5 },
@@ -5076,6 +5076,8 @@ async function main(): Promise<void> {
         });
         let simNowMs = Date.now();
         let internalFails = true;
+        let pendingFulfillGate: (() => void) | null = null;
+        let armFulfillGate = false;
         const d6TaskRunner = new HostedTaskRunner({
           orderEngine: d6OrderEngineReader,
           hostedTreasuryWorker: d6Worker,
@@ -5098,6 +5100,12 @@ async function main(): Promise<void> {
             expectedContentType: 'image/png',
           }),
           fulfillInternalService: async ({ order }) => {
+            if (armFulfillGate) {
+              armFulfillGate = false;
+              await new Promise<void>((resolveGate) => {
+                pendingFulfillGate = resolveGate;
+              });
+            }
             if (internalFails) {
               throw new Error('Simulated persistent seller provider outage');
             }
@@ -5136,6 +5144,19 @@ async function main(): Promise<void> {
           simNowMs += 600_000;
           assert.equal(await d6TaskRunner.tickDueTasks(), 0, 'Once refundEligible=true, background ticks MUST halt auto-retries!');
 
+          // Race B (manual retry after 5 failures): start slow manual retry -> concurrent refund MUST fail with DELIVERY_IN_PROGRESS!
+          armFulfillGate = true;
+          const manualRetryPromise = d6TaskRunner.retryTaskDelivery(failTask.taskId, d6OwnerDid);
+          await new Promise((r) => setTimeout(r, 25));
+          await assert.rejects(
+            () => d6TaskRunner.resolveUnrecoverableTaskRefund(failTask.taskId, d6OwnerDid, 'Race during manual retry'),
+            /DELIVERY_IN_PROGRESS/,
+            'Refund during in-flight manual retry MUST be rejected with DELIVERY_IN_PROGRESS!',
+          );
+          (pendingFulfillGate as (() => void) | null)?.();
+          pendingFulfillGate = null;
+          await manualRetryPromise; // fails because internalFails is still true
+
           // Seller tries to withdraw proceeds of the UNDELIVERED (`paid_delivery_pending`) order -> MUST BE REFUSED (HTTP 400)!
           const undelivPayoutRes = await fetch(`http://127.0.0.1:${d6Lobby.port}/api/v1/hosted-balance/seller-payout`, {
             method: 'POST',
@@ -5153,38 +5174,92 @@ async function main(): Promise<void> {
           const undelivPayoutJson = (await undelivPayoutRes.json()) as { code?: string };
           assert.equal(undelivPayoutJson.code, 'SELLER_PAYOUT_UNDELIVERED_HOLD');
 
-          // Buyer resolves unrecoverable order refund -> credits buyer back to 20 CCD, zeroes seller_payable, keeps Spend Control counter!
+          // Buyer resolves unrecoverable order refund -> durable SQLite `refunded` + credits buyer back to 20 CCD + zeroes seller_payable!
           assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '15000000');
-          const ref1 = d6TaskRunner.resolveUnrecoverableTaskRefund(failTask.taskId, d6OwnerDid, 'Persistent provider outage');
+          const ref1 = await d6TaskRunner.resolveUnrecoverableTaskRefund(failTask.taskId, d6OwnerDid, 'Persistent provider outage');
           assert.equal(ref1.resolution, 'refunded_internal');
           assert.equal(ref1.refundedAtomic, '5000000');
           assert.equal(ref1.task.status, 'refunded');
+          assert.equal(d6OrderEngineReader.getOrderStatus(failTask.orderId || a1.orderId!)?.status, 'refunded');
           assert.ok(ref1.caseId.startsWith('case_'));
           assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '20000000', 'Refund MUST restore buyer hosted balance to exact 20 CCD!');
           assert.equal(d6Worker.ledger.getSellerPayableAtomic(d6SellerDid), '0', 'Refund MUST reverse unpaid seller_payable to 0!');
           assert.equal(d6Worker.ledger.verifyLedgerConservation().balanced, true);
           assert.equal(d6OrderEngineReader.getBudgetSummary(hostedV2Payload.budgetId)?.budget.distinctCommittedOrders, 1, 'Spend Control spent counter remains consumed unless owner renews!');
+          assert.equal(d6TaskRunner.getPrivateArtifactForOwner(failTask.taskId, d6OwnerDid), null);
 
           // Idempotent duplicate refund call MUST NOT double-credit buyer!
-          const refDup = d6TaskRunner.resolveUnrecoverableTaskRefund(failTask.taskId, d6OwnerDid, 'Duplicate click');
+          const refDup = await d6TaskRunner.resolveUnrecoverableTaskRefund(failTask.taskId, d6OwnerDid, 'Duplicate click');
           assert.equal(refDup.caseId, ref1.caseId);
           assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '20000000', 'Duplicate refund MUST NOT double-credit buyer!');
 
-          // Now verify a DELIVERED internal order CAN be paid out to seller AND CANNOT be refunded!
+          // Race A (refund during in-flight initial delivery) -> refund rejected with DELIVERY_IN_PROGRESS; delivery finishes cleanly!
           internalFails = false;
+          armFulfillGate = true;
           const okTask = d6TaskRunner.createTask({
             ownerDid: d6OwnerDid,
             agentDid: hostedV2Payload.agentDid,
             budgetId: hostedV2Payload.budgetId,
             serviceSlug: 'd6-internal-ok',
-            prompt: 'Generate avatar after recovery',
+            prompt: 'Generate avatar with slow delivery',
           });
-          const okDone = await d6TaskRunner.executeTask(okTask.taskId);
+          const okExecPromise = d6TaskRunner.executeTask(okTask.taskId);
+          await new Promise((r) => setTimeout(r, 25));
+          await assert.rejects(
+            () => d6TaskRunner.resolveUnrecoverableTaskRefund(okTask.taskId, d6OwnerDid, 'Race during initial delivery'),
+            /DELIVERY_IN_PROGRESS/,
+            'Refund during in-flight delivery MUST be rejected with DELIVERY_IN_PROGRESS!',
+          );
+          (pendingFulfillGate as (() => void) | null)?.();
+          pendingFulfillGate = null;
+          const okDone = await okExecPromise;
           assert.equal(okDone.status, 'delivered');
-          assert.throws(
+          assert.ok(d6TaskRunner.getPrivateArtifactForOwner(okTask.taskId, d6OwnerDid)?.bytes.byteLength);
+          await assert.rejects(
             () => d6TaskRunner.resolveUnrecoverableTaskRefund(okTask.taskId, d6OwnerDid, 'Cannot refund delivered'),
             /REFUND_DENIED_ALREADY_DELIVERED/,
           );
+
+          // Race C (cross-process durable SQLite refund while delivery is mid-flight): late provider success MUST NOT publish file or overwrite `refunded`!
+          armFulfillGate = true;
+          const raceCTask = d6TaskRunner.createTask({
+            ownerDid: d6OwnerDid,
+            agentDid: hostedV2Payload.agentDid,
+            budgetId: hostedV2Payload.budgetId,
+            serviceSlug: 'd6-internal-cross-proc-race',
+            prompt: 'Cross-process refund vs late delivery race',
+          });
+          const raceCPromise = d6TaskRunner.executeTask(raceCTask.taskId);
+          await new Promise((r) => setTimeout(r, 25));
+          const raceCSnap = d6TaskRunner.getTaskForOwner(raceCTask.taskId, d6OwnerDid)!;
+          assert.ok(raceCSnap.orderId, 'Order ID must exist while delivery is in flight');
+          // Simulate an independent worker/process committing durable SQLite refund + ledger refund while delivery is mid-flight!
+          await d6OrderEngineReader.markRefunded(raceCSnap.orderId!, {
+            caseId: 'case_cross_proc_race',
+            refundedAtomic: '5000000',
+            reason: 'Cross-process refund won race',
+          });
+          d6Worker.ledger.refundInternalHostedOrder({
+            orderId: raceCSnap.orderId!,
+            ownerDid: d6OwnerDid,
+            sellerDid: d6SellerDid,
+            amountAtomic: '5000000',
+            reason: 'Cross-process refund won race',
+            caseId: 'case_cross_proc_race',
+          });
+          // Now release the late-succeeding provider!
+          (pendingFulfillGate as (() => void) | null)?.();
+          pendingFulfillGate = null;
+          const raceCResult = await raceCPromise;
+          assert.equal(raceCResult.status, 'refunded', 'Late delivery after durable refund MUST remain refunded (NEVER delivered)!');
+          assert.equal(d6OrderEngineReader.getOrderStatus(raceCSnap.orderId!)?.status, 'refunded', 'Order MUST stay refunded in SQLite!');
+          assert.equal(
+            d6TaskRunner.getPrivateArtifactForOwner(raceCTask.taskId, d6OwnerDid),
+            null,
+            'Late delivery after refund MUST NOT publish or serve any private file!',
+          );
+          assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '15000000', 'Buyer balance reflects only the one delivered 5 CCD order (20 - 5 = 15 CCD)!');
+          assert.equal(d6Worker.ledger.getSellerPayableAtomic(d6SellerDid), '5000000', 'Seller payable reflects only the one delivered 5 CCD order!');
           const delivPayoutRes = await fetch(`http://127.0.0.1:${d6Lobby.port}/api/v1/hosted-balance/seller-payout`, {
             method: 'POST',
             headers: {

@@ -4225,7 +4225,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const ownerDid = hbOwnerDid ?? (isProduction() ? null : String(hbBody.ownerDid ?? '').trim() || null);
         if (!ownerDid) return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required.' }, 401);
         try {
-          const resolved = hostedTaskRunner.resolveUnrecoverableTaskRefund(
+          const resolved = await hostedTaskRunner.resolveUnrecoverableTaskRefund(
             decodeURIComponent(refundTaskMatch[1]),
             ownerDid,
             typeof hbBody.reason === 'string' && hbBody.reason.trim() ? hbBody.reason.trim() : 'Unrecoverable merchant delivery failure',
@@ -4239,7 +4239,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             200,
           );
         } catch (err: any) {
-          return json({ ok: false, error: err?.message ?? 'Refund case resolution failed.' }, 400);
+          const msg = err?.message ?? 'Refund case resolution failed.';
+          const isConflict =
+            msg.includes('DELIVERY_IN_PROGRESS') ||
+            msg.includes('REFUND_IN_PROGRESS') ||
+            msg.includes('REFUND_DENIED_ALREADY_DELIVERED');
+          return json({ ok: false, error: msg }, isConflict ? 409 : 400);
         }
       }
 

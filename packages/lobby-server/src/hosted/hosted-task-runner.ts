@@ -21,7 +21,7 @@
  */
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
   validatePngImageBytes,
@@ -173,6 +173,10 @@ export class HostedTaskRunner {
   private activeTaskIds = new Set<string>();
   /** Tasks that have crossed the payment commitment boundary; `stopTask()` is mutually exclusive with commitment! */
   private committingTaskIds = new Set<string>();
+  /** Tasks with an active in-flight delivery attempt (auto or manual); mutually exclusive with `resolveUnrecoverableTaskRefund()`. */
+  private deliveringTaskIds = new Set<string>();
+  /** Tasks currently committing a refund; blocks starting a concurrent delivery attempt! */
+  private refundingTaskIds = new Set<string>();
 
   constructor(options: HostedTaskRunnerOptions) {
     this.orderEngine = options.orderEngine;
@@ -378,13 +382,31 @@ export class HostedTaskRunner {
     return this.artifactMemoryStore.has(taskId);
   }
 
-  /** Retrieves private artifact bytes for an authorized owner/paired device (NEVER exposes token in URL). */
+  private removePrivateArtifactBytes(taskId: string): void {
+    this.artifactMemoryStore.delete(taskId);
+    const p = this.artifactFilePath(taskId);
+    if (p && existsSync(p)) {
+      try {
+        unlinkSync(p);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+
+  /** Retrieves private artifact bytes for an authorized owner/paired device (NEVER exposes token in URL or serves refunded orders!). */
   getPrivateArtifactForOwner(
     taskId: string,
     ownerDid: string,
   ): { bytes: Buffer; contentType: string; sha256: string; orderId: string } | null {
     const t = this.tasks.get(taskId);
     if (!t || t.ownerDid !== ownerDid || !t.orderId || !t.privateRetrievalToken) return null;
+    if (t.status !== 'delivered') return null;
+    const ord = this.orderEngine.getOrderStatus(t.orderId);
+    if (!ord || ord.status !== 'delivered') return null;
+    if (this.hostedTreasuryWorker.isEnabled && this.hostedTreasuryWorker.ledger.isInternalOrderRefunded(t.orderId)) {
+      return null;
+    }
     if (!this.orderEngine.verifyPrivateDeliveryToken(t.orderId, t.privateRetrievalToken)) return null;
     const p = this.artifactFilePath(taskId);
     let bytes: Buffer | undefined;
@@ -519,6 +541,20 @@ export class HostedTaskRunner {
       // AND BEFORE fetching a fresh quote! Freeze blocks NEW spending; existing payments MUST still settle & deliver!
       if (task.orderId) {
         const existingOrd = this.orderEngine.getOrderStatus(task.orderId);
+        if (existingOrd?.status === 'refunded') {
+          this.removePrivateArtifactBytes(task.taskId);
+          task.privateRetrievalToken = undefined;
+          task.status = 'refunded';
+          task.supportCaseId = existingOrd.refund?.caseId ?? task.supportCaseId;
+          task.refundedAtomic = existingOrd.refund?.refundedAtomic ?? task.refundedAtomic;
+          task.refundedAt = existingOrd.refund?.refundedAt ?? task.refundedAt;
+          task.refundEligible = false;
+          task.nextRetryAfterIso = undefined;
+          task.statusDetail = `Refunded ${task.refundedAtomic || '0'} microCCD (case ${task.supportCaseId || 'recorded'}).`;
+          task.updatedAt = new Date(this.nowFn()).toISOString();
+          this.persist();
+          return toPublicTask(task);
+        }
         if (existingOrd?.status === 'delivered') {
           if (task.privateRetrievalToken && this.hasStoredPrivateArtifact(task.taskId)) {
             saveStatus('delivered', 'Order delivered and private result stored.');
@@ -923,12 +959,23 @@ export class HostedTaskRunner {
     if (!task.orderId) {
       throw new Error('Task has no paid order yet.');
     }
+    if (task.status === 'refunded' || this.refundingTaskIds.has(taskId)) {
+      throw new Error(`Order "${task.orderId}" has already been refunded or is being refunded (case ${task.supportCaseId || 'recorded'}).`);
+    }
+    if (this.deliveringTaskIds.has(taskId)) {
+      throw new Error(`DELIVERY_IN_PROGRESS: Delivery retry is already running for task "${taskId}".`);
+    }
     const ord = this.orderEngine.getOrderStatus(task.orderId);
+    if (ord?.status === 'refunded') {
+      this.removePrivateArtifactBytes(task.taskId);
+      task.privateRetrievalToken = undefined;
+      task.status = 'refunded';
+      task.updatedAt = new Date(this.nowFn()).toISOString();
+      this.persist();
+      throw new Error(`ORDER_ALREADY_REFUNDED: Order "${task.orderId}" was already refunded.`);
+    }
     if (!ord || (ord.status !== 'paid_delivery_pending' && ord.status !== 'settled' && ord.status !== 'delivered')) {
       throw new Error(`Order "${task.orderId}" is not settled yet (status=${ord?.status ?? 'missing'}).`);
-    }
-    if (task.status === 'refunded') {
-      throw new Error(`Order "${task.orderId}" has already been refunded (case ${task.supportCaseId || 'recorded'}).`);
     }
     if (ord.status === 'delivered' && task.privateRetrievalToken && this.hasStoredPrivateArtifact(task.taskId)) {
       return toPublicTask(task);
@@ -938,17 +985,20 @@ export class HostedTaskRunner {
 
   /**
    * Operator/Owner Case Resolution for unrecoverable undelivered hosted orders:
-   *  - Refuses refund if the order is already `delivered` (prevents refund vs late-delivery race).
-   *  - For `internal_payable`: atomically reverses unpaid `seller_payable` -> `user_available` ONCE
-   *    in `HostedAllowancePilotLedger` (preserving original debit & Spend Control spent counters).
+   *  - Mutually exclusive with any in-flight delivery (`deliveringTaskIds`) AND with `orderEngine.markDelivered()`
+   *    via one durable SQLite `BEGIN IMMEDIATE` terminal decision (`orderEngine.markRefunded()`).
+   *  - Refuses if a delivery attempt (auto or manual) is currently running (`DELIVERY_IN_PROGRESS`)
+   *    or if the order is already `delivered` (`REFUND_DENIED_ALREADY_DELIVERED`).
+   *  - For `internal_payable`: commits durable `orderEngine.markRefunded()` FIRST, then reverses
+   *    unpaid `seller_payable` -> `user_available` ONCE in `HostedAllowancePilotLedger` and removes any staged artifact.
    *  - For `external_onchain`: opens a tracked support case (`supportCaseId`) without issuing
    *    unbacked treasury credits.
    */
-  resolveUnrecoverableTaskRefund(
+  async resolveUnrecoverableTaskRefund(
     taskId: string,
     ownerDid: string,
     reason = 'Unrecoverable merchant delivery failure',
-  ): { task: PublicHostedTaskRecord; caseId: string; refundedAtomic: string; resolution: 'refunded_internal' | 'case_opened_external' } {
+  ): Promise<{ task: PublicHostedTaskRecord; caseId: string; refundedAtomic: string; resolution: 'refunded_internal' | 'case_opened_external' }> {
     const task = this.tasks.get(taskId);
     if (!task || task.ownerDid !== ownerDid) {
       throw new Error(`Hosted task "${taskId}" not found.`);
@@ -956,70 +1006,140 @@ export class HostedTaskRunner {
     if (!task.orderId) {
       throw new Error('Task has no paid order to refund.');
     }
-    if (task.status === 'refunded' && task.supportCaseId) {
-      return {
-        task: toPublicTask(task),
-        caseId: task.supportCaseId,
-        refundedAtomic: task.refundedAtomic || '0',
-        resolution: 'refunded_internal',
-      };
+    if (this.deliveringTaskIds.has(taskId)) {
+      throw new Error(
+        `DELIVERY_IN_PROGRESS: A delivery attempt is currently running for order "${task.orderId}". Wait for it to finish before requesting a refund.`,
+      );
     }
-    const ord = this.orderEngine.getOrderStatus(task.orderId);
-    if (!ord) {
-      throw new Error(`Order "${task.orderId}" not found.`);
+    if (this.refundingTaskIds.has(taskId)) {
+      throw new Error(`REFUND_IN_PROGRESS: Refund resolution is already running for order "${task.orderId}".`);
     }
-    if (ord.status === 'delivered' || task.status === 'delivered') {
-      throw new Error('REFUND_DENIED_ALREADY_DELIVERED: Order has already been verified delivered.');
-    }
-    if (ord.status !== 'paid_delivery_pending' && ord.status !== 'settled') {
-      throw new Error(`REFUND_NOT_ELIGIBLE: Order "${task.orderId}" is in status "${ord.status}" (not paid_delivery_pending).`);
-    }
+    this.refundingTaskIds.add(taskId);
+    try {
+      const ord = this.orderEngine.getOrderStatus(task.orderId);
+      if (!ord) {
+        throw new Error(`Order "${task.orderId}" not found.`);
+      }
+      if (ord.status === 'delivered' || task.status === 'delivered') {
+        throw new Error('REFUND_DENIED_ALREADY_DELIVERED: Order has already been verified delivered.');
+      }
+      if (ord.status === 'refunded' || (task.status === 'refunded' && task.supportCaseId)) {
+        const existingCaseId = ord.refund?.caseId || task.supportCaseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        const existingAmt = ord.refund?.refundedAtomic || task.refundedAtomic || ord.settlement?.actualPurchaseAtomic || ord.quote.purchaseAtomic;
+        // Idempotently ensure ledger refund completed even if a prior crash occurred right after markRefunded()!
+        if (task.settlementRoute !== 'external_onchain' && ord.settlement?.kind === 'hosted_allowance_payable') {
+          this.hostedTreasuryWorker.ledger.refundInternalHostedOrder({
+            orderId: ord.orderId,
+            ownerDid: task.ownerDid,
+            sellerDid: ord.quote.sellerDid,
+            amountAtomic: existingAmt,
+            reason,
+            caseId: existingCaseId,
+          });
+        }
+        this.removePrivateArtifactBytes(task.taskId);
+        task.privateRetrievalToken = undefined;
+        task.status = 'refunded';
+        task.supportCaseId = existingCaseId;
+        task.refundedAtomic = existingAmt;
+        task.refundedAt = ord.refund?.refundedAt || task.refundedAt || new Date(this.nowFn()).toISOString();
+        task.refundEligible = false;
+        task.nextRetryAfterIso = undefined;
+        this.persist();
+        return {
+          task: toPublicTask(task),
+          caseId: existingCaseId,
+          refundedAtomic: existingAmt,
+          resolution: 'refunded_internal',
+        };
+      }
+      if (ord.status !== 'paid_delivery_pending' && ord.status !== 'settled') {
+        throw new Error(`REFUND_NOT_ELIGIBLE: Order "${task.orderId}" is in status "${ord.status}" (not paid_delivery_pending).`);
+      }
 
-    if (task.settlementRoute === 'external_onchain' || ord.settlement?.kind !== 'hosted_allowance_payable') {
+      if (task.settlementRoute === 'external_onchain' || ord.settlement?.kind !== 'hosted_allowance_payable') {
+        const caseId = task.supportCaseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        task.supportCaseId = caseId;
+        task.refundReason = reason;
+        task.statusDetail = `Support case ${caseId} opened for external merchant payout ${task.payoutTxHash || ord.settlement?.txHash || 'recorded'}. Operator will pursue merchant return and credit upon finalized receipt.`;
+        task.updatedAt = new Date(this.nowFn()).toISOString();
+        this.persist();
+        return {
+          task: toPublicTask(task),
+          caseId,
+          refundedAtomic: '0',
+          resolution: 'case_opened_external',
+        };
+      }
+
+      const refundAmt = ord.settlement.actualPurchaseAtomic || ord.quote.purchaseAtomic;
       const caseId = task.supportCaseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-      task.supportCaseId = caseId;
+      // Verify seller payable has sufficient backing BEFORE flipping authoritative order state to `refunded`
+      const internalPaid = this.hostedTreasuryWorker.ledger.findInternalOrderPayment(ord.orderId);
+      if (!internalPaid || internalPaid.ownerDid !== task.ownerDid || internalPaid.sellerDid !== ord.quote.sellerDid) {
+        throw new Error(`REFUND_NOT_ELIGIBLE: No matching internal hosted payment found for order "${ord.orderId}".`);
+      }
+
+      // SINGLE DURABLE DECISION IN SQLITE (`BEGIN IMMEDIATE`): atomically locks out late `markDelivered()`!
+      await this.orderEngine.markRefunded(ord.orderId, {
+        caseId,
+        refundedAtomic: refundAmt,
+        reason,
+      });
+
+      const refunded = this.hostedTreasuryWorker.ledger.refundInternalHostedOrder({
+        orderId: ord.orderId,
+        ownerDid: task.ownerDid,
+        sellerDid: ord.quote.sellerDid,
+        amountAtomic: refundAmt,
+        reason,
+        caseId,
+      });
+      this.removePrivateArtifactBytes(task.taskId);
+      task.privateRetrievalToken = undefined;
+      task.status = 'refunded';
+      task.supportCaseId = refunded.caseId;
+      task.refundedAtomic = refunded.refundedAtomic;
+      task.refundedAt = refunded.refundedAt;
       task.refundReason = reason;
-      task.statusDetail = `Support case ${caseId} opened for external merchant payout ${task.payoutTxHash || ord.settlement?.txHash || 'recorded'}. Operator will pursue merchant return and credit upon finalized receipt.`;
-      task.updatedAt = new Date(this.nowFn()).toISOString();
+      task.refundEligible = false;
+      task.nextRetryAfterIso = undefined;
+      task.statusDetail = `Refunded ${refunded.refundedAtomic} microCCD to your hosted balance (case ${refunded.caseId}). Original Spend Control authorization usage remains recorded unless renewed.`;
+      task.updatedAt = refunded.refundedAt;
       this.persist();
       return {
         task: toPublicTask(task),
-        caseId,
-        refundedAtomic: '0',
-        resolution: 'case_opened_external',
+        caseId: refunded.caseId,
+        refundedAtomic: refunded.refundedAtomic,
+        resolution: 'refunded_internal',
       };
+    } finally {
+      this.refundingTaskIds.delete(taskId);
     }
-
-    const refunded = this.hostedTreasuryWorker.ledger.refundInternalHostedOrder({
-      orderId: ord.orderId,
-      ownerDid: task.ownerDid,
-      sellerDid: ord.quote.sellerDid,
-      amountAtomic: ord.settlement.actualPurchaseAtomic || ord.quote.purchaseAtomic,
-      reason,
-      caseId: task.supportCaseId,
-    });
-    task.status = 'refunded';
-    task.supportCaseId = refunded.caseId;
-    task.refundedAtomic = refunded.refundedAtomic;
-    task.refundedAt = refunded.refundedAt;
-    task.refundReason = reason;
-    task.refundEligible = false;
-    task.nextRetryAfterIso = undefined;
-    task.statusDetail = `Refunded ${refunded.refundedAtomic} microCCD to your hosted balance (case ${refunded.caseId}). Original Spend Control authorization usage remains recorded unless renewed.`;
-    task.updatedAt = refunded.refundedAt;
-    this.persist();
-    return {
-      task: toPublicTask(task),
-      caseId: refunded.caseId,
-      refundedAtomic: refunded.refundedAtomic,
-      resolution: 'refunded_internal',
-    };
   }
 
   private async completeDeliveryForSettledOrder(
     task: HostedTaskRecord,
     order: AuthoritativeOrderRecord,
   ): Promise<PublicHostedTaskRecord> {
+    if (this.deliveringTaskIds.has(task.taskId)) {
+      return toPublicTask(task);
+    }
+    if (
+      this.refundingTaskIds.has(task.taskId) ||
+      task.status === 'refunded' ||
+      this.orderEngine.getOrderStatus(order.orderId)?.status === 'refunded'
+    ) {
+      this.removePrivateArtifactBytes(task.taskId);
+      task.privateRetrievalToken = undefined;
+      task.status = 'refunded';
+      task.refundEligible = false;
+      task.nextRetryAfterIso = undefined;
+      this.persist();
+      return toPublicTask(task);
+    }
+
+    this.deliveringTaskIds.add(task.taskId);
     task.status = 'paid_retrieving';
     task.statusDetail = 'Payment confirmed — retrieving and validating your private deliverable…';
     const isRecoveryRetry = Boolean((task.deliveryAttempts ?? 0) > 0);
@@ -1051,6 +1171,27 @@ export class HostedTaskRunner {
               isRecoveryRetry,
             });
 
+      // CRITICAL PRE-PUBLISH CHECK: Re-read authoritative order state & ledger refund status BEFORE writing
+      // any private file or committing `markDelivered()`!
+      const freshBeforePublish = this.orderEngine.getOrderStatus(order.orderId);
+      if (
+        (task.status as HostedTaskStatus) === 'refunded' ||
+        freshBeforePublish?.status === 'refunded' ||
+        (this.hostedTreasuryWorker.isEnabled && this.hostedTreasuryWorker.ledger.isInternalOrderRefunded(order.orderId))
+      ) {
+        this.removePrivateArtifactBytes(task.taskId);
+        task.privateRetrievalToken = undefined;
+        task.status = 'refunded';
+        task.supportCaseId = freshBeforePublish?.refund?.caseId ?? task.supportCaseId;
+        task.refundedAtomic = freshBeforePublish?.refund?.refundedAtomic ?? task.refundedAtomic;
+        task.refundedAt = freshBeforePublish?.refund?.refundedAt ?? task.refundedAt;
+        task.refundEligible = false;
+        task.nextRetryAfterIso = undefined;
+        task.updatedAt = new Date(this.nowFn()).toISOString();
+        this.persist();
+        return toPublicTask(task);
+      }
+
       if (task.expectedContentType) {
         const expNorm = task.expectedContentType.toLowerCase();
         const gotNorm = (fulfilled.contentType || '').toLowerCase();
@@ -1070,16 +1211,22 @@ export class HostedTaskRunner {
         }
       }
 
-      // CRITICAL P0-4 FIX: Stage & verify private bytes durably BEFORE committing `orderEngine.markDelivered()`,
-      // so a storage failure keeps the paid order in `paid_delivery_pending` for clean recovery!
+      // Stage & verify private bytes durably BEFORE committing `orderEngine.markDelivered()`,
+      // and IMMEDIATELY delete staged bytes if `markDelivered()` fails (e.g. cross-process refund won the race)!
       this.savePrivateArtifactBytes(task.taskId, fulfilled.artifactBytes);
-      const delivered = await this.orderEngine.markDelivered(order.orderId, {
-        artifactBytes: fulfilled.artifactBytes,
-        expectedSha256: fulfilled.expectedSha256,
-        contentType: fulfilled.contentType,
-        sellerDid: fulfilled.sellerDid,
-        retrievalTtlMs: 7 * 24 * 60 * 60_000,
-      });
+      let delivered;
+      try {
+        delivered = await this.orderEngine.markDelivered(order.orderId, {
+          artifactBytes: fulfilled.artifactBytes,
+          expectedSha256: fulfilled.expectedSha256,
+          contentType: fulfilled.contentType,
+          sellerDid: fulfilled.sellerDid,
+          retrievalTtlMs: 7 * 24 * 60 * 60_000,
+        });
+      } catch (markErr) {
+        this.removePrivateArtifactBytes(task.taskId);
+        throw markErr;
+      }
 
       task.status = 'delivered';
       task.statusDetail = 'Paid and delivered privately. Open or download below.';
@@ -1095,6 +1242,21 @@ export class HostedTaskRunner {
       this.persist();
       return toPublicTask(task);
     } catch (err: any) {
+      const errMsg = err?.message || String(err);
+      const freshAfterErr = this.orderEngine.getOrderStatus(order.orderId);
+      if (errMsg.includes('ORDER_ALREADY_REFUNDED') || freshAfterErr?.status === 'refunded') {
+        this.removePrivateArtifactBytes(task.taskId);
+        task.privateRetrievalToken = undefined;
+        task.status = 'refunded';
+        task.supportCaseId = freshAfterErr?.refund?.caseId ?? task.supportCaseId;
+        task.refundedAtomic = freshAfterErr?.refund?.refundedAtomic ?? task.refundedAtomic;
+        task.refundedAt = freshAfterErr?.refund?.refundedAt ?? task.refundedAt;
+        task.refundEligible = false;
+        task.nextRetryAfterIso = undefined;
+        task.updatedAt = new Date(this.nowFn()).toISOString();
+        this.persist();
+        return toPublicTask(task);
+      }
       // Keep status in `paid_retrieving` with exponential backoff (15s -> 30s -> 60s -> 120s -> 300s)
       // and halt runaway background retries after 5 attempts while surfacing `refundEligible: true`!
       const attempts = task.deliveryAttempts ?? 1;
@@ -1105,15 +1267,17 @@ export class HostedTaskRunner {
       if (attempts >= maxAutoRetries) {
         task.refundEligible = true;
         task.nextRetryAfterIso = undefined;
-        task.statusDetail = `Paid (order ${order.orderId}), delivery failed after ${attempts} attempts: ${err?.message || String(err)}. You may retry manually or open a refund case.`;
+        task.statusDetail = `Paid (order ${order.orderId}), delivery failed after ${attempts} attempts: ${errMsg}. You may retry manually or open a refund case.`;
       } else {
         task.refundEligible = false;
         task.nextRetryAfterIso = new Date(nowMs + backoffMs).toISOString();
-        task.statusDetail = `Paid (order ${order.orderId}), delivery pending retry #${attempts + 1} after ${Math.round(backoffMs / 1000)}s backoff: ${err?.message || String(err)}`;
+        task.statusDetail = `Paid (order ${order.orderId}), delivery pending retry #${attempts + 1} after ${Math.round(backoffMs / 1000)}s backoff: ${errMsg}`;
       }
       task.updatedAt = new Date(nowMs).toISOString();
       this.persist();
       return toPublicTask(task);
+    } finally {
+      this.deliveringTaskIds.delete(task.taskId);
     }
   }
 }
