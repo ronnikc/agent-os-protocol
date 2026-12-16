@@ -1063,17 +1063,31 @@ function bindConcordiumMobileAccount(addr, walletLabel, proofSigned) {
   saveProfileToLocalStorage();
 }
 
+const DEFAULT_AGENT_AVATAR_PATH = '/assets/default-agent-avatar.svg';
+const DEFAULT_AGENT_AVATAR_PUBLIC_URL = 'https://agent-os-protocol.com/assets/default-agent-avatar.svg';
+
 function updateAgentAvatarPreview(url) {
   const clean = String(url || '').trim();
   const img = $('agent-avatar-preview-img');
   const ph = $('agent-avatar-placeholder');
-  if (clean && /^https?:\/\//i.test(clean)) {
-    if (img) { img.src = clean; img.hidden = false; }
-    if (ph) ph.hidden = true;
-  } else {
-    if (img) { img.removeAttribute('src'); img.hidden = true; }
-    if (ph) ph.hidden = false;
+  if (img) {
+    img.hidden = false;
+    if (!img.dataset.errorBound) {
+      img.dataset.errorBound = '1';
+      img.addEventListener('error', () => {
+        if (img.getAttribute('src') !== DEFAULT_AGENT_AVATAR_PATH) {
+          img.src = DEFAULT_AGENT_AVATAR_PATH;
+          launcherState.avatarBrokenFallback = true;
+          if ($('agent-avatar-status')) {
+            $('agent-avatar-status').textContent = 'Previous avatar URL could not be loaded — showing default Agent OS emblem. Upload or generate a new avatar anytime.';
+          }
+        }
+      });
+    }
+    launcherState.avatarBrokenFallback = false;
+    img.src = clean && /^https?:\/\//i.test(clean) ? clean : DEFAULT_AGENT_AVATAR_PATH;
   }
+  if (ph) ph.hidden = true;
 }
 
 function saveProfileToLocalStorage() {
@@ -1543,8 +1557,9 @@ function updateOrderComposerPolicyAndButton() {
     return;
   }
 
+  const amtLabel = amtUsd < 0.1 ? `$${amtUsd.toFixed(4)}` : `$${amtUsd.toFixed(2)}`;
   badgeEl.style.color = '#86efac';
-  badgeEl.textContent = `✓ Governance OK (~$${amtUsd.toFixed(3)} within your $${cfg.maxPerPaymentUsd.toFixed(2)} per-order & $${cfg.maxPerDayUsd.toFixed(2)} daily caps). Your browser wallet will prompt you to approve the exact on-chain transfer before the service runs.`;
+  badgeEl.textContent = `✓ Governance OK (~${amtLabel} within your $${cfg.maxPerPaymentUsd.toFixed(2)} per-order & $${cfg.maxPerDayUsd.toFixed(2)} daily caps). Your browser wallet will prompt you to approve the exact on-chain transfer before the service runs.`;
   execBtn.disabled = false;
   if (rail) {
     execBtn.textContent = `Pay ${rail.amountDisplay} ${rail.asset} (${rail.networkName}) & Run Service →`;
@@ -1568,11 +1583,17 @@ function openLiveOrderComposer(svc) {
   const railSel = $('order-rail-select');
   const rails = Array.isArray(svc.paymentRails) ? svc.paymentRails : [];
   if (railSel) {
+    const fmtUsd = (v) => {
+      const n = Number(v);
+      if (!Number.isFinite(n) || n <= 0) return '';
+      return n < 0.1 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
+    };
     railSel.textContent = '';
     rails.forEach((r, i) => {
       const opt = document.createElement('option');
       opt.value = String(i);
-      opt.textContent = `${r.networkName} — ${r.amountDisplay} ${r.asset} (~$${Number(r.amountUsdEstimate || 0).toFixed(2)})`;
+      const u = fmtUsd(r.amountUsdEstimate);
+      opt.textContent = `${r.networkName} — ${r.amountDisplay} ${r.asset}${u ? ` (~${u})` : ''}`;
       railSel.appendChild(opt);
     });
     // Prefer a rail matching one of the user's connected wallets in Step 1
@@ -2298,7 +2319,10 @@ function initLauncher() {
     try {
       const nowIso = new Date().toISOString();
       const avatarUrlVal = ($('agent-avatar-url')?.value || '').trim();
-      const safeAvatarUrl = /^https?:\/\//i.test(avatarUrlVal) ? avatarUrlVal : '';
+      const safeAvatarUrl =
+        !launcherState.avatarBrokenFallback && /^https?:\/\//i.test(avatarUrlVal)
+          ? avatarUrlVal
+          : DEFAULT_AGENT_AVATAR_PUBLIC_URL;
       const rawCard = {
         mediaType: 'application/a2a-agent-card+json',
         name: cfg.agentName,

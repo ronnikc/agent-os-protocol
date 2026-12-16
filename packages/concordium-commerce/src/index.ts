@@ -582,3 +582,10 @@ export {
   type X402OnChainVerifyParams,
   type X402OnChainVerifyResult,
 } from './x402-onchain-verifier.js';
+export {
+  applySpotPricesToListing,
+  applySpotPricesToRails,
+  computeFactualUsdEstimate,
+  getLiveX402SpotPrices,
+  type X402SpotPriceSnapshot,
+} from './x402-spot-prices.js';

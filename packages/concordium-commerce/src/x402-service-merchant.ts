@@ -20,7 +20,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { assertSafeCommerceHttpsUrl } from './commerce-mcp-server.js';
 
 export const X402_MERCHANT_ERROR_CODES = {
@@ -288,7 +288,7 @@ export const X402_SERVICE_TEMPLATES: X402ServiceTemplate[] = [
     defaultAgentRoleId: 'game-ui-and-2d-asset-designer',
     defaultSkills: ['personal-agent-launcher-and-5-tool-commerce', 'design-tokens-and-visual-polish'],
     defaultProvider: 'openai',
-    defaultModelId: 'gpt-image-1',
+    defaultModelId: 'dall-e-3',
     defaultPriceUsd: 0.05,
     defaultInstructionPrompt:
       'Generate a crisp, high-contrast square 1024x1024 emblem/avatar portrait for an autonomous AI agent identity card. Avoid watermarks or unreadable text. Honor the requested visual style (nordic, cyberpunk, minimal-emblem, or sci-fi-crest) and color palette.',
@@ -667,41 +667,26 @@ export async function executeX402Service(params: {
   if (isImageTask && provider.includes('openai')) {
     const base = (resolvedKey.baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
     const fullPrompt = `${service.instructionPrompt}\nAgent Name: ${String(input.agentName || service.agentName)}\nStyle: ${String(input.style || 'nordic')}\nBrief: ${userPrompt}`.slice(0, 3200);
-    const callOpenAiImage = async (targetModel: string) => {
-      const bodyPayload: Record<string, unknown> = {
-        model: targetModel,
-        prompt: fullPrompt,
-        size: '1024x1024',
-      };
-      if (/dall-e/i.test(targetModel)) bodyPayload.response_format = 'b64_json';
-      const r = await fetcher(`${base}/images/generations`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${resolvedKey.apiKey}`,
-        },
-        body: JSON.stringify(bodyPayload),
-      });
-      return { res: r, usedModel: targetModel };
+    const bodyPayload: Record<string, unknown> = {
+      model,
+      prompt: fullPrompt,
+      size: '1024x1024',
     };
-
-    let attempt = await callOpenAiImage(model);
-    if (!attempt.res.ok) {
-      const errBody = await attempt.res.text().catch(() => '');
-      // Some OpenAI accounts require org verification for gpt-image-1; gracefully fall back to dall-e-3 on 403 org gate.
-      if (attempt.res.status === 403 && /gpt-image/i.test(model) && /verif/i.test(errBody)) {
-        attempt = await callOpenAiImage('dall-e-3');
-      } else {
-        const errHint = errBody.replace(/sk-[A-Za-z0-9_-]+/g, '[redacted]').slice(0, 220);
-        throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: OpenAI image generation HTTP ${attempt.res.status}${errHint ? ` (${errHint})` : ''}`);
-      }
+    if (/dall-e/i.test(model)) bodyPayload.response_format = 'b64_json';
+    const res = await fetcher(`${base}/images/generations`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${resolvedKey.apiKey}`,
+      },
+      body: JSON.stringify(bodyPayload),
+    });
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      const errHint = errBody.replace(/sk-[A-Za-z0-9_-]+/g, '[redacted]').slice(0, 260);
+      throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: OpenAI image generation HTTP ${res.status}${errHint ? ` (${errHint})` : ''}`);
     }
-    if (!attempt.res.ok) {
-      const errBody = await attempt.res.text().catch(() => '');
-      const errHint = errBody.replace(/sk-[A-Za-z0-9_-]+/g, '[redacted]').slice(0, 220);
-      throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: OpenAI image generation HTTP ${attempt.res.status}${errHint ? ` (${errHint})` : ''}`);
-    }
-    const json = (await attempt.res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
+    const json = (await res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
     const b64 = json?.data?.[0]?.b64_json;
     if (b64) {
       return {
@@ -709,7 +694,7 @@ export async function executeX402Service(params: {
         contentType: 'image/png',
         base64Data: b64,
         providerUsed: 'openai',
-        modelUsed: attempt.usedModel,
+        modelUsed: model,
         liveModelExecuted: true,
       };
     }
@@ -722,7 +707,7 @@ export async function executeX402Service(params: {
         contentType: 'image/png',
         base64Data: buf.toString('base64'),
         providerUsed: 'openai',
-        modelUsed: attempt.usedModel,
+        modelUsed: model,
         liveModelExecuted: true,
       };
     }
@@ -1513,6 +1498,22 @@ export class X402ServiceMarketplaceStore {
     };
   }
 
+  /**
+   * Releases a locked payment key ONLY when upstream AI/MCP execution fails (HTTP 502) before any
+   * deliverable was produced, so the buyer is not burned by a seller-side upstream outage.
+   */
+  releaseConsumedPayment(slug: string, paymentId: string, chain: string, txHash: string): void {
+    const svc = this.getService(slug);
+    this.usedPaymentKeys.delete(`pid:${slug}:${paymentId}`);
+    if (txHash) {
+      this.usedPaymentKeys.delete(`tx:${normalizeMerchantChain(chain)}:${txHash.toLowerCase()}`);
+    }
+    if (svc && svc.invocationsCount > 0) {
+      svc.invocationsCount -= 1;
+    }
+    this.saveToDisk();
+  }
+
   storeArtifact(serviceSlug: string, contentType: string, base64Data: string): X402StoredArtifact {
     const buf = Buffer.from(base64Data, 'base64');
     const sha256 = createHash('sha256').update(buf).digest('hex');
@@ -1536,7 +1537,17 @@ export class X402ServiceMarketplaceStore {
       createdAt: new Date().toISOString(),
     };
     this.artifacts.set(id, artifact);
-    // Keep memory bounded to last 200 artifacts
+    // Persist generated/uploaded avatars & deliverables to disk so on-chain CIS-8004 URLs survive server restarts
+    if (this.persistPath) {
+      try {
+        const artDir = join(dirname(this.persistPath), 'x402-artifacts');
+        mkdirSync(artDir, { recursive: true });
+        writeFileSync(join(artDir, id), buf);
+      } catch {
+        // non-fatal on read-only containers
+      }
+    }
+    // Keep RAM cache bounded to last 200 artifacts (disk copy remains durable)
     if (this.artifacts.size > 200) {
       const oldest = this.artifacts.keys().next().value;
       if (oldest) this.artifacts.delete(oldest);
@@ -1545,7 +1556,42 @@ export class X402ServiceMarketplaceStore {
   }
 
   getArtifact(id: string): X402StoredArtifact | undefined {
-    return this.artifacts.get(id);
+    const safeId = String(id || '').trim();
+    if (!/^[a-zA-Z0-9._-]+$/.test(safeId) || safeId.includes('..')) return undefined;
+    const cached = this.artifacts.get(safeId);
+    if (cached) return cached;
+    if (this.persistPath) {
+      try {
+        const filePath = join(dirname(this.persistPath), 'x402-artifacts', safeId);
+        if (existsSync(filePath)) {
+          const buf = readFileSync(filePath);
+          const ext = safeId.split('.').pop()?.toLowerCase() || '';
+          const contentType =
+            ext === 'png'
+              ? 'image/png'
+              : ext === 'jpg' || ext === 'jpeg'
+                ? 'image/jpeg'
+                : ext === 'webp'
+                  ? 'image/webp'
+                  : ext === 'svg'
+                    ? 'image/svg+xml'
+                    : 'text/plain; charset=utf-8';
+          const artifact: X402StoredArtifact = {
+            id: safeId,
+            sha256: createHash('sha256').update(buf).digest('hex'),
+            serviceSlug: 'persisted-artifact',
+            contentType,
+            base64Data: buf.toString('base64'),
+            createdAt: new Date().toISOString(),
+          };
+          this.artifacts.set(safeId, artifact);
+          return artifact;
+        }
+      } catch {
+        // ignore read error
+      }
+    }
+    return undefined;
   }
 
   recordReceipt(receipt: X402DeliveryReceipt): void {

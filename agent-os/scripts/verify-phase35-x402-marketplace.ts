@@ -24,6 +24,10 @@ import {
   decimalToBaseUnits,
   verifyX402PaymentOnChain,
 } from '../../packages/concordium-commerce/src/x402-onchain-verifier.js';
+import {
+  applySpotPricesToRails,
+  computeFactualUsdEstimate,
+} from '../../packages/concordium-commerce/src/x402-spot-prices.js';
 import { startLobbyServer } from '../../packages/lobby-server/src/server.js';
 import { InMemoryLobbyStore } from '../../packages/lobby-server/src/store.js';
 
@@ -691,7 +695,19 @@ async function main(): Promise<void> {
   });
   assert.equal(okSolUsdc.ok, true);
   assert.equal(okSolUsdc.amountAtomic, '50000');
-  console.log('  [PASS] AO-35F Fail-Closed On-Chain Settlement Verifier (Concordium CCD finality/recipient/amount/freshness + EVM Base USDC + Solana USDC SPL)');
+
+  // Factual USD spot-price conversion check (5 CCD at $0.00161671 = $0.008084, never stale $0.05!)
+  const mockSpot = {
+    source: 'coingecko' as const,
+    fetchedAt: new Date(nowMs).toISOString(),
+    pricesUsd: { CCD: 0.00161671, ETH: 1389.81, BNB: 432.53, SOL: 55.36, USDC: 1, EURQ: 1.074 },
+  };
+  const ccdEst = computeFactualUsdEstimate('5', 'CCD', mockSpot);
+  assert.equal(ccdEst.amountUsdEstimate, 0.008084);
+  const pricedRails = applySpotPricesToRails([ccdRailSpec], mockSpot);
+  assert.equal(pricedRails[0].amountUsdEstimate, 0.008084);
+  assert.equal(pricedRails[0].usdPriceSource, 'coingecko');
+  console.log('  [PASS] AO-35F Fail-Closed On-Chain Settlement Verifier + Factual Live USD Spot Pricing (CCD/ETH/BNB/SOL/EURQ/USDC)');
 
   // 3. /marketplace/, Panel marketplace-browser.js, and /launch/ MCP Help Modal + Non-Colliding Agent Card Audit
   const mktHtml = readFileSync(join(ROOT, 'apps/website/marketplace/index.html'), 'utf8');
@@ -743,6 +759,7 @@ async function main(): Promise<void> {
   assert.ok(launchHtml.includes('id="agent-avatar-file"') && launchHtml.includes('id="agent-avatar-url"') && launchHtml.includes('id="agent-avatar-preview-img"'));
   assert.ok(launchJs.includes('effectiveDid') && launchJs.includes('btn-open-mcp-help') && launchJs.includes('/api/v1/agent-lobby/agent-avatars'));
   assert.ok(mktHtml.includes('value="EURQ"') && !mktHtml.includes('value="EURR"'), '/marketplace/index.html should use Concordium EURQ PLT ticker');
+  assert.ok(mktHtml.includes('id="btn-refresh-seller-models"') && mktHtml.includes('id="seller-model-status"') && mktHtml.includes('id="rail-ccd-usd-hint"'));
   assert.ok(launchHtml.includes('id="live-order-composer"') && launchHtml.includes('id="order-input-prompt"') && launchHtml.includes('id="btn-execute-live-order"') && launchHtml.includes('id="btn-order-apply-avatar"'));
   assert.ok(readFileSync(join(ROOT, 'apps/website/shared/x402-wallet-pay.js'), 'utf8').includes('executeLivePaidX402Service'));
   assert.ok(mktHtml.includes('id="btn-drawer-use-in-launch"'));
