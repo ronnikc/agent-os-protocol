@@ -92,6 +92,10 @@ const launcherState = {
   spentTodayUsd: 0,
   spentUtcDay: new Date().toISOString().slice(0, 10),
   frozen: false,
+  desiredFrozen: false,
+  acknowledgedFrozen: false,
+  verifiedHostedTreasuryAddress: '',
+  verifiedPairedDevices: [],
   aiMode: 'browser-free',
   cart: [],
   receipts: [],
@@ -685,12 +689,17 @@ function updateBudgetAndStepperUi() {
   const autoMax = Number($('cap-auto-max')?.value || 0);
 
   const plainEl = $('budget-plain-english');
+  const railParts = String($('spend-asset-rail')?.value || 'ccd:mainnet|CCD|6').split('|');
+  const assetSym = String(railParts[1] || 'CCD').replace(/^PLT:/i, '').toUpperCase();
+  const isPaused = Boolean(launcherState.frozen || launcherState.desiredFrozen);
+  const needsRetryFreeze = Boolean(launcherState.desiredFrozen && !launcherState.acknowledgedFrozen);
+
   if (plainEl) {
     plainEl.textContent = maxTx <= 0 || maxDay <= 0
-      ? 'Your Guardrail: Browse-only mode (Spending Off — $0 limit). Your agent can research and inspect quotes, but can never spend funds until you enter explicit limits.'
+      ? `Your Guardrail: Browse-only mode (Autonomous Spending Off — 0 ${assetSym}). Manual 1-order browser wallet checkout remains available; your agent cannot spend autonomously until you sign explicit limits.`
       : autoMax <= 0
-        ? `Your Guardrail: Ask-every-time mode up to $${maxTx.toFixed(2)} per order and $${maxDay.toFixed(2)} per day. Every positive order pauses for your explicit out-of-band approval.`
-        : `Your Guardrail: This agent can spend up to $${maxTx.toFixed(2)} per order and $${maxDay.toFixed(2)} per day. Orders up to $${autoMax.toFixed(2)} at explicitly trusted sellers can auto-authorize; everything else pauses for your approval.`;
+        ? `Your Guardrail: Ask-every-time mode up to ${maxTx} ${assetSym} per order and ${maxDay} ${assetSym} per day. Every positive autonomous order pauses for your explicit out-of-band approval.`
+        : `Your Guardrail: This agent can spend up to ${maxTx} ${assetSym} per order and ${maxDay} ${assetSym} per day. Orders up to ${autoMax} ${assetSym} at explicitly allowed sellers & services can auto-authorize; everything else pauses for your approval.`;
   }
 
   const today = new Date().toISOString().slice(0, 10);
@@ -704,20 +713,29 @@ function updateBudgetAndStepperUi() {
   const meterFill = $('spend-meter-fill');
   const meterBar = $('spend-meter-bar');
   const pct = maxDay > 0 ? Math.min(100, Math.round((launcherState.spentTodayUsd / maxDay) * 100)) : 0;
-  if (meterLabel) meterLabel.textContent = `Spent Today: $${launcherState.spentTodayUsd.toFixed(2)} / $${maxDay.toFixed(2)} daily cap`;
-  if (meterSub) meterSub.textContent = `Per-order max: $${maxTx.toFixed(2)} · Auto-approve ≤ $${autoMax.toFixed(2)}`;
+  if (meterLabel) meterLabel.textContent = `Autonomous Daily Usage: ${launcherState.spentTodayUsd.toFixed(2)} / ${maxDay} ${assetSym} daily cap`;
+  if (meterSub) meterSub.textContent = `Per-order max: ${maxTx} ${assetSym} · Auto-approve ≤ ${autoMax} ${assetSym}`;
   if (meterFill) meterFill.style.width = `${pct}%`;
   if (meterBar) meterBar.setAttribute('aria-valuenow', String(pct));
 
   const activePill = $('agent-active-pill');
   const freezeBtn = $('btn-freeze-agent');
   if (activePill) {
-    activePill.textContent = launcherState.frozen ? 'Frozen (Spending Paused)' : 'Active';
-    activePill.classList.toggle('frozen', launcherState.frozen);
-    activePill.classList.toggle('ok', !launcherState.frozen);
+    activePill.textContent = needsRetryFreeze
+      ? 'Paused Locally (Freeze Unconfirmed)'
+      : isPaused
+        ? 'Frozen (Spending Paused)'
+        : 'Active';
+    activePill.classList.toggle('frozen', isPaused);
+    activePill.classList.toggle('ok', !isPaused);
   }
   if (freezeBtn) {
-    freezeBtn.textContent = launcherState.frozen ? 'Unfreeze Agent' : 'Freeze Agent';
+    // v5.0.0: Never invert an unconfirmed freeze into "Unfreeze Agent" — keep showing "Retry Freeze" until authority confirms!
+    freezeBtn.textContent = needsRetryFreeze
+      ? 'Retry Freeze'
+      : launcherState.acknowledgedFrozen
+        ? 'Unfreeze Agent'
+        : 'Freeze Agent';
   }
 
   const stepStates = [
@@ -1104,35 +1122,24 @@ function updateAgentAvatarPreview(url) {
 
 function saveProfileToLocalStorage() {
   try {
-    // Persists ONLY non-secret shopping profile & receipts so returning shoppers resume instantly.
-    // API keys and wallet secrets are strictly NEVER stored here.
+    // v5.0.0 Allowlist-Only Browser Storage: persists ONLY harmless UI preferences, budget reference,
+    // mint proof, receipts, and freeze-retry flags. NEVER persists unsigned active spending limits,
+    // approval modes, Unlimited checkboxes, or seller/service allowlists (hydrated strictly from signed policy!).
     const profile = {
       agentName: $('agent-name')?.value || '',
       agentSlug: $('agent-slug')?.value || '',
       avatarUrl: $('agent-avatar-url')?.value?.trim() || '',
       template: $('agent-template')?.value || 'research-shopping',
       instructions: $('agent-instructions')?.value || '',
-      maxTx: $('cap-per-tx')?.value ?? '0',
-      maxDay: $('cap-per-day')?.value ?? '0',
-      autoMax: $('cap-auto-max')?.value ?? '0',
-      allowedSellers: $('allowed-sellers')?.value || '',
-      spendApprovalMode: $('spend-approval-mode')?.value || 'browse_only',
-      dedicatedPayerAddress: $('spend-dedicated-payer')?.value?.trim() || '',
       spendAssetRail: $('spend-asset-rail')?.value || 'ccd:mainnet|CCD|6',
-      capTotal: $('cap-total')?.value || '',
-      capTotalUnlimited: Boolean($('cap-total-unlimited')?.checked),
-      capMaxOrders: $('cap-max-orders')?.value || '',
-      capOrdersUnlimited: Boolean($('cap-orders-unlimited')?.checked),
-      capMaxFee: $('cap-max-fee')?.value ?? '0',
       activeBudgetId: launcherState.activeBudgetId || '',
       activePolicyVersion: Number(launcherState.activePolicyVersion || 0),
       modelProvider: $('model-provider')?.value || 'openai',
       modelId: $('model-id')?.value || 'gpt-4o-mini',
       reasoningEffort: $('model-effort')?.value || 'auto',
       aiMode: launcherState.aiMode,
-      frozen: launcherState.frozen,
-      spentTodayUsd: launcherState.spentTodayUsd,
-      spentUtcDay: launcherState.spentUtcDay,
+      desiredFrozen: Boolean(launcherState.desiredFrozen),
+      acknowledgedFrozen: Boolean(launcherState.acknowledgedFrozen),
       mintProof: launcherState.mintProof,
       receipts: launcherState.receipts.slice(0, 30),
       updatedAt: new Date().toISOString(),
@@ -1147,6 +1154,7 @@ function restoreProfileFromLocalStorage() {
     if (!raw) return false;
     const p = JSON.parse(raw);
     if (!p || typeof p !== 'object') return false;
+    // Restore ONLY allowlisted harmless UI preferences (NEVER unsigned limits, Unlimited flags, or active permissions!)
     if (p.agentName && $('agent-name')) $('agent-name').value = p.agentName;
     if (p.agentSlug && $('agent-slug')) $('agent-slug').value = p.agentSlug;
     if (typeof p.avatarUrl === 'string' && p.avatarUrl && $('agent-avatar-url')) {
@@ -1155,18 +1163,7 @@ function restoreProfileFromLocalStorage() {
     }
     if (p.template && $('agent-template')) $('agent-template').value = p.template;
     if (p.instructions && $('agent-instructions')) $('agent-instructions').value = p.instructions;
-    if (p.maxTx !== undefined && $('cap-per-tx')) $('cap-per-tx').value = String(p.maxTx);
-    if (p.maxDay !== undefined && $('cap-per-day')) $('cap-per-day').value = String(p.maxDay);
-    if (p.autoMax !== undefined && $('cap-auto-max')) $('cap-auto-max').value = String(p.autoMax);
-    if (typeof p.allowedSellers === 'string' && $('allowed-sellers')) $('allowed-sellers').value = p.allowedSellers;
-    if (typeof p.spendApprovalMode === 'string' && $('spend-approval-mode')) $('spend-approval-mode').value = p.spendApprovalMode;
-    if (typeof p.dedicatedPayerAddress === 'string' && $('spend-dedicated-payer')) $('spend-dedicated-payer').value = p.dedicatedPayerAddress;
     if (typeof p.spendAssetRail === 'string' && $('spend-asset-rail')) $('spend-asset-rail').value = p.spendAssetRail;
-    if (typeof p.capTotal === 'string' && $('cap-total')) $('cap-total').value = p.capTotal;
-    if (typeof p.capTotalUnlimited === 'boolean' && $('cap-total-unlimited')) $('cap-total-unlimited').checked = p.capTotalUnlimited;
-    if (typeof p.capMaxOrders === 'string' && $('cap-max-orders')) $('cap-max-orders').value = p.capMaxOrders;
-    if (typeof p.capOrdersUnlimited === 'boolean' && $('cap-orders-unlimited')) $('cap-orders-unlimited').checked = p.capOrdersUnlimited;
-    if (p.capMaxFee !== undefined && $('cap-max-fee')) $('cap-max-fee').value = String(p.capMaxFee);
     if (typeof p.activeBudgetId === 'string' && p.activeBudgetId) launcherState.activeBudgetId = p.activeBudgetId;
     if (Number.isFinite(Number(p.activePolicyVersion)) && Number(p.activePolicyVersion) > 0) {
       launcherState.activePolicyVersion = Number(p.activePolicyVersion);
@@ -1175,12 +1172,9 @@ function restoreProfileFromLocalStorage() {
     populateModelSelect($('model-provider')?.value || 'openai', null, p.modelId || '');
     if (p.reasoningEffort && $('model-effort')) $('model-effort').value = p.reasoningEffort;
     if (typeof p.aiMode === 'string') launcherState.aiMode = p.aiMode;
-    launcherState.frozen = Boolean(p.frozen);
-    const today = new Date().toISOString().slice(0, 10);
-    if (p.spentUtcDay === today && Number.isFinite(Number(p.spentTodayUsd))) {
-      launcherState.spentTodayUsd = Number(p.spentTodayUsd);
-      launcherState.spentUtcDay = today;
-    }
+    launcherState.desiredFrozen = Boolean(p.desiredFrozen || p.frozen);
+    launcherState.acknowledgedFrozen = Boolean(p.acknowledgedFrozen);
+    launcherState.frozen = Boolean(launcherState.desiredFrozen || launcherState.acknowledgedFrozen);
     if (p.mintProof && typeof p.mintProof === 'object') {
       launcherState.mintProof = p.mintProof;
     }
@@ -1191,10 +1185,13 @@ function restoreProfileFromLocalStorage() {
     const titleEl = $('saved-profile-title');
     const metaEl = $('saved-profile-meta');
     if (banner && p.agentName) {
-      if (titleEl) titleEl.textContent = `Welcome back — "${p.agentName}" is ready to shop.`;
+      const railParts = String(p.spendAssetRail || 'ccd:mainnet|CCD|6').split('|');
+      const assetSym = String(railParts[1] || 'CCD').replace(/^PLT:/i, '').toUpperCase();
+      if (titleEl) titleEl.textContent = `Welcome back — "${p.agentName}" is ready.`;
       if (metaEl) {
         const mintNote = p.mintProof?.txHash ? ` · On-chain <10082,0> Tx ${String(p.mintProof.txHash).slice(0, 12)}…` : '';
-        metaEl.textContent = `Budget: $${Number(p.maxTx ?? 0).toFixed(2)}/order · $${Number(p.maxDay ?? 0).toFixed(2)}/day · ${launcherState.receipts.length} saved receipt(s)${mintNote}`;
+        const budgetNote = p.activeBudgetId ? `Active signed budget: ${p.activeBudgetId} (${assetSym})` : `Browse Only (0 ${assetSym} autonomous cap · manual wallet checkout available)`;
+        metaEl.textContent = `${budgetNote} · ${launcherState.receipts.length} saved receipt(s)${mintNote}`;
       }
       banner.hidden = false;
     }
@@ -1577,27 +1574,18 @@ function updateOrderComposerPolicyAndButton() {
   const amtAsset = Number(rail.amountDisplay);
   const sameAssetAsSpend = String(rail.asset || '').toUpperCase() === spendAssetSym;
 
-  if (launcherState.frozen) {
+  if (launcherState.frozen || launcherState.desiredFrozen) {
     badgeEl.style.color = '#fca5a5';
-    badgeEl.textContent = '✗ Blocked [AGENT_FROZEN]: Unfreeze your agent above before paying.';
+    badgeEl.textContent = '✗ Blocked [AGENT_FROZEN]: Spending is paused. Confirm unfreeze above before paying.';
     execBtn.disabled = true;
     return;
   }
-  if (cfg.maxPerPaymentUsd <= 0) {
-    badgeEl.style.color = '#fca5a5';
-    badgeEl.textContent = '✗ Blocked [BROWSE_ONLY]: Raise your per-order limit in Step 2 Spend Control to enable purchases.';
-    execBtn.disabled = true;
-    return;
-  }
-  if (sameAssetAsSpend && Number.isFinite(amtAsset) && amtAsset > cfg.maxPerPaymentUsd) {
-    badgeEl.style.color = '#fca5a5';
-    badgeEl.textContent = `✗ Blocked [OVER_PAYMENT_LIMIT]: ${rail.amountDisplay} ${rail.asset} exceeds your ${cfg.maxPerPaymentUsd} ${spendAssetSym} per-order Spend Control cap.`;
-    execBtn.disabled = true;
-    return;
-  }
+  // Mode 1 (Manual Browser Wallet Checkout) is intentionally usable even when autonomous Spend Control
+  // is in Browse Only ($0): every order requires an explicit 1-order browser wallet signature and NEVER
+  // grants future autonomous spending authority!
   const usdInfo = Number.isFinite(amtUsd) && amtUsd > 0 ? ` (display est. ~$${amtUsd < 0.1 ? amtUsd.toFixed(4) : amtUsd.toFixed(2)})` : '';
   badgeEl.style.color = '#86efac';
-  badgeEl.textContent = `Manual Wallet Checkout (Direct Browser Wallet Sign): ${rail.amountDisplay} ${rail.asset}${usdInfo}. Your browser wallet will verify exact payee, amount, network, and expiry before signing. For autonomous agent purchases, use your signed Spend Control policy + dedicated payer.`;
+  badgeEl.textContent = `Mode 1 · Manual Wallet Checkout (1-Order Direct Wallet Sign): ${rail.amountDisplay} ${rail.asset}${usdInfo}. Works with zero autonomous budget; your browser wallet verifies exact payee, amount, network, and expiry before signing and grants zero future autonomous authority.`;
   execBtn.disabled = false;
   execBtn.textContent = `Manual Wallet Pay ${rail.amountDisplay} ${rail.asset} (${rail.networkName}) →`;
 }
@@ -2148,26 +2136,15 @@ const DRAFT_STORAGE_KEY = 'agent_os_personal_launcher_draft_v1';
 
 function saveDraftToSession() {
   try {
-    // Store ONLY non-secret configuration fields so reloading after extension install preserves progress.
-    // API keys (#byok-temp-key) are intentionally NEVER persisted.
+    // v5.0.0 Allowlist-Only Session Storage: store ONLY harmless UI draft preferences so reloading
+    // after extension install preserves non-sensitive fields. NEVER store API keys or unsigned
+    // spending limits, approval modes, Unlimited checkboxes, or seller/service allowlists!
     const draft = {
       agentName: $('agent-name')?.value || '',
       template: $('agent-template')?.value || 'research-shopping',
       instructions: $('agent-instructions')?.value || '',
-      maxTx: $('cap-per-tx')?.value ?? '0',
-      maxDay: $('cap-per-day')?.value ?? '0',
-      autoMax: $('cap-auto-max')?.value ?? '0',
-      allowedSellers: $('allowed-sellers')?.value || '',
-      spendApprovalMode: $('spend-approval-mode')?.value || 'browse_only',
-      dedicatedPayerAddress: $('spend-dedicated-payer')?.value?.trim() || '',
       spendAssetRail: $('spend-asset-rail')?.value || 'ccd:mainnet|CCD|6',
-      capTotal: $('cap-total')?.value || '',
-      capTotalUnlimited: Boolean($('cap-total-unlimited')?.checked),
-      capMaxOrders: $('cap-max-orders')?.value || '',
-      capOrdersUnlimited: Boolean($('cap-orders-unlimited')?.checked),
-      capMaxFee: $('cap-max-fee')?.value ?? '0',
       activeBudgetId: launcherState.activeBudgetId || '',
-      activePolicyVersion: Number(launcherState.activePolicyVersion || 0),
       modelProvider: $('model-provider')?.value || 'openai',
       modelId: $('model-id')?.value || 'gpt-4o-mini',
       reasoningEffort: $('model-effort')?.value || 'auto',
@@ -2183,13 +2160,10 @@ function restoreDraftFromSession() {
     const raw = sessionStorage.getItem(DRAFT_STORAGE_KEY);
     if (!raw) return;
     const d = JSON.parse(raw);
+    // Allowlist ONLY harmless non-permission UI draft fields (NEVER restore active spending permissions!)
     if (d.agentName && $('agent-name')) $('agent-name').value = d.agentName;
     if (d.template && $('agent-template')) $('agent-template').value = d.template;
     if (d.instructions && $('agent-instructions')) $('agent-instructions').value = d.instructions;
-    if (d.maxTx && $('cap-per-tx')) $('cap-per-tx').value = d.maxTx;
-    if (d.maxDay && $('cap-per-day')) $('cap-per-day').value = d.maxDay;
-    if (d.autoMax && $('cap-auto-max')) $('cap-auto-max').value = d.autoMax;
-    if (typeof d.allowedSellers === 'string' && $('allowed-sellers')) $('allowed-sellers').value = d.allowedSellers;
     if (d.modelProvider && $('model-provider')) $('model-provider').value = d.modelProvider;
     populateModelSelect($('model-provider')?.value || 'openai', null, d.modelId || '');
     if (d.reasoningEffort && $('model-effort')) $('model-effort').value = d.reasoningEffort;
@@ -2861,12 +2835,15 @@ function initLauncher() {
     appendChatMessage('agent', 'Reset local UI draft to Browse Only (Spending Off). Authoritative spend history and signer freeze state are never cleared by local browser resets.');
   });
 
-  // Step 4: Instant Freeze Panic Switch & Cart controls (honest authority acknowledgement — never claims global freeze while offline!)
+  // Step 4: Instant Freeze Panic Switch (`desiredFrozen` vs `acknowledgedFrozen` retry state machine)
   $('btn-freeze-agent')?.addEventListener('click', async () => {
-    const targetFrozen = !launcherState.frozen;
+    // If a prior freeze was desired but unconfirmed, clicking ALWAYS retries freeze — NEVER inverts to unfreeze!
+    const retryingFreeze = Boolean(launcherState.desiredFrozen && !launcherState.acknowledgedFrozen);
+    const targetFrozen = retryingFreeze ? true : !launcherState.acknowledgedFrozen;
     const fb = $('spend-policy-feedback');
     if (targetFrozen) {
       // Fail safe immediately: engage local pause right away while syncing with the authority!
+      launcherState.desiredFrozen = true;
       launcherState.frozen = true;
       updateBudgetAndStepperUi();
       saveProfileToLocalStorage();
@@ -2896,29 +2873,35 @@ function initLauncher() {
       }
 
       if (!confirmed) {
-        // Keep spending PAUSED locally on BOTH failed freeze AND failed unfreeze!
+        // Keep spending PAUSED locally and persist unconfirmed freeze so button stays "Retry Freeze" across reload!
+        launcherState.desiredFrozen = true;
+        launcherState.acknowledgedFrozen = false;
         launcherState.frozen = true;
         updateBudgetAndStepperUi();
         saveProfileToLocalStorage();
         const warn = targetFrozen
-          ? `⚠️ Freeze unconfirmed by authority (${errMsg || 'offline'}). Local browser pause is active — retry once connected to sync your dedicated signer.`
+          ? `⚠️ Freeze unconfirmed by authority (${errMsg || 'offline'}). Local browser pause is active — click "Retry Freeze" once connected to lock your Spend Control authority.`
           : `⚠️ Unfreeze failed (${errMsg || 'offline'}). Spending remains PAUSED until the authority confirms unfreeze.`;
         if (fb) { fb.style.color = '#fde68a'; fb.textContent = warn; }
         appendChatMessage('agent', warn);
         return;
       }
 
+      launcherState.desiredFrozen = targetFrozen;
+      launcherState.acknowledgedFrozen = targetFrozen;
       launcherState.frozen = targetFrozen;
       updateBudgetAndStepperUi();
       saveProfileToLocalStorage();
       const okMsg = targetFrozen
-        ? '🛑 Global Freeze CONFIRMED by your authoritative Spend Control ledger. All autonomous and browser checkout actions are blocked until you unfreeze.'
-        : '✓ Global Unfreeze CONFIRMED — Spend Control guardrails are active again.';
+        ? `🛑 Freeze CONFIRMED on Spend Control budget ${launcherState.activeBudgetId}. Autonomous spending & browser checkout for this budget are blocked until you unfreeze. (Hosted balance owner withdrawals remain available.)`
+        : `✓ Unfreeze CONFIRMED on Spend Control budget ${launcherState.activeBudgetId}.`;
       if (fb) { fb.style.color = targetFrozen ? '#fca5a5' : '#86efac'; fb.textContent = okMsg; }
       appendChatMessage('agent', okMsg);
       return;
     }
 
+    launcherState.desiredFrozen = targetFrozen;
+    launcherState.acknowledgedFrozen = targetFrozen;
     launcherState.frozen = targetFrozen;
     updateBudgetAndStepperUi();
     saveProfileToLocalStorage();
@@ -3795,26 +3778,273 @@ function initLauncher() {
 
   function applySpendBudgetSummaryUi(data) {
     if (!data?.budget) return;
+    const pol = data.budget.policy || {};
     launcherState.activeBudgetId = data.budget.budgetId || launcherState.activeBudgetId;
-    launcherState.activePolicyVersion = Number(data.budget.policy?.version || launcherState.activePolicyVersion || 1);
-    launcherState.frozen = Boolean(data.budget.frozen);
+    launcherState.activePolicyVersion = Number(pol.version || launcherState.activePolicyVersion || 1);
+    const serverFrozen = Boolean(data.budget.frozen);
+    launcherState.acknowledgedFrozen = serverFrozen;
+    if (serverFrozen) {
+      launcherState.desiredFrozen = true;
+      launcherState.frozen = true;
+    } else if (!launcherState.desiredFrozen) {
+      launcherState.frozen = false;
+    }
+
+    // Hydrate Spend Control UI controls strictly from the verified signed policy (never unsigned localStorage!)
+    const dec = Number(pol.asset?.decimals ?? 6);
+    const atomicToHuman = (atomicStr, d = dec) => {
+      try {
+        const bi = BigInt(String(atomicStr || '0'));
+        const scale = 10n ** BigInt(d);
+        const whole = bi / scale;
+        const frac = (bi % scale).toString().padStart(d, '0').replace(/0+$/, '');
+        return frac ? `${whole}.${frac}` : whole.toString();
+      } catch {
+        return '0';
+      }
+    };
+    if ($('spend-approval-mode') && pol.approvalMode) $('spend-approval-mode').value = pol.approvalMode;
+    if ($('spend-funding-source') && pol.fundingSource) $('spend-funding-source').value = pol.fundingSource;
+    if ($('spend-dedicated-payer') && pol.payerAddress && pol.payerAddress !== 'DEDICATED_PAYER_UNSET_BROWSE_ONLY') {
+      $('spend-dedicated-payer').value = pol.payerAddress;
+    }
+    if (pol.limits) {
+      if ($('cap-per-tx')) $('cap-per-tx').value = atomicToHuman(pol.limits.maxPerOrderAtomic, dec);
+      if ($('cap-per-day')) $('cap-per-day').value = atomicToHuman(pol.limits.maxDailyAtomic, dec);
+      if ($('cap-auto-max')) $('cap-auto-max').value = pol.limits.autoApproveMaxAtomic ? atomicToHuman(pol.limits.autoApproveMaxAtomic, dec) : '0';
+      if ($('cap-max-fee')) $('cap-max-fee').value = atomicToHuman(pol.limits.maxBuyerFeeAtomic, 6);
+      if ($('cap-total-unlimited')) $('cap-total-unlimited').checked = pol.limits.maxTotalPolicy?.mode === 'unlimited';
+      if ($('cap-total')) $('cap-total').value = pol.limits.maxTotalPolicy?.mode === 'capped' ? atomicToHuman(pol.limits.maxTotalPolicy.atomic, dec) : '';
+      if ($('cap-orders-unlimited')) $('cap-orders-unlimited').checked = pol.limits.maxOrderCountPolicy?.mode === 'unlimited';
+      if ($('cap-max-orders')) $('cap-max-orders').value = pol.limits.maxOrderCountPolicy?.mode === 'capped' ? String(pol.limits.maxOrderCountPolicy.count) : '';
+    }
+    if (pol.sellerScope) {
+      if ($('spend-seller-scope')) $('spend-seller-scope').value = pol.sellerScope.mode;
+      if ($('allowed-sellers') && pol.sellerScope.mode === 'allowlist') {
+        $('allowed-sellers').value = (pol.sellerScope.allowedSellers || []).join(', ');
+      }
+    }
+    if (pol.serviceScope) {
+      if ($('spend-service-scope')) $('spend-service-scope').value = pol.serviceScope.mode;
+      if ($('allowed-services') && pol.serviceScope.mode === 'allowlist') {
+        $('allowed-services').value = (pol.serviceScope.allowedServices || []).join(', ');
+      }
+    }
+    syncFundingSourceUi();
+
     renderDurableOrders(data.orders || []);
     const pill = $('spend-policy-status-pill');
     if (pill) {
-      pill.textContent = data.budget.frozen
-        ? `FROZEN · v${data.budget.policy?.version || 1}`
-        : `✓ Active v${data.budget.policy?.version || 1} (${data.budget.policy?.approvalMode || 'browse_only'})`;
-      pill.classList.toggle('frozen', Boolean(data.budget.frozen));
-      pill.classList.toggle('ok', !data.budget.frozen);
+      pill.textContent = serverFrozen
+        ? `FROZEN · v${pol.version || 1}`
+        : `✓ Active v${pol.version || 1} (${pol.approvalMode || 'browse_only'})`;
+      pill.classList.toggle('frozen', serverFrozen);
+      pill.classList.toggle('ok', !serverFrozen);
     }
     const fb = $('spend-policy-feedback');
+    const sym = String(pol.asset?.symbol || 'CCD');
     if (fb) {
       fb.style.color = '#86efac';
-      fb.textContent = `✓ Live Budget ${data.budget.budgetId}: Remaining Daily ${data.remainingDailyAtomic} atomic · Open Holds ${data.openHolds?.purchaseAtomic || '0'} atomic (${data.openHolds?.orderCount || 0} order(s)) · Committed Orders: ${data.budget.distinctCommittedOrders || 0}`;
+      fb.textContent = `✓ Live Budget ${data.budget.budgetId} (${pol.fundingSource || 'dedicated_payer'}): Remaining Daily ${atomicToHuman(data.remainingDailyAtomic, dec)} ${sym} · Open Holds ${atomicToHuman(data.openHolds?.purchaseAtomic || '0', dec)} ${sym} (${data.openHolds?.orderCount || 0} order(s)) · Committed Orders: ${data.budget.distinctCommittedOrders || 0}`;
     }
     saveProfileToLocalStorage();
     updateBudgetAndStepperUi();
+    void refreshPairedDevicesUi(false);
   }
+
+  function syncFundingSourceUi() {
+    const src = $('spend-funding-source')?.value || 'dedicated_payer';
+    const isHosted = src === 'hosted_balance';
+    const hostedPanel = $('hosted-balance-panel');
+    const payerWrap = $('dedicated-payer-field-wrap');
+    const custodyBanner = $('funding-custody-banner');
+    if (hostedPanel) hostedPanel.hidden = !isHosted;
+    if (payerWrap) payerWrap.hidden = isHosted;
+    if (custodyBanner) {
+      custodyBanner.textContent = isHosted
+        ? 'Operator Custody (Hosted Mainnet Balance): Funds are held in the verified Concordium Mainnet treasury. Deposits only add funds; your signed Spend Control policy governs spending. Withdrawals return strictly to your pinned originating Concordium account and work even while frozen.'
+        : 'Non-Custodial Dedicated Payer: Your dedicated payer key stays strictly in your local encrypted vault (separate from your main owner wallet). Manual 1-order browser wallet checkout also works anytime in Browse Only mode.';
+    }
+    if (isHosted) void refreshHostedBalanceUi(false);
+  }
+
+  async function refreshHostedBalanceUi(interactive = false) {
+    const fb = $('hosted-balance-feedback');
+    const addrEl = $('hosted-treasury-address');
+    const memoEl = $('hosted-deposit-memo');
+    const sumEl = $('hosted-balance-summary');
+    const destEl = $('hosted-withdraw-dest');
+    if (!launcherState.ownerAddress) {
+      if (addrEl) addrEl.textContent = 'Connect Concordium Wallet in Step 1 first';
+      return;
+    }
+    try {
+      const res = await ownerAuthorizedFetch(
+        `${LOBBY_API_BASE}/api/v1/hosted-balance/status`,
+        { method: 'GET' },
+        interactive ? fb : null,
+        interactive,
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (!data.enabled) {
+        launcherState.verifiedHostedTreasuryAddress = '';
+        if (addrEl) addrEl.textContent = 'Hosted Mainnet Balance is currently disabled on this host (use Dedicated Mainnet Payer)';
+        if (fb) fb.textContent = data.custodyDisclosure || '';
+        return;
+      }
+      if (!data.verifiedDepositReady || !data.treasuryAddress) {
+        launcherState.verifiedHostedTreasuryAddress = '';
+        if (addrEl) addrEl.textContent = `Awaiting treasury signer startup verification (${data.readinessReason || 'unverified'})`;
+        return;
+      }
+      launcherState.verifiedHostedTreasuryAddress = data.treasuryAddress;
+      if (addrEl) addrEl.textContent = data.treasuryAddress;
+      if (memoEl) memoEl.textContent = data.depositMemoCode || 'Auto-matched by pinned sender';
+      const fmtCcd = (a) => (Number(a || 0) / 1e6).toFixed(6).replace(/\.?0+$/, '') || '0';
+      const avail = fmtCcd(data.balances?.availableAtomic);
+      const held = fmtCcd(data.balances?.heldAtomic);
+      const wdrPend = fmtCcd(data.balances?.pendingWithdrawalAtomic);
+      const feeEst = data.estimatedWithdrawalFeeAtomic ? ` · Est. withdrawal chain fee: ${fmtCcd(data.estimatedWithdrawalFeeAtomic)} CCD (buyer-paid)` : '';
+      if (sumEl) sumEl.textContent = `${avail} CCD available · ${held} CCD held · ${wdrPend} CCD pending withdrawal${feeEst}`;
+      if (destEl) destEl.value = data.balances?.pinnedOriginAddress || launcherState.ownerAddress;
+      if (fb && interactive) {
+        fb.style.color = '#86efac';
+        fb.textContent = `✓ Verified Hosted Treasury (${data.network}).`;
+      }
+    } catch (err) {
+      if (fb && interactive) {
+        fb.style.color = '#fca5a5';
+        fb.textContent = `Hosted balance status error: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
+  }
+
+  async function refreshPairedDevicesUi(interactive = false) {
+    const listEl = $('paired-devices-list');
+    const pill = $('paired-mcp-status-pill');
+    if (!launcherState.ownerAddress || !listEl) return;
+    try {
+      const res = await ownerAuthorizedFetch(
+        `${LOBBY_API_BASE}/api/v1/spend-control/pair/devices`,
+        { method: 'GET' },
+        null,
+        interactive,
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) return;
+      const active = (Array.isArray(data.devices) ? data.devices : []).filter((d) => !d.revokedAt);
+      launcherState.verifiedPairedDevices = active;
+      if (pill) {
+        pill.textContent = active.length > 0 ? `✓ Paired (${active.length} active device${active.length === 1 ? '' : 's'})` : 'Unpaired (Read-Only MCP)';
+        pill.classList.toggle('ok', active.length > 0);
+      }
+      listEl.textContent = '';
+      if (active.length === 0) {
+        listEl.textContent = 'No paired CLI / MCP devices yet. Generate a 5-minute code above and run `agent-os pay pair` locally.';
+        return;
+      }
+      for (const dev of active) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.6);margin-top:4px;';
+        const info = document.createElement('span');
+        info.textContent = `${dev.label} (${dev.deviceId}) · Budget ${dev.budgetId} · ${dev.network} (${dev.fundingSource})`;
+        const revBtn = document.createElement('button');
+        revBtn.type = 'button';
+        revBtn.className = 'launch-btn secondary sm';
+        revBtn.textContent = 'Revoke';
+        revBtn.addEventListener('click', async () => {
+          await ownerAuthorizedFetch(
+            `${LOBBY_API_BASE}/api/v1/spend-control/pair/revoke`,
+            { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ deviceId: dev.deviceId }) },
+            $('spend-policy-feedback'),
+            true,
+          );
+          await refreshPairedDevicesUi(true);
+        });
+        row.appendChild(info);
+        row.appendChild(revBtn);
+        listEl.appendChild(row);
+      }
+    } catch {
+      // ignore passive refresh error
+    }
+  }
+
+  $('spend-funding-source')?.addEventListener('change', () => syncFundingSourceUi());
+  $('btn-hosted-refresh')?.addEventListener('click', () => { void refreshHostedBalanceUi(true); });
+  $('btn-hosted-scan')?.addEventListener('click', async () => {
+    const fb = $('hosted-balance-feedback');
+    if (fb) { fb.style.color = 'var(--color-cyan)'; fb.textContent = 'Scanning finalized Concordium transfers to treasury…'; }
+    try {
+      const res = await ownerAuthorizedFetch(`${LOBBY_API_BASE}/api/v1/hosted-balance/scan`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }, fb, true);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (fb) {
+        fb.style.color = '#86efac';
+        fb.textContent = `✓ Deposit scan complete: ${data.scan?.creditedCount ?? 0} credited, ${data.scan?.unmatchedCount ?? 0} unmatched.`;
+      }
+      await refreshHostedBalanceUi(false);
+    } catch (err) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = `Deposit scan failed: ${err instanceof Error ? err.message : String(err)}`; }
+    }
+  });
+  $('btn-hosted-withdraw')?.addEventListener('click', async () => {
+    const fb = $('hosted-balance-feedback');
+    const amtStr = ($('hosted-withdraw-amount')?.value || '').trim();
+    const destAddr = ($('hosted-withdraw-dest')?.value || '').trim();
+    if (!amtStr || Number(amtStr) <= 0 || !destAddr) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = 'Enter a positive CCD amount and ensure your pinned return destination is loaded.'; }
+      return;
+    }
+    try {
+      const amountAtomic = decimalInputToAtomicString(amtStr, 6);
+      const res = await ownerAuthorizedFetch(
+        `${LOBBY_API_BASE}/api/v1/hosted-balance/withdraw`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ destinationAddress: destAddr, amountAtomic, feePayer: 'buyer' }),
+        },
+        fb,
+        true,
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (fb) {
+        fb.style.color = '#86efac';
+        fb.textContent = `✓ Owner withdrawal ${data.withdrawal?.withdrawalId} (${data.withdrawal?.status}) to pinned origin ${destAddr.slice(0, 12)}…`;
+      }
+      await refreshHostedBalanceUi(false);
+    } catch (err) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = `Withdrawal failed: ${err instanceof Error ? err.message : String(err)}`; }
+    }
+  });
+  $('btn-generate-pairing-code')?.addEventListener('click', async () => {
+    const out = $('pairing-code-output');
+    const fb = $('spend-policy-feedback');
+    if (!launcherState.activeBudgetId) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = 'Sign & save your Spend Control policy first before generating a pairing code.'; }
+      return;
+    }
+    try {
+      const res = await ownerAuthorizedFetch(
+        `${LOBBY_API_BASE}/api/v1/spend-control/pair/create`,
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ budgetId: launcherState.activeBudgetId }) },
+        fb,
+        true,
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data.code) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (out) {
+        out.hidden = false;
+        out.textContent = `Single-Use 5-Min Pairing Code: ${data.code} (expires ${data.expiresAt}) — Run \`agent-os pay pair\` in your terminal and paste this code at the private prompt (never pass as a CLI flag).`;
+      }
+    } catch (err) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = `Could not generate pairing code: ${err instanceof Error ? err.message : String(err)}`; }
+    }
+  });
+  $('btn-refresh-paired-devices')?.addEventListener('click', () => { void refreshPairedDevicesUi(true); });
 
   async function refreshLiveSpendBudget(interactive = true) {
     const fb = $('spend-policy-feedback');
@@ -3887,7 +4117,11 @@ function initLauncher() {
     const fb = $('spend-policy-feedback');
     const cfg = readConfigFromForm();
     const approvalMode = $('spend-approval-mode')?.value || 'browse_only';
-    const payerAddr = ($('spend-dedicated-payer')?.value || '').trim();
+    const fundingSource = $('spend-funding-source')?.value === 'hosted_balance' ? 'hosted_balance' : 'dedicated_payer';
+    const payerAddr =
+      fundingSource === 'hosted_balance'
+        ? launcherState.verifiedHostedTreasuryAddress
+        : ($('spend-dedicated-payer')?.value || '').trim();
     const railParts = String($('spend-asset-rail')?.value || 'ccd:mainnet|CCD|6').split('|');
     const network = railParts[0] || 'ccd:mainnet';
     const assetId = railParts[1] || 'CCD';
@@ -3899,7 +4133,13 @@ function initLauncher() {
       return;
     }
     if (approvalMode !== 'browse_only' && !payerAddr) {
-      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = 'Enter a separate Dedicated Concordium Agent Payer Address (distinct from your main owner wallet) to enable spending.'; }
+      if (fb) {
+        fb.style.color = '#fca5a5';
+        fb.textContent =
+          fundingSource === 'hosted_balance'
+            ? 'Hosted Mainnet Balance treasury is not verified on this host yet. Refresh Hosted Balance status or switch to Dedicated Mainnet Payer.'
+            : 'Enter a separate Dedicated Concordium Agent Payer Address (distinct from your main owner wallet) to enable spending.';
+      }
       return;
     }
     if (payerAddr && payerAddr === launcherState.ownerAddress) {
@@ -3914,10 +4154,14 @@ function initLauncher() {
     const rawOrdersVal = ($('cap-max-orders')?.value || '').trim();
     const ordersUnlimitedChecked = Boolean($('cap-orders-unlimited')?.checked);
     const sellerScopeMode = $('spend-seller-scope')?.value || 'allowlist';
+    const serviceScopeMode = $('spend-service-scope')?.value || 'allowlist';
+    const allowedServices = ($('allowed-services')?.value || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
     const expiryDays = Math.max(1, Math.min(365, Number($('spend-expiry-days')?.value || 30)));
 
-    // Blocker #3: Require an explicit owner choice for optional limits — never silently default blank to Unlimited
-    // and never let an Unlimited checkbox silently override a typed numeric cap!
+    // Blocker #3: Require explicit owner choices for optional limits, seller scope, AND service scope!
     if (approvalMode !== 'browse_only') {
       if (totalUnlimitedChecked && rawTotalVal !== '') {
         if (fb) { fb.style.color = '#fca5a5'; fb.textContent = 'Conflicting Lifetime Total choice: clear the numeric value OR uncheck Unlimited.'; }
@@ -3942,6 +4186,13 @@ function initLauncher() {
         }
         return;
       }
+      if (serviceScopeMode === 'allowlist' && allowedServices.length === 0) {
+        if (fb) {
+          fb.style.color = '#fca5a5';
+          fb.textContent = 'SERVICE_ALLOWLIST_EMPTY: Specify at least one allowed service slug OR explicitly switch Service Scope Policy to "Any Service From Allowed Sellers".';
+        }
+        return;
+      }
     }
 
     const totalUnlimited = totalUnlimitedChecked;
@@ -3963,6 +4214,7 @@ function initLauncher() {
       agentDid: cfg.agentDid,
       network,
       payerAddress: payerAddr || 'DEDICATED_PAYER_UNSET_BROWSE_ONLY',
+      fundingSource,
       bindingNonce: String(launcherState.bindingNonce ?? '0'),
       asset: { assetId, symbol: assetSymbol, decimals },
       feeAsset: { assetId: 'CCD', symbol: 'CCD', decimals: 6 },
@@ -3991,7 +4243,10 @@ function initLauncher() {
         sellerScopeMode === 'explicit_any_verified'
           ? { mode: 'explicit_any_verified' }
           : { mode: 'allowlist', allowedSellers: cfg.allowedSellers },
-      serviceScope: { mode: 'explicit_any_for_seller' },
+      serviceScope:
+        serviceScopeMode === 'explicit_any_for_seller'
+          ? { mode: 'explicit_any_for_seller' }
+          : { mode: 'allowlist', allowedServices },
       allowedOperations: ['x402-pay'],
       issuedAt: nowIso,
       expiresAt,

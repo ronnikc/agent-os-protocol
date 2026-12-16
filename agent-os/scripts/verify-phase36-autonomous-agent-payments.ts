@@ -2557,7 +2557,51 @@ async function main(): Promise<void> {
     assert.ok(stdioPairedTools.includes('get_order_status'));
     console.log('  [PASS] AO-36W: Real spawned stdio commerce-mcp-cli verified (6 unpaired read-only vs 10 paired governed tools)');
 
-    console.log('\nPhase 36 + PR A + PR B autonomous agent payments verification passed cleanly.\n');
+    // -----------------------------------------------------------------------
+    // 24. AO-36Y: PR C Self-Service 2-Mode & Dual-Funding UX, Storage Allowlist, Freeze Retry & Explicit Service Scope
+    // -----------------------------------------------------------------------
+    const prcLaunchHtml = readFileSync(join(ROOT, 'apps/website/launch/index.html'), 'utf8');
+    const prcLaunchJs = readFileSync(join(ROOT, 'apps/website/launch/app.js'), 'utf8');
+    const prcServicesJs = readFileSync(join(ROOT, 'apps/website/services/app.js'), 'utf8');
+
+    assert.ok(prcLaunchHtml.includes('id="spend-funding-source"'), '/launch/index.html must expose funding source selector');
+    assert.ok(prcLaunchHtml.includes('id="hosted-balance-panel"'), '/launch/index.html must expose Hosted Mainnet Balance panel');
+    assert.ok(prcLaunchHtml.includes('id="spend-service-scope"'), '/launch/index.html must expose explicit Service Scope selector');
+    assert.ok(prcLaunchHtml.includes('id="allowed-services"'), '/launch/index.html must expose explicit allowed services input');
+    assert.ok(prcLaunchHtml.includes('id="device-pairing-panel"'), '/launch/index.html must expose 5-min Device Pairing panel');
+    assert.ok(prcLaunchHtml.includes('id="btn-hosted-withdraw"'), '/launch/index.html must expose owner withdrawal control usable while frozen');
+
+    // Freeze retry state machine (`desiredFrozen` vs `acknowledgedFrozen` -> "Retry Freeze")
+    assert.ok(prcLaunchJs.includes('desiredFrozen') && prcLaunchJs.includes('acknowledgedFrozen'), '/launch/app.js must track desiredFrozen vs acknowledgedFrozen');
+    assert.ok(prcLaunchJs.includes("'Retry Freeze'"), '/launch/app.js must display Retry Freeze when freeze is unconfirmed');
+
+    // Header-only private artifact retrieval in both /launch/app.js and /services/app.js
+    assert.ok(prcLaunchJs.includes('URL.createObjectURL(blob)') && prcLaunchJs.includes('URL.revokeObjectURL('), '/launch/app.js must render private artifacts via revocable Blob URLs');
+    assert.ok(prcServicesJs.includes('URL.createObjectURL(artBlob)') && prcServicesJs.includes('URL.revokeObjectURL('), '/services/app.js must render private artifacts via revocable Blob URLs');
+
+    // Storage allowlist: neither localStorage nor sessionStorage may restore unsigned spending caps or Unlimited checkboxes!
+    const restoreLocalBody = prcLaunchJs.slice(
+      prcLaunchJs.indexOf('function restoreProfileFromLocalStorage()'),
+      prcLaunchJs.indexOf('function buildHostedCommerceMcpUrlFromForm()'),
+    );
+    assert.equal(restoreLocalBody.includes("cap-total-unlimited"), false, 'localStorage restore must NEVER restore cap-total-unlimited');
+    assert.equal(restoreLocalBody.includes("cap-per-tx"), false, 'localStorage restore must NEVER restore unsigned cap-per-tx');
+    const restoreSessionBody = prcLaunchJs.slice(
+      prcLaunchJs.indexOf('function restoreDraftFromSession()'),
+      prcLaunchJs.indexOf('function setCcdWizardOpen('),
+    );
+    assert.equal(restoreSessionBody.includes("cap-per-tx"), false, 'sessionStorage restore must NEVER restore unsigned cap-per-tx');
+    assert.equal(restoreSessionBody.includes("allowed-sellers"), false, 'sessionStorage restore must NEVER restore unsigned allowed-sellers');
+
+    // Service scope must NOT silently hardcode explicit_any_for_seller!
+    assert.equal(
+      prcLaunchJs.includes("serviceScope: { mode: 'explicit_any_for_seller' }"),
+      false,
+      '/launch/app.js must bind explicit serviceScope from owner choice, never silent explicit_any_for_seller',
+    );
+    console.log('  [PASS] AO-36Y: PR C self-service dual-funding UX, storage allowlists, freeze retry state machine, explicit service scope & header-only Blob previews verified');
+
+    console.log('\nPhase 36 + PR A + PR B + PR C autonomous agent payments verification passed cleanly.\n');
   } finally {
     try {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

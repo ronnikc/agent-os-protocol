@@ -554,17 +554,20 @@
           <strong>Your Guardrail:</strong> Fresh profiles open in <strong>Browse Only (Spending Off — $0 limit)</strong>. Choose an approval mode and enter your own limits below when you want this agent to spend.
         </div>
 
-        <!-- Unified Spend Control & Dedicated Payer Controls (Phase 36 / v5.0.0) -->
+        <!-- Unified Spend Control & Dual-Funding Controls (v5.0.0) -->
         <div class="launch-row" style="margin-bottom:10px;">
           <label class="launch-field">Spend Control Mode (Single Source of Authority)
             <select id="spend-approval-mode">
-              <option value="browse_only" selected>Browse Only (Spending Off · $0)</option>
-              <option value="ask_every_time">Ask Every Time (Owner Approves Every Order)</option>
-              <option value="auto_within_limits">Auto Within Limits (Dedicated Agent Payer)</option>
+              <option value="browse_only" selected>Browse Only (Spending Off · Manual Wallet Checkout Available)</option>
+              <option value="ask_every_time">Ask Every Time (Owner Approves Every Autonomous Order)</option>
+              <option value="auto_within_limits">Auto Within Limits (Autonomous Spending Within Your Caps)</option>
             </select>
           </label>
-          <label class="launch-field">Dedicated Concordium Agent Payer Address (Distinct from Main Owner Wallet)
-            <input id="spend-dedicated-payer" placeholder="Optional for Browse Only — paste a separate 50-char CCD payer account (4...)" maxlength="56" />
+          <label class="launch-field">Autonomous Funding Source (Non-Custodial vs Operator Custody)
+            <select id="spend-funding-source">
+              <option value="dedicated_payer" selected>Dedicated Mainnet Payer (Non-Custodial · Key Stays in Your Local Vault)</option>
+              <option value="hosted_balance">Hosted Mainnet Balance (Operator Custody · Self-Service Treasury)</option>
+            </select>
           </label>
           <label class="launch-field">Budget Network &amp; Asset
             <select id="spend-asset-rail">
@@ -573,6 +576,57 @@
               <option value="ccd:mainnet|PLT:EURQ|6">Concordium Mainnet · EURQ (PLT)</option>
             </select>
           </label>
+        </div>
+
+        <div class="launch-row" style="margin-bottom:10px;">
+          <label class="launch-field" id="dedicated-payer-field-wrap">Dedicated Concordium Agent Payer Address (Non-Custodial · Distinct from Main Owner Wallet)
+            <input id="spend-dedicated-payer" placeholder="Optional for Browse Only — paste a separate 50-char CCD payer account (4...)" maxlength="56" />
+          </label>
+          <div class="launch-field" style="justify-content:center;font-size:11.5px;color:#cbd5e1;padding:8px 10px;border-radius:8px;background:rgba(5,11,24,0.65);border:1px solid var(--color-border);" id="funding-custody-banner">
+            <strong>Non-Custodial Dedicated Payer:</strong> Your dedicated payer key stays strictly in your local encrypted vault. Manual 1-order browser wallet checkout also works anytime in Browse Only ($0) mode.
+          </div>
+        </div>
+
+        <!-- Self-Service Hosted Mainnet Balance Panel (Shown when fundingSource === hosted_balance; Operator Custody Disclosed Clearly) -->
+        <div id="hosted-balance-panel" hidden style="padding:12px 14px;border-radius:10px;background:rgba(15,23,42,0.78);border:1px solid rgba(56,189,248,0.35);margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <div>
+              <strong style="font-size:13px;color:var(--color-text);">Hosted Mainnet Balance (Operator-Custody Self-Service Treasury)</strong>
+              <div id="hosted-custody-disclosure" style="font-size:11.5px;color:#fde68a;margin-top:2px;">
+                Operator Custody Notice: Deposits go to the verified operator Concordium treasury. Deposits only add funds — spending authority still comes exclusively from your signed Spend Control policy. Withdrawals return only to your pinned originating Concordium account and work even while agent spending is frozen.
+              </div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="launch-btn secondary sm" id="btn-hosted-refresh">Refresh Balance</button>
+              <button type="button" class="launch-btn secondary sm" id="btn-hosted-scan">Scan Finalized Deposits</button>
+            </div>
+          </div>
+          <div class="mint-meta-grid" style="margin-bottom:10px;">
+            <div class="mint-meta-item">
+              <span>Verified Treasury Deposit Address</span>
+              <code id="hosted-treasury-address">Loading verified treasury status…</code>
+            </div>
+            <div class="mint-meta-item">
+              <span>Your Personal Deposit Memo Reference</span>
+              <code id="hosted-deposit-memo">Connect Concordium Wallet first</code>
+            </div>
+            <div class="mint-meta-item">
+              <span>Live Hosted Balance / Pending Holds</span>
+              <div id="hosted-balance-summary" style="font-size:12px;color:#86efac;">0 CCD available · 0 CCD held</div>
+            </div>
+          </div>
+          <div class="launch-row" style="margin-bottom:6px;align-items:end;">
+            <label class="launch-field">Owner Withdrawal Amount (CCD · Returns Strictly to Pinned Origin · Usable While Frozen)
+              <input id="hosted-withdraw-amount" type="number" min="0" step="0.1" value="" placeholder="Enter CCD amount to withdraw" />
+            </label>
+            <label class="launch-field">Pinned Return Destination (Read-Only)
+              <input id="hosted-withdraw-dest" type="text" readonly placeholder="Pinned automatically from your first deposit" />
+            </label>
+            <div class="launch-actions" style="margin:0;">
+              <button type="button" class="launch-btn secondary sm" id="btn-hosted-withdraw">Withdraw to Pinned Origin →</button>
+            </div>
+          </div>
+          <div id="hosted-balance-feedback" role="status" style="font-size:11.5px;color:var(--color-cyan);"></div>
         </div>
 
         <div class="launch-actions" style="margin-bottom:12px;">
@@ -617,6 +671,12 @@
               <option value="explicit_any_verified">Any Verified Merchant (Explicit Consent)</option>
             </select>
           </label>
+          <label class="launch-field">Service Scope Policy (Explicit owner choice — no silent wildcards)
+            <select id="spend-service-scope">
+              <option value="allowlist" selected>Specific Service Slugs Only (Below)</option>
+              <option value="explicit_any_for_seller">Any Service From Allowed Sellers (Explicit Consent)</option>
+            </select>
+          </label>
           <label class="launch-field">Policy Authorization Expiry
             <select id="spend-expiry-days">
               <option value="7">7 Days</option>
@@ -624,9 +684,33 @@
               <option value="90">90 Days</option>
             </select>
           </label>
-          <label class="launch-field">Trusted Stores &amp; x402 Services (comma-separated DIDs, origins, or seller|payee pairs)
+        </div>
+        <div class="launch-row">
+          <label class="launch-field">Trusted Stores &amp; Sellers (comma-separated DIDs, origins, or seller|payee pairs)
             <input id="allowed-sellers" placeholder="e.g. https://lobby.agent-os-protocol.com, x402-doctor.fizzl.eu" />
           </label>
+          <label class="launch-field">Allowed Service Slugs (required when Service Scope is Specific Service Slugs)
+            <input id="allowed-services" placeholder="e.g. my-avatar-studio, fizzl-doctor" />
+          </label>
+        </div>
+
+        <!-- Single-Use 5-Minute Device Pairing for Local CLI & Paired Claude/Codex MCP (v5.0.0) -->
+        <div id="device-pairing-panel" style="padding:12px 14px;border-radius:10px;background:rgba(5,11,24,0.72);border:1px solid var(--color-border);margin:10px 0 12px 0;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div>
+              <strong style="font-size:13px;color:var(--color-text);">Pair Local CLI or Claude / Codex MCP (5-Min Single-Use Code · Zero Keys in MCP JSON)</strong>
+              <div style="font-size:11.5px;color:var(--color-text-muted);margin-top:2px;">
+                Sign your Spend Control policy first, then generate a 5-minute single-use code and run <code>agent-os pay pair</code> locally. Paired devices can never modify policy or withdraw hosted funds.
+              </div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <span class="launch-pill" id="paired-mcp-status-pill">Unpaired (Read-Only MCP)</span>
+              <button type="button" class="launch-btn secondary sm" id="btn-generate-pairing-code">Generate 5-Min Pairing Code</button>
+              <button type="button" class="launch-btn secondary sm" id="btn-refresh-paired-devices">Refresh Devices</button>
+            </div>
+          </div>
+          <div id="pairing-code-output" hidden style="margin-top:8px;padding:10px;border-radius:8px;background:rgba(2,6,23,0.9);border:1px solid rgba(0,229,212,0.4);font-size:12px;color:#86efac;"></div>
+          <div id="paired-devices-list" style="margin-top:8px;font-size:12px;color:var(--color-text-muted);"></div>
         </div>
         <div class="launch-row">
           <label class="launch-field">Optional Approval Alert Webhook (Slack / Discord / Telegram — notify-only, can never sign)
