@@ -1328,6 +1328,8 @@ export interface X402PendingDeliveryRecord {
   amountAtomic?: string;
   settlementKind?: string;
   internalPaymentId?: string;
+  /** Original paid rail snapshot so recovery still honors the paid terms even if the seller later reprices the service! */
+  paidRail?: X402PaymentRail;
   /** Original paid invocation payload persisted so recovery executes the EXACT original job (never allowing prompt substitution). */
   originalInput?: Record<string, unknown>;
   attemptCount?: number;
@@ -1791,16 +1793,50 @@ export class X402ServiceMarketplaceStore {
   verifyAndConsumePayment(
     slug: string,
     payment: X402ParsedPaymentHeader,
+    pendingJob?: {
+      ownerDid?: string;
+      orderId?: string;
+      settlementKind?: string;
+      internalPaymentId?: string;
+      originalInput?: Record<string, unknown>;
+    },
   ): { rail: X402PaymentRail; paymentId: string; txHash: string; payer: string } {
     const validated = this.validatePaymentHeader(slug, payment);
     const svc = this.getService(slug)!;
 
+    const nowIso = new Date().toISOString();
     if (!payment.dryRun) {
       for (const key of validated.replayKeys) this.usedPaymentKeys.add(key);
+      // ATOMICALLY persist the recoverable paid fulfillment job (with original paid rail & input)
+      // in the EXACT SAME disk commit as the replay lock, so a crash before fulfillment NEVER
+      // strands a buyer with HTTP 409 or breaks recovery if the seller later reprices the service!
+      if (validated.txHash) {
+        const pendingKey = `${svc.slug}:${validated.txHash.toLowerCase()}`;
+        if (!this.pendingDeliveries.has(pendingKey)) {
+          this.pendingDeliveries.set(pendingKey, {
+            slug: svc.slug,
+            txHash: validated.txHash,
+            paymentId: validated.paymentId,
+            payer: validated.payer,
+            ownerDid: pendingJob?.ownerDid,
+            orderId: pendingJob?.orderId ?? payment.orderId,
+            network: validated.rail.chain,
+            asset: validated.rail.asset,
+            amountDisplay: validated.rail.amountDisplay,
+            settlementKind: pendingJob?.settlementKind ?? payment.settlementKind,
+            internalPaymentId: pendingJob?.internalPaymentId ?? payment.internalPaymentId,
+            paidRail: structuredClone(validated.rail),
+            originalInput: pendingJob?.originalInput ? structuredClone(pendingJob.originalInput) : undefined,
+            attemptCount: 0,
+            error: 'Payment consumed; fulfillment pending.',
+            recordedAt: nowIso,
+          });
+        }
+      }
     }
 
     svc.invocationsCount += 1;
-    svc.updatedAt = new Date().toISOString();
+    svc.updatedAt = nowIso;
     this.saveToDisk();
 
     return {

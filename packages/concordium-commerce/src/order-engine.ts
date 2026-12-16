@@ -47,6 +47,7 @@ import {
   type SignedSpendControlPolicy,
   type SpendOrderQuoteForDecision,
 } from './spend-control-policy.js';
+import { validatePngImageBytes } from './png-validator.js';
 
 interface SqliteStatementLike {
   run(...params: unknown[]): unknown;
@@ -158,6 +159,7 @@ interface OrderLedgerBackend {
   listActiveHoldOrdersForPayer(network: string, payerAddress: string): AuthoritativeOrderRecord[];
   listOpenOrdersForBudget(budgetId: string): AuthoritativeOrderRecord[];
   listOrdersForBudget(budgetId: string, ownerDid?: string): AuthoritativeOrderRecord[];
+  listOrdersByStatus(status: AuthoritativeOrderStatus): AuthoritativeOrderRecord[];
   listBudgetIdsForOwner(ownerDid?: string): string[];
   close(): void;
 }
@@ -353,6 +355,11 @@ class SqliteOrderLedgerBackend implements OrderLedgerBackend {
     const rows = ownerDid
       ? this.db.prepare('SELECT payload_json FROM orders WHERE budget_id = ? AND owner_did = ? ORDER BY created_at DESC').all(budgetId, ownerDid)
       : this.db.prepare('SELECT payload_json FROM orders WHERE budget_id = ? ORDER BY created_at DESC').all(budgetId);
+    return rows.filter((r) => typeof r.payload_json === 'string').map((r) => JSON.parse(r.payload_json as string) as AuthoritativeOrderRecord);
+  }
+
+  listOrdersByStatus(status: AuthoritativeOrderStatus): AuthoritativeOrderRecord[] {
+    const rows = this.db.prepare('SELECT payload_json FROM orders WHERE status = ? ORDER BY updated_at ASC').all(status);
     return rows.filter((r) => typeof r.payload_json === 'string').map((r) => JSON.parse(r.payload_json as string) as AuthoritativeOrderRecord);
   }
 
@@ -558,6 +565,14 @@ class LockedFileOrderLedgerBackend implements OrderLedgerBackend {
       .map((o) => structuredClone(o));
   }
 
+  listOrdersByStatus(status: AuthoritativeOrderStatus): AuthoritativeOrderRecord[] {
+    const s = this.readFreshState();
+    return Object.values(s.orders)
+      .filter((o) => o.status === status)
+      .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))
+      .map((o) => structuredClone(o));
+  }
+
   listBudgetIdsForOwner(ownerDid?: string): string[] {
     const s = this.readFreshState();
     return Object.values(s.budgets)
@@ -610,6 +625,7 @@ export type AuthoritativeOrderStatus =
   | 'paid_delivery_pending'
   | 'settled'
   | 'delivered'
+  | 'refunded'
   | 'denied'
   | 'expired'
   | 'failed_before_submit'
@@ -696,9 +712,24 @@ export interface AuthoritativeOrderRecord {
     submittedAt: string;
     txHash?: string;
     nonce?: string;
+    expiryUnixSec?: number;
+  };
+  deliveryClaim?: {
+    claimId: string;
+    claimedAt: string;
+    leaseExpiresAt: string;
   };
   settlement?: OrderSettlementEvidence;
   delivery?: OrderPrivateDeliveryRecord;
+  refund?: {
+    caseId: string;
+    refundedAtomic: string;
+    refundedAt: string;
+    reason: string;
+    ownerDid?: string;
+    sellerDid?: string;
+    settlementKind?: string;
+  };
   recoveryNote?: string;
   createdAt: string;
   updatedAt: string;
@@ -1635,7 +1666,7 @@ export class AuthoritativeOrderEngine {
    */
   async markSubmitted(
     orderId: string,
-    attempt: { attemptId: string; txHash?: string; nonce?: string },
+    attempt: { attemptId: string; txHash?: string; nonce?: string; expiryUnixSec?: number },
     liveChecks?: { liveBindingNonce?: string; livePayerAddress?: string },
   ): Promise<AuthoritativeOrderRecord> {
     const outcome = await this.withImmediateTx<
@@ -1656,6 +1687,10 @@ export class AuthoritativeOrderEngine {
       const incomingAttemptId = String(attempt?.attemptId ?? '').trim();
       const incomingNonce = attempt?.nonce !== undefined && attempt?.nonce !== null ? String(attempt.nonce).trim() : undefined;
       const incomingTxHash = attempt?.txHash !== undefined && attempt?.txHash !== null ? String(attempt.txHash).trim() : undefined;
+      const incomingExpiryUnixSec =
+        typeof attempt?.expiryUnixSec === 'number' && Number.isFinite(attempt.expiryUnixSec) && attempt.expiryUnixSec > 0
+          ? Math.floor(attempt.expiryUnixSec)
+          : undefined;
 
       if (isSubmittedResume) {
         const existingAttempt = order.submissionAttempt;
@@ -1699,9 +1734,15 @@ export class AuthoritativeOrderEngine {
         };
       }
 
-      // If this is an idempotent resume of a `/submit` whose txHash was ALREADY persisted, return the recorded order directly
-      // (the txHash is locked and can only be reconciled or re-broadcast identically — never superseded).
+      // If this is an idempotent resume of a `/submit` whose txHash was ALREADY persisted, still update
+      // optional expiryUnixSec if missing, and return the recorded order cleanly ONLY for reconciliation/broadcast
+      // checks (caller MUST check quote/transfer expiry & on-chain status before any first broadcast!).
       if (isSubmittedResume && order.submissionAttempt?.txHash) {
+        if (!order.submissionAttempt.expiryUnixSec && incomingExpiryUnixSec) {
+          order.submissionAttempt.expiryUnixSec = incomingExpiryUnixSec;
+          order.updatedAt = nowIso;
+          this.saveOrderRow(order);
+        }
         return { ok: true, order: structuredClone(order) };
       }
 
@@ -1745,6 +1786,9 @@ export class AuthoritativeOrderEngine {
         submittedAt: order.submissionAttempt?.submittedAt ?? nowIso,
         ...(order.submissionAttempt?.nonce || incomingNonce ? { nonce: order.submissionAttempt?.nonce ?? incomingNonce } : {}),
         ...(order.submissionAttempt?.txHash || incomingTxHash ? { txHash: order.submissionAttempt?.txHash ?? incomingTxHash } : {}),
+        ...(order.submissionAttempt?.expiryUnixSec || incomingExpiryUnixSec
+          ? { expiryUnixSec: order.submissionAttempt?.expiryUnixSec ?? incomingExpiryUnixSec }
+          : {}),
       };
       order.updatedAt = nowIso;
       this.saveOrderRow(order);
@@ -1765,7 +1809,7 @@ export class AuthoritativeOrderEngine {
    */
   async recordSubmittedTxHash(
     orderId: string,
-    patch: { txHash: string; nonce?: string },
+    patch: { txHash: string; nonce?: string; expiryUnixSec?: number },
   ): Promise<AuthoritativeOrderRecord> {
     return this.withImmediateTx(() => {
       const order = this.loadOrderRow(orderId);
@@ -1775,6 +1819,10 @@ export class AuthoritativeOrderEngine {
         throw new Error(`${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Non-empty txHash is required.`);
       }
       const cleanNonce = patch.nonce !== undefined && patch.nonce !== null ? String(patch.nonce).trim() : undefined;
+      const cleanExpiry =
+        typeof patch.expiryUnixSec === 'number' && Number.isFinite(patch.expiryUnixSec) && patch.expiryUnixSec > 0
+          ? Math.floor(patch.expiryUnixSec)
+          : undefined;
 
       if (order.status === 'paid_delivery_pending' || order.status === 'settled' || order.status === 'delivered') {
         const recorded = (order.settlement?.txHash || order.submissionAttempt?.txHash || '').trim();
@@ -1799,8 +1847,16 @@ export class AuthoritativeOrderEngine {
             `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Order "${orderId}" already recorded nonce ${order.submissionAttempt.nonce}; refusing conflicting nonce ${cleanNonce}.`,
           );
         }
+        let dirty = false;
         if (!order.submissionAttempt.nonce && cleanNonce) {
           order.submissionAttempt.nonce = cleanNonce;
+          dirty = true;
+        }
+        if (!order.submissionAttempt.expiryUnixSec && cleanExpiry) {
+          order.submissionAttempt.expiryUnixSec = cleanExpiry;
+          dirty = true;
+        }
+        if (dirty) {
           order.updatedAt = new Date(this.nowFn()).toISOString();
           this.saveOrderRow(order);
         }
@@ -1820,10 +1876,83 @@ export class AuthoritativeOrderEngine {
         ...order.submissionAttempt,
         txHash: cleanTxHash,
         ...(cleanNonce ? { nonce: cleanNonce } : {}),
+        ...(cleanExpiry ? { expiryUnixSec: cleanExpiry } : {}),
       };
       order.updatedAt = nowIso;
       this.saveOrderRow(order);
       return structuredClone(order);
+    });
+  }
+
+  /**
+   * Resolves a `submitted` / `recovery_pending` order whose signed transfer is provably expired and
+   * absent on-chain (verified by caller via chain finality + account nonce), releasing the hold cleanly
+   * without leaving the order stuck in `submitted` forever or issuing a second payment.
+   */
+  async resolveExpiredAbsentSubmission(
+    orderId: string,
+    reason = 'Signed transfer expired provably absent on-chain before inclusion.',
+  ): Promise<AuthoritativeOrderRecord> {
+    return this.withImmediateTx(() => {
+      const order = this.loadOrderRow(orderId);
+      if (!order) throw new Error(`${ORDER_ENGINE_ERROR_CODES.ORDER_NOT_FOUND}: Order "${orderId}" not found.`);
+      if (order.status === 'expired' || order.status === 'failed_before_submit') {
+        return structuredClone(order);
+      }
+      if (order.status !== 'submitted' && order.status !== 'recovery_pending') {
+        throw new Error(
+          `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot resolve expired absent submission in status "${order.status}".`,
+        );
+      }
+      const nowIso = new Date(this.nowFn()).toISOString();
+      order.status = 'expired';
+      order.reservationActive = false;
+      order.decisionReason = reason;
+      order.updatedAt = nowIso;
+      this.saveOrderRow(order);
+      return structuredClone(order);
+    });
+  }
+
+  /**
+   * Durable per-order delivery lease inside SQLite `BEGIN IMMEDIATE` so overlapping runner processes
+   * (e.g. during a rolling restart) cannot run conflicting fulfillment calls or delete each other's files.
+   */
+  async tryClaimDelivery(
+    orderId: string,
+    claimId: string,
+    leaseMs = 120_000,
+  ): Promise<{ claimed: boolean; existingClaimId?: string; status?: AuthoritativeOrderStatus }> {
+    return this.withImmediateTx(() => {
+      const order = this.loadOrderRow(orderId);
+      if (!order) return { claimed: false };
+      if (order.status !== 'paid_delivery_pending' && order.status !== 'settled') {
+        return { claimed: false, status: order.status };
+      }
+      const now = this.nowFn();
+      const existing = order.deliveryClaim;
+      if (existing && existing.claimId !== claimId && Date.parse(existing.leaseExpiresAt) > now) {
+        return { claimed: false, existingClaimId: existing.claimId, status: order.status };
+      }
+      const nowIso = new Date(now).toISOString();
+      order.deliveryClaim = {
+        claimId,
+        claimedAt: nowIso,
+        leaseExpiresAt: new Date(now + Math.max(5_000, leaseMs)).toISOString(),
+      };
+      order.updatedAt = nowIso;
+      this.saveOrderRow(order);
+      return { claimed: true, status: order.status };
+    });
+  }
+
+  async releaseDeliveryClaim(orderId: string, claimId: string): Promise<void> {
+    await this.withImmediateTx(() => {
+      const order = this.loadOrderRow(orderId);
+      if (!order || order.deliveryClaim?.claimId !== claimId) return;
+      order.deliveryClaim = undefined;
+      order.updatedAt = new Date(this.nowFn()).toISOString();
+      this.saveOrderRow(order);
     });
   }
 
@@ -1983,6 +2112,8 @@ export class AuthoritativeOrderEngine {
       contentType: string;
       sellerDid: string;
       retrievalTtlMs?: number;
+      expectedWidth?: number;
+      expectedHeight?: number;
     },
   ): Promise<{ order: AuthoritativeOrderRecord; privateRetrievalToken: string }> {
     return this.withImmediateTx(() => {
@@ -1992,36 +2123,28 @@ export class AuthoritativeOrderEngine {
         throw new Error(`${ORDER_ENGINE_ERROR_CODES.DELIVERY_DIGEST_MISMATCH}: Delivered artifact cannot be empty (0 bytes).`);
       }
       if (String(input.contentType || '').toLowerCase().includes('image/png')) {
-        const b = input.artifactBytes;
-        const validSig =
-          b.byteLength >= 33 &&
-          b[0] === 0x89 &&
-          b[1] === 0x50 &&
-          b[2] === 0x4e &&
-          b[3] === 0x47 &&
-          b[4] === 0x0d &&
-          b[5] === 0x0a &&
-          b[6] === 0x1a &&
-          b[7] === 0x0a &&
-          b[12] === 0x49 &&
-          b[13] === 0x48 &&
-          b[14] === 0x44 &&
-          b[15] === 0x52;
-        const view = validSig ? new DataView(b.buffer, b.byteOffset, b.byteLength) : null;
-        const w = view ? view.getUint32(16, false) : 0;
-        const h = view ? view.getUint32(20, false) : 0;
-        const hasIend =
-          validSig &&
-          Buffer.from(b.buffer, b.byteOffset, b.byteLength).lastIndexOf(Buffer.from([0x49, 0x45, 0x4e, 0x44])) >= 24;
-        if (!validSig || w <= 0 || h <= 0 || !hasIend) {
+        const pngBuf = Buffer.isBuffer(input.artifactBytes)
+          ? input.artifactBytes
+          : Buffer.from(input.artifactBytes.buffer, input.artifactBytes.byteOffset, input.artifactBytes.byteLength);
+        const pngCheck = validatePngImageBytes(pngBuf, {
+          expectedWidth: input.expectedWidth,
+          expectedHeight: input.expectedHeight,
+          maxDimension: 8192,
+        });
+        if (!pngCheck.valid) {
           throw new Error(
-            `${ORDER_ENGINE_ERROR_CODES.DELIVERY_DIGEST_MISMATCH}: Delivered image/png bytes failed full PNG signature/IHDR/IEND integrity check.`,
+            `${ORDER_ENGINE_ERROR_CODES.DELIVERY_DIGEST_MISMATCH}: Delivered image/png failed full PNG validation (${pngCheck.error || 'corrupt PNG'}).`,
           );
         }
       }
       const computedSha = createHash('sha256').update(input.artifactBytes).digest('hex');
       if (input.expectedSha256 && input.expectedSha256.toLowerCase() !== computedSha) {
         throw new Error(`${ORDER_ENGINE_ERROR_CODES.DELIVERY_DIGEST_MISMATCH}: Delivered artifact SHA-256 does not match expected digest.`);
+      }
+      if (order.status === 'refunded') {
+        throw new Error(
+          `ORDER_ALREADY_REFUNDED: Order "${orderId}" was already refunded (case ${order.refund?.caseId ?? 'recorded'}); refusing to mark delivered.`,
+        );
       }
       if (order.status === 'delivered') {
         if (order.delivery?.artifactSha256 === computedSha && order.delivery?.sellerDid === input.sellerDid) {
@@ -2064,10 +2187,62 @@ export class AuthoritativeOrderEngine {
         deliveryReceiptDigest,
       };
       order.status = 'delivered';
+      order.deliveryClaim = undefined;
       order.updatedAt = nowIso;
       this.saveOrderRow(order);
       return { order: structuredClone(order), privateRetrievalToken: rawToken };
     });
+  }
+
+  /**
+   * Single durable terminal refund decision inside SQLite `BEGIN IMMEDIATE`, strictly mutually exclusive
+   * with `markDelivered()` so an order can NEVER be both refunded and delivered!
+   * Persists the complete recoverable obligation (`caseId`, `ownerDid`, `sellerDid`, `refundedAtomic`, `settlementKind`)
+   * so startup & periodic reconciliation can always post the matching ledger credit independently of task JSON.
+   */
+  async markRefunded(
+    orderId: string,
+    input: { caseId: string; refundedAtomic: string; reason: string },
+  ): Promise<AuthoritativeOrderRecord> {
+    return this.withImmediateTx(() => {
+      const order = this.loadOrderRow(orderId);
+      if (!order) throw new Error(`${ORDER_ENGINE_ERROR_CODES.ORDER_NOT_FOUND}: Order "${orderId}" not found.`);
+      if (order.status === 'refunded') {
+        return structuredClone(order);
+      }
+      if (order.status === 'delivered') {
+        throw new Error(
+          `REFUND_DENIED_ALREADY_DELIVERED: Order "${orderId}" has already been verified delivered and cannot be refunded.`,
+        );
+      }
+      if (order.status !== 'paid_delivery_pending' && order.status !== 'settled') {
+        throw new Error(
+          `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot mark order refunded in status "${order.status}".`,
+        );
+      }
+      const nowIso = new Date(this.nowFn()).toISOString();
+      order.status = 'refunded';
+      order.reservationActive = false;
+      order.delivery = undefined;
+      order.deliveryClaim = undefined;
+      order.refund = {
+        caseId: input.caseId,
+        refundedAtomic: input.refundedAtomic,
+        refundedAt: nowIso,
+        reason: input.reason,
+        ownerDid: order.ownerDid,
+        sellerDid: order.quote.sellerDid,
+        settlementKind: order.settlement?.kind,
+      };
+      order.updatedAt = nowIso;
+      this.saveOrderRow(order);
+      return structuredClone(order);
+    });
+  }
+
+  /** Lists all orders currently in the given status directly from durable storage (independent of task JSON). */
+  listOrdersByStatus(status: AuthoritativeOrderStatus): AuthoritativeOrderRecord[] {
+    return this.backend.listOrdersByStatus(status);
   }
 
   /** Verifies an expiring private delivery retrieval token directly against durable SQLite state. */

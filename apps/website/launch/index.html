@@ -716,12 +716,17 @@
               <option value="explicit_any_for_seller">Any Service From Allowed Sellers (Explicit Consent)</option>
             </select>
           </label>
-          <label class="launch-field">Policy Authorization Expiry
+          <label class="launch-field">Policy Authorization Expiry (Explicit choice · edits keep current deadline)
             <select id="spend-expiry-days">
+              <option value="" selected>Select expiry…</option>
+              <option value="keep" id="spend-expiry-keep-opt" hidden>Keep current expiry</option>
               <option value="7">7 Days</option>
-              <option value="30" selected>30 Days</option>
+              <option value="30">30 Days</option>
               <option value="90">90 Days</option>
+              <option value="custom">Custom date &amp; time…</option>
             </select>
+            <input id="spend-expiry-custom" type="datetime-local" hidden style="margin-top:6px;" />
+            <div id="spend-expiry-preview" style="font-size:11px;color:#94a3b8;margin-top:4px;">Choose an explicit expiry before signing (local time &amp; UTC shown).</div>
           </label>
         </div>
         <div class="launch-row">
@@ -1205,6 +1210,6 @@
     </div>
   </main>
 
-  <script type="module" src="/launch/app.js?v=5.0.0-d5"></script>
+  <script type="module" src="/launch/app.js?v=5.0.0-d6"></script>
 </body>
 </html>
