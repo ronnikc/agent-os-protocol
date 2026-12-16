@@ -7,6 +7,8 @@
  * and hosted `https://lobby.agent-os-protocol.com`.
  */
 
+import { executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=4.7.0-pay1';
+
 const LOBBY_ORIGIN = (() => {
   if (typeof window === 'undefined') return 'https://lobby.agent-os-protocol.com';
   const param = new URLSearchParams(window.location.search).get('lobby');
@@ -251,10 +253,13 @@ function openTemplatePreviewDrawer(tplId) {
   if ($('drawer-input-prompt')) $('drawer-input-prompt').value = sample.prompt || sample.topic || sample.targetSummary || '';
   if ($('drawer-style-wrap')) $('drawer-style-wrap').hidden = tpl.category !== 'image-avatars';
   if ($('drawer-rail-select')) $('drawer-rail-select').innerHTML = '<option value="0">Free Preview Only (Publish in Seller Studio to accept x402)</option>';
+  if ($('btn-drawer-pay-live')) $('btn-drawer-pay-live').hidden = true;
   if ($('btn-drawer-quote')) $('btn-drawer-quote').hidden = true;
   if ($('btn-drawer-copy-prompt')) $('btn-drawer-copy-prompt').hidden = true;
   if ($('drawer-avatar-wrap')) $('drawer-avatar-wrap').hidden = true;
   if ($('btn-drawer-use-in-launch')) $('btn-drawer-use-in-launch').hidden = true;
+  if ($('btn-drawer-download-artifact')) $('btn-drawer-download-artifact').hidden = true;
+  if ($('btn-drawer-tx-explorer')) $('btn-drawer-tx-explorer').hidden = true;
   void runDrawerDryRun();
   drawer?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -359,19 +364,37 @@ function renderServicesGrid() {
       ${skillsHtml}
       <div class="svc-rails">${railsHtml}</div>
       <div class="svc-actions">
-        <button type="button" class="mkt-btn sm" data-try-slug="${escapeHtml(svc.slug)}">Try Live Preview (Free)</button>
+        ${isLivePaid ? `<button type="button" class="mkt-btn sm" data-buy-slug="${escapeHtml(svc.slug)}">Buy &amp; Run Live (Wallet) →</button>` : ''}
+        <button type="button" class="mkt-btn secondary sm" data-try-slug="${escapeHtml(svc.slug)}">Try Free Preview</button>
         <button type="button" class="mkt-btn secondary sm" data-quote-slug="${escapeHtml(svc.slug)}">Inspect HTTP 402 Quote</button>
       </div>
     `;
     grid.appendChild(card);
   }
 
+  grid.querySelectorAll('[data-buy-slug]').forEach((btn) => {
+    btn.addEventListener('click', () => openServiceDrawer(btn.getAttribute('data-buy-slug'), 'buy'));
+  });
   grid.querySelectorAll('[data-try-slug]').forEach((btn) => {
     btn.addEventListener('click', () => openServiceDrawer(btn.getAttribute('data-try-slug'), 'preview'));
   });
   grid.querySelectorAll('[data-quote-slug]').forEach((btn) => {
     btn.addEventListener('click', () => openServiceDrawer(btn.getAttribute('data-quote-slug'), 'quote'));
   });
+}
+
+function updateDrawerPayButtonLabel() {
+  const svc = state.activeDrawerService;
+  const btn = $('btn-drawer-pay-live');
+  if (!btn) return;
+  if (!svc || !svc.backendReady || !Array.isArray(svc.paymentRails) || svc.paymentRails.length === 0) {
+    btn.hidden = true;
+    return;
+  }
+  const idx = Number($('drawer-rail-select')?.value || 0);
+  const rail = svc.paymentRails[idx] || svc.paymentRails[0];
+  btn.hidden = false;
+  btn.textContent = `Pay ${rail.amountDisplay} ${rail.asset} & Run Live (${rail.networkName}) →`;
 }
 
 function openServiceDrawer(slug, mode) {
@@ -383,6 +406,9 @@ function openServiceDrawer(slug, mode) {
   if (drawer) drawer.hidden = false;
   if ($('btn-drawer-quote')) $('btn-drawer-quote').hidden = false;
   if ($('btn-drawer-copy-prompt')) $('btn-drawer-copy-prompt').hidden = false;
+  if ($('btn-drawer-download-artifact')) $('btn-drawer-download-artifact').hidden = true;
+  if ($('btn-drawer-tx-explorer')) $('btn-drawer-tx-explorer').hidden = true;
+  if ($('btn-drawer-use-in-launch')) $('btn-drawer-use-in-launch').hidden = true;
   if ($('drawer-svc-title')) $('drawer-svc-title').textContent = svc.title;
   const sample = svc.sampleInput || {};
   if ($('drawer-input-name')) $('drawer-input-name').value = sample.agentName || svc.agentName || 'My Shopping Agent';
@@ -393,10 +419,104 @@ function openServiceDrawer(slug, mode) {
       .map((r, i) => `<option value="${i}">${escapeHtml(r.networkName)} — ${escapeHtml(r.amountDisplay)} ${escapeHtml(r.asset)} (~$${Number(r.amountUsdEstimate || 0).toFixed(2)})</option>`)
       .join('');
   }
+  updateDrawerPayButtonLabel();
   if ($('drawer-avatar-wrap')) $('drawer-avatar-wrap').hidden = true;
-  if (mode === 'quote') void runDrawerQuote();
-  else void runDrawerDryRun();
+  if (mode === 'quote') {
+    void runDrawerQuote();
+  } else if (mode === 'buy') {
+    if ($('drawer-status')) {
+      $('drawer-status').textContent = 'Customize your Agent Name & Prompt above, pick a Payment Rail, and click "Pay & Run Live" to send a real on-chain wallet payment and generate your live AI result.';
+    }
+    if ($('drawer-output-pre')) {
+      $('drawer-output-pre').textContent = 'Ready for live paid x402 execution. Enter your instructions above and click the Pay button — your browser wallet will ask you to approve the exact on-chain transfer, and the server verifies finality on-chain before running the AI agent.';
+    }
+    $('drawer-input-prompt')?.focus();
+  } else {
+    void runDrawerDryRun();
+  }
   drawer?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+async function runDrawerLivePaid() {
+  const svc = state.activeDrawerService;
+  const payBtn = $('btn-drawer-pay-live');
+  const statusEl = $('drawer-status');
+  if (!svc) return;
+  if (!svc.backendReady) {
+    if (statusEl) statusEl.textContent = 'This service is in Draft / Preview Only mode (no live AI provider key bound).';
+    return;
+  }
+  const idx = Number($('drawer-rail-select')?.value || 0);
+  const rail = (svc.paymentRails || [])[idx] || (svc.paymentRails || [])[0];
+  if (!rail) {
+    if (statusEl) statusEl.textContent = 'No payment rail available for this service.';
+    return;
+  }
+
+  const input = {
+    agentName: $('drawer-input-name')?.value?.trim() || 'My Shopping Agent',
+    prompt: $('drawer-input-prompt')?.value?.trim() || 'Futuristic cyan Nordic shield emblem',
+    topic: $('drawer-input-prompt')?.value?.trim() || '',
+    targetSummary: $('drawer-input-prompt')?.value?.trim() || '',
+    style: $('drawer-input-style')?.value || 'nordic',
+  };
+
+  if (payBtn) payBtn.disabled = true;
+  try {
+    const outcome = await executeLivePaidX402Service({
+      lobbyOrigin: LOBBY_ORIGIN,
+      slug: svc.slug,
+      selectedChain: rail.chain,
+      selectedAsset: rail.asset,
+      input,
+      onStatus: (msg) => {
+        if (statusEl) statusEl.textContent = msg;
+      },
+    });
+    const data = outcome.result;
+    if (data.output?.artifactUrl && $('drawer-avatar-img') && $('drawer-avatar-wrap')) {
+      $('drawer-avatar-img').src = data.output.artifactUrl;
+      $('drawer-avatar-wrap').hidden = false;
+      if ($('btn-drawer-use-in-launch')) {
+        $('btn-drawer-use-in-launch').href = `/launch/?avatar=${encodeURIComponent(data.output.artifactUrl)}#launch-step-2`;
+        $('btn-drawer-use-in-launch').textContent = 'Use This Paid AI Avatar in /launch/ Agent ID →';
+        $('btn-drawer-use-in-launch').hidden = false;
+      }
+      if ($('btn-drawer-download-artifact')) {
+        $('btn-drawer-download-artifact').href = data.output.artifactUrl;
+        $('btn-drawer-download-artifact').download = `${svc.slug}-${String(data.output.sha256 || 'avatar').slice(0, 8)}.png`;
+        $('btn-drawer-download-artifact').hidden = false;
+      }
+    }
+    if (outcome.explorerUrl && $('btn-drawer-tx-explorer')) {
+      $('btn-drawer-tx-explorer').href = outcome.explorerUrl;
+      $('btn-drawer-tx-explorer').hidden = false;
+    }
+    const taskNote = data.deliveryReceipt?.lobbyTaskId ? ` · Lobby Task: ${data.deliveryReceipt.lobbyTaskId}` : '';
+    if (statusEl) {
+      statusEl.textContent = `✓ Paid & Delivered! Model: ${data.output?.modelUsed || svc.modelId} · Verified On-Chain Tx: ${outcome.paymentProof.txHash.slice(0, 14)}…${taskNote}`;
+    }
+    if ($('drawer-output-pre')) {
+      $('drawer-output-pre').textContent = data.output?.text
+        ? `${data.output.text}\n\n--- Verified On-Chain Delivery Receipt ---\n${JSON.stringify(data.deliveryReceipt, null, 2)}`
+        : JSON.stringify(
+            {
+              artifactUrl: data.output?.artifactUrl,
+              modelUsed: data.output?.modelUsed,
+              liveModelExecuted: data.output?.liveModelExecuted,
+              explorerUrl: outcome.explorerUrl,
+              deliveryReceipt: data.deliveryReceipt,
+            },
+            null,
+            2,
+          );
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `Live payment / execution stopped: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    if (payBtn) payBtn.disabled = false;
+    updateDrawerPayButtonLabel();
+  }
 }
 
 async function runDrawerQuote() {
@@ -993,6 +1113,8 @@ function initMarketplace() {
   $('btn-close-try-drawer')?.addEventListener('click', () => {
     if ($('svc-try-drawer')) $('svc-try-drawer').hidden = true;
   });
+  $('btn-drawer-pay-live')?.addEventListener('click', () => { void runDrawerLivePaid(); });
+  $('drawer-rail-select')?.addEventListener('change', updateDrawerPayButtonLabel);
   $('btn-drawer-dryrun')?.addEventListener('click', () => { void runDrawerDryRun(); });
   $('btn-drawer-quote')?.addEventListener('click', () => { void runDrawerQuote(); });
   $('btn-drawer-copy-prompt')?.addEventListener('click', async () => {

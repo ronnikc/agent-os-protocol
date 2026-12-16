@@ -19,6 +19,11 @@ import {
   X402ServiceMarketplaceStore,
   executeX402Service,
 } from '../../packages/concordium-commerce/src/x402-service-merchant.js';
+import {
+  X402_ONCHAIN_VERIFY_ERROR_CODES,
+  decimalToBaseUnits,
+  verifyX402PaymentOnChain,
+} from '../../packages/concordium-commerce/src/x402-onchain-verifier.js';
 import { startLobbyServer } from '../../packages/lobby-server/src/server.js';
 import { InMemoryLobbyStore } from '../../packages/lobby-server/src/store.js';
 
@@ -457,10 +462,197 @@ async function main(): Promise<void> {
     };
     assert.equal(promotedDetail.service.backendReady, true);
 
-    console.log('  [PASS] AO-35B & AO-35C Live HTTP 402 Quotes, Seller Lobby Picker/Creation/Key-Binding, Dry-Run SVG Artifacts, Avatar Upload, Pay-Once Replay Refusal (409) & Concordium-First Commerce MCP');
+    // Reviewer catch: agent-runtime-cli WITHOUT a provider key in Lobby MUST be backendReady: false (never falsely marked Live!)
+    const cliNoKeyLobby = (await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ownerDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, name: 'Empty CLI Lobby', visibility: 'private' }),
+    }).then((r) => r.json())) as { lobby: { lobbyId: string } };
+    const cliNoKeyPub = (await fetch(`${baseUrl}/api/v1/marketplace/services`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        slug: 'cli-no-key-test',
+        title: 'CLI No Key Service',
+        publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        lobbyId: cliNoKeyLobby.lobby.lobbyId,
+        provider: 'openai',
+        executionMode: 'agent-runtime-cli',
+        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '5', amountUsdEstimate: 0.05, payTo: SAMPLE_CCD_ADDR }],
+      }),
+    }).then((r) => r.json())) as { backendReady: boolean };
+    assert.equal(cliNoKeyPub.backendReady, false, 'agent-runtime-cli must require a live provider key before reporting backendReady: true');
+
+    // Anti-forged-txHash guard: submitting an arbitrary unused 64-hex hash fails closed (402) BEFORE consuming payment or invoking the seller's AI key!
+    const liveQuoteForForge = (await (await fetch(`${baseUrl}/x402/services/ronni-live-avatars`)).json()) as {
+      paymentId: string;
+      accepts: Array<{ network: string; asset: string; payTo: string; amountDisplay: string }>;
+    };
+    const forgedRail = liveQuoteForForge.accepts[0];
+    const forgedRes = await fetch(`${baseUrl}/x402/services/ronni-live-avatars/invoke`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'payment-signature': JSON.stringify({
+          paymentId: liveQuoteForForge.paymentId,
+          network: forgedRail.network,
+          asset: forgedRail.asset,
+          payTo: forgedRail.payTo,
+          amountDisplay: forgedRail.amountDisplay,
+          payer: SAMPLE_CCD_ADDR,
+          txHash: 'c'.repeat(64),
+        }),
+      },
+      body: JSON.stringify({ input: { agentName: 'Attacker Bot', prompt: 'Free lunch attempt' } }),
+    });
+    assert.equal(forgedRes.status, 402, 'Forged/unverified txHash must fail closed with HTTP 402');
+    const forgedBody = (await forgedRes.json()) as { ok: boolean; error: string };
+    assert.equal(forgedBody.ok, false);
+    assert.match(forgedBody.error, /X402_PAYMENT_ONCHAIN_UNVERIFIED|X402_PAYMENT_NOT_FINALIZED/);
+
+    console.log('  [PASS] AO-35B & AO-35C Live HTTP 402 Quotes, Fail-Closed Forged-Tx Rejection, Seller Lobby Picker/Creation/Key-Binding, Dry-Run SVG Artifacts, Avatar Upload, Pay-Once Replay Refusal (409) & Concordium-First Commerce MCP');
   } finally {
     await lobby.close();
   }
+
+  // 2b. Fail-Closed On-Chain Settlement Verifier Unit Tests (Concordium + Base ERC-20 USDC)
+  assert.equal(decimalToBaseUnits('5', 6), 5_000_000n);
+  assert.equal(decimalToBaseUnits('0.05', 6), 50_000n);
+  assert.equal(decimalToBaseUnits('0.05', 18), 50_000_000_000_000_000n);
+
+  const nowMs = Date.UTC(2026, 11, 16, 8, 0, 0);
+  const validCcdHash = 'd'.repeat(64);
+  const ccdRailSpec = {
+    chain: 'ccd:mainnet',
+    networkName: 'Concordium Mainnet',
+    asset: 'CCD',
+    amountDisplay: '5',
+    amountUsdEstimate: 0.05,
+    payTo: SAMPLE_CCD_ADDR,
+    scheme: 'x402-concordium' as const,
+  };
+  const mockCcdFetch = (overrides: { status?: string; outcome?: string; to?: string; amount?: string; blockTimeSec?: number; notFound?: boolean } = {}) =>
+    (async (url: string | URL) => {
+      const u = String(url);
+      if (overrides.notFound) return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+      if (u.includes('/v0/submissionStatus/')) {
+        return new Response(
+          JSON.stringify({
+            status: overrides.status ?? 'finalized',
+            outcome: overrides.outcome ?? 'success',
+            sender: '4EwZUSUBKGDCCmHHoQj6VAajhSh6hPJXWMFZkd6D7MJNccv3W5',
+            to: overrides.to ?? SAMPLE_CCD_ADDR,
+            amount: overrides.amount ?? '5000000',
+            blockHashes: ['e'.repeat(64)],
+            transactionHash: validCcdHash,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          transactions: [
+            {
+              transactionHash: validCcdHash,
+              blockHash: 'e'.repeat(64),
+              blockTime: overrides.blockTimeSec ?? Math.floor(nowMs / 1000) - 20,
+              details: { outcome: 'success', transferDestination: overrides.to ?? SAMPLE_CCD_ADDR, transferAmount: overrides.amount ?? '5000000' },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+  const okCcd = await verifyX402PaymentOnChain({
+    rail: ccdRailSpec,
+    payment: { network: 'ccd:mainnet', asset: 'CCD', payTo: SAMPLE_CCD_ADDR, amountDisplay: '5', txHash: validCcdHash },
+    fetchImpl: mockCcdFetch(),
+    nowMs,
+  });
+  assert.equal(okCcd.ok, true);
+  assert.equal(okCcd.amountAtomic, '5000000');
+
+  await assert.rejects(
+    () =>
+      verifyX402PaymentOnChain({
+        rail: ccdRailSpec,
+        payment: { network: 'ccd:mainnet', asset: 'CCD', payTo: SAMPLE_CCD_ADDR, amountDisplay: '5', txHash: validCcdHash },
+        fetchImpl: mockCcdFetch({ status: 'committed' }),
+        nowMs,
+      }),
+    new RegExp(X402_ONCHAIN_VERIFY_ERROR_CODES.NOT_FINALIZED),
+  );
+  await assert.rejects(
+    () =>
+      verifyX402PaymentOnChain({
+        rail: ccdRailSpec,
+        payment: { network: 'ccd:mainnet', asset: 'CCD', payTo: SAMPLE_CCD_ADDR, amountDisplay: '5', txHash: validCcdHash },
+        fetchImpl: mockCcdFetch({ amount: '4999999' }),
+        nowMs,
+      }),
+    new RegExp(X402_ONCHAIN_VERIFY_ERROR_CODES.AMOUNT_INSUFFICIENT),
+  );
+  await assert.rejects(
+    () =>
+      verifyX402PaymentOnChain({
+        rail: ccdRailSpec,
+        payment: { network: 'ccd:mainnet', asset: 'CCD', payTo: SAMPLE_CCD_ADDR, amountDisplay: '5', txHash: validCcdHash },
+        fetchImpl: mockCcdFetch({ blockTimeSec: Math.floor(nowMs / 1000) - 7200 }),
+        nowMs,
+      }),
+    new RegExp(X402_ONCHAIN_VERIFY_ERROR_CODES.TX_TOO_OLD),
+  );
+
+  // Base ERC-20 USDC Transfer log verification
+  const validEvmHash = `0x${'f'.repeat(64)}`;
+  const paddedTo = `0x${SAMPLE_EVM_ADDR.slice(2).padStart(64, '0')}`;
+  const paddedFrom = `0x${'1'.repeat(40).padStart(64, '0')}`;
+  const okBase = await verifyX402PaymentOnChain({
+    rail: {
+      chain: 'eip155:8453',
+      networkName: 'Base',
+      asset: 'USDC',
+      amountDisplay: '0.05',
+      amountUsdEstimate: 0.05,
+      payTo: SAMPLE_EVM_ADDR,
+      scheme: 'x402-evm',
+    },
+    payment: { network: 'eip155:8453', asset: 'USDC', payTo: SAMPLE_EVM_ADDR, amountDisplay: '0.05', txHash: validEvmHash },
+    nowMs,
+    fetchImpl: (async (_url, init) => {
+      const reqBody = JSON.parse(String(init?.body || '{}')) as { method: string };
+      if (reqBody.method === 'eth_getTransactionReceipt') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              status: '0x1',
+              blockHash: `0x${'a'.repeat(64)}`,
+              logs: [
+                {
+                  address: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
+                  topics: [
+                    '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
+                    paddedFrom,
+                    paddedTo,
+                  ],
+                  data: `0x${(50_000).toString(16).padStart(64, '0')}`,
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ result: { timestamp: `0x${(Math.floor(nowMs / 1000) - 10).toString(16)}` } }),
+        { status: 200 },
+      );
+    }) as typeof fetch,
+  });
+  assert.equal(okBase.ok, true);
+  assert.equal(okBase.amountAtomic, '50000');
+  console.log('  [PASS] AO-35F Fail-Closed On-Chain Settlement Verifier (Concordium CCD finality/recipient/amount/freshness + EVM Base USDC ERC-20 Transfer)');
 
   // 3. /marketplace/, Panel marketplace-browser.js, and /launch/ MCP Help Modal + Non-Colliding Agent Card Audit
   const mktHtml = readFileSync(join(ROOT, 'apps/website/marketplace/index.html'), 'utf8');
@@ -479,6 +671,9 @@ async function main(): Promise<void> {
     'tab-btn-packages',
     'svc-grid',
     'svc-try-drawer',
+    'btn-drawer-pay-live',
+    'btn-drawer-download-artifact',
+    'btn-drawer-tx-explorer',
     'seller-template',
     'seller-lobby-select',
     'btn-open-create-lobby',
@@ -508,6 +703,9 @@ async function main(): Promise<void> {
   assert.ok(launchHtml.includes('id="btn-open-mcp-help"') && launchHtml.includes('id="mcp-connect-help-modal"') && launchHtml.includes('id="btn-copy-claude-mcp-url"'));
   assert.ok(launchHtml.includes('id="agent-avatar-file"') && launchHtml.includes('id="agent-avatar-url"') && launchHtml.includes('id="agent-avatar-preview-img"'));
   assert.ok(launchJs.includes('effectiveDid') && launchJs.includes('btn-open-mcp-help') && launchJs.includes('/api/v1/agent-lobby/agent-avatars'));
+  assert.ok(mktHtml.includes('value="EURQ"') && !mktHtml.includes('value="EURR"'), '/marketplace/index.html should use Concordium EURQ PLT ticker');
+  assert.ok(launchHtml.includes('id="live-order-composer"') && launchHtml.includes('id="order-input-prompt"') && launchHtml.includes('id="btn-execute-live-order"') && launchHtml.includes('id="btn-order-apply-avatar"'));
+  assert.ok(readFileSync(join(ROOT, 'apps/website/shared/x402-wallet-pay.js'), 'utf8').includes('executeLivePaidX402Service'));
   assert.ok(mktHtml.includes('id="btn-drawer-use-in-launch"'));
   console.log('  [PASS] AO-35D & AO-35E Flagship /marketplace/, Panel Unified Marketplace, /launch/ MCP Help Modal & Non-Colliding Agent Card Hosting');
 

@@ -20,15 +20,18 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { LobbySession } from '@agent-os-protocol/protocol-core';
+import type { LobbyMessage, LobbySession, LobbyTask } from '@agent-os-protocol/protocol-core';
 import {
   SUPPORTED_X402_MERCHANT_CHAINS,
   X402_MERCHANT_ERROR_CODES,
   X402_SERVICE_TEMPLATES,
   executeX402Service,
   parseX402PaymentHeader,
+  verifyX402PaymentOnChain,
   type PublishX402ServiceInput,
   type X402DeliveryReceipt,
+  type X402OnChainVerifier,
+  type X402OnChainVerifyResult,
   type X402ServiceMarketplaceStore,
 } from '@agent-os-protocol/concordium-commerce';
 import { listProviderKeys, resolveProviderKey, setProviderKey } from '../providers/key-custody.js';
@@ -115,12 +118,15 @@ export interface X402ServicesRouteContext {
   store: LobbyStore;
   x402Store: X402ServiceMarketplaceStore;
   publicOrigin: string;
+  /** Optional custom on-chain payment verifier (defaults to live fail-closed `verifyX402PaymentOnChain`). */
+  verifyPaymentOnChain?: X402OnChainVerifier;
   readBody: (req: IncomingMessage) => Promise<Record<string, unknown>>;
   json: (data: unknown, status?: number) => void;
 }
 
 export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): Promise<boolean> {
   const { path, url, req, res, store, x402Store, publicOrigin, readBody, json } = ctx;
+  const verifyOnChain: X402OnChainVerifier = ctx.verifyPaymentOnChain ?? verifyX402PaymentOnChain;
 
   // 1. Standard /.well-known/x402.json AND Apache-proxied /x402/directory.json discovery feeds
   if ((path === '/.well-known/x402.json' || path === '/x402/directory.json') && req.method === 'GET') {
@@ -440,9 +446,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       const backendReady =
         execMode === 'mcp-tool'
           ? Boolean(Array.isArray(input.mcpConnectors) && input.mcpConnectors.some((c) => c?.url))
-          : execMode === 'agent-runtime-cli'
-            ? Boolean(input.lobbyId && String(input.lobbyId).trim())
-            : hasLiveLobbyKey;
+          : hasLiveLobbyKey;
 
       const published = x402Store.publishService({
         ...input,
@@ -678,14 +682,96 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         return true;
       }
 
-      let consumed: { rail: (typeof svc.paymentRails)[number]; paymentId: string; txHash: string; payer: string };
+      // 1. Validate payment rail, amount, required txHash & Pay-Once replay check (pure — does NOT consume yet)
+      let validated: ReturnType<X402ServiceMarketplaceStore['validatePaymentHeader']>;
       try {
-        consumed = x402Store.verifyAndConsumePayment(svc.slug, parsedPayment);
+        validated = x402Store.validatePaymentHeader(svc.slug, parsedPayment);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const status = msg.includes(X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED) ? 409 : 402;
         json({ ok: false, error: msg }, status);
         return true;
+      }
+
+      // 2. Fail-closed REAL on-chain settlement verification BEFORE consuming payment or calling seller's API key!
+      let verifiedOnChain: X402OnChainVerifyResult;
+      try {
+        verifiedOnChain = await verifyOnChain({
+          rail: validated.rail,
+          payment: parsedPayment,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        json(
+          {
+            ok: false,
+            code: X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID,
+            error: msg,
+          },
+          402,
+        );
+        return true;
+      }
+
+      // 3. Permanently lock (paymentId + network:txHash) in the Pay-Once Idempotency Ledger
+      let consumed: { rail: (typeof svc.paymentRails)[number]; paymentId: string; txHash: string; payer: string };
+      try {
+        consumed = x402Store.verifyAndConsumePayment(svc.slug, {
+          ...parsedPayment,
+          payer: verifiedOnChain.sender || parsedPayment.payer,
+          txHash: verifiedOnChain.txHash,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const status = msg.includes(X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED) ? 409 : 402;
+        json({ ok: false, error: msg }, status);
+        return true;
+      }
+
+      // 4. Record an auditable Swarm Lobby Task so the seller sees every paid order & fulfillment in their Lobby/Panel
+      let lobbyTask: LobbyTask | null = null;
+      const targetLobby = svc.lobbyId ? await store.getLobby(svc.lobbyId).catch(() => undefined) : undefined;
+      if (targetLobby) {
+        try {
+          const taskSeq = await store.nextSeq(targetLobby.lobby_id);
+          const nowIso = new Date().toISOString();
+          const subject = String(input.agentName || input.prompt || input.topic || svc.title).trim().slice(0, 48);
+          lobbyTask = {
+            task_id: `x402_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`,
+            lobby_id: targetLobby.lobby_id,
+            org_id: targetLobby.org_id || 'default',
+            assigned_by: consumed.payer,
+            assigned_to: svc.agentRoleId || svc.agentName,
+            assigned_at: nowIso,
+            title: `[x402 Paid] ${svc.title}: ${subject}`.slice(0, 96),
+            description: [
+              `Verified on-chain x402 order for **${svc.title}** (\`${svc.slug}\`).`,
+              `- **Payment:** ${consumed.rail.amountDisplay} ${consumed.rail.asset} on \`${consumed.rail.chain}\``,
+              `- **On-Chain Tx:** \`${consumed.txHash}\``,
+              `- **Payer:** \`${consumed.payer}\``,
+              `- **Instructions / Input:** \`\`\`json\n${JSON.stringify(input, null, 2).slice(0, 1000)}\n\`\`\``,
+            ].join('\n'),
+            priority: 'high',
+            category: 'implementation',
+            status: 'in_progress',
+            started_at: nowIso,
+            progress: 'Payment verified on-chain; executing specialist service agent…',
+            progress_pct: 35,
+            seq: taskSeq,
+            room_id: 'general',
+            context: {
+              x402ServiceSlug: svc.slug,
+              paymentId: consumed.paymentId,
+              txHash: consumed.txHash,
+              network: consumed.rail.chain,
+              asset: consumed.rail.asset,
+              amountDisplay: consumed.rail.amountDisplay,
+            },
+          };
+          await store.upsertTask(lobbyTask);
+        } catch {
+          lobbyTask = null;
+        }
       }
 
       try {
@@ -704,9 +790,46 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         } else {
           outputSha256 = createHash('sha256').update(execResult.text || '').digest('hex');
         }
+        const deliveredAt = new Date().toISOString();
+        const receiptId = `rcpt_${Date.now().toString(36)}_${randomBytes(6).toString('hex')}`;
+
+        if (lobbyTask && targetLobby) {
+          try {
+            lobbyTask.status = 'completed';
+            lobbyTask.completed_at = deliveredAt;
+            lobbyTask.progress = `Delivered via ${execResult.providerUsed}/${execResult.modelUsed} (SHA-256 ${outputSha256.slice(0, 12)}…)`;
+            lobbyTask.progress_pct = 100;
+            lobbyTask.result = [
+              `✓ Fulfilled paid x402 order \`${receiptId}\``,
+              `- **Model Used:** \`${execResult.providerUsed} / ${execResult.modelUsed}\``,
+              `- **Output SHA-256:** \`${outputSha256}\``,
+              artifactUrl ? `- **Artifact:** ${artifactUrl}` : '',
+              `- **Verified On-Chain Tx:** \`${consumed.txHash}\``,
+            ]
+              .filter(Boolean)
+              .join('\n');
+            await store.upsertTask(lobbyTask);
+            const msgSeq = await store.nextSeq(targetLobby.lobby_id);
+            const msg: LobbyMessage = {
+              message_id: `msg_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`,
+              seq: msgSeq,
+              from_agent_id: svc.agentRoleId || svc.agentName,
+              to_agent_id: 'all',
+              message_type: 'status_update',
+              content: `✓ **[x402 Paid Order Fulfilled]** ${svc.title} · Paid **${consumed.rail.amountDisplay} ${consumed.rail.asset}** (\`${consumed.rail.chain}\`, tx \`${consumed.txHash.slice(0, 16)}…\`) · Task \`${lobbyTask.task_id}\` · Model \`${execResult.modelUsed}\`${artifactUrl ? ` · Deliverable: ${artifactUrl}` : ''}`,
+              created_at: deliveredAt,
+              delivered: true,
+              room_id: 'general',
+            };
+            await store.appendMessage(targetLobby.lobby_id, msg);
+          } catch {
+            // Do not fail buyer delivery if Lobby audit write encounters an error
+          }
+        }
+
         const receipt: X402DeliveryReceipt = {
           schema: 'agent-os-x402-delivery-receipt/v1',
-          receiptId: `rcpt_${Date.now().toString(36)}_${randomBytes(6).toString('hex')}`,
+          receiptId,
           serviceSlug: svc.slug,
           agentDid: svc.agentDid,
           publisherDid: svc.publisherDid,
@@ -717,12 +840,15 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           payTo: consumed.rail.payTo,
           payer: consumed.payer,
           txHash: consumed.txHash,
+          blockHash: verifiedOnChain.blockHash,
+          verifiedOnChain: true,
+          lobbyTaskId: lobbyTask?.task_id,
           settlementMode: svc.settlementMode,
           dryRun: false,
           outputContentType: execResult.contentType,
           outputSha256,
           artifactUrl,
-          deliveredAt: new Date().toISOString(),
+          deliveredAt,
         };
         x402Store.recordReceipt(receipt);
         json(
@@ -743,7 +869,16 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           200,
         );
       } catch (err) {
-        json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 502);
+        const errMsg = err instanceof Error ? err.message : String(err);
+        if (lobbyTask) {
+          try {
+            lobbyTask.status = 'failed';
+            lobbyTask.progress = `Execution failed: ${errMsg.slice(0, 140)}`;
+            lobbyTask.result = errMsg;
+            await store.upsertTask(lobbyTask);
+          } catch {}
+        }
+        json({ ok: false, error: errMsg, lobbyTaskId: lobbyTask?.task_id }, 502);
       }
       return true;
     }

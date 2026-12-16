@@ -7,7 +7,7 @@
  * Turns any Agent OS Lobby with a connected AI API provider, chosen Specialist Agent / Skills /
  * Instruction Prompt, and verified Concordium Agent ID into a live HTTP 402 pay-per-use merchant
  * accepting:
- *   - Concordium Mainnet (`ccd:mainnet` — CCD & PLT tokens e.g. EURR / USDR)
+ *   - Concordium Mainnet (`ccd:mainnet` — CCD & PLT tokens e.g. EURQ / USDR)
  *   - Ethereum Mainnet (`eip155:1` — ETH / USDC)
  *   - BNB Smart Chain (`eip155:56` — BNB / USDC / USDT)
  *   - Base (`eip155:8453` — USDC / ETH)
@@ -216,6 +216,9 @@ export interface X402DeliveryReceipt {
   payTo: string;
   payer: string;
   txHash: string;
+  blockHash?: string;
+  verifiedOnChain?: boolean;
+  lobbyTaskId?: string;
   settlementMode: 'x402-instant' | 'pll-escrow';
   dryRun: boolean;
   outputContentType: string;
@@ -290,7 +293,7 @@ export const X402_SERVICE_TEMPLATES: X402ServiceTemplate[] = [
     defaultInstructionPrompt:
       'Generate a crisp, high-contrast square 1024x1024 emblem/avatar portrait for an autonomous AI agent identity card. Avoid watermarks or unreadable text. Honor the requested visual style (nordic, cyberpunk, minimal-emblem, or sci-fi-crest) and color palette.',
     description:
-      'Generates custom AI Agent ID avatars (1024x1024 PNG / crisp SVG badge) ready for Concordium CIS-8004 Agent Cards, Swarm Lobbies, and /launch/ profiles. Accepts Concordium CCD/PLT, ETH, BNB, Base USDC, and Solana.',
+      'Generates custom AI Agent ID avatars (1024x1024 PNG) ready for Concordium CIS-8004 Agent Cards, Swarm Lobbies, and /launch/ profiles.',
     inputSchema: {
       type: 'object',
       required: ['prompt'],
@@ -664,24 +667,41 @@ export async function executeX402Service(params: {
   if (isImageTask && provider.includes('openai')) {
     const base = (resolvedKey.baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
     const fullPrompt = `${service.instructionPrompt}\nAgent Name: ${String(input.agentName || service.agentName)}\nStyle: ${String(input.style || 'nordic')}\nBrief: ${userPrompt}`.slice(0, 3200);
-    const bodyPayload: Record<string, unknown> = {
-      model,
-      prompt: fullPrompt,
-      size: '1024x1024',
+    const callOpenAiImage = async (targetModel: string) => {
+      const bodyPayload: Record<string, unknown> = {
+        model: targetModel,
+        prompt: fullPrompt,
+        size: '1024x1024',
+      };
+      if (/dall-e/i.test(targetModel)) bodyPayload.response_format = 'b64_json';
+      const r = await fetcher(`${base}/images/generations`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${resolvedKey.apiKey}`,
+        },
+        body: JSON.stringify(bodyPayload),
+      });
+      return { res: r, usedModel: targetModel };
     };
-    if (/dall-e/i.test(model)) bodyPayload.response_format = 'b64_json';
-    const res = await fetcher(`${base}/images/generations`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${resolvedKey.apiKey}`,
-      },
-      body: JSON.stringify(bodyPayload),
-    });
-    if (!res.ok) {
-      throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: OpenAI image generation HTTP ${res.status}`);
+
+    let attempt = await callOpenAiImage(model);
+    if (!attempt.res.ok) {
+      const errBody = await attempt.res.text().catch(() => '');
+      // Some OpenAI accounts require org verification for gpt-image-1; gracefully fall back to dall-e-3 on 403 org gate.
+      if (attempt.res.status === 403 && /gpt-image/i.test(model) && /verif/i.test(errBody)) {
+        attempt = await callOpenAiImage('dall-e-3');
+      } else {
+        const errHint = errBody.replace(/sk-[A-Za-z0-9_-]+/g, '[redacted]').slice(0, 220);
+        throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: OpenAI image generation HTTP ${attempt.res.status}${errHint ? ` (${errHint})` : ''}`);
+      }
     }
-    const json = (await res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
+    if (!attempt.res.ok) {
+      const errBody = await attempt.res.text().catch(() => '');
+      const errHint = errBody.replace(/sk-[A-Za-z0-9_-]+/g, '[redacted]').slice(0, 220);
+      throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: OpenAI image generation HTTP ${attempt.res.status}${errHint ? ` (${errHint})` : ''}`);
+    }
+    const json = (await attempt.res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
     const b64 = json?.data?.[0]?.b64_json;
     if (b64) {
       return {
@@ -689,7 +709,7 @@ export async function executeX402Service(params: {
         contentType: 'image/png',
         base64Data: b64,
         providerUsed: 'openai',
-        modelUsed: model,
+        modelUsed: attempt.usedModel,
         liveModelExecuted: true,
       };
     }
@@ -702,7 +722,7 @@ export async function executeX402Service(params: {
         contentType: 'image/png',
         base64Data: buf.toString('base64'),
         providerUsed: 'openai',
-        modelUsed: model,
+        modelUsed: attempt.usedModel,
         liveModelExecuted: true,
       };
     }
@@ -1408,10 +1428,15 @@ export class X402ServiceMarketplaceStore {
     };
   }
 
-  verifyAndConsumePayment(
+  /**
+   * Pure read-only validation of the payment header against the service's rails and Pay-Once
+   * replay ledger. Call BEFORE on-chain settlement verification so failed or pending txs do not
+   * mutate `usedPaymentKeys`.
+   */
+  validatePaymentHeader(
     slug: string,
     payment: X402ParsedPaymentHeader,
-  ): { rail: X402PaymentRail; paymentId: string; txHash: string; payer: string } {
+  ): { rail: X402PaymentRail; paymentId: string; txHash: string; payer: string; replayKeys: string[] } {
     const svc = this.getService(slug);
     if (!svc) throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".`);
     if (svc.status !== 'active') throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_PAUSED}: Service "${slug}" is paused.`);
@@ -1436,10 +1461,9 @@ export class X402ServiceMarketplaceStore {
     }
 
     const txHash = (payment.txHash || '').trim();
-    const sig = (payment.signature || '').trim();
-    if (!payment.dryRun && !txHash && !sig) {
+    if (!payment.dryRun && !txHash) {
       throw new Error(
-        `${X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID}: Live x402 payment requires a signed payment payload or on-chain txHash.`,
+        `${X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID}: Live x402 payment requires a finalized on-chain txHash.`,
       );
     }
 
@@ -1455,7 +1479,26 @@ export class X402ServiceMarketplaceStore {
           );
         }
       }
-      for (const key of replayKeys) this.usedPaymentKeys.add(key);
+    }
+
+    return {
+      rail,
+      paymentId,
+      txHash,
+      payer: payment.payer || 'anonymous-x402-payer',
+      replayKeys,
+    };
+  }
+
+  verifyAndConsumePayment(
+    slug: string,
+    payment: X402ParsedPaymentHeader,
+  ): { rail: X402PaymentRail; paymentId: string; txHash: string; payer: string } {
+    const validated = this.validatePaymentHeader(slug, payment);
+    const svc = this.getService(slug)!;
+
+    if (!payment.dryRun) {
+      for (const key of validated.replayKeys) this.usedPaymentKeys.add(key);
     }
 
     svc.invocationsCount += 1;
@@ -1463,10 +1506,10 @@ export class X402ServiceMarketplaceStore {
     this.saveToDisk();
 
     return {
-      rail,
-      paymentId,
-      txHash: txHash || `sig:${createHash('sha256').update(sig || paymentId).digest('hex').slice(0, 32)}`,
-      payer: payment.payer || 'anonymous-x402-payer',
+      rail: validated.rail,
+      paymentId: validated.paymentId,
+      txHash: validated.txHash,
+      payer: validated.payer,
     };
   }
 

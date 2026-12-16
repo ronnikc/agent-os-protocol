@@ -45,6 +45,7 @@ import {
   AgentOsCommerceMcpServer,
   X402ServiceMarketplaceStore,
   type JsonRpcRequest as CommerceJsonRpcRequest,
+  type X402OnChainVerifier,
 } from '@agent-os-protocol/concordium-commerce';
 import {
   loadEnv,
@@ -603,6 +604,8 @@ export interface LobbyServerOptions {
   workstationBridge?: WorkstationBridgeManager;
   /** Optional Federated Cross-Org A2A registry & handoff handler (Phase 15). */
   federationRegistry?: FederationRegistry;
+  /** Optional custom on-chain payment verifier for x402 paid services (tests inject a mock; prod uses live fail-closed on-chain verification). */
+  verifyX402PaymentOnChain?: X402OnChainVerifier;
   companionPairingManager?: CompanionPairingManager;
   /** Optional OpenMetrics / Prometheus registry exposed on `GET /metrics` (Phase 19 / AO-19B). */
   metricsRegistry?: AgentOsMetricsRegistry;
@@ -2370,6 +2373,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         store,
         x402Store: x402ServiceMarketplace,
         publicOrigin: resolvePublicOrigin(),
+        verifyPaymentOnChain: options.verifyX402PaymentOnChain,
         readBody,
         json,
       })

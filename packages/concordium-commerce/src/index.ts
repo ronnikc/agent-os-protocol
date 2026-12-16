@@ -574,3 +574,11 @@ export {
   type X402ServiceTemplateId,
   type X402StoredArtifact,
 } from './x402-service-merchant.js';
+export {
+  X402_ONCHAIN_VERIFY_ERROR_CODES,
+  decimalToBaseUnits,
+  verifyX402PaymentOnChain,
+  type X402OnChainVerifier,
+  type X402OnChainVerifyParams,
+  type X402OnChainVerifyResult,
+} from './x402-onchain-verifier.js';

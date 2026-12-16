@@ -6,6 +6,7 @@ import {
   generatePersonalAgentRunnerSource,
   sanitizeAgentSlug,
 } from './runner-template.js?v=4.6.0-shop1';
+import { executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=4.7.0-pay1';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1360,24 +1361,34 @@ function createServiceCardElement(svc, compact = false) {
       merchantUrl: svc.base_url,
       amountUsd: priceNum > 0 ? priceNum : 0.01,
       supportsX402: true,
+      serviceSlug: svc.serviceSlug || '',
+      isAgentOsHosted: Boolean(svc.isAgentOsHosted),
+      serviceCategory: svc.serviceCategory || '',
+      paymentRails: Array.isArray(svc.paymentRails) ? svc.paymentRails : [],
+      sampleInput: svc.sampleInput || {},
     });
     renderCartBar();
-    appendChatMessage('agent', `Added "${svc.name}" ($${(priceNum > 0 ? priceNum : 0.01).toFixed(3)}) to your shopping cart.`);
+    appendChatMessage('agent', `Added "${svc.name}" ($${(priceNum > 0 ? priceNum : 0.01).toFixed(3)}) to your shopping cart. Click "Review & Checkout Cart" in Step 4 to enter your instructions and pay with your wallet.`);
   });
 
   const buyBtn = document.createElement('button');
   buyBtn.type = 'button';
   buyBtn.className = 'launch-btn sm';
-  buyBtn.textContent = 'Buy Now';
+  buyBtn.textContent = svc.isAgentOsHosted ? 'Order & Pay (Wallet)' : 'Check Policy & Quote';
   buyBtn.addEventListener('click', () => {
     goToWizardStep(4, true);
-    void proposeGovernedPurchase({
-      itemName: svc.name,
-      merchant: host || svc.name,
-      merchantUrl: svc.base_url,
-      amountUsd: priceNum > 0 ? priceNum : 0.01,
-      supportsX402: true,
-    });
+    if (svc.isAgentOsHosted && svc.serviceSlug) {
+      openLiveOrderComposer(svc);
+    } else {
+      void proposeGovernedPurchase({
+        itemName: svc.name,
+        merchant: host || svc.name,
+        merchantUrl: svc.base_url,
+        amountUsd: priceNum > 0 ? priceNum : 0.01,
+        supportsX402: true,
+        policyPreflightOnly: true,
+      });
+    }
   });
 
   actions.appendChild(buyBtn);
@@ -1460,18 +1471,23 @@ async function loadLiveX402Directory() {
       ? mktRes.services
           .filter((s) => s && s.backendReady === true && s.status !== 'paused')
           .map((s) => ({
-          slug: s.slug,
-          name: s.title,
-          description: s.description,
-          base_url: s.quoteUrl || `${LOBBY_API_BASE}/x402/services/${encodeURIComponent(s.slug)}`,
-          category: s.category === 'image-avatars' ? 'AI' : 'Data',
-          verified: Boolean(s.verified),
-          payment_ready: true,
-          min_price_usd: Math.min(...(s.paymentRails || [{ amountUsdEstimate: 0.05 }]).map((r) => Number(r.amountUsdEstimate || 0.05))),
-          networks_caip2: [...new Set((s.paymentRails || []).map((r) => r.chain))],
-          network_names: [...new Set((s.paymentRails || []).map((r) => r.networkName))],
-          uptime_24h: 100,
-        }))
+            slug: s.slug,
+            serviceSlug: s.slug,
+            isAgentOsHosted: true,
+            serviceCategory: s.category || 'custom',
+            paymentRails: Array.isArray(s.paymentRails) ? s.paymentRails : [],
+            sampleInput: s.sampleInput || {},
+            name: s.title,
+            description: s.description,
+            base_url: s.quoteUrl || `${LOBBY_API_BASE}/x402/services/${encodeURIComponent(s.slug)}`,
+            category: s.category === 'image-avatars' ? 'AI' : 'Data',
+            verified: Boolean(s.verified),
+            payment_ready: true,
+            min_price_usd: Math.min(...(s.paymentRails || [{ amountUsdEstimate: 0.05 }]).map((r) => Number(r.amountUsdEstimate || 0.05))),
+            networks_caip2: [...new Set((s.paymentRails || []).map((r) => r.chain))],
+            network_names: [...new Set((s.paymentRails || []).map((r) => r.networkName))],
+            uptime_24h: 100,
+          }))
       : [];
     const safeLive = Array.isArray(svcRes?.data)
       ? svcRes.data.filter((s) => typeof s?.base_url === 'string' && s.base_url.startsWith('https://') && s.name)
@@ -1490,7 +1506,250 @@ async function loadLiveX402Directory() {
   renderX402Directory();
 }
 
-async function proposeGovernedPurchase({ itemName, merchant, merchantUrl, amountUsd, supportsX402 = true }) {
+function updateOrderComposerPolicyAndButton() {
+  const svc = launcherState.activeOrderService;
+  const badgeEl = $('order-policy-badge');
+  const execBtn = $('btn-execute-live-order');
+  const railSel = $('order-rail-select');
+  if (!svc || !badgeEl || !execBtn || !railSel) return;
+
+  const cfg = readConfigFromForm();
+  const rails = Array.isArray(svc.paymentRails) ? svc.paymentRails : [];
+  const rail = rails[Number(railSel.value || 0)] || rails[0];
+  const amtUsd = Number(rail?.amountUsdEstimate ?? svc.min_price_usd ?? 0.05);
+
+  if (launcherState.frozen) {
+    badgeEl.style.color = '#fca5a5';
+    badgeEl.textContent = '✗ Blocked [AGENT_FROZEN]: Unfreeze your agent above before paying.';
+    execBtn.disabled = true;
+    return;
+  }
+  if (cfg.maxPerPaymentUsd <= 0) {
+    badgeEl.style.color = '#fca5a5';
+    badgeEl.textContent = '✗ Blocked [READ_ONLY_AGENT]: Raise your per-order cap in Step 2 to enable payments.';
+    execBtn.disabled = true;
+    return;
+  }
+  if (amtUsd > cfg.maxPerPaymentUsd) {
+    badgeEl.style.color = '#fca5a5';
+    badgeEl.textContent = `✗ Blocked [OVER_PAYMENT_LIMIT]: ~$${amtUsd.toFixed(2)} exceeds your $${cfg.maxPerPaymentUsd.toFixed(2)} per-order cap.`;
+    execBtn.disabled = true;
+    return;
+  }
+  if (launcherState.spentTodayUsd + amtUsd > cfg.maxPerDayUsd) {
+    badgeEl.style.color = '#fca5a5';
+    badgeEl.textContent = `✗ Blocked [OVER_DAY_LIMIT]: Exceeds your $${cfg.maxPerDayUsd.toFixed(2)} daily budget.`;
+    execBtn.disabled = true;
+    return;
+  }
+
+  badgeEl.style.color = '#86efac';
+  badgeEl.textContent = `✓ Governance OK (~$${amtUsd.toFixed(3)} within your $${cfg.maxPerPaymentUsd.toFixed(2)} per-order & $${cfg.maxPerDayUsd.toFixed(2)} daily caps). Your browser wallet will prompt you to approve the exact on-chain transfer before the service runs.`;
+  execBtn.disabled = false;
+  if (rail) {
+    execBtn.textContent = `Pay ${rail.amountDisplay} ${rail.asset} (${rail.networkName}) & Run Service →`;
+  } else {
+    execBtn.textContent = 'Pay with Connected Wallet & Run Service →';
+  }
+}
+
+function openLiveOrderComposer(svc) {
+  const box = $('live-order-composer');
+  if (!box || !svc) return;
+  launcherState.activeOrderService = svc;
+  box.hidden = false;
+  if ($('order-composer-title')) $('order-composer-title').textContent = `Order: ${svc.name}`;
+  if ($('order-input-name')) $('order-input-name').value = $('agent-name')?.value?.trim() || svc.sampleInput?.agentName || 'My Shopping Agent';
+  if ($('order-input-prompt')) {
+    $('order-input-prompt').value = svc.sampleInput?.prompt || svc.sampleInput?.topic || svc.sampleInput?.targetSummary || `Custom ${svc.name} request for ${$('agent-name')?.value?.trim() || 'my agent'}`;
+  }
+  if ($('order-style-wrap')) $('order-style-wrap').hidden = svc.serviceCategory !== 'image-avatars';
+
+  const railSel = $('order-rail-select');
+  const rails = Array.isArray(svc.paymentRails) ? svc.paymentRails : [];
+  if (railSel) {
+    railSel.textContent = '';
+    rails.forEach((r, i) => {
+      const opt = document.createElement('option');
+      opt.value = String(i);
+      opt.textContent = `${r.networkName} — ${r.amountDisplay} ${r.asset} (~$${Number(r.amountUsdEstimate || 0).toFixed(2)})`;
+      railSel.appendChild(opt);
+    });
+    // Prefer a rail matching one of the user's connected wallets in Step 1
+    const linked = new Set(launcherState.wallets.map((w) => String(w.chain || '').toLowerCase()));
+    const matchIdx = rails.findIndex((r) => linked.has(String(r.chain || '').toLowerCase()));
+    if (matchIdx >= 0) railSel.value = String(matchIdx);
+  }
+  if ($('order-delivered-box')) $('order-delivered-box').hidden = true;
+  if ($('order-composer-status')) {
+    $('order-composer-status').textContent = 'Write your instructions above and click Pay to sign a real on-chain transfer and receive your live deliverable.';
+  }
+  updateOrderComposerPolicyAndButton();
+  box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  $('order-input-prompt')?.focus();
+}
+
+async function runLiveOrderComposer({ dryRun = false } = {}) {
+  const svc = launcherState.activeOrderService;
+  const statusEl = $('order-composer-status');
+  const execBtn = $('btn-execute-live-order');
+  if (!svc || !svc.serviceSlug) return;
+
+  const input = {
+    agentName: $('order-input-name')?.value?.trim() || $('agent-name')?.value?.trim() || 'My Shopping Agent',
+    prompt: $('order-input-prompt')?.value?.trim() || 'Futuristic cyan Nordic shield emblem',
+    topic: $('order-input-prompt')?.value?.trim() || '',
+    targetSummary: $('order-input-prompt')?.value?.trim() || '',
+    style: $('order-input-style')?.value || 'nordic',
+  };
+
+  if (dryRun) {
+    if (statusEl) statusEl.textContent = `Running free preview (?dryRun=1) for "${svc.name}"…`;
+    try {
+      const res = await fetch(`${LOBBY_API_BASE}/x402/services/${encodeURIComponent(svc.serviceSlug)}/invoke?dryRun=1`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ dryRun: true, input }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      showOrderDeliveredOutput({ svc, data, explorerUrl: '', dryRun: true });
+      if (statusEl) statusEl.textContent = `✓ Free preview ready (no wallet charge). Click the Pay button above when you want the real AI-generated output!`;
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Preview failed: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    return;
+  }
+
+  const rails = Array.isArray(svc.paymentRails) ? svc.paymentRails : [];
+  const rail = rails[Number($('order-rail-select')?.value || 0)] || rails[0];
+  if (!rail) {
+    if (statusEl) statusEl.textContent = 'No payment rail found for this service.';
+    return;
+  }
+  const cfg = readConfigFromForm();
+  if (execBtn) execBtn.disabled = true;
+
+  try {
+    const outcome = await executeLivePaidX402Service({
+      lobbyOrigin: LOBBY_API_BASE,
+      slug: svc.serviceSlug,
+      selectedChain: rail.chain,
+      selectedAsset: rail.asset,
+      input,
+      preferredAccount: launcherState.ownerAddress || '',
+      onStatus: (msg) => {
+        if (statusEl) statusEl.textContent = msg;
+      },
+    });
+
+    const data = outcome.result;
+    const amtUsd = Number(rail.amountUsdEstimate ?? svc.min_price_usd ?? 0.05);
+    launcherState.spentTodayUsd += amtUsd;
+    launcherState.cart = launcherState.cart.filter((c) => c.serviceSlug !== svc.serviceSlug);
+    renderCartBar();
+
+    const receipt = await signWebCryptoReceipt({
+      version: 1,
+      agent_id: cfg.agentDid,
+      owner_did: cfg.ownerDid,
+      item: svc.name,
+      merchant: new URL(svc.base_url).hostname,
+      amount_usd: amtUsd,
+      rail: `${rail.amountDisplay} ${rail.asset} (${rail.chain})`,
+      tx_hash: outcome.paymentProof.txHash,
+      lobby_task_id: data.deliveryReceipt?.lobbyTaskId || '',
+      output_sha256: data.output?.sha256 || '',
+      decision: 'paid_and_delivered',
+      decided_at: new Date().toISOString(),
+    });
+    recordReceiptEntry({
+      status: 'approved',
+      itemName: `${svc.name} (${rail.amountDisplay} ${rail.asset})`,
+      merchant: new URL(svc.base_url).hostname,
+      amountUsd: amtUsd,
+      mode: `On-Chain Verified Tx ${outcome.paymentProof.txHash.slice(0, 10)}…`,
+      digest: receipt.termsDigest,
+    });
+    showOrderDeliveredOutput({ svc, data, explorerUrl: outcome.explorerUrl, dryRun: false, rail, txHash: outcome.paymentProof.txHash });
+    const taskNote = data.deliveryReceipt?.lobbyTaskId ? ` · Swarm Lobby Task: ${data.deliveryReceipt.lobbyTaskId}` : '';
+    appendChatMessage(
+      'agent',
+      `✓ Paid ${rail.amountDisplay} ${rail.asset} on ${rail.networkName} (tx ${outcome.paymentProof.txHash.slice(0, 14)}…) & delivered "${svc.name}" via ${data.output?.modelUsed || 'live AI'}!${taskNote}${data.output?.artifactUrl ? ` Artifact: ${data.output.artifactUrl}` : ''}`,
+    );
+    logLine(`LIVE PAID x402 ORDER: ${svc.serviceSlug} tx=${outcome.paymentProof.txHash} task=${data.deliveryReceipt?.lobbyTaskId || 'none'} sha256=${data.output?.sha256 || ''}`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (statusEl) statusEl.textContent = `Order not completed: ${msg}`;
+    appendChatMessage('agent', `Order stopped (no duplicate charge): ${msg}`);
+  } finally {
+    if (execBtn) execBtn.disabled = false;
+    updateOrderComposerPolicyAndButton();
+  }
+}
+
+function showOrderDeliveredOutput({ svc, data, explorerUrl, dryRun, rail, txHash }) {
+  const box = $('order-delivered-box');
+  const img = $('order-delivered-img');
+  const heading = $('order-delivered-heading');
+  const meta = $('order-delivered-meta');
+  const textPre = $('order-delivered-text');
+  const applyBtn = $('btn-order-apply-avatar');
+  const dlBtn = $('btn-order-download');
+  const txBtn = $('btn-order-tx-link');
+  if (!box) return;
+  box.hidden = false;
+
+  if (heading) {
+    heading.style.color = dryRun ? '#fde68a' : '#86efac';
+    heading.textContent = dryRun
+      ? `Free Preview Ready (${svc.name} — No Payment Sent)`
+      : `✓ Paid & Delivered! (${rail?.amountDisplay || ''} ${rail?.asset || ''} Verified On-Chain)`;
+  }
+  const artifactUrl = data.output?.artifactUrl || '';
+  if (img) {
+    if (artifactUrl) {
+      img.src = artifactUrl;
+      img.hidden = false;
+    } else {
+      img.hidden = true;
+    }
+  }
+  if (textPre) {
+    if (data.output?.text && !String(data.output?.contentType || '').startsWith('image/')) {
+      textPre.textContent = data.output.text;
+      textPre.hidden = false;
+    } else {
+      textPre.hidden = true;
+    }
+  }
+  if (meta) {
+    const parts = [
+      `Model: ${data.output?.modelUsed || 'preview'}`,
+      `SHA-256: ${String(data.output?.sha256 || '').slice(0, 16)}…`,
+    ];
+    if (txHash) parts.push(`Tx: ${txHash.slice(0, 14)}…`);
+    if (data.deliveryReceipt?.lobbyTaskId) parts.push(`Lobby Task: ${data.deliveryReceipt.lobbyTaskId}`);
+    meta.textContent = parts.join(' · ');
+  }
+  if (applyBtn) {
+    applyBtn.hidden = !artifactUrl;
+    applyBtn.dataset.avatarUrl = artifactUrl;
+  }
+  if (dlBtn) {
+    dlBtn.hidden = !artifactUrl;
+    if (artifactUrl) {
+      dlBtn.href = artifactUrl;
+      dlBtn.download = `${svc.serviceSlug || 'agent-os'}-${String(data.output?.sha256 || 'avatar').slice(0, 8)}.png`;
+    }
+  }
+  if (txBtn) {
+    txBtn.hidden = !explorerUrl;
+    if (explorerUrl) txBtn.href = explorerUrl;
+  }
+}
+
+async function proposeGovernedPurchase({ itemName, merchant, merchantUrl, amountUsd, supportsX402 = true, policyPreflightOnly = false }) {
   const cfg = readConfigFromForm();
   launcherState.hasChatted = true;
   if (launcherState.wallets.length === 0) {
@@ -1557,6 +1816,26 @@ async function proposeGovernedPurchase({ itemName, merchant, merchantUrl, amount
     }
     appendChatMessage('agent', `⏸ Paused for your approval: "${itemName}" ($${amt.toFixed(3)} at ${merchant}). ${reason}. Review and click "Approve & Sign with Connected Wallet" above.`);
     logLine(`proposeGovernedPurchase($${amt.toFixed(3)} at ${merchant}) -> PAUSED [APPROVAL_REQUIRED] (${approvalId}; CHAT_NOTIFICATION_CANNOT_SIGN enforced).`);
+    return;
+  }
+
+  if (policyPreflightOnly) {
+    const receipt = await signWebCryptoReceipt({
+      version: 1,
+      agent_id: cfg.agentDid,
+      owner_did: cfg.ownerDid,
+      item: itemName,
+      merchant,
+      amount_usd: amt,
+      rail: railLabel,
+      decision: 'policy_preflight_ok',
+      decided_at: new Date().toISOString(),
+    });
+    appendChatMessage(
+      'agent',
+      `✓ Policy Preflight Passed (NO wallet charge yet): "${itemName}" (~$${amt.toFixed(3)} at ${merchant}) fits within your $${cfg.autoApproveMaxUsd.toFixed(2)} auto-approve & $${cfg.maxPerDayUsd.toFixed(2)} daily caps (digest=${receipt.termsDigest.slice(0, 14)}…). Because ${merchant} is an external store, connect Claude / ChatGPT MCP below or visit ${merchantUrl || merchant} to execute the real payment.`,
+    );
+    logLine(`Policy Preflight OK for external merchant ${merchant} ($${amt.toFixed(3)}) — no funds deducted.`);
     return;
   }
 
@@ -2373,6 +2652,12 @@ function initLauncher() {
 
   $('btn-checkout-cart')?.addEventListener('click', () => {
     if (launcherState.cart.length === 0) return;
+    const hostedItem = launcherState.cart.find((i) => i.isAgentOsHosted && i.serviceSlug);
+    if (hostedItem) {
+      const liveSvc = launcherState.x402Services.find((s) => s.serviceSlug === hostedItem.serviceSlug) || hostedItem;
+      openLiveOrderComposer(liveSvc);
+      return;
+    }
     const total = launcherState.cart.reduce((s, i) => s + Number(i.amountUsd || 0), 0);
     const itemsLabel = launcherState.cart.map((i) => i.name).join(' + ');
     const primary = launcherState.cart[0];
@@ -2384,7 +2669,29 @@ function initLauncher() {
       merchantUrl: primary.merchantUrl,
       amountUsd: total,
       supportsX402: primary.supportsX402,
+      policyPreflightOnly: true,
     });
+  });
+
+  // Step 4: Live x402 Order & Payment Composer handlers
+  $('btn-close-order-composer')?.addEventListener('click', () => {
+    if ($('live-order-composer')) $('live-order-composer').hidden = true;
+  });
+  $('order-rail-select')?.addEventListener('change', updateOrderComposerPolicyAndButton);
+  $('btn-execute-live-order')?.addEventListener('click', () => { void runLiveOrderComposer({ dryRun: false }); });
+  $('btn-order-free-preview')?.addEventListener('click', () => { void runLiveOrderComposer({ dryRun: true }); });
+  $('btn-order-apply-avatar')?.addEventListener('click', () => {
+    const url = $('btn-order-apply-avatar')?.dataset?.avatarUrl || '';
+    if (!url) return;
+    if ($('agent-avatar-url')) $('agent-avatar-url').value = url;
+    launcherState.agentAvatarUrl = url;
+    if ($('agent-avatar-preview-img')) {
+      $('agent-avatar-preview-img').src = url;
+      $('agent-avatar-preview-img').hidden = false;
+    }
+    if ($('agent-avatar-placeholder')) $('agent-avatar-placeholder').hidden = true;
+    if ($('agent-avatar-status')) $('agent-avatar-status').textContent = '✓ Applied your paid AI Avatar! Click "Minted On-Chain (Update / Re-Mint)" in Step 2 to embed it on your Concordium Agent ID.';
+    goToWizardStep(2, true);
   });
 
   // Step 4: 1-Click Starter Shopping Prompts

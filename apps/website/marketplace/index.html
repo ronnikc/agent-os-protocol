@@ -197,9 +197,12 @@
               </label>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:8px;">
-              <button type="button" class="mkt-btn sm" id="btn-drawer-dryrun">Run Free Preview (?dryRun=1)</button>
+              <button type="button" class="mkt-btn sm" id="btn-drawer-pay-live" hidden>Pay &amp; Run Live with Wallet →</button>
+              <button type="button" class="mkt-btn secondary sm" id="btn-drawer-dryrun">Run Free Preview (?dryRun=1)</button>
               <button type="button" class="mkt-btn secondary sm" id="btn-drawer-quote">Inspect Live HTTP 402 Quote</button>
               <a id="btn-drawer-use-in-launch" href="/launch/" class="mkt-btn sm" hidden>Use This Avatar in /launch/ Agent ID →</a>
+              <a id="btn-drawer-download-artifact" href="#" download="agent-os-avatar.png" class="mkt-btn secondary sm" hidden>Download Image</a>
+              <a id="btn-drawer-tx-explorer" href="#" target="_blank" rel="noopener noreferrer" class="mkt-btn secondary sm" hidden>View On-Chain Tx ↗</a>
               <button type="button" class="mkt-btn secondary sm" id="btn-drawer-copy-prompt">Copy Claude / ChatGPT Prompt</button>
             </div>
             <div id="drawer-status" class="mkt-status"></div>
@@ -346,7 +349,7 @@
             <label class="rail-check"><input type="checkbox" id="rail-ccd-on" checked /> Concordium Mainnet (CCD / PLT)</label>
             <div style="display:grid;grid-template-columns:1fr 90px;gap:6px;">
               <input id="rail-ccd-amount" class="mkt-input" value="5" placeholder="Amount" />
-              <select id="rail-ccd-asset" class="mkt-select"><option value="CCD">CCD</option><option value="EURR">EURR</option><option value="USDR">USDR</option></select>
+              <select id="rail-ccd-asset" class="mkt-select"><option value="CCD">CCD</option><option value="EURQ">EURQ</option><option value="USDR">USDR</option></select>
             </div>
             <input id="rail-ccd-payto" class="mkt-input" placeholder="Concordium 50-char address (4...)" />
           </div>
@@ -521,6 +524,6 @@
     </div>
   </main>
 
-  <script type="module" src="/marketplace/app.js?v=4.7.0-honest2"></script>
+  <script type="module" src="/marketplace/app.js?v=4.7.0-pay1"></script>
 </body>
 </html>
