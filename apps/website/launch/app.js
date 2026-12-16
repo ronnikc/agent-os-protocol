@@ -5,8 +5,8 @@ import {
   buildLauncherBlueprint,
   generatePersonalAgentRunnerSource,
   sanitizeAgentSlug,
-} from './runner-template.js?v=4.6.0-shop1';
-import { executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=4.7.0-v5';
+} from './runner-template.js?v=5.0.0-s1';
+import { executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=5.0.0-s1';
 import {
   bindGlobalDevicePasskey,
   initMobileNavToggle,
@@ -15,7 +15,7 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=4.7.0-v5';
+} from '/shared/wallet-session.js?v=5.0.0-s1';
 
 const $ = (id) => document.getElementById(id);
 
@@ -104,10 +104,9 @@ const launcherState = {
   ephemeralKeyPair: null,
 };
 
+// v5.0.0: Never pre-fill paid presets; Spend Control is the sole source of authority.
 const CAP_PRESETS = {
-  safe: { maxTx: 0, maxDay: 0, autoMax: 0, label: 'Safe ($0 Read-Only)' },
-  standard: { maxTx: 5, maxDay: 25, autoMax: 2, label: 'Standard ($5/tx · $25/day)' },
-  power: { maxTx: 25, maxDay: 100, autoMax: 10, label: 'Power ($25/tx · $100/day)' },
+  safe: { maxTx: 0, maxDay: 0, autoMax: 0, label: 'Browse Only (Spending Off)' },
 };
 
 const MODEL_CATALOG = {
@@ -679,15 +678,17 @@ function updateAgentDid() {
 }
 
 function updateBudgetAndStepperUi() {
-  const maxTx = Number($('cap-per-tx')?.value ?? 5);
-  const maxDay = Number($('cap-per-day')?.value ?? 25);
-  const autoMax = Number($('cap-auto-max')?.value ?? 2);
+  const maxTx = Number($('cap-per-tx')?.value || 0);
+  const maxDay = Number($('cap-per-day')?.value || 0);
+  const autoMax = Number($('cap-auto-max')?.value || 0);
 
   const plainEl = $('budget-plain-english');
   if (plainEl) {
-    plainEl.textContent = maxTx <= 0
-      ? 'Your Guardrail: Browse-only mode ($0 limit). Your agent can research and compare prices, but can never spend funds.'
-      : `Your Guardrail: This agent can spend up to $${maxTx.toFixed(2)} per order and $${maxDay.toFixed(2)} per day. Orders up to $${autoMax.toFixed(2)} at trusted stores run automatically; anything higher pauses and asks for your wallet approval.`;
+    plainEl.textContent = maxTx <= 0 || maxDay <= 0
+      ? 'Your Guardrail: Browse-only mode (Spending Off — $0 limit). Your agent can research and inspect quotes, but can never spend funds until you enter explicit limits.'
+      : autoMax <= 0
+        ? `Your Guardrail: Ask-every-time mode up to $${maxTx.toFixed(2)} per order and $${maxDay.toFixed(2)} per day. Every positive order pauses for your explicit out-of-band approval.`
+        : `Your Guardrail: This agent can spend up to $${maxTx.toFixed(2)} per order and $${maxDay.toFixed(2)} per day. Orders up to $${autoMax.toFixed(2)} at explicitly trusted sellers can auto-authorize; everything else pauses for your approval.`;
   }
 
   const today = new Date().toISOString().slice(0, 10);
@@ -1109,9 +1110,9 @@ function saveProfileToLocalStorage() {
       avatarUrl: $('agent-avatar-url')?.value?.trim() || '',
       template: $('agent-template')?.value || 'research-shopping',
       instructions: $('agent-instructions')?.value || '',
-      maxTx: $('cap-per-tx')?.value || '5',
-      maxDay: $('cap-per-day')?.value || '25',
-      autoMax: $('cap-auto-max')?.value || '2',
+      maxTx: $('cap-per-tx')?.value ?? '0',
+      maxDay: $('cap-per-day')?.value ?? '0',
+      autoMax: $('cap-auto-max')?.value ?? '0',
       allowedSellers: $('allowed-sellers')?.value || '',
       modelProvider: $('model-provider')?.value || 'openai',
       modelId: $('model-id')?.value || 'gpt-4o-mini',
@@ -1169,7 +1170,7 @@ function restoreProfileFromLocalStorage() {
       if (titleEl) titleEl.textContent = `Welcome back — "${p.agentName}" is ready to shop.`;
       if (metaEl) {
         const mintNote = p.mintProof?.txHash ? ` · On-chain <10082,0> Tx ${String(p.mintProof.txHash).slice(0, 12)}…` : '';
-        metaEl.textContent = `Budget: $${Number(p.maxTx ?? 5).toFixed(2)}/order · $${Number(p.maxDay ?? 25).toFixed(2)}/day · ${launcherState.receipts.length} saved receipt(s)${mintNote}`;
+        metaEl.textContent = `Budget: $${Number(p.maxTx ?? 0).toFixed(2)}/order · $${Number(p.maxDay ?? 0).toFixed(2)}/day · ${launcherState.receipts.length} saved receipt(s)${mintNote}`;
       }
       banner.hidden = false;
     }
@@ -1181,14 +1182,12 @@ function restoreProfileFromLocalStorage() {
 
 function buildHostedCommerceMcpUrlFromForm() {
   const cfg = readConfigFromForm();
+  // v5.0.0: Never encode live spending authority or limits into unauthenticated query URLs.
+  // Discovery hints only — live spending requires a signed Spend Control policy bound to an authenticated budget.
   const u = new URL(HOSTED_COMMERCE_MCP_URL);
   u.searchParams.set('agentDid', cfg.agentDid);
-  u.searchParams.set('maxTx', String(cfg.maxPerPaymentUsd));
-  u.searchParams.set('maxDay', String(cfg.maxPerDayUsd));
-  u.searchParams.set('autoMax', String(cfg.autoApproveMaxUsd));
   const chains = cfg.wallets.map((w) => w.chain).filter(Boolean);
   if (chains.length > 0) u.searchParams.set('chains', [...new Set(chains)].join(','));
-  if (cfg.allowedSellers.length > 0) u.searchParams.set('sellers', cfg.allowedSellers.join(','));
   return u.toString();
 }
 
@@ -1200,8 +1199,8 @@ function buildClaudeMcpbJsonFromForm() {
     mcpb_version: '1.0',
     name: `agent-os-${cfg.agentSlug}`,
     display_name: `${cfg.agentName} (Agent OS Protocol)`,
-    version: '4.6.0',
-    description: `Non-custodial shopping & x402 commerce tools for ${cfg.agentDid} (max $${cfg.maxPerPaymentUsd}/order, $${cfg.maxPerDayUsd}/day, zero private keys stored).`,
+    version: '4.7.0',
+    description: `Non-custodial read-only discovery & x402 quote tools for ${cfg.agentDid} (zero private keys or embedded paid limits).`,
     author: { name: 'Agent OS Protocol', url: 'https://agent-os-protocol.com/launch/' },
     license: 'Apache-2.0',
     server: {
@@ -1211,6 +1210,7 @@ function buildClaudeMcpbJsonFromForm() {
     security: {
       custodialKeys: false,
       embedsApiKeys: false,
+      embedsSpendLimits: false,
       chatNotificationCannotSign: true,
     },
   };
@@ -1538,8 +1538,22 @@ function updateOrderComposerPolicyAndButton() {
 
   const cfg = readConfigFromForm();
   const rails = Array.isArray(svc.paymentRails) ? svc.paymentRails : [];
-  const rail = rails[Number(railSel.value || 0)] || rails[0];
-  const amtUsd = Number(rail?.amountUsdEstimate ?? svc.min_price_usd ?? 0.05);
+  const railIdx = Number(railSel.value);
+  const rail = Number.isInteger(railIdx) ? rails[railIdx] : undefined;
+  if (!rail) {
+    badgeEl.style.color = '#fca5a5';
+    badgeEl.textContent = '✗ Blocked [QUOTE_RAIL_REQUIRED]: Select a valid payment rail first.';
+    execBtn.disabled = true;
+    return;
+  }
+  const rawEstimate = rail.amountUsdEstimate ?? svc.min_price_usd;
+  const amtUsd = rawEstimate !== undefined && rawEstimate !== null && Number.isFinite(Number(rawEstimate)) ? Number(rawEstimate) : NaN;
+  if (!Number.isFinite(amtUsd) || amtUsd <= 0) {
+    badgeEl.style.color = '#fca5a5';
+    badgeEl.textContent = '✗ Blocked [USD_RATE_UNAVAILABLE]: Missing verified USD quote valuation for USD cap check (no guessed $0.05 fallback).';
+    execBtn.disabled = true;
+    return;
+  }
 
   if (launcherState.frozen) {
     badgeEl.style.color = '#fca5a5';
@@ -1652,9 +1666,10 @@ async function runLiveOrderComposer({ dryRun = false } = {}) {
   }
 
   const rails = Array.isArray(svc.paymentRails) ? svc.paymentRails : [];
-  const rail = rails[Number($('order-rail-select')?.value || 0)] || rails[0];
+  const railIdx = Number($('order-rail-select')?.value);
+  const rail = Number.isInteger(railIdx) ? rails[railIdx] : undefined;
   if (!rail) {
-    if (statusEl) statusEl.textContent = 'No payment rail found for this service.';
+    if (statusEl) statusEl.textContent = 'Select a valid payment rail before paying.';
     return;
   }
   const cfg = readConfigFromForm();
@@ -1667,14 +1682,14 @@ async function runLiveOrderComposer({ dryRun = false } = {}) {
       selectedChain: rail.chain,
       selectedAsset: rail.asset,
       input,
-      preferredAccount: launcherState.ownerAddress || '',
       onStatus: (msg) => {
         if (statusEl) statusEl.textContent = msg;
       },
     });
 
     const data = outcome.result;
-    const amtUsd = Number(rail.amountUsdEstimate ?? svc.min_price_usd ?? 0.05);
+    const rawEst = rail.amountUsdEstimate ?? svc.min_price_usd;
+    const amtUsd = Number.isFinite(Number(rawEst)) ? Number(rawEst) : 0;
     launcherState.spentTodayUsd += amtUsd;
     launcherState.cart = launcherState.cart.filter((c) => c.serviceSlug !== svc.serviceSlug);
     renderCartBar();
@@ -1765,6 +1780,12 @@ function showOrderDeliveredOutput({ svc, data, explorerUrl, dryRun, rail, txHash
   if (applyBtn) {
     applyBtn.hidden = !artifactUrl;
     applyBtn.dataset.avatarUrl = artifactUrl;
+    applyBtn.dataset.artifactId = data.output?.artifactId || '';
+    applyBtn.dataset.privateToken = data.output?.privateAccessToken || '';
+    applyBtn.dataset.isPrivate = data.output?.isPrivate ? '1' : '0';
+    applyBtn.textContent = data.output?.isPrivate
+      ? 'Publish Public Copy & Apply to My Agent ID (Step 2) →'
+      : 'Apply This Avatar to My Agent ID (Step 2) →';
   }
   if (dlBtn) {
     dlBtn.hidden = !artifactUrl;
@@ -1818,8 +1839,8 @@ async function proposeGovernedPurchase({ itemName, merchant, merchantUrl, amount
   }
 
   const allowlist = cfg.allowedSellers.map((s) => s.toLowerCase());
-  const merchantKnown = allowlist.length === 0 || allowlist.some((s) => merchant.toLowerCase() === s || merchant.toLowerCase().endsWith(`.${s}`));
-  const needsApproval = amt > cfg.autoApproveMaxUsd || !merchantKnown || !supportsX402;
+  const merchantKnown = allowlist.length > 0 && allowlist.some((s) => merchant.toLowerCase() === s || merchant.toLowerCase().endsWith(`.${s}`));
+  const needsApproval = cfg.autoApproveMaxUsd <= 0 || amt > cfg.autoApproveMaxUsd || !merchantKnown || !supportsX402;
 
   if (needsApproval) {
     const approvalId = `apr_${Math.random().toString(16).slice(2, 10)}`;
@@ -2023,9 +2044,9 @@ function readConfigFromForm() {
     network: launcherState.network,
     wallets: launcherState.wallets,
     mintProof: launcherState.mintProof,
-    maxPerPaymentUsd: Number($('cap-per-tx')?.value ?? 5),
-    maxPerDayUsd: Number($('cap-per-day')?.value ?? 25),
-    autoApproveMaxUsd: Number($('cap-auto-max')?.value ?? 2),
+    maxPerPaymentUsd: Number($('cap-per-tx')?.value || 0),
+    maxPerDayUsd: Number($('cap-per-day')?.value || 0),
+    autoApproveMaxUsd: Number($('cap-auto-max')?.value || 0),
     allowedSellers: sellersRaw ? sellersRaw.split(',').map((s) => s.trim()).filter(Boolean) : [],
     approvalWebhookUrl: $('approval-webhook')?.value?.trim() || '',
     modelProvider: $('model-provider')?.value || 'openai',
@@ -2072,9 +2093,9 @@ function saveDraftToSession() {
       agentName: $('agent-name')?.value || '',
       template: $('agent-template')?.value || 'research-shopping',
       instructions: $('agent-instructions')?.value || '',
-      maxTx: $('cap-per-tx')?.value || '5',
-      maxDay: $('cap-per-day')?.value || '25',
-      autoMax: $('cap-auto-max')?.value || '2',
+      maxTx: $('cap-per-tx')?.value ?? '0',
+      maxDay: $('cap-per-day')?.value ?? '0',
+      autoMax: $('cap-auto-max')?.value ?? '0',
       allowedSellers: $('allowed-sellers')?.value || '',
       modelProvider: $('model-provider')?.value || 'openai',
       modelId: $('model-id')?.value || 'gpt-4o-mini',
@@ -2431,6 +2452,11 @@ function initLauncher() {
     try {
       const nowIso = new Date().toISOString();
       const avatarUrlVal = ($('agent-avatar-url')?.value || '').trim();
+      const isPrivateTokenUrl = /[?&]token=/i.test(avatarUrlVal);
+      if (isPrivateTokenUrl) {
+        setMintFeedback('Private artifact links (?token=...) cannot be embedded into a public CIS-8004 Agent Card. Publish a public copy first.', true);
+        return;
+      }
       const safeAvatarUrl =
         !launcherState.avatarBrokenFallback && /^https?:\/\//i.test(avatarUrlVal)
           ? avatarUrlVal
@@ -2463,12 +2489,8 @@ function initLauncher() {
           walletName: w.walletName || w.label,
           address: w.address,
         })),
-        guardrails: {
-          maxPerPaymentUsd: cfg.maxPerPaymentUsd,
-          maxPerDayUsd: cfg.maxPerDayUsd,
-          autoApproveMaxUsd: cfg.autoApproveMaxUsd,
-          allowedSellers: cfg.allowedSellers,
-        },
+        // v5.0.0: Never publish private Spend Control limits or seller allowlists on public Agent Cards.
+        spendControlPolicy: 'private-offchain',
         model: {
           provider: cfg.modelProvider,
           modelId: cfg.modelId,
@@ -2742,7 +2764,7 @@ function initLauncher() {
   $('x402-filter-chains')?.addEventListener('change', () => renderX402Directory());
   $('btn-refresh-x402')?.addEventListener('click', () => { void loadLiveX402Directory(); });
 
-  // Welcome back reset button
+  // Welcome back reset button (clears local draft UI preferences only — never resets authoritative signer spend or unfreezes a locked signer)
   $('btn-reset-saved-profile')?.addEventListener('click', () => {
     try {
       localStorage.removeItem(PROFILE_STORAGE_KEY);
@@ -2750,21 +2772,19 @@ function initLauncher() {
     } catch {}
     launcherState.mintProof = null;
     launcherState.receipts = [];
-    launcherState.spentTodayUsd = 0;
-    launcherState.frozen = false;
     launcherState.cart = [];
     launcherState.hasChatted = false;
     if ($('allowed-sellers')) $('allowed-sellers').value = '';
-    if ($('cap-per-tx')) $('cap-per-tx').value = '5';
-    if ($('cap-per-day')) $('cap-per-day').value = '25';
-    if ($('cap-auto-max')) $('cap-auto-max').value = '2';
+    if ($('cap-per-tx')) $('cap-per-tx').value = '0';
+    if ($('cap-per-day')) $('cap-per-day').value = '0';
+    if ($('cap-auto-max')) $('cap-auto-max').value = '0';
     if ($('saved-profile-banner')) $('saved-profile-banner').hidden = true;
     renderMintPanel();
     renderReceiptsHistory();
     renderCartBar();
     renderX402Directory();
     updateBudgetAndStepperUi();
-    appendChatMessage('agent', 'Started a fresh agent profile (all previous local preferences, allowed stores, and receipts cleared).');
+    appendChatMessage('agent', 'Reset local UI draft to Browse Only (Spending Off). Authoritative spend history and signer freeze state are never cleared by local browser resets.');
   });
 
   // Step 4: Instant Freeze Panic Switch & Cart controls
@@ -2816,9 +2836,31 @@ function initLauncher() {
   $('order-rail-select')?.addEventListener('change', updateOrderComposerPolicyAndButton);
   $('btn-execute-live-order')?.addEventListener('click', () => { void runLiveOrderComposer({ dryRun: false }); });
   $('btn-order-free-preview')?.addEventListener('click', () => { void runLiveOrderComposer({ dryRun: true }); });
-  $('btn-order-apply-avatar')?.addEventListener('click', () => {
-    const url = $('btn-order-apply-avatar')?.dataset?.avatarUrl || '';
+  $('btn-order-apply-avatar')?.addEventListener('click', async () => {
+    const btn = $('btn-order-apply-avatar');
+    let url = btn?.dataset?.avatarUrl || '';
     if (!url) return;
+    if (btn?.dataset?.isPrivate === '1' && btn.dataset.artifactId && btn.dataset.privateToken) {
+      if ($('order-composer-status')) $('order-composer-status').textContent = 'Publishing separate public copy for your on-chain Agent ID card…';
+      try {
+        const pubRes = await fetch(
+          `${LOBBY_API_BASE}/api/v1/marketplace/artifacts/${encodeURIComponent(btn.dataset.artifactId)}/publish-public`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ token: btn.dataset.privateToken }),
+          },
+        );
+        const pubData = await pubRes.json().catch(() => ({}));
+        if (!pubRes.ok || !pubData?.ok || !pubData?.publicArtifactUrl) {
+          throw new Error(pubData?.error || `HTTP ${pubRes.status}`);
+        }
+        url = pubData.publicArtifactUrl;
+      } catch (err) {
+        if ($('order-composer-status')) $('order-composer-status').textContent = `Could not publish public copy: ${err instanceof Error ? err.message : String(err)}`;
+        return;
+      }
+    }
     if ($('agent-avatar-url')) $('agent-avatar-url').value = url;
     launcherState.agentAvatarUrl = url;
     if ($('agent-avatar-preview-img')) {
@@ -2826,7 +2868,7 @@ function initLauncher() {
       $('agent-avatar-preview-img').hidden = false;
     }
     if ($('agent-avatar-placeholder')) $('agent-avatar-placeholder').hidden = true;
-    if ($('agent-avatar-status')) $('agent-avatar-status').textContent = '✓ Applied your paid AI Avatar! Click "Minted On-Chain (Update / Re-Mint)" in Step 2 to embed it on your Concordium Agent ID.';
+    if ($('agent-avatar-status')) $('agent-avatar-status').textContent = '✓ Applied public avatar copy! Click "Mint Agent ID On-Chain" in Step 2 to embed it on your Concordium Agent ID.';
     goToWizardStep(2, true);
   });
 
@@ -2897,13 +2939,13 @@ function initLauncher() {
     downloadTextFile(`${cfg.agentSlug}-receipts.json`, JSON.stringify({ agentDid: cfg.agentDid, ownerDid: cfg.ownerDid, receipts: launcherState.receipts }, null, 2), 'application/json;charset=utf-8');
   });
 
-  // Apply ?avatar=<url> handoff from /marketplace/ Avatar Studio
+  // Apply ?avatar=<url> handoff from /services/ Avatar Studio (public copies only; never accept private ?token= URLs)
   try {
     const qAvatar = new URLSearchParams(window.location.search).get('avatar');
-    if (qAvatar && /^https?:\/\//i.test(qAvatar.trim()) && $('agent-avatar-url')) {
+    if (qAvatar && /^https?:\/\//i.test(qAvatar.trim()) && !/[?&]token=/i.test(qAvatar) && $('agent-avatar-url')) {
       $('agent-avatar-url').value = qAvatar.trim();
       updateAgentAvatarPreview(qAvatar.trim());
-      if ($('agent-avatar-status')) $('agent-avatar-status').textContent = '✓ Loaded AI Avatar from Agent OS Marketplace! Mint in Step 2 to embed it on your on-chain Agent ID card.';
+      if ($('agent-avatar-status')) $('agent-avatar-status').textContent = '✓ Loaded Public AI Avatar copy! Mint in Step 2 to embed it on your on-chain Agent ID card.';
       saveProfileToLocalStorage();
     }
   } catch {}
@@ -3183,8 +3225,8 @@ function initLauncher() {
 
   document.querySelectorAll('[data-cap-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const key = btn.getAttribute('data-cap-preset') || 'standard';
-      const p = CAP_PRESETS[key] || CAP_PRESETS.standard;
+      const key = btn.getAttribute('data-cap-preset') || 'safe';
+      const p = CAP_PRESETS[key] || CAP_PRESETS.safe;
       if ($('cap-per-tx')) $('cap-per-tx').value = String(p.maxTx);
       if ($('cap-per-day')) $('cap-per-day').value = String(p.maxDay);
       if ($('cap-auto-max')) $('cap-auto-max').value = String(p.autoMax);

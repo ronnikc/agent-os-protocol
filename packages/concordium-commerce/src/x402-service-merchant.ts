@@ -234,6 +234,11 @@ export interface X402StoredArtifact {
   contentType: string;
   base64Data: string;
   createdAt: string;
+  /** When true, GET /x402/artifacts/:id requires a valid private access token (SHA-256 matched). */
+  isPrivate?: boolean;
+  privateAccessTokenHash?: string;
+  accessExpiresAt?: string;
+  orderRef?: string;
 }
 
 export interface X402ExecutionResult {
@@ -288,7 +293,7 @@ export const X402_SERVICE_TEMPLATES: X402ServiceTemplate[] = [
     defaultAgentRoleId: 'game-ui-and-2d-asset-designer',
     defaultSkills: ['personal-agent-launcher-and-5-tool-commerce', 'design-tokens-and-visual-polish'],
     defaultProvider: 'openai',
-    defaultModelId: 'dall-e-3',
+    defaultModelId: 'gpt-image-2.6-sunburst',
     defaultPriceUsd: 0.05,
     defaultInstructionPrompt:
       'Generate a crisp, high-contrast square 1024x1024 emblem/avatar portrait for an autonomous AI agent identity card. Avoid watermarks or unreadable text. Honor the requested visual style (nordic, cyberpunk, minimal-emblem, or sci-fi-crest) and color palette.',
@@ -1561,14 +1566,94 @@ export class X402ServiceMarketplaceStore {
     return artifact;
   }
 
+  /**
+   * Stores a private paid deliverable artifact with an expiring, SHA-256-hashed access token.
+   * Returns both the stored record and the raw access token (never logged or returned publicly).
+   */
+  storePrivateArtifact(
+    serviceSlug: string,
+    contentType: string,
+    base64Data: string,
+    options: { orderRef?: string; ttlMs?: number } = {},
+  ): { artifact: X402StoredArtifact; accessToken: string } {
+    const base = this.storeArtifact(serviceSlug, contentType, base64Data);
+    const accessToken = `art_${randomBytes(24).toString('hex')}`;
+    const tokenHash = createHash('sha256').update(accessToken, 'utf8').digest('hex');
+    const accessExpiresAt = new Date(Date.now() + (options.ttlMs ?? 24 * 60 * 60_000)).toISOString();
+    const priv: X402StoredArtifact = {
+      ...base,
+      isPrivate: true,
+      privateAccessTokenHash: tokenHash,
+      accessExpiresAt,
+      ...(options.orderRef ? { orderRef: options.orderRef } : {}),
+    };
+    this.artifacts.set(priv.id, priv);
+    if (this.persistPath) {
+      try {
+        const artDir = join(dirname(this.persistPath), 'x402-artifacts');
+        mkdirSync(artDir, { recursive: true });
+        writeFileSync(
+          join(artDir, `${priv.id}.meta.json`),
+          JSON.stringify({
+            isPrivate: true,
+            privateAccessTokenHash: tokenHash,
+            accessExpiresAt,
+            orderRef: options.orderRef,
+            serviceSlug,
+          }),
+          { encoding: 'utf8', mode: 0o600 },
+        );
+      } catch {}
+    }
+    return { artifact: priv, accessToken };
+  }
+
+  /** Explicitly publishes a separate public copy of a private artifact after owner opt-in. */
+  publishPublicCopy(privateArtifactId: string, rawAccessToken: string): X402StoredArtifact | null {
+    const priv = this.getArtifact(privateArtifactId);
+    if (!priv) return null;
+    if (priv.isPrivate && !this.verifyArtifactAccessToken(priv, rawAccessToken)) return null;
+    const ext = priv.id.split('.').pop() || 'bin';
+    const pubId = `pub_${createHash('sha256').update(`pub:${priv.sha256}:${randomBytes(8).toString('hex')}`).digest('hex').slice(0, 24)}.${ext}`;
+    const pubArtifact: X402StoredArtifact = {
+      id: pubId,
+      sha256: priv.sha256,
+      serviceSlug: priv.serviceSlug,
+      contentType: priv.contentType,
+      base64Data: priv.base64Data,
+      createdAt: new Date().toISOString(),
+      isPrivate: false,
+    };
+    this.artifacts.set(pubId, pubArtifact);
+    if (this.persistPath) {
+      try {
+        const artDir = join(dirname(this.persistPath), 'x402-artifacts');
+        mkdirSync(artDir, { recursive: true });
+        writeFileSync(join(artDir, pubId), Buffer.from(priv.base64Data, 'base64'));
+      } catch {}
+    }
+    return pubArtifact;
+  }
+
+  verifyArtifactAccessToken(artifactOrId: X402StoredArtifact | string, rawToken: string): boolean {
+    const artifact = typeof artifactOrId === 'string' ? this.getArtifact(artifactOrId) : artifactOrId;
+    if (!artifact || typeof artifact !== 'object') return false;
+    if (!artifact.isPrivate) return true;
+    if (!rawToken || !artifact.privateAccessTokenHash) return false;
+    if (artifact.accessExpiresAt && Date.parse(artifact.accessExpiresAt) <= Date.now()) return false;
+    const hash = createHash('sha256').update(rawToken.trim(), 'utf8').digest('hex');
+    return hash === artifact.privateAccessTokenHash;
+  }
+
   getArtifact(id: string): X402StoredArtifact | undefined {
     const safeId = String(id || '').trim();
-    if (!/^[a-zA-Z0-9._-]+$/.test(safeId) || safeId.includes('..')) return undefined;
+    if (!/^[a-zA-Z0-9._-]+$/.test(safeId) || safeId.includes('..') || safeId.endsWith('.meta.json')) return undefined;
     const cached = this.artifacts.get(safeId);
     if (cached) return cached;
     if (this.persistPath) {
       try {
-        const filePath = join(dirname(this.persistPath), 'x402-artifacts', safeId);
+        const artDir = join(dirname(this.persistPath), 'x402-artifacts');
+        const filePath = join(artDir, safeId);
         if (existsSync(filePath)) {
           const buf = readFileSync(filePath);
           const ext = safeId.split('.').pop()?.toLowerCase() || '';
@@ -1582,13 +1667,21 @@ export class X402ServiceMarketplaceStore {
                   : ext === 'svg'
                     ? 'image/svg+xml'
                     : 'text/plain; charset=utf-8';
+          let meta: Partial<X402StoredArtifact> = {};
+          const metaPath = join(artDir, `${safeId}.meta.json`);
+          if (existsSync(metaPath)) {
+            try {
+              meta = JSON.parse(readFileSync(metaPath, 'utf8')) as Partial<X402StoredArtifact>;
+            } catch {}
+          }
           const artifact: X402StoredArtifact = {
             id: safeId,
             sha256: createHash('sha256').update(buf).digest('hex'),
-            serviceSlug: 'persisted-artifact',
+            serviceSlug: meta.serviceSlug || 'persisted-artifact',
             contentType,
             base64Data: buf.toString('base64'),
             createdAt: new Date().toISOString(),
+            ...(meta.isPrivate ? { isPrivate: true, privateAccessTokenHash: meta.privateAccessTokenHash, accessExpiresAt: meta.accessExpiresAt, orderRef: meta.orderRef } : {}),
           };
           this.artifacts.set(safeId, artifact);
           return artifact;

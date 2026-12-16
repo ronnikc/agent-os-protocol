@@ -6,7 +6,7 @@
  * Zero CDN dependencies, zero secret storage, works independently without Lobby or Panel redirects.
  */
 
-import { buildExplorerTxUrl, executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=4.7.0-v5';
+import { buildExplorerTxUrl, executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=5.0.0-s1';
 import {
   bindGlobalDevicePasskey,
   ensureSellerAuthToken,
@@ -17,7 +17,7 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=4.7.0-v5';
+} from '/shared/wallet-session.js?v=5.0.0-s1';
 
 const CUSTOM_LOBBY_PARAM = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('lobby') : null;
 const LOBBY_ORIGIN = (() => {
@@ -28,9 +28,8 @@ const CATALOG_CACHE_KEY = 'agent_os_x402_services_cache_v1';
 
 const PROVIDER_MODELS = {
   openai: [
-    { id: 'gpt-image-2', label: 'gpt-image-2 [Image Gen]', kind: 'image', imageGen: true, thinking: false },
-    { id: 'dall-e-3', label: 'dall-e-3 [Image Gen]', kind: 'image', imageGen: true, thinking: false },
-    { id: 'dall-e-2', label: 'dall-e-2 [Image Gen]', kind: 'image', imageGen: true, thinking: false },
+    { id: 'gpt-image-2.6-sunburst', label: 'gpt-image-2.6-sunburst [Image Gen]', kind: 'image', imageGen: true, thinking: false },
+    { id: 'gpt-image-1.5', label: 'gpt-image-1.5 [Image Gen]', kind: 'image', imageGen: true, thinking: false },
     { id: 'gpt-5', label: 'gpt-5 [Thinking]', kind: 'thinking', imageGen: false, thinking: true },
     { id: 'o4-mini', label: 'o4-mini [Thinking]', kind: 'thinking', imageGen: false, thinking: true },
     { id: 'gpt-4o-mini', label: 'gpt-4o-mini [Chat]', kind: 'text', imageGen: false, thinking: false },
@@ -72,7 +71,7 @@ const DEFAULT_STARTER_TEMPLATES = [
     title: 'AI Agent Avatar Studio',
     category: 'image-avatars',
     defaultProvider: 'openai',
-    defaultModelId: 'gpt-image-2',
+    defaultModelId: 'gpt-image-2.6-sunburst',
     defaultAgentRoleId: 'game-ui-and-2d-asset-designer',
     defaultSkills: ['personal-agent-launcher-and-5-tool-commerce', 'design-tokens-and-visual-polish'],
     defaultInstructionPrompt: 'Generate a crisp, high-contrast square 1024x1024 emblem/avatar portrait for an autonomous AI agent identity card.',
@@ -581,8 +580,12 @@ function updateDrawerPayButtonLabel() {
     btn.hidden = true;
     return;
   }
-  const idx = Number($('drawer-rail-select')?.value || 0);
-  const rail = svc.paymentRails[idx] || svc.paymentRails[0];
+  const idx = Number($('drawer-rail-select')?.value);
+  const rail = Number.isInteger(idx) ? svc.paymentRails[idx] : undefined;
+  if (!rail) {
+    btn.hidden = true;
+    return;
+  }
   btn.hidden = false;
   btn.textContent = `Pay ${rail.amountDisplay} ${rail.asset} & Run Live (${rail.networkName}) →`;
 }
@@ -639,10 +642,10 @@ async function runDrawerLivePaid() {
     if (statusEl) statusEl.textContent = 'This service is in Draft / Preview Only mode (no live AI provider key bound).';
     return;
   }
-  const idx = Number($('drawer-rail-select')?.value || 0);
-  const rail = (svc.paymentRails || [])[idx] || (svc.paymentRails || [])[0];
+  const idx = Number($('drawer-rail-select')?.value);
+  const rail = Number.isInteger(idx) ? (svc.paymentRails || [])[idx] : undefined;
   if (!rail) {
-    if (statusEl) statusEl.textContent = 'No payment rail available for this service.';
+    if (statusEl) statusEl.textContent = 'Select a valid payment rail before paying.';
     return;
   }
 
@@ -670,10 +673,41 @@ async function runDrawerLivePaid() {
     if (data.output?.artifactUrl && $('drawer-avatar-img') && $('drawer-avatar-wrap')) {
       $('drawer-avatar-img').src = data.output.artifactUrl;
       $('drawer-avatar-wrap').hidden = false;
-      if ($('btn-drawer-use-in-launch')) {
-        $('btn-drawer-use-in-launch').href = `/launch/?avatar=${encodeURIComponent(data.output.artifactUrl)}#launch-step-2`;
-        $('btn-drawer-use-in-launch').textContent = 'Use This Paid AI Avatar in /launch/ Agent ID →';
-        $('btn-drawer-use-in-launch').hidden = false;
+      const launchLink = $('btn-drawer-use-in-launch');
+      if (launchLink) {
+        if (data.output.isPrivate && data.output.artifactId && data.output.privateAccessToken) {
+          // v5.0.0: Never pass private artifact retrieval URLs into query strings or public Agent Cards.
+          // Explicit user opt-in creates a separate public copy before redirecting to /launch/.
+          launchLink.href = '#publish-public-copy';
+          launchLink.textContent = 'Publish Public Copy & Use on /launch/ Agent Card →';
+          launchLink.hidden = false;
+          launchLink.onclick = async (ev) => {
+            ev.preventDefault();
+            if (statusEl) statusEl.textContent = 'Creating separate public copy for your on-chain Agent Card…';
+            try {
+              const pubRes = await fetch(
+                `${LOBBY_ORIGIN}/api/v1/marketplace/artifacts/${encodeURIComponent(data.output.artifactId)}/publish-public`,
+                {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ token: data.output.privateAccessToken }),
+                },
+              );
+              const pubData = await pubRes.json().catch(() => ({}));
+              if (!pubRes.ok || !pubData?.ok || !pubData?.publicArtifactUrl) {
+                throw new Error(pubData?.error || `HTTP ${pubRes.status}`);
+              }
+              window.location.href = `/launch/?avatar=${encodeURIComponent(pubData.publicArtifactUrl)}#launch-step-2`;
+            } catch (pubErr) {
+              if (statusEl) statusEl.textContent = `Could not publish public copy: ${pubErr instanceof Error ? pubErr.message : String(pubErr)}`;
+            }
+          };
+        } else {
+          launchLink.onclick = null;
+          launchLink.href = `/launch/?avatar=${encodeURIComponent(data.output.artifactUrl)}#launch-step-2`;
+          launchLink.textContent = 'Use This Paid AI Avatar in /launch/ Agent ID →';
+          launchLink.hidden = false;
+        }
       }
       if ($('btn-drawer-download-artifact')) {
         $('btn-drawer-download-artifact').href = data.output.artifactUrl;

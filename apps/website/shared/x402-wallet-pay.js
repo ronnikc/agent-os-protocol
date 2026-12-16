@@ -201,7 +201,7 @@ function encodeErc20TransferData(toAddress, amountBigInt) {
  * Executes a real browser-wallet payment for a quoted x402 rail (`accepts[i]`), waits for
  * on-chain confirmation/finality, and returns the exact `PAYMENT-SIGNATURE` header object.
  */
-export async function payX402RailWithWallet({ rail, paymentId, preferredAccount = '', onStatus }) {
+export async function payX402RailWithWallet({ rail, paymentId, preferredAccount = '', expectedPayer = '', onStatus }) {
   if (!rail || !rail.network || !rail.payTo) {
     throw new Error('Missing x402 payment rail details.');
   }
@@ -209,6 +209,7 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
   const asset = String(rail.asset || '').toUpperCase();
   const amountDisplay = String(rail.amountDisplay || '').trim();
   const payTo = String(rail.payTo || '').trim();
+  const requiredPayer = String(expectedPayer || '').trim();
 
   if (network.startsWith('ccd:')) {
     if (asset !== 'CCD') {
@@ -222,6 +223,9 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
     const rawConn = typeof ccd.connect === 'function' ? await ccd.connect() : (await ccd.requestAccounts?.())?.[0];
     const account = typeof rawConn === 'string' ? rawConn : rawConn?.address || preferredAccount;
     if (!account) throw new Error('Concordium Wallet connection was cancelled.');
+    if (requiredPayer && account !== requiredPayer) {
+      throw new Error(`PAYER_MISMATCH: Connected Concordium account (${account}) does not match expected payer (${requiredPayer}). Switch account in Concordium Wallet and retry.`);
+    }
 
     onStatus?.(`Loading Concordium SDK & opening wallet approval for ${amountDisplay} CCD → ${payTo.slice(0, 8)}…`);
     const { AccountAddress, AccountTransactionType, CcdAmount } = await loadConcordiumWebSdk();
@@ -259,6 +263,9 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
     const accounts = await eth.request({ method: 'eth_requestAccounts' });
     const from = accounts?.[0];
     if (!from) throw new Error('EVM wallet connection was cancelled.');
+    if (requiredPayer && from.toLowerCase() !== requiredPayer.toLowerCase()) {
+      throw new Error(`PAYER_MISMATCH: Connected EVM account (${from}) does not match expected payer (${requiredPayer}). Switch account in your EVM wallet and retry.`);
+    }
 
     const chainDec = Number(network.split(':')[1]);
     const targetChainHex = `0x${chainDec.toString(16)}`;
@@ -318,6 +325,9 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
     const connRes = await sol.connect();
     const payerStr = connRes?.publicKey?.toString?.() || sol.publicKey?.toString?.() || '';
     if (!payerStr) throw new Error('Solana wallet connection was cancelled.');
+    if (requiredPayer && payerStr !== requiredPayer) {
+      throw new Error(`PAYER_MISMATCH: Connected Solana account (${payerStr}) does not match expected payer (${requiredPayer}). Switch account in your Solana wallet and retry.`);
+    }
 
     onStatus?.(`Loading Solana Web3 SDK & preparing ${amountDisplay} ${asset} transfer…`);
     const { PublicKey, SystemProgram, Transaction, TransactionInstruction } = await loadSolanaWeb3();
@@ -438,6 +448,7 @@ export async function executeLivePaidX402Service({
   selectedAsset = '',
   input = {},
   preferredAccount = '',
+  expectedPayer = '',
   onStatus,
 }) {
   const cleanOrigin = String(lobbyOrigin || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
@@ -451,18 +462,27 @@ export async function executeLivePaidX402Service({
     throw new Error(`"${quote.service?.title || slug}" is currently Draft / Preview Only (no live AI key configured). No payment was requested.`);
   }
 
-  const rail =
-    quote.accepts.find(
-      (a) =>
-        (!selectedChain || String(a.network).toLowerCase() === String(selectedChain).toLowerCase()) &&
-        (!selectedAsset || String(a.asset).toUpperCase() === String(selectedAsset).toUpperCase()),
-    ) || quote.accepts[0];
+  // v5.0.0: Never silently fall back to accepts[0] when the buyer chose a specific chain/asset.
+  if (!selectedChain || !selectedAsset) {
+    throw new Error('QUOTE_RAIL_REQUIRED: Explicitly select a payment chain and asset before signing.');
+  }
+  const rail = quote.accepts.find(
+    (a) =>
+      String(a.network || '').toLowerCase() === String(selectedChain).toLowerCase() &&
+      String(a.asset || '').toUpperCase() === String(selectedAsset).toUpperCase(),
+  );
+  if (!rail) {
+    throw new Error(
+      `QUOTE_OFFER_MISMATCH: Live quote for "${slug}" no longer offers ${selectedAsset} on ${selectedChain}. Refresh the quote and choose an available rail.`,
+    );
+  }
 
   onStatus?.(`2/4 Opening wallet to pay ${rail.amountDisplay} ${rail.asset} on ${rail.networkName}…`);
   const paymentProof = await payX402RailWithWallet({
     rail,
     paymentId: quote.paymentId,
     preferredAccount,
+    expectedPayer,
     onStatus: (msg) => onStatus?.(`2/4 ${msg}`),
   });
 

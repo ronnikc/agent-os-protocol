@@ -46,9 +46,9 @@ export function buildLauncherBlueprint(config) {
       mintProof: config.mintProof && typeof config.mintProof === 'object' ? config.mintProof : null,
     },
     guardrails: {
-      maxPerPaymentUsd: Number(config.maxPerPaymentUsd ?? 5),
-      maxPerDayUsd: Number(config.maxPerDayUsd ?? 25),
-      autoApproveMaxUsd: Number(config.autoApproveMaxUsd ?? 2),
+      maxPerPaymentUsd: Number(config.maxPerPaymentUsd ?? 0),
+      maxPerDayUsd: Number(config.maxPerDayUsd ?? 0),
+      autoApproveMaxUsd: Number(config.autoApproveMaxUsd ?? 0),
       allowedSellers: Array.isArray(config.allowedSellers) ? config.allowedSellers : [],
       approvalTtlSeconds: 300,
       approvalWebhookConfigured: Boolean(config.approvalWebhookUrl),
@@ -181,10 +181,10 @@ function evaluateSpendPolicy({ amountUsd, seller, summary }) {
   }
   const allowlist = CONFIG.guardrails.allowedSellers || [];
   const sellerNorm = String(seller || '').trim().toLowerCase();
-  if (allowlist.length > 0 && !allowlist.some((s) => s.toLowerCase() === sellerNorm)) {
+  if (allowlist.length === 0 || !allowlist.some((s) => s.toLowerCase() === sellerNorm)) {
     return { decision: 'escalate', code: 'NEW_MERCHANT_APPROVAL_REQUIRED', reason: \`Merchant "\${seller}" is not in allowlist; human approval required.\` };
   }
-  if (amt > CONFIG.guardrails.autoApproveMaxUsd) {
+  if (CONFIG.guardrails.autoApproveMaxUsd <= 0 || amt > CONFIG.guardrails.autoApproveMaxUsd) {
     return { decision: 'escalate', code: 'APPROVAL_REQUIRED', reason: \`$\${amt} exceeds autonomous threshold ($\${CONFIG.guardrails.autoApproveMaxUsd}); human approval required.\` };
   }
   return { decision: 'allow', termsDigest: sha256Hex({ agentDid: CONFIG.agent.did, amountUsd: amt, seller, summary }) };
@@ -358,7 +358,7 @@ async function runGovernedPay({ amountUsd, seller, summary, chain, approvalPort 
   }
   spendState.spentTodayUsd += Number(amountUsd);
   const audit = recordAudit({ tool: 'governed_pay', decision: 'approved_autonomous', termsDigest: check.termsDigest, amountUsd, seller, summary });
-  return { ok: true, status: 'executed', receiptDigest: audit.digest, termsDigest: check.termsDigest, spentTodayUsd: spendState.spentTodayUsd };
+  return { ok: true, status: 'authorized', settled: false, receiptDigest: audit.digest, termsDigest: check.termsDigest, spentTodayUsd: spendState.spentTodayUsd };
 }
 
 // Tool 5: Pluggable External MCP Commerce Connector (Streamable-HTTP MCP, Policy-Gated)
@@ -393,12 +393,30 @@ function startApprovalServer() {
         const apr = spendState.pendingApprovals.get(m[1]);
         if (!apr) { res.writeHead(404); res.end('Approval not found'); return; }
         if (Date.now() > Date.parse(apr.expiresAt)) { apr.status = 'expired'; res.writeHead(410); res.end('Approval expired (5-minute TTL)'); return; }
-        if (req.method === 'POST' && u.searchParams.get('decision') === 'approve') {
-          apr.status = 'approved';
-          spendState.spentTodayUsd += Number(apr.amountUsd);
-          recordAudit({ tool: 'governed_pay', decision: 'approved_human', approvalId: apr.approvalId, amountUsd: apr.amountUsd, seller: apr.seller });
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ ok: true, approval: apr }));
+        if (req.method === 'POST') {
+          if (apr.status !== 'pending') {
+            res.writeHead(409, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: \`Approval already resolved (\${apr.status})\` }));
+            return;
+          }
+          const decision = u.searchParams.get('decision');
+          if (decision === 'approve') {
+            apr.status = 'approved';
+            spendState.spentTodayUsd += Number(apr.amountUsd);
+            recordAudit({ tool: 'governed_pay', decision: 'approved_human', approvalId: apr.approvalId, amountUsd: apr.amountUsd, seller: apr.seller });
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, status: 'authorized', settled: false, approval: apr }));
+            return;
+          }
+          if (decision === 'reject') {
+            apr.status = 'rejected';
+            recordAudit({ tool: 'governed_pay', decision: 'rejected_human', approvalId: apr.approvalId, amountUsd: apr.amountUsd, seller: apr.seller });
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, status: 'denied', approval: apr }));
+            return;
+          }
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'Explicit decision=approve or decision=reject is required.' }));
           return;
         }
         res.writeHead(200, { 'content-type': 'application/json' });

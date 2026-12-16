@@ -252,7 +252,7 @@ process.exit(2);
       const sessionId = lockedRes.session.sessionId as string;
       const agentDid = lockedRes.mintedAgent.agentDid as string;
 
-      // Autonomous under-cap spend (1.5 CCD <= 2.0 autoApproveMax) -> EXECUTED
+      // Autonomous under-cap spend (1.5 CCD <= 2.0 autoApproveMax) -> AUTHORIZED (never conflated with settled)
       const autoSpend = await proposePanelAgentSpend(
         {
           sessionId,
@@ -263,7 +263,7 @@ process.exit(2);
         },
         localFetch as typeof fetch,
       );
-      assert.equal(autoSpend.status, 'executed');
+      assert.equal(autoSpend.status, 'authorized');
       assert.equal(autoSpend.session.spentTodayRaw, '1500000');
 
       // Cross-agent isolation: another agent trying to borrow this session -> DENIED
@@ -362,7 +362,8 @@ process.exit(2);
       assert.throws(() => parseHumanAmountToRaw('-1', 6));
       assert.equal(validateWalletAddressForChain('eip155:8453', 'not-an-eth-addr').ok, false);
       assert.equal(validateWalletAddressForChain('solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', 'bad').ok, false);
-      assert.equal(AGENT_WALLET_LOCK_PRESETS.length, 3);
+      assert.equal(AGENT_WALLET_LOCK_PRESETS.length, 1);
+      assert.equal(AGENT_WALLET_LOCK_PRESETS[0].id, 'safe-read-only');
 
       // 1-Click simulated MetaMask / Base wallet connect + ownership proof
       const evmRes = await connectInjectedEvmWallet({
@@ -506,17 +507,21 @@ process.exit(2);
     );
     assert.ok(granted.sessionId.length === 32);
 
-    const signedCli = await executeCwpOperation<{ signature: string; receiptDigest: string }>(
-      cliBinPath,
-      'sign-message',
-      {
-        sessionId: granted.sessionId,
-        agentDid: 'did:ccd:testnet:agent:cli-worker',
-        message: 'hello-caip-397',
-      },
-      { env: cliEnv },
+    // v5.0.0: Direct CLI without an unlocked vault refuses to forge synthetic signatures (SIGNER_UNAVAILABLE)
+    await assert.rejects(
+      () =>
+        executeCwpOperation(
+          cliBinPath,
+          'sign-message',
+          {
+            sessionId: granted.sessionId,
+            agentDid: 'did:ccd:testnet:agent:cli-worker',
+            message: 'hello-caip-397',
+          },
+          { env: cliEnv },
+        ),
+      (err: unknown) => err instanceof CwpExecError && err.exitCode === CWP_EXIT_CODES.NOT_CONNECTED && err.errorCode === 'SIGNER_UNAVAILABLE',
     );
-    assert.ok(signedCli.signature.startsWith('0x'));
 
     // Wrong agent -> exit code 6 (SESSION_ERROR)
     await assert.rejects(
@@ -540,11 +545,12 @@ process.exit(2);
             sessionId: granted.sessionId,
             agentDid: 'did:ccd:testnet:agent:cli-worker',
             amountRaw: '3000000',
+            recipient: '4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW',
             summary: 'Over auto-approve cap',
           },
           { env: cliEnv },
         ),
-      (err: unknown) => err instanceof CwpExecError && err.exitCode === CWP_EXIT_CODES.REJECTED && err.errorCode === 'APPROVAL_REQUIRED',
+      (err: unknown) => err instanceof CwpExecError && err.exitCode === CWP_EXIT_CODES.REJECTED && (err.errorCode === 'APPROVAL_REQUIRED' || err.errorCode === 'SESSION_RECIPIENT_DENIED'),
     );
 
     // Unsupported op -> exit code 2 (UNSUPPORTED)
@@ -553,11 +559,22 @@ process.exit(2);
       (err: unknown) => err instanceof CwpExecError && err.exitCode === CWP_EXIT_CODES.UNSUPPORTED,
     );
 
-    // Wallet MCP Server JSON-RPC 2.0 tests
+    // Wallet MCP Server JSON-RPC 2.0 tests (v5.0.0: 4 tools — owner-only approve/revoke removed from LLM surface)
     const mcp = new AgentWalletMcpServer({ lockManager, vault, wcBridge });
     const listRes = await mcp.handleJsonRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
     const tools = (listRes.result as { tools: Array<{ name: string }> }).tools;
-    assert.equal(tools.length, 6);
+    assert.equal(tools.length, 4);
+    assert.ok(!tools.some((t) => t.name === 'wallet_approve_spend' || t.name === 'wallet_revoke_session'));
+    const modelApproveAttempt = await mcp.handleJsonRpc({
+      jsonrpc: '2.0',
+      id: 99,
+      method: 'tools/call',
+      params: { name: 'wallet_approve_spend', arguments: { approvalId: 'apr_test', decision: 'approve' } },
+    });
+    assert.equal(
+      (modelApproveAttempt.result as { structuredContent: { code: string } }).structuredContent.code,
+      'MODEL_APPROVAL_FORBIDDEN',
+    );
 
     const voiceMcp = await mcp.handleJsonRpc({
       jsonrpc: '2.0',

@@ -23,9 +23,10 @@ async function main(): Promise<void> {
     agentSlug: process.env.AGENT_OS_AGENT_SLUG || 'personal-shopping-agent',
     agentDid: process.env.AGENT_OS_AGENT_DID || 'did:ccd:mainnet:agent:personal-shopping-agent',
     ownerDid: process.env.AGENT_OS_OWNER_DID || 'did:ccd:mainnet:owner',
-    maxPerPaymentUsd: Number(process.env.AGENT_OS_MAX_PER_TX_USD ?? 5),
-    maxPerDayUsd: Number(process.env.AGENT_OS_MAX_PER_DAY_USD ?? 25),
-    autoApproveMaxUsd: Number(process.env.AGENT_OS_AUTO_APPROVE_USD ?? 2),
+    // v5.0.0: Never default to paid limits; start in Browse Only (0) unless explicitly configured.
+    maxPerPaymentUsd: Number(process.env.AGENT_OS_MAX_PER_TX_USD ?? 0),
+    maxPerDayUsd: Number(process.env.AGENT_OS_MAX_PER_DAY_USD ?? 0),
+    autoApproveMaxUsd: Number(process.env.AGENT_OS_AUTO_APPROVE_USD ?? 0),
     allowedSellers: (process.env.AGENT_OS_ALLOWED_SELLERS || '').split(',').map((s) => s.trim()).filter(Boolean),
     connectedChains: (process.env.AGENT_OS_CONNECTED_CHAINS || 'ccd:mainnet,eip155:8453').split(',').map((s) => s.trim()).filter(Boolean),
   };

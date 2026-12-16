@@ -158,10 +158,22 @@ export async function proposePanelAgentSpend(params, fetchFn = fetch) {
 }
 
 export async function resolvePanelSpendApproval(approvalId, decision, fetchFn = fetch) {
+  const prepRes = await fetchFn('/api/wallet/sign/prepare', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      action: 'decision_receipt',
+      summary: `Owner ${decision} pending spend approval ${approvalId}`,
+    }),
+  });
+  const prep = await prepRes.json();
+  if (!prep.ok || !prep.challenge?.confirmationToken) {
+    return { ok: false, error: prep.error || 'Failed to prepare owner confirmation token.' };
+  }
   const res = await fetchFn('/api/wallet/agents/approvals/resolve', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ approvalId, decision }),
+    body: JSON.stringify({ approvalId, decision, confirmationToken: prep.challenge.confirmationToken }),
   });
   return res.json();
 }

@@ -403,13 +403,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     return true;
   }
 
-  // 2. Public artifact download (/x402/artifacts/:id) — sandboxed CSP prevents stored XSS in SVG deliverables
+  // 2. Artifact download (/x402/artifacts/:id) — private paid deliverables require valid expiring token!
   const artMatch = path.match(/^\/x402\/artifacts\/([a-zA-Z0-9._-]+)$/);
   if (artMatch && req.method === 'GET') {
     const artifact = x402Store.getArtifact(artMatch[1]);
     if (!artifact) {
       json({ error: 'Artifact not found or expired' }, 404);
       return true;
+    }
+    if (artifact.isPrivate) {
+      const qToken = url.searchParams.get('token') || '';
+      const bToken = extractBearerToken(req);
+      if (!x402Store.verifyArtifactAccessToken(artifact, qToken || bToken)) {
+        json({ ok: false, code: 'ARTIFACT_AUTH_REQUIRED', error: 'Valid private delivery token required to retrieve this paid deliverable.' }, 403);
+        return true;
+      }
     }
     const buf = Buffer.from(artifact.base64Data, 'base64');
     res.writeHead(200, {
@@ -418,10 +426,36 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       'access-control-allow-origin': '*',
       'x-content-type-options': 'nosniff',
       'content-security-policy': "default-src 'none'; sandbox; style-src 'unsafe-inline'",
-      'cache-control': 'public, max-age=86400',
+      'cache-control': artifact.isPrivate ? 'private, no-store' : 'public, max-age=86400',
       'x-agent-os-artifact-sha256': artifact.sha256,
     });
     res.end(buf);
+    return true;
+  }
+
+  // 2a. Explicit opt-in to publish a separate public copy of a private paid avatar for a public Agent Card
+  const pubArtMatch = path.match(/^\/api\/v1\/marketplace\/artifacts\/([a-zA-Z0-9._-]+)\/publish-public$/);
+  if (pubArtMatch && req.method === 'POST') {
+    const body = await readBody(req);
+    const token = String(body.accessToken || body.token || extractBearerToken(req) || '').trim();
+    if (!token) {
+      json({ ok: false, code: 'ARTIFACT_AUTH_REQUIRED', error: 'Private artifact access token is required to publish a public copy.' }, 403);
+      return true;
+    }
+    const pubCopy = x402Store.publishPublicCopy(pubArtMatch[1], token);
+    if (!pubCopy) {
+      json({ ok: false, code: 'ARTIFACT_AUTH_REQUIRED', error: 'Artifact not found or private access token is invalid/expired.' }, 403);
+      return true;
+    }
+    json(
+      {
+        ok: true,
+        publicArtifactId: pubCopy.id,
+        publicUrl: `${publicOrigin}/x402/artifacts/${pubCopy.id}`,
+        sha256: pubCopy.sha256,
+      },
+      201,
+    );
     return true;
   }
 
@@ -1187,7 +1221,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         try {
           const taskSeq = await store.nextSeq(targetLobby.lobby_id);
           const nowIso = new Date().toISOString();
-          const subject = String(input.agentName || input.prompt || input.topic || svc.title).trim().slice(0, 48);
+          const inputDigest = createHash('sha256').update(JSON.stringify(input), 'utf8').digest('hex');
           lobbyTask = {
             task_id: `x402_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`,
             lobby_id: targetLobby.lobby_id,
@@ -1195,13 +1229,12 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             assigned_by: consumed.payer,
             assigned_to: svc.agentRoleId || svc.agentName,
             assigned_at: nowIso,
-            title: `[x402 Paid] ${svc.title}: ${subject}`.slice(0, 96),
+            title: `[x402 Paid] ${svc.title}`.slice(0, 96),
             description: [
               `Verified on-chain x402 order for **${svc.title}** (\`${svc.slug}\`).`,
               `- **Payment:** ${consumed.rail.amountDisplay} ${consumed.rail.asset} on \`${consumed.rail.chain}\``,
               `- **On-Chain Tx:** \`${consumed.txHash}\``,
-              `- **Payer:** \`${consumed.payer}\``,
-              `- **Instructions / Input:** \`\`\`json\n${JSON.stringify(input, null, 2).slice(0, 1000)}\n\`\`\``,
+              `- **Input Digest (SHA-256, private prompt omitted):** \`${inputDigest}\``,
             ].join('\n'),
             priority: 'high',
             category: 'implementation',
@@ -1234,11 +1267,18 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           dryRun: false,
         });
         let artifactUrl: string | undefined;
+        let privateArtifactId: string | undefined;
+        let privateAccessToken: string | undefined;
         let outputSha256: string;
+        const orderRef = lobbyTask?.task_id || `ord_${randomBytes(8).toString('hex')}`;
         if (execResult.base64Data) {
-          const stored = x402Store.storeArtifact(svc.slug, execResult.contentType, execResult.base64Data);
-          artifactUrl = `${publicOrigin}/x402/artifacts/${stored.id}`;
-          outputSha256 = stored.sha256;
+          const storedPriv = x402Store.storePrivateArtifact(svc.slug, execResult.contentType, execResult.base64Data, {
+            orderRef,
+          });
+          privateArtifactId = storedPriv.artifact.id;
+          privateAccessToken = storedPriv.accessToken;
+          artifactUrl = `${publicOrigin}/x402/artifacts/${storedPriv.artifact.id}?token=${encodeURIComponent(storedPriv.accessToken)}`;
+          outputSha256 = storedPriv.artifact.sha256;
         } else {
           outputSha256 = createHash('sha256').update(execResult.text || '').digest('hex');
         }
@@ -1249,17 +1289,15 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           try {
             lobbyTask.status = 'completed';
             lobbyTask.completed_at = deliveredAt;
-            lobbyTask.progress = `Delivered via ${execResult.providerUsed}/${execResult.modelUsed} (SHA-256 ${outputSha256.slice(0, 12)}…)`;
+            lobbyTask.progress = `Delivered privately via ${execResult.providerUsed}/${execResult.modelUsed} (SHA-256 ${outputSha256.slice(0, 12)}…)`;
             lobbyTask.progress_pct = 100;
             lobbyTask.result = [
               `✓ Fulfilled paid x402 order \`${receiptId}\``,
               `- **Model Used:** \`${execResult.providerUsed} / ${execResult.modelUsed}\``,
               `- **Output SHA-256:** \`${outputSha256}\``,
-              artifactUrl ? `- **Artifact:** ${artifactUrl}` : '',
+              `- **Delivery Privacy:** Private buyer retrieval token issued (not published publicly)`,
               `- **Verified On-Chain Tx:** \`${consumed.txHash}\``,
-            ]
-              .filter(Boolean)
-              .join('\n');
+            ].join('\n');
             await store.upsertTask(lobbyTask);
             const msgSeq = await store.nextSeq(targetLobby.lobby_id);
             const msg: LobbyMessage = {
@@ -1268,7 +1306,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
               from_agent_id: svc.agentRoleId || svc.agentName,
               to_agent_id: 'all',
               message_type: 'status_update',
-              content: `✓ **[x402 Paid Order Fulfilled]** ${svc.title} · Paid **${consumed.rail.amountDisplay} ${consumed.rail.asset}** (\`${consumed.rail.chain}\`, tx \`${consumed.txHash.slice(0, 16)}…\`) · Task \`${lobbyTask.task_id}\` · Model \`${execResult.modelUsed}\`${artifactUrl ? ` · Deliverable: ${artifactUrl}` : ''}`,
+              content: `✓ **[x402 Paid Order Fulfilled]** ${svc.title} · Paid **${consumed.rail.amountDisplay} ${consumed.rail.asset}** (\`${consumed.rail.chain}\`, tx \`${consumed.txHash.slice(0, 16)}…\`) · Task \`${lobbyTask.task_id}\` · Model \`${execResult.modelUsed}\` · Private delivery verified (SHA-256 \`${outputSha256.slice(0, 12)}…\`)`,
               created_at: deliveredAt,
               delivered: true,
               room_id: 'general',
@@ -1299,7 +1337,8 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           dryRun: false,
           outputContentType: execResult.contentType,
           outputSha256,
-          artifactUrl,
+          // Never store private expiring token URLs on public receipts!
+          artifactUrl: undefined,
           deliveredAt,
         };
         x402Store.recordReceipt(receipt);
@@ -1307,10 +1346,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           {
             ok: true,
             dryRun: false,
+            orderRef,
             output: {
               contentType: execResult.contentType,
               text: execResult.contentType.startsWith('image/') ? undefined : execResult.text,
               artifactUrl,
+              privateArtifactId,
+              privateAccessToken,
+              privateDelivery: true,
               sha256: outputSha256,
               providerUsed: execResult.providerUsed,
               modelUsed: execResult.modelUsed,
@@ -1322,17 +1365,28 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         );
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
-        // Release the payment lock so an upstream provider failure (e.g. OpenAI 400/500) never burns the buyer's verified tx!
-        x402Store.releaseConsumedPayment(svc.slug, consumed.paymentId, consumed.rail.chain, consumed.txHash);
+        // Security invariant (v5.0.0): If an on-chain transfer ALREADY finalized, NEVER silently
+        // release the replay lock as if payment didn't happen — preserve the payment record and
+        // surface `paid_delivery_pending` so fulfillment can be retried or refunded cleanly!
         if (lobbyTask) {
           try {
             lobbyTask.status = 'failed';
-            lobbyTask.progress = `Execution failed: ${errMsg.slice(0, 140)}`;
+            lobbyTask.progress = `Paid on-chain; delivery failed (preserved for retry/refund): ${errMsg.slice(0, 120)}`;
             lobbyTask.result = errMsg;
             await store.upsertTask(lobbyTask);
           } catch {}
         }
-        json({ ok: false, error: errMsg, lobbyTaskId: lobbyTask?.task_id }, 502);
+        json(
+          {
+            ok: false,
+            status: 'paid_delivery_pending',
+            paymentPreserved: true,
+            txHash: consumed.txHash,
+            error: errMsg,
+            lobbyTaskId: lobbyTask?.task_id,
+          },
+          502,
+        );
       }
       return true;
     }
