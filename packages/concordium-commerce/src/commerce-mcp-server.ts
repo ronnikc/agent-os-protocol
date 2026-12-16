@@ -641,6 +641,14 @@ export class AgentOsCommerceMcpServer {
   private readonly marketplaceOrigin: string;
   private readonly authority?: SpendControlAuthority;
   private readonly autonomousPayer?: ConcordiumAutonomousPayer;
+  private readonly hostedExecutor?: (input: {
+    budgetId: string;
+    serviceSlug: string;
+    prompt: string;
+    agentName?: string;
+    style?: string;
+    intentId?: string;
+  }) => Promise<{ status: number; data: any }>;
   private readonly boundBudgetId?: string;
   private readonly connectorId: string;
 
@@ -654,6 +662,14 @@ export class AgentOsCommerceMcpServer {
       authority?: SpendControlAuthority;
       orderEngine?: AuthoritativeOrderEngine;
       autonomousPayer?: ConcordiumAutonomousPayer;
+      hostedExecutor?: (input: {
+        budgetId: string;
+        serviceSlug: string;
+        prompt: string;
+        agentName?: string;
+        style?: string;
+        intentId?: string;
+      }) => Promise<{ status: number; data: any }>;
       budgetId?: string;
       /** Alias accepted for backwards compatibility with callers passing boundBudgetId. */
       boundBudgetId?: string;
@@ -672,6 +688,7 @@ export class AgentOsCommerceMcpServer {
     this.marketplaceOrigin = (options?.marketplaceOrigin || 'https://lobby.agent-os-protocol.com').replace(/\/$/, '');
     this.authority = options?.authority ?? (options?.orderEngine ? new LocalSpendControlAuthority(options.orderEngine) : undefined);
     this.autonomousPayer = options?.autonomousPayer;
+    this.hostedExecutor = options?.hostedExecutor;
     this.boundBudgetId = (options?.budgetId || options?.boundBudgetId || '').trim() || undefined;
     this.connectorId = options?.connectorId?.trim() || 'commerce-mcp-paired';
   }
@@ -780,11 +797,11 @@ export class AgentOsCommerceMcpServer {
                 },
               },
             },
-            ...(this.autonomousPayer
+            ...(this.autonomousPayer || this.hostedExecutor
               ? [
                   {
                     name: 'pay_x402_service',
-                    description: 'Execute a governed x402 purchase through the paired dedicated-payer Spend Control engine. Never self-approves: returns approval_required with an out-of-band owner review URL whenever the signed Spend Control policy requires owner review.',
+                    description: 'Execute a governed x402 purchase through the paired Spend Control authority (using your Hosted Mainnet Balance or paired Dedicated Payer). Never self-approves: returns approval_required with an out-of-band owner review URL whenever the signed Spend Control policy requires owner review.',
                     inputSchema: {
                       type: 'object',
                       required: ['service', 'network', 'asset'],
@@ -1092,11 +1109,11 @@ export class AgentOsCommerceMcpServer {
     }
 
     if (name === 'pay_x402_service') {
-      if (!this.authority || !this.autonomousPayer || !this.boundBudgetId) {
+      if (!this.authority || !this.boundBudgetId || (!this.autonomousPayer && !this.hostedExecutor)) {
         return {
           ok: false,
           code: 'PAIRED_PAYER_REQUIRED',
-          reason: 'Autonomous x402 payment requires a paired local signer and owner-signed Spend Control policy (unauthenticated hosted MCP is strictly read-only).',
+          reason: 'Autonomous x402 payment requires a paired Spend Control profile (Hosted Mainnet Balance or Dedicated Payer). Unauthenticated hosted MCP is strictly read-only.',
         };
       }
       const service = String(args.service ?? '').trim();
@@ -1104,6 +1121,78 @@ export class AgentOsCommerceMcpServer {
       const asset = String(args.asset ?? '').trim();
       if (!service || !network || !asset) {
         return { ok: false, code: 'INVALID_INPUT', reason: 'service, network, and asset are all explicitly required.' };
+      }
+
+      // Route hosted_balance budgets straight to hosted execution with ZERO customer dedicated payer key!
+      const summary = await this.authority.getBudgetSummary(this.boundBudgetId);
+      const liveFundingSource = summary?.budget.policy.fundingSource ?? 'dedicated_payer';
+      if (liveFundingSource === 'hosted_balance') {
+        if (!this.hostedExecutor) {
+          return {
+            ok: false,
+            code: 'HOSTED_EXECUTOR_UNAVAILABLE',
+            reason: 'Active budget uses Hosted Mainnet Balance; pair this client with a hosted profile to execute without a local payer key.',
+          };
+        }
+        const rawInput = (args.input && typeof args.input === 'object' ? args.input : {}) as Record<string, unknown>;
+        const hostedRes = await this.hostedExecutor({
+          budgetId: this.boundBudgetId,
+          serviceSlug: service,
+          prompt: String(rawInput.prompt ?? ''),
+          agentName: typeof rawInput.agentName === 'string' ? rawInput.agentName : undefined,
+          style: typeof rawInput.style === 'string' ? rawInput.style : undefined,
+          intentId: typeof args.idempotency_key === 'string' ? args.idempotency_key : undefined,
+        });
+        const task = hostedRes.data?.task;
+        const ord = hostedRes.data?.order;
+        if (task?.status === 'delivered') {
+          return {
+            ok: true,
+            status: 'delivered',
+            fundingSource: 'hosted_balance',
+            taskId: task.taskId,
+            orderId: task.orderId ?? ord?.orderId,
+            settlementRoute: task.settlementRoute,
+            txHash: task.payoutTxHash,
+            internalPaymentId: task.internalPaymentId,
+            delivery: {
+              isPrivate: true,
+              artifactSha256: task.deliverySha256,
+              contentType: task.deliveryContentType,
+              byteLength: task.deliveryBytesLength,
+              deliveredAt: task.completedAt,
+              retrievalNote: 'Private deliverable stored securely for the owner in My orders (access credentials omitted from model context).',
+            },
+          };
+        }
+        if (task?.status === 'waiting_approval') {
+          return {
+            ok: true,
+            status: 'approval_required',
+            fundingSource: 'hosted_balance',
+            taskId: task.taskId,
+            orderId: task.orderId,
+            reason: task.statusDetail,
+            approvalUrl: `${this.marketplaceOrigin.replace('lobby.', '')}/launch/?approveOrder=${encodeURIComponent(task.orderId || '')}`,
+          };
+        }
+        return {
+          ok: Boolean(hostedRes.data?.ok),
+          status: task?.status ?? 'failed',
+          fundingSource: 'hosted_balance',
+          taskId: task?.taskId,
+          orderId: task?.orderId,
+          code: hostedRes.data?.code,
+          reason: task?.statusDetail ?? hostedRes.data?.error ?? 'Hosted order execution did not complete.',
+        };
+      }
+
+      if (!this.autonomousPayer) {
+        return {
+          ok: false,
+          code: 'DEDICATED_SIGNER_REQUIRED',
+          reason: 'Active budget uses Dedicated Payer; unlock your local Concordium vault/signer to sign dedicated transfers.',
+        };
       }
       const res = await this.autonomousPayer.executePurchase({
         budgetId: this.boundBudgetId,

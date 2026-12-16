@@ -55,9 +55,12 @@ import {
   fetchConcordiumSimpleTransferCost,
   fetchConcordiumSpendableBalance,
   fetchConcordiumTransactionFinality,
+  generatePairedDeviceKeyPair,
+  generateTreasuryPayoutAuthorityKeyPair,
   migrateOrderEngineLedger,
   parseTreasurySignerRef,
   readNetworkWalletBinding,
+  signDeviceProofOfPossession,
   validatePngImageBytes,
   validateSpendControlPolicy,
   type ConcordiumPayerTransport,
@@ -68,6 +71,7 @@ import {
 } from '@agent-os-protocol/concordium-commerce';
 import { InMemoryLobbyStore } from '../../packages/lobby-server/src/store.js';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
+import { HostedTaskRunner } from '../../packages/lobby-server/src/hosted/hosted-task-runner.js';
 import { HostedTreasuryWorker } from '../../packages/lobby-server/src/hosted/hosted-treasury-worker.js';
 import { startLobbyServer } from '../../packages/lobby-server/src/server.js';
 
@@ -2408,13 +2412,20 @@ async function main(): Promise<void> {
       assert.equal(pairCreate.ok, true);
       assert.ok(pairCreate.code.startsWith('AOSP-'));
 
+      const devKp1 = generatePairedDeviceKeyPair();
       const claim1 = (await fetch(`${prbBase}/api/v1/spend-control/pair/claim`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ code: pairCreate.code, devicePublicKeyHex: 'c'.repeat(64), label: 'Test CLI Device' }),
+        body: JSON.stringify({ code: pairCreate.code, devicePublicKeyHex: devKp1.publicKeyHex, label: 'Test CLI Device' }),
       }).then((r) => r.json())) as { ok: boolean; deviceToken: string; device: { deviceId: string } };
       assert.equal(claim1.ok, true);
       assert.ok(claim1.deviceToken.startsWith('aosdev_'));
+
+      // Unsigned bearer-only device request WITHOUT Ed25519 PoP headers MUST fail closed with 401!
+      const noPopRes = await fetch(`${prbBase}/api/v1/spend-control/budgets/bdg_prb_hosted`, {
+        headers: { Authorization: `Bearer ${claim1.deviceToken}` },
+      });
+      assert.equal(noPopRes.status, 401, 'Bearer-only paired device request without Ed25519 PoP MUST be rejected');
 
       // Replay of same single-use code MUST fail closed!
       const claimReplay = await fetch(`${prbBase}/api/v1/spend-control/pair/claim`, {
@@ -2424,8 +2435,12 @@ async function main(): Promise<void> {
       });
       assert.equal(claimReplay.status, 400);
 
-      // Paired device uses RemoteSpendControlAuthority to reserve & settle hosted order!
-      const remoteAuth = new RemoteSpendControlAuthority({ lobbyOrigin: prbBase, bearerToken: claim1.deviceToken });
+      // Paired device uses RemoteSpendControlAuthority WITH Ed25519 PoP to reserve & settle hosted order!
+      const remoteAuth = new RemoteSpendControlAuthority({
+        lobbyOrigin: prbBase,
+        bearerToken: claim1.deviceToken,
+        devicePrivateKeyHex: devKp1.privateKeyHex,
+      });
       const remoteSummary = await remoteAuth.getBudgetSummary('bdg_prb_hosted');
       assert.equal(remoteSummary?.budget.budgetId, 'bdg_prb_hosted');
 
@@ -2443,25 +2458,48 @@ async function main(): Promise<void> {
       assert.equal(remoteResv.ok, true);
       assert.equal(remoteResv.order?.status, 'reserved');
 
-      // Internal hosted balance settlement succeeds via bound paired device!
-      const hostedSettleRes = (await fetch(
-        `${prbBase}/api/v1/hosted-balance/orders/${encodeURIComponent(remoteResv.order!.orderId)}/settle-internal`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', Authorization: `Bearer ${claim1.deviceToken}` },
-          body: '{}',
+      // Internal hosted balance settlement succeeds via PoP-authenticated bound paired device!
+      const settlePath = `/api/v1/hosted-balance/orders/${encodeURIComponent(remoteResv.order!.orderId)}/settle-internal`;
+      const settlePop = signDeviceProofOfPossession({
+        method: 'POST',
+        path: settlePath,
+        rawBody: '{}',
+        devicePrivateKeyHex: devKp1.privateKeyHex,
+      });
+      const hostedSettleRes = (await fetch(`${prbBase}${settlePath}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${claim1.deviceToken}`,
+          'x-agentos-device-timestamp': String(settlePop.timestampSec),
+          'x-agentos-device-nonce': settlePop.nonce,
+          'x-agentos-device-signature': settlePop.signatureHex,
         },
-      ).then((r) => r.json())) as { ok: boolean; internalPaymentId?: string; order?: { status: string } };
+        body: '{}',
+      }).then((r) => r.json())) as { ok: boolean; internalPaymentId?: string; order?: { status: string } };
       assert.equal(hostedSettleRes.ok, true);
       assert.ok(hostedSettleRes.internalPaymentId?.startsWith('hpay_'));
       assert.equal(hostedSettleRes.order?.status, 'paid_delivery_pending');
       assert.equal(prbWorker.ledger.getSellerPayableAtomic(SELLER_DID), '2000000');
 
-      // Paired device MUST be FORBIDDEN from withdrawing hosted funds OR modifying policies!
+      // Paired device MUST be FORBIDDEN from withdrawing hosted funds OR modifying policies (even with valid PoP)!
+      const wdrBody = JSON.stringify({ destinationAddress: OWNER_CCD, amountAtomic: '1000000', executeNow: false });
+      const wdrPop = signDeviceProofOfPossession({
+        method: 'POST',
+        path: '/api/v1/hosted-balance/withdraw',
+        rawBody: wdrBody,
+        devicePrivateKeyHex: devKp1.privateKeyHex,
+      });
       const agentWithdrawAttempt = await fetch(`${prbBase}/api/v1/hosted-balance/withdraw`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', Authorization: `Bearer ${claim1.deviceToken}` },
-        body: JSON.stringify({ destinationAddress: OWNER_CCD, amountAtomic: '1000000', executeNow: false }),
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${claim1.deviceToken}`,
+          'x-agentos-device-timestamp': String(wdrPop.timestampSec),
+          'x-agentos-device-nonce': wdrPop.nonce,
+          'x-agentos-device-signature': wdrPop.signatureHex,
+        },
+        body: wdrBody,
       });
       assert.equal(agentWithdrawAttempt.status, 403);
       assert.equal(((await agentWithdrawAttempt.json()) as { code?: string }).code, 'AGENT_WITHDRAWAL_FORBIDDEN');
@@ -2601,7 +2639,521 @@ async function main(): Promise<void> {
     );
     console.log('  [PASS] AO-36Y: PR C self-service dual-funding UX, storage allowlists, freeze retry state machine, explicit service scope & header-only Blob previews verified');
 
-    console.log('\nPhase 36 + PR A + PR B + PR C autonomous agent payments verification passed cleanly.\n');
+    // -----------------------------------------------------------------------
+    // 25. AO-36Z & AO-36AA: PR D1 Claimed-Device Hosted Purchase (ZERO Customer Key),
+    //     Durable Website Task Runner, Stop Task vs Freeze Agent & Delivery Retry Without Second Charge
+    // -----------------------------------------------------------------------
+    const prdStore = new InMemoryLobbyStore();
+    const prdX402 = new X402ServiceMarketplaceStore({ seedDefaults: false });
+    const prdPairing = new DevicePairingStore({ persistPath: join(tmpDir, 'prd-pairing.json') });
+    let failFeeQuoteOnce = false;
+    const prdWorker = new HostedTreasuryWorker({
+      enabled: true,
+      network: 'ccd:testnet',
+      treasuryAddress: hostedTreasury,
+      persistPath: join(tmpDir, 'prd-hosted.sqlite'),
+      readerOpts: {
+        fetchImpl: (async (url: string | URL) => {
+          if (String(url).includes('/v0/transactionCost?type=simpleTransfer')) {
+            if (failFeeQuoteOnce) return new Response('unavailable', { status: 503 });
+            return new Response(JSON.stringify({ cost: '6636405', energy: 501 }), { status: 200 });
+          }
+          return new Response('{}', { status: 404 });
+        }) as typeof fetch,
+      },
+    });
+    const OWNER_B_CCD = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, (_, i) => (i + 150) & 0xff).buffer).address;
+    const OWNER_B_DID = `did:ccd:testnet:${OWNER_B_CCD}`;
+    prdWorker.ledger.registerDepositBinding(OWNER_DID, OWNER_CCD);
+    prdWorker.ledger.registerDepositBinding(OWNER_B_DID, OWNER_B_CCD);
+    prdWorker.ledger.creditFinalizedDeposit({
+      ownerDid: OWNER_DID,
+      senderAddress: OWNER_CCD,
+      recipientAddress: hostedTreasury,
+      amountAtomic: '30000000',
+      txHash: '8'.repeat(64),
+      finalizedBlockHeight: 55_680_000n,
+      finalized: true,
+    });
+
+    const prdEngine = new AuthoritativeOrderEngine({
+      persistPath: join(tmpDir, 'prd-orders.sqlite'),
+      requireCryptographicVerification: false,
+    });
+    let fulfillmentAttempts = 0;
+    let failFirstFulfillment = false;
+    const prdTaskRunner = new HostedTaskRunner({
+      orderEngine: prdEngine,
+      hostedTreasuryWorker: prdWorker,
+      persistPath: join(tmpDir, 'prd-tasks.json'),
+      resolveServiceQuote: async ({ serviceSlug, network }) => ({
+        route: 'internal_payable',
+        serviceSlug,
+        serviceName: 'My Avatar Studio',
+        sellerDid: SELLER_DID,
+        sellerOrigin: 'https://lobby.agent-os-protocol.com',
+        network,
+        assetId: 'CCD',
+        feeAssetId: 'CCD',
+        purchaseAtomic: '5000000',
+        buyerFeeAtomic: '0',
+        feePayer: 'operator',
+        payeeAddress: SELLER_CCD,
+        quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+      }),
+      fulfillInternalService: async ({ order }) => {
+        fulfillmentAttempts += 1;
+        if (failFirstFulfillment && fulfillmentAttempts === 2) {
+          throw new Error('Transient merchant delivery timeout');
+        }
+        return {
+          artifactBytes: validPng,
+          contentType: 'image/png',
+          sellerDid: order.quote.sellerDid,
+          deliveryJson: { modelUsed: 'gpt-image-2', orderId: order.orderId },
+        };
+      },
+    });
+
+    // Register hosted policy on prdEngine & start server with prdTaskRunner
+    const prdPolV1 = makeSignedPolicy(
+      {
+        budgetId: 'bdg_prd_hosted',
+        version: 1,
+        network: 'ccd:testnet',
+        payerAddress: hostedTreasury,
+        fundingSource: 'hosted_balance',
+      },
+      { maxPerOrderAtomic: '10000000', maxDailyAtomic: '25000000', autoApproveMaxAtomic: '10000000', maxBuyerFeeAtomic: '500000' },
+    );
+    await prdEngine.registerOrUpdatePolicy(prdPolV1);
+
+    const prdLobby = await startLobbyServer({
+      port: 0,
+      store: prdStore,
+      x402ServiceMarketplace: prdX402,
+      devicePairingStore: prdPairing,
+      hostedTreasuryWorker: prdWorker,
+      hostedTaskRunner: prdTaskRunner,
+    });
+    try {
+      const prdBase = `http://127.0.0.1:${prdLobby.port}`;
+      // Also register policy in lobby's own orderEngine for HTTP /spend-control + /hosted-balance/orders/execute checks
+      await fetch(`${prdBase}/api/v1/spend-control/policies`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(prdPolV1),
+      });
+
+      // 1) Claimed-device hosted execution WITH ZERO CUSTOMER PAYER KEY (using Ed25519 PoP)!
+      const pairCodeRes = (await fetch(`${prdBase}/api/v1/spend-control/pair/create`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ budgetId: 'bdg_prd_hosted' }),
+      }).then((r) => r.json())) as { ok: boolean; code: string };
+      assert.equal(pairCodeRes.ok, true);
+
+      const hostedDevKp = generatePairedDeviceKeyPair();
+      const hostedClaim = (await fetch(`${prdBase}/api/v1/spend-control/pair/claim`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: pairCodeRes.code, devicePublicKeyHex: hostedDevKp.publicKeyHex, label: 'Hosted Paired CLI' }),
+      }).then((r) => r.json())) as { ok: boolean; deviceToken: string; device: { deviceId: string } };
+      assert.equal(hostedClaim.ok, true);
+
+      // Verify central policy fundingSource enforcement rejects conflicting caller source!
+      const hostedRemoteAuth = new RemoteSpendControlAuthority({
+        lobbyOrigin: prdBase,
+        bearerToken: hostedClaim.deviceToken,
+        devicePrivateKeyHex: hostedDevKp.privateKeyHex,
+      });
+      const badSourceResv = await hostedRemoteAuth.requestOrderReservation({
+        budgetId: 'bdg_prd_hosted',
+        idempotencyKey: 'bad_source_idem',
+        requestDigest: 'bad_source_req',
+        buyerAgentDid: AGENT_DID,
+        connectorId: 'paired-cli',
+        fundingSource: 'dedicated_payer', // Conflicts with hosted_balance policy!
+        quote: { ...quoteBase, purchaseAtomic: '5000000', buyerFeeAtomic: '0' },
+        payerAvailableAssetAtomic: 30_000_000n,
+        payerAvailableFeeAtomic: 30_000_000n,
+      });
+      assert.equal(badSourceResv.ok, false, 'Mismatched fundingSource MUST be rejected centrally');
+
+      // Execute hosted order through paired RemoteSpendControlAuthority (ZERO dedicated customer key!)
+      const execHosted = await hostedRemoteAuth.executeHostedOrder({
+        budgetId: 'bdg_prd_hosted',
+        serviceSlug: 'my-avatar-studio',
+        prompt: 'Nordic shield crest',
+        intentId: 'prd_hosted_intent_1',
+      });
+      assert.equal(execHosted.status, 200, `Hosted execution should succeed with 200 (got ${execHosted.status}: ${JSON.stringify(execHosted.data)})`);
+      assert.equal(execHosted.data.task.status, 'delivered');
+      assert.equal(prdWorker.ledger.getOwnerBalances(OWNER_DID).availableAtomic, '25000000', 'Owner A debited exactly 5 CCD');
+      assert.equal(prdWorker.ledger.getSellerPayableAtomic(SELLER_DID), '5000000', 'Seller credited exactly 5 CCD payable');
+
+      // Retrieve private PNG using PoP-authenticated header (and verify ?token= rejected + Owner B denied!)
+      const artPath = String(execHosted.data.artifactEndpoint);
+      const qReject = await fetch(`${prdBase}${artPath}?token=forged`);
+      assert.equal(qReject.status, 403, 'Task artifact ?token= MUST be rejected with 403');
+      const ownerBToken = issueSessionToken(OWNER_B_DID, 'seller-studio');
+      const ownerBRead = await fetch(`${prdBase}${artPath}`, { headers: { Authorization: `Bearer ${ownerBToken}` } });
+      assert.equal(ownerBRead.status, 404, 'Owner B MUST NOT access Owner A private task artifact');
+      const artPop = signDeviceProofOfPossession({
+        method: 'GET',
+        path: artPath,
+        rawBody: '',
+        devicePrivateKeyHex: hostedDevKp.privateKeyHex,
+      });
+      const devArtRes = await fetch(`${prdBase}${artPath}`, {
+        headers: {
+          Authorization: `Bearer ${hostedClaim.deviceToken}`,
+          'x-agentos-device-timestamp': String(artPop.timestampSec),
+          'x-agentos-device-nonce': artPop.nonce,
+          'x-agentos-device-signature': artPop.signatureHex,
+        },
+      });
+      assert.equal(devArtRes.status, 200);
+      assert.equal(validatePngImageBytes(Buffer.from(await devArtRes.arrayBuffer()), { expectedWidth: 32, expectedHeight: 32 }).valid, true);
+
+      // 2) Stop Task is strictly separate from Freeze Agent!
+      const ownerAToken = issueSessionToken(OWNER_DID, 'seller-studio');
+      const queuedTaskRes = (await fetch(`${prdBase}/api/v1/hosted-tasks`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: `Bearer ${ownerAToken}` },
+        body: JSON.stringify({
+          budgetId: 'bdg_prd_hosted',
+          serviceSlug: 'my-avatar-studio',
+          prompt: 'Scheduled test task',
+          delaySeconds: 60,
+        }),
+      }).then((r) => r.json())) as { ok: boolean; task: { taskId: string; status: string } };
+      assert.equal(queuedTaskRes.ok, true);
+      assert.equal(queuedTaskRes.task.status, 'queued');
+
+      const stopRes = (await fetch(`${prdBase}/api/v1/hosted-tasks/${encodeURIComponent(queuedTaskRes.task.taskId)}/stop`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: `Bearer ${ownerAToken}` },
+        body: '{}',
+      }).then((r) => r.json())) as { ok: boolean; task: { status: string } };
+      assert.equal(stopRes.ok, true);
+      assert.equal(stopRes.task.status, 'stopped');
+      assert.equal(prdEngine.getBudgetSummary('bdg_prd_hosted')?.budget.frozen, false, 'Stopping a task MUST NOT freeze the agent budget');
+
+      // 3) Delivery failure after payment -> Retry delivery completes WITHOUT charging a second time!
+      failFirstFulfillment = true;
+      const tRetry = prdTaskRunner.createTask({
+        ownerDid: OWNER_DID,
+        agentDid: AGENT_DID,
+        budgetId: 'bdg_prd_hosted',
+        serviceSlug: 'my-avatar-studio',
+        prompt: 'Retry delivery test',
+        intentId: 'prd_retry_del_1',
+      });
+      const firstRun = await prdTaskRunner.executeTask(tRetry.taskId);
+      assert.equal(firstRun.status, 'paid_retrieving', 'Failed fulfillment after settlement must stay in paid_retrieving');
+      assert.equal(prdWorker.ledger.getOwnerBalances(OWNER_DID).availableAtomic, '20000000', 'Charged once (5 CCD)');
+      const retryRun = await prdTaskRunner.retryTaskDelivery(tRetry.taskId, OWNER_DID);
+      assert.equal(retryRun.status, 'delivered', 'Retry delivery must succeed');
+      assert.equal(prdWorker.ledger.getOwnerBalances(OWNER_DID).availableAtomic, '20000000', 'Delivery retry MUST NOT charge a second time!');
+
+      // 4) Strict deposit attribution quarantine (Owner A memo sent from Owner B pinned address -> QUARANTINED!)
+      const ownerABinding = prdWorker.ledger.registerDepositBinding(OWNER_DID, OWNER_CCD);
+      const conflictResolved = prdWorker.ledger.resolveDepositOwnerStrict({
+        senderAddress: OWNER_B_CCD,
+        memoUtf8: ownerABinding.depositMemoCode,
+      });
+      assert.equal(conflictResolved.ownerDid, null, 'Memo-vs-sender conflict MUST NOT auto-credit either owner');
+      assert.equal(conflictResolved.quarantineReason, 'DEPOSIT_MEMO_SENDER_CONFLICT');
+      const quarantinedRec = prdWorker.ledger.recordUnmatchedDeposit({
+        senderAddress: OWNER_B_CCD,
+        recipientAddress: hostedTreasury,
+        amountAtomic: '1000000',
+        txHash: '9'.repeat(64),
+        finalizedBlockHeight: 55_690_000n,
+        finalized: true,
+        memoUtf8: ownerABinding.depositMemoCode,
+        quarantineReason: conflictResolved.quarantineReason,
+      });
+      assert.ok(quarantinedRec.supportReference?.startsWith('depq_'), 'Quarantined deposit must carry visible supportReference');
+
+      // 5) Withdrawal fail-closed when live fee quote unavailable + withdrawal idempotency!
+      failFeeQuoteOnce = true;
+      const failFeeWdr = await fetch(`${prdBase}/api/v1/hosted-balance/withdraw`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: `Bearer ${ownerAToken}` },
+        body: JSON.stringify({ destinationAddress: OWNER_CCD, amountAtomic: '2000000', executeNow: false, idempotencyKey: 'wdr_idem_1' }),
+      });
+      assert.equal(failFeeWdr.status, 503, 'Withdrawal MUST fail closed with 503 when live fee quote is unavailable (never fall back to 0!)');
+      failFeeQuoteOnce = false;
+
+      const wdr1 = (await fetch(`${prdBase}/api/v1/hosted-balance/withdraw`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: `Bearer ${ownerAToken}` },
+        body: JSON.stringify({ destinationAddress: OWNER_CCD, amountAtomic: '2000000', executeNow: false, idempotencyKey: 'wdr_idem_1' }),
+      }).then((r) => r.json())) as { ok: boolean; withdrawal: { withdrawalId: string } };
+      const wdr2 = (await fetch(`${prdBase}/api/v1/hosted-balance/withdraw`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: `Bearer ${ownerAToken}` },
+        body: JSON.stringify({ destinationAddress: OWNER_CCD, amountAtomic: '2000000', executeNow: false, idempotencyKey: 'wdr_idem_1' }),
+      }).then((r) => r.json())) as { ok: boolean; withdrawal: { withdrawalId: string } };
+      assert.equal(wdr1.ok, true);
+      assert.equal(wdr1.withdrawal.withdrawalId, wdr2.withdrawal.withdrawalId, 'Idempotent withdrawal retry MUST return exact same withdrawalId without double debit');
+
+      // 6) Signed funding-source transition on SAME budgetId preserves spent counters AND revokes stale paired devices!
+      const prdPolV2 = makeSignedPolicy(
+        {
+          budgetId: 'bdg_prd_hosted',
+          version: 2,
+          network: 'ccd:testnet',
+          payerAddress: PAYER_CCD,
+          fundingSource: 'dedicated_payer',
+        },
+        { maxPerOrderAtomic: '10000000', maxDailyAtomic: '25000000', autoApproveMaxAtomic: '10000000', maxBuyerFeeAtomic: '500000' },
+      );
+      const transRes = (await fetch(`${prdBase}/api/v1/spend-control/policies`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: `Bearer ${ownerAToken}` },
+        body: JSON.stringify(prdPolV2),
+      }).then((r) => r.json())) as { ok: boolean; revokedStaleDevices?: number; budget?: { policy: { fundingSource?: string; payerAddress: string } } };
+      assert.equal(transRes.ok, true);
+      assert.equal(transRes.budget?.policy.fundingSource, 'dedicated_payer');
+      assert.equal(transRes.revokedStaleDevices, 1, 'Signed funding-source transition MUST immediately revoke stale paired devices');
+      assert.equal(prdPairing.authenticateDeviceToken(hostedClaim.deviceToken), null, 'Old hosted device token must be revoked immediately');
+    } finally {
+      await prdLobby.close();
+      prdEngine.close();
+    }
+    console.log('  [PASS] AO-36Z & AO-36AA & AO-36AC: Claimed-device hosted purchase (zero customer key), PoP enforcement, durable task runner, delivery retry, deposit conflict quarantine, fail-closed idempotent withdrawal & signed source transition verified');
+
+    // -----------------------------------------------------------------------
+    // 26. AO-36AB: Real Spawned Hardened Treasury Signer Daemon E2E
+    //     (Ed25519 Payout Authority Verification, Durable StateDirectory Journal Across Restart & Missing-Response Recovery)
+    // -----------------------------------------------------------------------
+    const signerScript = join(ROOT, 'bin/agent-os-treasury-signer.mjs');
+    const authKeyPath = join(tmpDir, 'payout-authority.key');
+    const ksPath = join(tmpDir, 'treasury-ks.json');
+    const signerStateDir = join(tmpDir, 'signer-state');
+    const passFile = join(tmpDir, 'signer-pass.txt');
+    writeFileSync(passFile, 'SuperStrongTestPassphrase!99', { mode: 0o600 });
+
+    const authInitOut = JSON.parse(
+      execFileSync(process.execPath, [signerScript, 'init-authority', '--out-key', authKeyPath], { encoding: 'utf8' }),
+    ) as { ok: boolean; authorityPublicKeyHex: string };
+    assert.equal(authInitOut.ok, true);
+    const authorityPrivHex = readFileSync(authKeyPath, 'utf8').trim();
+    const authorityPubHex = authInitOut.authorityPublicKeyHex;
+
+    const initOutRaw = execFileSync(
+      process.execPath,
+      [
+        signerScript,
+        'init',
+        '--keystore',
+        ksPath,
+        '--network',
+        'ccd:testnet',
+        '--address',
+        hostedTreasury,
+        '--authority-pubkey',
+        authorityPubHex,
+        '--skip-online-check',
+      ],
+      {
+        input: `${'22'.repeat(32)}\nSuperStrongTestPassphrase!99\nSuperStrongTestPassphrase!99\n`,
+        encoding: 'utf8',
+      },
+    );
+    const initOut = JSON.parse(initOutRaw) as { ok: boolean; address?: string; authorityPublicKeyPinned?: boolean };
+    assert.equal(initOut.ok, true);
+    assert.equal(initOut.authorityPublicKeyPinned, true);
+    assert.equal(initOut.address, undefined, 'Signer init log MUST NOT emit treasury address');
+
+    const startDaemon = (portNum: number) =>
+      new Promise<{ proc: ReturnType<typeof spawn>; baseUrl: string }>((resolveD, rejectD) => {
+        const proc = spawn(
+          process.execPath,
+          [signerScript, 'serve', '--keystore', ksPath, '--state-dir', signerStateDir, '--host', '127.0.0.1', '--port', String(portNum)],
+          {
+            env: { ...process.env, AGENT_OS_TREASURY_PASSPHRASE_FILE: passFile },
+            stdio: ['ignore', 'pipe', 'pipe'],
+          },
+        );
+        let stderrBuf = '';
+        proc.stderr.on('data', (d) => {
+          stderrBuf += d.toString('utf8');
+          if (stderrBuf.includes('Listening on http://')) {
+            assert.equal(stderrBuf.includes(hostedTreasury), false, 'Signer startup log MUST NOT leak treasury address');
+            resolveD({ proc, baseUrl: `http://127.0.0.1:${portNum}` });
+          }
+        });
+        proc.on('error', rejectD);
+      });
+
+    const signerPort1 = 39000 + Math.floor(Math.random() * 5000);
+    const signerDaemon1 = await startDaemon(signerPort1);
+    let signedTxHashBeforeRestart = '';
+    try {
+      // 1) Unsigned / forged Payout Authority signature MUST be refused (403)!
+      const rogueAuth = generateTreasuryPayoutAuthorityKeyPair();
+      const rogueClient = new TreasurySignerClient({
+        signerRef: signerDaemon1.baseUrl,
+        authorityPrivateKeyHex: rogueAuth.privateKeyHex,
+      });
+      await assert.rejects(
+        () =>
+          rogueClient.signAuthorizedPayout({
+            payoutId: 'wdr_rogue_1',
+            sourceRecordId: 'wdr_rogue_1',
+            purpose: 'owner_withdrawal',
+            network: 'ccd:testnet',
+            treasuryAddress: hostedTreasury,
+            destination: OWNER_CCD,
+            amountAtomic: '1000000',
+            feePayer: 'buyer',
+            estimatedFeeAtomic: '6636405',
+            nonce: 5n,
+          }),
+        /Payout Authority signature verification failed/,
+        'Signer MUST refuse payouts signed by any key other than the pinned Payout Authority!',
+      );
+
+      // 2) Legitimate Payout Authority signature succeeds and returns deterministic txHash!
+      const legitClient = new TreasurySignerClient({
+        signerRef: signerDaemon1.baseUrl,
+        authorityPrivateKeyHex: authorityPrivHex,
+      });
+      const signed1 = await legitClient.signAuthorizedPayout({
+        payoutId: 'wdr_durable_1',
+        sourceRecordId: 'wdr_durable_1',
+        purpose: 'owner_withdrawal',
+        network: 'ccd:testnet',
+        treasuryAddress: hostedTreasury,
+        destination: OWNER_CCD,
+        amountAtomic: '1500000',
+        feePayer: 'buyer',
+        estimatedFeeAtomic: '6636405',
+        nonce: 6n,
+      });
+      assert.match(signed1.txHash, /^[0-9a-f]{64}$/i, 'Signer must return deterministic 64-hex Concordium txHash');
+      signedTxHashBeforeRestart = signed1.txHash;
+    } finally {
+      signerDaemon1.proc.kill();
+      await new Promise((r) => setTimeout(r, 150));
+    }
+
+    // 3) Restart signer daemon with SAME StateDirectory -> conflicting reuse of payoutId MUST STILL BE REJECTED (409)!
+    const signerPort2 = signerPort1 + 1;
+    const signerDaemon2 = await startDaemon(signerPort2);
+    try {
+      const legitClient2 = new TreasurySignerClient({
+        signerRef: signerDaemon2.baseUrl,
+        authorityPrivateKeyHex: authorityPrivHex,
+      });
+      await assert.rejects(
+        () =>
+          legitClient2.signAuthorizedPayout({
+            payoutId: 'wdr_durable_1',
+            sourceRecordId: 'wdr_durable_1',
+            purpose: 'owner_withdrawal',
+            network: 'ccd:testnet',
+            treasuryAddress: hostedTreasury,
+            destination: OWNER_CCD,
+            amountAtomic: '9999999', // Conflicting amount after restart!
+            feePayer: 'buyer',
+            estimatedFeeAtomic: '6636405',
+            nonce: 6n,
+          }),
+        /already signed with different terms/,
+        'Durable StateDirectory payout journal MUST survive restart and block conflicting payoutId reuse!',
+      );
+
+      // 4) Missing-response crash recovery: gRPC send throws after pre-broadcast txHash persistence -> restart reconciles!
+      const crashLedgerPath = join(tmpDir, 'crash-recovery.sqlite');
+      let crashBroadcastCalls = 0;
+      const crashWorker1 = new HostedTreasuryWorker({
+        enabled: true,
+        network: 'ccd:testnet',
+        treasuryAddress: hostedTreasury,
+        signerRef: signerDaemon2.baseUrl,
+        authorityPrivateKeyHex: authorityPrivHex,
+        persistPath: crashLedgerPath,
+        readerOpts: {
+          fetchImpl: (async (url: string | URL) => {
+            const u = String(url);
+            if (u.includes('/v0/transactionCost?type=simpleTransfer')) return new Response(JSON.stringify({ cost: '6636405' }), { status: 200 });
+            if (u.includes('/v0/accNonce/')) return new Response(JSON.stringify({ nonce: 7, allFinal: true }), { status: 200 });
+            return new Response('{}', { status: 404 });
+          }) as typeof fetch,
+        },
+        grpcSubmitFn: async () => {
+          crashBroadcastCalls += 1;
+          throw new Error('Simulated crash after gRPC send before response returned');
+        },
+      });
+      // Inject readiness verified in test (without live gRPC)
+      (crashWorker1 as any).lastReadiness = { verified: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, singleKeySufficient: true, verifiedAt: new Date().toISOString(), reason: 'test' };
+      (crashWorker1 as any).lastReadinessCheckedMs = Date.now();
+      crashWorker1.ledger.creditFinalizedDeposit({
+        ownerDid: OWNER_DID,
+        senderAddress: OWNER_CCD,
+        recipientAddress: hostedTreasury,
+        amountAtomic: '25000000',
+        txHash: 'a'.repeat(64),
+        finalizedBlockHeight: 55_700_000n,
+        finalized: true,
+      });
+      const wCrash = crashWorker1.ledger.requestWithdrawal({
+        ownerDid: OWNER_DID,
+        destinationAddress: OWNER_CCD,
+        amountAtomic: '3000000',
+        feePayer: 'buyer',
+        reservedFeeAtomic: '6636405',
+      });
+      await assert.rejects(() => crashWorker1.executeWithdrawalPayout(wCrash.withdrawalId), /Simulated crash/);
+      assert.equal(crashBroadcastCalls, 1);
+      const afterCrashWdr = crashWorker1.ledger.listWithdrawals(OWNER_DID).find((w) => w.withdrawalId === wCrash.withdrawalId);
+      assert.equal(afterCrashWdr?.status, 'broadcasting');
+      assert.match(afterCrashWdr?.payoutTxHash || '', /^[0-9a-f]{64}$/i, 'Deterministic txHash MUST be persisted BEFORE gRPC send!');
+      const prePersistedHash = afterCrashWdr!.payoutTxHash!;
+      crashWorker1.close();
+
+      // Restart worker -> reconciles pre-persisted txHash on-chain without EVER broadcasting a second time!
+      const crashWorker2 = new HostedTreasuryWorker({
+        enabled: true,
+        network: 'ccd:testnet',
+        treasuryAddress: hostedTreasury,
+        signerRef: signerDaemon2.baseUrl,
+        authorityPrivateKeyHex: authorityPrivHex,
+        persistPath: crashLedgerPath,
+        readerOpts: {
+          fetchImpl: (async (url: string | URL) => {
+            if (String(url).includes(`/v0/submissionStatus/${prePersistedHash}`)) {
+              return new Response(
+                JSON.stringify({ status: 'finalized', outcome: 'success', cost: '6636405', blockHashes: ['b'.repeat(64)] }),
+                { status: 200 },
+              );
+            }
+            return new Response('{}', { status: 404 });
+          }) as typeof fetch,
+        },
+        grpcSubmitFn: async () => {
+          crashBroadcastCalls += 1;
+          return 'should_never_happen';
+        },
+      });
+      const recov = await crashWorker2.reconcileInFlightPayouts();
+      assert.equal(recov.withdrawalsFinalized, 1, 'Restarted worker MUST finalize missing-response crash via pre-persisted txHash');
+      assert.equal(crashBroadcastCalls, 1, 'ZERO duplicate broadcast on restart reconciliation!');
+      assert.equal(crashWorker2.ledger.listWithdrawals(OWNER_DID)[0]?.status, 'settled');
+      assert.ok(signedTxHashBeforeRestart.length === 64);
+      crashWorker2.close();
+    } finally {
+      signerDaemon2.proc.kill();
+    }
+    console.log('  [PASS] AO-36AB: Real spawned treasury signer daemon E2E (Ed25519 Payout Authority enforcement, durable StateDirectory journal across restart & missing-response crash recovery) verified');
+
+    console.log('\nPhase 36 + PR A + PR B + PR C + PR D1 autonomous agent payments verification passed cleanly.\n');
   } finally {
     try {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

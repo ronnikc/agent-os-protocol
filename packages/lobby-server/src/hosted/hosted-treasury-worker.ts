@@ -5,13 +5,17 @@
  * Hosted Mainnet Treasury Worker (`@agent-os-protocol/lobby-server`, v5.0.0).
  *
  * Bridges `HostedAllowancePilotLedger`, `ConcordiumDepositScanner`, and the isolated
- * `TreasurySignerClient` (via non-secret `AGENT_OS_ALLOWANCE_TREASURY_SIGNER_REF`):
- *  - Verifies zero-value domain-separated startup readiness against finalized on-chain credentials
- *    before displaying the treasury deposit address to depositors (`verifiedDepositReady`).
- *  - Reconciles any in-flight `broadcasting` owner withdrawals or seller payouts after a worker
- *    restart BEFORE attempting any new broadcast (zero duplicate payouts!).
- *  - Executes authorized owner withdrawals (even while agent spending is frozen!) and seller
- *    settlements strictly through the isolated treasury signer daemon + gRPC broadcast.
+ * `TreasurySignerClient`:
+ *  - Verifies zero-value domain-separated readiness against finalized on-chain credentials AND
+ *    refreshes readiness automatically on expiry, signer recovery, or rotation (never cached forever).
+ *  - Runs a persistent background deposit scanner automatically so owners never need to click "Scan".
+ *  - Persists deterministic Concordium `txHash` + `nonce` BEFORE gRPC broadcast across ALL THREE
+ *    payout purposes (`owner_withdrawal`, `seller_settlement`, `external_merchant_order`) so even a
+ *    crash after send / before response reconciles deterministically on restart with zero double-pay!
+ *  - Supports strict process separation: PM2 `lobby-server` can instantiate the ledger + read-only
+ *    deposit scanner WITHOUT any payout authority key or signer socket access, while the isolated
+ *    `agentos-payout` systemd daemon (`bin/agent-os-payout-worker.mjs`) holds `payout_authority_key`
+ *    and is the ONLY process authorized to execute payouts over the Unix socket.
  */
 
 import {
@@ -26,6 +30,7 @@ import {
   type ConcordiumChainNetwork,
   type ConcordiumChainReaderOptions,
   type DepositScanResult,
+  type HostedExternalPayoutRecord,
   type HostedFeePayer,
   type HostedSellerPayoutRecord,
   type HostedWithdrawalRecord,
@@ -40,6 +45,11 @@ export interface HostedTreasuryWorkerOptions {
   treasuryAddress?: string;
   signerRef?: string;
   signerTransport?: TreasurySignerTransport;
+  /** Isolated Ed25519 Payout Authority private key (held ONLY by `agentos-payout`, NEVER by PM2/deploy). */
+  authorityPrivateKeyHex?: string;
+  /** Optional external readiness file written by the isolated `agentos-payout` worker (read-only by lobby-server). */
+  readinessStatusPath?: string;
+  readinessMaxAgeMs?: number;
   persistPath?: string;
   storageBackend?: 'auto' | 'sqlite' | 'locked-file';
   readerOpts?: ConcordiumChainReaderOptions;
@@ -60,7 +70,11 @@ export class HostedTreasuryWorker {
   private readonly nonceAllocator = new ConcordiumNonceAllocator();
   private readonly readerOpts: ConcordiumChainReaderOptions;
   private readonly grpcSubmitFn?: HostedTreasuryWorkerOptions['grpcSubmitFn'];
+  private readonly readinessMaxAgeMs: number;
   private lastReadiness: TreasuryReadinessVerification | null = null;
+  private lastReadinessCheckedMs = 0;
+  private scanTimer: ReturnType<typeof setInterval> | null = null;
+  private scanInFlight = false;
 
   constructor(options: HostedTreasuryWorkerOptions) {
     this.enabled = options.enabled === true;
@@ -68,6 +82,7 @@ export class HostedTreasuryWorker {
     this.treasuryAddress = (options.treasuryAddress || '').trim();
     this.readerOpts = options.readerOpts ?? {};
     this.grpcSubmitFn = options.grpcSubmitFn;
+    this.readinessMaxAgeMs = options.readinessMaxAgeMs ?? 5 * 60_000;
 
     this.ledger = new HostedAllowancePilotLedger({
       enabled: this.enabled,
@@ -81,6 +96,7 @@ export class HostedTreasuryWorker {
       this.signerClient = new TreasurySignerClient({
         signerRef: options.signerRef,
         transport: options.signerTransport,
+        authorityPrivateKeyHex: options.authorityPrivateKeyHex,
         readerOpts: this.readerOpts,
       });
     }
@@ -95,15 +111,26 @@ export class HostedTreasuryWorker {
     return this.enabled && Boolean(this.treasuryAddress);
   }
 
+  get hasDirectSigner(): boolean {
+    return Boolean(this.signerClient);
+  }
+
   get readiness(): TreasuryReadinessVerification | null {
     return this.lastReadiness;
   }
 
+  private isReadinessFresh(): boolean {
+    return Boolean(this.lastReadiness?.verified && Date.now() - this.lastReadinessCheckedMs < this.readinessMaxAgeMs);
+  }
+
   /**
-   * Verifies startup readiness against the isolated treasury signer & finalized on-chain credentials.
-   * MUST succeed before the API reveals the treasury deposit address to depositors!
+   * Verifies readiness against the isolated treasury signer & finalized on-chain credentials.
+   * Refreshes automatically when expired, after errors, or when `force` is true.
    */
-  async verifyReadiness(): Promise<TreasuryReadinessVerification> {
+  async verifyReadiness(force = false): Promise<TreasuryReadinessVerification> {
+    if (!force && this.isReadinessFresh() && this.lastReadiness) {
+      return this.lastReadiness;
+    }
     if (!this.isEnabled) {
       this.lastReadiness = {
         verified: false,
@@ -113,6 +140,7 @@ export class HostedTreasuryWorker {
         verifiedAt: new Date().toISOString(),
         reason: 'Hosted Mainnet Balance is disabled or AGENT_OS_ALLOWANCE_TREASURY_CCD is unset.',
       };
+      this.lastReadinessCheckedMs = Date.now();
       return this.lastReadiness;
     }
     if (!this.signerClient) {
@@ -122,12 +150,39 @@ export class HostedTreasuryWorker {
         treasuryAddress: this.treasuryAddress,
         singleKeySufficient: false,
         verifiedAt: new Date().toISOString(),
-        reason: 'Isolated treasury signer (AGENT_OS_ALLOWANCE_TREASURY_SIGNER_REF) is not configured.',
+        reason: 'Isolated treasury signer is managed by the dedicated agentos-payout worker.',
       };
+      this.lastReadinessCheckedMs = Date.now();
       return this.lastReadiness;
     }
     this.lastReadiness = await this.signerClient.verifyStartupReadiness(this.network, this.treasuryAddress);
+    this.lastReadinessCheckedMs = Date.now();
     return this.lastReadiness;
+  }
+
+  /** Starts automatic background finalized-deposit scanning so owners never need to press Scan. */
+  startBackgroundDepositScanner(intervalMs = 15_000): void {
+    if (!this.isEnabled || this.scanTimer) return;
+    const tick = async () => {
+      if (this.scanInFlight) return;
+      this.scanInFlight = true;
+      try {
+        await this.scanner.scanOnce();
+      } catch {
+        // Non-fatal transient RPC/proxy error; will retry next tick cleanly
+      } finally {
+        this.scanInFlight = false;
+      }
+    };
+    this.scanTimer = setInterval(tick, Math.max(3_000, intervalMs));
+    this.scanTimer.unref?.();
+  }
+
+  stopBackgroundDepositScanner(): void {
+    if (this.scanTimer) {
+      clearInterval(this.scanTimer);
+      this.scanTimer = null;
+    }
   }
 
   async scanDeposits(): Promise<DepositScanResult> {
@@ -162,61 +217,91 @@ export class HostedTreasuryWorker {
   }
 
   /**
-   * Reconciles any `broadcasting` owner withdrawals or seller payouts after a restart BEFORE
-   * submitting new transactions — guarantees zero duplicate payouts!
+   * Reconciles any `broadcasting` owner withdrawals, seller payouts, or external merchant payouts
+   * after a restart BEFORE submitting new transactions — guarantees zero duplicate payouts even
+   * when a crash occurred after gRPC send and before receiving a response hash!
    */
-  async reconcileInFlightPayouts(): Promise<{ withdrawalsFinalized: number; sellerPayoutsFinalized: number }> {
+  async reconcileInFlightPayouts(): Promise<{
+    withdrawalsFinalized: number;
+    withdrawalsRejected: number;
+    sellerPayoutsFinalized: number;
+    externalPayoutsFinalized: number;
+    externalPayoutsRejected: number;
+  }> {
     let withdrawalsFinalized = 0;
+    let withdrawalsRejected = 0;
     let sellerPayoutsFinalized = 0;
+    let externalPayoutsFinalized = 0;
+    let externalPayoutsRejected = 0;
 
     for (const w of this.ledger.listWithdrawals()) {
       if (w.status === 'broadcasting' && w.payoutTxHash) {
         const fin = await fetchConcordiumTransactionFinality(this.network, w.payoutTxHash, this.readerOpts);
-        if (fin.status === 'finalized') {
-          this.ledger.finalizeWithdrawal(w.withdrawalId, w.payoutTxHash, fin.actualFeeAtomic ?? w.reservedFeeAtomic ?? '0');
+        if (fin.status === 'finalized' && fin.actualFeeAtomic !== undefined) {
+          this.ledger.finalizeWithdrawal(w.withdrawalId, w.payoutTxHash, fin.actualFeeAtomic);
           withdrawalsFinalized += 1;
+        } else if (fin.status === 'rejected' && fin.actualFeeAtomic !== undefined) {
+          this.ledger.reconcileRejectedWithdrawal(w.withdrawalId, fin.actualFeeAtomic);
+          withdrawalsRejected += 1;
         }
       }
     }
     for (const p of this.ledger.listSellerPayouts()) {
       if (p.status === 'broadcasting' && p.payoutTxHash) {
         const fin = await fetchConcordiumTransactionFinality(this.network, p.payoutTxHash, this.readerOpts);
-        if (fin.status === 'finalized') {
-          this.ledger.finalizeSellerPayout(p.payoutId, p.payoutTxHash, fin.actualFeeAtomic ?? p.reservedFeeAtomic ?? '0');
+        if (fin.status === 'finalized' && fin.actualFeeAtomic !== undefined) {
+          this.ledger.finalizeSellerPayout(p.payoutId, p.payoutTxHash, fin.actualFeeAtomic);
           sellerPayoutsFinalized += 1;
         }
       }
     }
-    return { withdrawalsFinalized, sellerPayoutsFinalized };
+    for (const ext of this.ledger.listExternalPayouts()) {
+      if (ext.status === 'broadcasting' && ext.payoutTxHash) {
+        const fin = await fetchConcordiumTransactionFinality(this.network, ext.payoutTxHash, this.readerOpts);
+        if (fin.status === 'finalized' && fin.actualFeeAtomic !== undefined) {
+          this.ledger.finalizeExternalPayout(ext.payoutId, ext.payoutTxHash, fin.actualFeeAtomic);
+          externalPayoutsFinalized += 1;
+        } else if (fin.status === 'rejected' && fin.actualFeeAtomic !== undefined) {
+          this.ledger.reconcileRejectedExternalPayout(ext.payoutId, fin.actualFeeAtomic);
+          externalPayoutsRejected += 1;
+        }
+      }
+    }
+    return {
+      withdrawalsFinalized,
+      withdrawalsRejected,
+      sellerPayoutsFinalized,
+      externalPayoutsFinalized,
+      externalPayoutsRejected,
+    };
   }
 
   /**
    * Executes an owner-authorized withdrawal to the owner's pinned originating Concordium account.
-   * Reconciles existing `broadcasting` attempt first if called during retry after restart!
+   * Persists deterministic `txHash` + `nonce` BEFORE gRPC broadcast for deterministic crash recovery!
    */
   async executeWithdrawalPayout(withdrawalId: string): Promise<HostedWithdrawalRecord> {
     if (!this.signerClient) {
-      throw new Error('Isolated treasury signer is not configured; withdrawal remains queued in pending_payout.');
+      throw new Error('Isolated treasury signer is not configured in this process; withdrawal remains queued for agentos-payout.');
     }
-    if (!this.lastReadiness?.verified) {
-      const check = await this.verifyReadiness();
+    if (!this.isReadinessFresh()) {
+      const check = await this.verifyReadiness(true);
       if (!check.verified) throw new Error(`Treasury signer readiness check failed: ${check.reason}`);
     }
 
     const existing = this.ledger.listWithdrawals().find((w) => w.withdrawalId === withdrawalId);
     if (!existing) throw new Error(`Withdrawal "${withdrawalId}" not found.`);
-    if (existing.status === 'settled') return existing;
+    if (existing.status === 'settled' || existing.status === 'rejected') return existing;
     if (existing.status === 'broadcasting' && existing.payoutTxHash) {
       const fin = await fetchConcordiumTransactionFinality(this.network, existing.payoutTxHash, {
         ...this.readerOpts,
         pollTimeoutMs: 30_000,
       });
-      if (fin.status === 'finalized') {
-        return this.ledger.finalizeWithdrawal(
-          existing.withdrawalId,
-          existing.payoutTxHash,
-          fin.actualFeeAtomic ?? existing.reservedFeeAtomic ?? '0',
-        );
+      if (fin.status === 'finalized' && fin.actualFeeAtomic !== undefined) {
+        return this.ledger.finalizeWithdrawal(existing.withdrawalId, existing.payoutTxHash, fin.actualFeeAtomic);
+      }
+      if (fin.status === 'rejected' && fin.actualFeeAtomic !== undefined) {
+        return this.ledger.reconcileRejectedWithdrawal(existing.withdrawalId, fin.actualFeeAtomic);
       }
       return existing;
     }
@@ -229,6 +314,7 @@ export class HostedTreasuryWorker {
       async (allocatedNonce) => {
         const signed = await this.signerClient!.signAuthorizedPayout({
           payoutId: existing.withdrawalId,
+          sourceRecordId: existing.withdrawalId,
           purpose: 'owner_withdrawal',
           network: this.network,
           treasuryAddress: this.treasuryAddress,
@@ -238,11 +324,19 @@ export class HostedTreasuryWorker {
           estimatedFeeAtomic: estFee,
           nonce: allocatedNonce,
         });
-        // Journal broadcasting state BEFORE gRPC send so restart recovery knows this nonce was allocated!
-        this.ledger.markWithdrawalBroadcast(existing.withdrawalId, { nonce: allocatedNonce.toString() });
+        // Persist deterministic txHash + nonce BEFORE gRPC send so even a missing-response crash reconciles cleanly!
+        this.ledger.markWithdrawalBroadcast(existing.withdrawalId, {
+          nonce: allocatedNonce.toString(),
+          payoutTxHash: signed.txHash,
+        });
         const hash = await this.broadcastSignedTx(signed.transaction, signed.signature);
-        this.ledger.markWithdrawalBroadcast(existing.withdrawalId, { nonce: allocatedNonce.toString(), payoutTxHash: hash });
-        return hash;
+        if (hash && hash.toLowerCase() !== signed.txHash.toLowerCase()) {
+          this.ledger.markWithdrawalBroadcast(existing.withdrawalId, {
+            nonce: allocatedNonce.toString(),
+            payoutTxHash: hash,
+          });
+        }
+        return hash || signed.txHash;
       },
     );
 
@@ -250,8 +344,11 @@ export class HostedTreasuryWorker {
       ...this.readerOpts,
       pollTimeoutMs: 45_000,
     });
-    if (finality.status === 'finalized') {
-      return this.ledger.finalizeWithdrawal(existing.withdrawalId, txHash, finality.actualFeeAtomic ?? estFee);
+    if (finality.status === 'finalized' && finality.actualFeeAtomic !== undefined) {
+      return this.ledger.finalizeWithdrawal(existing.withdrawalId, txHash, finality.actualFeeAtomic);
+    }
+    if (finality.status === 'rejected' && finality.actualFeeAtomic !== undefined) {
+      return this.ledger.reconcileRejectedWithdrawal(existing.withdrawalId, finality.actualFeeAtomic);
     }
     return this.ledger.listWithdrawals().find((w) => w.withdrawalId === existing.withdrawalId)!;
   }
@@ -259,10 +356,10 @@ export class HostedTreasuryWorker {
   /** Executes a seller payable payout through the isolated treasury signer. */
   async executeSellerPayout(payoutId: string): Promise<HostedSellerPayoutRecord> {
     if (!this.signerClient) {
-      throw new Error('Isolated treasury signer is not configured; seller payout remains queued in pending_payout.');
+      throw new Error('Isolated treasury signer is not configured in this process; seller payout remains queued for agentos-payout.');
     }
-    if (!this.lastReadiness?.verified) {
-      const check = await this.verifyReadiness();
+    if (!this.isReadinessFresh()) {
+      const check = await this.verifyReadiness(true);
       if (!check.verified) throw new Error(`Treasury signer readiness check failed: ${check.reason}`);
     }
     const existing = this.ledger.listSellerPayouts().find((p) => p.payoutId === payoutId);
@@ -273,12 +370,8 @@ export class HostedTreasuryWorker {
         ...this.readerOpts,
         pollTimeoutMs: 30_000,
       });
-      if (fin.status === 'finalized') {
-        return this.ledger.finalizeSellerPayout(
-          existing.payoutId,
-          existing.payoutTxHash,
-          fin.actualFeeAtomic ?? existing.reservedFeeAtomic ?? '0',
-        );
+      if (fin.status === 'finalized' && fin.actualFeeAtomic !== undefined) {
+        return this.ledger.finalizeSellerPayout(existing.payoutId, existing.payoutTxHash, fin.actualFeeAtomic);
       }
       return existing;
     }
@@ -291,6 +384,7 @@ export class HostedTreasuryWorker {
       async (allocatedNonce) => {
         const signed = await this.signerClient!.signAuthorizedPayout({
           payoutId: existing.payoutId,
+          sourceRecordId: existing.payoutId,
           purpose: 'seller_settlement',
           network: this.network,
           treasuryAddress: this.treasuryAddress,
@@ -300,10 +394,18 @@ export class HostedTreasuryWorker {
           estimatedFeeAtomic: estFee,
           nonce: allocatedNonce,
         });
-        this.ledger.markSellerPayoutBroadcast(existing.payoutId, { nonce: allocatedNonce.toString() });
+        this.ledger.markSellerPayoutBroadcast(existing.payoutId, {
+          nonce: allocatedNonce.toString(),
+          payoutTxHash: signed.txHash,
+        });
         const hash = await this.broadcastSignedTx(signed.transaction, signed.signature);
-        this.ledger.markSellerPayoutBroadcast(existing.payoutId, { nonce: allocatedNonce.toString(), payoutTxHash: hash });
-        return hash;
+        if (hash && hash.toLowerCase() !== signed.txHash.toLowerCase()) {
+          this.ledger.markSellerPayoutBroadcast(existing.payoutId, {
+            nonce: allocatedNonce.toString(),
+            payoutTxHash: hash,
+          });
+        }
+        return hash || signed.txHash;
       },
     );
 
@@ -311,14 +413,15 @@ export class HostedTreasuryWorker {
       ...this.readerOpts,
       pollTimeoutMs: 45_000,
     });
-    if (finality.status === 'finalized') {
-      return this.ledger.finalizeSellerPayout(existing.payoutId, txHash, finality.actualFeeAtomic ?? estFee);
+    if (finality.status === 'finalized' && finality.actualFeeAtomic !== undefined) {
+      return this.ledger.finalizeSellerPayout(existing.payoutId, txHash, finality.actualFeeAtomic);
     }
     return this.ledger.listSellerPayouts().find((p) => p.payoutId === existing.payoutId)!;
   }
 
   /**
    * Pays an external on-chain merchant from the hosted treasury (after Spend Control reserved the order).
+   * Persists the external payout record and deterministic `txHash` BEFORE gRPC broadcast!
    */
   async executeExternalMerchantPayout(input: {
     orderId: string;
@@ -326,22 +429,51 @@ export class HostedTreasuryWorker {
     destinationAddress: string;
     amountAtomic: string;
     feePayer: HostedFeePayer;
-  }): Promise<{ txHash: string; actualFeeAtomic: string; blockHash?: string }> {
+  }): Promise<{ txHash: string; actualFeeAtomic?: string; blockHash?: string; record: HostedExternalPayoutRecord }> {
     if (!this.signerClient) {
-      throw new Error('Isolated treasury signer is not configured for external merchant payouts.');
+      throw new Error('Isolated treasury signer is not configured in this process; external payout remains queued for agentos-payout.');
     }
-    if (!this.lastReadiness?.verified) {
-      const check = await this.verifyReadiness();
+    if (!this.isReadinessFresh()) {
+      const check = await this.verifyReadiness(true);
       if (!check.verified) throw new Error(`Treasury signer readiness check failed: ${check.reason}`);
     }
     const estFee = await this.estimateSimpleTransferFeeAtomic();
+    const queued = this.ledger.queueExternalMerchantPayout({
+      orderId: input.orderId,
+      ownerDid: input.ownerDid,
+      destinationAddress: input.destinationAddress,
+      amountAtomic: input.amountAtomic,
+      feePayer: input.feePayer,
+      reservedFeeAtomic: input.feePayer === 'buyer' ? estFee : '0',
+    });
+
+    if (queued.status === 'settled' && queued.payoutTxHash) {
+      return { txHash: queued.payoutTxHash, actualFeeAtomic: queued.actualFeeAtomic, record: queued };
+    }
+    if (queued.status === 'broadcasting' && queued.payoutTxHash) {
+      const fin = await fetchConcordiumTransactionFinality(this.network, queued.payoutTxHash, {
+        ...this.readerOpts,
+        pollTimeoutMs: 30_000,
+      });
+      if (fin.status === 'finalized' && fin.actualFeeAtomic !== undefined) {
+        const rec = this.ledger.finalizeExternalPayout(queued.payoutId, queued.payoutTxHash, fin.actualFeeAtomic);
+        return { txHash: queued.payoutTxHash, actualFeeAtomic: fin.actualFeeAtomic, blockHash: fin.blockHash, record: rec };
+      }
+      if (fin.status === 'rejected' && fin.actualFeeAtomic !== undefined) {
+        const rec = this.ledger.reconcileRejectedExternalPayout(queued.payoutId, fin.actualFeeAtomic);
+        throw new Error(`External merchant payout rejected on-chain (actualFeeAtomic=${rec.actualFeeAtomic}).`);
+      }
+      return { txHash: queued.payoutTxHash, record: queued };
+    }
+
     const { result: txHash } = await this.nonceAllocator.withAllocatedNonce(
       this.network,
       this.treasuryAddress,
       async () => (await fetchConcordiumNextAccountNonce(this.network, this.treasuryAddress, this.readerOpts)).nonce,
       async (allocatedNonce) => {
         const signed = await this.signerClient!.signAuthorizedPayout({
-          payoutId: `ext_${input.orderId}`,
+          payoutId: queued.payoutId,
+          sourceRecordId: input.orderId,
           purpose: 'external_merchant_order',
           network: this.network,
           treasuryAddress: this.treasuryAddress,
@@ -351,7 +483,19 @@ export class HostedTreasuryWorker {
           estimatedFeeAtomic: estFee,
           nonce: allocatedNonce,
         });
-        return this.broadcastSignedTx(signed.transaction, signed.signature);
+        // Persist deterministic txHash + nonce BEFORE gRPC send!
+        this.ledger.markExternalPayoutBroadcast(queued.payoutId, {
+          nonce: allocatedNonce.toString(),
+          payoutTxHash: signed.txHash,
+        });
+        const hash = await this.broadcastSignedTx(signed.transaction, signed.signature);
+        if (hash && hash.toLowerCase() !== signed.txHash.toLowerCase()) {
+          this.ledger.markExternalPayoutBroadcast(queued.payoutId, {
+            nonce: allocatedNonce.toString(),
+            payoutTxHash: hash,
+          });
+        }
+        return hash || signed.txHash;
       },
     );
 
@@ -359,22 +503,25 @@ export class HostedTreasuryWorker {
       ...this.readerOpts,
       pollTimeoutMs: 45_000,
     });
-    if (finality.status !== 'finalized') {
-      throw new Error(`External merchant treasury transfer ${txHash} did not finalize (${finality.status}).`);
+    if (finality.status === 'finalized' && finality.actualFeeAtomic !== undefined) {
+      const rec = this.ledger.finalizeExternalPayout(queued.payoutId, txHash, finality.actualFeeAtomic);
+      return {
+        txHash,
+        actualFeeAtomic: finality.actualFeeAtomic,
+        blockHash: finality.blockHash,
+        record: rec,
+      };
     }
-    const actualFeeAtomic = finality.actualFeeAtomic ?? estFee;
-    this.ledger.commitExternalHostedOrderPayout({
-      ownerDid: input.ownerDid,
-      orderId: input.orderId,
-      amountAtomic: input.amountAtomic,
-      actualFeeAtomic,
-      feePayer: input.feePayer,
-      payoutTxHash: txHash,
-    });
-    return { txHash, actualFeeAtomic, blockHash: finality.blockHash };
+    if (finality.status === 'rejected' && finality.actualFeeAtomic !== undefined) {
+      this.ledger.reconcileRejectedExternalPayout(queued.payoutId, finality.actualFeeAtomic);
+      throw new Error(`External merchant payout rejected on-chain (tx=${txHash}, fee=${finality.actualFeeAtomic}).`);
+    }
+    const latest = this.ledger.listExternalPayouts().find((p) => p.payoutId === queued.payoutId)!;
+    return { txHash, record: latest };
   }
 
   close(): void {
+    this.stopBackgroundDepositScanner();
     this.ledger.close();
   }
 }

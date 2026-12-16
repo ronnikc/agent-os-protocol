@@ -149,6 +149,8 @@ export interface HostedOrderHoldRecord {
 
 export interface HostedUnmatchedDepositRecord {
   txHash: string;
+  supportReference?: string;
+  quarantineReason?: string;
   senderAddress: string;
   recipientAddress: string;
   amountAtomic: string;
@@ -161,6 +163,20 @@ export interface HostedUnmatchedDepositRecord {
   assignedAt?: string;
 }
 
+export interface HostedDepositIntentRecord {
+  intentId: string;
+  ownerDid: string;
+  expectedSenderAddress: string;
+  treasuryAddress: string;
+  network: 'ccd:mainnet' | 'ccd:testnet';
+  amountAtomic: string;
+  memoCode: string;
+  status: 'created' | 'submitted' | 'finalized' | 'cancelled';
+  txHash?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface HostedDepositBindingRecord {
   ownerDid: string;
   depositMemoCode: string;
@@ -170,13 +186,14 @@ export interface HostedDepositBindingRecord {
 
 export interface HostedWithdrawalRecord {
   withdrawalId: string;
+  idempotencyKey?: string;
   ownerDid: string;
   pinnedDestinationAddress: string;
   amountAtomic: string;
   feePayer: HostedFeePayer;
   reservedFeeAtomic: string;
   actualFeeAtomic?: string;
-  status: 'pending_payout' | 'broadcasting' | 'settled' | 'cancelled';
+  status: 'pending_payout' | 'broadcasting' | 'settled' | 'cancelled' | 'rejected';
   payoutTxHash?: string;
   nonce?: string;
   requestedAt: string;
@@ -192,7 +209,24 @@ export interface HostedSellerPayoutRecord {
   feePayer: HostedFeePayer;
   reservedFeeAtomic: string;
   actualFeeAtomic?: string;
-  status: 'pending_payout' | 'broadcasting' | 'settled' | 'cancelled';
+  status: 'pending_payout' | 'broadcasting' | 'settled' | 'cancelled' | 'rejected';
+  payoutTxHash?: string;
+  nonce?: string;
+  requestedAt: string;
+  broadcastAt?: string;
+  settledAt?: string;
+}
+
+export interface HostedExternalPayoutRecord {
+  payoutId: string;
+  orderId: string;
+  ownerDid: string;
+  destinationAddress: string;
+  amountAtomic: string;
+  feePayer: HostedFeePayer;
+  reservedFeeAtomic: string;
+  actualFeeAtomic?: string;
+  status: 'pending_payout' | 'broadcasting' | 'settled' | 'rejected';
   payoutTxHash?: string;
   nonce?: string;
   requestedAt: string;
@@ -207,12 +241,14 @@ interface PersistedHostedPilotState {
   creditedDepositTxHashes: string[];
   pinnedOwnerOrigins: Record<string, string>;
   depositBindings: Record<string, HostedDepositBindingRecord>; // ownerDid -> binding
+  depositIntents: Record<string, HostedDepositIntentRecord>; // intentId -> intent
   unmatchedDeposits: Record<string, HostedUnmatchedDepositRecord>; // txHash -> record
   orderHolds: Record<string, HostedOrderHoldRecord>; // orderId -> hold
   balances: Record<string, string>;
   journal: HostedJournalEntry[];
   withdrawals: Record<string, HostedWithdrawalRecord>;
   sellerPayouts: Record<string, HostedSellerPayoutRecord>;
+  externalPayouts: Record<string, HostedExternalPayoutRecord>;
 }
 
 function emptyHostedState(): PersistedHostedPilotState {
@@ -223,12 +259,14 @@ function emptyHostedState(): PersistedHostedPilotState {
     creditedDepositTxHashes: [],
     pinnedOwnerOrigins: {},
     depositBindings: {},
+    depositIntents: {},
     unmatchedDeposits: {},
     orderHolds: {},
     balances: {},
     journal: [],
     withdrawals: {},
     sellerPayouts: {},
+    externalPayouts: {},
   };
 }
 
@@ -243,12 +281,14 @@ function normalizeLoadedHostedState(raw: any): PersistedHostedPilotState {
     creditedDepositTxHashes: Array.isArray(raw.creditedDepositTxHashes) ? raw.creditedDepositTxHashes : [],
     pinnedOwnerOrigins: raw.pinnedOwnerOrigins || {},
     depositBindings: raw.depositBindings || {},
+    depositIntents: raw.depositIntents || {},
     unmatchedDeposits: raw.unmatchedDeposits || {},
     orderHolds: raw.orderHolds || {},
     balances: raw.balances || {},
     journal: Array.isArray(raw.journal) ? raw.journal : [],
     withdrawals: raw.withdrawals || {},
     sellerPayouts: raw.sellerPayouts || {},
+    externalPayouts: raw.externalPayouts || {},
   };
 }
 
@@ -657,6 +697,18 @@ export class HostedAllowancePilotLedger {
         state.lastScannedFinalizedHeight = input.finalizedBlockHeight.toString();
       }
       if (input.txId) state.lastScannedTxId = input.txId;
+      for (const intent of Object.values(state.depositIntents)) {
+        if (
+          intent.ownerDid === input.ownerDid &&
+          (intent.status === 'created' || intent.status === 'submitted') &&
+          (intent.txHash?.toLowerCase() === txNorm || intent.amountAtomic === input.amountAtomic)
+        ) {
+          intent.status = 'finalized';
+          intent.txHash = txNorm;
+          intent.updatedAt = new Date().toISOString();
+          break;
+        }
+      }
 
       return this.postBalancedEntryInTx(state, 'deposit_finalized', txNorm, [
         { account: 'treasury_control', direction: 'debit', amountAtomic: input.amountAtomic },
@@ -665,9 +717,62 @@ export class HostedAllowancePilotLedger {
     });
   }
 
+  /** Persists a deposit intent BEFORE wallet handoff so reload/reconnect can track and reconcile it. */
+  createDepositIntent(input: {
+    ownerDid: string;
+    expectedSenderAddress: string;
+    amountAtomic: string;
+  }): HostedDepositIntentRecord {
+    this.assertPilotActive();
+    const amt = assertPositiveAtomic(input.amountAtomic);
+    if (!isValidConcordiumAddressStrict(input.expectedSenderAddress)) {
+      throw new Error(`${HOSTED_PILOT_ERROR_CODES.WITHDRAWAL_DESTINATION_NOT_PINNED}: Sender must be a valid Concordium address.`);
+    }
+    const binding = this.registerDepositBinding(input.ownerDid, input.expectedSenderAddress.trim());
+    return this.backend.runTx((state) => {
+      const now = new Date().toISOString();
+      const intentId = `depint_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+      const rec: HostedDepositIntentRecord = {
+        intentId,
+        ownerDid: input.ownerDid,
+        expectedSenderAddress: input.expectedSenderAddress.trim(),
+        treasuryAddress: this.treasuryAddress,
+        network: this.network,
+        amountAtomic: amt.toString(),
+        memoCode: binding.depositMemoCode,
+        status: 'created',
+        createdAt: now,
+        updatedAt: now,
+      };
+      state.depositIntents[intentId] = rec;
+      return structuredClone(rec);
+    });
+  }
+
+  markDepositIntentSubmitted(intentId: string, txHash: string): HostedDepositIntentRecord {
+    this.assertPilotActive();
+    return this.backend.runTx((state) => {
+      const rec = state.depositIntents[intentId];
+      if (!rec) throw new Error(`${HOSTED_PILOT_ERROR_CODES.INVALID_STATE}: Deposit intent "${intentId}" not found.`);
+      if (rec.status !== 'finalized') {
+        rec.status = 'submitted';
+        rec.txHash = txHash.trim().toLowerCase();
+        rec.updatedAt = new Date().toISOString();
+      }
+      return structuredClone(rec);
+    });
+  }
+
+  listDepositIntents(ownerDid?: string): HostedDepositIntentRecord[] {
+    const state = this.backend.readSnapshot();
+    return Object.values(state.depositIntents)
+      .filter((d) => !ownerDid || d.ownerDid === ownerDid)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
   /**
    * Records a finalized incoming treasury deposit that could not be matched to a registered owner yet
-   * into `unmatched_deposits` while preserving full double-entry conservation against `treasury_control`.
+   * (or had a conflicting/ambiguous sender vs memo) into `unmatched_deposits` with a visible support reference.
    */
   recordUnmatchedDeposit(input: {
     senderAddress: string;
@@ -677,6 +782,7 @@ export class HostedAllowancePilotLedger {
     finalizedBlockHeight: bigint;
     finalized: boolean;
     memoUtf8?: string;
+    quarantineReason?: string;
     txId?: string;
   }): HostedUnmatchedDepositRecord {
     this.assertPilotActive();
@@ -693,8 +799,11 @@ export class HostedAllowancePilotLedger {
       if (state.creditedDepositTxHashes.includes(txNorm) || state.unmatchedDeposits[txNorm]) {
         throw new Error(`${HOSTED_PILOT_ERROR_CODES.DEPOSIT_ALREADY_CREDITED}: Deposit tx ${txNorm} was already processed.`);
       }
+      const supportReference = `depq_${createHash('sha256').update(txNorm).digest('hex').slice(0, 10)}`;
       const rec: HostedUnmatchedDepositRecord = {
         txHash: txNorm,
+        supportReference,
+        quarantineReason: input.quarantineReason || 'UNATTRIBUTED_DEPOSIT',
         senderAddress: input.senderAddress.trim(),
         recipientAddress: input.recipientAddress.trim(),
         amountAtomic: input.amountAtomic,
@@ -941,6 +1050,7 @@ export class HostedAllowancePilotLedger {
   /**
    * Pinned-origin withdrawal exit control: ONLY permits withdrawal to the owner's pinned originating Concordium account.
    * Remains callable even when the owner's agent spending budget is frozen!
+   * Supports explicit `idempotencyKey` so retried requests never double-debit the owner.
    */
   requestWithdrawal(input: {
     ownerDid: string;
@@ -948,14 +1058,33 @@ export class HostedAllowancePilotLedger {
     amountAtomic: string;
     feePayer?: HostedFeePayer;
     reservedFeeAtomic?: string;
+    idempotencyKey?: string;
   }): HostedWithdrawalRecord {
     this.assertPilotActive();
     const amt = assertPositiveAtomic(input.amountAtomic);
     const feePayer: HostedFeePayer = input.feePayer ?? 'operator';
     const reservedFee = feePayer === 'buyer' ? assertNonNegativeAtomic(input.reservedFeeAtomic ?? '0') : 0n;
     const totalDebit = amt + reservedFee;
+    const idempotencyKey = input.idempotencyKey?.trim() || undefined;
 
     return this.backend.runTx((state) => {
+      if (idempotencyKey) {
+        const existing = Object.values(state.withdrawals).find(
+          (w) => w.ownerDid === input.ownerDid && w.idempotencyKey === idempotencyKey,
+        );
+        if (existing) {
+          if (
+            existing.pinnedDestinationAddress !== input.destinationAddress.trim() ||
+            existing.amountAtomic !== amt.toString() ||
+            existing.feePayer !== feePayer
+          ) {
+            throw new Error(
+              `${HOSTED_PILOT_ERROR_CODES.INVALID_STATE}: Withdrawal idempotencyKey "${idempotencyKey}" already used with different terms.`,
+            );
+          }
+          return structuredClone(existing);
+        }
+      }
       const pinned = state.pinnedOwnerOrigins[input.ownerDid];
       if (!pinned || input.destinationAddress.trim() !== pinned) {
         throw new Error(
@@ -975,6 +1104,7 @@ export class HostedAllowancePilotLedger {
       ]);
       const rec: HostedWithdrawalRecord = {
         withdrawalId,
+        idempotencyKey,
         ownerDid: input.ownerDid,
         pinnedDestinationAddress: pinned,
         amountAtomic: amt.toString(),
@@ -1225,6 +1355,170 @@ export class HostedAllowancePilotLedger {
       .sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
   }
 
+  /** Queues an external merchant on-chain payout record BEFORE signing/broadcasting (crash-safe). */
+  queueExternalMerchantPayout(input: {
+    orderId: string;
+    ownerDid: string;
+    destinationAddress: string;
+    amountAtomic: string;
+    feePayer: HostedFeePayer;
+    reservedFeeAtomic: string;
+  }): HostedExternalPayoutRecord {
+    this.assertPilotActive();
+    assertPositiveAtomic(input.amountAtomic);
+    assertNonNegativeAtomic(input.reservedFeeAtomic);
+    if (!isValidConcordiumAddressStrict(input.destinationAddress)) {
+      throw new Error(`${HOSTED_PILOT_ERROR_CODES.INVALID_STATE}: External destination must be a valid Concordium address.`);
+    }
+    return this.backend.runTx((state) => {
+      const payoutId = `ext_${input.orderId}`;
+      const existing = state.externalPayouts[payoutId];
+      if (existing) return structuredClone(existing);
+      const rec: HostedExternalPayoutRecord = {
+        payoutId,
+        orderId: input.orderId,
+        ownerDid: input.ownerDid,
+        destinationAddress: input.destinationAddress.trim(),
+        amountAtomic: input.amountAtomic,
+        feePayer: input.feePayer,
+        reservedFeeAtomic: input.reservedFeeAtomic,
+        status: 'pending_payout',
+        requestedAt: new Date().toISOString(),
+      };
+      state.externalPayouts[payoutId] = rec;
+      return structuredClone(rec);
+    });
+  }
+
+  markExternalPayoutBroadcast(
+    payoutId: string,
+    patch: { nonce?: string; payoutTxHash?: string },
+  ): HostedExternalPayoutRecord {
+    this.assertPilotActive();
+    return this.backend.runTx((state) => {
+      const rec = state.externalPayouts[payoutId];
+      if (!rec || (rec.status !== 'pending_payout' && rec.status !== 'broadcasting')) {
+        throw new Error(`${HOSTED_PILOT_ERROR_CODES.PAYOUT_NOT_FOUND}: Pending external payout "${payoutId}" not found.`);
+      }
+      rec.status = 'broadcasting';
+      if (patch.nonce) rec.nonce = patch.nonce;
+      if (patch.payoutTxHash) rec.payoutTxHash = patch.payoutTxHash;
+      rec.broadcastAt = rec.broadcastAt ?? new Date().toISOString();
+      return structuredClone(rec);
+    });
+  }
+
+  finalizeExternalPayout(payoutId: string, payoutTxHash: string, actualFeeAtomic: string): HostedExternalPayoutRecord {
+    this.assertPilotActive();
+    const recSnap = this.backend.readSnapshot().externalPayouts[payoutId];
+    if (!recSnap) {
+      throw new Error(`${HOSTED_PILOT_ERROR_CODES.PAYOUT_NOT_FOUND}: External payout "${payoutId}" not found.`);
+    }
+    if (recSnap.status === 'settled') return structuredClone(recSnap);
+    this.commitExternalHostedOrderPayout({
+      ownerDid: recSnap.ownerDid,
+      orderId: recSnap.orderId,
+      amountAtomic: recSnap.amountAtomic,
+      actualFeeAtomic,
+      feePayer: recSnap.feePayer,
+      payoutTxHash,
+    });
+    return this.backend.runTx((state) => {
+      const rec = state.externalPayouts[payoutId]!;
+      rec.status = 'settled';
+      rec.payoutTxHash = payoutTxHash;
+      rec.actualFeeAtomic = actualFeeAtomic;
+      rec.settledAt = new Date().toISOString();
+      return structuredClone(rec);
+    });
+  }
+
+  reconcileRejectedExternalPayout(payoutId: string, actualFeeAtomic: string): HostedExternalPayoutRecord {
+    this.assertPilotActive();
+    const actualFee = assertNonNegativeAtomic(actualFeeAtomic);
+    return this.backend.runTx((state) => {
+      const rec = state.externalPayouts[payoutId];
+      if (!rec || rec.status !== 'broadcasting') {
+        throw new Error(`${HOSTED_PILOT_ERROR_CODES.PAYOUT_NOT_FOUND}: Broadcasting external payout "${payoutId}" not found.`);
+      }
+      const hold = state.orderHolds[rec.orderId];
+      if (hold && hold.status === 'active') {
+        const totalHold = BigInt(hold.purchaseAtomic) + BigInt(hold.feeReserveAtomic);
+        hold.status = 'released';
+        hold.updatedAt = new Date().toISOString();
+        const legs: DoubleEntryLeg[] = [
+          { account: `order_hold:${rec.orderId}`, direction: 'debit', amountAtomic: totalHold.toString() },
+        ];
+        if (rec.feePayer === 'buyer' && actualFee > 0n) {
+          const feeTaken = actualFee <= totalHold ? actualFee : totalHold;
+          legs.push({ account: 'treasury_control', direction: 'credit', amountAtomic: feeTaken.toString() });
+          if (totalHold > feeTaken) {
+            legs.push({
+              account: `user_available:${rec.ownerDid}`,
+              direction: 'credit',
+              amountAtomic: (totalHold - feeTaken).toString(),
+            });
+          }
+        } else {
+          legs.push({ account: `user_available:${rec.ownerDid}`, direction: 'credit', amountAtomic: totalHold.toString() });
+          if (actualFee > 0n) {
+            legs.push({ account: 'operator_fee_expense', direction: 'debit', amountAtomic: actualFee.toString() });
+            legs.push({ account: 'treasury_control', direction: 'credit', amountAtomic: actualFee.toString() });
+          }
+        }
+        this.postBalancedEntryInTx(state, 'order_release', `${rec.orderId}:rejected`, legs);
+      }
+      rec.status = 'rejected';
+      rec.actualFeeAtomic = actualFee.toString();
+      rec.settledAt = new Date().toISOString();
+      return structuredClone(rec);
+    });
+  }
+
+  reconcileRejectedWithdrawal(withdrawalId: string, actualFeeAtomic: string): HostedWithdrawalRecord {
+    this.assertPilotActive();
+    const actualFee = assertNonNegativeAtomic(actualFeeAtomic);
+    return this.backend.runTx((state) => {
+      const rec = state.withdrawals[withdrawalId];
+      if (!rec || rec.status !== 'broadcasting') {
+        throw new Error(`${HOSTED_PILOT_ERROR_CODES.WITHDRAWAL_NOT_FOUND}: Broadcasting withdrawal "${withdrawalId}" not found.`);
+      }
+      const totalPending = BigInt(rec.amountAtomic) + BigInt(rec.reservedFeeAtomic || '0');
+      const legs: DoubleEntryLeg[] = [
+        { account: `withdrawal_pending:${withdrawalId}`, direction: 'debit', amountAtomic: totalPending.toString() },
+      ];
+      if (rec.feePayer === 'buyer' && actualFee > 0n) {
+        const feeTaken = actualFee <= totalPending ? actualFee : totalPending;
+        legs.push({ account: 'treasury_control', direction: 'credit', amountAtomic: feeTaken.toString() });
+        if (totalPending > feeTaken) {
+          legs.push({
+            account: `user_available:${rec.ownerDid}`,
+            direction: 'credit',
+            amountAtomic: (totalPending - feeTaken).toString(),
+          });
+        }
+      } else {
+        legs.push({ account: `user_available:${rec.ownerDid}`, direction: 'credit', amountAtomic: totalPending.toString() });
+        if (actualFee > 0n) {
+          legs.push({ account: 'operator_fee_expense', direction: 'debit', amountAtomic: actualFee.toString() });
+          legs.push({ account: 'treasury_control', direction: 'credit', amountAtomic: actualFee.toString() });
+        }
+      }
+      this.postBalancedEntryInTx(state, 'withdrawal_cancelled', `${withdrawalId}:rejected`, legs);
+      rec.status = 'rejected';
+      rec.actualFeeAtomic = actualFee.toString();
+      rec.settledAt = new Date().toISOString();
+      return structuredClone(rec);
+    });
+  }
+
+  listExternalPayouts(ownerDid?: string): HostedExternalPayoutRecord[] {
+    const state = this.backend.readSnapshot();
+    return Object.values(state.externalPayouts)
+      .filter((p) => !ownerDid || p.ownerDid === ownerDid)
+      .sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
+  }
+
   listSellerPayouts(sellerDid?: string): HostedSellerPayoutRecord[] {
     const state = this.backend.readSnapshot();
     return Object.values(state.sellerPayouts)
@@ -1250,27 +1544,74 @@ export class HostedAllowancePilotLedger {
     };
   }
 
-  /** Finds a registered ownerDid by memo code (`aos:...`) or pinned sender Concordium address. */
-  resolveDepositOwner(input: { senderAddress?: string; memoUtf8?: string }): string | null {
+  /**
+   * Strict exact-match deposit owner resolution with Concordium alias consistency.
+   * Quarantines conflicting memo-vs-sender transfers and ambiguous matches instead of guessing.
+   */
+  resolveDepositOwnerStrict(input: { senderAddress?: string; memoUtf8?: string }): {
+    ownerDid: string | null;
+    quarantineReason?: string;
+  } {
     const state = this.backend.readSnapshot();
     const memo = input.memoUtf8?.trim() || '';
+    const sender = input.senderAddress?.trim() || '';
+
+    const isSameOrAlias = (a: string, b: string): boolean => {
+      if (a === b) return true;
+      try {
+        return AccountAddress.isAlias(AccountAddress.fromBase58(a), AccountAddress.fromBase58(b));
+      } catch {
+        return false;
+      }
+    };
+
+    const senderOwners: string[] = [];
+    if (sender) {
+      for (const [ownerDid, pinned] of Object.entries(state.pinnedOwnerOrigins)) {
+        if (isSameOrAlias(pinned, sender)) senderOwners.push(ownerDid);
+      }
+    }
+
+    const memoOwners: string[] = [];
     if (memo) {
       for (const binding of Object.values(state.depositBindings)) {
         if (memo.includes(binding.depositMemoCode)) {
-          return binding.ownerDid;
+          memoOwners.push(binding.ownerDid);
         }
       }
     }
-    const sender = input.senderAddress?.trim() || '';
-    if (sender) {
-      const matchedOwners: string[] = [];
-      for (const [ownerDid, pinned] of Object.entries(state.pinnedOwnerOrigins)) {
-        if (pinned === sender) matchedOwners.push(ownerDid);
-      }
-      // Only auto-match by sender address when unambiguously linked to a single owner
-      if (matchedOwners.length === 1) return matchedOwners[0]!;
+
+    if (memoOwners.length > 1) {
+      return { ownerDid: null, quarantineReason: 'DEPOSIT_MEMO_AMBIGUOUS' };
     }
-    return null;
+
+    if (memoOwners.length === 1) {
+      const memoOwner = memoOwners[0]!;
+      const pinnedForMemoOwner = state.pinnedOwnerOrigins[memoOwner];
+      if (sender) {
+        const foreignOwner = senderOwners.find((o) => o !== memoOwner);
+        if (foreignOwner) {
+          return { ownerDid: null, quarantineReason: 'DEPOSIT_MEMO_SENDER_CONFLICT' };
+        }
+        if (pinnedForMemoOwner && !isSameOrAlias(pinnedForMemoOwner, sender)) {
+          return { ownerDid: null, quarantineReason: 'DEPOSIT_SENDER_MISMATCH' };
+        }
+      }
+      return { ownerDid: memoOwner };
+    }
+
+    if (senderOwners.length === 1) {
+      return { ownerDid: senderOwners[0]! };
+    }
+    if (senderOwners.length > 1) {
+      return { ownerDid: null, quarantineReason: 'DEPOSIT_SENDER_ALIAS_AMBIGUOUS' };
+    }
+    return { ownerDid: null, quarantineReason: memo ? 'DEPOSIT_UNKNOWN_MEMO' : 'DEPOSIT_UNATTRIBUTED' };
+  }
+
+  /** Backward-compatible convenience wrapper returning matched ownerDid or null. */
+  resolveDepositOwner(input: { senderAddress?: string; memoUtf8?: string }): string | null {
+    return this.resolveDepositOwnerStrict(input).ownerDid;
   }
 
   hasProcessedDeposit(txHash: string): boolean {
@@ -1422,14 +1763,14 @@ export class ConcordiumDepositScanner {
           continue;
         }
 
-        const ownerDid = this.ledger.resolveDepositOwner({
+        const resolved = this.ledger.resolveDepositOwnerStrict({
           senderAddress: tx.transferSource,
           memoUtf8: tx.memoUtf8,
         });
 
-        if (ownerDid) {
+        if (resolved.ownerDid) {
           this.ledger.creditFinalizedDeposit({
-            ownerDid,
+            ownerDid: resolved.ownerDid,
             senderAddress: tx.transferSource!,
             recipientAddress: tx.transferDestination!,
             amountAtomic: tx.transferAmountAtomic!,
@@ -1449,6 +1790,7 @@ export class ConcordiumDepositScanner {
             finalizedBlockHeight: tx.blockHeight,
             finalized: true,
             memoUtf8: tx.memoUtf8,
+            quarantineReason: resolved.quarantineReason,
             txId: tx.id,
           });
           unmatchedCount += 1;

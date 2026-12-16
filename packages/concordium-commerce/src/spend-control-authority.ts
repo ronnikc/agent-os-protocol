@@ -10,6 +10,7 @@
  * (`aosdev_...`) or verified owner session token. Zero split-brain dual-writer state!
  */
 
+import { signDeviceProofOfPossession } from './device-pairing.js';
 import type {
   AuthoritativeOrderEngine,
   AuthoritativeOrderRecord,
@@ -125,26 +126,62 @@ export class LocalSpendControlAuthority implements SpendControlAuthority {
 export class RemoteSpendControlAuthority implements SpendControlAuthority {
   private readonly lobbyOrigin: string;
   private readonly bearerToken: string;
+  private readonly devicePrivateKeyHex?: string;
   private readonly fetchImpl: typeof fetch;
 
-  constructor(options: { lobbyOrigin: string; bearerToken: string; fetchImpl?: typeof fetch }) {
+  constructor(options: {
+    lobbyOrigin: string;
+    bearerToken: string;
+    devicePrivateKeyHex?: string;
+    fetchImpl?: typeof fetch;
+  }) {
     this.lobbyOrigin = options.lobbyOrigin.replace(/\/+$/, '');
     this.bearerToken = options.bearerToken.trim();
+    this.devicePrivateKeyHex = options.devicePrivateKeyHex?.trim() || undefined;
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
   private async requestJson<T>(path: string, method: 'GET' | 'POST', body?: unknown): Promise<{ status: number; data: T }> {
+    const rawBody = body !== undefined ? JSON.stringify(body) : undefined;
+    const popHeaders: Record<string, string> = {};
+    if (this.devicePrivateKeyHex && this.bearerToken.startsWith('aosdev_')) {
+      const pop = signDeviceProofOfPossession({
+        method,
+        path,
+        rawBody: rawBody ?? '',
+        devicePrivateKeyHex: this.devicePrivateKeyHex,
+      });
+      popHeaders['x-agentos-device-timestamp'] = String(pop.timestampSec);
+      popHeaders['x-agentos-device-nonce'] = pop.nonce;
+      popHeaders['x-agentos-device-signature'] = pop.signatureHex;
+    }
     const res = await this.fetchImpl(`${this.lobbyOrigin}${path}`, {
       method,
       headers: {
         Accept: 'application/json',
-        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...(rawBody !== undefined ? { 'content-type': 'application/json' } : {}),
         ...(this.bearerToken ? { authorization: `Bearer ${this.bearerToken}` } : {}),
+        ...popHeaders,
       },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: rawBody,
     });
     const data = (await res.json().catch(() => ({}))) as T;
     return { status: res.status, data };
+  }
+
+  /**
+   * Executes a hosted-balance purchase directly on the remote authority (internal or external CCD
+   * merchant) without requiring ANY dedicated customer payer key on the local machine!
+   */
+  async executeHostedOrder(input: {
+    budgetId: string;
+    serviceSlug: string;
+    prompt: string;
+    agentName?: string;
+    style?: string;
+    intentId?: string;
+  }): Promise<{ status: number; data: any }> {
+    return this.requestJson<any>('/api/v1/hosted-balance/orders/execute', 'POST', input);
   }
 
   async getBudgetSummary(budgetId: string): Promise<SpendControlBudgetSummary | null> {

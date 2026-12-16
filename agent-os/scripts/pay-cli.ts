@@ -19,7 +19,6 @@
  *    disk with mode `0o600` and outputs only `{ orderId, status, txHash, savedPath, sha256, width, height }`.
  */
 
-import { generateKeyPairSync } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -35,7 +34,9 @@ import {
   evaluateSpendControlDecision,
   fetchConcordiumSimpleTransferCost,
   fetchConcordiumSpendableBalance,
+  generatePairedDeviceKeyPair,
   migrateOrderEngineLedger,
+  signDeviceProofOfPossession,
   validatePngImageBytes,
   verifyConcordiumAccountAndKey,
   type ExecuteAutonomousPurchaseResult,
@@ -48,6 +49,8 @@ interface StoredPairedProfile {
   lobbyOrigin: string;
   deviceId: string;
   deviceToken: string;
+  deviceKeyPath?: string;
+  devicePublicKeyHex?: string;
   ownerDid: string;
   agentDid: string;
   budgetId: string;
@@ -119,7 +122,7 @@ function promptPrivateInput(promptText: string): Promise<string> {
   });
 }
 
-function loadPairedProfile(flags: Record<string, string | boolean>): StoredPairedProfile | null {
+function loadPairedProfile(flags: Record<string, string | boolean>): { profile: StoredPairedProfile; devicePrivateKeyHex?: string } | null {
   const explicitPath =
     (typeof flags['profile-path'] === 'string' && flags['profile-path']) ||
     (process.env.AGENT_OS_PAIRED_PROFILE_PATH || '').trim();
@@ -131,7 +134,9 @@ function loadPairedProfile(flags: Record<string, string | boolean>): StoredPaire
   if (!target || !existsSync(target)) return null;
   const parsed = JSON.parse(readFileSync(target, 'utf8')) as StoredPairedProfile;
   if (parsed?.schema === 'agent-os-paired-device/v1' && parsed.budgetId && parsed.deviceToken && parsed.lobbyOrigin) {
-    return parsed;
+    const keyPath = parsed.deviceKeyPath || target.replace(/\.json$/i, '.key');
+    const devicePrivateKeyHex = existsSync(keyPath) ? readFileSync(keyPath, 'utf8').trim() || undefined : undefined;
+    return { profile: parsed, devicePrivateKeyHex };
   }
   return null;
 }
@@ -261,9 +266,8 @@ async function main(): Promise<void> {
       console.error('Error: Pairing code is required.');
       process.exit(1);
     }
-    const { publicKey } = generateKeyPairSync('ed25519');
-    const pubDer = publicKey.export({ format: 'der', type: 'spki' });
-    const devicePublicKeyHex = Buffer.from(pubDer).subarray(-32).toString('hex');
+    const deviceKp = generatePairedDeviceKeyPair();
+    const devicePublicKeyHex = deviceKp.publicKeyHex;
 
     const claimRes = await fetch(`${defaultLobby}/api/v1/spend-control/pair/claim`, {
       method: 'POST',
@@ -291,13 +295,23 @@ async function main(): Promise<void> {
     }
 
     const profilePath = join(homedir(), '.agent-os', 'paired-devices', `${profileName}.json`);
+    const deviceKeyPath = join(homedir(), '.agent-os', 'paired-devices', `${profileName}.key`);
     mkdirSync(dirname(profilePath), { recursive: true, mode: 0o700 });
+    // Persist the device Ed25519 private key in mode 0o600 so EVERY request proves cryptographic possession!
+    writeFileSync(deviceKeyPath, deviceKp.privateKeyHex + '\n', { encoding: 'utf8', mode: 0o600 });
+    try {
+      chmodSync(deviceKeyPath, 0o600);
+    } catch {
+      // Windows fallback
+    }
     const stored: StoredPairedProfile = {
       schema: 'agent-os-paired-device/v1',
       profileName,
       lobbyOrigin: defaultLobby,
       deviceId: claimJson.device.deviceId,
       deviceToken: claimJson.deviceToken,
+      deviceKeyPath,
+      devicePublicKeyHex,
       ownerDid: claimJson.device.ownerDid,
       agentDid: claimJson.device.agentDid,
       budgetId: claimJson.device.budgetId,
@@ -410,19 +424,24 @@ async function main(): Promise<void> {
     return;
   }
 
-  const pairedProfile = loadPairedProfile(flags);
+  const loadedPaired = loadPairedProfile(flags);
+  const pairedProfile = loadedPaired?.profile ?? null;
+  const devicePrivateKeyHex = loadedPaired?.devicePrivateKeyHex;
   const persistPath =
     (typeof flags['state-file'] === 'string' && flags['state-file']) ||
     process.env.AGENT_OS_ORDER_ENGINE_PATH ||
     join(homedir(), '.agent-os', 'spend-control-orders.sqlite');
 
   let localEngine: AuthoritativeOrderEngine | undefined;
+  let remoteAuthority: RemoteSpendControlAuthority | undefined;
   let authority: SpendControlAuthority;
   if (pairedProfile) {
-    authority = new RemoteSpendControlAuthority({
+    remoteAuthority = new RemoteSpendControlAuthority({
       lobbyOrigin: pairedProfile.lobbyOrigin,
       bearerToken: pairedProfile.deviceToken,
+      devicePrivateKeyHex,
     });
+    authority = remoteAuthority;
   } else {
     localEngine = new AuthoritativeOrderEngine({ persistPath });
     authority = new LocalSpendControlAuthority(localEngine);
@@ -472,13 +491,27 @@ async function main(): Promise<void> {
         console.error('Error: resume requires <orderId>.');
         process.exit(1);
       }
-      if (!payerKey) {
-        console.error('Error: Dedicated payer key (AGENT_OS_DEDICATED_PAYER_KEY_HEX) is required to execute an approved order.');
-        process.exit(1);
-      }
       const order = await authority.getOrderStatus(orderId);
       if (!order) {
         console.log(JSON.stringify({ ok: false, code: 'ORDER_NOT_FOUND', orderId }, null, 2));
+        process.exit(1);
+      }
+      if (order.fundingSource === 'hosted_balance') {
+        if (!remoteAuthority) {
+          console.error('Error: Resuming a hosted_balance order requires a paired remote profile (`agent-os pay pair`).');
+          process.exit(1);
+        }
+        const hostedRes = await remoteAuthority.executeHostedOrder({
+          budgetId: order.budgetId,
+          serviceSlug: order.quote.serviceSlug,
+          prompt: typeof flags.prompt === 'string' ? flags.prompt : '',
+          intentId: order.intentId,
+        });
+        console.log(JSON.stringify({ ok: Boolean(hostedRes.data?.ok), fundingSource: 'hosted_balance', customerKeyUsed: false, ...hostedRes.data }, null, 2));
+        process.exit(hostedRes.data?.ok ? 0 : 1);
+      }
+      if (!payerKey) {
+        console.error('Error: Dedicated payer key (AGENT_OS_DEDICATED_PAYER_KEY_HEX or local vault) is required to execute a dedicated_payer order.');
         process.exit(1);
       }
       const service = typeof flags.service === 'string' ? flags.service : '';
@@ -646,8 +679,84 @@ async function main(): Promise<void> {
       console.error('Error: Live purchase requires --budget <id> (or --profile <name>) --chain <caip2> --asset <symbol> (or use --dry-run).');
       process.exit(1);
     }
+
+    // Hosted Mainnet Balance route: execute directly on the remote authority with ZERO dedicated customer payer key!
+    const liveBudget = await authority.getBudgetSummary(budgetId);
+    const activeFundingSource =
+      liveBudget?.budget.policy.fundingSource ?? pairedProfile?.fundingSource ?? 'dedicated_payer';
+    if (activeFundingSource === 'hosted_balance') {
+      if (!remoteAuthority) {
+        console.error('Error: Hosted Mainnet Balance purchases require a paired remote profile (`agent-os pay pair`).');
+        process.exit(1);
+      }
+      const hostedRes = await remoteAuthority.executeHostedOrder({
+        budgetId,
+        serviceSlug: sub,
+        prompt: typeof flags.prompt === 'string' ? flags.prompt : '',
+        agentName: typeof flags['agent-name'] === 'string' ? flags['agent-name'] : 'Agent OS CLI',
+        style: typeof flags.style === 'string' ? flags.style : 'Nordic Geometric Crest',
+        intentId: typeof flags['intent-id'] === 'string' ? flags['intent-id'] : undefined,
+      });
+      const task = hostedRes.data?.task;
+      let savedPath: string | undefined;
+      let pngMeta: { width?: number; height?: number } | undefined;
+      if (task?.status === 'delivered' && hostedRes.data?.artifactEndpoint && pairedProfile && devicePrivateKeyHex) {
+        const artPath = String(hostedRes.data.artifactEndpoint);
+        const pop = signDeviceProofOfPossession({
+          method: 'GET',
+          path: artPath,
+          rawBody: '',
+          devicePrivateKeyHex,
+        });
+        const artRes = await fetch(`${pairedProfile.lobbyOrigin}${artPath}`, {
+          headers: {
+            Authorization: `Bearer ${pairedProfile.deviceToken}`,
+            'x-agentos-device-timestamp': String(pop.timestampSec),
+            'x-agentos-device-nonce': pop.nonce,
+            'x-agentos-device-signature': pop.signatureHex,
+          },
+        });
+        if (artRes.ok) {
+          const bytes = Buffer.from(await artRes.arrayBuffer());
+          const ct = artRes.headers.get('content-type') || '';
+          if (ct.includes('image/png')) {
+            const v = validatePngImageBytes(bytes);
+            if (!v.valid) throw new Error(`Delivered PNG failed validation: ${v.error || 'corrupt PNG'}`);
+            pngMeta = { width: v.width, height: v.height };
+          }
+          const dest = outPathFlag || join(homedir(), '.agent-os', 'deliverables', `${task.orderId || task.taskId}.${ct.includes('png') ? 'png' : 'bin'}`);
+          mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+          writeFileSync(dest, bytes, { mode: 0o600 });
+          savedPath = dest;
+        }
+      }
+      console.log(
+        JSON.stringify(
+          {
+            ok: Boolean(hostedRes.data?.ok),
+            fundingSource: 'hosted_balance',
+            customerKeyUsed: false,
+            taskId: task?.taskId,
+            orderId: task?.orderId,
+            status: task?.status,
+            settlementRoute: task?.settlementRoute,
+            txHash: task?.payoutTxHash,
+            internalPaymentId: task?.internalPaymentId,
+            actualChargeAtomic: task?.actualChargeAtomic,
+            actualFeeAtomic: task?.actualFeeAtomic,
+            savedPath,
+            ...(pngMeta ?? {}),
+            error: hostedRes.data?.error,
+          },
+          null,
+          2,
+        ),
+      );
+      process.exit(hostedRes.data?.ok ? 0 : 1);
+    }
+
     if (!payerKey) {
-      console.error('Error: Dedicated payer signing key is required (set AGENT_OS_DEDICATED_PAYER_KEY_HEX).');
+      console.error('Error: Dedicated payer signing key is required for dedicated_payer budgets (use local vault or AGENT_OS_DEDICATED_PAYER_KEY_HEX).');
       process.exit(1);
     }
 

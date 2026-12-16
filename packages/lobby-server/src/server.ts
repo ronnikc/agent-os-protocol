@@ -47,6 +47,7 @@ import {
   DevicePairingStore,
   buildOwnerApprovalSigningMessage,
   buildSpendControlPolicySigningMessage,
+  decimalToBaseUnits,
   fetchConcordiumSpendableBalance,
   X402ServiceMarketplaceStore,
   areSameAccountOrAlias,
@@ -55,6 +56,7 @@ import {
   type X402OnChainVerifier,
 } from '@agent-os-protocol/concordium-commerce';
 import { HostedTreasuryWorker } from './hosted/hosted-treasury-worker.js';
+import { HostedTaskRunner } from './hosted/hosted-task-runner.js';
 import {
   loadEnv,
   isRegistryResolved,
@@ -632,6 +634,8 @@ export interface LobbyServerOptions {
   devicePairingStore?: DevicePairingStore;
   /** Optional hosted mainnet treasury worker (strictly OFF unless explicitly enabled via operator env). */
   hostedTreasuryWorker?: HostedTreasuryWorker;
+  /** Optional durable hosted task runner (tests may inject custom fulfillment hooks). */
+  hostedTaskRunner?: HostedTaskRunner;
   /** Optional refusal/verdict provider for org-wide governance audit exports. */
   orgAuditEvidenceProvider?: (lobbyId: string) => {
     verificationVerdicts?: VerificationVerdict[];
@@ -729,18 +733,234 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       network: process.env.AGENT_OS_ALLOWANCE_TREASURY_NETWORK === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet',
       treasuryAddress: process.env.AGENT_OS_ALLOWANCE_TREASURY_CCD,
       signerRef: process.env.AGENT_OS_ALLOWANCE_TREASURY_SIGNER_REF,
-      persistPath: options.store ? undefined : join(homedir(), '.agent-os-lobby', 'hosted-allowance-ledger.sqlite'),
+      readinessStatusPath: process.env.AGENT_OS_TREASURY_READINESS_FILE,
+      persistPath:
+        process.env.AGENT_OS_HOSTED_LEDGER_PATH ||
+        (options.store ? undefined : join(homedir(), '.agent-os-lobby', 'hosted-allowance-ledger.sqlite')),
+    });
+  let boundServerPort = options.port ?? DEFAULT_PORT;
+  const readExternalTreasuryReadiness = (): {
+    verified: boolean;
+    reason: string;
+    verifiedAt?: string;
+    publicKeyHex?: string;
+  } | null => {
+    const statusPath = process.env.AGENT_OS_TREASURY_READINESS_FILE?.trim();
+    if (!statusPath || !existsSync(statusPath)) return null;
+    try {
+      const snap = JSON.parse(readFileSync(statusPath, 'utf8')) as {
+        schema?: string;
+        updatedAt?: string;
+        verified?: boolean;
+        network?: string;
+        reason?: string;
+        verifiedAt?: string;
+        publicKeyHex?: string;
+      };
+      if (snap?.schema !== 'agent-os-treasury-readiness-snapshot/v1') return null;
+      if (snap.network && snap.network !== hostedTreasuryWorker.ledger.configuredNetwork) return null;
+      const ageMs = snap.updatedAt ? Date.now() - Date.parse(snap.updatedAt) : Infinity;
+      if (!Number.isFinite(ageMs) || ageMs > 10 * 60_000) {
+        return { verified: false, reason: 'Isolated payout worker readiness snapshot is stale (>10m).' };
+      }
+      return {
+        verified: Boolean(snap.verified),
+        reason: snap.reason || (snap.verified ? 'Verified by isolated agentos-payout worker.' : 'Unverified'),
+        verifiedAt: snap.verifiedAt,
+        publicKeyHex: snap.publicKeyHex,
+      };
+    } catch {
+      return null;
+    }
+  };
+  const hostedTaskRunner =
+    options.hostedTaskRunner ??
+    new HostedTaskRunner({
+      orderEngine,
+      hostedTreasuryWorker,
+      persistPath: options.store ? undefined : join(homedir(), '.agent-os-lobby', 'hosted-tasks.json'),
+      resolveServiceQuote: async ({ serviceSlug, externalEndpointUrl, network }) => {
+        if (externalEndpointUrl) {
+          const probe = await fetch(externalEndpointUrl, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ prompt: 'quote-probe' }),
+            signal: AbortSignal.timeout(10_000),
+          }).catch(() => null);
+          if (!probe || (probe.status !== 402 && !probe.ok)) return null;
+          const qData = (await probe.json().catch(() => ({}))) as any;
+          const accepts: any[] = Array.isArray(qData?.accepts) ? qData.accepts : [];
+          const matched = accepts.find(
+            (r) =>
+              String(r?.network || r?.chain || '').toLowerCase() === network.toLowerCase() &&
+              String(r?.asset || '').toUpperCase() === 'CCD',
+          );
+          if (!matched || !matched.payTo || !matched.maxAmountRequired) return null;
+          const estFee = await hostedTreasuryWorker.estimateSimpleTransferFeeAtomic();
+          let extOrigin = externalEndpointUrl;
+          try {
+            extOrigin = new URL(externalEndpointUrl).origin;
+          } catch {
+            // keep raw
+          }
+          return {
+            route: 'external_onchain',
+            serviceSlug,
+            serviceName: String(qData?.serviceName || serviceSlug),
+            sellerDid: String(qData?.sellerDid || `did:ccd:${network.split(':')[1]}:${matched.payTo}`),
+            sellerOrigin: extOrigin,
+            network,
+            assetId: 'CCD',
+            feeAssetId: 'CCD',
+            purchaseAtomic: String(matched.maxAmountRequired),
+            buyerFeeAtomic: estFee,
+            feePayer: 'buyer',
+            payeeAddress: String(matched.payTo),
+            quoteExpiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+            externalEndpointUrl,
+          };
+        }
+        const svc = x402ServiceMarketplace.getService(serviceSlug);
+        if (!svc) return null;
+        const rail = svc.paymentRails.find(
+          (r) => r.chain.toLowerCase() === network.toLowerCase() && r.asset.toUpperCase() === 'CCD',
+        );
+        if (!rail) return null;
+        return {
+          route: 'internal_payable',
+          serviceSlug: svc.slug,
+          serviceName: svc.title,
+          sellerDid: svc.publisherDid,
+          sellerOrigin: process.env.AGENT_OS_AGENT_CARD_ORIGIN || 'https://lobby.agent-os-protocol.com',
+          network,
+          assetId: rail.asset.toUpperCase(),
+          feeAssetId: 'CCD',
+          purchaseAtomic: decimalToBaseUnits(rail.amountDisplay, 6).toString(),
+          buyerFeeAtomic: '0',
+          feePayer: 'operator',
+          payeeAddress: rail.payTo,
+          quoteExpiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+        };
+      },
+      fulfillInternalService: async ({ task, order, internalPaymentId }) => {
+        const localBase = `http://127.0.0.1:${boundServerPort}`;
+        const paymentHdr = Buffer.from(
+          JSON.stringify({
+            settlementKind: 'hosted_allowance_payable',
+            orderId: order.orderId,
+            internalPaymentId,
+            network: order.quote.network,
+            asset: order.quote.assetId,
+            amountAtomic: order.quote.purchaseAtomic,
+            destination: order.quote.payeeAddress,
+            payer: order.ownerDid,
+          }),
+          'utf8',
+        ).toString('base64');
+        const invRes = await fetch(`${localBase}/x402/services/${encodeURIComponent(task.serviceSlug)}/invoke`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Accept: 'application/json',
+            'x-payment': paymentHdr,
+          },
+          body: JSON.stringify({
+            prompt: task.prompt,
+            agentName: task.agentName || 'Agent OS Autonomous Shopper',
+            style: task.style || 'Nordic Geometric Crest',
+          }),
+          signal: AbortSignal.timeout(90_000),
+        });
+        const invData = (await invRes.json().catch(() => ({}))) as any;
+        if (!invRes.ok || !invData?.ok) {
+          throw new Error(invData?.error || `Internal service fulfillment failed (HTTP ${invRes.status}).`);
+        }
+        const artUrl = String(invData.privateArtifactUrl || invData.artifactUrl || '').trim();
+        const artTok = String(invData.privateArtifactAccessToken || '').trim();
+        if (artUrl) {
+          const resolvedArtUrl = artUrl.startsWith('http')
+            ? artUrl.replace(/^https?:\/\/[^/]+/, localBase)
+            : `${localBase}${artUrl.startsWith('/') ? '' : '/'}${artUrl}`;
+          const artRes = await fetch(resolvedArtUrl, {
+            headers: artTok ? { Authorization: `Bearer ${artTok}` } : {},
+            signal: AbortSignal.timeout(30_000),
+          });
+          if (artRes.ok) {
+            const bytes = Buffer.from(await artRes.arrayBuffer());
+            const ct = artRes.headers.get('content-type') || 'image/png';
+            return {
+              artifactBytes: bytes,
+              contentType: ct,
+              sellerDid: order.quote.sellerDid,
+              deliveryJson: {
+                serviceSlug: task.serviceSlug,
+                modelUsed: invData.modelUsed,
+                receiptId: invData.deliveryReceipt?.receiptId,
+                orderId: order.orderId,
+              },
+            };
+          }
+        }
+        const fallbackBytes = Buffer.from(JSON.stringify(invData.output ?? invData, null, 2), 'utf8');
+        return {
+          artifactBytes: fallbackBytes,
+          contentType: 'application/json',
+          sellerDid: order.quote.sellerDid,
+          deliveryJson: invData.output ?? invData,
+        };
+      },
+      fulfillExternalService: async ({ task, order, payoutTxHash }) => {
+        if (!task.externalEndpointUrl) {
+          throw new Error('Missing externalEndpointUrl for external merchant fulfillment.');
+        }
+        const paymentHdr = Buffer.from(
+          JSON.stringify({
+            network: order.quote.network,
+            asset: order.quote.assetId,
+            amountAtomic: order.quote.purchaseAtomic,
+            destination: order.quote.payeeAddress,
+            txHash: payoutTxHash,
+            payer: hostedTreasuryWorker.ledger.configuredTreasuryAddress,
+          }),
+          'utf8',
+        ).toString('base64');
+        const res = await fetch(task.externalEndpointUrl, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Accept: 'application/json, image/png, */*',
+            'x-payment': paymentHdr,
+          },
+          body: JSON.stringify({ prompt: task.prompt, agentName: task.agentName, style: task.style }),
+          signal: AbortSignal.timeout(60_000),
+        });
+        if (!res.ok) {
+          const errText = await res.text().catch(() => '');
+          throw new Error(`External merchant returned HTTP ${res.status}: ${errText.slice(0, 200)}`);
+        }
+        const ct = res.headers.get('content-type') || 'application/json';
+        const bytes = Buffer.from(await res.arrayBuffer());
+        return {
+          artifactBytes: bytes,
+          contentType: ct,
+          sellerDid: order.quote.sellerDid,
+        };
+      },
     });
   if (hostedTreasuryWorker.isEnabled) {
-    // Non-blocking startup readiness check + in-flight payout reconciliation (deposit address remains hidden until verified!)
-    void hostedTreasuryWorker
-      .verifyReadiness()
-      .then((r) => {
-        if (r.verified) {
-          void hostedTreasuryWorker.reconcileInFlightPayouts().catch(() => {});
-        }
-      })
-      .catch(() => {});
+    hostedTreasuryWorker.startBackgroundDepositScanner(15_000);
+    hostedTaskRunner.startBackgroundLoop(4_000);
+    if (hostedTreasuryWorker.hasDirectSigner) {
+      // Non-blocking startup readiness check + in-flight payout reconciliation (deposit address remains hidden until verified!)
+      void hostedTreasuryWorker
+        .verifyReadiness()
+        .then((r) => {
+          if (r.verified) {
+            void hostedTreasuryWorker.reconcileInFlightPayouts().catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
   }
   const orgPolicyDistributor = options.orgPolicyDistributor ?? new OrgPolicyDistributor();
   const resolvedGithubSecret = options.githubWebhookSecret ?? process.env.AGENT_OS_GITHUB_WEBHOOK_SECRET ?? '';
@@ -2349,20 +2569,71 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       const spBearer = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7).trim() : '';
       const spSession = spBearer ? validateSessionToken(spBearer, 'seller-studio') : null;
       const actorOwnerDid = spSession?.identityRef ?? null;
-      const pairedDevice = !spSession && spBearer ? devicePairingStore.authenticateDeviceToken(spBearer) : null;
+      const rawBodyText = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' ? (await readRawBody(req)) ?? '' : '';
+      const parsedBody: Record<string, any> = (() => {
+        if (!rawBodyText) return {};
+        try {
+          return JSON.parse(rawBodyText) as Record<string, any>;
+        } catch {
+          return {};
+        }
+      })();
+
+      let pairedDevice: ReturnType<DevicePairingStore['authenticateDeviceToken']> = null;
+      if (!spSession && spBearer.startsWith('aosdev_')) {
+        const popAuth = devicePairingStore.authenticateDeviceRequestWithPoP({
+          rawToken: spBearer,
+          method: req.method || 'GET',
+          path: url.pathname + url.search,
+          rawBody: rawBodyText,
+          timestampHeader: String(req.headers['x-agentos-device-timestamp'] ?? ''),
+          nonceHeader: String(req.headers['x-agentos-device-nonce'] ?? ''),
+          signatureHeader: String(req.headers['x-agentos-device-signature'] ?? ''),
+        });
+        if (!popAuth.device) {
+          return json({ ok: false, code: popAuth.errorCode ?? 'PAIRING_DEVICE_POP_FAILED', error: popAuth.error ?? 'Device authentication failed.' }, 401);
+        }
+        pairedDevice = popAuth.device;
+      }
 
       // Helper: checks whether caller is authorized to read/mutate order lifecycle for a specific budgetId
+      // Also verifies full paired device scope (`ownerDid`, `agentDid`, `fundingSource`, `payerAddress`) against the live signed policy!
       const canAccessBudgetLifecycle = (budgetOwnerDid: string, budgetId: string): { ok: true } | { ok: false; status: number; code: string; error: string } => {
         if (actorOwnerDid && actorOwnerDid === budgetOwnerDid) return { ok: true };
-        if (pairedDevice && pairedDevice.budgetId === budgetId && pairedDevice.ownerDid === budgetOwnerDid) return { ok: true };
+        if (pairedDevice) {
+          if (pairedDevice.budgetId !== budgetId || pairedDevice.ownerDid !== budgetOwnerDid) {
+            return {
+              ok: false,
+              status: 403,
+              code: 'PAIRING_DEVICE_SCOPE_DENIED',
+              error: 'Paired device credential is restricted strictly to its bound Spend Control budgetId.',
+            };
+          }
+          const bSnap = orderEngine.getBudgetSummary(budgetId);
+          if (bSnap) {
+            const p = bSnap.budget.policy;
+            const liveSource = p.fundingSource ?? 'dedicated_payer';
+            if (
+              pairedDevice.agentDid !== p.agentDid ||
+              pairedDevice.fundingSource !== liveSource ||
+              pairedDevice.payerAddress !== p.payerAddress
+            ) {
+              return {
+                ok: false,
+                status: 403,
+                code: 'PAIRING_DEVICE_STALE_SCOPE',
+                error: 'Paired device grant no longer matches the active Spend Control policy (funding source, payer, or agent changed). Re-pair this device.',
+              };
+            }
+          }
+          return { ok: true };
+        }
         if (!isProduction() && !actorOwnerDid && !pairedDevice) return { ok: true };
         return {
           ok: false,
-          status: actorOwnerDid || pairedDevice ? 403 : 401,
-          code: pairedDevice ? 'PAIRING_DEVICE_SCOPE_DENIED' : 'OWNER_OR_PAIRED_AUTH_REQUIRED',
-          error: pairedDevice
-            ? 'Paired device credential is restricted strictly to its bound Spend Control budgetId.'
-            : 'Verified owner session or paired device credential is required.',
+          status: actorOwnerDid ? 403 : 401,
+          code: 'OWNER_OR_PAIRED_AUTH_REQUIRED',
+          error: 'Verified owner session or paired device credential is required.',
         };
       };
 
@@ -2371,7 +2642,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (pairedDevice) {
           return json({ ok: false, code: 'PAIRING_DEVICE_SCOPE_DENIED', error: 'Paired devices cannot mint new pairing codes.' }, 403);
         }
-        const body = (await readBody(req)) as Record<string, unknown>;
+        const body = parsedBody;
         const budgetId = String(body.budgetId ?? '').trim();
         const summary = orderEngine.getBudgetSummary(budgetId);
         if (!summary) return json({ ok: false, code: 'ORDER_BUDGET_NOT_REGISTERED', error: 'Spend Control budget not found.' }, 404);
@@ -2382,6 +2653,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           ownerDid: summary.budget.policy.ownerDid,
           agentDid: summary.budget.policy.agentDid,
           budgetId: summary.budget.budgetId,
+          policyVersion: summary.budget.policy.version,
           network: summary.budget.policy.network,
           fundingSource: summary.budget.policy.fundingSource ?? 'dedicated_payer',
           payerAddress: summary.budget.policy.payerAddress,
@@ -2390,7 +2662,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
 
       if (path === '/api/v1/spend-control/pair/claim' && req.method === 'POST') {
-        const body = (await readBody(req)) as Record<string, unknown>;
+        const body = parsedBody;
         try {
           const claimed = devicePairingStore.claimPairingCode({
             code: String(body.code ?? ''),
@@ -2410,7 +2682,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (isProduction() && !actorOwnerDid) {
           return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required.' }, 401);
         }
-        const body = (await readBody(req)) as Record<string, unknown>;
+        const body = parsedBody;
         try {
           const revoked = devicePairingStore.revokeDevice(String(body.deviceId ?? ''), actorOwnerDid ?? undefined);
           return json({ ok: true, device: revoked }, 200);
@@ -2434,13 +2706,25 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (pairedDevice) {
           return json({ ok: false, code: 'PAIRING_DEVICE_SCOPE_DENIED', error: 'Paired agent devices cannot modify Spend Control policies.' }, 403);
         }
-        const body = (await readBody(req)) as unknown as SignedSpendControlPolicy;
+        const body = parsedBody as unknown as SignedSpendControlPolicy;
         if (isProduction() && (!actorOwnerDid || actorOwnerDid !== body?.ownerDid)) {
           return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner Concordium session required to register Spend Control policy.' }, actorOwnerDid ? 403 : 401);
         }
         try {
+          const prevBudget = orderEngine.getBudgetSummary(body.budgetId);
           const saved = await orderEngine.registerOrUpdatePolicy(body);
-          return json({ ok: true, budget: saved }, 201);
+          let revokedStaleDevices = 0;
+          if (prevBudget) {
+            const prevSource = prevBudget.budget.policy.fundingSource ?? 'dedicated_payer';
+            const nextSource = saved.policy.fundingSource ?? 'dedicated_payer';
+            if (prevSource !== nextSource || prevBudget.budget.policy.payerAddress !== saved.policy.payerAddress) {
+              revokedStaleDevices = devicePairingStore.revokeDevicesForBudget(
+                saved.budgetId,
+                `Funding source updated (${prevSource} -> ${nextSource}) by owner`,
+              );
+            }
+          }
+          return json({ ok: true, budget: saved, revokedStaleDevices }, 201);
         } catch (err: any) {
           return json({ ok: false, error: err?.message ?? 'Invalid Spend Control policy.' }, 400);
         }
@@ -2491,7 +2775,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (isProduction() && (!actorOwnerDid || actorOwnerDid !== current.budget.policy.ownerDid)) {
           return json({ ok: false, code: actorOwnerDid ? 'OWNER_AUTH_MISMATCH' : 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required.' }, actorOwnerDid ? 403 : 401);
         }
-        const body = await readBody(req);
+        const body = parsedBody;
         const updated =
           action === 'freeze'
             ? await orderEngine.freezeBudget(budgetId, typeof body.reason === 'string' ? body.reason : 'Frozen by owner')
@@ -2511,33 +2795,56 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
 
       if (path === '/api/v1/spend-control/orders/reserve' && req.method === 'POST') {
-        const body = (await readBody(req)) as Record<string, unknown>;
+        const body = parsedBody;
         const budgetId = String(body.budgetId ?? '').trim();
         const existing = orderEngine.getBudgetSummary(budgetId);
         if (!existing) return json({ ok: false, code: 'ORDER_BUDGET_NOT_REGISTERED', error: 'Budget not found.' }, 404);
         const authCheck = canAccessBudgetLifecycle(existing.budget.policy.ownerDid, budgetId);
         if (!authCheck.ok) return json({ ok: false, code: authCheck.code, error: authCheck.error }, authCheck.status);
+        // Derive fundingSource strictly from the signed Spend Control policy — reject conflicting caller claims!
+        const policyFundingSource = existing.budget.policy.fundingSource ?? 'dedicated_payer';
+        if (
+          body.fundingSource !== undefined &&
+          body.fundingSource !== policyFundingSource
+        ) {
+          return json(
+            {
+              ok: false,
+              code: 'FUNDING_SOURCE_MISMATCH',
+              error: `Requested fundingSource "${String(body.fundingSource)}" conflicts with signed Spend Control policy fundingSource "${policyFundingSource}".`,
+            },
+            400,
+          );
+        }
+        let availAsset =
+          body.payerAvailableAssetAtomic !== undefined && body.payerAvailableAssetAtomic !== null
+            ? BigInt(String(body.payerAvailableAssetAtomic))
+            : null;
+        let availFee =
+          body.payerAvailableFeeAtomic !== undefined && body.payerAvailableFeeAtomic !== null
+            ? BigInt(String(body.payerAvailableFeeAtomic))
+            : null;
+        if (policyFundingSource === 'hosted_balance') {
+          if (!hostedTreasuryWorker.isEnabled) {
+            return json({ ok: false, code: 'HOSTED_PILOT_DISABLED', error: 'Hosted Mainnet Balance is not enabled on this server.' }, 400);
+          }
+          // Always derive hosted availability strictly from THIS owner's authoritative ledger balance (never caller-supplied or pooled treasury balance!)
+          const hb = hostedTreasuryWorker.ledger.getOwnerBalances(existing.budget.policy.ownerDid);
+          availAsset = BigInt(hb.availableAtomic);
+          availFee = BigInt(hb.availableAtomic);
+        }
         const resv = await orderEngine.requestOrderReservation({
           budgetId,
           idempotencyKey: String(body.idempotencyKey ?? ''),
           intentId: typeof body.intentId === 'string' ? body.intentId : undefined,
-          fundingSource:
-            body.fundingSource === 'hosted_balance' || body.fundingSource === 'dedicated_payer'
-              ? body.fundingSource
-              : existing.budget.policy.fundingSource ?? 'dedicated_payer',
+          fundingSource: policyFundingSource,
           executionContext: (body.executionContext as any) ?? undefined,
           requestDigest: String(body.requestDigest ?? ''),
           buyerAgentDid: String(body.buyerAgentDid ?? existing.budget.policy.agentDid),
           connectorId: pairedDevice ? `paired:${pairedDevice.deviceId}` : String(body.connectorId ?? 'owner-ui'),
           quote: body.quote as any,
-          payerAvailableAssetAtomic:
-            body.payerAvailableAssetAtomic !== undefined && body.payerAvailableAssetAtomic !== null
-              ? BigInt(String(body.payerAvailableAssetAtomic))
-              : null,
-          payerAvailableFeeAtomic:
-            body.payerAvailableFeeAtomic !== undefined && body.payerAvailableFeeAtomic !== null
-              ? BigInt(String(body.payerAvailableFeeAtomic))
-              : null,
+          payerAvailableAssetAtomic: availAsset,
+          payerAvailableFeeAtomic: availFee,
           liveBindingNonce: typeof body.liveBindingNonce === 'string' ? body.liveBindingNonce : undefined,
           livePayerAddress: typeof body.livePayerAddress === 'string' ? body.livePayerAddress : undefined,
           pinnedUsdRate: (body.pinnedUsdRate as any) ?? undefined,
@@ -2557,7 +2864,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (!existingOrd) return json({ ok: false, code: 'ORDER_NOT_FOUND', error: 'Order not found.' }, 404);
         const authCheck = canAccessBudgetLifecycle(existingOrd.ownerDid, existingOrd.budgetId);
         if (!authCheck.ok) return json({ ok: false, code: authCheck.code, error: authCheck.error }, authCheck.status);
-        const body = (await readBody(req)) as Record<string, unknown>;
+        const body = parsedBody;
         try {
           if (action === 'submit') {
             const ord = await orderEngine.markSubmitted(orderId, body.attempt as any, body.liveChecks as any);
@@ -2621,7 +2928,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (isProduction() && (!actorOwnerDid || actorOwnerDid !== existingOrd.ownerDid)) {
           return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required for out-of-band approval.' }, actorOwnerDid ? 403 : 401);
         }
-        const body = (await readBody(req)) as Record<string, unknown>;
+        const body = parsedBody;
         let availAsset: bigint | null =
           body.payerAvailableAssetAtomic !== undefined && body.payerAvailableAssetAtomic !== null
             ? BigInt(String(body.payerAvailableAssetAtomic))
@@ -2667,12 +2974,37 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
     }
 
-    // Hosted Mainnet Balance & Operator-Custody Treasury Routes (`/api/v1/hosted-balance/*`, v5.0.0)
-    if (path.startsWith('/api/v1/hosted-balance/')) {
+    // Hosted Mainnet Balance, Deposit Intents, Unified Hosted Execution & Durable Website Tasks (`/api/v1/hosted-balance/*` & `/api/v1/hosted-tasks*`, v5.0.0)
+    if (path.startsWith('/api/v1/hosted-balance/') || path === '/api/v1/hosted-tasks' || path.startsWith('/api/v1/hosted-tasks/')) {
       const hbBearer = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7).trim() : '';
       const hbSession = hbBearer ? validateSessionToken(hbBearer, 'seller-studio') : null;
       const hbOwnerDid = hbSession?.identityRef ?? null;
-      const hbDevice = !hbSession && hbBearer ? devicePairingStore.authenticateDeviceToken(hbBearer) : null;
+      const hbRawBody = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' ? (await readRawBody(req)) ?? '' : '';
+      const hbBody: Record<string, any> = (() => {
+        if (!hbRawBody) return {};
+        try {
+          return JSON.parse(hbRawBody) as Record<string, any>;
+        } catch {
+          return {};
+        }
+      })();
+
+      let hbDevice: ReturnType<DevicePairingStore['authenticateDeviceToken']> = null;
+      if (!hbSession && hbBearer.startsWith('aosdev_')) {
+        const popAuth = devicePairingStore.authenticateDeviceRequestWithPoP({
+          rawToken: hbBearer,
+          method: req.method || 'GET',
+          path: url.pathname + url.search,
+          rawBody: hbRawBody,
+          timestampHeader: String(req.headers['x-agentos-device-timestamp'] ?? ''),
+          nonceHeader: String(req.headers['x-agentos-device-nonce'] ?? ''),
+          signatureHeader: String(req.headers['x-agentos-device-signature'] ?? ''),
+        });
+        if (!popAuth.device) {
+          return json({ ok: false, code: popAuth.errorCode ?? 'PAIRING_DEVICE_POP_FAILED', error: popAuth.error ?? 'Device authentication failed.' }, 401);
+        }
+        hbDevice = popAuth.device;
+      }
 
       if (path === '/api/v1/hosted-balance/status' && req.method === 'GET') {
         const ownerDid = hbOwnerDid ?? hbDevice?.ownerDid ?? (isProduction() ? null : url.searchParams.get('ownerDid')?.trim() || null);
@@ -2688,7 +3020,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               'Hosted Mainnet Balance uses operator custody (distinct from your non-custodial Dedicated Payer local vault). Currently disabled on this host.',
           });
         }
-        const readiness = hostedTreasuryWorker.readiness ?? (await hostedTreasuryWorker.verifyReadiness());
+        const extReadiness = readExternalTreasuryReadiness();
+        const readiness = extReadiness
+          ? { verified: extReadiness.verified, reason: extReadiness.reason }
+          : hostedTreasuryWorker.hasDirectSigner
+            ? await hostedTreasuryWorker.verifyReadiness(false)
+            : { verified: false, reason: 'Isolated payout worker readiness snapshot not available yet.' };
         const ownerAddr = ownerDid?.split(':').pop();
         let binding = null;
         if (ownerDid) {
@@ -2703,6 +3040,18 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         }
         const balances = ownerDid ? hostedTreasuryWorker.ledger.getOwnerBalances(ownerDid) : null;
         const estFee = await hostedTreasuryWorker.estimateSimpleTransferFeeAtomic().catch(() => null);
+        const quarantined = ownerAddr
+          ? hostedTreasuryWorker.ledger
+              .listUnmatchedDeposits()
+              .filter((u) => u.status === 'unmatched' && (u.senderAddress === ownerAddr || (binding?.depositMemoCode && u.memoUtf8?.includes(binding.depositMemoCode))))
+              .map((u) => ({
+                txHash: u.txHash,
+                supportReference: u.supportReference,
+                quarantineReason: u.quarantineReason,
+                amountAtomic: u.amountAtomic,
+                recordedAt: u.recordedAt,
+              }))
+          : [];
         return json({
           ok: true,
           enabled: true,
@@ -2715,6 +3064,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           treasuryAddress: readiness.verified ? hostedTreasuryWorker.ledger.configuredTreasuryAddress : null,
           depositMemoCode: readiness.verified ? binding?.depositMemoCode ?? balances?.depositMemoCode ?? null : null,
           balances,
+          depositIntents: ownerDid ? hostedTreasuryWorker.ledger.listDepositIntents(ownerDid).slice(0, 10) : [],
+          quarantinedDeposits: quarantined,
           estimatedWithdrawalFeeAtomic: estFee,
           feePolicy: {
             internalAgentOsMerchantFeePayer: 'none',
@@ -2725,6 +3076,64 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           withdrawals: ownerDid ? hostedTreasuryWorker.ledger.listWithdrawals(ownerDid) : [],
           sellerPayableAtomic: ownerDid ? hostedTreasuryWorker.ledger.getSellerPayableAtomic(ownerDid) : '0',
         });
+      }
+
+      // Pre-handoff Deposit Intent creation (for 1-click connected-wallet `transferWithMemo` + reload resume!)
+      if (path === '/api/v1/hosted-balance/deposit-intent' && req.method === 'POST') {
+        if (hbDevice) {
+          return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Owner session required to create deposit instructions.' }, 403);
+        }
+        const ownerDid = hbOwnerDid ?? (isProduction() ? null : String(hbBody.ownerDid ?? '').trim() || null);
+        if (!ownerDid) {
+          return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required.' }, 401);
+        }
+        if (!hostedTreasuryWorker.isEnabled) {
+          return json({ ok: false, code: 'HOSTED_PILOT_DISABLED', error: 'Hosted Mainnet Balance is disabled.' }, 400);
+        }
+        const extReadiness = readExternalTreasuryReadiness();
+        const ready = extReadiness
+          ? extReadiness.verified
+          : hostedTreasuryWorker.hasDirectSigner
+            ? (await hostedTreasuryWorker.verifyReadiness(false)).verified
+            : false;
+        if (!ready) {
+          return json({ ok: false, code: 'TREASURY_NOT_READY', error: 'Treasury signer readiness is not verified yet; deposits are paused.' }, 503);
+        }
+        try {
+          const senderAddress = String(hbBody.senderAddress ?? ownerDid.split(':').pop() ?? '').trim();
+          const intent = hostedTreasuryWorker.ledger.createDepositIntent({
+            ownerDid,
+            expectedSenderAddress: senderAddress,
+            amountAtomic: String(hbBody.amountAtomic ?? ''),
+          });
+          const estFee = await hostedTreasuryWorker.estimateSimpleTransferFeeAtomic().catch(() => null);
+          return json({ ok: true, intent, estimatedTransferFeeAtomic: estFee }, 201);
+        } catch (err: any) {
+          return json({ ok: false, error: err?.message ?? 'Failed to create deposit intent.' }, 400);
+        }
+      }
+
+      const depSubMatch = path.match(/^\/api\/v1\/hosted-balance\/deposit-intent\/([^/]+)\/submitted$/);
+      if (depSubMatch && req.method === 'POST') {
+        if (hbDevice) return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Owner session required.' }, 403);
+        if (isProduction() && !hbOwnerDid) return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required.' }, 401);
+        try {
+          const updated = hostedTreasuryWorker.ledger.markDepositIntentSubmitted(
+            decodeURIComponent(depSubMatch[1]),
+            String(hbBody.txHash ?? ''),
+          );
+          // Trigger non-blocking scan right away so finality credits automatically!
+          void hostedTreasuryWorker.scanDeposits().catch(() => {});
+          return json({ ok: true, intent: updated }, 200);
+        } catch (err: any) {
+          return json({ ok: false, error: err?.message ?? 'Failed to record submitted deposit txHash.' }, 400);
+        }
+      }
+
+      if (path === '/api/v1/hosted-balance/deposit-intents' && req.method === 'GET') {
+        const ownerDid = hbOwnerDid ?? (isProduction() ? null : url.searchParams.get('ownerDid')?.trim() || null);
+        if (!ownerDid) return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required.' }, 401);
+        return json({ ok: true, intents: hostedTreasuryWorker.ledger.listDepositIntents(ownerDid) });
       }
 
       if (path === '/api/v1/hosted-balance/scan' && req.method === 'POST') {
@@ -2747,6 +3156,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
 
       // Owner-Authorized Withdrawal (STRICTLY owner-only — agent/paired devices FORBIDDEN; works EVEN WHILE agent spending is frozen!)
+      // Security: NEVER trusts caller-supplied feePayer/reservedFeeAtomic and NEVER falls back to '0' when fee lookup fails!
       if (path === '/api/v1/hosted-balance/withdraw' && req.method === 'POST') {
         if (hbDevice) {
           return json(
@@ -2758,8 +3168,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             403,
           );
         }
-        const body = (await readBody(req)) as Record<string, unknown>;
-        const ownerDid = hbOwnerDid ?? (isProduction() ? null : String(body.ownerDid ?? '').trim() || null);
+        const ownerDid = hbOwnerDid ?? (isProduction() ? null : String(hbBody.ownerDid ?? '').trim() || null);
         if (!ownerDid) {
           return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required to withdraw hosted balance.' }, 401);
         }
@@ -2767,27 +3176,47 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           return json({ ok: false, code: 'HOSTED_PILOT_DISABLED', error: 'Hosted Mainnet Balance is disabled.' }, 400);
         }
         try {
-          const feePayer = body.feePayer === 'operator' ? 'operator' : 'buyer';
-          const reservedFeeAtomic =
-            feePayer === 'buyer'
-              ? String(body.reservedFeeAtomic ?? (await hostedTreasuryWorker.estimateSimpleTransferFeeAtomic().catch(() => '0')))
-              : '0';
+          let liveFeeAtomic: string;
+          try {
+            liveFeeAtomic = await hostedTreasuryWorker.estimateSimpleTransferFeeAtomic();
+            if (!/^\d+$/.test(liveFeeAtomic) || BigInt(liveFeeAtomic) <= 0n) {
+              throw new Error('Invalid non-positive live transfer fee quote.');
+            }
+          } catch (feeErr: any) {
+            return json(
+              {
+                ok: false,
+                code: 'FEE_QUOTE_UNAVAILABLE',
+                error: `Live Concordium network withdrawal fee could not be verified (${feeErr?.message || 'unavailable'}). Retry once chain fee quote succeeds.`,
+              },
+              503,
+            );
+          }
           const reqRec = hostedTreasuryWorker.ledger.requestWithdrawal({
             ownerDid,
-            destinationAddress: String(body.destinationAddress ?? ''),
-            amountAtomic: String(body.amountAtomic ?? ''),
-            feePayer,
-            reservedFeeAtomic,
+            destinationAddress: String(hbBody.destinationAddress ?? ''),
+            amountAtomic: String(hbBody.amountAtomic ?? ''),
+            feePayer: 'buyer',
+            reservedFeeAtomic: liveFeeAtomic,
+            idempotencyKey: typeof hbBody.idempotencyKey === 'string' ? hbBody.idempotencyKey : undefined,
           });
           let finalRec = reqRec;
-          if (body.executeNow !== false) {
+          if (hbBody.executeNow !== false && hostedTreasuryWorker.hasDirectSigner) {
             try {
               finalRec = await hostedTreasuryWorker.executeWithdrawalPayout(reqRec.withdrawalId);
             } catch {
-              // Keeps pending_payout queued safely if signer is temporarily busy/offline
+              // Keeps pending_payout queued safely for isolated `agentos-payout` worker
             }
           }
-          return json({ ok: true, withdrawal: finalRec, balances: hostedTreasuryWorker.ledger.getOwnerBalances(ownerDid) }, 201);
+          return json(
+            {
+              ok: true,
+              withdrawal: finalRec,
+              estimatedFeeAtomic: liveFeeAtomic,
+              balances: hostedTreasuryWorker.ledger.getOwnerBalances(ownerDid),
+            },
+            201,
+          );
         } catch (err: any) {
           return json({ ok: false, error: err?.message ?? 'Withdrawal failed.' }, 400);
         }
@@ -2797,8 +3226,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (hbDevice) {
           return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Paired devices cannot initiate seller payouts.' }, 403);
         }
-        const body = (await readBody(req)) as Record<string, unknown>;
-        const sellerDid = hbOwnerDid ?? (isProduction() ? null : String(body.sellerDid ?? '').trim() || null);
+        const sellerDid = hbOwnerDid ?? (isProduction() ? null : String(hbBody.sellerDid ?? '').trim() || null);
         if (!sellerDid) {
           return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified seller session required.' }, 401);
         }
@@ -2808,21 +3236,81 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         try {
           const payout = hostedTreasuryWorker.ledger.requestSellerPayout({
             sellerDid,
-            destinationAddress: String(body.destinationAddress ?? ''),
-            amountAtomic: String(body.amountAtomic ?? ''),
+            destinationAddress: String(hbBody.destinationAddress ?? ''),
+            amountAtomic: String(hbBody.amountAtomic ?? ''),
             feePayer: 'operator',
           });
           let finalPayout = payout;
-          if (body.executeNow !== false) {
+          if (hbBody.executeNow !== false && hostedTreasuryWorker.hasDirectSigner) {
             try {
               finalPayout = await hostedTreasuryWorker.executeSellerPayout(payout.payoutId);
             } catch {
-              // Keeps pending_payout safely queued
+              // Keeps pending_payout safely queued for isolated `agentos-payout` worker
             }
           }
           return json({ ok: true, payout: finalPayout, sellerPayableAtomic: hostedTreasuryWorker.ledger.getSellerPayableAtomic(sellerDid) }, 201);
         } catch (err: any) {
           return json({ ok: false, error: err?.message ?? 'Seller payout failed.' }, 400);
+        }
+      }
+
+      // Unified Hosted Purchase Execution (for paired CLI/MCP AND website — executes with ZERO customer payer key!)
+      if (path === '/api/v1/hosted-balance/orders/execute' && req.method === 'POST') {
+        const budgetId = String(hbBody.budgetId ?? hbDevice?.budgetId ?? '').trim();
+        const bSummary = orderEngine.getBudgetSummary(budgetId);
+        if (!bSummary) {
+          return json({ ok: false, code: 'ORDER_BUDGET_NOT_REGISTERED', error: 'Spend Control budget not found.' }, 404);
+        }
+        const ownerDid = bSummary.budget.policy.ownerDid;
+        const allowed =
+          (hbOwnerDid && hbOwnerDid === ownerDid) ||
+          (hbDevice &&
+            hbDevice.budgetId === budgetId &&
+            hbDevice.ownerDid === ownerDid &&
+            hbDevice.agentDid === bSummary.budget.policy.agentDid &&
+            hbDevice.fundingSource === (bSummary.budget.policy.fundingSource ?? 'dedicated_payer')) ||
+          (!isProduction() && !hbOwnerDid && !hbDevice);
+        if (!allowed) {
+          return json({ ok: false, code: 'OWNER_OR_PAIRED_AUTH_REQUIRED', error: 'Authorized owner or matching paired device required.' }, 403);
+        }
+        if ((bSummary.budget.policy.fundingSource ?? 'dedicated_payer') !== 'hosted_balance') {
+          return json(
+            { ok: false, code: 'FUNDING_SOURCE_MISMATCH', error: 'Budget is not bound to hosted_balance funding source.' },
+            400,
+          );
+        }
+        try {
+          const created = hostedTaskRunner.createTask({
+            ownerDid,
+            agentDid: bSummary.budget.policy.agentDid,
+            budgetId,
+            serviceSlug: String(hbBody.serviceSlug ?? ''),
+            serviceName: typeof hbBody.serviceName === 'string' ? hbBody.serviceName : undefined,
+            externalEndpointUrl: typeof hbBody.externalEndpointUrl === 'string' ? hbBody.externalEndpointUrl : undefined,
+            prompt: String(hbBody.prompt ?? ''),
+            agentName: typeof hbBody.agentName === 'string' ? hbBody.agentName : undefined,
+            style: typeof hbBody.style === 'string' ? hbBody.style : undefined,
+            intentId: typeof hbBody.intentId === 'string' ? hbBody.intentId : undefined,
+          });
+          const result = await hostedTaskRunner.executeTask(created.taskId);
+          const ord = result.orderId ? orderEngine.getOrderStatus(result.orderId) : null;
+          const status =
+            result.status === 'delivered'
+              ? 200
+              : result.status === 'waiting_approval' || result.status === 'verifying_payment' || result.status === 'paid_retrieving'
+                ? 202
+                : 400;
+          return json(
+            {
+              ok: result.status === 'delivered' || result.status === 'waiting_approval' || result.status === 'verifying_payment' || result.status === 'paid_retrieving',
+              task: result,
+              order: ord,
+              artifactEndpoint: result.hasPrivateArtifact ? `/api/v1/hosted-tasks/${encodeURIComponent(result.taskId)}/artifact` : null,
+            },
+            status,
+          );
+        } catch (err: any) {
+          return json({ ok: false, error: err?.message ?? 'Hosted purchase execution failed.' }, 400);
         }
       }
 
@@ -2846,7 +3334,6 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           return json({ ok: false, code: 'HOSTED_PILOT_DISABLED', error: 'Hosted Mainnet Balance is disabled.' }, 400);
         }
         try {
-          // Signing-boundary check (verifies budget not frozen/expired/superseded!) BEFORE debiting hosted balance
           await orderEngine.markSubmitted(orderId, { attemptId: `hosted_${orderId}` });
           const { internalPaymentId } = hostedTreasuryWorker.ledger.debitForHostedOrder({
             ownerDid: ord.ownerDid,
@@ -2866,6 +3353,114 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         } catch (err: any) {
           return json({ ok: false, error: err?.message ?? 'Hosted internal settlement failed.' }, 400);
         }
+      }
+
+      // Durable Website-Only Hosted Agent Tasks (`/api/v1/hosted-tasks*`, runs even after browser closes!)
+      if (path === '/api/v1/hosted-tasks' && req.method === 'POST') {
+        if (hbDevice) {
+          return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required to schedule website tasks.' }, 403);
+        }
+        const budgetId = String(hbBody.budgetId ?? '').trim();
+        const bSummary = orderEngine.getBudgetSummary(budgetId);
+        if (!bSummary) return json({ ok: false, code: 'ORDER_BUDGET_NOT_REGISTERED', error: 'Spend Control budget not found.' }, 404);
+        const ownerDid = hbOwnerDid ?? (isProduction() ? null : bSummary.budget.policy.ownerDid);
+        if (!ownerDid || ownerDid !== bSummary.budget.policy.ownerDid) {
+          return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required.' }, hbOwnerDid ? 403 : 401);
+        }
+        try {
+          const delaySeconds =
+            typeof hbBody.delaySeconds === 'number' && Number.isFinite(hbBody.delaySeconds) ? hbBody.delaySeconds : 0;
+          const task = hostedTaskRunner.createTask({
+            ownerDid,
+            agentDid: String(hbBody.agentDid ?? bSummary.budget.policy.agentDid),
+            budgetId,
+            serviceSlug: String(hbBody.serviceSlug ?? ''),
+            serviceName: typeof hbBody.serviceName === 'string' ? hbBody.serviceName : undefined,
+            externalEndpointUrl: typeof hbBody.externalEndpointUrl === 'string' ? hbBody.externalEndpointUrl : undefined,
+            prompt: String(hbBody.prompt ?? ''),
+            agentName: typeof hbBody.agentName === 'string' ? hbBody.agentName : undefined,
+            style: typeof hbBody.style === 'string' ? hbBody.style : undefined,
+            intentId: typeof hbBody.intentId === 'string' ? hbBody.intentId : undefined,
+            delaySeconds,
+            scheduledForIso: typeof hbBody.scheduledForIso === 'string' ? hbBody.scheduledForIso : undefined,
+          });
+          // If immediate (`delaySeconds === 0` and no future schedule), kick off async execution right away (survives browser close!)
+          if (!task.scheduledForIso && hbBody.executeNow !== false) {
+            if (hbBody.awaitCompletion === true) {
+              const completed = await hostedTaskRunner.executeTask(task.taskId);
+              return json({ ok: true, task: completed }, 201);
+            }
+            void hostedTaskRunner.executeTask(task.taskId).catch(() => {});
+          }
+          return json({ ok: true, task }, 201);
+        } catch (err: any) {
+          return json({ ok: false, error: err?.message ?? 'Failed to create hosted task.' }, 400);
+        }
+      }
+
+      if (path === '/api/v1/hosted-tasks' && req.method === 'GET') {
+        const ownerDid = hbOwnerDid ?? hbDevice?.ownerDid ?? (isProduction() ? null : url.searchParams.get('ownerDid')?.trim() || null);
+        if (!ownerDid) {
+          return json({ ok: false, code: 'OWNER_OR_PAIRED_AUTH_REQUIRED', error: 'Verified owner session required.' }, 401);
+        }
+        const tasks = hostedTaskRunner.listTasksForOwner(ownerDid);
+        return json({ ok: true, tasks });
+      }
+
+      const stopTaskMatch = path.match(/^\/api\/v1\/hosted-tasks\/([^/]+)\/stop$/);
+      if (stopTaskMatch && req.method === 'POST') {
+        if (hbDevice) return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Owner session required to stop a task.' }, 403);
+        const ownerDid = hbOwnerDid ?? (isProduction() ? null : String(hbBody.ownerDid ?? '').trim() || null);
+        if (!ownerDid) return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required.' }, 401);
+        try {
+          const stopped = hostedTaskRunner.stopTask(decodeURIComponent(stopTaskMatch[1]), ownerDid);
+          return json({ ok: true, task: stopped }, 200);
+        } catch (err: any) {
+          return json({ ok: false, error: err?.message ?? 'Failed to stop task.' }, 400);
+        }
+      }
+
+      const retryDelMatch = path.match(/^\/api\/v1\/hosted-tasks\/([^/]+)\/retry-delivery$/);
+      if (retryDelMatch && req.method === 'POST') {
+        const ownerDid = hbOwnerDid ?? hbDevice?.ownerDid ?? (isProduction() ? null : String(hbBody.ownerDid ?? '').trim() || null);
+        if (!ownerDid) return json({ ok: false, code: 'OWNER_OR_PAIRED_AUTH_REQUIRED', error: 'Verified owner session required.' }, 401);
+        try {
+          const retried = await hostedTaskRunner.retryTaskDelivery(decodeURIComponent(retryDelMatch[1]), ownerDid);
+          return json({ ok: true, task: retried }, 200);
+        } catch (err: any) {
+          return json({ ok: false, error: err?.message ?? 'Delivery retry failed.' }, 400);
+        }
+      }
+
+      const taskArtMatch = path.match(/^\/api\/v1\/hosted-tasks\/([^/]+)\/artifact$/);
+      if (taskArtMatch && req.method === 'GET') {
+        // Strict header-only auth: reject query-string tokens!
+        if (url.searchParams.has('token') || url.searchParams.has('accessToken')) {
+          return json(
+            { ok: false, code: 'ARTIFACT_QUERY_TOKEN_FORBIDDEN', error: 'Private artifacts require Authorization: Bearer header; query tokens are forbidden.' },
+            403,
+          );
+        }
+        const ownerDid = hbOwnerDid ?? hbDevice?.ownerDid ?? (isProduction() ? null : url.searchParams.get('ownerDid')?.trim() || null);
+        if (!ownerDid) {
+          return json({ ok: false, code: 'OWNER_OR_PAIRED_AUTH_REQUIRED', error: 'Verified owner session or bound paired device required.' }, 401);
+        }
+        const art = hostedTaskRunner.getPrivateArtifactForOwner(decodeURIComponent(taskArtMatch[1]), ownerDid);
+        if (!art) {
+          return json({ ok: false, code: 'ARTIFACT_NOT_FOUND', error: 'Private artifact not found or not owned by caller.' }, 404);
+        }
+        res.writeHead(200, {
+          'content-type': art.contentType,
+          'content-length': String(art.bytes.byteLength),
+          'cache-control': 'private, no-store, max-age=0',
+          'x-content-type-options': 'nosniff',
+          'x-agent-os-artifact-sha256': art.sha256,
+          'x-agent-os-order-id': art.orderId,
+          'access-control-allow-origin': String(req.headers.origin || '*'),
+          'access-control-expose-headers': 'x-agent-os-artifact-sha256, x-agent-os-order-id',
+        });
+        res.end(art.bytes);
+        return;
       }
     }
 
@@ -6993,6 +7588,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   await new Promise<void>((resolve) => httpServer.listen(requestedPort, resolve));
   const addr = httpServer.address();
   const port = typeof addr === 'object' && addr && 'port' in addr ? addr.port : requestedPort;
+  boundServerPort = port;
 
   return {
     port,
@@ -7004,6 +7600,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         clearInterval(memorySweep);
         clearInterval(hostedRecovery);
         hosted.close();
+        hostedTaskRunner.stopBackgroundLoop();
         for (const s of sockets.values()) s.terminate();
         wss.close(() => httpServer.close(() => {
           try {

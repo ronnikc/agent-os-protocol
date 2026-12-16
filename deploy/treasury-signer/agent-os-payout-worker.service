@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+# Isolated Payout & Reconciliation Worker (ONLY OS user in `agentos-treasury-client` group!).
+# PM2 web/lobby and SSH deploy users MUST NOT be in `agentos-treasury-client` and MUST NOT hold `payout_authority_key`.
+
+[Unit]
+Description=Agent OS Protocol Isolated Hosted Payout Worker
+After=network-online.target agent-os-treasury-signer.service
+Requires=agent-os-treasury-signer.service
+
+[Service]
+Type=simple
+User=agentos-payout
+Group=agentos-payout
+SupplementaryGroups=agentos-treasury-client
+WorkingDirectory=/opt/agent-os-treasury/current
+RuntimeDirectory=agent-os-payout
+RuntimeDirectoryMode=0755
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/agent-os-payout/worker.env
+LoadCredentialEncrypted=payout_authority_key:/etc/credstore.encrypted/agent-os-payout-authority.cred
+ExecStart=/usr/local/bin/node /opt/agent-os-treasury/current/bin/agent-os-payout-worker.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadOnlyPaths=/opt/agent-os-treasury/current /etc/agent-os-payout
+ReadWritePaths=/run/agent-os-payout /var/lib/agent-os-hosted-ledger
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
