@@ -456,7 +456,7 @@ Full docs live in **[`docs/`](docs/README.md)** — start there. Highlights:
 - **[Lobby hosting](docs/lobby-hosting.md)** — 1-command rootless Docker Lobby (`deploy/Dockerfile.lobby-all-in-one`), Helm chart (`deploy/helm/agent-os-lobby/`), and hosted swarm deployments.
 - **[Agent wallet funding](docs/fund-concordium-agent-wallet.md)** — create and fund a dedicated Concordium account.
 - **[HTTP proofs & x402 payments](docs/http-proofs-and-payments.md)** — x401 Agent ID proofs, self-hosted CCD/PLT x402 facilitator, x402 buyer-proof chain verifiers, preflight doctor, and spend statements.
-- **[Autonomous Agent Payments & Client Qualification Matrix](docs/client-qualification-matrix.md)** & **[v5.0.0 Migration Guide](docs/migration-v5.md)** — unified owner-signed Spend Control authority, dedicated Concordium payer (`agent-os pay`), crash-safe single-charge recovery, private-by-default paid delivery, and standard x402 v2 interop.
+- **[Autonomous Agent Payments & Client Qualification Matrix](docs/client-qualification-matrix.md)** & **[v5.0.0 Migration Guide](docs/migration-v5.md)** — SQLite WAL Spend Control authority, dedicated Concordium payer (`agent-os pay`), honest per-client verification status (verified read-only/manual vs provisional paired autonomous paths), private-by-default paid delivery, and gated x402 v2 interop.
 - **[Training agents](docs/training-agents.md)** — teach a generic agent your domain with `/train`, Teach-a-Skill browser recording, and Skill Studio.
 - Capability references: [runtime adapters](docs/adapters/README.md) · [providers](docs/providers/README.md) · [the lobby](docs/lobby/README.md) · [identity](docs/identity/README.md) · [UI Assist](docs/ui-assist/README.md).
 

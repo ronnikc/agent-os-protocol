@@ -1111,7 +1111,42 @@ export class AgentOsCommerceMcpServer {
         connectorId: this.connectorId,
         idempotencyKey: typeof args.idempotency_key === 'string' ? args.idempotency_key : undefined,
       });
-      return { ...res };
+      // Blocker #8: Never expose raw private retrieval tokens, access tokens, or ?token= URLs to the model!
+      if (res.status === 'delivered') {
+        return {
+          ok: true,
+          status: 'delivered',
+          orderId: res.order.orderId,
+          txHash: res.txHash,
+          delivery: {
+            isPrivate: true,
+            artifactId: res.artifactId,
+            artifactSha256: res.order.delivery?.artifactSha256,
+            contentType: res.order.delivery?.contentType,
+            byteLength: res.order.delivery?.byteLength,
+            deliveredAt: res.order.delivery?.deliveredAt,
+            retrievalNote: 'Private deliverable stored securely for the owner (access credentials omitted from model context).',
+          },
+        };
+      }
+      if (res.status === 'approval_required') {
+        return {
+          ok: true,
+          status: 'approval_required',
+          code: res.code,
+          reason: res.reason,
+          orderId: res.order.orderId,
+          approvalUrl: res.approvalUrl,
+        };
+      }
+      return {
+        ok: false,
+        status: res.status,
+        code: res.code,
+        reason: res.reason,
+        orderId: res.order?.orderId,
+        txHash: res.txHash,
+      };
     }
 
     throw new Error(`Unknown commerce MCP tool: "${name}"`);

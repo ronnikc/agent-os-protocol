@@ -1079,11 +1079,39 @@ function buildDefaultShowcaseListings(): X402ServiceListing[] {
   ];
 }
 
+export interface X402FulfilledOrderRecord {
+  slug: string;
+  txHash: string;
+  paymentId: string;
+  payer: string;
+  orderRef: string;
+  contentType: string;
+  text?: string;
+  privateArtifactId?: string;
+  sha256: string;
+  providerUsed: string;
+  modelUsed: string;
+  liveModelExecuted: boolean;
+  receipt: X402DeliveryReceipt;
+  fulfilledAt: string;
+}
+
+export interface X402PendingDeliveryRecord {
+  slug: string;
+  txHash: string;
+  paymentId: string;
+  payer: string;
+  error: string;
+  recordedAt: string;
+}
+
 interface PersistedMarketplaceData {
   version: 1;
   services: X402ServiceListing[];
   usedPaymentKeys: string[];
   receipts: X402DeliveryReceipt[];
+  fulfilledOrders?: Record<string, X402FulfilledOrderRecord>;
+  pendingDeliveries?: Record<string, X402PendingDeliveryRecord>;
 }
 
 function normalizeBuyerRequirementsForQuote(raw?: X402BuyerZkpRequirements): X402BuyerZkpRequirements {
@@ -1109,6 +1137,8 @@ export class X402ServiceMarketplaceStore {
   private readonly usedPaymentKeys = new Set<string>();
   private readonly receipts: X402DeliveryReceipt[] = [];
   private readonly artifacts = new Map<string, X402StoredArtifact>();
+  private readonly fulfilledOrders = new Map<string, X402FulfilledOrderRecord>();
+  private readonly pendingDeliveries = new Map<string, X402PendingDeliveryRecord>();
   private readonly persistPath?: string;
 
   constructor(options?: { persistPath?: string; seedDefaults?: boolean }) {
@@ -1134,7 +1164,17 @@ export class X402ServiceMarketplaceStore {
         for (const k of raw.usedPaymentKeys) this.usedPaymentKeys.add(String(k));
       }
       if (Array.isArray(raw.receipts)) {
-        this.receipts.push(...raw.receipts.slice(-500));
+        this.receipts.push(...raw.receipts);
+      }
+      if (raw.fulfilledOrders && typeof raw.fulfilledOrders === 'object') {
+        for (const [k, v] of Object.entries(raw.fulfilledOrders)) {
+          if (v && typeof v.txHash === 'string') this.fulfilledOrders.set(k, v);
+        }
+      }
+      if (raw.pendingDeliveries && typeof raw.pendingDeliveries === 'object') {
+        for (const [k, v] of Object.entries(raw.pendingDeliveries)) {
+          if (v && typeof v.txHash === 'string') this.pendingDeliveries.set(k, v);
+        }
       }
     } catch {
       // ignore corrupt or unreadable cache file; keep in-memory defaults
@@ -1143,20 +1183,19 @@ export class X402ServiceMarketplaceStore {
 
   private saveToDisk(): void {
     if (!this.persistPath) return;
-    try {
-      mkdirSync(dirname(this.persistPath), { recursive: true });
-      const data: PersistedMarketplaceData = {
-        version: 1,
-        services: [...this.services.values()],
-        usedPaymentKeys: [...this.usedPaymentKeys].slice(-5000),
-        receipts: this.receipts.slice(-500),
-      };
-      const tmp = `${this.persistPath}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-      renameSync(tmp, this.persistPath);
-    } catch {
-      // non-fatal on read-only containers
-    }
+    mkdirSync(dirname(this.persistPath), { recursive: true });
+    const data: PersistedMarketplaceData = {
+      version: 1,
+      services: [...this.services.values()],
+      // Never silently truncate replay keys or durable receipts!
+      usedPaymentKeys: [...this.usedPaymentKeys],
+      receipts: [...this.receipts],
+      fulfilledOrders: Object.fromEntries(this.fulfilledOrders.entries()),
+      pendingDeliveries: Object.fromEntries(this.pendingDeliveries.entries()),
+    };
+    const tmp = `${this.persistPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+    renameSync(tmp, this.persistPath);
   }
 
   publishService(input: PublishX402ServiceInput): X402ServiceListing {
@@ -1561,7 +1600,7 @@ export class X402ServiceMarketplaceStore {
             : contentType === 'image/svg+xml'
               ? 'svg'
               : 'txt';
-    const id = `${sha256.slice(0, 24)}.${ext}`;
+    const id = `pub_${sha256.slice(0, 24)}.${ext}`;
     const artifact: X402StoredArtifact = {
       id,
       sha256,
@@ -1569,19 +1608,20 @@ export class X402ServiceMarketplaceStore {
       contentType,
       base64Data,
       createdAt: new Date().toISOString(),
+      isPrivate: false,
     };
     this.artifacts.set(id, artifact);
-    // Persist generated/uploaded avatars & deliverables to disk so on-chain CIS-8004 URLs survive server restarts
+    // Persist public generated/uploaded avatars with explicit isPrivate:false metadata
     if (this.persistPath) {
-      try {
-        const artDir = join(dirname(this.persistPath), 'x402-artifacts');
-        mkdirSync(artDir, { recursive: true });
-        writeFileSync(join(artDir, id), buf);
-      } catch {
-        // non-fatal on read-only containers
-      }
+      const artDir = join(dirname(this.persistPath), 'x402-artifacts');
+      mkdirSync(artDir, { recursive: true });
+      const metaTmp = join(artDir, `${id}.meta.${randomBytes(4).toString('hex')}.tmp`);
+      writeFileSync(metaTmp, JSON.stringify({ isPrivate: false, serviceSlug }), { encoding: 'utf8', mode: 0o600 });
+      renameSync(metaTmp, join(artDir, `${id}.meta.json`));
+      const binTmp = join(artDir, `${id}.${randomBytes(4).toString('hex')}.tmp`);
+      writeFileSync(binTmp, buf);
+      renameSync(binTmp, join(artDir, id));
     }
-    // Keep RAM cache bounded to last 200 artifacts (disk copy remains durable)
     if (this.artifacts.size > 200) {
       const oldest = this.artifacts.keys().next().value;
       if (oldest) this.artifacts.delete(oldest);
@@ -1591,7 +1631,7 @@ export class X402ServiceMarketplaceStore {
 
   /**
    * Stores a private paid deliverable artifact with an expiring, SHA-256-hashed access token.
-   * Returns both the stored record and the raw access token (never logged or returned publicly).
+   * Writes privacy classification metadata atomically BEFORE writing artifact bytes (fail-closed!).
    */
   storePrivateArtifact(
     serviceSlug: string,
@@ -1599,36 +1639,91 @@ export class X402ServiceMarketplaceStore {
     base64Data: string,
     options: { orderRef?: string; ttlMs?: number } = {},
   ): { artifact: X402StoredArtifact; accessToken: string } {
-    const base = this.storeArtifact(serviceSlug, contentType, base64Data);
+    const buf = Buffer.from(base64Data, 'base64');
+    const sha256 = createHash('sha256').update(buf).digest('hex');
+    const ext =
+      contentType === 'image/png'
+        ? 'png'
+        : contentType === 'image/jpeg'
+          ? 'jpg'
+          : contentType === 'image/webp'
+            ? 'webp'
+            : contentType === 'image/svg+xml'
+              ? 'svg'
+              : 'txt';
+    const id = `priv_${sha256.slice(0, 24)}_${randomBytes(4).toString('hex')}.${ext}`;
     const accessToken = `art_${randomBytes(24).toString('hex')}`;
     const tokenHash = createHash('sha256').update(accessToken, 'utf8').digest('hex');
     const accessExpiresAt = new Date(Date.now() + (options.ttlMs ?? 24 * 60 * 60_000)).toISOString();
     const priv: X402StoredArtifact = {
-      ...base,
+      id,
+      sha256,
+      serviceSlug,
+      contentType,
+      base64Data,
+      createdAt: new Date().toISOString(),
       isPrivate: true,
       privateAccessTokenHash: tokenHash,
       accessExpiresAt,
       ...(options.orderRef ? { orderRef: options.orderRef } : {}),
     };
-    this.artifacts.set(priv.id, priv);
     if (this.persistPath) {
-      try {
-        const artDir = join(dirname(this.persistPath), 'x402-artifacts');
-        mkdirSync(artDir, { recursive: true });
-        writeFileSync(
-          join(artDir, `${priv.id}.meta.json`),
-          JSON.stringify({
-            isPrivate: true,
-            privateAccessTokenHash: tokenHash,
-            accessExpiresAt,
-            orderRef: options.orderRef,
-            serviceSlug,
-          }),
-          { encoding: 'utf8', mode: 0o600 },
-        );
-      } catch {}
+      const artDir = join(dirname(this.persistPath), 'x402-artifacts');
+      mkdirSync(artDir, { recursive: true });
+      // Write privacy metadata FIRST atomically so bytes never exist on disk unclassified!
+      const metaTmp = join(artDir, `${priv.id}.meta.${randomBytes(4).toString('hex')}.tmp`);
+      writeFileSync(
+        metaTmp,
+        JSON.stringify({
+          isPrivate: true,
+          privateAccessTokenHash: tokenHash,
+          accessExpiresAt,
+          orderRef: options.orderRef,
+          serviceSlug,
+        }),
+        { encoding: 'utf8', mode: 0o600 },
+      );
+      renameSync(metaTmp, join(artDir, `${priv.id}.meta.json`));
+      const binTmp = join(artDir, `${priv.id}.${randomBytes(4).toString('hex')}.tmp`);
+      writeFileSync(binTmp, buf, { mode: 0o600 });
+      renameSync(binTmp, join(artDir, priv.id));
+    }
+    this.artifacts.set(priv.id, priv);
+    if (this.artifacts.size > 200) {
+      const oldest = this.artifacts.keys().next().value;
+      if (oldest) this.artifacts.delete(oldest);
     }
     return { artifact: priv, accessToken };
+  }
+
+  /** Issues a fresh expiring private access token for an already-stored private artifact (used for authenticated order recovery). */
+  reissuePrivateArtifactAccessToken(privateArtifactId: string, ttlMs = 24 * 60 * 60_000): { artifact: X402StoredArtifact; accessToken: string } | null {
+    const art = this.getArtifact(privateArtifactId);
+    if (!art || !art.isPrivate) return null;
+    const accessToken = `art_${randomBytes(24).toString('hex')}`;
+    const tokenHash = createHash('sha256').update(accessToken, 'utf8').digest('hex');
+    const accessExpiresAt = new Date(Date.now() + ttlMs).toISOString();
+    art.privateAccessTokenHash = tokenHash;
+    art.accessExpiresAt = accessExpiresAt;
+    this.artifacts.set(art.id, art);
+    if (this.persistPath) {
+      const artDir = join(dirname(this.persistPath), 'x402-artifacts');
+      mkdirSync(artDir, { recursive: true });
+      const metaTmp = join(artDir, `${art.id}.meta.${randomBytes(4).toString('hex')}.tmp`);
+      writeFileSync(
+        metaTmp,
+        JSON.stringify({
+          isPrivate: true,
+          privateAccessTokenHash: tokenHash,
+          accessExpiresAt,
+          orderRef: art.orderRef,
+          serviceSlug: art.serviceSlug,
+        }),
+        { encoding: 'utf8', mode: 0o600 },
+      );
+      renameSync(metaTmp, join(artDir, `${art.id}.meta.json`));
+    }
+    return { artifact: art, accessToken };
   }
 
   /** Explicitly publishes a separate public copy of a private artifact after owner opt-in. */
@@ -1647,21 +1742,24 @@ export class X402ServiceMarketplaceStore {
       createdAt: new Date().toISOString(),
       isPrivate: false,
     };
-    this.artifacts.set(pubId, pubArtifact);
     if (this.persistPath) {
-      try {
-        const artDir = join(dirname(this.persistPath), 'x402-artifacts');
-        mkdirSync(artDir, { recursive: true });
-        writeFileSync(join(artDir, pubId), Buffer.from(priv.base64Data, 'base64'));
-      } catch {}
+      const artDir = join(dirname(this.persistPath), 'x402-artifacts');
+      mkdirSync(artDir, { recursive: true });
+      const metaTmp = join(artDir, `${pubId}.meta.${randomBytes(4).toString('hex')}.tmp`);
+      writeFileSync(metaTmp, JSON.stringify({ isPrivate: false, serviceSlug: priv.serviceSlug }), { encoding: 'utf8', mode: 0o600 });
+      renameSync(metaTmp, join(artDir, `${pubId}.meta.json`));
+      const binTmp = join(artDir, `${pubId}.${randomBytes(4).toString('hex')}.tmp`);
+      writeFileSync(binTmp, Buffer.from(priv.base64Data, 'base64'));
+      renameSync(binTmp, join(artDir, pubId));
     }
+    this.artifacts.set(pubId, pubArtifact);
     return pubArtifact;
   }
 
   verifyArtifactAccessToken(artifactOrId: X402StoredArtifact | string, rawToken: string): boolean {
     const artifact = typeof artifactOrId === 'string' ? this.getArtifact(artifactOrId) : artifactOrId;
     if (!artifact || typeof artifact !== 'object') return false;
-    if (!artifact.isPrivate) return true;
+    if (artifact.isPrivate === false) return true;
     if (!rawToken || !artifact.privateAccessTokenHash) return false;
     if (artifact.accessExpiresAt && Date.parse(artifact.accessExpiresAt) <= Date.now()) return false;
     const hash = createHash('sha256').update(rawToken.trim(), 'utf8').digest('hex');
@@ -1690,21 +1788,36 @@ export class X402ServiceMarketplaceStore {
                   : ext === 'svg'
                     ? 'image/svg+xml'
                     : 'text/plain; charset=utf-8';
-          let meta: Partial<X402StoredArtifact> = {};
+          let meta: Partial<X402StoredArtifact> | null = null;
           const metaPath = join(artDir, `${safeId}.meta.json`);
           if (existsSync(metaPath)) {
             try {
               meta = JSON.parse(readFileSync(metaPath, 'utf8')) as Partial<X402StoredArtifact>;
-            } catch {}
+            } catch {
+              meta = null;
+            }
           }
+          // Fail closed: if classification metadata is missing/corrupt and artifact is NOT an explicit `pub_` copy,
+          // mark isPrivate: true with NO token hash so unauthenticated retrieval is strictly denied!
+          const classifiedPrivate =
+            meta !== null
+              ? meta.isPrivate !== false
+              : !safeId.startsWith('pub_');
           const artifact: X402StoredArtifact = {
             id: safeId,
             sha256: createHash('sha256').update(buf).digest('hex'),
-            serviceSlug: meta.serviceSlug || 'persisted-artifact',
+            serviceSlug: meta?.serviceSlug || 'persisted-artifact',
             contentType,
             base64Data: buf.toString('base64'),
             createdAt: new Date().toISOString(),
-            ...(meta.isPrivate ? { isPrivate: true, privateAccessTokenHash: meta.privateAccessTokenHash, accessExpiresAt: meta.accessExpiresAt, orderRef: meta.orderRef } : {}),
+            isPrivate: classifiedPrivate,
+            ...(classifiedPrivate && meta?.privateAccessTokenHash
+              ? {
+                  privateAccessTokenHash: meta.privateAccessTokenHash,
+                  accessExpiresAt: meta.accessExpiresAt,
+                  orderRef: meta.orderRef,
+                }
+              : {}),
           };
           this.artifacts.set(safeId, artifact);
           return artifact;
@@ -1716,9 +1829,35 @@ export class X402ServiceMarketplaceStore {
     return undefined;
   }
 
+  recordFulfilledOrder(record: X402FulfilledOrderRecord): void {
+    const key = `${record.slug}:${record.txHash.toLowerCase()}`;
+    this.fulfilledOrders.set(key, record);
+    this.pendingDeliveries.delete(key);
+    this.saveToDisk();
+  }
+
+  getFulfilledOrderByTxHash(slug: string, txHash: string): X402FulfilledOrderRecord | undefined {
+    const key = `${slug}:${String(txHash || '').trim().toLowerCase()}`;
+    return this.fulfilledOrders.get(key);
+  }
+
+  recordPendingDelivery(record: X402PendingDeliveryRecord): void {
+    const key = `${record.slug}:${record.txHash.toLowerCase()}`;
+    this.pendingDeliveries.set(key, record);
+    this.saveToDisk();
+  }
+
+  countPendingDeliveries(slugs?: Set<string>): number {
+    if (!slugs) return this.pendingDeliveries.size;
+    let cnt = 0;
+    for (const p of this.pendingDeliveries.values()) {
+      if (slugs.has(p.slug)) cnt++;
+    }
+    return cnt;
+  }
+
   recordReceipt(receipt: X402DeliveryReceipt): void {
     this.receipts.push(receipt);
-    if (this.receipts.length > 500) this.receipts.splice(0, this.receipts.length - 500);
     this.saveToDisk();
   }
 

@@ -659,25 +659,39 @@ async function runDrawerLivePaid() {
 
   if (payBtn) payBtn.disabled = true;
   try {
+    const savedSession = readGlobalWalletSession();
+    const expectedPayerForRail = String(rail.chain || '').startsWith('ccd:')
+      ? savedSession?.concordiumAddress || undefined
+      : String(rail.chain || '').startsWith('eip155:')
+        ? savedSession?.evmAddress || undefined
+        : String(rail.chain || '').startsWith('solana:')
+          ? savedSession?.solanaAddress || undefined
+          : undefined;
     const outcome = await executeLivePaidX402Service({
       lobbyOrigin: LOBBY_ORIGIN,
       slug: svc.slug,
       selectedChain: rail.chain,
       selectedAsset: rail.asset,
+      expectedAmountDisplay: rail.amountDisplay,
+      expectedPayTo: rail.payTo,
+      expectedPayer: expectedPayerForRail,
       input,
       onStatus: (msg) => {
         if (statusEl) statusEl.textContent = msg;
       },
     });
     const data = outcome.result;
+    const isPrivateOut = Boolean(data.output?.isPrivate || data.output?.privateDelivery || data.output?.delivery?.isPrivate);
+    const artifactIdOut = data.output?.artifactId || data.output?.privateArtifactId || data.output?.delivery?.artifactId || '';
+    const privateTokenOut = data.output?.privateAccessToken || '';
     if (data.output?.artifactUrl && $('drawer-avatar-img') && $('drawer-avatar-wrap')) {
       $('drawer-avatar-img').src = data.output.artifactUrl;
       $('drawer-avatar-wrap').hidden = false;
       const launchLink = $('btn-drawer-use-in-launch');
       if (launchLink) {
-        if (data.output.isPrivate && data.output.artifactId && data.output.privateAccessToken) {
+        if (isPrivateOut && artifactIdOut && privateTokenOut) {
           // v5.0.0: Never pass private artifact retrieval URLs into query strings or public Agent Cards.
-          // Explicit user opt-in creates a separate public copy before redirecting to /launch/.
+          // Explicit owner opt-in creates a separate public copy before redirecting to /launch/.
           launchLink.href = '#publish-public-copy';
           launchLink.textContent = 'Publish Public Copy & Use on /launch/ Agent Card →';
           launchLink.hidden = false;
@@ -685,28 +699,32 @@ async function runDrawerLivePaid() {
             ev.preventDefault();
             if (statusEl) statusEl.textContent = 'Creating separate public copy for your on-chain Agent Card…';
             try {
-              const pubRes = await fetch(
-                `${LOBBY_ORIGIN}/api/v1/marketplace/artifacts/${encodeURIComponent(data.output.artifactId)}/publish-public`,
+              const pubRes = await sellerAuthorizedFetch(
+                `${LOBBY_ORIGIN}/api/v1/marketplace/artifacts/${encodeURIComponent(artifactIdOut)}/publish-public`,
                 {
                   method: 'POST',
                   headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({ token: data.output.privateAccessToken }),
+                  body: JSON.stringify({ token: privateTokenOut }),
                 },
+                statusEl,
               );
               const pubData = await pubRes.json().catch(() => ({}));
-              if (!pubRes.ok || !pubData?.ok || !pubData?.publicArtifactUrl) {
+              const pubUrl = pubData?.publicArtifactUrl || pubData?.publicUrl || '';
+              if (!pubRes.ok || !pubData?.ok || !pubUrl) {
                 throw new Error(pubData?.error || `HTTP ${pubRes.status}`);
               }
-              window.location.href = `/launch/?avatar=${encodeURIComponent(pubData.publicArtifactUrl)}#launch-step-2`;
+              window.location.href = `/launch/?avatar=${encodeURIComponent(pubUrl)}#launch-step-2`;
             } catch (pubErr) {
               if (statusEl) statusEl.textContent = `Could not publish public copy: ${pubErr instanceof Error ? pubErr.message : String(pubErr)}`;
             }
           };
-        } else {
+        } else if (!isPrivateOut && !/[?&]token=/i.test(data.output.artifactUrl)) {
           launchLink.onclick = null;
           launchLink.href = `/launch/?avatar=${encodeURIComponent(data.output.artifactUrl)}#launch-step-2`;
           launchLink.textContent = 'Use This Paid AI Avatar in /launch/ Agent ID →';
           launchLink.hidden = false;
+        } else {
+          launchLink.hidden = true;
         }
       }
       if ($('btn-drawer-download-artifact')) {
@@ -987,11 +1005,13 @@ async function renderMyPublishedServices() {
       const totalPaid = Number(summary.totalPaidOrders ?? 0);
       const directOnChain = Number(summary.directOnChainOrders ?? totalPaid);
       const pendingRec = Number(summary.pendingOrRecoveryOrders ?? 0);
-      const hostedPay = Number(summary.hostedAllowancePayables ?? 0);
+      const hostedPay = summary.hostedAllowancePayables;
       const orderBreakdown = [
         `${directOnChain} direct on-chain`,
         pendingRec > 0 ? `${pendingRec} pending/recovery` : null,
-        hostedPay > 0 ? `${hostedPay} hosted payable` : null,
+        hostedPay === null || hostedPay === undefined
+          ? 'hosted: unavailable'
+          : `${Number(hostedPay)} hosted payable`,
       ].filter(Boolean).join(' · ');
       if ($('seller-stat-orders')) {
         $('seller-stat-orders').textContent = totalPaid > 0 || pendingRec > 0 || hostedPay > 0

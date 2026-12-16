@@ -446,6 +446,8 @@ export async function executeLivePaidX402Service({
   slug,
   selectedChain = '',
   selectedAsset = '',
+  expectedAmountDisplay,
+  expectedPayTo,
   input = {},
   preferredAccount = '',
   expectedPayer = '',
@@ -457,6 +459,9 @@ export async function executeLivePaidX402Service({
   const quote = await quoteRes.json().catch(() => ({}));
   if (!quote?.paymentId || !Array.isArray(quote?.accepts) || quote.accepts.length === 0) {
     throw new Error(quote?.error || `Could not fetch HTTP 402 quote for "${slug}".`);
+  }
+  if (quote.expiresAt && Number.isFinite(Date.parse(quote.expiresAt)) && Date.parse(quote.expiresAt) <= Date.now()) {
+    throw new Error('QUOTE_EXPIRED: Merchant quote already expired before wallet signing.');
   }
   if (!quote.service?.backendReady) {
     throw new Error(`"${quote.service?.title || slug}" is currently Draft / Preview Only (no live AI key configured). No payment was requested.`);
@@ -474,6 +479,16 @@ export async function executeLivePaidX402Service({
   if (!rail) {
     throw new Error(
       `QUOTE_OFFER_MISMATCH: Live quote for "${slug}" no longer offers ${selectedAsset} on ${selectedChain}. Refresh the quote and choose an available rail.`,
+    );
+  }
+  if (expectedAmountDisplay !== undefined && String(rail.amountDisplay) !== String(expectedAmountDisplay)) {
+    throw new Error(
+      `QUOTE_OFFER_MISMATCH: Quoted price changed from ${expectedAmountDisplay} to ${rail.amountDisplay} ${rail.asset}. Review the updated price before paying.`,
+    );
+  }
+  if (expectedPayTo !== undefined && String(rail.payTo || '').trim().toLowerCase() !== String(expectedPayTo || '').trim().toLowerCase()) {
+    throw new Error(
+      `QUOTE_OFFER_MISMATCH: Merchant payee destination changed from ${expectedPayTo} to ${rail.payTo}. Signing aborted.`,
     );
   }
 

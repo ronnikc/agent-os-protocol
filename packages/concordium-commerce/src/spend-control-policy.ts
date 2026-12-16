@@ -143,6 +143,8 @@ export interface SpendControlPolicyPayload {
     autoApproveMaxAtomic: string | null;
     /** Optional user-enabled USD constraints (never evaluated from display-only spot feeds). */
     usdLimits: OptionalUsdLimits;
+    /** Optional owner choice: when true and purchase+fee share the same asset, daily & lifetime caps include buyer fees too. */
+    includeSameAssetFeeInCaps?: boolean;
   };
   sellerScope: SellerScopeRule;
   serviceScope: ServiceScopeRule;
@@ -509,6 +511,9 @@ export function validateSpendControlPolicy(
     if (!signed.policyDigest?.trim() || !signed.ownerSignature?.signature?.trim() || !signed.ownerSignature?.signerRef?.trim()) {
       addErr('ownerSignature', SPEND_CONTROL_ERROR_CODES.POLICY_UNSIGNED, 'Active Spend Control policy requires a verified owner signature and policyDigest.');
     } else {
+      if ((signed.ownerSignature.scheme as string) === 'demo-preview-only') {
+        addErr('ownerSignature.scheme', SPEND_CONTROL_ERROR_CODES.POLICY_UNSIGNED, 'Demo preview signatures cannot authorize an active Spend Control policy.');
+      }
       const expectedDigest = computeSpendControlPolicyDigest(signed);
       if (signed.policyDigest !== expectedDigest) {
         addErr('policyDigest', SPEND_CONTROL_ERROR_CODES.POLICY_DIGEST_MISMATCH, 'policyDigest does not match canonical policy payload.');
@@ -520,6 +525,34 @@ export function validateSpendControlPolicy(
   }
 
   return { valid: errors.length === 0, errors };
+}
+
+/** Canonical human-readable message signed by Concordium Owner Wallet for a Spend Control policy. */
+export function buildSpendControlPolicySigningMessage(policy: {
+  version: number;
+  budgetId: string;
+  policyDigest: string;
+}): string {
+  return `Agent OS Spend Control Policy v${policy.version}\nBudget: ${policy.budgetId}\nDigest: ${policy.policyDigest}`;
+}
+
+/** Canonical human-readable message signed by Concordium Owner Wallet for an out-of-band order decision. */
+export function buildOwnerApprovalSigningMessage(input: {
+  decision: 'approve' | 'reject';
+  orderId: string;
+  challengeId: string;
+  termsDigest: string;
+  policyVersion: number;
+  expiresAt: string;
+}): string {
+  return [
+    `Agent OS Owner ${input.decision.toUpperCase()}`,
+    `Order: ${input.orderId}`,
+    `Challenge: ${input.challengeId}`,
+    `Terms: ${input.termsDigest}`,
+    `PolicyVersion: ${input.policyVersion}`,
+    `ExpiresAt: ${input.expiresAt}`,
+  ].join('\n');
 }
 
 /**
@@ -644,14 +677,73 @@ export function evaluateSpendControlDecision(ctx: SpendControlDecisionContext): 
     return { decision: 'deny', code: SPEND_CONTROL_ERROR_CODES.POLICY_INVALID, reason: 'Quote purchaseAtomic and buyerFeeAtomic must be exact non-negative integer base units.', ...meta };
   }
 
-  // Seller & service scope checks (exact — blank allowlist never grants access)
+  if (!q.payeeAddress || !q.payeeAddress.trim()) {
+    return {
+      decision: 'deny',
+      code: SPEND_CONTROL_ERROR_CODES.POLICY_INVALID,
+      reason: 'Merchant quote must include a verified payeeAddress.',
+      ...meta,
+    };
+  }
+  if (!q.sellerOrigin || !q.sellerOrigin.trim()) {
+    return {
+      decision: 'deny',
+      code: SPEND_CONTROL_ERROR_CODES.POLICY_INVALID,
+      reason: 'Merchant quote must include a verified sellerOrigin.',
+      ...meta,
+    };
+  }
+
+  // Seller & service scope checks (typed strict binding — blank allowlist never grants access)
   if (policy.sellerScope.mode === 'allowlist') {
-    const allowed = new Set(policy.sellerScope.allowedSellers.map((s) => s.trim()));
-    if (!allowed.has(q.sellerDid) && !allowed.has(q.sellerOrigin) && !allowed.has(q.payeeAddress)) {
+    const normalizedOrigin = (() => {
+      try {
+        return new URL(q.sellerOrigin).origin.toLowerCase();
+      } catch {
+        return q.sellerOrigin.trim().toLowerCase();
+      }
+    })();
+    const normalizedHost = (() => {
+      try {
+        return new URL(q.sellerOrigin).hostname.toLowerCase();
+      } catch {
+        return q.sellerOrigin.trim().toLowerCase();
+      }
+    })();
+    const matched = policy.sellerScope.allowedSellers.some((rawEntry) => {
+      const entry = rawEntry.trim();
+      if (!entry) return false;
+      // Paired `seller|payee` entry requires BOTH seller identity and exact payee destination to match
+      if (entry.includes('|')) {
+        const [sellerPart, payeePart] = entry.split('|').map((s) => s.trim());
+        if (!sellerPart || !payeePart || payeePart !== q.payeeAddress) return false;
+        if (sellerPart.startsWith('did:')) return sellerPart === q.sellerDid;
+        try {
+          return new URL(sellerPart).origin.toLowerCase() === normalizedOrigin;
+        } catch {
+          return sellerPart.toLowerCase() === normalizedHost || sellerPart.toLowerCase() === normalizedOrigin;
+        }
+      }
+      if (entry.startsWith('did:')) {
+        return Boolean(q.sellerDid) && entry === q.sellerDid;
+      }
+      if (/^https?:\/\//i.test(entry)) {
+        try {
+          return new URL(entry).origin.toLowerCase() === normalizedOrigin;
+        } catch {
+          return false;
+        }
+      }
+      if (entry.includes('.')) {
+        return entry.toLowerCase() === normalizedHost;
+      }
+      return entry === q.payeeAddress;
+    });
+    if (!matched) {
       return {
         decision: 'deny',
         code: SPEND_CONTROL_ERROR_CODES.SELLER_NOT_ALLOWED,
-        reason: `Seller "${q.sellerDid || q.sellerOrigin}" is not in your Spend Control allowlist.`,
+        reason: `Seller "${q.sellerDid || q.sellerOrigin}" (payee ${q.payeeAddress}) is not authorized in your Spend Control allowlist.`,
         ...meta,
       };
     }
@@ -700,9 +792,12 @@ export function evaluateSpendControlDecision(ctx: SpendControlDecisionContext): 
 
   const sameFeeAndPurchaseAsset = policy.asset.assetId === policy.feeAsset.assetId;
   const effectivePurchaseAndSameAssetFee = sameFeeAndPurchaseAsset ? purchaseAtomic + buyerFeeAtomic : purchaseAtomic;
+  const capOrderCharge = policy.limits.includeSameAssetFeeInCaps && sameFeeAndPurchaseAsset
+    ? purchaseAtomic + buyerFeeAtomic
+    : purchaseAtomic;
 
   // Hard daily cap (includes committed + open holds carried across midnight!)
-  const projectedDaily = ctx.usage.dailyCommittedAtomic + ctx.usage.openHoldPurchaseAtomic + purchaseAtomic;
+  const projectedDaily = ctx.usage.dailyCommittedAtomic + ctx.usage.openHoldPurchaseAtomic + capOrderCharge;
   if (projectedDaily > maxDaily) {
     return {
       decision: 'deny',
@@ -718,7 +813,7 @@ export function evaluateSpendControlDecision(ctx: SpendControlDecisionContext): 
     if (purchaseAtomic > 0n && maxTotal === 0n) {
       return { decision: 'deny', code: SPEND_CONTROL_ERROR_CODES.ZERO_CAP_BLOCKS_SPEND, reason: 'Cumulative total cap is zero; positive spend is blocked.', ...meta };
     }
-    const projectedTotal = ctx.usage.totalCommittedAtomic + ctx.usage.openHoldPurchaseAtomic + purchaseAtomic;
+    const projectedTotal = ctx.usage.totalCommittedAtomic + ctx.usage.openHoldPurchaseAtomic + capOrderCharge;
     if (projectedTotal > maxTotal) {
       return {
         decision: 'deny',

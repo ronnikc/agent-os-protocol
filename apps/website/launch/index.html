@@ -594,16 +594,16 @@
           </label>
         </div>
         <div class="launch-row">
-          <label class="launch-field">Max Lifetime Total (Optional · Leave blank or check Unlimited)
+          <label class="launch-field">Max Lifetime Total (Enter a cap OR explicitly check Unlimited)
             <div style="display:flex;gap:8px;align-items:center;">
-              <input id="cap-total" type="number" min="0" step="1" value="" placeholder="Unlimited" />
-              <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:11.5px;color:#cbd5e1;"><input type="checkbox" id="cap-total-unlimited" checked /> Unlimited</label>
+              <input id="cap-total" type="number" min="0" step="1" value="" placeholder="Enter cap or check Unlimited" />
+              <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:11.5px;color:#cbd5e1;"><input type="checkbox" id="cap-total-unlimited" /> Unlimited</label>
             </div>
           </label>
-          <label class="launch-field">Max Orders Count (Optional · Leave blank or check Unlimited)
+          <label class="launch-field">Max Orders Count (Enter a cap OR explicitly check Unlimited)
             <div style="display:flex;gap:8px;align-items:center;">
-              <input id="cap-max-orders" type="number" min="0" step="1" value="" placeholder="Unlimited" />
-              <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:11.5px;color:#cbd5e1;"><input type="checkbox" id="cap-orders-unlimited" checked /> Unlimited</label>
+              <input id="cap-max-orders" type="number" min="0" step="1" value="" placeholder="Enter count or check Unlimited" />
+              <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:11.5px;color:#cbd5e1;"><input type="checkbox" id="cap-orders-unlimited" /> Unlimited</label>
             </div>
           </label>
           <label class="launch-field">Max Buyer Network Fee (CCD · 0 = Sponsored/Fee-Free Only)
@@ -611,9 +611,24 @@
           </label>
         </div>
         <div class="launch-row">
-          <label class="launch-field">Trusted Stores &amp; x402 Services (comma-separated — or pick from the live directory below)
-            <input id="allowed-sellers" placeholder="e.g. x402-doctor.fizzl.eu, logolark.cybermaxtools.com (new merchants always ask first)" />
+          <label class="launch-field">Seller Scope Policy (Empty allowlist grants zero paid scope)
+            <select id="spend-seller-scope">
+              <option value="allowlist" selected>Allowlist Only (Trusted Stores Below)</option>
+              <option value="explicit_any_verified">Any Verified Merchant (Explicit Consent)</option>
+            </select>
           </label>
+          <label class="launch-field">Policy Authorization Expiry
+            <select id="spend-expiry-days">
+              <option value="7">7 Days</option>
+              <option value="30" selected>30 Days</option>
+              <option value="90">90 Days</option>
+            </select>
+          </label>
+          <label class="launch-field">Trusted Stores &amp; x402 Services (comma-separated DIDs, origins, or seller|payee pairs)
+            <input id="allowed-sellers" placeholder="e.g. https://lobby.agent-os-protocol.com, x402-doctor.fizzl.eu" />
+          </label>
+        </div>
+        <div class="launch-row">
           <label class="launch-field">Optional Approval Alert Webhook (Slack / Discord / Telegram — notify-only, can never sign)
             <input id="approval-webhook" placeholder="Optional HTTPS webhook (CHAT_NOTIFICATION_CANNOT_SIGN enforced)" />
           </label>
@@ -1021,6 +1036,6 @@
     </div>
   </main>
 
-  <script type="module" src="/launch/app.js?v=5.0.0-rc1"></script>
+  <script type="module" src="/launch/app.js?v=5.0.0-rc2"></script>
 </body>
 </html>
