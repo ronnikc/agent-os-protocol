@@ -2,15 +2,16 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Local Governed Autonomous x402 Payment CLI (`agent-os pay <slug-or-url|status|recover|budget>`).
+ * Local Governed Autonomous x402 Payment CLI (`agent-os pay <slug-or-url|status|recover|resume|budget>`).
  *
  * Security invariants:
- *  - Uses `AuthoritativeOrderEngine` persisted under `~/.agent-os/spend-control-orders.json`
- *    (or `AGENT_OS_ORDER_ENGINE_PATH`) as the single authoritative budget ledger.
+ *  - Uses `AuthoritativeOrderEngine` backed by SQLite WAL (`~/.agent-os/spend-control-orders.sqlite`
+ *    or `AGENT_OS_ORDER_ENGINE_PATH`) — the exact same shared ledger used by paired `agent-os commerce mcp`.
  *  - Never defaults to paid limits, never guesses offers, and never self-approves.
- *  - Supports `--dry-run` (free preview / quote inspection), `status <orderId>`,
- *    `recover <orderId>` (reconciles `recovery_pending` / `paid_delivery_pending` without
- *    double-paying), and `budget <budgetId>`.
+ *  - `--dry-run` evaluates the real Spend Control policy in read-only mode (zero hold created).
+ *  - Supports `status <orderId>`, `recover <orderId>` (reconciles `recovery_pending` / `paid_delivery_pending`
+ *    without double-paying), `resume <orderId>` (executes an out-of-band approved `reserved` order once),
+ *    and `budget <budgetId>`.
  */
 
 import { homedir } from 'node:os';
@@ -19,6 +20,8 @@ import {
   AuthoritativeOrderEngine,
   ConcordiumAutonomousPayer,
   createConcordiumLivePayerTransport,
+  decimalToBaseUnits,
+  evaluateSpendControlDecision,
 } from '../../packages/concordium-commerce/src/index.js';
 
 function parseFlags(args: string[]): { positionals: string[]; flags: Record<string, string | boolean> } {
@@ -53,6 +56,7 @@ function printUsage(): void {
 Usage:
   agent-os pay <slug-or-url> --budget <budgetId> --chain <caip2> --asset <symbol> [options]
   agent-os pay status <orderId> [--json]
+  agent-os pay resume <orderId> --service <slug-or-url> --payment-id <id> --amount <display> [--json]
   agent-os pay recover <orderId> --service <slug-or-url> --payment-id <id> --amount <display> [--json]
   agent-os pay budget <budgetId> [--json]
 
@@ -65,7 +69,7 @@ Options:
   --agent-name <name>   Agent name / subject input field
   --style <style>       Optional visual style (e.g. nordic, cyberpunk)
   --idempotency <key>   Optional idempotency key for safe retries
-  --dry-run             Inspect live HTTP 402 quote & Spend Control eligibility without spending
+  --dry-run             Inspect live HTTP 402 quote & evaluate Spend Control eligibility without spending or creating a hold
   --json                Output machine-readable JSON
 `);
 }
@@ -77,7 +81,7 @@ async function main(): Promise<void> {
   const persistPath =
     (typeof flags['state-file'] === 'string' && flags['state-file']) ||
     process.env.AGENT_OS_ORDER_ENGINE_PATH ||
-    join(homedir(), '.agent-os', 'spend-control-orders.json');
+    join(homedir(), '.agent-os', 'spend-control-orders.sqlite');
 
   if (!sub || sub === 'help' || flags.help) {
     printUsage();
@@ -85,113 +89,207 @@ async function main(): Promise<void> {
   }
 
   const engine = new AuthoritativeOrderEngine({ persistPath });
+  try {
+    if (sub === 'budget') {
+      const budgetId = positionals[1] || (typeof flags.budget === 'string' ? flags.budget : process.env.AGENT_OS_BUDGET_ID || '');
+      if (!budgetId) {
+        console.error('Error: budgetId is required (`agent-os pay budget <budgetId>`).');
+        process.exit(1);
+      }
+      const summary = engine.getBudgetSummary(budgetId);
+      if (!summary) {
+        const msg = { ok: false, code: 'ORDER_BUDGET_NOT_REGISTERED', budgetId, persistPath };
+        console.log(asJson ? JSON.stringify(msg, null, 2) : `Budget "${budgetId}" is not registered in ${persistPath}.`);
+        process.exit(1);
+      }
+      console.log(JSON.stringify({ ok: true, ...summary }, null, 2));
+      return;
+    }
 
-  if (sub === 'budget') {
-    const budgetId = positionals[1] || (typeof flags.budget === 'string' ? flags.budget : process.env.AGENT_OS_BUDGET_ID || '');
-    if (!budgetId) {
-      console.error('Error: budgetId is required (`agent-os pay budget <budgetId>`).');
-      process.exit(1);
+    if (sub === 'status') {
+      const orderId = positionals[1] || '';
+      if (!orderId) {
+        console.error('Error: orderId is required (`agent-os pay status <orderId>`).');
+        process.exit(1);
+      }
+      const order = engine.getOrderStatus(orderId);
+      if (!order) {
+        console.log(JSON.stringify({ ok: false, code: 'ORDER_NOT_FOUND', orderId }, null, 2));
+        process.exit(1);
+      }
+      console.log(JSON.stringify({ ok: true, order }, null, 2));
+      return;
     }
-    const summary = engine.getBudgetSummary(budgetId);
-    if (!summary) {
-      const msg = { ok: false, code: 'ORDER_BUDGET_NOT_REGISTERED', budgetId, persistPath };
-      console.log(asJson ? JSON.stringify(msg, null, 2) : `Budget "${budgetId}" is not registered in ${persistPath}.`);
-      process.exit(1);
-    }
-    console.log(JSON.stringify({ ok: true, ...summary }, null, 2));
-    return;
-  }
 
-  if (sub === 'status') {
-    const orderId = positionals[1] || '';
-    if (!orderId) {
-      console.error('Error: orderId is required (`agent-os pay status <orderId>`).');
-      process.exit(1);
-    }
-    const order = engine.getOrderStatus(orderId);
-    if (!order) {
-      console.log(JSON.stringify({ ok: false, code: 'ORDER_NOT_FOUND', orderId }, null, 2));
-      process.exit(1);
-    }
-    console.log(JSON.stringify({ ok: true, order }, null, 2));
-    return;
-  }
+    const lobbyOrigin = (typeof flags.lobby === 'string' ? flags.lobby : process.env.AGENT_OS_LOBBY_URL || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
+    const payerKey = (process.env.AGENT_OS_DEDICATED_PAYER_KEY_HEX || '').trim();
 
-  const lobbyOrigin = (typeof flags.lobby === 'string' ? flags.lobby : process.env.AGENT_OS_LOBBY_URL || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
-  const payerKey = (process.env.AGENT_OS_DEDICATED_PAYER_KEY_HEX || '').trim();
+    if (sub === 'resume') {
+      const orderId = positionals[1] || '';
+      const service = typeof flags.service === 'string' ? flags.service : '';
+      const paymentId = typeof flags['payment-id'] === 'string' ? flags['payment-id'] : '';
+      const amountDisplay = typeof flags.amount === 'string' ? flags.amount : '';
+      if (!orderId || !service || !paymentId || !amountDisplay) {
+        console.error('Error: resume requires <orderId> --service <slug-or-url> --payment-id <id> --amount <display>.');
+        process.exit(1);
+      }
+      if (!payerKey) {
+        console.error('Error: Dedicated payer key (AGENT_OS_DEDICATED_PAYER_KEY_HEX) is required to execute an approved order.');
+        process.exit(1);
+      }
+      const order = engine.getOrderStatus(orderId);
+      if (!order) {
+        console.log(JSON.stringify({ ok: false, code: 'ORDER_NOT_FOUND', orderId }, null, 2));
+        process.exit(1);
+      }
+      const invokeUrl = /^https?:\/\//i.test(service)
+        ? service
+        : `${lobbyOrigin}/x402/services/${encodeURIComponent(service)}/invoke`;
+      const transport = createConcordiumLivePayerTransport({ payerPrivateKeyHex: payerKey });
+      const payer = new ConcordiumAutonomousPayer({ orderEngine: engine, transport, defaultLobbyOrigin: lobbyOrigin });
+      const res = await payer.executeReservedOrder({
+        order,
+        invokeUrl,
+        paymentId,
+        amountDisplay,
+        input: {
+          agentName: typeof flags['agent-name'] === 'string' ? flags['agent-name'] : 'Agent OS CLI',
+          prompt: typeof flags.prompt === 'string' ? flags.prompt : '',
+          style: typeof flags.style === 'string' ? flags.style : 'nordic',
+        },
+      });
+      console.log(JSON.stringify(res, null, 2));
+      process.exit(res.ok ? 0 : 1);
+    }
 
-  if (sub === 'recover') {
-    const orderId = positionals[1] || '';
-    const service = typeof flags.service === 'string' ? flags.service : '';
-    const paymentId = typeof flags['payment-id'] === 'string' ? flags['payment-id'] : '';
-    const amountDisplay = typeof flags.amount === 'string' ? flags.amount : '';
-    if (!orderId || !service || !paymentId || !amountDisplay) {
-      console.error('Error: recover requires <orderId> --service <slug-or-url> --payment-id <id> --amount <display>.');
+    if (sub === 'recover') {
+      const orderId = positionals[1] || '';
+      const service = typeof flags.service === 'string' ? flags.service : '';
+      const paymentId = typeof flags['payment-id'] === 'string' ? flags['payment-id'] : '';
+      const amountDisplay = typeof flags.amount === 'string' ? flags.amount : '';
+      if (!orderId || !service || !paymentId || !amountDisplay) {
+        console.error('Error: recover requires <orderId> --service <slug-or-url> --payment-id <id> --amount <display>.');
+        process.exit(1);
+      }
+      const invokeUrl = /^https?:\/\//i.test(service)
+        ? service
+        : `${lobbyOrigin}/x402/services/${encodeURIComponent(service)}/invoke`;
+      const transport = createConcordiumLivePayerTransport({ payerPrivateKeyHex: payerKey || '0'.repeat(64) });
+      const payer = new ConcordiumAutonomousPayer({ orderEngine: engine, transport, defaultLobbyOrigin: lobbyOrigin });
+      const res = await payer.recoverOrder({
+        orderId,
+        invokeUrl,
+        paymentId,
+        amountDisplay,
+        input: {
+          agentName: typeof flags['agent-name'] === 'string' ? flags['agent-name'] : 'Agent OS CLI',
+          prompt: typeof flags.prompt === 'string' ? flags.prompt : '',
+          style: typeof flags.style === 'string' ? flags.style : 'nordic',
+        },
+      });
+      console.log(JSON.stringify(res, null, 2));
+      process.exit(res.ok ? 0 : 1);
+    }
+
+    // Main flow: `agent-os pay <slug-or-url>`
+    const budgetId = typeof flags.budget === 'string' ? flags.budget : process.env.AGENT_OS_BUDGET_ID || '';
+    const chain = typeof flags.chain === 'string' ? flags.chain : '';
+    const asset = typeof flags.asset === 'string' ? flags.asset : '';
+
+    if (flags['dry-run']) {
+      const quoteUrl = /^https?:\/\//i.test(sub)
+        ? `${sub.replace(/\/+$/, '')}?format=quote`
+        : `${lobbyOrigin}/x402/services/${encodeURIComponent(sub)}?format=quote`;
+      const res = await fetch(quoteUrl, { headers: { Accept: 'application/json' } });
+      const quote = (await res.json().catch(() => ({}))) as {
+        paymentId?: string;
+        expiresAt?: string;
+        service?: { slug?: string; publisherDid?: string; agentDid?: string };
+        accepts?: Array<{ network: string; asset: string; amountDisplay: string; payTo: string; decimals?: number }>;
+      };
+      const budget = budgetId ? engine.getBudgetSummary(budgetId) : null;
+      let policyPreview: Record<string, unknown> | null = null;
+      if (budget && chain && asset && Array.isArray(quote.accepts)) {
+        const matched = quote.accepts.find(
+          (r) => r.network.toLowerCase() === chain.toLowerCase() && r.asset.toUpperCase() === asset.toUpperCase(),
+        );
+        if (matched) {
+          const dec = matched.decimals ?? budget.budget.policy.asset.decimals;
+          const purchaseAtomic = decimalToBaseUnits(matched.amountDisplay, dec).toString();
+          const origin = new URL(quoteUrl).origin;
+          const evalOutcome = evaluateSpendControlDecision({
+            policy: budget.budget.policy,
+            policyFrozen: budget.budget.frozen,
+            policyRevoked: budget.budget.revoked,
+            quote: {
+              orderId: 'dry_run_preview',
+              network: matched.network,
+              assetId: matched.asset.toUpperCase() === 'CCD' ? 'CCD' : matched.asset,
+              purchaseAtomic,
+              feeAssetId: budget.budget.policy.feeAsset.assetId,
+              buyerFeeAtomic: '0',
+              sellerDid: quote.service?.publisherDid || quote.service?.agentDid || `did:web:${new URL(origin).hostname}`,
+              sellerOrigin: origin,
+              serviceSlug: quote.service?.slug || sub,
+              payeeAddress: matched.payTo,
+              operation: 'x402-pay',
+              quoteExpiresAt: quote.expiresAt || new Date(Date.now() + 300_000).toISOString(),
+            },
+            usage: {
+              dailyWindowKey: budget.budget.dailyWindowKey,
+              dailyCommittedAtomic: BigInt(budget.budget.dailyCommittedAtomic),
+              openHoldPurchaseAtomic: BigInt(budget.openHolds.purchaseAtomic),
+              totalCommittedAtomic: BigInt(budget.budget.totalCommittedAtomic),
+              distinctOrderCount: budget.budget.distinctCommittedOrders + budget.openHolds.orderCount,
+              dailyCommittedAndHeldUsdMicros: BigInt(budget.budget.dailyCommittedUsdMicros) + BigInt(budget.openHolds.usdMicros),
+              payerAvailableAssetAtomic: null,
+              payerAvailableFeeAtomic: null,
+            },
+          });
+          policyPreview = {
+            decision: evalOutcome.decision,
+            code: evalOutcome.code,
+            reason: evalOutcome.reason,
+            note: 'Dry-run evaluation only — zero reservation hold created; live balance check runs at purchase time.',
+          };
+        } else {
+          policyPreview = { decision: 'deny', code: 'QUOTE_OFFER_MISMATCH', reason: `Offer ${asset} on ${chain} not present in live quote.` };
+        }
+      }
+      console.log(JSON.stringify({ ok: res.ok, dryRun: true, quoteUrl, quote, budgetLoaded: Boolean(budget), policyPreview }, null, 2));
+      return;
+    }
+
+    if (!budgetId || !chain || !asset) {
+      console.error('Error: --budget <budgetId>, --chain <caip2>, and --asset <symbol> are explicitly required (no hidden defaults).');
       process.exit(1);
     }
-    const invokeUrl = /^https?:\/\//i.test(service)
-      ? service
-      : `${lobbyOrigin}/x402/services/${encodeURIComponent(service)}/invoke`;
-    const transport = createConcordiumLivePayerTransport({ payerPrivateKeyHex: payerKey || '0'.repeat(64) });
+    if (!payerKey) {
+      console.error('Error: Dedicated owner-controlled payer key (AGENT_OS_DEDICATED_PAYER_KEY_HEX or unlocked Desktop Vault) is required for live autonomous payment.');
+      process.exit(1);
+    }
+
+    const transport = createConcordiumLivePayerTransport({ payerPrivateKeyHex: payerKey });
     const payer = new ConcordiumAutonomousPayer({ orderEngine: engine, transport, defaultLobbyOrigin: lobbyOrigin });
-    const res = await payer.recoverOrder({
-      orderId,
-      invokeUrl,
-      paymentId,
-      amountDisplay,
+    const outcome = await payer.executePurchase({
+      budgetId,
+      serviceSlugOrUrl: sub,
+      lobbyOrigin,
+      selectedNetwork: chain,
+      selectedAsset: asset,
+      connectorId: 'agent-os-pay-cli',
+      idempotencyKey: typeof flags.idempotency === 'string' ? flags.idempotency : undefined,
       input: {
         agentName: typeof flags['agent-name'] === 'string' ? flags['agent-name'] : 'Agent OS CLI',
         prompt: typeof flags.prompt === 'string' ? flags.prompt : '',
         style: typeof flags.style === 'string' ? flags.style : 'nordic',
       },
     });
-    console.log(JSON.stringify(res, null, 2));
-    process.exit(res.ok ? 0 : 1);
+    console.log(JSON.stringify(outcome, null, 2));
+    process.exit(outcome.ok ? 0 : 1);
+  } finally {
+    engine.close();
   }
-
-  // Main flow: `agent-os pay <slug-or-url>`
-  const budgetId = typeof flags.budget === 'string' ? flags.budget : process.env.AGENT_OS_BUDGET_ID || '';
-  const chain = typeof flags.chain === 'string' ? flags.chain : '';
-  const asset = typeof flags.asset === 'string' ? flags.asset : '';
-
-  if (flags['dry-run']) {
-    const quoteUrl = /^https?:\/\//i.test(sub)
-      ? `${sub.replace(/\/+$/, '')}?format=quote`
-      : `${lobbyOrigin}/x402/services/${encodeURIComponent(sub)}?format=quote`;
-    const res = await fetch(quoteUrl, { headers: { Accept: 'application/json' } });
-    const quote = await res.json().catch(() => ({}));
-    const budget = budgetId ? engine.getBudgetSummary(budgetId) : null;
-    console.log(JSON.stringify({ ok: res.ok, dryRun: true, quoteUrl, quote, budgetLoaded: Boolean(budget) }, null, 2));
-    return;
-  }
-
-  if (!budgetId || !chain || !asset) {
-    console.error('Error: --budget <budgetId>, --chain <caip2>, and --asset <symbol> are explicitly required (no hidden defaults).');
-    process.exit(1);
-  }
-  if (!payerKey) {
-    console.error('Error: Dedicated owner-controlled payer key (AGENT_OS_DEDICATED_PAYER_KEY_HEX or unlocked Desktop Vault) is required for live autonomous payment.');
-    process.exit(1);
-  }
-
-  const transport = createConcordiumLivePayerTransport({ payerPrivateKeyHex: payerKey });
-  const payer = new ConcordiumAutonomousPayer({ orderEngine: engine, transport, defaultLobbyOrigin: lobbyOrigin });
-  const outcome = await payer.executePurchase({
-    budgetId,
-    serviceSlugOrUrl: sub,
-    lobbyOrigin,
-    selectedNetwork: chain,
-    selectedAsset: asset,
-    connectorId: 'agent-os-pay-cli',
-    idempotencyKey: typeof flags.idempotency === 'string' ? flags.idempotency : undefined,
-    input: {
-      agentName: typeof flags['agent-name'] === 'string' ? flags['agent-name'] : 'Agent OS CLI',
-      prompt: typeof flags.prompt === 'string' ? flags.prompt : '',
-      style: typeof flags.style === 'string' ? flags.style : 'nordic',
-    },
-  });
-  console.log(JSON.stringify(outcome, null, 2));
-  process.exit(outcome.ok ? 0 : 1);
 }
 
 main().catch((err) => {

@@ -164,22 +164,35 @@ export type ExecuteX402V2PurchaseResult =
       order?: AuthoritativeOrderRecord;
     };
 
+export type X402V2OnChainSettlementVerifier = (params: {
+  network: string;
+  txHash: string;
+  payerAddress: string;
+  payeeAddress: string;
+  assetId: string;
+  amountAtomic: string;
+}) => Promise<{ verified: boolean; actualFeeAtomic?: string; blockHash?: string; reason?: string }>;
+
 export class X402V2ClientAdapter {
   private readonly orderEngine: AuthoritativeOrderEngine;
   private readonly signers: X402V2SchemeSigner[];
   private readonly fetchImpl: typeof fetch;
   private readonly allowLocalhostForTests: boolean;
+  private readonly verifySettlementOnChain?: X402V2OnChainSettlementVerifier;
 
   constructor(options: {
     orderEngine: AuthoritativeOrderEngine;
     signers: X402V2SchemeSigner[];
     fetchImpl?: typeof fetch;
     allowLocalhostForTests?: boolean;
+    /** Independent on-chain finality verifier; without it, merchant HTTP 200 is NEVER promoted to verifiedOnChain=true! */
+    verifySettlementOnChain?: X402V2OnChainSettlementVerifier;
   }) {
     this.orderEngine = options.orderEngine;
     this.signers = options.signers;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.allowLocalhostForTests = Boolean(options.allowLocalhostForTests);
+    this.verifySettlementOnChain = options.verifySettlementOnChain;
   }
 
   async execute(req: ExecuteX402V2PurchaseInput): Promise<ExecuteX402V2PurchaseResult> {
@@ -281,7 +294,8 @@ export class X402V2ClientAdapter {
       connectorId: req.connectorId,
       quote: {
         network: matched.network,
-        assetId: policy.asset.assetId,
+        // Preserve exact offer asset from the external merchant (never substitute policy.asset.assetId!)
+        assetId: matched.asset,
         purchaseAtomic: matched.amount,
         feeAssetId: policy.feeAsset.assetId,
         buyerFeeAtomic: bal.estimatedBuyerFeeAtomic.toString(),
@@ -375,16 +389,57 @@ export class X402V2ClientAdapter {
       }
 
       const txHash = settlementResp.transaction || signed.txHash!;
+      await this.orderEngine.recordSubmittedTxHash(reserve.order.orderId, { txHash });
       const responseBytes = Buffer.from(await paidRes.arrayBuffer());
       const contentType = paidRes.headers.get('content-type') || 'application/octet-stream';
+
+      // Blocker #6: Keep merchant acknowledgement separate from independently verified on-chain finality!
+      if (!this.verifySettlementOnChain) {
+        const rec = await this.orderEngine.markUncertainRecoveryPending(
+          reserve.order.orderId,
+          `Merchant acknowledged x402 v2 payment (tx ${txHash}), awaiting independent on-chain finality verification.`,
+          { txHash },
+        );
+        return {
+          ok: false,
+          status: 'recovery_pending',
+          code: 'SETTLEMENT_UNVERIFIED_ONCHAIN',
+          reason: rec.recoveryNote || 'Independent on-chain settlement verifier required before committing verifiedOnChain=true.',
+          order: rec,
+        };
+      }
+
+      const chainCheck = await this.verifySettlementOnChain({
+        network: matched.network,
+        txHash,
+        payerAddress: policy.payerAddress,
+        payeeAddress: matched.payTo,
+        assetId: matched.asset,
+        amountAtomic: matched.amount,
+      });
+      if (!chainCheck.verified) {
+        const rec = await this.orderEngine.markUncertainRecoveryPending(
+          reserve.order.orderId,
+          `On-chain verification for tx ${txHash} did not confirm finality: ${chainCheck.reason || 'unverified'}`,
+          { txHash },
+        );
+        return {
+          ok: false,
+          status: 'recovery_pending',
+          code: 'SETTLEMENT_UNVERIFIED_ONCHAIN',
+          reason: rec.recoveryNote || 'Independent on-chain verification did not confirm finality.',
+          order: rec,
+        };
+      }
 
       await this.orderEngine.markSettled(reserve.order.orderId, {
         kind: 'x402_v2_exact',
         txHash,
         verifiedOnChain: true,
         actualPurchaseAtomic: matched.amount,
-        actualBuyerFeeAtomic: bal.estimatedBuyerFeeAtomic.toString(),
+        actualBuyerFeeAtomic: chainCheck.actualFeeAtomic ?? bal.estimatedBuyerFeeAtomic.toString(),
         settledAt: new Date().toISOString(),
+        blockHash: chainCheck.blockHash,
       });
 
       const delivered = await this.orderEngine.markDelivered(reserve.order.orderId, {

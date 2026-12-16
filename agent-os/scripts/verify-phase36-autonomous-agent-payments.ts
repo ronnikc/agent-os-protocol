@@ -103,8 +103,8 @@ function makeSignedPolicy(
     sellerScope: { mode: 'allowlist', allowedSellers: [SELLER_DID] },
     serviceScope: { mode: 'allowlist', allowedServices: ['my-avatar-studio'] },
     allowedOperations: ['x402-pay'],
-    issuedAt: new Date(Date.UTC(2026, 11, 16, 0, 0, 0)).toISOString(),
-    expiresAt: new Date(Date.UTC(2027, 0, 16, 0, 0, 0)).toISOString(),
+    issuedAt: new Date(Date.now() - 60_000).toISOString(),
+    expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
     ...overrides,
   };
   const policyDigest = computeSpendControlPolicyDigest(payload);
@@ -143,7 +143,8 @@ async function main(): Promise<void> {
     assert.ok(aliasCheck.errors.some((e) => e.code === SPEND_CONTROL_ERROR_CODES.PAYER_IS_OWNER_ACCOUNT));
 
     // Exact same 2 CCD quote produces authorized_auto, approval_required, and deny purely by editing policy!
-    const nowMs = Date.UTC(2026, 11, 16, 10, 0, 0);
+    const nowMs = Date.now();
+    const todayUtcKey = new Date(nowMs).toISOString().slice(0, 10);
     const quote: SpendOrderQuoteForDecision = {
       orderId: 'ord_quote_1',
       network: 'ccd:testnet',
@@ -159,7 +160,7 @@ async function main(): Promise<void> {
       quoteExpiresAt: new Date(nowMs + 300_000).toISOString(),
     };
     const emptyUsage = {
-      dailyWindowKey: '2026-12-16',
+      dailyWindowKey: todayUtcKey,
       dailyCommittedAtomic: 0n,
       openHoldPurchaseAtomic: 0n,
       totalCommittedAtomic: 0n,
@@ -168,6 +169,11 @@ async function main(): Promise<void> {
       payerAvailableAssetAtomic: 50_000_000n,
       payerAvailableFeeAtomic: 50_000_000n,
     };
+
+    // Explicit policy expiry boundary check (accepted 1ms before expiry, denied at exact expiry)
+    const expPol = makeSignedPolicy({ issuedAt: new Date(nowMs - 60_000).toISOString(), expiresAt: new Date(nowMs + 10_000).toISOString() });
+    assert.equal(validateSpendControlPolicy(expPol, { requireSignature: true, nowMs: Date.parse(expPol.expiresAt) - 1 }).valid, true);
+    assert.equal(validateSpendControlPolicy(expPol, { requireSignature: true, nowMs: Date.parse(expPol.expiresAt) }).valid, false);
 
     const polAuto = makeSignedPolicy({}, { autoApproveMaxAtomic: '2000000', maxPerOrderAtomic: '5000000' });
     const d1 = evaluateSpendControlDecision({ policy: polAuto, policyFrozen: false, policyRevoked: false, quote, usage: emptyUsage, nowMs });
@@ -461,7 +467,15 @@ async function main(): Promise<void> {
     assert.equal(restarted.verifyPrivateDeliveryToken(winner.order!.orderId, privateRetrievalToken), false);
 
     // UTC midnight rollover resets daily counters while keeping lifetime total intact!
-    clockMs = Date.UTC(2026, 11, 17, 0, 1, 0);
+    const tomorrowMidnightMs = Date.UTC(
+      new Date(clockMs).getUTCFullYear(),
+      new Date(clockMs).getUTCMonth(),
+      new Date(clockMs).getUTCDate() + 1,
+      0,
+      1,
+      0,
+    );
+    clockMs = tomorrowMidnightMs;
     const rolloverSummary = restarted.getBudgetSummary('bdg_race')!;
     assert.equal(rolloverSummary.remainingDailyAtomic, '5000000');
     assert.equal(rolloverSummary.budget.totalCommittedAtomic, '3000000');
@@ -919,7 +933,10 @@ async function main(): Promise<void> {
       },
     };
 
-    const deliveredBytes = Buffer.from('testnet-autonomous-avatar-png-bytes');
+    const deliveredBytes = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from('testnet-autonomous-avatar-png-bytes'),
+    ]);
     const deliveredSha = createHash('sha256').update(deliveredBytes).digest('hex');
     const mockMerchantFetch = (async (url: string | URL, init?: RequestInit) => {
       const u = String(url);
@@ -1202,10 +1219,35 @@ async function main(): Promise<void> {
       });
     }) as typeof fetch;
 
+    // Without an independent on-chain settlement verifier, merchant HTTP 200 MUST NOT fabricate verifiedOnChain=true!
+    const unverifiedV2Adapter = new X402V2ClientAdapter({
+      orderEngine: v2Engine,
+      signers: [mockBaseSigner],
+      fetchImpl: mockExternalV2Fetch,
+    });
+    const unverifiedRes = await unverifiedV2Adapter.execute({
+      budgetId: 'bdg_base_v2',
+      url: 'https://x402-doctor.fizzl.eu/v2/preflight',
+      selectedNetwork: 'eip155:8453',
+      selectedAsset: BASE_USDC,
+      selectedScheme: 'exact',
+      connectorId: 'verify-v2-unverified',
+      idempotencyKey: 'v2_unverified_1',
+    });
+    assert.equal(unverifiedRes.ok, false);
+    assert.equal(unverifiedRes.status, 'recovery_pending');
+    assert.equal(unverifiedRes.code, 'SETTLEMENT_UNVERIFIED_ONCHAIN');
+
+    // With an independent on-chain settlement verifier, standard PAYMENT-REQUIRED/SIGNATURE/RESPONSE settles & delivers cleanly!
     const v2Adapter = new X402V2ClientAdapter({
       orderEngine: v2Engine,
       signers: [mockBaseSigner],
       fetchImpl: mockExternalV2Fetch,
+      verifySettlementOnChain: async ({ txHash }) => ({
+        verified: txHash === `0x${'9'.repeat(64)}`,
+        actualFeeAtomic: '0',
+        blockHash: `0x${'c'.repeat(64)}`,
+      }),
     });
 
     // Exact mismatch fails closed (NEVER falls back to accepts[0]!)
@@ -1227,11 +1269,13 @@ async function main(): Promise<void> {
       selectedAsset: BASE_USDC,
       selectedScheme: 'exact',
       connectorId: 'verify-v2',
+      idempotencyKey: 'v2_verified_1',
     });
     assert.equal(okV2.ok, true);
     assert.equal(okV2.status, 'delivered');
     assert.equal(okV2.txHash, `0x${'9'.repeat(64)}`);
-    console.log('  [PASS] AO-36J: Standard x402 v2 HTTP interop (PAYMENT-REQUIRED/SIGNATURE/RESPONSE) & fail-closed offer mismatch verified');
+    v2Engine.close();
+    console.log('  [PASS] AO-36J: Standard x402 v2 HTTP interop (independent finality verification & fail-closed offer mismatch) verified');
 
     // -----------------------------------------------------------------------
     // 11. AO-36K: Gated Hosted Pilot Double-Entry Ledger (OFF by Default, Zero Fallback Treasury, Conservation & Pinned Withdrawal)
@@ -1340,16 +1384,16 @@ async function main(): Promise<void> {
     // -----------------------------------------------------------------------
     const matrixDoc = readFileSync(join(ROOT, 'docs/client-qualification-matrix.md'), 'utf8');
     const migrationDoc = readFileSync(join(ROOT, 'docs/migration-v5.md'), 'utf8');
-    for (const host of ['Claude Desktop', 'Claude Code CLI', 'Codex CLI', 'Claude.ai Web', 'ChatGPT / Codex Web Apps', 'Agent OS Desktop App']) {
-      assert.ok(matrixDoc.includes(host), `client-qualification-matrix.md missing host: ${host}`);
+    for (const host of ['Claude Desktop', 'Claude Code CLI', 'Codex CLI', 'Cursor', 'Claude.ai Web', 'ChatGPT Web', 'Agent OS Desktop App', 'Provisional']) {
+      assert.ok(matrixDoc.includes(host), `client-qualification-matrix.md missing host/status: ${host}`);
     }
     assert.ok(migrationDoc.includes('Browse Only') && migrationDoc.includes('wallet_approve_spend') && migrationDoc.includes('agent-os pay'));
-    console.log('  [PASS] AO-36L: Client Qualification Matrix & v4 -> v5 Migration Guide verified');
+    console.log('  [PASS] AO-36L: Honest Client Qualification Matrix & v4 -> v5 Migration Guide verified');
 
     // -----------------------------------------------------------------------
     // 13. AO-36M: Production Hardening — Owner Auth Wiring, Budget Listing, Legacy Quote Hygiene & Proxy OAuth Metadata
     // -----------------------------------------------------------------------
-    const listEngine = new AuthoritativeOrderEngine({ nowMs: () => Date.UTC(2026, 11, 16, 14, 0, 0) });
+    const listEngine = new AuthoritativeOrderEngine({ nowMs: () => nowMs });
     await listEngine.registerOrUpdatePolicy(makeSignedPolicy({ budgetId: 'bdg_owner_list_1', version: 1 }));
     const ownerBudgets = listEngine.listBudgetsForOwner(OWNER_DID);
     assert.equal(ownerBudgets.length, 1);
@@ -1399,9 +1443,179 @@ async function main(): Promise<void> {
     const serverTsHardened = readFileSync(join(ROOT, 'packages/lobby-server/src/server.ts'), 'utf8');
     assert.ok(serverTsHardened.includes("path === '/mcp/oauth-protected-resource'"), 'lobby-server must expose /mcp/oauth-protected-resource alongside /.well-known/oauth-protected-resource');
     assert.ok(serverTsHardened.includes("path === '/api/v1/spend-control/budgets' && req.method === 'GET'"), 'lobby-server must expose GET /api/v1/spend-control/budgets');
+    listEngine.close();
     console.log('  [PASS] AO-36M: Production hardening (owner auth wiring, budget listing, legacy quote normalization & OAuth proxy route) verified');
 
-    console.log('\nPhase 36 Sprint 1+2+3+RC autonomous agent payments verification passed cleanly.\n');
+    // -----------------------------------------------------------------------
+    // 14. AO-36N: Phase 36 Audit Closeout — Multi-Instance SQLite WAL Race, Cross-Instance Freeze,
+    //     Signing-Boundary Policy Supersede, Mandatory Crypto Verify, Same-Asset Fee Holds & Private Delivery Contract
+    // -----------------------------------------------------------------------
+    const sharedSqlitePath = join(tmpDir, 'shared-wal-audit.sqlite');
+    const instA = new AuthoritativeOrderEngine({ persistPath: sharedSqlitePath, nowMs: () => nowMs });
+    const instB = new AuthoritativeOrderEngine({ persistPath: sharedSqlitePath, nowMs: () => nowMs });
+    await instA.registerOrUpdatePolicy(
+      makeSignedPolicy(
+        { budgetId: 'bdg_wal_two_inst', version: 1 },
+        {
+          maxPerOrderAtomic: '3000000',
+          maxDailyAtomic: '4000000',
+          autoApproveMaxAtomic: '3000000',
+          maxBuyerFeeAtomic: '500000',
+        },
+      ),
+    );
+    // Two separate engine instances opened on the SAME SQLite file compete for 3 CCD each out of 4 CCD daily cap!
+    const [walResA, walResB] = await Promise.all([
+      instA.requestOrderReservation({
+        budgetId: 'bdg_wal_two_inst',
+        idempotencyKey: 'wal_idem_a',
+        requestDigest: 'wal_req_a',
+        buyerAgentDid: AGENT_DID,
+        connectorId: 'process-a',
+        quote: { ...quoteBase, purchaseAtomic: '3000000' },
+        payerAvailableAssetAtomic: 50_000_000n,
+        payerAvailableFeeAtomic: 50_000_000n,
+      }),
+      instB.requestOrderReservation({
+        budgetId: 'bdg_wal_two_inst',
+        idempotencyKey: 'wal_idem_b',
+        requestDigest: 'wal_req_b',
+        buyerAgentDid: AGENT_DID,
+        connectorId: 'process-b',
+        quote: { ...quoteBase, purchaseAtomic: '3000000' },
+        payerAvailableAssetAtomic: 50_000_000n,
+        payerAvailableFeeAtomic: 50_000_000n,
+      }),
+    ]);
+    assert.equal([walResA, walResB].filter((r) => r.ok && r.order?.status === 'reserved').length, 1, 'Exactly ONE instance must win SQLite WAL reservation');
+    assert.equal([walResA, walResB].filter((r) => !r.ok && r.code === SPEND_CONTROL_ERROR_CODES.HARD_DAILY_EXCEEDED).length, 1, 'Second instance must be denied HARD_DAILY_EXCEEDED');
+    const walWinner = walResA.ok ? walResA.order! : walResB.order!;
+
+    // Reopen a 3rd fresh instance on the same file: BOTH decisions must survive!
+    const instC = new AuthoritativeOrderEngine({ persistPath: sharedSqlitePath, nowMs: () => nowMs });
+    assert.equal(instC.listOrdersForBudget('bdg_wal_two_inst').length, 2, 'Both winning & denied orders must survive in SQLite WAL');
+
+    // Cross-instance Freeze: freezing via instA immediately blocks markSubmitted on instB!
+    await instA.freezeBudget('bdg_wal_two_inst', 'Emergency owner freeze');
+    assert.equal(instB.getBudgetSummary('bdg_wal_two_inst')?.budget.frozen, true);
+    await assert.rejects(
+      () => instB.markSubmitted(walWinner.orderId, { attemptId: 'att_frozen' }),
+      new RegExp(SPEND_CONTROL_ERROR_CODES.POLICY_FROZEN),
+    );
+    await instA.unfreezeBudget('bdg_wal_two_inst');
+
+    // Policy edit (v1 -> v2 cap reduction) immediately invalidates previously reserved v1 order!
+    await instA.registerOrUpdatePolicy(
+      makeSignedPolicy(
+        { budgetId: 'bdg_wal_two_inst', version: 2 },
+        {
+          maxPerOrderAtomic: '1000000',
+          maxDailyAtomic: '4000000',
+          autoApproveMaxAtomic: '1000000',
+          maxBuyerFeeAtomic: '500000',
+        },
+      ),
+    );
+    assert.equal(instB.getOrderStatus(walWinner.orderId)?.status, 'expired', 'Previously reserved v1 order must expire on policy v2 update');
+    await assert.rejects(() => instB.markSubmitted(walWinner.orderId, { attemptId: 'att_superseded' }));
+
+    // Same-asset fee hold deduction: payer has 2.2 CCD -> Order 1 (1 CCD + 0.3 CCD fee = 1.3 CCD held) leaves 0.9 CCD -> Order 2 (1 CCD) MUST fail INSUFFICIENT_FUNDS!
+    const feeCheckEngine = new AuthoritativeOrderEngine({ nowMs: () => nowMs });
+    await feeCheckEngine.registerOrUpdatePolicy(
+      makeSignedPolicy(
+        { budgetId: 'bdg_same_asset_fee', version: 1 },
+        { maxPerOrderAtomic: '2000000', maxDailyAtomic: '5000000', autoApproveMaxAtomic: '2000000', maxBuyerFeeAtomic: '500000' },
+      ),
+    );
+    const feeOrd1 = await feeCheckEngine.requestOrderReservation({
+      budgetId: 'bdg_same_asset_fee',
+      idempotencyKey: 'fee_ord_1',
+      requestDigest: 'fee_req_1',
+      buyerAgentDid: AGENT_DID,
+      connectorId: 'fee-test',
+      quote: { ...quoteBase, purchaseAtomic: '1000000', buyerFeeAtomic: '300000' },
+      payerAvailableAssetAtomic: 2_200_000n,
+      payerAvailableFeeAtomic: 2_200_000n,
+    });
+    assert.equal(feeOrd1.ok, true);
+    const feeOrd2 = await feeCheckEngine.requestOrderReservation({
+      budgetId: 'bdg_same_asset_fee',
+      idempotencyKey: 'fee_ord_2',
+      requestDigest: 'fee_req_2',
+      buyerAgentDid: AGENT_DID,
+      connectorId: 'fee-test',
+      quote: { ...quoteBase, purchaseAtomic: '1000000', buyerFeeAtomic: '100000' },
+      payerAvailableAssetAtomic: 2_200_000n,
+      payerAvailableFeeAtomic: 2_200_000n,
+    });
+    assert.equal(feeOrd2.ok, false);
+    assert.equal(feeOrd2.code, SPEND_CONTROL_ERROR_CODES.INSUFFICIENT_AVAILABLE_FUNDS);
+    feeCheckEngine.close();
+
+    // Mandatory cryptographic verification fails closed when no verifier is supplied!
+    const strictCryptoEngine = new AuthoritativeOrderEngine({ requireCryptographicVerification: true, nowMs: () => nowMs });
+    await assert.rejects(
+      () => strictCryptoEngine.registerOrUpdatePolicy(makeSignedPolicy({ budgetId: 'bdg_strict_no_ver' })),
+      new RegExp(SPEND_CONTROL_ERROR_CODES.POLICY_UNSIGNED),
+    );
+    strictCryptoEngine.close();
+
+    // Private artifact fails closed when .meta.json is missing after restart!
+    const artDiskStorePath = join(tmpDir, 'art-restart-services.json');
+    const artStore1 = new X402ServiceMarketplaceStore({ persistPath: artDiskStorePath, seedDefaults: false });
+    const storedPriv2 = artStore1.storePrivateArtifact('my-avatar-studio', 'image/png', deliveredBytes.toString('base64'));
+    assert.ok(storedPriv2.artifact.id.startsWith('priv_'));
+    const artStore2 = new X402ServiceMarketplaceStore({ persistPath: artDiskStorePath, seedDefaults: false });
+    assert.equal(artStore2.verifyArtifactAccessToken(storedPriv2.artifact.id, storedPriv2.accessToken), true);
+    assert.equal(artStore2.verifyArtifactAccessToken(storedPriv2.artifact.id, 'wrong-token'), false);
+    // Simulate corrupted/deleted meta file -> MUST remain private & deny access!
+    const metaFile = join(tmpDir, 'x402-artifacts', `${storedPriv2.artifact.id}.meta.json`);
+    rmSync(metaFile, { force: true });
+    const artStore3 = new X402ServiceMarketplaceStore({ persistPath: artDiskStorePath, seedDefaults: false });
+    assert.equal(artStore3.verifyArtifactAccessToken(storedPriv2.artifact.id, storedPriv2.accessToken), false);
+
+    // MCP pay_x402_service scrubs raw private access tokens & retrieval tokens from model response!
+    const mcpPaired = new AgentOsCommerceMcpServer(
+      {
+        agentDid: AGENT_DID,
+        ownerDid: OWNER_DID,
+        maxPerPaymentUsd: 0,
+        maxPerDayUsd: 0,
+        autoApproveMaxUsd: 0,
+        connectedChains: ['ccd:testnet'],
+        allowedSellers: [],
+      },
+      { orderEngine: autoEngine, autonomousPayer: autoPayer, boundBudgetId: 'bdg_auto_testnet' },
+    );
+    const mcpPayResp = (await mcpPaired.handleRequest({
+      jsonrpc: '2.0',
+      id: 'mcp_scrub_1',
+      method: 'tools/call',
+      params: {
+        name: 'pay_x402_service',
+        arguments: {
+          service: 'my-avatar-studio',
+          network: 'ccd:testnet',
+          asset: 'CCD',
+          idempotency_key: 'mcp_scrub_unique_1',
+          input: { agentName: 'Scrub Check', prompt: 'Private check' },
+        },
+      },
+    })) as { result?: { structuredContent?: Record<string, unknown> } };
+    const mcpJson = JSON.stringify(mcpPayResp.result?.structuredContent ?? {});
+    assert.equal(mcpJson.includes('priv_tok'), false, 'MCP pay_x402_service must NEVER leak privateAccessToken to model');
+    assert.equal(mcpJson.includes('dlv_'), false, 'MCP pay_x402_service must NEVER leak privateRetrievalToken to model');
+    assert.equal(mcpJson.includes('?token='), false, 'MCP pay_x402_service must NEVER leak ?token= URLs to model');
+
+    instA.close();
+    instB.close();
+    instC.close();
+    engine.close();
+    restarted.close();
+    autoEngine.close();
+    console.log('  [PASS] AO-36N: Multi-instance SQLite WAL race, cross-instance freeze, policy-supersede expiry, same-asset fee holds, strict crypto verify, private artifact fail-closed restart & MCP token scrubbing verified');
+
+    console.log('\nPhase 36 Sprint 1+2+3+Audit-Closeout autonomous agent payments verification passed cleanly.\n');
   } finally {
     try {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

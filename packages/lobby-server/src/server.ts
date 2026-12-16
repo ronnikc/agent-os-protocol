@@ -44,6 +44,8 @@ import { WebSocketServer, WebSocket } from 'ws';
 import {
   AgentOsCommerceMcpServer,
   AuthoritativeOrderEngine,
+  buildOwnerApprovalSigningMessage,
+  buildSpendControlPolicySigningMessage,
   X402ServiceMarketplaceStore,
   areSameAccountOrAlias,
   type JsonRpcRequest as CommerceJsonRpcRequest,
@@ -105,7 +107,7 @@ import { relayLobbyMessageToChatApps } from './integrations/chatRelay.js';
 import { handleInboundChatWebhook, type WebhookProvider } from './integrations/chatWebhook.js';
 import { generateNonceChallenge, verifyProofAndIssueToken, validateSessionToken, walletDiscoveryIdentity, issueSessionToken, assertDevBridgeNotInProduction, devTrustWalletSignatures, isProduction } from './auth/identityProof.js';
 import { createWalletChallenge, verifyWalletChallenge } from './auth/wallet-signin.js';
-import { GrpcAccountInfoSource, type AccountInfoSource } from './auth/concordium-verifier.js';
+import { GrpcAccountInfoSource, verifyAccountSignatureFresh, type AccountInfoSource } from './auth/concordium-verifier.js';
 import { authorizeLobbyManager, isLobbyManager, claimLobbyOwnership, lobbyOwnerRef } from './auth/lobbyAuthz.js';
 import { TEST_ADMIN_IDENTITY, TEST_ADMIN_LOBBY_ID, liveTestAdminConfig, testAdminKeyDigest } from './auth/identityProof.js';
 import { signInTestAdmin } from './auth/testAdmin.js';
@@ -658,8 +660,55 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       persistPath: options.store ? undefined : join(homedir(), '.agent-os-lobby', 'x402-services.json'),
       seedDefaults: false,
     });
+  // On-chain account-info source for production wallet sign-in & Spend Control verification (gRPC unless a mock is injected).
+  const accountInfoSource: AccountInfoSource = options.accountInfoSource ?? new GrpcAccountInfoSource();
+  const parseWalletSignatureForVerify = (rawSig: string): unknown => {
+    const trimmed = String(rawSig || '').trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        return JSON.parse(trimmed);
+      } catch {
+        return trimmed;
+      }
+    }
+    return trimmed;
+  };
   const orderEngine = new AuthoritativeOrderEngine({
-    persistPath: options.store ? undefined : join(homedir(), '.agent-os-lobby', 'spend-control-orders.json'),
+    persistPath: options.store ? undefined : join(homedir(), '.agent-os-lobby', 'spend-control-orders.sqlite'),
+    requireCryptographicVerification: isProduction(),
+    verifyOwnerPolicySignature: isProduction()
+      ? async (policy) => {
+          const net = policy.network === 'ccd:testnet' ? 'testnet' : 'mainnet';
+          const msg = buildSpendControlPolicySigningMessage(policy);
+          return verifyAccountSignatureFresh(
+            msg,
+            policy.ownerAccountAddress,
+            parseWalletSignatureForVerify(policy.ownerSignature.signature),
+            net,
+            accountInfoSource,
+          );
+        }
+      : undefined,
+    verifyOwnerApprovalEvidence: isProduction()
+      ? async (challenge, evidence, policy, decision) => {
+          const net = policy.network === 'ccd:testnet' ? 'testnet' : 'mainnet';
+          const msg = buildOwnerApprovalSigningMessage({
+            decision,
+            orderId: challenge.orderId,
+            challengeId: challenge.challengeId,
+            termsDigest: challenge.termsDigest,
+            policyVersion: challenge.policyVersion,
+            expiresAt: challenge.expiresAt,
+          });
+          return verifyAccountSignatureFresh(
+            msg,
+            policy.ownerAccountAddress,
+            parseWalletSignatureForVerify(evidence.signature),
+            net,
+            accountInfoSource,
+          );
+        }
+      : undefined,
   });
   const orgPolicyDistributor = options.orgPolicyDistributor ?? new OrgPolicyDistributor();
   const resolvedGithubSecret = options.githubWebhookSecret ?? process.env.AGENT_OS_GITHUB_WEBHOOK_SECRET ?? '';
@@ -698,8 +747,6 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const client = new GitHubRepoClient(owner, repo, () => getInstallationToken(integration.installation_id!));
     return client.readSourceArchive(attempt.sourceRevision, signal);
   }));
-  // On-chain account-info source for production wallet sign-in (gRPC unless a mock is injected).
-  const accountInfoSource: AccountInfoSource = options.accountInfoSource ?? new GrpcAccountInfoSource();
   // Phase 8: wire a read-only identity verifier only when an indexer URL is configured. Without it
   // the coordinator's fail-closed default applies (a verified-identity policy denies everyone),
   // and the server still boots with no network dependency.
@@ -2384,18 +2431,55 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required for out-of-band approval.' }, actorOwnerDid ? 403 : 401);
         }
         const body = (await readBody(req)) as Record<string, unknown>;
+        let availAsset: bigint | null =
+          body.payerAvailableAssetAtomic !== undefined && body.payerAvailableAssetAtomic !== null
+            ? BigInt(String(body.payerAvailableAssetAtomic))
+            : null;
+        let availFee: bigint | null =
+          body.payerAvailableFeeAtomic !== undefined && body.payerAvailableFeeAtomic !== null
+            ? BigInt(String(body.payerAvailableFeeAtomic))
+            : null;
+        if (
+          body.decision === 'approve' &&
+          (availAsset === null || availFee === null) &&
+          (existingOrd.quote.network === 'ccd:mainnet' || existingOrd.quote.network === 'ccd:testnet') &&
+          existingOrd.payerAddress
+        ) {
+          try {
+            const wpBase =
+              existingOrd.quote.network === 'ccd:testnet'
+                ? 'https://wallet-proxy.testnet.concordium.com'
+                : 'https://wallet-proxy.mainnet.concordium.software';
+            const balRes = await fetch(`${wpBase}/v0/accBalance/${encodeURIComponent(existingOrd.payerAddress)}`, {
+              signal: AbortSignal.timeout(8000),
+            });
+            if (balRes.ok) {
+              const balJson = (await balRes.json()) as {
+                finalizedBalance?: {
+                  accountAmount?: string;
+                  accountAtDisposal?: string;
+                  accountStakedAmount?: string;
+                  accountCooldownAmount?: string;
+                };
+              };
+              const fb = balJson?.finalizedBalance;
+              const spendableStr = fb?.accountAtDisposal ?? fb?.accountAmount;
+              if (spendableStr && /^\d+$/.test(spendableStr)) {
+                const microCcd = BigInt(spendableStr);
+                if (availFee === null && existingOrd.quote.feeAssetId === 'CCD') availFee = microCcd;
+                if (availAsset === null && existingOrd.quote.assetId === 'CCD') availAsset = microCcd;
+              }
+            }
+          } catch {
+            // Fail closed via null available balance when live wallet-proxy balance cannot be verified
+          }
+        }
         const resolved = await orderEngine.resolveOwnerApproval({
           orderId,
           decision: body.decision as 'approve' | 'reject',
           evidence: body.evidence as any,
-          payerAvailableAssetAtomic:
-            body.payerAvailableAssetAtomic !== undefined && body.payerAvailableAssetAtomic !== null
-              ? BigInt(String(body.payerAvailableAssetAtomic))
-              : null,
-          payerAvailableFeeAtomic:
-            body.payerAvailableFeeAtomic !== undefined && body.payerAvailableFeeAtomic !== null
-              ? BigInt(String(body.payerAvailableFeeAtomic))
-              : null,
+          payerAvailableAssetAtomic: availAsset,
+          payerAvailableFeeAtomic: availFee,
           liveBindingNonce: typeof body.liveBindingNonce === 'string' ? body.liveBindingNonce : undefined,
           livePayerAddress: typeof body.livePayerAddress === 'string' ? body.livePayerAddress : undefined,
           pinnedUsdRate: (body.pinnedUsdRate as any) ?? undefined,
