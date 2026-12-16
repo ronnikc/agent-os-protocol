@@ -864,6 +864,201 @@ export async function executeX402Service(params: {
   return { ok: true, contentType: 'text/markdown', text, providerUsed: provider, modelUsed: model, liveModelExecuted: true };
 }
 
+export function decimalsForX402Asset(asset: string, network?: string): number {
+  const sym = String(asset || '').trim().toUpperCase().replace(/^PLT:/, '');
+  const net = String(network || '').trim().toLowerCase();
+  if (sym === 'CCD' || net.startsWith('ccd:')) return 6;
+  if (sym === 'USDC' || sym === 'USDT' || sym === 'EURQ' || sym === 'EURR' || sym === 'USDR') return 6;
+  if (sym === 'SOL') return 9;
+  if (sym === 'ETH' || sym === 'BNB' || sym === 'MATIC') return 18;
+  return 6;
+}
+
+/** Strictly converts an exact decimal string into integer base units; rejects unsupported fractional precision! */
+export function parseDecimalToBaseUnitsStrict(amountDisplay: string, decimals = 6): bigint {
+  const s = String(amountDisplay ?? '').trim();
+  if (!/^\d+(?:\.\d+)?$/.test(s)) {
+    throw new Error(`INVALID_DECIMAL_AMOUNT: "${s}" is not a valid non-negative decimal number.`);
+  }
+  const [whole, frac = ''] = s.split('.');
+  if (frac.length > decimals) {
+    throw new Error(
+      `UNSUPPORTED_DECIMAL_PRECISION: Amount "${s}" has ${frac.length} fractional digits, exceeding asset precision (${decimals}).`,
+    );
+  }
+  return BigInt(whole + frac.padEnd(decimals, '0'));
+}
+
+/** Strictly formats integer base units into an exact canonical decimal string (zero float rounding!). */
+export function formatBaseUnitsToDecimal(amountAtomic: string | bigint, decimals = 6): string {
+  const v = typeof amountAtomic === 'bigint' ? amountAtomic : BigInt(String(amountAtomic ?? '0').trim());
+  if (v < 0n) throw new Error('INVALID_ATOMIC_AMOUNT: Base units must be non-negative.');
+  const scale = 10n ** BigInt(decimals);
+  const whole = v / scale;
+  const frac = (v % scale).toString().padStart(decimals, '0').replace(/0+$/, '');
+  return frac ? `${whole.toString()}.${frac}` : whole.toString();
+}
+
+export interface ParsedQuotedX402Rail {
+  scheme: string;
+  network: string;
+  asset: string;
+  payTo: string;
+  amountAtomic: string;
+  amountDisplay: string;
+  decimals: number;
+  sellerDid: string;
+  serviceSlug: string;
+  serviceName: string;
+  paymentId?: string;
+  expiresAt: string;
+}
+
+/**
+ * Shared strict x402 HTTP 402 quote parser for BOTH Agent OS merchant quotes (`amountDisplay`)
+ * and external x402 v2 quotes (`maxAmountRequired`). Rejects ambiguous units or conflicting values!
+ */
+export function parseQuotedX402Rail(
+  quoteBody: Record<string, unknown> | null | undefined,
+  network: string,
+  assetId: string,
+  decimalsOverride?: number,
+): ParsedQuotedX402Rail | null {
+  if (!quoteBody || typeof quoteBody !== 'object') return null;
+  const accepts = Array.isArray(quoteBody.accepts) ? (quoteBody.accepts as Array<Record<string, unknown>>) : [];
+  const targetNet = normalizeMerchantChain(network).toLowerCase();
+  const targetAsset = String(assetId || '').trim().toUpperCase();
+  const matched = accepts.find(
+    (r) =>
+      normalizeMerchantChain(String(r?.network || r?.chain || '')).toLowerCase() === targetNet &&
+      String(r?.asset || '').trim().toUpperCase() === targetAsset,
+  );
+  if (!matched) return null;
+  const payTo = String(matched.payTo || '').trim();
+  if (!payTo) return null;
+
+  const decimals = decimalsOverride ?? decimalsForX402Asset(targetAsset, targetNet);
+  const rawDisplay = matched.amountDisplay !== undefined && matched.amountDisplay !== null ? String(matched.amountDisplay).trim() : '';
+  const rawAtomic = matched.maxAmountRequired !== undefined && matched.maxAmountRequired !== null ? String(matched.maxAmountRequired).trim() : '';
+  if (!rawDisplay && !rawAtomic) return null;
+
+  let atomicBig: bigint;
+  let canonicalDisplay: string;
+  if (rawDisplay && rawAtomic) {
+    if (!/^\d+$/.test(rawAtomic)) {
+      throw new Error(`X402_QUOTE_AMBIGUOUS_UNITS: Invalid maxAmountRequired "${rawAtomic}".`);
+    }
+    const fromDisplay = parseDecimalToBaseUnitsStrict(rawDisplay, decimals);
+    const fromAtomic = BigInt(rawAtomic);
+    if (fromDisplay !== fromAtomic) {
+      throw new Error(
+        `X402_QUOTE_PRICE_CONFLICT: Quoted amountDisplay (${rawDisplay} -> ${fromDisplay}) conflicts with maxAmountRequired (${fromAtomic}).`,
+      );
+    }
+    atomicBig = fromAtomic;
+    canonicalDisplay = formatBaseUnitsToDecimal(atomicBig, decimals);
+  } else if (rawDisplay) {
+    atomicBig = parseDecimalToBaseUnitsStrict(rawDisplay, decimals);
+    canonicalDisplay = formatBaseUnitsToDecimal(atomicBig, decimals);
+  } else {
+    if (!/^\d+$/.test(rawAtomic)) {
+      throw new Error(`X402_QUOTE_AMBIGUOUS_UNITS: Invalid maxAmountRequired "${rawAtomic}".`);
+    }
+    atomicBig = BigInt(rawAtomic);
+    canonicalDisplay = formatBaseUnitsToDecimal(atomicBig, decimals);
+  }
+  if (atomicBig <= 0n) return null;
+
+  const svcObj = (quoteBody.service && typeof quoteBody.service === 'object' ? quoteBody.service : null) as Record<string, unknown> | null;
+  const sellerDid = String(
+    svcObj?.publisherDid ||
+      quoteBody.sellerDid ||
+      (targetNet.startsWith('ccd:') ? `did:ccd:${targetNet.split(':')[1] || 'mainnet'}:${payTo}` : payTo),
+  ).trim();
+  const serviceSlug = String(svcObj?.slug || quoteBody.serviceSlug || '').trim();
+  const serviceName = String(svcObj?.title || quoteBody.serviceName || serviceSlug).trim();
+  const paymentId = typeof quoteBody.paymentId === 'string' && quoteBody.paymentId.trim() ? quoteBody.paymentId.trim() : undefined;
+  const rawExpiresAt = typeof quoteBody.expiresAt === 'string' && quoteBody.expiresAt.trim() ? quoteBody.expiresAt.trim() : '';
+  let expiresAt: string;
+  if (rawExpiresAt) {
+    const parsedExp = Date.parse(rawExpiresAt);
+    if (!Number.isFinite(parsedExp)) {
+      throw new Error(`X402_QUOTE_INVALID_EXPIRY: Unparseable quote expiresAt "${rawExpiresAt}".`);
+    }
+    expiresAt = new Date(parsedExp).toISOString();
+  } else {
+    const timeoutSec = Math.max(30, Math.min(3600, Number(matched.maxTimeoutSeconds || 300)));
+    expiresAt = new Date(Date.now() + timeoutSec * 1000).toISOString();
+  }
+
+  return {
+    scheme: String(matched.scheme || 'exact'),
+    network: normalizeMerchantChain(String(matched.network || matched.chain || network)),
+    asset: targetAsset,
+    payTo,
+    amountAtomic: atomicBig.toString(),
+    amountDisplay: canonicalDisplay,
+    decimals,
+    sellerDid,
+    serviceSlug,
+    serviceName,
+    paymentId,
+    expiresAt,
+  };
+}
+
+export interface BuildX402PaymentHeaderInput {
+  paymentId?: string;
+  network: string;
+  asset: string;
+  payTo: string;
+  amountAtomic: string | bigint;
+  decimals?: number;
+  payer?: string;
+  txHash?: string;
+  signature?: string;
+  scheme?: string;
+  settlementKind?: 'direct_onchain' | 'hosted_allowance_payable';
+  orderId?: string;
+  internalPaymentId?: string;
+}
+
+/**
+ * Single canonical x402 payment header serializer shared by hosted runner, dedicated client & CLI.
+ * Always emits exact `payTo` + `amountDisplay` (formatted strictly from base units) + `amountAtomic`.
+ */
+export function buildX402PaymentHeaderPayload(input: BuildX402PaymentHeaderInput): Record<string, unknown> {
+  const network = normalizeMerchantChain(input.network);
+  const asset = String(input.asset || '').trim().toUpperCase();
+  const payTo = String(input.payTo || '').trim();
+  const decimals = input.decimals ?? decimalsForX402Asset(asset, network);
+  const atomicStr = typeof input.amountAtomic === 'bigint' ? input.amountAtomic.toString() : String(input.amountAtomic).trim();
+  if (!/^\d+$/.test(atomicStr) || BigInt(atomicStr) <= 0n) {
+    throw new Error(`INVALID_ATOMIC_AMOUNT: Expected positive integer base units, got "${atomicStr}".`);
+  }
+  const amountDisplay = formatBaseUnitsToDecimal(atomicStr, decimals);
+  const payload: Record<string, unknown> = {
+    network,
+    asset,
+    payTo,
+    amountDisplay,
+    amountAtomic: atomicStr,
+  };
+  if (input.paymentId) payload.paymentId = input.paymentId;
+  if (input.payer) payload.payer = input.payer;
+  if (input.txHash) payload.txHash = input.txHash;
+  if (input.signature) payload.signature = input.signature;
+  if (input.scheme) payload.scheme = input.scheme;
+  if (input.settlementKind) payload.settlementKind = input.settlementKind;
+  if (input.orderId) payload.orderId = input.orderId;
+  if (input.internalPaymentId) payload.internalPaymentId = input.internalPaymentId;
+  return payload;
+}
+
+export function encodeX402PaymentHeader(input: BuildX402PaymentHeaderInput): string {
+  return Buffer.from(JSON.stringify(buildX402PaymentHeaderPayload(input)), 'utf8').toString('base64');
+}
+
 export function parseX402PaymentHeader(rawHeader: string | undefined | null): X402ParsedPaymentHeader | null {
   const raw = String(rawHeader || '').trim();
   if (!raw) return null;
@@ -883,6 +1078,17 @@ export function parseX402PaymentHeader(rawHeader: string | undefined | null): X4
       const payTo = String(parsed.payTo || parsed.recipient || '').trim();
       const amountDisplay = String(parsed.amountDisplay ?? parsed.amount ?? '').trim();
       if (!network || !asset || !payTo || !amountDisplay) continue;
+      // Reject conflicting amountDisplay vs amountAtomic if both are present!
+      if (parsed.amountAtomic !== undefined && parsed.amountAtomic !== null) {
+        const rawAtomic = String(parsed.amountAtomic).trim();
+        if (!/^\d+$/.test(rawAtomic)) continue;
+        const dec = decimalsForX402Asset(asset, network);
+        try {
+          if (parseDecimalToBaseUnitsStrict(amountDisplay, dec) !== BigInt(rawAtomic)) continue;
+        } catch {
+          continue;
+        }
+      }
       return {
         paymentId: typeof parsed.paymentId === 'string' ? parsed.paymentId.trim() : undefined,
         network,
@@ -1470,16 +1676,26 @@ export class X402ServiceMarketplaceStore {
       paymentId,
       expiresAt,
       invokeUrl,
-      accepts: svc.paymentRails.map((r) => ({
-        scheme: r.scheme,
-        network: r.chain,
-        networkName: r.networkName,
-        asset: r.asset,
-        amountDisplay: r.amountDisplay,
-        amountUsdEstimate: r.amountUsdEstimate,
-        payTo: r.payTo,
-        maxTimeoutSeconds: 300,
-      })),
+      accepts: svc.paymentRails.map((r) => {
+        const dec = decimalsForX402Asset(r.asset, r.chain);
+        let maxAmountRequired: string | undefined;
+        try {
+          maxAmountRequired = parseDecimalToBaseUnitsStrict(r.amountDisplay, dec).toString();
+        } catch {
+          maxAmountRequired = undefined;
+        }
+        return {
+          scheme: r.scheme,
+          network: r.chain,
+          networkName: r.networkName,
+          asset: r.asset,
+          amountDisplay: r.amountDisplay,
+          ...(maxAmountRequired ? { maxAmountRequired } : {}),
+          amountUsdEstimate: r.amountUsdEstimate,
+          payTo: r.payTo,
+          maxTimeoutSeconds: 300,
+        };
+      }),
       buyerRequirements: normalizeBuyerRequirementsForQuote(svc.buyerRequirements),
       inputSchema: svc.inputSchema,
       sampleInput: svc.sampleInput,

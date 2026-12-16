@@ -38,6 +38,7 @@ const STORE_NAME = 'vault';
 const VAULT_KEY = 'primary_v1';
 const JOURNAL_KEY = 'signed_orders_v1';
 const PENDING_IP_KEY = 'pending_ip_v1';
+const PENDING_RETURN_KEY = 'pending_return_v1';
 
 const state = {
   allowedLauncherOrigins: ['https://agent-os-protocol.com', 'https://www.agent-os-protocol.com'],
@@ -55,10 +56,12 @@ const state = {
   signedOrderJournal: new Map(),
   boundPolicyDigest: '',
   maxPerOrderMicroCcd: undefined,
+  grantExpiresAtSec: 0,
   sessionExpiresAtSec: 0,
   providers: [],
   globalContext: null,
   pendingIpSession: null,
+  pendingReturnRecord: null,
 };
 
 function openIdb() {
@@ -263,8 +266,9 @@ function downloadEncryptedBackupFile() {
 }
 
 function notifyLauncher(type, payload) {
-  if (!window.opener || !state.launcherOrigin) return;
+  if (!window.opener || !state.launcherOrigin) return false;
   window.opener.postMessage({ channel: 'agent-os-wallet-signer/v1', type, payload }, state.launcherOrigin);
+  return true;
 }
 
 async function ensureIdentityProvidersLoaded(network) {
@@ -295,7 +299,41 @@ async function pollIdentityCodeUriAndSeal(codeUri, ipId) {
     return false;
   }
   const net = state.envelope.publicMetadata.network;
+  if (
+    state.pendingIpSession &&
+    Number.isInteger(state.pendingIpSession.ipId) &&
+    Number.isInteger(ipId) &&
+    ipId !== state.pendingIpSession.ipId
+  ) {
+    throw new Error(
+      `IP_CALLBACK_MISMATCH: Callback ipId (${ipId}) does not match initiated Identity Provider (#${state.pendingIpSession.ipId}).`,
+    );
+  }
   const resolvedIpId = Number.isInteger(ipId) ? ipId : Number(state.pendingIpSession?.ipId ?? $('ip-select')?.value ?? 0);
+  let parsedCodeUrl;
+  try {
+    parsedCodeUrl = new URL(codeUri);
+  } catch {
+    throw new Error('Invalid Identity Provider code_uri.');
+  }
+  if (parsedCodeUrl.protocol !== 'https:') {
+    throw new Error('Identity Provider code_uri must use HTTPS.');
+  }
+  await ensureIdentityProvidersLoaded(net);
+  const matchingProvider = state.providers.find((p) => Number(p.ipInfo?.ipIdentity) === resolvedIpId);
+  if (matchingProvider?.metadata?.issuanceStart) {
+    try {
+      const expectedHost = new URL(matchingProvider.metadata.issuanceStart).hostname.toLowerCase();
+      const actualHost = parsedCodeUrl.hostname.toLowerCase();
+      if (actualHost !== expectedHost && !actualHost.endsWith(`.${expectedHost.split('.').slice(-2).join('.')}`)) {
+        throw new Error(
+          `IP_CALLBACK_HOST_MISMATCH: code_uri host (${actualHost}) does not match Identity Provider host (${expectedHost}).`,
+        );
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message.includes('IP_CALLBACK_HOST_MISMATCH')) throw e;
+    }
+  }
   setStatus('account-status', `Checking Identity Provider status for IP #${resolvedIpId}…`);
 
   for (let attempt = 0; attempt < 20; attempt++) {
@@ -414,6 +452,7 @@ async function boot() {
 
   state.envelope = await idbGet(VAULT_KEY);
   state.pendingIpSession = await idbGet(PENDING_IP_KEY);
+  state.pendingReturnRecord = await idbGet(PENDING_RETURN_KEY);
   const savedJournal = await idbGet(JOURNAL_KEY);
   if (Array.isArray(savedJournal)) {
     state.signedOrderJournal = new Map(savedJournal);
@@ -504,6 +543,24 @@ $('btn-unlock-vault')?.addEventListener('click', async () => {
         setStatus('account-status', e instanceof Error ? e.message : String(e), true);
       });
     }
+    // W4: Automatically reconcile any durable in-flight Return-of-Funds broadcast after reload!
+    if (state.pendingReturnRecord?.txHash && state.envelope.publicMetadata?.accountStatus === 'confirmed') {
+      const pend = state.pendingReturnRecord;
+      setStatus('active-status', `Reconciling previously submitted Return-of-Funds tx ${pend.txHash.slice(0, 12)}…`);
+      void pollSubmissionFinality(pend.network, pend.txHash, 60_000)
+        .then(async (fin) => {
+          await idbPut(PENDING_RETURN_KEY, null);
+          state.pendingReturnRecord = null;
+          await refreshDedicatedBalance();
+          setStatus(
+            'active-status',
+            `✓ Reconciled Return of Funds FINALIZED (${formatMicroCcd(pend.amountMicroCcd)} CCD → ${pend.destination.slice(0, 12)}…, tx ${pend.txHash.slice(0, 12)}…, fee ${formatMicroCcd(fin.actualFeeAtomic || '0')} CCD).`,
+          );
+        })
+        .catch((e) => {
+          setStatus('active-status', `Pending Return-of-Funds tx ${pend.txHash.slice(0, 12)}… still awaiting confirmation: ${e instanceof Error ? e.message : String(e)}`, true);
+        });
+    }
   } catch (err) {
     setStatus('setup-status', err instanceof Error ? err.message : String(err), true);
   }
@@ -515,11 +572,16 @@ $('btn-restore-backup')?.addEventListener('click', () => {
 });
 
 $('btn-confirm-restore')?.addEventListener('click', async () => {
-  const raw = ($('restore-input')?.value || '').trim();
+  const fileEl = $('restore-backup-file');
+  const fileObj = fileEl?.files?.[0] || null;
+  let raw = ($('restore-input')?.value || '').trim();
+  if (fileObj) {
+    raw = (await fileObj.text()).trim();
+  }
   const pass = $('wallet-passphrase')?.value || '';
   const network = $('wallet-network')?.value || 'ccd:mainnet';
   const ownerAddr = ($('wallet-owner-address')?.value || '').trim();
-  if (!raw || pass.length < 12) return setStatus('setup-status', 'Enter your backup JSON or 24 words and a 12+ char passphrase.', true);
+  if (!raw || pass.length < 12) return setStatus('setup-status', 'Select your .aos-vault.json backup file (or enter 24 words) and a 12+ char passphrase.', true);
   try {
     if (raw.startsWith('{')) {
       const env = JSON.parse(raw);
@@ -562,28 +624,49 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
 $('btn-download-backup')?.addEventListener('click', () => downloadEncryptedBackupFile());
 $('btn-export-backup-active')?.addEventListener('click', () => downloadEncryptedBackupFile());
 
-// W5: Mandatory fresh post-import encrypted backup flow
+// W5: Mandatory fresh post-import encrypted backup flow (verifies the ACTUAL downloaded file from disk!)
 $('btn-download-post-import-backup')?.addEventListener('click', () => {
   downloadEncryptedBackupFile();
   state.postImportBackupDownloaded = true;
   const btn = $('btn-confirm-post-import-backup');
   if (btn) btn.disabled = false;
-  setStatus('backup-status', '✓ Downloaded fresh post-import .aos-vault.json backup. Click "2. Confirm Post-Import Backup Saved" to continue.');
+  setStatus('backup-status', '✓ Downloaded fresh post-import .aos-vault.json backup. Re-select that downloaded file in Step 2 and click "3. Verify Exported File & Confirm Backup".');
 });
 
 $('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
   if (!state.unlockedPayload || !state.envelope || !state.postImportBackupDownloaded) return;
-  // Self-verify envelope decrypts cleanly with current passphrase before marking backupVerified
-  await unsealIsolatedVaultEnvelope(state.envelope, state.passphraseInRam);
-  const updated = await sealIsolatedVaultEnvelope({
-    plaintextPayload: state.unlockedPayload,
-    passphrase: state.passphraseInRam,
-    publicMetadata: { ...state.envelope.publicMetadata, backupVerified: true },
-  });
-  await idbPut(VAULT_KEY, updated);
-  state.envelope = updated;
-  setStatus('backup-status', '✓ Post-import encrypted backup verified and sealed!');
-  renderStateUi();
+  try {
+    const fileInput = $('post-import-verify-file');
+    const selectedFile = fileInput?.files?.[0];
+    if (!selectedFile) {
+      return setStatus('backup-status', 'Select your downloaded .aos-vault.json file first so we can verify the exported file itself decrypts cleanly.', true);
+    }
+    const exportedText = await selectedFile.text();
+    const exportedEnv = JSON.parse(exportedText);
+    const decryptedExport = await unsealIsolatedVaultEnvelope(exportedEnv, state.passphraseInRam);
+    if (
+      exportedEnv?.publicMetadata?.dedicatedAccountAddress !== state.envelope.publicMetadata.dedicatedAccountAddress ||
+      exportedEnv?.publicMetadata?.dedicatedPublicKeyHex !== state.envelope.publicMetadata.dedicatedPublicKeyHex ||
+      decryptedExport?.signingKeyHex !== state.unlockedPayload.signingKeyHex
+    ) {
+      return setStatus(
+        'backup-status',
+        'BACKUP_MISMATCH: Selected file does not match your current imported dedicated account key. Re-download the fresh post-import backup.',
+        true,
+      );
+    }
+    const updated = await sealIsolatedVaultEnvelope({
+      plaintextPayload: state.unlockedPayload,
+      passphrase: state.passphraseInRam,
+      publicMetadata: { ...state.envelope.publicMetadata, backupVerified: true },
+    });
+    await idbPut(VAULT_KEY, updated);
+    state.envelope = updated;
+    setStatus('backup-status', '✓ Exported post-import backup file independently decrypted & matched your dedicated account!');
+    renderStateUi();
+  } catch (err) {
+    setStatus('backup-status', `Exported backup verification failed: ${err instanceof Error ? err.message : String(err)}`, true);
+  }
 });
 
 $('btn-verify-backup')?.addEventListener('click', async () => {
@@ -841,8 +924,17 @@ $('btn-bind-imported-account')?.addEventListener('click', async () => {
   }
 });
 
+let proofAckTimer = null;
 $('btn-send-proof-to-launcher')?.addEventListener('click', async () => {
   if (!state.unlockedPayload || !state.envelope?.publicMetadata?.dedicatedAccountAddress) return;
+  if (!window.opener || !state.launcherOrigin) {
+    setStatus(
+      'active-status',
+      '✗ No active Agent OS /launch/ window detected (wallet was opened directly or opener connection was lost). Open /launch/ and click "Connect / Reconnect My Agent Wallet" to pair.',
+      true,
+    );
+    return;
+  }
   try {
     const meta = state.envelope.publicMetadata;
     const nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
@@ -852,7 +944,7 @@ $('btn-send-proof-to-launcher')?.addEventListener('click', async () => {
       dedicatedAddress: meta.dedicatedAccountAddress,
       challengeNonce: nonce,
     });
-    notifyLauncher('DEDICATED_PAYER_PROVEN', {
+    const delivered = notifyLauncher('DEDICATED_PAYER_PROVEN', {
       network: meta.network,
       dedicatedAccountAddress: meta.dedicatedAccountAddress,
       dedicatedPublicKeyHex: meta.dedicatedPublicKeyHex,
@@ -863,7 +955,19 @@ $('btn-send-proof-to-launcher')?.addEventListener('click', async () => {
       proofMessage: proof.message,
       proofSignature: proof.signature,
     });
-    setStatus('active-status', '✓ Sent fresh cryptographic Proof-of-Control to /launch/ for on-chain verification. Keep this tab open & unlocked while autonomous dedicated purchases run.');
+    if (!delivered) {
+      setStatus('active-status', '✗ Could not reach /launch/ opener window. Click "Connect / Reconnect My Agent Wallet" from /launch/.', true);
+      return;
+    }
+    setStatus('active-status', 'Waiting for /launch/ to complete on-chain 1/1 verification and acknowledge pairing…');
+    if (proofAckTimer) clearTimeout(proofAckTimer);
+    proofAckTimer = setTimeout(() => {
+      setStatus(
+        'active-status',
+        '✗ Timed out waiting for /launch/ verification acknowledgement. Reopen this wallet via "Connect / Reconnect My Agent Wallet" on /launch/.',
+        true,
+      );
+    }, 20_000);
   } catch (err) {
     setStatus('active-status', err instanceof Error ? err.message : String(err), true);
   }
@@ -903,6 +1007,19 @@ $('btn-return-funds')?.addEventListener('click', async () => {
         `Insufficient spendable balance: returning ${formatMicroCcd(micro)} CCD + live fee ${formatMicroCcd(feeMicro)} CCD exceeds spendable ${formatMicroCcd(spendable)} CCD.`,
       );
     }
+    const netRemaining = spendable - micro - feeMicro;
+    const confirmed = window.confirm(
+      `Confirm Owner Return of Funds on ${meta.network}:\n\n` +
+        `• Pinned Owner Destination: ${meta.ownerAccountAddress}\n` +
+        `• Return Amount: ${formatMicroCcd(micro)} CCD\n` +
+        `• Live Network Fee: ${formatMicroCcd(feeMicro)} CCD\n` +
+        `• Remaining Dedicated Balance: ${formatMicroCcd(netRemaining)} CCD\n\n` +
+        `Proceed to sign and broadcast once?`,
+    );
+    if (!confirmed) {
+      setStatus('active-status', 'Return of Funds cancelled before signing.');
+      return;
+    }
 
     const signed = await signOwnerReturnOfFundsInWallet(sdk, {
       unlockedSession: { ...meta, unlocked: true },
@@ -910,6 +1027,18 @@ $('btn-return-funds')?.addEventListener('click', async () => {
       amountMicroCcd: micro.toString(),
       nonce: BigInt(stJson.nextNonce),
     });
+
+    // W4: Persist durable Return-of-Funds record BEFORE broadcast so reload reconciles finality without duplicate sends!
+    const pendingReturn = {
+      txHash: signed.txHash,
+      nonce: signed.nonce,
+      network: meta.network,
+      destination: meta.ownerAccountAddress,
+      amountMicroCcd: signed.amountMicroCcd,
+      createdAt: new Date().toISOString(),
+    };
+    await idbPut(PENDING_RETURN_KEY, pendingReturn);
+    state.pendingReturnRecord = pendingReturn;
 
     setStatus(
       'active-status',
@@ -936,6 +1065,8 @@ $('btn-return-funds')?.addEventListener('click', async () => {
 
     setStatus('active-status', `Submitted tx ${bJson.txHash.slice(0, 12)}… — awaiting finalized on-chain confirmation…`);
     const finality = await pollSubmissionFinality(meta.network, bJson.txHash, 90_000);
+    await idbPut(PENDING_RETURN_KEY, null);
+    state.pendingReturnRecord = null;
     await refreshDedicatedBalance();
     setStatus(
       'active-status',
@@ -969,6 +1100,25 @@ window.addEventListener('message', async (event) => {
   };
 
   try {
+    if (msg.type === 'DEDICATED_PAYER_ACK') {
+      if (proofAckTimer) {
+        clearTimeout(proofAckTimer);
+        proofAckTimer = null;
+      }
+      if (msg.payload?.ok) {
+        setStatus(
+          'active-status',
+          `✓ Two-way pairing verified & acknowledged by ${event.origin}! Keep this tab open & unlocked while autonomous dedicated purchases run.`,
+        );
+      } else {
+        setStatus(
+          'active-status',
+          `✗ Launcher verification failed: ${msg.payload?.error || 'Could not verify dedicated payer on-chain.'}`,
+          true,
+        );
+      }
+      return;
+    }
     if (msg.type === 'GET_STATUS') {
       return reply(true, {
         unlocked: Boolean(state.unlockedPayload),
@@ -979,6 +1129,8 @@ window.addEventListener('message', async (event) => {
     if (msg.type === 'BIND_SESSION_GRANT') {
       const policyDigest = String(msg.payload?.policyDigest || '').trim();
       const maxPerOrderMicroCcd = msg.payload?.maxPerOrderMicroCcd;
+      const grantExpiresAtSec = Number(msg.payload?.grantExpiresAtSec || 0);
+      const nowSec = Math.floor(Date.now() / 1000);
       if (
         !policyDigest ||
         (maxPerOrderMicroCcd !== 'unlimited' && !/^\d+$/.test(String(maxPerOrderMicroCcd ?? '')))
@@ -988,9 +1140,18 @@ window.addEventListener('message', async (event) => {
           error: 'policyDigest and explicit owner-defined maxPerOrderMicroCcd ("unlimited" or integer microCCD) are required.',
         });
       }
+      if (grantExpiresAtSec && (!Number.isFinite(grantExpiresAtSec) || grantExpiresAtSec <= nowSec)) {
+        return reply(false, { code: 'GRANT_EXPIRED', error: 'Cannot bind an already expired policy grant.' });
+      }
       state.boundPolicyDigest = policyDigest;
       state.maxPerOrderMicroCcd = maxPerOrderMicroCcd;
-      return reply(true, { bound: true, policyDigest: state.boundPolicyDigest, maxPerOrderMicroCcd });
+      state.grantExpiresAtSec = grantExpiresAtSec || nowSec + 3600;
+      return reply(true, {
+        bound: true,
+        policyDigest: state.boundPolicyDigest,
+        maxPerOrderMicroCcd,
+        grantExpiresAtSec: state.grantExpiresAtSec,
+      });
     }
     if (msg.type === 'PROVE_CONTROL') {
       if (!state.unlockedPayload || !state.envelope?.publicMetadata?.dedicatedAccountAddress) {
@@ -1021,6 +1182,7 @@ window.addEventListener('message', async (event) => {
           unlocked: Boolean(state.unlockedPayload),
           boundPolicyDigest: state.boundPolicyDigest,
           maxPerOrderMicroCcd: state.maxPerOrderMicroCcd,
+          grantExpiresAtSec: state.grantExpiresAtSec,
           sessionExpiresAtSec: state.sessionExpiresAtSec,
         },
         signingKeyHex: state.unlockedPayload?.signingKeyHex,

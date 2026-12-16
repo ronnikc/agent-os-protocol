@@ -61,10 +61,22 @@ export async function sealIsolatedVaultEnvelope({ plaintextPayload, passphrase, 
   if (typeof passphrase !== 'string' || passphrase.length < 12) {
     throw new Error('Wallet vault passphrase must be at least 12 characters.');
   }
+  const normalizedNetwork = publicMetadata.network === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet';
+  const normalizedOwner = String(publicMetadata.ownerAccountAddress || '').trim();
+  const normalizedDedicated = String(publicMetadata.dedicatedAccountAddress || '').trim();
+  // W4: Bind owner return destination, network, and dedicated address INSIDE AES-256-GCM authenticated ciphertext!
+  const authenticatedPayload = {
+    ...(plaintextPayload || {}),
+    __authenticatedMeta: {
+      network: normalizedNetwork,
+      ownerAccountAddress: normalizedOwner,
+      dedicatedAccountAddress: normalizedDedicated,
+    },
+  };
   const salt = getRandomValues(new Uint8Array(16));
   const iv = getRandomValues(new Uint8Array(12));
   const aesKey = await deriveAesKeyFromPassphrase(passphrase, salt, iterations);
-  const rawBytes = new TextEncoder().encode(JSON.stringify(plaintextPayload));
+  const rawBytes = new TextEncoder().encode(JSON.stringify(authenticatedPayload));
   const cipherBuf = await subtle.encrypt({ name: 'AES-GCM', iv }, aesKey, rawBytes);
   rawBytes.fill(0);
   return {
@@ -77,10 +89,10 @@ export async function sealIsolatedVaultEnvelope({ plaintextPayload, passphrase, 
       ciphertextHex: bytesToHex(new Uint8Array(cipherBuf)),
     },
     publicMetadata: {
-      network: publicMetadata.network === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet',
+      network: normalizedNetwork,
       backupVerified: Boolean(publicMetadata.backupVerified),
-      ownerAccountAddress: publicMetadata.ownerAccountAddress || '',
-      dedicatedAccountAddress: publicMetadata.dedicatedAccountAddress || '',
+      ownerAccountAddress: normalizedOwner,
+      dedicatedAccountAddress: normalizedDedicated,
       dedicatedPublicKeyHex: publicMetadata.dedicatedPublicKeyHex || '',
       accountStatus: publicMetadata.accountStatus || 'uninitialized',
       recoveryMode: publicMetadata.recoveryMode || 'mnemonic_and_encrypted_backup',
@@ -107,7 +119,27 @@ export async function unsealIsolatedVaultEnvelope(envelope, passphrase) {
     throw new Error('VAULT_UNLOCK_FAILED: Wrong passphrase or tampered vault ciphertext.');
   }
   const decoded = new TextDecoder().decode(new Uint8Array(plainBuf));
-  return JSON.parse(decoded);
+  const parsed = JSON.parse(decoded);
+  // W4: Verify unauthenticated publicMetadata was NOT tampered with (owner return destination & network must match ciphertext)!
+  const authMeta = parsed?.__authenticatedMeta;
+  if (authMeta && envelope.publicMetadata) {
+    if (authMeta.network && envelope.publicMetadata.network !== authMeta.network) {
+      throw new Error('VAULT_METADATA_TAMPERED: Public network metadata does not match AES-GCM authenticated payload.');
+    }
+    if (
+      authMeta.ownerAccountAddress &&
+      String(envelope.publicMetadata.ownerAccountAddress || '').trim() !== authMeta.ownerAccountAddress
+    ) {
+      throw new Error('VAULT_METADATA_TAMPERED: Public ownerAccountAddress does not match AES-GCM authenticated payload.');
+    }
+    if (
+      authMeta.dedicatedAccountAddress &&
+      String(envelope.publicMetadata.dedicatedAccountAddress || '').trim() !== authMeta.dedicatedAccountAddress
+    ) {
+      throw new Error('VAULT_METADATA_TAMPERED: Public dedicatedAccountAddress does not match AES-GCM authenticated payload.');
+    }
+  }
+  return parsed;
 }
 
 export function assertDedicatedDistinctFromOwner(sdk, ownerAddress, dedicatedAddress) {
@@ -247,6 +279,9 @@ export async function signScopedAuthorizedOrderInWallet(sdk, {
   }
   if (unlockedSession.sessionExpiresAtSec && nowSec > unlockedSession.sessionExpiresAtSec) {
     throw new Error('WALLET_SESSION_EXPIRED: Autonomous signing session expired. Reconnect and unlock wallet.');
+  }
+  if (unlockedSession.grantExpiresAtSec && nowSec > unlockedSession.grantExpiresAtSec) {
+    throw new Error('GRANT_EXPIRED: Bound Spend Control policy session grant has expired.');
   }
 
   const orderId = String(orderRequest?.orderId || '').trim();

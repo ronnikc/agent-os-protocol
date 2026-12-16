@@ -50,6 +50,7 @@ import {
   createConcordiumLivePayerTransport,
   decodeX402Base64Json,
   encodeX402Base64Json,
+  encodeX402PaymentHeader,
   evaluateSpendControlDecision,
   fetchConcordiumNextAccountNonce,
   fetchConcordiumSimpleTransferCost,
@@ -58,6 +59,9 @@ import {
   generatePairedDeviceKeyPair,
   generateTreasuryPayoutAuthorityKeyPair,
   migrateOrderEngineLedger,
+  parseDecimalToBaseUnitsStrict,
+  parseQuotedX402Rail,
+  parseX402PaymentHeader,
   parseTreasurySignerRef,
   readNetworkWalletBinding,
   signDeviceProofOfPossession,
@@ -3568,7 +3572,409 @@ async function main(): Promise<void> {
       console.log('  [PASS] AO-36AD: H3 fee-spike stop & operator excess absorption + H4 idempotent atomic accounting + rejected seller reconciliation + strict PNG delivery verified');
     }
 
-    console.log('\nPhase 36 + PR A + PR B + PR C + PR D1 + PR D3 autonomous agent payments verification passed cleanly.\n');
+    // =========================================================================
+    // AO-36AE (PR D4): Real Production Contract E2E Tests (Zero Fake Merchant Stubs!)
+    //  1) Real buildHttp402Quote() -> parseQuotedX402Rail() + conflict/precision rejection
+    //  2) Real encodeX402PaymentHeader() -> parseX402PaymentHeader() round trip
+    //  3) Real HostedTaskRunner -> REAL /x402/services/:slug/invoke -> REAL output.artifactUrl/privateAccessToken
+    //     Bearer download -> SHA-256 + PNG check -> delivered (exact 20 -> 15 CCD buyer / 5 CCD seller!)
+    //  4) Real shared AGENT_OS_ORDER_ENGINE_PATH + slug-only verified external merchant fulfillment
+    //  5) Rejected external transfer exact 1-microCCD boundary fee cap (6.000001 CCD -> 6 buyer / 0.000001 operator!)
+    // =========================================================================
+    {
+      // 1) Shared quote reader + strict decimal precision + conflict rejection
+      const quoteStore = new X402ServiceMarketplaceStore();
+      const qSvc = quoteStore.publishService({
+        slug: 'd4-live-quote-test',
+        title: 'D4 Live Quote Avatar Studio',
+        description: 'Live quote contract verification',
+        category: 'image-avatars',
+        templateId: 'avatar-studio',
+        outputType: 'image/png',
+        publisherDid: SELLER_DID,
+        agentDid: AGENT_DID,
+        agentName: 'D4 Avatar Agent',
+        agentRoleId: 'avatar-specialist',
+        attachedSkills: [],
+        instructionPrompt: 'Generate PNG',
+        provider: 'openai',
+        modelId: 'gpt-image-1',
+        executionMode: 'lobby-api',
+        paymentRails: [
+          {
+            chain: 'ccd:testnet',
+            networkName: 'Concordium Testnet',
+            asset: 'CCD',
+            amountDisplay: '5',
+            amountUsdEstimate: 0.05,
+            payTo: SELLER_CCD,
+            scheme: 'x402-concordium',
+          },
+        ],
+        settlementMode: 'x402-instant',
+      });
+      const realQuote = quoteStore.buildHttp402Quote(qSvc.slug, 'https://lobby.agent-os-protocol.com') as unknown as Record<string, unknown>;
+      const parsedQ = parseQuotedX402Rail(realQuote, 'ccd:testnet', 'CCD', 6);
+      assert.ok(parsedQ, 'Real buildHttp402Quote MUST parse cleanly via parseQuotedX402Rail!');
+      assert.equal(parsedQ.amountAtomic, '5000000');
+      assert.equal(parsedQ.amountDisplay, '5');
+      assert.equal(parsedQ.payTo, SELLER_CCD);
+      assert.equal(parsedQ.sellerDid, SELLER_DID);
+      assert.ok(parsedQ.paymentId && parsedQ.expiresAt);
+      // Conflicting amountDisplay vs maxAmountRequired MUST throw!
+      const badConflictQuote = structuredClone(realQuote) as any;
+      badConflictQuote.accepts[0].maxAmountRequired = '5000001';
+      assert.throws(() => parseQuotedX402Rail(badConflictQuote, 'ccd:testnet', 'CCD', 6), /X402_QUOTE_PRICE_CONFLICT/);
+      // Unsupported decimal precision MUST throw instead of silently truncating!
+      assert.throws(() => parseDecimalToBaseUnitsStrict('5.1234567', 6), /UNSUPPORTED_DECIMAL_PRECISION/);
+
+      // 2) Canonical payment header serializer -> real parseX402PaymentHeader
+      const encodedHdr = encodeX402PaymentHeader({
+        settlementKind: 'hosted_allowance_payable',
+        orderId: 'ord_hdr_test',
+        internalPaymentId: 'hpay_hdr_test',
+        network: 'ccd:testnet',
+        asset: 'CCD',
+        payTo: SELLER_CCD,
+        amountAtomic: '5000000',
+        decimals: 6,
+        payer: OWNER_DID,
+      });
+      const parsedHdr = parseX402PaymentHeader(encodedHdr);
+      assert.ok(parsedHdr, 'Canonical encoded x402 payment header MUST parse cleanly in parseX402PaymentHeader!');
+      assert.equal(parsedHdr.payTo, SELLER_CCD);
+      assert.equal(parsedHdr.amountDisplay, '5');
+      assert.equal(parsedHdr.orderId, 'ord_hdr_test');
+      assert.equal(parsedHdr.internalPaymentId, 'hpay_hdr_test');
+
+      // 3) Real HostedTaskRunner -> REAL /x402/services/:slug/invoke -> REAL private artifact download (zero mocked fulfillment!)
+      const d4SharedOrderPath = join(tmpDir, 'd4-shared-orders.sqlite');
+      const d4HostedLedgerPath = join(tmpDir, 'd4-hosted-ledger.sqlite');
+      const d4Treasury = AccountAddress.fromBuffer(Uint8Array.from(randomBytes(32)).buffer).address;
+      const d4Store = new InMemoryLobbyStore();
+      const d4X402Store = new X402ServiceMarketplaceStore();
+      const d4ValidPng = makeValidPngBuffer(16, 16);
+      const d4ValidPngSha = createHash('sha256').update(d4ValidPng).digest('hex');
+
+      // Start tiny local mock OpenAI image server so REAL /x402/services/:slug/invoke executes end-to-end via lobby-api!
+      const mockMcpSrv = (await import('node:http')).createServer((_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            created: Math.floor(Date.now() / 1000),
+            data: [{ b64_json: d4ValidPng.toString('base64') }],
+          }),
+        );
+      });
+      await new Promise<void>((r) => mockMcpSrv.listen(0, '127.0.0.1', r));
+      const mockMcpPort = (mockMcpSrv.address() as any).port;
+      const { setProviderKey } = await import('../../packages/lobby-server/src/providers/key-custody.js');
+      await setProviderKey(d4Store, {
+        lobbyId: 'd4_test_lobby',
+        provider: 'openai',
+        apiKey: 'sk-d4-test-key-0001',
+        baseUrl: `http://127.0.0.1:${mockMcpPort}/v1`,
+        model: 'gpt-image-1',
+        identityRef: SELLER_DID,
+      });
+
+      // Start tiny local external x402 merchant server that returns real HTTP 402 (amountDisplay: "2") & validates real parseX402PaymentHeader!
+      const d4ExtPayee = AccountAddress.fromBuffer(Uint8Array.from(randomBytes(32)).buffer).address;
+      const mockExtSrv = (await import('node:http')).createServer((req, res) => {
+        const payHdr = typeof req.headers['x-payment'] === 'string' ? req.headers['x-payment'] : '';
+        if (!payHdr) {
+          res.writeHead(402, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              x402Version: 2,
+              service: { slug: 'd4-ext-slug', title: 'D4 External Merchant', publisherDid: `did:ccd:testnet:${d4ExtPayee}` },
+              paymentId: 'pay_ext_d4_1',
+              expiresAt: new Date(Date.now() + 300_000).toISOString(),
+              accepts: [
+                {
+                  scheme: 'x402-concordium',
+                  network: 'ccd:testnet',
+                  asset: 'CCD',
+                  amountDisplay: '2',
+                  payTo: d4ExtPayee,
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        const parsedExtPay = parseX402PaymentHeader(payHdr);
+        if (!parsedExtPay || parsedExtPay.payTo !== d4ExtPayee || parsedExtPay.amountDisplay !== '2' || !parsedExtPay.txHash) {
+          res.writeHead(402, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'Invalid external x-payment header' }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, externalFulfilled: true, txHash: parsedExtPay.txHash }));
+      });
+      await new Promise<void>((r) => mockExtSrv.listen(0, '127.0.0.1', r));
+      const mockExtPort = (mockExtSrv.address() as any).port;
+
+      const d4SignerKey = randomBytes(32).toString('hex');
+      const d4PubKey = Buffer.from(
+        await (await import('@noble/ed25519')).getPublicKeyAsync(Buffer.from(d4SignerKey, 'hex')),
+      ).toString('hex');
+      let d4ExtTxHash = '';
+      const d4Worker = new HostedTreasuryWorker({
+        enabled: true,
+        network: 'ccd:testnet',
+        treasuryAddress: d4Treasury,
+        signerTransport: {
+          async challenge() {
+            return {
+              ok: true,
+              network: 'ccd:testnet',
+              treasuryAddress: d4Treasury,
+              publicKeyHex: d4PubKey,
+              challengeMessage: 'ok',
+              ed25519SignatureHex: '00'.repeat(64),
+              verifiedAt: new Date().toISOString(),
+            };
+          },
+          async signPayout(req) {
+            return {
+              ok: true,
+              payoutId: req.payoutId,
+              network: req.network,
+              treasuryAddress: req.treasuryAddress,
+              destination: req.destination,
+              amountAtomic: req.amountAtomic,
+              nonce: String(req.nonce),
+              expiryUnixSec: req.expiryUnixSec,
+              authorizationDigest: req.authorizationDigest,
+              signature: { 0: { 0: '00'.repeat(64) } },
+            };
+          },
+        },
+        persistPath: d4HostedLedgerPath,
+        readerOpts: {
+          fetchImpl: (async (url: string | URL) => {
+            const u = String(url);
+            if (u.includes('/v0/transactionCost?type=simpleTransfer')) return new Response(JSON.stringify({ cost: '100000' }), { status: 200 });
+            if (u.includes('/v0/accNonce/')) return new Response(JSON.stringify({ nonce: 1, allFinal: true }), { status: 200 });
+            if (d4ExtTxHash && u.includes(`/v0/submissionStatus/${d4ExtTxHash}`)) {
+              return new Response(JSON.stringify({ status: 'finalized', outcome: 'success', cost: '100000', blockHashes: ['2'.repeat(64)] }), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+          }) as typeof fetch,
+        },
+        grpcSubmitFn: async (_net, tx, sig) => {
+          const { getAccountTransactionHash } = await import('@concordium/web-sdk');
+          d4ExtTxHash = getAccountTransactionHash(tx, sig).toString();
+          return d4ExtTxHash;
+        },
+      });
+      (d4Worker as any).lastReadiness = {
+        verified: true,
+        network: 'ccd:testnet',
+        treasuryAddress: d4Treasury,
+        singleKeySufficient: true,
+        verifiedAt: new Date().toISOString(),
+        reason: 'd4-test',
+      };
+      (d4Worker as any).lastReadinessCheckedMs = Date.now();
+      d4Worker.ledger.creditFinalizedDeposit({
+        ownerDid: OWNER_DID,
+        senderAddress: OWNER_CCD,
+        recipientAddress: d4Treasury,
+        amountAtomic: '20000000', // 20 CCD
+        txHash: '3'.repeat(64),
+        finalizedBlockHeight: 55_900_000n,
+        finalized: true,
+      });
+
+      d4X402Store.publishService({
+        slug: 'd4-real-avatar',
+        title: 'D4 Real Internal Avatar PNG Service',
+        description: 'End-to-end real merchant route test',
+        category: 'image-avatars',
+        templateId: 'avatar-studio',
+        outputType: 'image/png',
+        publisherDid: SELLER_DID,
+        agentDid: AGENT_DID,
+        agentName: 'Avatar Specialist',
+        agentRoleId: 'avatar-specialist',
+        attachedSkills: [],
+        instructionPrompt: 'Generate PNG',
+        provider: 'openai',
+        modelId: 'gpt-image-1',
+        lobbyId: 'd4_test_lobby',
+        executionMode: 'lobby-api',
+        paymentRails: [
+          {
+            chain: 'ccd:testnet',
+            networkName: 'Concordium Testnet',
+            asset: 'CCD',
+            amountDisplay: '5',
+            amountUsdEstimate: 0.05,
+            payTo: SELLER_CCD,
+            scheme: 'x402-concordium',
+          },
+        ],
+        settlementMode: 'x402-instant',
+      });
+
+      const prevOrderPathEnv = process.env.AGENT_OS_ORDER_ENGINE_PATH;
+      process.env.AGENT_OS_ORDER_ENGINE_PATH = d4SharedOrderPath;
+      const d4Lobby = await startLobbyServer({
+        port: 0,
+        store: d4Store,
+        x402ServiceMarketplace: d4X402Store,
+        hostedTreasuryWorker: d4Worker,
+        verifiedExternalCatalog: [
+          {
+            serviceSlug: 'd4-ext-slug',
+            serviceName: 'D4 Verified External Merchant',
+            description: 'Verified external x402 listing',
+            endpointUrl: `http://127.0.0.1:${mockExtPort}/invoke`,
+            allowedOrigin: `http://127.0.0.1:${mockExtPort}`,
+            expectedPayeeAddress: d4ExtPayee,
+            network: 'ccd:testnet',
+            expectedContentType: 'application/json',
+          },
+        ],
+      });
+      try {
+        const d4Base = `http://127.0.0.1:${d4Lobby.port}`;
+        const d4Pol = makeSignedPolicy(
+          {
+            budgetId: 'bdg_d4_e2e',
+            fundingSource: 'hosted_balance',
+            payerAddress: d4Treasury,
+            sellerScope: { mode: 'explicit_any_verified' },
+            serviceScope: { mode: 'explicit_any_for_seller' },
+          },
+          {
+            maxPerOrderAtomic: '10000000',
+            maxDailyAtomic: '20000000',
+            autoApproveMaxAtomic: '10000000',
+            maxBuyerFeeAtomic: '500000',
+          },
+        );
+        const polRes = await fetch(`${d4Base}/api/v1/spend-control/policies`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(d4Pol),
+        });
+        assert.equal(polRes.status, 201);
+
+        // Execute REAL internal hosted task -> REAL /x402/services/d4-real-avatar/invoke -> REAL private PNG artifact!
+        const intTaskRes = await fetch(`${d4Base}/api/v1/hosted-tasks`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            budgetId: 'bdg_d4_e2e',
+            agentDid: AGENT_DID,
+            serviceSlug: 'd4-real-avatar',
+            prompt: 'Nordic shield avatar',
+            awaitCompletion: true,
+          }),
+        });
+        const intTaskJson = (await intTaskRes.json()) as { ok: boolean; task: any };
+        assert.equal(intTaskRes.status, 201);
+        assert.equal(intTaskJson.task.status, 'delivered', `Real internal hosted task MUST deliver cleanly (got: ${intTaskJson.task.statusDetail})`);
+        assert.equal(intTaskJson.task.deliveryContentType, 'image/png');
+        assert.equal(intTaskJson.task.deliverySha256, d4ValidPngSha);
+        assert.equal(d4Worker.ledger.getOwnerBalances(OWNER_DID).availableAtomic, '15000000', 'Buyer balance: 20 - 5 = 15 CCD');
+        assert.equal(d4Worker.ledger.getSellerPayableAtomic(SELLER_DID), '5000000', 'Seller payable: exact 5 CCD');
+
+        // Retrieve private PNG artifact via header-only endpoint!
+        const artDl = await fetch(`${d4Base}/api/v1/hosted-tasks/${encodeURIComponent(intTaskJson.task.taskId)}/artifact?ownerDid=${encodeURIComponent(OWNER_DID)}`);
+        assert.equal(artDl.status, 200);
+        const artDlBytes = Buffer.from(await artDl.arrayBuffer());
+        assert.equal(createHash('sha256').update(artDlBytes).digest('hex'), d4ValidPngSha);
+
+        // 4) Execute SLUG-ONLY verified external merchant task (zero externalEndpointUrl from caller!)
+        const extTaskRes = await fetch(`${d4Base}/api/v1/hosted-tasks`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            budgetId: 'bdg_d4_e2e',
+            agentDid: AGENT_DID,
+            serviceSlug: 'd4-ext-slug',
+            prompt: 'External merchant check',
+            awaitCompletion: true,
+          }),
+        });
+        const extTaskJson = (await extTaskRes.json()) as { ok: boolean; task: any };
+        assert.equal(extTaskRes.status, 201);
+        assert.equal(extTaskJson.task.status, 'delivered', `Slug-only verified external task MUST retain endpoint & deliver (got: ${extTaskJson.task.statusDetail})`);
+        assert.equal(extTaskJson.task.payoutTxHash, d4ExtTxHash);
+        assert.equal(d4Worker.ledger.getSellerPayableAtomic(`did:ccd:testnet:${d4ExtPayee}`), '0', 'External merchant MUST have ZERO internal seller_payable!');
+
+        // Verify shared AGENT_OS_ORDER_ENGINE_PATH: a separate reader instance sees BOTH orders identically!
+        const separateEngineReader = new AuthoritativeOrderEngine({ persistPath: d4SharedOrderPath });
+        try {
+          const readIntOrd = separateEngineReader.getOrderStatus(intTaskJson.task.orderId);
+          const readExtOrd = separateEngineReader.getOrderStatus(extTaskJson.task.orderId);
+          assert.equal(readIntOrd?.status, 'delivered');
+          assert.equal(readExtOrd?.status, 'delivered');
+        } finally {
+          separateEngineReader.close();
+        }
+      } finally {
+        await d4Lobby.close();
+        d4Worker.close();
+        await new Promise<void>((r) => mockMcpSrv.close(() => r()));
+        await new Promise<void>((r) => mockExtSrv.close(() => r()));
+        if (prevOrderPathEnv === undefined) delete process.env.AGENT_OS_ORDER_ENGINE_PATH;
+        else process.env.AGENT_OS_ORDER_ENGINE_PATH = prevOrderPathEnv;
+      }
+
+      // 5) Rejected external transfer exact 1-microCCD boundary fee cap!
+      const rejBoundaryLedger = new HostedAllowancePilotLedger({
+        enabled: true,
+        network: 'ccd:testnet',
+        treasuryAddress: d4Treasury,
+        persistPath: join(tmpDir, 'd4-rej-boundary.sqlite'),
+      });
+      rejBoundaryLedger.creditFinalizedDeposit({
+        ownerDid: OWNER_DID,
+        senderAddress: OWNER_CCD,
+        recipientAddress: d4Treasury,
+        amountAtomic: '20000000',
+        txHash: '4'.repeat(64),
+        finalizedBlockHeight: 55_900_010n,
+        finalized: true,
+      });
+      // Exact review boundary fixture: 2 CCD purchase, 5 CCD fee reserve (7 CCD hold), 6 CCD buyer ceiling, 6.000001 CCD rejected fee!
+      rejBoundaryLedger.reserveHostedOrderHold({
+        ownerDid: OWNER_DID,
+        orderId: 'ord_d4_rej_boundary',
+        purchaseAtomic: '2000000',
+        feeReserveAtomic: '5000000',
+        feePayer: 'buyer',
+      });
+      const rejExtRec = rejBoundaryLedger.queueExternalMerchantPayout({
+        orderId: 'ord_d4_rej_boundary',
+        ownerDid: OWNER_DID,
+        destinationAddress: d4ExtPayee,
+        amountAtomic: '2000000',
+        feePayer: 'buyer',
+        reservedFeeAtomic: '5000000',
+        maxBuyerFeeAtomic: '6000000',
+      });
+      rejBoundaryLedger.markExternalPayoutBroadcast(rejExtRec.payoutId, { nonce: '1', payoutTxHash: '5'.repeat(64) });
+      const rejFinal = rejBoundaryLedger.reconcileRejectedExternalPayout(rejExtRec.payoutId, '6000001');
+      assert.equal(rejFinal.status, 'rejected');
+      assert.equal(rejFinal.actualFeeAtomic, '6000001');
+      assert.equal(rejFinal.buyerChargedFeeAtomic, '6000000', 'Rejected external fee MUST cap buyer debit at signed 6 CCD ceiling!');
+      assert.equal(rejFinal.operatorFeeExcessAtomic, '1', 'Rejected 1-microCCD excess MUST post to operator_fee_expense!');
+      assert.equal(rejBoundaryLedger.getOwnerBalances(OWNER_DID).availableAtomic, '14000000', 'Buyer had 20 CCD, paid max 6 CCD rejected fee -> exact 14 CCD left!');
+      const consRej = rejBoundaryLedger.verifyLedgerConservation();
+      assert.equal(consRej.balanced, true);
+      assert.equal(consRej.operatorFeeExpenseAtomic, '1');
+      rejBoundaryLedger.close();
+
+      console.log('  [PASS] AO-36AE: PR D4 real production contract E2E verified (live quote parser, canonical payment header, real /x402 invoke + private PNG delivery, shared SQLite order engine + slug-only external merchant & exact 1-microCCD rejected fee cap)');
+    }
+
+    console.log('\nPhase 36 + PR A + PR B + PR C + PR D1 + PR D3 + PR D4 autonomous agent payments verification passed cleanly.\n');
   } finally {
     try {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
