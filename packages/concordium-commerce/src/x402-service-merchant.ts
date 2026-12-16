@@ -78,6 +78,11 @@ export interface X402PaymentRail {
 export interface X402BuyerZkpRequirements {
   minAge?: number;
   euResident?: boolean;
+  /** Machine-verifiable Concordium Web3 ID predicate: country of residence not in embargo list. */
+  notInEmbargo?: boolean;
+  /** Explicit Concordium Web3 ID fact identifiers (e.g. `['not_in_embargo']`). */
+  requiredFacts?: string[];
+  /** @deprecated Ambiguous legacy field — prefer `notInEmbargo` / `requiredFacts`. */
   sanctionsCleared?: boolean;
 }
 
@@ -956,7 +961,7 @@ function buildDefaultShowcaseListings(): X402ServiceListing[] {
         },
       ],
       settlementMode: 'x402-instant',
-      buyerRequirements: { sanctionsCleared: true },
+      buyerRequirements: { notInEmbargo: true, requiredFacts: ['outside-embargo'] },
       inputSchema: avatarTpl.inputSchema,
       sampleInput: avatarTpl.sampleInput,
       status: 'active',
@@ -1004,7 +1009,7 @@ function buildDefaultShowcaseListings(): X402ServiceListing[] {
         },
       ],
       settlementMode: 'x402-instant',
-      buyerRequirements: { sanctionsCleared: true },
+      buyerRequirements: { notInEmbargo: true, requiredFacts: ['outside-embargo'] },
       inputSchema: cbomTpl.inputSchema,
       sampleInput: cbomTpl.sampleInput,
       status: 'active',
@@ -1061,7 +1066,7 @@ function buildDefaultShowcaseListings(): X402ServiceListing[] {
         },
       ],
       settlementMode: 'x402-instant',
-      buyerRequirements: { sanctionsCleared: true },
+      buyerRequirements: { notInEmbargo: true, requiredFacts: ['outside-embargo'] },
       inputSchema: researchTpl.inputSchema,
       sampleInput: researchTpl.sampleInput,
       status: 'active',
@@ -1228,7 +1233,7 @@ export class X402ServiceMarketplaceStore {
       mcpConnectors: normalizedMcpConnectors,
       paymentRails: normalizedRails,
       settlementMode: input.settlementMode || 'x402-instant',
-      buyerRequirements: input.buyerRequirements ?? { sanctionsCleared: true },
+      buyerRequirements: input.buyerRequirements ?? { notInEmbargo: true, requiredFacts: ['outside-embargo'] },
       inputSchema: input.inputSchema ?? template.inputSchema,
       sampleInput: input.sampleInput ?? template.sampleInput,
       status: input.status || 'active',
@@ -1405,7 +1410,7 @@ export class X402ServiceMarketplaceStore {
         payTo: r.payTo,
         maxTimeoutSeconds: 300,
       })),
-      buyerRequirements: svc.buyerRequirements ?? { sanctionsCleared: true },
+      buyerRequirements: svc.buyerRequirements ?? { notInEmbargo: true, requiredFacts: ['outside-embargo'] },
       inputSchema: svc.inputSchema,
       sampleInput: svc.sampleInput,
       schemaOrgService: {

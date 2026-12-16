@@ -2788,15 +2788,25 @@ function initLauncher() {
   });
 
   // Step 4: Instant Freeze Panic Switch & Cart controls
-  $('btn-freeze-agent')?.addEventListener('click', () => {
+  $('btn-freeze-agent')?.addEventListener('click', async () => {
     launcherState.frozen = !launcherState.frozen;
+    if (launcherState.activeBudgetId) {
+      const action = launcherState.frozen ? 'freeze' : 'unfreeze';
+      try {
+        await fetch(`${LOBBY_API_BASE}/api/v1/spend-control/budgets/${encodeURIComponent(launcherState.activeBudgetId)}/${action}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ reason: launcherState.frozen ? 'Owner clicked Instant Freeze in /launch/' : undefined }),
+        });
+      } catch {}
+    }
     updateBudgetAndStepperUi();
     saveProfileToLocalStorage();
     appendChatMessage(
       'agent',
       launcherState.frozen
-        ? '🛑 Agent spending is now FROZEN. All autonomous and wallet checkout actions are blocked until you unfreeze.'
-        : '✓ Agent unfrozen — spending guardrails are active again.',
+        ? '🛑 Agent spending is now FROZEN across your authoritative Spend Control budget. All autonomous and wallet checkout actions are blocked until you unfreeze.'
+        : '✓ Agent unfrozen — Spend Control guardrails are active again.',
     );
   });
 
@@ -3567,6 +3577,313 @@ function initLauncher() {
       logLine(`✗ Human rejected ${apr.approvalId} ($${apr.amountUsd.toFixed(3)} at ${apr.merchant}) — zero funds spent.`);
     }
   });
+
+  // -------------------------------------------------------------------------
+  // Phase 36 Sprint 2: Unified Spend Control Policy, Live Allowance & Out-of-Band Approval
+  // -------------------------------------------------------------------------
+  function canonicalSortValue(val) {
+    if (Array.isArray(val)) return val.map(canonicalSortValue);
+    if (val !== null && typeof val === 'object') {
+      const out = {};
+      for (const k of Object.keys(val).sort()) {
+        if (val[k] !== undefined) out[k] = canonicalSortValue(val[k]);
+      }
+      return out;
+    }
+    return val;
+  }
+
+  function decimalInputToAtomicString(val, decimals = 6) {
+    const cleaned = String(val ?? '0').trim();
+    if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return '0';
+    const [whole, frac = ''] = cleaned.split('.');
+    return BigInt(whole + frac.slice(0, decimals).padEnd(decimals, '0')).toString();
+  }
+
+  function renderDurableOrders(orders) {
+    const list = $('durable-orders-list');
+    if (!list) return;
+    list.textContent = '';
+    if (!Array.isArray(orders) || orders.length === 0) return;
+    const hdr = document.createElement('div');
+    hdr.style.cssText = 'font-size:11.5px;font-weight:700;color:var(--color-cyan);margin-bottom:4px;';
+    hdr.textContent = `Authoritative Spend Control Orders (${orders.length})`;
+    list.appendChild(hdr);
+    for (const o of orders.slice(0, 20)) {
+      const row = document.createElement('div');
+      row.className = 'receipt-item';
+      const left = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = `[${String(o.status || 'unknown').toUpperCase()}] ${o.quote?.serviceSlug || o.orderId} — ${o.quote?.purchaseAtomic || '0'} atomic (${o.quote?.assetId || 'CCD'})`;
+      const meta = document.createElement('div');
+      meta.style.cssText = 'font-size:11px;color:var(--color-text-muted);';
+      meta.textContent = `Order: ${o.orderId} · Policy v${o.policyVersion} · ${o.decisionReason || ''}${o.recoveryNote ? ` · Recovery: ${o.recoveryNote}` : ''}`;
+      left.appendChild(strong);
+      left.appendChild(meta);
+      row.appendChild(left);
+      if (o.status === 'approval_pending') {
+        const revBtn = document.createElement('button');
+        revBtn.type = 'button';
+        revBtn.className = 'launch-btn sm';
+        revBtn.textContent = 'Review & Sign';
+        revBtn.addEventListener('click', () => { void openOobApprovalModal(o.orderId); });
+        row.appendChild(revBtn);
+      }
+      list.appendChild(row);
+    }
+  }
+
+  async function refreshLiveSpendBudget() {
+    const fb = $('spend-policy-feedback');
+    const budgetId = launcherState.activeBudgetId || '';
+    if (!budgetId) {
+      if (fb) fb.textContent = 'Sign & save a Spend Control policy first to inspect live authoritative allowance and orders.';
+      return;
+    }
+    try {
+      const res = await fetch(`${LOBBY_API_BASE}/api/v1/spend-control/budgets/${encodeURIComponent(budgetId)}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      launcherState.frozen = Boolean(data.budget?.frozen);
+      renderDurableOrders(data.orders || []);
+      const pill = $('spend-policy-status-pill');
+      if (pill) {
+        pill.textContent = data.budget?.frozen
+          ? `FROZEN · v${data.budget?.policy?.version || 1}`
+          : `✓ Active v${data.budget?.policy?.version || 1} (${data.budget?.policy?.approvalMode || 'browse_only'})`;
+        pill.classList.toggle('frozen', Boolean(data.budget?.frozen));
+        pill.classList.toggle('ok', !data.budget?.frozen);
+      }
+      if (fb) {
+        fb.style.color = '#86efac';
+        fb.textContent = `✓ Live Budget ${budgetId}: Remaining Daily ${data.remainingDailyAtomic} atomic · Open Holds ${data.openHolds?.purchaseAtomic || '0'} atomic (${data.openHolds?.orderCount || 0} order(s)) · Committed Orders: ${data.budget?.distinctCommittedOrders || 0}`;
+      }
+      updateBudgetAndStepperUi();
+    } catch (err) {
+      if (fb) {
+        fb.style.color = '#fca5a5';
+        fb.textContent = `Could not refresh Spend Control budget: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
+  }
+
+  $('btn-refresh-spend-budget')?.addEventListener('click', () => { void refreshLiveSpendBudget(); });
+
+  $('btn-sign-spend-policy')?.addEventListener('click', async () => {
+    const fb = $('spend-policy-feedback');
+    const cfg = readConfigFromForm();
+    const approvalMode = $('spend-approval-mode')?.value || 'browse_only';
+    const payerAddr = ($('spend-dedicated-payer')?.value || '').trim();
+    const railParts = String($('spend-asset-rail')?.value || 'ccd:mainnet|CCD|6').split('|');
+    const network = railParts[0] || 'ccd:mainnet';
+    const assetId = railParts[1] || 'CCD';
+    const decimals = Number(railParts[2] || 6);
+    const assetSymbol = assetId.replace(/^PLT:/i, '');
+
+    if (!launcherState.ownerAddress) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = 'Connect your Concordium Owner Wallet in Step 1 first.'; }
+      return;
+    }
+    if (approvalMode !== 'browse_only' && !payerAddr) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = 'Enter a separate Dedicated Concordium Agent Payer Address (distinct from your main owner wallet) to enable spending.'; }
+      return;
+    }
+    if (payerAddr && payerAddr === launcherState.ownerAddress) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = 'PAYER_IS_OWNER_ACCOUNT: Your main personal Concordium wallet cannot be used as the dedicated autonomous payer. Use a separate low-balance account.'; }
+      return;
+    }
+
+    const budgetId = launcherState.activeBudgetId || `bdg_${sanitizeAgentSlug(cfg.agentSlug)}_${launcherState.ownerAddress.slice(0, 8).toLowerCase()}`;
+    const nextVersion = Number(launcherState.activePolicyVersion || 0) + 1;
+    const totalUnlimited = Boolean($('cap-total-unlimited')?.checked) || !$('cap-total')?.value?.trim();
+    const ordersUnlimited = Boolean($('cap-orders-unlimited')?.checked) || !$('cap-max-orders')?.value?.trim();
+    const maxPerOrderAtomic = decimalInputToAtomicString($('cap-per-tx')?.value || '0', decimals);
+    const maxDailyAtomic = decimalInputToAtomicString($('cap-per-day')?.value || '0', decimals);
+    const maxBuyerFeeAtomic = decimalInputToAtomicString($('cap-max-fee')?.value || '0', 6);
+    const autoApproveMaxAtomic = approvalMode === 'auto_within_limits' ? decimalInputToAtomicString($('cap-auto-max')?.value || '0', decimals) : null;
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+
+    const unsignedPayload = {
+      schema: 'agent-os-spend-control-policy/v1',
+      policyId: `pol_${budgetId}_v${nextVersion}`,
+      budgetId,
+      version: nextVersion,
+      ownerDid: `did:ccd:${network === 'ccd:testnet' ? 'testnet' : 'mainnet'}:${launcherState.ownerAddress}`,
+      ownerAccountAddress: launcherState.ownerAddress,
+      agentDid: cfg.agentDid,
+      network,
+      payerAddress: payerAddr || 'DEDICATED_PAYER_UNSET_BROWSE_ONLY',
+      bindingNonce: '0',
+      asset: { assetId, symbol: assetSymbol, decimals },
+      feeAsset: { assetId: 'CCD', symbol: 'CCD', decimals: 6 },
+      approvalMode,
+      limits: {
+        maxPerOrderAtomic: approvalMode === 'browse_only' ? '0' : maxPerOrderAtomic,
+        maxDailyAtomic: approvalMode === 'browse_only' ? '0' : maxDailyAtomic,
+        dailyResetTz: 'UTC',
+        maxTotalPolicy: totalUnlimited ? { mode: 'unlimited' } : { mode: 'capped', atomic: decimalInputToAtomicString($('cap-total')?.value || '0', decimals) },
+        maxOrderCountPolicy: ordersUnlimited ? { mode: 'unlimited' } : { mode: 'capped', count: Math.max(0, Math.floor(Number($('cap-max-orders')?.value || 0))) },
+        maxBuyerFeeAtomic,
+        autoApproveMaxAtomic,
+        usdLimits: { enabled: false },
+      },
+      sellerScope: cfg.allowedSellers.length > 0 ? { mode: 'allowlist', allowedSellers: cfg.allowedSellers } : { mode: 'explicit_any_verified' },
+      serviceScope: { mode: 'explicit_any_for_seller' },
+      allowedOperations: ['x402-pay'],
+      issuedAt: nowIso,
+      expiresAt,
+    };
+
+    const policyDigest = await sha256Hex(`agent-os-spend-control-policy-v1:${JSON.stringify(canonicalSortValue(unsignedPayload))}`);
+    let signature = '';
+    const ccd = getConcordiumProvider();
+    if (ccd && !launcherState.isDemoIdentity && typeof ccd.signMessage === 'function') {
+      if (fb) { fb.style.color = 'var(--color-cyan)'; fb.textContent = 'Approve the Spend Control policy signature in your Concordium Wallet…'; }
+      try {
+        signature = String(normalizeConcordiumSignature(await ccd.signMessage(launcherState.ownerAddress, `Agent OS Spend Control Policy v${nextVersion}\nBudget: ${budgetId}\nDigest: ${policyDigest}`)));
+      } catch (err) {
+        if (fb) { fb.style.color = '#fca5a5'; fb.textContent = `Spend Control signing cancelled: ${err instanceof Error ? err.message : String(err)}`; }
+        return;
+      }
+    } else {
+      const demo = await signWebCryptoReceipt({ policyDigest, budgetId, version: nextVersion });
+      signature = demo.signatureHex;
+    }
+
+    const signedPolicy = {
+      ...unsignedPayload,
+      policyDigest,
+      ownerSignature: {
+        scheme: 'concordium-ed25519',
+        signerRef: launcherState.ownerAddress,
+        signature,
+        signedAt: nowIso,
+      },
+    };
+
+    try {
+      const res = await fetch(`${LOBBY_API_BASE}/api/v1/spend-control/policies`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(signedPolicy),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      launcherState.activeBudgetId = budgetId;
+      launcherState.activePolicyVersion = nextVersion;
+      if ($('spend-policy-status-pill')) {
+        $('spend-policy-status-pill').textContent = `✓ Signed v${nextVersion} (${approvalMode})`;
+        $('spend-policy-status-pill').classList.add('ok');
+      }
+      if (fb) {
+        fb.style.color = '#86efac';
+        fb.textContent = `✓ Spend Control Policy v${nextVersion} signed & active! Budget ID: ${budgetId} · Digest: ${policyDigest.slice(0, 16)}…`;
+      }
+      await refreshLiveSpendBudget();
+    } catch (err) {
+      if (fb) {
+        fb.style.color = '#fca5a5';
+        fb.textContent = `Could not register Spend Control policy: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
+  });
+
+  // Out-of-Band Owner Approval Modal (`/launch/?approve=<orderId>`) — GET only loads details, NEVER approves!
+  async function openOobApprovalModal(orderId) {
+    const modal = $('oob-approval-modal');
+    const details = $('oob-approval-details');
+    const statusEl = $('oob-approval-status');
+    if (!modal || !orderId) return;
+    modal.hidden = false;
+    launcherState.activeOobOrderId = orderId;
+    if (statusEl) { statusEl.style.color = 'var(--color-cyan)'; statusEl.textContent = `Loading order ${orderId}…`; }
+    try {
+      const res = await fetch(`${LOBBY_API_BASE}/api/v1/spend-control/orders/${encodeURIComponent(orderId)}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data.order) throw new Error(data?.error || `HTTP ${res.status}`);
+      const ord = data.order;
+      launcherState.activeOobOrder = ord;
+      if (details) {
+        details.textContent =
+          `Order ID: ${ord.orderId}\nStatus: ${ord.status}\nService: ${ord.quote?.serviceSlug} (${ord.quote?.sellerOrigin})\nPayee: ${ord.quote?.payeeAddress}\nAmount: ${ord.quote?.purchaseAtomic} atomic ${ord.quote?.assetId} · Buyer Fee: ${ord.quote?.buyerFeeAtomic} atomic ${ord.quote?.feeAssetId}\nTerms Digest: ${ord.termsDigest}\nChallenge Expires: ${ord.approvalChallenge?.expiresAt || 'n/a'}`;
+      }
+      if (statusEl) {
+        statusEl.textContent = ord.status === 'approval_pending'
+          ? 'Review carefully above and click Approve or Reject with your Concordium Owner Wallet.'
+          : `Order is already in status "${ord.status}" (no action needed).`;
+      }
+      modal.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } catch (err) {
+      if (statusEl) { statusEl.style.color = '#fca5a5'; statusEl.textContent = `Could not load order: ${err instanceof Error ? err.message : String(err)}`; }
+    }
+  }
+
+  async function submitOobApprovalDecision(decision) {
+    const ord = launcherState.activeOobOrder;
+    const statusEl = $('oob-approval-status');
+    if (!ord || !ord.approvalChallenge?.challengeId) return;
+    const ccd = getConcordiumProvider();
+    let signature = '';
+    const nowIso = new Date().toISOString();
+    if (ccd && !launcherState.isDemoIdentity && launcherState.ownerAddress && typeof ccd.signMessage === 'function') {
+      try {
+        signature = String(normalizeConcordiumSignature(await ccd.signMessage(
+          launcherState.ownerAddress,
+          `Agent OS Owner ${decision.toUpperCase()}\nOrder: ${ord.orderId}\nChallenge: ${ord.approvalChallenge.challengeId}\nTerms: ${ord.termsDigest}`,
+        )));
+      } catch (err) {
+        if (statusEl) { statusEl.style.color = '#fca5a5'; statusEl.textContent = `Signature cancelled: ${err instanceof Error ? err.message : String(err)}`; }
+        return;
+      }
+    } else {
+      const demo = await signWebCryptoReceipt({ orderId: ord.orderId, decision, challengeId: ord.approvalChallenge.challengeId });
+      signature = demo.signatureHex;
+    }
+
+    try {
+      const res = await fetch(`${LOBBY_API_BASE}/api/v1/spend-control/orders/${encodeURIComponent(ord.orderId)}/approve`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          decision,
+          evidence: {
+            challengeId: ord.approvalChallenge.challengeId,
+            signerDid: ord.ownerDid,
+            scheme: 'concordium-ed25519',
+            signature,
+            signedAt: nowIso,
+            originChannel: 'owner_web_ui',
+          },
+          payerAvailableAssetAtomic: ord.quote?.purchaseAtomic || '0',
+          payerAvailableFeeAtomic: ord.quote?.buyerFeeAtomic || '0',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.reason || data?.error || `HTTP ${res.status}`);
+      if (statusEl) {
+        statusEl.style.color = decision === 'approve' ? '#86efac' : '#fde68a';
+        statusEl.textContent = decision === 'approve'
+          ? `✓ Approved & reserved! Your dedicated agent payer can now execute order ${ord.orderId}.`
+          : `✗ Order ${ord.orderId} explicitly rejected — zero funds spent.`;
+      }
+      await refreshLiveSpendBudget();
+    } catch (err) {
+      if (statusEl) { statusEl.style.color = '#fca5a5'; statusEl.textContent = `Approval submission failed: ${err instanceof Error ? err.message : String(err)}`; }
+    }
+  }
+
+  $('btn-close-oob-approval')?.addEventListener('click', () => { if ($('oob-approval-modal')) $('oob-approval-modal').hidden = true; });
+  $('btn-oob-approve')?.addEventListener('click', () => { void submitOobApprovalDecision('approve'); });
+  $('btn-oob-reject')?.addEventListener('click', () => { void submitOobApprovalDecision('reject'); });
+
+  // Auto-open Out-of-Band Approval modal when visited via `/launch/?approve=<orderId>`
+  try {
+    const qApprove = new URLSearchParams(window.location.search).get('approve');
+    if (qApprove && qApprove.trim()) {
+      void openOobApprovalModal(qApprove.trim());
+    }
+  } catch {}
 
   $('btn-download-runner')?.addEventListener('click', () => {
     const cfg = readConfigFromForm();

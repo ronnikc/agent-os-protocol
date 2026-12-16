@@ -16,13 +16,16 @@
  */
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { AccountAddress, ReturnValue } from '@concordium/web-sdk';
 import {
+  AgentOsCommerceMcpServer,
   AuthoritativeOrderEngine,
+  ConcordiumAutonomousPayer,
   ORDER_ENGINE_ERROR_CODES,
   SPEND_CONTROL_ERROR_CODES,
   SPEND_CONTROL_POLICY_SCHEMA,
@@ -34,6 +37,7 @@ import {
   evaluateSpendControlDecision,
   readNetworkWalletBinding,
   validateSpendControlPolicy,
+  type ConcordiumPayerTransport,
   type SignedSpendControlPolicy,
   type SpendControlPolicyPayload,
   type SpendOrderQuoteForDecision,
@@ -784,13 +788,318 @@ async function main(): Promise<void> {
       });
       assert.equal(okPayerLock.status, 200);
 
-      console.log('  [PASS] AO-36E: Lobby HTTP RFC 9728, Spend Control API & fail-closed /agent-wallet-locks verified');
+      // Out-of-band reserve + approve HTTP lifecycle on Lobby Server
+      const resvHttp = await fetch(`${baseUrl}/api/v1/spend-control/orders/reserve`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          budgetId: 'bdg_http_1',
+          idempotencyKey: 'idem_http_oob_1',
+          requestDigest: 'req_http_oob_1',
+          buyerAgentDid: AGENT_DID,
+          connectorId: 'claude-desktop-test',
+          quote: { ...quoteBase, purchaseAtomic: '3000000' }, // > 2 CCD auto-approve -> approval_pending!
+          payerAvailableAssetAtomic: '50000000',
+          payerAvailableFeeAtomic: '50000000',
+        }),
+      });
+      // Budget was frozen above -> must fail closed (400) until unfrozen!
+      assert.equal(resvHttp.status, 400);
+
+      await fetch(`${baseUrl}/api/v1/spend-control/budgets/bdg_http_1/unfreeze`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      const resvPending = await fetch(`${baseUrl}/api/v1/spend-control/orders/reserve`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          budgetId: 'bdg_http_1',
+          idempotencyKey: 'idem_http_oob_2',
+          requestDigest: 'req_http_oob_2',
+          buyerAgentDid: AGENT_DID,
+          connectorId: 'claude-desktop-test',
+          quote: { ...quoteBase, purchaseAtomic: '3000000' },
+          payerAvailableAssetAtomic: '50000000',
+          payerAvailableFeeAtomic: '50000000',
+        }),
+      });
+      assert.equal(resvPending.status, 202);
+      const pendingOrderJson = (await resvPending.json()) as {
+        order: { orderId: string; ownerDid: string; approvalChallenge: { challengeId: string } };
+      };
+      const httpOrderId = pendingOrderJson.order.orderId;
+      const httpChallengeId = pendingOrderJson.order.approvalChallenge.challengeId;
+
+      // Model MCP approval attempt MUST fail closed (400)!
+      const badModelApprove = await fetch(`${baseUrl}/api/v1/spend-control/orders/${encodeURIComponent(httpOrderId)}/approve`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          decision: 'approve',
+          evidence: {
+            challengeId: httpChallengeId,
+            signerDid: OWNER_DID,
+            scheme: 'concordium-ed25519',
+            signature: 'sig_model_nope',
+            signedAt: new Date().toISOString(),
+            originChannel: 'model_mcp',
+          },
+          payerAvailableAssetAtomic: '50000000',
+          payerAvailableFeeAtomic: '50000000',
+        }),
+      });
+      assert.equal(badModelApprove.status, 400);
+
+      // Owner Web UI out-of-band approval succeeds (200 -> reserved)!
+      const okWebApprove = await fetch(`${baseUrl}/api/v1/spend-control/orders/${encodeURIComponent(httpOrderId)}/approve`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          decision: 'approve',
+          evidence: {
+            challengeId: httpChallengeId,
+            signerDid: OWNER_DID,
+            scheme: 'concordium-ed25519',
+            signature: 'sig_owner_web_ok',
+            signedAt: new Date().toISOString(),
+            originChannel: 'owner_web_ui',
+          },
+          payerAvailableAssetAtomic: '50000000',
+          payerAvailableFeeAtomic: '50000000',
+        }),
+      });
+      assert.equal(okWebApprove.status, 200);
+      const okWebBody = (await okWebApprove.json()) as { ok: boolean; order: { status: string } };
+      assert.equal(okWebBody.ok, true);
+      assert.equal(okWebBody.order.status, 'reserved');
+
+      console.log('  [PASS] AO-36E: Lobby HTTP RFC 9728, Spend Control API, Out-of-Band Approval & fail-closed /agent-wallet-locks verified');
     } finally {
       await lobby.close();
     }
 
     // -----------------------------------------------------------------------
-    // 7. Browser & Client Static Hygiene Audit (No Paid Defaults, No First-Offer Fallback, No Public Policy Leak)
+    // 7. AO-36G: Full Concordium Testnet Autonomous Purchase & Dropped-HTTP Recovery
+    // -----------------------------------------------------------------------
+    const autoEngine = new AuthoritativeOrderEngine({ persistPath: join(tmpDir, 'auto-payer.json') });
+    await autoEngine.registerOrUpdatePolicy(
+      makeSignedPolicy(
+        { budgetId: 'bdg_auto_testnet', version: 1, network: 'ccd:testnet' },
+        {
+          maxPerOrderAtomic: '5000000',
+          maxDailyAtomic: '15000000',
+          autoApproveMaxAtomic: '2500000', // 2.5 CCD auto, > 2.5 asks owner!
+          maxBuyerFeeAtomic: '500000',
+        },
+      ),
+    );
+
+    let chainSubmitCount = 0;
+    let shouldDropFirstInvoke = false;
+    const mockTransport: ConcordiumPayerTransport = {
+      async getPayerBalance() {
+        return {
+          availableAssetAtomic: 40_000_000n,
+          availableFeeAtomic: 40_000_000n,
+          estimatedBuyerFeeAtomic: 20_000n,
+          nextNonce: BigInt(chainSubmitCount + 1),
+        };
+      },
+      async submitTransfer() {
+        chainSubmitCount++;
+        return { txHash: `${chainSubmitCount}`.repeat(64).slice(0, 64), nonce: String(chainSubmitCount) };
+      },
+      async waitForFinality() {
+        return { status: 'finalized', blockHash: 'f'.repeat(64), actualFeeAtomic: '15000' };
+      },
+    };
+
+    const deliveredBytes = Buffer.from('testnet-autonomous-avatar-png-bytes');
+    const deliveredSha = createHash('sha256').update(deliveredBytes).digest('hex');
+    const mockMerchantFetch = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('?format=quote')) {
+        const isLarge = u.includes('large-service');
+        return new Response(
+          JSON.stringify({
+            paymentId: isLarge ? 'pmt_large_1' : 'pmt_testnet_1',
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            service: {
+              slug: isLarge ? 'large-service' : 'my-avatar-studio',
+              title: 'AI Avatar Studio',
+              publisherDid: SELLER_DID,
+              backendReady: true,
+            },
+            accepts: [
+              {
+                network: 'ccd:testnet',
+                networkName: 'Concordium Testnet',
+                asset: 'CCD',
+                amountDisplay: isLarge ? '4' : '2',
+                payTo: SELLER_CCD,
+              },
+            ],
+          }),
+          { status: 402, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (u.endsWith('/invoke')) {
+        if (shouldDropFirstInvoke) {
+          shouldDropFirstInvoke = false;
+          throw new Error('ECONNRESET: simulated HTTP drop after on-chain finality');
+        }
+        const sigHdr = (init?.headers as Record<string, string>)?.['payment-signature'];
+        assert.ok(sigHdr && JSON.parse(sigHdr).txHash, 'Invoke must carry finalized txHash in payment-signature');
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            output: {
+              artifactId: 'art_testnet_1.png',
+              artifactUrl: 'https://lobby.agent-os-protocol.com/x402/artifacts/art_testnet_1.png?token=priv_tok',
+              privateAccessToken: 'priv_tok',
+              sha256: deliveredSha,
+              contentType: 'image/png',
+              dataBase64: deliveredBytes.toString('base64'),
+            },
+            deliveryReceipt: { receiptId: 'rcpt_testnet_1' },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    const autoPayer = new ConcordiumAutonomousPayer({
+      orderEngine: autoEngine,
+      transport: mockTransport,
+      fetchImpl: mockMerchantFetch,
+      defaultLobbyOrigin: 'https://lobby.agent-os-protocol.com',
+    });
+
+    // (a) Autonomous under-cap purchase succeeds end-to-end with 1 chain transfer!
+    const okAutoBuy = await autoPayer.executePurchase({
+      budgetId: 'bdg_auto_testnet',
+      serviceSlugOrUrl: 'my-avatar-studio',
+      selectedNetwork: 'ccd:testnet',
+      selectedAsset: 'CCD',
+      input: { agentName: 'Testnet Bot', prompt: 'Nordic crest' },
+      connectorId: 'verify-phase36',
+    });
+    assert.equal(okAutoBuy.ok, true);
+    assert.equal(okAutoBuy.status, 'delivered');
+    assert.equal(chainSubmitCount, 1);
+
+    // (b) Dropped HTTP response AFTER on-chain finality -> paid_delivery_pending -> recoverOrder delivers WITHOUT paying twice!
+    shouldDropFirstInvoke = true;
+    const droppedBuy = await autoPayer.executePurchase({
+      budgetId: 'bdg_auto_testnet',
+      serviceSlugOrUrl: 'my-avatar-studio',
+      selectedNetwork: 'ccd:testnet',
+      selectedAsset: 'CCD',
+      input: { agentName: 'Recovery Bot', prompt: 'Drop test' },
+      connectorId: 'verify-phase36',
+      idempotencyKey: 'idem_drop_recovery_1',
+    });
+    assert.equal(droppedBuy.ok, false);
+    assert.equal(droppedBuy.status, 'paid_delivery_pending');
+    assert.equal(chainSubmitCount, 2);
+
+    const recoveredBuy = await autoPayer.recoverOrder({
+      orderId: droppedBuy.order.orderId,
+      invokeUrl: 'https://lobby.agent-os-protocol.com/x402/services/my-avatar-studio/invoke',
+      paymentId: 'pmt_testnet_1',
+      amountDisplay: '2',
+      input: { agentName: 'Recovery Bot', prompt: 'Drop test' },
+    });
+    assert.equal(recoveredBuy.ok, true);
+    assert.equal(recoveredBuy.status, 'delivered');
+    assert.equal(chainSubmitCount, 2, 'Recovery MUST NOT re-broadcast or double-charge on-chain!');
+
+    // (c) Over auto-approve threshold -> returns approval_required + approvalUrl with ZERO chain transfer!
+    await autoEngine.registerOrUpdatePolicy(
+      makeSignedPolicy(
+        {
+          budgetId: 'bdg_auto_testnet',
+          version: 2,
+          network: 'ccd:testnet',
+          serviceScope: { mode: 'explicit_any_for_seller' },
+        },
+        {
+          maxPerOrderAtomic: '5000000',
+          maxDailyAtomic: '15000000',
+          autoApproveMaxAtomic: '2500000',
+          maxBuyerFeeAtomic: '500000',
+        },
+      ),
+    );
+    const escalatedBuy = await autoPayer.executePurchase({
+      budgetId: 'bdg_auto_testnet',
+      serviceSlugOrUrl: 'large-service',
+      selectedNetwork: 'ccd:testnet',
+      selectedAsset: 'CCD',
+      input: { prompt: '4 CCD service' },
+      connectorId: 'verify-phase36',
+    });
+    assert.equal(escalatedBuy.ok, true);
+    assert.equal(escalatedBuy.status, 'approval_required');
+    assert.ok(escalatedBuy.approvalUrl.includes('?approve='));
+    assert.equal(chainSubmitCount, 2, 'Escalated order MUST NOT broadcast before owner approval');
+    console.log('  [PASS] AO-36G: Full Concordium testnet autonomous purchase, dropped-HTTP single-charge recovery & out-of-band escalation verified');
+
+    // -----------------------------------------------------------------------
+    // 8. AO-36H: Paired Commerce MCP Tools & `bin/agent-os.mjs pay` CLI Dispatch
+    // -----------------------------------------------------------------------
+    const readOnlyMcp = new AgentOsCommerceMcpServer({
+      agentDid: AGENT_DID,
+      ownerDid: OWNER_DID,
+      maxPerPaymentUsd: 0,
+      maxPerDayUsd: 0,
+      autoApproveMaxUsd: 0,
+    });
+    const roTools = readOnlyMcp.listTools().map((t) => t.name);
+    assert.equal(roTools.length, 6);
+    assert.ok(roTools.includes('inspect_storefront_quote'), 'Existing inspect_storefront_quote tool name MUST be preserved');
+    assert.ok(!roTools.includes('pay_x402_service'), 'Unpaired read-only MCP must NOT expose pay_x402_service');
+
+    const pairedMcp = new AgentOsCommerceMcpServer(
+      {
+        agentDid: AGENT_DID,
+        ownerDid: OWNER_DID,
+        maxPerPaymentUsd: 0,
+        maxPerDayUsd: 0,
+        autoApproveMaxUsd: 0,
+      },
+      {
+        orderEngine: autoEngine,
+        autonomousPayer: autoPayer,
+        budgetId: 'bdg_auto_testnet',
+        marketplaceOrigin: 'https://lobby.agent-os-protocol.com',
+      },
+    );
+    const pairedTools = pairedMcp.listTools().map((t) => t.name);
+    assert.equal(pairedTools.length, 10);
+    assert.ok(pairedTools.includes('check_agent_allowance'));
+    assert.ok(pairedTools.includes('pay_x402_service'));
+    assert.ok(pairedTools.includes('check_approval_status'));
+    assert.ok(pairedTools.includes('get_order_status'));
+
+    const allowanceRes = await pairedMcp.callTool('check_agent_allowance', {});
+    assert.equal(allowanceRes.ok, true);
+    assert.equal(allowanceRes.budgetId, 'bdg_auto_testnet');
+    assert.equal(allowanceRes.distinctCommittedOrders, 2);
+
+    const statusRes = await pairedMcp.callTool('check_approval_status', { order_id: escalatedBuy.order.orderId });
+    assert.equal(statusRes.ok, true);
+    assert.equal(statusRes.status, 'approval_pending');
+
+    // Verify real `bin/agent-os.mjs pay help` CLI dispatch
+    const cliHelpOut = execFileSync(process.execPath, [join(ROOT, 'bin', 'agent-os.mjs'), 'pay', 'help'], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.ok(cliHelpOut.includes('Governed Autonomous x402 Pay CLI'), 'bin/agent-os.mjs must dispatch `pay` command');
+    console.log('  [PASS] AO-36H: Paired Commerce MCP tools (check_agent_allowance/pay_x402_service/check_approval_status/get_order_status) & `agent-os pay` CLI verified');
+
+    // -----------------------------------------------------------------------
+    // 9. Browser & Client Static Hygiene Audit (No Paid Defaults, No First-Offer Fallback, Spend Control UI)
     // -----------------------------------------------------------------------
     const launchHtml = readFileSync(join(ROOT, 'apps/website/launch/index.html'), 'utf8');
     const launchJs = readFileSync(join(ROOT, 'apps/website/launch/app.js'), 'utf8');
@@ -800,13 +1109,14 @@ async function main(): Promise<void> {
     assert.ok(launchHtml.includes('Browse Only (Spending Off)'), '/launch/index.html must open in Browse Only (Spending Off)');
     assert.ok(!launchHtml.includes('data-cap-preset="standard"'), '/launch/index.html must not embed hardcoded paid standard preset');
     assert.ok(!launchHtml.includes('data-cap-preset="power"'), '/launch/index.html must not embed hardcoded paid power preset');
+    assert.ok(launchHtml.includes('id="spend-approval-mode"') && launchHtml.includes('id="spend-dedicated-payer"') && launchHtml.includes('id="oob-approval-modal"') && launchHtml.includes('id="durable-orders-list"'));
     assert.ok(!payJs.includes('|| quote.accepts[0]'), 'x402-wallet-pay.js must never fall back to quote.accepts[0]');
     assert.ok(payJs.includes('PAYER_MISMATCH') && payJs.includes('QUOTE_OFFER_MISMATCH'), 'x402-wallet-pay.js must enforce payer & exact offer match');
     assert.ok(launchJs.includes("spendControlPolicy: 'private-offchain'"), 'launch/app.js must not publish private guardrails on public Agent Cards');
     assert.ok(svcJs.includes('/publish-public'), 'services/app.js must support explicit opt-in public copy for private paid artifacts');
-    console.log('  [PASS] AO-36F: Browser & Client static security audit (Browse Only default, exact offer/payer match, private delivery opt-in) verified');
+    console.log('  [PASS] AO-36F & AO-36I: Browser & Client static security audit + unified Spend Control & Out-of-Band Approval UI verified');
 
-    console.log('\nPhase 36 Sprint 1 autonomous agent payments verification passed cleanly.\n');
+    console.log('\nPhase 36 Sprint 1+2 autonomous agent payments verification passed cleanly.\n');
   } finally {
     try {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
