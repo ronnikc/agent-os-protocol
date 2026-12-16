@@ -4968,41 +4968,59 @@ function initLauncher() {
           });
           actions.appendChild(retryBtn);
 
-          const refundBtn = document.createElement('button');
-          refundBtn.type = 'button';
-          refundBtn.className = 'launch-btn secondary sm';
-          refundBtn.textContent = t.supportCaseId ? `Case ${t.supportCaseId}` : 'Open Refund / Support Case';
-          refundBtn.addEventListener('click', async () => {
-            const refRes = await ownerAuthorizedFetch(
-              `${LOBBY_API_BASE}/api/v1/hosted-tasks/${encodeURIComponent(t.taskId)}/refund`,
-              {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ reason: 'Owner requested refund/support resolution for undelivered order' }),
-              },
-              fb,
-              true,
-            );
-            const refJson = await refRes.json().catch(() => ({}));
-            if (fb) {
-              if (!refRes.ok) {
-                fb.style.color = '#fca5a5';
-                fb.textContent = refJson?.error || `Refund case request failed (HTTP ${refRes.status}).`;
-              } else if (refJson.resolution === 'refunded_internal') {
-                fb.style.color = '#86efac';
-                fb.textContent = `✓ Refund completed (Case ${refJson.caseId || ''}) · Credited ${atomicToHuman(refJson.refundedAtomic || '0', 6)} CCD to your hosted balance.`;
-              } else if (refJson.resolution === 'case_opened_external') {
+          const hasDeliveredReceipt = Boolean(t.deliverySha256);
+          if (t.supportCaseId && (hasDeliveredReceipt || !t.refundEligible)) {
+            const viewCaseBtn = document.createElement('button');
+            viewCaseBtn.type = 'button';
+            viewCaseBtn.className = 'launch-btn secondary sm';
+            viewCaseBtn.textContent = `View Case ${t.supportCaseId}`;
+            viewCaseBtn.addEventListener('click', () => {
+              if (fb) {
                 fb.style.color = '#fde68a';
-                fb.textContent = `Support case ${refJson.caseId || ''} opened (0 CCD credited yet — external merchant payout assigned for operator follow-up).`;
-              } else {
-                fb.style.color = '#fde68a';
-                fb.textContent = `Support case ${refJson.caseId || ''} opened (${atomicToHuman(refJson.refundedAtomic || '0', 6)} CCD credited yet — automatic retries active).`;
+                fb.textContent = hasDeliveredReceipt
+                  ? `Support case ${t.supportCaseId} (Order ${t.orderId || t.taskId}) — payment & delivery receipt are recorded; use "Retry Delivery (No Second Charge)" to restore the private file or share this case ID with support.`
+                  : `Support case ${t.supportCaseId} (Order ${t.orderId || t.taskId}) — ${t.statusDetail || 'tracked for delivery recovery and support follow-up.'}`;
               }
-            }
-            await refreshHostedBalanceUi(false);
-            await refreshHostedOrdersUi(false);
-          });
-          actions.appendChild(refundBtn);
+            });
+            actions.appendChild(viewCaseBtn);
+          }
+          if (!hasDeliveredReceipt && (!t.supportCaseId || t.refundEligible)) {
+            const refundBtn = document.createElement('button');
+            refundBtn.type = 'button';
+            refundBtn.className = 'launch-btn secondary sm';
+            refundBtn.textContent = t.supportCaseId && t.refundEligible ? `Resolve Refund (${t.supportCaseId})` : 'Open Refund / Support Case';
+            refundBtn.addEventListener('click', async () => {
+              const refRes = await ownerAuthorizedFetch(
+                `${LOBBY_API_BASE}/api/v1/hosted-tasks/${encodeURIComponent(t.taskId)}/refund`,
+                {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ reason: 'Owner requested refund/support resolution for undelivered order' }),
+                },
+                fb,
+                true,
+              );
+              const refJson = await refRes.json().catch(() => ({}));
+              if (fb) {
+                if (!refRes.ok) {
+                  fb.style.color = '#fca5a5';
+                  fb.textContent = refJson?.error || `Refund case request failed (HTTP ${refRes.status}).`;
+                } else if (refJson.resolution === 'refunded_internal') {
+                  fb.style.color = '#86efac';
+                  fb.textContent = `✓ Refund completed (Case ${refJson.caseId || ''}) · Credited ${atomicToHuman(refJson.refundedAtomic || '0', 6)} CCD to your hosted balance.`;
+                } else if (refJson.resolution === 'case_opened_external') {
+                  fb.style.color = '#fde68a';
+                  fb.textContent = `Support case ${refJson.caseId || ''} opened (0 CCD credited yet — external merchant payout assigned for operator follow-up).`;
+                } else {
+                  fb.style.color = '#fde68a';
+                  fb.textContent = `Support case ${refJson.caseId || ''} opened (${atomicToHuman(refJson.refundedAtomic || '0', 6)} CCD credited yet — automatic retries active).`;
+                }
+              }
+              await refreshHostedBalanceUi(false);
+              await refreshHostedOrdersUi(false);
+            });
+            actions.appendChild(refundBtn);
+          }
         }
 
         if (t.status === 'delivered' && !t.hasPrivateArtifact) {

@@ -1144,7 +1144,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         };
       },
       fulfillExternalService: async ({ task, order, payoutTxHash }) => {
-        if (!task.externalEndpointUrl) {
+        const externalTargetUrl = task.resolvedExternalEndpointUrl || task.externalEndpointUrl;
+        if (!externalTargetUrl) {
           throw new Error('Missing externalEndpointUrl for external merchant fulfillment.');
         }
         const paymentHdr = encodeX402PaymentHeader({
@@ -1158,7 +1159,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           txHash: payoutTxHash,
           payer: hostedTreasuryWorker.ledger.configuredTreasuryAddress,
         });
-        const res = await fetch(task.externalEndpointUrl, {
+        const res = await fetch(externalTargetUrl, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',

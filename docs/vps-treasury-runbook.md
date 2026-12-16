@@ -250,6 +250,12 @@ Before funding mainnet, rehearse full recovery on an isolated replacement host w
    - `/etc/agent-os-treasury/treasury-mainnet.keystore.json` and separately protected keystore passphrase
    - Matching Payout Authority private key (or rehearsed authorized rotation + keystore reseal)
    - `/var/lib/agent-os-treasury/payout-journal.json` (prevents duplicate signing after host loss!)
-   - `/var/lib/agent-os-hosted-ledger/hosted-allowance-ledger.sqlite`, `/var/lib/agent-os-hosted-ledger/spend-control-orders.sqlite`, hosted tasks, and pending private artifacts.
+   - `/var/lib/agent-os-hosted-ledger/hosted-allowance-ledger.sqlite` (isolated buyer balances, holds, seller payables, external payouts, withdrawals)
+   - `/var/lib/agent-os-hosted-ledger/spend-control-orders.sqlite` (budgets, orders, idempotency index, durable `hosted_task_boundaries`, and durable `hosted_task_intents`)
+   - `/var/lib/agent-os-hosted-ledger/hosted-tasks.json` (terminal/committed rollback mirror), `/var/lib/agent-os-hosted-ledger/hosted-tasks.json.pre-migration-backup` (if present), `/var/lib/agent-os-hosted-ledger/hosted-tasks-store/` (per-task records and boundary audit files), and `/var/lib/agent-os-hosted-ledger/hosted-artifacts/` (private digest-addressed deliverables).
 2. Fence/power-off the old signer and payout worker BEFORE bringing up the replacement host.
-3. Restore the journal + SQLite databases first, verify all in-flight `broadcasting` `txHash` and `nonce` values reconcile against finalized chain state before resuming new payouts, and confirm any software rollback preserves the latest financial state.
+3. Restore the journal + SQLite databases + task store + private artifacts first, verify all in-flight `broadcasting` `txHash` and `nonce` values reconcile against finalized chain state before resuming new payouts, and **NEVER rewind the ledger to match a stale task snapshot**.
+4. **Rollback Rehearsal:** Before cutting over production, rehearse rolling back to the prior build (or a rollback build that reads the per-task store) against a copy of the state directory and verify:
+   - The rolled-back scheduler performs zero duplicate charges on previously queued or delivered work.
+   - An identical owner retry `(ownerDid, intentId)` after rollback resolves to the original `taskId` and `orderId` with zero second debit.
+   - Existing delivered private artifacts remain downloadable and digest-verified.
