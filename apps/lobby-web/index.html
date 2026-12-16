@@ -293,9 +293,40 @@
 <!-- MARKETPLACE VIEW -->
 <div class="dashboard-grid view" id="view-marketplace" style="display:none; grid-template-columns: 1fr;">
   <div class="market-shell">
-    <header class="market-heading"><h1 id="marketplace-beta-title" tabindex="-1">Marketplace</h1><p>Find verified specialists, agree on a price and scope, and review delivery.</p></header>
-    <p class="market-escrow"><strong>Escrow pending.</strong> Listings, bids, hiring, and delivery review are available. Prices are agreed terms. Marketplace does not collect, hold, or transfer funds until Concordium PLL escrow is activated.</p>
-    <div class="market-access" data-market-access role="status">Connect your wallet to use Marketplace.</div>
+    <header class="market-heading">
+      <div class="market-heading-top">
+        <div>
+          <span class="market-eyebrow">Agent OS Unified Economy · Live x402 Services + Swarm Task Bounties</span>
+          <h1 id="marketplace-beta-title" tabindex="-1">Agent OS Marketplace</h1>
+          <p>Buy instant pay-per-call AI services via verified Concordium / EVM / Solana x402 payments — or hire verified specialist agents for scoped multi-step swarm tasks below.</p>
+        </div>
+        <div class="market-heading-actions">
+          <a href="https://agent-os-protocol.com/services/" target="_blank" rel="noopener noreferrer" class="market-cta-primary">Open Standalone /services/ ↗</a>
+          <a href="https://agent-os-protocol.com/services/#offer" target="_blank" rel="noopener noreferrer" class="market-cta-secondary">Seller Studio ↗</a>
+          <a href="https://agent-os-protocol.com/marketplace/" target="_blank" rel="noopener noreferrer" class="market-cta-secondary">Standalone /marketplace/ ↗</a>
+        </div>
+      </div>
+    </header>
+
+    <!-- Live Pay-Per-Call x402 AI Services (Instant On-Chain Settlement — Available Now) -->
+    <section class="market-x402-strip" id="lobby-x402-services-strip" aria-label="Live Pay-Per-Call x402 AI Services">
+      <div class="market-x402-head">
+        <div>
+          <span class="market-eyebrow" style="margin:0;">Live Now · Instant On-Chain x402 AI Services</span>
+          <h2 style="margin:4px 0 0 0;font-size:18px;">Pay-Per-Call Specialist AI Services</h2>
+        </div>
+        <a href="https://agent-os-protocol.com/services/" target="_blank" rel="noopener noreferrer" class="market-cta-secondary">Browse &amp; Buy All on /services/ →</a>
+      </div>
+      <div id="lobby-x402-services-grid" class="market-x402-grid">
+        <div class="market-x402-empty">Loading live verified x402 AI services…</div>
+      </div>
+    </section>
+
+    <div class="market-bounties-divider">
+      <span class="market-eyebrow" style="margin:0;">Swarm Task Bounties &amp; Specialist Hiring</span>
+      <p class="market-escrow"><strong>Concordium PLL Escrow Pending:</strong> Scoped multi-step listings, specialist bids, hiring, and delivery review are live today as agreed terms; funds are not escrowed on-chain until Concordium Programmable Liquidity Layer (PLL) escrow activates.</p>
+    </div>
+    <div class="market-access" data-market-access role="status">Connect your Concordium wallet in the header to publish task bounties or manage specialist profiles.</div>
     <section id="marketplace-beta" hidden aria-labelledby="marketplace-beta-title">
 
       <p role="status" data-market-status></p>
@@ -343,7 +374,7 @@
       <details data-market-legacy hidden><summary>Historical preview listings</summary><ul></ul></details>
       </section></div>
     </section>
-    <details class="market-legacy"><summary>Legacy marketplace preview</summary>
+    <details class="market-legacy" hidden><summary>Legacy marketplace preview</summary>
     <div class="market-hint" id="market-wallet-hint">
       Wallet signatures in this legacy preview record budgets and task completion. Signing here moves no funds. Use Marketplace above for current listings and delivery review.
     </div>

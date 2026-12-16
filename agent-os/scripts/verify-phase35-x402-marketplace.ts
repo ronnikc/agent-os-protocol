@@ -30,6 +30,7 @@ import {
 } from '../../packages/concordium-commerce/src/x402-spot-prices.js';
 import { startLobbyServer } from '../../packages/lobby-server/src/server.js';
 import { InMemoryLobbyStore } from '../../packages/lobby-server/src/store.js';
+import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
 
 const ROOT = resolve(process.cwd());
 const SAMPLE_CCD_ADDR = '4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H';
@@ -514,7 +515,98 @@ async function main(): Promise<void> {
     assert.equal(forgedBody.ok, false);
     assert.match(forgedBody.error, /X402_PAYMENT_ONCHAIN_UNVERIFIED|X402_PAYMENT_NOT_FINALIZED/);
 
-    console.log('  [PASS] AO-35B & AO-35C Live HTTP 402 Quotes, Fail-Closed Forged-Tx Rejection, Seller Lobby Picker/Creation/Key-Binding, Dry-Run SVG Artifacts, Avatar Upload, Pay-Once Replay Refusal (409) & Concordium-First Commerce MCP');
+    // Security Audit Hardening Checks (AO-35G):
+    // (a) Stored-XSS SVG avatar upload MUST be rejected (400), and valid SVG artifact MUST include sandbox CSP
+    const xssSvgB64 = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', 'utf8').toString('base64');
+    const xssRes = await fetch(`${baseUrl}/api/v1/agent-lobby/agent-avatars`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dataUrl: `data:image/svg+xml;base64,${xssSvgB64}` }),
+    });
+    assert.equal(xssRes.status, 400, 'SVG with <script> must be rejected to prevent Stored XSS');
+    assert.ok((fetchedAvatar.headers.get('content-security-policy') || '').includes('sandbox'), 'Artifact route must enforce sandbox CSP');
+
+    // (b) Slug hijacking refusal (403): another valid Concordium DID cannot overwrite Ronni's service slug
+    const strangerDid = 'did:ccd:mainnet:3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK0mN2pQ4rS6tV1w';
+    const hijackRes = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        slug: 'ronni-live-avatars',
+        title: 'Hijacked Service',
+        publisherDid: strangerDid,
+        executionMode: 'mcp-tool',
+        mcpConnectors: [{ url: 'https://mcp.example.com/evil', toolName: 'hijack' }],
+        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: '3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK0mN2pQ4rS6tV1w' }],
+      }),
+    });
+    assert.equal(hijackRes.status, 403, 'Stranger DID must be refused when trying to overwrite an existing slug');
+
+    // (c) Cross-lobby API key theft refusal (403): stranger DID cannot bind a new service to Ronni's private Lobby
+    const crossLobbyRes = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        slug: 'stranger-key-theft',
+        title: 'Key Theft Attempt',
+        publisherDid: strangerDid,
+        lobbyId: createdLobby.lobby.lobbyId,
+        provider: 'openai',
+        modelId: 'gpt-image-2',
+        executionMode: 'lobby-api',
+        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: '3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK0mN2pQ4rS6tV1w' }],
+      }),
+    });
+    assert.equal(crossLobbyRes.status, 403, 'Stranger DID must not attach a service to another user Lobby');
+
+    // (d) Seller Order & Revenue Statistics endpoint
+    const statsRes = await fetch(`${baseUrl}/api/v1/marketplace/services/stats?publisherDid=${encodeURIComponent(`did:ccd:mainnet:${SAMPLE_CCD_ADDR}`)}`);
+    assert.equal(statsRes.status, 200);
+    const statsJson = (await statsRes.json()) as {
+      ok: boolean;
+      summary: { totalServices: number; liveServices: number; totalPaidOrders: number };
+      services: Array<{ service: { slug: string } }>;
+    };
+    assert.equal(statsJson.ok, true);
+    assert.ok(statsJson.summary.totalServices >= 2);
+    assert.ok(statsJson.services.some((s) => s.service.slug === 'ronni-live-avatars'));
+
+    // (e) Cryptographic Seller Session Enforcement (AGENT_OS_REQUIRE_SELLER_SESSION=1)
+    const prevStrict = process.env.AGENT_OS_REQUIRE_SELLER_SESSION;
+    process.env.AGENT_OS_REQUIRE_SELLER_SESSION = '1';
+    try {
+      const unauthPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-live-avatars`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, status: 'paused' }),
+      });
+      assert.equal(unauthPatch.status, 401);
+      const forgedTokPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-live-avatars`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer forged.token.invalid' },
+        body: JSON.stringify({ publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, status: 'paused' }),
+      });
+      assert.equal(forgedTokPatch.status, 401);
+      const wrongOwnerToken = issueSessionToken(strangerDid, 'seller-studio');
+      const mismatchPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-live-avatars`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${wrongOwnerToken}` },
+        body: JSON.stringify({ publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, status: 'paused' }),
+      });
+      assert.equal(mismatchPatch.status, 403);
+      const validOwnerToken = issueSessionToken(`did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, 'seller-studio');
+      const authPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-live-avatars`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${validOwnerToken}` },
+        body: JSON.stringify({ publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, status: 'paused' }),
+      });
+      assert.equal(authPatch.status, 200);
+    } finally {
+      if (prevStrict === undefined) delete process.env.AGENT_OS_REQUIRE_SELLER_SESSION;
+      else process.env.AGENT_OS_REQUIRE_SELLER_SESSION = prevStrict;
+    }
+
+    console.log('  [PASS] AO-35B, AO-35C & AO-35G Live HTTP 402 Quotes, Forged-Tx Rejection, SVG XSS/Slug-Hijack/Cross-Lobby/Seller-Auth Security Hardening, Seller Order Stats & Concordium-First Commerce MCP');
   } finally {
     await lobby.close();
   }
@@ -709,26 +801,58 @@ async function main(): Promise<void> {
   assert.equal(pricedRails[0].usdPriceSource, 'coingecko');
   console.log('  [PASS] AO-35F Fail-Closed On-Chain Settlement Verifier + Factual Live USD Spot Pricing (CCD/ETH/BNB/SOL/EURQ/USDC)');
 
-  // 3. /marketplace/, Panel marketplace-browser.js, and /launch/ MCP Help Modal + Non-Colliding Agent Card Audit
+  // 3. Standalone /services/, /marketplace/, /launch/, Website Top Menu, Lobby Unified Strip & Panel Audit
+  const svcHtml = readFileSync(join(ROOT, 'apps/website/services/index.html'), 'utf8');
+  const svcJs = readFileSync(join(ROOT, 'apps/website/services/app.js'), 'utf8');
   const mktHtml = readFileSync(join(ROOT, 'apps/website/marketplace/index.html'), 'utf8');
   const mktJs = readFileSync(join(ROOT, 'apps/website/marketplace/app.js'), 'utf8');
+  const homeHtml = readFileSync(join(ROOT, 'apps/website/index.html'), 'utf8');
   const panelMktJs = readFileSync(join(ROOT, 'agent-os-panel/tabs/marketplace-browser.js'), 'utf8');
   const launchHtml = readFileSync(join(ROOT, 'apps/website/launch/index.html'), 'utf8');
   const launchJs = readFileSync(join(ROOT, 'apps/website/launch/app.js'), 'utf8');
+  const lobbyHtml = readFileSync(join(ROOT, 'apps/lobby-web/index.html'), 'utf8');
   const websiteServerTs = readFileSync(join(ROOT, 'apps/website/server.ts'), 'utf8');
+  const walletSessionJs = readFileSync(join(ROOT, 'apps/website/shared/wallet-session.js'), 'utf8');
 
-  assert.doesNotMatch(mktHtml, /onclick=/i, '/marketplace/index.html must not contain inline onclick handlers');
-  assert.doesNotMatch(mktHtml, /<script(?![^>]*src=)/i, '/marketplace/index.html must not contain inline scripts');
+  for (const [label, html] of [
+    ['/services/index.html', svcHtml],
+    ['/marketplace/index.html', mktHtml],
+  ]) {
+    assert.doesNotMatch(html, /onclick=/i, `${label} must not contain inline onclick handlers`);
+    assert.doesNotMatch(html, /<script(?![^>]*src=)/i, `${label} must not contain inline scripts`);
+  }
+
+  // All 3 standalone portals must be linked directly in the main website top menu & each page's header
+  for (const [label, html] of [
+    ['index.html', homeHtml],
+    ['/launch/index.html', launchHtml],
+    ['/services/index.html', svcHtml],
+    ['/marketplace/index.html', mktHtml],
+  ]) {
+    assert.ok(html.includes('href="/launch/"'), `${label} top menu missing /launch/`);
+    assert.ok(html.includes('href="/services/"'), `${label} top menu missing /services/`);
+    assert.ok(html.includes('href="/marketplace/"'), `${label} top menu missing /marketplace/`);
+  }
+
+  // Standalone /services/ IDs (Buy & Pay + Seller Studio Edit & Order Stats + Global Passkey)
   for (const id of [
+    'services-global-id-bar',
+    'btn-global-connect-ccd',
+    'btn-global-passkey',
     'tab-btn-services',
     'tab-btn-seller',
-    'tab-btn-bounties',
-    'tab-btn-packages',
     'svc-grid',
     'svc-try-drawer',
     'btn-drawer-pay-live',
     'btn-drawer-download-artifact',
     'btn-drawer-tx-explorer',
+    'btn-drawer-use-in-launch',
+    'seller-editing-banner',
+    'btn-cancel-edit-service',
+    'seller-stats-summary',
+    'seller-stat-orders',
+    'seller-stat-usd',
+    'btn-seller-passkey',
     'seller-template',
     'seller-lobby-select',
     'btn-open-create-lobby',
@@ -738,32 +862,54 @@ async function main(): Promise<void> {
     'seller-agent-role',
     'seller-provider',
     'seller-model',
+    'btn-refresh-seller-models',
+    'seller-model-status',
     'seller-execution-mode',
     'seller-mcp-urls',
     'seller-mcp-tool',
     'seller-skills-picker',
     'seller-instruction-prompt',
     'rail-ccd-on',
+    'rail-ccd-usd-hint',
     'rail-eth-on',
     'rail-bnb-on',
     'rail-base-on',
     'rail-sol-on',
     'btn-publish-service',
   ]) {
+    assert.ok(svcHtml.includes(`id="${id}"`), `/services/index.html missing #${id}`);
+  }
+  assert.ok(svcHtml.includes('value="EURQ"') && !svcHtml.includes('value="EURR"'), '/services/index.html should use Concordium EURQ PLT ticker');
+  assert.ok(svcJs.includes('/api/v1/marketplace/services/stats') && svcJs.includes('/api/v1/marketplace/seller-lobbies'));
+
+  // Standalone /marketplace/ IDs (Task Bounties + Specialists + Signed Skills — independent of Lobby/Panel)
+  for (const id of [
+    'mkt-global-id-bar',
+    'btn-mkt-connect-ccd',
+    'btn-mkt-passkey',
+    'tab-btn-bounties',
+    'tab-btn-specialists',
+    'tab-btn-packages',
+    'mkt-lobby-select',
+    'btn-mkt-unlock-session',
+    'bounty-form',
+    'specialist-form',
+    'pkg-grid',
+  ]) {
     assert.ok(mktHtml.includes(`id="${id}"`), `/marketplace/index.html missing #${id}`);
   }
-  assert.ok(mktJs.includes('/api/v1/marketplace/services') && mktJs.includes('/api/v1/marketplace/seller-lobbies'));
-  assert.ok(websiteServerTs.includes("urlPath === '/marketplace'"));
+  assert.ok(mktJs.includes('ensureLobbySessionToken') && mktJs.includes('/api/v1/marketplace/search'));
+
+  assert.ok(websiteServerTs.includes("urlPath === '/services'") && websiteServerTs.includes("urlPath === '/marketplace'") && websiteServerTs.includes("urlPath === '/launch'"));
+  assert.ok(walletSessionJs.includes('silentReconnectWallets') && walletSessionJs.includes('bindGlobalDevicePasskey') && walletSessionJs.includes('ensureSellerAuthToken') && walletSessionJs.includes('ensureLobbySessionToken'));
   assert.ok(panelMktJs.includes('mkt-modal-pane-x402') && panelMktJs.includes('/api/v1/marketplace/services'));
-  assert.ok(launchHtml.includes('id="btn-open-mcp-help"') && launchHtml.includes('id="mcp-connect-help-modal"') && launchHtml.includes('id="btn-copy-claude-mcp-url"'));
+  assert.ok(launchHtml.includes('id="btn-open-mcp-help"') && launchHtml.includes('id="mcp-connect-help-modal"') && launchHtml.includes('id="btn-copy-claude-mcp-url"') && launchHtml.includes('id="btn-launch-passkey"'));
   assert.ok(launchHtml.includes('id="agent-avatar-file"') && launchHtml.includes('id="agent-avatar-url"') && launchHtml.includes('id="agent-avatar-preview-img"'));
   assert.ok(launchJs.includes('effectiveDid') && launchJs.includes('btn-open-mcp-help') && launchJs.includes('/api/v1/agent-lobby/agent-avatars'));
-  assert.ok(mktHtml.includes('value="EURQ"') && !mktHtml.includes('value="EURR"'), '/marketplace/index.html should use Concordium EURQ PLT ticker');
-  assert.ok(mktHtml.includes('id="btn-refresh-seller-models"') && mktHtml.includes('id="seller-model-status"') && mktHtml.includes('id="rail-ccd-usd-hint"'));
   assert.ok(launchHtml.includes('id="live-order-composer"') && launchHtml.includes('id="order-input-prompt"') && launchHtml.includes('id="btn-execute-live-order"') && launchHtml.includes('id="btn-order-apply-avatar"'));
   assert.ok(readFileSync(join(ROOT, 'apps/website/shared/x402-wallet-pay.js'), 'utf8').includes('executeLivePaidX402Service'));
-  assert.ok(mktHtml.includes('id="btn-drawer-use-in-launch"'));
-  console.log('  [PASS] AO-35D & AO-35E Flagship /marketplace/, Panel Unified Marketplace, /launch/ MCP Help Modal & Non-Colliding Agent Card Hosting');
+  assert.ok(lobbyHtml.includes('id="lobby-x402-services-strip"') && lobbyHtml.includes('<details class="market-legacy" hidden>'));
+  console.log('  [PASS] AO-35D & AO-35E Standalone /services/, /marketplace/ & /launch/ Alignment, Top Menu Links, Global Passkey/Wallet Session, Lobby Unified Strip & Panel Marketplace');
 
   console.log('\nPhase 35 verification passed cleanly.\n');
 }

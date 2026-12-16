@@ -66,7 +66,7 @@ async function openMarketplaceModal() {
 
   const renderX402ServiceCards = (items) => {
     if (!items.length) {
-      return '<div style="font-size:12px;color:var(--text-muted);padding:8px 0;">Connect to the live Lobby to browse Concordium &amp; multi-chain x402 AI services, or open <a href="https://agent-os-protocol.com/marketplace/" target="_blank" rel="noopener noreferrer" style="color:var(--color-cyan);">agent-os-protocol.com/marketplace/ ↗</a>.</div>';
+      return '<div style="font-size:12px;color:var(--text-muted);padding:8px 0;">Connect to the live Lobby to browse Concordium &amp; multi-chain x402 AI services, or open <a href="https://agent-os-protocol.com/services/" target="_blank" rel="noopener noreferrer" style="color:var(--color-cyan);">agent-os-protocol.com/services/ ↗</a>.</div>';
     }
     return items.map((svc) => {
       const railsHtml = (svc.paymentRails || []).map((r) => `<span class="badge ${String(r.chain || '').startsWith('ccd:') ? 'badge-success' : 'badge-info'}">${escapeHtml(r.amountDisplay)} ${escapeHtml(r.asset)} · ${escapeHtml(r.networkName)}</span>`).join(' ');
@@ -82,7 +82,7 @@ async function openMarketplaceModal() {
           <p style="font-size:12px;margin:4px 0 8px 0;">${escapeHtml(svc.description || '')}</p>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <button type="button" class="btn btn-primary btn-sm mkt-x402-preview-btn" data-x402-slug="${escapeHtml(svc.slug)}">Try Free Preview (?dryRun=1)</button>
-            <a href="https://agent-os-protocol.com/marketplace/" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" style="text-decoration:none;">Open in /marketplace/ ↗</a>
+            <a href="https://agent-os-protocol.com/services/?slug=${encodeURIComponent(svc.slug || '')}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" style="text-decoration:none;">Open in /services/ ↗</a>
           </div>
         </div>
       `;
@@ -119,8 +119,8 @@ async function openMarketplaceModal() {
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
       <h2 style="margin:0;">Agent OS Marketplace — x402 AI Services, Hiring &amp; Signed Packages</h2>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <a href="https://agent-os-protocol.com/marketplace/#offer" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="text-decoration:none;">+ Offer Your AI Service (x402) ↗</a>
-        <a href="https://agent-os-protocol.com/marketplace/" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" style="text-decoration:none;">Full /marketplace/ Hub ↗</a>
+        <a href="https://agent-os-protocol.com/services/#offer" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="text-decoration:none;">+ Offer Your AI Service (x402) ↗</a>
+        <a href="https://agent-os-protocol.com/services/" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" style="text-decoration:none;">Open /services/ ↗</a>
       </div>
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">
@@ -144,7 +144,7 @@ async function openMarketplaceModal() {
           <strong style="color:var(--text-primary);">Live Agent Hire &amp; Concordium Task Bounties</strong><br/>
           <span style="color:var(--text-muted);">Browse Concordium-verified specialist agents for hire, request versioned CCD quotes, or post tasks for bids and verified delivery.</span>
         </div>
-        <a href="https://lobby.agent-os-protocol.com/#marketplace" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="text-decoration:none;white-space:nowrap;">Open Live Agent Marketplace ↗</a>
+        <a href="https://agent-os-protocol.com/marketplace/" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="text-decoration:none;white-space:nowrap;">Open Standalone /marketplace/ ↗</a>
       </div>
     </div>
 

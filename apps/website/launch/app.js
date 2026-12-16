@@ -6,7 +6,16 @@ import {
   generatePersonalAgentRunnerSource,
   sanitizeAgentSlug,
 } from './runner-template.js?v=4.6.0-shop1';
-import { executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=4.7.0-pay1';
+import { executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=4.7.0-v4';
+import {
+  bindGlobalDevicePasskey,
+  initMobileNavToggle,
+  isWebAuthnSupported,
+  readGlobalWalletSession,
+  saveGlobalWalletSession,
+  silentReconnectWallets,
+  unlockGlobalDevicePasskey,
+} from '/shared/wallet-session.js?v=4.7.0-v4';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1917,6 +1926,18 @@ function renderWallets() {
     pill.classList.add('ok');
   }
 
+  // Sync non-secret public wallet addresses globally so /marketplace/ & /launch/ stay connected seamlessly
+  const realCcd = launcherState.wallets.find((w) => w.family === 'concordium' && w.address && !String(w.address).includes('demo'));
+  const realEvm = launcherState.wallets.find((w) => w.family === 'evm' && w.address);
+  const realSol = launcherState.wallets.find((w) => w.family === 'solana' && w.address);
+  if (realCcd || realEvm || realSol) {
+    saveGlobalWalletSession({
+      ...(realCcd ? { concordiumAddress: realCcd.address, concordiumDid: `did:ccd:mainnet:${realCcd.address}` } : {}),
+      ...(realEvm ? { evmAddress: realEvm.address } : {}),
+      ...(realSol ? { solanaAddress: realSol.address } : {}),
+    });
+  }
+
   for (const w of launcherState.wallets) {
     const row = document.createElement('div');
     row.className = 'wallet-chip';
@@ -2247,6 +2268,97 @@ function initLauncher() {
   window.addEventListener('concordium#initialized', () => detectConcordiumExtension(true));
   setTimeout(() => detectConcordiumExtension(true), 500);
   setTimeout(() => detectConcordiumExtension(true), 1500);
+
+  // Helper to hydrate launcherState from silent auto-reconnect or WebAuthn Passkey unlock
+  function applyRestoredGlobalWallets(session, sourceLabel) {
+    let added = 0;
+    if (session.concordiumAddress && !launcherState.wallets.some((w) => w.family === 'concordium')) {
+      launcherState.ownerAddress = session.concordiumAddress;
+      launcherState.ownerDid = session.concordiumDid || `did:ccd:mainnet:${session.concordiumAddress}`;
+      launcherState.network = 'mainnet';
+      launcherState.wallets.unshift({
+        family: 'concordium',
+        chain: 'ccd:mainnet',
+        networkName: 'Concordium Mainnet',
+        walletName: 'Concordium Wallet',
+        label: 'Concordium Mainnet',
+        address: session.concordiumAddress,
+        primary: true,
+        proofSigned: false,
+      });
+      added++;
+    }
+    if (session.evmAddress && !launcherState.wallets.some((w) => w.family === 'evm')) {
+      const chainNum = session.evmChainId ? parseInt(session.evmChainId, 16) || 1 : 1;
+      const caip = `eip155:${chainNum}`;
+      launcherState.wallets.push({
+        family: 'evm',
+        chain: caip,
+        networkName: getNetworkDisplayName(caip),
+        walletName: 'EVM Wallet',
+        label: getNetworkDisplayName(caip),
+        address: session.evmAddress,
+        primary: false,
+      });
+      added++;
+    }
+    if (session.solanaAddress && !launcherState.wallets.some((w) => w.family === 'solana')) {
+      launcherState.wallets.push({
+        family: 'solana',
+        chain: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+        networkName: 'Solana Mainnet',
+        walletName: 'Solana Wallet',
+        label: 'Solana Mainnet',
+        address: session.solanaAddress,
+        primary: false,
+      });
+      added++;
+    }
+    if (added > 0) {
+      renderWallets();
+      renderMintPanel();
+      updateBudgetAndStepperUi();
+      renderX402Directory();
+      setStep1Feedback(`✓ ${sourceLabel}: ${launcherState.wallets.length} wallet(s) ready across /launch/ & /marketplace/.`);
+    }
+  }
+
+  // Silently auto-reconnect already-authorized wallets (shared with /marketplace/, zero popups!)
+  void silentReconnectWallets().then((session) => {
+    const passBtn = $('btn-launch-passkey');
+    if (passBtn && isWebAuthnSupported() && session.passkeyCredentialId) {
+      passBtn.textContent = '✓ Unlock with Passkey';
+    }
+    if (session.concordiumAddress || session.evmAddress || session.solanaAddress) {
+      applyRestoredGlobalWallets(session, 'Auto-connected saved wallet session');
+    }
+  });
+
+  // Global Device Passkey (WebAuthn — Face ID / Touch ID / Windows Hello)
+  $('btn-launch-passkey')?.addEventListener('click', async () => {
+    try {
+      const saved = readGlobalWalletSession();
+      const hasLiveCcd = launcherState.ownerAddress && !launcherState.ownerAddress.includes('demo');
+      if (saved.passkeyCredentialId && !hasLiveCcd) {
+        const unlocked = await unlockGlobalDevicePasskey();
+        applyRestoredGlobalWallets(unlocked, 'Unlocked with Device Passkey');
+        return;
+      }
+      if (!hasLiveCcd) {
+        setStep1Feedback('Connect your Concordium Wallet once first, then click "Passkey Sign-In / Bind" to enable 1-tap Face ID / Windows Hello sign-in.', true);
+        return;
+      }
+      await bindGlobalDevicePasskey({
+        concordiumAddress: launcherState.ownerAddress,
+        concordiumDid: launcherState.ownerDid,
+        label: 'Agent OS Global Passkey',
+      });
+      if ($('btn-launch-passkey')) $('btn-launch-passkey').textContent = '✓ Passkey Bound (Unlock)';
+      setStep1Feedback('✓ Device Passkey bound! Returning visits across /launch/ and /marketplace/ can now unlock in 1 tap.');
+    } catch (err) {
+      setStep1Feedback(`Passkey action cancelled or unavailable: ${err instanceof Error ? err.message : String(err)}`, true);
+    }
+  });
 
   async function handleConnectConcordium() {
     let ccd = getConcordiumProvider();
@@ -3430,7 +3542,11 @@ function initLauncher() {
 }
 
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initLauncher);
+  document.addEventListener('DOMContentLoaded', () => {
+    initMobileNavToggle();
+    initLauncher();
+  });
 } else {
+  initMobileNavToggle();
   initLauncher();
 }

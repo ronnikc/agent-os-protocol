@@ -38,9 +38,82 @@ import {
   type X402ServiceMarketplaceStore,
 } from '@agent-os-protocol/concordium-commerce';
 import { listProviderKeys, resolveProviderKey, setProviderKey } from '../providers/key-custody.js';
+import { isProduction, validateSessionToken } from '../auth/identityProof.js';
+import { createWalletChallenge, verifyWalletChallenge } from '../auth/wallet-signin.js';
+import type { AccountInfoSource } from '../auth/concordium-verifier.js';
 import type { LobbyStore } from '../store.js';
 
 const CONCORDIUM_BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{40,60}$/;
+const DANGEROUS_SVG_RE = /<script\b|<foreignObject\b|<iframe\b|<object\b|<embed\b|\bon[a-z]+\s*=|javascript:|data\s*:\s*text\/html/i;
+
+const routeRateBuckets = new Map<string, number[]>();
+function checkIpRateLimit(req: IncomingMessage, bucket: string, maxRequests: number, windowMs: number): boolean {
+  const fwd = typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'].split(',')[0].trim() : '';
+  const ip = fwd || req.socket?.remoteAddress || 'unknown';
+  const key = `${bucket}:${ip}`;
+  const now = Date.now();
+  const prev = (routeRateBuckets.get(key) ?? []).filter((ts) => now - ts < windowMs);
+  if (prev.length >= maxRequests) {
+    routeRateBuckets.set(key, prev);
+    return false;
+  }
+  prev.push(now);
+  routeRateBuckets.set(key, prev);
+  if (routeRateBuckets.size > 2000) {
+    const oldestKey = routeRateBuckets.keys().next().value;
+    if (oldestKey) routeRateBuckets.delete(oldestKey);
+  }
+  return true;
+}
+
+function extractBearerToken(req: IncomingMessage): string {
+  const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+  const m = auth.match(/^Bearer\s+(.+)$/i);
+  return m ? m[1].trim() : '';
+}
+
+function checkSellerAuthorization(
+  req: IncomingMessage,
+  claimedOwnerEquivalents: Set<string>,
+  requireStrictInProd: boolean,
+): { ok: true; verifiedBySignature: boolean } | { ok: false; status: number; code: string; error: string } {
+  const token = extractBearerToken(req);
+  if (token) {
+    const session = validateSessionToken(token, 'seller-studio');
+    if (!session) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'SELLER_AUTH_INVALID',
+        error: 'Seller wallet session token is invalid or expired. Please sign in with your Concordium Wallet again.',
+      };
+    }
+    const tokenParsed = parseConcordiumOwner(session.identityRef);
+    const tokenMatches =
+      claimedOwnerEquivalents.has(session.identityRef) ||
+      Boolean(tokenParsed && [...tokenParsed.equivalents].some((eq) => claimedOwnerEquivalents.has(eq)));
+    if (!tokenMatches) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'SELLER_AUTH_MISMATCH',
+        error: 'Signed Seller wallet session does not match the requested publisher DID.',
+      };
+    }
+    return { ok: true, verifiedBySignature: true };
+  }
+  const strictRequired =
+    requireStrictInProd && (isProduction() || /^(1|true|on)$/i.test(process.env.AGENT_OS_REQUIRE_SELLER_SESSION ?? ''));
+  if (strictRequired) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'SELLER_AUTH_REQUIRED',
+      error: 'Wallet signature session required for this seller action. Click "Connect & Sign In" with your Concordium Wallet.',
+    };
+  }
+  return { ok: true, verifiedBySignature: false };
+}
 
 function parseConcordiumOwner(rawInput: string): { canonicalDid: string; address: string; equivalents: Set<string> } | null {
   const raw = String(rawInput || '').trim();
@@ -121,6 +194,8 @@ export interface X402ServicesRouteContext {
   store: LobbyStore;
   x402Store: X402ServiceMarketplaceStore;
   publicOrigin: string;
+  /** Account info source for Concordium Ed25519 wallet signature verification. */
+  accountInfoSource?: AccountInfoSource;
   /** Optional custom on-chain payment verifier (defaults to live fail-closed `verifyX402PaymentOnChain`). */
   verifyPaymentOnChain?: X402OnChainVerifier;
   readBody: (req: IncomingMessage) => Promise<Record<string, unknown>>;
@@ -128,7 +203,7 @@ export interface X402ServicesRouteContext {
 }
 
 export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): Promise<boolean> {
-  const { path, url, req, res, store, x402Store, publicOrigin, readBody, json } = ctx;
+  const { path, url, req, res, store, x402Store, publicOrigin, accountInfoSource, readBody, json } = ctx;
   const verifyOnChain: X402OnChainVerifier = ctx.verifyPaymentOnChain ?? verifyX402PaymentOnChain;
 
   // 1. Standard /.well-known/x402.json AND Apache-proxied /x402/directory.json discovery feeds
@@ -155,9 +230,73 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     return true;
   }
 
-  // 1a. Free reference template preview (zero payment, zero fake listing required)
+  // 1-auth. Cryptographic Concordium Wallet Seller Session Sign-In (24h HMAC token)
+  if (path === '/api/v1/marketplace/seller-auth/challenge' && req.method === 'POST') {
+    const body = await readBody(req);
+    const parsed = parseConcordiumOwner(String(body.account || body.ownerDid || body.publisherDid || ''));
+    if (!parsed) {
+      json({ ok: false, error: 'Valid Concordium account address is required.' }, 400);
+      return true;
+    }
+    const reqOrigin = typeof req.headers.origin === 'string' && req.headers.origin.trim() ? req.headers.origin.trim() : publicOrigin;
+    try {
+      const challenge = await createWalletChallenge(store, {
+        account: parsed.address,
+        origin: reqOrigin,
+        lobbyId: 'seller-studio',
+        network: body.network === 'testnet' ? 'testnet' : 'mainnet',
+      });
+      json({ ok: true, ...challenge }, 200);
+    } catch (err) {
+      json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+    return true;
+  }
+
+  if (path === '/api/v1/marketplace/seller-auth/verify' && req.method === 'POST') {
+    if (!accountInfoSource) {
+      json({ ok: false, error: 'Concordium on-chain account verifier unavailable on this server.' }, 503);
+      return true;
+    }
+    const body = await readBody(req);
+    const parsed = parseConcordiumOwner(String(body.account || body.ownerDid || ''));
+    const challengeId = String(body.challengeId || body.challenge_id || '').trim();
+    const sessionId = String(body.sessionId || body.session_id || '').trim();
+    const reqOrigin = typeof req.headers.origin === 'string' && req.headers.origin.trim() ? req.headers.origin.trim() : publicOrigin;
+    if (!parsed || !challengeId || !sessionId || !body.signature) {
+      json({ ok: false, error: 'account, challengeId, sessionId, and signature are required.' }, 400);
+      return true;
+    }
+    const verified = await verifyWalletChallenge(store, accountInfoSource, {
+      challengeId,
+      account: parsed.address,
+      signature: body.signature,
+      origin: reqOrigin,
+      sessionId,
+    });
+    if (!verified) {
+      json({ ok: false, code: 'SELLER_AUTH_INVALID', error: 'Concordium wallet signature verification failed or challenge expired.' }, 401);
+      return true;
+    }
+    json(
+      {
+        ok: true,
+        token: verified.token,
+        identityRef: verified.identityRef,
+        canonicalDid: `did:ccd:${verified.network}:${parsed.address}`,
+      },
+      200,
+    );
+    return true;
+  }
+
+  // 1a. Free reference template preview (zero payment, rate-limited per IP)
   const tplPreviewMatch = path.match(/^\/x402\/templates\/([a-z0-9-]+)\/preview$/);
   if (tplPreviewMatch && req.method === 'POST') {
+    if (!checkIpRateLimit(req, 'x402-tpl-preview', 30, 10 * 60 * 1000)) {
+      json({ ok: false, error: 'Rate limit exceeded for free template previews. Please wait a few minutes.' }, 429);
+      return true;
+    }
     const tpl = X402_SERVICE_TEMPLATES.find((t) => t.id === tplPreviewMatch[1]);
     if (!tpl) {
       json({ ok: false, error: `Unknown service template "${tplPreviewMatch[1]}".` }, 404);
@@ -223,8 +362,12 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     return true;
   }
 
-  // 1b. Public Agent ID Avatar upload (PNG / JPEG / WebP / SVG, <= 512 KB, SHA-256 content-addressed)
+  // 1b. Public Agent ID Avatar upload (PNG / JPEG / WebP / SVG, <= 512 KB, SHA-256 content-addressed, rate-limited & SVG-sanitized)
   if (path === '/api/v1/agent-lobby/agent-avatars' && req.method === 'POST') {
+    if (!checkIpRateLimit(req, 'agent-avatar-upload', 15, 10 * 60 * 1000)) {
+      json({ ok: false, error: 'Upload rate limit reached (max 15 avatars per 10 minutes). Please try again shortly.' }, 429);
+      return true;
+    }
     const body = await readBody(req);
     const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : '';
     const match = dataUrl.match(/^data:(image\/(?:png|jpeg|webp|svg\+xml));base64,([A-Za-z0-9+/=\s]+)$/);
@@ -238,6 +381,13 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     if (rawBytes.byteLength === 0 || rawBytes.byteLength > 512 * 1024) {
       json({ ok: false, error: 'Avatar image must be between 1 byte and 512 KB.' }, 413);
       return true;
+    }
+    if (contentType === 'image/svg+xml') {
+      const svgText = rawBytes.toString('utf8');
+      if (DANGEROUS_SVG_RE.test(svgText)) {
+        json({ ok: false, error: 'SVG avatar rejected: active scripts, event handlers, or embedded HTML/frames are not permitted.' }, 400);
+        return true;
+      }
     }
     const stored = x402Store.storeArtifact('agent-id-avatar', contentType, base64Data);
     json(
@@ -253,7 +403,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     return true;
   }
 
-  // 2. Public artifact download (/x402/artifacts/:id)
+  // 2. Public artifact download (/x402/artifacts/:id) — sandboxed CSP prevents stored XSS in SVG deliverables
   const artMatch = path.match(/^\/x402\/artifacts\/([a-zA-Z0-9._-]+)$/);
   if (artMatch && req.method === 'GET') {
     const artifact = x402Store.getArtifact(artMatch[1]);
@@ -267,6 +417,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       'content-length': String(buf.byteLength),
       'access-control-allow-origin': '*',
       'x-content-type-options': 'nosniff',
+      'content-security-policy': "default-src 'none'; sandbox; style-src 'unsafe-inline'",
       'cache-control': 'public, max-age=86400',
       'x-agent-os-artifact-sha256': artifact.sha256,
     });
@@ -495,6 +646,11 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Connect your Concordium wallet (did:ccd:) to bind an AI provider key.` }, 403);
       return true;
     }
+    const keyAuth = checkSellerAuthorization(req, parsed.equivalents, true);
+    if (!keyAuth.ok) {
+      json({ ok: false, code: keyAuth.code, error: keyAuth.error }, keyAuth.status);
+      return true;
+    }
     const lobby = await store.getLobby(lobbyId);
     if (!lobby) {
       json({ ok: false, error: `Lobby "${lobbyId}" not found.` }, 404);
@@ -535,6 +691,82 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     } catch (err) {
       json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400);
     }
+    return true;
+  }
+
+  // 3a. Seller Order & Revenue Statistics (/api/v1/marketplace/services/stats?publisherDid=...)
+  if (path === '/api/v1/marketplace/services/stats' && req.method === 'GET') {
+    const ownerRaw = url.searchParams.get('publisherDid') || url.searchParams.get('owner') || '';
+    const parsedOwner = parseConcordiumOwner(ownerRaw);
+    if (!parsedOwner) {
+      json({ ok: false, error: 'Valid publisherDid or Concordium wallet address is required.' }, 400);
+      return true;
+    }
+    const spot = await getLiveX402SpotPrices().catch(() => null);
+    const mine = x402Store
+      .listServices({ activeOnly: false, limit: 100 })
+      .filter((s) => parsedOwner.equivalents.has(s.publisherDid))
+      .map((s) => (spot ? applySpotPricesToListing(s, spot) : s));
+
+    const revenueByAsset: Record<string, number> = {};
+    let totalPaidOrders = 0;
+    let totalRevenueUsd = 0;
+
+    const perService = mine.map((s) => {
+      const receipts = x402Store.listReceipts(s.slug, 50).filter((r) => !r.dryRun);
+      let svcRevenueUsd = 0;
+      const svcByAsset: Record<string, number> = {};
+      for (const r of receipts) {
+        const asset = String(r.asset || '').toUpperCase();
+        const amt = Number(r.amountDisplay) || 0;
+        if (asset && amt > 0) {
+          svcByAsset[asset] = Number(((svcByAsset[asset] || 0) + amt).toFixed(6));
+          revenueByAsset[asset] = Number(((revenueByAsset[asset] || 0) + amt).toFixed(6));
+          const unit = spot?.pricesUsd?.[asset];
+          if (Number.isFinite(unit) && Number(unit) > 0) {
+            svcRevenueUsd += amt * Number(unit);
+          } else if (asset === 'USDC' || asset === 'USDT' || asset === 'USDR') {
+            svcRevenueUsd += amt;
+          }
+        }
+      }
+      totalPaidOrders += receipts.length;
+      totalRevenueUsd += svcRevenueUsd;
+      return {
+        slug: s.slug,
+        title: s.title,
+        status: s.status,
+        backendReady: s.backendReady,
+        provider: s.provider,
+        modelId: s.modelId,
+        lobbyId: s.lobbyId,
+        paidOrdersCount: receipts.length,
+        invocationsCount: s.invocationsCount,
+        revenueUsdEstimate: Number(svcRevenueUsd.toFixed(4)),
+        revenueByAsset: svcByAsset,
+        lastOrderAt: receipts[0]?.deliveredAt || null,
+        recentReceipts: receipts.slice(0, 10),
+        service: s,
+      };
+    });
+
+    json(
+      {
+        ok: true,
+        publisherDid: parsedOwner.canonicalDid,
+        spotSource: spot?.source || 'stablecoin-par-only',
+        summary: {
+          totalServices: mine.length,
+          liveServices: mine.filter((s) => s.status === 'active' && s.backendReady).length,
+          pausedServices: mine.filter((s) => s.status === 'paused').length,
+          totalPaidOrders,
+          totalRevenueUsd: Number(totalRevenueUsd.toFixed(4)),
+          revenueByAsset,
+        },
+        services: perService,
+      },
+      200,
+    );
     return true;
   }
 
@@ -584,13 +816,40 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     const body = await readBody(req);
     try {
       const input = body as unknown as PublishX402ServiceInput;
+      const parsedOwner = parseConcordiumOwner(String(input.publisherDid || ''));
+      if (!parsedOwner) {
+        json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Publishing an x402 service requires a verified Concordium did:ccd: identity.` }, 403);
+        return true;
+      }
+      const existingSvc = input.slug ? x402Store.getService(input.slug) : undefined;
+      if (existingSvc && !parsedOwner.equivalents.has(existingSvc.publisherDid)) {
+        json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Service slug "${existingSvc.slug}" is owned by another publisher.` }, 403);
+        return true;
+      }
+      const pubAuth = checkSellerAuthorization(req, parsedOwner.equivalents, Boolean(existingSvc));
+      if (!pubAuth.ok) {
+        json({ ok: false, code: pubAuth.code, error: pubAuth.error }, pubAuth.status);
+        return true;
+      }
+
       const spot = await getLiveX402SpotPrices().catch(() => null);
       const execMode = input.executionMode || (Array.isArray(input.mcpConnectors) && input.mcpConnectors.length > 0 ? 'hybrid-api-and-mcp' : 'lobby-api');
       let hasLiveLobbyKey = false;
-      if (input.lobbyId) {
+      if (input.lobbyId && String(input.lobbyId).trim()) {
+        const lobbyId = String(input.lobbyId).trim();
+        const targetLobby = await store.getLobby(lobbyId);
+        if (!targetLobby) {
+          json({ ok: false, error: `Selected Swarm Lobby "${lobbyId}" was not found.` }, 404);
+          return true;
+        }
+        const lobbyAccess = await canSellerAccessLobby(store, targetLobby, parsedOwner.equivalents, true);
+        if (!lobbyAccess.allowed) {
+          json({ ok: false, error: 'Cross-lobby key binding denied: only the owner or admin of this Swarm Lobby can bind a paid service to its API keys.' }, 403);
+          return true;
+        }
         const keyCheck = await resolveProviderKey(
           store,
-          String(input.lobbyId).trim(),
+          lobbyId,
           String(input.provider || 'openai'),
           input.agentRoleId || null,
         ).catch(() => null);
@@ -650,6 +909,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       const body = await readBody(req);
       try {
         const publisherDid = String(body.publisherDid || '').trim();
+        const parsedPatchOwner = parseConcordiumOwner(publisherDid);
+        if (parsedPatchOwner) {
+          const patchAuth = checkSellerAuthorization(req, parsedPatchOwner.equivalents, true);
+          if (!patchAuth.ok) {
+            json({ ok: false, code: patchAuth.code, error: patchAuth.error }, patchAuth.status);
+            return true;
+          }
+        }
         const nextStatus = body.status === 'paused' ? 'paused' : 'active';
         const updated = x402Store.updateServiceStatus(slug, publisherDid, nextStatus);
         json({ ok: true, service: updated }, 200);
@@ -667,6 +934,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     if (req.method === 'DELETE' && !sub) {
       const body = await readBody(req).catch(() => ({} as Record<string, unknown>));
       const publisherDid = String(body.publisherDid || url.searchParams.get('publisherDid') || '').trim();
+      const parsedDelOwner = parseConcordiumOwner(publisherDid);
+      if (parsedDelOwner) {
+        const delAuth = checkSellerAuthorization(req, parsedDelOwner.equivalents, true);
+        if (!delAuth.ok) {
+          json({ ok: false, code: delAuth.code, error: delAuth.error }, delAuth.status);
+          return true;
+        }
+      }
       try {
         x402Store.deleteService(slug, publisherDid);
         json({ ok: true, deleted: slug }, 200);

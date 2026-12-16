@@ -1214,6 +1214,44 @@ footer p {
   }
 }
 
+/* Standalone portals (/launch/, /services/, /marketplace/) have an 8-item compact top nav
+   that fits comfortably inline down to 1024px so Launch Agent, Services, and Marketplace are
+   immediately clickable without opening a hamburger menu on standard 1280px laptops. */
+@media (min-width: 1024px) and (max-width: 1320px) {
+  body.portal-page .mobile-menu-toggle {
+    display: none;
+  }
+  body.portal-page nav.nav-links {
+    display: flex;
+    position: static;
+    top: auto;
+    left: auto;
+    right: auto;
+    height: auto;
+    overflow: visible;
+    background: transparent;
+    border-top: none;
+    flex-direction: row;
+    align-items: center;
+    padding: 0;
+    gap: 14px;
+  }
+  body.portal-page nav.nav-links a {
+    width: auto;
+    max-width: none;
+    padding: 0;
+    font-size: 13.5px;
+    color: var(--color-text-muted);
+  }
+  body.portal-page nav.nav-links a.nav-link-active {
+    color: var(--color-cyan);
+  }
+  body.portal-page nav.nav-links a.btn-lobby,
+  body.portal-page nav.nav-links a.btn-github {
+    padding: 7px 14px;
+  }
+}
+
 @media(max-width: 900px) {
   .problem-solution-grid, .lobby-split, .docs-wrapper {
     grid-template-columns: 1fr;

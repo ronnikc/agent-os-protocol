@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Agent OS Services — Live Concordium &amp; Multi-Chain x402 AI Services</title>
+  <meta name="description" content="Buy or offer verified pay-per-call x402 AI agent services on Concordium Mainnet (CCD/PLT), Ethereum, BNB Smart Chain, Base, and Solana — with live wallet checkout, Seller Studio, model picker, and order statistics.">
+  <link rel="canonical" href="https://agent-os-protocol.com/services/">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://agent-os-protocol.com/services/">
+  <meta property="og:title" content="Agent OS Services — Live Concordium &amp; Multi-Chain x402 AI Services">
+  <meta property="og:description" content="Pay-per-call AI services and Seller Studio accepting Concordium CCD/PLT, Ethereum, BNB Smart Chain, Base, and Solana. Automatically discoverable by Claude, ChatGPT, Codex, and /launch/.">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css?v=4.7.0-v4">
+  <style>
+    [hidden] { display: none !important; }
+    .mkt-main { max-width: 1120px; margin: 0 auto; padding: 96px 20px 84px; }
+    .mkt-hero { text-align: center; margin-bottom: 22px; }
+    .mkt-eyebrow { display: inline-block; font-family: 'Fira Code', monospace; font-size: 11.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-cyan); margin-bottom: 10px; }
+    .mkt-hero h1 { font-family: var(--font-heading); font-size: clamp(1.9rem, 3.6vw, 2.85rem); line-height: 1.12; margin: 0 0 12px 0; background: linear-gradient(90deg, #00e5d4, #318cff 55%, #9b5cff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .mkt-hero p { max-width: 780px; margin: 0 auto; color: var(--color-text-muted); font-size: 15px; line-height: 1.6; }
+    .mkt-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 20px 0 16px; }
+    .mkt-metric-card { padding: 14px 16px; border-radius: 12px; background: rgba(9, 18, 38, 0.85); border: 1px solid var(--color-border); text-align: left; }
+    .mkt-metric-card span { display: block; font-size: 11px; color: var(--color-text-muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .mkt-metric-card strong { display: block; margin-top: 4px; font-size: 20px; color: var(--color-cyan); font-family: var(--font-heading); }
+    .global-id-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 16px; border-radius: 12px; background: rgba(9, 18, 38, 0.9); border: 1px solid rgba(0, 229, 212, 0.28); margin-bottom: 18px; font-size: 12.5px; }
+    .global-id-bar-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--color-text-muted); }
+    .global-id-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(0, 229, 212, 0.1); border: 1px solid rgba(0, 229, 212, 0.35); color: #a5f3fc; font-family: 'Fira Code', monospace; font-size: 11.5px; }
+    .global-id-bar-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .mkt-tabs { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px; border-radius: 14px; background: rgba(6, 13, 28, 0.9); border: 1px solid var(--color-border); margin-bottom: 20px; }
+    .mkt-tab-btn { flex: 1 1 220px; cursor: pointer; border-radius: 10px; border: 1px solid transparent; background: rgba(15, 28, 56, 0.55); color: var(--color-text-muted); font-weight: 600; font-size: 13.5px; padding: 12px 16px; transition: all 0.16s ease; }
+    .mkt-tab-btn:hover { color: var(--color-text); border-color: rgba(0, 229, 212, 0.35); }
+    .mkt-tab-btn.active { background: linear-gradient(90deg, rgba(0, 229, 212, 0.2), rgba(49, 140, 255, 0.22)); border-color: #00e5d4; color: var(--color-text); }
+    .mkt-card { background: rgba(9, 18, 38, 0.88); border: 1px solid var(--color-border); border-radius: 16px; padding: 22px; margin-bottom: 18px; }
+    .mkt-filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+    .mkt-input, .mkt-select, .mkt-textarea { width: 100%; box-sizing: border-box; background: rgba(5, 11, 24, 0.92); border: 1px solid var(--color-border); border-radius: 9px; color: var(--color-text); padding: 9px 12px; font-size: 13px; font-family: inherit; }
+    .mkt-textarea { min-height: 82px; resize: vertical; line-height: 1.5; }
+    .mkt-btn { cursor: pointer; border-radius: 9px; border: 1px solid rgba(0, 229, 212, 0.48); background: linear-gradient(90deg, #00e5d4, #318cff); color: #041020; font-weight: 700; font-size: 13px; padding: 9px 15px; transition: opacity 0.15s ease; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+    .mkt-btn:hover { opacity: 0.92; }
+    .mkt-btn.secondary { background: rgba(15, 28, 56, 0.85); color: var(--color-text); border-color: var(--color-border); }
+    .mkt-btn.secondary.active { border-color: #00e5d4; background: rgba(0, 229, 212, 0.15); color: var(--color-cyan); }
+    .mkt-btn.sm { font-size: 12px; padding: 7px 11px; }
+    .mkt-services-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 14px; }
+    .svc-card { display: flex; flex-direction: column; gap: 10px; padding: 18px; border-radius: 14px; background: rgba(5, 11, 24, 0.86); border: 1px solid var(--color-border); }
+    .svc-card.concordium-featured { border-color: rgba(0, 229, 212, 0.45); box-shadow: 0 0 24px rgba(0, 229, 212, 0.06); }
+    .svc-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .svc-card h3 { margin: 0; font-size: 16px; color: var(--color-text); line-height: 1.3; }
+    .svc-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px; background: rgba(0, 229, 212, 0.12); border: 1px solid rgba(0, 229, 212, 0.38); color: #a5f3fc; white-space: nowrap; }
+    .svc-badge.ccd { background: rgba(34, 197, 94, 0.14); border-color: rgba(34, 197, 94, 0.42); color: #86efac; }
+    .svc-badge.chain { background: rgba(49, 140, 255, 0.14); border-color: rgba(49, 140, 255, 0.35); color: #93c5fd; }
+    .svc-meta { font-size: 12px; color: var(--color-text-muted); line-height: 1.5; }
+    .svc-rails { display: flex; flex-wrap: wrap; gap: 6px; }
+    .svc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 6px; }
+    .mkt-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
+    .mkt-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--color-text-muted); }
+    .mkt-rail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin-top: 8px; }
+    .mkt-rail-box { padding: 12px; border-radius: 10px; background: rgba(5, 11, 24, 0.82); border: 1px solid var(--color-border); display: flex; flex-direction: column; gap: 8px; }
+    .mkt-rail-box label.rail-check { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--color-text); cursor: pointer; }
+    .mkt-skills-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+    .mkt-skill-chip { cursor: pointer; font-size: 11.5px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--color-border); background: rgba(5, 11, 24, 0.8); color: var(--color-text-muted); }
+    .mkt-skill-chip.selected { border-color: #00e5d4; background: rgba(0, 229, 212, 0.16); color: #a5f3fc; }
+    .mkt-preview-drawer { margin-top: 16px; padding: 18px; border-radius: 14px; background: rgba(4, 10, 24, 0.94); border: 1px solid rgba(0, 229, 212, 0.45); }
+    .mkt-preview-layout { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; align-items: start; }
+    .mkt-avatar-frame { width: 100%; max-width: 300px; aspect-ratio: 1 / 1; border-radius: 14px; background: #040914; border: 1px solid var(--color-border); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+    .mkt-avatar-frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .mkt-code { padding: 10px 12px; border-radius: 9px; background: #040914; border: 1px solid var(--color-border); font-family: 'Fira Code', monospace; font-size: 11.5px; color: #a5f3fc; white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow: auto; }
+    .mkt-status { margin-top: 8px; font-size: 12.5px; color: var(--color-cyan); }
+    .mkt-lobby-box { margin-top: 10px; padding: 12px; border-radius: 10px; background: rgba(4, 9, 20, 0.85); border: 1px solid var(--color-border); }
+    .mkt-modal-backdrop { position: fixed; inset: 0; z-index: 900; background: rgba(2, 6, 16, 0.78); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 16px; }
+    .mkt-modal-backdrop[hidden] { display: none !important; }
+    .mkt-modal-panel { width: 100%; max-width: 520px; background: rgba(11, 18, 34, 0.98); border: 1px solid rgba(0, 229, 212, 0.45); border-radius: 16px; padding: 20px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55); }
+    .mkt-modal-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
+    .mkt-modal-head h3 { margin: 0; font-size: 17px; color: var(--color-text); }
+    .cross-link-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-radius: 14px; background: rgba(9, 18, 38, 0.72); border: 1px solid var(--color-border); font-size: 13px; color: var(--color-text-muted); }
+    @media (max-width: 768px) {
+      .mkt-main { padding: 84px 12px 64px; }
+      .mkt-card { padding: 16px; }
+      .mkt-services-grid { grid-template-columns: 1fr; }
+      .mkt-btn { flex: 1 1 auto; }
+    }
+  </style>
+</head>
+<body class="portal-page">
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <header>
+    <a href="/" class="header-left" style="text-decoration:none;color:inherit;">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28" style="vertical-align: middle;">
+        <defs>
+          <linearGradient id="grad-cyan-blue" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4" /><stop offset="100%" stop-color="#318CFF" /></linearGradient>
+          <linearGradient id="grad-blue-violet" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF" /><stop offset="100%" stop-color="#9B5CFF" /></linearGradient>
+          <linearGradient id="grad-violet-purple" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF" /><stop offset="100%" stop-color="#C85BFF" /></linearGradient>
+          <linearGradient id="grad-cyan" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4" /><stop offset="100%" stop-color="#00C0B0" /></linearGradient>
+        </defs>
+        <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#grad-cyan)" />
+        <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#grad-cyan-blue)" />
+        <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#grad-blue-violet)" />
+        <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#grad-violet-purple)" />
+        <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#grad-blue-violet)" />
+        <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#grad-cyan-blue)" />
+        <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5" />
+      </svg>
+      <span class="brand-title" style="font-weight:bold;font-size:20px;">Agent OS Protocol</span>
+    </a>
+    <nav id="primary-nav" class="nav-links" aria-label="Main Navigation">
+      <a href="/">Home</a>
+      <a href="/launch/">Launch Agent</a>
+      <a href="/services/" class="nav-link-active" aria-current="page">Services</a>
+      <a href="/marketplace/">Marketplace</a>
+      <a href="/try/">Try Live</a>
+      <a href="/news/">News</a>
+      <a href="https://lobby.agent-os-protocol.com/" class="btn-lobby" target="_blank" rel="noopener noreferrer">Swarm Lobby</a>
+      <a href="https://github.com/ronnikc/agent-os-protocol" class="btn-github" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </nav>
+    <button type="button" class="mobile-menu-toggle" aria-label="Toggle Menu" aria-expanded="false" aria-controls="primary-nav">
+      <span></span>
+      <span></span>
+      <span></span>
+    </button>
+  </header>
+
+  <main id="main-content" class="mkt-main">
+    <section class="mkt-hero">
+      <span class="mkt-eyebrow">Pay-Per-Call x402 AI Services · On-Chain Finality · Seller Studio</span>
+      <h1>Agent OS x402 AI Services</h1>
+      <p>
+        Use or monetize pay-per-call AI services accepting <strong>Concordium Mainnet (CCD / EURQ / USDR)</strong>, <strong>Ethereum</strong>, <strong>BNB Smart Chain</strong>, <strong>Base</strong>, and <strong>Solana</strong> — with verified on-chain settlement, factual live USD pricing, and instant discovery by Claude, ChatGPT, Codex, and <code>/launch/</code>.
+      </p>
+      <div class="mkt-metrics">
+        <div class="mkt-metric-card"><span>Live x402 AI Services</span><strong id="metric-total-services">—</strong></div>
+        <div class="mkt-metric-card"><span>Concordium Mainnet Ready</span><strong id="metric-ccd-services">—</strong></div>
+        <div class="mkt-metric-card"><span>Supported Payment Chains</span><strong id="metric-chains-count">10 Chains</strong></div>
+        <div class="mkt-metric-card"><span>Public x402 Feed</span><strong><a href="https://lobby.agent-os-protocol.com/x402/directory.json" target="_blank" rel="noopener noreferrer" style="color:var(--color-cyan);text-decoration:none;font-size:15px;">/x402/directory.json ↗</a></strong></div>
+      </div>
+    </section>
+
+    <!-- Shared Global Wallet & Passkey Status Bar -->
+    <div class="global-id-bar" id="services-global-id-bar">
+      <div class="global-id-bar-left">
+        <span class="global-id-pill" id="global-id-status-pill">Wallet: Not connected yet</span>
+        <span id="global-id-sync-hint">Shared automatically across <code>/launch/</code>, <code>/services/</code> &amp; <code>/marketplace/</code></span>
+      </div>
+      <div class="global-id-bar-actions">
+        <button type="button" class="mkt-btn sm" id="btn-global-connect-ccd">Connect Concordium Wallet</button>
+        <button type="button" class="mkt-btn secondary sm" id="btn-global-passkey">Passkey Sign-In / Bind</button>
+      </div>
+    </div>
+
+    <nav class="mkt-tabs" role="tablist" aria-label="Services Sections">
+      <button type="button" class="mkt-tab-btn active" role="tab" aria-selected="true" id="tab-btn-services" data-mkt-tab="services">1. Live x402 AI Services (Buy &amp; Pay)</button>
+      <button type="button" class="mkt-tab-btn" role="tab" aria-selected="false" id="tab-btn-seller" data-mkt-tab="seller">2. Offer a Service (Seller Studio · Edit &amp; Stats)</button>
+    </nav>
+
+    <!-- TAB 1: LIVE x402 AI SERVICES -->
+    <section id="mkt-pane-services" class="mkt-card" role="tabpanel" aria-labelledby="tab-btn-services">
+      <div class="mkt-filter-bar">
+        <input id="svc-search-input" class="mkt-input" style="flex:1 1 240px;" placeholder="Search live x402 services (e.g. avatar, image, cbom, research, Concordium, BNB)..." />
+        <select id="svc-category-select" class="mkt-select" style="width:auto;min-width:170px;">
+          <option value="all">All Categories</option>
+          <option value="image-avatars">Image &amp; Avatars</option>
+          <option value="security-cbom">Security &amp; CBOM</option>
+          <option value="research">Research &amp; Briefs</option>
+          <option value="custom">Custom Specialist</option>
+        </select>
+        <button type="button" class="mkt-btn secondary sm active" data-chain-filter="all">All Chains</button>
+        <button type="button" class="mkt-btn secondary sm" data-chain-filter="ccd:mainnet">Concordium</button>
+        <button type="button" class="mkt-btn secondary sm" data-chain-filter="eip155:1">Ethereum</button>
+        <button type="button" class="mkt-btn secondary sm" data-chain-filter="eip155:56">BNB Chain</button>
+        <button type="button" class="mkt-btn secondary sm" data-chain-filter="eip155:8453">Base</button>
+        <button type="button" class="mkt-btn secondary sm" data-chain-filter="solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp">Solana</button>
+      </div>
+      <div id="svc-status" class="mkt-status">Loading live verified x402 services…</div>
+      <div id="svc-grid" class="mkt-services-grid" style="margin-top:12px;"></div>
+
+      <!-- Clearly Separated Reference Templates (Free Preview Only — Not Accepting Payments) -->
+      <div id="tpl-preview-section" style="margin-top:20px;padding-top:16px;border-top:1px solid rgba(148,163,184,0.18);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <div>
+            <span class="mkt-eyebrow" style="margin:0;">Starter Service Templates · Free Preview Only (Not Accepting Payments)</span>
+            <h3 style="margin:4px 0 0 0;font-size:16px;">Clone &amp; Launch Your Own Paid Service in 60 Seconds</h3>
+          </div>
+          <button type="button" class="mkt-btn sm" id="btn-jump-seller-studio">Open Seller Studio →</button>
+        </div>
+        <div id="tpl-grid" class="mkt-services-grid"></div>
+      </div>
+
+      <!-- Interactive Try / Inspect Quote / Pay Drawer -->
+      <div id="svc-try-drawer" class="mkt-preview-drawer" hidden>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+          <div>
+            <span class="mkt-eyebrow" style="margin:0;">Interactive x402 Service Console</span>
+            <h3 id="drawer-svc-title" style="margin:4px 0 0 0;">Service Preview</h3>
+          </div>
+          <button type="button" class="mkt-btn secondary sm" id="btn-close-try-drawer">Close</button>
+        </div>
+        <div class="mkt-preview-layout">
+          <div>
+            <div class="mkt-row" style="grid-template-columns:1fr;">
+              <label class="mkt-field">Agent Name / Subject
+                <input id="drawer-input-name" class="mkt-input" placeholder="e.g. Nordic Shopper" />
+              </label>
+              <label class="mkt-field">Prompt / Request Brief
+                <textarea id="drawer-input-prompt" class="mkt-textarea" placeholder="Describe what you want this specialist agent to generate..."></textarea>
+              </label>
+              <label class="mkt-field" id="drawer-style-wrap">Visual Style (Avatar Studio)
+                <select id="drawer-input-style" class="mkt-select">
+                  <option value="nordic">Nordic Geometric Crest</option>
+                  <option value="cyberpunk">Cyberpunk Neon Portrait</option>
+                  <option value="minimal-emblem">Minimalist Emblem</option>
+                  <option value="sci-fi-crest">Sci-Fi Orbital Crest</option>
+                </select>
+              </label>
+              <label class="mkt-field">Payment Rail for Live Invocation
+                <select id="drawer-rail-select" class="mkt-select"></select>
+              </label>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;">
+              <button type="button" class="mkt-btn sm" id="btn-drawer-pay-live" hidden>Pay &amp; Run Live with Wallet →</button>
+              <button type="button" class="mkt-btn secondary sm" id="btn-drawer-dryrun">Run Free Preview (?dryRun=1)</button>
+              <button type="button" class="mkt-btn secondary sm" id="btn-drawer-quote">Inspect Live HTTP 402 Quote</button>
+              <a id="btn-drawer-use-in-launch" href="/launch/" class="mkt-btn sm" hidden>Use This Avatar in /launch/ Agent ID →</a>
+              <a id="btn-drawer-download-artifact" href="#" download="agent-os-avatar.png" class="mkt-btn secondary sm" hidden>Download Image</a>
+              <a id="btn-drawer-tx-explorer" href="#" target="_blank" rel="noopener noreferrer" class="mkt-btn secondary sm" hidden>View On-Chain Tx ↗</a>
+              <button type="button" class="mkt-btn secondary sm" id="btn-drawer-copy-prompt">Copy Claude / ChatGPT Prompt</button>
+            </div>
+            <div id="drawer-status" class="mkt-status"></div>
+          </div>
+          <div>
+            <div id="drawer-avatar-wrap" class="mkt-avatar-frame" hidden>
+              <img id="drawer-avatar-img" alt="Generated AI Agent Avatar Preview" />
+            </div>
+            <pre id="drawer-output-pre" class="mkt-code" style="margin-top:8px;">Click "Pay &amp; Run Live", "Run Free Preview", or "Inspect Live HTTP 402 Quote" to use this endpoint.</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: OFFER A SERVICE (SELLER STUDIO) -->
+    <section id="mkt-pane-seller" class="mkt-card" role="tabpanel" aria-labelledby="tab-btn-seller" hidden>
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+        <div>
+          <span class="mkt-eyebrow" style="margin:0;">Seller Studio · Turn Any Specialist Agent into a Live x402 API</span>
+          <h2 style="margin:4px 0 6px 0;font-size:21px;">Offer or Edit a Paid x402 AI Service</h2>
+          <p style="margin:0;font-size:13px;color:var(--color-text-muted);max-width:740px;">
+            Connect your verified Concordium ID (plus MetaMask ETH / BNB / Base &amp; Solana receiving wallets), pick the exact live AI model from your encrypted key, attach specialist skills &amp; instruction prompts, and manage live pricing &amp; order statistics right here — zero terminal or panel detour required.
+          </p>
+        </div>
+      </div>
+
+      <!-- Step A: Seller Wallets -->
+      <div style="padding:14px;border-radius:12px;background:rgba(5,11,24,0.75);border:1px solid var(--color-border);margin-bottom:14px;">
+        <strong style="font-size:13.5px;display:block;margin-bottom:8px;">1. Seller Identity &amp; Receiving Wallets</strong>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <button type="button" class="mkt-btn sm" id="btn-seller-connect-ccd">Connect Concordium Wallet</button>
+          <button type="button" class="mkt-btn secondary sm" id="btn-seller-connect-evm">+ Connect MetaMask / EVM (ETH · BNB · Base)</button>
+          <button type="button" class="mkt-btn secondary sm" id="btn-seller-connect-sol">+ Connect Solana Wallet</button>
+          <button type="button" class="mkt-btn secondary sm" id="btn-seller-passkey">Passkey Sign-In / Bind</button>
+          <button type="button" class="mkt-btn secondary sm" id="btn-seller-demo">Fill Demo Seller Identity</button>
+        </div>
+        <div class="mkt-row">
+          <label class="mkt-field">Verified Publisher Concordium DID (Required)
+            <input id="seller-publisher-did" class="mkt-input" placeholder="did:ccd:mainnet:4..." />
+          </label>
+          <label class="mkt-field">Agent ID (DID — optional, auto-derived if empty)
+            <input id="seller-agent-did" class="mkt-input" placeholder="did:ccd:mainnet:agent:my-avatar-studio" />
+          </label>
+        </div>
+        <div class="mkt-lobby-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <strong style="font-size:12.5px;color:var(--color-text);">Encrypted AI Provider Key Vault (Swarm Lobby)</strong>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;">
+              <button type="button" class="mkt-btn sm" id="btn-open-create-lobby">+ Create New Lobby</button>
+              <button type="button" class="mkt-btn secondary sm" id="btn-open-bind-key" disabled>+ Add / Update AI Key</button>
+              <button type="button" class="mkt-btn secondary sm" id="btn-refresh-seller-lobbies">Refresh Lobbies</button>
+            </div>
+          </div>
+          <label class="mkt-field" style="margin-bottom:4px;">Select an Accessible Lobby (loaded automatically from your connected Concordium Wallet)
+            <select id="seller-lobby-select" class="mkt-select">
+              <option value="">Connect your Concordium Wallet above to load your Lobbies — or click "+ Create New Lobby"</option>
+            </select>
+          </label>
+          <div id="seller-lobby-readiness" class="mkt-status" style="margin-top:6px;"></div>
+        </div>
+        <div id="seller-wallet-status" class="mkt-status"></div>
+      </div>
+
+      <!-- Seller Editing Banner (shown when editing an existing published service) -->
+      <div id="seller-editing-banner" hidden style="padding:10px 14px;border-radius:10px;background:rgba(0,229,212,0.1);border:1px solid rgba(0,229,212,0.45);margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span id="seller-editing-label" style="font-size:13px;color:#a5f3fc;font-weight:600;">Editing existing service</span>
+        <button type="button" class="mkt-btn secondary sm" id="btn-cancel-edit-service">Cancel Edit / Create New Service</button>
+      </div>
+
+      <!-- Step B: Agent, Skills, Provider/Model & Training Prompt -->
+      <div style="padding:14px;border-radius:12px;background:rgba(5,11,24,0.75);border:1px solid var(--color-border);margin-bottom:14px;">
+        <strong style="font-size:13.5px;display:block;margin-bottom:8px;">2. Configure Your Dedicated Service Agent, Skills, AI Model &amp; Instruction Prompt</strong>
+        <div class="mkt-row">
+          <label class="mkt-field">Quick-Start Service Template
+            <select id="seller-template" class="mkt-select">
+              <option value="avatar-studio">AI Agent Avatar Studio (Image PNG/SVG)</option>
+              <option value="cbom-security-audit">CBOM &amp; Post-Quantum Risk Brief</option>
+              <option value="web-research-brief">Verified Market &amp; Vendor Research Brief</option>
+              <option value="custom-agent-service">Custom Specialist Agent Service</option>
+            </select>
+          </label>
+          <label class="mkt-field">Service Display Title
+            <input id="seller-title" class="mkt-input" value="AI Agent Avatar Studio" />
+          </label>
+          <label class="mkt-field">Public URL Slug (/x402/services/&lt;slug&gt;)
+            <input id="seller-slug" class="mkt-input" placeholder="my-avatar-studio" />
+          </label>
+        </div>
+        <div class="mkt-row">
+          <label class="mkt-field">Dedicated Agent Role (128-Agent Catalog)
+            <select id="seller-agent-role" class="mkt-select">
+              <option value="game-ui-and-2d-asset-designer">Game UI &amp; 2D Asset Designer (Avatars &amp; Visuals)</option>
+              <option value="personal-agent-commerce-engineer">Personal Agent Commerce Engineer</option>
+              <option value="crypto-asset-discovery-auditor">Crypto Asset Discovery Auditor (CBOM)</option>
+              <option value="walletconnect-multichain-agent-architect">WalletConnect Multi-Chain Agent Architect</option>
+              <option value="solutions-architect">Solutions Architect</option>
+              <option value="security-engineer">Security Engineer</option>
+              <option value="research-analyst">Research Analyst</option>
+              <option value="content-writer">Content &amp; Marketing Writer</option>
+            </select>
+          </label>
+          <label class="mkt-field">AI Model Provider (From Your Lobby)
+            <select id="seller-provider" class="mkt-select">
+              <option value="openai">OpenAI (gpt-image-2 / dall-e-3 / gpt-5 / gpt-4o)</option>
+              <option value="gemini">Google Gemini (imagen-3 / gemini-2.5-flash-image / pro)</option>
+              <option value="anthropic">Anthropic Claude (claude-sonnet-4-5 / opus-4-1)</option>
+              <option value="ollama">Local Ollama (Zero Cloud API Cost)</option>
+            </select>
+          </label>
+          <label class="mkt-field">
+            <span style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <span>AI Model (Live from Your Lobby Key · Image Gen &amp; Thinking Tagged)</span>
+              <button type="button" class="mkt-btn secondary sm" id="btn-refresh-seller-models" style="padding:2px 8px;font-size:11px;">Fetch Live Models</button>
+            </span>
+            <select id="seller-model" class="mkt-select"></select>
+            <span id="seller-model-status" style="font-size:11px;color:var(--color-cyan);"></span>
+          </label>
+        </div>
+        <div class="mkt-row">
+          <label class="mkt-field">Execution Backend (API, MCP Server Tool, Hybrid, or CLI Runtime)
+            <select id="seller-execution-mode" class="mkt-select">
+              <option value="hybrid-api-and-mcp">Hybrid: Lobby AI Model + Attached MCP Servers (Recommended)</option>
+              <option value="lobby-api">Lobby Encrypted AI Provider API Only (OpenAI / Gemini / Anthropic / Ollama)</option>
+              <option value="mcp-tool">Direct Streamable-HTTP MCP Server Tool (MCP 2025-03-26 — No LLM Key Needed)</option>
+              <option value="agent-runtime-cli">Lobby CLI Agent Runtime (Claude Code / Codex CLI / Gemini CLI)</option>
+            </select>
+          </label>
+          <label class="mkt-field">Attached MCP Server URL(s) (optional, comma-separated public HTTPS)
+            <input id="seller-mcp-urls" class="mkt-input" placeholder="e.g. https://tools.example.com/mcp, https://lobby.agent-os-protocol.com/mcp/commerce" />
+          </label>
+          <label class="mkt-field">Primary MCP Tool Name (used in MCP-Tool / Hybrid mode)
+            <input id="seller-mcp-tool" class="mkt-input" placeholder="e.g. generate_avatar or search_catalog" />
+          </label>
+        </div>
+        <div class="mkt-field" style="margin-bottom:10px;">
+          <span>Attach Bundled Agent OS Skills (click to toggle — injected into your agent's system prompt):</span>
+          <div id="seller-skills-picker" class="mkt-skills-grid"></div>
+        </div>
+        <div class="mkt-row" style="grid-template-columns:1fr;">
+          <label class="mkt-field">Public Marketplace Description (what buyers &amp; Claude/ChatGPT see)
+            <input id="seller-description" class="mkt-input" />
+          </label>
+          <label class="mkt-field">Agent Training / Instruction Prompt (guides every paid execution)
+            <textarea id="seller-instruction-prompt" class="mkt-textarea"></textarea>
+          </label>
+        </div>
+      </div>
+
+      <!-- Step C: Multi-Chain Payment Rails -->
+      <div style="padding:14px;border-radius:12px;background:rgba(5,11,24,0.75);border:1px solid var(--color-border);margin-bottom:14px;">
+        <strong style="font-size:13.5px;display:block;margin-bottom:4px;">3. Multi-Chain Payment Rails (Accept Concordium + ETH + BNB + Base + Solana)</strong>
+        <p style="margin:0 0 8px 0;font-size:12px;color:var(--color-text-muted);">Enable one or more chains below. Buyers on any enabled chain can pay directly via HTTP 402 with factual live CoinGecko USD pricing.</p>
+        <div class="mkt-rail-grid">
+          <div class="mkt-rail-box">
+            <label class="rail-check"><input type="checkbox" id="rail-ccd-on" checked /> Concordium Mainnet (CCD / PLT)</label>
+            <div style="display:grid;grid-template-columns:1fr 90px;gap:6px;">
+              <input id="rail-ccd-amount" class="mkt-input" value="5" placeholder="Amount" />
+              <select id="rail-ccd-asset" class="mkt-select"><option value="CCD">CCD</option><option value="EURQ">EURQ</option><option value="USDR">USDR</option></select>
+            </div>
+            <div id="rail-ccd-usd-hint" style="font-size:11px;color:var(--color-cyan);"></div>
+            <input id="rail-ccd-payto" class="mkt-input" placeholder="Concordium 50-char address (4...)" />
+          </div>
+          <div class="mkt-rail-box">
+            <label class="rail-check"><input type="checkbox" id="rail-eth-on" /> Ethereum Mainnet (ETH / USDC)</label>
+            <div style="display:grid;grid-template-columns:1fr 90px;gap:6px;">
+              <input id="rail-eth-amount" class="mkt-input" value="0.05" placeholder="Amount" />
+              <select id="rail-eth-asset" class="mkt-select"><option value="USDC">USDC</option><option value="ETH">ETH</option></select>
+            </div>
+            <div id="rail-eth-usd-hint" style="font-size:11px;color:var(--color-cyan);"></div>
+            <input id="rail-eth-payto" class="mkt-input" placeholder="0x... Ethereum address" />
+          </div>
+          <div class="mkt-rail-box">
+            <label class="rail-check"><input type="checkbox" id="rail-bnb-on" /> BNB Smart Chain (BNB / USDC / USDT)</label>
+            <div style="display:grid;grid-template-columns:1fr 90px;gap:6px;">
+              <input id="rail-bnb-amount" class="mkt-input" value="0.05" placeholder="Amount" />
+              <select id="rail-bnb-asset" class="mkt-select"><option value="USDC">USDC</option><option value="BNB">BNB</option><option value="USDT">USDT</option></select>
+            </div>
+            <div id="rail-bnb-usd-hint" style="font-size:11px;color:var(--color-cyan);"></div>
+            <input id="rail-bnb-payto" class="mkt-input" placeholder="0x... BNB Smart Chain address" />
+          </div>
+          <div class="mkt-rail-box">
+            <label class="rail-check"><input type="checkbox" id="rail-base-on" /> Base (USDC / ETH)</label>
+            <div style="display:grid;grid-template-columns:1fr 90px;gap:6px;">
+              <input id="rail-base-amount" class="mkt-input" value="0.05" placeholder="Amount" />
+              <select id="rail-base-asset" class="mkt-select"><option value="USDC">USDC</option><option value="ETH">ETH</option></select>
+            </div>
+            <div id="rail-base-usd-hint" style="font-size:11px;color:var(--color-cyan);"></div>
+            <input id="rail-base-payto" class="mkt-input" placeholder="0x... Base address" />
+          </div>
+          <div class="mkt-rail-box">
+            <label class="rail-check"><input type="checkbox" id="rail-sol-on" /> Solana (USDC / SOL)</label>
+            <div style="display:grid;grid-template-columns:1fr 90px;gap:6px;">
+              <input id="rail-sol-amount" class="mkt-input" value="0.05" placeholder="Amount" />
+              <select id="rail-sol-asset" class="mkt-select"><option value="USDC">USDC</option><option value="SOL">SOL</option></select>
+            </div>
+            <div id="rail-sol-usd-hint" style="font-size:11px;color:var(--color-cyan);"></div>
+            <input id="rail-sol-payto" class="mkt-input" placeholder="Solana base58 address" />
+          </div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:14px;margin-top:10px;font-size:12px;color:var(--color-text-muted);">
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="zkp-sanctions" checked /> Require Concordium Sanctions-Cleared ZKP</label>
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="zkp-adult" /> Require 18+ Age ZKP</label>
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="zkp-eu" /> Require EU Resident ZKP</label>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+        <button type="button" class="mkt-btn" id="btn-publish-service">Publish Live x402 Service →</button>
+        <span id="seller-publish-status" class="mkt-status" style="margin:0;"></span>
+      </div>
+      <pre id="seller-publish-result" class="mkt-code" style="margin-top:12px;" hidden></pre>
+
+      <!-- Seller Service Management, Edit & Order/Revenue Statistics -->
+      <div id="seller-my-services-box" style="margin-top:18px;padding:14px;border-radius:12px;background:rgba(5,11,24,0.75);border:1px solid var(--color-border);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <strong style="font-size:14px;">My Published Services, Edit &amp; Order Statistics</strong>
+          <button type="button" class="mkt-btn secondary sm" id="btn-refresh-my-services">Refresh Stats &amp; Services</button>
+        </div>
+        <div id="seller-stats-summary" class="mkt-metrics" style="margin:0 0 12px 0;" hidden>
+          <div class="mkt-metric-card"><span>Paid Orders</span><strong id="seller-stat-orders">0</strong></div>
+          <div class="mkt-metric-card"><span>Live Revenue (Est. USD)</span><strong id="seller-stat-usd">$0.00</strong></div>
+          <div class="mkt-metric-card"><span>Revenue by Asset</span><strong id="seller-stat-assets" style="font-size:14px;">—</strong></div>
+          <div class="mkt-metric-card"><span>Live Services</span><strong id="seller-stat-live">0</strong></div>
+        </div>
+        <div id="seller-my-services-list" style="font-size:12px;color:var(--color-text-muted);">Connect your Concordium Wallet above to edit your services and view live paid order statistics.</div>
+      </div>
+    </section>
+
+    <div class="cross-link-strip">
+      <div>
+        <strong style="color:var(--color-text);">Need a custom scoped task bounty, verified specialist, or signed Skill Pack?</strong>
+        <span style="display:block;font-size:12px;margin-top:2px;">Use our standalone Agent Marketplace or launch your personal shopping agent directly.</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <a href="/marketplace/" class="mkt-btn secondary sm">Open Agent Marketplace →</a>
+        <a href="/launch/" class="mkt-btn sm">Launch Personal Agent →</a>
+      </div>
+    </div>
+
+    <!-- MODAL: CREATE NEW SERVICE LOBBY -->
+    <div id="create-lobby-modal" class="mkt-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="create-lobby-modal-title" hidden>
+      <div class="mkt-modal-panel">
+        <div class="mkt-modal-head">
+          <h3 id="create-lobby-modal-title">Create a Service Lobby</h3>
+          <button type="button" class="mkt-btn secondary sm" id="btn-close-create-lobby">Close</button>
+        </div>
+        <p style="font-size:12.5px;color:var(--color-text-muted);margin:0 0 12px 0;line-height:1.5;">
+          Your new Lobby is owned exclusively by your connected Concordium Wallet. Optionally seal an AI provider API key right now so your x402 service goes live immediately.
+        </p>
+        <div class="mkt-field" style="margin-bottom:10px;">
+          <span>Lobby Name</span>
+          <input id="modal-lobby-name" class="mkt-input" placeholder="e.g. My Avatar Studio Lobby" value="My Avatar Studio Lobby" />
+        </div>
+        <div class="mkt-row" style="margin-bottom:10px;">
+          <label class="mkt-field">Visibility
+            <select id="modal-lobby-visibility" class="mkt-select">
+              <option value="private">Private (Recommended for Paid Services)</option>
+              <option value="public">Public</option>
+            </select>
+          </label>
+          <label class="mkt-field">AI Provider Key to Seal Now (Optional)
+            <select id="modal-lobby-provider" class="mkt-select">
+              <option value="openai">OpenAI (gpt-image-2 / dall-e-3 / gpt-5)</option>
+              <option value="gemini">Google Gemini (imagen-3 / gemini-2.5)</option>
+              <option value="anthropic">Anthropic Claude (claude-sonnet-4-5)</option>
+              <option value="ollama">Local Ollama</option>
+              <option value="">Skip for now (MCP-only or add key later)</option>
+            </select>
+          </label>
+        </div>
+        <div class="mkt-field" id="modal-lobby-apikey-wrap" style="margin-bottom:10px;">
+          <span>AI Provider API Key (encrypted at rest via AES-256-GCM — never saved in browser or returned)</span>
+          <input id="modal-lobby-apikey" type="password" autocomplete="off" class="mkt-input" placeholder="sk-... or AIza... (leave empty to add later)" />
+        </div>
+        <div id="modal-lobby-status" class="mkt-status" style="margin:6px 0 12px 0;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="mkt-btn secondary sm" id="btn-cancel-create-lobby">Cancel</button>
+          <button type="button" class="mkt-btn sm" id="btn-submit-create-lobby">Create Lobby &amp; Select →</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL: ADD / UPDATE ENCRYPTED AI KEY IN SELECTED LOBBY -->
+    <div id="bind-key-modal" class="mkt-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="bind-key-modal-title" hidden>
+      <div class="mkt-modal-panel">
+        <div class="mkt-modal-head">
+          <h3 id="bind-key-modal-title">Seal Encrypted AI Provider Key</h3>
+          <button type="button" class="mkt-btn secondary sm" id="btn-close-bind-key">Close</button>
+        </div>
+        <p style="font-size:12.5px;color:var(--color-text-muted);margin:0 0 12px 0;line-height:1.5;">
+          Target Lobby: <strong id="bind-key-lobby-label" style="color:var(--color-text);">—</strong>. Keys are encrypted server-side with AES-256-GCM and never leave the Lobby host.
+        </p>
+        <div class="mkt-field" style="margin-bottom:10px;">
+          <span>AI Provider</span>
+          <select id="bind-key-provider" class="mkt-select">
+            <option value="openai">OpenAI (gpt-image-2 / dall-e-3 / gpt-5 / gpt-4o)</option>
+            <option value="gemini">Google Gemini (imagen-3 / gemini-2.5)</option>
+            <option value="anthropic">Anthropic Claude (claude-sonnet-4-5 / opus-4-1)</option>
+            <option value="ollama">Local Ollama</option>
+          </select>
+        </div>
+        <div class="mkt-field" style="margin-bottom:10px;">
+          <span>Provider API Key</span>
+          <input id="bind-key-apikey" type="password" autocomplete="off" class="mkt-input" placeholder="Paste your provider API key (sk-..., AIza..., sk-ant-...)" />
+        </div>
+        <div id="bind-key-status" class="mkt-status" style="margin:6px 0 12px 0;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="mkt-btn secondary sm" id="btn-cancel-bind-key">Cancel</button>
+          <button type="button" class="mkt-btn sm" id="btn-submit-bind-key">Seal Key &amp; Activate →</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script type="module" src="/services/app.js?v=4.7.0-v4"></script>
+</body>
+</html>

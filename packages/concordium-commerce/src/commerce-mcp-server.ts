@@ -867,7 +867,7 @@ export class AgentOsCommerceMcpServer {
         ok: true,
         live: res.live || marketplaceMatches.length > 0,
         source: marketplaceMatches.length > 0
-          ? `Agent OS Verified Marketplace (https://agent-os-protocol.com/marketplace/) + ${res.sourceUrl}`
+          ? `Agent OS Verified x402 Services (https://agent-os-protocol.com/services/) + ${res.sourceUrl}`
           : res.sourceUrl,
         verifiedAgentOsCount: marketplaceMatches.length,
         count: merged.length,
