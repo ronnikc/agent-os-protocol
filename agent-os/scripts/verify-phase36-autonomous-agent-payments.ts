@@ -1346,7 +1346,62 @@ async function main(): Promise<void> {
     assert.ok(migrationDoc.includes('Browse Only') && migrationDoc.includes('wallet_approve_spend') && migrationDoc.includes('agent-os pay'));
     console.log('  [PASS] AO-36L: Client Qualification Matrix & v4 -> v5 Migration Guide verified');
 
-    console.log('\nPhase 36 Sprint 1+2+3 autonomous agent payments verification passed cleanly.\n');
+    // -----------------------------------------------------------------------
+    // 13. AO-36M: Production Hardening — Owner Auth Wiring, Budget Listing, Legacy Quote Hygiene & Proxy OAuth Metadata
+    // -----------------------------------------------------------------------
+    const listEngine = new AuthoritativeOrderEngine({ nowMs: () => Date.UTC(2026, 11, 16, 14, 0, 0) });
+    await listEngine.registerOrUpdatePolicy(makeSignedPolicy({ budgetId: 'bdg_owner_list_1', version: 1 }));
+    const ownerBudgets = listEngine.listBudgetsForOwner(OWNER_DID);
+    assert.equal(ownerBudgets.length, 1);
+    assert.equal(ownerBudgets[0].budget.budgetId, 'bdg_owner_list_1');
+    assert.equal(listEngine.listBudgetsForOwner('did:ccd:mainnet:3UnrelatedOwner000000000000000000000000000000000000').length, 0);
+
+    // Legacy persisted service with `{ sanctionsCleared: true }` MUST emit clean machine-verifiable Web3 ID predicates
+    const legacyStore = new X402ServiceMarketplaceStore({ seedDefaults: false });
+    const legacySvc = legacyStore.publishService({
+      slug: 'legacy-sanctions-service',
+      title: 'Legacy Service',
+      description: 'Tests quote normalization of legacy sanctionsCleared field',
+      category: 'image-avatars',
+      agentName: 'Legacy Agent',
+      agentDid: 'did:ccd:mainnet:agent:legacy',
+      agentRoleId: 'avatar-designer',
+      publisherDid: OWNER_DID,
+      lobbyId: 'lobby_legacy',
+      executionMode: 'api-model',
+      provider: 'openai',
+      modelId: 'gpt-image-2.6-sunburst',
+      instructionPrompt: 'Generate an avatar.',
+      paymentRails: [{
+        chain: 'ccd:mainnet',
+        networkName: 'Concordium Mainnet',
+        asset: 'CCD',
+        amountDisplay: '5',
+        amountUsdEstimate: 0.01,
+        payTo: OWNER_CCD,
+        scheme: 'concordium-x402-v1',
+      }],
+      buyerRequirements: { sanctionsCleared: true, euResident: false },
+    });
+    // Also simulate a pre-v5 persisted record directly loaded from disk with raw sanctionsCleared
+    legacySvc.buyerRequirements = { sanctionsCleared: true, euResident: false };
+    const normQuote = legacyStore.buildHttp402Quote(legacySvc.slug, 'https://lobby.agent-os-protocol.com');
+    assert.equal(normQuote.buyerRequirements.notInEmbargo, true);
+    assert.ok(normQuote.buyerRequirements.requiredFacts?.includes('outside-embargo'));
+    assert.equal('sanctionsCleared' in normQuote.buyerRequirements, false, 'Legacy sanctionsCleared key must be stripped from emitted 402 quotes');
+
+    // Verify /launch/app.js routes all Spend Control calls through ownerAuthorizedFetch & /services/app.js shows direct vs pending breakdown
+    const launchJsHardened = readFileSync(join(ROOT, 'apps/website/launch/app.js'), 'utf8');
+    assert.ok(launchJsHardened.includes('async function ownerAuthorizedFetch('), '/launch/app.js must define ownerAuthorizedFetch');
+    assert.ok(!launchJsHardened.includes("fetch(`${LOBBY_API_BASE}/api/v1/spend-control/"), '/launch/app.js must not call unauthenticated fetch() on /api/v1/spend-control/*');
+    const servicesJsHardened = readFileSync(join(ROOT, 'apps/website/services/app.js'), 'utf8');
+    assert.ok(servicesJsHardened.includes('directOnChainOrders') && servicesJsHardened.includes('pendingOrRecoveryOrders'));
+    const serverTsHardened = readFileSync(join(ROOT, 'packages/lobby-server/src/server.ts'), 'utf8');
+    assert.ok(serverTsHardened.includes("path === '/mcp/oauth-protected-resource'"), 'lobby-server must expose /mcp/oauth-protected-resource alongside /.well-known/oauth-protected-resource');
+    assert.ok(serverTsHardened.includes("path === '/api/v1/spend-control/budgets' && req.method === 'GET'"), 'lobby-server must expose GET /api/v1/spend-control/budgets');
+    console.log('  [PASS] AO-36M: Production hardening (owner auth wiring, budget listing, legacy quote normalization & OAuth proxy route) verified');
+
+    console.log('\nPhase 36 Sprint 1+2+3+RC autonomous agent payments verification passed cleanly.\n');
   } finally {
     try {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

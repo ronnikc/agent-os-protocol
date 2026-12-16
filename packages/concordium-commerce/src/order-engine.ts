@@ -1025,6 +1025,17 @@ export class AuthoritativeOrderEngine {
     return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
+  /** Read-only list of authoritative Spend Control budgets for an owner (newest updated first). */
+  listBudgetsForOwner(ownerDid?: string): Array<NonNullable<ReturnType<AuthoritativeOrderEngine['getBudgetSummary']>>> {
+    const out: Array<NonNullable<ReturnType<AuthoritativeOrderEngine['getBudgetSummary']>>> = [];
+    for (const b of this.budgets.values()) {
+      if (ownerDid && b.policy.ownerDid !== ownerDid) continue;
+      const summary = this.getBudgetSummary(b.budgetId, ownerDid);
+      if (summary) out.push(summary);
+    }
+    return out.sort((a, b) => b.budget.updatedAt.localeCompare(a.budget.updatedAt));
+  }
+
   /** Read-only budget summary including active holds and remaining limits. */
   getBudgetSummary(budgetId: string, ownerDid?: string): {
     budget: AuthoritativeBudgetState;

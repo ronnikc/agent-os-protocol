@@ -6,7 +6,7 @@
  * Zero CDN dependencies, zero secret storage, works independently without Lobby or Panel redirects.
  */
 
-import { buildExplorerTxUrl, executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=5.0.0-s1';
+import { buildExplorerTxUrl, executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=5.0.0-rc1';
 import {
   bindGlobalDevicePasskey,
   ensureSellerAuthToken,
@@ -17,7 +17,7 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=5.0.0-s1';
+} from '/shared/wallet-session.js?v=5.0.0-rc1';
 
 const CUSTOM_LOBBY_PARAM = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('lobby') : null;
 const LOBBY_ORIGIN = (() => {
@@ -984,7 +984,20 @@ async function renderMyPublishedServices() {
 
     if (statsBar) {
       statsBar.hidden = false;
-      if ($('seller-stat-orders')) $('seller-stat-orders').textContent = String(summary.totalPaidOrders ?? 0);
+      const totalPaid = Number(summary.totalPaidOrders ?? 0);
+      const directOnChain = Number(summary.directOnChainOrders ?? totalPaid);
+      const pendingRec = Number(summary.pendingOrRecoveryOrders ?? 0);
+      const hostedPay = Number(summary.hostedAllowancePayables ?? 0);
+      const orderBreakdown = [
+        `${directOnChain} direct on-chain`,
+        pendingRec > 0 ? `${pendingRec} pending/recovery` : null,
+        hostedPay > 0 ? `${hostedPay} hosted payable` : null,
+      ].filter(Boolean).join(' · ');
+      if ($('seller-stat-orders')) {
+        $('seller-stat-orders').textContent = totalPaid > 0 || pendingRec > 0 || hostedPay > 0
+          ? `${totalPaid} (${orderBreakdown})`
+          : '0';
+      }
       if ($('seller-stat-usd')) $('seller-stat-usd').textContent = summary.totalRevenueUsd > 0 ? formatFactualUsd(summary.totalRevenueUsd) : '$0.00';
       if ($('seller-stat-live')) $('seller-stat-live').textContent = `${summary.liveServices ?? 0} / ${summary.totalServices ?? 0}`;
       const assetPairs = Object.entries(summary.revenueByAsset || {}).map(([a, v]) => `${v} ${a}`);

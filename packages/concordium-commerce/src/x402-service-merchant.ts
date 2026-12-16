@@ -1086,6 +1086,24 @@ interface PersistedMarketplaceData {
   receipts: X402DeliveryReceipt[];
 }
 
+function normalizeBuyerRequirementsForQuote(raw?: X402BuyerZkpRequirements): X402BuyerZkpRequirements {
+  const src = raw ?? { notInEmbargo: true, requiredFacts: ['outside-embargo'] };
+  const notInEmbargo = src.notInEmbargo !== undefined ? Boolean(src.notInEmbargo) : Boolean(src.sanctionsCleared ?? true);
+  const facts = new Set<string>(Array.isArray(src.requiredFacts) ? src.requiredFacts.filter((f) => typeof f === 'string' && f.trim()) : []);
+  if (notInEmbargo) facts.add('outside-embargo');
+  const out: X402BuyerZkpRequirements = {
+    notInEmbargo,
+    requiredFacts: [...facts],
+  };
+  if (typeof src.minAge === 'number' && Number.isFinite(src.minAge) && src.minAge > 0) {
+    out.minAge = Math.floor(src.minAge);
+  }
+  if (src.euResident === true) {
+    out.euResident = true;
+  }
+  return out;
+}
+
 export class X402ServiceMarketplaceStore {
   private readonly services = new Map<string, X402ServiceListing>();
   private readonly usedPaymentKeys = new Set<string>();
@@ -1233,7 +1251,7 @@ export class X402ServiceMarketplaceStore {
       mcpConnectors: normalizedMcpConnectors,
       paymentRails: normalizedRails,
       settlementMode: input.settlementMode || 'x402-instant',
-      buyerRequirements: input.buyerRequirements ?? { notInEmbargo: true, requiredFacts: ['outside-embargo'] },
+      buyerRequirements: normalizeBuyerRequirementsForQuote(input.buyerRequirements),
       inputSchema: input.inputSchema ?? template.inputSchema,
       sampleInput: input.sampleInput ?? template.sampleInput,
       status: input.status || 'active',
@@ -1410,7 +1428,7 @@ export class X402ServiceMarketplaceStore {
         payTo: r.payTo,
         maxTimeoutSeconds: 300,
       })),
-      buyerRequirements: svc.buyerRequirements ?? { notInEmbargo: true, requiredFacts: ['outside-embargo'] },
+      buyerRequirements: normalizeBuyerRequirementsForQuote(svc.buyerRequirements),
       inputSchema: svc.inputSchema,
       sampleInput: svc.sampleInput,
       schemaOrgService: {

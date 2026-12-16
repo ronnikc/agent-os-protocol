@@ -3,8 +3,8 @@
 > License: Apache-2.0 | Website: https://agent-os-protocol.com | Repository: https://github.com/ronnikc/agent-os-protocol
 
 ## Interactive Portals & Launchers
-- Personal Agent Launcher (Concordium ID + 1-Click ETH/Base & Solana Multi-Wallet, Plain-English Caps, 5-Tool E-Commerce Chain & 1-File Zero-npm Runner): https://agent-os-protocol.com/launch/
-- Pay-Per-Call x402 AI Services & Seller Studio (Buy or Offer Live Paid AI Services on Concordium CCD/EURQ, ETH, BNB, Base & Solana + Order Statistics): https://agent-os-protocol.com/services/
+- Personal Agent Launcher (Concordium ID + 1-Click ETH/Base & Solana Multi-Wallet, Unified Owner-Signed Spend Control with Browse-Only Default, Out-of-Band Approval, Dedicated Concordium Payer & 1-File Zero-npm Runner): https://agent-os-protocol.com/launch/
+- Pay-Per-Call x402 AI Services & Seller Studio (Buy or Offer Live Paid AI Services on Concordium CCD/EURQ, ETH, BNB, Base & Solana with Private-by-Default Paid Delivery & Direct-On-Chain vs Pending Order Statistics): https://agent-os-protocol.com/services/
 - Standalone Agent Marketplace (Task Bounties, Verified Concordium Specialists & Offline-Verified Signed Skill Packs): https://agent-os-protocol.com/marketplace/
 - Public x402 Services Discovery Feed: https://lobby.agent-os-protocol.com/x402/directory.json
 - Live Client-Side WebCrypto Playground (5 Tabs, 130-Agent Composer, Hybrid PQC): https://agent-os-protocol.com/try/
@@ -30,7 +30,7 @@
 - `@agent-os-protocol/protocol-core` — Canonical digests, DecisionReceipts, AgentPassport v2, WebAuthn/FIDO2 & Air-Gapped QR signing, Hybrid PQ receipts, DelegationChains, ExecutionGovernancePipeline, ReactiveBehaviorEngine, HarnessAuditor, KillSwitchController, BehavioralCircuitBreaker
 - `@agent-os-protocol/pq-crypto` — Production NIST FIPS-203 (`ML-KEM-768`), FIPS-204 (`ML-DSA-65`), and FIPS-205 (`SLH-DSA-SHA2-128s`) hybrid post-quantum primitives
 - `@agent-os-protocol/governance-bridge` — Drop-in governance bridge, MCP Streamable-HTTP `2025-03-26` proxy, Google A2A Gateway, AG-UI SSE + Generative UI adapter, async `ApprovalWaitBroker`, and BYOA framework adapters (Vercel AI SDK, OpenAI Agents SDK, Claude hooks, LangGraph, Mastra, LlamaIndex, Microsoft Agent, AWS Strands)
-- `@agent-os-protocol/concordium-commerce` — Receipt-gated x402 facilitator router, `payGovernedX402`, commit-reveal sealed-bid Autonomous RFQ, EU Reg 2024/886 VoP (`evaluatePayeeVerificationGate` + live PayOnce VoP & `payable_registry_v3` interop), Fizzl x402 Doctor badge/seller verifiers, x402 `buyer-requirements` / `concordium-buyer-proof` v1 & v2 cross-chain verifier (fail-closed `BUYER_PROOF_CHAIN_VERIFIER_REQUIRED` + locked Fizzl vectors), `PayOnceIdempotencyLedger`, Proof-of-Delivery Merkle verifiers (incl. `fizzl-fzdl-v1` + TypeSafe Jev verdict escrow gate), and zero-contract PLL-ready escrow transport
+- `@agent-os-protocol/concordium-commerce` — Authoritative owner-signed Spend Control (`spend-control-policy.ts`), crash-safe mutex-serialized `AuthoritativeOrderEngine`, `ConcordiumAutonomousPayer` (single-charge recovery & dedicated payer distinct from owner account/aliases), standard x402 v2 HTTP adapter (`x402-v2-adapter.ts`), private-by-default x402 merchant delivery, paired vs read-only Commerce MCP, receipt-gated x402 facilitator router, EU Reg 2024/886 VoP, Fizzl x402 Doctor verifiers, x402 `buyer-requirements` / `concordium-buyer-proof` v1 & v2 cross-chain verifier, `PayOnceIdempotencyLedger`, Proof-of-Delivery Merkle verifiers, and zero-contract PLL-ready escrow transport
 - `@agent-os-protocol/lobby-client` — Remote Swarm Lobby WebSocket/HTTP client
 - `@agent-os-protocol/local-wallet` — AES-256-GCM local vault, Passkey recovery, CAIP-397 CLI Wallet Protocol (`wallet-agent-os` provider + consumer for `wallet-walletconnect`/`wallet-companion`), 1-click multi-wallet linking (`LinkedWalletRegistry` for Concordium + ETH/Base + Solana), `AgentWalletLockManager`, and non-custodial `AgentWalletMcpServer` (`agent-os wallet mcp`)
 - `@agent-os-protocol/conformance` — Standalone Open Protocol v1.0–v2.0 conformance runner (`agent-os-conformance --v1.2|--v2.0`)
@@ -56,6 +56,7 @@
 - `agent-os eval ablate <fixture.json>` — Automated harness ablation lab (`GOVERNANCE_ABLATION_FORBIDDEN`, `EVAL_REGRESSION_BLOCKED`)
 - `agent-os audit export|verify|attacks|code` — Export/verify `.agent-os-audit.json`, execute the 42-attack adversarial scoreboard + 1,000 impostor fuzz trials, or run the 6-stage deterministic multi-pass security code audit harness
 - `agent-os eval security-recall` — Run the locked 9-fixture planted-vulnerability + clean-control security recall benchmark (`SECURITY_RECALL_REGRESSION_BLOCKED`)
+- `agent-os pay <slug-or-url|status|recover|budget>` — Dedicated-payer Concordium autonomous x402 payment, crash-safe single-charge order recovery, and authoritative Spend Control allowance inspection
 - `agent-os doctor --x402|--wag|--fix` — Facilitator, Concordium badge, PayOnce VoP, IETF/MCP WAG (`oauth-wag+jwt`), and non-destructive local remediation diagnostics
 - `agent-os concordium contract init|audit|verify-abi` — Scaffold `concordium-std` Rust/WASM contracts, run 8-rule static security audits (`CCD-SC-001..008`), and verify byte-exact `Serial` binary ABIs (while keeping Agent OS Core escrow strictly zero-contract `pll-ready-no-custom-contract`)
 - `agent-os roster audit [--format json|sarif|junit]` — Audit the 130 Specialist Agents, 130 Bundled Skills, and 27 Team Presets for schema validity, zero orphan/dangling skills, and Jaccard non-overlap
@@ -76,4 +77,5 @@
 5. All local model/browser/panel services enforce loopback-only SSRF guards and secret redaction before audit export.
 6. IETF/MCP Workload Authorization Grants (`oauth-wag+jwt`, `agent-os doctor --wag`) authenticate workloads but can never replace human-signed `DecisionReceipt` approvals (`WAG_CANNOT_REPLACE_HUMAN_RECEIPT`).
 7. Multi-tenant enterprise isolation enforces PostgreSQL `FORCE ROW LEVEL SECURITY` (`TENANT_ISOLATION_VIOLATION`) and `QUOTA_CANNOT_BYPASS_SECURITY_GATE` while keeping `free-self-hosted` permanently free and unlimited.
-8. `agent-os roster audit` enforces 128 non-overlapping agents × 128 skills × 26 presets with zero catalog drift.
+8. `agent-os roster audit` enforces 130 non-overlapping agents × 130 skills × 27 presets with zero catalog drift.
+9. Autonomous agent spending defaults strictly to `browse_only` (Spending Off, zero hardcoded paid defaults/presets), enforces dedicated owner-controlled payers distinct from the owner account and its 29-byte Concordium aliases, and accepts owner approvals strictly out-of-band (never via model tool calls, chat, or voice).

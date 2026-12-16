@@ -6,7 +6,7 @@
 
 Orchestrate **130 specialist agents**, **130 bundled skills**, and **27 curated team presets** locally or across a hosted Swarm Lobby — with **Open Protocol v2.0** cryptographic receipts (`Ed25519` + Hardware `FIDO2` + NIST FIPS-204 `ML-DSA-65`), **AG-UI / A2A / MCP `2025-03-26`** interop, live **Watch & Take Over** browser sessions, offline **CycloneDX 1.6 CBOM** (`agent-os cbom`) & **MSV-gated SOC / Detection-as-Code** (`agent-os soc`), **WalletConnect CAIP-397** multi-chain agent wallets, and **Concordium & EUDI** sovereign identity.
 
-[Website](https://agent-os-protocol.com) · [Launch Personal Agent](https://agent-os-protocol.com/launch/) · [Try Live in 60s (Zero Wallet)](https://agent-os-protocol.com/try/) · [Verify Proof Air-Gapped](https://agent-os-protocol.com/verify/) · [Docs](docs/README.md) · [AI Setup (`prompt.txt`)](prompt.txt)
+[Website](https://agent-os-protocol.com) · [Launch Personal Agent](https://agent-os-protocol.com/launch/) · [x402 AI Services](https://agent-os-protocol.com/services/) · [Marketplace](https://agent-os-protocol.com/marketplace/) · [Try Live in 60s (Zero Wallet)](https://agent-os-protocol.com/try/) · [Verify Proof Air-Gapped](https://agent-os-protocol.com/verify/) · [Docs](docs/README.md) · [AI Setup (`prompt.txt`)](prompt.txt)
 
 ![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)
 &nbsp;Version: **v4.6.0**
@@ -389,6 +389,7 @@ Confirm a fresh clone is healthy (no runtime or API key needed), inspect readine
 node bin/agent-os.mjs doctor                    # check Node, Git, SQLite WAL, Claude/Codex/Gemini CLI & BYOK keys
 node bin/agent-os.mjs init /path/to/repo        # scaffold .env, gitignored training dirs & worktree ignores
 node bin/agent-os.mjs doctor --x402 <url>       # preflight any paid x402/x401 endpoint before spending
+node bin/agent-os.mjs pay <slug-or-url>         # dedicated-payer Concordium x402 pay, status, recover & budget CLI
 node bin/agent-os.mjs facilitator --port 4739   # run self-hosted Concordium x402 facilitator (CCD & PLT stablecoins)
 node bin/agent-os.mjs wallet statement <acct> --facilitator <url>  # audit agent spend totals & payees
 npm run eval -- --demo                          # dry-run Skill & Model A/B eval comparison
@@ -455,6 +456,7 @@ Full docs live in **[`docs/`](docs/README.md)** — start there. Highlights:
 - **[Lobby hosting](docs/lobby-hosting.md)** — 1-command rootless Docker Lobby (`deploy/Dockerfile.lobby-all-in-one`), Helm chart (`deploy/helm/agent-os-lobby/`), and hosted swarm deployments.
 - **[Agent wallet funding](docs/fund-concordium-agent-wallet.md)** — create and fund a dedicated Concordium account.
 - **[HTTP proofs & x402 payments](docs/http-proofs-and-payments.md)** — x401 Agent ID proofs, self-hosted CCD/PLT x402 facilitator, x402 buyer-proof chain verifiers, preflight doctor, and spend statements.
+- **[Autonomous Agent Payments & Client Qualification Matrix](docs/client-qualification-matrix.md)** & **[v5.0.0 Migration Guide](docs/migration-v5.md)** — unified owner-signed Spend Control authority, dedicated Concordium payer (`agent-os pay`), crash-safe single-charge recovery, private-by-default paid delivery, and standard x402 v2 interop.
 - **[Training agents](docs/training-agents.md)** — teach a generic agent your domain with `/train`, Teach-a-Skill browser recording, and Skill Studio.
 - Capability references: [runtime adapters](docs/adapters/README.md) · [providers](docs/providers/README.md) · [the lobby](docs/lobby/README.md) · [identity](docs/identity/README.md) · [UI Assist](docs/ui-assist/README.md).
 
