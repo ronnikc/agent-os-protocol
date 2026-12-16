@@ -6,7 +6,7 @@ import {
   generatePersonalAgentRunnerSource,
   sanitizeAgentSlug,
 } from './runner-template.js?v=4.6.0-shop1';
-import { executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=4.7.0-v4';
+import { executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=4.7.0-v5';
 import {
   bindGlobalDevicePasskey,
   initMobileNavToggle,
@@ -15,7 +15,7 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=4.7.0-v4';
+} from '/shared/wallet-session.js?v=4.7.0-v5';
 
 const $ = (id) => document.getElementById(id);
 

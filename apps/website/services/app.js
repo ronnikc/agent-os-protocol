@@ -6,7 +6,7 @@
  * Zero CDN dependencies, zero secret storage, works independently without Lobby or Panel redirects.
  */
 
-import { buildExplorerTxUrl, executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=4.7.0-v4';
+import { buildExplorerTxUrl, executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=4.7.0-v5';
 import {
   bindGlobalDevicePasskey,
   ensureSellerAuthToken,
@@ -17,14 +17,14 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=4.7.0-v4';
+} from '/shared/wallet-session.js?v=4.7.0-v5';
 
+const CUSTOM_LOBBY_PARAM = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('lobby') : null;
 const LOBBY_ORIGIN = (() => {
-  if (typeof window === 'undefined') return 'https://lobby.agent-os-protocol.com';
-  const param = new URLSearchParams(window.location.search).get('lobby');
-  if (param && /^https?:\/\//.test(param)) return param.replace(/\/$/, '');
+  if (CUSTOM_LOBBY_PARAM && /^https?:\/\//.test(CUSTOM_LOBBY_PARAM)) return CUSTOM_LOBBY_PARAM.replace(/\/$/, '');
   return 'https://lobby.agent-os-protocol.com';
 })();
+const CATALOG_CACHE_KEY = 'agent_os_x402_services_cache_v1';
 
 const PROVIDER_MODELS = {
   openai: [
@@ -775,35 +775,87 @@ async function runDrawerDryRun() {
   }
 }
 
-async function loadMarketplaceCatalog() {
-  try {
-    const res = await fetch(`${LOBBY_ORIGIN}/api/v1/marketplace/services`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    state.services = Array.isArray(data.services) ? data.services : [];
-    state.templates = Array.isArray(data.templates) && data.templates.length > 0 ? data.templates : DEFAULT_STARTER_TEMPLATES.slice();
-    if (data?.spotPrices?.pricesUsd) {
-      state.spotPrices = data.spotPrices;
-      updateSellerRailUsdHints();
-    }
-    if ($('metric-total-services')) $('metric-total-services').textContent = String(data.stats?.liveReadyServices ?? 0);
-    if ($('metric-ccd-services')) $('metric-ccd-services').textContent = String(data.stats?.concordiumServices ?? 0);
-    if ($('metric-chains-count')) $('metric-chains-count').textContent = `${data.stats?.supportedChainsCount ?? 10} Chains`;
-  } catch {
-    state.services = [];
-    state.templates = DEFAULT_STARTER_TEMPLATES.slice();
-    if ($('metric-total-services')) $('metric-total-services').textContent = '0';
-    if ($('metric-ccd-services')) $('metric-ccd-services').textContent = '0';
+function applyCatalogPayload(data, { openDeepLink = true, fromCache = false } = {}) {
+  if (!data || typeof data !== 'object') return;
+  state.services = Array.isArray(data.services) ? data.services : [];
+  state.templates = Array.isArray(data.templates) && data.templates.length > 0 ? data.templates : DEFAULT_STARTER_TEMPLATES.slice();
+  if (data?.spotPrices?.pricesUsd) {
+    state.spotPrices = data.spotPrices;
+    updateSellerRailUsdHints();
   }
-  applySellerTemplate($('seller-template')?.value || 'avatar-studio');
+  if ($('metric-total-services')) $('metric-total-services').textContent = String(data.stats?.liveReadyServices ?? state.services.filter((s) => s.backendReady).length);
+  if ($('metric-ccd-services')) $('metric-ccd-services').textContent = String(data.stats?.concordiumServices ?? 0);
+  if ($('metric-chains-count')) $('metric-chains-count').textContent = `${data.stats?.supportedChainsCount ?? 10} Chains`;
+  if (!state.editingSlug && !$('seller-description')?.value) {
+    applySellerTemplate($('seller-template')?.value || 'avatar-studio');
+  }
   renderServicesGrid();
   renderStarterTemplatesGrid();
-  void renderMyPublishedServices();
+  if (!fromCache) {
+    void renderMyPublishedServices();
+    const slugParam = new URLSearchParams(window.location.search).get('slug');
+    if (openDeepLink && slugParam && !state.activeDrawerService && state.services.some((s) => s.slug === slugParam)) {
+      openServiceDrawer(slugParam, 'buy');
+    }
+  }
+}
 
-  // Deep-link `?slug=<slug>` auto-opens the Buy/Try drawer
-  const slugParam = new URLSearchParams(window.location.search).get('slug');
-  if (slugParam && state.services.some((s) => s.slug === slugParam)) {
-    openServiceDrawer(slugParam, 'buy');
+async function fetchJsonWithTimeout(url, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function loadMarketplaceCatalog({ preferFastSameOrigin = false } = {}) {
+  // 1. If we're on the default hosted site, try the fast same-origin cached mirror first (<10ms!)
+  //    so the page paints live services instantly without waiting on a cross-origin socket to Lobby.
+  const canUseSameOrigin = preferFastSameOrigin && !CUSTOM_LOBBY_PARAM && typeof window !== 'undefined' && window.location.protocol.startsWith('http');
+  let loadedAny = false;
+  if (canUseSameOrigin) {
+    try {
+      const fastData = await fetchJsonWithTimeout('/api/services-catalog.json', 3500);
+      if (fastData && Array.isArray(fastData.services)) {
+        applyCatalogPayload(fastData, { openDeepLink: true, fromCache: false });
+        try { localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify({ savedAt: Date.now(), data: fastData })); } catch {}
+        loadedAny = true;
+      }
+    } catch {}
+  }
+
+  // 2. Always fetch fresh live state asynchronously from the Lobby API (8s timeout — never hangs 2 mins!)
+  try {
+    const data = await fetchJsonWithTimeout(`${LOBBY_ORIGIN}/api/v1/marketplace/services`, 8000);
+    applyCatalogPayload(data, { openDeepLink: !loadedAny, fromCache: false });
+    try { localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify({ savedAt: Date.now(), data })); } catch {}
+    loadedAny = true;
+  } catch {
+    if (!loadedAny) {
+      if (state.services.length === 0) {
+        if ($('metric-total-services')) $('metric-total-services').textContent = '0';
+        if ($('metric-ccd-services')) $('metric-ccd-services').textContent = '0';
+        renderServicesGrid();
+      }
+      const statusEl = $('svc-status');
+      if (statusEl) {
+        statusEl.textContent = 'Live catalog refresh timed out — showing cached/starter view. ';
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'mkt-btn secondary sm';
+        retryBtn.style.marginLeft = '8px';
+        retryBtn.textContent = 'Retry Live Sync';
+        retryBtn.addEventListener('click', () => {
+          statusEl.textContent = 'Refreshing live verified x402 services…';
+          void loadMarketplaceCatalog({ preferFastSameOrigin: true });
+        });
+        statusEl.appendChild(retryBtn);
+      }
+    }
   }
 }
 
@@ -1576,12 +1628,30 @@ function initServicesPage() {
     void renderMyPublishedServices();
   });
 
+  // Instant 0ms first paint: render Seller defaults, Starter Templates, saved Global Wallet Bar,
+  // and any cached x402 services synchronously BEFORE any network or wallet extension call!
   populateSellerModels('openai', 'gpt-image-2');
+  applySellerTemplate($('seller-template')?.value || 'avatar-studio');
   renderSellerSkillsPicker();
-  void loadSpotPrices();
-  void loadMarketplaceCatalog();
+  renderStarterTemplatesGrid();
+  refreshGlobalIdentityBar();
 
-  // Silently auto-reconnect already-authorized Concordium / EVM / Solana wallets (shared with /launch/ & /marketplace/)
+  if (!CUSTOM_LOBBY_PARAM) {
+    try {
+      const rawCache = localStorage.getItem(CATALOG_CACHE_KEY);
+      if (rawCache) {
+        const parsed = JSON.parse(rawCache);
+        if (parsed?.data && Array.isArray(parsed.data.services) && Date.now() - Number(parsed.savedAt || 0) < 30 * 60 * 1000) {
+          applyCatalogPayload(parsed.data, { openDeepLink: false, fromCache: true });
+        }
+      }
+    } catch {}
+  }
+
+  // Kick off async catalog refresh (fast same-origin mirror first, then live Lobby refresh in background)
+  void loadMarketplaceCatalog({ preferFastSameOrigin: true });
+
+  // Silently auto-reconnect already-authorized Concordium / EVM / Solana wallets in parallel (1.5s cap)
   void silentReconnectWallets().then(async (session) => {
     if (session.concordiumAddress) {
       if ($('seller-publisher-did') && !$('seller-publisher-did').value) {

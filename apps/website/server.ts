@@ -7,10 +7,44 @@ import { join, dirname, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PORT = Number(process.env.AGENT_OS_WEBSITE_PORT) || 4802;
+const LOBBY_UPSTREAM_ORIGIN = String(process.env.AGENT_OS_LOBBY_ORIGIN || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const DIR = __dirname;
 const SAFE_DIR = DIR.endsWith(sep) ? DIR : DIR + sep;
+
+// Fast same-origin stale-while-revalidate cache for the public x402 services catalog so
+// `/services/` and `/marketplace/` paint instantaneously without cross-origin connection stalls.
+let servicesCatalogCache: { body: string; fetchedAt: number } | null = null;
+let servicesCatalogInflight: Promise<string | null> | null = null;
+const SERVICES_CATALOG_TTL_MS = 20_000;
+
+async function refreshServicesCatalogCache(): Promise<string | null> {
+  if (servicesCatalogInflight) return servicesCatalogInflight;
+  servicesCatalogInflight = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const r = await fetch(`${LOBBY_UPSTREAM_ORIGIN}/api/v1/marketplace/services`, {
+        headers: { accept: 'application/json' },
+        signal: controller.signal,
+      });
+      if (!r.ok) return servicesCatalogCache?.body ?? null;
+      const text = await r.text();
+      if (text.trim().startsWith('{')) {
+        servicesCatalogCache = { body: text, fetchedAt: Date.now() };
+        return text;
+      }
+      return servicesCatalogCache?.body ?? null;
+    } catch {
+      return servicesCatalogCache?.body ?? null;
+    } finally {
+      clearTimeout(timer);
+      servicesCatalogInflight = null;
+    }
+  })();
+  return servicesCatalogInflight;
+}
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -42,6 +76,33 @@ const server = createServer((req, res) => {
     res.end(JSON.stringify({
       walletConnectProjectId: String(process.env.AGENT_OS_WALLETCONNECT_PROJECT_ID || '').trim(),
     }));
+    return;
+  }
+  if (urlPath === '/api/services-catalog.json') {
+    const now = Date.now();
+    if (servicesCatalogCache) {
+      if (now - servicesCatalogCache.fetchedAt > SERVICES_CATALOG_TTL_MS) {
+        void refreshServicesCatalogCache();
+      }
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'public, max-age=15, stale-while-revalidate=60',
+      });
+      res.end(servicesCatalogCache.body);
+      return;
+    }
+    void refreshServicesCatalogCache().then((body) => {
+      if (body) {
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'public, max-age=15, stale-while-revalidate=60',
+        });
+        res.end(body);
+      } else {
+        res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, services: [], error: 'Upstream catalog warming up' }));
+      }
+    });
     return;
   }
   if (urlPath === '/news') {
@@ -127,4 +188,6 @@ const server = createServer((req, res) => {
 
 server.listen(PORT, () => {
   console.log(`Agent OS Website preview listening on http://localhost:${PORT}`);
+  // Warm the same-origin x402 services catalog asynchronously right after boot
+  void refreshServicesCatalogCache();
 });

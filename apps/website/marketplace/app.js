@@ -18,12 +18,11 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=4.7.0-v4';
+} from '/shared/wallet-session.js?v=4.7.0-v5';
 
+const CUSTOM_LOBBY_PARAM = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('lobby') : null;
 const LOBBY_ORIGIN = (() => {
-  if (typeof window === 'undefined') return 'https://lobby.agent-os-protocol.com';
-  const param = new URLSearchParams(window.location.search).get('lobby');
-  if (param && /^https?:\/\//.test(param)) return param.replace(/\/$/, '');
+  if (CUSTOM_LOBBY_PARAM && /^https?:\/\//.test(CUSTOM_LOBBY_PARAM)) return CUSTOM_LOBBY_PARAM.replace(/\/$/, '');
   return 'https://lobby.agent-os-protocol.com';
 })();
 
@@ -472,15 +471,22 @@ async function loadSignedPackages(query = '') {
 async function loadX402LiveCount() {
   const el = $('metric-x402-link');
   if (!el) return;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const res = await fetch(`${LOBBY_ORIGIN}/api/v1/marketplace/services`);
+    const url = !CUSTOM_LOBBY_PARAM && window.location.protocol.startsWith('http')
+      ? '/api/services-catalog.json'
+      : `${LOBBY_ORIGIN}/api/v1/marketplace/services`;
+    const res = await fetch(url, { signal: controller.signal });
     if (res.ok) {
       const data = await res.json();
       const count = Number(data?.stats?.liveReadyServices ?? 0);
       el.textContent = `${count} Live on /services/ →`;
       return;
     }
-  } catch {}
+  } catch {} finally {
+    clearTimeout(timer);
+  }
   el.textContent = 'Open /services/ →';
 }
 
@@ -571,6 +577,7 @@ function initMarketplace() {
   $('btn-spec-search')?.addEventListener('click', () => { void loadWorkspaceMarketplaceData(false); });
   $('btn-pkg-search')?.addEventListener('click', () => { void loadSignedPackages($('pkg-search-input')?.value?.trim() || ''); });
 
+  refreshIdentityBar();
   void loadSignedPackages();
   void loadX402LiveCount();
 

@@ -49,12 +49,12 @@ export async function getLiveX402SpotPrices(options: {
     return cachedSnapshot.data;
   }
   if (!options.forceRefresh && !options.fetchImpl && inflightFetch) {
-    return inflightFetch;
+    return cachedSnapshot ? cachedSnapshot.data : inflightFetch;
   }
 
   const run = async (): Promise<X402SpotPriceSnapshot> => {
     const fetcher = options.fetchImpl ?? fetch;
-    const timeoutMs = options.timeoutMs ?? 2500;
+    const timeoutMs = options.timeoutMs ?? 1500;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -103,6 +103,12 @@ export async function getLiveX402SpotPrices(options: {
 
   if (!options.fetchImpl) {
     inflightFetch = run();
+    // Stale-while-revalidate: if we already have a previous snapshot, return it immediately
+    // in 0ms while CoinGecko refreshes asynchronously in the background.
+    if (!options.forceRefresh && cachedSnapshot) {
+      void inflightFetch.catch(() => {});
+      return cachedSnapshot.data;
+    }
     return inflightFetch;
   }
   return run();
