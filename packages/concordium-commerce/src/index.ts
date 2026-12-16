@@ -651,3 +651,25 @@ export {
   type QuotedX402Rail,
   type QuotedX402Service,
 } from './autonomous-payer.js';
+export {
+  X402_V2_ERROR_CODES,
+  X402V2ClientAdapter,
+  decodeX402Base64Json,
+  encodeX402Base64Json,
+  normalizeX402V2Offer,
+  type ExecuteX402V2PurchaseInput,
+  type ExecuteX402V2PurchaseResult,
+  type X402V2PaymentOffer,
+  type X402V2PaymentRequired,
+  type X402V2SchemeSigner,
+  type X402V2SettlementResponse,
+  type X402V2SignedPayload,
+} from './x402-v2-adapter.js';
+export {
+  HOSTED_PILOT_ERROR_CODES,
+  HostedAllowancePilotLedger,
+  type DoubleEntryLeg,
+  type HostedJournalEntry,
+  type HostedPilotConfig,
+  type HostedWithdrawalRecord,
+} from './hosted-pilot-ledger.js';

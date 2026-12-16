@@ -26,14 +26,20 @@ import {
   AgentOsCommerceMcpServer,
   AuthoritativeOrderEngine,
   ConcordiumAutonomousPayer,
+  HOSTED_PILOT_ERROR_CODES,
+  HostedAllowancePilotLedger,
   ORDER_ENGINE_ERROR_CODES,
   SPEND_CONTROL_ERROR_CODES,
   SPEND_CONTROL_POLICY_SCHEMA,
   TESTNET_GENESIS_HEX,
+  X402_V2_ERROR_CODES,
   X402ServiceMarketplaceStore,
+  X402V2ClientAdapter,
   areSameAccountOrAlias,
   computeSpendControlPolicyDigest,
   convertAtomicToUsdMicrosCeiling,
+  decodeX402Base64Json,
+  encodeX402Base64Json,
   evaluateSpendControlDecision,
   readNetworkWalletBinding,
   validateSpendControlPolicy,
@@ -41,6 +47,7 @@ import {
   type SignedSpendControlPolicy,
   type SpendControlPolicyPayload,
   type SpendOrderQuoteForDecision,
+  type X402V2SchemeSigner,
 } from '@agent-os-protocol/concordium-commerce';
 import { InMemoryLobbyStore } from '../../packages/lobby-server/src/store.js';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
@@ -106,7 +113,7 @@ function makeSignedPolicy(
     policyDigest,
     ownerSignature: {
       scheme: 'concordium-ed25519',
-      signerRef: OWNER_CCD,
+      signerRef: payload.ownerAccountAddress,
       signature: `sig_owner_${policyDigest.slice(0, 24)}`,
       signedAt: payload.issuedAt,
     },
@@ -1116,7 +1123,230 @@ async function main(): Promise<void> {
     assert.ok(svcJs.includes('/publish-public'), 'services/app.js must support explicit opt-in public copy for private paid artifacts');
     console.log('  [PASS] AO-36F & AO-36I: Browser & Client static security audit + unified Spend Control & Out-of-Band Approval UI verified');
 
-    console.log('\nPhase 36 Sprint 1+2 autonomous agent payments verification passed cleanly.\n');
+    // -----------------------------------------------------------------------
+    // 10. AO-36J: Standard x402 v2 External Merchant Interop (Base USDC `exact` via PAYMENT-REQUIRED / PAYMENT-SIGNATURE / PAYMENT-RESPONSE)
+    // -----------------------------------------------------------------------
+    const BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+    const BASE_PAYER = '0x2222222222222222222222222222222222222222';
+    const BASE_OWNER = '0x1111111111111111111111111111111111111111';
+    const BASE_SELLER = '0x3333333333333333333333333333333333333333';
+
+    const v2Engine = new AuthoritativeOrderEngine({ persistPath: join(tmpDir, 'x402-v2-engine.json') });
+    await v2Engine.registerOrUpdatePolicy(
+      makeSignedPolicy(
+        {
+          budgetId: 'bdg_base_v2',
+          version: 1,
+          network: 'eip155:8453',
+          ownerAccountAddress: BASE_OWNER,
+          payerAddress: BASE_PAYER,
+          asset: { assetId: BASE_USDC, symbol: 'USDC', decimals: 6 },
+          feeAsset: { assetId: 'ETH', symbol: 'ETH', decimals: 18 },
+          sellerScope: { mode: 'explicit_any_verified' },
+          serviceScope: { mode: 'explicit_any_for_seller' },
+        },
+        {
+          maxPerOrderAtomic: '50000', // 0.05 USDC
+          maxDailyAtomic: '200000',
+          autoApproveMaxAtomic: '20000', // 0.02 USDC auto
+          maxBuyerFeeAtomic: '0', // Gasless EIP-3009 exact!
+        },
+      ),
+    );
+
+    const mockBaseSigner: X402V2SchemeSigner = {
+      supports: (offer) => offer.network === 'eip155:8453' && offer.scheme === 'exact',
+      async getAvailableBalance() {
+        return { availableAssetAtomic: 500_000n, availableFeeAtomic: 0n, estimatedBuyerFeeAtomic: 0n };
+      },
+      async signOffer({ offer, payerAddress }) {
+        return {
+          x402Version: 2,
+          accepted: offer,
+          payload: {
+            signature: `0x${'ab'.repeat(65)}`,
+            authorization: { from: payerAddress, to: offer.payTo, value: offer.amount, nonce: `0x${'11'.repeat(32)}` },
+          },
+        };
+      },
+    };
+
+    const mockExternalV2Fetch = (async (_url: string | URL, init?: RequestInit) => {
+      const sigHeader = (init?.headers as Record<string, string>)?.['payment-signature'];
+      if (!sigHeader) {
+        const paymentRequired = {
+          x402Version: 2,
+          resource: { url: 'https://x402-doctor.fizzl.eu/v2/preflight', description: 'Fizzl x402 Preflight' },
+          accepts: [
+            { scheme: 'exact', network: 'eip155:8453', asset: BASE_USDC, amount: '10000', payTo: BASE_SELLER, maxTimeoutSeconds: 300 },
+          ],
+        };
+        return new Response(JSON.stringify(paymentRequired), {
+          status: 402,
+          headers: {
+            'content-type': 'application/json',
+            'payment-required': encodeX402Base64Json(paymentRequired),
+          },
+        });
+      }
+      const decodedSig = decodeX402Base64Json<{ x402Version: number; payload: { authorization: { value: string } } }>(sigHeader);
+      assert.equal(decodedSig?.x402Version, 2);
+      assert.equal(decodedSig?.payload?.authorization?.value, '10000');
+      const settleResp = { success: true, transaction: `0x${'9'.repeat(64)}`, network: 'eip155:8453', payer: BASE_PAYER };
+      return new Response(JSON.stringify({ ok: true, verdict: 'safe-to-pay' }), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'payment-response': encodeX402Base64Json(settleResp),
+        },
+      });
+    }) as typeof fetch;
+
+    const v2Adapter = new X402V2ClientAdapter({
+      orderEngine: v2Engine,
+      signers: [mockBaseSigner],
+      fetchImpl: mockExternalV2Fetch,
+    });
+
+    // Exact mismatch fails closed (NEVER falls back to accepts[0]!)
+    const badRailV2 = await v2Adapter.execute({
+      budgetId: 'bdg_base_v2',
+      url: 'https://x402-doctor.fizzl.eu/v2/preflight',
+      selectedNetwork: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+      selectedAsset: 'USDC',
+      connectorId: 'verify-v2',
+    });
+    assert.equal(badRailV2.ok, false);
+    assert.equal(badRailV2.code, X402_V2_ERROR_CODES.OFFER_MISMATCH);
+
+    // Exact Base USDC match succeeds via standard PAYMENT-REQUIRED / PAYMENT-SIGNATURE / PAYMENT-RESPONSE headers!
+    const okV2 = await v2Adapter.execute({
+      budgetId: 'bdg_base_v2',
+      url: 'https://x402-doctor.fizzl.eu/v2/preflight',
+      selectedNetwork: 'eip155:8453',
+      selectedAsset: BASE_USDC,
+      selectedScheme: 'exact',
+      connectorId: 'verify-v2',
+    });
+    assert.equal(okV2.ok, true);
+    assert.equal(okV2.status, 'delivered');
+    assert.equal(okV2.txHash, `0x${'9'.repeat(64)}`);
+    console.log('  [PASS] AO-36J: Standard x402 v2 HTTP interop (PAYMENT-REQUIRED/SIGNATURE/RESPONSE) & fail-closed offer mismatch verified');
+
+    // -----------------------------------------------------------------------
+    // 11. AO-36K: Gated Hosted Pilot Double-Entry Ledger (OFF by Default, Zero Fallback Treasury, Conservation & Pinned Withdrawal)
+    // -----------------------------------------------------------------------
+    const disabledLedger = new HostedAllowancePilotLedger({ enabled: false, network: 'ccd:testnet' });
+    assert.throws(() => disabledLedger.assertPilotActive(), new RegExp(HOSTED_PILOT_ERROR_CODES.PILOT_DISABLED));
+
+    const noTreasuryLedger = new HostedAllowancePilotLedger({ enabled: true, network: 'ccd:testnet' });
+    assert.throws(() => noTreasuryLedger.assertPilotActive(), new RegExp(HOSTED_PILOT_ERROR_CODES.TREASURY_UNCONFIGURED));
+
+    const TREASURY_CCD = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, (_, i) => (i + 121) & 0xff).buffer).address;
+    const pilotLedger = new HostedAllowancePilotLedger({
+      enabled: true,
+      treasuryAddress: TREASURY_CCD,
+      network: 'ccd:testnet',
+      persistPath: join(tmpDir, 'hosted-pilot.json'),
+    });
+
+    // Reject unfinalized deposit
+    assert.throws(
+      () =>
+        pilotLedger.creditFinalizedDeposit({
+          ownerDid: OWNER_DID,
+          senderAddress: OWNER_CCD,
+          recipientAddress: TREASURY_CCD,
+          amountAtomic: '10000000',
+          txHash: '1'.repeat(64),
+          finalizedBlockHeight: 100n,
+          finalized: false,
+        }),
+      new RegExp(HOSTED_PILOT_ERROR_CODES.DEPOSIT_NOT_FINALIZED),
+    );
+
+    // Credit finalized deposit & reject duplicate txHash
+    pilotLedger.creditFinalizedDeposit({
+      ownerDid: OWNER_DID,
+      senderAddress: OWNER_CCD,
+      recipientAddress: TREASURY_CCD,
+      amountAtomic: '10000000',
+      txHash: '2'.repeat(64),
+      finalizedBlockHeight: 101n,
+      finalized: true,
+    });
+    assert.throws(
+      () =>
+        pilotLedger.creditFinalizedDeposit({
+          ownerDid: OWNER_DID,
+          senderAddress: OWNER_CCD,
+          recipientAddress: TREASURY_CCD,
+          amountAtomic: '10000000',
+          txHash: '2'.repeat(64),
+          finalizedBlockHeight: 102n,
+          finalized: true,
+        }),
+      new RegExp(HOSTED_PILOT_ERROR_CODES.DEPOSIT_ALREADY_CREDITED),
+    );
+
+    // Commit hosted payable (3 CCD) & verify overdraft rejection (> 7 CCD remaining)
+    const payRes = pilotLedger.debitForHostedOrder({
+      ownerDid: OWNER_DID,
+      sellerDid: SELLER_DID,
+      orderId: 'ord_hosted_1',
+      amountAtomic: '3000000',
+    });
+    assert.ok(payRes.internalPaymentId.startsWith('hpay_'));
+    assert.equal(pilotLedger.getSellerPayableAtomic(SELLER_DID), '3000000');
+    assert.throws(
+      () =>
+        pilotLedger.debitForHostedOrder({
+          ownerDid: OWNER_DID,
+          sellerDid: SELLER_DID,
+          orderId: 'ord_hosted_overdraft',
+          amountAtomic: '7000001',
+        }),
+      new RegExp(HOSTED_PILOT_ERROR_CODES.INSUFFICIENT_AVAILABLE_BALANCE),
+    );
+
+    // Withdrawal to ANY non-pinned destination MUST fail closed!
+    assert.throws(
+      () =>
+        pilotLedger.requestWithdrawal({
+          ownerDid: OWNER_DID,
+          destinationAddress: PAYER_CCD,
+          amountAtomic: '2000000',
+        }),
+      new RegExp(HOSTED_PILOT_ERROR_CODES.WITHDRAWAL_DESTINATION_NOT_PINNED),
+    );
+
+    // Withdrawal to pinned originating Concordium account succeeds & conserves double-entry ledger!
+    const wdr = pilotLedger.requestWithdrawal({
+      ownerDid: OWNER_DID,
+      destinationAddress: OWNER_CCD,
+      amountAtomic: '7000000',
+    });
+    assert.equal(wdr.status, 'pending_payout');
+    assert.equal(pilotLedger.verifyLedgerConservation().balanced, true);
+    const settledWdr = pilotLedger.finalizeWithdrawal(wdr.withdrawalId, '3'.repeat(64));
+    assert.equal(settledWdr.status, 'settled');
+    assert.equal(pilotLedger.verifyLedgerConservation().balanced, true);
+    assert.equal(pilotLedger.getOwnerBalances(OWNER_DID).availableAtomic, '0');
+    assert.equal(pilotLedger.getOwnerBalances(OWNER_DID).treasuryControlAtomic, '3000000'); // matches seller payable!
+    console.log('  [PASS] AO-36K: Gated Hosted Pilot ledger (OFF default, zero fallback treasury, double-entry conservation & pinned withdrawals) verified');
+
+    // -----------------------------------------------------------------------
+    // 12. AO-36L: Client Qualification Matrix & v4 -> v5 Migration Guide Verification
+    // -----------------------------------------------------------------------
+    const matrixDoc = readFileSync(join(ROOT, 'docs/client-qualification-matrix.md'), 'utf8');
+    const migrationDoc = readFileSync(join(ROOT, 'docs/migration-v5.md'), 'utf8');
+    for (const host of ['Claude Desktop', 'Claude Code CLI', 'Codex CLI', 'Claude.ai Web', 'ChatGPT / Codex Web Apps', 'Agent OS Desktop App']) {
+      assert.ok(matrixDoc.includes(host), `client-qualification-matrix.md missing host: ${host}`);
+    }
+    assert.ok(migrationDoc.includes('Browse Only') && migrationDoc.includes('wallet_approve_spend') && migrationDoc.includes('agent-os pay'));
+    console.log('  [PASS] AO-36L: Client Qualification Matrix & v4 -> v5 Migration Guide verified');
+
+    console.log('\nPhase 36 Sprint 1+2+3 autonomous agent payments verification passed cleanly.\n');
   } finally {
     try {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
