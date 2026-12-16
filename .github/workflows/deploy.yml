@@ -134,14 +134,21 @@ jobs:
             echo 'health check failed' >&2; exit 1"
 
       - name: Deploy isolated wallet-signer (wallet.agent-os-protocol.com)
-        if: ${{ secrets.SSH_PATH_WALLET != '' && secrets.SSH_USER_WALLET != '' && secrets.SSH_PRIVATE_KEY_WALLET != '' }}
+        env:
+          WALLET_SSH_PATH: ${{ secrets.SSH_PATH_WALLET }}
+          WALLET_SSH_USER: ${{ secrets.SSH_USER_WALLET }}
+          WALLET_SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY_WALLET }}
         run: |
-          echo "${{ secrets.SSH_PRIVATE_KEY_WALLET }}" > ~/.ssh/wallet_key
+          if [[ -z "$WALLET_SSH_PATH" || -z "$WALLET_SSH_USER" || -z "$WALLET_SSH_KEY" ]]; then
+            echo "Skipping isolated wallet-signer deploy (SSH_PATH_WALLET / SSH_USER_WALLET / SSH_PRIVATE_KEY_WALLET not configured yet)."
+            exit 0
+          fi
+          printf '%s\n' "$WALLET_SSH_KEY" > ~/.ssh/wallet_key
           chmod 600 ~/.ssh/wallet_key
-          SSH="ssh -i ~/.ssh/wallet_key -p ${{ secrets.SSH_PORT }} ${{ secrets.SSH_USER_WALLET }}@${{ secrets.SSH_HOST }}"
+          SSH="ssh -i ~/.ssh/wallet_key -p ${{ secrets.SSH_PORT }} ${WALLET_SSH_USER}@${{ secrets.SSH_HOST }}"
           $SSH "set -e; \
             export NVM_DIR=\"\$HOME/.nvm\"; [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"; \
-            cd '${{ secrets.SSH_PATH_WALLET }}'; \
+            cd '${WALLET_SSH_PATH}'; \
             git fetch --depth 1 origin ${{ github.sha }}; \
             git reset --hard ${{ github.sha }}; \
             npm ci; \
