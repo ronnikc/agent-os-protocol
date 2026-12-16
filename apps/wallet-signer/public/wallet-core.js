@@ -83,6 +83,7 @@ export async function sealIsolatedVaultEnvelope({ plaintextPayload, passphrase, 
       dedicatedAccountAddress: publicMetadata.dedicatedAccountAddress || '',
       dedicatedPublicKeyHex: publicMetadata.dedicatedPublicKeyHex || '',
       accountStatus: publicMetadata.accountStatus || 'uninitialized',
+      recoveryMode: publicMetadata.recoveryMode || 'mnemonic_and_encrypted_backup',
       credentialIndex: publicMetadata.credentialIndex ?? 0,
       keyIndex: publicMetadata.keyIndex ?? 0,
       passkeyCredentialId: publicMetadata.passkeyCredentialId || undefined,
@@ -161,6 +162,57 @@ export function deriveHdSigningMaterial(sdk, { mnemonic, network, ipIdentity = 0
   return { hdWallet, signingKeyHex, publicKeyHex, ipIdentity, identityIndex, credNumber };
 }
 
+export function parseIdentityCallbackParams(searchStr = '', hashStr = '') {
+  const qs = new URLSearchParams(String(searchStr || '').replace(/^\?/, ''));
+  const hs = new URLSearchParams(String(hashStr || '').replace(/^#/, ''));
+  const codeUri = (qs.get('code_uri') || hs.get('code_uri') || '').trim();
+  const ipIdRaw = (qs.get('ipId') || hs.get('ipId') || '').trim();
+  const isCallback = qs.get('ipCallback') === '1' || Boolean(codeUri);
+  return {
+    isCallback,
+    codeUri,
+    ipId: /^\d+$/.test(ipIdRaw) ? Number(ipIdRaw) : null,
+  };
+}
+
+/**
+ * W5: Prepares a safe vault update when importing a raw dedicated key:
+ *  - Clears any unrelated BIP-39 mnemonic so 24-word recovery NEVER derives the wrong key.
+ *  - Sets `recoveryMode: 'encrypted_backup_only'` and resets `backupVerified: false` so a fresh
+ *    post-import encrypted backup MUST be exported & verified before funding or autonomous signing!
+ */
+export function prepareImportedDedicatedKeyVaultPatch({
+  unlockedPayload,
+  publicMetadata,
+  ownerAccountAddress,
+  dedicatedAccountAddress,
+  importedKeyHex,
+  derivedPublicKeyHex,
+}) {
+  const cleanKey = String(importedKeyHex || '').trim().toLowerCase().replace(/^0x/, '');
+  const cleanPub = String(derivedPublicKeyHex || '').trim().toLowerCase().replace(/^0x/, '');
+  if (!/^[0-9a-f]{64}$/.test(cleanKey) || !/^[0-9a-f]{64}$/.test(cleanPub)) {
+    throw new Error('INVALID_IMPORTED_KEY: Both signing key and derived public key must be 64 hex chars.');
+  }
+  const nextPlaintextPayload = {
+    ...(unlockedPayload || {}),
+    mnemonic: '', // Clear unrelated mnemonic so word-recovery can NEVER silently restore the wrong key!
+    signingKeyHex: cleanKey,
+    importedRawKey: true,
+    identityObjects: {},
+  };
+  const nextPublicMetadata = {
+    ...(publicMetadata || {}),
+    ownerAccountAddress: String(ownerAccountAddress || publicMetadata?.ownerAccountAddress || '').trim(),
+    dedicatedAccountAddress: String(dedicatedAccountAddress || '').trim(),
+    dedicatedPublicKeyHex: cleanPub,
+    accountStatus: 'confirmed',
+    recoveryMode: 'encrypted_backup_only',
+    backupVerified: false, // Mandatory fresh post-import encrypted backup required!
+  };
+  return { plaintextPayload: nextPlaintextPayload, publicMetadata: nextPublicMetadata };
+}
+
 export async function buildProofOfControlSignature(sdk, { signingKeyHex, network, dedicatedAddress, challengeNonce }) {
   const cleanNonce = String(challengeNonce || '').trim();
   if (!/^[0-9a-fA-F_-]{16,128}$/.test(cleanNonce)) {
@@ -209,14 +261,29 @@ export async function signScopedAuthorizedOrderInWallet(sdk, {
   if (!orderId || network !== unlockedSession.network || payerAddress !== unlockedSession.dedicatedAccountAddress) {
     throw new Error('SIGN_SCOPE_MISMATCH: Order network or payerAddress does not match active dedicated wallet.');
   }
-  if (unlockedSession.boundPolicyDigest && policyDigest !== unlockedSession.boundPolicyDigest) {
+  // W3: Mandatory fail-closed session grant checks (NEVER optional!)
+  if (!unlockedSession.boundPolicyDigest || typeof unlockedSession.boundPolicyDigest !== 'string') {
+    throw new Error(
+      'GRANT_REQUIRED: No active owner-approved Spend Control policy digest is bound to this wallet session.',
+    );
+  }
+  if (!policyDigest || policyDigest !== unlockedSession.boundPolicyDigest) {
     throw new Error('POLICY_DIGEST_MISMATCH: Order policyDigest does not match the owner-approved session grant.');
   }
   if (!/^\d+$/.test(amountMicroCcd) || BigInt(amountMicroCcd) <= 0n) {
     throw new Error('INVALID_AMOUNT: Order amountMicroCcd must be a positive integer.');
   }
   if (
-    unlockedSession.maxPerOrderMicroCcd !== undefined &&
+    unlockedSession.maxPerOrderMicroCcd === undefined ||
+    unlockedSession.maxPerOrderMicroCcd === null ||
+    (unlockedSession.maxPerOrderMicroCcd !== 'unlimited' && !/^\d+$/.test(String(unlockedSession.maxPerOrderMicroCcd)))
+  ) {
+    throw new Error(
+      'GRANT_REQUIRED: Active owner-approved per-order limit is missing from this wallet session grant.',
+    );
+  }
+  if (
+    unlockedSession.maxPerOrderMicroCcd !== 'unlimited' &&
     BigInt(amountMicroCcd) > BigInt(unlockedSession.maxPerOrderMicroCcd)
   ) {
     throw new Error('POLICY_PER_ORDER_EXCEEDED: Order exceeds the unlocked session per-order limit.');
@@ -308,9 +375,12 @@ export async function signOwnerReturnOfFundsInWallet(sdk, {
   return {
     txHash,
     serializedTxHex,
+    network: unlockedSession.network,
+    sender: unlockedSession.dedicatedAccountAddress,
     destination: unlockedSession.ownerAccountAddress,
     amountMicroCcd: String(amountMicroCcd),
     nonce: String(nonce),
+    expiryUnixSec,
     signature,
   };
 }

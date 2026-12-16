@@ -48,13 +48,32 @@ import {
   buildOwnerApprovalSigningMessage,
   buildSpendControlPolicySigningMessage,
   decimalToBaseUnits,
+  fetchConcordiumMemoTransferCost,
+  fetchConcordiumNextAccountNonce,
+  fetchConcordiumSimpleTransferCost,
   fetchConcordiumSpendableBalance,
+  fetchConcordiumTransactionFinality,
+  validatePngImageBytes,
+  verifyConcordiumAccountAndKey,
   X402ServiceMarketplaceStore,
   areSameAccountOrAlias,
+  type ConcordiumAccountCredentialSnapshot,
+  type ConcordiumChainNetwork,
   type JsonRpcRequest as CommerceJsonRpcRequest,
   type SignedSpendControlPolicy,
   type X402OnChainVerifier,
 } from '@agent-os-protocol/concordium-commerce';
+import {
+  AccountAddress,
+  AccountTransactionType,
+  CcdAmount,
+  SequenceNumber,
+  TransactionExpiry,
+  getAccountTransactionHash,
+  verifyMessageSignature,
+  type AccountTransaction,
+  type AccountTransactionSignature,
+} from '@concordium/web-sdk';
 import { HostedTreasuryWorker } from './hosted/hosted-treasury-worker.js';
 import { HostedTaskRunner } from './hosted/hosted-task-runner.js';
 import {
@@ -636,6 +655,28 @@ export interface LobbyServerOptions {
   hostedTreasuryWorker?: HostedTreasuryWorker;
   /** Optional durable hosted task runner (tests may inject custom fulfillment hooks). */
   hostedTaskRunner?: HostedTaskRunner;
+  /** Optional Concordium finalized account credential reader override (tests only; prod uses live Concordium gRPC). */
+  concordiumAccountSnapshotReader?: (
+    network: ConcordiumChainNetwork,
+    address: string,
+  ) => Promise<ConcordiumAccountCredentialSnapshot | null>;
+  /** Optional Concordium signed transaction broadcast override (tests only; prod uses live Concordium gRPC). */
+  concordiumBroadcastFn?: (
+    network: ConcordiumChainNetwork,
+    tx: AccountTransaction,
+    signature: AccountTransactionSignature,
+  ) => Promise<string>;
+  /** Optional server-verified external x402 merchant catalog entries (overrides/augments default catalog). */
+  verifiedExternalCatalog?: Array<{
+    serviceSlug: string;
+    serviceName: string;
+    description: string;
+    endpointUrl: string;
+    allowedOrigin: string;
+    expectedPayeeAddress?: string;
+    network: ConcordiumChainNetwork;
+    expectedContentType?: string;
+  }>;
   /** Optional refusal/verdict provider for org-wide governance audit exports. */
   orgAuditEvidenceProvider?: (lobbyId: string) => {
     verificationVerdicts?: VerificationVerdict[];
@@ -753,12 +794,20 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         updatedAt?: string;
         verified?: boolean;
         network?: string;
+        treasuryAddress?: string;
         reason?: string;
         verifiedAt?: string;
         publicKeyHex?: string;
       };
       if (snap?.schema !== 'agent-os-treasury-readiness-snapshot/v1') return null;
-      if (snap.network && snap.network !== hostedTreasuryWorker.ledger.configuredNetwork) return null;
+      if (!snap.network || snap.network !== hostedTreasuryWorker.ledger.configuredNetwork) {
+        return { verified: false, reason: 'Isolated payout worker readiness snapshot network mismatch.' };
+      }
+      // H2: Bind readiness snapshot strictly to the configured treasury account!
+      const configuredTreasury = hostedTreasuryWorker.ledger.configuredTreasuryAddress;
+      if (!snap.treasuryAddress || snap.treasuryAddress.trim() !== configuredTreasury) {
+        return { verified: false, reason: 'Isolated payout worker readiness snapshot treasury account mismatch.' };
+      }
       const ageMs = snap.updatedAt ? Date.now() - Date.parse(snap.updatedAt) : Infinity;
       if (!Number.isFinite(ageMs) || ageMs > 10 * 60_000) {
         return { verified: false, reason: 'Isolated payout worker readiness snapshot is stale (>10m).' };
@@ -773,6 +822,19 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return null;
     }
   };
+  const getVerifiedExternalCatalog = () => {
+    const envEntries: NonNullable<LobbyServerOptions['verifiedExternalCatalog']> = (() => {
+      const raw = process.env.AGENT_OS_VERIFIED_EXTERNAL_X402_CATALOG_JSON?.trim();
+      if (!raw) return [];
+      try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    })();
+    return [...(options.verifiedExternalCatalog ?? []), ...envEntries];
+  };
   const hostedTaskRunner =
     options.hostedTaskRunner ??
     new HostedTaskRunner({
@@ -780,8 +842,40 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       hostedTreasuryWorker,
       persistPath: options.store ? undefined : join(homedir(), '.agent-os-lobby', 'hosted-tasks.json'),
       resolveServiceQuote: async ({ serviceSlug, externalEndpointUrl, network }) => {
-        if (externalEndpointUrl) {
-          const probe = await fetch(externalEndpointUrl, {
+        const verifiedExternal = getVerifiedExternalCatalog().find(
+          (entry) =>
+            entry.serviceSlug === serviceSlug &&
+            entry.network.toLowerCase() === network.toLowerCase(),
+        );
+        // Never accept arbitrary unverified external URLs from agent or client output!
+        // Only resolve server-side verified catalog listings (or explicit loopback/allowlisted test origins).
+        let resolvedExternalUrl = verifiedExternal?.endpointUrl || '';
+        let expectedExtOrigin = verifiedExternal?.allowedOrigin || '';
+        let expectedExtPayee = verifiedExternal?.expectedPayeeAddress || '';
+        let expectedExtContentType = verifiedExternal?.expectedContentType;
+        if (!resolvedExternalUrl && externalEndpointUrl) {
+          let parsedExt: URL;
+          try {
+            parsedExt = new URL(externalEndpointUrl);
+          } catch {
+            return null;
+          }
+          const allowOrigins = String(process.env.AGENT_OS_ALLOWED_EXTERNAL_MERCHANT_ORIGINS || '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          const isDevLoopback =
+            !isProduction() && (parsedExt.hostname === '127.0.0.1' || parsedExt.hostname === 'localhost');
+          if (!isDevLoopback && !allowOrigins.includes(parsedExt.origin)) {
+            throw new Error(
+              `EXTERNAL_MERCHANT_NOT_VERIFIED: Origin "${parsedExt.origin}" is not in the server-verified external x402 catalog.`,
+            );
+          }
+          resolvedExternalUrl = parsedExt.toString();
+          expectedExtOrigin = parsedExt.origin;
+        }
+        if (resolvedExternalUrl) {
+          const probe = await fetch(resolvedExternalUrl, {
             method: 'POST',
             headers: { 'content-type': 'application/json', Accept: 'application/json' },
             body: JSON.stringify({ prompt: 'quote-probe' }),
@@ -796,17 +890,22 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               String(r?.asset || '').toUpperCase() === 'CCD',
           );
           if (!matched || !matched.payTo || !matched.maxAmountRequired) return null;
+          if (expectedExtPayee && String(matched.payTo).trim() !== expectedExtPayee.trim()) {
+            throw new Error(
+              `EXTERNAL_MERCHANT_PAYEE_MISMATCH: Quoted payee does not match verified catalog payee for "${serviceSlug}".`,
+            );
+          }
           const estFee = await hostedTreasuryWorker.estimateSimpleTransferFeeAtomic();
-          let extOrigin = externalEndpointUrl;
+          let extOrigin = expectedExtOrigin || resolvedExternalUrl;
           try {
-            extOrigin = new URL(externalEndpointUrl).origin;
+            extOrigin = new URL(resolvedExternalUrl).origin;
           } catch {
             // keep raw
           }
           return {
             route: 'external_onchain',
             serviceSlug,
-            serviceName: String(qData?.serviceName || serviceSlug),
+            serviceName: verifiedExternal?.serviceName || String(qData?.serviceName || serviceSlug),
             sellerDid: String(qData?.sellerDid || `did:ccd:${network.split(':')[1]}:${matched.payTo}`),
             sellerOrigin: extOrigin,
             network,
@@ -817,7 +916,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             feePayer: 'buyer',
             payeeAddress: String(matched.payTo),
             quoteExpiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
-            externalEndpointUrl,
+            externalEndpointUrl: resolvedExternalUrl,
+            expectedContentType: expectedExtContentType,
           };
         }
         const svc = x402ServiceMarketplace.getService(serviceSlug);
@@ -840,10 +940,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           feePayer: 'operator',
           payeeAddress: rail.payTo,
           quoteExpiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+          expectedContentType: svc.outputType,
         };
       },
       fulfillInternalService: async ({ task, order, internalPaymentId }) => {
         const localBase = `http://127.0.0.1:${boundServerPort}`;
+        const svc = x402ServiceMarketplace.getService(task.serviceSlug);
+        const expectsPng =
+          (task.expectedContentType || svc?.outputType || '').toLowerCase().includes('image/png');
         const paymentHdr = Buffer.from(
           JSON.stringify({
             settlementKind: 'hosted_allowance_payable',
@@ -885,9 +989,24 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             headers: artTok ? { Authorization: `Bearer ${artTok}` } : {},
             signal: AbortSignal.timeout(30_000),
           });
-          if (artRes.ok) {
+          if (!artRes.ok) {
+            if (expectsPng) {
+              throw new Error(
+                `Private PNG artifact retrieval failed (HTTP ${artRes.status}); keeping paid order in retryable delivery state.`,
+              );
+            }
+          } else {
             const bytes = Buffer.from(await artRes.arrayBuffer());
-            const ct = artRes.headers.get('content-type') || 'image/png';
+            const ct = artRes.headers.get('content-type') || (expectsPng ? 'image/png' : 'application/octet-stream');
+            if (expectsPng) {
+              if (!ct.toLowerCase().includes('image/png')) {
+                throw new Error(`Expected image/png artifact but received "${ct}"; keeping paid order pending delivery retry.`);
+              }
+              const pngCheck = validatePngImageBytes(bytes);
+              if (!pngCheck.valid || !pngCheck.width || !pngCheck.height) {
+                throw new Error(`Retrieved PNG failed integrity/dimension check: ${pngCheck.error || 'invalid PNG'}`);
+              }
+            }
             return {
               artifactBytes: bytes,
               contentType: ct,
@@ -900,6 +1019,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               },
             };
           }
+        }
+        if (expectsPng) {
+          throw new Error(
+            'Image service did not return a retrievable private PNG artifact; refusing JSON fallback so paid delivery can be retried.',
+          );
         }
         const fallbackBytes = Buffer.from(JSON.stringify(invData.output ?? invData, null, 2), 'utf8');
         return {
@@ -2466,6 +2590,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         path.startsWith('/api/v1/marketplace/') ||
         path.startsWith('/api/v1/spend-control/') ||
         path.startsWith('/api/v1/hosted-balance/') ||
+        path === '/api/v1/hosted-tasks' ||
+        path.startsWith('/api/v1/hosted-tasks/') ||
         path.startsWith('/x402/') ||
         path === '/.well-known/x402.json' ||
         path === '/.well-known/oauth-protected-resource' ||
@@ -2476,8 +2602,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         'access-control-allow-origin': '*',
         'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
         'access-control-allow-headers':
-          'content-type, authorization, mcp-session-id, x-payment, payment-signature, x-agent-os-recovery, x-agent-os-recovery-proof, x-concordium-buyer-proof',
-        'access-control-expose-headers': 'mcp-session-id, x-payment-protocol, x-agent-os-artifact-sha256',
+          'content-type, authorization, mcp-session-id, x-payment, payment-signature, x-agent-os-recovery, x-agent-os-recovery-proof, x-concordium-buyer-proof, x-agentos-device-timestamp, x-agentos-device-nonce, x-agentos-device-signature',
+        'access-control-expose-headers': 'mcp-session-id, x-payment-protocol, x-agent-os-artifact-sha256, x-agent-os-order-id',
         'access-control-max-age': '86400',
       });
       res.end();
@@ -2972,6 +3098,277 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         });
         return json(resolved, resolved.ok ? 200 : 400);
       }
+
+      // W2: Verify Dedicated Payer Proof of Control against finalized on-chain credentials & 1/1 thresholds!
+      if (path === '/api/v1/spend-control/dedicated-payer/verify-proof' && req.method === 'POST') {
+        const body = parsedBody;
+        const network: ConcordiumChainNetwork = body.network === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet';
+        const ownerAddr = String(body.ownerAccountAddress ?? '').trim();
+        const dedicatedAddr = String(body.dedicatedAccountAddress ?? '').trim();
+        const challengeNonce = String(body.challengeNonce ?? '').trim();
+        const publicKeyHex = String(body.publicKeyHex ?? '').trim().toLowerCase().replace(/^0x/, '');
+        const signature = body.signature as AccountTransactionSignature | undefined;
+
+        if (!ownerAddr || !dedicatedAddr || !challengeNonce || !/^[0-9a-f]{64}$/.test(publicKeyHex) || !signature) {
+          return json(
+            {
+              ok: false,
+              code: 'INVALID_PROOF_PAYLOAD',
+              error: 'ownerAccountAddress, dedicatedAccountAddress, challengeNonce, 64-hex publicKeyHex, and signature are required.',
+            },
+            400,
+          );
+        }
+        try {
+          if (areSameAccountOrAlias(network, ownerAddr, dedicatedAddr)) {
+            return json(
+              {
+                ok: false,
+                code: 'PAYER_IS_OWNER_ACCOUNT_OR_ALIAS',
+                error: 'Dedicated payer cannot be the owner account or any Concordium 29-byte alias of the owner account.',
+              },
+              400,
+            );
+          }
+          const expectedMessage = `agent-os-dedicated-payer-pop-v1:${network}:${dedicatedAddr}:${challengeNonce}`;
+          const credCheck = await verifyConcordiumAccountAndKey(network, dedicatedAddr, publicKeyHex, {
+            accountSnapshotReader: options.concordiumAccountSnapshotReader,
+          });
+          if (!credCheck.verified || !credCheck.singleKeySufficient) {
+            return json(
+              {
+                ok: false,
+                code: 'DEDICATED_KEY_ONCHAIN_MISMATCH',
+                error: credCheck.reason,
+                accountThreshold: credCheck.accountThreshold,
+                singleKeySufficient: credCheck.singleKeySufficient,
+              },
+              403,
+            );
+          }
+          // Verify cryptographic Ed25519 signature over the fresh challenge bound to the verified on-chain key!
+          const synthAccountInfo: any = {
+            accountAddress: AccountAddress.fromBase58(dedicatedAddr),
+            accountThreshold: credCheck.accountThreshold,
+            accountCredentials: {
+              [String(credCheck.matchedCredentialIndex ?? 0)]: {
+                value: {
+                  contents: {
+                    credentialPublicKeys: {
+                      threshold: credCheck.credentialThreshold ?? 1,
+                      keys: {
+                        [String(credCheck.matchedKeyIndex ?? 0)]: { verifyKey: publicKeyHex },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          };
+          const sigValid = await verifyMessageSignature(expectedMessage, signature, synthAccountInfo);
+          if (!sigValid) {
+            return json(
+              {
+                ok: false,
+                code: 'DEDICATED_PROOF_SIGNATURE_INVALID',
+                error: 'Ed25519 proof-of-control signature did not verify against finalized on-chain key.',
+              },
+              403,
+            );
+          }
+          return json({
+            ok: true,
+            verified: true,
+            network,
+            dedicatedAccountAddress: dedicatedAddr,
+            publicKeyHex,
+            accountThreshold: credCheck.accountThreshold,
+            credentialThreshold: credCheck.credentialThreshold ?? 1,
+            singleKeySufficient: true,
+            spendableAtDisposalAtomic: credCheck.spendableAtDisposalAtomic?.toString() ?? null,
+            verifiedAt: new Date().toISOString(),
+          });
+        } catch (err: any) {
+          return json({ ok: false, code: 'PROOF_VERIFICATION_FAILED', error: err?.message ?? 'Proof verification failed.' }, 400);
+        }
+      }
+
+      // W3 & W4: Strict Transfer-Only Signed Concordium Broadcast Relay (verifies deterministic txHash BEFORE gRPC send!)
+      if (path === '/api/v1/spend-control/concordium/broadcast' && req.method === 'POST') {
+        const body = parsedBody;
+        const network: ConcordiumChainNetwork = body.network === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet';
+        const sender = String(body.sender ?? body.payerAddress ?? '').trim();
+        const destination = String(body.destination ?? '').trim();
+        const amountMicroCcd = String(body.amountMicroCcd ?? '').trim();
+        const nonceStr = String(body.nonce ?? '').trim();
+        const expiryUnixSec = Number(body.expiryUnixSec || 0);
+        const expectedTxHash = String(body.expectedTxHash ?? body.txHash ?? '').trim().toLowerCase();
+        const signature = body.signature as AccountTransactionSignature | undefined;
+
+        if (
+          !sender ||
+          !destination ||
+          !/^\d+$/.test(amountMicroCcd) ||
+          BigInt(amountMicroCcd) <= 0n ||
+          !/^\d+$/.test(nonceStr) ||
+          BigInt(nonceStr) < 1n ||
+          !Number.isFinite(expiryUnixSec) ||
+          expiryUnixSec <= Math.floor(Date.now() / 1000) ||
+          !/^[0-9a-f]{64}$/.test(expectedTxHash) ||
+          !signature
+        ) {
+          return json({ ok: false, code: 'INVALID_SIGNED_TRANSFER', error: 'Invalid or expired signed Concordium transfer payload.' }, 400);
+        }
+        try {
+          const tx: AccountTransaction = {
+            type: AccountTransactionType.Transfer,
+            header: {
+              expiry: TransactionExpiry.fromEpochSeconds(BigInt(Math.floor(expiryUnixSec))),
+              nonce: SequenceNumber.create(BigInt(nonceStr)),
+              sender: AccountAddress.fromBase58(sender),
+            },
+            payload: {
+              amount: CcdAmount.fromMicroCcd(BigInt(amountMicroCcd)),
+              toAddress: AccountAddress.fromBase58(destination),
+            },
+          };
+          const computedHash = getAccountTransactionHash(tx, signature).toString().toLowerCase();
+          if (computedHash !== expectedTxHash) {
+            return json(
+              {
+                ok: false,
+                code: 'TX_HASH_MISMATCH',
+                error: `Computed Concordium transaction hash (${computedHash.slice(0, 12)}…) does not match expectedTxHash.`,
+              },
+              400,
+            );
+          }
+          let submittedHash: string;
+          if (options.concordiumBroadcastFn) {
+            submittedHash = await options.concordiumBroadcastFn(network, tx, signature);
+          } else {
+            const { ConcordiumGRPCNodeClient, credentials } = await import('@concordium/web-sdk/nodejs');
+            const grpcHost =
+              process.env.AGENT_OS_CONCORDIUM_GRPC_HOST?.trim() ||
+              (network === 'ccd:testnet' ? 'grpc.testnet.concordium.com' : 'grpc.mainnet.concordium.software');
+            const grpcPort = Number(process.env.AGENT_OS_CONCORDIUM_GRPC_PORT || 20000);
+            const client = new ConcordiumGRPCNodeClient(grpcHost, grpcPort, credentials.createSsl());
+            const hashObj = await client.sendAccountTransaction(tx, signature);
+            submittedHash =
+              typeof hashObj === 'string'
+                ? hashObj
+                : String((hashObj as { toString?: () => string })?.toString?.() ?? hashObj);
+          }
+          return json({
+            ok: true,
+            network,
+            txHash: submittedHash || computedHash,
+            broadcastAt: new Date().toISOString(),
+          });
+        } catch (err: any) {
+          return json({ ok: false, code: 'CONCORDIUM_BROADCAST_FAILED', error: err?.message ?? 'Broadcast failed.' }, 502);
+        }
+      }
+
+      // W1: Signed Concordium Credential Deployment Relay (allows isolated browser wallet to deploy finalized accounts cleanly without CORS issues!)
+      if (path === '/api/v1/spend-control/concordium/submit-credential' && req.method === 'POST') {
+        const body = parsedBody;
+        const network: ConcordiumChainNetwork = body.network === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet';
+        const rawPayloadHex = String(body.rawPayloadHex ?? '').trim().toLowerCase().replace(/^0x/, '');
+        const expiryUnixSec = Number(body.expiryUnixSec || 0);
+        if (
+          !/^[0-9a-f]+$/.test(rawPayloadHex) ||
+          rawPayloadHex.length < 64 ||
+          rawPayloadHex.length > 131072 ||
+          rawPayloadHex.length % 2 !== 0 ||
+          !Number.isFinite(expiryUnixSec) ||
+          expiryUnixSec <= Math.floor(Date.now() / 1000)
+        ) {
+          return json({ ok: false, code: 'INVALID_CREDENTIAL_PAYLOAD', error: 'Invalid or expired serialized credential deployment payload.' }, 400);
+        }
+        try {
+          const { ConcordiumGRPCNodeClient, credentials } = await import('@concordium/web-sdk/nodejs');
+          const grpcHost =
+            process.env.AGENT_OS_CONCORDIUM_GRPC_HOST?.trim() ||
+            (network === 'ccd:testnet' ? 'grpc.testnet.concordium.com' : 'grpc.mainnet.concordium.software');
+          const grpcPort = Number(process.env.AGENT_OS_CONCORDIUM_GRPC_PORT || 20000);
+          const client = new ConcordiumGRPCNodeClient(grpcHost, grpcPort, credentials.createSsl());
+          const rawBytes = Buffer.from(rawPayloadHex, 'hex');
+          const hashObj = await client.sendCredentialDeploymentTransaction(
+            rawBytes,
+            TransactionExpiry.fromEpochSeconds(BigInt(Math.floor(expiryUnixSec))),
+          );
+          const txHash =
+            typeof hashObj === 'string'
+              ? hashObj
+              : String((hashObj as { toString?: () => string })?.toString?.() ?? hashObj);
+          return json({ ok: true, network, txHash, submittedAt: new Date().toISOString() });
+        } catch (err: any) {
+          return json({ ok: false, code: 'CREDENTIAL_SUBMIT_FAILED', error: err?.message ?? 'Credential deployment submission failed.' }, 502);
+        }
+      }
+
+      // Section 3: Quote actual Concordium transferWithMemo fee (instead of reusing simple-transfer withdrawal estimate!)
+      if (path === '/api/v1/spend-control/concordium/memo-fee' && req.method === 'GET') {
+        const network: ConcordiumChainNetwork =
+          url.searchParams.get('network') === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet';
+        const memoBytes = Math.max(1, Math.min(256, Number(url.searchParams.get('memoBytes') || 20)));
+        try {
+          const quote = await fetchConcordiumMemoTransferCost(network, memoBytes);
+          return json({
+            ok: true,
+            network: quote.network,
+            memoBytes,
+            costAtomic: quote.costAtomic.toString(),
+            energy: quote.energy,
+            queriedAt: quote.queriedAt,
+          });
+        } catch (err: any) {
+          return json({ ok: false, error: err?.message ?? 'Failed to quote transferWithMemo fee.' }, 502);
+        }
+      }
+
+      // W3/W4 helper: Live Concordium account state (spendable balance, next nonce, simple-transfer fee)
+      if (path === '/api/v1/spend-control/concordium/account-state' && req.method === 'GET') {
+        const network: ConcordiumChainNetwork =
+          url.searchParams.get('network') === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet';
+        const address = url.searchParams.get('address')?.trim() || '';
+        if (!address) return json({ ok: false, error: 'address query param is required.' }, 400);
+        try {
+          const [bal, nonceRes, feeRes] = await Promise.all([
+            fetchConcordiumSpendableBalance(network, address),
+            fetchConcordiumNextAccountNonce(network, address),
+            fetchConcordiumSimpleTransferCost(network),
+          ]);
+          return json({
+            ok: true,
+            network,
+            address,
+            spendableAtDisposalAtomic: bal.spendableAtDisposalAtomic.toString(),
+            finalizedAmountAtomic: bal.finalizedAmountAtomic.toString(),
+            nextNonce: nonceRes.nonce.toString(),
+            allFinal: nonceRes.allFinal,
+            simpleTransferFeeAtomic: feeRes.costAtomic.toString(),
+            queriedAt: new Date().toISOString(),
+          });
+        } catch (err: any) {
+          return json({ ok: false, error: err?.message ?? 'Account state lookup failed.' }, 502);
+        }
+      }
+
+      // W3/W4 helper: Live Concordium transaction finality status
+      if (path === '/api/v1/spend-control/concordium/tx-status' && req.method === 'GET') {
+        const network: ConcordiumChainNetwork =
+          url.searchParams.get('network') === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet';
+        const txHash = url.searchParams.get('txHash')?.trim() || '';
+        if (!/^[0-9a-f]{64}$/i.test(txHash)) return json({ ok: false, error: 'Valid 64-hex txHash required.' }, 400);
+        try {
+          const fin = await fetchConcordiumTransactionFinality(network, txHash, { pollTimeoutMs: 0 });
+          return json({ ok: true, ...fin });
+        } catch (err: any) {
+          return json({ ok: false, error: err?.message ?? 'Finality lookup failed.' }, 502);
+        }
+      }
     }
 
     // Hosted Mainnet Balance, Deposit Intents, Unified Hosted Execution & Durable Website Tasks (`/api/v1/hosted-balance/*` & `/api/v1/hosted-tasks*`, v5.0.0)
@@ -3040,6 +3437,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         }
         const balances = ownerDid ? hostedTreasuryWorker.ledger.getOwnerBalances(ownerDid) : null;
         const estFee = await hostedTreasuryWorker.estimateSimpleTransferFeeAtomic().catch(() => null);
+        const memoCodeForFee = binding?.depositMemoCode ?? balances?.depositMemoCode ?? 'aos:000000000000';
+        const estMemoFee = await fetchConcordiumMemoTransferCost(
+          hostedTreasuryWorker.ledger.configuredNetwork,
+          Buffer.byteLength(memoCodeForFee, 'utf8') + 2,
+        )
+          .then((r) => r.costAtomic.toString())
+          .catch(() => null);
         const quarantined = ownerAddr
           ? hostedTreasuryWorker.ledger
               .listUnmatchedDeposits()
@@ -3067,6 +3471,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           depositIntents: ownerDid ? hostedTreasuryWorker.ledger.listDepositIntents(ownerDid).slice(0, 10) : [],
           quarantinedDeposits: quarantined,
           estimatedWithdrawalFeeAtomic: estFee,
+          estimatedDepositMemoFeeAtomic: estMemoFee,
           feePolicy: {
             internalAgentOsMerchantFeePayer: 'none',
             ownerWithdrawalFeePayer: 'buyer',
@@ -3106,8 +3511,24 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             expectedSenderAddress: senderAddress,
             amountAtomic: String(hbBody.amountAtomic ?? ''),
           });
-          const estFee = await hostedTreasuryWorker.estimateSimpleTransferFeeAtomic().catch(() => null);
-          return json({ ok: true, intent, estimatedTransferFeeAtomic: estFee }, 201);
+          // Quote actual Concordium transferWithMemo fee for the exact CBOR-encoded memo size!
+          const memoByteLen = Buffer.byteLength(intent.memoCode, 'utf8') + 2;
+          const estMemoFee = await fetchConcordiumMemoTransferCost(
+            hostedTreasuryWorker.ledger.configuredNetwork,
+            memoByteLen,
+          )
+            .then((r) => r.costAtomic.toString())
+            .catch(() => null);
+          return json(
+            {
+              ok: true,
+              intent,
+              estimatedMemoTransferFeeAtomic: estMemoFee,
+              estimatedTransferFeeAtomic: estMemoFee,
+              feeQuoteMethod: estMemoFee ? 'transferWithMemo' : 'defer_to_wallet',
+            },
+            201,
+          );
         } catch (err: any) {
           return json({ ok: false, error: err?.message ?? 'Failed to create deposit intent.' }, 400);
         }
@@ -3396,6 +3817,31 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         } catch (err: any) {
           return json({ ok: false, error: err?.message ?? 'Failed to create hosted task.' }, 400);
         }
+      }
+
+      if (path === '/api/v1/hosted-tasks/catalog' && req.method === 'GET') {
+        const internal = x402ServiceMarketplace
+          .listServices({ activeOnly: true, limit: 50 })
+          .filter((s) => s.paymentRails.some((r) => r.chain.startsWith('ccd:') && r.asset.toUpperCase() === 'CCD'))
+          .map((s) => ({
+            route: 'internal_payable' as const,
+            serviceSlug: s.slug,
+            serviceName: s.title,
+            description: s.description,
+            outputType: s.outputType,
+            rails: s.paymentRails.filter((r) => r.chain.startsWith('ccd:')),
+          }));
+        const external = getVerifiedExternalCatalog().map((e) => ({
+          route: 'external_onchain' as const,
+          serviceSlug: e.serviceSlug,
+          serviceName: e.serviceName,
+          description: e.description,
+          outputType: e.expectedContentType || 'application/json',
+          network: e.network,
+          sellerOrigin: e.allowedOrigin,
+          verifiedExternal: true,
+        }));
+        return json({ ok: true, internalServices: internal, verifiedExternalServices: external });
       }
 
       if (path === '/api/v1/hosted-tasks' && req.method === 'GET') {

@@ -63,6 +63,7 @@
     .seed-word { background: #020617; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-family: ui-monospace, monospace; font-size: 12px; }
     code { font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; color: var(--cyan); }
     .status { font-size: 12.5px; margin-top: 8px; color: var(--cyan); min-height: 18px; }
+    .notice { font-size: 12.5px; color: #fde68a; background: rgba(120, 53, 15, 0.25); border: 1px solid rgba(251, 191, 36, 0.4); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -114,7 +115,7 @@
       </div>
 
       <div id="restore-panel" hidden style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
-        <label style="margin-bottom:8px;">Paste 24-Word Concordium Recovery Phrase OR Encrypted Backup JSON
+        <label style="margin-bottom:8px;">Paste 24-Word Concordium Recovery Phrase OR Encrypted Backup JSON (<code>.aos-vault.json</code>)
           <textarea id="restore-input" rows="3" placeholder="24 words separated by spaces, OR paste .aos-vault.json backup contents"></textarea>
         </label>
         <div class="actions">
@@ -127,42 +128,70 @@
     <!-- 2. Mandatory Recovery Backup Verification -->
     <section class="card" id="section-backup" hidden>
       <h2>2. Save &amp; Confirm Your Recovery Backup (Required Before Funding)</h2>
-      <p>Write down these 24 words offline or download the encrypted backup file. Browser storage can be cleared by OS updates — recovery verification is mandatory before any funding transfer is shown.</p>
-      <div class="seed-grid" id="seed-grid"></div>
-      <div class="row" id="quiz-row"></div>
-      <div class="actions">
-        <button type="button" id="btn-verify-backup">Confirm Recovery Backup</button>
-        <button type="button" class="secondary" id="btn-download-backup">Download Encrypted Backup (.aos-vault.json)</button>
+      <div id="backup-mnemonic-box">
+        <p>Write down these 24 words offline and download the encrypted backup file. Browser storage can be cleared by OS updates — recovery verification is mandatory before any funding transfer is shown.</p>
+        <div class="seed-grid" id="seed-grid"></div>
+        <div class="row" id="quiz-row"></div>
+        <div class="actions">
+          <button type="button" id="btn-verify-backup">Confirm 24-Word Recovery Backup</button>
+          <button type="button" class="secondary" id="btn-download-backup">Download Encrypted Backup (.aos-vault.json)</button>
+        </div>
+      </div>
+      <div id="backup-imported-only-box" hidden>
+        <div class="notice">
+          <strong>Imported Key Recovery Mode (Encrypted File Only):</strong> Any unrelated 24-word recovery phrase has been cleared so word recovery can never derive the wrong key. You MUST download a fresh post-import <code>.aos-vault.json</code> encrypted backup and test restoring it in a second disposable browser profile before funding.
+        </div>
+        <div class="actions">
+          <button type="button" id="btn-download-post-import-backup">1. Download Fresh Post-Import Encrypted Backup (.aos-vault.json)</button>
+          <button type="button" class="secondary" id="btn-confirm-post-import-backup" disabled>2. Confirm Post-Import Backup Saved</button>
+        </div>
       </div>
       <div class="status" id="backup-status" role="status"></div>
     </section>
 
     <!-- 3. Concordium Identity & Finalized Account Deployment / Dedicated Key Import -->
     <section class="card" id="section-account" hidden>
-      <h2>3. Confirm Finalized Dedicated Concordium Account</h2>
-      <p>Deploy a real on-chain Concordium account via an Identity Provider OR bind an existing separate dedicated Concordium account key (must differ from your owner account and all aliases).</p>
+      <h2>3. Create &amp; Confirm Finalized Dedicated Concordium Account</h2>
+      <p>Complete Concordium Identity verification to deploy a real finalized on-chain account without handling raw keys, OR bind an existing separate dedicated Concordium account (verified on-chain against 1/1 credentials and distinct from your owner account and all aliases).</p>
       <div class="row">
-        <label>Concordium Identity Provider (For New Account Deployment)
+        <label>Concordium Identity Provider (Website-Only New Account Deployment)
           <select id="ip-select">
             <option value="">Click "Load Identity Providers"…</option>
           </select>
         </label>
         <div class="actions" style="align-self:end;">
           <button type="button" class="secondary" id="btn-load-ips">Load Identity Providers</button>
-          <button type="button" id="btn-start-ip">Verify Identity &amp; Deploy Account →</button>
+          <button type="button" id="btn-start-ip">Verify Identity →</button>
         </div>
       </div>
-      <details style="margin-top:8px;">
-        <summary style="cursor:pointer;font-size:12.5px;color:#cbd5e1;">Already have a separate finalized Concordium dedicated account? Import its key locally inside this isolated origin</summary>
+
+      <div id="ip-callback-panel" style="margin-top:10px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:#020617;">
+        <div style="font-size:12px;color:#cbd5e1;margin-bottom:6px;" id="ip-identity-status">
+          After verifying with your Identity Provider, you will return here automatically (or paste the callback URL below) to deploy your finalized on-chain account.
+        </div>
+        <div class="row" style="margin-bottom:6px;">
+          <label>Identity Callback / <code>code_uri</code> (auto-filled on redirect)
+            <input id="ip-callback-input" placeholder="Auto-filled on Identity Provider return, or paste callback URL" />
+          </label>
+          <div class="actions" style="align-self:end;">
+            <button type="button" class="secondary" id="btn-complete-ip">Check Identity Status</button>
+            <button type="button" id="btn-deploy-account" disabled>Deploy Finalized On-Chain Account →</button>
+          </div>
+        </div>
+      </div>
+
+      <details style="margin-top:10px;">
+        <summary style="cursor:pointer;font-size:12.5px;color:#cbd5e1;">Advanced: Bind an existing separate finalized Concordium dedicated account key</summary>
+        <p style="margin-top:6px;">Importing a raw key clears any unrelated 24-word seed and requires a fresh post-import encrypted backup before funding or signing.</p>
         <div class="row" style="margin-top:8px;">
           <label>Separate Dedicated Account Address
             <input id="import-dedicated-addr" placeholder="50-char Concordium address (distinct from owner)" />
           </label>
-          <label>Dedicated Signing Key (64-hex · sealed in AES-256-GCM IndexedDB only)
+          <label>Dedicated Signing Key (64-hex · verified on-chain, sealed in AES-256-GCM IndexedDB only)
             <input id="import-dedicated-key" type="password" autocomplete="off" placeholder="64-hex Ed25519 signing key" />
           </label>
         </div>
-        <button type="button" class="secondary" id="btn-bind-imported-account">Verify On-Chain &amp; Seal Dedicated Account</button>
+        <button type="button" class="secondary" id="btn-bind-imported-account">Verify On-Chain (1/1 Key) &amp; Seal Dedicated Account</button>
       </details>
       <div class="status" id="account-status" role="status"></div>
     </section>
@@ -172,13 +201,14 @@
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
         <h2 style="margin:0;">4. Dedicated Payer Active &amp; Ready</h2>
         <div class="actions">
-          <button type="button" class="secondary" id="btn-bind-passkey">Enable Passkey Unlock</button>
           <button type="button" class="danger" id="btn-lock-vault">Lock Wallet (Go Offline)</button>
         </div>
       </div>
-      <div style="font-size:12.5px;color:#cbd5e1;margin-bottom:10px;">
+      <div style="font-size:12.5px;color:#cbd5e1;margin-bottom:10px;display:grid;gap:4px;">
         <div>Dedicated Payer Address: <code id="active-dedicated-addr">—</code></div>
         <div>Public Verify Key: <code id="active-dedicated-pubkey">—</code></div>
+        <div>Pinned Owner Return Destination: <code id="active-owner-addr">—</code></div>
+        <div>Recovery Mode: <strong id="active-recovery-mode" style="color:#cbd5e1;">—</strong></div>
         <div>Spendable On-Chain Balance: <strong id="active-dedicated-balance" style="color:var(--green);">Checking…</strong></div>
       </div>
       <div class="actions" style="margin-bottom:12px;">
@@ -186,14 +216,14 @@
         <button type="button" class="secondary" id="btn-export-backup-active">Download Encrypted Backup</button>
       </div>
       <div style="border-top:1px solid var(--border);padding-top:10px;">
-        <h2 style="font-size:13.5px;">Owner Return of Unused Funds</h2>
-        <p>Returns unused CCD strictly to your verified owner account (never to any agent or third party).</p>
+        <h2 style="font-size:13.5px;">Owner Return of Unused Funds (On-Chain Broadcast &amp; Finality)</h2>
+        <p>Quotes the live Concordium simple-transfer fee, broadcasts once strictly to your pinned owner account, and waits for finalized confirmation.</p>
         <div class="row">
           <label>Amount to Return (CCD)
-            <input id="return-funds-amount" type="number" min="0" step="0.1" value="" placeholder="Enter CCD amount" />
+            <input id="return-funds-amount" type="number" min="0" step="any" value="" placeholder="Enter exact CCD amount" />
           </label>
           <div class="actions" style="align-self:end;">
-            <button type="button" class="secondary" id="btn-return-funds">Return Unused CCD to Owner →</button>
+            <button type="button" class="secondary" id="btn-return-funds">Quote Fee, Broadcast &amp; Return CCD to Owner →</button>
           </div>
         </div>
       </div>

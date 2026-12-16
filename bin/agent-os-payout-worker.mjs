@@ -10,18 +10,20 @@
  *    `/run/agent-os-treasury/signer.sock`) and the ONLY user holding `CREDENTIALS_DIRECTORY/payout_authority_key`.
  *  - PM2 `lobby-server` and SSH deploy accounts NEVER hold `payout_authority_key` and CANNOT reach
  *    the treasury signer Unix socket.
- *  - On startup and every tick:
- *      1. Refreshes zero-value treasury signer readiness and publishes a non-secret status snapshot
- *         (`AGENT_OS_TREASURY_READINESS_FILE`) for read-only consumption by `lobby-server`.
- *      2. Reconciles any `broadcasting` withdrawals, seller payouts, or external payouts BEFORE new sends.
- *      3. Automatically scans finalized incoming Concordium deposits (no manual Scan button needed).
- *      4. Executes queued `pending_payout` owner withdrawals, seller payouts, and external merchant
- *         payouts strictly against authoritative ledger records.
+ *  - Readiness snapshot is written `0640` under group `agentos-readiness` (`UMask=0027`,
+ *    `RuntimeDirectoryMode=0750`) so `lobby-server` can read readiness without ever joining
+ *    `agentos-treasury-client`.
+ *  - Independent Payout Authorization (H3):
+ *      - External merchant payouts are independently re-checked against `AuthoritativeOrderEngine`
+ *        (order existence, ownerDid, fundingSource === 'hosted_balance', destination, amount,
+ *        budget not frozen/revoked/expired, and signed `maxFeePerTxAtomic` ceiling) BEFORE signing.
+ *      - Owner withdrawals are re-checked against `pinnedOriginAddress` and remain permitted while frozen.
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { HostedTreasuryWorker } from '../packages/lobby-server/src/hosted/hosted-treasury-worker.js';
+import { HostedTreasuryWorker } from '../packages/lobby-server/dist/hosted/hosted-treasury-worker.js';
+import { AuthoritativeOrderEngine } from '../packages/concordium-commerce/dist/index.js';
 
 function loadAuthorityKey() {
   const credDir = process.env.CREDENTIALS_DIRECTORY;
@@ -34,9 +36,9 @@ function loadAuthorityKey() {
   return '';
 }
 
-function writeReadinessSnapshot(filePath, readiness) {
+function writeReadinessSnapshot(filePath, readiness, treasuryAddress) {
   if (!filePath) return;
-  mkdirSync(dirname(filePath), { recursive: true, mode: 0o755 });
+  mkdirSync(dirname(filePath), { recursive: true, mode: 0o750 });
   const tmp = `${filePath}.${process.pid}.tmp`;
   writeFileSync(
     tmp,
@@ -46,6 +48,7 @@ function writeReadinessSnapshot(filePath, readiness) {
         updatedAt: new Date().toISOString(),
         verified: Boolean(readiness?.verified),
         network: readiness?.network,
+        treasuryAddress: treasuryAddress || readiness?.treasuryAddress || null,
         singleKeySufficient: Boolean(readiness?.singleKeySufficient),
         publicKeyHex: readiness?.publicKeyHex || null,
         verifiedAt: readiness?.verifiedAt || null,
@@ -54,9 +57,61 @@ function writeReadinessSnapshot(filePath, readiness) {
       null,
       2,
     ) + '\n',
-    { encoding: 'utf8', mode: 0o644 },
+    { encoding: 'utf8', mode: 0o640 },
   );
   renameSync(tmp, filePath);
+}
+
+/**
+ * Independently verifies an external merchant payout against the authoritative Spend Control order engine
+ * immediately before signing, preventing a writer of a pending ledger row from authorizing arbitrary payouts
+ * or bypassing owner freeze / signed fee ceilings.
+ */
+function verifyExternalPayoutAuthorization(ext, orderEnginePath, requireOrderEngine) {
+  if (!orderEnginePath) {
+    if (requireOrderEngine) {
+      return {
+        ok: false,
+        reason: 'AGENT_OS_ORDER_ENGINE_PATH is required to independently authorize external merchant payouts.',
+      };
+    }
+    return { ok: true, maxBuyerFeeAtomic: ext.maxBuyerFeeAtomic };
+  }
+  const engine = new AuthoritativeOrderEngine({ persistPath: orderEnginePath });
+  try {
+    const order = engine.getOrderStatus(ext.orderId);
+    if (!order) {
+      return { ok: false, reason: `Authoritative order "${ext.orderId}" not found.` };
+    }
+    if (order.ownerDid !== ext.ownerDid) {
+      return { ok: false, reason: `Order owner mismatch for "${ext.orderId}".` };
+    }
+    if ((order.fundingSource ?? 'dedicated_payer') !== 'hosted_balance') {
+      return { ok: false, reason: `Order "${ext.orderId}" is not bound to hosted_balance.` };
+    }
+    if (order.quote.payeeAddress !== ext.destinationAddress) {
+      return { ok: false, reason: `Destination mismatch for order "${ext.orderId}".` };
+    }
+    if (order.quote.purchaseAtomic !== ext.amountAtomic) {
+      return { ok: false, reason: `Amount mismatch for order "${ext.orderId}".` };
+    }
+    const summary = engine.getBudgetSummary(order.budgetId, order.ownerDid);
+    if (!summary) {
+      return { ok: false, reason: `Authoritative budget "${order.budgetId}" not found.` };
+    }
+    if (summary.budget.frozen || summary.budget.revoked) {
+      return { ok: false, reason: `Budget "${order.budgetId}" is frozen or revoked.` };
+    }
+    if (summary.budget.policy.expiresAt && Date.now() > Date.parse(summary.budget.policy.expiresAt)) {
+      return { ok: false, reason: `Budget "${order.budgetId}" has expired.` };
+    }
+    return {
+      ok: true,
+      maxBuyerFeeAtomic: summary.budget.policy.limits.maxBuyerFeeAtomic ?? ext.maxBuyerFeeAtomic,
+    };
+  } finally {
+    engine.close?.();
+  }
 }
 
 async function main() {
@@ -65,8 +120,13 @@ async function main() {
   const signerRef = process.env.AGENT_OS_ALLOWANCE_TREASURY_SIGNER_REF?.trim() || '';
   const ledgerPath = process.env.AGENT_OS_HOSTED_LEDGER_PATH?.trim() || '';
   const readinessFile = process.env.AGENT_OS_TREASURY_READINESS_FILE?.trim() || '';
+  const orderEnginePath = process.env.AGENT_OS_ORDER_ENGINE_PATH?.trim() || '';
+  const requireOrderEngine = process.env.AGENT_OS_REQUIRE_ORDER_ENGINE === '1';
+  const storageBackend =
+    process.env.AGENT_OS_HOSTED_LEDGER_BACKEND === 'locked-file' ? 'locked-file' : 'sqlite';
   const pollIntervalMs = Math.max(3_000, Number(process.env.AGENT_OS_PAYOUT_POLL_MS || 8_000));
   const runOnce = process.argv.includes('--once');
+  const skipDepositScan = process.env.AGENT_OS_PAYOUT_SKIP_DEPOSIT_SCAN === '1';
 
   if (network !== 'ccd:mainnet' && network !== 'ccd:testnet') {
     console.error('Error: AGENT_OS_ALLOWANCE_TREASURY_NETWORK must be explicitly pinned to ccd:mainnet or ccd:testnet.');
@@ -89,24 +149,36 @@ async function main() {
     signerRef,
     authorityPrivateKeyHex,
     persistPath: ledgerPath,
-    storageBackend: 'sqlite',
+    storageBackend,
     readinessMaxAgeMs: 5 * 60_000,
+    readerOpts: process.env.AGENT_OS_CONCORDIUM_PROXY_BASE_URL
+      ? { proxyBaseUrl: process.env.AGENT_OS_CONCORDIUM_PROXY_BASE_URL.trim() }
+      : undefined,
   });
 
   let busy = false;
   async function tick() {
-    if (busy) return;
+    if (busy) return true;
     busy = true;
     try {
       const readiness = await worker.verifyReadiness(false);
-      writeReadinessSnapshot(readinessFile, readiness);
+      writeReadinessSnapshot(readinessFile, readiness, treasuryAddress);
 
       await worker.reconcileInFlightPayouts();
-      await worker.scanDeposits();
+      if (!skipDepositScan) {
+        await worker.scanDeposits();
+      }
 
       if (readiness.verified) {
         for (const w of worker.ledger.listWithdrawals()) {
           if (w.status === 'pending_payout') {
+            const ownerBal = worker.ledger.getOwnerBalances(w.ownerDid);
+            if (!ownerBal.pinnedOriginAddress || ownerBal.pinnedOriginAddress !== w.pinnedDestinationAddress) {
+              console.error(
+                `[agent-os-payout-worker] Refusing withdrawal ${w.withdrawalId}: destination does not match pinned owner origin.`,
+              );
+              continue;
+            }
             await worker.executeWithdrawalPayout(w.withdrawalId);
           }
         }
@@ -117,41 +189,59 @@ async function main() {
         }
         for (const ext of worker.ledger.listExternalPayouts()) {
           if (ext.status === 'pending_payout') {
+            const authCheck = verifyExternalPayoutAuthorization(ext, orderEnginePath, requireOrderEngine);
+            if (!authCheck.ok) {
+              console.error(
+                `[agent-os-payout-worker] Refusing external payout ${ext.payoutId}: ${authCheck.reason}`,
+              );
+              continue;
+            }
             await worker.executeExternalMerchantPayout({
               orderId: ext.orderId,
               ownerDid: ext.ownerDid,
               destinationAddress: ext.destinationAddress,
               amountAtomic: ext.amountAtomic,
               feePayer: ext.feePayer,
+              maxBuyerFeeAtomic: authCheck.maxBuyerFeeAtomic,
             });
           }
         }
+      } else if (runOnce) {
+        console.error(`[agent-os-payout-worker] Readiness verification failed: ${readiness.reason || 'unverified'}`);
+        return false;
       }
+      return true;
     } catch (err) {
       console.error(`[agent-os-payout-worker] Tick error: ${err instanceof Error ? err.message : String(err)}`);
       try {
         const refreshed = await worker.verifyReadiness(true);
-        writeReadinessSnapshot(readinessFile, refreshed);
+        writeReadinessSnapshot(readinessFile, refreshed, treasuryAddress);
       } catch {
         // ignore secondary readiness probe error
       }
+      return false;
     } finally {
       busy = false;
     }
   }
 
   console.error(`[agent-os-payout-worker] Starting isolated payout worker (${network}, poll=${pollIntervalMs}ms)`);
-  await tick();
+  const firstOk = await tick();
   if (runOnce) {
-    process.exit(0);
+    worker.close();
+    process.exit(firstOk ? 0 : 1);
   }
-  const timer = setInterval(tick, pollIntervalMs);
+  const timer = setInterval(() => {
+    void tick();
+  }, pollIntervalMs);
   process.on('SIGINT', () => {
     clearInterval(timer);
+    worker.close();
     process.exit(0);
   });
   process.on('SIGTERM', () => {
     clearInterval(timer);
+    worker.close();
     process.exit(0);
   });
 }

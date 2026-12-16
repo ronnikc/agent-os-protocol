@@ -2,18 +2,29 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Isolated Dedicated Self-Custody Web Wallet Controller (`apps/wallet-signer/public/app.js`, PR D2).
+ * Isolated Dedicated Self-Custody Web Wallet Controller (`apps/wallet-signer/public/app.js`, v5.0.0).
  * Zero third-party scripts; imports ONLY self-hosted `/vendor/concordium-wallet-sdk.mjs` & `/wallet-core.js`.
+ *
+ * Implements:
+ *  - W1: Complete Concordium Identity Provider callback polling + credential deployment + finality confirmation.
+ *  - W2: On-chain 1/1 credential & Ed25519 proof-of-control verification (rejecting owner account & aliases).
+ *  - W3: Mandatory fail-closed policy grant enforcement for scoped autonomous order signing.
+ *  - W4: Real Return-of-Funds fee quote, single broadcast, finality confirmation & refreshed balances.
+ *  - W5: Safe imported-key recovery mode (clears unrelated mnemonic + requires fresh post-import encrypted backup).
  */
 
 import * as sdk from '/vendor/concordium-wallet-sdk.mjs';
 import {
   assertDedicatedDistinctFromOwner,
   buildProofOfControlSignature,
+  bytesToHex,
   deriveHdSigningMaterial,
   generateFreshWalletSeed,
+  hexToBytes,
   isAllowedLauncherOrigin,
+  parseIdentityCallbackParams,
   pickRecoveryChallengeIndices,
+  prepareImportedDedicatedKeyVaultPatch,
   sealIsolatedVaultEnvelope,
   signOwnerReturnOfFundsInWallet,
   signScopedAuthorizedOrderInWallet,
@@ -26,9 +37,11 @@ const DB_NAME = 'agent_os_isolated_wallet_db';
 const STORE_NAME = 'vault';
 const VAULT_KEY = 'primary_v1';
 const JOURNAL_KEY = 'signed_orders_v1';
+const PENDING_IP_KEY = 'pending_ip_v1';
 
 const state = {
   allowedLauncherOrigins: ['https://agent-os-protocol.com', 'https://www.agent-os-protocol.com'],
+  lobbyOrigin: 'https://lobby.agent-os-protocol.com',
   walletProxy: {
     'ccd:mainnet': 'https://wallet-proxy.mainnet.concordium.software',
     'ccd:testnet': 'https://wallet-proxy.testnet.concordium.com',
@@ -38,12 +51,14 @@ const state = {
   unlockedPayload: null,
   passphraseInRam: '',
   quizIndices: [],
+  postImportBackupDownloaded: false,
   signedOrderJournal: new Map(),
   boundPolicyDigest: '',
   maxPerOrderMicroCcd: undefined,
   sessionExpiresAtSec: 0,
   providers: [],
   globalContext: null,
+  pendingIpSession: null,
 };
 
 function openIdb() {
@@ -94,6 +109,30 @@ function getProxyBase(network) {
   return network === 'ccd:testnet' ? state.walletProxy['ccd:testnet'] : state.walletProxy['ccd:mainnet'];
 }
 
+function ccdDecimalToMicro(raw) {
+  const s = String(raw || '').trim();
+  if (!/^\d+(?:\.\d{1,6})?$/.test(s)) {
+    throw new Error('Enter a valid CCD amount with up to 6 decimal places.');
+  }
+  const [whole, frac = ''] = s.split('.');
+  const micro = BigInt(whole) * 1_000_000n + BigInt(frac.padEnd(6, '0'));
+  if (micro <= 0n) throw new Error('Amount must be greater than 0 CCD.');
+  return micro;
+}
+
+function formatMicroCcd(microBig) {
+  const v = BigInt(microBig || 0);
+  const whole = v / 1_000_000n;
+  const frac = (v % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
+  return frac ? `${whole}.${frac}` : `${whole}`;
+}
+
+function getConfirmedIdentityForSession() {
+  const ids = state.unlockedPayload?.identityObjects || {};
+  const entries = Object.values(ids);
+  return entries.find((entry) => entry && entry.identityObject && entry.network === state.envelope?.publicMetadata?.network) || null;
+}
+
 function renderStateUi() {
   const pill = $('vault-state-pill');
   const secBackup = $('section-backup');
@@ -113,11 +152,14 @@ function renderStateUi() {
   }
 
   if (!meta?.backupVerified) {
-    if (pill) { pill.textContent = 'Backup Required'; pill.className = 'pill warn'; }
+    if (pill) {
+      pill.textContent = meta?.recoveryMode === 'encrypted_backup_only' ? 'Post-Import Backup Required' : 'Backup Required';
+      pill.className = 'pill warn';
+    }
     if (secBackup) secBackup.hidden = false;
     if (secAccount) secAccount.hidden = true;
     if (secActive) secActive.hidden = true;
-    renderSeedQuiz();
+    renderBackupStep();
     return;
   }
 
@@ -126,6 +168,12 @@ function renderStateUi() {
     if (secBackup) secBackup.hidden = true;
     if (secAccount) secAccount.hidden = false;
     if (secActive) secActive.hidden = true;
+    const confirmedId = getConfirmedIdentityForSession();
+    const deployBtn = $('btn-deploy-account');
+    if (deployBtn) deployBtn.disabled = !confirmedId;
+    if (confirmedId && $('ip-identity-status')) {
+      $('ip-identity-status').textContent = `✓ Confirmed Concordium identity (IP #${confirmedId.ipIdentity}) sealed in local vault. Click "Deploy Finalized On-Chain Account" to publish your dedicated payer.`;
+    }
     return;
   }
 
@@ -135,10 +183,30 @@ function renderStateUi() {
   if (secActive) secActive.hidden = false;
   if ($('active-dedicated-addr')) $('active-dedicated-addr').textContent = meta.dedicatedAccountAddress;
   if ($('active-dedicated-pubkey')) $('active-dedicated-pubkey').textContent = meta.dedicatedPublicKeyHex || '—';
+  if ($('active-owner-addr')) $('active-owner-addr').textContent = meta.ownerAccountAddress || 'Not pinned yet';
+  if ($('active-recovery-mode')) {
+    $('active-recovery-mode').textContent =
+      meta.recoveryMode === 'encrypted_backup_only'
+        ? 'Encrypted Backup File Only (.aos-vault.json · imported raw key)'
+        : '24-Word Recovery Phrase + Encrypted Backup File';
+  }
   void refreshDedicatedBalance();
 }
 
-function renderSeedQuiz() {
+function renderBackupStep() {
+  const meta = state.envelope?.publicMetadata;
+  const mnemonicBox = $('backup-mnemonic-box');
+  const importedBox = $('backup-imported-only-box');
+  if (meta?.recoveryMode === 'encrypted_backup_only') {
+    if (mnemonicBox) mnemonicBox.hidden = true;
+    if (importedBox) importedBox.hidden = false;
+    const confirmBtn = $('btn-confirm-post-import-backup');
+    if (confirmBtn) confirmBtn.disabled = !state.postImportBackupDownloaded;
+    return;
+  }
+  if (mnemonicBox) mnemonicBox.hidden = false;
+  if (importedBox) importedBox.hidden = true;
+
   const grid = $('seed-grid');
   const quizRow = $('quiz-row');
   const mnemonic = state.unlockedPayload?.mnemonic || '';
@@ -177,7 +245,7 @@ async function refreshDedicatedBalance() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     const disp = BigInt(data?.finalizedBalance?.accountAtDisposal ?? data?.finalizedBalance?.accountAmount ?? '0');
-    el.textContent = `${(Number(disp) / 1e6).toFixed(6).replace(/\.?0+$/, '') || '0'} CCD spendable`;
+    el.textContent = `${formatMicroCcd(disp)} CCD spendable`;
   } catch {
     el.textContent = 'Awaiting finalized chain balance…';
   }
@@ -199,6 +267,119 @@ function notifyLauncher(type, payload) {
   window.opener.postMessage({ channel: 'agent-os-wallet-signer/v1', type, payload }, state.launcherOrigin);
 }
 
+async function ensureIdentityProvidersLoaded(network) {
+  if (state.providers.length > 0 && state.globalContext) return;
+  const proxy = getProxyBase(network);
+  const [ipRes, globRes] = await Promise.all([
+    fetch(`${proxy}/v0/ip_info`),
+    fetch(`${proxy}/v0/global`),
+  ]);
+  if (!ipRes.ok || !globRes.ok) throw new Error('Could not reach Concordium Wallet Proxy for Identity Providers.');
+  state.providers = await ipRes.json();
+  state.globalContext = (await globRes.json())?.value ?? null;
+  const sel = $('ip-select');
+  if (sel) {
+    sel.textContent = '';
+    for (const p of state.providers) {
+      const opt = document.createElement('option');
+      opt.value = String(p.ipInfo?.ipIdentity ?? '');
+      opt.textContent = p.ipInfo?.ipDescription?.name || `Identity Provider #${p.ipInfo?.ipIdentity}`;
+      sel.appendChild(opt);
+    }
+  }
+}
+
+async function pollIdentityCodeUriAndSeal(codeUri, ipId) {
+  if (!state.unlockedPayload || !state.envelope) {
+    setStatus('setup-status', 'Identity Provider callback captured! Unlock your local vault above to finish identity verification & account deployment.');
+    return false;
+  }
+  const net = state.envelope.publicMetadata.network;
+  const resolvedIpId = Number.isInteger(ipId) ? ipId : Number(state.pendingIpSession?.ipId ?? $('ip-select')?.value ?? 0);
+  setStatus('account-status', `Checking Identity Provider status for IP #${resolvedIpId}…`);
+
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const res = await fetch(codeUri, { headers: { Accept: 'application/json' } });
+    if (!res.ok) throw new Error(`Identity Provider status check returned HTTP ${res.status}.`);
+    const body = await res.json();
+    if (body?.status === 'pending') {
+      setStatus('account-status', `Identity Provider still verifying (attempt ${attempt + 1}/20)…`);
+      await new Promise((r) => setTimeout(r, 3000));
+      continue;
+    }
+    if (body?.status === 'error') {
+      throw new Error(body?.detail || 'Identity Provider rejected the verification request.');
+    }
+    const identityObject = body?.token?.identityObject ?? body?.token?.value ?? body?.token;
+    if (!identityObject || typeof identityObject !== 'object') {
+      throw new Error('Identity Provider response did not contain a signed identityObject.');
+    }
+
+    const identityIndex = Number(state.pendingIpSession?.identityIndex ?? 0);
+    const idKey = `${net}:${resolvedIpId}:${identityIndex}`;
+    state.unlockedPayload.identityObjects = {
+      ...(state.unlockedPayload.identityObjects || {}),
+      [idKey]: {
+        network: net,
+        ipIdentity: resolvedIpId,
+        identityIndex,
+        confirmedAt: new Date().toISOString(),
+        identityObject,
+      },
+    };
+    const updated = await sealIsolatedVaultEnvelope({
+      plaintextPayload: state.unlockedPayload,
+      passphrase: state.passphraseInRam,
+      publicMetadata: state.envelope.publicMetadata,
+    });
+    await idbPut(VAULT_KEY, updated);
+    await idbPut(PENDING_IP_KEY, null);
+    state.envelope = updated;
+    state.pendingIpSession = null;
+    setStatus('account-status', `✓ Concordium Identity Object (IP #${resolvedIpId}) sealed locally! Click "Deploy Finalized On-Chain Account" to complete.`);
+    renderStateUi();
+    return true;
+  }
+  setStatus('account-status', 'Identity Provider is still pending. Click "Check Identity Status" again in a few moments.');
+  return false;
+}
+
+async function pollSubmissionFinality(network, txHash, timeoutMs = 90_000) {
+  const deadline = Date.now() + timeoutMs;
+  const proxy = getProxyBase(network);
+  while (Date.now() < deadline) {
+    // Try lobby helper first (CORS-safe & consistent), fall back to wallet-proxy
+    let statusObj = null;
+    try {
+      const lRes = await fetch(
+        `${state.lobbyOrigin}/api/v1/spend-control/concordium/tx-status?network=${encodeURIComponent(network)}&txHash=${encodeURIComponent(txHash)}`,
+      );
+      if (lRes.ok) {
+        const lJson = await lRes.json();
+        if (lJson?.ok) statusObj = lJson;
+      }
+    } catch {
+      // fall through to wallet-proxy
+    }
+    if (!statusObj) {
+      const pRes = await fetch(`${proxy}/v0/submissionStatus/${encodeURIComponent(txHash)}`);
+      if (pRes.ok) {
+        const pJson = await pRes.json();
+        if (pJson?.status === 'finalized') {
+          const outcome = pJson?.outcome === 'reject' ? 'rejected' : 'finalized';
+          statusObj = { status: outcome, actualFeeAtomic: pJson?.cost ? String(pJson.cost) : '0', blockHash: pJson?.blockHashes?.[0] };
+        }
+      }
+    }
+    if (statusObj?.status === 'finalized') return statusObj;
+    if (statusObj?.status === 'rejected') {
+      throw new Error(`Concordium transaction ${txHash.slice(0, 12)}… was rejected on-chain.`);
+    }
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+  throw new Error(`Timed out waiting for finality of transaction ${txHash.slice(0, 12)}….`);
+}
+
 async function boot() {
   try {
     const cfgRes = await fetch('/config.json');
@@ -206,6 +387,7 @@ async function boot() {
       const cfg = await cfgRes.json();
       if (Array.isArray(cfg.allowedLauncherOrigins)) state.allowedLauncherOrigins = cfg.allowedLauncherOrigins;
       if (cfg.walletProxy) state.walletProxy = cfg.walletProxy;
+      if (cfg.lobbyOrigin) state.lobbyOrigin = String(cfg.lobbyOrigin).replace(/\/$/, '');
     }
   } catch {
     // keep defaults
@@ -231,10 +413,34 @@ async function boot() {
   }
 
   state.envelope = await idbGet(VAULT_KEY);
+  state.pendingIpSession = await idbGet(PENDING_IP_KEY);
   const savedJournal = await idbGet(JOURNAL_KEY);
   if (Array.isArray(savedJournal)) {
     state.signedOrderJournal = new Map(savedJournal);
   }
+
+  // W1: Capture Identity Provider redirect callback (`?ipCallback=1&ipId=...&code_uri=...` or `#code_uri=...`)!
+  const cb = parseIdentityCallbackParams(window.location.search, window.location.hash);
+  if (cb.isCallback && cb.codeUri) {
+    state.pendingIpSession = {
+      ...(state.pendingIpSession || {}),
+      ipId: cb.ipId ?? state.pendingIpSession?.ipId ?? 0,
+      codeUri: cb.codeUri,
+      returnedAt: new Date().toISOString(),
+    };
+    await idbPut(PENDING_IP_KEY, state.pendingIpSession);
+    if ($('ip-callback-input')) $('ip-callback-input').value = cb.codeUri;
+    // Strip code_uri from URL bar so callback tokens never linger in history
+    try {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    } catch {
+      // ignore
+    }
+    setStatus('setup-status', '✓ Identity Provider callback received! Unlock your vault passphrase below to seal your identity & deploy your finalized account.');
+  } else if (state.pendingIpSession?.codeUri && $('ip-callback-input')) {
+    $('ip-callback-input').value = state.pendingIpSession.codeUri;
+  }
+
   renderStateUi();
   notifyLauncher('WALLET_READY', {
     hasVault: Boolean(state.envelope),
@@ -266,6 +472,7 @@ $('btn-create-vault')?.addEventListener('click', async () => {
         ownerAccountAddress: ownerAddr,
         dedicatedPublicKeyHex: derived.publicKeyHex,
         accountStatus: 'uninitialized',
+        recoveryMode: 'mnemonic_and_encrypted_backup',
       },
     });
     await idbPut(VAULT_KEY, env);
@@ -291,6 +498,12 @@ $('btn-unlock-vault')?.addEventListener('click', async () => {
     setStatus('setup-status', '✓ Dedicated wallet unlocked locally (1-hour active signing session).');
     renderStateUi();
     notifyLauncher('WALLET_UNLOCKED', { publicMetadata: state.envelope.publicMetadata });
+    // W1: Automatically resume pending Identity Provider callback after unlock!
+    if (state.pendingIpSession?.codeUri && state.envelope.publicMetadata?.accountStatus !== 'confirmed') {
+      void pollIdentityCodeUriAndSeal(state.pendingIpSession.codeUri, state.pendingIpSession.ipId).catch((e) => {
+        setStatus('account-status', e instanceof Error ? e.message : String(e), true);
+      });
+    }
   } catch (err) {
     setStatus('setup-status', err instanceof Error ? err.message : String(err), true);
   }
@@ -316,7 +529,7 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
       state.unlockedPayload = payload;
       state.passphraseInRam = pass;
       state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
-      setStatus('setup-status', '✓ Restored encrypted wallet backup locally!');
+      setStatus('setup-status', '✓ Restored encrypted wallet backup locally! You can now prove control of the same dedicated account.');
       renderStateUi();
       return;
     }
@@ -331,6 +544,7 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
         ownerAccountAddress: ownerAddr,
         dedicatedPublicKeyHex: derived.publicKeyHex,
         accountStatus: 'uninitialized',
+        recoveryMode: 'mnemonic_and_encrypted_backup',
       },
     });
     await idbPut(VAULT_KEY, env);
@@ -348,6 +562,30 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
 $('btn-download-backup')?.addEventListener('click', () => downloadEncryptedBackupFile());
 $('btn-export-backup-active')?.addEventListener('click', () => downloadEncryptedBackupFile());
 
+// W5: Mandatory fresh post-import encrypted backup flow
+$('btn-download-post-import-backup')?.addEventListener('click', () => {
+  downloadEncryptedBackupFile();
+  state.postImportBackupDownloaded = true;
+  const btn = $('btn-confirm-post-import-backup');
+  if (btn) btn.disabled = false;
+  setStatus('backup-status', '✓ Downloaded fresh post-import .aos-vault.json backup. Click "2. Confirm Post-Import Backup Saved" to continue.');
+});
+
+$('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
+  if (!state.unlockedPayload || !state.envelope || !state.postImportBackupDownloaded) return;
+  // Self-verify envelope decrypts cleanly with current passphrase before marking backupVerified
+  await unsealIsolatedVaultEnvelope(state.envelope, state.passphraseInRam);
+  const updated = await sealIsolatedVaultEnvelope({
+    plaintextPayload: state.unlockedPayload,
+    passphrase: state.passphraseInRam,
+    publicMetadata: { ...state.envelope.publicMetadata, backupVerified: true },
+  });
+  await idbPut(VAULT_KEY, updated);
+  state.envelope = updated;
+  setStatus('backup-status', '✓ Post-import encrypted backup verified and sealed!');
+  renderStateUi();
+});
+
 $('btn-verify-backup')?.addEventListener('click', async () => {
   if (!state.unlockedPayload || !state.envelope) return;
   const answers = {};
@@ -364,32 +602,15 @@ $('btn-verify-backup')?.addEventListener('click', async () => {
   });
   await idbPut(VAULT_KEY, updated);
   state.envelope = updated;
-  setStatus('backup-status', '✓ Recovery backup confirmed! Proceed to Step 3 to confirm your finalized dedicated Concordium account.');
+  setStatus('backup-status', '✓ Recovery backup confirmed! Proceed to Step 3 to create or verify your finalized dedicated Concordium account.');
   renderStateUi();
 });
 
 $('btn-load-ips')?.addEventListener('click', async () => {
   const net = state.envelope?.publicMetadata?.network || 'ccd:mainnet';
-  const proxy = getProxyBase(net);
   setStatus('account-status', `Loading live Concordium Identity Providers (${net})…`);
   try {
-    const [ipRes, globRes] = await Promise.all([
-      fetch(`${proxy}/v0/ip_info`),
-      fetch(`${proxy}/v0/global`),
-    ]);
-    if (!ipRes.ok || !globRes.ok) throw new Error('Could not reach Concordium Wallet Proxy.');
-    state.providers = await ipRes.json();
-    state.globalContext = (await globRes.json())?.value ?? null;
-    const sel = $('ip-select');
-    if (sel) {
-      sel.textContent = '';
-      for (const p of state.providers) {
-        const opt = document.createElement('option');
-        opt.value = String(p.ipInfo?.ipIdentity ?? '');
-        opt.textContent = p.ipInfo?.ipDescription?.name || `Identity Provider #${p.ipInfo?.ipIdentity}`;
-        sel.appendChild(opt);
-      }
-    }
+    await ensureIdentityProvidersLoaded(net);
     setStatus('account-status', `✓ Loaded ${state.providers.length} live Concordium Identity Provider(s).`);
   } catch (err) {
     setStatus('account-status', err instanceof Error ? err.message : String(err), true);
@@ -424,6 +645,8 @@ $('btn-start-ip')?.addEventListener('click', async () => {
     const issuanceStart = provider.metadata?.issuanceStart;
     if (!issuanceStart) throw new Error('Identity Provider issuanceStart URL missing.');
     const callbackUrl = `${window.location.origin}/?ipCallback=1&ipId=${selId}`;
+    state.pendingIpSession = { ipId: selId, identityIndex: 0, network: net, startedAt: new Date().toISOString() };
+    await idbPut(PENDING_IP_KEY, state.pendingIpSession);
     const target = `${issuanceStart}?response_type=code&redirect_uri=${encodeURIComponent(callbackUrl)}&scope=identity&state=${encodeURIComponent(JSON.stringify(reqObj))}`;
     setStatus('account-status', 'Opening Concordium Identity Provider verification…');
     window.open(target, '_blank', 'noopener');
@@ -432,6 +655,123 @@ $('btn-start-ip')?.addEventListener('click', async () => {
   }
 });
 
+// W1: Complete Identity Provider callback manually or automatically
+$('btn-complete-ip')?.addEventListener('click', async () => {
+  const rawInput = ($('ip-callback-input')?.value || '').trim();
+  if (!rawInput) return setStatus('account-status', 'Paste the Identity Provider callback URL or code_uri first.', true);
+  try {
+    let codeUri = rawInput;
+    let ipId = state.pendingIpSession?.ipId ?? Number($('ip-select')?.value ?? 0);
+    if (rawInput.includes('code_uri=')) {
+      const u = new URL(rawInput);
+      const parsed = parseIdentityCallbackParams(u.search, u.hash);
+      if (parsed.codeUri) codeUri = parsed.codeUri;
+      if (parsed.ipId !== null) ipId = parsed.ipId;
+    }
+    await pollIdentityCodeUriAndSeal(codeUri, ipId);
+  } catch (err) {
+    setStatus('account-status', err instanceof Error ? err.message : String(err), true);
+  }
+});
+
+// W1: Deploy real finalized on-chain Concordium account from sealed identityObject (ZERO preview fallback!)
+$('btn-deploy-account')?.addEventListener('click', async () => {
+  if (!state.unlockedPayload || !state.envelope) return;
+  const confirmedId = getConfirmedIdentityForSession();
+  if (!confirmedId) {
+    return setStatus('account-status', 'Complete Identity Provider verification first so your confirmed identityObject is sealed.', true);
+  }
+  const net = state.envelope.publicMetadata.network;
+  const ownerAddr = state.envelope.publicMetadata.ownerAccountAddress || ($('wallet-owner-address')?.value || '').trim();
+  try {
+    setStatus('account-status', 'Preparing zero-PII Concordium credential deployment transaction…');
+    await ensureIdentityProvidersLoaded(net);
+    const provider = state.providers.find((p) => Number(p.ipInfo?.ipIdentity) === Number(confirmedId.ipIdentity));
+    if (!provider || !state.globalContext) {
+      throw new Error(`Could not find Identity Provider #${confirmedId.ipIdentity} metadata on ${net}.`);
+    }
+    const derived = deriveHdSigningMaterial(sdk, {
+      mnemonic: state.unlockedPayload.mnemonic,
+      network: net,
+      ipIdentity: confirmedId.ipIdentity,
+      identityIndex: confirmedId.identityIndex ?? 0,
+      credNumber: 0,
+    });
+    const expiry = sdk.TransactionExpiry.futureMinutes(30);
+    const payload = sdk.createCredentialPayloadNoSeed(
+      {
+        ipInfo: provider.ipInfo,
+        arsInfos: provider.arsInfos,
+        globalContext: state.globalContext,
+        idObject: confirmedId.identityObject,
+        revealedAttributes: [],
+        credNumber: 0,
+        idCredSec: derived.hdWallet.getIdCredSec(confirmedId.ipIdentity, confirmedId.identityIndex ?? 0).toString('hex'),
+        prfKey: derived.hdWallet.getPrfKey(confirmedId.ipIdentity, confirmedId.identityIndex ?? 0).toString('hex'),
+        sigRetrievelRandomness: derived.hdWallet
+          .getSignatureBlindingRandomness(confirmedId.ipIdentity, confirmedId.identityIndex ?? 0)
+          .toString('hex'),
+        credentialPublicKeys: {
+          threshold: 1,
+          keys: { 0: { schemeId: 'Ed25519', verifyKey: derived.publicKeyHex } },
+        },
+        attributeRandomness: {},
+      },
+      expiry,
+    );
+    const details = { unsignedCdi: payload.unsignedCdi, expiry };
+    const signature = await sdk.signCredentialTransaction(details, derived.signingKeyHex);
+    const derivedAddress = sdk.getAccountAddress(payload.unsignedCdi.credId).address;
+    if (ownerAddr) assertDedicatedDistinctFromOwner(sdk, ownerAddr, derivedAddress);
+
+    setStatus('account-status', `Submitting credential deployment for ${derivedAddress.slice(0, 12)}… to Concordium ${net}…`);
+    const rawPayloadBytes = sdk.serializeCredentialDeploymentPayload([signature], details);
+    const submitRes = await fetch(`${state.lobbyOrigin}/api/v1/spend-control/concordium/submit-credential`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        network: net,
+        rawPayloadHex: bytesToHex(rawPayloadBytes),
+        expiryUnixSec: Number(expiry.expiryEpochSeconds),
+      }),
+    });
+    const submitJson = await submitRes.json().catch(() => ({}));
+    if (!submitRes.ok || !submitJson?.ok || !submitJson?.txHash) {
+      throw new Error(submitJson?.error || `Credential deployment submission failed (HTTP ${submitRes.status}).`);
+    }
+
+    setStatus('account-status', `Submitted tx ${submitJson.txHash.slice(0, 12)}… — waiting for finalized on-chain confirmation…`);
+    await pollSubmissionFinality(net, submitJson.txHash, 120_000);
+
+    // Confirm finalized account record exists before marking confirmed!
+    const balRes = await fetch(`${getProxyBase(net)}/v1/accBalance/${encodeURIComponent(derivedAddress)}`);
+    if (!balRes.ok) throw new Error('Account finalized tx succeeded, but /v1/accBalance did not confirm the account yet.');
+    const balJson = await balRes.json();
+    if (!balJson?.finalizedBalance) throw new Error('Account missing finalizedBalance after credential deployment.');
+
+    state.unlockedPayload.signingKeyHex = derived.signingKeyHex;
+    const updated = await sealIsolatedVaultEnvelope({
+      plaintextPayload: state.unlockedPayload,
+      passphrase: state.passphraseInRam,
+      publicMetadata: {
+        ...state.envelope.publicMetadata,
+        ownerAccountAddress: ownerAddr,
+        dedicatedAccountAddress: derivedAddress,
+        dedicatedPublicKeyHex: derived.publicKeyHex,
+        accountStatus: 'confirmed',
+        recoveryMode: 'mnemonic_and_encrypted_backup',
+      },
+    });
+    await idbPut(VAULT_KEY, updated);
+    state.envelope = updated;
+    setStatus('account-status', `✓ Finalized on-chain dedicated account ${derivedAddress} confirmed! You can now prove control to /launch/.`);
+    renderStateUi();
+  } catch (err) {
+    setStatus('account-status', err instanceof Error ? err.message : String(err), true);
+  }
+});
+
+// W2 & W5: On-chain 1/1 key verification on import + clear unrelated mnemonic + require fresh post-import encrypted backup!
 $('btn-bind-imported-account')?.addEventListener('click', async () => {
   if (!state.unlockedPayload || !state.envelope) return;
   const addr = ($('import-dedicated-addr')?.value || '').trim();
@@ -439,39 +779,62 @@ $('btn-bind-imported-account')?.addEventListener('click', async () => {
   const ownerAddr = state.envelope.publicMetadata.ownerAccountAddress || ($('wallet-owner-address')?.value || '').trim();
   const net = state.envelope.publicMetadata.network;
   if (!/^[0-9a-f]{64}$/.test(keyHex)) return setStatus('account-status', 'Dedicated signing key must be 64 hex chars.', true);
+  if (!ownerAddr) return setStatus('account-status', 'Verified owner Concordium address is required before binding a dedicated payer.', true);
   try {
     sdk.AccountAddress.fromBase58(addr);
-    if (ownerAddr) assertDedicatedDistinctFromOwner(sdk, ownerAddr, addr);
-    // Verify finalized on-chain account exists on selected network (zero preview fallback!)
-    const balRes = await fetch(`${getProxyBase(net)}/v1/accBalance/${encodeURIComponent(addr)}`);
-    if (!balRes.ok) throw new Error(`Account ${addr.slice(0, 10)}… was not found finalized on ${net}.`);
-    const balJson = await balRes.json();
-    if (!balJson?.finalizedBalance) throw new Error('Account has no finalized balance record on-chain.');
+    assertDedicatedDistinctFromOwner(sdk, ownerAddr, addr);
 
-    // Verify local signing works with buildAccountSigner
+    setStatus('account-status', 'Deriving public key and verifying against finalized on-chain 1/1 credentials…');
+    const derivedPubHex = bytesToHex(await sdk.getEd25519PublicKeyAsync(hexToBytes(keyHex)));
+    const challengeNonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
     const proof = await buildProofOfControlSignature(sdk, {
       signingKeyHex: keyHex,
       network: net,
       dedicatedAddress: addr,
-      challengeNonce: 'init_local_pop_check_0001',
+      challengeNonce,
     });
-    if (!proof.signature) throw new Error('Local Ed25519 signing check failed.');
 
-    state.unlockedPayload.signingKeyHex = keyHex;
-    const updated = await sealIsolatedVaultEnvelope({
-      plaintextPayload: state.unlockedPayload,
-      passphrase: state.passphraseInRam,
-      publicMetadata: {
-        ...state.envelope.publicMetadata,
+    // W2: Verify key & signature against finalized on-chain credentials & 1/1 thresholds!
+    const verifyRes = await fetch(`${state.lobbyOrigin}/api/v1/spend-control/dedicated-payer/verify-proof`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        network: net,
         ownerAccountAddress: ownerAddr,
         dedicatedAccountAddress: addr,
-        accountStatus: 'confirmed',
-      },
+        challengeNonce,
+        publicKeyHex: derivedPubHex,
+        signature: proof.signature,
+      }),
+    });
+    const verifyJson = await verifyRes.json().catch(() => ({}));
+    if (!verifyRes.ok || !verifyJson?.ok || !verifyJson?.verified) {
+      throw new Error(verifyJson?.error || `On-chain credential verification failed (HTTP ${verifyRes.status}).`);
+    }
+
+    // W5: Clear unrelated mnemonic, set encrypted_backup_only, and reset backupVerified = false!
+    const patched = prepareImportedDedicatedKeyVaultPatch({
+      unlockedPayload: state.unlockedPayload,
+      publicMetadata: state.envelope.publicMetadata,
+      ownerAccountAddress: ownerAddr,
+      dedicatedAccountAddress: addr,
+      importedKeyHex: keyHex,
+      derivedPublicKeyHex: derivedPubHex,
+    });
+    const updated = await sealIsolatedVaultEnvelope({
+      plaintextPayload: patched.plaintextPayload,
+      passphrase: state.passphraseInRam,
+      publicMetadata: patched.publicMetadata,
     });
     await idbPut(VAULT_KEY, updated);
     state.envelope = updated;
+    state.unlockedPayload = patched.plaintextPayload;
+    state.postImportBackupDownloaded = false;
     if ($('import-dedicated-key')) $('import-dedicated-key').value = '';
-    setStatus('account-status', `✓ Verified finalized ${net} dedicated payer ${addr} and sealed locally!`);
+    setStatus(
+      'backup-status',
+      `✓ Verified finalized ${net} 1/1 key for ${addr.slice(0, 12)}…! Download & confirm your fresh post-import encrypted backup before funding or signing.`,
+    );
     renderStateUi();
   } catch (err) {
     setStatus('account-status', err instanceof Error ? err.message : String(err), true);
@@ -482,7 +845,7 @@ $('btn-send-proof-to-launcher')?.addEventListener('click', async () => {
   if (!state.unlockedPayload || !state.envelope?.publicMetadata?.dedicatedAccountAddress) return;
   try {
     const meta = state.envelope.publicMetadata;
-    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+    const nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
     const proof = await buildProofOfControlSignature(sdk, {
       signingKeyHex: state.unlockedPayload.signingKeyHex,
       network: meta.network,
@@ -495,11 +858,12 @@ $('btn-send-proof-to-launcher')?.addEventListener('click', async () => {
       dedicatedPublicKeyHex: meta.dedicatedPublicKeyHex,
       backupVerified: meta.backupVerified,
       accountStatus: meta.accountStatus,
+      recoveryMode: meta.recoveryMode,
       challengeNonce: nonce,
       proofMessage: proof.message,
       proofSignature: proof.signature,
     });
-    setStatus('active-status', '✓ Sent fresh cryptographic Proof-of-Control to /launch/. Keep this tab open & unlocked while autonomous dedicated purchases run.');
+    setStatus('active-status', '✓ Sent fresh cryptographic Proof-of-Control to /launch/ for on-chain verification. Keep this tab open & unlocked while autonomous dedicated purchases run.');
   } catch (err) {
     setStatus('active-status', err instanceof Error ? err.message : String(err), true);
   }
@@ -513,26 +877,77 @@ $('btn-lock-vault')?.addEventListener('click', () => {
   notifyLauncher('WALLET_OFFLINE', { reason: 'Locked by owner' });
 });
 
+// W4: Quote live fee, broadcast once strictly to pinned owner destination, wait for finality & refresh balance!
 $('btn-return-funds')?.addEventListener('click', async () => {
   if (!state.unlockedPayload || !state.envelope?.publicMetadata?.dedicatedAccountAddress) return;
   const meta = state.envelope.publicMetadata;
   const amtRaw = ($('return-funds-amount')?.value || '').trim();
-  if (!amtRaw || Number(amtRaw) <= 0) return setStatus('active-status', 'Enter a positive CCD amount to return to your owner wallet.', true);
-  if (!meta.ownerAccountAddress) return setStatus('active-status', 'Verified owner account address is required.', true);
+  if (!meta.ownerAccountAddress) return setStatus('active-status', 'Verified pinned owner account address is required.', true);
   try {
-    const proxy = getProxyBase(meta.network);
-    const nonceRes = await fetch(`${proxy}/v0/accNonce/${encodeURIComponent(meta.dedicatedAccountAddress)}`);
-    if (!nonceRes.ok) throw new Error('Could not read live Concordium account nonce.');
-    const nonceJson = await nonceRes.json();
-    const micro = BigInt(Math.round(Number(amtRaw) * 1e6));
+    sdk.AccountAddress.fromBase58(meta.ownerAccountAddress);
+    assertDedicatedDistinctFromOwner(sdk, meta.ownerAccountAddress, meta.dedicatedAccountAddress);
+    const micro = ccdDecimalToMicro(amtRaw);
+
+    setStatus('active-status', 'Quoting live Concordium simple-transfer fee & reading spendable balance…');
+    const stRes = await fetch(
+      `${state.lobbyOrigin}/api/v1/spend-control/concordium/account-state?network=${encodeURIComponent(meta.network)}&address=${encodeURIComponent(meta.dedicatedAccountAddress)}`,
+    );
+    const stJson = await stRes.json().catch(() => ({}));
+    if (!stRes.ok || !stJson?.ok) {
+      throw new Error(stJson?.error || `Could not read live Concordium account state (HTTP ${stRes.status}).`);
+    }
+    const spendable = BigInt(stJson.spendableAtDisposalAtomic);
+    const feeMicro = BigInt(stJson.simpleTransferFeeAtomic);
+    if (micro + feeMicro > spendable) {
+      throw new Error(
+        `Insufficient spendable balance: returning ${formatMicroCcd(micro)} CCD + live fee ${formatMicroCcd(feeMicro)} CCD exceeds spendable ${formatMicroCcd(spendable)} CCD.`,
+      );
+    }
+
     const signed = await signOwnerReturnOfFundsInWallet(sdk, {
       unlockedSession: { ...meta, unlocked: true },
       signingKeyHex: state.unlockedPayload.signingKeyHex,
       amountMicroCcd: micro.toString(),
-      nonce: BigInt(nonceJson.nonce),
+      nonce: BigInt(stJson.nextNonce),
     });
-    setStatus('active-status', `✓ Signed Return-of-Funds transfer (${amtRaw} CCD → ${meta.ownerAccountAddress.slice(0, 12)}…, txHash ${signed.txHash.slice(0, 12)}…).`);
-    notifyLauncher('RETURN_OF_FUNDS_SIGNED', { txHash: signed.txHash, destination: signed.destination, amountMicroCcd: signed.amountMicroCcd });
+
+    setStatus(
+      'active-status',
+      `Broadcasting Return-of-Funds (${formatMicroCcd(micro)} CCD + ~${formatMicroCcd(feeMicro)} CCD fee → ${meta.ownerAccountAddress.slice(0, 12)}…, tx ${signed.txHash.slice(0, 12)}…)…`,
+    );
+    const bRes = await fetch(`${state.lobbyOrigin}/api/v1/spend-control/concordium/broadcast`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        network: meta.network,
+        sender: meta.dedicatedAccountAddress,
+        destination: meta.ownerAccountAddress,
+        amountMicroCcd: signed.amountMicroCcd,
+        nonce: signed.nonce,
+        expiryUnixSec: signed.expiryUnixSec,
+        expectedTxHash: signed.txHash,
+        signature: signed.signature,
+      }),
+    });
+    const bJson = await bRes.json().catch(() => ({}));
+    if (!bRes.ok || !bJson?.ok) {
+      throw new Error(bJson?.error || `Return-of-Funds broadcast failed (HTTP ${bRes.status}).`);
+    }
+
+    setStatus('active-status', `Submitted tx ${bJson.txHash.slice(0, 12)}… — awaiting finalized on-chain confirmation…`);
+    const finality = await pollSubmissionFinality(meta.network, bJson.txHash, 90_000);
+    await refreshDedicatedBalance();
+    setStatus(
+      'active-status',
+      `✓ Return of Funds FINALIZED on-chain! Returned ${formatMicroCcd(micro)} CCD to ${meta.ownerAccountAddress.slice(0, 12)}… · Tx ${bJson.txHash.slice(0, 14)}… · Actual fee ${formatMicroCcd(finality.actualFeeAtomic || '0')} CCD.`,
+    );
+    notifyLauncher('RETURN_OF_FUNDS_FINALIZED', {
+      txHash: bJson.txHash,
+      destination: signed.destination,
+      amountMicroCcd: signed.amountMicroCcd,
+      actualFeeAtomic: finality.actualFeeAtomic || '0',
+      blockHash: finality.blockHash || null,
+    });
   } catch (err) {
     setStatus('active-status', err instanceof Error ? err.message : String(err), true);
   }
@@ -562,9 +977,20 @@ window.addEventListener('message', async (event) => {
       });
     }
     if (msg.type === 'BIND_SESSION_GRANT') {
-      state.boundPolicyDigest = String(msg.payload?.policyDigest || '');
-      state.maxPerOrderMicroCcd = msg.payload?.maxPerOrderMicroCcd;
-      return reply(true, { bound: true, policyDigest: state.boundPolicyDigest });
+      const policyDigest = String(msg.payload?.policyDigest || '').trim();
+      const maxPerOrderMicroCcd = msg.payload?.maxPerOrderMicroCcd;
+      if (
+        !policyDigest ||
+        (maxPerOrderMicroCcd !== 'unlimited' && !/^\d+$/.test(String(maxPerOrderMicroCcd ?? '')))
+      ) {
+        return reply(false, {
+          code: 'INVALID_SESSION_GRANT',
+          error: 'policyDigest and explicit owner-defined maxPerOrderMicroCcd ("unlimited" or integer microCCD) are required.',
+        });
+      }
+      state.boundPolicyDigest = policyDigest;
+      state.maxPerOrderMicroCcd = maxPerOrderMicroCcd;
+      return reply(true, { bound: true, policyDigest: state.boundPolicyDigest, maxPerOrderMicroCcd });
     }
     if (msg.type === 'PROVE_CONTROL') {
       if (!state.unlockedPayload || !state.envelope?.publicMetadata?.dedicatedAccountAddress) {
@@ -580,8 +1006,10 @@ window.addEventListener('message', async (event) => {
       return reply(true, {
         network: meta.network,
         dedicatedAccountAddress: meta.dedicatedAccountAddress,
+        dedicatedPublicKeyHex: meta.dedicatedPublicKeyHex,
         backupVerified: meta.backupVerified,
         accountStatus: meta.accountStatus,
+        recoveryMode: meta.recoveryMode,
         ...proof,
       });
     }

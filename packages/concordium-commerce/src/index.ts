@@ -648,6 +648,7 @@ export {
   ConcordiumNonceAllocator,
   assertValidConcordiumAccountAddress,
   fetchConcordiumAccountTransactions,
+  fetchConcordiumMemoTransferCost,
   fetchConcordiumNextAccountNonce,
   fetchConcordiumSimpleTransferCost,
   fetchConcordiumSpendableBalance,

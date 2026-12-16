@@ -36,9 +36,7 @@ const MIME_TYPES: Record<string, string> = {
 export function buildWalletSignerSecurityHeaders(allowedLauncherOrigins: string[]): Record<string, string> {
   const connectSources = [
     "'self'",
-    'https://wallet-proxy.mainnet.concordium.software',
-    'https://wallet-proxy.testnet.concordium.com',
-    'https://lobby.agent-os-protocol.com',
+    'https:',
     ...allowedLauncherOrigins.filter((o) => /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(o)),
   ];
   return {
@@ -86,18 +84,25 @@ export async function startWalletSignerServer(
     const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
     const pathname = url.pathname;
 
-    if (pathname === '/health' && req.method === 'GET') {
-      res.writeHead(200, { ...secHeaders, 'content-type': 'application/json; charset=utf-8' });
-      res.end(
-        JSON.stringify({
-          ok: true,
-          service: 'agent-os-wallet-signer',
-          revision,
-          originIsolation: true,
-          custodialKeys: false,
-          thirdPartyScripts: false,
-        }),
-      );
+    if (pathname === '/health' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const payload = JSON.stringify({
+        ok: true,
+        service: 'agent-os-wallet-signer',
+        revision,
+        originIsolation: true,
+        custodialKeys: false,
+        thirdPartyScripts: false,
+      });
+      res.writeHead(200, {
+        ...secHeaders,
+        'content-type': 'application/json; charset=utf-8',
+        'content-length': String(Buffer.byteLength(payload, 'utf8')),
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+      } else {
+        res.end(payload);
+      }
       return;
     }
 
@@ -107,6 +112,7 @@ export async function startWalletSignerServer(
         JSON.stringify({
           allowedLauncherOrigins,
           defaultNetwork: 'ccd:mainnet',
+          lobbyOrigin: process.env.AGENT_OS_LOBBY_ORIGIN || 'https://lobby.agent-os-protocol.com',
           walletProxy: {
             'ccd:mainnet': 'https://wallet-proxy.mainnet.concordium.software',
             'ccd:testnet': 'https://wallet-proxy.testnet.concordium.com',

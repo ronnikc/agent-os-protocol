@@ -702,19 +702,25 @@ function updateBudgetAndStepperUi() {
         : `Your Guardrail: This agent can spend up to ${maxTx} ${assetSym} per order and ${maxDay} ${assetSym} per day. Orders up to ${autoMax} ${assetSym} at explicitly allowed sellers & services can auto-authorize; everything else pauses for your approval.`;
   }
 
-  const today = new Date().toISOString().slice(0, 10);
-  if (launcherState.spentUtcDay !== today) {
-    launcherState.spentUtcDay = today;
-    launcherState.spentTodayUsd = 0;
-  }
-
   const meterLabel = $('spend-meter-label');
   const meterSub = $('spend-meter-sub');
   const meterFill = $('spend-meter-fill');
   const meterBar = $('spend-meter-bar');
-  const pct = maxDay > 0 ? Math.min(100, Math.round((launcherState.spentTodayUsd / maxDay) * 100)) : 0;
-  if (meterLabel) meterLabel.textContent = `Autonomous Daily Usage: ${launcherState.spentTodayUsd.toFixed(2)} / ${maxDay} ${assetSym} daily cap`;
-  if (meterSub) meterSub.textContent = `Per-order max: ${maxTx} ${assetSym} · Auto-approve ≤ ${autoMax} ${assetSym}`;
+  // Section 3: Authoritative committed + open-hold daily usage in the signed asset (never local USD counter!)
+  const authDec = Number(launcherState.authorityAssetDecimals ?? railParts[2] ?? 6);
+  const authSym = String(launcherState.authorityAssetSymbol || assetSym);
+  const authScale = 10 ** authDec;
+  const committedHuman = Number(BigInt(launcherState.authorityDailyCommittedAtomic || '0')) / authScale;
+  const heldHuman = Number(BigInt(launcherState.authorityOpenHoldsAtomic || '0')) / authScale;
+  const usedHuman = committedHuman + heldHuman;
+  const fmtAsset = (n) => (Number.isFinite(n) ? Number(n.toFixed(Math.min(6, authDec))).toString() : '0');
+  const pct = maxDay > 0 ? Math.min(100, Math.round((usedHuman / maxDay) * 100)) : 0;
+  if (meterLabel) {
+    meterLabel.textContent = heldHuman > 0
+      ? `Autonomous Daily Usage: ${fmtAsset(committedHuman)} committed + ${fmtAsset(heldHuman)} held / ${maxDay} ${authSym} daily cap`
+      : `Autonomous Daily Usage: ${fmtAsset(committedHuman)} / ${maxDay} ${authSym} daily cap`;
+  }
+  if (meterSub) meterSub.textContent = `Per-order max: ${maxTx} ${authSym} · Auto-approve ≤ ${autoMax} ${authSym}`;
   if (meterFill) meterFill.style.width = `${pct}%`;
   if (meterBar) meterBar.setAttribute('aria-valuenow', String(pct));
 
@@ -1545,7 +1551,7 @@ async function loadLiveX402Directory() {
       ];
     }
     const taskSel = $('hosted-task-service');
-    if (taskSel && agentOsVerified.length > 0) {
+    if (taskSel) {
       const prevVal = taskSel.value;
       taskSel.textContent = '';
       for (const s of agentOsVerified) {
@@ -1555,6 +1561,24 @@ async function loadLiveX402Directory() {
         opt.value = s.slug;
         opt.textContent = `${s.name} (${ccdRail.amountDisplay} CCD · ${ccdRail.networkName})`;
         taskSel.appendChild(opt);
+      }
+      // Section 3: Include server-verified external x402 catalog entries (resolved strictly server-side by slug!)
+      try {
+        const catRes = await fetch(`${LOBBY_API_BASE}/api/v1/hosted-tasks/catalog`);
+        if (catRes.ok) {
+          const catData = await catRes.json().catch(() => ({}));
+          const extList = Array.isArray(catData?.verifiedExternalServices) ? catData.verifiedExternalServices : [];
+          for (const ext of extList) {
+            if (!ext?.serviceSlug) continue;
+            const opt = document.createElement('option');
+            opt.value = ext.serviceSlug;
+            opt.dataset.verifiedExternal = '1';
+            opt.textContent = `${ext.serviceName || ext.serviceSlug} [Verified External · ${ext.network || 'ccd:mainnet'}]`;
+            taskSel.appendChild(opt);
+          }
+        }
+      } catch {
+        // optional external catalog
       }
       if (taskSel.options.length === 0) {
         const opt = document.createElement('option');
@@ -3864,6 +3888,18 @@ function initLauncher() {
     }
     const fb = $('spend-policy-feedback');
     const sym = String(pol.asset?.symbol || 'CCD');
+    launcherState.activeSignedPolicy = pol;
+    launcherState.authorityAssetDecimals = dec;
+    launcherState.authorityAssetSymbol = sym;
+    const maxDailyAtomicBig = BigInt(String(pol.limits?.maxDailyAtomic || '0'));
+    const remDailyAtomicBig = BigInt(String(data.remainingDailyAtomic ?? maxDailyAtomicBig));
+    const openHoldAtomicBig = BigInt(String(data.openHolds?.purchaseAtomic || '0'));
+    const committedDailyBig =
+      maxDailyAtomicBig >= remDailyAtomicBig + openHoldAtomicBig
+        ? maxDailyAtomicBig - remDailyAtomicBig - openHoldAtomicBig
+        : 0n;
+    launcherState.authorityDailyCommittedAtomic = committedDailyBig.toString();
+    launcherState.authorityOpenHoldsAtomic = openHoldAtomicBig.toString();
     if (fb) {
       fb.style.color = '#86efac';
       fb.textContent = `✓ Live Budget ${data.budget.budgetId} (${pol.fundingSource || 'dedicated_payer'}): Remaining Daily ${atomicToHuman(data.remainingDailyAtomic, dec)} ${sym} · Open Holds ${atomicToHuman(data.openHolds?.purchaseAtomic || '0', dec)} ${sym} (${data.openHolds?.orderCount || 0} order(s)) · Committed Orders: ${data.budget.distinctCommittedOrders || 0}`;
@@ -3898,6 +3934,7 @@ function initLauncher() {
       ? 'http://127.0.0.1:4803'
       : 'https://wallet.agent-os-protocol.com';
   let isolatedSignerPopup = null;
+  const pendingWalletSignerCalls = new Map();
 
   function setDedicatedSignerUiStatus(online, text) {
     launcherState.dedicatedWebSignerOnline = Boolean(online);
@@ -3912,6 +3949,64 @@ function initLauncher() {
       fb.textContent = text;
     }
     updateHostedAgentReadinessUi();
+  }
+
+  function callIsolatedWalletSigner(type, payload = {}, timeoutMs = 20_000) {
+    return new Promise((resolve, reject) => {
+      if (!isolatedSignerPopup || isolatedSignerPopup.closed) {
+        return reject(new Error('WALLET_OFFLINE: Dedicated wallet window is closed or offline. Click "Connect / Reconnect My Agent Wallet".'));
+      }
+      const requestId = `wsreq_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      const timer = setTimeout(() => {
+        pendingWalletSignerCalls.delete(requestId);
+        reject(new Error(`WALLET_TIMEOUT: Isolated wallet signer did not respond to ${type}.`));
+      }, timeoutMs);
+      pendingWalletSignerCalls.set(requestId, { resolve, reject, timer });
+      isolatedSignerPopup.postMessage(
+        { channel: 'agent-os-wallet-signer/v1', requestId, type, payload },
+        ISOLATED_WALLET_SIGNER_ORIGIN,
+      );
+    });
+  }
+
+  async function verifyDedicatedProofOnChain(proofPayload) {
+    const addr = String(proofPayload?.dedicatedAccountAddress || '').trim();
+    const pubHex = String(proofPayload?.dedicatedPublicKeyHex || '').trim();
+    const challengeNonce = String(proofPayload?.challengeNonce || '').trim();
+    const sig = proofPayload?.proofSignature || proofPayload?.signature;
+    const net = proofPayload?.network === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet';
+    if (!launcherState.ownerAddress) {
+      throw new Error('Connect your Concordium Owner Wallet in Step 1 before verifying a dedicated payer.');
+    }
+    if (!addr || !pubHex || !challengeNonce || !sig) {
+      throw new Error('Incomplete cryptographic proof-of-control response from isolated wallet.');
+    }
+    if (!proofPayload.backupVerified || proofPayload.accountStatus !== 'confirmed') {
+      throw new Error('Complete recovery backup verification and finalized on-chain account confirmation in the isolated wallet first.');
+    }
+    // W2: Server-side on-chain verification against finalized credentials, 1/1 thresholds & owner-alias rejection!
+    const vRes = await ownerAuthorizedFetch(
+      `${LOBBY_API_BASE}/api/v1/spend-control/dedicated-payer/verify-proof`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          network: net,
+          ownerAccountAddress: launcherState.ownerAddress,
+          dedicatedAccountAddress: addr,
+          challengeNonce,
+          publicKeyHex: pubHex,
+          signature: sig,
+        }),
+      },
+      $('dedicated-signer-feedback'),
+      false,
+    );
+    const vJson = await vRes.json().catch(() => ({}));
+    if (!vRes.ok || !vJson?.ok || !vJson?.verified) {
+      throw new Error(vJson?.error || `On-chain dedicated payer verification failed (HTTP ${vRes.status}).`);
+    }
+    return vJson;
   }
 
   function openIsolatedDedicatedWalletPopup() {
@@ -3932,24 +4027,49 @@ function initLauncher() {
   }
 
   window.addEventListener('message', (event) => {
+    // W2: Bind strictly to BOTH exact isolated signer origin AND the active popup window reference!
     if (event.origin !== ISOLATED_WALLET_SIGNER_ORIGIN) return;
+    if (!isolatedSignerPopup || event.source !== isolatedSignerPopup) return;
     const msg = event.data;
     if (!msg || msg.channel !== 'agent-os-wallet-signer/v1') return;
+
+    if (msg.replyTo && pendingWalletSignerCalls.has(msg.replyTo)) {
+      const pending = pendingWalletSignerCalls.get(msg.replyTo);
+      pendingWalletSignerCalls.delete(msg.replyTo);
+      clearTimeout(pending.timer);
+      if (msg.ok) pending.resolve(msg.payload);
+      else pending.reject(new Error(msg.payload?.error || msg.payload?.code || 'Isolated wallet request refused.'));
+      return;
+    }
+
     if (msg.type === 'DEDICATED_PAYER_PROVEN' && msg.payload?.dedicatedAccountAddress) {
-      const addr = String(msg.payload.dedicatedAccountAddress).trim();
-      if (launcherState.ownerAddress && addr === launcherState.ownerAddress) {
-        setDedicatedSignerUiStatus(false, 'PAYER_IS_OWNER_ACCOUNT: Dedicated payer must differ from your owner account.');
-        return;
-      }
-      if (!msg.payload.backupVerified || msg.payload.accountStatus !== 'confirmed') {
-        setDedicatedSignerUiStatus(false, 'Complete recovery backup verification and finalized on-chain account confirmation in the isolated wallet first.');
-        return;
-      }
-      if ($('spend-dedicated-payer')) $('spend-dedicated-payer').value = addr;
-      launcherState.dedicatedWebSignerAddress = addr;
+      void (async () => {
+        try {
+          setDedicatedSignerUiStatus(false, 'Verifying fresh Proof-of-Control challenge against finalized on-chain credentials & 1/1 thresholds…');
+          // Issue a fresh single-use challenge from /launch/ itself and verify on-chain!
+          const freshChallenge = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+          const pop = await callIsolatedWalletSigner('PROVE_CONTROL', { challengeNonce: freshChallenge });
+          const verified = await verifyDedicatedProofOnChain({
+            ...pop,
+            challengeNonce: freshChallenge,
+            proofSignature: pop.signature,
+          });
+          const addr = verified.dedicatedAccountAddress;
+          if ($('spend-dedicated-payer')) $('spend-dedicated-payer').value = addr;
+          launcherState.dedicatedWebSignerAddress = addr;
+          launcherState.dedicatedWebSignerVerifiedAt = verified.verifiedAt;
+          setDedicatedSignerUiStatus(
+            true,
+            `✓ On-chain verified 1/1 dedicated payer ${addr} (${verified.network}, backup confirmed, distinct from owner & aliases). Keep wallet window unlocked while autonomous purchases run.`,
+          );
+        } catch (err) {
+          setDedicatedSignerUiStatus(false, err instanceof Error ? err.message : String(err));
+        }
+      })();
+    } else if (msg.type === 'RETURN_OF_FUNDS_FINALIZED' && msg.payload?.txHash) {
       setDedicatedSignerUiStatus(
         true,
-        `✓ Verified isolated dedicated payer ${addr} (${msg.payload.network}, backup confirmed). Keep wallet window unlocked while autonomous purchases run.`,
+        `✓ Return of Funds finalized on-chain (${(Number(msg.payload.amountMicroCcd || 0) / 1e6).toFixed(6).replace(/\.?0+$/, '')} CCD → owner · tx ${String(msg.payload.txHash).slice(0, 12)}…).`,
       );
     } else if (msg.type === 'WALLET_OFFLINE') {
       setDedicatedSignerUiStatus(
@@ -4034,6 +4154,7 @@ function initLauncher() {
       launcherState.hostedDepositMemo = data.depositMemoCode || '';
       launcherState.hostedBalanceAvailableAtomic = String(data.balances?.availableAtomic || '0');
       launcherState.hostedEstimatedFeeAtomic = data.estimatedWithdrawalFeeAtomic ? String(data.estimatedWithdrawalFeeAtomic) : null;
+      launcherState.hostedEstimatedDepositMemoFeeAtomic = data.estimatedDepositMemoFeeAtomic ? String(data.estimatedDepositMemoFeeAtomic) : null;
       if (addrEl) addrEl.textContent = data.treasuryAddress;
       if (memoEl) memoEl.textContent = data.depositMemoCode || 'Auto-matched by pinned sender';
       const fmtCcd = (a) => (Number(a || 0) / 1e6).toFixed(6).replace(/\.?0+$/, '') || '0';
@@ -4076,14 +4197,17 @@ function initLauncher() {
     const amtRaw = ($('hosted-deposit-amount')?.value || '').trim();
     const treasury = launcherState.verifiedHostedTreasuryAddress || '';
     const memo = launcherState.hostedDepositMemo || '';
-    const estFee = launcherState.hostedEstimatedFeeAtomic ? Number(launcherState.hostedEstimatedFeeAtomic) / 1e6 : null;
+    // Section 3: Quote actual Concordium transferWithMemo fee (NEVER reuse simple-transfer withdrawal estimate!)
+    const estMemoFee = launcherState.hostedEstimatedDepositMemoFeeAtomic
+      ? Number(launcherState.hostedEstimatedDepositMemoFeeAtomic) / 1e6
+      : null;
     if (!amtRaw || Number(amtRaw) <= 0) {
-      prev.textContent = 'Enter a CCD amount to preview recipient, live network fee, and exact personal memo. Finalized deposits credit automatically — no manual Scan required.';
+      prev.textContent = 'Enter a CCD amount to preview recipient, live transferWithMemo network fee, and exact personal memo. Finalized deposits credit automatically — no manual Scan required.';
       return;
     }
     const amtNum = Number(amtRaw);
-    const feeTxt = estFee !== null ? `${estFee.toFixed(4)} CCD` : 'quoted in wallet';
-    const totalTxt = estFee !== null ? `${(amtNum + estFee).toFixed(4)} CCD` : `${amtNum} CCD + network fee`;
+    const feeTxt = estMemoFee !== null ? `${estMemoFee.toFixed(6).replace(/\.?0+$/, '')} CCD (transferWithMemo)` : 'quoted in wallet confirmation';
+    const totalTxt = estMemoFee !== null ? `${(amtNum + estMemoFee).toFixed(6).replace(/\.?0+$/, '')} CCD` : `${amtNum} CCD + wallet-quoted memo fee`;
     prev.textContent = `Recipient: ${treasury ? `${treasury.slice(0, 12)}…` : 'verify treasury first'} · Amount: ${amtNum} CCD · Live fee: ${feeTxt} · Total: ${totalTxt} · Auto Memo: ${memo || 'pending'}`;
   }
 
@@ -4246,7 +4370,25 @@ function initLauncher() {
     }
     try {
       const amountAtomic = decimalInputToAtomicString(amtStr, 6);
-      const idempotencyKey = `wdr_ui_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      // H4: Persist & reuse pending withdrawal idempotencyKey across lost responses & reloads!
+      const WDR_INTENT_KEY = 'aos_pending_withdrawal_intent_v1';
+      let idempotencyKey = '';
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(WDR_INTENT_KEY) || 'null');
+        if (saved && saved.destAddr === destAddr && saved.amountAtomic === amountAtomic && saved.idempotencyKey) {
+          idempotencyKey = saved.idempotencyKey;
+        }
+      } catch {
+        // ignore
+      }
+      if (!idempotencyKey) {
+        idempotencyKey = `wdr_ui_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        try {
+          sessionStorage.setItem(WDR_INTENT_KEY, JSON.stringify({ destAddr, amountAtomic, idempotencyKey }));
+        } catch {
+          // ignore
+        }
+      }
       const res = await ownerAuthorizedFetch(
         `${LOBBY_API_BASE}/api/v1/hosted-balance/withdraw`,
         {
@@ -4259,9 +4401,10 @@ function initLauncher() {
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      try { sessionStorage.removeItem(WDR_INTENT_KEY); } catch {}
       if (fb) {
         fb.style.color = '#86efac';
-        const feeDisplay = data.estimatedFeeAtomic ? ` · Live network fee: ${(Number(data.estimatedFeeAtomic) / 1e6).toFixed(4)} CCD` : '';
+        const feeDisplay = data.estimatedFeeAtomic ? ` · Live network fee: ${(Number(data.estimatedFeeAtomic) / 1e6).toFixed(6).replace(/\.?0+$/, '')} CCD` : '';
         fb.textContent = `✓ Owner withdrawal ${data.withdrawal?.withdrawalId} (${data.withdrawal?.status}) to pinned origin ${destAddr.slice(0, 12)}…${feeDisplay}`;
       }
       await refreshHostedBalanceUi(false);
@@ -4410,7 +4553,7 @@ function initLauncher() {
           revBtn.type = 'button';
           revBtn.className = 'launch-btn sm';
           revBtn.textContent = 'Review & Approve Order →';
-          revBtn.addEventListener('click', () => { void openOutOfBandApprovalModal(t.orderId); });
+          revBtn.addEventListener('click', () => { void openOobApprovalModal(t.orderId); });
           actions.appendChild(revBtn);
         }
 
@@ -4509,6 +4652,247 @@ function initLauncher() {
     void refreshHostedOrdersUi(true);
   });
 
+  // W3: Full Website-Only Dedicated Wallet Autonomous Order Execution (routes strictly from signed fundingSource!)
+  async function executeWebsiteDedicatedAutonomousTask({ cfg, serviceSlug, promptVal, fb }) {
+    const pol = launcherState.activeSignedPolicy;
+    if (!pol || (pol.fundingSource ?? 'dedicated_payer') !== 'dedicated_payer') {
+      throw new Error('Active signed Spend Control policy is not bound to dedicated_payer.');
+    }
+    if (!isolatedSignerPopup || isolatedSignerPopup.closed || !launcherState.dedicatedWebSignerOnline) {
+      setDedicatedSignerUiStatus(
+        false,
+        'Wallet offline — Dedicated self-custody signing requires your isolated wallet popup to be open and unlocked. Click "Connect / Reconnect My Agent Wallet" (Agent OS will never silently switch custody).',
+      );
+      throw new Error('WALLET_OFFLINE: Open & unlock your isolated dedicated wallet first.');
+    }
+
+    const DED_INTENT_KEY = 'aos_pending_dedicated_task_intent_v1';
+    const intentSig = `${launcherState.activeBudgetId}|${serviceSlug}|${promptVal}`;
+    let intentId = '';
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(DED_INTENT_KEY) || 'null');
+      if (saved && saved.intentSig === intentSig && saved.intentId) intentId = saved.intentId;
+    } catch {
+      // ignore
+    }
+    if (!intentId) {
+      intentId = `dedtask_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      try { sessionStorage.setItem(DED_INTENT_KEY, JSON.stringify({ intentSig, intentId })); } catch {}
+    }
+
+    const network = pol.network === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet';
+    const payerAddress = pol.payerAddress;
+
+    if (fb) { fb.style.color = 'var(--color-cyan)'; fb.textContent = '1/7 Binding verified Spend Control policy grant to isolated wallet…'; }
+    await callIsolatedWalletSigner('BIND_SESSION_GRANT', {
+      policyDigest: pol.policyDigest,
+      maxPerOrderMicroCcd: pol.limits?.maxPerOrderAtomic ?? '0',
+    });
+
+    if (fb) { fb.style.color = 'var(--color-cyan)'; fb.textContent = `2/7 Fetching live quote for ${serviceSlug} & reading live dedicated account state…`; }
+    const probeRes = await fetch(`${LOBBY_API_BASE}/x402/services/${encodeURIComponent(serviceSlug)}/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ prompt: promptVal, agentName: cfg.agentName }),
+    });
+    const probeData = await probeRes.json().catch(() => ({}));
+    const accepts = Array.isArray(probeData?.accepts) ? probeData.accepts : [];
+    const matchedRail = accepts.find(
+      (r) => String(r?.network || r?.chain || '').toLowerCase() === network.toLowerCase() && String(r?.asset || '').toUpperCase() === 'CCD',
+    );
+    if (!matchedRail || !matchedRail.payTo || !matchedRail.maxAmountRequired) {
+      throw new Error(`Service "${serviceSlug}" did not return a live ${network} CCD x402 quote.`);
+    }
+
+    const stateRes = await ownerAuthorizedFetch(
+      `${LOBBY_API_BASE}/api/v1/spend-control/concordium/account-state?network=${encodeURIComponent(network)}&address=${encodeURIComponent(payerAddress)}`,
+      { method: 'GET' },
+      fb,
+      false,
+    );
+    const accState = await stateRes.json().catch(() => ({}));
+    if (!stateRes.ok || !accState?.ok) {
+      throw new Error(accState?.error || `Could not read live Concordium account state for ${payerAddress.slice(0, 12)}….`);
+    }
+
+    const maxBuyerFee = BigInt(String(pol.limits?.maxBuyerFeeAtomic || '0'));
+    const liveFee = BigInt(String(accState.simpleTransferFeeAtomic || '0'));
+    if (liveFee > maxBuyerFee) {
+      throw new Error(
+        `FEE_EXCEEDS_SIGNED_CEILING: Live Concordium fee (${(Number(liveFee) / 1e6).toFixed(6)} CCD) exceeds your signed Max Buyer Fee (${(Number(maxBuyerFee) / 1e6).toFixed(6)} CCD). Stopped before reservation/signing.`,
+      );
+    }
+
+    if (fb) { fb.style.color = 'var(--color-cyan)'; fb.textContent = '3/7 Reserving order centrally with Spend Control Authority…'; }
+    const reqDigest = await sha256Hex(JSON.stringify({ serviceSlug, prompt: promptVal, agentName: cfg.agentName }));
+    const resvRes = await ownerAuthorizedFetch(
+      `${LOBBY_API_BASE}/api/v1/spend-control/orders/reserve`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          budgetId: launcherState.activeBudgetId,
+          idempotencyKey: `ded:${intentId}`,
+          intentId,
+          fundingSource: 'dedicated_payer',
+          requestDigest: reqDigest,
+          buyerAgentDid: cfg.agentDid,
+          connectorId: 'website-isolated-dedicated-signer',
+          quote: {
+            serviceSlug,
+            sellerDid: String(probeData?.sellerDid || `did:ccd:${network.split(':')[1]}:${matchedRail.payTo}`),
+            sellerOrigin: LOBBY_API_BASE,
+            network,
+            assetId: 'CCD',
+            feeAssetId: 'CCD',
+            purchaseAtomic: String(matchedRail.maxAmountRequired),
+            buyerFeeAtomic: String(accState.simpleTransferFeeAtomic),
+            payeeAddress: String(matchedRail.payTo),
+            operation: 'x402-pay',
+            quoteExpiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+          },
+          payerAvailableAssetAtomic: String(accState.spendableAtDisposalAtomic),
+          payerAvailableFeeAtomic: String(accState.spendableAtDisposalAtomic),
+        }),
+      },
+      fb,
+      true,
+    );
+    const resvData = await resvRes.json().catch(() => ({}));
+    if (!resvRes.ok || !resvData?.ok || !resvData?.order) {
+      throw new Error(resvData?.reason || resvData?.error || `Spend Control refused order (HTTP ${resvRes.status}).`);
+    }
+    const order = resvData.order;
+    try { sessionStorage.removeItem(DED_INTENT_KEY); } catch {}
+
+    if (order.status === 'approval_pending') {
+      if (fb) {
+        fb.style.color = '#fde68a';
+        fb.textContent = `Order ${order.orderId} requires your explicit approval — opening Out-of-Band Approval modal…`;
+      }
+      await openOobApprovalModal(order.orderId);
+      return;
+    }
+
+    if (fb) { fb.style.color = 'var(--color-cyan)'; fb.textContent = `4/7 Requesting scoped Ed25519 signature from isolated wallet (${order.orderId})…`; }
+    const signed = await callIsolatedWalletSigner('SIGN_AUTHORIZED_ORDER', {
+      orderId: order.orderId,
+      network,
+      payerAddress,
+      destination: order.quote.payeeAddress,
+      amountMicroCcd: order.quote.purchaseAtomic,
+      nonce: String(accState.nextNonce),
+      policyDigest: pol.policyDigest,
+    });
+
+    // Persist submission + deterministic txHash BEFORE broadcasting!
+    if (fb) { fb.style.color = 'var(--color-cyan)'; fb.textContent = `5/7 Recording deterministic txHash ${signed.txHash.slice(0, 12)}… & broadcasting once…`; }
+    await ownerAuthorizedFetch(
+      `${LOBBY_API_BASE}/api/v1/spend-control/orders/${encodeURIComponent(order.orderId)}/submit`,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ attemptId: `ded_${order.orderId}` }) },
+      fb,
+      true,
+    );
+    await ownerAuthorizedFetch(
+      `${LOBBY_API_BASE}/api/v1/spend-control/orders/${encodeURIComponent(order.orderId)}/txhash`,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ txHash: signed.txHash, nonce: signed.nonce }) },
+      fb,
+      true,
+    );
+
+    const bRes = await ownerAuthorizedFetch(
+      `${LOBBY_API_BASE}/api/v1/spend-control/concordium/broadcast`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          network,
+          sender: payerAddress,
+          destination: order.quote.payeeAddress,
+          amountMicroCcd: order.quote.purchaseAtomic,
+          nonce: signed.nonce,
+          expiryUnixSec: signed.expiryUnixSec,
+          expectedTxHash: signed.txHash,
+          signature: signed.signature,
+        }),
+      },
+      fb,
+      false,
+    );
+    const bJson = await bRes.json().catch(() => ({}));
+    if (!bRes.ok || !bJson?.ok) {
+      throw new Error(bJson?.error || `Concordium broadcast failed (HTTP ${bRes.status}).`);
+    }
+
+    if (fb) { fb.style.color = 'var(--color-cyan)'; fb.textContent = `6/7 Awaiting finalized Concordium confirmation for tx ${bJson.txHash.slice(0, 12)}……`; }
+    let finality = null;
+    const deadline = Date.now() + 90_000;
+    while (Date.now() < deadline) {
+      const fRes = await ownerAuthorizedFetch(
+        `${LOBBY_API_BASE}/api/v1/spend-control/concordium/tx-status?network=${encodeURIComponent(network)}&txHash=${encodeURIComponent(bJson.txHash)}`,
+        { method: 'GET' },
+        fb,
+        false,
+      );
+      const fJson = await fRes.json().catch(() => ({}));
+      if (fJson?.status === 'finalized') { finality = fJson; break; }
+      if (fJson?.status === 'rejected') {
+        await ownerAuthorizedFetch(
+          `${LOBBY_API_BASE}/api/v1/spend-control/orders/${encodeURIComponent(order.orderId)}/fail-onchain`,
+          { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ actualBuyerFeeAtomic: fJson.actualFeeAtomic || '0', reason: 'Rejected on-chain' }) },
+          fb,
+          false,
+        );
+        throw new Error(`Dedicated payment tx ${bJson.txHash.slice(0, 12)}… was rejected on-chain.`);
+      }
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    if (!finality) throw new Error('Timed out waiting for Concordium transaction finality.');
+
+    if (fb) { fb.style.color = 'var(--color-cyan)'; fb.textContent = '7/7 Payment finalized on-chain — settling order & retrieving private deliverable…'; }
+    await ownerAuthorizedFetch(
+      `${LOBBY_API_BASE}/api/v1/spend-control/orders/${encodeURIComponent(order.orderId)}/settle`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'direct_onchain',
+          txHash: bJson.txHash,
+          verifiedOnChain: true,
+          actualPurchaseAtomic: order.quote.purchaseAtomic,
+          actualBuyerFeeAtomic: finality.actualFeeAtomic || accState.simpleTransferFeeAtomic,
+          settledAt: new Date().toISOString(),
+        }),
+      },
+      fb,
+      true,
+    );
+
+    const paymentHdr = btoa(JSON.stringify({
+      network,
+      asset: 'CCD',
+      amountAtomic: order.quote.purchaseAtomic,
+      destination: order.quote.payeeAddress,
+      txHash: bJson.txHash,
+      payer: payerAddress,
+    }));
+    const invRes = await fetch(`${LOBBY_API_BASE}/x402/services/${encodeURIComponent(serviceSlug)}/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Accept: 'application/json', 'x-payment': paymentHdr },
+      body: JSON.stringify({ prompt: promptVal, agentName: cfg.agentName }),
+    });
+    const invData = await invRes.json().catch(() => ({}));
+    if (!invRes.ok || !invData?.ok) {
+      throw new Error(`Payment finalized (${bJson.txHash.slice(0, 12)}…), but merchant fulfillment failed: ${invData?.error || `HTTP ${invRes.status}`}`);
+    }
+
+    if (fb) {
+      fb.style.color = '#86efac';
+      fb.textContent = `✓ Dedicated Autonomous Purchase Complete! Order ${order.orderId} · Finalized Tx ${bJson.txHash.slice(0, 14)}… · Actual Fee ${(Number(finality.actualFeeAtomic || 0) / 1e6).toFixed(6).replace(/\.?0+$/, '')} CCD.`;
+    }
+    await refreshLiveSpendBudget(false);
+  }
+
   $('btn-create-hosted-task')?.addEventListener('click', async () => {
     const fb = $('hosted-task-feedback');
     const btn = $('btn-create-hosted-task');
@@ -4530,7 +4914,33 @@ function initLauncher() {
     if (btn) btn.disabled = true;
     try {
       const cfg = readConfigFromForm();
-      const intentId = `webtask_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      // W3: Route strictly from the signed Spend Control policy's fundingSource! Never silently switch custody!
+      const signedSource =
+        launcherState.activeSignedPolicy?.fundingSource ||
+        ($('spend-funding-source')?.value === 'hosted_balance' ? 'hosted_balance' : 'dedicated_payer');
+
+      if (signedSource === 'dedicated_payer') {
+        await executeWebsiteDedicatedAutonomousTask({ cfg, serviceSlug, promptVal, fb });
+        return;
+      }
+
+      // H4: Persist & reuse pending hosted task intentId across lost responses and reloads!
+      const TASK_INTENT_KEY = 'aos_pending_hosted_task_intent_v1';
+      const intentSig = `${launcherState.activeBudgetId}|${serviceSlug}|${promptVal}|${delaySeconds}`;
+      let intentId = '';
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(TASK_INTENT_KEY) || 'null');
+        if (saved && saved.intentSig === intentSig && saved.intentId) {
+          intentId = saved.intentId;
+        }
+      } catch {
+        // ignore
+      }
+      if (!intentId) {
+        intentId = `webtask_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        try { sessionStorage.setItem(TASK_INTENT_KEY, JSON.stringify({ intentSig, intentId })); } catch {}
+      }
+
       const res = await ownerAuthorizedFetch(
         `${LOBBY_API_BASE}/api/v1/hosted-tasks`,
         {
@@ -4551,6 +4961,7 @@ function initLauncher() {
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok || !data?.task) throw new Error(data?.error || `HTTP ${res.status}`);
+      try { sessionStorage.removeItem(TASK_INTENT_KEY); } catch {}
       if (fb) {
         fb.style.color = '#86efac';
         fb.textContent = delaySeconds > 0

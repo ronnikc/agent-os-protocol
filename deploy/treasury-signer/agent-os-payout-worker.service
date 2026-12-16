@@ -1,6 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Isolated Payout & Reconciliation Worker (ONLY OS user in `agentos-treasury-client` group!).
 # PM2 web/lobby and SSH deploy users MUST NOT be in `agentos-treasury-client` and MUST NOT hold `payout_authority_key`.
+#
+# Group & Readiness Permissions (H2):
+#  - `Group=agentos-readiness` + `RuntimeDirectoryMode=0750` + `UMask=0027` creates `/run/agent-os-payout/readiness.json`
+#    with mode `0640 agentos-payout:agentos-readiness`, surviving atomic renames and reboots.
+#  - Add the PM2 lobby OS user ONLY to `agentos-readiness` (read-only access to readiness snapshot) and
+#    `agentos-ledger` (shared SQLite ledger directory), NEVER to `agentos-treasury-client`!
 
 [Unit]
 Description=Agent OS Protocol Isolated Hosted Payout Worker
@@ -10,11 +16,11 @@ Requires=agent-os-treasury-signer.service
 [Service]
 Type=simple
 User=agentos-payout
-Group=agentos-payout
-SupplementaryGroups=agentos-treasury-client
+Group=agentos-readiness
+SupplementaryGroups=agentos-payout agentos-treasury-client agentos-ledger
 WorkingDirectory=/opt/agent-os-treasury/current
 RuntimeDirectory=agent-os-payout
-RuntimeDirectoryMode=0755
+RuntimeDirectoryMode=0750
 Environment=NODE_ENV=production
 EnvironmentFile=/etc/agent-os-payout/worker.env
 LoadCredentialEncrypted=payout_authority_key:/etc/credstore.encrypted/agent-os-payout-authority.cred
