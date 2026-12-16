@@ -87,12 +87,19 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up SSH
+        env:
+          PINNED_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
         run: |
           mkdir -p ~/.ssh
           echo "${{ secrets.SSH_PRIVATE_KEY_WEBSITE }}" > ~/.ssh/website_key
           echo "${{ secrets.SSH_PRIVATE_KEY_LOBBY }}" > ~/.ssh/lobby_key
           chmod 600 ~/.ssh/website_key ~/.ssh/lobby_key
-          ssh-keyscan -p "${{ secrets.SSH_PORT }}" -H "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
+          if [[ -n "$PINNED_KNOWN_HOSTS" ]]; then
+            printf '%s\n' "$PINNED_KNOWN_HOSTS" >> ~/.ssh/known_hosts
+          else
+            echo "::warning::SSH_KNOWN_HOSTS secret is not set; falling back to ssh-keyscan. Pin host keys via SSH_KNOWN_HOSTS before release."
+            ssh-keyscan -p "${{ secrets.SSH_PORT }}" -H "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
+          fi
 
       - name: Deploy website (Node server)
         env:

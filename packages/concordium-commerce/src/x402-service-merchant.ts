@@ -1320,6 +1320,17 @@ export interface X402PendingDeliveryRecord {
   txHash: string;
   paymentId: string;
   payer: string;
+  ownerDid?: string;
+  orderId?: string;
+  network?: string;
+  asset?: string;
+  amountDisplay?: string;
+  amountAtomic?: string;
+  settlementKind?: string;
+  internalPaymentId?: string;
+  /** Original paid invocation payload persisted so recovery executes the EXACT original job (never allowing prompt substitution). */
+  originalInput?: Record<string, unknown>;
+  attemptCount?: number;
   error: string;
   recordedAt: string;
 }
@@ -2076,8 +2087,19 @@ export class X402ServiceMarketplaceStore {
 
   recordPendingDelivery(record: X402PendingDeliveryRecord): void {
     const key = `${record.slug}:${record.txHash.toLowerCase()}`;
-    this.pendingDeliveries.set(key, record);
+    const prev = this.pendingDeliveries.get(key);
+    this.pendingDeliveries.set(key, {
+      ...prev,
+      ...record,
+      originalInput: prev?.originalInput ?? record.originalInput,
+      attemptCount: (prev?.attemptCount ?? 0) + 1,
+    });
     this.saveToDisk();
+  }
+
+  getPendingDelivery(slug: string, txHash: string): X402PendingDeliveryRecord | undefined {
+    const key = `${slug}:${String(txHash || '').trim().toLowerCase()}`;
+    return this.pendingDeliveries.get(key);
   }
 
   countPendingDeliveries(slugs?: Set<string>): number {

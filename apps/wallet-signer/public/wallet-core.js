@@ -103,7 +103,7 @@ export async function sealIsolatedVaultEnvelope({ plaintextPayload, passphrase, 
   };
 }
 
-export async function unsealIsolatedVaultEnvelope(envelope, passphrase) {
+export async function unsealIsolatedVaultEnvelope(envelope, passphrase, opts = {}) {
   if (!envelope || envelope.schema !== VAULT_SCHEMA) {
     throw new Error('Invalid or unsupported isolated wallet vault schema.');
   }
@@ -121,8 +121,14 @@ export async function unsealIsolatedVaultEnvelope(envelope, passphrase) {
   const decoded = new TextDecoder().decode(new Uint8Array(plainBuf));
   const parsed = JSON.parse(decoded);
   // W4: Verify unauthenticated publicMetadata was NOT tampered with (owner return destination & network must match ciphertext)!
+  // Legacy envelopes without `__authenticatedMeta` are flagged `legacyNeedsReseal: true` so the wallet can re-seal cleanly on save.
   const authMeta = parsed?.__authenticatedMeta;
-  if (authMeta && envelope.publicMetadata) {
+  if (!authMeta) {
+    if (opts.requireAuthenticatedMeta) {
+      throw new Error('VAULT_METADATA_UNAUTHENTICATED: Legacy vault lacks AES-GCM authenticated metadata; re-seal required.');
+    }
+    parsed.__legacyNeedsReseal = true;
+  } else if (envelope.publicMetadata) {
     if (authMeta.network && envelope.publicMetadata.network !== authMeta.network) {
       throw new Error('VAULT_METADATA_TAMPERED: Public network metadata does not match AES-GCM authenticated payload.');
     }

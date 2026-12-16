@@ -1032,14 +1032,27 @@ export class HostedAllowancePilotLedger {
       payoutTxHash: string;
       maxBuyerFeeAtomic?: string;
     },
-  ): HostedJournalEntry {
+  ): { entry: HostedJournalEntry; buyerChargedFeeAtomic: string; operatorFeeExpenseAtomic: string } {
     const existingEntry = state.journal.find(
       (e) =>
         e.kind === 'order_external_payout' &&
         (e.referenceId === `${input.orderId}:${input.payoutTxHash}` || e.referenceId.startsWith(`${input.orderId}:`)),
     );
     if (existingEntry) {
-      return structuredClone(existingEntry);
+      const amt = assertPositiveAtomic(input.amountAtomic);
+      let opExp = 0n;
+      let treasuryOut = 0n;
+      for (const leg of existingEntry.legs) {
+        if (leg.account === 'operator_fee_expense' && leg.direction === 'debit') opExp += BigInt(leg.amountAtomic);
+        if (leg.account === 'treasury_control' && leg.direction === 'credit') treasuryOut += BigInt(leg.amountAtomic);
+      }
+      const totalFee = treasuryOut > amt ? treasuryOut - amt : 0n;
+      const buyerFee = totalFee > opExp ? totalFee - opExp : 0n;
+      return {
+        entry: structuredClone(existingEntry),
+        buyerChargedFeeAtomic: buyerFee.toString(),
+        operatorFeeExpenseAtomic: opExp.toString(),
+      };
     }
 
     const amt = assertPositiveAtomic(input.amountAtomic);
@@ -1048,20 +1061,25 @@ export class HostedAllowancePilotLedger {
       input.maxBuyerFeeAtomic !== undefined ? assertNonNegativeAtomic(input.maxBuyerFeeAtomic) : undefined;
     const hold = state.orderHolds[input.orderId];
     const legs: DoubleEntryLeg[] = [];
+    let postedBuyerFee = 0n;
+    let postedOperatorExpense = 0n;
 
     if (hold && hold.status === 'active') {
       const totalHold = BigInt(hold.purchaseAtomic) + BigInt(hold.feeReserveAtomic);
       hold.status = 'committed';
       hold.updatedAt = new Date().toISOString();
       if (input.feePayer === 'buyer') {
-        // NEVER charge buyer above their signed `maxBuyerFeeAtomic` ceiling!
-        // Any unavoidable post-broadcast excess fee is absorbed by `operator_fee_expense`.
+        // NEVER charge buyer above their signed `maxBuyerFeeAtomic` ceiling or available balance!
+        // Any unavoidable post-broadcast excess fee is absorbed by `operator_fee_expense`, and
+        // the EXACT posted amounts are returned so journal, balance deltas, payout record, and Spend Control always agree!
         const cappedBuyerFee = maxBuyerFee !== undefined && actualFee > maxBuyerFee ? maxBuyerFee : actualFee;
         const operatorFeeExcess = actualFee - cappedBuyerFee;
         const buyerTarget = amt + cappedBuyerFee;
         const totalOutflow = amt + actualFee;
 
         if (totalHold >= buyerTarget) {
+          postedBuyerFee = cappedBuyerFee;
+          postedOperatorExpense = operatorFeeExcess;
           legs.push({ account: `order_hold:${input.orderId}`, direction: 'debit', amountAtomic: totalHold.toString() });
           if (operatorFeeExcess > 0n) {
             legs.push({ account: 'operator_fee_expense', direction: 'debit', amountAtomic: operatorFeeExcess.toString() });
@@ -1079,6 +1097,9 @@ export class HostedAllowancePilotLedger {
           const avail = this.getBalanceFromState(state, `user_available:${input.ownerDid}`);
           const userExtraDebit = avail >= extraWithinCeiling ? extraWithinCeiling : avail;
           const uncoveredOperatorAbsorb = operatorFeeExcess + (extraWithinCeiling - userExtraDebit);
+          const buyerTotalPaid = totalHold + userExtraDebit;
+          postedBuyerFee = buyerTotalPaid > amt ? buyerTotalPaid - amt : 0n;
+          postedOperatorExpense = uncoveredOperatorAbsorb;
           legs.push({ account: `order_hold:${input.orderId}`, direction: 'debit', amountAtomic: totalHold.toString() });
           if (userExtraDebit > 0n) {
             legs.push({ account: `user_available:${input.ownerDid}`, direction: 'debit', amountAtomic: userExtraDebit.toString() });
@@ -1090,6 +1111,8 @@ export class HostedAllowancePilotLedger {
         }
       } else {
         // Operator-paid fee: buyer pays ONLY `amt`; operator records `actualFee` in `operator_fee_expense`!
+        postedBuyerFee = 0n;
+        postedOperatorExpense = actualFee;
         legs.push({ account: `order_hold:${input.orderId}`, direction: 'debit', amountAtomic: totalHold.toString() });
         if (totalHold > amt) {
           legs.push({ account: `user_available:${input.ownerDid}`, direction: 'credit', amountAtomic: (totalHold - amt).toString() });
@@ -1112,6 +1135,8 @@ export class HostedAllowancePilotLedger {
       if (avail < buyerTarget) {
         throw new Error(`${HOSTED_PILOT_ERROR_CODES.INSUFFICIENT_AVAILABLE_BALANCE}: Available balance (${avail}) < debit (${buyerTarget}).`);
       }
+      postedBuyerFee = cappedBuyerFee;
+      postedOperatorExpense = operatorAbsorb;
       legs.push({ account: `user_available:${input.ownerDid}`, direction: 'debit', amountAtomic: buyerTarget.toString() });
       if (operatorAbsorb > 0n) {
         legs.push({ account: 'operator_fee_expense', direction: 'debit', amountAtomic: operatorAbsorb.toString() });
@@ -1119,7 +1144,12 @@ export class HostedAllowancePilotLedger {
       legs.push({ account: 'treasury_control', direction: 'credit', amountAtomic: (amt + actualFee).toString() });
     }
 
-    return this.postBalancedEntryInTx(state, 'order_external_payout', `${input.orderId}:${input.payoutTxHash}`, legs);
+    const entry = this.postBalancedEntryInTx(state, 'order_external_payout', `${input.orderId}:${input.payoutTxHash}`, legs);
+    return {
+      entry,
+      buyerChargedFeeAtomic: postedBuyerFee.toString(),
+      operatorFeeExpenseAtomic: postedOperatorExpense.toString(),
+    };
   }
 
   /**
@@ -1137,7 +1167,41 @@ export class HostedAllowancePilotLedger {
     maxBuyerFeeAtomic?: string;
   }): HostedJournalEntry {
     this.assertPilotActive();
-    return this.backend.runTx((state) => this.commitExternalHostedOrderPayoutInTx(state, input));
+    return this.backend.runTx((state) => this.commitExternalHostedOrderPayoutInTx(state, input).entry);
+  }
+
+  /** Lists orderIds that currently hold active funds in `HostedPilotLedger` for an owner (prevents double-deduction in OrderEngine). */
+  listActiveOrderHoldIds(ownerDid: string): string[] {
+    const state = this.backend.readSnapshot();
+    return Object.values(state.orderHolds)
+      .filter((h) => h.status === 'active' && h.ownerDid === ownerDid)
+      .map((h) => h.orderId);
+  }
+
+  /** Looks up a committed internal hosted order payment in the double-entry journal (for independent `/settle` verification). */
+  findInternalOrderPayment(
+    orderId: string,
+  ): { internalPaymentId: string; ownerDid: string; sellerDid: string; amountAtomic: string } | null {
+    const state = this.backend.readSnapshot();
+    const mapped = state.committedInternalOrders[orderId];
+    const entry = mapped
+      ? state.journal.find((e) => e.entryId === mapped.entryId)
+      : state.journal.find((e) => e.kind === 'order_payable_commit' && e.referenceId.startsWith(`${orderId}:`));
+    if (!entry) return null;
+    const internalPaymentId =
+      mapped?.internalPaymentId ||
+      (entry.referenceId.startsWith(`${orderId}:`) ? entry.referenceId.slice(orderId.length + 1) : '');
+    const sellerLeg = entry.legs.find((l) => l.account.startsWith('seller_payable:') && l.direction === 'credit');
+    const hold = state.orderHolds[orderId];
+    const userLeg = entry.legs.find((l) => l.account.startsWith('user_available:') && l.direction === 'debit');
+    const ownerDid = hold?.ownerDid || (userLeg ? userLeg.account.slice('user_available:'.length) : '');
+    if (!internalPaymentId || !sellerLeg || !ownerDid) return null;
+    return {
+      internalPaymentId,
+      ownerDid,
+      sellerDid: sellerLeg.account.slice('seller_payable:'.length),
+      amountAtomic: sellerLeg.amountAtomic,
+    };
   }
 
   /**
@@ -1530,14 +1594,7 @@ export class HostedAllowancePilotLedger {
               ? BigInt(hold.feeReserveAtomic)
               : BigInt(rec.reservedFeeAtomic || '0')
           : 0n;
-      const buyerChargedFee =
-        rec.feePayer === 'buyer'
-          ? actualFee <= effectiveMaxBuyerFee
-            ? actualFee
-            : effectiveMaxBuyerFee
-          : 0n;
-      const operatorExcess = actualFee - buyerChargedFee;
-      this.commitExternalHostedOrderPayoutInTx(state, {
+      const posted = this.commitExternalHostedOrderPayoutInTx(state, {
         ownerDid: rec.ownerDid,
         orderId: rec.orderId,
         amountAtomic: rec.amountAtomic,
@@ -1549,8 +1606,8 @@ export class HostedAllowancePilotLedger {
       rec.status = 'settled';
       rec.payoutTxHash = payoutTxHash;
       rec.actualFeeAtomic = actualFee.toString();
-      rec.buyerChargedFeeAtomic = buyerChargedFee.toString();
-      rec.operatorFeeExcessAtomic = operatorExcess.toString();
+      rec.buyerChargedFeeAtomic = posted.buyerChargedFeeAtomic;
+      rec.operatorFeeExcessAtomic = posted.operatorFeeExpenseAtomic;
       rec.settledAt = new Date().toISOString();
       return structuredClone(rec);
     });

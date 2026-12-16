@@ -20,7 +20,7 @@
  *      - Owner withdrawals are re-checked against `pinnedOriginAddress` and remain permitted while frozen.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { HostedTreasuryWorker } from '../packages/lobby-server/dist/hosted/hosted-treasury-worker.js';
 import { AuthoritativeOrderEngine } from '../packages/concordium-commerce/dist/index.js';
@@ -66,6 +66,12 @@ function writeReadinessSnapshot(filePath, readiness, treasuryAddress, telemetry 
     ) + '\n',
     { encoding: 'utf8', mode: 0o640 },
   );
+  // Explicitly enforce 0640 regardless of service UMask=0007 (which keeps shared SQLite WAL/SHM 0660)!
+  try {
+    chmodSync(tmp, 0o640);
+  } catch {
+    // ignore on platforms without POSIX chmod
+  }
   renameSync(tmp, filePath);
 }
 
@@ -215,15 +221,35 @@ async function main() {
       : undefined,
   });
 
+  const isOrderEngineReadable = () => {
+    if (!orderEnginePath) return null;
+    if (!existsSync(orderEnginePath)) return false;
+    let probeEngine = null;
+    try {
+      probeEngine = new AuthoritativeOrderEngine({
+        persistPath: orderEnginePath,
+        storageBackend,
+        requireCryptographicVerification: false,
+      });
+      probeEngine.listBudgetsForOwner('__readiness_probe__');
+      return true;
+    } catch {
+      return false;
+    } finally {
+      probeEngine?.close();
+    }
+  };
+
+  let lastSuccessfulScanAt = null;
   let busy = false;
   async function tick() {
     if (busy) return true;
     busy = true;
     const telemetry = {
       lastScanOk: null,
-      lastScanAt: null,
+      lastScanAt: lastSuccessfulScanAt,
       lastReconcileOk: false,
-      orderEngineReadable: orderEnginePath ? existsSync(orderEnginePath) : null,
+      orderEngineReadable: isOrderEngineReadable(),
       refusedPayoutCount: 0,
       lastTickError: null,
     };
@@ -237,7 +263,8 @@ async function main() {
       if (!skipDepositScan) {
         await worker.scanDeposits();
         telemetry.lastScanOk = true;
-        telemetry.lastScanAt = new Date().toISOString();
+        lastSuccessfulScanAt = new Date().toISOString();
+        telemetry.lastScanAt = lastSuccessfulScanAt;
       }
 
       if (latestReadiness.verified) {
