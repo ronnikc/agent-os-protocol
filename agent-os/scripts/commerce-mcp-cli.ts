@@ -6,13 +6,19 @@
  * non-custodial shopping, x402-list discovery, Dual-Rail checkout policy, and
  * Concordium ZKP buyer-eligibility tools directly to Claude Desktop, Claude Code, and Codex.
  *
- * When paired (`AGENT_OS_BUDGET_ID` set), binds to the exact same shared SQLite WAL
- * `AuthoritativeOrderEngine` ledger (`~/.agent-os/spend-control-orders.sqlite`) as
- * `agent-os pay`, enabling paired `check_agent_allowance`, `pay_x402_service`,
- * `check_approval_status`, and `get_order_status` without exposing keys or raw delivery tokens
- * to the model. When unpaired, remains strictly read-only.
+ * Pairing & Single-Authority Invariants (v5.0.0):
+ *  - When paired via `~/.agent-os/paired-devices/<profile>.json` (`AGENT_OS_PAIRED_PROFILE`),
+ *    connects directly to the single remote Lobby `RemoteSpendControlAuthority` using the scoped
+ *    device token (`aosdev_...`) stored strictly in `0o600` OS storage — zero secrets in MCP JSON!
+ *  - When paired locally via `AGENT_OS_BUDGET_ID`, binds to the shared transactional
+ *    `AuthoritativeOrderEngine` ledger (`~/.agent-os/spend-control-orders.sqlite`).
+ *  - Advertises 6 read-only tools when unpaired, and all 10 governed tools (including
+ *    `check_agent_allowance`, `check_approval_status`, `get_order_status`, `pay_x402_service`)
+ *    ONLY when paired with a verified budget and payer!
+ *  - Never exposes private keys, device tokens, or raw private delivery tokens to the model.
  */
 
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -20,26 +26,64 @@ import {
   AgentOsCommerceMcpServer,
   AuthoritativeOrderEngine,
   ConcordiumAutonomousPayer,
+  LocalSpendControlAuthority,
+  RemoteSpendControlAuthority,
   buildClientConnectSnippets,
   createConcordiumLivePayerTransport,
   type JsonRpcRequest,
+  type SpendControlAuthority,
 } from '../../packages/concordium-commerce/src/index.js';
+
+interface StoredPairedProfile {
+  schema: 'agent-os-paired-device/v1';
+  profileName: string;
+  lobbyOrigin: string;
+  deviceId: string;
+  deviceToken: string;
+  ownerDid: string;
+  agentDid: string;
+  budgetId: string;
+  network: string;
+  fundingSource: 'dedicated_payer' | 'hosted_balance';
+  payerAddress: string;
+}
+
+function loadPairedProfile(): StoredPairedProfile | null {
+  const explicitPath = (process.env.AGENT_OS_PAIRED_PROFILE_PATH || '').trim();
+  const profileName = (process.env.AGENT_OS_PAIRED_PROFILE || '').trim();
+  const candidatePath =
+    explicitPath || (profileName ? join(homedir(), '.agent-os', 'paired-devices', `${profileName}.json`) : '');
+  if (!candidatePath || !existsSync(candidatePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(candidatePath, 'utf8')) as StoredPairedProfile;
+    if (parsed?.schema === 'agent-os-paired-device/v1' && parsed.budgetId && parsed.deviceToken && parsed.lobbyOrigin) {
+      return parsed;
+    }
+  } catch {
+    // Fail closed to read-only unpaired mode if profile is unreadable
+  }
+  return null;
+}
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const sub = args[0] || 'mcp';
+  const pairedProfile = loadPairedProfile();
 
   const cfg = {
     agentName: process.env.AGENT_OS_AGENT_NAME || 'Personal Shopping Agent',
     agentSlug: process.env.AGENT_OS_AGENT_SLUG || 'personal-shopping-agent',
-    agentDid: process.env.AGENT_OS_AGENT_DID || 'did:ccd:mainnet:agent:personal-shopping-agent',
-    ownerDid: process.env.AGENT_OS_OWNER_DID || 'did:ccd:mainnet:owner',
+    agentDid: pairedProfile?.agentDid || process.env.AGENT_OS_AGENT_DID || 'did:ccd:mainnet:agent:personal-shopping-agent',
+    ownerDid: pairedProfile?.ownerDid || process.env.AGENT_OS_OWNER_DID || 'did:ccd:mainnet:owner',
     // v5.0.0: Never default to paid limits; start in Browse Only (0) unless explicitly configured.
     maxPerPaymentUsd: Number(process.env.AGENT_OS_MAX_PER_TX_USD ?? 0),
     maxPerDayUsd: Number(process.env.AGENT_OS_MAX_PER_DAY_USD ?? 0),
     autoApproveMaxUsd: Number(process.env.AGENT_OS_AUTO_APPROVE_USD ?? 0),
     allowedSellers: (process.env.AGENT_OS_ALLOWED_SELLERS || '').split(',').map((s) => s.trim()).filter(Boolean),
-    connectedChains: (process.env.AGENT_OS_CONNECTED_CHAINS || 'ccd:mainnet,eip155:8453').split(',').map((s) => s.trim()).filter(Boolean),
+    connectedChains: (pairedProfile?.network || process.env.AGENT_OS_CONNECTED_CHAINS || 'ccd:mainnet,eip155:8453')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
   };
 
   if (sub === 'connect') {
@@ -47,21 +91,41 @@ async function main(): Promise<void> {
     return;
   }
 
-  const boundBudgetId = (process.env.AGENT_OS_BUDGET_ID || '').trim() || undefined;
+  const boundBudgetId = pairedProfile?.budgetId || (process.env.AGENT_OS_BUDGET_ID || '').trim() || undefined;
   const persistPath =
     (process.env.AGENT_OS_ORDER_ENGINE_PATH || '').trim() ||
     join(homedir(), '.agent-os', 'spend-control-orders.sqlite');
-  const lobbyOrigin = (process.env.AGENT_OS_LOBBY_URL || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
+  const lobbyOrigin = (
+    pairedProfile?.lobbyOrigin ||
+    process.env.AGENT_OS_LOBBY_URL ||
+    'https://lobby.agent-os-protocol.com'
+  ).replace(/\/+$/, '');
   const payerKey = (process.env.AGENT_OS_DEDICATED_PAYER_KEY_HEX || '').trim();
 
-  let orderEngine: AuthoritativeOrderEngine | undefined;
+  let localEngine: AuthoritativeOrderEngine | undefined;
+  let authority: SpendControlAuthority | undefined;
   let autonomousPayer: ConcordiumAutonomousPayer | undefined;
-  if (boundBudgetId) {
-    orderEngine = new AuthoritativeOrderEngine({ persistPath });
+
+  if (pairedProfile) {
+    authority = new RemoteSpendControlAuthority({
+      lobbyOrigin: pairedProfile.lobbyOrigin,
+      bearerToken: pairedProfile.deviceToken,
+    });
     if (payerKey) {
       const transport = createConcordiumLivePayerTransport({ payerPrivateKeyHex: payerKey });
       autonomousPayer = new ConcordiumAutonomousPayer({
-        orderEngine,
+        authority,
+        transport,
+        defaultLobbyOrigin: lobbyOrigin,
+      });
+    }
+  } else if (boundBudgetId) {
+    localEngine = new AuthoritativeOrderEngine({ persistPath });
+    authority = new LocalSpendControlAuthority(localEngine);
+    if (payerKey) {
+      const transport = createConcordiumLivePayerTransport({ payerPrivateKeyHex: payerKey });
+      autonomousPayer = new ConcordiumAutonomousPayer({
+        authority,
         transport,
         defaultLobbyOrigin: lobbyOrigin,
       });
@@ -70,10 +134,11 @@ async function main(): Promise<void> {
 
   const server = new AgentOsCommerceMcpServer(cfg, {
     marketplaceOrigin: lobbyOrigin,
-    orderEngine,
+    authority,
+    orderEngine: localEngine,
     autonomousPayer,
-    boundBudgetId,
-    connectorId: process.env.AGENT_OS_CONNECTOR_ID || 'agent-os-commerce-mcp-stdio',
+    budgetId: boundBudgetId,
+    connectorId: pairedProfile ? `paired:${pairedProfile.deviceId}` : process.env.AGENT_OS_CONNECTOR_ID || 'agent-os-commerce-mcp-stdio',
   });
 
   try {
@@ -92,7 +157,7 @@ async function main(): Promise<void> {
       }
     }
   } finally {
-    orderEngine?.close();
+    localEngine?.close();
   }
 }
 

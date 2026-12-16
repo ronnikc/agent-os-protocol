@@ -1769,14 +1769,64 @@ function showOrderDeliveredOutput({ svc, data, explorerUrl, dryRun, rail, txHash
       : `✓ Paid & Delivered! (${rail?.amountDisplay || ''} ${rail?.asset || ''} Verified On-Chain)`;
   }
   const artifactUrl = data.output?.artifactUrl || '';
-  if (img) {
-    if (artifactUrl) {
-      img.src = artifactUrl;
-      img.hidden = false;
-    } else {
-      img.hidden = true;
-    }
+  const privateAccessToken = data.output?.privateAccessToken || '';
+  const isPriv = Boolean(data.output?.isPrivate || data.output?.privateDelivery || data.output?.delivery?.isPrivate);
+
+  // Revoke any prior private Blob URL so private deliverables never linger in browser memory
+  if (window.__aosLastPrivateBlobUrl) {
+    try {
+      URL.revokeObjectURL(window.__aosLastPrivateBlobUrl);
+    } catch {}
+    window.__aosLastPrivateBlobUrl = null;
   }
+  if (!window.__aosPrivateBlobUnloadBound) {
+    window.__aosPrivateBlobUnloadBound = true;
+    window.addEventListener('beforeunload', () => {
+      if (window.__aosLastPrivateBlobUrl) {
+        try {
+          URL.revokeObjectURL(window.__aosLastPrivateBlobUrl);
+        } catch {}
+        window.__aosLastPrivateBlobUrl = null;
+      }
+    });
+  }
+
+  const bindArtifactVisualAndDownload = (resolvedSrc) => {
+    if (img) {
+      if (resolvedSrc) {
+        img.src = resolvedSrc;
+        img.hidden = false;
+      } else {
+        img.hidden = true;
+      }
+    }
+    if (dlBtn) {
+      dlBtn.hidden = !resolvedSrc;
+      if (resolvedSrc) {
+        dlBtn.href = resolvedSrc;
+        dlBtn.download = `${svc.serviceSlug || 'agent-os'}-${String(data.output?.sha256 || 'avatar').slice(0, 8)}.png`;
+      }
+    }
+  };
+
+  if (artifactUrl && isPriv && privateAccessToken) {
+    // v5.0.0: Fetch private paid deliverable strictly via Authorization: Bearer header -> revocable Blob URL
+    bindArtifactVisualAndDownload('');
+    fetch(artifactUrl, { headers: { Authorization: `Bearer ${privateAccessToken}` } })
+      .then(async (artRes) => {
+        if (!artRes.ok) throw new Error(`HTTP ${artRes.status}`);
+        const blob = await artRes.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        window.__aosLastPrivateBlobUrl = blobUrl;
+        bindArtifactVisualAndDownload(blobUrl);
+      })
+      .catch(() => {
+        if (meta) meta.textContent += ' · Could not load private deliverable preview.';
+      });
+  } else {
+    bindArtifactVisualAndDownload(artifactUrl);
+  }
+
   if (textPre) {
     if (data.output?.text && !String(data.output?.contentType || '').startsWith('image/')) {
       textPre.textContent = data.output.text;
@@ -1795,23 +1845,15 @@ function showOrderDeliveredOutput({ svc, data, explorerUrl, dryRun, rail, txHash
     meta.textContent = parts.join(' · ');
   }
   if (applyBtn) {
-    const isPriv = Boolean(data.output?.isPrivate || data.output?.privateDelivery || data.output?.delivery?.isPrivate);
     const artId = data.output?.artifactId || data.output?.privateArtifactId || data.output?.delivery?.artifactId || '';
     applyBtn.hidden = !artifactUrl;
     applyBtn.dataset.avatarUrl = artifactUrl;
     applyBtn.dataset.artifactId = artId;
-    applyBtn.dataset.privateToken = data.output?.privateAccessToken || '';
+    applyBtn.dataset.privateToken = privateAccessToken;
     applyBtn.dataset.isPrivate = isPriv ? '1' : '0';
     applyBtn.textContent = isPriv
       ? 'Publish Public Copy & Apply to My Agent ID (Step 2) →'
       : 'Apply This Avatar to My Agent ID (Step 2) →';
-  }
-  if (dlBtn) {
-    dlBtn.hidden = !artifactUrl;
-    if (artifactUrl) {
-      dlBtn.href = artifactUrl;
-      dlBtn.download = `${svc.serviceSlug || 'agent-os'}-${String(data.output?.sha256 || 'avatar').slice(0, 8)}.png`;
-    }
   }
   if (txBtn) {
     txBtn.hidden = !explorerUrl;

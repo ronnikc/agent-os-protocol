@@ -730,4 +730,63 @@ export class LocalConcordiumVault {
       signature,
     };
   }
+
+  /**
+   * Signs a single-use autonomous Spend Control transfer strictly bound to ONE verified authority
+   * order authorization (`orderId`, `termsDigest`, `policyDigest`, `toAddress`, `amountAtomic`).
+   *
+   * Security invariants:
+   *  - REFUSES `status: 'preview'` synthetic accounts — ONLY `status: 'confirmed'` deployed accounts may sign!
+   *  - Verifies the exact transaction sender, recipient, and amount match the authorized order terms.
+   *  - Never issues or accepts a generic model-held confirmation token.
+   */
+  async signAuthorizedOrderTransfer(params: {
+    transaction: AccountTransaction;
+    accountAddress: string;
+    orderAuthorization: {
+      orderId: string;
+      attemptId: string;
+      termsDigest: string;
+      policyDigest: string;
+      expectedToAddress: string;
+      expectedAmountAtomic: bigint;
+    };
+  }): Promise<{
+    address: string;
+    network: ConcordiumNetwork;
+    signature: AccountTransactionSignature;
+  }> {
+    const secret = this.requireUnlocked();
+    const account = secret.accounts.find((a) => a.address === params.accountAddress);
+    if (!account) {
+      throw new Error(`Dedicated payer account "${params.accountAddress}" is not registered in this local vault.`);
+    }
+    if (account.status !== 'confirmed') {
+      throw new Error(
+        `Refused to sign autonomous transfer: account "${account.address}" has status "${account.status}" (synthetic preview addresses can NEVER be funded or used for live payments).`,
+      );
+    }
+    const auth = params.orderAuthorization;
+    if (!auth?.orderId?.trim() || !auth.attemptId?.trim() || !auth.termsDigest?.trim() || !auth.policyDigest?.trim()) {
+      throw new Error('Authorized order signing requires orderId, attemptId, termsDigest, and policyDigest.');
+    }
+    const payload = params.transaction.payload as { amount?: { microCcdAmount?: bigint }; toAddress?: { address?: string } };
+    const txSender = params.transaction.header.sender?.address;
+    const txTo = payload?.toAddress?.address;
+    const txAmt = payload?.amount?.microCcdAmount;
+    if (txSender !== account.address) {
+      throw new Error(`Transaction sender (${txSender}) does not match confirmed vault payer (${account.address}).`);
+    }
+    if (txTo !== auth.expectedToAddress || txAmt !== auth.expectedAmountAtomic) {
+      throw new Error('Transaction recipient or amount does not match the authorized Spend Control order terms.');
+    }
+    const { signingKeyHex } = this.resolveSigningAccount(account.address);
+    const signer = buildAccountSigner(signingKeyHex);
+    const signature = await ccdSignTransaction(params.transaction, signer);
+    return {
+      address: account.address,
+      network: account.network,
+      signature,
+    };
+  }
 }

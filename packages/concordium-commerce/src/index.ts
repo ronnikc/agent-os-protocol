@@ -721,3 +721,29 @@ export {
   type HostedUnmatchedDepositRecord,
   type HostedWithdrawalRecord,
 } from './hosted-pilot-ledger.js';
+export {
+  TREASURY_SIGNER_ERROR_CODES,
+  TreasurySignerClient,
+  buildTreasuryChallengeDomainMessage,
+  computeTreasuryPayoutAuthorizationDigest,
+  parseTreasurySignerRef,
+  type ParsedTreasurySignerRef,
+  type TreasuryChallengeResponse,
+  type TreasuryPayoutPurpose,
+  type TreasuryPayoutSignRequest,
+  type TreasuryPayoutSignResponse,
+  type TreasuryReadinessVerification,
+  type TreasurySignerTransport,
+} from './treasury-signer.js';
+export {
+  DEVICE_PAIRING_ERROR_CODES,
+  DevicePairingStore,
+  type PairedDeviceRecord,
+  type PairingCodeRecord,
+} from './device-pairing.js';
+export {
+  LocalSpendControlAuthority,
+  RemoteSpendControlAuthority,
+  type SpendControlAuthority,
+  type SpendControlBudgetSummary,
+} from './spend-control-authority.js';

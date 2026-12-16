@@ -685,7 +685,37 @@ async function runDrawerLivePaid() {
     const artifactIdOut = data.output?.artifactId || data.output?.privateArtifactId || data.output?.delivery?.artifactId || '';
     const privateTokenOut = data.output?.privateAccessToken || '';
     if (data.output?.artifactUrl && $('drawer-avatar-img') && $('drawer-avatar-wrap')) {
-      $('drawer-avatar-img').src = data.output.artifactUrl;
+      if (window.__aosDrawerPrivateBlobUrl) {
+        try {
+          URL.revokeObjectURL(window.__aosDrawerPrivateBlobUrl);
+        } catch {}
+        window.__aosDrawerPrivateBlobUrl = null;
+      }
+      if (!window.__aosDrawerBlobUnloadBound) {
+        window.__aosDrawerBlobUnloadBound = true;
+        window.addEventListener('beforeunload', () => {
+          if (window.__aosDrawerPrivateBlobUrl) {
+            try {
+              URL.revokeObjectURL(window.__aosDrawerPrivateBlobUrl);
+            } catch {}
+            window.__aosDrawerPrivateBlobUrl = null;
+          }
+        });
+      }
+      let resolvedPreviewUrl = data.output.artifactUrl;
+      if (isPrivateOut && privateTokenOut) {
+        // v5.0.0: Retrieve private deliverable strictly via Authorization: Bearer header -> revocable Blob URL
+        const artRes = await fetch(data.output.artifactUrl, {
+          headers: { Authorization: `Bearer ${privateTokenOut}` },
+        });
+        if (!artRes.ok) {
+          throw new Error(`Private artifact fetch failed (HTTP ${artRes.status})`);
+        }
+        const artBlob = await artRes.blob();
+        resolvedPreviewUrl = URL.createObjectURL(artBlob);
+        window.__aosDrawerPrivateBlobUrl = resolvedPreviewUrl;
+      }
+      $('drawer-avatar-img').src = resolvedPreviewUrl;
       $('drawer-avatar-wrap').hidden = false;
       const launchLink = $('btn-drawer-use-in-launch');
       if (launchLink) {
@@ -728,7 +758,7 @@ async function runDrawerLivePaid() {
         }
       }
       if ($('btn-drawer-download-artifact')) {
-        $('btn-drawer-download-artifact').href = data.output.artifactUrl;
+        $('btn-drawer-download-artifact').href = resolvedPreviewUrl;
         $('btn-drawer-download-artifact').download = `${svc.slug}-${String(data.output.sha256 || 'avatar').slice(0, 8)}.png`;
         $('btn-drawer-download-artifact').hidden = false;
       }

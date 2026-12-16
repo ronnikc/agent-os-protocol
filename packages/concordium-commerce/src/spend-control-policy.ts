@@ -113,8 +113,10 @@ export interface SpendControlPolicyPayload {
   agentDid: string;
   /** Target CAIP-2 network (e.g. `ccd:mainnet`, `ccd:testnet`, `eip155:8453`). */
   network: string;
-  /** Dedicated owner-controlled payer address (MUST differ from owner account and its aliases). */
+  /** Dedicated owner-controlled payer address (or verified hosted treasury account when fundingSource === 'hosted_balance'; MUST differ from owner account and its aliases). */
   payerAddress: string;
+  /** Optional explicit funding source bound into the owner-signed policy (`dedicated_payer` default, or `hosted_balance`). */
+  fundingSource?: 'dedicated_payer' | 'hosted_balance';
   /** Finalized on-chain CIS-8004 wallet-binding rotation nonce (non-negative integer string). */
   bindingNonce: string;
   /** Exact purchase asset spec. */
@@ -368,6 +370,9 @@ export function validateSpendControlPolicy(
     );
   }
 
+  if (policy.fundingSource !== undefined && policy.fundingSource !== 'dedicated_payer' && policy.fundingSource !== 'hosted_balance') {
+    addErr('fundingSource', SPEND_CONTROL_ERROR_CODES.POLICY_INVALID, 'fundingSource must be "dedicated_payer" or "hosted_balance".');
+  }
   if (parseExactNonNegativeBigInt(policy.bindingNonce) === null) {
     addErr('bindingNonce', SPEND_CONTROL_ERROR_CODES.POLICY_INVALID, 'bindingNonce must be a non-negative integer string.');
   }

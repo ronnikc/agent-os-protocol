@@ -103,6 +103,9 @@
     "agent-os/scripts/verify-onboarding-setup.ts",
     "agent-os/scripts/setup-cli.ts",
     "agent-os/scripts/verify-receipt-cli.ts",
+    "agent-os/scripts/commerce-mcp-cli.ts",
+    "agent-os/scripts/pay-cli.ts",
+    "agent-os/scripts/verify-phase36-autonomous-agent-payments.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }
