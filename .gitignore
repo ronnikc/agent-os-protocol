@@ -12,6 +12,7 @@ __pycache__/
 *.py[cod]
 apps/desktop/src-tauri/binaries/*
 !apps/desktop/src-tauri/binaries/.gitkeep
+apps/wallet-signer/public/vendor/
 
 # ── Environment / secrets (BYOK keys stay local) ──
 .env

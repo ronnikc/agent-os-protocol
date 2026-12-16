@@ -580,11 +580,37 @@
 
         <div class="launch-row" style="margin-bottom:10px;">
           <label class="launch-field" id="dedicated-payer-field-wrap">Dedicated Concordium Agent Payer Address (Non-Custodial · Distinct from Main Owner Wallet)
-            <input id="spend-dedicated-payer" placeholder="Optional for Browse Only — paste a separate 50-char CCD payer account (4...)" maxlength="56" />
+            <input id="spend-dedicated-payer" placeholder="Optional for Browse Only — create/connect isolated agent wallet below or paste separate 50-char CCD account" maxlength="56" />
           </label>
           <div class="launch-field" style="justify-content:center;font-size:11.5px;color:#cbd5e1;padding:8px 10px;border-radius:8px;background:rgba(5,11,24,0.65);border:1px solid var(--color-border);" id="funding-custody-banner">
-            <strong>Non-Custodial Dedicated Payer:</strong> Your dedicated payer key stays strictly in your local encrypted vault. Manual 1-order browser wallet checkout also works anytime in Browse Only ($0) mode.
+            <strong>Non-Custodial Dedicated Payer:</strong> Your dedicated payer key stays strictly on your device inside the isolated signing origin (<code>wallet.agent-os-protocol.com</code>) or local vault. Manual 1-order browser wallet checkout also works anytime in Browse Only ($0) mode.
           </div>
+        </div>
+
+        <!-- Isolated-Origin Dedicated Self-Custody Web Wallet Panel (PR D2 · Shown when fundingSource === dedicated_payer) -->
+        <div id="dedicated-web-wallet-panel" style="padding:12px 14px;border-radius:10px;background:rgba(8,18,38,0.82);border:1px solid rgba(0,229,212,0.34);margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <div>
+              <strong style="font-size:13px;color:var(--color-text);">My Dedicated Wallet (Isolated Self-Custody Web Signer · <code>wallet.agent-os-protocol.com</code>)</strong>
+              <div style="font-size:11.5px;color:#cbd5e1;margin-top:2px;">
+                Keep the signing key on your device. Create or connect a separate verified Concordium account in the isolated signing origin, verify backup, and fund with your chosen amount. If the wallet tab locks or closes, spending stops safely and offers <strong>Reconnect Wallet</strong>.
+              </div>
+            </div>
+            <span class="launch-pill" id="dedicated-signer-status-pill">Wallet offline</span>
+          </div>
+          <div class="launch-actions" style="margin:0 0 8px 0;">
+            <button type="button" class="launch-btn sm" id="btn-open-dedicated-create">Create Agent Wallet (Isolated Signer) →</button>
+            <button type="button" class="launch-btn secondary sm" id="btn-open-dedicated-reconnect">Connect / Reconnect My Agent Wallet</button>
+          </div>
+          <div class="launch-row" style="margin-bottom:6px;align-items:end;">
+            <label class="launch-field">Fund Verified Dedicated Wallet from Connected Owner Wallet (CCD · Optional)
+              <input id="dedicated-fund-amount" type="number" min="0" step="0.1" value="" placeholder="Enter your chosen CCD amount" />
+            </label>
+            <div class="launch-actions" style="margin:0;">
+              <button type="button" class="launch-btn secondary sm" id="btn-fund-dedicated-wallet">Send CCD to Dedicated Wallet →</button>
+            </div>
+          </div>
+          <div id="dedicated-signer-feedback" role="status" style="font-size:11.5px;color:var(--color-cyan);"></div>
         </div>
 
         <!-- Self-Service Hosted Mainnet Balance Panel (Shown when fundingSource === hosted_balance; Operator Custody Disclosed Clearly) -->
@@ -1179,6 +1205,6 @@
     </div>
   </main>
 
-  <script type="module" src="/launch/app.js?v=5.0.0-d1"></script>
+  <script type="module" src="/launch/app.js?v=5.0.0-d2"></script>
 </body>
 </html>

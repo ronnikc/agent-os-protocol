@@ -115,5 +115,23 @@ module.exports = {
       min_uptime: '5s',
       restart_delay: 2000,
     },
+    {
+      name: 'wallet-signer',
+      // Isolated Dedicated Self-Custody Web Wallet Signer (`https://wallet.agent-os-protocol.com`).
+      // Served strictly on 127.0.0.1:4803 behind deploy/apache-wallet-signer.conf with zero third-party scripts.
+      script: 'npm',
+      args: 'run wallet-signer',
+      cwd: __dirname + '/..',
+      env: {
+        NODE_ENV: 'production',
+        AGENT_OS_REVISION: process.env.AGENT_OS_REVISION || '',
+        AGENT_OS_WALLET_SIGNER_HOST: '127.0.0.1',
+        AGENT_OS_WALLET_SIGNER_PORT: '4803',
+      },
+      autorestart: true,
+      max_restarts: 10,
+      min_uptime: '5s',
+      restart_delay: 2000,
+    },
   ],
 };
