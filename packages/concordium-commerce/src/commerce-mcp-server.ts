@@ -554,11 +554,9 @@ export function buildClaudeMcpbManifest(cfg: CommerceConnectorConfig): Record<st
         env: {
           AGENT_OS_AGENT_DID: cfg.agentDid,
           AGENT_OS_OWNER_DID: cfg.ownerDid,
-          AGENT_OS_MAX_PER_TX_USD: String(cfg.maxPerPaymentUsd),
-          AGENT_OS_MAX_PER_DAY_USD: String(cfg.maxPerDayUsd),
-          AGENT_OS_AUTO_APPROVE_USD: String(cfg.autoApproveMaxUsd),
-          AGENT_OS_ALLOWED_SELLERS: (cfg.allowedSellers ?? []).join(','),
           AGENT_OS_CONNECTED_CHAINS: (cfg.connectedChains ?? []).join(','),
+          // Spend limits are NEVER embedded in downloadable manifests; Spend Control owns all live limits.
+          AGENT_OS_CONNECTOR_MODE: 'read-only-discovery',
         },
       },
     },
@@ -582,14 +580,9 @@ export function buildHostedCommerceMcpUrl(cfg: CommerceConnectorConfig): string 
   const base = cfg.hostedMcpUrl || HOSTED_COMMERCE_MCP_URL;
   const u = new URL(base);
   u.searchParams.set('agentDid', cfg.agentDid);
-  u.searchParams.set('maxTx', String(cfg.maxPerPaymentUsd));
-  u.searchParams.set('maxDay', String(cfg.maxPerDayUsd));
-  u.searchParams.set('autoMax', String(cfg.autoApproveMaxUsd));
+  // URL query parameters carry discovery hints only — never live spending authority or secrets.
   if (cfg.connectedChains && cfg.connectedChains.length > 0) {
     u.searchParams.set('chains', cfg.connectedChains.join(','));
-  }
-  if (cfg.allowedSellers && cfg.allowedSellers.length > 0) {
-    u.searchParams.set('sellers', cfg.allowedSellers.join(','));
   }
   return u.toString();
 }
@@ -909,6 +902,8 @@ export class AgentOsCommerceMcpServer {
       const allowlist = this.policy.allowedSellers ?? [];
       return {
         ok: true,
+        authorityState: 'read_only_unapproved_draft',
+        spendingAuthorized: false,
         agentDid: this.policy.agentDid,
         ownerDid: this.policy.ownerDid,
         frozen: Boolean(this.policy.frozen),
@@ -919,10 +914,10 @@ export class AgentOsCommerceMcpServer {
         remainingDailyUsd: Math.max(0, Number((this.policy.maxPerDayUsd - spent).toFixed(4))),
         connectedChains: this.policy.connectedChains ?? [],
         allowedSellers: allowlist,
-        sellerPolicy: allowlist.length > 0 ? 'allowlist_enforced' : 'any_https_seller_within_caps',
+        sellerPolicy: allowlist.length > 0 ? 'allowlist_enforced' : 'explicit_seller_selection_required',
         sellerPolicyExplanation: allowlist.length > 0
-          ? `Restricted strictly to ${allowlist.length} allowlisted seller domain(s).`
-          : 'Any public HTTPS or verified x402 seller is permitted within per-payment and daily USD caps (add seller domains in /launch/ to enforce a strict allowlist).',
+          ? `Restricted strictly to ${allowlist.length} allowlisted seller domain(s) (read-only connector draft; live spending requires a signed Spend Control policy).`
+          : 'No sellers authorized. A blank seller list never grants wildcard spending permission — configure and sign Spend Control first.',
         chatNotificationCannotSign: true,
       };
     }

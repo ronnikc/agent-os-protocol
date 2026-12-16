@@ -107,7 +107,7 @@ export interface LockAgentWalletResult {
 
 export type ProposeAgentSpendResult =
   | {
-      status: 'executed';
+      status: 'authorized';
       session: AgentWalletSession;
       termsDigest: string;
       receiptDigest: string;
@@ -207,20 +207,26 @@ export class AgentWalletLockManager {
     const chain = input.chain?.trim() || (status.network === 'testnet' ? 'ccd:testnet' : 'ccd:mainnet');
     const boundAccount = input.boundWalletAccount?.trim() || mintedAgent.ownerAddress;
     const decimals = input.decimals ?? 6;
+    if (input.maxPerPaymentRaw === undefined && input.maxPerPaymentHuman === undefined) {
+      throw new Error('Explicit maxPerPaymentRaw or maxPerPaymentHuman is required by Spend Control (zero implicit defaults).');
+    }
+    if (input.maxPerDayRaw === undefined && input.maxPerDayHuman === undefined) {
+      throw new Error('Explicit maxPerDayRaw or maxPerDayHuman is required by Spend Control (zero implicit defaults).');
+    }
     const maxPerPaymentRaw =
       input.maxPerPaymentRaw !== undefined
         ? input.maxPerPaymentRaw
-        : parseHumanAmountToRaw(input.maxPerPaymentHuman ?? '5', decimals);
+        : parseHumanAmountToRaw(input.maxPerPaymentHuman!, decimals);
     const maxPerDayRaw =
       input.maxPerDayRaw !== undefined
         ? input.maxPerDayRaw
-        : parseHumanAmountToRaw(input.maxPerDayHuman ?? '25', decimals);
+        : parseHumanAmountToRaw(input.maxPerDayHuman!, decimals);
     const autoApproveMaxRaw =
       input.autoApproveMaxRaw !== undefined
         ? input.autoApproveMaxRaw
         : input.autoApproveMaxHuman !== undefined
           ? parseHumanAmountToRaw(input.autoApproveMaxHuman, decimals)
-          : undefined;
+          : '0';
     const authorityFingerprint = computeVaultAuthorityFingerprint(vault);
 
     const normalizedRails: BoundAgentWalletRail[] =
@@ -263,15 +269,22 @@ export class AgentWalletLockManager {
     const termsDigest = createHash('sha256')
       .update(
         JSON.stringify({
-          schema: 'agent-os-agent-wallet-lock/v1',
+          schema: 'agent-os-agent-wallet-lock/v2',
           ownerDid: mintedAgent.ownerDid,
+          ownerAddress: mintedAgent.ownerAddress,
           agentDid: mintedAgent.agentDid,
           sessionId: session.sessionId,
           chain,
           account: boundAccount,
+          assetSymbol: session.assetSymbol,
+          decimals: session.decimals,
           maxPerPaymentRaw: session.maxPerPaymentRaw,
           maxPerDayRaw: session.maxPerDayRaw,
           autoApproveMaxRaw: session.autoApproveMaxRaw,
+          allowedRecipients: session.allowedRecipients,
+          allowAnyRecipient: session.allowAnyRecipient,
+          maxCalls: session.maxCalls,
+          expiry: session.expiry,
           delegationChainDigest: session.delegationChainDigest,
         }),
       )
@@ -469,7 +482,7 @@ export class AgentWalletLockManager {
     });
 
     return {
-      status: 'executed',
+      status: 'authorized',
       session: updated,
       termsDigest,
       receiptDigest,
@@ -537,6 +550,10 @@ export class AgentWalletLockManager {
       return { ok: true, approval: structuredClone(approval), session: updated };
     }
 
+    if (input.decision !== 'approve' && input.decision !== 'reject') {
+      return { ok: false, code: 'INVALID_DECISION', reason: 'Explicit decision ("approve" or "reject") is required.' };
+    }
+
     // Re-validate live session invariants (revoked, frozen, expired, daily cap) before approving
     const recheck = this.store.evaluateOperation({
       sessionId: approval.sessionId,
@@ -554,14 +571,16 @@ export class AgentWalletLockManager {
     let receipt: DecisionReceipt | undefined;
     let receiptDigest = approval.termsDigest;
     if (input.vault && !input.vault.getStatus().locked && input.vault.getStatus().initialized) {
-      const token =
-        input.confirmationToken ||
-        input.vault.requestSigningConfirmation({
-          action: 'decision_receipt',
-          summary: `Approve agent spend (${approval.agentName}): ${approval.summary}`,
-          termsDigest: approval.termsDigest,
-          accountAddress: session.ownerAddress,
-        }).confirmationToken;
+      // Security invariant (v5.0.0): NEVER auto-mint a confirmationToken inside resolveSpendApproval.
+      // An explicit human-issued confirmationToken from an authenticated owner UI is mandatory.
+      const token = typeof input.confirmationToken === 'string' ? input.confirmationToken.trim() : '';
+      if (!token) {
+        return {
+          ok: false,
+          code: 'CONFIRMATION_TOKEN_REQUIRED',
+          reason: 'Explicit human-issued confirmationToken is required to approve a spend ticket.',
+        };
+      }
 
       const signed = await input.vault.signDecisionReceipt({
         payload: {

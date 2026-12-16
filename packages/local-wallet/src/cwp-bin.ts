@@ -11,10 +11,10 @@
  * supporting `ccd:mainnet`, `ccd:testnet`, `eip155`, and `solana`.
  */
 
-import { createHash } from 'node:crypto';
 import { AgentWalletLockManager } from './agent-wallet-lock.js';
 import {
   CWP_EXIT_CODES,
+  type AgentWalletSession,
   type CwpAccountEntry,
   type CwpErrorCode,
   type CwpExitCode,
@@ -49,12 +49,30 @@ export interface CwpCliResponse {
   payload: Record<string, unknown>;
 }
 
+export interface CwpBroadcastTransactionResult {
+  transactionHash: string;
+  verifiedOnChain: boolean;
+}
+
 export interface CwpCliRuntimeContext {
   lockManager: AgentWalletLockManager;
   vault?: LocalConcordiumVault;
   wcBridge?: WalletConnectPairingBridge;
   /** Optional external account entries when running in standalone CLI mode. */
   extraAccounts?: CwpAccountEntry[];
+  /**
+   * Required for live `send-transaction` execution: submits the signed transaction on-chain and
+   * returns an independently verified finalized hash. Absent -> `BROADCAST_UNAVAILABLE` (fail-closed).
+   */
+  broadcastTransaction?: (params: {
+    session: AgentWalletSession;
+    transaction: Record<string, unknown>;
+    recipient?: string;
+    amountRaw: string;
+    signature: string;
+    termsDigest: string;
+    receiptDigest: string;
+  }) => Promise<CwpBroadcastTransactionResult>;
 }
 
 function errResponse(exitCode: CwpExitCode, code: CwpErrorCode, error: string): CwpCliResponse {
@@ -118,6 +136,13 @@ export async function handleCwpCliInvocation(
       return errResponse(CWP_EXIT_CODES.ERROR, 'INVALID_INPUT', 'JSON body required for grant-session.');
     }
     try {
+      if (input.maxPerPaymentRaw === undefined || input.maxPerDayRaw === undefined) {
+        return errResponse(
+          CWP_EXIT_CODES.ERROR,
+          'EXPLICIT_LIMITS_REQUIRED',
+          'Explicit maxPerPaymentRaw and maxPerDayRaw are required by Spend Control (no implicit defaults).',
+        );
+      }
       const session = ctx.lockManager.store.grantSession({
         ownerDid: String(input.ownerDid ?? ''),
         ownerAddress: String(input.ownerAddress ?? input.account ?? ''),
@@ -129,10 +154,10 @@ export async function handleCwpCliInvocation(
         provider: typeof input.provider === 'string' ? input.provider : 'agent-os',
         assetSymbol: typeof input.assetSymbol === 'string' ? input.assetSymbol : undefined,
         decimals: typeof input.decimals === 'number' ? input.decimals : undefined,
-        maxPerPaymentRaw: String(input.maxPerPaymentRaw ?? '0'),
-        maxPerDayRaw: String(input.maxPerDayRaw ?? input.maxPerPaymentRaw ?? '0'),
+        maxPerPaymentRaw: String(input.maxPerPaymentRaw),
+        maxPerDayRaw: String(input.maxPerDayRaw),
         autoApproveMaxRaw:
-          input.autoApproveMaxRaw !== undefined ? String(input.autoApproveMaxRaw) : undefined,
+          input.autoApproveMaxRaw !== undefined ? String(input.autoApproveMaxRaw) : '0',
         allowedRecipients: Array.isArray(input.allowedRecipients) ? input.allowedRecipients.map(String) : undefined,
         allowAnyRecipient: typeof input.allowAnyRecipient === 'boolean' ? input.allowAnyRecipient : undefined,
         maxCalls: typeof input.maxCalls === 'number' ? input.maxCalls : undefined,
@@ -256,22 +281,104 @@ export async function handleCwpCliInvocation(
     }
 
     const tx = (input.transaction ?? {}) as Record<string, unknown>;
-    const recipient =
-      typeof input.recipient === 'string'
-        ? input.recipient
-        : typeof tx.to === 'string'
-          ? tx.to
-          : undefined;
-    const amountRaw =
-      input.amountRaw !== undefined
-        ? String(input.amountRaw)
-        : tx.value !== undefined
-          ? String(tx.value)
-          : '0';
+    const inputRecip = typeof input.recipient === 'string' && input.recipient.trim() ? input.recipient.trim() : undefined;
+    const txRecip = typeof tx.to === 'string' && tx.to.trim() ? tx.to.trim() : undefined;
+    if (inputRecip && txRecip && inputRecip !== txRecip) {
+      return errResponse(
+        CWP_EXIT_CODES.ERROR,
+        'CONFLICTING_RECIPIENT',
+        'Caller recipient conflicts with transaction.to; refusing fail-closed.',
+      );
+    }
+    const recipient = txRecip ?? inputRecip;
+
+    const inputAmt = input.amountRaw !== undefined ? String(input.amountRaw).trim() : undefined;
+    const txAmt = tx.value !== undefined ? String(tx.value).trim() : undefined;
+    if (inputAmt !== undefined && txAmt !== undefined && inputAmt !== txAmt) {
+      return errResponse(
+        CWP_EXIT_CODES.ERROR,
+        'CONFLICTING_AMOUNT',
+        'Caller amountRaw conflicts with transaction.value; refusing fail-closed.',
+      );
+    }
+    const rawAmount = txAmt ?? inputAmt;
+    if (op !== 'sign-message' && (rawAmount === undefined || !/^\d+$/.test(rawAmount))) {
+      return errResponse(
+        CWP_EXIT_CODES.ERROR,
+        'AMOUNT_REQUIRED',
+        `Explicit non-negative integer amount (transaction.value or amountRaw) is required for "${op}".`,
+      );
+    }
+    const amountRaw = rawAmount ?? '0';
     const summary =
       typeof input.summary === 'string' && input.summary.trim()
         ? input.summary.trim()
         : `CWP ${op} via session ${sessionId}`;
+
+    // Preflight policy & session invariants BEFORE checking signer availability so
+    // session mismatches, over-cap denials, and approval escalations report exact CWP codes
+    // and never consume budget when the signer or broadcaster is unavailable.
+    const preflight = ctx.lockManager.store.evaluateOperation({
+      sessionId,
+      callerAgentDid: agentDid,
+      operation: op,
+      amountRaw,
+      recipient,
+    });
+    if (preflight.decision === 'deny') {
+      const code = preflight.code ?? 'SESSION_LIMIT_EXCEEDED';
+      const isSessionErr =
+        code === 'SESSION_NOT_FOUND' ||
+        code === 'SESSION_REVOKED' ||
+        code === 'SESSION_FROZEN' ||
+        code === 'SESSION_EXPIRED' ||
+        code === 'SESSION_AGENT_MISMATCH' ||
+        code === 'SESSION_OPERATION_DENIED';
+      return errResponse(
+        isSessionErr ? CWP_EXIT_CODES.SESSION_ERROR : CWP_EXIT_CODES.REJECTED,
+        code,
+        preflight.reason ?? 'Operation denied by session policy.',
+      );
+    }
+    if (preflight.decision === 'escalate') {
+      const escalated = await ctx.lockManager.proposeAgentSpend({
+        sessionId,
+        callerAgentDid: agentDid,
+        operation: op,
+        amountRaw,
+        recipient,
+        summary,
+      });
+      return {
+        exitCode: CWP_EXIT_CODES.REJECTED,
+        payload: {
+          error: 'APPROVAL_REQUIRED',
+          message:
+            escalated.status === 'approval_required' || escalated.status === 'denied'
+              ? escalated.reason
+              : 'Human approval required before signing.',
+          ...(escalated.status === 'approval_required' ? { approval: escalated.approval } : {}),
+        },
+      };
+    }
+
+    // Security invariant (v5.0.0): Require a real unlocked signer before authorizing/signing.
+    // Never synthesize fake signatures or synthetic local tx hashes!
+    if (!ctx.vault || !ctx.vault.getStatus().initialized || ctx.vault.getStatus().locked) {
+      return errResponse(
+        CWP_EXIT_CODES.NOT_CONNECTED,
+        'SIGNER_UNAVAILABLE',
+        'Unlocked Concordium vault signer is required for live CWP signing (simulated signatures removed in v5.0.0).',
+      );
+    }
+
+    if (op === 'send-transaction' && typeof ctx.broadcastTransaction !== 'function') {
+      return errResponse(
+        CWP_EXIT_CODES.UNSUPPORTED,
+        'BROADCAST_UNAVAILABLE',
+        'Real chain broadcast adapter is not configured on this CWP provider (synthetic transaction hashes removed in v5.0.0).',
+      );
+    }
 
     const proposed = await ctx.lockManager.proposeAgentSpend({
       sessionId,
@@ -299,37 +406,47 @@ export async function handleCwpCliInvocation(
       };
     }
 
-    // Produce deterministic cryptographic signature if unlocked Concordium vault is present,
-    // else return attested CWP receipt digest bound to the verified session.
     const messageToSign =
       op === 'sign-message'
         ? String(input.message ?? '')
         : JSON.stringify(input.typedData ?? input.transaction ?? { termsDigest: proposed.termsDigest });
 
-    let signature: string;
-    if (ctx.vault && ctx.vault.getStatus().initialized && !ctx.vault.getStatus().locked) {
-      const ch = ctx.vault.requestSigningConfirmation({
-        action: 'sign_message',
-        summary: `CWP ${op} for ${agentDid}`,
-        termsDigest: proposed.termsDigest,
-        accountAddress: proposed.session.ownerAddress,
-      });
-      const signed = await ctx.vault.signMessage({
-        message: messageToSign,
-        accountAddress: proposed.session.ownerAddress,
-        confirmationToken: ch.confirmationToken,
-      });
-      signature = JSON.stringify(signed.signature);
-    } else {
-      signature = `0x${createHash('sha256').update(`${proposed.receiptDigest}:${messageToSign}`).digest('hex')}`;
-    }
+    const ch = ctx.vault.requestSigningConfirmation({
+      action: 'sign_message',
+      summary: `CWP ${op} for ${agentDid}`,
+      termsDigest: proposed.termsDigest,
+      accountAddress: proposed.session.ownerAddress,
+    });
+    const signed = await ctx.vault.signMessage({
+      message: messageToSign,
+      accountAddress: proposed.session.ownerAddress,
+      confirmationToken: ch.confirmationToken,
+    });
+    const signature = JSON.stringify(signed.signature);
 
     if (op === 'send-transaction') {
-      const txHash = `0x${createHash('sha256').update(`tx:${proposed.receiptDigest}:${Date.now()}`).digest('hex')}`;
+      const broadcastRes = await ctx.broadcastTransaction!({
+        session: proposed.session,
+        transaction: tx,
+        recipient,
+        amountRaw,
+        signature,
+        termsDigest: proposed.termsDigest,
+        receiptDigest: proposed.receiptDigest,
+      });
+      if (!broadcastRes?.transactionHash || !broadcastRes.verifiedOnChain) {
+        return errResponse(
+          CWP_EXIT_CODES.ERROR,
+          'SETTLEMENT_UNVERIFIED',
+          'Chain broadcast did not return an independently verified finalized transaction hash.',
+        );
+      }
       return {
         exitCode: CWP_EXIT_CODES.SUCCESS,
         payload: {
-          transactionHash: txHash,
+          status: 'settled',
+          verifiedOnChain: true,
+          transactionHash: broadcastRes.transactionHash,
           signature,
           termsDigest: proposed.termsDigest,
           receiptDigest: proposed.receiptDigest,
@@ -342,6 +459,7 @@ export async function handleCwpCliInvocation(
       return {
         exitCode: CWP_EXIT_CODES.SUCCESS,
         payload: {
+          status: 'authorized',
           signedTransaction: signature,
           termsDigest: proposed.termsDigest,
           receiptDigest: proposed.receiptDigest,
@@ -353,6 +471,7 @@ export async function handleCwpCliInvocation(
     return {
       exitCode: CWP_EXIT_CODES.SUCCESS,
       payload: {
+        status: 'authorized',
         signature,
         termsDigest: proposed.termsDigest,
         receiptDigest: proposed.receiptDigest,

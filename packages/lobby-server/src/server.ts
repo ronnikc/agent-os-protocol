@@ -43,8 +43,11 @@ import { gzipSync } from 'node:zlib';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   AgentOsCommerceMcpServer,
+  AuthoritativeOrderEngine,
   X402ServiceMarketplaceStore,
+  areSameAccountOrAlias,
   type JsonRpcRequest as CommerceJsonRpcRequest,
+  type SignedSpendControlPolicy,
   type X402OnChainVerifier,
 } from '@agent-os-protocol/concordium-commerce';
 import {
@@ -655,6 +658,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       persistPath: options.store ? undefined : join(homedir(), '.agent-os-lobby', 'x402-services.json'),
       seedDefaults: false,
     });
+  const orderEngine = new AuthoritativeOrderEngine({
+    persistPath: options.store ? undefined : join(homedir(), '.agent-os-lobby', 'spend-control-orders.json'),
+  });
   const orgPolicyDistributor = options.orgPolicyDistributor ?? new OrgPolicyDistributor();
   const resolvedGithubSecret = options.githubWebhookSecret ?? process.env.AGENT_OS_GITHUB_WEBHOOK_SECRET ?? '';
   const githubConnector =
@@ -2159,8 +2165,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       req.method === 'OPTIONS' &&
       (path.startsWith('/api/v1/agent-lobby/') ||
         path.startsWith('/api/v1/marketplace/') ||
+        path.startsWith('/api/v1/spend-control/') ||
         path.startsWith('/x402/') ||
         path === '/.well-known/x402.json' ||
+        path === '/.well-known/oauth-protected-resource' ||
         path === '/mcp/commerce')
     ) {
       res.writeHead(204, {
@@ -2182,24 +2190,35 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return `${proto}://${host}`;
     };
 
+    // MCP OAuth 2.1 Protected Resource Metadata (RFC 9728) — separates read-only discovery from authenticated spending
+    if (path === '/.well-known/oauth-protected-resource' && req.method === 'GET') {
+      const origin = resolvePublicOrigin();
+      return json({
+        resource: `${origin}/mcp/commerce`,
+        authorization_servers: [origin],
+        scopes_supported: ['commerce:read', 'commerce:order'],
+        bearer_methods_supported: ['header'],
+        dpop_signing_alg_values_supported: ['ES256', 'EdDSA'],
+        spending_authority_requires_signed_spend_control_policy: true,
+      });
+    }
+
     // Hosted Streamable-HTTP Commerce MCP (MCP 2025-03-26) for ChatGPT Apps, Claude Connectors & Codex
-    // Zero key custody: operates strictly as a read/discover/policy-evaluation & dual-rail checkout gate.
+    // Security invariant (v5.0.0): Legacy URL-param /mcp/commerce is strictly READ-ONLY discovery & quoting.
+    // URL query caps (`maxTx`, `maxDay`, `autoMax`, `sellers`) NEVER grant live spending authority!
     if (path === '/mcp/commerce' && (req.method === 'GET' || req.method === 'POST')) {
       const agentDid = url.searchParams.get('agentDid')?.trim() || 'did:ccd:mainnet:agent:personal-shopping-agent';
       const ownerDid = url.searchParams.get('ownerDid')?.trim() || 'did:ccd:mainnet:owner';
-      const maxTx = Math.max(0, Number(url.searchParams.get('maxTx') ?? 5) || 0);
-      const maxDay = Math.max(0, Number(url.searchParams.get('maxDay') ?? 25) || 0);
-      const autoMax = Math.max(0, Number(url.searchParams.get('autoMax') ?? 2) || 0);
       const chainsRaw = url.searchParams.get('chains') || 'ccd:mainnet,eip155:8453';
-      const sellersRaw = url.searchParams.get('sellers') || '';
       const mcpServer = new AgentOsCommerceMcpServer({
         agentDid,
         ownerDid,
-        maxPerPaymentUsd: maxTx,
-        maxPerDayUsd: maxDay,
-        autoApproveMaxUsd: autoMax,
+        // Read-only discovery connector: zero spending authority from URL params!
+        maxPerPaymentUsd: 0,
+        maxPerDayUsd: 0,
+        autoApproveMaxUsd: 0,
         connectedChains: chainsRaw.split(',').map((s) => s.trim()).filter(Boolean),
-        allowedSellers: sellersRaw.split(',').map((s) => s.trim()).filter(Boolean),
+        allowedSellers: [],
         clientHost: 'chatgpt',
       }, {
         sessionId: String(req.headers['mcp-session-id'] || '') || undefined,
@@ -2219,8 +2238,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           protocolVersion: '2025-03-26',
           transport: 'streamable-http',
           custodialKeys: false,
+          authorityMode: 'read-only-discovery',
+          spendingAuthorized: false,
           agentDid,
-          caps: { maxPerPaymentUsd: maxTx, maxPerDayUsd: maxDay, autoApproveMaxUsd: autoMax },
+          caps: { maxPerPaymentUsd: 0, maxPerDayUsd: 0, autoApproveMaxUsd: 0 },
           tools: mcpServer.listTools().map((t) => t.name),
         }));
         return;
@@ -2236,6 +2257,59 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       });
       res.end(JSON.stringify(rpcResp));
       return;
+    }
+
+    // Authoritative Spend Control Policy & Crash-Safe Order Engine Routes (`/api/v1/spend-control/*`, Phase 36 / v5.0.0)
+    if (path.startsWith('/api/v1/spend-control/')) {
+      const spBearer = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7).trim() : '';
+      const spSession = spBearer ? validateSessionToken(spBearer, 'seller-studio') : null;
+      const actorOwnerDid = spSession?.identityRef ?? null;
+
+      if (path === '/api/v1/spend-control/policies' && req.method === 'POST') {
+        const body = (await readBody(req)) as unknown as SignedSpendControlPolicy;
+        if (isProduction() && (!actorOwnerDid || actorOwnerDid !== body?.ownerDid)) {
+          return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner Concordium session required to register Spend Control policy.' }, actorOwnerDid ? 403 : 401);
+        }
+        try {
+          const saved = await orderEngine.registerOrUpdatePolicy(body);
+          return json({ ok: true, budget: saved }, 201);
+        } catch (err: any) {
+          return json({ ok: false, error: err?.message ?? 'Invalid Spend Control policy.' }, 400);
+        }
+      }
+
+      const budgetMatch = path.match(/^\/api\/v1\/spend-control\/budgets\/([^/]+)$/);
+      if (budgetMatch && req.method === 'GET') {
+        const summary = orderEngine.getBudgetSummary(decodeURIComponent(budgetMatch[1]), actorOwnerDid ?? undefined);
+        if (!summary) return json({ ok: false, error: 'Budget not found.' }, 404);
+        return json({ ok: true, ...summary, orders: orderEngine.listOrdersForBudget(summary.budget.budgetId, actorOwnerDid ?? undefined) });
+      }
+
+      const freezeMatch = path.match(/^\/api\/v1\/spend-control\/budgets\/([^/]+)\/(freeze|unfreeze|revoke)$/);
+      if (freezeMatch && req.method === 'POST') {
+        const budgetId = decodeURIComponent(freezeMatch[1]);
+        const action = freezeMatch[2];
+        const current = orderEngine.getBudgetSummary(budgetId);
+        if (!current) return json({ ok: false, error: 'Budget not found.' }, 404);
+        if (isProduction() && (!actorOwnerDid || actorOwnerDid !== current.budget.policy.ownerDid)) {
+          return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required.' }, actorOwnerDid ? 403 : 401);
+        }
+        const body = await readBody(req);
+        const updated =
+          action === 'freeze'
+            ? await orderEngine.freezeBudget(budgetId, typeof body.reason === 'string' ? body.reason : 'Frozen by owner')
+            : action === 'unfreeze'
+              ? await orderEngine.unfreezeBudget(budgetId)
+              : await orderEngine.revokeBudget(budgetId);
+        return json({ ok: true, budget: updated });
+      }
+
+      const orderMatch = path.match(/^\/api\/v1\/spend-control\/orders\/([^/]+)$/);
+      if (orderMatch && req.method === 'GET') {
+        const ord = orderEngine.getOrderStatus(decodeURIComponent(orderMatch[1]), actorOwnerDid ?? undefined);
+        if (!ord) return json({ ok: false, error: 'Order not found.' }, 404);
+        return json({ ok: true, order: ord });
+      }
     }
 
     // Extract + validate a Bearer session token (HMAC-signed by /auth/verify) for a given lobby.
@@ -3258,11 +3332,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
     }
 
-    // Hosted Multi-Wallet Account Linking & Agent Wallet Lock Parity (Phase 33 / AO-33H)
+    // Hosted Multi-Wallet Account Linking & Agent Wallet Lock Parity (Phase 33 / v5.0.0 Spend Control)
     const HOSTED_LOCK_PRESETS = [
-      { id: 'safe-read-only', label: 'Safe ($0 Read-Only)', mandatePreset: 'read-only', maxPerPaymentHuman: '0', maxPerDayHuman: '0', autoApproveMaxHuman: '0', ttlHours: 24 },
-      { id: 'standard-commerce', label: 'Standard ($5/tx · $25/day)', mandatePreset: 'commerce-capped', maxPerPaymentHuman: '5', maxPerDayHuman: '25', autoApproveMaxHuman: '2', ttlHours: 24 },
-      { id: 'power-commerce', label: 'Power ($25/tx · $100/day)', mandatePreset: 'commerce-capped', maxPerPaymentHuman: '25', maxPerDayHuman: '100', autoApproveMaxHuman: '10', ttlHours: 72 },
+      { id: 'safe-read-only', label: 'Browse Only (Spending Off)', mandatePreset: 'read-only', maxPerPaymentHuman: '0', maxPerDayHuman: '0', autoApproveMaxHuman: '0', ttlHours: 24 },
     ];
     const parseHumanDecToRaw = (val: unknown, dec = 6): string => {
       const str = String(val ?? '0').trim();
@@ -3377,13 +3449,29 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (!slug) return json({ ok: false, error: 'agent.slug is required.' }, 400);
       try {
         const decimals = typeof body.decimals === 'number' ? body.decimals : 6;
-        const maxPerPaymentRaw = body.maxPerPaymentRaw !== undefined ? String(body.maxPerPaymentRaw) : parseHumanDecToRaw(body.maxPerPaymentHuman ?? '5', decimals);
-        const maxPerDayRaw = body.maxPerDayRaw !== undefined ? String(body.maxPerDayRaw) : parseHumanDecToRaw(body.maxPerDayHuman ?? '25', decimals);
-        const autoApproveMaxRaw = body.autoApproveMaxRaw !== undefined ? String(body.autoApproveMaxRaw) : parseHumanDecToRaw(body.autoApproveMaxHuman ?? '2', decimals);
+        if (body.maxPerPaymentRaw === undefined && body.maxPerPaymentHuman === undefined) {
+          return json({ ok: false, code: 'EXPLICIT_LIMITS_REQUIRED', error: 'Explicit maxPerPaymentRaw or maxPerPaymentHuman is required by Spend Control.' }, 400);
+        }
+        if (body.maxPerDayRaw === undefined && body.maxPerDayHuman === undefined) {
+          return json({ ok: false, code: 'EXPLICIT_LIMITS_REQUIRED', error: 'Explicit maxPerDayRaw or maxPerDayHuman is required by Spend Control.' }, 400);
+        }
+        const maxPerPaymentRaw = body.maxPerPaymentRaw !== undefined ? String(body.maxPerPaymentRaw) : parseHumanDecToRaw(body.maxPerPaymentHuman, decimals);
+        const maxPerDayRaw = body.maxPerDayRaw !== undefined ? String(body.maxPerDayRaw) : parseHumanDecToRaw(body.maxPerDayHuman, decimals);
+        const autoApproveMaxRaw = body.autoApproveMaxRaw !== undefined
+          ? String(body.autoApproveMaxRaw)
+          : body.autoApproveMaxHuman !== undefined
+            ? parseHumanDecToRaw(body.autoApproveMaxHuman, decimals)
+            : '0';
         const ownerAddr = identityRef.includes(':') ? identityRef.split(':').at(-1)! : identityRef;
-        const boundWallets = Array.isArray(body.boundWallets) && body.boundWallets.length > 0
-          ? (body.boundWallets as any[])
-          : [{ family: 'concordium', chain: 'ccd:mainnet', address: ownerAddr, provider: 'agent-os', assetSymbol: 'CCD', decimals }];
+        if (!Array.isArray(body.boundWallets) || body.boundWallets.length === 0) {
+          return json({ ok: false, code: 'DEDICATED_PAYER_REQUIRED', error: 'A distinct, owner-controlled dedicated payer wallet is required (main owner wallet fallback removed in v5.0.0).' }, 400);
+        }
+        const boundWallets = body.boundWallets as any[];
+        const targetChain = String(boundWallets[0]?.chain ?? 'ccd:mainnet');
+        const targetAddr = String(boundWallets[0]?.address ?? '').trim();
+        if (!targetAddr || areSameAccountOrAlias(targetChain, targetAddr, ownerAddr)) {
+          return json({ ok: false, code: 'PAYER_IS_OWNER_ACCOUNT', error: 'Dedicated agent payer must be distinct from the owner main wallet and its aliases.' }, 400);
+        }
         const sessionId = randomUUID().replace(/-/g, '');
         const agentDid = `did:ccd:mainnet:agent:${slug}:${sessionId.slice(0, 12)}`;
         const lockRec = await store.mutateHostedState(lobbyId, (st) => {

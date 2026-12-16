@@ -240,13 +240,26 @@ async function main(): Promise<void> {
     assert.equal(rpcInit.status, 200);
     assert.ok(rpcInit.headers.get('mcp-session-id'));
 
+    // v5.0.0: Unauthenticated URL query params on /mcp/commerce MUST NEVER grant live spend caps (strictly read-only).
     const rpcBudget = await fetch(`${baseUrl}/mcp/commerce?agentDid=${encodeURIComponent(basePolicy.agentDid)}&maxTx=7&maxDay=35&autoMax=3&chains=ccd:mainnet,eip155:8453`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'check_spend_budget', arguments: {} } }),
-    }).then((r) => r.json()) as { result: { structuredContent: { maxPerPaymentUsd: number; maxPerDayUsd: number; connectedChains: string[] } } };
-    assert.equal(rpcBudget.result.structuredContent.maxPerPaymentUsd, 7);
-    assert.equal(rpcBudget.result.structuredContent.maxPerDayUsd, 35);
+    }).then((r) => r.json()) as {
+      result: {
+        structuredContent: {
+          maxPerPaymentUsd: number;
+          maxPerDayUsd: number;
+          spendingAuthorized: boolean;
+          authorityState: string;
+          connectedChains: string[];
+        };
+      };
+    };
+    assert.equal(rpcBudget.result.structuredContent.maxPerPaymentUsd, 0);
+    assert.equal(rpcBudget.result.structuredContent.maxPerDayUsd, 0);
+    assert.equal(rpcBudget.result.structuredContent.spendingAuthorized, false);
+    assert.equal(rpcBudget.result.structuredContent.authorityState, 'read_only_unapproved_draft');
     assert.ok(rpcBudget.result.structuredContent.connectedChains.includes('eip155:8453'));
 
     // Also verify AgentOsCommerceMcpServer directly with deterministic offline fetch

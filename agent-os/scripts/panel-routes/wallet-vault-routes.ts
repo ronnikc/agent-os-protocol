@@ -847,11 +847,16 @@ export async function handleWalletVaultRoutes(
 
     if (path === '/api/wallet/agents/spend' && method === 'POST') {
       const body = await parseBody(req);
+      const rawAmt = body.amountRaw !== undefined && body.amountRaw !== null ? String(body.amountRaw).trim() : '';
+      if (!/^\d+$/.test(rawAmt)) {
+        sendJson(res, { ok: false, code: 'AMOUNT_REQUIRED', error: 'Explicit non-negative integer amountRaw is required (never defaulted to 0).' }, 400, req);
+        return true;
+      }
       const result = await lockManager.proposeAgentSpend({
         sessionId: String(body.sessionId ?? ''),
         callerAgentDid: String(body.callerAgentDid ?? ''),
         operation: typeof body.operation === 'string' ? body.operation : 'send-transaction',
-        amountRaw: String(body.amountRaw ?? '0'),
+        amountRaw: rawAmt,
         recipient: typeof body.recipient === 'string' ? body.recipient : undefined,
         summary: String(body.summary ?? ''),
         vault,
@@ -863,10 +868,19 @@ export async function handleWalletVaultRoutes(
 
     if (path === '/api/wallet/agents/approvals/resolve' && method === 'POST') {
       const body = await parseBody(req);
+      if (body.decision !== 'approve' && body.decision !== 'reject') {
+        sendJson(res, { ok: false, code: 'INVALID_DECISION', error: 'Explicit decision ("approve" or "reject") is required.' }, 400, req);
+        return true;
+      }
+      const confirmationToken = typeof body.confirmationToken === 'string' ? body.confirmationToken.trim() : '';
+      if (body.decision === 'approve' && !confirmationToken) {
+        sendJson(res, { ok: false, code: 'CONFIRMATION_TOKEN_REQUIRED', error: 'Explicit human-issued confirmationToken is required to approve a spend ticket.' }, 400, req);
+        return true;
+      }
       const resolved = await lockManager.resolveSpendApproval({
         approvalId: String(body.approvalId ?? ''),
-        decision: body.decision === 'reject' ? 'reject' : 'approve',
-        confirmationToken: typeof body.confirmationToken === 'string' ? body.confirmationToken : undefined,
+        decision: body.decision,
+        confirmationToken: confirmationToken || undefined,
         vault,
       });
       sendJson(res, resolved, resolved.ok ? 200 : 400, req);

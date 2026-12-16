@@ -28,7 +28,7 @@ let cachedSignerPreference = 'auto';
 let cachedResolvedSigner = { provider: 'chrome-wallet', fallbackToHandoff: true, reason: '' };
 let cachedWalletConnect = { configured: false, paired: false };
 let activeStep = 1; // 1 | 2 | 3 | 4 | 5
-let selectedLockPresetId = 'standard-commerce';
+let selectedLockPresetId = 'safe-read-only';
 let oneTimeSeedDisplay = '';
 let pendingCallbackCodeUri = '';
 
@@ -295,11 +295,9 @@ async function renderWizardModal() {
   } else {
     const roles = (state.agents || []).length ? state.agents.slice(0, 20) : [{ slug: 'commerce-agent', name: 'Commerce Agent', role: 'commerce' }];
     const lockPresets = cachedLockPresets.length ? cachedLockPresets : [
-      { id: 'safe-read-only', label: 'Safe ($0 Read-Only)', maxPerPaymentHuman: '0', maxPerDayHuman: '0', autoApproveMaxHuman: '0', mandatePreset: 'read-only' },
-      { id: 'standard-commerce', label: 'Standard ($5/tx · $25/day)', maxPerPaymentHuman: '5', maxPerDayHuman: '25', autoApproveMaxHuman: '2', mandatePreset: 'commerce-capped' },
-      { id: 'power-commerce', label: 'Power ($25/tx · $100/day)', maxPerPaymentHuman: '25', maxPerDayHuman: '100', autoApproveMaxHuman: '10', mandatePreset: 'commerce-capped' },
+      { id: 'safe-read-only', label: 'Browse Only (Spending Off · 0)', maxPerPaymentHuman: '0', maxPerDayHuman: '0', autoApproveMaxHuman: '0', mandatePreset: 'read-only' },
     ];
-    const activePreset = lockPresets.find(p => p.id === selectedLockPresetId) || lockPresets[1] || lockPresets[0];
+    const activePreset = lockPresets.find(p => p.id === selectedLockPresetId) || lockPresets[0];
     const allRails = [
       ...(cachedPrimaryConcordium ? [{
         id: 'primary-ccd',
@@ -388,8 +386,8 @@ async function renderWizardModal() {
             <label class="form-label">Max / day<input class="form-input" id="iw-lock-max-day" value="${escapeHtml(activePreset.maxPerDayHuman)}" /></label>
             <label class="form-label">Auto-approve ≤<input class="form-input" id="iw-lock-auto-max" value="${escapeHtml(activePreset.autoApproveMaxHuman)}" /></label>
           </div>
-          <label class="form-label">Allowed Sellers / Payees (optional comma-separated addresses)
-            <input class="form-input" id="iw-lock-sellers" placeholder="Leave blank for any verified seller, or paste ATA / 0x / CCD addresses" />
+          <label class="form-label">Allowed Sellers / Payees (required comma-separated addresses — no implicit wildcard)
+            <input class="form-input" id="iw-lock-sellers" placeholder="Paste explicit allowed payee addresses (blank = ask/block)" />
           </label>
           <div style="margin:6px 0 8px 0;font-size:11px;">
             <strong>Attach Wallets to This Agent:</strong>
@@ -937,9 +935,13 @@ async function renderWizardModal() {
     const sel = document.getElementById('iw-lock-agent-select');
     const slug = sel?.value || 'commerce-agent';
     const name = sel?.selectedOptions?.[0]?.dataset?.name || slug;
-    const maxPerPaymentHuman = document.getElementById('iw-lock-max-tx')?.value?.trim() || '5';
-    const maxPerDayHuman = document.getElementById('iw-lock-max-day')?.value?.trim() || '25';
-    const autoApproveMaxHuman = document.getElementById('iw-lock-auto-max')?.value?.trim() || '2';
+    const maxPerPaymentHuman = document.getElementById('iw-lock-max-tx')?.value?.trim() ?? '';
+    const maxPerDayHuman = document.getElementById('iw-lock-max-day')?.value?.trim() ?? '';
+    const autoApproveMaxHuman = document.getElementById('iw-lock-auto-max')?.value?.trim() || '0';
+    if (!maxPerPaymentHuman || !maxPerDayHuman) {
+      setStatus('Explicitly enter Max / tx and Max / day (use 0 for Browse Only). No hidden defaults are applied.', true);
+      return;
+    }
     const sellersRaw = document.getElementById('iw-lock-sellers')?.value?.trim() || '';
     const allowedRecipients = sellersRaw ? sellersRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
     const allRails = [
@@ -978,17 +980,43 @@ async function renderWizardModal() {
 
   document.querySelectorAll('[data-iw-approve-spend]').forEach(btn => {
     btn.addEventListener('click', async () => {
-      const res = await postJson('/api/wallet/agents/approvals/resolve', { approvalId: btn.dataset.iwApproveSpend, decision: 'approve' });
+      const approvalId = btn.dataset.iwApproveSpend;
+      const prep = await postJson('/api/wallet/sign/prepare', {
+        action: 'decision_receipt',
+        summary: `Owner approve pending spend ${approvalId}`,
+      });
+      if (!prep?.ok || !prep.challenge?.confirmationToken) {
+        setStatus(prep?.error || 'Unlock wallet to obtain owner confirmation token before approving.', true);
+        return;
+      }
+      const res = await postJson('/api/wallet/agents/approvals/resolve', {
+        approvalId,
+        decision: 'approve',
+        confirmationToken: prep.challenge.confirmationToken,
+      });
       if (!res?.ok) { setStatus(res?.reason || res?.error || 'Approval failed', true); return; }
       await refreshWalletStatus();
       void renderWizardModal();
-      setStatus('✓ Approved pending spend with signed DecisionReceipt.');
+      setStatus('✓ Approved pending spend with signed DecisionReceipt (authorized; awaiting settlement).');
     });
   });
 
   document.querySelectorAll('[data-iw-reject-spend]').forEach(btn => {
     btn.addEventListener('click', async () => {
-      await postJson('/api/wallet/agents/approvals/resolve', { approvalId: btn.dataset.iwRejectSpend, decision: 'reject' });
+      const approvalId = btn.dataset.iwRejectSpend;
+      const prep = await postJson('/api/wallet/sign/prepare', {
+        action: 'decision_receipt',
+        summary: `Owner reject pending spend ${approvalId}`,
+      });
+      if (!prep?.ok || !prep.challenge?.confirmationToken) {
+        setStatus(prep?.error || 'Unlock wallet to obtain owner confirmation token before rejecting.', true);
+        return;
+      }
+      await postJson('/api/wallet/agents/approvals/resolve', {
+        approvalId,
+        decision: 'reject',
+        confirmationToken: prep.challenge.confirmationToken,
+      });
       await refreshWalletStatus();
       void renderWizardModal();
       setStatus('Rejected pending spend request.');

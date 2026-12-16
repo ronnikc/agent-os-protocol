@@ -54,7 +54,7 @@ export const AGENT_WALLET_MCP_TOOLS: WalletMcpToolDefinition[] = [
   {
     name: 'wallet_propose_spend',
     description:
-      'Propose a governed payment or signing action bound to a locked agent wallet session. Amounts <= autoApproveMaxRaw execute autonomously with a DecisionReceipt; amounts above autoApproveMaxRaw return a 5-minute expiring human approval ticket.',
+      'Propose a governed payment or signing action bound to a locked agent wallet session. Amounts within signed Spend Control auto-approve limits return status "authorized" (never "settled" before verified chain finality); amounts above auto-approve return a 5-minute expiring human approval ticket requiring out-of-band owner approval.',
     inputSchema: {
       type: 'object',
       required: ['sessionId', 'callerAgentDid', 'amountRaw', 'summary'],
@@ -66,38 +66,6 @@ export const AGENT_WALLET_MCP_TOOLS: WalletMcpToolDefinition[] = [
         recipient: { type: 'string' },
         summary: { type: 'string' },
         inputSource: { type: 'string', description: 'Origin channel; voice channels are rejected fail-closed.' },
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'wallet_approve_spend',
-    description:
-      'Approve or reject a pending 5-minute human spend approval ticket. Blocked fail-closed when invoked from voice channels (`VOICE_CANNOT_SIGN`).',
-    inputSchema: {
-      type: 'object',
-      required: ['approvalId', 'decision'],
-      properties: {
-        approvalId: { type: 'string' },
-        decision: { type: 'string', enum: ['approve', 'reject'] },
-        confirmationToken: { type: 'string' },
-        inputSource: { type: 'string' },
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'wallet_revoke_session',
-    description:
-      'Immediately revoke (and optionally generate a sweep/drain plan back to the human owner wallet for) an agent wallet session.',
-    inputSchema: {
-      type: 'object',
-      required: ['sessionId'],
-      properties: {
-        sessionId: { type: 'string' },
-        reason: { type: 'string' },
-        drain: { type: 'boolean' },
-        destinationAddress: { type: 'string' },
       },
       additionalProperties: false,
     },
@@ -238,39 +206,12 @@ export class AgentWalletMcpServer {
       return { ok: res.status !== 'denied', ...res };
     }
 
-    if (name === 'wallet_approve_spend') {
-      const source = String(args.inputSource ?? '').toLowerCase();
-      if (source === 'voice' || source.includes('voice')) {
-        return {
-          ok: false,
-          code: 'VOICE_CANNOT_SIGN',
-          error: 'Voice input cannot approve wallet spend tickets (VOICE_CANNOT_SIGN).',
-        };
-      }
-      const decision = args.decision === 'reject' ? 'reject' : 'approve';
-      const res = await this.lockManager.resolveSpendApproval({
-        approvalId: String(args.approvalId ?? ''),
-        decision,
-        confirmationToken: typeof args.confirmationToken === 'string' ? args.confirmationToken : undefined,
-        vault: this.vault,
-      });
-      return res as Record<string, unknown>;
-    }
-
-    if (name === 'wallet_revoke_session') {
-      const sessionId = String(args.sessionId ?? '');
-      if (args.drain) {
-        const res = this.lockManager.store.drainAndRevokeSession(
-          sessionId,
-          typeof args.destinationAddress === 'string' ? args.destinationAddress : undefined,
-        );
-        return { ok: true, ...res };
-      }
-      const session = this.lockManager.store.revokeSession(
-        sessionId,
-        typeof args.reason === 'string' ? args.reason : 'Revoked via Wallet MCP',
-      );
-      return { ok: true, session };
+    if (name === 'wallet_approve_spend' || name === 'wallet_revoke_session') {
+      return {
+        ok: false,
+        code: 'MODEL_APPROVAL_FORBIDDEN',
+        error: `Tool "${name}" was removed from LLM-callable MCP tools in v5.0.0. Owner approvals, revocations, and fund sweeps must be executed exclusively via an authenticated human Spend Control UI with fresh owner signature or Passkey assertion.`,
+      };
     }
 
     return { ok: false, code: 'UNKNOWN_TOOL', error: `Unknown wallet MCP tool "${name}".` };

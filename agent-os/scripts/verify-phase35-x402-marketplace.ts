@@ -336,7 +336,7 @@ async function main(): Promise<void> {
         params: { name: 'check_spend_budget', arguments: {} },
       }),
     }).then((r) => r.json()) as { result: { structuredContent: { sellerPolicy: string; sellerPolicyExplanation: string } } };
-    assert.equal(mcpBudget.result.structuredContent.sellerPolicy, 'any_https_seller_within_caps');
+    assert.equal(mcpBudget.result.structuredContent.sellerPolicy, 'explicit_seller_selection_required');
     assert.ok(mcpBudget.result.structuredContent.sellerPolicyExplanation.length > 20);
 
     // Agent ID Avatar Upload endpoint (`POST /api/v1/agent-lobby/agent-avatars`)

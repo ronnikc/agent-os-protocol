@@ -59,6 +59,15 @@ export type CwpErrorCode =
   | 'SESSION_RECIPIENT_DENIED'
   | 'SESSION_OPERATION_DENIED'
   | 'APPROVAL_REQUIRED'
+  | 'EXPLICIT_LIMITS_REQUIRED'
+  | 'CONFLICTING_RECIPIENT'
+  | 'CONFLICTING_AMOUNT'
+  | 'AMOUNT_REQUIRED'
+  | 'SIGNER_UNAVAILABLE'
+  | 'BROADCAST_UNAVAILABLE'
+  | 'SETTLEMENT_UNVERIFIED'
+  | 'INVALID_DECISION'
+  | 'CONFIRMATION_TOKEN_REQUIRED'
   | 'INTERNAL_ERROR';
 
 export type CwpOperation =
@@ -434,21 +443,33 @@ export function computeDelegationChainDigest(input: {
   sessionId: string;
   chain: string;
   account: string;
+  assetSymbol?: string;
+  decimals?: number;
   maxPerPaymentRaw: string;
   maxPerDayRaw: string;
+  autoApproveMaxRaw?: string;
+  allowedRecipients?: string[];
+  allowAnyRecipient?: boolean;
+  maxCalls?: number;
   expiry: number;
 }): string {
   return createHash('sha256')
     .update(
       JSON.stringify({
-        schema: 'agent-os-cwp-delegation/v1',
+        schema: 'agent-os-cwp-delegation/v2',
         ownerDid: input.ownerDid,
         agentDid: input.agentDid,
         sessionId: input.sessionId,
         chain: input.chain,
         account: input.account,
+        assetSymbol: input.assetSymbol ?? '',
+        decimals: input.decimals ?? 6,
         maxPerPaymentRaw: input.maxPerPaymentRaw,
         maxPerDayRaw: input.maxPerDayRaw,
+        autoApproveMaxRaw: input.autoApproveMaxRaw ?? '0',
+        allowedRecipients: (input.allowedRecipients ?? []).slice().sort(),
+        allowAnyRecipient: Boolean(input.allowAnyRecipient),
+        maxCalls: input.maxCalls ?? 0,
         expiry: input.expiry,
       }),
     )
@@ -582,10 +603,11 @@ export class AgentWalletSessionStore {
     if (maxPerDay < maxPerPayment) {
       throw new Error(`maxPerDayRaw (${maxPerDay}) cannot be less than maxPerPaymentRaw (${maxPerPayment}).`);
     }
+    // Never inherit autoApproveMax from maxPerPayment! Omitted autoApproveMaxRaw defaults to 0n (ask every time).
     const autoApproveMax =
       input.autoApproveMaxRaw !== undefined
         ? parseNonNegativeBigInt(input.autoApproveMaxRaw)
-        : maxPerPayment;
+        : 0n;
     if (autoApproveMax > maxPerPayment) {
       throw new Error(`autoApproveMaxRaw (${autoApproveMax}) cannot exceed maxPerPaymentRaw (${maxPerPayment}).`);
     }
@@ -632,14 +654,25 @@ export class AgentWalletSessionStore {
       },
     ];
 
+    const assetSymbol = input.assetSymbol ?? (chain.startsWith('ccd:') ? 'CCD' : 'USDC');
+    const decimals = input.decimals ?? 6;
+    // Empty allowedRecipients NEVER silently grants wildcard access; explicit allowAnyRecipient: true is required.
+    const allowAnyRecipient = input.allowAnyRecipient === true;
+
     const delegationChainDigest = computeDelegationChainDigest({
       ownerDid,
       agentDid,
       sessionId,
       chain,
       account,
+      assetSymbol,
+      decimals,
       maxPerPaymentRaw: maxPerPayment.toString(),
       maxPerDayRaw: maxPerDay.toString(),
+      autoApproveMaxRaw: autoApproveMax.toString(),
+      allowedRecipients,
+      allowAnyRecipient,
+      maxCalls,
       expiry,
     });
 
@@ -657,13 +690,13 @@ export class AgentWalletSessionStore {
       ...(input.boundWallets && input.boundWallets.length > 0
         ? { boundWallets: input.boundWallets.map((w) => ({ ...w })) }
         : {}),
-      assetSymbol: input.assetSymbol ?? (chain.startsWith('ccd:') ? 'CCD' : 'USDC'),
-      decimals: input.decimals ?? 6,
+      assetSymbol,
+      decimals,
       maxPerPaymentRaw: maxPerPayment.toString(),
       maxPerDayRaw: maxPerDay.toString(),
       autoApproveMaxRaw: autoApproveMax.toString(),
       allowedRecipients,
-      allowAnyRecipient: input.allowAnyRecipient ?? allowedRecipients.length === 0,
+      allowAnyRecipient,
       maxCalls,
       permissions: defaultPermissions,
       expiry,
@@ -793,9 +826,12 @@ export class AgentWalletSessionStore {
 
     if (input.recipient !== undefined) {
       const normalizedRecipient = input.recipient.trim();
+      const isEvm = session.chain.startsWith('eip155:');
       const recipientAllowed =
         session.allowAnyRecipient ||
-        session.allowedRecipients.some((a) => a.toLowerCase() === normalizedRecipient.toLowerCase());
+        session.allowedRecipients.some((a) =>
+          isEvm ? a.trim().toLowerCase() === normalizedRecipient.toLowerCase() : a.trim() === normalizedRecipient,
+        );
       if (!recipientAllowed) {
         return {
           decision: 'deny',

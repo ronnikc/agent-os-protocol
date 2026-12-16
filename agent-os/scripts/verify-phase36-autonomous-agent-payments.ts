@@ -1,0 +1,822 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Phase 36 Sprint 1 Verification Gate (`AO-36A` – `AO-36F`):
+ *  - Spend Control as the single source of authority (zero hardcoded runtime caps/presets/wildcards)
+ *  - Dedicated payer enforcement (rejects owner account AND Concordium 29-byte account alias)
+ *  - Exact boundary testing (below / exact / +1 atomic unit), explicit 0 semantics, optional capped/unlimited
+ *    constraints, separate payment asset vs fee asset, pinned fresh USD rate ceiling conversion
+ *  - Single authoritative budget enforcement under concurrent client races, policy edits, restarts & UTC midnight rollover
+ *  - Out-of-band owner approval only (voice/chat/model rejected, freeze/revocation/expiry/cap-reduction races, replay blocked)
+ *  - Crash/disconnect recovery states (reserved -> failed_before_submit, submitted -> recovery_pending, settled -> paid_delivery_pending -> delivered)
+ *  - Private-by-default paid delivery artifacts + explicit opt-in separate public copy
+ *  - Network-parameterized Concordium wallet binding (`readNetworkWalletBinding` mainnet + testnet genesis checks)
+ *  - Lobby HTTP routes (`/.well-known/oauth-protected-resource`, `/api/v1/spend-control/*`, `/agent-wallet-locks`) & browser hygiene
+ */
+
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { AccountAddress, ReturnValue } from '@concordium/web-sdk';
+import {
+  AuthoritativeOrderEngine,
+  ORDER_ENGINE_ERROR_CODES,
+  SPEND_CONTROL_ERROR_CODES,
+  SPEND_CONTROL_POLICY_SCHEMA,
+  TESTNET_GENESIS_HEX,
+  X402ServiceMarketplaceStore,
+  areSameAccountOrAlias,
+  computeSpendControlPolicyDigest,
+  convertAtomicToUsdMicrosCeiling,
+  evaluateSpendControlDecision,
+  readNetworkWalletBinding,
+  validateSpendControlPolicy,
+  type SignedSpendControlPolicy,
+  type SpendControlPolicyPayload,
+  type SpendOrderQuoteForDecision,
+} from '@agent-os-protocol/concordium-commerce';
+import { InMemoryLobbyStore } from '../../packages/lobby-server/src/store.js';
+import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
+import { startLobbyServer } from '../../packages/lobby-server/src/server.js';
+
+const ROOT = resolve(process.cwd());
+const OWNER_CCD = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, (_, i) => (i + 1) & 0xff).buffer).address;
+const PAYER_CCD = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, (_, i) => (i + 41) & 0xff).buffer).address;
+const SELLER_CCD = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, (_, i) => (i + 81) & 0xff).buffer).address;
+const SELLER_DID = `did:ccd:testnet:${SELLER_CCD}`;
+const OWNER_DID = `did:ccd:testnet:${OWNER_CCD}`;
+const AGENT_DID = 'did:ccd:testnet:agent:shopper-alpha';
+
+function makeConcordiumAlias(base58: string, aliasByte = 7): string {
+  const parsed = AccountAddress.fromBase58(base58);
+  const bytes = Uint8Array.from(AccountAddress.toBuffer(parsed));
+  bytes[29] = aliasByte;
+  bytes[30] = 0;
+  bytes[31] = 1;
+  return AccountAddress.fromBuffer(bytes.buffer).address;
+}
+
+function makeSignedPolicy(
+  overrides: Partial<SpendControlPolicyPayload> = {},
+  limitOverrides: Partial<SpendControlPolicyPayload['limits']> = {},
+): SignedSpendControlPolicy {
+  const baseLimits: SpendControlPolicyPayload['limits'] = {
+    maxPerOrderAtomic: '5000000', // 5 CCD
+    maxDailyAtomic: '10000000', // 10 CCD
+    dailyResetTz: 'UTC',
+    maxTotalPolicy: { mode: 'capped', atomic: '25000000' }, // 25 CCD
+    maxOrderCountPolicy: { mode: 'capped', count: 3 },
+    maxBuyerFeeAtomic: '500000', // 0.5 CCD
+    autoApproveMaxAtomic: '2000000', // 2 CCD
+    usdLimits: { enabled: false },
+    ...limitOverrides,
+  };
+  const payload: SpendControlPolicyPayload = {
+    schema: SPEND_CONTROL_POLICY_SCHEMA,
+    policyId: 'pol_phase36_alpha',
+    budgetId: 'bdg_phase36_alpha',
+    version: 1,
+    ownerDid: OWNER_DID,
+    ownerAccountAddress: OWNER_CCD,
+    agentDid: AGENT_DID,
+    network: 'ccd:testnet',
+    payerAddress: PAYER_CCD,
+    bindingNonce: '0',
+    asset: { assetId: 'CCD', symbol: 'CCD', decimals: 6 },
+    feeAsset: { assetId: 'CCD', symbol: 'CCD', decimals: 6 },
+    approvalMode: 'auto_within_limits',
+    limits: baseLimits,
+    sellerScope: { mode: 'allowlist', allowedSellers: [SELLER_DID] },
+    serviceScope: { mode: 'allowlist', allowedServices: ['my-avatar-studio'] },
+    allowedOperations: ['x402-pay'],
+    issuedAt: new Date(Date.UTC(2026, 11, 16, 0, 0, 0)).toISOString(),
+    expiresAt: new Date(Date.UTC(2027, 0, 16, 0, 0, 0)).toISOString(),
+    ...overrides,
+  };
+  const policyDigest = computeSpendControlPolicyDigest(payload);
+  return {
+    ...payload,
+    policyDigest,
+    ownerSignature: {
+      scheme: 'concordium-ed25519',
+      signerRef: OWNER_CCD,
+      signature: `sig_owner_${policyDigest.slice(0, 24)}`,
+      signedAt: payload.issuedAt,
+    },
+  };
+}
+
+async function main(): Promise<void> {
+  console.log('\n=== Phase 36 Sprint 1: Spend Control, Authoritative Order Engine & Private Delivery Gate ===');
+  const tmpDir = mkdtempSync(join(tmpdir(), 'agent-os-phase36-'));
+
+  try {
+    // -----------------------------------------------------------------------
+    // 1. Spend Control as Single Source of Authority + Dedicated Payer + Alias Rejection
+    // -----------------------------------------------------------------------
+    const ownerAlias = makeConcordiumAlias(OWNER_CCD, 42);
+    assert.notEqual(ownerAlias, OWNER_CCD);
+    assert.equal(areSameAccountOrAlias('ccd:testnet', OWNER_CCD, ownerAlias), true);
+    assert.equal(areSameAccountOrAlias('ccd:testnet', OWNER_CCD, PAYER_CCD), false);
+
+    // Reject owner account AND owner alias as dedicated payer
+    const ownerPayerCheck = validateSpendControlPolicy(makeSignedPolicy({ payerAddress: OWNER_CCD }));
+    assert.equal(ownerPayerCheck.valid, false);
+    assert.ok(ownerPayerCheck.errors.some((e) => e.code === SPEND_CONTROL_ERROR_CODES.PAYER_IS_OWNER_ACCOUNT));
+
+    const aliasCheck = validateSpendControlPolicy(makeSignedPolicy({ payerAddress: ownerAlias }));
+    assert.equal(aliasCheck.valid, false);
+    assert.ok(aliasCheck.errors.some((e) => e.code === SPEND_CONTROL_ERROR_CODES.PAYER_IS_OWNER_ACCOUNT));
+
+    // Exact same 2 CCD quote produces authorized_auto, approval_required, and deny purely by editing policy!
+    const nowMs = Date.UTC(2026, 11, 16, 10, 0, 0);
+    const quote: SpendOrderQuoteForDecision = {
+      orderId: 'ord_quote_1',
+      network: 'ccd:testnet',
+      assetId: 'CCD',
+      purchaseAtomic: '2000000', // 2 CCD
+      feeAssetId: 'CCD',
+      buyerFeeAtomic: '100000', // 0.1 CCD
+      sellerDid: SELLER_DID,
+      sellerOrigin: 'https://lobby.agent-os-protocol.com',
+      serviceSlug: 'my-avatar-studio',
+      payeeAddress: SELLER_CCD,
+      operation: 'x402-pay',
+      quoteExpiresAt: new Date(nowMs + 300_000).toISOString(),
+    };
+    const emptyUsage = {
+      dailyWindowKey: '2026-12-16',
+      dailyCommittedAtomic: 0n,
+      openHoldPurchaseAtomic: 0n,
+      totalCommittedAtomic: 0n,
+      distinctOrderCount: 0,
+      dailyCommittedAndHeldUsdMicros: 0n,
+      payerAvailableAssetAtomic: 50_000_000n,
+      payerAvailableFeeAtomic: 50_000_000n,
+    };
+
+    const polAuto = makeSignedPolicy({}, { autoApproveMaxAtomic: '2000000', maxPerOrderAtomic: '5000000' });
+    const d1 = evaluateSpendControlDecision({ policy: polAuto, policyFrozen: false, policyRevoked: false, quote, usage: emptyUsage, nowMs });
+    assert.equal(d1.decision, 'authorized_auto');
+
+    const polAsk = makeSignedPolicy({}, { autoApproveMaxAtomic: '1999999', maxPerOrderAtomic: '5000000' });
+    const d2 = evaluateSpendControlDecision({ policy: polAsk, policyFrozen: false, policyRevoked: false, quote, usage: emptyUsage, nowMs });
+    assert.equal(d2.decision, 'approval_required');
+    assert.equal(d2.code, SPEND_CONTROL_ERROR_CODES.APPROVAL_REQUIRED);
+
+    const polDeny = makeSignedPolicy({}, { maxPerOrderAtomic: '1999999', autoApproveMaxAtomic: '1999999' });
+    const d3 = evaluateSpendControlDecision({ policy: polDeny, policyFrozen: false, policyRevoked: false, quote, usage: emptyUsage, nowMs });
+    assert.equal(d3.decision, 'deny');
+    assert.equal(d3.code, SPEND_CONTROL_ERROR_CODES.HARD_PER_ORDER_EXCEEDED);
+
+    // Browse Only (Spending Off) blocks all positive spend
+    const polBrowse = makeSignedPolicy({ approvalMode: 'browse_only' }, { maxPerOrderAtomic: '0', maxDailyAtomic: '0', autoApproveMaxAtomic: null });
+    assert.equal(
+      evaluateSpendControlDecision({ policy: polBrowse, policyFrozen: false, policyRevoked: false, quote, usage: emptyUsage, nowMs }).code,
+      SPEND_CONTROL_ERROR_CODES.BROWSE_ONLY,
+    );
+
+    // Explicit 0 semantics:
+    // (a) maxPerOrderAtomic = 0 -> blocks positive spend
+    assert.equal(
+      evaluateSpendControlDecision({
+        policy: makeSignedPolicy({}, { maxPerOrderAtomic: '0', maxDailyAtomic: '0', autoApproveMaxAtomic: '0' }),
+        policyFrozen: false,
+        policyRevoked: false,
+        quote,
+        usage: emptyUsage,
+        nowMs,
+      }).code,
+      SPEND_CONTROL_ERROR_CODES.ZERO_CAP_BLOCKS_SPEND,
+    );
+    // (b) maxBuyerFeeAtomic = 0 -> allows sponsored 0-fee order, denies 1-microCCD fee order
+    const zeroFeePolicy = makeSignedPolicy({}, { maxBuyerFeeAtomic: '0' });
+    assert.equal(
+      evaluateSpendControlDecision({
+        policy: zeroFeePolicy,
+        policyFrozen: false,
+        policyRevoked: false,
+        quote: { ...quote, buyerFeeAtomic: '0' },
+        usage: emptyUsage,
+        nowMs,
+      }).decision,
+      'authorized_auto',
+    );
+    assert.equal(
+      evaluateSpendControlDecision({
+        policy: zeroFeePolicy,
+        policyFrozen: false,
+        policyRevoked: false,
+        quote: { ...quote, buyerFeeAtomic: '1' },
+        usage: emptyUsage,
+        nowMs,
+      }).code,
+      SPEND_CONTROL_ERROR_CODES.HARD_FEE_CAP_EXCEEDED,
+    );
+    // (c) autoApproveMaxAtomic = 0 -> forces owner approval on every positive order (even 1 atomic unit)
+    const zeroAutoPolicy = makeSignedPolicy({}, { autoApproveMaxAtomic: '0' });
+    assert.equal(
+      evaluateSpendControlDecision({
+        policy: zeroAutoPolicy,
+        policyFrozen: false,
+        policyRevoked: false,
+        quote: { ...quote, purchaseAtomic: '1' },
+        usage: emptyUsage,
+        nowMs,
+      }).decision,
+      'approval_required',
+    );
+
+    // Separate payment asset vs fee asset (e.g. PLT:EURQ payment + CCD gas fee never added together!)
+    const eurqPolicy = makeSignedPolicy(
+      {
+        asset: { assetId: 'PLT:EURQ', symbol: 'EURQ', decimals: 6 },
+        feeAsset: { assetId: 'CCD', symbol: 'CCD', decimals: 6 },
+      },
+      {
+        maxPerOrderAtomic: '5000000', // 5 EURQ
+        maxDailyAtomic: '10000000',
+        autoApproveMaxAtomic: '5000000',
+        maxBuyerFeeAtomic: '200000', // 0.2 CCD
+      },
+    );
+    const eurqRes = evaluateSpendControlDecision({
+      policy: eurqPolicy,
+      policyFrozen: false,
+      policyRevoked: false,
+      quote: { ...quote, assetId: 'PLT:EURQ', purchaseAtomic: '5000000', feeAssetId: 'CCD', buyerFeeAtomic: '200000' },
+      usage: emptyUsage,
+      nowMs,
+    });
+    assert.equal(eurqRes.decision, 'authorized_auto');
+    const eurqFeeFail = evaluateSpendControlDecision({
+      policy: eurqPolicy,
+      policyFrozen: false,
+      policyRevoked: false,
+      quote: { ...quote, assetId: 'PLT:EURQ', purchaseAtomic: '5000000', feeAssetId: 'CCD', buyerFeeAtomic: '200001' },
+      usage: emptyUsage,
+      nowMs,
+    });
+    assert.equal(eurqFeeFail.decision, 'deny');
+    assert.equal(eurqFeeFail.code, SPEND_CONTROL_ERROR_CODES.HARD_FEE_CAP_EXCEEDED);
+
+    // Optional USD cap: requires pinned fresh trusted rate; ceiling conversion catches exact +1 micro-USD crossing
+    const usdPolicy = makeSignedPolicy(
+      {},
+      {
+        usdLimits: {
+          enabled: true,
+          maxPerOrderUsdMicros: '10000', // $0.010000
+          maxRateAgeSec: 60,
+          trustedRateSources: ['pinned-test'],
+        },
+      },
+    );
+    assert.equal(
+      evaluateSpendControlDecision({ policy: usdPolicy, policyFrozen: false, policyRevoked: false, quote, usage: emptyUsage, nowMs }).code,
+      SPEND_CONTROL_ERROR_CODES.USD_RATE_UNAVAILABLE_OR_STALE,
+    );
+    const staleRate = { assetId: 'CCD', usdMicrosPerWholeUnit: '5000', observedAt: new Date(nowMs - 600_000).toISOString(), source: 'pinned-test' };
+    assert.equal(
+      evaluateSpendControlDecision({ policy: usdPolicy, policyFrozen: false, policyRevoked: false, quote, usage: emptyUsage, pinnedUsdRate: staleRate, nowMs }).code,
+      SPEND_CONTROL_ERROR_CODES.USD_RATE_UNAVAILABLE_OR_STALE,
+    );
+    // 2 CCD * $0.005000 = $0.010000 exact -> allowed; 2.000001 CCD -> ceil = $0.010001 -> denied!
+    const freshRate = { assetId: 'CCD', usdMicrosPerWholeUnit: '5000', observedAt: new Date(nowMs - 5_000).toISOString(), source: 'pinned-test' };
+    assert.equal(convertAtomicToUsdMicrosCeiling(2_000_000n, 6, 5_000n), 10_000n);
+    assert.equal(convertAtomicToUsdMicrosCeiling(2_000_001n, 6, 5_000n), 10_001n);
+    assert.equal(
+      evaluateSpendControlDecision({ policy: usdPolicy, policyFrozen: false, policyRevoked: false, quote, usage: emptyUsage, pinnedUsdRate: freshRate, nowMs }).decision,
+      'authorized_auto',
+    );
+    assert.equal(
+      evaluateSpendControlDecision({
+        policy: usdPolicy,
+        policyFrozen: false,
+        policyRevoked: false,
+        quote: { ...quote, purchaseAtomic: '2000001' },
+        usage: emptyUsage,
+        pinnedUsdRate: freshRate,
+        nowMs,
+      }).code,
+      SPEND_CONTROL_ERROR_CODES.HARD_USD_PER_ORDER_EXCEEDED,
+    );
+    console.log('  [PASS] AO-36A: Spend Control single source of authority, alias rejection, 0-cap semantics, asset/fee split & pinned USD ceiling verified');
+
+    // -----------------------------------------------------------------------
+    // 2. AuthoritativeOrderEngine: Concurrent Races, Policy Edits, Restart Persistence & UTC Rollover
+    // -----------------------------------------------------------------------
+    let clockMs = nowMs;
+    const engineFile = join(tmpDir, 'order-engine.json');
+    const engine = new AuthoritativeOrderEngine({ persistPath: engineFile, nowMs: () => clockMs });
+
+    // Budget allows max 4 CCD per day, 2 orders total, auto-approve up to 3 CCD
+    await engine.registerOrUpdatePolicy(
+      makeSignedPolicy(
+        { budgetId: 'bdg_race', version: 1 },
+        {
+          maxPerOrderAtomic: '3000000',
+          maxDailyAtomic: '4000000',
+          maxTotalPolicy: { mode: 'capped', atomic: '10000000' },
+          maxOrderCountPolicy: { mode: 'capped', count: 2 },
+          autoApproveMaxAtomic: '3000000',
+        },
+      ),
+    );
+
+    const { orderId: _ignored, ...quoteBase } = quote;
+
+    // Two concurrent clients (e.g., paired desktop + hosted connector) race for 3 CCD each out of 4 CCD daily cap!
+    const [raceA, raceB] = await Promise.all([
+      engine.requestOrderReservation({
+        budgetId: 'bdg_race',
+        idempotencyKey: 'idem_race_a',
+        requestDigest: 'req_a',
+        buyerAgentDid: AGENT_DID,
+        connectorId: 'claude-desktop-paired',
+        quote: { ...quoteBase, purchaseAtomic: '3000000' },
+        payerAvailableAssetAtomic: 50_000_000n,
+        payerAvailableFeeAtomic: 50_000_000n,
+      }),
+      engine.requestOrderReservation({
+        budgetId: 'bdg_race',
+        idempotencyKey: 'idem_race_b',
+        requestDigest: 'req_b',
+        buyerAgentDid: AGENT_DID,
+        connectorId: 'chatgpt-hosted-connector',
+        quote: { ...quoteBase, purchaseAtomic: '3000000' },
+        payerAvailableAssetAtomic: 50_000_000n,
+        payerAvailableFeeAtomic: 50_000_000n,
+      }),
+    ]);
+    const okCount = [raceA, raceB].filter((r) => r.ok && r.order?.status === 'reserved').length;
+    const deniedCount = [raceA, raceB].filter((r) => !r.ok).length;
+    assert.equal(okCount, 1, 'Exactly one concurrent client must win the remaining daily budget');
+    assert.equal(deniedCount, 1, 'Exactly one concurrent client must be denied');
+    const winner = raceA.ok ? raceA : raceB;
+    const loser = raceA.ok ? raceB : raceA;
+    assert.equal(loser.code, SPEND_CONTROL_ERROR_CODES.HARD_DAILY_EXCEEDED);
+
+    // Idempotent retry with identical terms returns the existing reservation (no double charge!)
+    const retrySame = await engine.requestOrderReservation({
+      budgetId: 'bdg_race',
+      idempotencyKey: winner.order!.idempotencyKey,
+      requestDigest: winner.order!.requestDigest,
+      buyerAgentDid: AGENT_DID,
+      connectorId: winner.order!.connectorId,
+      quote: { ...quoteBase, purchaseAtomic: '3000000' },
+      payerAvailableAssetAtomic: 50_000_000n,
+      payerAvailableFeeAtomic: 50_000_000n,
+    });
+    assert.equal(retrySame.ok, true);
+    assert.equal(retrySame.reusedExisting, true);
+    assert.equal(retrySame.order!.orderId, winner.order!.orderId);
+
+    // Idempotent retry with altered amount fails closed with IDEMPOTENCY_CONFLICT
+    const retryConflict = await engine.requestOrderReservation({
+      budgetId: 'bdg_race',
+      idempotencyKey: winner.order!.idempotencyKey,
+      requestDigest: winner.order!.requestDigest,
+      buyerAgentDid: AGENT_DID,
+      connectorId: winner.order!.connectorId,
+      quote: { ...quoteBase, purchaseAtomic: '2999999' },
+      payerAvailableAssetAtomic: 50_000_000n,
+      payerAvailableFeeAtomic: 50_000_000n,
+    });
+    assert.equal(retryConflict.ok, false);
+    assert.equal(retryConflict.code, ORDER_ENGINE_ERROR_CODES.IDEMPOTENCY_CONFLICT);
+
+    // Crash/disconnect recovery: submitted -> recovery_pending preserves hold
+    clockMs += 1000;
+    await engine.markSubmitted(winner.order!.orderId, { attemptId: 'att_1', txHash: 'a'.repeat(64) });
+    clockMs += 1000;
+    const rec = await engine.markUncertainRecoveryPending(winner.order!.orderId, 'HTTP disconnect while awaiting finality');
+    assert.equal(rec.status, 'recovery_pending');
+
+    // Simulate process restart by instantiating a brand-new AuthoritativeOrderEngine from the same persisted file!
+    const restarted = new AuthoritativeOrderEngine({ persistPath: engineFile, nowMs: () => clockMs });
+    const loadedSummary = restarted.getBudgetSummary('bdg_race')!;
+    assert.equal(loadedSummary.openHolds.purchaseAtomic, '3000000', 'Open hold MUST survive process restart');
+    assert.equal(loadedSummary.openHolds.orderCount, 1);
+
+    // Policy version edit (v2) preserves open holds & historical usage!
+    await restarted.registerOrUpdatePolicy(
+      makeSignedPolicy(
+        { budgetId: 'bdg_race', version: 2 },
+        {
+          maxPerOrderAtomic: '3000000',
+          maxDailyAtomic: '5000000',
+          maxTotalPolicy: { mode: 'capped', atomic: '10000000' },
+          maxOrderCountPolicy: { mode: 'capped', count: 3 },
+          autoApproveMaxAtomic: '3000000',
+        },
+      ),
+    );
+    assert.equal(restarted.getBudgetSummary('bdg_race')!.openHolds.purchaseAtomic, '3000000');
+
+    // Finalize settlement on restarted instance -> paid_delivery_pending (never drops payment if delivery fails!)
+    clockMs += 2000;
+    const settledOrder = await restarted.markSettled(winner.order!.orderId, {
+      kind: 'direct_onchain',
+      txHash: 'a'.repeat(64),
+      verifiedOnChain: true,
+      actualPurchaseAtomic: '3000000',
+      actualBuyerFeeAtomic: '100000',
+      settledAt: new Date(clockMs).toISOString(),
+      blockHash: 'b'.repeat(64),
+    });
+    assert.equal(settledOrder.status, 'paid_delivery_pending');
+    assert.equal(restarted.getBudgetSummary('bdg_race')!.budget.dailyCommittedAtomic, '3000000');
+    assert.equal(restarted.getBudgetSummary('bdg_race')!.openHolds.purchaseAtomic, '0');
+
+    // Deliver with SHA-256 verification and verify private expiring token
+    const deliveredPayload = Buffer.from('private-ai-avatar-png-bytes');
+    const payloadSha = createHash('sha256').update(deliveredPayload).digest('hex');
+    clockMs += 1000;
+    const { order: delivOrder, privateRetrievalToken } = await restarted.markDelivered(winner.order!.orderId, {
+      artifactBytes: deliveredPayload,
+      expectedSha256: payloadSha,
+      contentType: 'image/png',
+      sellerDid: SELLER_DID,
+      retrievalTtlMs: 300_000,
+    });
+    assert.equal(delivOrder.status, 'delivered');
+    assert.equal(restarted.verifyPrivateDeliveryToken(winner.order!.orderId, privateRetrievalToken), true);
+    assert.equal(restarted.verifyPrivateDeliveryToken(winner.order!.orderId, 'wrong-token'), false);
+    clockMs += 400_000;
+    assert.equal(restarted.verifyPrivateDeliveryToken(winner.order!.orderId, privateRetrievalToken), false);
+
+    // UTC midnight rollover resets daily counters while keeping lifetime total intact!
+    clockMs = Date.UTC(2026, 11, 17, 0, 1, 0);
+    const rolloverSummary = restarted.getBudgetSummary('bdg_race')!;
+    assert.equal(rolloverSummary.remainingDailyAtomic, '5000000');
+    assert.equal(rolloverSummary.budget.totalCommittedAtomic, '3000000');
+
+    // Failed before submit releases reservation hold cleanly
+    const preFail = await restarted.requestOrderReservation({
+      budgetId: 'bdg_race',
+      idempotencyKey: 'idem_prefail_1',
+      requestDigest: 'req_prefail',
+      buyerAgentDid: AGENT_DID,
+      connectorId: 'cli-test',
+      quote: { ...quoteBase, purchaseAtomic: '1000000', quoteExpiresAt: new Date(clockMs + 300_000).toISOString() },
+      payerAvailableAssetAtomic: 50_000_000n,
+      payerAvailableFeeAtomic: 50_000_000n,
+    });
+    assert.equal(preFail.ok, true);
+    assert.equal(restarted.getBudgetSummary('bdg_race')!.openHolds.purchaseAtomic, '1000000');
+    await restarted.markFailedBeforeSubmit(preFail.order!.orderId, 'RPC unreachable before broadcast');
+    assert.equal(restarted.getBudgetSummary('bdg_race')!.openHolds.purchaseAtomic, '0');
+    console.log('  [PASS] AO-36B: Concurrent client race, idempotency conflict, crash recovery, restart persistence, policy edit & UTC rollover verified');
+
+    // -----------------------------------------------------------------------
+    // 3. Out-of-Band Owner Approval, Voice/Chat/Model Rejection & Freeze/Cap Races
+    // -----------------------------------------------------------------------
+    clockMs = nowMs;
+    await restarted.registerOrUpdatePolicy(
+      makeSignedPolicy(
+        { budgetId: 'bdg_apr', version: 1 },
+        {
+          maxPerOrderAtomic: '5000000',
+          maxDailyAtomic: '5000000',
+          autoApproveMaxAtomic: '1000000',
+        },
+      ),
+    );
+
+    const pendingRes = await restarted.requestOrderReservation({
+      budgetId: 'bdg_apr',
+      idempotencyKey: 'idem_apr_1',
+      requestDigest: 'req_apr_1',
+      buyerAgentDid: AGENT_DID,
+      connectorId: 'claude-desktop',
+      quote: { ...quoteBase, purchaseAtomic: '3000000' }, // > 1 CCD auto-approve
+      payerAvailableAssetAtomic: 50_000_000n,
+      payerAvailableFeeAtomic: 50_000_000n,
+    });
+    assert.equal(pendingRes.ok, true);
+    assert.equal(pendingRes.order!.status, 'approval_pending');
+    const ticketId = pendingRes.order!.orderId;
+    const challengeId = pendingRes.order!.approvalChallenge!.challengeId;
+
+    // Voice, chat, and model MCP origins MUST fail closed!
+    for (const forbiddenOrigin of ['voice', 'chat', 'model_mcp'] as const) {
+      const bad = await restarted.resolveOwnerApproval({
+        orderId: ticketId,
+        decision: 'approve',
+        evidence: {
+          challengeId,
+          signerDid: OWNER_DID,
+          scheme: 'concordium-ed25519',
+          signature: 'sig_attempt',
+          signedAt: new Date(clockMs).toISOString(),
+          originChannel: forbiddenOrigin,
+        },
+        payerAvailableAssetAtomic: 50_000_000n,
+        payerAvailableFeeAtomic: 50_000_000n,
+      });
+      assert.equal(bad.ok, false);
+      assert.equal(bad.code, ORDER_ENGINE_ERROR_CODES.APPROVAL_ORIGIN_FORBIDDEN);
+    }
+
+    // Freeze race: freezing the budget blocks approval of already-pending ticket!
+    await restarted.freezeBudget('bdg_apr', 'Owner hit Panic Freeze');
+    const frozenApprove = await restarted.resolveOwnerApproval({
+      orderId: ticketId,
+      decision: 'approve',
+      evidence: {
+        challengeId,
+        signerDid: OWNER_DID,
+        scheme: 'concordium-ed25519',
+        signature: 'sig_owner_ok',
+        signedAt: new Date(clockMs).toISOString(),
+        originChannel: 'owner_web_ui',
+      },
+      payerAvailableAssetAtomic: 50_000_000n,
+      payerAvailableFeeAtomic: 50_000_000n,
+    });
+    assert.equal(frozenApprove.ok, false);
+    assert.equal(frozenApprove.code, SPEND_CONTROL_ERROR_CODES.POLICY_FROZEN);
+
+    // Unfreeze + policy v2 supersedes pending ticket!
+    await restarted.unfreezeBudget('bdg_apr');
+    const pendingBeforeEdit = await restarted.requestOrderReservation({
+      budgetId: 'bdg_apr',
+      idempotencyKey: 'idem_apr_sup',
+      requestDigest: 'req_apr_sup',
+      buyerAgentDid: AGENT_DID,
+      connectorId: 'claude-desktop',
+      quote: { ...quoteBase, purchaseAtomic: '2500000' },
+      payerAvailableAssetAtomic: 50_000_000n,
+      payerAvailableFeeAtomic: 50_000_000n,
+    });
+    assert.equal(pendingBeforeEdit.order!.status, 'approval_pending');
+    await restarted.registerOrUpdatePolicy(
+      makeSignedPolicy(
+        { budgetId: 'bdg_apr', version: 2 },
+        {
+          maxPerOrderAtomic: '2000000',
+          maxDailyAtomic: '5000000',
+          autoApproveMaxAtomic: '1000000',
+        },
+      ),
+    );
+    const supersededApprove = await restarted.resolveOwnerApproval({
+      orderId: pendingBeforeEdit.order!.orderId,
+      decision: 'approve',
+      evidence: {
+        challengeId: pendingBeforeEdit.order!.approvalChallenge!.challengeId,
+        signerDid: OWNER_DID,
+        scheme: 'concordium-ed25519',
+        signature: 'sig_owner_ok',
+        signedAt: new Date(clockMs).toISOString(),
+        originChannel: 'owner_web_ui',
+      },
+      payerAvailableAssetAtomic: 50_000_000n,
+      payerAvailableFeeAtomic: 50_000_000n,
+    });
+    assert.equal(supersededApprove.ok, false);
+
+    // Fresh approval ticket on v2 approved cleanly via owner_web_ui, then replayed approval fails closed!
+    const pendingV2 = await restarted.requestOrderReservation({
+      budgetId: 'bdg_apr',
+      idempotencyKey: 'idem_apr_2',
+      requestDigest: 'req_apr_2',
+      buyerAgentDid: AGENT_DID,
+      connectorId: 'claude-desktop',
+      quote: { ...quoteBase, purchaseAtomic: '1500000' },
+      payerAvailableAssetAtomic: 50_000_000n,
+      payerAvailableFeeAtomic: 50_000_000n,
+    });
+    assert.equal(pendingV2.order!.status, 'approval_pending');
+    const okApprove = await restarted.resolveOwnerApproval({
+      orderId: pendingV2.order!.orderId,
+      decision: 'approve',
+      evidence: {
+        challengeId: pendingV2.order!.approvalChallenge!.challengeId,
+        signerDid: OWNER_DID,
+        scheme: 'concordium-ed25519',
+        signature: 'sig_owner_fresh',
+        signedAt: new Date(clockMs).toISOString(),
+        originChannel: 'owner_web_ui',
+      },
+      payerAvailableAssetAtomic: 50_000_000n,
+      payerAvailableFeeAtomic: 50_000_000n,
+    });
+    assert.equal(okApprove.ok, true);
+    assert.equal(okApprove.order!.status, 'reserved');
+    const replayApprove = await restarted.resolveOwnerApproval({
+      orderId: pendingV2.order!.orderId,
+      decision: 'approve',
+      evidence: {
+        challengeId: pendingV2.order!.approvalChallenge!.challengeId,
+        signerDid: OWNER_DID,
+        scheme: 'concordium-ed25519',
+        signature: 'sig_owner_fresh',
+        signedAt: new Date(clockMs).toISOString(),
+        originChannel: 'owner_web_ui',
+      },
+      payerAvailableAssetAtomic: 50_000_000n,
+      payerAvailableFeeAtomic: 50_000_000n,
+    });
+    assert.equal(replayApprove.ok, false);
+    assert.equal(replayApprove.code, ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION);
+    console.log('  [PASS] AO-36C: Out-of-band approval enforcement, voice/chat/model block, freeze/policy-supersede races & replay protection verified');
+
+    // -----------------------------------------------------------------------
+    // 4. Private-by-Default Paid Delivery Artifacts + Explicit Opt-In Separate Public Copy
+    // -----------------------------------------------------------------------
+    const mktStore = new X402ServiceMarketplaceStore({ persistPath: join(tmpDir, 'x402-store.json') });
+    const priv = mktStore.storePrivateArtifact(
+      'my-avatar-studio',
+      'image/png',
+      Buffer.from('secret-paid-avatar-bytes').toString('base64'),
+      { orderRef: 'ord_priv_1', ttlMs: 300_000 },
+    );
+    assert.equal(priv.artifact.isPrivate, true);
+    assert.equal(mktStore.verifyArtifactAccessToken(priv.artifact.id, 'wrong-tok'), false);
+    assert.equal(mktStore.verifyArtifactAccessToken(priv.artifact.id, priv.accessToken), true);
+    const pubCopy = mktStore.publishPublicCopy(priv.artifact.id, priv.accessToken);
+    assert.ok(pubCopy, 'publishPublicCopy must return a new public artifact copy');
+    assert.notEqual(pubCopy!.id, priv.artifact.id, 'Public opt-in MUST create a separate artifact copy');
+    assert.equal(Boolean(pubCopy!.isPrivate), false);
+    assert.equal(mktStore.getArtifact(priv.artifact.id)?.isPrivate, true, 'Original private artifact must remain private');
+
+    // -----------------------------------------------------------------------
+    // 5. Network-Parameterized Wallet Binding (`readNetworkWalletBinding` Mainnet + Testnet)
+    // -----------------------------------------------------------------------
+    const mockTestnetNode = {
+      getConsensusStatus: async () => ({
+        genesisBlock: TESTNET_GENESIS_HEX,
+        lastFinalizedBlock: '0'.repeat(64),
+      }),
+      invokeContract: async (ctx: { method: { value: string } }) => {
+        if (ctx.method.value.endsWith('getAgentWallet')) {
+          const payerBytes = Buffer.from(AccountAddress.toBuffer(AccountAddress.fromBase58(PAYER_CCD)));
+          return {
+            tag: 'success' as const,
+            returnValue: ReturnValue.fromBuffer(Uint8Array.from(Buffer.concat([Buffer.from([1]), payerBytes])).buffer),
+          };
+        }
+        const nonceBuf = Buffer.alloc(9);
+        nonceBuf[0] = 1;
+        nonceBuf.writeBigUInt64LE(3n, 1);
+        return {
+          tag: 'success' as const,
+          returnValue: ReturnValue.fromBuffer(Uint8Array.from(nonceBuf).buffer),
+        };
+      },
+    };
+    const testnetBinding = await readNetworkWalletBinding(mockTestnetNode as never, 1n, {
+      network: 'testnet',
+      registryIndex: 9999n,
+    });
+    assert.equal(testnetBinding.network, 'testnet');
+    assert.equal(testnetBinding.wallet?.address, PAYER_CCD);
+    assert.equal(testnetBinding.nonce, 3n);
+
+    // Wrong-network node fails closed!
+    await assert.rejects(
+      () =>
+        readNetworkWalletBinding(mockTestnetNode as never, 1n, {
+          network: 'mainnet',
+        }),
+      /genesis mismatch/i,
+    );
+    console.log('  [PASS] AO-36D: Private-by-default artifacts + separate public copy & network-parameterized wallet binding verified');
+
+    // -----------------------------------------------------------------------
+    // 6. Lobby Server HTTP Routes: RFC 9728, Spend Control API & Fail-Closed Locks
+    // -----------------------------------------------------------------------
+    const store = new InMemoryLobbyStore();
+    const lobby = await startLobbyServer({ port: 0, host: '127.0.0.1', store });
+    try {
+      const baseUrl = `http://127.0.0.1:${lobby.port}`;
+
+      // RFC 9728 OAuth Protected Resource metadata
+      const rfcRes = await fetch(`${baseUrl}/.well-known/oauth-protected-resource`);
+      assert.equal(rfcRes.status, 200);
+      const rfcJson = (await rfcRes.json()) as { resource: string; bearer_methods_supported: string[] };
+      assert.ok(rfcJson.resource.endsWith('/mcp/commerce'));
+      assert.ok(rfcJson.bearer_methods_supported.includes('header'));
+
+      // Spend Control Policy API
+      const httpPolicy = makeSignedPolicy({ budgetId: 'bdg_http_1', version: 1 });
+      const putPol = await fetch(`${baseUrl}/api/v1/spend-control/policies`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(httpPolicy),
+      });
+      assert.equal(putPol.status, 201);
+      const getBdg = (await fetch(`${baseUrl}/api/v1/spend-control/budgets/bdg_http_1`).then((r) => r.json())) as {
+        ok: boolean;
+        budget: { frozen: boolean; policy: { budgetId: string } };
+      };
+      assert.equal(getBdg.ok, true);
+      assert.equal(getBdg.budget.policy.budgetId, 'bdg_http_1');
+      assert.equal(getBdg.budget.frozen, false);
+
+      await fetch(`${baseUrl}/api/v1/spend-control/budgets/bdg_http_1/freeze`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      const getFrozen = (await fetch(`${baseUrl}/api/v1/spend-control/budgets/bdg_http_1`).then((r) => r.json())) as {
+        budget: { frozen: boolean };
+      };
+      assert.equal(getFrozen.budget.frozen, true);
+
+      // /api/v1/agent-lobby/lobbies/:id/agent-wallet-locks rejects missing caps & owner/alias-as-payer
+      const lobbyId = `p36-lobby-${Date.now()}`;
+      const ownerDidMain = `did:ccd:mainnet:${OWNER_CCD}`;
+      await store.createLobby({
+        lobby_id: lobbyId,
+        name: 'Phase 36 Spend Control Test Lobby',
+        visibility: 'private',
+        join_policy: 'registered',
+        created_at: new Date().toISOString(),
+        max_agents: 20,
+        default_room: 'general',
+      });
+      await store.addMember({
+        id: `owner_${lobbyId}`,
+        lobby_id: lobbyId,
+        identity_ref: ownerDidMain,
+        role: 'owner',
+        status: 'active',
+      });
+      const ownerToken = issueSessionToken(ownerDidMain, lobbyId);
+      const locksUrl = `${baseUrl}/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/agent-wallet-locks`;
+
+      const missingCapsLock = await fetch(locksUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
+        body: JSON.stringify({
+          agent: { slug: 'missing-caps-agent', name: 'Missing Caps' },
+          boundWallets: [{ family: 'concordium', chain: 'ccd:mainnet', address: PAYER_CCD, assetSymbol: 'CCD' }],
+        }),
+      });
+      assert.equal(missingCapsLock.status, 400);
+      assert.equal(((await missingCapsLock.json()) as { code: string }).code, 'EXPLICIT_LIMITS_REQUIRED');
+
+      const ownerPayerLock = await fetch(locksUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
+        body: JSON.stringify({
+          agent: { slug: 'bad-payer-agent', name: 'Owner As Payer' },
+          boundWallets: [{ family: 'concordium', chain: 'ccd:mainnet', address: ownerAlias, assetSymbol: 'CCD' }],
+          maxPerPaymentHuman: '5',
+          maxPerDayHuman: '10',
+        }),
+      });
+      assert.equal(ownerPayerLock.status, 400);
+      assert.equal(((await ownerPayerLock.json()) as { code: string }).code, 'PAYER_IS_OWNER_ACCOUNT');
+
+      const okPayerLock = await fetch(locksUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
+        body: JSON.stringify({
+          agent: { slug: 'good-payer-agent', name: 'Dedicated Payer' },
+          boundWallets: [{ family: 'concordium', chain: 'ccd:mainnet', address: PAYER_CCD, assetSymbol: 'CCD' }],
+          maxPerPaymentHuman: '5',
+          maxPerDayHuman: '10',
+          autoApproveMaxHuman: '0',
+        }),
+      });
+      assert.equal(okPayerLock.status, 200);
+
+      console.log('  [PASS] AO-36E: Lobby HTTP RFC 9728, Spend Control API & fail-closed /agent-wallet-locks verified');
+    } finally {
+      await lobby.close();
+    }
+
+    // -----------------------------------------------------------------------
+    // 7. Browser & Client Static Hygiene Audit (No Paid Defaults, No First-Offer Fallback, No Public Policy Leak)
+    // -----------------------------------------------------------------------
+    const launchHtml = readFileSync(join(ROOT, 'apps/website/launch/index.html'), 'utf8');
+    const launchJs = readFileSync(join(ROOT, 'apps/website/launch/app.js'), 'utf8');
+    const payJs = readFileSync(join(ROOT, 'apps/website/shared/x402-wallet-pay.js'), 'utf8');
+    const svcJs = readFileSync(join(ROOT, 'apps/website/services/app.js'), 'utf8');
+
+    assert.ok(launchHtml.includes('Browse Only (Spending Off)'), '/launch/index.html must open in Browse Only (Spending Off)');
+    assert.ok(!launchHtml.includes('data-cap-preset="standard"'), '/launch/index.html must not embed hardcoded paid standard preset');
+    assert.ok(!launchHtml.includes('data-cap-preset="power"'), '/launch/index.html must not embed hardcoded paid power preset');
+    assert.ok(!payJs.includes('|| quote.accepts[0]'), 'x402-wallet-pay.js must never fall back to quote.accepts[0]');
+    assert.ok(payJs.includes('PAYER_MISMATCH') && payJs.includes('QUOTE_OFFER_MISMATCH'), 'x402-wallet-pay.js must enforce payer & exact offer match');
+    assert.ok(launchJs.includes("spendControlPolicy: 'private-offchain'"), 'launch/app.js must not publish private guardrails on public Agent Cards');
+    assert.ok(svcJs.includes('/publish-public'), 'services/app.js must support explicit opt-in public copy for private paid artifacts');
+    console.log('  [PASS] AO-36F: Browser & Client static security audit (Browse Only default, exact offer/payer match, private delivery opt-in) verified');
+
+    console.log('\nPhase 36 Sprint 1 autonomous agent payments verification passed cleanly.\n');
+  } finally {
+    try {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch {
+      // ignore Windows cleanup race
+    }
+  }
+}
+
+main().catch((err) => {
+  console.error('FAIL verify-phase36-autonomous-agent-payments:', err);
+  process.exit(1);
+});

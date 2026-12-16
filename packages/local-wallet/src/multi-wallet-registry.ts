@@ -57,33 +57,13 @@ export interface AgentWalletLockPreset {
 export const AGENT_WALLET_LOCK_PRESETS: AgentWalletLockPreset[] = [
   {
     id: 'safe-read-only',
-    label: 'Safe ($0 Read-Only)',
-    description: 'Agent receives a verified Concordium Agent ID with $0 spending authority.',
+    label: 'Browse Only (Spending Off)',
+    description: 'Agent receives a verified Concordium Agent ID with 0 spending authority until you configure Spend Control.',
     mandatePreset: 'read-only',
     maxPerPaymentHuman: '0',
     maxPerDayHuman: '0',
     autoApproveMaxHuman: '0',
     ttlHours: 24,
-  },
-  {
-    id: 'standard-commerce',
-    label: 'Standard ($5/tx · $25/day)',
-    description: 'Autonomous up to $2/tx; human approval required between $2 and $5; hard stop at $25/day.',
-    mandatePreset: 'commerce-capped',
-    maxPerPaymentHuman: '5',
-    maxPerDayHuman: '25',
-    autoApproveMaxHuman: '2',
-    ttlHours: 24,
-  },
-  {
-    id: 'power-commerce',
-    label: 'Power ($25/tx · $100/day)',
-    description: 'Autonomous up to $10/tx; human approval required between $10 and $25; hard stop at $100/day.',
-    mandatePreset: 'commerce-capped',
-    maxPerPaymentHuman: '25',
-    maxPerDayHuman: '100',
-    autoApproveMaxHuman: '10',
-    ttlHours: 72,
   },
 ];
 
