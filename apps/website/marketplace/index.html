@@ -306,8 +306,13 @@
               <option value="ollama">Local Ollama (Zero Cloud API Cost)</option>
             </select>
           </label>
-          <label class="mkt-field">AI Model (Pick from Dropdown)
+          <label class="mkt-field">
+            <span style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <span>AI Model (Live from Your Lobby Key · Image Gen &amp; Thinking Tagged)</span>
+              <button type="button" class="mkt-btn secondary sm" id="btn-refresh-seller-models" style="padding:2px 8px;font-size:11px;">Fetch Live Models</button>
+            </span>
             <select id="seller-model" class="mkt-select"></select>
+            <span id="seller-model-status" style="font-size:11px;color:var(--color-cyan);"></span>
           </label>
         </div>
         <div class="mkt-row">
@@ -351,6 +356,7 @@
               <input id="rail-ccd-amount" class="mkt-input" value="5" placeholder="Amount" />
               <select id="rail-ccd-asset" class="mkt-select"><option value="CCD">CCD</option><option value="EURQ">EURQ</option><option value="USDR">USDR</option></select>
             </div>
+            <div id="rail-ccd-usd-hint" style="font-size:11px;color:var(--color-cyan);"></div>
             <input id="rail-ccd-payto" class="mkt-input" placeholder="Concordium 50-char address (4...)" />
           </div>
           <div class="mkt-rail-box">
@@ -359,6 +365,7 @@
               <input id="rail-eth-amount" class="mkt-input" value="0.05" placeholder="Amount" />
               <select id="rail-eth-asset" class="mkt-select"><option value="USDC">USDC</option><option value="ETH">ETH</option></select>
             </div>
+            <div id="rail-eth-usd-hint" style="font-size:11px;color:var(--color-cyan);"></div>
             <input id="rail-eth-payto" class="mkt-input" placeholder="0x... Ethereum address" />
           </div>
           <div class="mkt-rail-box">
@@ -367,6 +374,7 @@
               <input id="rail-bnb-amount" class="mkt-input" value="0.05" placeholder="Amount" />
               <select id="rail-bnb-asset" class="mkt-select"><option value="USDC">USDC</option><option value="BNB">BNB</option><option value="USDT">USDT</option></select>
             </div>
+            <div id="rail-bnb-usd-hint" style="font-size:11px;color:var(--color-cyan);"></div>
             <input id="rail-bnb-payto" class="mkt-input" placeholder="0x... BNB Smart Chain address" />
           </div>
           <div class="mkt-rail-box">
@@ -375,6 +383,7 @@
               <input id="rail-base-amount" class="mkt-input" value="0.05" placeholder="Amount" />
               <select id="rail-base-asset" class="mkt-select"><option value="USDC">USDC</option><option value="ETH">ETH</option></select>
             </div>
+            <div id="rail-base-usd-hint" style="font-size:11px;color:var(--color-cyan);"></div>
             <input id="rail-base-payto" class="mkt-input" placeholder="0x... Base address" />
           </div>
           <div class="mkt-rail-box">
@@ -383,6 +392,7 @@
               <input id="rail-sol-amount" class="mkt-input" value="0.05" placeholder="Amount" />
               <select id="rail-sol-asset" class="mkt-select"><option value="USDC">USDC</option><option value="SOL">SOL</option></select>
             </div>
+            <div id="rail-sol-usd-hint" style="font-size:11px;color:var(--color-cyan);"></div>
             <input id="rail-sol-payto" class="mkt-input" placeholder="Solana base58 address" />
           </div>
         </div>
@@ -524,6 +534,6 @@
     </div>
   </main>
 
-  <script type="module" src="/marketplace/app.js?v=4.7.0-pay1"></script>
+  <script type="module" src="/marketplace/app.js?v=4.7.0-pay2"></script>
 </body>
 </html>

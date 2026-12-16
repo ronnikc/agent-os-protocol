@@ -18,28 +18,30 @@ const LOBBY_ORIGIN = (() => {
 
 const PROVIDER_MODELS = {
   openai: [
-    { id: 'gpt-image-1', label: 'gpt-image-1 (Recommended · AI Avatars & Images)' },
-    { id: 'dall-e-3', label: 'dall-e-3 (AI Images)' },
-    { id: 'gpt-4o-mini', label: 'gpt-4o-mini (Fast Text & Research)' },
-    { id: 'gpt-4o', label: 'gpt-4o' },
-    { id: 'gpt-4.1', label: 'gpt-4.1' },
-    { id: 'gpt-5', label: 'gpt-5' },
+    { id: 'dall-e-3', label: 'dall-e-3 [Image Gen]', kind: 'image', imageGen: true, thinking: false },
+    { id: 'dall-e-2', label: 'dall-e-2 [Image Gen]', kind: 'image', imageGen: true, thinking: false },
+    { id: 'gpt-image-1', label: 'gpt-image-1 [Image Gen · Verified Org Only]', kind: 'image', imageGen: true, thinking: false },
+    { id: 'gpt-5', label: 'gpt-5 [Thinking]', kind: 'thinking', imageGen: false, thinking: true },
+    { id: 'o4-mini', label: 'o4-mini [Thinking]', kind: 'thinking', imageGen: false, thinking: true },
+    { id: 'gpt-4o-mini', label: 'gpt-4o-mini [Chat]', kind: 'text', imageGen: false, thinking: false },
+    { id: 'gpt-4o', label: 'gpt-4o [Chat]', kind: 'text', imageGen: false, thinking: false },
+    { id: 'gpt-4.1', label: 'gpt-4.1 [Chat]', kind: 'text', imageGen: false, thinking: false },
   ],
   gemini: [
-    { id: 'imagen-3.0-generate-002', label: 'imagen-3.0-generate-002 (AI Avatars & Images)' },
-    { id: 'gemini-2.5-flash-image', label: 'gemini-2.5-flash-image (Nano Banana · Fast Images)' },
-    { id: 'gemini-2.5-pro', label: 'gemini-2.5-pro (Deep Research & Reasoning)' },
-    { id: 'gemini-2.5-flash', label: 'gemini-2.5-flash (Fast)' },
+    { id: 'imagen-3.0-generate-002', label: 'imagen-3.0-generate-002 [Image Gen]', kind: 'image', imageGen: true, thinking: false },
+    { id: 'gemini-2.5-flash-image', label: 'gemini-2.5-flash-image [Image Gen]', kind: 'image', imageGen: true, thinking: false },
+    { id: 'gemini-2.5-pro', label: 'gemini-2.5-pro [Thinking]', kind: 'thinking', imageGen: false, thinking: true },
+    { id: 'gemini-2.5-flash', label: 'gemini-2.5-flash [Thinking]', kind: 'thinking', imageGen: false, thinking: true },
   ],
   anthropic: [
-    { id: 'claude-sonnet-4-5', label: 'claude-sonnet-4-5 (Recommended · Code & Audits)' },
-    { id: 'claude-opus-4-1', label: 'claude-opus-4-1 (Flagship Reasoning)' },
-    { id: 'claude-3-5-haiku-latest', label: 'claude-3-5-haiku-latest (Fast)' },
+    { id: 'claude-sonnet-4-5', label: 'claude-sonnet-4-5 [Thinking]', kind: 'thinking', imageGen: false, thinking: true },
+    { id: 'claude-opus-4-1', label: 'claude-opus-4-1 [Thinking]', kind: 'thinking', imageGen: false, thinking: true },
+    { id: 'claude-3-5-haiku-latest', label: 'claude-3-5-haiku-latest [Chat]', kind: 'text', imageGen: false, thinking: false },
   ],
   ollama: [
-    { id: 'llama3.2', label: 'llama3.2 (Local Zero-Cost)' },
-    { id: 'qwen2.5-coder:14b', label: 'qwen2.5-coder:14b (Local Code/CBOM)' },
-    { id: 'mistral', label: 'mistral (Local)' },
+    { id: 'llama3.2', label: 'llama3.2 [Chat · Local]', kind: 'text', imageGen: false, thinking: false },
+    { id: 'deepseek-r1:14b', label: 'deepseek-r1:14b [Thinking · Local]', kind: 'thinking', imageGen: false, thinking: true },
+    { id: 'qwen2.5-coder:14b', label: 'qwen2.5-coder:14b [Chat · Local]', kind: 'text', imageGen: false, thinking: false },
   ],
 };
 
@@ -95,7 +97,7 @@ const DEFAULT_STARTER_TEMPLATES = [
     title: 'AI Agent Avatar Studio',
     category: 'image-avatars',
     defaultProvider: 'openai',
-    defaultModelId: 'gpt-image-1',
+    defaultModelId: 'dall-e-3',
     defaultAgentRoleId: 'game-ui-and-2d-asset-designer',
     defaultSkills: ['personal-agent-launcher-and-5-tool-commerce', 'design-tokens-and-visual-polish'],
     defaultInstructionPrompt: 'Generate a crisp, high-contrast square 1024x1024 emblem/avatar portrait for an autonomous AI agent identity card.',
@@ -132,11 +134,21 @@ const state = {
   services: [],
   templates: DEFAULT_STARTER_TEMPLATES.slice(),
   sellerLobbies: [],
+  spotPrices: { source: 'stablecoin-par-only', pricesUsd: { USDC: 1, USDT: 1, USDR: 1 } },
+  liveModelsCache: new Map(),
   chainFilter: 'all',
   activeDrawerService: null,
   activeDrawerTemplateId: null,
   selectedSkills: new Set(['design-tokens-and-visual-polish', 'personal-agent-launcher-and-5-tool-commerce']),
 };
+
+function formatFactualUsd(usd) {
+  const n = Number(usd);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n < 0.01) return `$${n.toFixed(4)}`;
+  if (n < 0.1) return `$${n.toFixed(4)}`;
+  return `$${n.toFixed(2)}`;
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -161,13 +173,160 @@ function switchTab(tabId) {
   }
 }
 
+function renderGroupedModelOptions(sel, models, preferredModel, preferImage = false) {
+  sel.textContent = '';
+  const imageModels = models.filter((m) => m.imageGen || m.kind === 'image');
+  const thinkingModels = models.filter((m) => !m.imageGen && m.kind !== 'image' && (m.thinking || m.kind === 'thinking'));
+  const generalModels = models.filter((m) => !m.imageGen && m.kind !== 'image' && !m.thinking && m.kind !== 'thinking');
+
+  const appendGroup = (label, list) => {
+    if (list.length === 0) return;
+    const og = document.createElement('optgroup');
+    og.label = label;
+    for (const m of list) {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label || m.id;
+      og.appendChild(opt);
+    }
+    sel.appendChild(og);
+  };
+
+  if (preferImage) {
+    appendGroup('Image Generation Models [Image Gen]', imageModels);
+    appendGroup('Reasoning / Thinking Models [Thinking]', thinkingModels);
+    appendGroup('General & Fast Models [Chat]', generalModels);
+  } else {
+    appendGroup('Reasoning / Thinking Models [Thinking]', thinkingModels);
+    appendGroup('General & Fast Models [Chat]', generalModels);
+    appendGroup('Image Generation Models [Image Gen]', imageModels);
+  }
+
+  if (preferredModel && models.some((m) => m.id === preferredModel)) {
+    sel.value = preferredModel;
+  } else if (preferImage && imageModels.length > 0) {
+    sel.value = imageModels[0].id;
+  } else if (models.length > 0) {
+    sel.value = models[0].id;
+  }
+}
+
 function populateSellerModels(provider, preferredModel) {
   const sel = $('seller-model');
+  const statusEl = $('seller-model-status');
   if (!sel) return;
+  const preferImage = ($('seller-template')?.value || '') === 'avatar-studio';
+  const lobbyId = $('seller-lobby-select')?.value || '';
+  const cacheKey = `${lobbyId}:${provider}`;
+  const cached = lobbyId ? state.liveModelsCache.get(cacheKey) : null;
+  if (cached && cached.models.length > 0) {
+    renderGroupedModelOptions(sel, cached.models, preferredModel, preferImage);
+    if (statusEl) {
+      statusEl.style.color = '#86efac';
+      statusEl.textContent = `✓ Live from your Lobby ${provider} key: ${cached.counts.total} models (${cached.counts.imageGen} Image Gen · ${cached.counts.thinking} Thinking)`;
+    }
+    return;
+  }
   const list = PROVIDER_MODELS[provider] || PROVIDER_MODELS.openai;
-  sel.innerHTML = list.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`).join('');
-  if (preferredModel && list.some((m) => m.id === preferredModel)) {
-    sel.value = preferredModel;
+  renderGroupedModelOptions(sel, list, preferredModel, preferImage);
+  if (statusEl) {
+    statusEl.style.color = 'var(--color-text-muted)';
+    statusEl.textContent = lobbyId
+      ? 'Select a Lobby with a connected key (or click "Fetch Live Models") to load exact models enabled on your key.'
+      : 'Connect your Concordium Wallet & select a Lobby above to fetch the exact live models enabled on your key.';
+  }
+}
+
+async function fetchLiveSellerModels(preferredModel = '', forceRefresh = false) {
+  const sel = $('seller-model');
+  const statusEl = $('seller-model-status');
+  const did = ($('seller-publisher-did')?.value || '').trim();
+  const lobbyId = ($('seller-lobby-select')?.value || '').trim();
+  const provider = ($('seller-provider')?.value || 'openai').trim().toLowerCase();
+  if (!sel) return;
+
+  if (!did || !lobbyId) {
+    populateSellerModels(provider, preferredModel);
+    return;
+  }
+
+  const cacheKey = `${lobbyId}:${provider}`;
+  if (!forceRefresh && state.liveModelsCache.has(cacheKey)) {
+    populateSellerModels(provider, preferredModel);
+    return;
+  }
+
+  if (statusEl) {
+    statusEl.style.color = 'var(--color-cyan)';
+    statusEl.textContent = `Fetching live ${provider} models enabled on your Lobby key…`;
+  }
+  try {
+    const res = await fetch(
+      `${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(lobbyId)}/models?owner=${encodeURIComponent(did)}&provider=${encodeURIComponent(provider)}`,
+    );
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.ok && Array.isArray(data.models) && data.models.length > 0) {
+      const counts = data.counts || {
+        total: data.models.length,
+        imageGen: data.models.filter((m) => m.imageGen || m.kind === 'image').length,
+        thinking: data.models.filter((m) => m.thinking || m.kind === 'thinking').length,
+      };
+      state.liveModelsCache.set(cacheKey, { models: data.models, counts });
+      const preferImage = ($('seller-template')?.value || '') === 'avatar-studio';
+      renderGroupedModelOptions(sel, data.models, preferredModel, preferImage);
+      if (statusEl) {
+        statusEl.style.color = '#86efac';
+        statusEl.textContent = `✓ Live from your Lobby ${provider} key: ${counts.total} actual models (${counts.imageGen} Image Gen · ${counts.thinking} Thinking)`;
+      }
+      return;
+    }
+    populateSellerModels(provider, preferredModel);
+    if (statusEl) {
+      statusEl.style.color = '#fde68a';
+      statusEl.textContent = data?.keyConfigured === false
+        ? `No ${provider} key sealed in this Lobby yet — showing defaults. Click "+ Add / Update AI Key" to load live models.`
+        : `Could not fetch live ${provider} models right now — showing defaults.`;
+    }
+  } catch {
+    populateSellerModels(provider, preferredModel);
+  }
+}
+
+async function loadSpotPrices() {
+  try {
+    const res = await fetch(`${LOBBY_ORIGIN}/api/v1/marketplace/spot-prices`);
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.pricesUsd && typeof data.pricesUsd === 'object') {
+        state.spotPrices = data;
+      }
+    }
+  } catch {}
+  updateSellerRailUsdHints();
+}
+
+function updateSellerRailUsdHints() {
+  const prices = state.spotPrices?.pricesUsd || {};
+  const pairs = [
+    ['rail-ccd-amount', 'rail-ccd-asset', 'rail-ccd-usd-hint'],
+    ['rail-eth-amount', 'rail-eth-asset', 'rail-eth-usd-hint'],
+    ['rail-bnb-amount', 'rail-bnb-asset', 'rail-bnb-usd-hint'],
+    ['rail-base-amount', 'rail-base-asset', 'rail-base-usd-hint'],
+    ['rail-sol-amount', 'rail-sol-asset', 'rail-sol-usd-hint'],
+  ];
+  for (const [amtId, assetId, hintId] of pairs) {
+    const el = $(hintId);
+    if (!el) continue;
+    const amt = Number($(amtId)?.value || 0);
+    const asset = String($(assetId)?.value || '').toUpperCase();
+    const unit = Number(prices[asset]);
+    if (Number.isFinite(amt) && amt > 0 && Number.isFinite(unit) && unit > 0) {
+      const usd = amt * unit;
+      const unitStr = unit < 0.05 ? `$${unit.toFixed(5)}` : `$${unit.toFixed(2)}`;
+      el.textContent = `≈ ${formatFactualUsd(usd)} USD (live ${asset} spot: ${unitStr})`;
+    } else {
+      el.textContent = '';
+    }
   }
 }
 
@@ -416,7 +575,10 @@ function openServiceDrawer(slug, mode) {
   if ($('drawer-style-wrap')) $('drawer-style-wrap').hidden = svc.category !== 'image-avatars';
   if ($('drawer-rail-select')) {
     $('drawer-rail-select').innerHTML = (svc.paymentRails || [])
-      .map((r, i) => `<option value="${i}">${escapeHtml(r.networkName)} — ${escapeHtml(r.amountDisplay)} ${escapeHtml(r.asset)} (~$${Number(r.amountUsdEstimate || 0).toFixed(2)})</option>`)
+      .map((r, i) => {
+        const usdStr = formatFactualUsd(r.amountUsdEstimate);
+        return `<option value="${i}">${escapeHtml(r.networkName)} — ${escapeHtml(r.amountDisplay)} ${escapeHtml(r.asset)}${usdStr ? ` (~${usdStr})` : ''}</option>`;
+      })
       .join('');
   }
   updateDrawerPayButtonLabel();
@@ -589,6 +751,10 @@ async function loadMarketplaceCatalog() {
     const data = await res.json();
     state.services = Array.isArray(data.services) ? data.services : [];
     state.templates = Array.isArray(data.templates) && data.templates.length > 0 ? data.templates : DEFAULT_STARTER_TEMPLATES.slice();
+    if (data?.spotPrices?.pricesUsd) {
+      state.spotPrices = data.spotPrices;
+      updateSellerRailUsdHints();
+    }
     if ($('metric-total-services')) $('metric-total-services').textContent = String(data.stats?.liveReadyServices ?? 0);
     if ($('metric-ccd-services')) $('metric-ccd-services').textContent = String(data.stats?.concordiumServices ?? 0);
     if ($('metric-chains-count')) $('metric-chains-count').textContent = `${data.stats?.supportedChainsCount ?? 8} Chains`;
@@ -765,6 +931,7 @@ async function loadSellerLobbies(preferredLobbyId = '') {
       selectEl.value = autoPick;
     }
     updateSellerLobbyReadiness();
+    void fetchLiveSellerModels($('seller-model')?.value || '');
   } catch (err) {
     state.sellerLobbies = [];
     selectEl.innerHTML = '<option value="">Could not load Lobbies — click "+ Create New Lobby" or Refresh</option>';
@@ -1016,14 +1183,17 @@ async function publishSellerService() {
   const statusEl = $('seller-publish-status');
   const outEl = $('seller-publish-result');
   const rails = [];
-  const addRail = (onId, chain, amountId, assetId, payToId, usdFactor = 1) => {
+  const addRail = (onId, chain, amountId, assetId, payToId) => {
     if (!$(onId)?.checked) return;
     const payTo = $(payToId)?.value?.trim() || '';
     const amountDisplay = $(amountId)?.value?.trim() || '0.05';
-    const asset = $(assetId)?.value || 'USDC';
+    const asset = ($(assetId)?.value || 'USDC').toUpperCase();
     if (!payTo) return;
     const num = Number(amountDisplay) || 0.05;
-    const usdEst = asset === 'CCD' ? Number((num * 0.01).toFixed(4)) : num * usdFactor;
+    const liveUnit = Number(state.spotPrices?.pricesUsd?.[asset]);
+    const usdEst = Number.isFinite(liveUnit) && liveUnit > 0
+      ? Number((num * liveUnit).toFixed(num * liveUnit < 0.1 ? 6 : 4))
+      : (asset === 'USDC' || asset === 'USDT' || asset === 'USDR' ? num : undefined);
     rails.push({ chain, asset, amountDisplay, amountUsdEstimate: usdEst, payTo });
   };
 
@@ -1125,13 +1295,27 @@ function initMarketplace() {
     if ($('drawer-status')) $('drawer-status').textContent = '✓ Copied Claude / ChatGPT prompt to clipboard!';
   });
 
-  $('seller-template')?.addEventListener('change', (e) => applySellerTemplate(e.target.value));
+  $('seller-template')?.addEventListener('change', (e) => {
+    applySellerTemplate(e.target.value);
+    void fetchLiveSellerModels();
+  });
   $('seller-provider')?.addEventListener('change', (e) => {
     populateSellerModels(e.target.value);
     updateSellerLobbyReadiness();
+    void fetchLiveSellerModels('', false);
+  });
+  $('btn-refresh-seller-models')?.addEventListener('click', () => {
+    void fetchLiveSellerModels($('seller-model')?.value || '', true);
   });
   $('seller-execution-mode')?.addEventListener('change', () => updateSellerLobbyReadiness());
-  $('seller-lobby-select')?.addEventListener('change', () => updateSellerLobbyReadiness());
+  $('seller-lobby-select')?.addEventListener('change', () => {
+    updateSellerLobbyReadiness();
+    void fetchLiveSellerModels('', false);
+  });
+  for (const id of ['rail-ccd-amount', 'rail-ccd-asset', 'rail-eth-amount', 'rail-eth-asset', 'rail-bnb-amount', 'rail-bnb-asset', 'rail-base-amount', 'rail-base-asset', 'rail-sol-amount', 'rail-sol-asset']) {
+    $(id)?.addEventListener('input', updateSellerRailUsdHints);
+    $(id)?.addEventListener('change', updateSellerRailUsdHints);
+  }
   $('btn-refresh-seller-lobbies')?.addEventListener('click', () => { void loadSellerLobbies(); });
   $('btn-open-create-lobby')?.addEventListener('click', openCreateLobbyModal);
   $('btn-close-create-lobby')?.addEventListener('click', closeCreateLobbyModal);
@@ -1181,8 +1365,9 @@ function initMarketplace() {
   });
   $('btn-pkg-search')?.addEventListener('click', () => { void loadSignedPackages($('pkg-search-input')?.value?.trim() || ''); });
 
-  populateSellerModels('openai', 'gpt-image-1');
+  populateSellerModels('openai', 'dall-e-3');
   renderSellerSkillsPicker();
+  void loadSpotPrices();
   void loadMarketplaceCatalog();
   void loadSignedPackages();
 

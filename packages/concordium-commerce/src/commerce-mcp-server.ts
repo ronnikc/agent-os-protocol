@@ -18,6 +18,10 @@ import {
   normalizeMerchantChain,
   type X402ServiceListing,
 } from './x402-service-merchant.js';
+import {
+  applySpotPricesToListing,
+  getLiveX402SpotPrices,
+} from './x402-spot-prices.js';
 
 export const X402_LIST_BASE_URL = 'https://x402-list.com';
 export const X402_LIST_SERVICES_URL = `${X402_LIST_BASE_URL}/api/v1/services`;
@@ -799,7 +803,10 @@ export class AgentOsCommerceMcpServer {
       // 1. Prioritize live verified Agent OS Marketplace x402 services (Concordium Mainnet, ETH, BNB, Base, Solana)
       const marketplaceMatches: X402ListService[] = [];
       if (this.marketplaceServicesProvider) {
-        const localSvcs = this.marketplaceServicesProvider().filter((s) => s.status === 'active' && s.backendReady);
+        const spot = await getLiveX402SpotPrices({ fetchImpl: this.fetchImpl }).catch(() => null);
+        const localSvcs = this.marketplaceServicesProvider()
+          .filter((s) => s.status === 'active' && s.backendReady)
+          .map((s) => (spot ? applySpotPricesToListing(s, spot) : s));
         for (const s of localSvcs) {
           const minUsd = Math.min(...s.paymentRails.map((r) => r.amountUsdEstimate));
           if (maxPriceUsd !== undefined && minUsd > maxPriceUsd) continue;
@@ -821,10 +828,11 @@ export class AgentOsCommerceMcpServer {
             const matchesQuery = hay.includes(q) || tokens.some((tok) => tok.length >= 3 && hay.includes(tok));
             if (!matchesQuery) continue;
           }
+          const formatUsd = (v: number) => (v < 0.1 ? `$${v.toFixed(4)}` : `$${v.toFixed(2)}`);
           marketplaceMatches.push({
             slug: s.slug,
             name: s.title,
-            description: `${s.description} [Agent OS Verified Marketplace · ${s.paymentRails.map((r) => `${r.amountDisplay} ${r.asset} (${r.networkName})`).join(', ')}]`,
+            description: `${s.description} [Agent OS Verified Marketplace · ${s.paymentRails.map((r) => `${r.amountDisplay} ${r.asset} (~${formatUsd(r.amountUsdEstimate)}, ${r.networkName})`).join(', ')}]`,
             baseUrl: `${this.marketplaceOrigin}/x402/services/${encodeURIComponent(s.slug)}`,
             category: s.category,
             verified: s.verified,

@@ -25,7 +25,10 @@ import {
   SUPPORTED_X402_MERCHANT_CHAINS,
   X402_MERCHANT_ERROR_CODES,
   X402_SERVICE_TEMPLATES,
+  applySpotPricesToListing,
+  applySpotPricesToRails,
   executeX402Service,
+  getLiveX402SpotPrices,
   parseX402PaymentHeader,
   verifyX402PaymentOnChain,
   type PublishX402ServiceInput,
@@ -130,7 +133,25 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
 
   // 1. Standard /.well-known/x402.json AND Apache-proxied /x402/directory.json discovery feeds
   if ((path === '/.well-known/x402.json' || path === '/x402/directory.json') && req.method === 'GET') {
-    json(x402Store.buildWellKnownX402Manifest(publicOrigin), 200);
+    const spot = await getLiveX402SpotPrices().catch(() => null);
+    const manifest = x402Store.buildWellKnownX402Manifest(publicOrigin);
+    if (spot && Array.isArray(manifest.services)) {
+      manifest.services = (manifest.services as Array<Record<string, unknown>>).map((entry) => {
+        const svc = x402Store.getService(String(entry.slug || ''));
+        if (!svc) return entry;
+        const priced = applySpotPricesToListing(svc, spot);
+        const minUsd = Math.min(...priced.paymentRails.map((r) => r.amountUsdEstimate));
+        return { ...entry, min_price_usd: minUsd, usd_price_source: spot.source };
+      });
+    }
+    json(manifest, 200);
+    return true;
+  }
+
+  // 1-spot. Live factual USD spot-price feed (cached 5 min, zero browser CORS issues)
+  if (path === '/api/v1/marketplace/spot-prices' && req.method === 'GET') {
+    const spot = await getLiveX402SpotPrices();
+    json({ ok: true, ...spot }, 200);
     return true;
   }
 
@@ -337,6 +358,134 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     return true;
   }
 
+  // 2c. Live model-list fetcher using the seller's encrypted Lobby API key (key NEVER leaves the server!)
+  const sellerModelsMatch = path.match(/^\/api\/v1\/marketplace\/seller-lobbies\/([^/]+)\/models$/);
+  if (sellerModelsMatch && req.method === 'GET') {
+    const lobbyId = decodeURIComponent(sellerModelsMatch[1]);
+    const ownerRaw = url.searchParams.get('owner') || url.searchParams.get('publisherDid') || '';
+    const provider = String(url.searchParams.get('provider') || 'openai').trim().toLowerCase();
+    const parsed = parseConcordiumOwner(ownerRaw);
+    if (!parsed) {
+      json({ ok: false, error: 'Valid Concordium owner parameter is required to inspect Lobby models.' }, 403);
+      return true;
+    }
+    const lobby = await store.getLobby(lobbyId);
+    if (!lobby) {
+      json({ ok: false, error: `Lobby "${lobbyId}" not found.` }, 404);
+      return true;
+    }
+    const access = await canSellerAccessLobby(store, lobby, parsed.equivalents, false);
+    if (!access.allowed) {
+      json({ ok: false, error: 'Only Lobby owners/members can query live models for this Lobby.' }, 403);
+      return true;
+    }
+    const resolved = await resolveProviderKey(store, lobbyId, provider, null).catch(() => null);
+    if (!resolved?.apiKey) {
+      json({ ok: true, provider, keyConfigured: false, liveFetched: false, models: [] }, 200);
+      return true;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      let ids: string[] = [];
+      if (provider.includes('openai')) {
+        const base = (resolved.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
+        const r = await fetch(`${base}/models`, {
+          headers: { authorization: `Bearer ${resolved.apiKey}` },
+          signal: controller.signal,
+        });
+        if (r.ok) {
+          const data = (await r.json()) as { data?: Array<{ id?: string }> };
+          ids = (data.data ?? [])
+            .map((m) => String(m.id || ''))
+            .filter((id) => /^(gpt-|dall-e-|o1|o3|o4|chatgpt-)/i.test(id) && !/realtime|audio|transcribe|tts|whisper|embed|moderation|instruct/i.test(id));
+        }
+      } else if (provider.includes('gemini')) {
+        const base = (resolved.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
+        const r = await fetch(`${base}/models`, {
+          headers: { 'x-goog-api-key': resolved.apiKey },
+          signal: controller.signal,
+        });
+        if (r.ok) {
+          const data = (await r.json()) as { models?: Array<{ name?: string }> };
+          ids = (data.models ?? [])
+            .map((m) => String(m.name || '').replace(/^models\//, ''))
+            .filter((id) => /^(gemini-|imagen-)/i.test(id) && !/embedding|aqa/i.test(id));
+        }
+      } else if (provider.includes('anthropic')) {
+        const base = (resolved.baseUrl || 'https://api.anthropic.com/v1').replace(/\/+$/, '');
+        const r = await fetch(`${base}/models`, {
+          headers: { 'x-api-key': resolved.apiKey, 'anthropic-version': '2023-06-01' },
+          signal: controller.signal,
+        });
+        if (r.ok) {
+          const data = (await r.json()) as { data?: Array<{ id?: string }> };
+          ids = (data.data ?? []).map((m) => String(m.id || '')).filter((id) => /^claude-/i.test(id));
+        }
+      } else if (provider.includes('ollama')) {
+        const base = (resolved.baseUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+        const r = await fetch(`${base}/api/tags`, { signal: controller.signal });
+        if (r.ok) {
+          const data = (await r.json()) as { models?: Array<{ name?: string }> };
+          ids = (data.models ?? []).map((m) => String(m.name || '')).filter(Boolean);
+        }
+      }
+      const classifyModel = (id: string) => {
+        const lower = id.toLowerCase();
+        const isImageGen = /dall-e|gpt-image|imagen|flash-image|-image-|image-preview/i.test(lower);
+        const isThinking = /^(o1|o3|o4|gpt-5|deepseek-r1|qwq)/i.test(lower) ||
+          /thinking|reasoner|claude-(opus|sonnet)-4|claude-3-7-sonnet|gemini-2\.5-(pro|flash)(?!.*image)|gemini-3/i.test(lower);
+        const capabilities: string[] = [];
+        if (isImageGen) capabilities.push('image-gen');
+        if (isThinking) capabilities.push('thinking');
+        if (!isImageGen) capabilities.push('text');
+        const tag = isImageGen && isThinking
+          ? '[Image Gen · Thinking]'
+          : isImageGen
+            ? '[Image Gen]'
+            : isThinking
+              ? '[Thinking]'
+              : '[Chat]';
+        return {
+          id,
+          label: `${id} ${tag}`,
+          kind: isImageGen ? 'image' : isThinking ? 'thinking' : 'text',
+          imageGen: isImageGen,
+          thinking: isThinking,
+          capabilities,
+        };
+      };
+      const classified = [...new Set(ids)]
+        .map(classifyModel)
+        .sort((a, b) => {
+          const rank = (k: string) => (k === 'image' ? 0 : k === 'thinking' ? 1 : 2);
+          if (rank(a.kind) !== rank(b.kind)) return rank(a.kind) - rank(b.kind);
+          return a.id.localeCompare(b.id);
+        });
+      json(
+        {
+          ok: true,
+          provider,
+          keyConfigured: true,
+          liveFetched: classified.length > 0,
+          counts: {
+            total: classified.length,
+            imageGen: classified.filter((m) => m.imageGen).length,
+            thinking: classified.filter((m) => m.thinking).length,
+          },
+          models: classified,
+        },
+        200,
+      );
+    } catch {
+      json({ ok: true, provider, keyConfigured: true, liveFetched: false, models: [] }, 200);
+    } finally {
+      clearTimeout(timer);
+    }
+    return true;
+  }
+
   const sellerKeyMatch = path.match(/^\/api\/v1\/marketplace\/seller-lobbies\/([^/]+)\/provider-key$/);
   if (sellerKeyMatch && req.method === 'POST') {
     const lobbyId = decodeURIComponent(sellerKeyMatch[1]);
@@ -404,12 +553,15 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       activeOnly: url.searchParams.get('includePaused') !== '1',
       limit: Number(url.searchParams.get('limit') ?? 50),
     });
+    const spot = await getLiveX402SpotPrices().catch(() => null);
+    const enrichedServices = spot ? services.map((s) => applySpotPricesToListing(s, spot)) : services;
     const allActive = x402Store.listServices({ activeOnly: true, limit: 100 });
     const liveReady = allActive.filter((s) => s.backendReady);
     const concordiumCount = liveReady.filter((s) => s.paymentRails.some((r) => r.chain.startsWith('ccd:'))).length;
     json({
       ok: true,
-      count: services.length,
+      count: enrichedServices.length,
+      spotPrices: spot,
       stats: {
         totalActiveServices: allActive.length,
         liveReadyServices: liveReady.length,
@@ -417,7 +569,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         supportedChainsCount: Object.keys(SUPPORTED_X402_MERCHANT_CHAINS).length,
       },
       directoryUrl: `${publicOrigin}/x402/directory.json`,
-      services: services.map((s) => ({
+      services: enrichedServices.map((s) => ({
         ...s,
         quoteUrl: `${publicOrigin}/x402/services/${encodeURIComponent(s.slug)}`,
         invokeUrl: `${publicOrigin}/x402/services/${encodeURIComponent(s.slug)}/invoke`,
@@ -432,6 +584,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     const body = await readBody(req);
     try {
       const input = body as unknown as PublishX402ServiceInput;
+      const spot = await getLiveX402SpotPrices().catch(() => null);
       const execMode = input.executionMode || (Array.isArray(input.mcpConnectors) && input.mcpConnectors.length > 0 ? 'hybrid-api-and-mcp' : 'lobby-api');
       let hasLiveLobbyKey = false;
       if (input.lobbyId) {
@@ -448,8 +601,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           ? Boolean(Array.isArray(input.mcpConnectors) && input.mcpConnectors.some((c) => c?.url))
           : hasLiveLobbyKey;
 
+      const pricedRails = spot && Array.isArray(input.paymentRails)
+        ? input.paymentRails.map((r) => {
+            const unit = spot.pricesUsd[String(r.asset || '').toUpperCase()];
+            const num = Number(r.amountDisplay);
+            if (Number.isFinite(unit) && unit > 0 && Number.isFinite(num) && num > 0) {
+              const usd = num * unit;
+              return { ...r, amountUsdEstimate: usd < 0.1 ? Number(usd.toFixed(6)) : Number(usd.toFixed(4)) };
+            }
+            return r;
+          })
+        : input.paymentRails;
+
       const published = x402Store.publishService({
         ...input,
+        paymentRails: pricedRails,
         backendReady,
       });
       json(
@@ -548,6 +714,17 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     if (req.method === 'GET' && !action) {
       try {
         const quote = x402Store.buildHttp402Quote(slug, publicOrigin);
+        const spot = await getLiveX402SpotPrices().catch(() => null);
+        if (spot) {
+          const svcObj = x402Store.getService(slug);
+          if (svcObj) {
+            const pricedRails = applySpotPricesToRails(svcObj.paymentRails, spot);
+            quote.accepts = quote.accepts.map((a, idx) => ({
+              ...a,
+              amountUsdEstimate: pricedRails[idx]?.amountUsdEstimate ?? a.amountUsdEstimate,
+            }));
+          }
+        }
         const status = url.searchParams.get('format') === 'quote' ? 200 : 402;
         res.writeHead(status, {
           'content-type': 'application/json; charset=utf-8',
@@ -870,6 +1047,8 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         );
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
+        // Release the payment lock so an upstream provider failure (e.g. OpenAI 400/500) never burns the buyer's verified tx!
+        x402Store.releaseConsumedPayment(svc.slug, consumed.paymentId, consumed.rail.chain, consumed.txHash);
         if (lobbyTask) {
           try {
             lobbyTask.status = 'failed';

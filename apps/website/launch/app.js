@@ -1543,8 +1543,9 @@ function updateOrderComposerPolicyAndButton() {
     return;
   }
 
+  const amtLabel = amtUsd < 0.1 ? `$${amtUsd.toFixed(4)}` : `$${amtUsd.toFixed(2)}`;
   badgeEl.style.color = '#86efac';
-  badgeEl.textContent = `✓ Governance OK (~$${amtUsd.toFixed(3)} within your $${cfg.maxPerPaymentUsd.toFixed(2)} per-order & $${cfg.maxPerDayUsd.toFixed(2)} daily caps). Your browser wallet will prompt you to approve the exact on-chain transfer before the service runs.`;
+  badgeEl.textContent = `✓ Governance OK (~${amtLabel} within your $${cfg.maxPerPaymentUsd.toFixed(2)} per-order & $${cfg.maxPerDayUsd.toFixed(2)} daily caps). Your browser wallet will prompt you to approve the exact on-chain transfer before the service runs.`;
   execBtn.disabled = false;
   if (rail) {
     execBtn.textContent = `Pay ${rail.amountDisplay} ${rail.asset} (${rail.networkName}) & Run Service →`;
@@ -1568,11 +1569,17 @@ function openLiveOrderComposer(svc) {
   const railSel = $('order-rail-select');
   const rails = Array.isArray(svc.paymentRails) ? svc.paymentRails : [];
   if (railSel) {
+    const fmtUsd = (v) => {
+      const n = Number(v);
+      if (!Number.isFinite(n) || n <= 0) return '';
+      return n < 0.1 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
+    };
     railSel.textContent = '';
     rails.forEach((r, i) => {
       const opt = document.createElement('option');
       opt.value = String(i);
-      opt.textContent = `${r.networkName} — ${r.amountDisplay} ${r.asset} (~$${Number(r.amountUsdEstimate || 0).toFixed(2)})`;
+      const u = fmtUsd(r.amountUsdEstimate);
+      opt.textContent = `${r.networkName} — ${r.amountDisplay} ${r.asset}${u ? ` (~${u})` : ''}`;
       railSel.appendChild(opt);
     });
     // Prefer a rail matching one of the user's connected wallets in Step 1
