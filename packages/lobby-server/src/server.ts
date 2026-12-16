@@ -32,7 +32,7 @@ import { TaskRepository } from './hosted/task-repository.js';
 import { handleMainnetProof, MAINNET_PROOF_PATH } from './mainnet-proof.js';
 import { createX401TestFacility, X401_TEST_PATH } from './hosted/x401-test.js';
 import type { GitHubRepoClient } from './hosted/github-repo-client.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { loadHostedAgentIdAccess } from './hosted/agent-id-access.js';
 import { loadTestMerchant, TEST_MERCHANT_PATH, TESTNET_MERCHANT_PATH } from './hosted/test-merchant.js';
@@ -48,11 +48,13 @@ import {
   buildOwnerApprovalSigningMessage,
   buildSpendControlPolicySigningMessage,
   decimalToBaseUnits,
+  encodeX402PaymentHeader,
   fetchConcordiumMemoTransferCost,
   fetchConcordiumNextAccountNonce,
   fetchConcordiumSimpleTransferCost,
   fetchConcordiumSpendableBalance,
   fetchConcordiumTransactionFinality,
+  parseQuotedX402Rail,
   validatePngImageBytes,
   verifyConcordiumAccountAndKey,
   X402ServiceMarketplaceStore,
@@ -726,7 +728,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     return trimmed;
   };
   const orderEngine = new AuthoritativeOrderEngine({
-    persistPath: options.store ? undefined : join(homedir(), '.agent-os-lobby', 'spend-control-orders.sqlite'),
+    persistPath:
+      process.env.AGENT_OS_ORDER_ENGINE_PATH?.trim() ||
+      (options.store ? undefined : join(homedir(), '.agent-os-lobby', 'spend-control-orders.sqlite')),
     requireCryptographicVerification: isProduction(),
     verifyOwnerPolicySignature: isProduction()
       ? async (policy) => {
@@ -882,15 +886,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             signal: AbortSignal.timeout(10_000),
           }).catch(() => null);
           if (!probe || (probe.status !== 402 && !probe.ok)) return null;
-          const qData = (await probe.json().catch(() => ({}))) as any;
-          const accepts: any[] = Array.isArray(qData?.accepts) ? qData.accepts : [];
-          const matched = accepts.find(
-            (r) =>
-              String(r?.network || r?.chain || '').toLowerCase() === network.toLowerCase() &&
-              String(r?.asset || '').toUpperCase() === 'CCD',
-          );
-          if (!matched || !matched.payTo || !matched.maxAmountRequired) return null;
-          if (expectedExtPayee && String(matched.payTo).trim() !== expectedExtPayee.trim()) {
+          const qData = (await probe.json().catch(() => ({}))) as Record<string, unknown>;
+          const parsedQuote = parseQuotedX402Rail(qData, network, 'CCD', 6);
+          if (!parsedQuote) return null;
+          if (expectedExtPayee && parsedQuote.payTo.trim() !== expectedExtPayee.trim()) {
             throw new Error(
               `EXTERNAL_MERCHANT_PAYEE_MISMATCH: Quoted payee does not match verified catalog payee for "${serviceSlug}".`,
             );
@@ -905,17 +904,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           return {
             route: 'external_onchain',
             serviceSlug,
-            serviceName: verifiedExternal?.serviceName || String(qData?.serviceName || serviceSlug),
-            sellerDid: String(qData?.sellerDid || `did:ccd:${network.split(':')[1]}:${matched.payTo}`),
+            serviceName: verifiedExternal?.serviceName || parsedQuote.serviceName || serviceSlug,
+            sellerDid: parsedQuote.sellerDid,
             sellerOrigin: extOrigin,
             network,
             assetId: 'CCD',
             feeAssetId: 'CCD',
-            purchaseAtomic: String(matched.maxAmountRequired),
+            purchaseAtomic: parsedQuote.amountAtomic,
             buyerFeeAtomic: estFee,
             feePayer: 'buyer',
-            payeeAddress: String(matched.payTo),
-            quoteExpiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+            payeeAddress: parsedQuote.payTo,
+            quoteExpiresAt: parsedQuote.expiresAt,
             externalEndpointUrl: resolvedExternalUrl,
             expectedContentType: expectedExtContentType,
           };
@@ -943,31 +942,35 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           expectedContentType: svc.outputType,
         };
       },
-      fulfillInternalService: async ({ task, order, internalPaymentId }) => {
+      fulfillInternalService: async ({ task, order, internalPaymentId, isRecoveryRetry }) => {
         const localBase = `http://127.0.0.1:${boundServerPort}`;
         const svc = x402ServiceMarketplace.getService(task.serviceSlug);
         const expectsPng =
           (task.expectedContentType || svc?.outputType || '').toLowerCase().includes('image/png');
-        const paymentHdr = Buffer.from(
-          JSON.stringify({
-            settlementKind: 'hosted_allowance_payable',
-            orderId: order.orderId,
-            internalPaymentId,
-            network: order.quote.network,
-            asset: order.quote.assetId,
-            amountAtomic: order.quote.purchaseAtomic,
-            destination: order.quote.payeeAddress,
-            payer: order.ownerDid,
-          }),
-          'utf8',
-        ).toString('base64');
+        // Bug #2 fix: Use single canonical x402 payment header serializer (payTo + exact amountDisplay + amountAtomic)!
+        const paymentHdr = encodeX402PaymentHeader({
+          settlementKind: 'hosted_allowance_payable',
+          orderId: order.orderId,
+          internalPaymentId,
+          network: order.quote.network,
+          asset: order.quote.assetId,
+          payTo: order.quote.payeeAddress,
+          amountAtomic: order.quote.purchaseAtomic,
+          decimals: 6,
+          payer: order.ownerDid,
+        });
+        const invokeHeaders: Record<string, string> = {
+          'content-type': 'application/json',
+          Accept: 'application/json',
+          'x-payment': paymentHdr,
+        };
+        if (isRecoveryRetry) {
+          invokeHeaders['x-agent-os-recovery'] = '1';
+          invokeHeaders.authorization = `Bearer ${issueSessionToken(order.ownerDid, 'seller-studio')}`;
+        }
         const invRes = await fetch(`${localBase}/x402/services/${encodeURIComponent(task.serviceSlug)}/invoke`, {
           method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            Accept: 'application/json',
-            'x-payment': paymentHdr,
-          },
+          headers: invokeHeaders,
           body: JSON.stringify({
             prompt: task.prompt,
             agentName: task.agentName || 'Agent OS Autonomous Shopper',
@@ -979,8 +982,27 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (!invRes.ok || !invData?.ok) {
           throw new Error(invData?.error || `Internal service fulfillment failed (HTTP ${invRes.status}).`);
         }
-        const artUrl = String(invData.privateArtifactUrl || invData.artifactUrl || '').trim();
-        const artTok = String(invData.privateArtifactAccessToken || '').trim();
+        // Bug #3 fix: Read actual nested `invData.output.*` fields returned by `/x402/services/:slug/invoke`!
+        const outObj = invData.output && typeof invData.output === 'object' ? invData.output : {};
+        const artUrl = String(
+          outObj.artifactUrl ||
+            outObj.delivery?.retrievalPath ||
+            invData.privateArtifactUrl ||
+            invData.artifactUrl ||
+            '',
+        ).trim();
+        const artTok = String(
+          outObj.privateAccessToken ||
+            invData.privateArtifactAccessToken ||
+            invData.privateAccessToken ||
+            '',
+        ).trim();
+        const expectedSha256 =
+          typeof outObj.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(outObj.sha256)
+            ? outObj.sha256.toLowerCase()
+            : typeof outObj.delivery?.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(outObj.delivery.sha256)
+              ? outObj.delivery.sha256.toLowerCase()
+              : undefined;
         if (artUrl) {
           const resolvedArtUrl = artUrl.startsWith('http')
             ? artUrl.replace(/^https?:\/\/[^/]+/, localBase)
@@ -998,6 +1020,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           } else {
             const bytes = Buffer.from(await artRes.arrayBuffer());
             const ct = artRes.headers.get('content-type') || (expectsPng ? 'image/png' : 'application/octet-stream');
+            if (expectedSha256) {
+              const actualSha = createHash('sha256').update(bytes).digest('hex');
+              if (actualSha !== expectedSha256) {
+                throw new Error(
+                  `Private artifact SHA-256 mismatch (expected ${expectedSha256.slice(0, 12)}…, got ${actualSha.slice(0, 12)}…).`,
+                );
+              }
+            }
             if (expectsPng) {
               if (!ct.toLowerCase().includes('image/png')) {
                 throw new Error(`Expected image/png artifact but received "${ct}"; keeping paid order pending delivery retry.`);
@@ -1011,9 +1041,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               artifactBytes: bytes,
               contentType: ct,
               sellerDid: order.quote.sellerDid,
+              expectedSha256,
               deliveryJson: {
                 serviceSlug: task.serviceSlug,
-                modelUsed: invData.modelUsed,
+                modelUsed: outObj.modelUsed || invData.modelUsed,
                 receiptId: invData.deliveryReceipt?.receiptId,
                 orderId: order.orderId,
               },
@@ -1037,17 +1068,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (!task.externalEndpointUrl) {
           throw new Error('Missing externalEndpointUrl for external merchant fulfillment.');
         }
-        const paymentHdr = Buffer.from(
-          JSON.stringify({
-            network: order.quote.network,
-            asset: order.quote.assetId,
-            amountAtomic: order.quote.purchaseAtomic,
-            destination: order.quote.payeeAddress,
-            txHash: payoutTxHash,
-            payer: hostedTreasuryWorker.ledger.configuredTreasuryAddress,
-          }),
-          'utf8',
-        ).toString('base64');
+        const paymentHdr = encodeX402PaymentHeader({
+          settlementKind: 'direct_onchain',
+          orderId: order.orderId,
+          network: order.quote.network,
+          asset: order.quote.assetId,
+          payTo: order.quote.payeeAddress,
+          amountAtomic: order.quote.purchaseAtomic,
+          decimals: 6,
+          txHash: payoutTxHash,
+          payer: hostedTreasuryWorker.ledger.configuredTreasuryAddress,
+        });
         const res = await fetch(task.externalEndpointUrl, {
           method: 'POST',
           headers: {

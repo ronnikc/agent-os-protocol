@@ -230,6 +230,10 @@ export interface HostedExternalPayoutRecord {
   /** Signed owner max buyer fee ceiling (if buyer pays fee); post-broadcast fee excess NEVER debits buyer above this cap! */
   maxBuyerFeeAtomic?: string;
   actualFeeAtomic?: string;
+  /** Separate fee accounting: exact portion debited to buyer (always <= maxBuyerFeeAtomic). */
+  buyerChargedFeeAtomic?: string;
+  /** Separate fee accounting: exact excess absorbed by operator_fee_expense. */
+  operatorFeeExcessAtomic?: string;
   status: 'pending_payout' | 'broadcasting' | 'settled' | 'rejected';
   payoutTxHash?: string;
   nonce?: string;
@@ -1510,24 +1514,43 @@ export class HostedAllowancePilotLedger {
   /** Atomically posts the external payout journal debit AND marks the payout record `settled` in ONE ledger transaction. */
   finalizeExternalPayout(payoutId: string, payoutTxHash: string, actualFeeAtomic: string): HostedExternalPayoutRecord {
     this.assertPilotActive();
+    const actualFee = assertNonNegativeAtomic(actualFeeAtomic);
     return this.backend.runTx((state) => {
       const rec = state.externalPayouts[payoutId];
       if (!rec) {
         throw new Error(`${HOSTED_PILOT_ERROR_CODES.PAYOUT_NOT_FOUND}: External payout "${payoutId}" not found.`);
       }
       if (rec.status === 'settled') return structuredClone(rec);
+      const hold = state.orderHolds[rec.orderId];
+      const effectiveMaxBuyerFee =
+        rec.feePayer === 'buyer'
+          ? rec.maxBuyerFeeAtomic !== undefined
+            ? assertNonNegativeAtomic(rec.maxBuyerFeeAtomic)
+            : hold
+              ? BigInt(hold.feeReserveAtomic)
+              : BigInt(rec.reservedFeeAtomic || '0')
+          : 0n;
+      const buyerChargedFee =
+        rec.feePayer === 'buyer'
+          ? actualFee <= effectiveMaxBuyerFee
+            ? actualFee
+            : effectiveMaxBuyerFee
+          : 0n;
+      const operatorExcess = actualFee - buyerChargedFee;
       this.commitExternalHostedOrderPayoutInTx(state, {
         ownerDid: rec.ownerDid,
         orderId: rec.orderId,
         amountAtomic: rec.amountAtomic,
-        actualFeeAtomic,
+        actualFeeAtomic: actualFee.toString(),
         feePayer: rec.feePayer,
         payoutTxHash,
-        maxBuyerFeeAtomic: rec.maxBuyerFeeAtomic,
+        maxBuyerFeeAtomic: rec.feePayer === 'buyer' ? effectiveMaxBuyerFee.toString() : '0',
       });
       rec.status = 'settled';
       rec.payoutTxHash = payoutTxHash;
-      rec.actualFeeAtomic = actualFeeAtomic;
+      rec.actualFeeAtomic = actualFee.toString();
+      rec.buyerChargedFeeAtomic = buyerChargedFee.toString();
+      rec.operatorFeeExcessAtomic = operatorExcess.toString();
       rec.settledAt = new Date().toISOString();
       return structuredClone(rec);
     });
@@ -1580,6 +1603,8 @@ export class HostedAllowancePilotLedger {
         throw new Error(`${HOSTED_PILOT_ERROR_CODES.PAYOUT_NOT_FOUND}: Broadcasting external payout "${payoutId}" not found.`);
       }
       const hold = state.orderHolds[rec.orderId];
+      let buyerChargedFee = 0n;
+      let operatorExcess = actualFee;
       if (hold && hold.status === 'active') {
         const totalHold = BigInt(hold.purchaseAtomic) + BigInt(hold.feeReserveAtomic);
         hold.status = 'released';
@@ -1588,16 +1613,28 @@ export class HostedAllowancePilotLedger {
           { account: `order_hold:${rec.orderId}`, direction: 'debit', amountAtomic: totalHold.toString() },
         ];
         if (rec.feePayer === 'buyer' && actualFee > 0n) {
-          const feeTaken = actualFee <= totalHold ? actualFee : totalHold;
-          legs.push({ account: 'treasury_control', direction: 'credit', amountAtomic: feeTaken.toString() });
-          if (totalHold > feeTaken) {
+          // Enforce signed buyer fee ceiling even on rejected transfers; missing ceiling caps at feeReserveAtomic (never unlimited!)
+          const buyerCap =
+            rec.maxBuyerFeeAtomic !== undefined
+              ? assertNonNegativeAtomic(rec.maxBuyerFeeAtomic)
+              : BigInt(hold.feeReserveAtomic);
+          const capped = actualFee <= buyerCap ? actualFee : buyerCap;
+          buyerChargedFee = capped <= totalHold ? capped : totalHold;
+          operatorExcess = actualFee - buyerChargedFee;
+          if (operatorExcess > 0n) {
+            legs.push({ account: 'operator_fee_expense', direction: 'debit', amountAtomic: operatorExcess.toString() });
+          }
+          legs.push({ account: 'treasury_control', direction: 'credit', amountAtomic: actualFee.toString() });
+          if (totalHold > buyerChargedFee) {
             legs.push({
               account: `user_available:${rec.ownerDid}`,
               direction: 'credit',
-              amountAtomic: (totalHold - feeTaken).toString(),
+              amountAtomic: (totalHold - buyerChargedFee).toString(),
             });
           }
         } else {
+          buyerChargedFee = 0n;
+          operatorExcess = actualFee;
           legs.push({ account: `user_available:${rec.ownerDid}`, direction: 'credit', amountAtomic: totalHold.toString() });
           if (actualFee > 0n) {
             legs.push({ account: 'operator_fee_expense', direction: 'debit', amountAtomic: actualFee.toString() });
@@ -1608,6 +1645,8 @@ export class HostedAllowancePilotLedger {
       }
       rec.status = 'rejected';
       rec.actualFeeAtomic = actualFee.toString();
+      rec.buyerChargedFeeAtomic = buyerChargedFee.toString();
+      rec.operatorFeeExcessAtomic = operatorExcess.toString();
       rec.settledAt = new Date().toISOString();
       return structuredClone(rec);
     });

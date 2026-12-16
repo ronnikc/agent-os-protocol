@@ -11,6 +11,7 @@ Wants=network-online.target
 Type=simple
 User=agentos-treasury
 Group=agentos-treasury-client
+SupplementaryGroups=agentos-treasury
 WorkingDirectory=/opt/agent-os-treasury/current
 StateDirectory=agent-os-treasury
 StateDirectoryMode=0700

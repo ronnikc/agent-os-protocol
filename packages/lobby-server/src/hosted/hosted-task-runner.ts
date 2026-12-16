@@ -64,7 +64,13 @@ export interface HostedTaskRecord {
   internalPaymentId?: string;
   payoutTxHash?: string;
   actualChargeAtomic?: string;
+  /** Exact buyer-debited fee (always <= signed maxBuyerFeeAtomic). */
   actualFeeAtomic?: string;
+  /** Actual Concordium on-chain network fee paid by treasury (may differ from buyer debit if operator covered excess). */
+  actualNetworkFeeAtomic?: string;
+  /** Any excess network fee absorbed by operator_fee_expense. */
+  operatorFeeExcessAtomic?: string;
+  deliveryAttempts?: number;
   assetId?: string;
   deliveryContentType?: string;
   expectedContentType?: string;
@@ -121,6 +127,7 @@ export interface HostedTaskRunnerOptions {
     task: HostedTaskRecord;
     order: AuthoritativeOrderRecord;
     internalPaymentId: string;
+    isRecoveryRetry?: boolean;
   }) => Promise<HostedTaskFulfillmentOutput>;
   fulfillExternalService?: (input: {
     task: HostedTaskRecord;
@@ -443,9 +450,14 @@ export class HostedTaskRunner {
       task.serviceName = quote.serviceName;
       task.settlementRoute = quote.route;
       task.assetId = quote.assetId;
+      if (quote.externalEndpointUrl) {
+        // Bug #4b: Persist server-verified external endpoint onto task so slug-only external tasks retain it for fulfillment & retries!
+        task.externalEndpointUrl = quote.externalEndpointUrl;
+      }
       if (quote.expectedContentType) {
         task.expectedContentType = quote.expectedContentType;
       }
+      this.persist();
 
       // Strictly read THIS owner's isolated available hosted balance (never pooled treasury balance!)
       const ownerBalances = this.hostedTreasuryWorker.ledger.getOwnerBalances(task.ownerDid);
@@ -581,25 +593,57 @@ export class HostedTaskRunner {
       saveStatus('verifying_payment', 'Broadcasting verified on-chain CCD payment to external merchant…');
 
       let extTxHash = task.payoutTxHash;
-      let extActualFee = task.actualFeeAtomic;
+      let extNetworkFee: string | undefined = task.actualNetworkFeeAtomic;
+      let extBuyerFee: string | undefined = task.actualFeeAtomic;
+      let extOperatorExcess: string | undefined = task.operatorFeeExcessAtomic;
 
       const maxBuyerFeeAtomic =
         policy.limits.maxBuyerFeeAtomic && /^\d+$/.test(policy.limits.maxBuyerFeeAtomic)
           ? policy.limits.maxBuyerFeeAtomic
           : undefined;
       if (this.hostedTreasuryWorker.hasDirectSigner) {
-        const paid = await this.hostedTreasuryWorker.executeExternalMerchantPayout({
-          orderId: order.orderId,
-          ownerDid: task.ownerDid,
-          destinationAddress: order.quote.payeeAddress,
-          amountAtomic: order.quote.purchaseAtomic,
-          feePayer: quote.feePayer,
-          maxBuyerFeeAtomic,
-        });
-        extTxHash = paid.txHash;
-        extActualFee = paid.actualFeeAtomic;
+        try {
+          const paid = await this.hostedTreasuryWorker.executeExternalMerchantPayout({
+            orderId: order.orderId,
+            ownerDid: task.ownerDid,
+            destinationAddress: order.quote.payeeAddress,
+            amountAtomic: order.quote.purchaseAtomic,
+            feePayer: quote.feePayer,
+            maxBuyerFeeAtomic,
+          });
+          extTxHash = paid.txHash;
+          extNetworkFee = paid.record.actualFeeAtomic ?? paid.actualFeeAtomic;
+          extBuyerFee =
+            paid.record.buyerChargedFeeAtomic ??
+            (quote.feePayer === 'buyer' ? extNetworkFee : '0');
+          extOperatorExcess = paid.record.operatorFeeExcessAtomic ?? '0';
+        } catch (err: any) {
+          const rec = this.hostedTreasuryWorker.ledger
+            .listExternalPayouts(task.ownerDid)
+            .find((p) => p.orderId === order!.orderId);
+          if (rec?.status === 'rejected') {
+            const bFee = rec.buyerChargedFeeAtomic ?? '0';
+            task.payoutTxHash = rec.payoutTxHash;
+            task.actualNetworkFeeAtomic = rec.actualFeeAtomic ?? '0';
+            task.actualFeeAtomic = bFee;
+            task.operatorFeeExcessAtomic = rec.operatorFeeExcessAtomic ?? '0';
+            await this.orderEngine
+              .markFailedOnChain(order.orderId, {
+                txHash: rec.payoutTxHash,
+                actualBuyerFeeAtomic: bFee,
+                reason: err?.message || 'External merchant payout rejected on-chain.',
+              })
+              .catch(() => {});
+            saveStatus(
+              'failed',
+              `External transfer rejected on-chain (buyer fee: ${bFee} microCCD, operator excess: ${task.operatorFeeExcessAtomic} microCCD). Hold released.`,
+            );
+            return toPublicTask(task);
+          }
+          throw err;
+        }
       } else {
-        // Out-of-process isolated `agentos-payout` worker mode: queue record cleanly and check if settled
+        // Out-of-process isolated `agentos-payout` worker mode: queue record cleanly and check terminal state
         const queued = this.hostedTreasuryWorker.ledger.queueExternalMerchantPayout({
           orderId: order.orderId,
           ownerDid: task.ownerDid,
@@ -609,6 +653,25 @@ export class HostedTaskRunner {
           reservedFeeAtomic: feeReserve,
           maxBuyerFeeAtomic,
         });
+        if (queued.status === 'rejected') {
+          const bFee = queued.buyerChargedFeeAtomic ?? '0';
+          task.payoutTxHash = queued.payoutTxHash;
+          task.actualNetworkFeeAtomic = queued.actualFeeAtomic ?? '0';
+          task.actualFeeAtomic = bFee;
+          task.operatorFeeExcessAtomic = queued.operatorFeeExcessAtomic ?? '0';
+          await this.orderEngine
+            .markFailedOnChain(order.orderId, {
+              txHash: queued.payoutTxHash,
+              actualBuyerFeeAtomic: bFee,
+              reason: 'External merchant payout rejected on-chain.',
+            })
+            .catch(() => {});
+          saveStatus(
+            'failed',
+            `External transfer rejected on-chain (buyer fee: ${bFee} microCCD, operator excess: ${task.operatorFeeExcessAtomic} microCCD). Hold released.`,
+          );
+          return toPublicTask(task);
+        }
         if (queued.status !== 'settled' || !queued.payoutTxHash) {
           saveStatus(
             'verifying_payment',
@@ -617,24 +680,30 @@ export class HostedTaskRunner {
           return toPublicTask(task);
         }
         extTxHash = queued.payoutTxHash;
-        extActualFee = queued.actualFeeAtomic;
+        extNetworkFee = queued.actualFeeAtomic;
+        extBuyerFee =
+          queued.buyerChargedFeeAtomic ??
+          (quote.feePayer === 'buyer' ? queued.actualFeeAtomic : '0');
+        extOperatorExcess = queued.operatorFeeExcessAtomic ?? '0';
       }
 
-      if (!extTxHash || extActualFee === undefined) {
+      if (!extTxHash || extNetworkFee === undefined || extBuyerFee === undefined) {
         saveStatus('verifying_payment', 'External CCD transfer submitted — awaiting finalized on-chain confirmation…');
         return toPublicTask(task);
       }
 
       task.payoutTxHash = extTxHash;
       task.actualChargeAtomic = order.quote.purchaseAtomic;
-      task.actualFeeAtomic = quote.feePayer === 'buyer' ? extActualFee : '0';
+      task.actualFeeAtomic = quote.feePayer === 'buyer' ? extBuyerFee : '0';
+      task.actualNetworkFeeAtomic = extNetworkFee;
+      task.operatorFeeExcessAtomic = extOperatorExcess ?? '0';
       await this.orderEngine.recordSubmittedTxHash(order.orderId, { txHash: extTxHash });
       order = await this.orderEngine.markSettled(order.orderId, {
         kind: 'direct_onchain',
         txHash: extTxHash,
         verifiedOnChain: true,
         actualPurchaseAtomic: order.quote.purchaseAtomic,
-        actualBuyerFeeAtomic: quote.feePayer === 'buyer' ? extActualFee : '0',
+        actualBuyerFeeAtomic: task.actualFeeAtomic,
         settledAt: new Date(this.nowFn()).toISOString(),
       });
       this.persist();
@@ -675,6 +744,8 @@ export class HostedTaskRunner {
   ): Promise<PublicHostedTaskRecord> {
     task.status = 'paid_retrieving';
     task.statusDetail = 'Payment confirmed — retrieving and validating your private deliverable…';
+    const isRecoveryRetry = Boolean((task.deliveryAttempts ?? 0) > 0);
+    task.deliveryAttempts = (task.deliveryAttempts ?? 0) + 1;
     task.updatedAt = new Date(this.nowFn()).toISOString();
     this.persist();
 
@@ -699,6 +770,7 @@ export class HostedTaskRunner {
               task,
               order,
               internalPaymentId: task.internalPaymentId || order.settlement?.internalPaymentId || `hpay_${order.orderId}`,
+              isRecoveryRetry,
             });
 
       if (task.expectedContentType) {

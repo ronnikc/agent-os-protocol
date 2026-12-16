@@ -36,7 +36,7 @@ function loadAuthorityKey() {
   return '';
 }
 
-function writeReadinessSnapshot(filePath, readiness, treasuryAddress) {
+function writeReadinessSnapshot(filePath, readiness, treasuryAddress, telemetry = {}) {
   if (!filePath) return;
   mkdirSync(dirname(filePath), { recursive: true, mode: 0o750 });
   const tmp = `${filePath}.${process.pid}.tmp`;
@@ -53,6 +53,13 @@ function writeReadinessSnapshot(filePath, readiness, treasuryAddress) {
         publicKeyHex: readiness?.publicKeyHex || null,
         verifiedAt: readiness?.verifiedAt || null,
         reason: readiness?.reason || 'unverified',
+        // Separate operational telemetry (never conflated with signer cryptographic readiness!)
+        lastScanOk: telemetry.lastScanOk ?? null,
+        lastScanAt: telemetry.lastScanAt ?? null,
+        lastReconcileOk: telemetry.lastReconcileOk ?? null,
+        orderEngineReadable: telemetry.orderEngineReadable ?? null,
+        refusedPayoutCount: telemetry.refusedPayoutCount ?? 0,
+        lastTickError: telemetry.lastTickError ?? null,
       },
       null,
       2,
@@ -95,9 +102,15 @@ function verifyExternalPayoutAuthorization(ext, orderEnginePath, requireOrderEng
     if (order.quote.purchaseAtomic !== ext.amountAtomic) {
       return { ok: false, reason: `Amount mismatch for order "${ext.orderId}".` };
     }
+    if (order.status !== 'submitted' && order.status !== 'reserved' && order.status !== 'authorized') {
+      return { ok: false, reason: `Order "${ext.orderId}" is in non-payable status "${order.status}".` };
+    }
     const summary = engine.getBudgetSummary(order.budgetId, order.ownerDid);
     if (!summary) {
       return { ok: false, reason: `Authoritative budget "${order.budgetId}" not found.` };
+    }
+    if (summary.budget.policy.version !== order.policyVersion) {
+      return { ok: false, reason: `Policy version mismatch for order "${ext.orderId}".` };
     }
     if (summary.budget.frozen || summary.budget.revoked) {
       return { ok: false, reason: `Budget "${order.budgetId}" is frozen or revoked.` };
@@ -109,6 +122,52 @@ function verifyExternalPayoutAuthorization(ext, orderEnginePath, requireOrderEng
       ok: true,
       maxBuyerFeeAtomic: summary.budget.policy.limits.maxBuyerFeeAtomic ?? ext.maxBuyerFeeAtomic,
     };
+  } finally {
+    engine.close?.();
+  }
+}
+
+/**
+ * Independently verifies a seller payout against authoritative settled internal orders in `AuthoritativeOrderEngine`
+ * so a writer of a pending ledger row cannot trigger unbacked seller payouts alone (H3).
+ */
+function verifySellerPayoutAuthorization(payout, orderEnginePath, requireOrderEngine, ledger) {
+  if (!orderEnginePath) {
+    if (requireOrderEngine) {
+      return {
+        ok: false,
+        reason: 'AGENT_OS_ORDER_ENGINE_PATH is required to independently verify seller payout entitlements.',
+      };
+    }
+    return { ok: true };
+  }
+  const engine = new AuthoritativeOrderEngine({ persistPath: orderEnginePath });
+  try {
+    let entitledAtomic = 0n;
+    for (const budgetSummary of engine.listBudgetsForOwner()) {
+      for (const ord of engine.listOrdersForBudget(budgetSummary.budget.budgetId)) {
+        if (
+          ord.quote.sellerDid === payout.sellerDid &&
+          ord.settlement?.kind === 'hosted_allowance_payable' &&
+          (ord.status === 'paid_delivery_pending' || ord.status === 'delivered' || ord.status === 'settled')
+        ) {
+          entitledAtomic += BigInt(ord.settlement.actualPurchaseAtomic || ord.quote.purchaseAtomic || '0');
+        }
+      }
+    }
+    let alreadyPaidOrPendingAtomic = 0n;
+    for (const sp of ledger.listSellerPayouts(payout.sellerDid)) {
+      if (sp.status === 'settled' || sp.status === 'broadcasting' || sp.payoutId === payout.payoutId) {
+        alreadyPaidOrPendingAtomic += BigInt(sp.amountAtomic || '0');
+      }
+    }
+    if (alreadyPaidOrPendingAtomic > entitledAtomic) {
+      return {
+        ok: false,
+        reason: `Seller payout total (${alreadyPaidOrPendingAtomic}) exceeds authoritative settled internal entitlement (${entitledAtomic}) for ${payout.sellerDid}.`,
+      };
+    }
+    return { ok: true };
   } finally {
     engine.close?.();
   }
@@ -160,20 +219,33 @@ async function main() {
   async function tick() {
     if (busy) return true;
     busy = true;
+    const telemetry = {
+      lastScanOk: null,
+      lastScanAt: null,
+      lastReconcileOk: false,
+      orderEngineReadable: orderEnginePath ? existsSync(orderEnginePath) : null,
+      refusedPayoutCount: 0,
+      lastTickError: null,
+    };
+    let latestReadiness = null;
     try {
-      const readiness = await worker.verifyReadiness(false);
-      writeReadinessSnapshot(readinessFile, readiness, treasuryAddress);
+      latestReadiness = await worker.verifyReadiness(false);
+      writeReadinessSnapshot(readinessFile, latestReadiness, treasuryAddress, telemetry);
 
       await worker.reconcileInFlightPayouts();
+      telemetry.lastReconcileOk = true;
       if (!skipDepositScan) {
         await worker.scanDeposits();
+        telemetry.lastScanOk = true;
+        telemetry.lastScanAt = new Date().toISOString();
       }
 
-      if (readiness.verified) {
+      if (latestReadiness.verified) {
         for (const w of worker.ledger.listWithdrawals()) {
           if (w.status === 'pending_payout') {
             const ownerBal = worker.ledger.getOwnerBalances(w.ownerDid);
             if (!ownerBal.pinnedOriginAddress || ownerBal.pinnedOriginAddress !== w.pinnedDestinationAddress) {
+              telemetry.refusedPayoutCount += 1;
               console.error(
                 `[agent-os-payout-worker] Refusing withdrawal ${w.withdrawalId}: destination does not match pinned owner origin.`,
               );
@@ -184,6 +256,14 @@ async function main() {
         }
         for (const p of worker.ledger.listSellerPayouts()) {
           if (p.status === 'pending_payout') {
+            const sellerAuth = verifySellerPayoutAuthorization(p, orderEnginePath, requireOrderEngine, worker.ledger);
+            if (!sellerAuth.ok) {
+              telemetry.refusedPayoutCount += 1;
+              console.error(
+                `[agent-os-payout-worker] Refusing seller payout ${p.payoutId}: ${sellerAuth.reason}`,
+              );
+              continue;
+            }
             await worker.executeSellerPayout(p.payoutId);
           }
         }
@@ -191,6 +271,7 @@ async function main() {
           if (ext.status === 'pending_payout') {
             const authCheck = verifyExternalPayoutAuthorization(ext, orderEnginePath, requireOrderEngine);
             if (!authCheck.ok) {
+              telemetry.refusedPayoutCount += 1;
               console.error(
                 `[agent-os-payout-worker] Refusing external payout ${ext.payoutId}: ${authCheck.reason}`,
               );
@@ -207,18 +288,17 @@ async function main() {
           }
         }
       } else if (runOnce) {
-        console.error(`[agent-os-payout-worker] Readiness verification failed: ${readiness.reason || 'unverified'}`);
+        console.error(`[agent-os-payout-worker] Readiness verification failed: ${latestReadiness.reason || 'unverified'}`);
         return false;
       }
+      writeReadinessSnapshot(readinessFile, latestReadiness, treasuryAddress, telemetry);
       return true;
     } catch (err) {
-      console.error(`[agent-os-payout-worker] Tick error: ${err instanceof Error ? err.message : String(err)}`);
-      try {
-        const refreshed = await worker.verifyReadiness(true);
-        writeReadinessSnapshot(readinessFile, refreshed, treasuryAddress);
-      } catch {
-        // ignore secondary readiness probe error
-      }
+      const errMsg = err instanceof Error ? err.message : String(err);
+      telemetry.lastTickError = errMsg;
+      if (!skipDepositScan && telemetry.lastScanOk === null) telemetry.lastScanOk = false;
+      console.error(`[agent-os-payout-worker] Tick error: ${errMsg}`);
+      writeReadinessSnapshot(readinessFile, latestReadiness, treasuryAddress, telemetry);
       return false;
     } finally {
       busy = false;

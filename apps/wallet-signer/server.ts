@@ -34,9 +34,21 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 export function buildWalletSignerSecurityHeaders(allowedLauncherOrigins: string[]): Record<string, string> {
+  const extraIpOrigins = String(process.env.AGENT_OS_WALLET_ALLOWED_IP_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => /^https:\/\/[^\s]+$/i.test(s));
   const connectSources = [
     "'self'",
-    'https:',
+    'https://wallet-proxy.mainnet.concordium.software',
+    'https://wallet-proxy.testnet.concordium.com',
+    'https://lobby.agent-os-protocol.com',
+    'https://*.concordium.software',
+    'https://*.concordium.com',
+    'https://*.globalpass.ch',
+    'https://*.notabene.id',
+    'https://*.concordium-id.com',
+    ...extraIpOrigins,
     ...allowedLauncherOrigins.filter((o) => /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(o)),
   ];
   return {
@@ -54,7 +66,9 @@ export function buildWalletSignerSecurityHeaders(allowedLauncherOrigins: string[
     'x-frame-options': 'DENY',
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
-    'cross-origin-opener-policy': 'same-origin-allow-popups',
+    // Preserve cross-origin window.opener bridge from https://agent-os-protocol.com (which uses same-origin-allow-popups);
+    // clickjacking and origin spoofing are enforced via frame-ancestors 'none', X-Frame-Options: DENY, and strict event.origin checks.
+    'cross-origin-opener-policy': 'unsafe-none',
     'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=()',
     'cache-control': 'no-store',
   };

@@ -37,6 +37,7 @@ on:
     paths:
       - "apps/website/**"
       - "apps/wallet-signer/**"
+      - "scripts/build-wallet-signer-bundle.mjs"
       - "apps/lobby-web/**"
       - "agent-os-panel/**"
       - "agent-os/**"
@@ -70,6 +71,18 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     steps:
+      - name: Preflight wallet-signer deployment requirement
+        env:
+          WALLET_SSH_PATH: ${{ secrets.SSH_PATH_WALLET }}
+          WALLET_SSH_USER: ${{ secrets.SSH_USER_WALLET }}
+          WALLET_SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY_WALLET }}
+          REQUIRE_WALLET_DEPLOY: ${{ (github.ref_type == 'tag' || vars.REQUIRE_WALLET_DEPLOY == '1' || inputs.require_wallet_deploy == true) && '1' || '0' }}
+        run: |
+          if [[ "$REQUIRE_WALLET_DEPLOY" == "1" && ( -z "$WALLET_SSH_PATH" || -z "$WALLET_SSH_USER" || -z "$WALLET_SSH_KEY" ) ]]; then
+            echo "::error::Release verification preflight failed BEFORE touching any site: isolated wallet-signer SSH secrets (SSH_PATH_WALLET / SSH_USER_WALLET / SSH_PRIVATE_KEY_WALLET) are missing." >&2
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@v7
 

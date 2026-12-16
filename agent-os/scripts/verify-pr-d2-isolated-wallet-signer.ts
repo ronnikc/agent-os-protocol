@@ -38,8 +38,10 @@ async function main(): Promise<void> {
     assert.ok(csp.includes("default-src 'self'"), 'CSP must enforce default-src self');
     assert.ok(csp.includes("script-src 'self' 'wasm-unsafe-eval'"), 'CSP must disallow third-party scripts');
     assert.ok(csp.includes("frame-ancestors 'none'"), 'CSP must block iframe embedding');
+    assert.ok(!csp.includes('connect-src \'self\' https:;'), 'CSP must not use broad https: wildcard in connect-src');
     assert.equal(healthRes.headers.get('x-frame-options'), 'DENY');
     assert.equal(healthRes.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(healthRes.headers.get('cross-origin-opener-policy'), 'unsafe-none', 'COOP must preserve cross-origin window.opener from launcher');
     const healthJson = (await healthRes.json()) as { ok: boolean; originIsolation: boolean; thirdPartyScripts: boolean };
     assert.equal(healthJson.ok, true);
     assert.equal(healthJson.originIsolation, true);
@@ -244,20 +246,22 @@ async function main(): Promise<void> {
   const launchJs = readFileSync(join(ROOT, 'apps/website/launch/app.js'), 'utf8');
 
   assert.ok(apacheWallet.includes('ServerName wallet.agent-os-protocol.com') && apacheWallet.includes('127.0.0.1:4803'));
-  assert.ok(apacheWallet.includes('Strict-Transport-Security') && apacheWallet.includes('X-Frame-Options "DENY"'));
+  assert.ok(apacheWallet.includes('acme-challenge') && apacheWallet.includes('Strict-Transport-Security') && apacheWallet.includes('X-Frame-Options "DENY"'));
   assert.ok(apacheLobby.includes('/api/v1/hosted-balance/') && apacheLobby.includes('/api/v1/hosted-tasks'));
   assert.ok(eco.includes("name: 'wallet-signer'") && eco.includes('4803'));
   assert.ok(deployYml.includes('Deploy isolated wallet-signer') && deployYml.includes('npm run build-wallet-signer'));
   assert.ok(
-    deployYml.includes('REQUIRE_WALLET_DEPLOY') &&
+    deployYml.includes('Preflight wallet-signer deployment requirement') &&
+      deployYml.includes('scripts/build-wallet-signer-bundle.mjs') &&
+      deployYml.includes('REQUIRE_WALLET_DEPLOY') &&
       deployYml.includes("github.ref_type == 'tag'") &&
       deployYml.includes('Release verification failed: isolated wallet-signer deploy was skipped'),
-    'Deployment workflow MUST fail release verification if isolated wallet deploy is skipped!',
+    'Deployment workflow MUST preflight and fail release verification if isolated wallet deploy is skipped!',
   );
-  assert.ok(infraDoc.includes('wallet.agent-os-protocol.com') && infraDoc.includes('second disposable browser profile'));
+  assert.ok(infraDoc.includes('wallet.agent-os-protocol.com') && infraDoc.includes('Profile B') && infraDoc.includes('EXPECTED_SDK_SHA256'));
   assert.ok(launchHtml.includes('id="dedicated-web-wallet-panel"') && launchHtml.includes('id="btn-open-dedicated-create"'));
   assert.ok(launchHtml.includes('id="dedicated-fund-amount"') && launchHtml.includes('value=""') && launchHtml.includes('step="any"'));
-  assert.ok(launchJs.includes('https://wallet.agent-os-protocol.com') && launchJs.includes('DEDICATED_PAYER_PROVEN') && launchJs.includes('SIGN_AUTHORIZED_ORDER'));
+  assert.ok(launchJs.includes('https://wallet.agent-os-protocol.com') && launchJs.includes('DEDICATED_PAYER_PROVEN') && launchJs.includes('DEDICATED_PAYER_ACK') && launchJs.includes('SIGN_AUTHORIZED_ORDER'));
   console.log('  [PASS] D2-04: Subdomain Apache/TLS vhost, PM2 config, release-enforced deploy workflow, two-profile recovery runbook & /launch/ bridge verified');
 
   // 6. PR D3 Blockers W1-W5 Verification (Callback Parsing, On-Chain PoP, Mandatory Grants, Broadcast Relay, Post-Import Recovery)
@@ -465,7 +469,46 @@ async function main(): Promise<void> {
   }
   console.log('  [PASS] D2-05: PR D3 W1-W5 verified (IP callback parsing, on-chain 1/1 PoP & alias/multisig rejection, mandatory GRANT_REQUIRED, broadcast relay & safe post-import backup)');
 
-  console.log('\nPR D2 + PR D3 isolated-origin dedicated self-custody signer verification passed cleanly.\n');
+  // 7. PR D4 Hardening Checks: Authenticated Vault Metadata Tamper Rejection & Expiring Grant Enforcement
+  const tamperedOwnerEnv = structuredClone(sealed);
+  tamperedOwnerEnv.publicMetadata.ownerAccountAddress = merchantAddrObj.address;
+  await assert.rejects(
+    () => core.unsealIsolatedVaultEnvelope(tamperedOwnerEnv, 'DedicatedVaultStrongPassword!2026'),
+    /VAULT_METADATA_TAMPERED/,
+    'W4: Tampering publicMetadata.ownerAccountAddress outside AES-GCM ciphertext MUST fail closed!',
+  );
+  const tamperedNetEnv = structuredClone(sealed);
+  tamperedNetEnv.publicMetadata.network = 'ccd:mainnet';
+  await assert.rejects(
+    () => core.unsealIsolatedVaultEnvelope(tamperedNetEnv, 'DedicatedVaultStrongPassword!2026'),
+    /VAULT_METADATA_TAMPERED/,
+    'W4: Tampering publicMetadata.network outside AES-GCM ciphertext MUST fail closed!',
+  );
+  await assert.rejects(
+    () =>
+      core.signScopedAuthorizedOrderInWallet(sdk, {
+        unlockedSession: {
+          ...activeSession,
+          grantExpiresAtSec: Math.floor(Date.now() / 1000) - 5,
+        },
+        signingKeyHex: restoredPayload.signingKeyHex,
+        orderRequest: {
+          orderId: 'ord_d4_expired_grant',
+          network: 'ccd:testnet',
+          payerAddress: dedicatedAddrObj.address,
+          destination: merchantAddrObj.address,
+          amountMicroCcd: '1000000',
+          nonce: '15',
+          policyDigest: 'pol_digest_1',
+        },
+        signedOrderJournal: journal,
+      }),
+    /GRANT_EXPIRED/,
+    'W3: Expired bound policy grant MUST be refused with GRANT_EXPIRED!',
+  );
+  console.log('  [PASS] D2-06: PR D4 authenticated vault metadata tamper rejection, COOP/CSP tightening & expiring grant enforcement verified');
+
+  console.log('\nPR D2 + PR D3 + PR D4 isolated-origin dedicated self-custody signer verification passed cleanly.\n');
 }
 
 main().catch((err) => {

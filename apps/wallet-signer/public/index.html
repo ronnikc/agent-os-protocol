@@ -115,8 +115,11 @@
       </div>
 
       <div id="restore-panel" hidden style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
-        <label style="margin-bottom:8px;">Paste 24-Word Concordium Recovery Phrase OR Encrypted Backup JSON (<code>.aos-vault.json</code>)
-          <textarea id="restore-input" rows="3" placeholder="24 words separated by spaces, OR paste .aos-vault.json backup contents"></textarea>
+        <label style="margin-bottom:8px;">Load Encrypted Backup File Directly (<code>.aos-vault.json</code> — avoids clipboard copy)
+          <input type="file" id="restore-backup-file" accept=".json,.aos-vault.json" />
+        </label>
+        <label style="margin-bottom:8px;">Or Paste 24-Word Concordium Recovery Phrase (Generated Accounts Only)
+          <textarea id="restore-input" rows="3" placeholder="24 words separated by spaces, OR load .aos-vault.json file above"></textarea>
         </label>
         <div class="actions">
           <button type="button" id="btn-confirm-restore">Restore &amp; Seal Locally</button>
@@ -139,11 +142,16 @@
       </div>
       <div id="backup-imported-only-box" hidden>
         <div class="notice">
-          <strong>Imported Key Recovery Mode (Encrypted File Only):</strong> Any unrelated 24-word recovery phrase has been cleared so word recovery can never derive the wrong key. You MUST download a fresh post-import <code>.aos-vault.json</code> encrypted backup and test restoring it in a second disposable browser profile before funding.
+          <strong>Imported Key Recovery Mode (Encrypted File Only):</strong> Any unrelated 24-word recovery phrase has been cleared so word recovery can never derive the wrong key. Download your fresh post-import <code>.aos-vault.json</code> backup, then re-open that downloaded file below to verify it decrypts to the exact same dedicated account (and test restoring in a second disposable browser profile before funding).
+        </div>
+        <div class="row" style="margin-bottom:8px;">
+          <label>2. Re-select Your Downloaded Post-Import Backup File (<code>.aos-vault.json</code>) to Verify
+            <input type="file" id="post-import-verify-file" accept=".json,.aos-vault.json" />
+          </label>
         </div>
         <div class="actions">
           <button type="button" id="btn-download-post-import-backup">1. Download Fresh Post-Import Encrypted Backup (.aos-vault.json)</button>
-          <button type="button" class="secondary" id="btn-confirm-post-import-backup" disabled>2. Confirm Post-Import Backup Saved</button>
+          <button type="button" class="secondary" id="btn-confirm-post-import-backup" disabled>3. Verify Exported File &amp; Confirm Backup</button>
         </div>
       </div>
       <div class="status" id="backup-status" role="status"></div>
