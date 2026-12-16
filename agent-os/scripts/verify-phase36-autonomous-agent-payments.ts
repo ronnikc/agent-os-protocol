@@ -4992,10 +4992,10 @@ async function main(): Promise<void> {
           approvalMode: 'auto_within_limits',
           limits: {
             maxPerOrderAtomic: '5000000',
-            maxDailyAtomic: '20000000',
+            maxDailyAtomic: '35000000',
             dailyResetTz: 'UTC',
-            maxTotalPolicy: { mode: 'capped', atomic: '20000000' },
-            maxOrderCountPolicy: { mode: 'capped', count: 5 },
+            maxTotalPolicy: { mode: 'capped', atomic: '35000000' },
+            maxOrderCountPolicy: { mode: 'capped', count: 10 },
             maxBuyerFeeAtomic: '250000',
             autoApproveMaxAtomic: '5000000',
             usdLimits: { enabled: false },
@@ -5273,6 +5273,85 @@ async function main(): Promise<void> {
             }),
           });
           assert.equal(delivPayoutRes.status, 201, 'Verified DELIVERED internal order MUST allow seller payout!');
+
+          // Race D (Crash between `markRefunded()` and ledger credit AFTER 5 delivery failures, when `refundEligible === true`):
+          // 1) Scheduler tick MUST repair interrupted refund even though delivery retries stopped!
+          // 2) Reloaded runner MUST repair automatically before displaying "Refunded" — buyer NEVER left short!
+          internalFails = true;
+          const crashTask = d6TaskRunner.createTask({
+            ownerDid: d6OwnerDid,
+            agentDid: hostedV2Payload.agentDid,
+            budgetId: hostedV2Payload.budgetId,
+            serviceSlug: 'd6-internal-crash-refund',
+            prompt: 'Interrupt between markRefunded and ledger credit',
+          });
+          const cFirst = await d6TaskRunner.executeTask(crashTask.taskId);
+          assert.equal(cFirst.status, 'paid_retrieving');
+          assert.ok(cFirst.orderId);
+          for (let attempt = 2; attempt <= 5; attempt++) {
+            simNowMs += 310_000;
+            await d6TaskRunner.tickDueTasks();
+          }
+          const cAfter5 = d6TaskRunner.getTaskForOwner(crashTask.taskId, d6OwnerDid)!;
+          assert.equal(cAfter5.refundEligible, true, 'All 5 delivery retries exhausted');
+          assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '10000000', 'Buyer temporarily short 5 CCD before refund credit');
+
+          // Simulate exact crash: durable SQLite `markRefunded()` committed, process dies BEFORE `ledger.refundInternalHostedOrder()`!
+          await d6OrderEngineReader.markRefunded(cFirst.orderId!, {
+            caseId: 'case_interrupted_refund_tick',
+            refundedAtomic: '5000000',
+            reason: 'Simulated crash before ledger credit',
+          });
+          assert.equal(d6Worker.ledger.isInternalOrderRefunded(cFirst.orderId!), false, 'Ledger NOT credited yet before repair');
+
+          // D1: Scheduler tick on a `refundEligible: true` task MUST automatically repair & credit buyer!
+          const repairedByTick = await d6TaskRunner.tickDueTasks();
+          assert.equal(repairedByTick, 1, 'Scheduler MUST repair interrupted refund even when refundEligible=true!');
+          assert.equal(d6Worker.ledger.isInternalOrderRefunded(cFirst.orderId!), true, 'Ledger MUST be credited automatically by scheduler!');
+          assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '15000000', 'Buyer balance MUST be restored to 15 CCD!');
+          assert.equal(d6TaskRunner.getTaskForOwner(crashTask.taskId, d6OwnerDid)?.status, 'refunded');
+
+          // D2: Same crash window tested across a FULL RUNNER RELOAD (new HostedTaskRunner instance on disk)!
+          const crashTask2 = d6TaskRunner.createTask({
+            ownerDid: d6OwnerDid,
+            agentDid: hostedV2Payload.agentDid,
+            budgetId: hostedV2Payload.budgetId,
+            serviceSlug: 'd6-internal-crash-refund-reload',
+            prompt: 'Interrupt before ledger credit then reload runner',
+          });
+          // Increase daily cap via v3 policy? Wait: 5 + 5 + 5 + 5 = 20 CCD already spent; check 25 CCD cap:
+          const c2First = await d6TaskRunner.executeTask(crashTask2.taskId);
+          assert.equal(c2First.status, 'paid_retrieving');
+          assert.ok(c2First.orderId);
+          for (let attempt = 2; attempt <= 5; attempt++) {
+            simNowMs += 310_000;
+            await d6TaskRunner.tickDueTasks();
+          }
+          assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '10000000');
+          await d6OrderEngineReader.markRefunded(c2First.orderId!, {
+            caseId: 'case_interrupted_refund_reload',
+            refundedAtomic: '5000000',
+            reason: 'Simulated crash before reload',
+          });
+          assert.equal(d6Worker.ledger.isInternalOrderRefunded(c2First.orderId!), false);
+
+          // Reload a brand-new HostedTaskRunner from the same disk files -> MUST repair automatically before showing "Refunded"!
+          const reloadedRunner = new HostedTaskRunner({
+            orderEngine: d6OrderEngineReader,
+            hostedTreasuryWorker: d6Worker,
+            persistPath: d6TasksPath,
+            nowMs: () => simNowMs,
+            resolveServiceQuote: async () => null,
+            fulfillInternalService: async () => {
+              throw new Error('Unused on reload');
+            },
+          });
+          const reloadedView = reloadedRunner.getTaskForOwner(crashTask2.taskId, d6OwnerDid)!;
+          assert.equal(reloadedView.status, 'refunded');
+          assert.equal(reloadedView.supportCaseId, 'case_interrupted_refund_reload');
+          assert.equal(d6Worker.ledger.isInternalOrderRefunded(c2First.orderId!), true, 'Reload MUST repair ledger credit automatically before displaying Refunded!');
+          assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '15000000', 'Buyer balance MUST NOT be short after reload!');
+          assert.equal(d6Worker.ledger.verifyLedgerConservation().balanced, true);
         } finally {
           d6OrderEngineReader.close();
         }
