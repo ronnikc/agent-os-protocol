@@ -1607,6 +1607,49 @@ async function main(): Promise<void> {
     assert.equal(mcpJson.includes('dlv_'), false, 'MCP pay_x402_service must NEVER leak privateRetrievalToken to model');
     assert.equal(mcpJson.includes('?token='), false, 'MCP pay_x402_service must NEVER leak ?token= URLs to model');
 
+    // Also verify Node 20-compatible `locked-file` fallback enforces the exact same two-instance race & cross-instance freeze!
+    const sharedLockedPath = join(tmpDir, 'shared-locked-node20.json');
+    const lfA = new AuthoritativeOrderEngine({ persistPath: sharedLockedPath, storageBackend: 'locked-file', nowMs: () => nowMs });
+    const lfB = new AuthoritativeOrderEngine({ persistPath: sharedLockedPath, storageBackend: 'locked-file', nowMs: () => nowMs });
+    assert.equal(lfA.storageBackendKind, 'locked-file');
+    await lfA.registerOrUpdatePolicy(
+      makeSignedPolicy(
+        { budgetId: 'bdg_lf_two_inst', version: 1 },
+        { maxPerOrderAtomic: '3000000', maxDailyAtomic: '4000000', autoApproveMaxAtomic: '3000000', maxBuyerFeeAtomic: '500000' },
+      ),
+    );
+    const [lfResA, lfResB] = await Promise.all([
+      lfA.requestOrderReservation({
+        budgetId: 'bdg_lf_two_inst',
+        idempotencyKey: 'lf_a',
+        requestDigest: 'lf_req_a',
+        buyerAgentDid: AGENT_DID,
+        connectorId: 'lf-proc-a',
+        quote: { ...quoteBase, purchaseAtomic: '3000000' },
+        payerAvailableAssetAtomic: 50_000_000n,
+        payerAvailableFeeAtomic: 50_000_000n,
+      }),
+      lfB.requestOrderReservation({
+        budgetId: 'bdg_lf_two_inst',
+        idempotencyKey: 'lf_b',
+        requestDigest: 'lf_req_b',
+        buyerAgentDid: AGENT_DID,
+        connectorId: 'lf-proc-b',
+        quote: { ...quoteBase, purchaseAtomic: '3000000' },
+        payerAvailableAssetAtomic: 50_000_000n,
+        payerAvailableFeeAtomic: 50_000_000n,
+      }),
+    ]);
+    assert.equal([lfResA, lfResB].filter((r) => r.ok && r.order?.status === 'reserved').length, 1, 'Locked-file backend must allow only 1 winner');
+    assert.equal([lfResA, lfResB].filter((r) => !r.ok && r.code === SPEND_CONTROL_ERROR_CODES.HARD_DAILY_EXCEEDED).length, 1);
+    const lfC = new AuthoritativeOrderEngine({ persistPath: sharedLockedPath, storageBackend: 'locked-file', nowMs: () => nowMs });
+    assert.equal(lfC.listOrdersForBudget('bdg_lf_two_inst').length, 2, 'Locked-file backend must preserve both decisions');
+    await lfA.freezeBudget('bdg_lf_two_inst', 'Node 20 cross-instance freeze');
+    assert.equal(lfB.getBudgetSummary('bdg_lf_two_inst')?.budget.frozen, true);
+    lfA.close();
+    lfB.close();
+    lfC.close();
+
     instA.close();
     instB.close();
     instC.close();

@@ -25,7 +25,7 @@
  */
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import {
@@ -51,9 +51,393 @@ interface DatabaseSyncLike {
 
 const requireSqlite = createRequire(import.meta.url);
 
-function openOrderEngineDb(dbPath: string): DatabaseSyncLike {
-  const mod = requireSqlite('node:sqlite') as { DatabaseSync: new (path: string) => DatabaseSyncLike };
-  return new mod.DatabaseSync(dbPath);
+function tryOpenOrderEngineDb(dbPath: string): DatabaseSyncLike | null {
+  try {
+    const mod = requireSqlite('node:sqlite') as { DatabaseSync: new (path: string) => DatabaseSyncLike };
+    return new mod.DatabaseSync(dbPath);
+  } catch {
+    return null;
+  }
+}
+
+interface OrderLedgerBackend {
+  readonly kind: 'sqlite-wal' | 'locked-file';
+  runImmediateTx<T>(fn: () => T): T;
+  loadBudget(budgetId: string): AuthoritativeBudgetState | null;
+  saveBudget(budget: AuthoritativeBudgetState): void;
+  loadOrder(orderId: string): AuthoritativeOrderRecord | null;
+  saveOrder(order: AuthoritativeOrderRecord): void;
+  loadIdempotency(idemKey: string): string | null;
+  saveIdempotency(idemKey: string, orderId: string): void;
+  listActiveHoldOrdersForBudget(budgetId: string): AuthoritativeOrderRecord[];
+  listActiveHoldOrdersForPayer(network: string, payerAddress: string): AuthoritativeOrderRecord[];
+  listOpenOrdersForBudget(budgetId: string): AuthoritativeOrderRecord[];
+  listOrdersForBudget(budgetId: string, ownerDid?: string): AuthoritativeOrderRecord[];
+  listBudgetIdsForOwner(ownerDid?: string): string[];
+  close(): void;
+}
+
+class SqliteOrderLedgerBackend implements OrderLedgerBackend {
+  readonly kind = 'sqlite-wal' as const;
+  private closed = false;
+
+  constructor(private readonly db: DatabaseSyncLike, legacyJsonPath?: string) {
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
+      PRAGMA busy_timeout = 10000;
+      CREATE TABLE IF NOT EXISTS budgets (
+        budget_id TEXT PRIMARY KEY,
+        owner_did TEXT NOT NULL,
+        network TEXT NOT NULL,
+        payer_address TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_budgets_owner ON budgets(owner_did);
+      CREATE INDEX IF NOT EXISTS idx_budgets_payer ON budgets(network, payer_address);
+
+      CREATE TABLE IF NOT EXISTS orders (
+        order_id TEXT PRIMARY KEY,
+        budget_id TEXT NOT NULL,
+        owner_did TEXT NOT NULL,
+        network TEXT NOT NULL,
+        payer_address TEXT NOT NULL,
+        status TEXT NOT NULL,
+        reservation_active INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_orders_budget ON orders(budget_id);
+      CREATE INDEX IF NOT EXISTS idx_orders_payer_active ON orders(network, payer_address, reservation_active);
+
+      CREATE TABLE IF NOT EXISTS idempotency_index (
+        idem_key TEXT PRIMARY KEY,
+        order_id TEXT NOT NULL
+      );
+    `);
+    if (legacyJsonPath && existsSync(legacyJsonPath)) {
+      this.migrateLegacyJsonIfEmpty(legacyJsonPath);
+    }
+  }
+
+  private migrateLegacyJsonIfEmpty(legacyJsonPath: string): void {
+    const countRow = this.db.prepare('SELECT COUNT(*) AS cnt FROM budgets').get();
+    if (Number(countRow?.cnt ?? 0) > 0) return;
+    try {
+      const raw = readFileSync(legacyJsonPath, 'utf8');
+      const parsed = JSON.parse(raw) as LegacyJsonPersistedState;
+      if (parsed?.schema !== 'agent-os-order-engine-state/v1') return;
+      this.runImmediateTx(() => {
+        for (const b of Object.values(parsed.budgets || {})) this.saveBudget(b);
+        for (const o of Object.values(parsed.orders || {})) this.saveOrder(o);
+        for (const [k, oid] of Object.entries(parsed.idempotencyIndex || {})) {
+          this.saveIdempotency(k, oid);
+        }
+      });
+    } catch {
+      // Never silently zero corrupt legacy JSON
+    }
+  }
+
+  runImmediateTx<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const out = fn();
+      this.db.exec('COMMIT');
+      return out;
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // already rolled back
+      }
+      throw err;
+    }
+  }
+
+  loadBudget(budgetId: string): AuthoritativeBudgetState | null {
+    const row = this.db.prepare('SELECT payload_json FROM budgets WHERE budget_id = ?').get(budgetId);
+    if (!row || typeof row.payload_json !== 'string') return null;
+    return JSON.parse(row.payload_json) as AuthoritativeBudgetState;
+  }
+
+  saveBudget(b: AuthoritativeBudgetState): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO budgets(budget_id, owner_did, network, payer_address, updated_at, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(b.budgetId, b.policy.ownerDid, b.policy.network, b.policy.payerAddress, b.updatedAt, JSON.stringify(b));
+  }
+
+  loadOrder(orderId: string): AuthoritativeOrderRecord | null {
+    const row = this.db.prepare('SELECT payload_json FROM orders WHERE order_id = ?').get(orderId);
+    if (!row || typeof row.payload_json !== 'string') return null;
+    return JSON.parse(row.payload_json) as AuthoritativeOrderRecord;
+  }
+
+  saveOrder(o: AuthoritativeOrderRecord): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO orders(order_id, budget_id, owner_did, network, payer_address, status, reservation_active, created_at, updated_at, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        o.orderId,
+        o.budgetId,
+        o.ownerDid,
+        o.quote.network,
+        o.payerAddress,
+        o.status,
+        o.reservationActive ? 1 : 0,
+        o.createdAt,
+        o.updatedAt,
+        JSON.stringify(o),
+      );
+  }
+
+  loadIdempotency(idemKey: string): string | null {
+    const row = this.db.prepare('SELECT order_id FROM idempotency_index WHERE idem_key = ?').get(idemKey);
+    return row && typeof row.order_id === 'string' ? row.order_id : null;
+  }
+
+  saveIdempotency(idemKey: string, orderId: string): void {
+    this.db.prepare('INSERT OR REPLACE INTO idempotency_index(idem_key, order_id) VALUES (?, ?)').run(idemKey, orderId);
+  }
+
+  listActiveHoldOrdersForBudget(budgetId: string): AuthoritativeOrderRecord[] {
+    return this.db
+      .prepare('SELECT payload_json FROM orders WHERE budget_id = ? AND reservation_active = 1')
+      .all(budgetId)
+      .filter((r) => typeof r.payload_json === 'string')
+      .map((r) => JSON.parse(r.payload_json as string) as AuthoritativeOrderRecord);
+  }
+
+  listActiveHoldOrdersForPayer(network: string, payerAddress: string): AuthoritativeOrderRecord[] {
+    return this.db
+      .prepare('SELECT payload_json FROM orders WHERE network = ? AND payer_address = ? AND reservation_active = 1')
+      .all(network, payerAddress)
+      .filter((r) => typeof r.payload_json === 'string')
+      .map((r) => JSON.parse(r.payload_json as string) as AuthoritativeOrderRecord);
+  }
+
+  listOpenOrdersForBudget(budgetId: string): AuthoritativeOrderRecord[] {
+    return this.db
+      .prepare("SELECT payload_json FROM orders WHERE budget_id = ? AND status IN ('approval_pending', 'reserved', 'authorized')")
+      .all(budgetId)
+      .filter((r) => typeof r.payload_json === 'string')
+      .map((r) => JSON.parse(r.payload_json as string) as AuthoritativeOrderRecord);
+  }
+
+  listOrdersForBudget(budgetId: string, ownerDid?: string): AuthoritativeOrderRecord[] {
+    const rows = ownerDid
+      ? this.db.prepare('SELECT payload_json FROM orders WHERE budget_id = ? AND owner_did = ? ORDER BY created_at DESC').all(budgetId, ownerDid)
+      : this.db.prepare('SELECT payload_json FROM orders WHERE budget_id = ? ORDER BY created_at DESC').all(budgetId);
+    return rows.filter((r) => typeof r.payload_json === 'string').map((r) => JSON.parse(r.payload_json as string) as AuthoritativeOrderRecord);
+  }
+
+  listBudgetIdsForOwner(ownerDid?: string): string[] {
+    const rows = ownerDid
+      ? this.db.prepare('SELECT budget_id FROM budgets WHERE owner_did = ? ORDER BY updated_at DESC').all(ownerDid)
+      : this.db.prepare('SELECT budget_id FROM budgets ORDER BY updated_at DESC').all();
+    return rows.filter((r) => typeof r.budget_id === 'string').map((r) => r.budget_id as string);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      this.db.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/**
+ * Node 20-compatible transactional file ledger fallback using OS-level exclusive lockfiles
+ * (`O_CREAT | O_EXCL` via `openSync(..., 'wx')`), reload-from-disk inside the lock, and atomic
+ * temp-rename writes — preserving multi-instance & multi-process ACID isolation when `node:sqlite`
+ * is unavailable (e.g., Node 20.x hosts).
+ */
+class LockedFileOrderLedgerBackend implements OrderLedgerBackend {
+  readonly kind = 'locked-file' as const;
+  private readonly filePath?: string;
+  private readonly lockPath?: string;
+  private inTx = false;
+  private state: LegacyJsonPersistedState = {
+    schema: 'agent-os-order-engine-state/v1',
+    budgets: {},
+    orders: {},
+    idempotencyIndex: {},
+  };
+
+  constructor(persistPath?: string) {
+    if (persistPath) {
+      this.filePath = persistPath.endsWith('.sqlite') ? `${persistPath}.json` : persistPath;
+      this.lockPath = `${this.filePath}.lock`;
+      mkdirSync(dirname(this.filePath), { recursive: true });
+      this.reloadFromDisk();
+    }
+  }
+
+  private reloadFromDisk(): void {
+    if (!this.filePath || !existsSync(this.filePath)) return;
+    const raw = readFileSync(this.filePath, 'utf8');
+    const parsed = JSON.parse(raw) as LegacyJsonPersistedState;
+    if (parsed?.schema === 'agent-os-order-engine-state/v1') {
+      this.state = {
+        schema: 'agent-os-order-engine-state/v1',
+        budgets: parsed.budgets || {},
+        orders: parsed.orders || {},
+        idempotencyIndex: parsed.idempotencyIndex || {},
+      };
+    }
+  }
+
+  private persistAtomically(): void {
+    if (!this.filePath) return;
+    mkdirSync(dirname(this.filePath), { recursive: true });
+    const tmp = `${this.filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    writeFileSync(tmp, JSON.stringify(this.state, null, 2), { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmp, this.filePath);
+  }
+
+  private acquireFileLock(): number | null {
+    if (!this.lockPath) return null;
+    const deadline = Date.now() + 10_000;
+    const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+    while (true) {
+      try {
+        return openSync(this.lockPath, 'wx', 0o600);
+      } catch (err: any) {
+        if (err?.code !== 'EEXIST') throw err;
+        try {
+          const st = statSync(this.lockPath);
+          if (Date.now() - st.mtimeMs > 30_000) {
+            unlinkSync(this.lockPath);
+            continue;
+          }
+        } catch {
+          // lock vanished
+        }
+        if (Date.now() >= deadline) {
+          throw new Error('Timed out acquiring authoritative Spend Control file lock.');
+        }
+        Atomics.wait(sleepBuf, 0, 0, 10);
+      }
+    }
+  }
+
+  private releaseFileLock(fd: number | null): void {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+    if (this.lockPath) {
+      try {
+        unlinkSync(this.lockPath);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private readFreshState(): LegacyJsonPersistedState {
+    if (!this.inTx) this.reloadFromDisk();
+    return this.state;
+  }
+
+  runImmediateTx<T>(fn: () => T): T {
+    const fd = this.acquireFileLock();
+    const prevSnapshot = structuredClone(this.state);
+    this.inTx = true;
+    try {
+      this.reloadFromDisk();
+      const out = fn();
+      this.persistAtomically();
+      return out;
+    } catch (err) {
+      this.state = prevSnapshot;
+      throw err;
+    } finally {
+      this.inTx = false;
+      this.releaseFileLock(fd);
+    }
+  }
+
+  loadBudget(budgetId: string): AuthoritativeBudgetState | null {
+    const s = this.readFreshState();
+    return s.budgets[budgetId] ? structuredClone(s.budgets[budgetId]) : null;
+  }
+
+  saveBudget(budget: AuthoritativeBudgetState): void {
+    this.state.budgets[budget.budgetId] = structuredClone(budget);
+  }
+
+  loadOrder(orderId: string): AuthoritativeOrderRecord | null {
+    const s = this.readFreshState();
+    return s.orders[orderId] ? structuredClone(s.orders[orderId]) : null;
+  }
+
+  saveOrder(order: AuthoritativeOrderRecord): void {
+    this.state.orders[order.orderId] = structuredClone(order);
+  }
+
+  loadIdempotency(idemKey: string): string | null {
+    const s = this.readFreshState();
+    return s.idempotencyIndex[idemKey] ?? null;
+  }
+
+  saveIdempotency(idemKey: string, orderId: string): void {
+    this.state.idempotencyIndex[idemKey] = orderId;
+  }
+
+  listActiveHoldOrdersForBudget(budgetId: string): AuthoritativeOrderRecord[] {
+    const s = this.readFreshState();
+    return Object.values(s.orders)
+      .filter((o) => o.budgetId === budgetId && o.reservationActive)
+      .map((o) => structuredClone(o));
+  }
+
+  listActiveHoldOrdersForPayer(network: string, payerAddress: string): AuthoritativeOrderRecord[] {
+    const s = this.readFreshState();
+    return Object.values(s.orders)
+      .filter((o) => o.quote.network === network && o.payerAddress === payerAddress && o.reservationActive)
+      .map((o) => structuredClone(o));
+  }
+
+  listOpenOrdersForBudget(budgetId: string): AuthoritativeOrderRecord[] {
+    const s = this.readFreshState();
+    return Object.values(s.orders)
+      .filter((o) => o.budgetId === budgetId && ['approval_pending', 'reserved', 'authorized'].includes(o.status))
+      .map((o) => structuredClone(o));
+  }
+
+  listOrdersForBudget(budgetId: string, ownerDid?: string): AuthoritativeOrderRecord[] {
+    const s = this.readFreshState();
+    return Object.values(s.orders)
+      .filter((o) => o.budgetId === budgetId && (!ownerDid || o.ownerDid === ownerDid))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((o) => structuredClone(o));
+  }
+
+  listBudgetIdsForOwner(ownerDid?: string): string[] {
+    const s = this.readFreshState();
+    return Object.values(s.budgets)
+      .filter((b) => !ownerDid || b.policy.ownerDid === ownerDid)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((b) => b.budgetId);
+  }
+
+  close(): void {
+    // No persistent handle held
+  }
 }
 
 export const ORDER_ENGINE_ERROR_CODES = {
@@ -197,8 +581,10 @@ interface LegacyJsonPersistedState {
 }
 
 export interface AuthoritativeOrderEngineOptions {
-  /** Path to SQLite WAL ledger (`.sqlite`/`.db`, or legacy `.json` path which maps to `<path>.sqlite`). Omit for `:memory:`. */
+  /** Path to transactional ledger (uses SQLite WAL on Node 22+, or OS lockfile-serialized atomic JSON on Node 20). Omit for `:memory:`. */
   persistPath?: string;
+  /** Optional storage backend override (`auto` default: SQLite WAL when `node:sqlite` is available, else `locked-file`). */
+  storageBackend?: 'auto' | 'sqlite' | 'locked-file';
   nowMs?: () => number;
   approvalTtlMs?: number;
   /**
@@ -275,8 +661,7 @@ export function computeCanonicalOrderTermsDigest(input: {
 }
 
 export class AuthoritativeOrderEngine {
-  private readonly db: DatabaseSyncLike;
-  private readonly dbPath: string;
+  private readonly backend: OrderLedgerBackend;
   private readonly nowFn: () => number;
   private readonly approvalTtlMs: number;
   private readonly requireCryptoVerify: boolean;
@@ -288,94 +673,45 @@ export class AuthoritativeOrderEngine {
     decision: 'approve' | 'reject',
   ) => boolean | Promise<boolean>;
   private mutexTail: Promise<void> = Promise.resolve();
-  private closed = false;
 
   constructor(options: AuthoritativeOrderEngineOptions = {}) {
-    this.dbPath = resolveOrderEngineSqlitePath(options.persistPath);
     this.nowFn = options.nowMs ?? (() => Date.now());
     this.approvalTtlMs = options.approvalTtlMs ?? 5 * 60_000;
     this.requireCryptoVerify = options.requireCryptographicVerification ?? process.env.NODE_ENV === 'production';
     this.verifyPolicySig = options.verifyOwnerPolicySignature;
     this.verifyApprovalEv = options.verifyOwnerApprovalEvidence;
 
-    if (this.dbPath !== ':memory:') {
-      mkdirSync(dirname(this.dbPath), { recursive: true });
-    }
-    this.db = openOrderEngineDb(this.dbPath);
-    this.initSchema();
-    if (options.persistPath && options.persistPath.endsWith('.json') && existsSync(options.persistPath)) {
-      this.migrateLegacyJsonIfEmpty(options.persistPath);
+    const mode = options.storageBackend ?? 'auto';
+    if (mode !== 'locked-file') {
+      const dbPath = resolveOrderEngineSqlitePath(options.persistPath);
+      if (dbPath !== ':memory:') {
+        mkdirSync(dirname(dbPath), { recursive: true });
+      }
+      const db = tryOpenOrderEngineDb(dbPath);
+      if (db) {
+        this.backend = new SqliteOrderLedgerBackend(
+          db,
+          options.persistPath && options.persistPath.endsWith('.json') ? options.persistPath : undefined,
+        );
+      } else if (mode === 'sqlite') {
+        throw new Error('SQLite backend explicitly requested, but node:sqlite is unavailable in this Node runtime.');
+      } else {
+        this.backend = new LockedFileOrderLedgerBackend(options.persistPath);
+      }
+    } else {
+      this.backend = new LockedFileOrderLedgerBackend(options.persistPath);
     }
   }
 
-  private initSchema(): void {
-    this.db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
-      PRAGMA busy_timeout = 10000;
-      CREATE TABLE IF NOT EXISTS budgets (
-        budget_id TEXT PRIMARY KEY,
-        owner_did TEXT NOT NULL,
-        network TEXT NOT NULL,
-        payer_address TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        payload_json TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_budgets_owner ON budgets(owner_did);
-      CREATE INDEX IF NOT EXISTS idx_budgets_payer ON budgets(network, payer_address);
-
-      CREATE TABLE IF NOT EXISTS orders (
-        order_id TEXT PRIMARY KEY,
-        budget_id TEXT NOT NULL,
-        owner_did TEXT NOT NULL,
-        network TEXT NOT NULL,
-        payer_address TEXT NOT NULL,
-        status TEXT NOT NULL,
-        reservation_active INTEGER NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        payload_json TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_orders_budget ON orders(budget_id);
-      CREATE INDEX IF NOT EXISTS idx_orders_payer_active ON orders(network, payer_address, reservation_active);
-
-      CREATE TABLE IF NOT EXISTS idempotency_index (
-        idem_key TEXT PRIMARY KEY,
-        order_id TEXT NOT NULL
-      );
-    `);
-  }
-
-  private migrateLegacyJsonIfEmpty(legacyJsonPath: string): void {
-    const countRow = this.db.prepare('SELECT COUNT(*) AS cnt FROM budgets').get();
-    if (Number(countRow?.cnt ?? 0) > 0) return;
-    try {
-      const raw = readFileSync(legacyJsonPath, 'utf8');
-      const parsed = JSON.parse(raw) as LegacyJsonPersistedState;
-      if (parsed?.schema !== 'agent-os-order-engine-state/v1') return;
-      this.runImmediateTxSync(() => {
-        for (const b of Object.values(parsed.budgets || {})) this.saveBudgetRow(b);
-        for (const o of Object.values(parsed.orders || {})) this.saveOrderRow(o);
-        for (const [k, oid] of Object.entries(parsed.idempotencyIndex || {})) {
-          this.db.prepare('INSERT OR REPLACE INTO idempotency_index(idem_key, order_id) VALUES (?, ?)').run(k, oid);
-        }
-      });
-    } catch {
-      // Never silently zero corrupt legacy JSON; fail closed on missing lookups
-    }
+  get storageBackendKind(): 'sqlite-wal' | 'locked-file' {
+    return this.backend.kind;
   }
 
   close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    try {
-      this.db.close();
-    } catch {
-      // ignore double close
-    }
+    this.backend.close();
   }
 
-  /** Serializes in-process async calls and wraps every SQLite write in BEGIN IMMEDIATE for multi-process ACID isolation. */
+  /** Serializes in-process async calls and wraps every write in an ACID transaction (SQLite BEGIN IMMEDIATE or OS lockfile). */
   private async withLock<T>(fn: () => T | Promise<T>): Promise<T> {
     let release!: () => void;
     const prev = this.mutexTail;
@@ -390,81 +726,32 @@ export class AuthoritativeOrderEngine {
     }
   }
 
-  private runImmediateTxSync<T>(fn: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const out = fn();
-      this.db.exec('COMMIT');
-      return out;
-    } catch (err) {
-      try {
-        this.db.exec('ROLLBACK');
-      } catch {
-        // already rolled back
-      }
-      throw err;
-    }
-  }
-
   private async withImmediateTx<T>(fn: () => T): Promise<T> {
-    return this.withLock(() => this.runImmediateTxSync(fn));
+    return this.withLock(() => this.backend.runImmediateTx(fn));
   }
 
   private loadBudgetRow(budgetId: string): AuthoritativeBudgetState | null {
-    const row = this.db.prepare('SELECT payload_json FROM budgets WHERE budget_id = ?').get(budgetId);
-    if (!row || typeof row.payload_json !== 'string') return null;
-    return JSON.parse(row.payload_json) as AuthoritativeBudgetState;
+    return this.backend.loadBudget(budgetId);
   }
 
   private saveBudgetRow(b: AuthoritativeBudgetState): void {
-    this.db
-      .prepare(
-        `INSERT OR REPLACE INTO budgets(budget_id, owner_did, network, payer_address, updated_at, payload_json)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        b.budgetId,
-        b.policy.ownerDid,
-        b.policy.network,
-        b.policy.payerAddress,
-        b.updatedAt,
-        JSON.stringify(b),
-      );
+    this.backend.saveBudget(b);
   }
 
   private loadOrderRow(orderId: string): AuthoritativeOrderRecord | null {
-    const row = this.db.prepare('SELECT payload_json FROM orders WHERE order_id = ?').get(orderId);
-    if (!row || typeof row.payload_json !== 'string') return null;
-    return JSON.parse(row.payload_json) as AuthoritativeOrderRecord;
+    return this.backend.loadOrder(orderId);
   }
 
   private saveOrderRow(o: AuthoritativeOrderRecord): void {
-    this.db
-      .prepare(
-        `INSERT OR REPLACE INTO orders(order_id, budget_id, owner_did, network, payer_address, status, reservation_active, created_at, updated_at, payload_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        o.orderId,
-        o.budgetId,
-        o.ownerDid,
-        o.quote.network,
-        o.payerAddress,
-        o.status,
-        o.reservationActive ? 1 : 0,
-        o.createdAt,
-        o.updatedAt,
-        JSON.stringify(o),
-      );
+    this.backend.saveOrder(o);
   }
 
   private loadIdempotencyOrderId(idemKey: string): string | null {
-    const row = this.db.prepare('SELECT order_id FROM idempotency_index WHERE idem_key = ?').get(idemKey);
-    return row && typeof row.order_id === 'string' ? row.order_id : null;
+    return this.backend.loadIdempotency(idemKey);
   }
 
   private saveIdempotencyOrderId(idemKey: string, orderId: string): void {
-    this.db.prepare('INSERT OR REPLACE INTO idempotency_index(idem_key, order_id) VALUES (?, ?)').run(idemKey, orderId);
+    this.backend.saveIdempotency(idemKey, orderId);
   }
 
   private rollDailyWindowIfNeeded(budget: AuthoritativeBudgetState, nowMs: number): void {
@@ -483,16 +770,12 @@ export class AuthoritativeOrderEngine {
     openHoldOrderCount: number;
     openHoldUsdMicros: bigint;
   } {
-    const rows = this.db
-      .prepare('SELECT payload_json FROM orders WHERE budget_id = ? AND reservation_active = 1')
-      .all(budgetId);
+    const orders = this.backend.listActiveHoldOrdersForBudget(budgetId);
     let openHoldPurchaseAtomic = 0n;
     let openHoldFeeAtomic = 0n;
     let openHoldOrderCount = 0;
     let openHoldUsdMicros = 0n;
-    for (const row of rows) {
-      if (typeof row.payload_json !== 'string') continue;
-      const order = JSON.parse(row.payload_json) as AuthoritativeOrderRecord;
+    for (const order of orders) {
       openHoldPurchaseAtomic += BigInt(order.reservedPurchaseAtomic || '0');
       openHoldFeeAtomic += BigInt(order.reservedFeeAtomic || '0');
       openHoldOrderCount += 1;
@@ -512,14 +795,10 @@ export class AuthoritativeOrderEngine {
     assetId: string,
     feeAssetId: string,
   ): { sameAssetHeldTotal: bigint; distinctFeeAssetHeldTotal: bigint } {
-    const rows = this.db
-      .prepare('SELECT payload_json FROM orders WHERE network = ? AND payer_address = ? AND reservation_active = 1')
-      .all(network, payerAddress);
+    const orders = this.backend.listActiveHoldOrdersForPayer(network, payerAddress);
     let sameAssetHeldTotal = 0n;
     let distinctFeeAssetHeldTotal = 0n;
-    for (const row of rows) {
-      if (typeof row.payload_json !== 'string') continue;
-      const order = JSON.parse(row.payload_json) as AuthoritativeOrderRecord;
+    for (const order of orders) {
       if (order.quote.assetId === assetId) {
         sameAssetHeldTotal += BigInt(order.reservedPurchaseAtomic || '0');
       }
@@ -578,12 +857,8 @@ export class AuthoritativeOrderEngine {
         this.saveBudgetRow(existing);
 
         // Invalidate pending approvals AND un-submitted reserved/authorized orders bound to superseded policy versions!
-        const openRows = this.db
-          .prepare("SELECT payload_json FROM orders WHERE budget_id = ? AND status IN ('approval_pending', 'reserved', 'authorized')")
-          .all(policy.budgetId);
-        for (const row of openRows) {
-          if (typeof row.payload_json !== 'string') continue;
-          const order = JSON.parse(row.payload_json) as AuthoritativeOrderRecord;
+        const openOrders = this.backend.listOpenOrdersForBudget(policy.budgetId);
+        for (const order of openOrders) {
           if (order.policyVersion < policy.version) {
             order.status = 'expired';
             order.reservationActive = false;
@@ -1393,32 +1668,15 @@ export class AuthoritativeOrderEngine {
   }
 
   listOrdersForBudget(budgetId: string, ownerDid?: string): AuthoritativeOrderRecord[] {
-    const rows = ownerDid
-      ? this.db
-          .prepare('SELECT payload_json FROM orders WHERE budget_id = ? AND owner_did = ? ORDER BY created_at DESC')
-          .all(budgetId, ownerDid)
-      : this.db
-          .prepare('SELECT payload_json FROM orders WHERE budget_id = ? ORDER BY created_at DESC')
-          .all(budgetId);
-    const out: AuthoritativeOrderRecord[] = [];
-    for (const row of rows) {
-      if (typeof row.payload_json !== 'string') continue;
-      out.push(JSON.parse(row.payload_json) as AuthoritativeOrderRecord);
-    }
-    return out;
+    return this.backend.listOrdersForBudget(budgetId, ownerDid);
   }
 
   /** Read-only list of authoritative Spend Control budgets for an owner (newest updated first). */
   listBudgetsForOwner(ownerDid?: string): Array<NonNullable<ReturnType<AuthoritativeOrderEngine['getBudgetSummary']>>> {
-    const rows = ownerDid
-      ? this.db
-          .prepare('SELECT budget_id FROM budgets WHERE owner_did = ? ORDER BY updated_at DESC')
-          .all(ownerDid)
-      : this.db.prepare('SELECT budget_id FROM budgets ORDER BY updated_at DESC').all();
+    const budgetIds = this.backend.listBudgetIdsForOwner(ownerDid);
     const out: Array<NonNullable<ReturnType<AuthoritativeOrderEngine['getBudgetSummary']>>> = [];
-    for (const row of rows) {
-      if (typeof row.budget_id !== 'string') continue;
-      const summary = this.getBudgetSummary(row.budget_id, ownerDid);
+    for (const bid of budgetIds) {
+      const summary = this.getBudgetSummary(bid, ownerDid);
       if (summary) out.push(summary);
     }
     return out;
