@@ -1,7 +1,7 @@
 Title: Agent Harness Reliability, Stream Recovery & Idempotency
 Keywords: harness-reliability, tool-call-batching, prompt-cache-stability, per-model-compaction, stream-chunk-recovery, idempotency-retry-backoff, turn-steer-queue-isolation, approval-version-binding, billing-hold-release, human-wait-time-exclusion
 Agents: harness-reliability-and-recovery-engineer, harness-optimization-engineer, runtime-adapter, integration-reliability-engineer
-When to use: Harden agent harnesses for tool batching, prompt-cache stability, per-model compaction, stream recovery, idempotency, turn steering, atomic SQLite boundaries, and exact-once accounting.
+When to use: Harden agent harnesses for tool batching, prompt-cache stability, stream recovery, idempotency, turn steering, atomic SQLite boundaries, and exact-once accounting.
 Version: 1.1.0
 Last updated: 2026-12-17
 

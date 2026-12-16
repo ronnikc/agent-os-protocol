@@ -1,7 +1,7 @@
 Title: x402 Cross-Chain Buyer Proofs & EU VoP
 Keywords: x402-buyer-requirements, concordium-buyer-proof-v2, caip2-base-solana, atomic-statement-v2, payonce-eu-vop, payonce-idempotency-ledger, governed-x402-pipeline
 Agents: concordium-pll-and-x402-engineer, commerce-payments, payment-compliance-vop-specialist
-When to use: Verify multi-network x402 buyer-requirements (x402#4767), attach Concordium ZKP buyer proofs on Concordium, Base, or Solana, and enforce PayOnce EU VoP and duplicate-payment guards.
+When to use: Verify multi-network x402 buyer-requirements, attach Concordium ZKP buyer proofs on Concordium, Base, or Solana, and enforce EU VoP and Pay-Once guards.
 Version: 1.2.0
 Last updated: 2026-12-17
 

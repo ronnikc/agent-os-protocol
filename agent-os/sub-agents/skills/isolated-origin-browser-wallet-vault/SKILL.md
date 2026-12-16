@@ -1,7 +1,7 @@
 Title: Isolated-Origin Browser Dedicated Self-Custody Wallet Vault
 Keywords: isolated-wallet-origin, webcrypto-aes-gcm-vault, twenty-four-word-recovery, authenticated-vault-metadata, coop-csp-zero-cdn, dedicated-self-custody-payer, onchain-pop-one-of-one, expiring-signing-grant, broadcast-relay-subdomains, return-of-funds-sweep
 Agents: isolated-browser-wallet-signer-engineer, wallet-security-architect, personal-agent-commerce-engineer, infrastructure
-When to use: Build, harden, or deploy the isolated-origin dedicated self-custody web wallet (wallet.agent-os-protocol.com), WebCrypto AES-256-GCM vault, expiring scoped signing grants, and Return of Funds.
+When to use: Build, harden, or deploy the isolated-origin self-custody web wallet, WebCrypto AES-256-GCM vault, expiring scoped signing grants, and Return of Funds.
 Version: 1.0.0
 Last updated: 2026-12-17
 

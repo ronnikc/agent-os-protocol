@@ -1,7 +1,7 @@
 Title: Authoritative Spend Control & Transactional Order Engine
 Keywords: spend-control-policy, authoritative-order-engine, sqlite-wal-immediate, zero-preset-limits, out-of-band-approval-ticket, concordium-alias-rejection, payer-wide-open-holds, canonical-policy-signing, device-pairing-pop, locked-file-fallback
 Agents: spend-control-and-order-engine-architect, personal-agent-commerce-engineer, hosted-treasury-and-payout-security-engineer, security
-When to use: Design, implement, or audit zero-preset Spend Control policies, SQLite WAL + OS-lockfile authoritative order engines, payer-wide holds, out-of-band owner approvals, and paired device PoP.
+When to use: Design or audit zero-preset Spend Control policies, SQLite WAL + OS-lockfile order engines, payer-wide holds, out-of-band approvals, and paired device PoP.
 Version: 1.0.0
 Last updated: 2026-12-17
 

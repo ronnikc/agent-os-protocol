@@ -1,7 +1,7 @@
 Title: Isolated Treasury Signer & Hosted Double-Entry Ledger
 Keywords: hosted-allowance-ledger, isolated-treasury-signer, payout-authority-ed25519, payout-journal-replay, unix-socket-signer, operator-fee-excess, pinned-origin-withdrawal, deposit-conflict-quarantine, chain-solvency-reconciliation, vps-treasury-runbook
 Agents: hosted-treasury-and-payout-security-engineer, spend-control-and-order-engine-architect, infrastructure, security
-When to use: Deploy, audit, or operate the website-only Hosted Mainnet Balance double-entry ledger, isolated Unix-socket treasury signer, Ed25519 Payout Authority, payout worker, and VPS host-loss recovery runbook.
+When to use: Deploy or audit the Hosted Mainnet Balance double-entry ledger, isolated Unix-socket treasury signer, Ed25519 Payout Authority, and VPS recovery runbook.
 Version: 1.0.0
 Last updated: 2026-12-17
 

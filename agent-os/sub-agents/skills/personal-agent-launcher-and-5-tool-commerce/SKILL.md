@@ -1,7 +1,7 @@
 Title: Personal Agent Launcher & 5-Tool Governed Commerce Chain
 Keywords: personal-agent-launcher, five-tool-commerce-chain, governed-browser-checkout, human-takeover-checkout, storefront-x402-inspector, zero-npm-runner, sponsored-cis8004-mint, byok-model-effort, concordium-onboarding-wizard, shopping-agent-blueprint
 Agents: personal-agent-commerce-engineer, walletconnect-multichain-agent-architect, commerce-payments, frontend
-When to use: Build and verify the /launch/ Personal Agent Launcher, dual website-only Hosted + Dedicated funding UX, explicit Spend Control expiry/signing, 2-step gasless <10082,0> minting, and zero-npm 5-tool e-commerce runners.
+When to use: Build and verify /launch/, dual Hosted + Dedicated funding UX, zero-preset Spend Control signing, gasless <10082,0> minting, and zero-npm 5-tool runners.
 Version: 1.3.0
 Last updated: 2026-12-17
 

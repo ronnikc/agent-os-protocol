@@ -1,7 +1,7 @@
 Title: x402 Delivery Recovery, Multi-Runner Safety & Crash Reconciliation
 Keywords: x402-delivery-recovery, publish-before-commit, content-addressed-artifact, png-crc-idat-validator, execution-lease-restart, sqlite-busy-hold-retry, rollback-safe-mirror, boundary-decision-indeterminate, repair-failure-counter, eisdir-artifact-isolation
 Agents: x402-delivery-recovery-and-lifecycle-auditor, spend-control-and-order-engine-architect, x402-merchant-and-marketplace-architect, harness-reliability-and-recovery-engineer
-When to use: Implement or audit paid-but-undelivered x402 recovery (x402#4774), publish-before-commit storage, multi-runner SQLite boundaries, expired-hold retry across SQLITE_BUSY, and rollback-safe task mirrors.
+When to use: Implement or audit paid-but-undelivered x402 recovery, publish-before-commit storage, atomic SQLite boundaries, expired-hold retry, and rollback mirrors.
 Version: 1.0.0
 Last updated: 2026-12-17
 
