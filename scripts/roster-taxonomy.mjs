@@ -175,6 +175,12 @@ export const AGENT_COHORT_MAP = {
   // v4.6/v4.7 x402 Services Marketplace & Thread Workbench / Commerce MCP Pack (+2 -> 130)
   'x402-merchant-and-marketplace-architect': 'cms',
   'thread-workbench-and-commerce-mcp-engineer': 'engineering',
+
+  // v5.0 Autonomous Commerce, Spend Control, Isolated Treasury & x402 Delivery Recovery Pack (+4 -> 134)
+  'spend-control-and-order-engine-architect': 'auditing',
+  'hosted-treasury-and-payout-security-engineer': 'engineering',
+  'isolated-browser-wallet-signer-engineer': 'cms',
+  'x402-delivery-recovery-and-lifecycle-auditor': 'auditing',
 };
 
 export const SKILL_CATEGORY_MAP = {
@@ -323,4 +329,10 @@ export const SKILL_CATEGORY_MAP = {
   // v4.6/v4.7 x402 Services Marketplace & Thread Workbench / Commerce MCP Skills #129-#130
   'x402-service-merchant-and-marketplace': 'domain',
   'thread-workbench-and-commerce-mcp-apps': 'engineering',
+
+  // v5.0 Autonomous Commerce, Spend Control, Isolated Treasury & x402 Delivery Recovery Skills #131-#134
+  'authoritative-spend-control-and-order-engine': 'quality',
+  'isolated-treasury-signer-and-hosted-ledger': 'quality',
+  'isolated-origin-browser-wallet-vault': 'domain',
+  'x402-delivery-recovery-and-crash-reconciliation': 'quality',
 };
