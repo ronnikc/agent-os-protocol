@@ -20,7 +20,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { assertSafeCommerceHttpsUrl } from './commerce-mcp-server.js';
 
 export const X402_MERCHANT_ERROR_CODES = {
@@ -1537,7 +1537,17 @@ export class X402ServiceMarketplaceStore {
       createdAt: new Date().toISOString(),
     };
     this.artifacts.set(id, artifact);
-    // Keep memory bounded to last 200 artifacts
+    // Persist generated/uploaded avatars & deliverables to disk so on-chain CIS-8004 URLs survive server restarts
+    if (this.persistPath) {
+      try {
+        const artDir = join(dirname(this.persistPath), 'x402-artifacts');
+        mkdirSync(artDir, { recursive: true });
+        writeFileSync(join(artDir, id), buf);
+      } catch {
+        // non-fatal on read-only containers
+      }
+    }
+    // Keep RAM cache bounded to last 200 artifacts (disk copy remains durable)
     if (this.artifacts.size > 200) {
       const oldest = this.artifacts.keys().next().value;
       if (oldest) this.artifacts.delete(oldest);
@@ -1546,7 +1556,42 @@ export class X402ServiceMarketplaceStore {
   }
 
   getArtifact(id: string): X402StoredArtifact | undefined {
-    return this.artifacts.get(id);
+    const safeId = String(id || '').trim();
+    if (!/^[a-zA-Z0-9._-]+$/.test(safeId) || safeId.includes('..')) return undefined;
+    const cached = this.artifacts.get(safeId);
+    if (cached) return cached;
+    if (this.persistPath) {
+      try {
+        const filePath = join(dirname(this.persistPath), 'x402-artifacts', safeId);
+        if (existsSync(filePath)) {
+          const buf = readFileSync(filePath);
+          const ext = safeId.split('.').pop()?.toLowerCase() || '';
+          const contentType =
+            ext === 'png'
+              ? 'image/png'
+              : ext === 'jpg' || ext === 'jpeg'
+                ? 'image/jpeg'
+                : ext === 'webp'
+                  ? 'image/webp'
+                  : ext === 'svg'
+                    ? 'image/svg+xml'
+                    : 'text/plain; charset=utf-8';
+          const artifact: X402StoredArtifact = {
+            id: safeId,
+            sha256: createHash('sha256').update(buf).digest('hex'),
+            serviceSlug: 'persisted-artifact',
+            contentType,
+            base64Data: buf.toString('base64'),
+            createdAt: new Date().toISOString(),
+          };
+          this.artifacts.set(safeId, artifact);
+          return artifact;
+        }
+      } catch {
+        // ignore read error
+      }
+    }
+    return undefined;
   }
 
   recordReceipt(receipt: X402DeliveryReceipt): void {

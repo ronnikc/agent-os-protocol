@@ -1063,17 +1063,31 @@ function bindConcordiumMobileAccount(addr, walletLabel, proofSigned) {
   saveProfileToLocalStorage();
 }
 
+const DEFAULT_AGENT_AVATAR_PATH = '/assets/default-agent-avatar.svg';
+const DEFAULT_AGENT_AVATAR_PUBLIC_URL = 'https://agent-os-protocol.com/assets/default-agent-avatar.svg';
+
 function updateAgentAvatarPreview(url) {
   const clean = String(url || '').trim();
   const img = $('agent-avatar-preview-img');
   const ph = $('agent-avatar-placeholder');
-  if (clean && /^https?:\/\//i.test(clean)) {
-    if (img) { img.src = clean; img.hidden = false; }
-    if (ph) ph.hidden = true;
-  } else {
-    if (img) { img.removeAttribute('src'); img.hidden = true; }
-    if (ph) ph.hidden = false;
+  if (img) {
+    img.hidden = false;
+    if (!img.dataset.errorBound) {
+      img.dataset.errorBound = '1';
+      img.addEventListener('error', () => {
+        if (img.getAttribute('src') !== DEFAULT_AGENT_AVATAR_PATH) {
+          img.src = DEFAULT_AGENT_AVATAR_PATH;
+          launcherState.avatarBrokenFallback = true;
+          if ($('agent-avatar-status')) {
+            $('agent-avatar-status').textContent = 'Previous avatar URL could not be loaded — showing default Agent OS emblem. Upload or generate a new avatar anytime.';
+          }
+        }
+      });
+    }
+    launcherState.avatarBrokenFallback = false;
+    img.src = clean && /^https?:\/\//i.test(clean) ? clean : DEFAULT_AGENT_AVATAR_PATH;
   }
+  if (ph) ph.hidden = true;
 }
 
 function saveProfileToLocalStorage() {
@@ -2305,7 +2319,10 @@ function initLauncher() {
     try {
       const nowIso = new Date().toISOString();
       const avatarUrlVal = ($('agent-avatar-url')?.value || '').trim();
-      const safeAvatarUrl = /^https?:\/\//i.test(avatarUrlVal) ? avatarUrlVal : '';
+      const safeAvatarUrl =
+        !launcherState.avatarBrokenFallback && /^https?:\/\//i.test(avatarUrlVal)
+          ? avatarUrlVal
+          : DEFAULT_AGENT_AVATAR_PUBLIC_URL;
       const rawCard = {
         mediaType: 'application/a2a-agent-card+json',
         name: cfg.agentName,
