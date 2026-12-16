@@ -11,8 +11,13 @@
  */
 
 const CCD_SDK_URL = 'https://esm.sh/@concordium/web-sdk@12.0.2';
+const SOLANA_WEB3_URL = 'https://esm.sh/@solana/web3.js@1.98.0';
 const CCD_WALLET_PROXY_MAINNET = 'https://wallet-proxy.mainnet.concordium.software';
 const CCD_WALLET_PROXY_TESTNET = 'https://wallet-proxy.testnet.concordium.com';
+const SOLANA_PUBLIC_RPCS = ['https://solana-rpc.publicnode.com', 'https://api.mainnet-beta.solana.com'];
+const SOLANA_USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+const SOLANA_TOKEN_PROGRAM_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+const SOLANA_ASSOC_TOKEN_PROGRAM_ID = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
 
 const EVM_TOKENS = {
   'eip155:1': {
@@ -49,6 +54,66 @@ function loadConcordiumWebSdk() {
     });
   }
   return _ccdSdkPromise;
+}
+
+let _solWeb3Promise = null;
+function loadSolanaWeb3() {
+  if (!_solWeb3Promise) {
+    _solWeb3Promise = import(/* @vite-ignore */ SOLANA_WEB3_URL).catch((err) => {
+      _solWeb3Promise = null;
+      throw new Error(`Could not load Solana Web3 SDK (${err instanceof Error ? err.message : String(err)})`);
+    });
+  }
+  return _solWeb3Promise;
+}
+
+async function solanaRpcCall(method, params) {
+  for (const rpcUrl of SOLANA_PUBLIC_RPCS) {
+    try {
+      const res = await fetch(rpcUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      });
+      if (!res.ok) continue;
+      const data = await res.json().catch(() => null);
+      if (data && !data.error) return data.result;
+    } catch {}
+  }
+  throw new Error(`Solana RPC "${method}" unavailable across public endpoints.`);
+}
+
+async function waitForSolanaFinality(signature, onStatus) {
+  const maxAttempts = 45;
+  for (let i = 1; i <= maxAttempts; i++) {
+    try {
+      const statusRes = await solanaRpcCall('getSignatureStatuses', [[signature], { searchTransactionHistory: true }]);
+      const st = statusRes?.value?.[0];
+      if (st?.err) {
+        throw new Error(`Solana transaction ${signature.slice(0, 12)}… failed on-chain (${JSON.stringify(st.err)}).`);
+      }
+      if (st?.confirmationStatus === 'finalized') {
+        return st;
+      }
+      onStatus?.(`Solana tx ${signature.slice(0, 12)}… status: ${st?.confirmationStatus || 'processed'} (waiting for finality, ${i * 2}s)…`);
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('failed on-chain')) throw err;
+    }
+    await sleep(2000);
+  }
+  throw new Error(`Timed out waiting for Solana finality on signature ${signature}.`);
+}
+
+function encodeSplTransferCheckedData(amountBigInt, decimals) {
+  const buf = new Uint8Array(10);
+  buf[0] = 12; // SPL Token TransferChecked instruction index
+  let v = amountBigInt;
+  for (let i = 0; i < 8; i++) {
+    buf[1 + i] = Number(v & 0xffn);
+    v >>= 8n;
+  }
+  buf[9] = decimals;
+  return buf;
 }
 
 export function decimalToAtomicBigInt(amountDisplay, decimals) {
@@ -241,7 +306,122 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
     };
   }
 
-  throw new Error(`Direct browser wallet checkout is currently supported for Concordium (CCD) and EVM (ETH / BNB / Base / Polygon / Arbitrum / Optimism). Selected network: ${network}.`);
+  if (network.startsWith('solana:')) {
+    const sol = window.phantom?.solana || window.solflare || window.solana;
+    if (!sol?.connect) {
+      throw new Error('No Solana browser wallet (Phantom / Solflare / Backpack) detected. Install or unlock a Solana wallet to pay in SOL or USDC.');
+    }
+    if (asset !== 'SOL' && asset !== 'USDC') {
+      throw new Error(`Unsupported Solana asset "${asset}" (supported: SOL, USDC).`);
+    }
+    onStatus?.('Connecting Solana browser wallet…');
+    const connRes = await sol.connect();
+    const payerStr = connRes?.publicKey?.toString?.() || sol.publicKey?.toString?.() || '';
+    if (!payerStr) throw new Error('Solana wallet connection was cancelled.');
+
+    onStatus?.(`Loading Solana Web3 SDK & preparing ${amountDisplay} ${asset} transfer…`);
+    const { PublicKey, SystemProgram, Transaction, TransactionInstruction } = await loadSolanaWeb3();
+    const fromPubkey = new PublicKey(payerStr);
+    const destPubkey = new PublicKey(payTo);
+
+    const bhResult = await solanaRpcCall('getLatestBlockhash', [{ commitment: 'finalized' }]);
+    const blockhash = bhResult?.value?.blockhash;
+    if (!blockhash) throw new Error('Could not fetch latest Solana blockhash.');
+
+    const tx = new Transaction({ feePayer: fromPubkey, recentBlockhash: blockhash });
+
+    if (asset === 'SOL') {
+      const lamports = decimalToAtomicBigInt(amountDisplay, 9);
+      tx.add(
+        SystemProgram.transfer({
+          fromPubkey,
+          toPubkey: destPubkey,
+          lamports: Number(lamports),
+        }),
+      );
+    } else {
+      const tokenProg = new PublicKey(SOLANA_TOKEN_PROGRAM_ID);
+      const assocProg = new PublicKey(SOLANA_ASSOC_TOKEN_PROGRAM_ID);
+      const usdcMint = new PublicKey(SOLANA_USDC_MINT);
+      const [sourceAta] = PublicKey.findProgramAddressSync(
+        [fromPubkey.toBytes(), tokenProg.toBytes(), usdcMint.toBytes()],
+        assocProg,
+      );
+      const destInfo = await solanaRpcCall('getAccountInfo', [payTo, { encoding: 'base64' }]).catch(() => null);
+      const isAlreadyTokenAccount = destInfo?.value?.owner === SOLANA_TOKEN_PROGRAM_ID;
+      let destAta = destPubkey;
+      if (!isAlreadyTokenAccount) {
+        [destAta] = PublicKey.findProgramAddressSync(
+          [destPubkey.toBytes(), tokenProg.toBytes(), usdcMint.toBytes()],
+          assocProg,
+        );
+        const destAtaInfo = await solanaRpcCall('getAccountInfo', [destAta.toBase58(), { encoding: 'base64' }]).catch(() => null);
+        if (!destAtaInfo?.value) {
+          // CreateAssociatedTokenAccountIdempotent (instruction byte 1)
+          tx.add(
+            new TransactionInstruction({
+              programId: assocProg,
+              keys: [
+                { pubkey: fromPubkey, isSigner: true, isWritable: true },
+                { pubkey: destAta, isSigner: false, isWritable: true },
+                { pubkey: destPubkey, isSigner: false, isWritable: false },
+                { pubkey: usdcMint, isSigner: false, isWritable: false },
+                { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+                { pubkey: tokenProg, isSigner: false, isWritable: false },
+              ],
+              data: new Uint8Array([1]),
+            }),
+          );
+        }
+      }
+      const usdcAtomic = decimalToAtomicBigInt(amountDisplay, 6);
+      tx.add(
+        new TransactionInstruction({
+          programId: tokenProg,
+          keys: [
+            { pubkey: sourceAta, isSigner: false, isWritable: true },
+            { pubkey: usdcMint, isSigner: false, isWritable: false },
+            { pubkey: destAta, isSigner: false, isWritable: true },
+            { pubkey: fromPubkey, isSigner: true, isWritable: false },
+          ],
+          data: encodeSplTransferCheckedData(usdcAtomic, 6),
+        }),
+      );
+    }
+
+    onStatus?.(`Opening Solana wallet to sign & send ${amountDisplay} ${asset}…`);
+    let sig = '';
+    if (typeof sol.signAndSendTransaction === 'function') {
+      const sent = await sol.signAndSendTransaction(tx);
+      sig = typeof sent === 'string' ? sent : String(sent?.signature || '');
+    } else if (typeof sol.signTransaction === 'function') {
+      const signed = await sol.signTransaction(tx);
+      const rawBytes = signed.serialize();
+      let bin = '';
+      for (let i = 0; i < rawBytes.length; i++) bin += String.fromCharCode(rawBytes[i]);
+      sig = await solanaRpcCall('sendTransaction', [btoa(bin), { encoding: 'base64', preflightCommitment: 'confirmed' }]);
+    } else {
+      throw new Error('Connected Solana wallet does not support signAndSendTransaction.');
+    }
+    if (!sig) throw new Error('Solana wallet did not return a transaction signature.');
+
+    onStatus?.(`Broadcasted ${amountDisplay} ${asset} (sig ${sig.slice(0, 12)}…) — waiting for Solana finality…`);
+    await waitForSolanaFinality(sig, onStatus);
+
+    return {
+      x402Version: 2,
+      paymentId,
+      network,
+      asset,
+      amountDisplay,
+      payTo,
+      payer: payerStr,
+      txHash: sig,
+      explorerUrl: buildExplorerTxUrl(network, sig),
+    };
+  }
+
+  throw new Error(`Direct browser wallet checkout supports Concordium (CCD), EVM (ETH / BNB / Base / Polygon / Arbitrum / Optimism), and Solana (SOL / USDC). Selected network: ${network}.`);
 }
 
 /**

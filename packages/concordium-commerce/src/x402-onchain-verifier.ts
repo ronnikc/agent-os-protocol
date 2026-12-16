@@ -370,18 +370,27 @@ async function verifySolanaOnChain(params: X402OnChainVerifyParams): Promise<X40
     throw new Error(`${X402_ONCHAIN_VERIFY_ERROR_CODES.TX_HASH_REQUIRED}: Solana x402 settlement requires a valid base58 finalized transaction signature.`);
   }
 
-  const rpcUrl = env.AGENT_OS_SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com';
-  const tx = await evmRpcCall<{
+  const rpcCandidates = env.AGENT_OS_SOLANA_RPC_URL
+    ? [env.AGENT_OS_SOLANA_RPC_URL]
+    : ['https://solana-rpc.publicnode.com', 'https://api.mainnet-beta.solana.com'];
+  let tx: {
     blockTime?: number | null;
     meta?: {
       err: unknown;
       preBalances?: number[];
       postBalances?: number[];
-      preTokenBalances?: Array<{ owner?: string; mint?: string; uiTokenAmount?: { amount?: string } }>;
-      postTokenBalances?: Array<{ owner?: string; mint?: string; uiTokenAmount?: { amount?: string } }>;
+      preTokenBalances?: Array<{ accountIndex?: number; owner?: string; mint?: string; uiTokenAmount?: { amount?: string } }>;
+      postTokenBalances?: Array<{ accountIndex?: number; owner?: string; mint?: string; uiTokenAmount?: { amount?: string } }>;
     };
     transaction?: { message?: { accountKeys?: Array<string | { pubkey?: string }> } };
-  }>(fetcher, rpcUrl, 'getTransaction', [sig, { encoding: 'jsonParsed', commitment: 'finalized', maxSupportedTransactionVersion: 0 }]);
+  } | null = null;
+  for (const rpcUrl of rpcCandidates) {
+    tx = await evmRpcCall(fetcher, rpcUrl, 'getTransaction', [
+      sig,
+      { encoding: 'jsonParsed', commitment: 'finalized', maxSupportedTransactionVersion: 0 },
+    ]);
+    if (tx) break;
+  }
 
   if (!tx || !tx.meta || tx.meta.err !== null) {
     throw new Error(`${X402_ONCHAIN_VERIFY_ERROR_CODES.NOT_FINALIZED}: Solana transaction "${sig}" is not finalized or failed.`);
@@ -391,9 +400,9 @@ async function verifySolanaOnChain(params: X402OnChainVerifyParams): Promise<X40
     throw new Error(`${X402_ONCHAIN_VERIFY_ERROR_CODES.TX_TOO_OLD}: Solana transaction "${sig}" is outside the ${Math.round(maxTxAgeMs / 60000)}-minute settlement window.`);
   }
 
+  const keys = (tx.transaction?.message?.accountKeys ?? []).map((k) => (typeof k === 'string' ? k : k.pubkey || ''));
   const assetUpper = rail.asset.toUpperCase();
   if (assetUpper === 'SOL') {
-    const keys = (tx.transaction?.message?.accountKeys ?? []).map((k) => (typeof k === 'string' ? k : k.pubkey || ''));
     const idx = keys.indexOf(rail.payTo);
     if (idx < 0) {
       throw new Error(`${X402_ONCHAIN_VERIFY_ERROR_CODES.RECIPIENT_MISMATCH}: Solana payTo "${rail.payTo}" not found in transaction accounts.`);
@@ -417,8 +426,11 @@ async function verifySolanaOnChain(params: X402OnChainVerifyParams): Promise<X40
   }
 
   if (assetUpper === 'USDC') {
-    const pre = (tx.meta.preTokenBalances ?? []).find((b) => b.owner === rail.payTo && b.mint === SOLANA_USDC_MINT);
-    const post = (tx.meta.postTokenBalances ?? []).find((b) => b.owner === rail.payTo && b.mint === SOLANA_USDC_MINT);
+    const matchesRecipient = (b: { accountIndex?: number; owner?: string; mint?: string }) =>
+      b.mint === SOLANA_USDC_MINT &&
+      (b.owner === rail.payTo || (typeof b.accountIndex === 'number' && keys[b.accountIndex] === rail.payTo));
+    const pre = (tx.meta.preTokenBalances ?? []).find(matchesRecipient);
+    const post = (tx.meta.postTokenBalances ?? []).find(matchesRecipient);
     const delta = BigInt(post?.uiTokenAmount?.amount || '0') - BigInt(pre?.uiTokenAmount?.amount || '0');
     const expected = decimalToBaseUnits(rail.amountDisplay, 6);
     if (delta < expected) {
@@ -429,7 +441,7 @@ async function verifySolanaOnChain(params: X402OnChainVerifyParams): Promise<X40
       txHash: sig,
       network: rail.chain,
       asset: 'USDC',
-      sender: payment.payer || 'solana-account',
+      sender: keys[0] || payment.payer || 'solana-account',
       recipient: rail.payTo,
       amountAtomic: delta.toString(),
       blockTimeMs: tx.blockTime * 1000,

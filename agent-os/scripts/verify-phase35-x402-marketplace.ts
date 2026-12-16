@@ -652,7 +652,46 @@ async function main(): Promise<void> {
   });
   assert.equal(okBase.ok, true);
   assert.equal(okBase.amountAtomic, '50000');
-  console.log('  [PASS] AO-35F Fail-Closed On-Chain Settlement Verifier (Concordium CCD finality/recipient/amount/freshness + EVM Base USDC ERC-20 Transfer)');
+
+  // Solana USDC SPL verification (both wallet owner AND direct ATA address match!)
+  const validSolSig = '5'.repeat(88);
+  const okSolUsdc = await verifyX402PaymentOnChain({
+    rail: {
+      chain: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+      networkName: 'Solana',
+      asset: 'USDC',
+      amountDisplay: '0.05',
+      amountUsdEstimate: 0.05,
+      payTo: SAMPLE_SOL_ADDR,
+      scheme: 'x402-solana',
+    },
+    payment: {
+      network: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+      asset: 'USDC',
+      payTo: SAMPLE_SOL_ADDR,
+      amountDisplay: '0.05',
+      txHash: validSolSig,
+    },
+    nowMs,
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          result: {
+            blockTime: Math.floor(nowMs / 1000) - 15,
+            meta: {
+              err: null,
+              preTokenBalances: [{ accountIndex: 2, owner: SAMPLE_SOL_ADDR, mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', uiTokenAmount: { amount: '100000' } }],
+              postTokenBalances: [{ accountIndex: 2, owner: SAMPLE_SOL_ADDR, mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', uiTokenAmount: { amount: '150000' } }],
+            },
+            transaction: { message: { accountKeys: ['BuyerSolanaPubkey11111111111111111111111111', SAMPLE_SOL_ADDR, 'RecipientAta1111111111111111111111111111111'] } },
+          },
+        }),
+        { status: 200 },
+      )) as typeof fetch,
+  });
+  assert.equal(okSolUsdc.ok, true);
+  assert.equal(okSolUsdc.amountAtomic, '50000');
+  console.log('  [PASS] AO-35F Fail-Closed On-Chain Settlement Verifier (Concordium CCD finality/recipient/amount/freshness + EVM Base USDC + Solana USDC SPL)');
 
   // 3. /marketplace/, Panel marketplace-browser.js, and /launch/ MCP Help Modal + Non-Colliding Agent Card Audit
   const mktHtml = readFileSync(join(ROOT, 'apps/website/marketplace/index.html'), 'utf8');
