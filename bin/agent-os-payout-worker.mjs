@@ -302,6 +302,28 @@ async function main() {
           }
         }
         for (const ext of worker.ledger.listExternalPayouts()) {
+          if (ext.status === 'cancelled' && orderEnginePath) {
+            // Restart reconciliation: idempotently release Spend Control reservation for any already-cancelled unsent payout!
+            const reconcileEngine = new AuthoritativeOrderEngine({
+              persistPath: orderEnginePath,
+              storageBackend,
+              requireCryptographicVerification: false,
+            });
+            try {
+              const ord = reconcileEngine.getOrderStatus(ext.orderId);
+              if (ord && ord.reservationActive && (ord.status === 'submitted' || ord.status === 'reserved' || ord.status === 'authorized')) {
+                await reconcileEngine.releaseUnsentHostedExternalOrder(
+                  ext.orderId,
+                  ext.cancelReason || 'Unsent external payout cancelled before broadcast',
+                );
+              }
+            } catch {
+              // Ignore non-hosted or already-broadcast orders
+            } finally {
+              reconcileEngine.close?.();
+            }
+            continue;
+          }
           if (ext.status === 'pending_payout') {
             const authCheck = verifyExternalPayoutAuthorization(ext, orderEnginePath, requireOrderEngine);
             if (!authCheck.ok) {
@@ -309,8 +331,8 @@ async function main() {
               console.error(
                 `[agent-os-payout-worker] Refusing external payout ${ext.payoutId}: ${authCheck.reason}`,
               );
-              // Release conclusively UNSENT hold ONCE when policy version rotated / budget revoked / expired
-              // (only after reconcileInFlightPayouts() ran above and confirming zero nonce/txHash exist!).
+              // Release conclusively UNSENT hold ONCE (BOTH ledger hold AND Spend Control reservation!) when policy
+              // version rotated / budget revoked / expired (after reconcileInFlightPayouts() & confirming zero nonce/txHash!).
               if (authCheck.terminal && !ext.payoutTxHash && !ext.nonce) {
                 try {
                   worker.ledger.cancelUnsentExternalPayout(ext.payoutId, authCheck.reason);
@@ -321,7 +343,7 @@ async function main() {
                       requireCryptographicVerification: false,
                     });
                     try {
-                      await releaseEngine.markFailedBeforeSubmit(ext.orderId, authCheck.reason).catch(() => {});
+                      await releaseEngine.releaseUnsentHostedExternalOrder(ext.orderId, authCheck.reason);
                     } finally {
                       releaseEngine.close?.();
                     }

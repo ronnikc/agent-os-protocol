@@ -146,6 +146,47 @@ function isLedgerStateNonEmpty(state: LegacyJsonPersistedState | null): boolean 
   );
 }
 
+export type HostedTaskBoundaryDecision = 'stopped' | 'committed';
+
+export interface HostedTaskOriginalRequestTerms {
+  budgetId: string;
+  agentDid: string;
+  serviceSlug: string;
+  prompt: string;
+  externalEndpointUrl?: string;
+  agentName?: string;
+  style?: string;
+  requestedDelaySeconds?: number;
+  requestedScheduledForIso?: string;
+}
+
+export interface HostedTaskIntentRecord {
+  ownerDid: string;
+  intentId: string;
+  taskId: string;
+  budgetId: string;
+  agentDid: string;
+  termsDigest: string;
+  terms: HostedTaskOriginalRequestTerms;
+  orderId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function computeHostedTaskTermsDigest(terms: HostedTaskOriginalRequestTerms): string {
+  return sha256Hex({
+    budgetId: terms.budgetId,
+    agentDid: terms.agentDid,
+    serviceSlug: terms.serviceSlug,
+    prompt: terms.prompt,
+    externalEndpointUrl: terms.externalEndpointUrl ?? null,
+    agentName: terms.agentName ?? null,
+    style: terms.style ?? null,
+    requestedDelaySeconds: terms.requestedDelaySeconds ?? 0,
+    requestedScheduledForIso: terms.requestedScheduledForIso ?? null,
+  });
+}
+
 interface OrderLedgerBackend {
   readonly kind: 'sqlite-wal' | 'locked-file';
   runImmediateTx<T>(fn: () => T): T;
@@ -161,6 +202,11 @@ interface OrderLedgerBackend {
   listOrdersForBudget(budgetId: string, ownerDid?: string): AuthoritativeOrderRecord[];
   listOrdersByStatus(status: AuthoritativeOrderStatus): AuthoritativeOrderRecord[];
   listBudgetIdsForOwner(ownerDid?: string): string[];
+  loadHostedTaskBoundary(taskId: string): HostedTaskBoundaryDecision | null;
+  saveHostedTaskBoundaryIfAbsent(taskId: string, decision: HostedTaskBoundaryDecision, orderId: string | undefined, recordedAt: string): HostedTaskBoundaryDecision;
+  loadHostedTaskIntent(ownerDid: string, intentId: string): HostedTaskIntentRecord | null;
+  saveHostedTaskIntent(record: HostedTaskIntentRecord): void;
+  findHostedOrderByOwnerIntent(ownerDid: string, intentId: string): AuthoritativeOrderRecord | null;
   close(): void;
 }
 
@@ -203,6 +249,29 @@ class SqliteOrderLedgerBackend implements OrderLedgerBackend {
         idem_key TEXT PRIMARY KEY,
         order_id TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS hosted_task_boundaries (
+        task_id TEXT PRIMARY KEY,
+        decision TEXT NOT NULL CHECK (decision IN ('stopped', 'committed')),
+        order_id TEXT,
+        recorded_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS hosted_task_intents (
+        owner_did TEXT NOT NULL,
+        intent_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        budget_id TEXT NOT NULL,
+        agent_did TEXT NOT NULL,
+        terms_digest TEXT NOT NULL,
+        terms_json TEXT NOT NULL,
+        order_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (owner_did, intent_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_hosted_task_intents_task ON hosted_task_intents(task_id);
+      CREATE INDEX IF NOT EXISTS idx_orders_owner_created ON orders(owner_did, created_at);
     `);
     if (legacyJsonPath && existsSync(legacyJsonPath)) {
       this.migrateLegacyJsonIfEmpty(legacyJsonPath);
@@ -370,6 +439,86 @@ class SqliteOrderLedgerBackend implements OrderLedgerBackend {
     return rows.filter((r) => typeof r.budget_id === 'string').map((r) => r.budget_id as string);
   }
 
+  loadHostedTaskBoundary(taskId: string): HostedTaskBoundaryDecision | null {
+    const row = this.db.prepare('SELECT decision FROM hosted_task_boundaries WHERE task_id = ?').get(taskId);
+    if (row && (row.decision === 'stopped' || row.decision === 'committed')) {
+      return row.decision;
+    }
+    return null;
+  }
+
+  saveHostedTaskBoundaryIfAbsent(
+    taskId: string,
+    decision: HostedTaskBoundaryDecision,
+    orderId: string | undefined,
+    recordedAt: string,
+  ): HostedTaskBoundaryDecision {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO hosted_task_boundaries(task_id, decision, order_id, recorded_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run(taskId, decision, orderId ?? null, recordedAt);
+    return this.loadHostedTaskBoundary(taskId) ?? decision;
+  }
+
+  loadHostedTaskIntent(ownerDid: string, intentId: string): HostedTaskIntentRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT owner_did, intent_id, task_id, budget_id, agent_did, terms_digest, terms_json, order_id, created_at, updated_at
+         FROM hosted_task_intents WHERE owner_did = ? AND intent_id = ?`,
+      )
+      .get(ownerDid, intentId);
+    if (!row || typeof row.task_id !== 'string' || typeof row.terms_json !== 'string') return null;
+    return {
+      ownerDid: String(row.owner_did),
+      intentId: String(row.intent_id),
+      taskId: String(row.task_id),
+      budgetId: String(row.budget_id),
+      agentDid: String(row.agent_did),
+      termsDigest: String(row.terms_digest),
+      terms: JSON.parse(row.terms_json) as HostedTaskOriginalRequestTerms,
+      orderId: typeof row.order_id === 'string' && row.order_id ? row.order_id : undefined,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  saveHostedTaskIntent(record: HostedTaskIntentRecord): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO hosted_task_intents(
+           owner_did, intent_id, task_id, budget_id, agent_did, terms_digest, terms_json, order_id, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        record.ownerDid,
+        record.intentId,
+        record.taskId,
+        record.budgetId,
+        record.agentDid,
+        record.termsDigest,
+        JSON.stringify(record.terms),
+        record.orderId ?? null,
+        record.createdAt,
+        record.updatedAt,
+      );
+  }
+
+  findHostedOrderByOwnerIntent(ownerDid: string, intentId: string): AuthoritativeOrderRecord | null {
+    const rows = this.db
+      .prepare('SELECT payload_json FROM orders WHERE owner_did = ? ORDER BY created_at ASC')
+      .all(ownerDid);
+    for (const r of rows) {
+      if (typeof r.payload_json !== 'string') continue;
+      const ord = JSON.parse(r.payload_json) as AuthoritativeOrderRecord;
+      if (ord.fundingSource === 'hosted_balance' && ord.intentId === intentId) {
+        return ord;
+      }
+    }
+    return null;
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -431,6 +580,8 @@ class LockedFileOrderLedgerBackend implements OrderLedgerBackend {
         budgets: parsed.budgets || {},
         orders: parsed.orders || {},
         idempotencyIndex: parsed.idempotencyIndex || {},
+        ...(parsed.hostedTaskBoundaries ? { hostedTaskBoundaries: parsed.hostedTaskBoundaries } : {}),
+        ...(parsed.hostedTaskIntents ? { hostedTaskIntents: parsed.hostedTaskIntents } : {}),
       };
     }
   }
@@ -579,6 +730,46 @@ class LockedFileOrderLedgerBackend implements OrderLedgerBackend {
       .filter((b) => !ownerDid || b.policy.ownerDid === ownerDid)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .map((b) => b.budgetId);
+  }
+
+  loadHostedTaskBoundary(taskId: string): HostedTaskBoundaryDecision | null {
+    const s = this.readFreshState();
+    const rec = s.hostedTaskBoundaries?.[taskId];
+    return rec && (rec.decision === 'stopped' || rec.decision === 'committed') ? rec.decision : null;
+  }
+
+  saveHostedTaskBoundaryIfAbsent(
+    taskId: string,
+    decision: HostedTaskBoundaryDecision,
+    orderId: string | undefined,
+    recordedAt: string,
+  ): HostedTaskBoundaryDecision {
+    if (!this.state.hostedTaskBoundaries) this.state.hostedTaskBoundaries = {};
+    const existing = this.state.hostedTaskBoundaries[taskId];
+    if (existing && (existing.decision === 'stopped' || existing.decision === 'committed')) {
+      return existing.decision;
+    }
+    this.state.hostedTaskBoundaries[taskId] = { decision, orderId, recordedAt };
+    return decision;
+  }
+
+  loadHostedTaskIntent(ownerDid: string, intentId: string): HostedTaskIntentRecord | null {
+    const s = this.readFreshState();
+    const rec = s.hostedTaskIntents?.[`${ownerDid}\0${intentId}`];
+    return rec ? structuredClone(rec) : null;
+  }
+
+  saveHostedTaskIntent(record: HostedTaskIntentRecord): void {
+    if (!this.state.hostedTaskIntents) this.state.hostedTaskIntents = {};
+    this.state.hostedTaskIntents[`${record.ownerDid}\0${record.intentId}`] = structuredClone(record);
+  }
+
+  findHostedOrderByOwnerIntent(ownerDid: string, intentId: string): AuthoritativeOrderRecord | null {
+    const s = this.readFreshState();
+    const matches = Object.values(s.orders)
+      .filter((o) => o.ownerDid === ownerDid && o.fundingSource === 'hosted_balance' && o.intentId === intentId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return matches[0] ? structuredClone(matches[0]) : null;
   }
 
   close(): void {
@@ -757,6 +948,8 @@ interface LegacyJsonPersistedState {
   budgets: Record<string, AuthoritativeBudgetState>;
   orders: Record<string, AuthoritativeOrderRecord>;
   idempotencyIndex: Record<string, string>;
+  hostedTaskBoundaries?: Record<string, { decision: HostedTaskBoundaryDecision; orderId?: string; recordedAt: string }>;
+  hostedTaskIntents?: Record<string, HostedTaskIntentRecord>;
 }
 
 export interface AuthoritativeOrderEngineOptions {
@@ -1178,6 +1371,46 @@ export class AuthoritativeOrderEngine {
         }
       }
 
+      const preCheckFundingSource: OrderFundingSource =
+        input.fundingSource ?? budget.policy.fundingSource ?? 'dedicated_payer';
+      if (preCheckFundingSource === 'hosted_balance' && input.intentId?.trim()) {
+        const trimmedIntent = input.intentId.trim();
+        const intentRec = this.backend.loadHostedTaskIntent(budget.policy.ownerDid, trimmedIntent);
+        const existingIntentOrder =
+          (intentRec?.orderId ? this.loadOrderRow(intentRec.orderId) : null) ??
+          this.backend.findHostedOrderByOwnerIntent(budget.policy.ownerDid, trimmedIntent);
+        if (existingIntentOrder) {
+          if (existingIntentOrder.budgetId !== budget.budgetId) {
+            return {
+              ok: false,
+              reusedExisting: false,
+              code: ORDER_ENGINE_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+              reason: `Hosted intent "${trimmedIntent}" was already bound to budget "${existingIntentOrder.budgetId}".`,
+            };
+          }
+          if (existingIntentOrder.termsDigest !== termsDigest && existingIntentOrder.requestDigest !== input.requestDigest) {
+            return {
+              ok: false,
+              reusedExisting: false,
+              code: ORDER_ENGINE_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+              reason: `Hosted intent "${trimmedIntent}" was already used with different order terms.`,
+            };
+          }
+          if (intentRec && !intentRec.orderId) {
+            intentRec.orderId = existingIntentOrder.orderId;
+            intentRec.updatedAt = nowIso;
+            this.backend.saveHostedTaskIntent(intentRec);
+          }
+          return {
+            ok: existingIntentOrder.status !== 'denied' && existingIntentOrder.status !== 'expired',
+            reusedExisting: true,
+            code: existingIntentOrder.status === 'approval_pending' ? SPEND_CONTROL_ERROR_CODES.APPROVAL_REQUIRED : undefined,
+            reason: `Returned existing hosted order ${existingIntentOrder.orderId} for intent "${trimmedIntent}" (status: ${existingIntentOrder.status}).`,
+            order: structuredClone(existingIntentOrder),
+          };
+        }
+      }
+
       if (input.buyerAgentDid !== budget.policy.agentDid) {
         return {
           ok: false,
@@ -1332,6 +1565,7 @@ export class AuthoritativeOrderEngine {
         };
         this.saveOrderRow(pendingOrder);
         this.saveIdempotencyOrderId(idemKey, orderId);
+        this.linkHostedIntentOrderInTx(budget.policy.ownerDid, input.intentId, orderId, nowIso);
         return {
           ok: true,
           reusedExisting: false,
@@ -1370,6 +1604,7 @@ export class AuthoritativeOrderEngine {
       };
       this.saveOrderRow(reservedOrder);
       this.saveIdempotencyOrderId(idemKey, orderId);
+      this.linkHostedIntentOrderInTx(budget.policy.ownerDid, input.intentId, orderId, nowIso);
       return {
         ok: true,
         reusedExisting: false,
@@ -2008,6 +2243,42 @@ export class AuthoritativeOrderEngine {
   }
 
   /**
+   * Releases a hosted external-payout reservation (`submitted` / `reserved` / `authorized`) ONCE when
+   * the isolated payout worker proves zero transfer was ever signed or broadcast (`!txHash && !nonce`,
+   * ledger payout `cancelled`) — freeing BOTH the ledger hold and the Spend Control reservation!
+   */
+  async releaseUnsentHostedExternalOrder(orderId: string, reason: string): Promise<AuthoritativeOrderRecord> {
+    return this.withImmediateTx(() => {
+      const order = this.loadOrderRow(orderId);
+      if (!order) throw new Error(`${ORDER_ENGINE_ERROR_CODES.ORDER_NOT_FOUND}: Order "${orderId}" not found.`);
+      if (order.status === 'failed_before_submit' && !order.reservationActive) {
+        return structuredClone(order);
+      }
+      if ((order.fundingSource ?? 'dedicated_payer') !== 'hosted_balance') {
+        throw new Error(
+          `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: releaseUnsentHostedExternalOrder applies strictly to hosted_balance orders.`,
+        );
+      }
+      if (order.status !== 'submitted' && order.status !== 'reserved' && order.status !== 'authorized') {
+        throw new Error(
+          `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot release unsent hosted order in status "${order.status}".`,
+        );
+      }
+      if (order.submissionAttempt?.txHash || order.submissionAttempt?.nonce) {
+        throw new Error(
+          `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Refusing to release hosted order "${orderId}" because a txHash or nonce was already recorded; reconcile on-chain first.`,
+        );
+      }
+      order.status = 'failed_before_submit';
+      order.reservationActive = false;
+      order.decisionReason = reason;
+      order.updatedAt = new Date(this.nowFn()).toISOString();
+      this.saveOrderRow(order);
+      return structuredClone(order);
+    });
+  }
+
+  /**
    * Reconciles a definitively rejected on-chain transaction: releases the purchase hold while
    * recording any actual buyer gas fee consumed by the chain!
    */
@@ -2114,6 +2385,8 @@ export class AuthoritativeOrderEngine {
       retrievalTtlMs?: number;
       expectedWidth?: number;
       expectedHeight?: number;
+      expectedClaimId?: string;
+      preserveExistingToken?: boolean;
     },
   ): Promise<{ order: AuthoritativeOrderRecord; privateRetrievalToken: string }> {
     return this.withImmediateTx(() => {
@@ -2149,6 +2422,10 @@ export class AuthoritativeOrderEngine {
       if (order.status === 'delivered') {
         if (order.delivery?.artifactSha256 === computedSha && order.delivery?.sellerDid === input.sellerDid) {
           const now = this.nowFn();
+          if (input.preserveExistingToken) {
+            // Do NOT rotate existing retrieval token simply to sync another runner — keeps alternating dual-runner reads working!
+            return { order: structuredClone(order), privateRetrievalToken: '' };
+          }
           const rawToken = `dlv_${randomBytes(24).toString('hex')}`;
           order.delivery.deliveryTokenHash = sha256Hex(rawToken);
           order.delivery.retrievalExpiresAt = new Date(now + (input.retrievalTtlMs ?? 24 * 60 * 60_000)).toISOString();
@@ -2160,6 +2437,18 @@ export class AuthoritativeOrderEngine {
       }
       if (order.status !== 'paid_delivery_pending' && order.status !== 'settled') {
         throw new Error(`${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot mark delivered before settlement (status: ${order.status}).`);
+      }
+      if (input.expectedClaimId) {
+        const nowClaim = this.nowFn();
+        if (
+          !order.deliveryClaim ||
+          order.deliveryClaim.claimId !== input.expectedClaimId ||
+          Date.parse(order.deliveryClaim.leaseExpiresAt) <= nowClaim
+        ) {
+          throw new Error(
+            `DELIVERY_CLAIM_LOST: Order "${orderId}" requires an active, unexpired delivery claim matching "${input.expectedClaimId}" (current=${order.deliveryClaim?.claimId ?? 'none'}).`,
+          );
+        }
       }
       const now = this.nowFn();
       const nowIso = new Date(now).toISOString();
@@ -2243,6 +2532,146 @@ export class AuthoritativeOrderEngine {
   /** Lists all orders currently in the given status directly from durable storage (independent of task JSON). */
   listOrdersByStatus(status: AuthoritativeOrderStatus): AuthoritativeOrderRecord[] {
     return this.backend.listOrdersByStatus(status);
+  }
+
+  private linkHostedIntentOrderInTx(
+    ownerDid: string,
+    intentId: string | undefined,
+    orderId: string,
+    nowIso: string,
+  ): void {
+    const trimmed = intentId?.trim();
+    if (!trimmed) return;
+    const existing = this.backend.loadHostedTaskIntent(ownerDid, trimmed);
+    if (existing && !existing.orderId) {
+      existing.orderId = orderId;
+      existing.updatedAt = nowIso;
+      this.backend.saveHostedTaskIntent(existing);
+    }
+  }
+
+  /** Reads the durable SQLite-committed stop-vs-commit boundary decision for a hosted task (zero partial-write window). */
+  getHostedTaskBoundary(taskId: string): HostedTaskBoundaryDecision | null {
+    return this.backend.loadHostedTaskBoundary(taskId);
+  }
+
+  /** Atomically claims `'stopped'` or `'committed'` inside SQLite `BEGIN IMMEDIATE` (first writer wins permanently). */
+  tryClaimHostedTaskBoundary(
+    taskId: string,
+    decision: HostedTaskBoundaryDecision,
+    orderId?: string,
+  ): HostedTaskBoundaryDecision {
+    return this.backend.runImmediateTx(() => {
+      const nowIso = new Date(this.nowFn()).toISOString();
+      return this.backend.saveHostedTaskBoundaryIfAbsent(taskId, decision, orderId, nowIso);
+    });
+  }
+
+  /** Reads the durable `(ownerDid, intentId)` identity record from the shared order store. */
+  getHostedTaskIntent(ownerDid: string, intentId: string): HostedTaskIntentRecord | null {
+    return this.backend.loadHostedTaskIntent(ownerDid, intentId);
+  }
+
+  /** Finds any durable hosted order matching `(ownerDid, intentId)` even if task JSON files were wiped. */
+  findHostedOrderByOwnerIntent(ownerDid: string, intentId: string): AuthoritativeOrderRecord | null {
+    return this.backend.findHostedOrderByOwnerIntent(ownerDid, intentId);
+  }
+
+  /**
+   * Atomically claims or retrieves the unique `(ownerDid, intentId)` hosted task identity in SQLite `BEGIN IMMEDIATE`.
+   * Backfills from existing orders if the task JSON store was partially lost, and rejects any changed budget or
+   * original request terms (`INTENT_TERMS_CONFLICT`) so retries NEVER mint a second task or second order!
+   */
+  claimOrGetHostedTaskIntent(input: {
+    ownerDid: string;
+    intentId: string;
+    candidateTaskId: string;
+    terms: HostedTaskOriginalRequestTerms;
+    orderId?: string;
+    allowOrderBackfillOnly?: boolean;
+  }):
+    | { ok: true; record: HostedTaskIntentRecord; claimedNew: boolean }
+    | { ok: false; code: 'INTENT_TERMS_CONFLICT'; reason: string; existing?: HostedTaskIntentRecord } {
+    return this.backend.runImmediateTx(() => {
+      const nowIso = new Date(this.nowFn()).toISOString();
+      const incomingDigest = computeHostedTaskTermsDigest(input.terms);
+      const existing = this.backend.loadHostedTaskIntent(input.ownerDid, input.intentId);
+      if (existing) {
+        if (existing.budgetId !== input.terms.budgetId || existing.termsDigest !== incomingDigest) {
+          return {
+            ok: false as const,
+            code: 'INTENT_TERMS_CONFLICT' as const,
+            existing,
+            reason: `INTENT_TERMS_CONFLICT: Intent "${input.intentId}" was already created for owner "${input.ownerDid}" with different request terms or budget.`,
+          };
+        }
+        if (input.orderId && !existing.orderId) {
+          existing.orderId = input.orderId;
+          existing.updatedAt = nowIso;
+          this.backend.saveHostedTaskIntent(existing);
+        }
+        return { ok: true as const, record: structuredClone(existing), claimedNew: false };
+      }
+
+      // Backfill from durable SQLite `orders` if task/intent JSON files were wiped or imported from legacy release!
+      const existingOrder = this.backend.findHostedOrderByOwnerIntent(input.ownerDid, input.intentId);
+      if (existingOrder) {
+        const expectedReqDigest = createHash('sha256')
+          .update(
+            JSON.stringify({
+              serviceSlug: input.terms.serviceSlug,
+              prompt: input.terms.prompt,
+              agentName: input.terms.agentName,
+              style: input.terms.style,
+            }),
+          )
+          .digest('hex');
+        if (
+          existingOrder.budgetId !== input.terms.budgetId ||
+          existingOrder.buyerAgentDid !== input.terms.agentDid ||
+          existingOrder.quote.serviceSlug !== input.terms.serviceSlug ||
+          existingOrder.requestDigest !== expectedReqDigest
+        ) {
+          return {
+            ok: false as const,
+            code: 'INTENT_TERMS_CONFLICT' as const,
+            reason: `INTENT_TERMS_CONFLICT: Intent "${input.intentId}" is already bound to existing order "${existingOrder.orderId}" with different terms or budget.`,
+          };
+        }
+        const recoveredTaskId = existingOrder.idempotencyKey.startsWith('htask:')
+          ? existingOrder.idempotencyKey.slice('htask:'.length)
+          : input.candidateTaskId;
+        const backfilled: HostedTaskIntentRecord = {
+          ownerDid: input.ownerDid,
+          intentId: input.intentId,
+          taskId: recoveredTaskId,
+          budgetId: existingOrder.budgetId,
+          agentDid: existingOrder.buyerAgentDid,
+          termsDigest: incomingDigest,
+          terms: structuredClone(input.terms),
+          orderId: existingOrder.orderId,
+          createdAt: existingOrder.createdAt,
+          updatedAt: nowIso,
+        };
+        this.backend.saveHostedTaskIntent(backfilled);
+        return { ok: true as const, record: structuredClone(backfilled), claimedNew: false };
+      }
+
+      const fresh: HostedTaskIntentRecord = {
+        ownerDid: input.ownerDid,
+        intentId: input.intentId,
+        taskId: input.candidateTaskId,
+        budgetId: input.terms.budgetId,
+        agentDid: input.terms.agentDid,
+        termsDigest: incomingDigest,
+        terms: structuredClone(input.terms),
+        orderId: input.orderId,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      this.backend.saveHostedTaskIntent(fresh);
+      return { ok: true as const, record: structuredClone(fresh), claimedNew: true };
+    });
   }
 
   /** Verifies an expiring private delivery retrieval token directly against durable SQLite state. */

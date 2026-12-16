@@ -38,7 +38,7 @@ import { loadHostedAgentIdAccess } from './hosted/agent-id-access.js';
 import { loadTestMerchant, TEST_MERCHANT_PATH, TESTNET_MERCHANT_PATH } from './hosted/test-merchant.js';
 import { fileURLToPath } from 'node:url';
 import { resolve, join, dirname, extname, sep } from 'node:path';
-import { existsSync, mkdirSync, statSync, readFileSync, renameSync, writeFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, readFileSync, renameSync, unlinkSync, writeFileSync, readdirSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
@@ -1144,7 +1144,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         };
       },
       fulfillExternalService: async ({ task, order, payoutTxHash }) => {
-        if (!task.externalEndpointUrl) {
+        const externalTargetUrl = task.resolvedExternalEndpointUrl || task.externalEndpointUrl;
+        if (!externalTargetUrl) {
           throw new Error('Missing externalEndpointUrl for external merchant fulfillment.');
         }
         const paymentHdr = encodeX402PaymentHeader({
@@ -1158,7 +1159,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           txHash: payoutTxHash,
           payer: hostedTreasuryWorker.ledger.configuredTreasuryAddress,
         });
-        const res = await fetch(task.externalEndpointUrl, {
+        const res = await fetch(externalTargetUrl, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
@@ -3379,32 +3380,96 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
                 );
               }
             }
-            const out = await orderEngine.markDelivered(orderId, {
-              artifactBytes,
-              expectedSha256: typeof body.expectedSha256 === 'string' ? body.expectedSha256 : undefined,
-              contentType: deliveryContentType,
-              sellerDid: String(body.sellerDid ?? existingOrd.quote.sellerDid),
-              retrievalTtlMs: typeof body.retrievalTtlMs === 'number' ? body.retrievalTtlMs : undefined,
-              expectedWidth: typeof body.expectedWidth === 'number' ? body.expectedWidth : undefined,
-              expectedHeight: typeof body.expectedHeight === 'number' ? body.expectedHeight : undefined,
-            });
-            // Durably store the verified private artifact bytes content-addressed by `(orderId, sha256)`
-            // so a lost `/deliver` HTTP reply or page reload ALWAYS restores the private download!
-            const deliveredSha = out.order.delivery?.artifactSha256?.toLowerCase();
-            if (deliveredSha) {
+            const computedSha = createHash('sha256').update(artifactBytes).digest('hex');
+            const expectedSha = typeof body.expectedSha256 === 'string' && body.expectedSha256.trim()
+              ? body.expectedSha256.trim().toLowerCase()
+              : undefined;
+            if (expectedSha && expectedSha !== computedSha) {
+              return json(
+                { ok: false, code: 'DELIVERY_DIGEST_MISMATCH', error: 'Delivered artifact SHA-256 does not match expected digest.' },
+                400,
+              );
+            }
+
+            // P0 FIX (PR D7): Durably persist & readback-verify the immutable content-addressed private file
+            // BEFORE committing `orderEngine.markDelivered()`, so a storage or rename failure NEVER marks an
+            // order delivered without recoverable bytes!
+            const safeOrd = orderId.replace(/[^a-zA-Z0-9_-]/g, '_');
+            let finalArtPath: string | null = null;
+            let tmpArtPath: string | null = null;
+            let wroteFreshFile = false;
+            try {
               if (orderEnginePath) {
                 const artDir = join(dirname(orderEnginePath), 'order-artifacts');
                 mkdirSync(artDir, { recursive: true, mode: 0o700 });
-                const safeOrd = orderId.replace(/[^a-zA-Z0-9_-]/g, '_');
-                const finalArtPath = join(artDir, `${safeOrd}.${deliveredSha}.bin`);
-                if (!existsSync(finalArtPath)) {
-                  const tmpArtPath = join(artDir, `${safeOrd}.${deliveredSha}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
+                finalArtPath = join(artDir, `${safeOrd}.${computedSha}.bin`);
+                let existingVerified = false;
+                if (existsSync(finalArtPath)) {
+                  const existingBuf = readFileSync(finalArtPath);
+                  if (
+                    existingBuf.byteLength === artifactBytes.byteLength &&
+                    createHash('sha256').update(existingBuf).digest('hex') === computedSha
+                  ) {
+                    existingVerified = true;
+                  }
+                }
+                if (!existingVerified) {
+                  tmpArtPath = join(artDir, `${safeOrd}.${computedSha}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
                   writeFileSync(tmpArtPath, artifactBytes, { mode: 0o600 });
                   renameSync(tmpArtPath, finalArtPath);
+                  tmpArtPath = null;
+                  wroteFreshFile = true;
+                }
+                const verifyBuf = readFileSync(finalArtPath);
+                if (
+                  verifyBuf.byteLength !== artifactBytes.byteLength ||
+                  createHash('sha256').update(verifyBuf).digest('hex') !== computedSha
+                ) {
+                  throw new Error('PRIVATE_ARTIFACT_PERSIST_VERIFY_FAILED: Stored private artifact readback digest mismatch.');
                 }
               } else {
-                orderDeliveredArtifactsMemory.set(`${orderId}:${deliveredSha}`, Buffer.from(artifactBytes));
+                orderDeliveredArtifactsMemory.set(`${orderId}:${computedSha}`, Buffer.from(artifactBytes));
               }
+            } catch (storageErr: any) {
+              if (tmpArtPath && existsSync(tmpArtPath)) {
+                try { unlinkSync(tmpArtPath); } catch {}
+              }
+              return json(
+                {
+                  ok: false,
+                  code: 'DELIVERY_STORAGE_FAILED',
+                  error: `Private artifact storage failed before delivery commit (order remains paid and retryable): ${storageErr?.message || String(storageErr)}`,
+                },
+                503,
+              );
+            }
+
+            let out;
+            try {
+              out = await orderEngine.markDelivered(orderId, {
+                artifactBytes,
+                expectedSha256: expectedSha,
+                contentType: deliveryContentType,
+                sellerDid: String(body.sellerDid ?? existingOrd.quote.sellerDid),
+                retrievalTtlMs: typeof body.retrievalTtlMs === 'number' ? body.retrievalTtlMs : undefined,
+                expectedWidth: typeof body.expectedWidth === 'number' ? body.expectedWidth : undefined,
+                expectedHeight: typeof body.expectedHeight === 'number' ? body.expectedHeight : undefined,
+              });
+            } catch (markErr) {
+              // Remove ONLY our own uncommitted file if it does not match an already-committed winning digest!
+              const freshAfterMarkErr = orderEngine.getOrderStatus(orderId);
+              if (
+                wroteFreshFile &&
+                finalArtPath &&
+                existsSync(finalArtPath) &&
+                freshAfterMarkErr?.delivery?.artifactSha256?.toLowerCase() !== computedSha
+              ) {
+                try { unlinkSync(finalArtPath); } catch {}
+              }
+              if (!orderEnginePath && freshAfterMarkErr?.delivery?.artifactSha256?.toLowerCase() !== computedSha) {
+                orderDeliveredArtifactsMemory.delete(`${orderId}:${computedSha}`);
+              }
+              throw markErr;
             }
             return json({ ok: true, ...out }, 200);
           }

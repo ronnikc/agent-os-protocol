@@ -4968,44 +4968,82 @@ function initLauncher() {
           });
           actions.appendChild(retryBtn);
 
-          const refundBtn = document.createElement('button');
-          refundBtn.type = 'button';
-          refundBtn.className = 'launch-btn secondary sm';
-          refundBtn.textContent = t.supportCaseId ? `Case ${t.supportCaseId}` : 'Open Refund / Support Case';
-          refundBtn.addEventListener('click', async () => {
-            const refRes = await ownerAuthorizedFetch(
-              `${LOBBY_API_BASE}/api/v1/hosted-tasks/${encodeURIComponent(t.taskId)}/refund`,
-              {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ reason: 'Owner requested refund/support resolution for undelivered order' }),
-              },
+          const hasDeliveredReceipt = Boolean(t.deliverySha256);
+          if (t.supportCaseId && (hasDeliveredReceipt || !t.refundEligible)) {
+            const viewCaseBtn = document.createElement('button');
+            viewCaseBtn.type = 'button';
+            viewCaseBtn.className = 'launch-btn secondary sm';
+            viewCaseBtn.textContent = `View Case ${t.supportCaseId}`;
+            viewCaseBtn.addEventListener('click', () => {
+              if (fb) {
+                fb.style.color = '#fde68a';
+                fb.textContent = hasDeliveredReceipt
+                  ? `Support case ${t.supportCaseId} (Order ${t.orderId || t.taskId}) — payment & delivery receipt are recorded; use "Retry Delivery (No Second Charge)" to restore the private file or share this case ID with support.`
+                  : `Support case ${t.supportCaseId} (Order ${t.orderId || t.taskId}) — ${t.statusDetail || 'tracked for delivery recovery and support follow-up.'}`;
+              }
+            });
+            actions.appendChild(viewCaseBtn);
+          }
+          if (!hasDeliveredReceipt && (!t.supportCaseId || t.refundEligible)) {
+            const refundBtn = document.createElement('button');
+            refundBtn.type = 'button';
+            refundBtn.className = 'launch-btn secondary sm';
+            refundBtn.textContent = t.supportCaseId && t.refundEligible ? `Resolve Refund (${t.supportCaseId})` : 'Open Refund / Support Case';
+            refundBtn.addEventListener('click', async () => {
+              const refRes = await ownerAuthorizedFetch(
+                `${LOBBY_API_BASE}/api/v1/hosted-tasks/${encodeURIComponent(t.taskId)}/refund`,
+                {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ reason: 'Owner requested refund/support resolution for undelivered order' }),
+                },
+                fb,
+                true,
+              );
+              const refJson = await refRes.json().catch(() => ({}));
+              if (fb) {
+                if (!refRes.ok) {
+                  fb.style.color = '#fca5a5';
+                  fb.textContent = refJson?.error || `Refund case request failed (HTTP ${refRes.status}).`;
+                } else if (refJson.resolution === 'refunded_internal') {
+                  fb.style.color = '#86efac';
+                  fb.textContent = `✓ Refund completed (Case ${refJson.caseId || ''}) · Credited ${atomicToHuman(refJson.refundedAtomic || '0', 6)} CCD to your hosted balance.`;
+                } else if (refJson.resolution === 'case_opened_external') {
+                  fb.style.color = '#fde68a';
+                  fb.textContent = `Support case ${refJson.caseId || ''} opened (0 CCD credited yet — external merchant payout assigned for operator follow-up).`;
+                } else {
+                  fb.style.color = '#fde68a';
+                  fb.textContent = `Support case ${refJson.caseId || ''} opened (${atomicToHuman(refJson.refundedAtomic || '0', 6)} CCD credited yet — automatic retries active).`;
+                }
+              }
+              await refreshHostedBalanceUi(false);
+              await refreshHostedOrdersUi(false);
+            });
+            actions.appendChild(refundBtn);
+          }
+        }
+
+        if (t.status === 'delivered' && !t.hasPrivateArtifact) {
+          const warnLine = document.createElement('div');
+          warnLine.style.cssText = 'font-size:11.5px;color:#fbbf24;margin-bottom:4px;';
+          warnLine.textContent = `Paid, download unavailable${t.supportCaseId ? ` (Case ${t.supportCaseId})` : ''} — click Retry Delivery to restore your private file without paying again.`;
+          card.appendChild(warnLine);
+          const repairBtn = document.createElement('button');
+          repairBtn.type = 'button';
+          repairBtn.className = 'launch-btn sm';
+          repairBtn.textContent = 'Retry Delivery (No Second Charge)';
+          repairBtn.addEventListener('click', async () => {
+            await ownerAuthorizedFetch(
+              `${LOBBY_API_BASE}/api/v1/hosted-tasks/${encodeURIComponent(t.taskId)}/retry-delivery`,
+              { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
               fb,
               true,
             );
-            const refJson = await refRes.json().catch(() => ({}));
-            if (fb) {
-              if (!refRes.ok) {
-                fb.style.color = '#fca5a5';
-                fb.textContent = refJson?.error || `Refund case request failed (HTTP ${refRes.status}).`;
-              } else if (refJson.resolution === 'refunded_internal') {
-                fb.style.color = '#86efac';
-                fb.textContent = `✓ Refund completed (Case ${refJson.caseId || ''}) · Credited ${atomicToHuman(refJson.refundedAtomic || '0', 6)} CCD to your hosted balance.`;
-              } else if (refJson.resolution === 'case_opened_external') {
-                fb.style.color = '#fde68a';
-                fb.textContent = `Support case ${refJson.caseId || ''} opened (0 CCD credited yet — external merchant payout assigned for operator follow-up).`;
-              } else {
-                fb.style.color = '#fde68a';
-                fb.textContent = `Support case ${refJson.caseId || ''} opened (${atomicToHuman(refJson.refundedAtomic || '0', 6)} CCD credited yet — automatic retries active).`;
-              }
-            }
-            await refreshHostedBalanceUi(false);
             await refreshHostedOrdersUi(false);
           });
-          actions.appendChild(refundBtn);
-        }
-
-        if (t.status === 'delivered' && t.hasPrivateArtifact) {
+          actions.appendChild(repairBtn);
+          card.appendChild(actions);
+        } else if (t.status === 'delivered' && t.hasPrivateArtifact) {
           const viewBtn = document.createElement('button');
           viewBtn.type = 'button';
           viewBtn.className = 'launch-btn sm';
@@ -5040,7 +5078,25 @@ function initLauncher() {
               dl.textContent = 'Download Private File';
               previewWrap.appendChild(dl);
             } catch (err) {
-              previewWrap.textContent = `Could not load private artifact: ${err instanceof Error ? err.message : String(err)}`;
+              previewWrap.textContent = '';
+              const errMsg = document.createElement('div');
+              errMsg.style.cssText = 'font-size:11.5px;color:#fbbf24;margin-bottom:4px;';
+              errMsg.textContent = `Paid, download unavailable (${err instanceof Error ? err.message : String(err)}). Click Retry Delivery to recover without paying again.`;
+              const retryMissingBtn = document.createElement('button');
+              retryMissingBtn.type = 'button';
+              retryMissingBtn.className = 'launch-btn sm';
+              retryMissingBtn.textContent = 'Retry Delivery (No Second Charge)';
+              retryMissingBtn.addEventListener('click', async () => {
+                await ownerAuthorizedFetch(
+                  `${LOBBY_API_BASE}/api/v1/hosted-tasks/${encodeURIComponent(t.taskId)}/retry-delivery`,
+                  { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
+                  fb,
+                  true,
+                );
+                await refreshHostedOrdersUi(false);
+              });
+              previewWrap.appendChild(errMsg);
+              previewWrap.appendChild(retryMissingBtn);
             }
           });
           actions.appendChild(viewBtn);
@@ -5193,31 +5249,31 @@ function initLauncher() {
     }
 
     if (order?.status === 'delivered') {
+      const listEl = $('hosted-my-orders-list');
+      const card = document.createElement('div');
+      card.style.cssText = 'padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.85);border:1px solid rgba(74,222,128,0.45);display:flex;flex-direction:column;gap:6px;margin-bottom:8px;';
+      const hdr = document.createElement('strong');
+      hdr.textContent = `✓ Dedicated Order ${order.orderId} — Private Deliverable Restored`;
+      card.appendChild(hdr);
+      const dlWrap = document.createElement('div');
+      card.appendChild(dlWrap);
+      // P0 FIX (PR D7): Confirm private download retrieval BEFORE clearing the pending recovery intent!
+      // If retrieval fails (e.g. HTTP 404), keep the pending intent intact and surface "Paid, download unavailable"!
+      try {
+        await downloadAndPreviewOrderArtifact(order.orderId, order.delivery?.contentType, fb, dlWrap);
+      } catch (dlErr) {
+        if (fb) {
+          fb.style.color = '#fbbf24';
+          fb.textContent = `Paid, download unavailable for Order ${order.orderId} (${dlErr?.message || 'artifact unavailable'}). Click Retry to re-attempt retrieval without paying again, or contact support with Order ID ${order.orderId}.`;
+        }
+        throw new Error(`PAID_DOWNLOAD_UNAVAILABLE: Paid, download unavailable for Order ${order.orderId} (${dlErr?.message || 'artifact unavailable'}).`);
+      }
       savePendingDedicatedIntent(null, order.orderId);
       savePendingDedicatedIntent(null, intentSig);
-      const listEl = $('hosted-my-orders-list');
-      let restoredDownload = false;
-      if (listEl) {
-        const card = document.createElement('div');
-        card.style.cssText = 'padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.85);border:1px solid rgba(74,222,128,0.45);display:flex;flex-direction:column;gap:6px;margin-bottom:8px;';
-        const hdr = document.createElement('strong');
-        hdr.textContent = `✓ Dedicated Order ${order.orderId} — Private Deliverable Restored`;
-        card.appendChild(hdr);
-        const dlWrap = document.createElement('div');
-        card.appendChild(dlWrap);
-        try {
-          await downloadAndPreviewOrderArtifact(order.orderId, order.delivery?.contentType, fb, dlWrap);
-          restoredDownload = true;
-          listEl.prepend(card);
-        } catch {
-          // Fall back to durable orders list download button if artifact endpoint temporarily unreachable
-        }
-      }
+      if (listEl) listEl.prepend(card);
       if (fb) {
         fb.style.color = '#86efac';
-        fb.textContent = restoredDownload
-          ? `✓ Dedicated Order ${order.orderId} already delivered — private download restored (SHA-256 ${String(order.delivery?.artifactSha256 || '').slice(0, 12)}…).`
-          : `✓ Dedicated Order ${order.orderId} is already delivered (SHA-256 ${String(order.delivery?.artifactSha256 || '').slice(0, 12)}…). Use "Restore Private Download" below.`;
+        fb.textContent = `✓ Dedicated Order ${order.orderId} already delivered — private download restored (SHA-256 ${String(order.delivery?.artifactSha256 || '').slice(0, 12)}…).`;
       }
       await refreshLiveSpendBudget(false);
       return;
@@ -5489,18 +5545,27 @@ function initLauncher() {
           );
         }
         if (Number(signed.expiryUnixSec || 0) <= nowSec + 5) {
+          let resolvedTerminal = false;
           if (preProbeChainStatus === 'absent') {
-            await ownerAuthorizedFetch(
+            const expRes = await ownerAuthorizedFetch(
               `${LOBBY_API_BASE}/api/v1/spend-control/orders/${encodeURIComponent(order.orderId)}/resolve-expired-absent`,
               { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ txHash: signed.txHash }) },
               fb,
               true,
-            ).catch(() => {});
-            savePendingDedicatedIntent(null, order.orderId);
-            savePendingDedicatedIntent(null, intentSig);
+            ).catch(() => null);
+            const expJson = expRes ? await expRes.json().catch(() => ({})) : {};
+            // P1 FIX (PR D7): Clear local intent ONLY after a confirmed terminal server response!
+            // On HTTP 409 (`TRANSFER_NOT_YET_EXPIRED`), conflict, or timeout, retain orderId & txHash for reconciliation!
+            if (expRes && expRes.ok && expJson?.order?.status === 'expired') {
+              resolvedTerminal = true;
+              savePendingDedicatedIntent(null, order.orderId);
+              savePendingDedicatedIntent(null, intentSig);
+            }
           }
           throw new Error(
-            `Signed transfer ${signed.txHash.slice(0, 12)}… expired before broadcast; resolved absent transfer or reconcile chain status before starting a new order.`,
+            resolvedTerminal
+              ? `Signed transfer ${signed.txHash.slice(0, 12)}… expired provably absent on-chain and hold was released. You may start a fresh order.`
+              : `Signed transfer ${signed.txHash.slice(0, 12)}… is near/past expiry and could not yet be resolved as expired-absent; keeping Order ${order.orderId} saved to reconcile chain status safely.`,
           );
         }
 

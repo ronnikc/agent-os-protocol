@@ -1442,6 +1442,18 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         }
 
         if (!resumedHostedPending) {
+          const initialLockKey = `${svc.slug}:${syntheticTxKey.toLowerCase()}`;
+          if (X402_IN_FLIGHT_PENDING_RECOVERIES.has(initialLockKey)) {
+            json(
+              {
+                ok: false,
+                code: 'RECOVERY_IN_PROGRESS',
+                error: 'Fulfillment for this paid order is already executing; retry shortly.',
+              },
+              409,
+            );
+            return true;
+          }
           try {
             consumed = x402Store.verifyAndConsumePayment(
               svc.slug,
@@ -1464,6 +1476,9 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             json({ ok: false, error: msg }, isReplay ? 409 : 402);
             return true;
           }
+          // Share the EXACT SAME exclusive fulfillment lock between initial execution & recovery retries!
+          X402_IN_FLIGHT_PENDING_RECOVERIES.add(initialLockKey);
+          pendingRecoveryLockKey = initialLockKey;
         }
         verifiedOnChainFlag = false;
         verifiedBuyerRef = ord.ownerDid;
@@ -1673,6 +1688,18 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           }
 
           // 3. Atomically lock replay keys AND persist the durable pending fulfillment job (original paid terms + input)!
+          const initialDirectLockKey = `${svc.slug}:${verifiedOnChain.txHash.toLowerCase()}`;
+          if (X402_IN_FLIGHT_PENDING_RECOVERIES.has(initialDirectLockKey)) {
+            json(
+              {
+                ok: false,
+                code: 'RECOVERY_IN_PROGRESS',
+                error: 'Fulfillment for this paid order is already executing; retry shortly.',
+              },
+              409,
+            );
+            return true;
+          }
           try {
             consumed = x402Store.verifyAndConsumePayment(
               svc.slug,
@@ -1695,6 +1722,9 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             json({ ok: false, error: msg }, status);
             return true;
           }
+          // Share the EXACT SAME exclusive fulfillment lock between initial execution & recovery retries!
+          X402_IN_FLIGHT_PENDING_RECOVERIES.add(initialDirectLockKey);
+          pendingRecoveryLockKey = initialDirectLockKey;
           verifiedOnChainBlockHash = verifiedOnChain.blockHash;
           verifiedBuyerRef = consumed.payer;
         }
