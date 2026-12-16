@@ -37,8 +37,8 @@ import { homedir } from 'node:os';
 import { loadHostedAgentIdAccess } from './hosted/agent-id-access.js';
 import { loadTestMerchant, TEST_MERCHANT_PATH, TESTNET_MERCHANT_PATH } from './hosted/test-merchant.js';
 import { fileURLToPath } from 'node:url';
-import { resolve, join, extname, sep } from 'node:path';
-import { existsSync, statSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { resolve, join, dirname, extname, sep } from 'node:path';
+import { existsSync, mkdirSync, statSync, readFileSync, renameSync, writeFileSync, readdirSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
@@ -742,10 +742,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     }
     return trimmed;
   };
+  const orderEnginePath =
+    process.env.AGENT_OS_ORDER_ENGINE_PATH?.trim() ||
+    (options.store ? undefined : join(homedir(), '.agent-os-lobby', 'spend-control-orders.sqlite'));
+  const orderDeliveredArtifactsMemory = new Map<string, Buffer>();
   const orderEngine = new AuthoritativeOrderEngine({
-    persistPath:
-      process.env.AGENT_OS_ORDER_ENGINE_PATH?.trim() ||
-      (options.store ? undefined : join(homedir(), '.agent-os-lobby', 'spend-control-orders.sqlite')),
+    persistPath: orderEnginePath,
     requireCryptographicVerification: isProduction(),
     verifyOwnerPolicySignature: isProduction()
       ? async (policy) => {
@@ -3116,9 +3118,44 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         return json(resv, status);
       }
 
-      // Single-Authority Lifecycle Endpoints (`submit`, `txhash`, `recovery`, `fail-before-submit`, `fail-onchain`, `settle`, `deliver`)
+      // Single-Authority Lifecycle Endpoints (`submit`, `txhash`, `recovery`, `fail-before-submit`, `fail-onchain`, `resolve-expired-absent`, `settle`, `deliver`)
+      const orderArtifactGetMatch = path.match(/^\/api\/v1\/spend-control\/orders\/([^/]+)\/artifact$/);
+      if (orderArtifactGetMatch && req.method === 'GET') {
+        const orderId = decodeURIComponent(orderArtifactGetMatch[1]);
+        const existingOrd = orderEngine.getOrderStatus(orderId);
+        if (!existingOrd) return json({ ok: false, code: 'ORDER_NOT_FOUND', error: 'Order not found.' }, 404);
+        const authCheck = canAccessBudgetLifecycle(existingOrd.ownerDid, existingOrd.budgetId);
+        if (!authCheck.ok) return json({ ok: false, code: authCheck.code, error: authCheck.error }, authCheck.status);
+        if (existingOrd.status !== 'delivered' || !existingOrd.delivery?.artifactSha256) {
+          return json({ ok: false, code: 'ARTIFACT_NOT_DELIVERED', error: 'No verified delivered private artifact is available for this order.' }, 404);
+        }
+        const safeOrd = orderId.replace(/[^a-zA-Z0-9_-]/g, '_');
+        const sha = existingOrd.delivery.artifactSha256.toLowerCase();
+        const artFilePath = orderEnginePath
+          ? join(dirname(orderEnginePath), 'order-artifacts', `${safeOrd}.${sha}.bin`)
+          : null;
+        let artBytes: Buffer | undefined;
+        if (artFilePath && existsSync(artFilePath)) {
+          artBytes = readFileSync(artFilePath);
+        } else {
+          artBytes = orderDeliveredArtifactsMemory.get(`${orderId}:${sha}`);
+        }
+        if (!artBytes || createHash('sha256').update(artBytes).digest('hex') !== sha) {
+          return json({ ok: false, code: 'ARTIFACT_NOT_FOUND', error: 'Stored private artifact bytes could not be found or verified.' }, 404);
+        }
+        res.writeHead(200, {
+          'Content-Type': existingOrd.delivery.contentType || 'application/octet-stream',
+          'Content-Length': String(artBytes.byteLength),
+          'Cache-Control': 'private, no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Artifact-Sha256': sha,
+        });
+        res.end(artBytes);
+        return;
+      }
+
       const lifecycleMatch = path.match(
-        /^\/api\/v1\/spend-control\/orders\/([^/]+)\/(submit|txhash|recovery|fail-before-submit|fail-onchain|settle|deliver)$/,
+        /^\/api\/v1\/spend-control\/orders\/([^/]+)\/(submit|txhash|recovery|fail-before-submit|fail-onchain|resolve-expired-absent|settle|deliver)$/,
       );
       if (lifecycleMatch && req.method === 'POST') {
         const orderId = decodeURIComponent(lifecycleMatch[1]);
@@ -3137,7 +3174,50 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             const ord = await orderEngine.recordSubmittedTxHash(orderId, {
               txHash: String(body.txHash ?? ''),
               nonce: typeof body.nonce === 'string' ? body.nonce : undefined,
+              expiryUnixSec: typeof body.expiryUnixSec === 'number' ? body.expiryUnixSec : undefined,
             });
+            return json({ ok: true, order: ord }, 200);
+          }
+          if (action === 'resolve-expired-absent') {
+            const recordedTxHash = String(existingOrd.submissionAttempt?.txHash || body.txHash || '').trim();
+            const expUnix = existingOrd.submissionAttempt?.expiryUnixSec;
+            const nowSec = Math.floor(Date.now() / 1000);
+            if (!expUnix || expUnix > nowSec) {
+              return json(
+                {
+                  ok: false,
+                  code: 'TRANSFER_NOT_YET_EXPIRED',
+                  error: 'Transfer expiry timestamp has not passed yet; cannot mark absent-expired.',
+                },
+                409,
+              );
+            }
+            if (
+              recordedTxHash &&
+              (existingOrd.quote.network === 'ccd:mainnet' || existingOrd.quote.network === 'ccd:testnet') &&
+              (isProduction() || Boolean(options.concordiumTxFinalityReader))
+            ) {
+              const net = existingOrd.quote.network as ConcordiumChainNetwork;
+              const fin = options.concordiumTxFinalityReader
+                ? await options.concordiumTxFinalityReader(net, recordedTxHash)
+                : await fetchConcordiumTransactionFinality(net, recordedTxHash, { pollTimeoutMs: 0 });
+              const statusStr = String(fin.status || '').toLowerCase();
+              const chainStatusStr = String((fin as any).chainStatus || '').toLowerCase();
+              if (statusStr !== 'absent' && chainStatusStr !== 'absent') {
+                return json(
+                  {
+                    ok: false,
+                    code: 'TRANSFER_NOT_PROVABLY_ABSENT',
+                    error: `Transaction ${recordedTxHash.slice(0, 12)}… is not provably absent on-chain (status=${fin.status}).`,
+                  },
+                  409,
+                );
+              }
+            }
+            const ord = await orderEngine.resolveExpiredAbsentSubmission(
+              orderId,
+              `Transfer ${recordedTxHash ? `${recordedTxHash.slice(0, 12)}… ` : ''}expired provably absent on-chain (expiryUnixSec=${expUnix}).`,
+            );
             return json({ ok: true, order: ord }, 200);
           }
           if (action === 'recovery') {
@@ -3231,21 +3311,38 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
                     400,
                   );
                 }
-                if (fin.sender && existingOrd.payerAddress && fin.sender !== existingOrd.payerAddress) {
+                // Fail-closed: require ALL FOUR authoritative chain transfer facts (`sender`, `to`, `amountAtomic`,
+                // `actualFeeAtomic`) before marking settled — NEVER substitute request fields or quote for missing chain evidence!
+                const finSender = typeof fin.sender === 'string' ? fin.sender.trim() : '';
+                const finTo = typeof fin.to === 'string' ? fin.to.trim() : '';
+                const finAmount = typeof fin.amountAtomic === 'string' ? fin.amountAtomic.trim() : '';
+                const finFee = typeof fin.actualFeeAtomic === 'string' ? fin.actualFeeAtomic.trim() : '';
+                if (!finSender || !finTo || !finAmount || !finFee) {
+                  return json(
+                    {
+                      ok: false,
+                      code: 'ONCHAIN_SETTLEMENT_EVIDENCE_INCOMPLETE',
+                      error:
+                        'Finalized transaction record is missing authoritative on-chain sender, recipient, amount, or actual fee; keeping settlement pending until complete chain facts are verified.',
+                    },
+                    409,
+                  );
+                }
+                if (existingOrd.payerAddress && finSender !== existingOrd.payerAddress) {
                   return json({ ok: false, code: 'SETTLEMENT_SENDER_MISMATCH', error: 'On-chain sender does not match order payerAddress.' }, 400);
                 }
-                if (fin.to && existingOrd.quote.payeeAddress && fin.to !== existingOrd.quote.payeeAddress) {
+                if (existingOrd.quote.payeeAddress && finTo !== existingOrd.quote.payeeAddress) {
                   return json({ ok: false, code: 'SETTLEMENT_PAYEE_MISMATCH', error: 'On-chain recipient does not match order payeeAddress.' }, 400);
                 }
-                if (fin.amountAtomic && fin.amountAtomic !== existingOrd.quote.purchaseAtomic) {
+                if (finAmount !== existingOrd.quote.purchaseAtomic) {
                   return json({ ok: false, code: 'SETTLEMENT_AMOUNT_MISMATCH', error: 'On-chain transfer amount does not match reserved purchaseAtomic.' }, 400);
                 }
                 const ord = await orderEngine.markSettled(orderId, {
                   kind: settleKind,
                   txHash: reqTxHash,
                   verifiedOnChain: true,
-                  actualPurchaseAtomic: fin.amountAtomic ?? existingOrd.quote.purchaseAtomic,
-                  actualBuyerFeeAtomic: fin.actualFeeAtomic ?? String(body.actualBuyerFeeAtomic ?? '0'),
+                  actualPurchaseAtomic: finAmount,
+                  actualBuyerFeeAtomic: finFee,
                   settledAt: new Date().toISOString(),
                   ...(fin.blockHash ? { blockHash: fin.blockHash } : {}),
                 });
@@ -3266,18 +3363,20 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             }
             const deliveryContentType = String(body.contentType ?? 'application/octet-stream');
             if (deliveryContentType.toLowerCase().includes('image/png')) {
-              const isPngSig =
-                artifactBytes.byteLength > 24 &&
-                artifactBytes[0] === 0x89 &&
-                artifactBytes[1] === 0x50 &&
-                artifactBytes[2] === 0x4e &&
-                artifactBytes[3] === 0x47 &&
-                artifactBytes[4] === 0x0d &&
-                artifactBytes[5] === 0x0a &&
-                artifactBytes[6] === 0x1a &&
-                artifactBytes[7] === 0x0a;
-              if (!isPngSig) {
-                return json({ ok: false, code: 'INVALID_PNG_ARTIFACT', error: 'Delivered image/png bytes failed PNG signature validation.' }, 400);
+              const pngCheck = validatePngImageBytes(artifactBytes, {
+                expectedWidth: typeof body.expectedWidth === 'number' ? body.expectedWidth : undefined,
+                expectedHeight: typeof body.expectedHeight === 'number' ? body.expectedHeight : undefined,
+                maxDimension: 8192,
+              });
+              if (!pngCheck.valid) {
+                return json(
+                  {
+                    ok: false,
+                    code: 'INVALID_PNG_ARTIFACT',
+                    error: `Delivered image/png bytes failed full PNG validation (${pngCheck.error || 'corrupt PNG'}).`,
+                  },
+                  400,
+                );
               }
             }
             const out = await orderEngine.markDelivered(orderId, {
@@ -3286,7 +3385,27 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               contentType: deliveryContentType,
               sellerDid: String(body.sellerDid ?? existingOrd.quote.sellerDid),
               retrievalTtlMs: typeof body.retrievalTtlMs === 'number' ? body.retrievalTtlMs : undefined,
+              expectedWidth: typeof body.expectedWidth === 'number' ? body.expectedWidth : undefined,
+              expectedHeight: typeof body.expectedHeight === 'number' ? body.expectedHeight : undefined,
             });
+            // Durably store the verified private artifact bytes content-addressed by `(orderId, sha256)`
+            // so a lost `/deliver` HTTP reply or page reload ALWAYS restores the private download!
+            const deliveredSha = out.order.delivery?.artifactSha256?.toLowerCase();
+            if (deliveredSha) {
+              if (orderEnginePath) {
+                const artDir = join(dirname(orderEnginePath), 'order-artifacts');
+                mkdirSync(artDir, { recursive: true, mode: 0o700 });
+                const safeOrd = orderId.replace(/[^a-zA-Z0-9_-]/g, '_');
+                const finalArtPath = join(artDir, `${safeOrd}.${deliveredSha}.bin`);
+                if (!existsSync(finalArtPath)) {
+                  const tmpArtPath = join(artDir, `${safeOrd}.${deliveredSha}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
+                  writeFileSync(tmpArtPath, artifactBytes, { mode: 0o600 });
+                  renameSync(tmpArtPath, finalArtPath);
+                }
+              } else {
+                orderDeliveredArtifactsMemory.set(`${orderId}:${deliveredSha}`, Buffer.from(artifactBytes));
+              }
+            }
             return json({ ok: true, ...out }, 200);
           }
         } catch (err: any) {

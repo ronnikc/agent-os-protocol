@@ -4992,10 +4992,10 @@ async function main(): Promise<void> {
           approvalMode: 'auto_within_limits',
           limits: {
             maxPerOrderAtomic: '5000000',
-            maxDailyAtomic: '35000000',
+            maxDailyAtomic: '50000000',
             dailyResetTz: 'UTC',
-            maxTotalPolicy: { mode: 'capped', atomic: '35000000' },
-            maxOrderCountPolicy: { mode: 'capped', count: 10 },
+            maxTotalPolicy: { mode: 'capped', atomic: '50000000' },
+            maxOrderCountPolicy: { mode: 'capped', count: 15 },
             maxBuyerFeeAtomic: '250000',
             autoApproveMaxAtomic: '5000000',
             usdLimits: { enabled: false },
@@ -5077,45 +5077,54 @@ async function main(): Promise<void> {
         let simNowMs = Date.now();
         let internalFails = true;
         let pendingFulfillGate: (() => void) | null = null;
+        let pendingFulfillStartedResolve: (() => void) | null = null;
         let armFulfillGate = false;
-        const d6TaskRunner = new HostedTaskRunner({
-          orderEngine: d6OrderEngineReader,
-          hostedTreasuryWorker: d6Worker,
-          persistPath: d6TasksPath,
-          nowMs: () => simNowMs,
-          resolveServiceQuote: async ({ serviceSlug, network }) => ({
-            route: 'internal_payable',
-            serviceSlug,
-            serviceName: 'D6 Flaky Internal Seller',
-            sellerDid: d6SellerDid,
-            sellerOrigin: `http://127.0.0.1:${d6Lobby.port}`,
-            network,
-            assetId: 'CCD',
-            feeAssetId: 'CCD',
-            purchaseAtomic: '5000000',
-            buyerFeeAtomic: '0',
-            feePayer: 'operator',
-            payeeAddress: d6SellerAddr,
-            quoteExpiresAt: new Date(simNowMs + 300_000).toISOString(),
-            expectedContentType: 'image/png',
-          }),
-          fulfillInternalService: async ({ order }) => {
-            if (armFulfillGate) {
-              armFulfillGate = false;
-              await new Promise<void>((resolveGate) => {
-                pendingFulfillGate = resolveGate;
-              });
-            }
-            if (internalFails) {
-              throw new Error('Simulated persistent seller provider outage');
-            }
-            return {
-              artifactBytes: makeValidPngBuffer(16, 16),
-              contentType: 'image/png',
-              sellerDid: order.quote.sellerDid,
-            };
-          },
-        });
+        const waitForFulfillStart = () =>
+          new Promise<void>((resolveStarted) => {
+            pendingFulfillStartedResolve = resolveStarted;
+          });
+        const makeD6TaskRunner = (engine: AuthoritativeOrderEngine = d6OrderEngineReader, pngSize = 16) =>
+          new HostedTaskRunner({
+            orderEngine: engine,
+            hostedTreasuryWorker: d6Worker,
+            persistPath: d6TasksPath,
+            nowMs: () => simNowMs,
+            resolveServiceQuote: async ({ serviceSlug, network }) => ({
+              route: 'internal_payable',
+              serviceSlug,
+              serviceName: 'D6 Flaky Internal Seller',
+              sellerDid: d6SellerDid,
+              sellerOrigin: `http://127.0.0.1:${d6Lobby.port}`,
+              network,
+              assetId: 'CCD',
+              feeAssetId: 'CCD',
+              purchaseAtomic: '5000000',
+              buyerFeeAtomic: '0',
+              feePayer: 'operator',
+              payeeAddress: d6SellerAddr,
+              quoteExpiresAt: new Date(simNowMs + 300_000).toISOString(),
+              expectedContentType: 'image/png',
+            }),
+            fulfillInternalService: async ({ order }) => {
+              if (armFulfillGate) {
+                armFulfillGate = false;
+                pendingFulfillStartedResolve?.();
+                pendingFulfillStartedResolve = null;
+                await new Promise<void>((resolveGate) => {
+                  pendingFulfillGate = resolveGate;
+                });
+              }
+              if (internalFails) {
+                throw new Error('Simulated persistent seller provider outage');
+              }
+              return {
+                artifactBytes: makeValidPngBuffer(pngSize, pngSize),
+                contentType: 'image/png',
+                sellerDid: order.quote.sellerDid,
+              };
+            },
+          });
+        const d6TaskRunner = makeD6TaskRunner();
 
         try {
           const failTask = d6TaskRunner.createTask({
@@ -5132,6 +5141,13 @@ async function main(): Promise<void> {
           assert.equal(a1.refundEligible, false);
           assert.equal(await d6TaskRunner.tickDueTasks(), 0, 'Immediate tick inside backoff window MUST NOT retry!');
 
+          // Before 5 failures, owner refund request MUST open a tracked support case (0 credited) without premature credit!
+          const earlyCase = await d6TaskRunner.resolveUnrecoverableTaskRefund(failTask.taskId, d6OwnerDid, 'Early inquiry after 1 failure');
+          assert.equal(earlyCase.resolution, 'support_case_opened', 'Before 5 failures, refund endpoint MUST open support case without instant credit!');
+          assert.equal(earlyCase.refundedAtomic, '0');
+          assert.ok(earlyCase.caseId.startsWith('case_'));
+          assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '15000000', 'No premature credit before 5 failures!');
+
           // Advance through remaining 4 backoff retries -> after 5th failure, refundEligible === true & auto-ticks stop!
           for (let attempt = 2; attempt <= 5; attempt++) {
             simNowMs += 310_000;
@@ -5146,8 +5162,9 @@ async function main(): Promise<void> {
 
           // Race B (manual retry after 5 failures): start slow manual retry -> concurrent refund MUST fail with DELIVERY_IN_PROGRESS!
           armFulfillGate = true;
+          const raceBStarted = waitForFulfillStart();
           const manualRetryPromise = d6TaskRunner.retryTaskDelivery(failTask.taskId, d6OwnerDid);
-          await new Promise((r) => setTimeout(r, 25));
+          await raceBStarted;
           await assert.rejects(
             () => d6TaskRunner.resolveUnrecoverableTaskRefund(failTask.taskId, d6OwnerDid, 'Race during manual retry'),
             /DELIVERY_IN_PROGRESS/,
@@ -5181,7 +5198,7 @@ async function main(): Promise<void> {
           assert.equal(ref1.refundedAtomic, '5000000');
           assert.equal(ref1.task.status, 'refunded');
           assert.equal(d6OrderEngineReader.getOrderStatus(failTask.orderId || a1.orderId!)?.status, 'refunded');
-          assert.ok(ref1.caseId.startsWith('case_'));
+          assert.equal(ref1.caseId, earlyCase.caseId, 'Must preserve original support case ID through refund completion!');
           assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '20000000', 'Refund MUST restore buyer hosted balance to exact 20 CCD!');
           assert.equal(d6Worker.ledger.getSellerPayableAtomic(d6SellerDid), '0', 'Refund MUST reverse unpaid seller_payable to 0!');
           assert.equal(d6Worker.ledger.verifyLedgerConservation().balanced, true);
@@ -5196,6 +5213,7 @@ async function main(): Promise<void> {
           // Race A (refund during in-flight initial delivery) -> refund rejected with DELIVERY_IN_PROGRESS; delivery finishes cleanly!
           internalFails = false;
           armFulfillGate = true;
+          const raceAStarted = waitForFulfillStart();
           const okTask = d6TaskRunner.createTask({
             ownerDid: d6OwnerDid,
             agentDid: hostedV2Payload.agentDid,
@@ -5204,7 +5222,7 @@ async function main(): Promise<void> {
             prompt: 'Generate avatar with slow delivery',
           });
           const okExecPromise = d6TaskRunner.executeTask(okTask.taskId);
-          await new Promise((r) => setTimeout(r, 25));
+          await raceAStarted;
           await assert.rejects(
             () => d6TaskRunner.resolveUnrecoverableTaskRefund(okTask.taskId, d6OwnerDid, 'Race during initial delivery'),
             /DELIVERY_IN_PROGRESS/,
@@ -5222,6 +5240,7 @@ async function main(): Promise<void> {
 
           // Race C (cross-process durable SQLite refund while delivery is mid-flight): late provider success MUST NOT publish file or overwrite `refunded`!
           armFulfillGate = true;
+          const raceCStarted = waitForFulfillStart();
           const raceCTask = d6TaskRunner.createTask({
             ownerDid: d6OwnerDid,
             agentDid: hostedV2Payload.agentDid,
@@ -5230,7 +5249,7 @@ async function main(): Promise<void> {
             prompt: 'Cross-process refund vs late delivery race',
           });
           const raceCPromise = d6TaskRunner.executeTask(raceCTask.taskId);
-          await new Promise((r) => setTimeout(r, 25));
+          await raceCStarted;
           const raceCSnap = d6TaskRunner.getTaskForOwner(raceCTask.taskId, d6OwnerDid)!;
           assert.ok(raceCSnap.orderId, 'Order ID must exist while delivery is in flight');
           // Simulate an independent worker/process committing durable SQLite refund + ledger refund while delivery is mid-flight!
@@ -5274,84 +5293,174 @@ async function main(): Promise<void> {
           });
           assert.equal(delivPayoutRes.status, 201, 'Verified DELIVERED internal order MUST allow seller payout!');
 
-          // Race D (Crash between `markRefunded()` and ledger credit AFTER 5 delivery failures, when `refundEligible === true`):
-          // 1) Scheduler tick MUST repair interrupted refund even though delivery retries stopped!
-          // 2) Reloaded runner MUST repair automatically before displaying "Refunded" — buyer NEVER left short!
+          // Race D (Crash between `markRefunded()` and ledger credit AFTER 5 delivery failures, when `refundEligible === true`,
+          // verified across TWO full runner restarts, AND independent of task JSON, AND interrupt after credit before task save!):
           internalFails = true;
-          const crashTask = d6TaskRunner.createTask({
+          const buyerBeforeGap = d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic;
+          const sellerBeforeGap = d6Worker.ledger.getSellerPayableAtomic(d6SellerDid);
+          const gapTask = d6TaskRunner.createTask({
             ownerDid: d6OwnerDid,
             agentDid: hostedV2Payload.agentDid,
             budgetId: hostedV2Payload.budgetId,
-            serviceSlug: 'd6-internal-crash-refund',
-            prompt: 'Interrupt between markRefunded and ledger credit',
+            serviceSlug: 'd6-refund-credit-restart',
+            prompt: 'Recover an interrupted internal refund across 2 restarts',
           });
-          const cFirst = await d6TaskRunner.executeTask(crashTask.taskId);
-          assert.equal(cFirst.status, 'paid_retrieving');
-          assert.ok(cFirst.orderId);
-          for (let attempt = 2; attempt <= 5; attempt++) {
-            simNowMs += 310_000;
+          const gapStart = await d6TaskRunner.executeTask(gapTask.taskId);
+          assert.ok(gapStart.orderId);
+          const gapOrderId = gapStart.orderId;
+          for (let n = 1; n < 5; n++) {
+            const beforeTick = d6TaskRunner.getTaskForOwner(gapTask.taskId, d6OwnerDid);
+            assert.ok(beforeTick?.nextRetryAfterIso);
+            simNowMs = Date.parse(beforeTick.nextRetryAfterIso) + 1;
             await d6TaskRunner.tickDueTasks();
           }
-          const cAfter5 = d6TaskRunner.getTaskForOwner(crashTask.taskId, d6OwnerDid)!;
-          assert.equal(cAfter5.refundEligible, true, 'All 5 delivery retries exhausted');
-          assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '10000000', 'Buyer temporarily short 5 CCD before refund credit');
-
-          // Simulate exact crash: durable SQLite `markRefunded()` committed, process dies BEFORE `ledger.refundInternalHostedOrder()`!
-          await d6OrderEngineReader.markRefunded(cFirst.orderId!, {
-            caseId: 'case_interrupted_refund_tick',
+          assert.equal(d6TaskRunner.getTaskForOwner(gapTask.taskId, d6OwnerDid)?.refundEligible, true);
+          const spentCountBeforeGap = d6OrderEngineReader.getBudgetSummary(hostedV2Payload.budgetId)?.budget.distinctCommittedOrders;
+          const gapCaseId = 'case_d6_credit_interrupted';
+          await d6OrderEngineReader.markRefunded(gapOrderId, {
+            caseId: gapCaseId,
             refundedAtomic: '5000000',
-            reason: 'Simulated crash before ledger credit',
+            reason: 'Process exited before posting the matching credit',
           });
-          assert.equal(d6Worker.ledger.isInternalOrderRefunded(cFirst.orderId!), false, 'Ledger NOT credited yet before repair');
+          assert.equal(d6Worker.ledger.isInternalOrderRefunded(gapOrderId), false);
+          // Rebuild runner TWICE from the same persisted state — NO second owner request!
+          for (let restart = 0; restart < 2; restart++) {
+            const recovered = makeD6TaskRunner();
+            simNowMs += 600_000;
+            await recovered.tickDueTasks();
+            assert.equal(
+              d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic,
+              buyerBeforeGap,
+              'A durable refund decision MUST restore the buyer credit without a second owner request!',
+            );
+            assert.equal(d6Worker.ledger.getSellerPayableAtomic(d6SellerDid), sellerBeforeGap);
+            assert.equal(d6Worker.ledger.isInternalOrderRefunded(gapOrderId), true);
+            const repairEntries = d6Worker.ledger.listJournalEntries().filter(
+              (e) => e.kind === 'order_refund' && e.referenceId === `${gapOrderId}:${gapCaseId}`,
+            );
+            assert.equal(repairEntries.length, 1, 'Exactly ONE journal reversal under original case ID!');
+            const repaired = recovered.getTaskForOwner(gapTask.taskId, d6OwnerDid);
+            assert.equal(repaired?.status, 'refunded');
+            assert.equal(repaired?.supportCaseId, gapCaseId);
+            assert.equal(recovered.getPrivateArtifactForOwner(gapTask.taskId, d6OwnerDid), null);
+            assert.equal(d6OrderEngineReader.getBudgetSummary(hostedV2Payload.budgetId)?.budget.distinctCommittedOrders, spentCountBeforeGap);
+            assert.equal(d6Worker.ledger.verifyLedgerConservation().balanced, true);
+          }
 
-          // D1: Scheduler tick on a `refundEligible: true` task MUST automatically repair & credit buyer!
-          const repairedByTick = await d6TaskRunner.tickDueTasks();
-          assert.equal(repairedByTick, 1, 'Scheduler MUST repair interrupted refund even when refundEligible=true!');
-          assert.equal(d6Worker.ledger.isInternalOrderRefunded(cFirst.orderId!), true, 'Ledger MUST be credited automatically by scheduler!');
-          assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '15000000', 'Buyer balance MUST be restored to 15 CCD!');
-          assert.equal(d6TaskRunner.getTaskForOwner(crashTask.taskId, d6OwnerDid)?.status, 'refunded');
-
-          // D2: Same crash window tested across a FULL RUNNER RELOAD (new HostedTaskRunner instance on disk)!
-          const crashTask2 = d6TaskRunner.createTask({
+          // Race D3: Interrupt IMMEDIATELY AFTER credit, BEFORE task JSON save (and even with empty/missing task JSON) -> repairs independently!
+          const gapTask2 = d6TaskRunner.createTask({
             ownerDid: d6OwnerDid,
             agentDid: hostedV2Payload.agentDid,
             budgetId: hostedV2Payload.budgetId,
-            serviceSlug: 'd6-internal-crash-refund-reload',
-            prompt: 'Interrupt before ledger credit then reload runner',
+            serviceSlug: 'd6-refund-taskjson-independent',
+            prompt: 'Recover refund independently of task JSON',
           });
-          // Increase daily cap via v3 policy? Wait: 5 + 5 + 5 + 5 = 20 CCD already spent; check 25 CCD cap:
-          const c2First = await d6TaskRunner.executeTask(crashTask2.taskId);
-          assert.equal(c2First.status, 'paid_retrieving');
-          assert.ok(c2First.orderId);
-          for (let attempt = 2; attempt <= 5; attempt++) {
-            simNowMs += 310_000;
-            await d6TaskRunner.tickDueTasks();
-          }
-          assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '10000000');
-          await d6OrderEngineReader.markRefunded(c2First.orderId!, {
-            caseId: 'case_interrupted_refund_reload',
+          const gap2Start = await d6TaskRunner.executeTask(gapTask2.taskId);
+          assert.ok(gap2Start.orderId);
+          await d6OrderEngineReader.markRefunded(gap2Start.orderId!, {
+            caseId: 'case_d6_independent_of_taskjson',
             refundedAtomic: '5000000',
-            reason: 'Simulated crash before reload',
+            reason: 'Task JSON missing or stale after crash',
           });
-          assert.equal(d6Worker.ledger.isInternalOrderRefunded(c2First.orderId!), false);
-
-          // Reload a brand-new HostedTaskRunner from the same disk files -> MUST repair automatically before showing "Refunded"!
-          const reloadedRunner = new HostedTaskRunner({
+          // Construct a runner pointing to a brand-new EMPTY tasks JSON file -> MUST STILL repair credit from SQLite alone!
+          const emptyTaskRunner = new HostedTaskRunner({
             orderEngine: d6OrderEngineReader,
             hostedTreasuryWorker: d6Worker,
-            persistPath: d6TasksPath,
+            persistPath: join(tmpDir, 'd6-empty-tasks.json'),
             nowMs: () => simNowMs,
             resolveServiceQuote: async () => null,
-            fulfillInternalService: async () => {
-              throw new Error('Unused on reload');
-            },
+            fulfillInternalService: async () => { throw new Error('unused'); },
           });
-          const reloadedView = reloadedRunner.getTaskForOwner(crashTask2.taskId, d6OwnerDid)!;
-          assert.equal(reloadedView.status, 'refunded');
-          assert.equal(reloadedView.supportCaseId, 'case_interrupted_refund_reload');
-          assert.equal(d6Worker.ledger.isInternalOrderRefunded(c2First.orderId!), true, 'Reload MUST repair ledger credit automatically before displaying Refunded!');
-          assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '15000000', 'Buyer balance MUST NOT be short after reload!');
-          assert.equal(d6Worker.ledger.verifyLedgerConservation().balanced, true);
+          assert.equal(d6Worker.ledger.isInternalOrderRefunded(gap2Start.orderId!), true, 'Refund obligation MUST be repaired from SQLite independently of task JSON!');
+          assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, buyerBeforeGap);
+          // Now reload original task JSON (which still says `paid_retrieving`) -> syncs cleanly to `refunded` without double-credit!
+          const syncedAfterCredit = makeD6TaskRunner();
+          assert.equal(syncedAfterCredit.getTaskForOwner(gapTask2.taskId, d6OwnerDid)?.status, 'refunded');
+          assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, buyerBeforeGap);
+          void emptyTaskRunner;
+
+          // Race E (P1 | Two active runners sharing the same SQLite DB & artifact dir returning DIFFERENT bytes):
+          // Durable delivery claim + attempt-specific staging + digest-addressed storage MUST NEVER lose the winning file!
+          internalFails = false;
+          const dualEngine1 = new AuthoritativeOrderEngine({ persistPath: d6OrderPath, requireCryptographicVerification: false });
+          const dualEngine2 = new AuthoritativeOrderEngine({ persistPath: d6OrderPath, requireCryptographicVerification: false });
+          try {
+            const runnerA = makeD6TaskRunner(dualEngine1, 16);
+            const runnerB = makeD6TaskRunner(dualEngine2, 24); // Different PNG dimensions => different SHA-256!
+            // Create & pay a task that fails once so it sits in `paid_delivery_pending` on disk for both runners
+            internalFails = true;
+            const dualTask = runnerA.createTask({
+              ownerDid: d6OwnerDid,
+              agentDid: hostedV2Payload.agentDid,
+              budgetId: hostedV2Payload.budgetId,
+              serviceSlug: 'd6-dual-runner-overlap',
+              prompt: 'Overlapping rolling restart delivery race',
+            });
+            const dualPaid = await runnerA.executeTask(dualTask.taskId);
+            assert.equal(dualPaid.status, 'paid_retrieving');
+            assert.ok(dualPaid.orderId);
+
+            // Reload runnerB from the same persisted task file and simulate overlapping delivery attempts!
+            const runnerBReloaded = makeD6TaskRunner(dualEngine2, 24);
+            internalFails = false;
+            armFulfillGate = true;
+            const dualAStarted = waitForFulfillStart();
+            const pA = runnerA.retryTaskDelivery(dualTask.taskId, d6OwnerDid);
+            await dualAStarted;
+            // While runnerA holds the durable SQLite claim, runnerB tries concurrently -> MUST NOT overwrite or delete runnerA's file!
+            const pB = runnerBReloaded.retryTaskDelivery(dualTask.taskId, d6OwnerDid);
+            await pB;
+            // Release runnerA -> runnerA wins cleanly and publishes digest-addressed file!
+            (pendingFulfillGate as (() => void) | null)?.();
+            pendingFulfillGate = null;
+            const winA = await pA;
+            assert.equal(winA.status, 'delivered');
+            const winArtBefore = runnerA.getPrivateArtifactForOwner(dualTask.taskId, d6OwnerDid);
+            assert.ok(winArtBefore && winArtBefore.bytes.byteLength > 0, 'Winning artifact MUST exist!');
+
+            // Even if a stale second runner later calls executeTask/retryTaskDelivery, winning file MUST stay intact & downloadable!
+            const afterB = await runnerBReloaded.executeTask(dualTask.taskId);
+            assert.equal(afterB.status, 'delivered');
+            const reloadedAfterDual = makeD6TaskRunner(dualEngine1, 16);
+            const winArtAfterReload = reloadedAfterDual.getPrivateArtifactForOwner(dualTask.taskId, d6OwnerDid);
+            assert.ok(winArtAfterReload, 'Winning artifact MUST remain downloadable after dual-runner overlap & reload!');
+            assert.equal(winArtAfterReload!.sha256, winArtBefore!.sha256, 'Winning artifact digest MUST be preserved identically!');
+            void runnerB;
+          } finally {
+            dualEngine1.close();
+            dualEngine2.close();
+          }
+
+          // Section 4.4 P1 (Custody switch AFTER hosted order settlement MUST STILL deliver under original funding record, NEVER `needs_signature`!):
+          internalFails = true;
+          const custodyTask = d6TaskRunner.createTask({
+            ownerDid: d6OwnerDid,
+            agentDid: hostedV2Payload.agentDid,
+            budgetId: hostedV2Payload.budgetId,
+            serviceSlug: 'd6-custody-switch-delivery',
+            prompt: 'Paid hosted order delivered after switching policy to dedicated_payer',
+          });
+          const custodyPaid = await d6TaskRunner.executeTask(custodyTask.taskId);
+          assert.equal(custodyPaid.status, 'paid_retrieving');
+          // Now owner switches the same budget to `dedicated_payer` (v3)!
+          const hostedToDedV3: SpendControlPolicyPayload = {
+            ...hostedV2Payload,
+            policyId: 'pol_d6_hosted_v3_switched',
+            version: 3,
+            fundingSource: 'dedicated_payer',
+            payerAddress: d6Dedicated,
+          };
+          const swRes = await postPolicy(await signBrowserPolicy(hostedToDedV3));
+          assert.equal(swRes.status, 201, 'Policy custody switch v3 MUST succeed');
+          // Provider recovers -> retrying already-settled hosted task MUST deliver cleanly (NEVER `needs_signature`!)
+          internalFails = false;
+          const custodyDelivered = await d6TaskRunner.executeTask(custodyTask.taskId);
+          assert.equal(
+            custodyDelivered.status,
+            'delivered',
+            'Already-settled hosted order MUST deliver under its original funding record even after custody switch to dedicated_payer!',
+          );
+          assert.ok(d6TaskRunner.getPrivateArtifactForOwner(custodyTask.taskId, d6OwnerDid)?.bytes.byteLength);
         } finally {
           d6OrderEngineReader.close();
         }
@@ -5364,7 +5473,317 @@ async function main(): Promise<void> {
         else process.env.AGENT_OS_ORDER_ENGINE_PATH = prevOrderPathD6;
       }
 
-      console.log('  [PASS] AO-36AG: PR D6 real-crypto 4-mode policy registration (Hosted/Dedicated new & edit + tamper reject), delivered-only seller payout hold, backoff & hosted internal refund case verified');
+      console.log('  [PASS] AO-36AG: PR D6 real-crypto 4-mode policy registration, 5-failure refund threshold, Races A/B/C/D/E (2 restarts, task-JSON-independent recovery, dual-runner artifact safety) & custody-switch delivery verified');
+    }
+
+    // =========================================================================
+    // AO-36AH (PR D6 Independent Review Section 3 & Section 4.1–4.5 Regressions)
+    // =========================================================================
+    {
+      // Section 3 Launch UI checks: activeSignedPolicy assigned BEFORE updateSpendExpiryPreview, shared validator with NO 365-day cap, honest refund UI
+      const launchJsSrc = readFileSync(join(ROOT, 'apps/website/launch/app.js'), 'utf8');
+      const assignIdx = launchJsSrc.indexOf('launcherState.activeSignedPolicy = pol;');
+      const previewCallIdx = launchJsSrc.indexOf('updateSpendExpiryPreview();', assignIdx > 0 ? assignIdx - 400 : 0);
+      assert.ok(assignIdx > 0 && previewCallIdx > assignIdx, 'activeSignedPolicy MUST be assigned BEFORE updateSpendExpiryPreview()!');
+      assert.ok(launchJsSrc.includes('function validateAndResolvePolicyExpiry('), 'Expiry preview and signing MUST share one validator!');
+      assert.ok(!launchJsSrc.includes('365 * 86_400_000'), 'Arbitrary 365-day custom expiry upper limit MUST be removed!');
+      assert.ok(launchJsSrc.includes('case_opened_external') && launchJsSrc.includes('0 CCD credited yet'), 'External refund case UI MUST report opened (0 credited), NOT resolved!');
+      assert.ok(launchJsSrc.includes('QUOTE_EXPIRED_BEFORE_BROADCAST'), 'Dedicated broadcast MUST check live quote validity before first send!');
+      assert.ok(launchJsSrc.includes('/resolve-expired-absent'), 'Launch UI MUST resolve expired provably absent transfers cleanly!');
+      assert.ok(launchJsSrc.includes('/artifact'), 'Launch UI MUST restore private downloads via /orders/:orderId/artifact!');
+
+      // Section 4.1 (P0): Dedicated `/settle` refuses finalized fixture missing sender/to/amount/actualFee;
+      // Section 4.2 (P0): `/resolve-expired-absent` cleanly resolves expired absent transfer;
+      // Section 4.5 (P1): `/deliver` rejects bad-CRC PNG and 45-byte IDAT-less PNG, and `/artifact` restores private download!
+      const ahOwnerAddr = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0xb1).buffer).address;
+      const ahOwnerDid = `did:ccd:testnet:${ahOwnerAddr}`;
+      const ahDedAddr = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0xb2).buffer).address;
+      const ahSellerAddr = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0xb3).buffer).address;
+      const ahSellerDid = `did:ccd:testnet:${ahSellerAddr}`;
+      const ahOrderPath = join(tmpDir, 'ah-orders.sqlite');
+
+      let mockFinalityResp: any = {
+        status: 'finalized',
+        blockHash: 'f1'.repeat(32),
+        // Intentionally OMITTING sender, to, amountAtomic, actualFeeAtomic!
+      };
+      const prevOrderPathAh = process.env.AGENT_OS_ORDER_ENGINE_PATH;
+      process.env.AGENT_OS_ORDER_ENGINE_PATH = ahOrderPath;
+      const ahLobby = await startLobbyServer({
+        port: 0,
+        store: new InMemoryLobbyStore(),
+        concordiumTxFinalityReader: async () => mockFinalityResp,
+      });
+      const ahOwnerToken = issueSessionToken(ahOwnerDid, 'seller-studio');
+      try {
+        // Register dedicated policy
+        const ahPol = makeSignedPolicy(
+          {
+            budgetId: 'bdg_ah_ded',
+            version: 1,
+            ownerDid: ahOwnerDid,
+            ownerAccountAddress: ahOwnerAddr,
+            network: 'ccd:testnet',
+            payerAddress: ahDedAddr,
+            fundingSource: 'dedicated_payer',
+            sellerScope: { mode: 'explicit_any_verified' },
+            serviceScope: { mode: 'explicit_any_for_seller' },
+          },
+          { maxPerOrderAtomic: '5000000', maxDailyAtomic: '20000000', autoApproveMaxAtomic: '5000000', maxBuyerFeeAtomic: '500000' },
+        );
+        const pRes = await fetch(`http://127.0.0.1:${ahLobby.port}/api/v1/spend-control/policies`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Authorization: `Bearer ${ahOwnerToken}` },
+          body: JSON.stringify(ahPol),
+        });
+        assert.equal(pRes.status, 201);
+
+        // Reserve & submit order 1
+        const r1 = await fetch(`http://127.0.0.1:${ahLobby.port}/api/v1/spend-control/orders/reserve`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Authorization: `Bearer ${ahOwnerToken}` },
+          body: JSON.stringify({
+            budgetId: 'bdg_ah_ded',
+            idempotencyKey: 'ah_ord_1',
+            requestDigest: '1'.repeat(64),
+            buyerAgentDid: ahPol.agentDid,
+            connectorId: 'ah-test',
+            fundingSource: 'dedicated_payer',
+            quote: {
+              serviceSlug: 'ah-avatar',
+              sellerDid: ahSellerDid,
+              sellerOrigin: `http://127.0.0.1:${ahLobby.port}`,
+              network: 'ccd:testnet',
+              assetId: 'CCD',
+              feeAssetId: 'CCD',
+              purchaseAtomic: '2000000',
+              buyerFeeAtomic: '10000',
+              payeeAddress: ahSellerAddr,
+              operation: 'x402-pay',
+              quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+            },
+            payerAvailableAssetAtomic: '20000000',
+            payerAvailableFeeAtomic: '20000000',
+          }),
+        });
+        const ord1 = ((await r1.json()) as any).order;
+        assert.ok(ord1?.orderId);
+        const subTx = 'a1'.repeat(32);
+        const s1 = await fetch(`http://127.0.0.1:${ahLobby.port}/api/v1/spend-control/orders/${ord1.orderId}/submit`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Authorization: `Bearer ${ahOwnerToken}` },
+          body: JSON.stringify({ attempt: { attemptId: 'att_ah_1', nonce: '1', txHash: subTx, expiryUnixSec: Math.floor(Date.now() / 1000) + 600 } }),
+        });
+        assert.equal(s1.status, 200);
+
+        // 4.1: Finalized chain response MISSING sender/to/amount/actualFee MUST return 409 ONCHAIN_SETTLEMENT_EVIDENCE_INCOMPLETE!
+        const incompleteSettle = await fetch(`http://127.0.0.1:${ahLobby.port}/api/v1/spend-control/orders/${ord1.orderId}/settle`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Authorization: `Bearer ${ahOwnerToken}` },
+          body: JSON.stringify({ kind: 'direct_onchain', txHash: subTx, actualBuyerFeeAtomic: '10000' }),
+        });
+        assert.equal(incompleteSettle.status, 409, 'Missing on-chain sender/to/amount/fee MUST keep settlement pending (HTTP 409)!');
+        assert.equal(((await incompleteSettle.json()) as any).code, 'ONCHAIN_SETTLEMENT_EVIDENCE_INCOMPLETE');
+
+        // Now provide ALL FOUR authoritative on-chain facts -> settles cleanly with chain's actualFeeAtomic (ignoring request body fee)!
+        mockFinalityResp = {
+          status: 'finalized',
+          blockHash: 'f1'.repeat(32),
+          sender: ahDedAddr,
+          to: ahSellerAddr,
+          amountAtomic: '2000000',
+          actualFeeAtomic: '12345',
+        };
+        const okSettle = await fetch(`http://127.0.0.1:${ahLobby.port}/api/v1/spend-control/orders/${ord1.orderId}/settle`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Authorization: `Bearer ${ahOwnerToken}` },
+          body: JSON.stringify({ kind: 'direct_onchain', txHash: subTx, actualBuyerFeeAtomic: '999999' }),
+        });
+        assert.equal(okSettle.status, 200);
+        const settledOrd1 = ((await okSettle.json()) as any).order;
+        assert.equal(settledOrd1.settlement.actualBuyerFeeAtomic, '12345', 'MUST use authoritative chain fee, never request body fee!');
+
+        // 4.5: Reject 45-byte IDAT-less PNG AND bad-CRC PNG on `/deliver`!
+        const validPng = makeValidPngBuffer(16, 16);
+        const badCrcPng = Buffer.from(validPng);
+        badCrcPng[29] ^= 0xff; // Corrupt IHDR CRC-32!
+        const badCrcRes = await fetch(`http://127.0.0.1:${ahLobby.port}/api/v1/spend-control/orders/${ord1.orderId}/deliver`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Authorization: `Bearer ${ahOwnerToken}` },
+          body: JSON.stringify({ artifactBase64: badCrcPng.toString('base64'), contentType: 'image/png', sellerDid: ahSellerDid }),
+        });
+        assert.equal(badCrcRes.status, 400, 'PNG with corrupt CRC-32 MUST be rejected!');
+
+        // 45-byte PNG with valid magic + IHDR + IEND (NO IDAT chunk!)
+        const noIdatPng = Buffer.concat([validPng.subarray(0, 33), validPng.subarray(validPng.length - 12)]);
+        assert.equal(noIdatPng.byteLength, 45);
+        const noIdatRes = await fetch(`http://127.0.0.1:${ahLobby.port}/api/v1/spend-control/orders/${ord1.orderId}/deliver`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Authorization: `Bearer ${ahOwnerToken}` },
+          body: JSON.stringify({ artifactBase64: noIdatPng.toString('base64'), contentType: 'image/png', sellerDid: ahSellerDid }),
+        });
+        assert.equal(noIdatRes.status, 400, '45-byte IDAT-less PNG MUST be rejected!');
+
+        // Valid PNG delivers cleanly & private download is restorable via `GET /orders/:orderId/artifact`!
+        const goodDelivRes = await fetch(`http://127.0.0.1:${ahLobby.port}/api/v1/spend-control/orders/${ord1.orderId}/deliver`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Authorization: `Bearer ${ahOwnerToken}` },
+          body: JSON.stringify({ artifactBase64: validPng.toString('base64'), contentType: 'image/png', sellerDid: ahSellerDid }),
+        });
+        assert.equal(goodDelivRes.status, 200);
+        const dlRes = await fetch(`http://127.0.0.1:${ahLobby.port}/api/v1/spend-control/orders/${ord1.orderId}/artifact`, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${ahOwnerToken}` },
+        });
+        assert.equal(dlRes.status, 200, 'Private order artifact MUST be restorable after lost /deliver reply or reload!');
+        const dlBytes = Buffer.from(await dlRes.arrayBuffer());
+        assert.ok(dlBytes.equals(validPng), 'Restored private download bytes MUST match delivered PNG identically!');
+
+        // 4.2: Expired provably absent submitted transfer resolves cleanly via `/resolve-expired-absent`!
+        const r2 = await fetch(`http://127.0.0.1:${ahLobby.port}/api/v1/spend-control/orders/reserve`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Authorization: `Bearer ${ahOwnerToken}` },
+          body: JSON.stringify({
+            budgetId: 'bdg_ah_ded',
+            idempotencyKey: 'ah_ord_2_exp',
+            requestDigest: '2'.repeat(64),
+            buyerAgentDid: ahPol.agentDid,
+            connectorId: 'ah-test',
+            fundingSource: 'dedicated_payer',
+            quote: {
+              serviceSlug: 'ah-avatar',
+              sellerDid: ahSellerDid,
+              sellerOrigin: `http://127.0.0.1:${ahLobby.port}`,
+              network: 'ccd:testnet',
+              assetId: 'CCD',
+              feeAssetId: 'CCD',
+              purchaseAtomic: '2000000',
+              buyerFeeAtomic: '10000',
+              payeeAddress: ahSellerAddr,
+              operation: 'x402-pay',
+              quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+            },
+            payerAvailableAssetAtomic: '20000000',
+            payerAvailableFeeAtomic: '20000000',
+          }),
+        });
+        const ord2 = ((await r2.json()) as any).order;
+        const pastExpSec = Math.floor(Date.now() / 1000) - 60;
+        await fetch(`http://127.0.0.1:${ahLobby.port}/api/v1/spend-control/orders/${ord2.orderId}/submit`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Authorization: `Bearer ${ahOwnerToken}` },
+          body: JSON.stringify({ attempt: { attemptId: 'att_ah_2', nonce: '2', txHash: 'b2'.repeat(32), expiryUnixSec: pastExpSec } }),
+        });
+        mockFinalityResp = { status: 'absent', chainStatus: 'absent' };
+        const expAbsRes = await fetch(`http://127.0.0.1:${ahLobby.port}/api/v1/spend-control/orders/${ord2.orderId}/resolve-expired-absent`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Authorization: `Bearer ${ahOwnerToken}` },
+          body: JSON.stringify({ txHash: 'b2'.repeat(32) }),
+        });
+        assert.equal(expAbsRes.status, 200, 'Expired provably absent submitted transfer MUST resolve cleanly!');
+        const resolvedOrd2 = ((await expAbsRes.json()) as any).order;
+        assert.equal(resolvedOrd2.status, 'expired');
+        assert.equal(resolvedOrd2.reservationActive, false);
+      } finally {
+        await ahLobby.close();
+        if (prevOrderPathAh === undefined) delete process.env.AGENT_OS_ORDER_ENGINE_PATH;
+        else process.env.AGENT_OS_ORDER_ENGINE_PATH = prevOrderPathAh;
+      }
+
+      // Section 4.3 (P0): Atomic pending fulfillment job on `verifyAndConsumePayment` + repricing recovery (no 409, no 402!)
+      const x402PersistPath = join(tmpDir, 'ah-x402-store.json');
+      const x402Store1 = new X402ServiceMarketplaceStore({ persistPath: x402PersistPath, seedDefaults: false });
+      const createdSvc = x402Store1.publishService({
+        slug: 'ah-reprice-svc',
+        title: 'AH Reprice Test Service',
+        description: 'Tests crash after consume and repricing recovery',
+        publisherDid: ahSellerDid,
+        paymentRails: [{ chain: 'ccd:testnet', asset: 'CCD', amountDisplay: '2', payTo: ahSellerAddr }],
+        backendReady: true,
+        status: 'active',
+      });
+      const paidTx = 'c3'.repeat(32);
+      x402Store1.verifyAndConsumePayment(
+        createdSvc.slug,
+        {
+          paymentId: 'pmt_ah_reprice',
+          network: 'ccd:testnet',
+          asset: 'CCD',
+          amountDisplay: '2',
+          payTo: ahSellerAddr,
+          payer: ahDedAddr,
+          txHash: paidTx,
+        },
+        {
+          ownerDid: ahOwnerDid,
+          orderId: 'ord_ah_reprice',
+          originalInput: { prompt: 'Exact paid prompt' },
+        },
+      );
+      // Simulate process crash & restart BEFORE fulfillment completed + seller repricing service from 2 CCD -> 9 CCD!
+      const x402Store2 = new X402ServiceMarketplaceStore({ persistPath: x402PersistPath, seedDefaults: false });
+      const persistedPending = x402Store2.getPendingDelivery(createdSvc.slug, paidTx);
+      assert.ok(persistedPending, 'Pending fulfillment job MUST be atomically persisted with replay consumption!');
+      assert.equal(persistedPending!.paidRail?.amountDisplay, '2', 'Original paid rail terms MUST be preserved!');
+      assert.equal((persistedPending!.originalInput as any)?.prompt, 'Exact paid prompt');
+      x402Store2.publishService({
+        slug: createdSvc.slug,
+        title: 'AH Reprice Test Service',
+        description: 'Repriced to 9 CCD after paid outage',
+        publisherDid: ahSellerDid,
+        paymentRails: [{ chain: 'ccd:testnet', asset: 'CCD', amountDisplay: '9', payTo: ahSellerAddr }],
+        backendReady: true,
+        status: 'active',
+      });
+      // Re-reading pending job after repricing STILL preserves original 2 CCD paidRail!
+      const afterRepricePending = x402Store2.getPendingDelivery(createdSvc.slug, paidTx);
+      assert.equal(afterRepricePending?.paidRail?.amountDisplay, '2', 'Repricing service MUST NOT clobber saved original paid terms!');
+
+      // Section 4.4 (P1): `cancelUnsentExternalPayout()` releases unsent hold ONCE & refuses already-broadcast payout!
+      const ahLedger = new HostedAllowancePilotLedger({
+        enabled: true,
+        network: 'ccd:testnet',
+        treasuryAddress: AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0xb9).buffer).address,
+        persistPath: join(tmpDir, 'ah-ext-cancel.sqlite'),
+      });
+      try {
+        ahLedger.creditFinalizedDeposit({
+          ownerDid: ahOwnerDid,
+          senderAddress: ahOwnerAddr,
+          recipientAddress: ahLedger.configuredTreasuryAddress!,
+          amountAtomic: '10000000',
+          txHash: 'd4'.repeat(32),
+          finalizedBlockHeight: 58_000_001n,
+          finalized: true,
+        });
+        ahLedger.reserveHostedOrderHold({
+          orderId: 'ord_ext_unsent',
+          ownerDid: ahOwnerDid,
+          purchaseAtomic: '7000000',
+          feeReserveAtomic: '100000',
+          feePayer: 'buyer',
+        });
+        const extRec = ahLedger.queueExternalMerchantPayout({
+          orderId: 'ord_ext_unsent',
+          ownerDid: ahOwnerDid,
+          destinationAddress: ahSellerAddr,
+          amountAtomic: '7000000',
+          feePayer: 'buyer',
+          reservedFeeAtomic: '100000',
+        });
+        assert.equal(ahLedger.getOwnerBalances(ahOwnerDid).availableAtomic, '2900000');
+        const cancelled = ahLedger.cancelUnsentExternalPayout(extRec.payoutId, 'Policy version rotated before broadcast');
+        assert.equal(cancelled.status, 'cancelled');
+        assert.equal(ahLedger.getOwnerBalances(ahOwnerDid).availableAtomic, '10000000', 'Unsent external payout hold MUST be released ONCE back to 10 CCD!');
+        // Idempotent duplicate cancel MUST NOT double-credit!
+        ahLedger.cancelUnsentExternalPayout(extRec.payoutId, 'Duplicate');
+        assert.equal(ahLedger.getOwnerBalances(ahOwnerDid).availableAtomic, '10000000');
+        assert.equal(ahLedger.verifyLedgerConservation().balanced, true);
+      } finally {
+        ahLedger.close();
+      }
+
+      console.log('  [PASS] AO-36AH: Section 3 Launch expiry/refund UI + Section 4.1-4.5 (strict /settle chain evidence, /resolve-expired-absent, atomic x402 paid job + repricing recovery, unsent external payout cancel, strict CRC/IDAT PNG & /orders/:orderId/artifact download) verified');
     }
 
     console.log('\nPhase 36 + PR A + PR B + PR C + PR D1 + PR D3 + PR D4 + PR D5 + PR D6 autonomous agent payments verification passed cleanly.\n');

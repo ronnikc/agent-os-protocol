@@ -109,20 +109,24 @@ function verifyExternalPayoutAuthorization(ext, orderEnginePath, requireOrderEng
       return { ok: false, reason: `Amount mismatch for order "${ext.orderId}".` };
     }
     if (order.status !== 'submitted' && order.status !== 'reserved' && order.status !== 'authorized') {
-      return { ok: false, reason: `Order "${ext.orderId}" is in non-payable status "${order.status}".` };
+      return { ok: false, terminal: true, reason: `Order "${ext.orderId}" is in non-payable status "${order.status}".` };
     }
     const summary = engine.getBudgetSummary(order.budgetId, order.ownerDid);
     if (!summary) {
-      return { ok: false, reason: `Authoritative budget "${order.budgetId}" not found.` };
+      return { ok: false, terminal: true, reason: `Authoritative budget "${order.budgetId}" not found.` };
     }
     if (summary.budget.policy.version !== order.policyVersion) {
-      return { ok: false, reason: `Policy version mismatch for order "${ext.orderId}".` };
+      return { ok: false, terminal: true, reason: `Policy version mismatch for order "${ext.orderId}".` };
     }
     if (summary.budget.frozen || summary.budget.revoked) {
-      return { ok: false, reason: `Budget "${order.budgetId}" is frozen or revoked.` };
+      return {
+        ok: false,
+        terminal: Boolean(summary.budget.revoked),
+        reason: `Budget "${order.budgetId}" is frozen or revoked.`,
+      };
     }
     if (summary.budget.policy.expiresAt && Date.now() > Date.parse(summary.budget.policy.expiresAt)) {
-      return { ok: false, reason: `Budget "${order.budgetId}" has expired.` };
+      return { ok: false, terminal: true, reason: `Budget "${order.budgetId}" has expired.` };
     }
     return {
       ok: true,
@@ -305,6 +309,29 @@ async function main() {
               console.error(
                 `[agent-os-payout-worker] Refusing external payout ${ext.payoutId}: ${authCheck.reason}`,
               );
+              // Release conclusively UNSENT hold ONCE when policy version rotated / budget revoked / expired
+              // (only after reconcileInFlightPayouts() ran above and confirming zero nonce/txHash exist!).
+              if (authCheck.terminal && !ext.payoutTxHash && !ext.nonce) {
+                try {
+                  worker.ledger.cancelUnsentExternalPayout(ext.payoutId, authCheck.reason);
+                  if (orderEnginePath) {
+                    const releaseEngine = new AuthoritativeOrderEngine({
+                      persistPath: orderEnginePath,
+                      storageBackend,
+                      requireCryptographicVerification: false,
+                    });
+                    try {
+                      await releaseEngine.markFailedBeforeSubmit(ext.orderId, authCheck.reason).catch(() => {});
+                    } finally {
+                      releaseEngine.close?.();
+                    }
+                  }
+                } catch (cancelErr) {
+                  console.error(
+                    `[agent-os-payout-worker] Could not release unsent external payout ${ext.payoutId}: ${cancelErr instanceof Error ? cancelErr.message : String(cancelErr)}`,
+                  );
+                }
+              }
               continue;
             }
             await worker.executeExternalMerchantPayout({

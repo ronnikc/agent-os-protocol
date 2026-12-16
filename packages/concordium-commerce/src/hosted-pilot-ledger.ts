@@ -234,9 +234,10 @@ export interface HostedExternalPayoutRecord {
   buyerChargedFeeAtomic?: string;
   /** Separate fee accounting: exact excess absorbed by operator_fee_expense. */
   operatorFeeExcessAtomic?: string;
-  status: 'pending_payout' | 'broadcasting' | 'settled' | 'rejected';
+  status: 'pending_payout' | 'broadcasting' | 'settled' | 'rejected' | 'cancelled';
   payoutTxHash?: string;
   nonce?: string;
+  cancelReason?: string;
   requestedAt: string;
   broadcastAt?: string;
   settledAt?: string;
@@ -1808,6 +1809,44 @@ export class HostedAllowancePilotLedger {
       rec.actualFeeAtomic = actualFee.toString();
       rec.buyerChargedFeeAtomic = buyerChargedFee.toString();
       rec.operatorFeeExcessAtomic = operatorExcess.toString();
+      rec.settledAt = new Date().toISOString();
+      return structuredClone(rec);
+    });
+  }
+
+  /**
+   * Releases an UNSENDED queued external merchant payout hold ONCE when its Spend Control
+   * policy/order becomes permanently non-payable (e.g. policy version rotated or budget expired)
+   * BEFORE any transfer was ever signed or broadcast!
+   * Strictly refuses if status !== 'pending_payout' or if a nonce/txHash already exists.
+   */
+  cancelUnsentExternalPayout(payoutId: string, reason = 'Cancelled before broadcast'): HostedExternalPayoutRecord {
+    this.assertPilotActive();
+    return this.backend.runTx((state) => {
+      const rec = state.externalPayouts[payoutId];
+      if (!rec) {
+        throw new Error(`${HOSTED_PILOT_ERROR_CODES.PAYOUT_NOT_FOUND}: External payout "${payoutId}" not found.`);
+      }
+      if (rec.status === 'cancelled') {
+        return structuredClone(rec);
+      }
+      if (rec.status !== 'pending_payout' || rec.payoutTxHash || rec.nonce) {
+        throw new Error(
+          `${HOSTED_PILOT_ERROR_CODES.INVALID_STATE}: Refusing to cancel external payout "${payoutId}" (status=${rec.status}, txHash=${rec.payoutTxHash || 'none'}, nonce=${rec.nonce || 'none'}); reconcile on-chain first.`,
+        );
+      }
+      const hold = state.orderHolds[rec.orderId];
+      if (hold && hold.status === 'active') {
+        const totalHold = BigInt(hold.purchaseAtomic) + BigInt(hold.feeReserveAtomic);
+        hold.status = 'released';
+        hold.updatedAt = new Date().toISOString();
+        this.postBalancedEntryInTx(state, 'order_release', `${rec.orderId}:cancelled_unsent`, [
+          { account: `order_hold:${rec.orderId}`, direction: 'debit', amountAtomic: totalHold.toString() },
+          { account: `user_available:${rec.ownerDid}`, direction: 'credit', amountAtomic: totalHold.toString() },
+        ]);
+      }
+      rec.status = 'cancelled';
+      rec.cancelReason = reason;
       rec.settledAt = new Date().toISOString();
       return structuredClone(rec);
     });
