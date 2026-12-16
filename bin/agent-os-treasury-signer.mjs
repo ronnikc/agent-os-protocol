@@ -76,14 +76,25 @@ function parseArgs(argv) {
   return { positionals, flags };
 }
 
+let nonTtyLinesPromise = null;
+let nonTtyLineCursor = 0;
+
+function readNextNonTtyLine() {
+  if (!nonTtyLinesPromise) {
+    nonTtyLinesPromise = new Promise((resolve) => {
+      const lines = [];
+      const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+      rl.on('line', (line) => lines.push(line));
+      rl.on('close', () => resolve(lines));
+    });
+  }
+  return nonTtyLinesPromise.then((lines) => String(lines[nonTtyLineCursor++] ?? '').trim());
+}
+
 function promptSecret(promptText) {
   return new Promise((resolve) => {
     if (!process.stdin.isTTY) {
-      const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-      rl.once('line', (line) => {
-        rl.close();
-        resolve(line.trim());
-      });
+      readNextNonTtyLine().then(resolve);
       return;
     }
     process.stderr.write(promptText);
