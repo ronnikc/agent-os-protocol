@@ -761,6 +761,8 @@ export interface RequestOrderReservationInput {
   quote: Omit<SpendOrderQuoteForDecision, 'orderId'>;
   payerAvailableAssetAtomic: bigint | null;
   payerAvailableFeeAtomic: bigint | null;
+  /** Order IDs already deducted from `payerAvailable*Atomic` by an external ledger (e.g. `HostedPilotLedger`), preventing double-deduction. */
+  alreadyHeldOrderIds?: string[];
   liveBindingNonce?: string;
   livePayerAddress?: string;
   pinnedUsdRate?: PinnedUsdRate | null;
@@ -945,11 +947,27 @@ export class AuthoritativeOrderEngine {
     payerAddress: string,
     assetId: string,
     feeAssetId: string,
+    scope?: {
+      fundingSource?: OrderFundingSource;
+      ownerDid?: string;
+      alreadyHeldOrderIds?: ReadonlySet<string>;
+    },
   ): { sameAssetHeldTotal: bigint; distinctFeeAssetHeldTotal: bigint } {
     const orders = this.backend.listActiveHoldOrdersForPayer(network, payerAddress);
+    const isHosted = scope?.fundingSource === 'hosted_balance';
     let sameAssetHeldTotal = 0n;
     let distinctFeeAssetHeldTotal = 0n;
     for (const order of orders) {
+      if (isHosted) {
+        // Hosted funds are strictly segregated per owner in HostedPilotLedger — NEVER deduct another customer's hold!
+        if (order.fundingSource !== 'hosted_balance') continue;
+        if (scope?.ownerDid && order.ownerDid !== scope.ownerDid) continue;
+        // Skip orders whose holds are already reflected in the owner's `availableAtomic` from HostedPilotLedger!
+        if (scope?.alreadyHeldOrderIds?.has(order.orderId)) continue;
+      } else {
+        // Dedicated wallets share one on-chain account balance; ignore unrelated hosted_balance orders if any share an address in tests.
+        if (order.fundingSource === 'hosted_balance') continue;
+      }
       if (order.quote.assetId === assetId) {
         sameAssetHeldTotal += BigInt(order.reservedPurchaseAtomic || '0');
       }
@@ -1144,11 +1162,18 @@ export class AuthoritativeOrderEngine {
       // (NEVER releases submitted or recovery_pending orders!).
       this.expireUnsubmittedOrdersInTx(budget, now);
       const holds = this.computeBudgetOpenHolds(budget.budgetId);
+      const effectiveFundingSource: OrderFundingSource =
+        input.fundingSource ?? budget.policy.fundingSource ?? 'dedicated_payer';
       const payerHolds = this.computePayerWideOpenHolds(
         budget.policy.network,
         budget.policy.payerAddress,
         budget.policy.asset.assetId,
         budget.policy.feeAsset.assetId,
+        {
+          fundingSource: effectiveFundingSource,
+          ownerDid: budget.policy.ownerDid,
+          alreadyHeldOrderIds: input.alreadyHeldOrderIds ? new Set(input.alreadyHeldOrderIds) : undefined,
+        },
       );
       const orderId = `ord_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
 
@@ -1334,6 +1359,7 @@ export class AuthoritativeOrderEngine {
     evidence: OrderOwnerApprovalEvidence;
     payerAvailableAssetAtomic: bigint | null;
     payerAvailableFeeAtomic: bigint | null;
+    alreadyHeldOrderIds?: string[];
     liveBindingNonce?: string;
     livePayerAddress?: string;
     pinnedUsdRate?: PinnedUsdRate | null;
@@ -1482,6 +1508,11 @@ export class AuthoritativeOrderEngine {
         budget.policy.payerAddress,
         budget.policy.asset.assetId,
         budget.policy.feeAsset.assetId,
+        {
+          fundingSource: order.fundingSource,
+          ownerDid: order.ownerDid,
+          alreadyHeldOrderIds: input.alreadyHeldOrderIds ? new Set(input.alreadyHeldOrderIds) : undefined,
+        },
       );
       const sameFeeAsset = budget.policy.asset.assetId === budget.policy.feeAsset.assetId;
       const effectiveAvailableAsset =
@@ -1614,12 +1645,40 @@ export class AuthoritativeOrderEngine {
       const nowIso = new Date(now).toISOString();
       const order = this.loadOrderRow(orderId);
       if (!order) return { ok: false, errorMessage: `${ORDER_ENGINE_ERROR_CODES.ORDER_NOT_FOUND}: Order "${orderId}" not found.` };
-      if (order.status !== 'reserved' && order.status !== 'authorized') {
+      const isSubmittedResume = order.status === 'submitted' || order.status === 'recovery_pending';
+      if (order.status !== 'reserved' && order.status !== 'authorized' && !isSubmittedResume) {
         return {
           ok: false,
           errorMessage: `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot submit order in status "${order.status}".`,
         };
       }
+
+      const incomingAttemptId = String(attempt?.attemptId ?? '').trim();
+      const incomingNonce = attempt?.nonce !== undefined && attempt?.nonce !== null ? String(attempt.nonce).trim() : undefined;
+      const incomingTxHash = attempt?.txHash !== undefined && attempt?.txHash !== null ? String(attempt.txHash).trim() : undefined;
+
+      if (isSubmittedResume) {
+        const existingAttempt = order.submissionAttempt;
+        if (!existingAttempt || !incomingAttemptId || existingAttempt.attemptId !== incomingAttemptId) {
+          return {
+            ok: false,
+            errorMessage: `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot submit order in status "${order.status}" with non-matching attemptId.`,
+          };
+        }
+        if (existingAttempt.nonce && incomingNonce && existingAttempt.nonce !== incomingNonce) {
+          return {
+            ok: false,
+            errorMessage: `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot resume submit for order "${orderId}" with conflicting nonce (${incomingNonce} !== ${existingAttempt.nonce}).`,
+          };
+        }
+        if (existingAttempt.txHash && incomingTxHash && existingAttempt.txHash.toLowerCase() !== incomingTxHash.toLowerCase()) {
+          return {
+            ok: false,
+            errorMessage: `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot resume submit for order "${orderId}" with conflicting txHash.`,
+          };
+        }
+      }
+
       const budget = this.loadBudgetRow(order.budgetId);
       if (!budget || budget.frozen || budget.revoked) {
         return {
@@ -1627,6 +1686,25 @@ export class AuthoritativeOrderEngine {
           errorMessage: `${SPEND_CONTROL_ERROR_CODES.POLICY_FROZEN}: Budget frozen or revoked before submission.`,
         };
       }
+      if (liveChecks?.liveBindingNonce !== undefined && liveChecks.liveBindingNonce !== budget.policy.bindingNonce) {
+        return {
+          ok: false,
+          errorMessage: `${SPEND_CONTROL_ERROR_CODES.PAYER_BINDING_MISMATCH}: Finalized on-chain binding nonce rotated before submission.`,
+        };
+      }
+      if (liveChecks?.livePayerAddress !== undefined && liveChecks.livePayerAddress !== budget.policy.payerAddress) {
+        return {
+          ok: false,
+          errorMessage: `${SPEND_CONTROL_ERROR_CODES.PAYER_BINDING_MISMATCH}: Connected payer address changed before submission.`,
+        };
+      }
+
+      // If this is an idempotent resume of a `/submit` whose txHash was ALREADY persisted, return the recorded order directly
+      // (the txHash is locked and can only be reconciled or re-broadcast identically — never superseded).
+      if (isSubmittedResume && order.submissionAttempt?.txHash) {
+        return { ok: true, order: structuredClone(order) };
+      }
+
       if (order.policyVersion !== budget.policy.version || order.policyDigest !== budget.policy.policyDigest) {
         order.status = 'expired';
         order.reservationActive = false;
@@ -1660,21 +1738,14 @@ export class AuthoritativeOrderEngine {
           errorMessage: `${SPEND_CONTROL_ERROR_CODES.POLICY_EXPIRED}: ${order.decisionReason}`,
         };
       }
-      if (liveChecks?.liveBindingNonce !== undefined && liveChecks.liveBindingNonce !== budget.policy.bindingNonce) {
-        return {
-          ok: false,
-          errorMessage: `${SPEND_CONTROL_ERROR_CODES.PAYER_BINDING_MISMATCH}: Finalized on-chain binding nonce rotated before submission.`,
-        };
-      }
-      if (liveChecks?.livePayerAddress !== undefined && liveChecks.livePayerAddress !== budget.policy.payerAddress) {
-        return {
-          ok: false,
-          errorMessage: `${SPEND_CONTROL_ERROR_CODES.PAYER_BINDING_MISMATCH}: Connected payer address changed before submission.`,
-        };
-      }
 
       order.status = 'submitted';
-      order.submissionAttempt = { ...attempt, submittedAt: nowIso };
+      order.submissionAttempt = {
+        attemptId: incomingAttemptId || order.submissionAttempt?.attemptId || `att_${order.orderId}`,
+        submittedAt: order.submissionAttempt?.submittedAt ?? nowIso,
+        ...(order.submissionAttempt?.nonce || incomingNonce ? { nonce: order.submissionAttempt?.nonce ?? incomingNonce } : {}),
+        ...(order.submissionAttempt?.txHash || incomingTxHash ? { txHash: order.submissionAttempt?.txHash ?? incomingTxHash } : {}),
+      };
       order.updatedAt = nowIso;
       this.saveOrderRow(order);
       return { ok: true, order: structuredClone(order) };
@@ -1689,6 +1760,8 @@ export class AuthoritativeOrderEngine {
   /**
    * Journals the returned chain transaction hash/nonce immediately on an active `submitted` or
    * `recovery_pending` order so recovery always reconciles against the exact txHash.
+   * Idempotent for identical `(orderId, txHash)` retries (including after a dropped HTTP response),
+   * while strictly refusing to overwrite an already-recorded different `txHash`.
    */
   async recordSubmittedTxHash(
     orderId: string,
@@ -1697,16 +1770,56 @@ export class AuthoritativeOrderEngine {
     return this.withImmediateTx(() => {
       const order = this.loadOrderRow(orderId);
       if (!order) throw new Error(`${ORDER_ENGINE_ERROR_CODES.ORDER_NOT_FOUND}: Order "${orderId}" not found.`);
+      const cleanTxHash = String(patch.txHash ?? '').trim();
+      if (!cleanTxHash) {
+        throw new Error(`${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Non-empty txHash is required.`);
+      }
+      const cleanNonce = patch.nonce !== undefined && patch.nonce !== null ? String(patch.nonce).trim() : undefined;
+
+      if (order.status === 'paid_delivery_pending' || order.status === 'settled' || order.status === 'delivered') {
+        const recorded = (order.settlement?.txHash || order.submissionAttempt?.txHash || '').trim();
+        if (recorded && recorded.toLowerCase() === cleanTxHash.toLowerCase()) {
+          return structuredClone(order);
+        }
+        throw new Error(`${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot journal conflicting txHash in status "${order.status}".`);
+      }
+
       if (order.status !== 'submitted' && order.status !== 'recovery_pending') {
         throw new Error(`${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot journal txHash in status "${order.status}".`);
       }
+
+      if (order.submissionAttempt?.txHash) {
+        if (order.submissionAttempt.txHash.toLowerCase() !== cleanTxHash.toLowerCase()) {
+          throw new Error(
+            `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Order "${orderId}" already recorded txHash ${order.submissionAttempt.txHash.slice(0, 12)}…; refusing to overwrite with a different txHash.`,
+          );
+        }
+        if (cleanNonce && order.submissionAttempt.nonce && order.submissionAttempt.nonce !== cleanNonce) {
+          throw new Error(
+            `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Order "${orderId}" already recorded nonce ${order.submissionAttempt.nonce}; refusing conflicting nonce ${cleanNonce}.`,
+          );
+        }
+        if (!order.submissionAttempt.nonce && cleanNonce) {
+          order.submissionAttempt.nonce = cleanNonce;
+          order.updatedAt = new Date(this.nowFn()).toISOString();
+          this.saveOrderRow(order);
+        }
+        return structuredClone(order);
+      }
+
+      if (cleanNonce && order.submissionAttempt?.nonce && order.submissionAttempt.nonce !== cleanNonce) {
+        throw new Error(
+          `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Order "${orderId}" already recorded nonce ${order.submissionAttempt.nonce}; refusing conflicting nonce ${cleanNonce}.`,
+        );
+      }
+
       const nowIso = new Date(this.nowFn()).toISOString();
       order.submissionAttempt = {
         attemptId: order.submissionAttempt?.attemptId ?? `att_${order.orderId}`,
         submittedAt: order.submissionAttempt?.submittedAt ?? nowIso,
         ...order.submissionAttempt,
-        txHash: patch.txHash,
-        ...(patch.nonce ? { nonce: patch.nonce } : {}),
+        txHash: cleanTxHash,
+        ...(cleanNonce ? { nonce: cleanNonce } : {}),
       };
       order.updatedAt = nowIso;
       this.saveOrderRow(order);
@@ -1807,6 +1920,18 @@ export class AuthoritativeOrderEngine {
     return this.withImmediateTx(() => {
       const order = this.loadOrderRow(orderId);
       if (!order) throw new Error(`${ORDER_ENGINE_ERROR_CODES.ORDER_NOT_FOUND}: Order "${orderId}" not found.`);
+      if (order.status === 'paid_delivery_pending' || order.status === 'settled' || order.status === 'delivered') {
+        const prev = order.settlement;
+        const sameKind = prev?.kind === evidence.kind;
+        const sameRef =
+          evidence.kind === 'hosted_allowance_payable'
+            ? Boolean(prev?.internalPaymentId && evidence.internalPaymentId && prev.internalPaymentId === evidence.internalPaymentId)
+            : Boolean(prev?.txHash && evidence.txHash && prev.txHash.toLowerCase() === evidence.txHash.toLowerCase());
+        if (sameKind && sameRef) {
+          return structuredClone(order);
+        }
+        throw new Error(`${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot settle order in status "${order.status}" with conflicting settlement evidence.`);
+      }
       if (!['submitted', 'recovery_pending', 'reserved'].includes(order.status)) {
         throw new Error(`${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot settle order in status "${order.status}".`);
       }
@@ -1863,12 +1988,55 @@ export class AuthoritativeOrderEngine {
     return this.withImmediateTx(() => {
       const order = this.loadOrderRow(orderId);
       if (!order) throw new Error(`${ORDER_ENGINE_ERROR_CODES.ORDER_NOT_FOUND}: Order "${orderId}" not found.`);
-      if (order.status !== 'paid_delivery_pending' && order.status !== 'settled') {
-        throw new Error(`${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot mark delivered before settlement (status: ${order.status}).`);
+      if (!input.artifactBytes || input.artifactBytes.byteLength === 0) {
+        throw new Error(`${ORDER_ENGINE_ERROR_CODES.DELIVERY_DIGEST_MISMATCH}: Delivered artifact cannot be empty (0 bytes).`);
+      }
+      if (String(input.contentType || '').toLowerCase().includes('image/png')) {
+        const b = input.artifactBytes;
+        const validSig =
+          b.byteLength >= 33 &&
+          b[0] === 0x89 &&
+          b[1] === 0x50 &&
+          b[2] === 0x4e &&
+          b[3] === 0x47 &&
+          b[4] === 0x0d &&
+          b[5] === 0x0a &&
+          b[6] === 0x1a &&
+          b[7] === 0x0a &&
+          b[12] === 0x49 &&
+          b[13] === 0x48 &&
+          b[14] === 0x44 &&
+          b[15] === 0x52;
+        const view = validSig ? new DataView(b.buffer, b.byteOffset, b.byteLength) : null;
+        const w = view ? view.getUint32(16, false) : 0;
+        const h = view ? view.getUint32(20, false) : 0;
+        const hasIend =
+          validSig &&
+          Buffer.from(b.buffer, b.byteOffset, b.byteLength).lastIndexOf(Buffer.from([0x49, 0x45, 0x4e, 0x44])) >= 24;
+        if (!validSig || w <= 0 || h <= 0 || !hasIend) {
+          throw new Error(
+            `${ORDER_ENGINE_ERROR_CODES.DELIVERY_DIGEST_MISMATCH}: Delivered image/png bytes failed full PNG signature/IHDR/IEND integrity check.`,
+          );
+        }
       }
       const computedSha = createHash('sha256').update(input.artifactBytes).digest('hex');
-      if (input.expectedSha256 && input.expectedSha256 !== computedSha) {
+      if (input.expectedSha256 && input.expectedSha256.toLowerCase() !== computedSha) {
         throw new Error(`${ORDER_ENGINE_ERROR_CODES.DELIVERY_DIGEST_MISMATCH}: Delivered artifact SHA-256 does not match expected digest.`);
+      }
+      if (order.status === 'delivered') {
+        if (order.delivery?.artifactSha256 === computedSha && order.delivery?.sellerDid === input.sellerDid) {
+          const now = this.nowFn();
+          const rawToken = `dlv_${randomBytes(24).toString('hex')}`;
+          order.delivery.deliveryTokenHash = sha256Hex(rawToken);
+          order.delivery.retrievalExpiresAt = new Date(now + (input.retrievalTtlMs ?? 24 * 60 * 60_000)).toISOString();
+          order.updatedAt = new Date(now).toISOString();
+          this.saveOrderRow(order);
+          return { order: structuredClone(order), privateRetrievalToken: rawToken };
+        }
+        throw new Error(`${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Order "${orderId}" is already delivered with a different artifact.`);
+      }
+      if (order.status !== 'paid_delivery_pending' && order.status !== 'settled') {
+        throw new Error(`${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot mark delivered before settlement (status: ${order.status}).`);
       }
       const now = this.nowFn();
       const nowIso = new Date(now).toISOString();

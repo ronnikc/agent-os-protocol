@@ -653,6 +653,21 @@ export interface LobbyServerOptions {
   orgPolicyDistributor?: OrgPolicyDistributor;
   /** Optional single-use device pairing store (tests may inject an isolated instance). */
   devicePairingStore?: DevicePairingStore;
+  /** Optional Concordium transaction finality reader for independent `/settle` verification (tests may inject a mock; prod uses live wallet-proxy). */
+  concordiumTxFinalityReader?: (
+    network: ConcordiumChainNetwork,
+    txHash: string,
+  ) => Promise<{
+    status: 'finalized' | 'rejected' | 'uncertain';
+    chainStatus?: string;
+    outcome?: string;
+    blockHash?: string;
+    actualFeeAtomic?: string;
+    sender?: string;
+    to?: string;
+    amountAtomic?: string;
+    reason?: string;
+  }>;
   /** Optional hosted mainnet treasury worker (strictly OFF unless explicitly enabled via operator env). */
   hostedTreasuryWorker?: HostedTreasuryWorker;
   /** Optional durable hosted task runner (tests may inject custom fulfillment hooks). */
@@ -786,9 +801,18 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   let boundServerPort = options.port ?? DEFAULT_PORT;
   const readExternalTreasuryReadiness = (): {
     verified: boolean;
+    signerReady: boolean;
+    depositCreditingReady: boolean;
+    payoutWorkerReady: boolean;
     reason: string;
     verifiedAt?: string;
     publicKeyHex?: string;
+    lastScanOk?: boolean | null;
+    lastScanAt?: string | null;
+    lastReconcileOk?: boolean | null;
+    orderEngineReadable?: boolean | null;
+    refusedPayoutCount?: number;
+    lastTickError?: string | null;
   } | null => {
     const statusPath = process.env.AGENT_OS_TREASURY_READINESS_FILE?.trim();
     if (!statusPath || !existsSync(statusPath)) return null;
@@ -802,25 +826,78 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         reason?: string;
         verifiedAt?: string;
         publicKeyHex?: string;
+        lastScanOk?: boolean | null;
+        lastScanAt?: string | null;
+        lastReconcileOk?: boolean | null;
+        orderEngineReadable?: boolean | null;
+        refusedPayoutCount?: number;
+        lastTickError?: string | null;
       };
       if (snap?.schema !== 'agent-os-treasury-readiness-snapshot/v1') return null;
       if (!snap.network || snap.network !== hostedTreasuryWorker.ledger.configuredNetwork) {
-        return { verified: false, reason: 'Isolated payout worker readiness snapshot network mismatch.' };
+        return {
+          verified: false,
+          signerReady: false,
+          depositCreditingReady: false,
+          payoutWorkerReady: false,
+          reason: 'Isolated payout worker readiness snapshot network mismatch.',
+        };
       }
       // H2: Bind readiness snapshot strictly to the configured treasury account!
       const configuredTreasury = hostedTreasuryWorker.ledger.configuredTreasuryAddress;
       if (!snap.treasuryAddress || snap.treasuryAddress.trim() !== configuredTreasury) {
-        return { verified: false, reason: 'Isolated payout worker readiness snapshot treasury account mismatch.' };
+        return {
+          verified: false,
+          signerReady: false,
+          depositCreditingReady: false,
+          payoutWorkerReady: false,
+          reason: 'Isolated payout worker readiness snapshot treasury account mismatch.',
+        };
       }
       const ageMs = snap.updatedAt ? Date.now() - Date.parse(snap.updatedAt) : Infinity;
       if (!Number.isFinite(ageMs) || ageMs > 10 * 60_000) {
-        return { verified: false, reason: 'Isolated payout worker readiness snapshot is stale (>10m).' };
+        return {
+          verified: false,
+          signerReady: false,
+          depositCreditingReady: false,
+          payoutWorkerReady: false,
+          reason: 'Isolated payout worker readiness snapshot is stale (>10m).',
+        };
+      }
+      const signerReady = Boolean(snap.verified);
+      const scanAgeMs = snap.lastScanAt ? Date.now() - Date.parse(snap.lastScanAt) : Infinity;
+      const depositCreditingReady =
+        snap.lastScanOk === true && Number.isFinite(scanAgeMs) && scanAgeMs <= 10 * 60_000;
+      const payoutWorkerReady =
+        snap.orderEngineReadable !== false && snap.lastReconcileOk !== false;
+      const allReady = signerReady && depositCreditingReady && payoutWorkerReady;
+      const reasons: string[] = [];
+      if (!signerReady) reasons.push(snap.reason || 'Treasury signer unverified.');
+      if (!depositCreditingReady) {
+        reasons.push(
+          snap.lastScanOk === false
+            ? `Deposit scanner failed${snap.lastTickError ? `: ${snap.lastTickError}` : '.'}`
+            : 'No recent successful deposit scan recorded by designated scanner.',
+        );
+      }
+      if (!payoutWorkerReady) {
+        if (snap.orderEngineReadable === false) reasons.push('Order store unreadable by payout worker.');
+        if (snap.lastReconcileOk === false) reasons.push('In-flight payout reconciliation failed.');
       }
       return {
-        verified: Boolean(snap.verified),
-        reason: snap.reason || (snap.verified ? 'Verified by isolated agentos-payout worker.' : 'Unverified'),
+        verified: allReady,
+        signerReady,
+        depositCreditingReady,
+        payoutWorkerReady,
+        reason: allReady ? (snap.reason || 'Verified by isolated agentos-payout worker.') : reasons.join(' '),
         verifiedAt: snap.verifiedAt,
         publicKeyHex: snap.publicKeyHex,
+        lastScanOk: snap.lastScanOk ?? null,
+        lastScanAt: snap.lastScanAt ?? null,
+        lastReconcileOk: snap.lastReconcileOk ?? null,
+        orderEngineReadable: snap.orderEngineReadable ?? null,
+        refusedPayoutCount: snap.refusedPayoutCount ?? 0,
+        lastTickError: snap.lastTickError ?? null,
       };
     } catch {
       return null;
@@ -1103,7 +1180,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       },
     });
   if (hostedTreasuryWorker.isEnabled) {
-    hostedTreasuryWorker.startBackgroundDepositScanner(15_000);
+    // Designated-scanner rule: when an external isolated payout worker owns readiness & scanning
+    // (`AGENT_OS_TREASURY_READINESS_FILE` without direct signer in lobby), do NOT start a duplicate second scanner!
+    const externalScannerDesignated =
+      Boolean(process.env.AGENT_OS_TREASURY_READINESS_FILE?.trim()) && !hostedTreasuryWorker.hasDirectSigner;
+    if (!externalScannerDesignated) {
+      hostedTreasuryWorker.startBackgroundDepositScanner(15_000);
+    }
     hostedTaskRunner.startBackgroundLoop(4_000);
     if (hostedTreasuryWorker.hasDirectSigner) {
       // Non-blocking startup readiness check + in-flight payout reconciliation (deposit address remains hidden until verified!)
@@ -2726,7 +2809,27 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       const spBearer = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7).trim() : '';
       const spSession = spBearer ? validateSessionToken(spBearer, 'seller-studio') : null;
       const actorOwnerDid = spSession?.identityRef ?? null;
-      const rawBodyText = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' ? (await readRawBody(req)) ?? '' : '';
+      const isDeliveryUploadRoute =
+        req.method === 'POST' && /^\/api\/v1\/spend-control\/orders\/[^/]+\/deliver$/.test(path);
+      const spBodyLimit = isDeliveryUploadRoute ? MAX_DELIVERY_BODY_BYTES : MAX_BODY_BYTES;
+      const rawBodyOrNull =
+        req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH'
+          ? await readRawBody(req, spBodyLimit)
+          : '';
+      if (rawBodyOrNull === null) {
+        res.setHeader('Connection', 'close');
+        return json(
+          {
+            ok: false,
+            code: 'PAYLOAD_TOO_LARGE',
+            error: isDeliveryUploadRoute
+              ? `Delivery payload exceeds maximum size limit (${Math.floor(MAX_DELIVERY_BODY_BYTES / 1_048_576)} MiB).`
+              : `Request body exceeds maximum size limit (${Math.floor(MAX_BODY_BYTES / 1_048_576)} MiB).`,
+          },
+          413,
+        );
+      }
+      const rawBodyText = rawBodyOrNull;
       const parsedBody: Record<string, any> = (() => {
         if (!rawBodyText) return {};
         try {
@@ -2981,6 +3084,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           body.payerAvailableFeeAtomic !== undefined && body.payerAvailableFeeAtomic !== null
             ? BigInt(String(body.payerAvailableFeeAtomic))
             : null;
+        let alreadyHeldOrderIds: string[] | undefined;
         if (policyFundingSource === 'hosted_balance') {
           if (!hostedTreasuryWorker.isEnabled) {
             return json({ ok: false, code: 'HOSTED_PILOT_DISABLED', error: 'Hosted Mainnet Balance is not enabled on this server.' }, 400);
@@ -2989,6 +3093,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           const hb = hostedTreasuryWorker.ledger.getOwnerBalances(existing.budget.policy.ownerDid);
           availAsset = BigInt(hb.availableAtomic);
           availFee = BigInt(hb.availableAtomic);
+          alreadyHeldOrderIds = hostedTreasuryWorker.ledger.listActiveOrderHoldIds(existing.budget.policy.ownerDid);
         }
         const resv = await orderEngine.requestOrderReservation({
           budgetId,
@@ -3002,6 +3107,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           quote: body.quote as any,
           payerAvailableAssetAtomic: availAsset,
           payerAvailableFeeAtomic: availFee,
+          alreadyHeldOrderIds,
           liveBindingNonce: typeof body.liveBindingNonce === 'string' ? body.liveBindingNonce : undefined,
           livePayerAddress: typeof body.livePayerAddress === 'string' ? body.livePayerAddress : undefined,
           pinnedUsdRate: (body.pinnedUsdRate as any) ?? undefined,
@@ -3055,15 +3161,129 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             return json({ ok: true, order: ord }, 200);
           }
           if (action === 'settle') {
+            const settleKind = String(body.kind ?? '');
+            if (settleKind === 'hosted_allowance_payable') {
+              if (existingOrd.fundingSource !== 'hosted_balance') {
+                return json({ ok: false, code: 'SETTLEMENT_FUNDING_MISMATCH', error: 'Hosted settlement rejected for non-hosted order.' }, 400);
+              }
+              if (hostedTreasuryWorker.isEnabled) {
+                const paid = hostedTreasuryWorker.ledger.findInternalOrderPayment(orderId);
+                if (
+                  !paid ||
+                  paid.ownerDid !== existingOrd.ownerDid ||
+                  paid.sellerDid !== existingOrd.quote.sellerDid ||
+                  paid.amountAtomic !== existingOrd.quote.purchaseAtomic ||
+                  (body.internalPaymentId && String(body.internalPaymentId) !== paid.internalPaymentId)
+                ) {
+                  return json(
+                    {
+                      ok: false,
+                      code: 'UNVERIFIED_HOSTED_SETTLEMENT',
+                      error: 'No matching committed internal hosted journal payment found for this order.',
+                    },
+                    400,
+                  );
+                }
+                const ord = await orderEngine.markSettled(orderId, {
+                  kind: 'hosted_allowance_payable',
+                  internalPaymentId: paid.internalPaymentId,
+                  verifiedOnChain: false,
+                  actualPurchaseAtomic: paid.amountAtomic,
+                  actualBuyerFeeAtomic: '0',
+                  settledAt: new Date().toISOString(),
+                });
+                return json({ ok: true, order: ord }, 200);
+              }
+            }
+            if (settleKind === 'direct_onchain' || settleKind === 'x402_v2_exact') {
+              const reqTxHash = String(body.txHash ?? '').trim();
+              if (!reqTxHash) {
+                return json({ ok: false, code: 'SETTLEMENT_EVIDENCE_REQUIRED', error: 'On-chain txHash is required.' }, 400);
+              }
+              if (
+                existingOrd.submissionAttempt?.txHash &&
+                existingOrd.submissionAttempt.txHash.toLowerCase() !== reqTxHash.toLowerCase()
+              ) {
+                return json(
+                  {
+                    ok: false,
+                    code: 'SETTLEMENT_TX_HASH_MISMATCH',
+                    error: 'Settlement txHash does not match the recorded submission txHash for this order.',
+                  },
+                  400,
+                );
+              }
+              if (
+                (existingOrd.quote.network === 'ccd:mainnet' || existingOrd.quote.network === 'ccd:testnet') &&
+                (isProduction() || Boolean(options.concordiumTxFinalityReader))
+              ) {
+                const net = existingOrd.quote.network as ConcordiumChainNetwork;
+                const fin = options.concordiumTxFinalityReader
+                  ? await options.concordiumTxFinalityReader(net, reqTxHash)
+                  : await fetchConcordiumTransactionFinality(net, reqTxHash, { pollTimeoutMs: 0 });
+                if (fin.status !== 'finalized') {
+                  return json(
+                    {
+                      ok: false,
+                      code: 'ONCHAIN_SETTLEMENT_NOT_FINALIZED',
+                      error: fin.reason || `Transaction ${reqTxHash.slice(0, 12)}… is not finalized on ${net} (status=${fin.status}).`,
+                    },
+                    400,
+                  );
+                }
+                if (fin.sender && existingOrd.payerAddress && fin.sender !== existingOrd.payerAddress) {
+                  return json({ ok: false, code: 'SETTLEMENT_SENDER_MISMATCH', error: 'On-chain sender does not match order payerAddress.' }, 400);
+                }
+                if (fin.to && existingOrd.quote.payeeAddress && fin.to !== existingOrd.quote.payeeAddress) {
+                  return json({ ok: false, code: 'SETTLEMENT_PAYEE_MISMATCH', error: 'On-chain recipient does not match order payeeAddress.' }, 400);
+                }
+                if (fin.amountAtomic && fin.amountAtomic !== existingOrd.quote.purchaseAtomic) {
+                  return json({ ok: false, code: 'SETTLEMENT_AMOUNT_MISMATCH', error: 'On-chain transfer amount does not match reserved purchaseAtomic.' }, 400);
+                }
+                const ord = await orderEngine.markSettled(orderId, {
+                  kind: settleKind,
+                  txHash: reqTxHash,
+                  verifiedOnChain: true,
+                  actualPurchaseAtomic: fin.amountAtomic ?? existingOrd.quote.purchaseAtomic,
+                  actualBuyerFeeAtomic: fin.actualFeeAtomic ?? String(body.actualBuyerFeeAtomic ?? '0'),
+                  settledAt: new Date().toISOString(),
+                  ...(fin.blockHash ? { blockHash: fin.blockHash } : {}),
+                });
+                return json({ ok: true, order: ord }, 200);
+              }
+            }
             const ord = await orderEngine.markSettled(orderId, body as any);
             return json({ ok: true, order: ord }, 200);
           }
           if (action === 'deliver') {
-            const artifactBytes = Buffer.from(String(body.artifactBase64 ?? ''), 'base64');
+            const rawB64 = String(body.artifactBase64 ?? '').trim();
+            if (!rawB64) {
+              return json({ ok: false, code: 'EMPTY_DELIVERY_ARTIFACT', error: 'Non-empty artifactBase64 is required for verified delivery.' }, 400);
+            }
+            const artifactBytes = Buffer.from(rawB64, 'base64');
+            if (artifactBytes.byteLength === 0) {
+              return json({ ok: false, code: 'EMPTY_DELIVERY_ARTIFACT', error: 'Decoded delivery artifact is empty.' }, 400);
+            }
+            const deliveryContentType = String(body.contentType ?? 'application/octet-stream');
+            if (deliveryContentType.toLowerCase().includes('image/png')) {
+              const isPngSig =
+                artifactBytes.byteLength > 24 &&
+                artifactBytes[0] === 0x89 &&
+                artifactBytes[1] === 0x50 &&
+                artifactBytes[2] === 0x4e &&
+                artifactBytes[3] === 0x47 &&
+                artifactBytes[4] === 0x0d &&
+                artifactBytes[5] === 0x0a &&
+                artifactBytes[6] === 0x1a &&
+                artifactBytes[7] === 0x0a;
+              if (!isPngSig) {
+                return json({ ok: false, code: 'INVALID_PNG_ARTIFACT', error: 'Delivered image/png bytes failed PNG signature validation.' }, 400);
+              }
+            }
             const out = await orderEngine.markDelivered(orderId, {
               artifactBytes,
               expectedSha256: typeof body.expectedSha256 === 'string' ? body.expectedSha256 : undefined,
-              contentType: String(body.contentType ?? 'application/octet-stream'),
+              contentType: deliveryContentType,
               sellerDid: String(body.sellerDid ?? existingOrd.quote.sellerDid),
               retrievalTtlMs: typeof body.retrievalTtlMs === 'number' ? body.retrievalTtlMs : undefined,
             });
@@ -3094,6 +3314,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           body.payerAvailableFeeAtomic !== undefined && body.payerAvailableFeeAtomic !== null
             ? BigInt(String(body.payerAvailableFeeAtomic))
             : null;
+        let approveAlreadyHeldOrderIds: string[] | undefined;
         if (
           body.decision === 'approve' &&
           (availAsset === null || availFee === null) &&
@@ -3105,6 +3326,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             const hostedAvail = BigInt(hb.availableAtomic);
             if (availAsset === null) availAsset = hostedAvail;
             if (availFee === null) availFee = hostedAvail;
+            approveAlreadyHeldOrderIds = hostedTreasuryWorker.ledger.listActiveOrderHoldIds(existingOrd.ownerDid);
           } else {
             try {
               const bal = await fetchConcordiumSpendableBalance(existingOrd.quote.network, existingOrd.payerAddress, {
@@ -3123,6 +3345,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           evidence: body.evidence as any,
           payerAvailableAssetAtomic: availAsset,
           payerAvailableFeeAtomic: availFee,
+          alreadyHeldOrderIds: approveAlreadyHeldOrderIds,
           liveBindingNonce: typeof body.liveBindingNonce === 'string' ? body.liveBindingNonce : undefined,
           livePayerAddress: typeof body.livePayerAddress === 'string' ? body.livePayerAddress : undefined,
           pinnedUsdRate: (body.pinnedUsdRate as any) ?? undefined,
@@ -3407,7 +3630,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       const hbBearer = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7).trim() : '';
       const hbSession = hbBearer ? validateSessionToken(hbBearer, 'seller-studio') : null;
       const hbOwnerDid = hbSession?.identityRef ?? null;
-      const hbRawBody = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' ? (await readRawBody(req)) ?? '' : '';
+      const hbRawBodyOrNull =
+        req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' ? await readRawBody(req) : '';
+      if (hbRawBodyOrNull === null) {
+        res.setHeader('Connection', 'close');
+        return json({ ok: false, code: 'PAYLOAD_TOO_LARGE', error: 'Request body exceeds maximum size limit.' }, 413);
+      }
+      const hbRawBody = hbRawBodyOrNull;
       const hbBody: Record<string, any> = (() => {
         if (!hbRawBody) return {};
         try {
@@ -3449,11 +3678,39 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           });
         }
         const extReadiness = readExternalTreasuryReadiness();
-        const readiness = extReadiness
-          ? { verified: extReadiness.verified, reason: extReadiness.reason }
-          : hostedTreasuryWorker.hasDirectSigner
+        const directReadiness =
+          !extReadiness && hostedTreasuryWorker.hasDirectSigner
             ? await hostedTreasuryWorker.verifyReadiness(false)
-            : { verified: false, reason: 'Isolated payout worker readiness snapshot not available yet.' };
+            : null;
+        const readiness = extReadiness
+          ? {
+              verified: extReadiness.verified,
+              signerReady: extReadiness.signerReady,
+              depositCreditingReady: extReadiness.depositCreditingReady,
+              payoutWorkerReady: extReadiness.payoutWorkerReady,
+              reason: extReadiness.reason,
+              lastScanOk: extReadiness.lastScanOk,
+              lastScanAt: extReadiness.lastScanAt,
+              lastReconcileOk: extReadiness.lastReconcileOk,
+              orderEngineReadable: extReadiness.orderEngineReadable,
+              refusedPayoutCount: extReadiness.refusedPayoutCount,
+              lastTickError: extReadiness.lastTickError,
+            }
+          : directReadiness
+            ? {
+                verified: directReadiness.verified,
+                signerReady: directReadiness.verified,
+                depositCreditingReady: directReadiness.verified,
+                payoutWorkerReady: directReadiness.verified,
+                reason: directReadiness.reason,
+              }
+            : {
+                verified: false,
+                signerReady: false,
+                depositCreditingReady: false,
+                payoutWorkerReady: false,
+                reason: 'Isolated payout worker readiness snapshot not available yet.',
+              };
         const ownerAddr = ownerDid?.split(':').pop();
         let binding = null;
         if (ownerDid) {
@@ -3491,7 +3748,20 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           ok: true,
           enabled: true,
           verifiedDepositReady: readiness.verified,
+          signerReady: readiness.signerReady,
+          depositCreditingReady: readiness.depositCreditingReady,
+          payoutWorkerReady: readiness.payoutWorkerReady,
           readinessReason: readiness.reason,
+          workerTelemetry: extReadiness
+            ? {
+                lastScanOk: extReadiness.lastScanOk,
+                lastScanAt: extReadiness.lastScanAt,
+                lastReconcileOk: extReadiness.lastReconcileOk,
+                orderEngineReadable: extReadiness.orderEngineReadable,
+                refusedPayoutCount: extReadiness.refusedPayoutCount,
+                lastTickError: extReadiness.lastTickError,
+              }
+            : undefined,
           custodyDisclosure:
             'Hosted Mainnet Balance is operator-custodied in the verified Concordium Mainnet treasury. Deposits add funds only; spending authority still comes exclusively from your owner-signed Spend Control policy. Withdrawals return only to your pinned originating Concordium account and remain available even when agent spending is frozen.',
           network: hostedTreasuryWorker.ledger.configuredNetwork,
@@ -3533,7 +3803,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             ? (await hostedTreasuryWorker.verifyReadiness(false)).verified
             : false;
         if (!ready) {
-          return json({ ok: false, code: 'TREASURY_NOT_READY', error: 'Treasury signer readiness is not verified yet; deposits are paused.' }, 503);
+          return json(
+            {
+              ok: false,
+              code: 'TREASURY_NOT_READY',
+              error: extReadiness?.reason || 'Treasury signer, deposit scanner, or payout worker readiness is not verified yet; deposits are paused.',
+            },
+            503,
+          );
         }
         try {
           const senderAddress = String(hbBody.senderAddress ?? ownerDid.split(':').pop() ?? '').trim();
@@ -8095,16 +8372,22 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 }
 
 const MAX_BODY_BYTES = 1_048_576; // 1 MiB — control-plane default; uploads pass their own limit
-// KB uploads carry base64 file content (~33% inflation) — a 25 MiB body ≈ an 18 MB document.
+// KB uploads & verified PNG delivery payloads carry base64 file content (~33% inflation) — a 25 MiB body ≈ an 18 MB binary.
 const MAX_UPLOAD_BODY_BYTES = 25 * 1_048_576;
+const MAX_DELIVERY_BODY_BYTES = MAX_UPLOAD_BODY_BYTES;
 
 async function readRawBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<string | null> {
+  const declaredLen = Number(req.headers['content-length'] || 0);
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    req.pause();
+    return null;
+  }
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const c of req) {
     total += (c as Buffer).length;
     if (total > maxBytes) {
-      req.destroy();
+      req.pause();
       return null;
     }
     chunks.push(c as Buffer);

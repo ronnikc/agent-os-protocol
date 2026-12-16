@@ -48,6 +48,7 @@ const state = {
     'ccd:testnet': 'https://wallet-proxy.testnet.concordium.com',
   },
   launcherOrigin: null,
+  pairingChallenge: '',
   envelope: null,
   unlockedPayload: null,
   passphraseInRam: '',
@@ -435,6 +436,8 @@ async function boot() {
   const reqOrigin = params.get('launcherOrigin') || '';
   const ownerParam = params.get('ownerAddress') || '';
   const netParam = params.get('network') || '';
+  const challengeParam = params.get('pairingChallenge') || '';
+  if (challengeParam) state.pairingChallenge = challengeParam;
   if (ownerParam && $('wallet-owner-address')) $('wallet-owner-address').value = ownerParam;
   if ((netParam === 'ccd:mainnet' || netParam === 'ccd:testnet') && $('wallet-network')) $('wallet-network').value = netParam;
 
@@ -458,17 +461,27 @@ async function boot() {
     state.signedOrderJournal = new Map(savedJournal);
   }
 
-  // W1: Capture Identity Provider redirect callback (`?ipCallback=1&ipId=...&code_uri=...` or `#code_uri=...`)!
+  // W1: Capture Identity Provider redirect callback WITHOUT overwriting the immutable initiated ipId!
   const cb = parseIdentityCallbackParams(window.location.search, window.location.hash);
   if (cb.isCallback && cb.codeUri) {
-    state.pendingIpSession = {
-      ...(state.pendingIpSession || {}),
-      ipId: cb.ipId ?? state.pendingIpSession?.ipId ?? 0,
-      codeUri: cb.codeUri,
-      returnedAt: new Date().toISOString(),
-    };
-    await idbPut(PENDING_IP_KEY, state.pendingIpSession);
-    if ($('ip-callback-input')) $('ip-callback-input').value = cb.codeUri;
+    const initiatedIpId = Number.isInteger(state.pendingIpSession?.ipId) ? state.pendingIpSession.ipId : null;
+    if (initiatedIpId !== null && Number.isInteger(cb.ipId) && cb.ipId !== initiatedIpId) {
+      setStatus(
+        'account-status',
+        `✗ Rejected mismatched Identity Provider callback (callback ipId #${cb.ipId} !== initiated ipId #${initiatedIpId}).`,
+        true,
+      );
+    } else {
+      state.pendingIpSession = {
+        ...(state.pendingIpSession || {}),
+        ipId: initiatedIpId ?? cb.ipId ?? 0,
+        callbackIpId: cb.ipId ?? initiatedIpId ?? 0,
+        codeUri: cb.codeUri,
+        returnedAt: new Date().toISOString(),
+      };
+      await idbPut(PENDING_IP_KEY, state.pendingIpSession);
+      if ($('ip-callback-input')) $('ip-callback-input').value = cb.codeUri;
+    }
     // Strip code_uri from URL bar so callback tokens never linger in history
     try {
       window.history.replaceState({}, document.title, window.location.pathname);
@@ -977,17 +990,52 @@ $('btn-lock-vault')?.addEventListener('click', () => {
   state.unlockedPayload = null;
   state.passphraseInRam = '';
   state.sessionExpiresAtSec = 0;
+  // Clear bound signing grant immediately on wallet lock!
+  state.boundPolicyDigest = '';
+  state.maxPerOrderMicroCcd = undefined;
+  state.grantExpiresAtSec = 0;
   renderStateUi();
   notifyLauncher('WALLET_OFFLINE', { reason: 'Locked by owner' });
 });
 
-// W4: Quote live fee, broadcast once strictly to pinned owner destination, wait for finality & refresh balance!
+// W4: Quote live fee, reconcile any outstanding return FIRST, broadcast once strictly to pinned owner destination, wait for finality & refresh balance!
 $('btn-return-funds')?.addEventListener('click', async () => {
   if (!state.unlockedPayload || !state.envelope?.publicMetadata?.dedicatedAccountAddress) return;
   const meta = state.envelope.publicMetadata;
   const amtRaw = ($('return-funds-amount')?.value || '').trim();
   if (!meta.ownerAccountAddress) return setStatus('active-status', 'Verified pinned owner account address is required.', true);
   try {
+    // Reconcile any prior Return of Funds BEFORE allowing a new return (prevents duplicate sends on lost response / reload)!
+    if (state.pendingReturnRecord?.txHash) {
+      setStatus('active-status', `Reconciling previous Return of Funds tx ${state.pendingReturnRecord.txHash.slice(0, 12)}… before starting a new return…`);
+      const prevRes = await fetch(
+        `${state.lobbyOrigin}/api/v1/spend-control/concordium/tx-status?network=${encodeURIComponent(state.pendingReturnRecord.network || meta.network)}&txHash=${encodeURIComponent(state.pendingReturnRecord.txHash)}`,
+      ).catch(() => null);
+      const prevJson = prevRes ? await prevRes.json().catch(() => ({})) : {};
+      if (prevJson?.status === 'finalized') {
+        await idbPut(PENDING_RETURN_KEY, null);
+        state.pendingReturnRecord = null;
+        await refreshDedicatedBalance();
+        setStatus('active-status', `✓ Previous Return of Funds finalized on-chain (actual fee ${formatMicroCcd(prevJson.actualFeeAtomic || '0')} CCD). Balance refreshed.`);
+        return;
+      }
+      if (prevJson?.status === 'rejected') {
+        const rejHash = state.pendingReturnRecord.txHash;
+        await idbPut(PENDING_RETURN_KEY, null);
+        state.pendingReturnRecord = null;
+        await refreshDedicatedBalance();
+        setStatus('active-status', `Previous Return of Funds tx ${rejHash.slice(0, 12)}… was rejected on-chain (fee ${formatMicroCcd(prevJson.actualFeeAtomic || '0')} CCD). Balance refreshed — you may now retry.`, true);
+        return;
+      }
+      const prevExp = Number(state.pendingReturnRecord.expiryUnixSec || 0);
+      const isExpiredAbsent = prevExp > 0 && Math.floor(Date.now() / 1000) > prevExp + 60 && String(prevJson?.chainStatus || '').toLowerCase() === 'absent';
+      if (isExpiredAbsent) {
+        await idbPut(PENDING_RETURN_KEY, null);
+        state.pendingReturnRecord = null;
+      } else {
+        throw new Error(`Previous Return of Funds tx ${state.pendingReturnRecord.txHash.slice(0, 12)}… is still pending finality on-chain. Wait for finality before initiating another transfer.`);
+      }
+    }
     sdk.AccountAddress.fromBase58(meta.ownerAccountAddress);
     assertDedicatedDistinctFromOwner(sdk, meta.ownerAccountAddress, meta.dedicatedAccountAddress);
     const micro = ccdDecimalToMicro(amtRaw);
@@ -1032,6 +1080,7 @@ $('btn-return-funds')?.addEventListener('click', async () => {
     const pendingReturn = {
       txHash: signed.txHash,
       nonce: signed.nonce,
+      expiryUnixSec: signed.expiryUnixSec,
       network: meta.network,
       destination: meta.ownerAccountAddress,
       amountMicroCcd: signed.amountMicroCcd,
@@ -1091,6 +1140,11 @@ window.addEventListener('message', async (event) => {
   }
   const msg = event.data;
   if (!msg || msg.channel !== 'agent-os-wallet-signer/v1') return;
+  // Require the active opener window for privileged grant/signing requests when opened via /launch/!
+  const isPrivilegedOp = msg.type === 'BIND_SESSION_GRANT' || msg.type === 'SIGN_AUTHORIZED_ORDER' || msg.type === 'PROVE_CONTROL';
+  if (isPrivilegedOp && (!window.opener || event.source !== window.opener)) {
+    return;
+  }
   state.launcherOrigin = event.origin;
   const reply = (ok, payload) => {
     event.source?.postMessage(
@@ -1127,6 +1181,9 @@ window.addEventListener('message', async (event) => {
       });
     }
     if (msg.type === 'BIND_SESSION_GRANT') {
+      if (state.pairingChallenge && String(msg.payload?.pairingChallenge || '') !== state.pairingChallenge) {
+        return reply(false, { code: 'PAIRING_CHALLENGE_MISMATCH', error: 'Session grant pairing challenge does not match this wallet window.' });
+      }
       const policyDigest = String(msg.payload?.policyDigest || '').trim();
       const maxPerOrderMicroCcd = msg.payload?.maxPerOrderMicroCcd;
       const grantExpiresAtSec = Number(msg.payload?.grantExpiresAtSec || 0);
@@ -1140,12 +1197,12 @@ window.addEventListener('message', async (event) => {
           error: 'policyDigest and explicit owner-defined maxPerOrderMicroCcd ("unlimited" or integer microCCD) are required.',
         });
       }
-      if (grantExpiresAtSec && (!Number.isFinite(grantExpiresAtSec) || grantExpiresAtSec <= nowSec)) {
-        return reply(false, { code: 'GRANT_EXPIRED', error: 'Cannot bind an already expired policy grant.' });
+      if (!Number.isFinite(grantExpiresAtSec) || grantExpiresAtSec <= nowSec) {
+        return reply(false, { code: 'GRANT_EXPIRED', error: 'Explicit future grantExpiresAtSec is required (no fallback expiry).' });
       }
       state.boundPolicyDigest = policyDigest;
       state.maxPerOrderMicroCcd = maxPerOrderMicroCcd;
-      state.grantExpiresAtSec = grantExpiresAtSec || nowSec + 3600;
+      state.grantExpiresAtSec = grantExpiresAtSec;
       return reply(true, {
         bound: true,
         policyDigest: state.boundPolicyDigest,
@@ -1175,6 +1232,9 @@ window.addEventListener('message', async (event) => {
       });
     }
     if (msg.type === 'SIGN_AUTHORIZED_ORDER') {
+      if (state.pairingChallenge && String(msg.payload?.pairingChallenge || '') !== state.pairingChallenge) {
+        return reply(false, { code: 'PAIRING_CHALLENGE_MISMATCH', error: 'Order signing pairing challenge does not match this wallet window.' });
+      }
       const meta = state.envelope?.publicMetadata;
       const rec = await signScopedAuthorizedOrderInWallet(sdk, {
         unlockedSession: {

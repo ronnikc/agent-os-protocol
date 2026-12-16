@@ -162,6 +162,8 @@ export class HostedTaskRunner {
   private artifactMemoryStore = new Map<string, Buffer>();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private activeTaskIds = new Set<string>();
+  /** Tasks that have crossed the payment commitment boundary; `stopTask()` is mutually exclusive with commitment! */
+  private committingTaskIds = new Set<string>();
 
   constructor(options: HostedTaskRunnerOptions) {
     this.orderEngine = options.orderEngine;
@@ -280,7 +282,7 @@ export class HostedTaskRunner {
     return toPublicTask(rec);
   }
 
-  /** Stops an unexecuted or waiting task WITHOUT freezing the agent's budget. */
+  /** Stops an unexecuted or waiting task WITHOUT freezing the agent's budget. Mutually exclusive with payment commitment. */
   stopTask(taskId: string, ownerDid: string): PublicHostedTaskRecord {
     const rec = this.tasks.get(taskId);
     if (!rec || rec.ownerDid !== ownerDid) {
@@ -289,8 +291,33 @@ export class HostedTaskRunner {
     if (rec.status === 'delivered') {
       throw new Error('Cannot stop a task that has already been delivered.');
     }
-    if (rec.status === 'verifying_payment' || rec.status === 'paid_retrieving') {
+    if (
+      this.committingTaskIds.has(taskId) ||
+      rec.status === 'verifying_payment' ||
+      rec.status === 'paid_retrieving' ||
+      Boolean(rec.internalPaymentId) ||
+      Boolean(rec.payoutTxHash)
+    ) {
       throw new Error('Payment is already committed on-chain or settled; delivery recovery will complete without charging again.');
+    }
+    if (rec.orderId) {
+      const ord = this.orderEngine.getOrderStatus(rec.orderId);
+      if (
+        ord &&
+        (ord.status === 'submitted' ||
+          ord.status === 'recovery_pending' ||
+          ord.status === 'paid_delivery_pending' ||
+          ord.status === 'settled' ||
+          ord.status === 'delivered')
+      ) {
+        throw new Error('Payment is already committed on-chain or settled; delivery recovery will complete without charging again.');
+      }
+      const existingExt = this.hostedTreasuryWorker.ledger
+        .listExternalPayouts(ownerDid)
+        .find((p) => p.orderId === rec.orderId);
+      if (existingExt || this.hostedTreasuryWorker.ledger.findInternalOrderPayment(rec.orderId)) {
+        throw new Error('Payment is already committed on-chain or settled; delivery recovery will complete without charging again.');
+      }
     }
     rec.status = 'stopped';
     rec.statusDetail = 'Stopped by owner before payment commitment (agent budget remains unchanged).';
@@ -318,13 +345,28 @@ export class HostedTaskRunner {
   }
 
   private savePrivateArtifactBytes(taskId: string, bytes: Buffer): void {
+    if (!bytes || bytes.byteLength === 0) {
+      throw new Error('EMPTY_PRIVATE_ARTIFACT: Refusing to store 0-byte private artifact.');
+    }
     const p = this.artifactFilePath(taskId);
     if (p) {
       mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
-      writeFileSync(p, bytes, { mode: 0o600 });
+      const tmp = `${p}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+      writeFileSync(tmp, bytes, { mode: 0o600 });
+      renameSync(tmp, p);
+      // Verify durable readback length before allowing delivery receipt commit
+      if (!existsSync(p) || readFileSync(p).byteLength !== bytes.byteLength) {
+        throw new Error('PRIVATE_ARTIFACT_PERSIST_VERIFY_FAILED: Stored private artifact could not be verified on disk.');
+      }
     } else {
       this.artifactMemoryStore.set(taskId, Buffer.from(bytes));
     }
+  }
+
+  private hasStoredPrivateArtifact(taskId: string): boolean {
+    const p = this.artifactFilePath(taskId);
+    if (p) return existsSync(p);
+    return this.artifactMemoryStore.has(taskId);
   }
 
   /** Retrieves private artifact bytes for an authorized owner/paired device (NEVER exposes token in URL). */
@@ -371,9 +413,47 @@ export class HostedTaskRunner {
           task.updatedAt = new Date(this.nowFn()).toISOString();
           this.persist();
         }
-      } else if (task.status === 'verifying_payment' && task.orderId) {
+      } else if ((task.status === 'verifying_payment' || task.status === 'paid_retrieving') && task.orderId) {
         await this.executeTask(task.taskId);
         processed += 1;
+      } else if (task.status === 'paused') {
+        // Reconcile paused tasks immediately if payment was ALREADY committed (even while budget remains frozen!),
+        // OR resume once the owner unfreezes the budget!
+        const hasCommittedOrder = (() => {
+          if (!task.orderId) return false;
+          const ord = this.orderEngine.getOrderStatus(task.orderId);
+          if (
+            ord &&
+            (ord.status === 'submitted' ||
+              ord.status === 'recovery_pending' ||
+              ord.status === 'paid_delivery_pending' ||
+              ord.status === 'settled' ||
+              ord.status === 'delivered')
+          ) {
+            return true;
+          }
+          if (this.hostedTreasuryWorker.isEnabled) {
+            const hasExt = this.hostedTreasuryWorker.ledger
+              .listExternalPayouts(task.ownerDid)
+              .some((p) => p.orderId === task.orderId);
+            if (hasExt || this.hostedTreasuryWorker.ledger.findInternalOrderPayment(task.orderId)) {
+              return true;
+            }
+          }
+          return false;
+        })();
+        if (hasCommittedOrder) {
+          await this.executeTask(task.taskId);
+          processed += 1;
+        } else {
+          const bSummary = this.orderEngine.getBudgetSummary(task.budgetId, task.ownerDid);
+          if (bSummary && !bSummary.budget.frozen && !bSummary.budget.revoked && this.hostedTreasuryWorker.isEnabled) {
+            if (!task.scheduledForIso || Date.parse(task.scheduledForIso) <= now) {
+              await this.executeTask(task.taskId);
+              processed += 1;
+            }
+          }
+        }
       }
     }
     return processed;
@@ -381,12 +461,12 @@ export class HostedTaskRunner {
 
   /**
    * Executes or resumes a single hosted task cleanly through the authoritative order engine and
-   * isolated owner balance. Safe to call repeatedly after restarts or approvals!
+   * isolated owner balance. Safe to call repeatedly after restarts, freezes, or approvals!
    */
   async executeTask(taskId: string): Promise<PublicHostedTaskRecord> {
     const task = this.tasks.get(taskId);
     if (!task) throw new Error(`Hosted task "${taskId}" not found.`);
-    if (task.status === 'stopped' || task.status === 'delivered') {
+    if (task.status === 'stopped' || (task.status === 'delivered' && this.hasStoredPrivateArtifact(taskId))) {
       return toPublicTask(task);
     }
     if (this.activeTaskIds.has(taskId)) {
@@ -407,10 +487,6 @@ export class HostedTaskRunner {
         saveStatus('needs_signature', 'No signed Spend Control policy found for this agent.');
         return toPublicTask(task);
       }
-      if (budgetSummary.budget.frozen || budgetSummary.budget.revoked) {
-        saveStatus('paused', budgetSummary.budget.frozenReason || 'Agent spending is paused (frozen by owner).');
-        return toPublicTask(task);
-      }
       const policy = budgetSummary.budget.policy;
       if ((policy.fundingSource ?? 'dedicated_payer') !== 'hosted_balance') {
         saveStatus(
@@ -424,16 +500,102 @@ export class HostedTaskRunner {
         return toPublicTask(task);
       }
 
-      // Fast-path: Delivery recovery if order was ALREADY settled! Never pay twice!
+      // CRITICAL P0-4 FIX: Reconcile ANY already-paid or already-submitted order BEFORE checking freeze
+      // AND BEFORE fetching a fresh quote! Freeze blocks NEW spending; existing payments MUST still settle & deliver!
       if (task.orderId) {
         const existingOrd = this.orderEngine.getOrderStatus(task.orderId);
         if (existingOrd?.status === 'delivered') {
-          saveStatus('delivered', 'Order delivered and private result stored.');
-          return toPublicTask(task);
+          if (task.privateRetrievalToken && this.hasStoredPrivateArtifact(task.taskId)) {
+            saveStatus('delivered', 'Order delivered and private result stored.');
+            return toPublicTask(task);
+          }
+          // Recovery path if process crashed after receipt or storage was missing: idempotent redelivery!
+          return await this.completeDeliveryForSettledOrder(task, existingOrd);
         }
         if (existingOrd?.status === 'paid_delivery_pending' || existingOrd?.status === 'settled') {
           return await this.completeDeliveryForSettledOrder(task, existingOrd);
         }
+        if (existingOrd && (existingOrd.status === 'submitted' || existingOrd.status === 'recovery_pending')) {
+          // 1) Check committed internal hosted payment first (no fresh quote needed!)
+          const internalPaid = this.hostedTreasuryWorker.ledger.findInternalOrderPayment(existingOrd.orderId);
+          if (internalPaid) {
+            task.settlementRoute = 'internal_payable';
+            task.internalPaymentId = internalPaid.internalPaymentId;
+            task.actualChargeAtomic = internalPaid.amountAtomic;
+            task.actualFeeAtomic = '0';
+            const settledOrd = await this.orderEngine.markSettled(existingOrd.orderId, {
+              kind: 'hosted_allowance_payable',
+              internalPaymentId: internalPaid.internalPaymentId,
+              verifiedOnChain: false,
+              actualPurchaseAtomic: internalPaid.amountAtomic,
+              actualBuyerFeeAtomic: '0',
+              settledAt: new Date(this.nowFn()).toISOString(),
+            });
+            this.persist();
+            return await this.completeDeliveryForSettledOrder(task, settledOrd);
+          }
+
+          // 2) Check queued/broadcasting/settled/rejected external payout record (no fresh quote needed!)
+          const existingExt = this.hostedTreasuryWorker.ledger
+            .listExternalPayouts(task.ownerDid)
+            .find((p) => p.orderId === existingOrd.orderId);
+          if (existingExt) {
+            task.settlementRoute = 'external_onchain';
+            if (existingExt.status === 'rejected') {
+              const bFee = existingExt.buyerChargedFeeAtomic ?? '0';
+              task.payoutTxHash = existingExt.payoutTxHash;
+              task.actualNetworkFeeAtomic = existingExt.actualFeeAtomic ?? '0';
+              task.actualFeeAtomic = bFee;
+              task.operatorFeeExcessAtomic = existingExt.operatorFeeExcessAtomic ?? '0';
+              await this.orderEngine
+                .markFailedOnChain(existingOrd.orderId, {
+                  txHash: existingExt.payoutTxHash,
+                  actualBuyerFeeAtomic: bFee,
+                  reason: 'External merchant payout rejected on-chain.',
+                })
+                .catch(() => {});
+              saveStatus(
+                'failed',
+                `External transfer rejected on-chain (buyer fee: ${bFee} microCCD, operator excess: ${task.operatorFeeExcessAtomic} microCCD). Hold released.`,
+              );
+              return toPublicTask(task);
+            }
+            if (existingExt.status === 'settled' && existingExt.payoutTxHash) {
+              const bFee = existingExt.buyerChargedFeeAtomic ?? (existingExt.feePayer === 'buyer' ? (existingExt.actualFeeAtomic ?? '0') : '0');
+              task.payoutTxHash = existingExt.payoutTxHash;
+              task.actualChargeAtomic = existingOrd.quote.purchaseAtomic;
+              task.actualFeeAtomic = bFee;
+              task.actualNetworkFeeAtomic = existingExt.actualFeeAtomic ?? '0';
+              task.operatorFeeExcessAtomic = existingExt.operatorFeeExcessAtomic ?? '0';
+              await this.orderEngine.recordSubmittedTxHash(existingOrd.orderId, { txHash: existingExt.payoutTxHash }).catch(() => {});
+              const settledOrd = await this.orderEngine.markSettled(existingOrd.orderId, {
+                kind: 'direct_onchain',
+                txHash: existingExt.payoutTxHash,
+                verifiedOnChain: true,
+                actualPurchaseAtomic: existingOrd.quote.purchaseAtomic,
+                actualBuyerFeeAtomic: bFee,
+                settledAt: existingExt.settledAt ?? new Date(this.nowFn()).toISOString(),
+              });
+              this.persist();
+              return await this.completeDeliveryForSettledOrder(task, settledOrd);
+            }
+            saveStatus(
+              'verifying_payment',
+              'Queued for isolated on-chain treasury payout worker. Payment finality will update automatically.',
+            );
+            return toPublicTask(task);
+          }
+        }
+      }
+
+      // Freeze / revoke check applies ONLY to new (uncommitted) spending!
+      if (budgetSummary.budget.frozen || budgetSummary.budget.revoked) {
+        saveStatus('paused', budgetSummary.budget.frozenReason || 'Agent spending is paused (frozen by owner).');
+        return toPublicTask(task);
+      }
+
+      if ((task.status as HostedTaskStatus) === 'stopped') {
+        return toPublicTask(task);
       }
 
       saveStatus('running', `Fetching fresh quote for ${task.serviceName}…`);
@@ -443,6 +605,10 @@ export class HostedTaskRunner {
         externalEndpointUrl: task.externalEndpointUrl,
         network,
       });
+      // Re-check stopTask() immediately after async quote fetch (mutually exclusive with payment commitment!)
+      if ((task.status as HostedTaskStatus) === 'stopped') {
+        return toPublicTask(task);
+      }
       if (!quote) {
         saveStatus('failed', `Live service "${task.serviceSlug}" is unavailable or does not accept ${network} CCD.`);
         return toPublicTask(task);
@@ -451,7 +617,6 @@ export class HostedTaskRunner {
       task.settlementRoute = quote.route;
       task.assetId = quote.assetId;
       if (quote.externalEndpointUrl) {
-        // Bug #4b: Persist server-verified external endpoint onto task so slug-only external tasks retain it for fulfillment & retries!
         task.externalEndpointUrl = quote.externalEndpointUrl;
       }
       if (quote.expectedContentType) {
@@ -460,8 +625,10 @@ export class HostedTaskRunner {
       this.persist();
 
       // Strictly read THIS owner's isolated available hosted balance (never pooled treasury balance!)
+      // Pass `alreadyHeldOrderIds` so holds already deducted in `HostedPilotLedger` are never double-deducted in `OrderEngine`.
       const ownerBalances = this.hostedTreasuryWorker.ledger.getOwnerBalances(task.ownerDid);
       const ownerAvail = BigInt(ownerBalances.availableAtomic);
+      const alreadyHeldOrderIds = this.hostedTreasuryWorker.ledger.listActiveOrderHoldIds(task.ownerDid);
 
       let order: AuthoritativeOrderRecord | null = task.orderId
         ? this.orderEngine.getOrderStatus(task.orderId)
@@ -495,6 +662,7 @@ export class HostedTaskRunner {
           },
           payerAvailableAssetAtomic: ownerAvail,
           payerAvailableFeeAtomic: ownerAvail,
+          alreadyHeldOrderIds,
         });
 
         if (!resv.ok || !resv.order) {
@@ -514,6 +682,14 @@ export class HostedTaskRunner {
         this.persist();
       }
 
+      // Re-check stopTask() right before crossing the payment commitment boundary!
+      if ((task.status as HostedTaskStatus) === 'stopped') {
+        if (order.status === 'reserved' || order.status === 'authorized') {
+          await this.orderEngine.markFailedBeforeSubmit(order.orderId, 'Stopped by owner before payment commitment.').catch(() => {});
+        }
+        return toPublicTask(task);
+      }
+
       if (order.status === 'approval_pending') {
         saveStatus(
           'waiting_approval',
@@ -526,6 +702,9 @@ export class HostedTaskRunner {
         saveStatus('failed', order.decisionReason || `Order is in non-executable state "${order.status}".`);
         return toPublicTask(task);
       }
+
+      // Lock out `stopTask()` atomically as we enter the payment commitment boundary!
+      this.committingTaskIds.add(taskId);
 
       // Reserve funds in THIS owner's hosted balance atomically (competes safely with other agents & withdrawals!)
       const feeReserve = quote.route === 'external_onchain' && quote.feePayer === 'buyer' ? quote.buyerFeeAtomic : '0';
@@ -712,6 +891,7 @@ export class HostedTaskRunner {
       saveStatus('failed', err?.message || 'Hosted task execution failed.');
       return toPublicTask(task);
     } finally {
+      this.committingTaskIds.delete(taskId);
       this.activeTaskIds.delete(taskId);
     }
   }
@@ -732,7 +912,7 @@ export class HostedTaskRunner {
     if (!ord || (ord.status !== 'paid_delivery_pending' && ord.status !== 'settled' && ord.status !== 'delivered')) {
       throw new Error(`Order "${task.orderId}" is not settled yet (status=${ord?.status ?? 'missing'}).`);
     }
-    if (ord.status === 'delivered' && task.privateRetrievalToken) {
+    if (ord.status === 'delivered' && task.privateRetrievalToken && this.hasStoredPrivateArtifact(task.taskId)) {
       return toPublicTask(task);
     }
     return this.completeDeliveryForSettledOrder(task, ord);
@@ -792,6 +972,9 @@ export class HostedTaskRunner {
         }
       }
 
+      // CRITICAL P0-4 FIX: Stage & verify private bytes durably BEFORE committing `orderEngine.markDelivered()`,
+      // so a storage failure keeps the paid order in `paid_delivery_pending` for clean recovery!
+      this.savePrivateArtifactBytes(task.taskId, fulfilled.artifactBytes);
       const delivered = await this.orderEngine.markDelivered(order.orderId, {
         artifactBytes: fulfilled.artifactBytes,
         expectedSha256: fulfilled.expectedSha256,
@@ -799,7 +982,6 @@ export class HostedTaskRunner {
         sellerDid: fulfilled.sellerDid,
         retrievalTtlMs: 7 * 24 * 60 * 60_000,
       });
-      this.savePrivateArtifactBytes(task.taskId, fulfilled.artifactBytes);
 
       task.status = 'delivered';
       task.statusDetail = 'Paid and delivered privately. Open or download below.';

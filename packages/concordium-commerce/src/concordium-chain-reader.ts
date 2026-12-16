@@ -313,6 +313,8 @@ export class ConcordiumNonceAllocator {
 
 export interface ConcordiumSubmissionStatusResult {
   status: 'finalized' | 'rejected' | 'uncertain';
+  /** Underlying Concordium wallet-proxy submissionStatus value (`finalized` | `committed` | `received` | `absent`), when reported. */
+  chainStatus?: string;
   outcome?: string;
   blockHash?: string;
   /** Exact microCCD fee charged on-chain; undefined if not yet reported (never silently substituted with '0'!). */
@@ -339,6 +341,7 @@ export async function fetchConcordiumTransactionFinality(
   const pollTimeoutMs = opts.pollTimeoutMs ?? 0;
   const pollIntervalMs = opts.pollIntervalMs ?? 1500;
   const deadline = Date.now() + Math.max(0, pollTimeoutMs);
+  let lastChainStatus: string | undefined;
 
   while (true) {
     const res = await fetcher(`${proxy}/v0/submissionStatus/${encodeURIComponent(txHash)}`, {
@@ -358,12 +361,17 @@ export async function fetchConcordiumTransactionFinality(
         rejectReason?: unknown;
       } | null;
 
+      if (typeof data?.status === 'string' && data.status.trim()) {
+        lastChainStatus = data.status.trim().toLowerCase();
+      }
+
       if (data?.status === 'finalized') {
         const costStr = data.cost !== undefined && /^\d+$/.test(String(data.cost)) ? String(data.cost) : undefined;
         const amountStr = data.amount !== undefined && /^\d+$/.test(String(data.amount)) ? String(data.amount) : undefined;
         if (data.outcome === 'success') {
           return {
             status: 'finalized',
+            chainStatus: 'finalized',
             outcome: 'success',
             blockHash: data.blockHashes?.[0],
             actualFeeAtomic: costStr,
@@ -374,6 +382,7 @@ export async function fetchConcordiumTransactionFinality(
         }
         return {
           status: 'rejected',
+          chainStatus: 'finalized',
           outcome: data.outcome || 'reject',
           blockHash: data.blockHashes?.[0],
           actualFeeAtomic: costStr,
@@ -388,6 +397,7 @@ export async function fetchConcordiumTransactionFinality(
     if (Date.now() >= deadline) {
       return {
         status: 'uncertain',
+        ...(lastChainStatus ? { chainStatus: lastChainStatus } : {}),
         reason: pollTimeoutMs > 0 ? 'Timed out waiting for Concordium finality.' : 'Transaction not finalized yet.',
       };
     }

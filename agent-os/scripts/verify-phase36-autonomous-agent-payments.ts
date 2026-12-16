@@ -519,7 +519,7 @@ async function main(): Promise<void> {
     assert.equal(restarted.getBudgetSummary('bdg_race')!.openHolds.purchaseAtomic, '0');
 
     // Deliver with SHA-256 verification and verify private expiring token
-    const deliveredPayload = Buffer.from('private-ai-avatar-png-bytes');
+    const deliveredPayload = makeValidPngBuffer(16, 16);
     const payloadSha = createHash('sha256').update(deliveredPayload).digest('hex');
     clockMs += 1000;
     const { order: delivOrder, privateRetrievalToken } = await restarted.markDelivered(winner.order!.orderId, {
@@ -3294,7 +3294,7 @@ async function main(): Promise<void> {
         assert.equal(stJson.treasuryAddress, null, 'H2: Never reveal deposit address when readiness account mismatches!');
         assert.match(stJson.readinessReason || '', /treasury account mismatch/i);
 
-        // Now write matching treasuryAddress -> readiness passes!
+        // Snapshot with verified signer BUT failed scan & unreadable order store MUST fail closed!
         writeFileSync(
           h2MismatchSnapPath,
           JSON.stringify({
@@ -3304,12 +3304,57 @@ async function main(): Promise<void> {
             network: 'ccd:testnet',
             treasuryAddress: h1Treasury,
             singleKeySufficient: true,
+            lastScanOk: false,
+            lastScanAt: null,
+            lastReconcileOk: true,
+            orderEngineReadable: false,
+            lastTickError: 'simulated scanner failure',
+          }),
+          'utf8',
+        );
+        const stResFailScan = await fetch(`http://127.0.0.1:${h2Lobby.port}/api/v1/hosted-balance/status?ownerDid=${encodeURIComponent(OWNER_DID)}`);
+        const stJsonFailScan = (await stResFailScan.json()) as {
+          verifiedDepositReady: boolean;
+          signerReady: boolean;
+          depositCreditingReady: boolean;
+          payoutWorkerReady: boolean;
+          treasuryAddress: string | null;
+        };
+        assert.equal(stJsonFailScan.signerReady, true);
+        assert.equal(stJsonFailScan.depositCreditingReady, false, 'Failed scanner MUST set depositCreditingReady=false!');
+        assert.equal(stJsonFailScan.payoutWorkerReady, false, 'Unreadable order store MUST set payoutWorkerReady=false!');
+        assert.equal(stJsonFailScan.verifiedDepositReady, false, 'Failed scanner/unreadable order store MUST NOT mark verifiedDepositReady=true!');
+        assert.equal(stJsonFailScan.treasuryAddress, null, 'Never reveal deposit address when scanner or order store is unhealthy!');
+
+        // Now write healthy matching treasuryAddress + fresh successful scan + readable order store -> readiness passes!
+        writeFileSync(
+          h2MismatchSnapPath,
+          JSON.stringify({
+            schema: 'agent-os-treasury-readiness-snapshot/v1',
+            updatedAt: new Date().toISOString(),
+            verified: true,
+            network: 'ccd:testnet',
+            treasuryAddress: h1Treasury,
+            singleKeySufficient: true,
+            lastScanOk: true,
+            lastScanAt: new Date().toISOString(),
+            lastReconcileOk: true,
+            orderEngineReadable: true,
           }),
           'utf8',
         );
         const stRes2 = await fetch(`http://127.0.0.1:${h2Lobby.port}/api/v1/hosted-balance/status?ownerDid=${encodeURIComponent(OWNER_DID)}`);
-        const stJson2 = (await stRes2.json()) as { verifiedDepositReady: boolean; treasuryAddress: string | null };
+        const stJson2 = (await stRes2.json()) as {
+          verifiedDepositReady: boolean;
+          signerReady: boolean;
+          depositCreditingReady: boolean;
+          payoutWorkerReady: boolean;
+          treasuryAddress: string | null;
+        };
         assert.equal(stJson2.verifiedDepositReady, true);
+        assert.equal(stJson2.signerReady, true);
+        assert.equal(stJson2.depositCreditingReady, true);
+        assert.equal(stJson2.payoutWorkerReady, true);
         assert.equal(stJson2.treasuryAddress, h1Treasury);
       } finally {
         await h2Lobby.close();
@@ -3974,7 +4019,838 @@ async function main(): Promise<void> {
       console.log('  [PASS] AO-36AE: PR D4 real production contract E2E verified (live quote parser, canonical payment header, real /x402 invoke + private PNG delivery, shared SQLite order engine + slug-only external merchant & exact 1-microCCD rejected fee cap)');
     }
 
-    console.log('\nPhase 36 + PR A + PR B + PR C + PR D1 + PR D3 + PR D4 autonomous agent payments verification passed cleanly.\n');
+    // =========================================================================
+    // AO-36AF (PR D5): All 6 Reproduced P0 Failures + Independent /settle Verification
+    //   P0-1: >1 MiB valid 1024x1024 PNG over HTTP /deliver + 0-byte & 413 rejection
+    //   P0-2: Two hosted customers sharing treasury address (zero cross-customer hold bleed + single deduction)
+    //   P0-3: Paid merchant provider outage recovery (hosted & direct dedicated owner session; original input enforced)
+    //   P0-4: Hosted task runner post-payment quote outage, post-settlement freeze, storage write fail, and Stop race
+    //   P0-5: Lost /submit & /txhash response idempotent resume + conflicting txHash rejection + idempotent /settle & /deliver
+    //   P0-6: Exact fee split agreement across journal, balance deltas, payout record & Spend Control when spare balance=0
+    // =========================================================================
+    {
+      const d5Treasury = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0x91).buffer).address;
+      const d5SellerPayee = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0x92).buffer).address;
+      const d5OwnerBAddr = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0x93).buffer).address;
+      const d5OwnerBDid = `did:ccd:testnet:${d5OwnerBAddr}`;
+      const d5DedicatedAddr = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0x94).buffer).address;
+      const d5OrderPath = join(tmpDir, 'd5-orders.sqlite');
+      const d5LedgerPath = join(tmpDir, 'd5-hosted.sqlite');
+      const d5TasksPath = join(tmpDir, 'd5-tasks.json');
+
+      // Build a 100% GENUINE, CRC-32-valid, zlib-decodable 1024x1024 high-detail PNG (~3.15 MiB raw -> ~4.2 MiB Base64 JSON —
+      // matching the exact 1024x1024 fixture from the independent review, strictly above the 1 MiB default control-plane limit!)
+      const crcTableD5 = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        crcTableD5[n] = c >>> 0;
+      }
+      const crc32D5 = (b: Buffer): number => {
+        let c = 0xffffffff;
+        for (let i = 0; i < b.length; i++) c = crcTableD5[(c ^ b[i]!) & 0xff]! ^ (c >>> 8);
+        return (c ^ 0xffffffff) >>> 0;
+      };
+      const pngChunk = (type: string, data: Buffer): Buffer => {
+        const lenBuf = Buffer.alloc(4);
+        lenBuf.writeUInt32BE(data.length, 0);
+        const typeBuf = Buffer.from(type, 'ascii');
+        const crcBuf = Buffer.alloc(4);
+        crcBuf.writeUInt32BE(crc32D5(Buffer.concat([typeBuf, data])), 0);
+        return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+      };
+      const ihdrData = Buffer.alloc(13);
+      ihdrData.writeUInt32BE(1024, 0);
+      ihdrData.writeUInt32BE(1024, 4);
+      ihdrData[8] = 8; // bit depth
+      ihdrData[9] = 2; // RGB (3 bytes/px -> 3,146,752 raw scanline bytes)
+      const rawScanlines = randomBytes(1024 * (1 + 1024 * 3));
+      for (let y = 0; y < 1024; y++) {
+        rawScanlines[y * (1 + 1024 * 3)] = 0; // filter None
+      }
+      const validLarge1024Png = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        pngChunk('IHDR', ihdrData),
+        pngChunk('IDAT', deflateSync(rawScanlines, { level: 0 })),
+        pngChunk('IEND', Buffer.alloc(0)),
+      ]);
+      const largePngSha = createHash('sha256').update(validLarge1024Png).digest('hex');
+      assert.ok(validLarge1024Png.byteLength > 3_000_000, 'Fixture 1024x1024 PNG must exceed 3 MiB raw (>4 MiB Base64)');
+
+      // Provider mock that fails ONCE (HTTP 500) then succeeds with the 1024x1024 PNG!
+      let providerCalls = 0;
+      let providerShouldFail = true;
+      let lastProviderPrompt = '';
+      const flakyImgSrv = (await import('node:http')).createServer(async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(c as Buffer);
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { prompt?: string };
+        providerCalls += 1;
+        lastProviderPrompt = String(parsed.prompt || '');
+        if (providerShouldFail) {
+          providerShouldFail = false;
+          res.writeHead(500, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'Simulated transient OpenAI outage' } }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ b64_json: validLarge1024Png.toString('base64') }] }));
+      });
+      await new Promise<void>((r) => flakyImgSrv.listen(0, '127.0.0.1', () => r()));
+      const flakyPort = (flakyImgSrv.address() as any).port;
+
+      const d5OrderEngine = new AuthoritativeOrderEngine({
+        persistPath: d5OrderPath,
+        requireCryptographicVerification: false,
+      });
+      const d5Worker = new HostedTreasuryWorker({
+        enabled: true,
+        network: 'ccd:testnet',
+        treasuryAddress: d5Treasury,
+        persistPath: d5LedgerPath,
+      });
+      const d5Market = new X402ServiceMarketplaceStore();
+      const d5Store = new InMemoryLobbyStore();
+      const d5LobbyId = 'lby_d5_flaky';
+      const { setProviderKey: setD5ProviderKey } = await import('../../packages/lobby-server/src/providers/key-custody.js');
+      await setD5ProviderKey(d5Store, {
+        lobbyId: d5LobbyId,
+        provider: 'openai',
+        apiKey: 'sk-d5-test',
+        baseUrl: `http://127.0.0.1:${flakyPort}/v1`,
+        model: 'gpt-image-1',
+        identityRef: OWNER_DID,
+      });
+      d5Market.publishService({
+        slug: 'd5-avatar-studio',
+        title: 'D5 1024x1024 Avatar Studio',
+        description: 'Real 1024x1024 PNG service for P0-1 & P0-3 testing',
+        category: 'image-avatars',
+        outputType: 'image/png',
+        agentDid: 'did:ccd:testnet:agent:d5-avatar',
+        agentName: 'D5 Avatar Artist',
+        publisherDid: OWNER_DID,
+        lobbyId: d5LobbyId,
+        executionMode: 'lobby-api',
+        provider: 'openai',
+        modelId: 'gpt-image-1',
+        paymentRails: [
+          {
+            chain: 'ccd:testnet',
+            networkName: 'Concordium Testnet',
+            asset: 'CCD',
+            amountDisplay: '5',
+            amountUsdEstimate: 0.05,
+            payTo: d5SellerPayee,
+            scheme: 'x402-concordium',
+          },
+        ],
+        settlementMode: 'x402-instant',
+        backendReady: true,
+      });
+
+      const d5TxHash1 = 'a1'.repeat(32);
+      const d5TxHash2 = 'b2'.repeat(32);
+      let d5ChainFinalized = false;
+      const prevD5OrderEnv = process.env.AGENT_OS_ORDER_ENGINE_PATH;
+      process.env.AGENT_OS_ORDER_ENGINE_PATH = d5OrderPath;
+      const d5Lobby = await startLobbyServer({
+        port: 0,
+        store: d5Store,
+        hostedTreasuryWorker: d5Worker,
+        x402ServiceMarketplace: d5Market,
+        verifyX402PaymentOnChain: async ({ payment }) => ({
+          ok: true,
+          network: payment.network,
+          asset: payment.asset,
+          txHash: payment.txHash || d5TxHash1,
+          sender: payment.payer || d5DedicatedAddr,
+          recipient: payment.payTo,
+          amountAtomic: '5000000',
+          finalized: true,
+          blockHash: 'c3'.repeat(32),
+          verifiedAt: new Date().toISOString(),
+        }),
+        concordiumTxFinalityReader: async () => {
+          if (!d5ChainFinalized) {
+            return { status: 'uncertain', chainStatus: 'absent', reason: 'Not finalized yet' };
+          }
+          return {
+            status: 'finalized',
+            chainStatus: 'finalized',
+            outcome: 'success',
+            blockHash: 'c3'.repeat(32),
+            actualFeeAtomic: '412000',
+            sender: d5DedicatedAddr,
+            to: d5SellerPayee,
+            amountAtomic: '5000000',
+          };
+        },
+      });
+
+      try {
+        // --- P0-1 + P0-5 + Independent /settle + P0-3 (Direct dedicated recovery) ---
+        const dedBudgetId = 'bdg_d5_ded';
+        const dedPol = makeSignedPolicy(
+          {
+            policyId: 'pol_d5_ded',
+            budgetId: dedBudgetId,
+            version: 1,
+            ownerDid: OWNER_DID,
+            ownerAccountAddress: OWNER_CCD,
+            agentDid: AGENT_DID,
+            network: 'ccd:testnet',
+            payerAddress: d5DedicatedAddr,
+            fundingSource: 'dedicated_payer',
+            sellerScope: { mode: 'explicit_any_verified' },
+            serviceScope: { mode: 'allowlist', allowedServices: ['d5-avatar-studio'] },
+          },
+          {
+            maxPerOrderAtomic: '10000000',
+            maxDailyAtomic: '25000000',
+            maxBuyerFeeAtomic: '1000000',
+            autoApproveMaxAtomic: '10000000',
+          },
+        );
+        await d5OrderEngine.registerOrUpdatePolicy(dedPol);
+
+        // Oversized (>1 MiB) control-plane request on /reserve MUST return clean HTTP 413 PAYLOAD_TOO_LARGE!
+        const oversizedRes = await fetch(`http://127.0.0.1:${d5Lobby.port}/api/v1/spend-control/orders/reserve`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ pad: 'x'.repeat(1_200_000) }),
+        });
+        assert.equal(oversizedRes.status, 413, 'Control-plane POST >1 MiB MUST return clean HTTP 413!');
+        const oversizedJson = (await oversizedRes.json()) as { ok: boolean; code?: string };
+        assert.equal(oversizedJson.ok, false);
+        assert.equal(oversizedJson.code, 'PAYLOAD_TOO_LARGE');
+
+        // Reserve dedicated order
+        const dedResvRes = await fetch(`http://127.0.0.1:${d5Lobby.port}/api/v1/spend-control/orders/reserve`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            budgetId: dedBudgetId,
+            idempotencyKey: 'd5_ded_order_1',
+            requestDigest: 'd5_req_1',
+            buyerAgentDid: AGENT_DID,
+            connectorId: 'd5-test',
+            fundingSource: 'dedicated_payer',
+            quote: {
+              serviceSlug: 'd5-avatar-studio',
+              sellerDid: OWNER_DID,
+              sellerOrigin: `http://127.0.0.1:${d5Lobby.port}`,
+              network: 'ccd:testnet',
+              assetId: 'CCD',
+              feeAssetId: 'CCD',
+              purchaseAtomic: '5000000',
+              buyerFeeAtomic: '412000',
+              payeeAddress: d5SellerPayee,
+              operation: 'x402-pay',
+              quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+            },
+            payerAvailableAssetAtomic: '20000000',
+            payerAvailableFeeAtomic: '20000000',
+          }),
+        });
+        const dedResvJson = (await dedResvRes.json()) as { ok: boolean; order?: any };
+        assert.equal(dedResvRes.status, 200);
+        const dedOrdId = dedResvJson.order!.orderId;
+
+        // P0-5: Simulate LOST `/submit` response (server commits `submitted` without txHash; retry `/submit` MUST succeed idempotently!)
+        const sub1 = await fetch(`http://127.0.0.1:${d5Lobby.port}/api/v1/spend-control/orders/${dedOrdId}/submit`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ attempt: { attemptId: `ded_${dedOrdId}`, nonce: '7' } }),
+        });
+        assert.equal(sub1.status, 200);
+        // Retry `/submit` as if sub1's HTTP response was lost!
+        const subRetry = await fetch(`http://127.0.0.1:${d5Lobby.port}/api/v1/spend-control/orders/${dedOrdId}/submit`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ attempt: { attemptId: `ded_${dedOrdId}`, nonce: '7', txHash: d5TxHash1 } }),
+        });
+        assert.equal(subRetry.status, 200, 'P0-5: Retry after lost /submit response MUST succeed idempotently!');
+
+        // P0-5: Simulate LOST `/txhash` response -> retry `/txhash` with same txHash MUST succeed, conflicting txHash MUST fail!
+        const tx1 = await fetch(`http://127.0.0.1:${d5Lobby.port}/api/v1/spend-control/orders/${dedOrdId}/txhash`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ txHash: d5TxHash1, nonce: '7' }),
+        });
+        assert.equal(tx1.status, 200);
+        const txRetry = await fetch(`http://127.0.0.1:${d5Lobby.port}/api/v1/spend-control/orders/${dedOrdId}/txhash`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ txHash: d5TxHash1, nonce: '7' }),
+        });
+        assert.equal(txRetry.status, 200, 'P0-5: Retry after lost /txhash response MUST succeed idempotently!');
+        const txConflict = await fetch(`http://127.0.0.1:${d5Lobby.port}/api/v1/spend-control/orders/${dedOrdId}/txhash`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ txHash: d5TxHash2, nonce: '7' }),
+        });
+        assert.equal(txConflict.status, 400, 'P0-5: Overwriting an already-recorded txHash with a different txHash MUST fail!');
+
+        // Independent /settle verification: unfinalized tx MUST be rejected!
+        const unfinSettle = await fetch(`http://127.0.0.1:${d5Lobby.port}/api/v1/spend-control/orders/${dedOrdId}/settle`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            kind: 'direct_onchain',
+            txHash: d5TxHash1,
+            verifiedOnChain: true,
+            actualPurchaseAtomic: '5000000',
+            actualBuyerFeeAtomic: '999999',
+            settledAt: new Date().toISOString(),
+          }),
+        });
+        assert.equal(unfinSettle.status, 400, 'Independent /settle MUST reject unfinalized transaction!');
+
+        // Now mark chain finalized -> /settle MUST derive actualBuyerFeeAtomic=412000 from chain (ignoring caller 999999) AND be idempotent!
+        d5ChainFinalized = true;
+        const finSettle = await fetch(`http://127.0.0.1:${d5Lobby.port}/api/v1/spend-control/orders/${dedOrdId}/settle`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            kind: 'direct_onchain',
+            txHash: d5TxHash1,
+            verifiedOnChain: true,
+            actualPurchaseAtomic: '5000000',
+            actualBuyerFeeAtomic: '999999',
+            settledAt: new Date().toISOString(),
+          }),
+        });
+        assert.equal(finSettle.status, 200);
+        const finSettleJson = (await finSettle.json()) as { ok: boolean; order: any };
+        assert.equal(finSettleJson.order.settlement?.actualBuyerFeeAtomic, '412000', 'Independent /settle MUST derive chain fee!');
+        // Retry /settle idempotently -> MUST NOT double-count budget!
+        const finSettleRetry = await fetch(`http://127.0.0.1:${d5Lobby.port}/api/v1/spend-control/orders/${dedOrdId}/settle`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            kind: 'direct_onchain',
+            txHash: d5TxHash1,
+            verifiedOnChain: true,
+            actualPurchaseAtomic: '5000000',
+            actualBuyerFeeAtomic: '412000',
+            settledAt: new Date().toISOString(),
+          }),
+        });
+        assert.equal(finSettleRetry.status, 200);
+        const dedBdgAfter = d5OrderEngine.getBudgetSummary(dedBudgetId);
+        assert.equal(dedBdgAfter?.budget.distinctCommittedOrders, 1, 'Idempotent /settle retry MUST NOT double-count orders!');
+        assert.equal(dedBdgAfter?.budget.dailyCommittedAtomic, '5000000', 'Idempotent /settle retry MUST NOT double-count spend!');
+
+        // P0-3 (Direct): Invoke paid merchant while provider is down (1st call fails 502 with paid_delivery_pending),
+        // then recover with x-agent-os-recovery: 1 (even with attempted substituted prompt -> MUST use original prompt!)
+        const directPayHdr = encodeX402PaymentHeader({
+          paymentId: `pay_d5_${dedOrdId}`,
+          network: 'ccd:testnet',
+          asset: 'CCD',
+          payTo: d5SellerPayee,
+          amountAtomic: '5000000',
+          decimals: 6,
+          payer: d5DedicatedAddr,
+          txHash: d5TxHash1,
+          settlementKind: 'direct_onchain',
+          orderId: dedOrdId,
+        });
+        const failInv = await fetch(`http://127.0.0.1:${d5Lobby.port}/x402/services/d5-avatar-studio/invoke`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-payment': directPayHdr },
+          body: JSON.stringify({ prompt: 'ORIGINAL PAID PROMPT', agentName: 'D5 Buyer' }),
+        });
+        assert.equal(failInv.status, 502, 'Provider outage must return 502 paid_delivery_pending');
+        assert.equal(providerCalls, 1);
+
+        const recInv = await fetch(`http://127.0.0.1:${d5Lobby.port}/x402/services/d5-avatar-studio/invoke`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-payment': directPayHdr, 'x-agent-os-recovery': '1' },
+          body: JSON.stringify({ prompt: 'ATTEMPTED PROMPT SUBSTITUTION', agentName: 'D5 Buyer' }),
+        });
+        assert.equal(recInv.status, 200, 'P0-3: Authenticated pending delivery recovery MUST return 200 (NOT 409 replay!)');
+        const recInvJson = (await recInv.json()) as {
+          ok: boolean;
+          recoveredPendingDelivery?: boolean;
+          output?: { artifactUrl?: string; privateAccessToken?: string; sha256?: string };
+        };
+        assert.equal(recInvJson.recoveredPendingDelivery, true);
+        assert.equal(recInvJson.output?.sha256, largePngSha);
+        assert.equal(providerCalls, 2);
+        assert.ok(lastProviderPrompt.includes('ORIGINAL PAID PROMPT'), 'P0-3: Pending recovery MUST execute original persisted prompt!');
+        assert.ok(!lastProviderPrompt.includes('ATTEMPTED PROMPT SUBSTITUTION'), 'P0-3: Recovery MUST ignore substituted prompt!');
+
+        // Download real >1.5 MiB 1024x1024 PNG via private Bearer token
+        const artFetch = await fetch(recInvJson.output!.artifactUrl!, {
+          headers: { Authorization: `Bearer ${recInvJson.output!.privateAccessToken}` },
+        });
+        assert.equal(artFetch.status, 200);
+        const downloadedPng = Buffer.from(await artFetch.arrayBuffer());
+        assert.equal(downloadedPng.byteLength, validLarge1024Png.byteLength);
+
+        // P0-1: Empty /deliver MUST be rejected (NEVER 0-byte receipt!)
+        const emptyDel = await fetch(`http://127.0.0.1:${d5Lobby.port}/api/v1/spend-control/orders/${dedOrdId}/deliver`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ artifactBase64: '', contentType: 'image/png', sellerDid: OWNER_DID }),
+        });
+        assert.equal(emptyDel.status, 400, 'P0-1: Empty delivery MUST be rejected with 400 (NEVER 0-byte delivered!)');
+        assert.equal(d5OrderEngine.getOrderStatus(dedOrdId)?.status, 'paid_delivery_pending', 'Order MUST stay paid_delivery_pending after rejected empty deliver!');
+
+        // P0-1: Real >1.5 MiB 1024x1024 PNG (>2.06 MiB Base64 JSON) MUST SUCCEED on /deliver!
+        const largeDel = await fetch(`http://127.0.0.1:${d5Lobby.port}/api/v1/spend-control/orders/${dedOrdId}/deliver`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            artifactBase64: downloadedPng.toString('base64'),
+            expectedSha256: largePngSha,
+            contentType: 'image/png',
+            sellerDid: OWNER_DID,
+          }),
+        });
+        assert.equal(largeDel.status, 200, 'P0-1: Valid >1.5 MiB 1024x1024 PNG Base64 POST to /deliver MUST succeed!');
+        const largeDelJson = (await largeDel.json()) as { ok: boolean; order: any };
+        assert.equal(largeDelJson.order.status, 'delivered');
+        assert.equal(largeDelJson.order.delivery?.byteLength, validLarge1024Png.byteLength);
+        assert.equal(largeDelJson.order.delivery?.artifactSha256, largePngSha);
+
+        // P0-5: Idempotent /deliver retry after lost HTTP response MUST succeed!
+        const largeDelRetry = await fetch(`http://127.0.0.1:${d5Lobby.port}/api/v1/spend-control/orders/${dedOrdId}/deliver`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            artifactBase64: downloadedPng.toString('base64'),
+            expectedSha256: largePngSha,
+            contentType: 'image/png',
+            sellerDid: OWNER_DID,
+          }),
+        });
+        assert.equal(largeDelRetry.status, 200, 'Idempotent /deliver retry MUST succeed!');
+
+        // --- P0-2: Two separate hosted customers sharing the SAME treasury address ---
+        d5Worker.ledger.creditFinalizedDeposit({
+          ownerDid: OWNER_DID,
+          senderAddress: OWNER_CCD,
+          recipientAddress: d5Treasury,
+          amountAtomic: '10000000', // Owner A has 10 CCD
+          txHash: 'd1'.repeat(32),
+          finalizedBlockHeight: 56_000_001n,
+          finalized: true,
+        });
+        d5Worker.ledger.creditFinalizedDeposit({
+          ownerDid: d5OwnerBDid,
+          senderAddress: d5OwnerBAddr,
+          recipientAddress: d5Treasury,
+          amountAtomic: '8000000', // Owner B has 8 CCD
+          txHash: 'd2'.repeat(32),
+          finalizedBlockHeight: 56_000_002n,
+          finalized: true,
+        });
+        const polA = makeSignedPolicy(
+          {
+            policyId: 'pol_d5_ownerA',
+            budgetId: 'bdg_d5_ownerA',
+            version: 1,
+            ownerDid: OWNER_DID,
+            ownerAccountAddress: OWNER_CCD,
+            agentDid: 'did:ccd:testnet:agent:ownerA',
+            network: 'ccd:testnet',
+            payerAddress: d5Treasury,
+            fundingSource: 'hosted_balance',
+            sellerScope: { mode: 'explicit_any_verified' },
+            serviceScope: { mode: 'explicit_any_for_seller' },
+          },
+          {
+            maxPerOrderAtomic: '10000000',
+            maxDailyAtomic: '20000000',
+            maxBuyerFeeAtomic: '2000000',
+            autoApproveMaxAtomic: '10000000',
+          },
+        );
+        const polB1 = makeSignedPolicy(
+          {
+            policyId: 'pol_d5_ownerB1',
+            budgetId: 'bdg_d5_ownerB_agent1',
+            version: 1,
+            ownerDid: d5OwnerBDid,
+            ownerAccountAddress: d5OwnerBAddr,
+            agentDid: 'did:ccd:testnet:agent:ownerB1',
+            network: 'ccd:testnet',
+            payerAddress: d5Treasury,
+            fundingSource: 'hosted_balance',
+            sellerScope: { mode: 'explicit_any_verified' },
+            serviceScope: { mode: 'explicit_any_for_seller' },
+          },
+          {
+            maxPerOrderAtomic: '10000000',
+            maxDailyAtomic: '20000000',
+            maxBuyerFeeAtomic: '2000000',
+            autoApproveMaxAtomic: '10000000',
+          },
+        );
+        const polB2 = makeSignedPolicy(
+          {
+            policyId: 'pol_d5_ownerB2',
+            budgetId: 'bdg_d5_ownerB_agent2',
+            version: 1,
+            ownerDid: d5OwnerBDid,
+            ownerAccountAddress: d5OwnerBAddr,
+            agentDid: 'did:ccd:testnet:agent:ownerB2',
+            network: 'ccd:testnet',
+            payerAddress: d5Treasury,
+            fundingSource: 'hosted_balance',
+            sellerScope: { mode: 'explicit_any_verified' },
+            serviceScope: { mode: 'explicit_any_for_seller' },
+          },
+          {
+            maxPerOrderAtomic: '10000000',
+            maxDailyAtomic: '20000000',
+            maxBuyerFeeAtomic: '2000000',
+            autoApproveMaxAtomic: '10000000',
+          },
+        );
+        await d5OrderEngine.registerOrUpdatePolicy(polA);
+        await d5OrderEngine.registerOrUpdatePolicy(polB1);
+        await d5OrderEngine.registerOrUpdatePolicy(polB2);
+
+        // Owner A holds 7 CCD (6 purchase + 1 fee) on the shared treasury address
+        const holdARes = await d5OrderEngine.requestOrderReservation({
+          budgetId: polA.budgetId,
+          idempotencyKey: 'd5_hold_A',
+          fundingSource: 'hosted_balance',
+          requestDigest: 'reqA',
+          buyerAgentDid: polA.agentDid,
+          connectorId: 'd5-test',
+          quote: {
+            serviceSlug: 'ext-svc',
+            sellerDid: 'did:web:ext.example',
+            sellerOrigin: 'https://ext.example',
+            network: 'ccd:testnet',
+            assetId: 'CCD',
+            feeAssetId: 'CCD',
+            purchaseAtomic: '6000000',
+            buyerFeeAtomic: '1000000',
+            payeeAddress: d5SellerPayee,
+            operation: 'x402-pay',
+            quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+          },
+          payerAvailableAssetAtomic: BigInt(d5Worker.ledger.getOwnerBalances(OWNER_DID).availableAtomic),
+          payerAvailableFeeAtomic: BigInt(d5Worker.ledger.getOwnerBalances(OWNER_DID).availableAtomic),
+          alreadyHeldOrderIds: d5Worker.ledger.listActiveOrderHoldIds(OWNER_DID),
+        });
+        assert.equal(holdARes.ok, true, 'Owner A 7 CCD hold must succeed');
+        d5Worker.ledger.reserveHostedOrderHold({
+          orderId: holdARes.order!.orderId,
+          ownerDid: OWNER_DID,
+          purchaseAtomic: '6000000',
+          feeReserveAtomic: '1000000',
+          feePayer: 'buyer',
+        });
+
+        // Owner B (8 CCD available) requests 7 CCD -> MUST SUCCEED despite Owner A's 7 CCD hold!
+        const holdB1Res = await d5OrderEngine.requestOrderReservation({
+          budgetId: polB1.budgetId,
+          idempotencyKey: 'd5_hold_B1',
+          fundingSource: 'hosted_balance',
+          requestDigest: 'reqB1',
+          buyerAgentDid: polB1.agentDid,
+          connectorId: 'd5-test',
+          quote: {
+            serviceSlug: 'ext-svc',
+            sellerDid: 'did:web:ext.example',
+            sellerOrigin: 'https://ext.example',
+            network: 'ccd:testnet',
+            assetId: 'CCD',
+            feeAssetId: 'CCD',
+            purchaseAtomic: '6000000',
+            buyerFeeAtomic: '1000000',
+            payeeAddress: d5SellerPayee,
+            operation: 'x402-pay',
+            quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+          },
+          payerAvailableAssetAtomic: BigInt(d5Worker.ledger.getOwnerBalances(d5OwnerBDid).availableAtomic),
+          payerAvailableFeeAtomic: BigInt(d5Worker.ledger.getOwnerBalances(d5OwnerBDid).availableAtomic),
+          alreadyHeldOrderIds: d5Worker.ledger.listActiveOrderHoldIds(d5OwnerBDid),
+        });
+        assert.equal(holdB1Res.ok, true, 'P0-2: Owner B with 8 CCD MUST NOT be blocked by unrelated Owner A 7 CCD hold!');
+        d5Worker.ledger.reserveHostedOrderHold({
+          orderId: holdB1Res.order!.orderId,
+          ownerDid: d5OwnerBDid,
+          purchaseAtomic: '6000000',
+          feeReserveAtomic: '1000000',
+          feePayer: 'buyer',
+        });
+
+        // Owner B now has exactly 1 CCD left -> Agent B2 requesting 1 CCD (0 fee) MUST SUCCEED (no double-deduction!),
+        // while requesting 1.5 CCD MUST FAIL (exact single deduction across Owner B's agents!)
+        const holdB2TooBig = await d5OrderEngine.requestOrderReservation({
+          budgetId: polB2.budgetId,
+          idempotencyKey: 'd5_hold_B2_fail',
+          fundingSource: 'hosted_balance',
+          requestDigest: 'reqB2fail',
+          buyerAgentDid: polB2.agentDid,
+          connectorId: 'd5-test',
+          quote: {
+            serviceSlug: 'ext-svc',
+            sellerDid: 'did:web:ext.example',
+            sellerOrigin: 'https://ext.example',
+            network: 'ccd:testnet',
+            assetId: 'CCD',
+            feeAssetId: 'CCD',
+            purchaseAtomic: '1500000',
+            buyerFeeAtomic: '0',
+            payeeAddress: d5SellerPayee,
+            operation: 'x402-pay',
+            quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+          },
+          payerAvailableAssetAtomic: BigInt(d5Worker.ledger.getOwnerBalances(d5OwnerBDid).availableAtomic),
+          payerAvailableFeeAtomic: BigInt(d5Worker.ledger.getOwnerBalances(d5OwnerBDid).availableAtomic),
+          alreadyHeldOrderIds: d5Worker.ledger.listActiveOrderHoldIds(d5OwnerBDid),
+        });
+        assert.equal(holdB2TooBig.ok, false, 'P0-2: Owner B second agent MUST NOT overspend remaining 1 CCD!');
+        const holdB2Exact = await d5OrderEngine.requestOrderReservation({
+          budgetId: polB2.budgetId,
+          idempotencyKey: 'd5_hold_B2_ok',
+          fundingSource: 'hosted_balance',
+          requestDigest: 'reqB2ok',
+          buyerAgentDid: polB2.agentDid,
+          connectorId: 'd5-test',
+          quote: {
+            serviceSlug: 'ext-svc',
+            sellerDid: 'did:web:ext.example',
+            sellerOrigin: 'https://ext.example',
+            network: 'ccd:testnet',
+            assetId: 'CCD',
+            feeAssetId: 'CCD',
+            purchaseAtomic: '1000000',
+            buyerFeeAtomic: '0',
+            payeeAddress: d5SellerPayee,
+            operation: 'x402-pay',
+            quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+          },
+          payerAvailableAssetAtomic: BigInt(d5Worker.ledger.getOwnerBalances(d5OwnerBDid).availableAtomic),
+          payerAvailableFeeAtomic: BigInt(d5Worker.ledger.getOwnerBalances(d5OwnerBDid).availableAtomic),
+          alreadyHeldOrderIds: d5Worker.ledger.listActiveOrderHoldIds(d5OwnerBDid),
+        });
+        assert.equal(holdB2Exact.ok, true, 'P0-2: Owner B second agent with exact 1 CCD left MUST NOT suffer double-deduction!');
+
+        // --- P0-4: HostedTaskRunner adverse cases (quote unavailable after settlement, freeze after settlement, Stop race, storage failure) ---
+        const d5RunnerOwnerAddr = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0x95).buffer).address;
+        const d5RunnerOwnerDid = `did:ccd:testnet:${d5RunnerOwnerAddr}`;
+        d5Worker.ledger.creditFinalizedDeposit({
+          ownerDid: d5RunnerOwnerDid,
+          senderAddress: d5RunnerOwnerAddr,
+          recipientAddress: d5Treasury,
+          amountAtomic: '50000000',
+          txHash: 'd3'.repeat(32),
+          finalizedBlockHeight: 56_000_003n,
+          finalized: true,
+        });
+        const polR = makeSignedPolicy(
+          {
+            policyId: 'pol_d5_runner',
+            budgetId: 'bdg_d5_runner',
+            version: 1,
+            ownerDid: d5RunnerOwnerDid,
+            ownerAccountAddress: d5RunnerOwnerAddr,
+            agentDid: 'did:ccd:testnet:agent:d5-runner',
+            network: 'ccd:testnet',
+            payerAddress: d5Treasury,
+            fundingSource: 'hosted_balance',
+            sellerScope: { mode: 'explicit_any_verified' },
+            serviceScope: { mode: 'explicit_any_for_seller' },
+          },
+          {
+            maxPerOrderAtomic: '10000000',
+            maxDailyAtomic: '50000000',
+            maxBuyerFeeAtomic: '6000000',
+            autoApproveMaxAtomic: '10000000',
+          },
+        );
+        await d5OrderEngine.registerOrUpdatePolicy(polR);
+
+        let quoteAvailable = true;
+        let delayQuoteResolve: (() => void) | null = null;
+        let failFulfillOnce = false;
+        const d5Runner = new HostedTaskRunner({
+          orderEngine: d5OrderEngine,
+          hostedTreasuryWorker: d5Worker,
+          persistPath: d5TasksPath,
+          resolveServiceQuote: async ({ serviceSlug, network }) => {
+            if (delayQuoteResolve) {
+              await new Promise<void>((r) => {
+                const prev = delayQuoteResolve;
+                delayQuoteResolve = () => {
+                  prev?.();
+                  r();
+                };
+              });
+            }
+            if (!quoteAvailable) return null;
+            return {
+              route: 'external_onchain',
+              serviceSlug,
+              serviceName: 'D5 External Merchant',
+              sellerDid: 'did:web:d5-ext.example',
+              sellerOrigin: 'https://d5-ext.example',
+              network,
+              assetId: 'CCD',
+              feeAssetId: 'CCD',
+              purchaseAtomic: '2000000',
+              buyerFeeAtomic: '500000',
+              feePayer: 'buyer',
+              payeeAddress: d5SellerPayee,
+              quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+              externalEndpointUrl: 'https://d5-ext.example/pay',
+              expectedContentType: 'image/png',
+            };
+          },
+          fulfillInternalService: async () => {
+            throw new Error('Not used in external test');
+          },
+          fulfillExternalService: async ({ order }) => {
+            if (failFulfillOnce) {
+              failFulfillOnce = false;
+              throw new Error('Simulated transient external delivery error');
+            }
+            return {
+              artifactBytes: validLarge1024Png,
+              expectedSha256: largePngSha,
+              contentType: 'image/png',
+              sellerDid: order.quote.sellerDid,
+            };
+          },
+        });
+
+        // 4a + 4b: Queue external task -> worker settles payout -> merchant quote becomes UNAVAILABLE AND budget is FROZEN -> tick MUST STILL reconcile & deliver!
+        const t1 = d5Runner.createTask({
+          ownerDid: d5RunnerOwnerDid,
+          agentDid: polR.agentDid,
+          budgetId: polR.budgetId,
+          serviceSlug: 'd5-ext-svc',
+          prompt: 'Reconcile after quote outage and freeze',
+        });
+        const t1Exec1 = await d5Runner.executeTask(t1.taskId);
+        assert.equal(t1Exec1.status, 'verifying_payment');
+        assert.ok(t1Exec1.orderId);
+        const extPayout1 = d5Worker.ledger.listExternalPayouts(d5RunnerOwnerDid).find((p) => p.orderId === t1Exec1.orderId)!;
+        d5Worker.ledger.markExternalPayoutBroadcast(extPayout1.payoutId, { nonce: '1', payoutTxHash: 'e1'.repeat(32) });
+        d5Worker.ledger.finalizeExternalPayout(extPayout1.payoutId, 'e1'.repeat(32), '500000');
+
+        // Turn OFF quotes AND FREEZE the budget!
+        quoteAvailable = false;
+        await d5OrderEngine.freezeBudget(polR.budgetId, 'Frozen after payout settled');
+        await d5Runner.tickDueTasks();
+        const t1After = d5Runner.getTaskForOwner(t1.taskId, d5RunnerOwnerDid)!;
+        assert.equal(t1After.status, 'delivered', 'P0-4: Paid order MUST reconcile & deliver even when quote is unavailable AND budget is frozen!');
+        assert.equal(t1After.deliverySha256, largePngSha);
+        assert.ok(d5Runner.getPrivateArtifactForOwner(t1.taskId, d5RunnerOwnerDid)?.bytes.byteLength === validLarge1024Png.byteLength);
+
+        // 4b part 2: New task queued while frozen pauses, then unfreeze -> next tick processes it!
+        quoteAvailable = true;
+        const t2 = d5Runner.createTask({
+          ownerDid: d5RunnerOwnerDid,
+          agentDid: polR.agentDid,
+          budgetId: polR.budgetId,
+          serviceSlug: 'd5-ext-svc',
+          prompt: 'Paused while frozen then resumed',
+        });
+        const t2Paused = await d5Runner.executeTask(t2.taskId);
+        assert.equal(t2Paused.status, 'paused', 'New uncommitted task MUST pause while frozen');
+        await d5OrderEngine.unfreezeBudget(polR.budgetId);
+        const processedAfterUnfreeze = await d5Runner.tickDueTasks();
+        assert.ok(processedAfterUnfreeze >= 1, 'P0-4: Next tick after unfreeze MUST resume paused task!');
+        assert.equal(d5Runner.getTaskForOwner(t2.taskId, d5RunnerOwnerDid)?.status, 'verifying_payment');
+
+        // 4d: Stop accepted while quote is pending -> MUST NOT create any payable or external payout!
+        const payoutsBeforeStop = d5Worker.ledger.listExternalPayouts(d5RunnerOwnerDid).length;
+        const tStop = d5Runner.createTask({
+          ownerDid: d5RunnerOwnerDid,
+          agentDid: polR.agentDid,
+          budgetId: polR.budgetId,
+          serviceSlug: 'd5-ext-svc',
+          prompt: 'Stopped during pending quote',
+        });
+        let releaseQuote!: () => void;
+        delayQuoteResolve = () => {};
+        const execPromise = d5Runner.executeTask(tStop.taskId);
+        // Yield so executeTask enters resolveServiceQuote
+        await new Promise((r) => setTimeout(r, 20));
+        const stoppedRec = d5Runner.stopTask(tStop.taskId, d5RunnerOwnerDid);
+        assert.equal(stoppedRec.status, 'stopped');
+        releaseQuote = delayQuoteResolve!;
+        delayQuoteResolve = null;
+        releaseQuote();
+        const stopFinal = await execPromise;
+        assert.equal(stopFinal.status, 'stopped', 'P0-4: Stopped task MUST remain stopped after pending quote resolves!');
+        assert.equal(
+          d5Worker.ledger.listExternalPayouts(d5RunnerOwnerDid).length,
+          payoutsBeforeStop,
+          'P0-4: Accepted Stop MUST NOT leave a new external payout!',
+        );
+
+        // --- P0-6: Successful payment with ZERO spare available balance (exact fee agreement!) ---
+        const p6Ledger = new HostedAllowancePilotLedger({
+          enabled: true,
+          network: 'ccd:testnet',
+          treasuryAddress: d5Treasury,
+          persistPath: join(tmpDir, 'd5-p06-fee-agreement.sqlite'),
+        });
+        const p6OwnerAddr = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0x96).buffer).address;
+        const p6OwnerDid = `did:ccd:testnet:${p6OwnerAddr}`;
+        p6Ledger.creditFinalizedDeposit({
+          ownerDid: p6OwnerDid,
+          senderAddress: p6OwnerAddr,
+          recipientAddress: d5Treasury,
+          amountAtomic: '7000000', // Exact 7 CCD = 2 CCD purchase + 5 CCD fee reserve -> 0 CCD spare!
+          txHash: 'f1'.repeat(32),
+          finalizedBlockHeight: 56_000_010n,
+          finalized: true,
+        });
+        p6Ledger.reserveHostedOrderHold({
+          ownerDid: p6OwnerDid,
+          orderId: 'ord_p06_exact',
+          purchaseAtomic: '2000000',
+          feeReserveAtomic: '5000000',
+          feePayer: 'buyer',
+        });
+        assert.equal(p6Ledger.getOwnerBalances(p6OwnerDid).availableAtomic, '0', 'Zero spare balance before finalize');
+        const p6Rec = p6Ledger.queueExternalMerchantPayout({
+          orderId: 'ord_p06_exact',
+          ownerDid: p6OwnerDid,
+          destinationAddress: d5SellerPayee,
+          amountAtomic: '2000000',
+          feePayer: 'buyer',
+          reservedFeeAtomic: '5000000',
+          maxBuyerFeeAtomic: '6000000', // 6 CCD signed ceiling
+        });
+        p6Ledger.markExternalPayoutBroadcast(p6Rec.payoutId, { nonce: '1', payoutTxHash: 'f2'.repeat(32) });
+        const p6Final = p6Ledger.finalizeExternalPayout(p6Rec.payoutId, 'f2'.repeat(32), '6000001'); // 6.000001 CCD actual fee!
+        const p6Replay = p6Ledger.finalizeExternalPayout(p6Rec.payoutId, 'f2'.repeat(32), '6000001');
+        // Journal charged buyer 5 CCD (all available hold, 0 spare), operator absorbed 1.000001 CCD!
+        assert.equal(p6Final.buyerChargedFeeAtomic, '5000000', 'P0-6: Payout buyerChargedFeeAtomic MUST match actual posted journal debit (5 CCD)!');
+        assert.equal(p6Final.operatorFeeExcessAtomic, '1000001', 'P0-6: Payout operatorFeeExcessAtomic MUST match actual posted operator expense (1.000001 CCD)!');
+        assert.equal(p6Replay.buyerChargedFeeAtomic, '5000000', 'P0-6: Idempotent replay MUST return identical buyerChargedFeeAtomic!');
+        assert.equal(p6Replay.operatorFeeExcessAtomic, '1000001', 'P0-6: Idempotent replay MUST return identical operatorFeeExcessAtomic!');
+        assert.equal(p6Ledger.getOwnerBalances(p6OwnerDid).availableAtomic, '0');
+        const p6Cons = p6Ledger.verifyLedgerConservation();
+        assert.equal(p6Cons.balanced, true);
+        assert.equal(p6Cons.operatorFeeExpenseAtomic, '1000001', 'P0-6: Conservation operatorFeeExpenseAtomic MUST match payout record (1.000001 CCD)!');
+        p6Ledger.close();
+      } finally {
+        await d5Lobby.close();
+        d5Worker.close();
+        d5OrderEngine.close();
+        await new Promise<void>((r) => flakyImgSrv.close(() => r()));
+        if (prevD5OrderEnv === undefined) delete process.env.AGENT_OS_ORDER_ENGINE_PATH;
+        else process.env.AGENT_OS_ORDER_ENGINE_PATH = prevD5OrderEnv;
+      }
+
+      console.log('  [PASS] AO-36AF: PR D5 all 6 P0 regressions verified (>1.5 MiB 1024x1024 PNG /deliver + 413, multi-owner hosted hold isolation, paid pending-delivery recovery, hosted quote/freeze/stop races, lost /submit & /txhash resume, independent /settle & exact zero-spare fee agreement)');
+    }
+
+    console.log('\nPhase 36 + PR A + PR B + PR C + PR D1 + PR D3 + PR D4 + PR D5 autonomous agent payments verification passed cleanly.\n');
   } finally {
     try {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

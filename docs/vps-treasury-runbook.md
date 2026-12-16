@@ -92,7 +92,7 @@ sudo -u agentos-payout bash -c 'umask 0007; /usr/local/bin/node -e "
   const db = new DatabaseSync(process.argv[1]);
   db.exec(\"PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE t(v TEXT); INSERT INTO t VALUES (\x27payout\x27);\");
   setTimeout(() => { console.log(\"payout sees:\", db.prepare(\"SELECT v FROM t\").all()); db.close(); }, 3000);
-"' "$DISP_DB" &
+" "$1"' _ "$DISP_DB" &
 PID1=$!
 sleep 1
 sudo -u <LOBBY_PM2_USER> bash -c 'umask 0007; /usr/local/bin/node -e "
@@ -101,7 +101,7 @@ sudo -u <LOBBY_PM2_USER> bash -c 'umask 0007; /usr/local/bin/node -e "
   db.exec(\"PRAGMA busy_timeout=5000; INSERT INTO t VALUES (\x27lobby\x27);\");
   console.log(\"lobby sees:\", db.prepare(\"SELECT v FROM t\").all());
   db.close();
-"' "$DISP_DB"
+" "$1"' _ "$DISP_DB"
 wait "$PID1"
 sudo rm -f "${DISP_DB}" "${DISP_DB}-wal" "${DISP_DB}-shm"
 ```
@@ -209,7 +209,10 @@ AGENT_OS_ORDER_ENGINE_PATH=/var/lib/agent-os-hosted-ledger/spend-control-orders.
 AGENT_OS_TREASURY_READINESS_FILE=/run/agent-os-payout/readiness.json
 ```
 
-**One authoritative order store:** Both `lobby-server` and `agentos-payout` MUST point to the exact same `AGENT_OS_ORDER_ENGINE_PATH` (`/var/lib/agent-os-hosted-ledger/spend-control-orders.sqlite`). If migrating an existing `~/.agent-os-lobby/spend-control-orders.sqlite`, stop `lobby-server` first, copy it cleanly using SQLite backup (`sqlite3 src ".backup /var/lib/agent-os-hosted-ledger/spend-control-orders.sqlite"`), set `chown agentos-payout:agentos-ledger` and `chmod 0660`, then start both services.
+**One authoritative order store & synchronized backup/migration:** Both `lobby-server` and `agentos-payout` MUST point to the exact same `AGENT_OS_ORDER_ENGINE_PATH` (`/var/lib/agent-os-hosted-ledger/spend-control-orders.sqlite`) and `AGENT_OS_HOSTED_LEDGER_PATH` (`/var/lib/agent-os-hosted-ledger/hosted-allowance-ledger.sqlite`).
+- **Fresh installation:** Ensure `/var/lib/agent-os-hosted-ledger` is `2770 agentos-payout:agentos-ledger` (setgid) and `agent-os-payout-worker.service` runs with `UMask=0007` so both databases and their recreated `-wal`/`-shm` files remain `0660` group-writable by both `agentos-payout` and `<LOBBY_PM2_USER>` after cold start (while `/run/agent-os-payout/readiness.json` is explicitly `chmod 0640`).
+- **Migrating existing databases:** Stop `lobby-server` and `agent-os-payout-worker` first, back up BOTH `spend-control-orders.sqlite` AND any existing `hosted-allowance-ledger.sqlite` via `sqlite3 <src> ".backup <dst>"` (never raw `cp` on an active WAL DB), set `chown agentos-payout:agentos-ledger` + `chmod 0660`, then start both services.
+- **Disaster-recovery backups:** Always snapshot BOTH `/var/lib/agent-os-hosted-ledger/hosted-allowance-ledger.sqlite` and `/var/lib/agent-os-hosted-ledger/spend-control-orders.sqlite` **together with** `/var/lib/agent-os-treasury/signer-journal.sqlite` (consistent point-in-time backup) so payouts, order reservations, and signer replay journals never diverge.
 
 Install units, refresh PM2 environment, validate Apache routes, and verify startup persistence:
 
