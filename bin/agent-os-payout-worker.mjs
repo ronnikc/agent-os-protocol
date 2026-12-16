@@ -309,8 +309,8 @@ async function main() {
               console.error(
                 `[agent-os-payout-worker] Refusing external payout ${ext.payoutId}: ${authCheck.reason}`,
               );
-              // Release conclusively UNSENT hold ONCE when policy version rotated / budget revoked / expired
-              // (only after reconcileInFlightPayouts() ran above and confirming zero nonce/txHash exist!).
+              // Release conclusively UNSENT hold ONCE (BOTH ledger hold AND Spend Control reservation!) when policy
+              // version rotated / budget revoked / expired (after reconcileInFlightPayouts() & confirming zero nonce/txHash!).
               if (authCheck.terminal && !ext.payoutTxHash && !ext.nonce) {
                 try {
                   worker.ledger.cancelUnsentExternalPayout(ext.payoutId, authCheck.reason);
@@ -321,7 +321,7 @@ async function main() {
                       requireCryptographicVerification: false,
                     });
                     try {
-                      await releaseEngine.markFailedBeforeSubmit(ext.orderId, authCheck.reason).catch(() => {});
+                      await releaseEngine.releaseUnsentHostedExternalOrder(ext.orderId, authCheck.reason);
                     } finally {
                       releaseEngine.close?.();
                     }

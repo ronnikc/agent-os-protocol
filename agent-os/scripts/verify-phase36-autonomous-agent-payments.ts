@@ -20,7 +20,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { AccountAddress, ReturnValue, buildAccountSigner, signMessage } from '@concordium/web-sdk';
 import {
@@ -5431,6 +5431,77 @@ async function main(): Promise<void> {
             dualEngine2.close();
           }
 
+          // Race F (PR D7 P0 | Publish failure BEFORE `markDelivered()`):
+          // Pre-create a directory at the exact target `<taskId>.<sha256>.bin` so file publish throws `EISDIR`/`EPERM`!
+          // 1) Order MUST stay `paid_delivery_pending` (NEVER marked `delivered` without recoverable bytes!).
+          // 2) After reload & removing the disk blocker, retry MUST deliver and serve the downloadable PNG!
+          // 3) If publish keeps failing across 5 attempts, refund MUST succeed (NEVER denied as already delivered!).
+          {
+            internalFails = false;
+            const pubPng = makeValidPngBuffer(16, 16);
+            const pubSha = createHash('sha256').update(pubPng).digest('hex');
+            const artDir = join(dirname(d6TasksPath), 'hosted-artifacts');
+            mkdirSync(artDir, { recursive: true });
+
+            // F1: Transient publish failure -> order stays paid_delivery_pending -> reload & retry succeeds with download!
+            const pubRetryTask = d6TaskRunner.createTask({
+              ownerDid: d6OwnerDid,
+              agentDid: hostedV2Payload.agentDid,
+              budgetId: hostedV2Payload.budgetId,
+              serviceSlug: 'd7-publish-fail-retry',
+              prompt: 'Transient file publish failure must remain retryable',
+            });
+            const blockerDir1 = join(artDir, `${pubRetryTask.taskId.replace(/[^a-zA-Z0-9_-]/g, '_')}.${pubSha}.bin`);
+            mkdirSync(blockerDir1, { recursive: true });
+            const pubFail1 = await d6TaskRunner.executeTask(pubRetryTask.taskId);
+            assert.equal(pubFail1.status, 'paid_retrieving', 'Publish failure MUST NOT mark task delivered!');
+            assert.ok(pubFail1.orderId);
+            assert.equal(
+              d6OrderEngineReader.getOrderStatus(pubFail1.orderId!)?.status,
+              'paid_delivery_pending',
+              'Publish failure MUST NOT commit orderEngine.markDelivered()!',
+            );
+            // Clear blocker & reload a brand-new runner -> manual retry MUST deliver & serve private download!
+            rmSync(blockerDir1, { recursive: true, force: true });
+            const reloadedPubRunner = makeD6TaskRunner(d6OrderEngineReader, 16);
+            const pubRecovered = await reloadedPubRunner.retryTaskDelivery(pubRetryTask.taskId, d6OwnerDid);
+            assert.equal(pubRecovered.status, 'delivered');
+            const pubArt = reloadedPubRunner.getPrivateArtifactForOwner(pubRetryTask.taskId, d6OwnerDid);
+            assert.ok(pubArt && pubArt.bytes.equals(pubPng), 'Retried download after publish failure MUST return exact verified PNG!');
+
+            // F2: Persistent publish failure through 5 attempts -> refund MUST be allowed (NOT denied as already delivered)!
+            const buyerBeforePubRefund = d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic;
+            const pubRefundTask = reloadedPubRunner.createTask({
+              ownerDid: d6OwnerDid,
+              agentDid: hostedV2Payload.agentDid,
+              budgetId: hostedV2Payload.budgetId,
+              serviceSlug: 'd7-publish-fail-refund',
+              prompt: 'Persistent file publish failure must remain refundable',
+            });
+            const blockerDir2 = join(artDir, `${pubRefundTask.taskId.replace(/[^a-zA-Z0-9_-]/g, '_')}.${pubSha}.bin`);
+            mkdirSync(blockerDir2, { recursive: true });
+            try {
+              const pfStart = await reloadedPubRunner.executeTask(pubRefundTask.taskId);
+              assert.equal(pfStart.status, 'paid_retrieving');
+              for (let n = 1; n < 5; n++) {
+                const snap = reloadedPubRunner.getTaskForOwner(pubRefundTask.taskId, d6OwnerDid);
+                simNowMs = Date.parse(snap!.nextRetryAfterIso!) + 1;
+                await reloadedPubRunner.tickDueTasks();
+              }
+              assert.equal(d6OrderEngineReader.getOrderStatus(pfStart.orderId!)?.status, 'paid_delivery_pending');
+              const pfRef = await reloadedPubRunner.resolveUnrecoverableTaskRefund(
+                pubRefundTask.taskId,
+                d6OwnerDid,
+                'Persistent artifact publish failure',
+              );
+              assert.equal(pfRef.resolution, 'refunded_internal');
+              assert.equal(pfRef.task.status, 'refunded');
+              assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, buyerBeforePubRefund);
+            } finally {
+              rmSync(blockerDir2, { recursive: true, force: true });
+            }
+          }
+
           // Section 4.4 P1 (Custody switch AFTER hosted order settlement MUST STILL deliver under original funding record, NEVER `needs_signature`!):
           internalFails = true;
           const custodyTask = d6TaskRunner.createTask({
@@ -5739,14 +5810,66 @@ async function main(): Promise<void> {
       const afterRepricePending = x402Store2.getPendingDelivery(createdSvc.slug, paidTx);
       assert.equal(afterRepricePending?.paidRail?.amountDisplay, '2', 'Repricing service MUST NOT clobber saved original paid terms!');
 
-      // Section 4.4 (P1): `cancelUnsentExternalPayout()` releases unsent hold ONCE & refuses already-broadcast payout!
+      // Section 4.4 (P1) + PR D7: Cancelling an unsent hosted external payout MUST release BOTH
+      // the ledger hold AND the authoritative Spend Control reservation (`reservationActive = false`, `openHolds = 0`),
+      // while failing closed if a `txHash` or `nonce` was already recorded!
       const ahLedger = new HostedAllowancePilotLedger({
         enabled: true,
         network: 'ccd:testnet',
         treasuryAddress: AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0xb9).buffer).address,
         persistPath: join(tmpDir, 'ah-ext-cancel.sqlite'),
       });
+      const ahExtEngine = new AuthoritativeOrderEngine({
+        persistPath: join(tmpDir, 'ah-ext-orders.sqlite'),
+        requireCryptographicVerification: false,
+      });
       try {
+        const extPol = makeSignedPolicy(
+          {
+            budgetId: 'bdg_ah_ext_hosted',
+            version: 1,
+            ownerDid: ahOwnerDid,
+            ownerAccountAddress: ahOwnerAddr,
+            network: 'ccd:testnet',
+            payerAddress: ahLedger.configuredTreasuryAddress!,
+            fundingSource: 'hosted_balance',
+            sellerScope: { mode: 'explicit_any_verified' },
+            serviceScope: { mode: 'explicit_any_for_seller' },
+          },
+          { maxPerOrderAtomic: '10000000', maxDailyAtomic: '20000000', autoApproveMaxAtomic: '10000000', maxBuyerFeeAtomic: '500000' },
+        );
+        await ahExtEngine.registerOrUpdatePolicy(extPol);
+        const extResv = await ahExtEngine.requestOrderReservation({
+          budgetId: 'bdg_ah_ext_hosted',
+          idempotencyKey: 'ah_ext_unsent_1',
+          requestDigest: 'e1'.repeat(32),
+          buyerAgentDid: extPol.agentDid,
+          connectorId: 'hosted-task-runner',
+          fundingSource: 'hosted_balance',
+          quote: {
+            serviceSlug: 'ah-ext-svc',
+            sellerDid: ahSellerDid,
+            sellerOrigin: 'https://external.example',
+            network: 'ccd:testnet',
+            assetId: 'CCD',
+            feeAssetId: 'CCD',
+            purchaseAtomic: '7000000',
+            buyerFeeAtomic: '100000',
+            payeeAddress: ahSellerAddr,
+            operation: 'x402-pay',
+            quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+          },
+          payerAvailableAssetAtomic: 10_000_000n,
+          payerAvailableFeeAtomic: 10_000_000n,
+        });
+        assert.equal(extResv.ok, true);
+        const extOrdId = extResv.order!.orderId;
+        // Hosted runner transitions to `submitted` BEFORE queueing the external payout (no txHash/nonce yet!)
+        await ahExtEngine.markSubmitted(extOrdId, { attemptId: `hosted_ext_${extOrdId}` });
+        assert.equal(ahExtEngine.getOrderStatus(extOrdId)?.status, 'submitted');
+        assert.equal(ahExtEngine.getOrderStatus(extOrdId)?.reservationActive, true);
+        assert.equal(ahExtEngine.getBudgetSummary('bdg_ah_ext_hosted')?.openHolds.orderCount, 1);
+
         ahLedger.creditFinalizedDeposit({
           ownerDid: ahOwnerDid,
           senderAddress: ahOwnerAddr,
@@ -5757,14 +5880,14 @@ async function main(): Promise<void> {
           finalized: true,
         });
         ahLedger.reserveHostedOrderHold({
-          orderId: 'ord_ext_unsent',
+          orderId: extOrdId,
           ownerDid: ahOwnerDid,
           purchaseAtomic: '7000000',
           feeReserveAtomic: '100000',
           feePayer: 'buyer',
         });
         const extRec = ahLedger.queueExternalMerchantPayout({
-          orderId: 'ord_ext_unsent',
+          orderId: extOrdId,
           ownerDid: ahOwnerDid,
           destinationAddress: ahSellerAddr,
           amountAtomic: '7000000',
@@ -5772,14 +5895,53 @@ async function main(): Promise<void> {
           reservedFeeAtomic: '100000',
         });
         assert.equal(ahLedger.getOwnerBalances(ahOwnerDid).availableAtomic, '2900000');
+
+        // Policy version rotates -> payout worker cancels unsent payout AND releases Spend Control reservation!
         const cancelled = ahLedger.cancelUnsentExternalPayout(extRec.payoutId, 'Policy version rotated before broadcast');
         assert.equal(cancelled.status, 'cancelled');
         assert.equal(ahLedger.getOwnerBalances(ahOwnerDid).availableAtomic, '10000000', 'Unsent external payout hold MUST be released ONCE back to 10 CCD!');
-        // Idempotent duplicate cancel MUST NOT double-credit!
+        const releasedOrd = await ahExtEngine.releaseUnsentHostedExternalOrder(extOrdId, 'Policy version rotated before broadcast');
+        assert.equal(releasedOrd.status, 'failed_before_submit');
+        assert.equal(releasedOrd.reservationActive, false, 'Spend Control reservation MUST be released when unsent payout is cancelled!');
+        assert.equal(ahExtEngine.getBudgetSummary('bdg_ah_ext_hosted')?.openHolds.orderCount, 0, 'Budget open holds MUST drop to 0!');
+        assert.equal(ahExtEngine.getBudgetSummary('bdg_ah_ext_hosted')?.openHolds.purchaseAtomic, '0');
+        // Idempotent duplicate cancel + release MUST NOT double-credit or throw!
         ahLedger.cancelUnsentExternalPayout(extRec.payoutId, 'Duplicate');
+        await ahExtEngine.releaseUnsentHostedExternalOrder(extOrdId, 'Duplicate');
         assert.equal(ahLedger.getOwnerBalances(ahOwnerDid).availableAtomic, '10000000');
         assert.equal(ahLedger.verifyLedgerConservation().balanced, true);
+
+        // Fail-closed guard: once a txHash is recorded, `releaseUnsentHostedExternalOrder` MUST REFUSE!
+        const extResv2 = await ahExtEngine.requestOrderReservation({
+          budgetId: 'bdg_ah_ext_hosted',
+          idempotencyKey: 'ah_ext_sent_2',
+          requestDigest: 'e2'.repeat(32),
+          buyerAgentDid: extPol.agentDid,
+          connectorId: 'hosted-task-runner',
+          fundingSource: 'hosted_balance',
+          quote: {
+            serviceSlug: 'ah-ext-svc',
+            sellerDid: ahSellerDid,
+            sellerOrigin: 'https://external.example',
+            network: 'ccd:testnet',
+            assetId: 'CCD',
+            feeAssetId: 'CCD',
+            purchaseAtomic: '3000000',
+            buyerFeeAtomic: '100000',
+            payeeAddress: ahSellerAddr,
+            operation: 'x402-pay',
+            quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+          },
+          payerAvailableAssetAtomic: 10_000_000n,
+          payerAvailableFeeAtomic: 10_000_000n,
+        });
+        await ahExtEngine.markSubmitted(extResv2.order!.orderId, { attemptId: 'att_sent_2', txHash: 'e9'.repeat(32) });
+        await assert.rejects(
+          () => ahExtEngine.releaseUnsentHostedExternalOrder(extResv2.order!.orderId, 'Should refuse when txHash recorded'),
+          /txHash or nonce was already recorded/,
+        );
       } finally {
+        ahExtEngine.close();
         ahLedger.close();
       }
 

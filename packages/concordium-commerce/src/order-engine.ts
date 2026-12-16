@@ -2008,6 +2008,42 @@ export class AuthoritativeOrderEngine {
   }
 
   /**
+   * Releases a hosted external-payout reservation (`submitted` / `reserved` / `authorized`) ONCE when
+   * the isolated payout worker proves zero transfer was ever signed or broadcast (`!txHash && !nonce`,
+   * ledger payout `cancelled`) — freeing BOTH the ledger hold and the Spend Control reservation!
+   */
+  async releaseUnsentHostedExternalOrder(orderId: string, reason: string): Promise<AuthoritativeOrderRecord> {
+    return this.withImmediateTx(() => {
+      const order = this.loadOrderRow(orderId);
+      if (!order) throw new Error(`${ORDER_ENGINE_ERROR_CODES.ORDER_NOT_FOUND}: Order "${orderId}" not found.`);
+      if (order.status === 'failed_before_submit' && !order.reservationActive) {
+        return structuredClone(order);
+      }
+      if ((order.fundingSource ?? 'dedicated_payer') !== 'hosted_balance') {
+        throw new Error(
+          `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: releaseUnsentHostedExternalOrder applies strictly to hosted_balance orders.`,
+        );
+      }
+      if (order.status !== 'submitted' && order.status !== 'reserved' && order.status !== 'authorized') {
+        throw new Error(
+          `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot release unsent hosted order in status "${order.status}".`,
+        );
+      }
+      if (order.submissionAttempt?.txHash || order.submissionAttempt?.nonce) {
+        throw new Error(
+          `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Refusing to release hosted order "${orderId}" because a txHash or nonce was already recorded; reconcile on-chain first.`,
+        );
+      }
+      order.status = 'failed_before_submit';
+      order.reservationActive = false;
+      order.decisionReason = reason;
+      order.updatedAt = new Date(this.nowFn()).toISOString();
+      this.saveOrderRow(order);
+      return structuredClone(order);
+    });
+  }
+
+  /**
    * Reconciles a definitively rejected on-chain transaction: releases the purchase hold while
    * recording any actual buyer gas fee consumed by the chain!
    */

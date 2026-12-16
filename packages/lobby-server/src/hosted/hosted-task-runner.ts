@@ -546,7 +546,10 @@ export class HostedTaskRunner {
 
   /**
    * Atomically publishes an attempt's staged file to its immutable content-addressed digest path
-   * (`<taskId>.<sha256>.bin`) AFTER `orderEngine.markDelivered()` succeeds!
+   * (`<taskId>.<sha256>.bin`) and verifies full readback SHA-256 BEFORE `orderEngine.markDelivered()`!
+   * Because the filename is content-addressed by SHA-256, overlapping runners with different outputs
+   * NEVER overwrite each other, and a publish failure leaves the order un-delivered (`paid_delivery_pending`)
+   * so retries and refunds remain cleanly available.
    */
   private publishDigestArtifact(taskId: string, sha256: string, attemptPath: string | null, bytes: Buffer): void {
     const cleanSha = sha256.toLowerCase();
@@ -557,12 +560,37 @@ export class HostedTaskRunner {
       } else {
         renameSync(attemptPath, finalPath);
       }
-      if (!existsSync(finalPath) || readFileSync(finalPath).byteLength !== bytes.byteLength) {
-        throw new Error('PRIVATE_ARTIFACT_PERSIST_VERIFY_FAILED: Published digest artifact could not be verified on disk.');
+      if (!existsSync(finalPath)) {
+        throw new Error('PRIVATE_ARTIFACT_PERSIST_VERIFY_FAILED: Published digest artifact missing on disk.');
+      }
+      const readBack = readFileSync(finalPath);
+      if (
+        readBack.byteLength !== bytes.byteLength ||
+        createHash('sha256').update(readBack).digest('hex') !== cleanSha
+      ) {
+        throw new Error('PRIVATE_ARTIFACT_PERSIST_VERIFY_FAILED: Published digest artifact readback SHA-256 mismatch.');
       }
     } else {
       this.artifactMemoryStore.set(`${taskId}:${cleanSha}`, Buffer.from(bytes));
       this.artifactMemoryStore.set(taskId, Buffer.from(bytes));
+    }
+  }
+
+  /** Removes a non-winning attempt's published digest file ONLY if it does NOT match the order's winning digest! */
+  private cleanupUncommittedDigestArtifact(taskId: string, orderId: string, loserSha256: string): void {
+    const cleanSha = loserSha256.toLowerCase();
+    const freshOrd = this.orderEngine.getOrderStatus(orderId);
+    if (freshOrd?.status === 'delivered' && freshOrd.delivery?.artifactSha256?.toLowerCase() === cleanSha) {
+      return;
+    }
+    this.artifactMemoryStore.delete(`${taskId}:${cleanSha}`);
+    const p = this.artifactFilePath(taskId, cleanSha);
+    if (p && existsSync(p)) {
+      try {
+        unlinkSync(p);
+      } catch {
+        // ignore cleanup error
+      }
     }
   }
 
@@ -847,11 +875,14 @@ export class HostedTaskRunner {
               task.settlementRoute = 'external_onchain';
               if (existingExt.status === 'cancelled') {
                 await this.orderEngine
-                  .markFailedBeforeSubmit(existingOrd.orderId, 'Unsent external payout cancelled and hold released.')
+                  .releaseUnsentHostedExternalOrder(
+                    existingOrd.orderId,
+                    existingExt.cancelReason || 'Unsent external payout cancelled and hold released.',
+                  )
                   .catch(() => {});
                 saveStatus(
                   'failed',
-                  'External payout was cancelled before broadcast (e.g. policy changed or expired). Held balance returned.',
+                  'External payout was cancelled before broadcast (e.g. policy changed or expired). Held balance and Spend Control reservation returned.',
                 );
                 return toPublicTask(task);
               }
@@ -1545,10 +1576,16 @@ export class HostedTaskRunner {
         }
       }
 
-      // Stage to an ATTEMPT-SPECIFIC temp file first (never overwriting another runner's winning digest file!),
-      // commit `orderEngine.markDelivered()`, and publish to immutable `<taskId>.<sha256>.bin` ONLY on win!
+      // Stage to an ATTEMPT-SPECIFIC temp file, then durably publish & verify the immutable
+      // content-addressed digest file (`<taskId>.<sha256>.bin`) BEFORE committing `orderEngine.markDelivered()`!
+      // That way:
+      //  1) If publish fails, `markDelivered()` is NEVER committed -> retries & refunds remain available.
+      //  2) Once `markDelivered()` commits, the verified bytes are ALREADY durably recoverable on disk.
+      //  3) Overlapping runners with different bytes have distinct `<sha256>.bin` paths and NEVER clobber each other!
       const staged = this.stageAttemptArtifact(task.taskId, claimId, fulfilled.artifactBytes);
       attemptTmpPath = staged.attemptPath;
+      this.publishDigestArtifact(task.taskId, staged.sha256, attemptTmpPath, fulfilled.artifactBytes);
+      attemptTmpPath = null;
 
       let delivered;
       try {
@@ -1560,15 +1597,12 @@ export class HostedTaskRunner {
           retrievalTtlMs: 7 * 24 * 60 * 60_000,
         });
       } catch (markErr) {
-        // Losing attempt removes ONLY its own staged temp file — NEVER the winning runner's file!
-        this.cleanupAttemptStaging(attemptTmpPath);
-        attemptTmpPath = null;
+        // Losing attempt removes ONLY its own uncommitted digest file (NEVER the winning runner's digest file!)
+        this.cleanupUncommittedDigestArtifact(task.taskId, order.orderId, staged.sha256);
         throw markErr;
       }
 
       const winningSha = delivered.order.delivery?.artifactSha256 || staged.sha256;
-      this.publishDigestArtifact(task.taskId, winningSha, attemptTmpPath, fulfilled.artifactBytes);
-      attemptTmpPath = null;
 
       task.status = 'delivered';
       task.statusDetail = 'Paid and delivered privately. Open or download below.';
