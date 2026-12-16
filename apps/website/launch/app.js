@@ -5,17 +5,19 @@ import {
   buildLauncherBlueprint,
   generatePersonalAgentRunnerSource,
   sanitizeAgentSlug,
-} from './runner-template.js?v=5.0.0-s1';
-import { executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=5.0.0-s1';
+} from './runner-template.js?v=5.0.0-rc1';
+import { executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=5.0.0-rc1';
 import {
   bindGlobalDevicePasskey,
+  ensureSellerAuthToken,
   initMobileNavToggle,
   isWebAuthnSupported,
   readGlobalWalletSession,
+  readSellerSessionToken,
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=5.0.0-s1';
+} from '/shared/wallet-session.js?v=5.0.0-rc1';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1114,6 +1116,16 @@ function saveProfileToLocalStorage() {
       maxDay: $('cap-per-day')?.value ?? '0',
       autoMax: $('cap-auto-max')?.value ?? '0',
       allowedSellers: $('allowed-sellers')?.value || '',
+      spendApprovalMode: $('spend-approval-mode')?.value || 'browse_only',
+      dedicatedPayerAddress: $('spend-dedicated-payer')?.value?.trim() || '',
+      spendAssetRail: $('spend-asset-rail')?.value || 'ccd:mainnet|CCD|6',
+      capTotal: $('cap-total')?.value || '',
+      capTotalUnlimited: Boolean($('cap-total-unlimited')?.checked),
+      capMaxOrders: $('cap-max-orders')?.value || '',
+      capOrdersUnlimited: Boolean($('cap-orders-unlimited')?.checked),
+      capMaxFee: $('cap-max-fee')?.value ?? '0',
+      activeBudgetId: launcherState.activeBudgetId || '',
+      activePolicyVersion: Number(launcherState.activePolicyVersion || 0),
       modelProvider: $('model-provider')?.value || 'openai',
       modelId: $('model-id')?.value || 'gpt-4o-mini',
       reasoningEffort: $('model-effort')?.value || 'auto',
@@ -1147,6 +1159,18 @@ function restoreProfileFromLocalStorage() {
     if (p.maxDay !== undefined && $('cap-per-day')) $('cap-per-day').value = String(p.maxDay);
     if (p.autoMax !== undefined && $('cap-auto-max')) $('cap-auto-max').value = String(p.autoMax);
     if (typeof p.allowedSellers === 'string' && $('allowed-sellers')) $('allowed-sellers').value = p.allowedSellers;
+    if (typeof p.spendApprovalMode === 'string' && $('spend-approval-mode')) $('spend-approval-mode').value = p.spendApprovalMode;
+    if (typeof p.dedicatedPayerAddress === 'string' && $('spend-dedicated-payer')) $('spend-dedicated-payer').value = p.dedicatedPayerAddress;
+    if (typeof p.spendAssetRail === 'string' && $('spend-asset-rail')) $('spend-asset-rail').value = p.spendAssetRail;
+    if (typeof p.capTotal === 'string' && $('cap-total')) $('cap-total').value = p.capTotal;
+    if (typeof p.capTotalUnlimited === 'boolean' && $('cap-total-unlimited')) $('cap-total-unlimited').checked = p.capTotalUnlimited;
+    if (typeof p.capMaxOrders === 'string' && $('cap-max-orders')) $('cap-max-orders').value = p.capMaxOrders;
+    if (typeof p.capOrdersUnlimited === 'boolean' && $('cap-orders-unlimited')) $('cap-orders-unlimited').checked = p.capOrdersUnlimited;
+    if (p.capMaxFee !== undefined && $('cap-max-fee')) $('cap-max-fee').value = String(p.capMaxFee);
+    if (typeof p.activeBudgetId === 'string' && p.activeBudgetId) launcherState.activeBudgetId = p.activeBudgetId;
+    if (Number.isFinite(Number(p.activePolicyVersion)) && Number(p.activePolicyVersion) > 0) {
+      launcherState.activePolicyVersion = Number(p.activePolicyVersion);
+    }
     if (p.modelProvider && $('model-provider')) $('model-provider').value = p.modelProvider;
     populateModelSelect($('model-provider')?.value || 'openai', null, p.modelId || '');
     if (p.reasoningEffort && $('model-effort')) $('model-effort').value = p.reasoningEffort;
@@ -2097,6 +2121,16 @@ function saveDraftToSession() {
       maxDay: $('cap-per-day')?.value ?? '0',
       autoMax: $('cap-auto-max')?.value ?? '0',
       allowedSellers: $('allowed-sellers')?.value || '',
+      spendApprovalMode: $('spend-approval-mode')?.value || 'browse_only',
+      dedicatedPayerAddress: $('spend-dedicated-payer')?.value?.trim() || '',
+      spendAssetRail: $('spend-asset-rail')?.value || 'ccd:mainnet|CCD|6',
+      capTotal: $('cap-total')?.value || '',
+      capTotalUnlimited: Boolean($('cap-total-unlimited')?.checked),
+      capMaxOrders: $('cap-max-orders')?.value || '',
+      capOrdersUnlimited: Boolean($('cap-orders-unlimited')?.checked),
+      capMaxFee: $('cap-max-fee')?.value ?? '0',
+      activeBudgetId: launcherState.activeBudgetId || '',
+      activePolicyVersion: Number(launcherState.activePolicyVersion || 0),
       modelProvider: $('model-provider')?.value || 'openai',
       modelId: $('model-id')?.value || 'gpt-4o-mini',
       reasoningEffort: $('model-effort')?.value || 'auto',
@@ -2340,7 +2374,10 @@ function initLauncher() {
       renderMintPanel();
       updateBudgetAndStepperUi();
       renderX402Directory();
-      setStep1Feedback(`✓ ${sourceLabel}: ${launcherState.wallets.length} wallet(s) ready across /launch/ & /marketplace/.`);
+      setStep1Feedback(`✓ ${sourceLabel}: ${launcherState.wallets.length} wallet(s) ready across /launch/, /services/ & /marketplace/.`);
+      if (launcherState.ownerAddress && readSellerSessionToken(launcherState.ownerAddress)) {
+        void refreshLiveSpendBudget(false);
+      }
     }
   }
 
@@ -2793,11 +2830,15 @@ function initLauncher() {
     if (launcherState.activeBudgetId) {
       const action = launcherState.frozen ? 'freeze' : 'unfreeze';
       try {
-        await fetch(`${LOBBY_API_BASE}/api/v1/spend-control/budgets/${encodeURIComponent(launcherState.activeBudgetId)}/${action}`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ reason: launcherState.frozen ? 'Owner clicked Instant Freeze in /launch/' : undefined }),
-        });
+        await ownerAuthorizedFetch(
+          `${LOBBY_API_BASE}/api/v1/spend-control/budgets/${encodeURIComponent(launcherState.activeBudgetId)}/${action}`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ reason: launcherState.frozen ? 'Owner clicked Instant Freeze in /launch/' : undefined }),
+          },
+          $('spend-policy-feedback'),
+        );
       } catch {}
     }
     updateBudgetAndStepperUi();
@@ -3633,41 +3674,119 @@ function initLauncher() {
     }
   }
 
-  async function refreshLiveSpendBudget() {
+  async function ownerAuthorizedFetch(url, options = {}, statusEl = null, allowInteractiveSignIn = true) {
+    const account = String(launcherState.ownerAddress || '').replace(/^did:ccd:(?:mainnet|testnet):/, '').trim();
+    const railNet = String($('spend-asset-rail')?.value || 'ccd:mainnet|CCD|6').startsWith('ccd:testnet') ? 'testnet' : 'mainnet';
+    const buildHeaders = (token) => ({
+      ...(options.headers || {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    });
+
+    let token = account ? readSellerSessionToken(account) : '';
+    let res = await fetch(url, { ...options, headers: buildHeaders(token) });
+    if (res.status === 401 && allowInteractiveSignIn && account && getConcordiumProvider() && !launcherState.isDemoIdentity) {
+      const errData = await res.clone().json().catch(() => ({}));
+      if (
+        errData?.code === 'OWNER_AUTH_REQUIRED' ||
+        errData?.code === 'SELLER_AUTH_REQUIRED' ||
+        errData?.code === 'SELLER_AUTH_INVALID'
+      ) {
+        token = await ensureSellerAuthToken({
+          lobbyOrigin: LOBBY_API_BASE,
+          account,
+          network: railNet,
+          purposeLabel: 'Spend Control Authority',
+          onStatus: (msg) => {
+            if (statusEl) {
+              statusEl.style.color = 'var(--color-cyan)';
+              statusEl.textContent = msg;
+            }
+          },
+        });
+        if (token) {
+          res = await fetch(url, { ...options, headers: buildHeaders(token) });
+        }
+      }
+    }
+    return res;
+  }
+
+  function applySpendBudgetSummaryUi(data) {
+    if (!data?.budget) return;
+    launcherState.activeBudgetId = data.budget.budgetId || launcherState.activeBudgetId;
+    launcherState.activePolicyVersion = Number(data.budget.policy?.version || launcherState.activePolicyVersion || 1);
+    launcherState.frozen = Boolean(data.budget.frozen);
+    renderDurableOrders(data.orders || []);
+    const pill = $('spend-policy-status-pill');
+    if (pill) {
+      pill.textContent = data.budget.frozen
+        ? `FROZEN · v${data.budget.policy?.version || 1}`
+        : `✓ Active v${data.budget.policy?.version || 1} (${data.budget.policy?.approvalMode || 'browse_only'})`;
+      pill.classList.toggle('frozen', Boolean(data.budget.frozen));
+      pill.classList.toggle('ok', !data.budget.frozen);
+    }
+    const fb = $('spend-policy-feedback');
+    if (fb) {
+      fb.style.color = '#86efac';
+      fb.textContent = `✓ Live Budget ${data.budget.budgetId}: Remaining Daily ${data.remainingDailyAtomic} atomic · Open Holds ${data.openHolds?.purchaseAtomic || '0'} atomic (${data.openHolds?.orderCount || 0} order(s)) · Committed Orders: ${data.budget.distinctCommittedOrders || 0}`;
+    }
+    saveProfileToLocalStorage();
+    updateBudgetAndStepperUi();
+  }
+
+  async function refreshLiveSpendBudget(interactive = true) {
     const fb = $('spend-policy-feedback');
     const budgetId = launcherState.activeBudgetId || '';
-    if (!budgetId) {
-      if (fb) fb.textContent = 'Sign & save a Spend Control policy first to inspect live authoritative allowance and orders.';
-      return;
-    }
     try {
-      const res = await fetch(`${LOBBY_API_BASE}/api/v1/spend-control/budgets/${encodeURIComponent(budgetId)}`);
+      if (!budgetId) {
+        if (!launcherState.ownerAddress) {
+          if (fb && interactive) fb.textContent = 'Connect your Concordium Owner Wallet and sign a Spend Control policy to inspect live authoritative allowance and orders.';
+          return;
+        }
+        const listRes = await ownerAuthorizedFetch(
+          `${LOBBY_API_BASE}/api/v1/spend-control/budgets`,
+          { method: 'GET' },
+          interactive ? fb : null,
+          interactive,
+        );
+        const listData = await listRes.json().catch(() => ({}));
+        if (!listRes.ok || !listData?.ok) {
+          if (interactive && fb) {
+            fb.style.color = '#fca5a5';
+            fb.textContent = listData?.error || `Could not query Spend Control budgets (HTTP ${listRes.status})`;
+          }
+          return;
+        }
+        const latest = Array.isArray(listData.budgets) ? listData.budgets[0] : null;
+        if (!latest) {
+          if (interactive && fb) {
+            fb.style.color = 'var(--color-text-muted)';
+            fb.textContent = 'No signed Spend Control budget yet (Browse Only active). Configure your limits above and click "Sign & Activate Spend Control Policy".';
+          }
+          return;
+        }
+        applySpendBudgetSummaryUi(latest);
+        return;
+      }
+
+      const res = await ownerAuthorizedFetch(
+        `${LOBBY_API_BASE}/api/v1/spend-control/budgets/${encodeURIComponent(budgetId)}`,
+        { method: 'GET' },
+        interactive ? fb : null,
+        interactive,
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-      launcherState.frozen = Boolean(data.budget?.frozen);
-      renderDurableOrders(data.orders || []);
-      const pill = $('spend-policy-status-pill');
-      if (pill) {
-        pill.textContent = data.budget?.frozen
-          ? `FROZEN · v${data.budget?.policy?.version || 1}`
-          : `✓ Active v${data.budget?.policy?.version || 1} (${data.budget?.policy?.approvalMode || 'browse_only'})`;
-        pill.classList.toggle('frozen', Boolean(data.budget?.frozen));
-        pill.classList.toggle('ok', !data.budget?.frozen);
-      }
-      if (fb) {
-        fb.style.color = '#86efac';
-        fb.textContent = `✓ Live Budget ${budgetId}: Remaining Daily ${data.remainingDailyAtomic} atomic · Open Holds ${data.openHolds?.purchaseAtomic || '0'} atomic (${data.openHolds?.orderCount || 0} order(s)) · Committed Orders: ${data.budget?.distinctCommittedOrders || 0}`;
-      }
-      updateBudgetAndStepperUi();
+      applySpendBudgetSummaryUi(data);
     } catch (err) {
-      if (fb) {
+      if (interactive && fb) {
         fb.style.color = '#fca5a5';
         fb.textContent = `Could not refresh Spend Control budget: ${err instanceof Error ? err.message : String(err)}`;
       }
     }
   }
 
-  $('btn-refresh-spend-budget')?.addEventListener('click', () => { void refreshLiveSpendBudget(); });
+  $('btn-refresh-spend-budget')?.addEventListener('click', () => { void refreshLiveSpendBudget(true); });
 
   $('btn-sign-spend-policy')?.addEventListener('click', async () => {
     const fb = $('spend-policy-feedback');
@@ -3763,15 +3882,21 @@ function initLauncher() {
     };
 
     try {
-      const res = await fetch(`${LOBBY_API_BASE}/api/v1/spend-control/policies`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(signedPolicy),
-      });
+      const res = await ownerAuthorizedFetch(
+        `${LOBBY_API_BASE}/api/v1/spend-control/policies`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(signedPolicy),
+        },
+        fb,
+        true,
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
       launcherState.activeBudgetId = budgetId;
       launcherState.activePolicyVersion = nextVersion;
+      saveProfileToLocalStorage();
       if ($('spend-policy-status-pill')) {
         $('spend-policy-status-pill').textContent = `✓ Signed v${nextVersion} (${approvalMode})`;
         $('spend-policy-status-pill').classList.add('ok');
@@ -3780,7 +3905,7 @@ function initLauncher() {
         fb.style.color = '#86efac';
         fb.textContent = `✓ Spend Control Policy v${nextVersion} signed & active! Budget ID: ${budgetId} · Digest: ${policyDigest.slice(0, 16)}…`;
       }
-      await refreshLiveSpendBudget();
+      await refreshLiveSpendBudget(true);
     } catch (err) {
       if (fb) {
         fb.style.color = '#fca5a5';
@@ -3799,7 +3924,12 @@ function initLauncher() {
     launcherState.activeOobOrderId = orderId;
     if (statusEl) { statusEl.style.color = 'var(--color-cyan)'; statusEl.textContent = `Loading order ${orderId}…`; }
     try {
-      const res = await fetch(`${LOBBY_API_BASE}/api/v1/spend-control/orders/${encodeURIComponent(orderId)}`);
+      const res = await ownerAuthorizedFetch(
+        `${LOBBY_API_BASE}/api/v1/spend-control/orders/${encodeURIComponent(orderId)}`,
+        { method: 'GET' },
+        statusEl,
+        true,
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok || !data.order) throw new Error(data?.error || `HTTP ${res.status}`);
       const ord = data.order;
@@ -3842,23 +3972,28 @@ function initLauncher() {
     }
 
     try {
-      const res = await fetch(`${LOBBY_API_BASE}/api/v1/spend-control/orders/${encodeURIComponent(ord.orderId)}/approve`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          decision,
-          evidence: {
-            challengeId: ord.approvalChallenge.challengeId,
-            signerDid: ord.ownerDid,
-            scheme: 'concordium-ed25519',
-            signature,
-            signedAt: nowIso,
-            originChannel: 'owner_web_ui',
-          },
-          payerAvailableAssetAtomic: ord.quote?.purchaseAtomic || '0',
-          payerAvailableFeeAtomic: ord.quote?.buyerFeeAtomic || '0',
-        }),
-      });
+      const res = await ownerAuthorizedFetch(
+        `${LOBBY_API_BASE}/api/v1/spend-control/orders/${encodeURIComponent(ord.orderId)}/approve`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            decision,
+            evidence: {
+              challengeId: ord.approvalChallenge.challengeId,
+              signerDid: ord.ownerDid,
+              scheme: 'concordium-ed25519',
+              signature,
+              signedAt: nowIso,
+              originChannel: 'owner_web_ui',
+            },
+            payerAvailableAssetAtomic: ord.quote?.purchaseAtomic || '0',
+            payerAvailableFeeAtomic: ord.quote?.buyerFeeAtomic || '0',
+          }),
+        },
+        statusEl,
+        true,
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) throw new Error(data?.reason || data?.error || `HTTP ${res.status}`);
       if (statusEl) {
@@ -3867,7 +4002,7 @@ function initLauncher() {
           ? `✓ Approved & reserved! Your dedicated agent payer can now execute order ${ord.orderId}.`
           : `✗ Order ${ord.orderId} explicitly rejected — zero funds spent.`;
       }
-      await refreshLiveSpendBudget();
+      await refreshLiveSpendBudget(true);
     } catch (err) {
       if (statusEl) { statusEl.style.color = '#fca5a5'; statusEl.textContent = `Approval submission failed: ${err instanceof Error ? err.message : String(err)}`; }
     }

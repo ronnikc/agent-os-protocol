@@ -2169,6 +2169,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         path.startsWith('/x402/') ||
         path === '/.well-known/x402.json' ||
         path === '/.well-known/oauth-protected-resource' ||
+        path === '/mcp/oauth-protected-resource' ||
         path === '/mcp/commerce')
     ) {
       res.writeHead(204, {
@@ -2190,8 +2191,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return `${proto}://${host}`;
     };
 
-    // MCP OAuth 2.1 Protected Resource Metadata (RFC 9728) — separates read-only discovery from authenticated spending
-    if (path === '/.well-known/oauth-protected-resource' && req.method === 'GET') {
+    // MCP OAuth 2.1 Protected Resource Metadata (RFC 9728) — served at both well-known and /mcp/* proxy path
+    if (
+      (path === '/.well-known/oauth-protected-resource' || path === '/mcp/oauth-protected-resource') &&
+      req.method === 'GET'
+    ) {
       const origin = resolvePublicOrigin();
       return json({
         resource: `${origin}/mcp/commerce`,
@@ -2278,11 +2282,34 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         }
       }
 
+      if (path === '/api/v1/spend-control/budgets' && req.method === 'GET') {
+        if (isProduction() && !actorOwnerDid) {
+          return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner Concordium session required to list Spend Control budgets.' }, 401);
+        }
+        const requestedOwner = actorOwnerDid ?? (url.searchParams.get('ownerDid')?.trim() || undefined);
+        const budgets = orderEngine.listBudgetsForOwner(requestedOwner).map((s) => ({
+          ...s,
+          orders: orderEngine.listOrdersForBudget(s.budget.budgetId, requestedOwner),
+        }));
+        return json({ ok: true, budgets });
+      }
+
       const budgetMatch = path.match(/^\/api\/v1\/spend-control\/budgets\/([^/]+)$/);
       if (budgetMatch && req.method === 'GET') {
-        const summary = orderEngine.getBudgetSummary(decodeURIComponent(budgetMatch[1]), actorOwnerDid ?? undefined);
-        if (!summary) return json({ ok: false, error: 'Budget not found.' }, 404);
-        return json({ ok: true, ...summary, orders: orderEngine.listOrdersForBudget(summary.budget.budgetId, actorOwnerDid ?? undefined) });
+        if (isProduction() && !actorOwnerDid) {
+          return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner Concordium session required to inspect Spend Control budget.' }, 401);
+        }
+        const budgetId = decodeURIComponent(budgetMatch[1]);
+        const rawSummary = orderEngine.getBudgetSummary(budgetId);
+        if (!rawSummary) return json({ ok: false, error: 'Budget not found.' }, 404);
+        if (isProduction() && actorOwnerDid !== rawSummary.budget.policy.ownerDid) {
+          return json({ ok: false, code: 'OWNER_AUTH_MISMATCH', error: 'Verified owner session does not own this Spend Control budget.' }, 403);
+        }
+        return json({
+          ok: true,
+          ...rawSummary,
+          orders: orderEngine.listOrdersForBudget(rawSummary.budget.budgetId, actorOwnerDid ?? undefined),
+        });
       }
 
       const freezeMatch = path.match(/^\/api\/v1\/spend-control\/budgets\/([^/]+)\/(freeze|unfreeze|revoke)$/);
@@ -2292,7 +2319,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const current = orderEngine.getBudgetSummary(budgetId);
         if (!current) return json({ ok: false, error: 'Budget not found.' }, 404);
         if (isProduction() && (!actorOwnerDid || actorOwnerDid !== current.budget.policy.ownerDid)) {
-          return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required.' }, actorOwnerDid ? 403 : 401);
+          return json({ ok: false, code: actorOwnerDid ? 'OWNER_AUTH_MISMATCH' : 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required.' }, actorOwnerDid ? 403 : 401);
         }
         const body = await readBody(req);
         const updated =
@@ -2306,9 +2333,15 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
       const orderMatch = path.match(/^\/api\/v1\/spend-control\/orders\/([^/]+)$/);
       if (orderMatch && req.method === 'GET') {
-        const ord = orderEngine.getOrderStatus(decodeURIComponent(orderMatch[1]), actorOwnerDid ?? undefined);
-        if (!ord) return json({ ok: false, error: 'Order not found.' }, 404);
-        return json({ ok: true, order: ord });
+        if (isProduction() && !actorOwnerDid) {
+          return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner Concordium session required to inspect Spend Control order.' }, 401);
+        }
+        const rawOrd = orderEngine.getOrderStatus(decodeURIComponent(orderMatch[1]));
+        if (!rawOrd) return json({ ok: false, error: 'Order not found.' }, 404);
+        if (isProduction() && actorOwnerDid !== rawOrd.ownerDid) {
+          return json({ ok: false, code: 'OWNER_AUTH_MISMATCH', error: 'Verified owner session does not own this order.' }, 403);
+        }
+        return json({ ok: true, order: rawOrd });
       }
 
       if (path === '/api/v1/spend-control/orders/reserve' && req.method === 'POST') {
