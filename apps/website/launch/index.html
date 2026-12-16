@@ -771,6 +771,57 @@
           </div>
         </div>
 
+        <!-- Live x402 Service Order & Real Wallet Checkout Composer -->
+        <div id="live-order-composer" class="ccd-mobile-panel" hidden role="region" aria-label="Live x402 Order & Payment Composer" style="margin-bottom:14px;border-color:rgba(0,229,212,0.45);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <div>
+              <span style="font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--color-cyan);">Live x402 Order · Real On-Chain Wallet Payment &amp; Delivery</span>
+              <h4 id="order-composer-title" style="margin:2px 0 0 0;font-size:16px;">Configure Your Service Instructions</h4>
+            </div>
+            <button type="button" class="launch-btn secondary sm" id="btn-close-order-composer">Close</button>
+          </div>
+          <div class="launch-row" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-bottom:10px;">
+            <label class="launch-field">Agent Name / Subject
+              <input id="order-input-name" placeholder="e.g. My Shopping Agent" />
+            </label>
+            <label class="launch-field" id="order-style-wrap">Visual Style
+              <select id="order-input-style">
+                <option value="nordic">Nordic Geometric Crest</option>
+                <option value="cyberpunk">Cyberpunk Neon Portrait</option>
+                <option value="minimal-emblem">Minimalist Emblem</option>
+                <option value="sci-fi-crest">Sci-Fi Orbital Crest</option>
+              </select>
+            </label>
+            <label class="launch-field">Payment Rail (Real Wallet Transfer)
+              <select id="order-rail-select"></select>
+            </label>
+          </div>
+          <label class="launch-field" style="margin-bottom:10px;">Your Instructions / Prompt for the Specialist Agent
+            <textarea id="order-input-prompt" rows="3" style="width:100%;padding:9px 11px;border-radius:8px;border:1px solid var(--color-border);background:rgba(4,9,20,0.92);color:var(--color-text);font-family:inherit;font-size:13px;" placeholder="Describe exactly what you want the service agent to create or deliver..."></textarea>
+          </label>
+          <div id="order-policy-badge" style="font-size:12px;margin-bottom:10px;color:#86efac;"></div>
+          <div class="launch-actions" style="margin-top:0;">
+            <button type="button" class="launch-btn sm" id="btn-execute-live-order">Pay with Connected Wallet &amp; Run Service →</button>
+            <button type="button" class="launch-btn secondary sm" id="btn-order-free-preview">Run Free Preview First (?dryRun=1)</button>
+          </div>
+          <div id="order-composer-status" role="status" style="margin-top:8px;font-size:12.5px;color:var(--color-cyan);"></div>
+          <div id="order-delivered-box" hidden style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(4,9,20,0.9);border:1px solid rgba(34,197,94,0.45);">
+            <div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap;">
+              <img id="order-delivered-img" alt="Delivered AI Artifact" hidden style="width:168px;height:168px;object-fit:contain;border-radius:12px;border:1px solid var(--color-border);background:#040914;" />
+              <div style="flex:1 1 240px;min-width:0;">
+                <strong id="order-delivered-heading" style="color:#86efac;display:block;margin-bottom:6px;">✓ Order Paid &amp; Delivered!</strong>
+                <div id="order-delivered-meta" style="font-size:12px;color:#cbd5e1;line-height:1.55;margin-bottom:8px;"></div>
+                <pre id="order-delivered-text" hidden style="max-height:180px;overflow:auto;padding:8px 10px;border-radius:8px;background:#020612;border:1px solid var(--color-border);font-size:11.5px;color:#a5f3fc;white-space:pre-wrap;margin:0 0 8px 0;"></pre>
+                <div class="launch-actions" style="margin-top:0;">
+                  <button type="button" class="launch-btn sm" id="btn-order-apply-avatar" hidden>Apply This Avatar to My Agent ID (Step 2) →</button>
+                  <a id="btn-order-download" href="#" download="agent-os-avatar.png" class="launch-btn secondary sm" hidden style="text-decoration:none;display:inline-flex;align-items:center;">Download Image</a>
+                  <a id="btn-order-tx-link" href="#" target="_blank" rel="noopener noreferrer" class="launch-btn secondary sm" hidden style="text-decoration:none;display:inline-flex;align-items:center;">View On-Chain Tx ↗</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Interactive Shopping Chat Stream -->
         <div class="shopping-chat-stream" id="shopping-chat-stream" aria-live="polite">
           <div class="chat-msg agent"><strong>Shopping Agent Ready.</strong> Ask me to find verified x402 services, compare options, or check your spending budget — click any starter prompt above or pick a live service from Step 3.</div>
@@ -905,6 +956,6 @@
     </div>
   </main>
 
-  <script type="module" src="/launch/app.js?v=4.7.0-avatar1"></script>
+  <script type="module" src="/launch/app.js?v=4.7.0-pay1"></script>
 </body>
 </html>
