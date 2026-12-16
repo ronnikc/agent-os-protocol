@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: Apache-2.0
+# Isolated Concordium Treasury Signer Daemon (root-owned release under /opt/agent-os-treasury/current).
+# Replace /usr/local/bin/node with the verified absolute `which node` path accessible to `agentos-treasury`.
+
+[Unit]
+Description=Agent OS Protocol Isolated Concordium Treasury Signer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=agentos-treasury
+Group=agentos-treasury-client
+WorkingDirectory=/opt/agent-os-treasury/current
+StateDirectory=agent-os-treasury
+StateDirectoryMode=0700
+RuntimeDirectory=agent-os-treasury
+RuntimeDirectoryMode=0750
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/agent-os-treasury/signer.env
+LoadCredentialEncrypted=treasury_passphrase:/etc/credstore.encrypted/agent-os-treasury-passphrase.cred
+ExecStart=/usr/local/bin/node /opt/agent-os-treasury/current/bin/agent-os-treasury-signer.mjs serve --socket /run/agent-os-treasury/signer.sock
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/opt/agent-os-treasury/current /etc/agent-os-treasury
+ReadWritePaths=/var/lib/agent-os-treasury /run/agent-os-treasury
+UMask=0007
+
+[Install]
+WantedBy=multi-user.target

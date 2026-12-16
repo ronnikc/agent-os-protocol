@@ -6,7 +6,7 @@ import {
   generatePersonalAgentRunnerSource,
   sanitizeAgentSlug,
 } from './runner-template.js?v=5.0.0-rc1';
-import { executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=5.0.0-rc1';
+import { executeLivePaidX402Service, sendConcordiumDepositWithMemo } from '/shared/x402-wallet-pay.js?v=5.0.0-d1';
 import {
   bindGlobalDevicePasskey,
   ensureSellerAuthToken,
@@ -1543,6 +1543,27 @@ async function loadLiveX402Directory() {
         ...FALLBACK_X402_SERVICES.slice(0, 1).filter((s) => !seen.has(s.slug)),
         ...safeLive.filter((s) => !seen.has(s.slug)),
       ];
+    }
+    const taskSel = $('hosted-task-service');
+    if (taskSel && agentOsVerified.length > 0) {
+      const prevVal = taskSel.value;
+      taskSel.textContent = '';
+      for (const s of agentOsVerified) {
+        const ccdRail = (s.paymentRails || []).find((r) => String(r.chain || '').startsWith('ccd:') && String(r.asset || '').toUpperCase() === 'CCD');
+        if (!ccdRail) continue;
+        const opt = document.createElement('option');
+        opt.value = s.slug;
+        opt.textContent = `${s.name} (${ccdRail.amountDisplay} CCD · ${ccdRail.networkName})`;
+        taskSel.appendChild(opt);
+      }
+      if (taskSel.options.length === 0) {
+        const opt = document.createElement('option');
+        opt.value = 'my-avatar-studio';
+        opt.textContent = 'My Avatar Studio (Concordium Mainnet CCD)';
+        taskSel.appendChild(opt);
+      } else if (prevVal && [...taskSel.options].some((o) => o.value === prevVal)) {
+        taskSel.value = prevVal;
+      }
     }
   } catch {
     // Keep graceful fallback list
@@ -3899,18 +3920,37 @@ function initLauncher() {
         return;
       }
       launcherState.verifiedHostedTreasuryAddress = data.treasuryAddress;
+      launcherState.hostedNetwork = data.network || 'ccd:mainnet';
+      launcherState.hostedDepositMemo = data.depositMemoCode || '';
+      launcherState.hostedBalanceAvailableAtomic = String(data.balances?.availableAtomic || '0');
+      launcherState.hostedEstimatedFeeAtomic = data.estimatedWithdrawalFeeAtomic ? String(data.estimatedWithdrawalFeeAtomic) : null;
       if (addrEl) addrEl.textContent = data.treasuryAddress;
       if (memoEl) memoEl.textContent = data.depositMemoCode || 'Auto-matched by pinned sender';
       const fmtCcd = (a) => (Number(a || 0) / 1e6).toFixed(6).replace(/\.?0+$/, '') || '0';
       const avail = fmtCcd(data.balances?.availableAtomic);
       const held = fmtCcd(data.balances?.heldAtomic);
       const wdrPend = fmtCcd(data.balances?.pendingWithdrawalAtomic);
-      const feeEst = data.estimatedWithdrawalFeeAtomic ? ` · Est. withdrawal chain fee: ${fmtCcd(data.estimatedWithdrawalFeeAtomic)} CCD (buyer-paid)` : '';
+      const feeEst = data.estimatedWithdrawalFeeAtomic ? ` · Est. chain fee: ${fmtCcd(data.estimatedWithdrawalFeeAtomic)} CCD (buyer-paid)` : '';
       if (sumEl) sumEl.textContent = `${avail} CCD available · ${held} CCD held · ${wdrPend} CCD pending withdrawal${feeEst}`;
       if (destEl) destEl.value = data.balances?.pinnedOriginAddress || launcherState.ownerAddress;
+      const qBox = $('hosted-quarantine-box');
+      if (qBox) {
+        const qList = Array.isArray(data.quarantinedDeposits) ? data.quarantinedDeposits : [];
+        if (qList.length > 0) {
+          qBox.hidden = false;
+          qBox.textContent = `⚠ ${qList.length} finalized deposit(s) held in quarantine for reconciliation: ${qList
+            .map((q) => `${fmtCcd(q.amountAtomic)} CCD (Ref: ${q.supportReference || q.txHash.slice(0, 10)}, Reason: ${q.quarantineReason || 'UNATTRIBUTED'})`)
+            .join(' · ')}`;
+        } else {
+          qBox.hidden = true;
+          qBox.textContent = '';
+        }
+      }
+      updateHostedDepositPreview();
+      updateHostedAgentReadinessUi();
       if (fb && interactive) {
         fb.style.color = '#86efac';
-        fb.textContent = `✓ Verified Hosted Treasury (${data.network}).`;
+        fb.textContent = `✓ Verified Hosted Treasury (${data.network}). Finalized deposits credit automatically.`;
       }
     } catch (err) {
       if (fb && interactive) {
@@ -3919,6 +3959,103 @@ function initLauncher() {
       }
     }
   }
+
+  function updateHostedDepositPreview() {
+    const prev = $('hosted-deposit-fee-preview');
+    if (!prev) return;
+    const amtRaw = ($('hosted-deposit-amount')?.value || '').trim();
+    const treasury = launcherState.verifiedHostedTreasuryAddress || '';
+    const memo = launcherState.hostedDepositMemo || '';
+    const estFee = launcherState.hostedEstimatedFeeAtomic ? Number(launcherState.hostedEstimatedFeeAtomic) / 1e6 : null;
+    if (!amtRaw || Number(amtRaw) <= 0) {
+      prev.textContent = 'Enter a CCD amount to preview recipient, live network fee, and exact personal memo. Finalized deposits credit automatically — no manual Scan required.';
+      return;
+    }
+    const amtNum = Number(amtRaw);
+    const feeTxt = estFee !== null ? `${estFee.toFixed(4)} CCD` : 'quoted in wallet';
+    const totalTxt = estFee !== null ? `${(amtNum + estFee).toFixed(4)} CCD` : `${amtNum} CCD + network fee`;
+    prev.textContent = `Recipient: ${treasury ? `${treasury.slice(0, 12)}…` : 'verify treasury first'} · Amount: ${amtNum} CCD · Live fee: ${feeTxt} · Total: ${totalTxt} · Auto Memo: ${memo || 'pending'}`;
+  }
+
+  $('hosted-deposit-amount')?.addEventListener('input', () => updateHostedDepositPreview());
+
+  $('btn-hosted-deposit-wallet')?.addEventListener('click', async () => {
+    const fb = $('hosted-balance-feedback');
+    const btn = $('btn-hosted-deposit-wallet');
+    const amtStr = ($('hosted-deposit-amount')?.value || '').trim();
+    if (!launcherState.ownerAddress) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = 'Connect your Concordium Owner Wallet in Step 1 first.'; }
+      return;
+    }
+    if (!amtStr || !/^\d+(?:\.\d{1,6})?$/.test(amtStr) || Number(amtStr) <= 0) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = 'Enter a positive CCD amount to deposit.'; }
+      return;
+    }
+    if (!launcherState.verifiedHostedTreasuryAddress || !launcherState.hostedDepositMemo) {
+      await refreshHostedBalanceUi(true);
+    }
+    if (!launcherState.verifiedHostedTreasuryAddress) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = 'Hosted treasury is not verified yet on this host.'; }
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      const amountAtomic = decimalInputToAtomicString(amtStr, 6);
+      if (fb) { fb.style.color = 'var(--color-cyan)'; fb.textContent = '1/4 Saving deposit intent before wallet handoff…'; }
+      const intentRes = await ownerAuthorizedFetch(
+        `${LOBBY_API_BASE}/api/v1/hosted-balance/deposit-intent`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ senderAddress: launcherState.ownerAddress, amountAtomic }),
+        },
+        fb,
+        true,
+      );
+      const intentData = await intentRes.json().catch(() => ({}));
+      if (!intentRes.ok || !intentData?.ok || !intentData?.intent) {
+        throw new Error(intentData?.error || `HTTP ${intentRes.status}`);
+      }
+      const intent = intentData.intent;
+
+      const sent = await sendConcordiumDepositWithMemo({
+        network: intent.network || launcherState.hostedNetwork || 'ccd:mainnet',
+        toAddress: intent.treasuryAddress,
+        amountDisplay: amtStr,
+        memoText: intent.memoCode,
+        expectedPayer: launcherState.ownerAddress,
+        onStatus: (m) => { if (fb) { fb.style.color = 'var(--color-cyan)'; fb.textContent = m; } },
+      });
+
+      if (fb) { fb.style.color = 'var(--color-cyan)'; fb.textContent = `3/4 Finalized on-chain (tx ${sent.txHash.slice(0, 12)}…) — crediting your hosted balance automatically…`; }
+      await ownerAuthorizedFetch(
+        `${LOBBY_API_BASE}/api/v1/hosted-balance/deposit-intent/${encodeURIComponent(intent.intentId)}/submitted`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ txHash: sent.txHash }),
+        },
+        fb,
+        true,
+      );
+
+      // Wait briefly for automatic scanner credit without requiring user to click Scan
+      for (let i = 0; i < 6; i++) {
+        await new Promise((r) => setTimeout(r, 1500));
+        await refreshHostedBalanceUi(false);
+        if (BigInt(launcherState.hostedBalanceAvailableAtomic || '0') > 0n) break;
+      }
+      if ($('hosted-deposit-amount')) $('hosted-deposit-amount').value = '';
+      if (fb) {
+        fb.style.color = '#86efac';
+        fb.textContent = `✓ Deposit finalized (tx ${sent.txHash.slice(0, 12)}…) and credited to your Hosted Mainnet Balance automatically!`;
+      }
+    } catch (err) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = `Deposit did not complete: ${err instanceof Error ? err.message : String(err)}`; }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
 
   async function refreshPairedDevicesUi(interactive = false) {
     const listEl = $('paired-devices-list');
@@ -3999,12 +4136,13 @@ function initLauncher() {
     }
     try {
       const amountAtomic = decimalInputToAtomicString(amtStr, 6);
+      const idempotencyKey = `wdr_ui_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const res = await ownerAuthorizedFetch(
         `${LOBBY_API_BASE}/api/v1/hosted-balance/withdraw`,
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ destinationAddress: destAddr, amountAtomic, feePayer: 'buyer' }),
+          body: JSON.stringify({ destinationAddress: destAddr, amountAtomic, idempotencyKey }),
         },
         fb,
         true,
@@ -4013,11 +4151,304 @@ function initLauncher() {
       if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
       if (fb) {
         fb.style.color = '#86efac';
-        fb.textContent = `✓ Owner withdrawal ${data.withdrawal?.withdrawalId} (${data.withdrawal?.status}) to pinned origin ${destAddr.slice(0, 12)}…`;
+        const feeDisplay = data.estimatedFeeAtomic ? ` · Live network fee: ${(Number(data.estimatedFeeAtomic) / 1e6).toFixed(4)} CCD` : '';
+        fb.textContent = `✓ Owner withdrawal ${data.withdrawal?.withdrawalId} (${data.withdrawal?.status}) to pinned origin ${destAddr.slice(0, 12)}…${feeDisplay}`;
       }
       await refreshHostedBalanceUi(false);
     } catch (err) {
       if (fb) { fb.style.color = '#fca5a5'; fb.textContent = `Withdrawal failed: ${err instanceof Error ? err.message : String(err)}`; }
+    }
+  });
+
+  // ── Durable Website-Only Hosted Agent Task Runner & My Orders (PR D1) ──
+  const hostedBlobUrls = [];
+  function clearHostedBlobUrls() {
+    while (hostedBlobUrls.length > 0) {
+      try { URL.revokeObjectURL(hostedBlobUrls.pop()); } catch {}
+    }
+  }
+
+  function mapTaskStatusBadge(status) {
+    const map = {
+      queued: { label: 'Queued', color: '#38bdf8' },
+      running: { label: 'Payment being verified', color: '#38bdf8' },
+      needs_funds: { label: 'Needs funds', color: '#fbbf24' },
+      needs_signature: { label: 'Needs signature', color: '#fbbf24' },
+      waiting_approval: { label: 'Waiting for your approval', color: '#f59e0b' },
+      paused: { label: 'Paused', color: '#f87171' },
+      verifying_payment: { label: 'Payment being verified', color: '#38bdf8' },
+      paid_retrieving: { label: 'Paid, retrieving result', color: '#a78bfa' },
+      delivered: { label: 'Delivered', color: '#4ade80' },
+      stopped: { label: 'Stopped', color: '#94a3b8' },
+      failed: { label: 'Needs attention', color: '#f87171' },
+    };
+    return map[status] || { label: String(status || 'Unknown'), color: '#cbd5e1' };
+  }
+
+  function updateHostedAgentReadinessUi() {
+    const pill = $('hosted-agent-readiness-pill');
+    const detail = $('hosted-readiness-detail');
+    if (!pill || !detail) return;
+    if (!launcherState.ownerAddress) {
+      pill.textContent = 'Needs wallet';
+      pill.classList.remove('ok');
+      detail.textContent = 'Step 1: Connect your Concordium Owner Wallet first.';
+      return;
+    }
+    if (launcherState.frozen || launcherState.desiredFrozen) {
+      pill.textContent = 'Paused';
+      pill.classList.remove('ok');
+      detail.textContent = 'Agent spending is paused (frozen). Unfreeze Spend Control to allow new purchases; unused Hosted CCD remains withdrawable anytime.';
+      return;
+    }
+    if (!launcherState.activeBudgetId) {
+      pill.textContent = 'Needs signature';
+      pill.classList.remove('ok');
+      detail.textContent = 'Step 2: Choose your funding source, enter your Spend Control limits, and sign your policy to activate autonomous purchasing.';
+      return;
+    }
+    const source = $('spend-funding-source')?.value === 'hosted_balance' ? 'hosted_balance' : 'dedicated_payer';
+    if (source === 'hosted_balance') {
+      const availAtomic = BigInt(launcherState.hostedBalanceAvailableAtomic || '0');
+      if (availAtomic <= 0n) {
+        pill.textContent = 'Needs funds';
+        pill.classList.remove('ok');
+        detail.textContent = 'Policy signed! Add CCD via "Deposit from Connected Wallet" in Step 2 so your agent has hosted balance to spend.';
+        return;
+      }
+      pill.textContent = 'Ready to spend';
+      pill.classList.add('ok');
+      detail.textContent = `Ready to spend from Hosted Mainnet Balance (${(Number(availAtomic) / 1e6).toFixed(4)} CCD available). Tasks run in the background even if you close this browser.`;
+      return;
+    }
+    pill.textContent = 'Wallet offline';
+    pill.classList.remove('ok');
+    detail.textContent = 'Dedicated Payer selected: keep your paired local signer online (or switch to Hosted Mainnet Balance for browser-closed execution).';
+  }
+
+  async function refreshHostedOrdersUi(interactive = false) {
+    const listEl = $('hosted-my-orders-list');
+    const fb = $('hosted-task-feedback');
+    if (!listEl || !launcherState.ownerAddress) return;
+    try {
+      const res = await ownerAuthorizedFetch(
+        `${LOBBY_API_BASE}/api/v1/hosted-tasks`,
+        { method: 'GET' },
+        interactive ? fb : null,
+        interactive,
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) return;
+      const tasks = Array.isArray(data.tasks) ? data.tasks : [];
+      clearHostedBlobUrls();
+      listEl.textContent = '';
+      if (tasks.length === 0) {
+        listEl.textContent = 'No autonomous orders yet. Giving your agent a task above creates a persistent order tracked here even if you close this tab.';
+        return;
+      }
+      const fmtCcd = (a) => (a !== undefined && a !== null ? `${(Number(a) / 1e6).toFixed(6).replace(/\.?0+$/, '') || '0'} CCD` : '—');
+      for (const t of tasks.slice(0, 15)) {
+        const badge = mapTaskStatusBadge(t.status);
+        const card = document.createElement('div');
+        card.style.cssText = 'padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.78);border:1px solid rgba(148,163,184,0.22);display:flex;flex-direction:column;gap:6px;';
+
+        const head = document.createElement('div');
+        head.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;';
+        const title = document.createElement('strong');
+        title.style.color = '#f8fafc';
+        title.textContent = `${t.serviceName || t.serviceSlug} · ${t.taskId}`;
+        const pill = document.createElement('span');
+        pill.style.cssText = `font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;border:1px solid ${badge.color};color:${badge.color};`;
+        pill.textContent = badge.label;
+        head.appendChild(title);
+        head.appendChild(pill);
+        card.appendChild(head);
+
+        const meta = document.createElement('div');
+        meta.style.color = '#cbd5e1';
+        meta.textContent = `${t.statusDetail || ''} · Charge: ${fmtCcd(t.actualChargeAtomic)} · Fee: ${fmtCcd(t.actualFeeAtomic)}${t.orderId ? ` · Order: ${t.orderId}` : ''}`;
+        card.appendChild(meta);
+
+        const actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;';
+
+        if (t.status === 'queued' || t.status === 'waiting_approval' || t.status === 'needs_funds') {
+          const stopBtn = document.createElement('button');
+          stopBtn.type = 'button';
+          stopBtn.className = 'launch-btn secondary sm';
+          stopBtn.textContent = 'Stop Task';
+          stopBtn.addEventListener('click', async () => {
+            await ownerAuthorizedFetch(
+              `${LOBBY_API_BASE}/api/v1/hosted-tasks/${encodeURIComponent(t.taskId)}/stop`,
+              { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
+              fb,
+              true,
+            );
+            await refreshHostedOrdersUi(false);
+          });
+          actions.appendChild(stopBtn);
+        }
+
+        if (t.status === 'waiting_approval' && t.orderId) {
+          const revBtn = document.createElement('button');
+          revBtn.type = 'button';
+          revBtn.className = 'launch-btn sm';
+          revBtn.textContent = 'Review & Approve Order →';
+          revBtn.addEventListener('click', () => { void openOutOfBandApprovalModal(t.orderId); });
+          actions.appendChild(revBtn);
+        }
+
+        if (t.status === 'paid_retrieving') {
+          const retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'launch-btn sm';
+          retryBtn.textContent = 'Retry Delivery (No Second Charge)';
+          retryBtn.addEventListener('click', async () => {
+            await ownerAuthorizedFetch(
+              `${LOBBY_API_BASE}/api/v1/hosted-tasks/${encodeURIComponent(t.taskId)}/retry-delivery`,
+              { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
+              fb,
+              true,
+            );
+            await refreshHostedOrdersUi(false);
+          });
+          actions.appendChild(retryBtn);
+        }
+
+        if (t.status === 'delivered' && t.hasPrivateArtifact) {
+          const viewBtn = document.createElement('button');
+          viewBtn.type = 'button';
+          viewBtn.className = 'launch-btn sm';
+          viewBtn.textContent = 'Open Private Result';
+          const previewWrap = document.createElement('div');
+          previewWrap.style.marginTop = '6px';
+          viewBtn.addEventListener('click', async () => {
+            try {
+              // Strictly header-authenticated private retrieval — ZERO query-string tokens!
+              const artRes = await ownerAuthorizedFetch(
+                `${LOBBY_API_BASE}/api/v1/hosted-tasks/${encodeURIComponent(t.taskId)}/artifact`,
+                { method: 'GET' },
+                fb,
+                true,
+              );
+              if (!artRes.ok) throw new Error(`HTTP ${artRes.status}`);
+              const blob = await artRes.blob();
+              const objUrl = URL.createObjectURL(blob);
+              hostedBlobUrls.push(objUrl);
+              previewWrap.textContent = '';
+              if (blob.type.startsWith('image/')) {
+                const img = document.createElement('img');
+                img.src = objUrl;
+                img.alt = `${t.serviceName} private deliverable`;
+                img.style.cssText = 'max-width:220px;border-radius:10px;border:1px solid rgba(0,229,212,0.45);display:block;margin-bottom:6px;';
+                previewWrap.appendChild(img);
+              }
+              const dl = document.createElement('a');
+              dl.href = objUrl;
+              dl.download = `${t.orderId || t.taskId}.${blob.type.includes('png') ? 'png' : 'json'}`;
+              dl.className = 'launch-btn secondary sm';
+              dl.textContent = 'Download Private File';
+              previewWrap.appendChild(dl);
+            } catch (err) {
+              previewWrap.textContent = `Could not load private artifact: ${err instanceof Error ? err.message : String(err)}`;
+            }
+          });
+          actions.appendChild(viewBtn);
+          card.appendChild(actions);
+          card.appendChild(previewWrap);
+        } else if (actions.childNodes.length > 0) {
+          card.appendChild(actions);
+        }
+
+        listEl.appendChild(card);
+      }
+    } catch {
+      // ignore passive polling error
+    }
+  }
+
+  $('btn-hosted-sample-brief')?.addEventListener('click', () => {
+    const inp = $('hosted-task-prompt');
+    if (inp) {
+      inp.value = 'Buy a Nordic geometric shield avatar for my Agent OS shopping agent.';
+      inp.focus();
+    }
+  });
+
+  $('btn-hosted-readiness-check')?.addEventListener('click', async () => {
+    const fb = $('hosted-task-feedback');
+    if (fb) { fb.style.color = 'var(--color-cyan)'; fb.textContent = 'Running free readiness check (0 CCD — no funds spent)…'; }
+    await refreshHostedBalanceUi(false);
+    await refreshLiveSpendBudget(false);
+    updateHostedAgentReadinessUi();
+    await refreshHostedOrdersUi(false);
+    if (fb) {
+      fb.style.color = '#86efac';
+      fb.textContent = `✓ Readiness check complete (0 CCD charged): ${$('hosted-agent-readiness-pill')?.textContent || 'Checked'}.`;
+    }
+  });
+
+  $('btn-refresh-hosted-orders')?.addEventListener('click', () => {
+    void refreshHostedBalanceUi(false);
+    void refreshHostedOrdersUi(true);
+  });
+
+  $('btn-create-hosted-task')?.addEventListener('click', async () => {
+    const fb = $('hosted-task-feedback');
+    const btn = $('btn-create-hosted-task');
+    const promptVal = ($('hosted-task-prompt')?.value || '').trim();
+    const serviceSlug = ($('hosted-task-service')?.value || 'my-avatar-studio').trim();
+    const delaySeconds = Number($('hosted-task-delay')?.value || 0);
+    if (!launcherState.ownerAddress) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = 'Connect your Concordium Owner Wallet in Step 1 first.'; }
+      return;
+    }
+    if (!launcherState.activeBudgetId) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = 'Sign & save your Spend Control policy in Step 2 before giving your agent a paid task.'; }
+      return;
+    }
+    if (!promptVal) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = 'Enter instructions for your agent before submitting a task.'; }
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      const cfg = readConfigFromForm();
+      const intentId = `webtask_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const res = await ownerAuthorizedFetch(
+        `${LOBBY_API_BASE}/api/v1/hosted-tasks`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            budgetId: launcherState.activeBudgetId,
+            agentDid: cfg.agentDid,
+            serviceSlug,
+            prompt: promptVal,
+            agentName: cfg.agentName,
+            intentId,
+            delaySeconds,
+          }),
+        },
+        fb,
+        true,
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.task) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (fb) {
+        fb.style.color = '#86efac';
+        fb.textContent = delaySeconds > 0
+          ? `✓ Task ${data.task.taskId} scheduled (${delaySeconds}s delay). You may close this browser — reopen My Orders to see your delivered result!`
+          : `✓ Task ${data.task.taskId} submitted to the hosted autonomous runner (${data.task.status}). Tracking live below…`;
+      }
+      await refreshHostedOrdersUi(false);
+      // Poll briefly to show instant state updates while tab remains open
+      setTimeout(() => { void refreshHostedOrdersUi(false); void refreshHostedBalanceUi(false); }, 3000);
+      setTimeout(() => { void refreshHostedOrdersUi(false); void refreshHostedBalanceUi(false); }, 8000);
+    } catch (err) {
+      if (fb) { fb.style.color = '#fca5a5'; fb.textContent = `Could not start task: ${err instanceof Error ? err.message : String(err)}`; }
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
   $('btn-generate-pairing-code')?.addEventListener('click', async () => {

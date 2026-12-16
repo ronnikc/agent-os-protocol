@@ -551,6 +551,11 @@ export async function verifyConcordiumAccountAndKey(
     for (const [cIdxStr, credObj] of Object.entries(info?.accountCredentials || {})) {
       const cpk = credObj?.value?.contents?.credentialPublicKeys;
       if (!cpk) continue;
+      const rawCredThreshold = cpk.threshold;
+      const credThreshold =
+        typeof rawCredThreshold === 'number' && Number.isInteger(rawCredThreshold) && rawCredThreshold >= 1
+          ? rawCredThreshold
+          : 0;
       const keys: Array<{ keyIndex: number; verifyKeyHex: string }> = [];
       for (const [kIdxStr, keyObj] of Object.entries(cpk.keys || {})) {
         if (typeof keyObj?.verifyKey === 'string') {
@@ -559,12 +564,17 @@ export async function verifyConcordiumAccountAndKey(
       }
       creds.push({
         credentialIndex: Number(cIdxStr),
-        threshold: Number(cpk.threshold ?? 1),
+        threshold: credThreshold,
         keys,
       });
     }
+    const rawAccountThreshold = info?.accountThreshold;
+    const accountThreshold =
+      typeof rawAccountThreshold === 'number' && Number.isInteger(rawAccountThreshold) && rawAccountThreshold >= 1
+        ? rawAccountThreshold
+        : 0;
     snapshot = {
-      accountThreshold: Number(info?.accountThreshold ?? 1),
+      accountThreshold,
       credentials: creds,
     };
   }
@@ -581,7 +591,20 @@ export async function verifyConcordiumAccountAndKey(
     };
   }
 
+  if (!Number.isInteger(snapshot.accountThreshold) || snapshot.accountThreshold < 1) {
+    return {
+      verified: false,
+      network,
+      address,
+      accountThreshold: 0,
+      singleKeySufficient: false,
+      spendableAtDisposalAtomic,
+      reason: `Finalized Concordium account ${address} is missing valid accountThreshold metadata on ${network}.`,
+    };
+  }
+
   for (const cred of snapshot.credentials) {
+    if (!Number.isInteger(cred.threshold) || cred.threshold < 1) continue;
     for (const k of cred.keys) {
       if (k.verifyKeyHex.toLowerCase() === normKey) {
         const singleKeySufficient = snapshot.accountThreshold === 1 && cred.threshold === 1;

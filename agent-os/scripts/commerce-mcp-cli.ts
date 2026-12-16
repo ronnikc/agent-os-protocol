@@ -40,6 +40,8 @@ interface StoredPairedProfile {
   lobbyOrigin: string;
   deviceId: string;
   deviceToken: string;
+  deviceKeyPath?: string;
+  devicePrivateKeyHex?: string;
   ownerDid: string;
   agentDid: string;
   budgetId: string;
@@ -48,7 +50,7 @@ interface StoredPairedProfile {
   payerAddress: string;
 }
 
-function loadPairedProfile(): StoredPairedProfile | null {
+function loadPairedProfile(): { profile: StoredPairedProfile; devicePrivateKeyHex?: string } | null {
   const explicitPath = (process.env.AGENT_OS_PAIRED_PROFILE_PATH || '').trim();
   const profileName = (process.env.AGENT_OS_PAIRED_PROFILE || '').trim();
   const candidatePath =
@@ -57,7 +59,12 @@ function loadPairedProfile(): StoredPairedProfile | null {
   try {
     const parsed = JSON.parse(readFileSync(candidatePath, 'utf8')) as StoredPairedProfile;
     if (parsed?.schema === 'agent-os-paired-device/v1' && parsed.budgetId && parsed.deviceToken && parsed.lobbyOrigin) {
-      return parsed;
+      let devicePrivateKeyHex = parsed.devicePrivateKeyHex?.trim() || undefined;
+      const sidecarKeyPath = parsed.deviceKeyPath || candidatePath.replace(/\.json$/i, '.key');
+      if (!devicePrivateKeyHex && existsSync(sidecarKeyPath)) {
+        devicePrivateKeyHex = readFileSync(sidecarKeyPath, 'utf8').trim() || undefined;
+      }
+      return { profile: parsed, devicePrivateKeyHex };
     }
   } catch {
     // Fail closed to read-only unpaired mode if profile is unreadable
@@ -68,7 +75,9 @@ function loadPairedProfile(): StoredPairedProfile | null {
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const sub = args[0] || 'mcp';
-  const pairedProfile = loadPairedProfile();
+  const loadedPaired = loadPairedProfile();
+  const pairedProfile = loadedPaired?.profile ?? null;
+  const devicePrivateKeyHex = loadedPaired?.devicePrivateKeyHex;
 
   const cfg = {
     agentName: process.env.AGENT_OS_AGENT_NAME || 'Personal Shopping Agent',
@@ -104,14 +113,17 @@ async function main(): Promise<void> {
 
   let localEngine: AuthoritativeOrderEngine | undefined;
   let authority: SpendControlAuthority | undefined;
+  let remoteAuthority: RemoteSpendControlAuthority | undefined;
   let autonomousPayer: ConcordiumAutonomousPayer | undefined;
 
   if (pairedProfile) {
-    authority = new RemoteSpendControlAuthority({
+    remoteAuthority = new RemoteSpendControlAuthority({
       lobbyOrigin: pairedProfile.lobbyOrigin,
       bearerToken: pairedProfile.deviceToken,
+      devicePrivateKeyHex,
     });
-    if (payerKey) {
+    authority = remoteAuthority;
+    if (pairedProfile.fundingSource === 'dedicated_payer' && payerKey) {
       const transport = createConcordiumLivePayerTransport({ payerPrivateKeyHex: payerKey });
       autonomousPayer = new ConcordiumAutonomousPayer({
         authority,
@@ -137,6 +149,10 @@ async function main(): Promise<void> {
     authority,
     orderEngine: localEngine,
     autonomousPayer,
+    hostedExecutor:
+      remoteAuthority && pairedProfile?.fundingSource === 'hosted_balance'
+        ? (inp) => remoteAuthority!.executeHostedOrder(inp)
+        : undefined,
     budgetId: boundBudgetId,
     connectorId: pairedProfile ? `paired:${pairedProfile.deviceId}` : process.env.AGENT_OS_CONNECTOR_ID || 'agent-os-commerce-mcp-stdio',
   });

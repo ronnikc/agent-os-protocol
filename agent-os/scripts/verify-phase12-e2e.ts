@@ -128,7 +128,7 @@ async function main(): Promise<void> {
         ipIdentity: 0,
         submitCredentialDeployment: async ({ revealedAttributes }) => {
           revealed = revealedAttributes;
-          return { txHash: '12'.repeat(32) };
+          return { txHash: '12'.repeat(32), accountAddress: primaryAddress };
         },
       });
       assert.equal(deployed.ok, true);

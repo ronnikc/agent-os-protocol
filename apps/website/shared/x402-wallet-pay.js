@@ -198,6 +198,65 @@ function encodeErc20TransferData(toAddress, amountBigInt) {
 }
 
 /**
+ * Executes a real Concordium `TransferWithMemo` deposit from the connected browser wallet
+ * directly to the verified hosted treasury with the owner's exact `aos:...` memo attached,
+ * waits for on-chain finality, and returns the finalized tx hash & actual chain fee.
+ */
+export async function sendConcordiumDepositWithMemo({
+  network = 'ccd:mainnet',
+  toAddress,
+  amountDisplay,
+  memoText,
+  expectedPayer = '',
+  onStatus,
+}) {
+  const cleanTo = String(toAddress || '').trim();
+  const cleanMemo = String(memoText || '').trim();
+  const cleanAmt = String(amountDisplay || '').trim();
+  if (!cleanTo || !cleanMemo || !cleanAmt) {
+    throw new Error('Treasury address, deposit amount, and personal memo reference are all required.');
+  }
+  const ccd = window.concordium;
+  if (!ccd) {
+    throw new Error('Concordium Browser Wallet extension not detected. Connect Concordium Wallet to deposit directly.');
+  }
+  onStatus?.('Connecting Concordium Wallet for deposit…');
+  const rawConn = typeof ccd.connect === 'function' ? await ccd.connect() : (await ccd.requestAccounts?.())?.[0];
+  const account = typeof rawConn === 'string' ? rawConn : rawConn?.address || expectedPayer;
+  if (!account) throw new Error('Concordium Wallet connection was cancelled.');
+  if (expectedPayer && account !== expectedPayer) {
+    throw new Error(
+      `Connected Concordium account (${account}) does not match your signed-in owner wallet (${expectedPayer}). Switch account in Concordium Wallet and retry.`,
+    );
+  }
+
+  onStatus?.(`Preparing Concordium TransferWithMemo (${cleanAmt} CCD + memo "${cleanMemo}")…`);
+  const { AccountAddress, AccountTransactionType, CborMemo, CcdAmount, DataBlob } = await loadConcordiumWebSdk();
+  const microCcd = decimalToAtomicBigInt(cleanAmt, 6);
+  if (microCcd <= 0n) throw new Error('Deposit amount must be greater than 0 CCD.');
+  const cborMemo = CborMemo.fromString(cleanMemo);
+  const memoBlob = new DataBlob(cborMemo.content);
+
+  const txHashRaw = await ccd.sendTransaction(account, AccountTransactionType.TransferWithMemo, {
+    amount: CcdAmount.fromMicroCcd(microCcd),
+    toAddress: AccountAddress.fromBase58(cleanTo),
+    memo: memoBlob,
+  });
+  const txHash = typeof txHashRaw === 'string' ? txHashRaw.trim() : String(txHashRaw?.hash || txHashRaw || '').trim();
+  if (!/^[a-fA-F0-9]{64}$/.test(txHash)) {
+    throw new Error(`Concordium Wallet did not return a valid 64-hex transaction hash (got "${txHash}").`);
+  }
+  onStatus?.(`Deposit broadcasted (tx ${txHash.slice(0, 12)}…) — waiting for Concordium finality…`);
+  const finalized = await waitForConcordiumFinality(network, txHash, onStatus);
+  return {
+    txHash,
+    payer: account,
+    explorerUrl: buildExplorerTxUrl(network, txHash),
+    actualFeeAtomic: finalized?.cost !== undefined ? String(finalized.cost) : undefined,
+  };
+}
+
+/**
  * Executes a real browser-wallet payment for a quoted x402 rail (`accepts[i]`), waits for
  * on-chain confirmation/finality, and returns the exact `PAYMENT-SIGNATURE` header object.
  */

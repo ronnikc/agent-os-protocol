@@ -598,7 +598,7 @@
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button type="button" class="launch-btn secondary sm" id="btn-hosted-refresh">Refresh Balance</button>
-              <button type="button" class="launch-btn secondary sm" id="btn-hosted-scan">Scan Finalized Deposits</button>
+              <button type="button" class="launch-btn secondary sm" id="btn-hosted-scan" title="Finalized deposits are scanned automatically every 15s; click to check immediately.">Check Chain Now</button>
             </div>
           </div>
           <div class="mint-meta-grid" style="margin-bottom:10px;">
@@ -607,7 +607,7 @@
               <code id="hosted-treasury-address">Loading verified treasury status…</code>
             </div>
             <div class="mint-meta-item">
-              <span>Your Personal Deposit Memo Reference</span>
+              <span>Your Personal Deposit Memo Reference (Auto-Attached)</span>
               <code id="hosted-deposit-memo">Connect Concordium Wallet first</code>
             </div>
             <div class="mint-meta-item">
@@ -615,11 +615,24 @@
               <div id="hosted-balance-summary" style="font-size:12px;color:#86efac;">0 CCD available · 0 CCD held</div>
             </div>
           </div>
+          <!-- 1-Click Connected-Wallet TransferWithMemo Deposit (ZERO prefilled amount!) -->
+          <div class="launch-row" style="margin-bottom:10px;align-items:end;">
+            <label class="launch-field">Deposit Amount from Connected Wallet (CCD · Auto-Attaches Personal Memo)
+              <input id="hosted-deposit-amount" type="number" min="0" step="0.1" value="" placeholder="Enter your chosen CCD amount" />
+            </label>
+            <div class="launch-field" style="justify-content:center;font-size:11.5px;color:#cbd5e1;padding:8px 10px;border-radius:8px;background:rgba(2,6,23,0.7);border:1px solid var(--color-border);" id="hosted-deposit-fee-preview">
+              Enter a CCD amount to preview recipient, live network fee, and exact personal memo. Finalized deposits credit automatically — no manual Scan required.
+            </div>
+            <div class="launch-actions" style="margin:0;">
+              <button type="button" class="launch-btn sm" id="btn-hosted-deposit-wallet">Deposit from Connected Wallet →</button>
+            </div>
+          </div>
+          <div id="hosted-quarantine-box" hidden style="margin-bottom:8px;padding:8px 10px;border-radius:8px;background:rgba(120,53,15,0.35);border:1px solid rgba(251,191,36,0.5);font-size:11.5px;color:#fde68a;"></div>
           <div class="launch-row" style="margin-bottom:6px;align-items:end;">
             <label class="launch-field">Owner Withdrawal Amount (CCD · Returns Strictly to Pinned Origin · Usable While Frozen)
               <input id="hosted-withdraw-amount" type="number" min="0" step="0.1" value="" placeholder="Enter CCD amount to withdraw" />
             </label>
-            <label class="launch-field">Pinned Return Destination (Read-Only)
+            <label class="launch-field">Pinned Return Destination (Read-Only · Live Fee Deducted)
               <input id="hosted-withdraw-dest" type="text" readonly placeholder="Pinned automatically from your first deposit" />
             </label>
             <div class="launch-actions" style="margin:0;">
@@ -884,6 +897,52 @@
           </div>
         </div>
 
+        <!-- Durable Website-Only Autonomous Agent Task Runner & My Orders (PR D1 · Works With Browser Closed) -->
+        <div id="hosted-task-runner-panel" style="padding:14px 16px;border-radius:12px;background:rgba(7,16,34,0.88);border:1px solid rgba(0,229,212,0.42);margin-bottom:16px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <div>
+              <span style="font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#00e5d4;">Website-Only Autonomous Agent · Works Even After You Close This Browser</span>
+              <h4 style="margin:2px 0 0 0;font-size:15px;color:var(--color-text);">Give My Agent a Task &amp; Track My Orders</h4>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <span class="launch-pill" id="hosted-agent-readiness-pill">Needs signature</span>
+              <button type="button" class="launch-btn secondary sm" id="btn-hosted-readiness-check">Check Readiness (Free · 0 CCD)</button>
+              <button type="button" class="launch-btn secondary sm" id="btn-refresh-hosted-orders">Refresh My Orders</button>
+            </div>
+          </div>
+          <div id="hosted-readiness-detail" role="status" style="font-size:12px;color:#cbd5e1;margin-bottom:10px;">
+            Sign your Spend Control policy and fund your Hosted Mainnet Balance (or pair your Dedicated Payer) — activation alone never buys anything.
+          </div>
+          <div class="launch-row" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:8px;">
+            <label class="launch-field">Choose Verified Service
+              <select id="hosted-task-service">
+                <option value="my-avatar-studio">My Avatar Studio (Concordium Mainnet CCD)</option>
+              </select>
+            </label>
+            <label class="launch-field">When Should My Agent Run?
+              <select id="hosted-task-delay">
+                <option value="0" selected>Run right away (autonomous background worker)</option>
+                <option value="15">Run in 15 seconds (close this tab to test background run)</option>
+                <option value="60">Run in 60 seconds (scheduled background run)</option>
+              </select>
+            </label>
+          </div>
+          <label class="launch-field" style="margin-bottom:8px;">Task Instructions for Your Agent
+            <input id="hosted-task-prompt" placeholder="Describe what your agent should buy (e.g. Generate a Nordic shield avatar for my agent)" />
+          </label>
+          <div class="launch-actions" style="margin-top:0;margin-bottom:10px;">
+            <button type="button" class="launch-btn sm" id="btn-create-hosted-task">Give Agent This Task →</button>
+            <button type="button" class="launch-btn secondary sm" id="btn-hosted-sample-brief">Fill Sample Avatar Brief</button>
+          </div>
+          <div id="hosted-task-feedback" role="status" style="font-size:12px;color:var(--color-cyan);margin-bottom:10px;"></div>
+          <div style="border-top:1px solid rgba(148,163,184,0.2);padding-top:10px;">
+            <strong style="font-size:12.5px;color:var(--color-text);display:block;margin-bottom:6px;">My Orders &amp; Private Results</strong>
+            <div id="hosted-my-orders-list" style="display:flex;flex-direction:column;gap:8px;font-size:12px;color:var(--color-text-muted);">
+              No autonomous orders yet. Giving your agent a task above creates a persistent order tracked here even if you close this tab.
+            </div>
+          </div>
+        </div>
+
         <!-- Consumer Shopping Chat Input + 1-Click Starter Prompts -->
         <div class="launch-row" style="grid-template-columns:1fr auto;align-items:end;margin-bottom:4px;">
           <label class="launch-field">Ask Your Shopping Agent (searches 1,800+ live x402 services + web + your optional BYOK AI model)
@@ -1120,6 +1179,6 @@
     </div>
   </main>
 
-  <script type="module" src="/launch/app.js?v=5.0.0-rc2"></script>
+  <script type="module" src="/launch/app.js?v=5.0.0-d1"></script>
 </body>
 </html>

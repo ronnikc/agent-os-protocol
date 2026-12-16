@@ -133,11 +133,21 @@ async function main(): Promise<void> {
     assert.ok(!JSON.stringify(vault.exportBackup()).includes('PRIVATE_PII_NAME'));
 
     let observedRevealed: string[] = ['should-be-empty'];
+    const confirmedMockAddr = '3gLPtBSqsi2i2c2k1f1x2f3g4h5j6k7m8n9p1q2r3s4t5u6v7w';
+    // Preview-address fallback is strictly forbidden for confirmed accounts: omitting accountAddress must fail closed!
+    await assert.rejects(
+      () =>
+        deployConcordiumAccount(vault, {
+          ipIdentity: 0,
+          submitCredentialDeployment: async () => ({ txHash: '00'.repeat(32) }),
+        }),
+      /preview-address fallback is forbidden/,
+    );
     const deployed = await deployConcordiumAccount(vault, {
       ipIdentity: 0,
       submitCredentialDeployment: async ({ revealedAttributes }) => {
         observedRevealed = revealedAttributes;
-        return { txHash: 'ab'.repeat(32) };
+        return { txHash: 'ab'.repeat(32), accountAddress: confirmedMockAddr };
       },
     });
     assert.equal(deployed.ok, true);
@@ -210,7 +220,10 @@ async function main(): Promise<void> {
           getVault: () => vault,
           fetchFn: mockFetch,
           buildIdentityRequest: () => ({ v: 1, value: { routeMock: true } }),
-          submitCredentialDeployment: async () => ({ txHash: 'cd'.repeat(32) }),
+          submitCredentialDeployment: async () => ({
+            txHash: 'cd'.repeat(32),
+            accountAddress: '3gLPtBSqsi2i2c2k1f1x2f3g4h5j6k7m8n9p1q2r3s4t5u6v7w',
+          }),
         },
       );
       assert.equal(handled, true);

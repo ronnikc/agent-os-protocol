@@ -15,8 +15,49 @@
 // website serves the static SPA (apps/website) on 127.0.0.1:4802; Apache proxies
 // to it (configured directly on the server).
 
+const { existsSync, readFileSync } = require('fs');
 const { homedir } = require('os');
 const path = require('path');
+
+// Deliberate host-only non-secret config loader (outside git & GitHub Actions).
+// Allows operators to configure hosted mainnet balance settings on the VPS in
+// `/etc/agent-os-lobby/treasury.env` (or `AGENT_OS_HOST_ENV_FILE`) without touching git.
+// Strictly allowlisted to non-secret operational settings — NEVER loads private keys!
+const ALLOWED_HOST_ENV_KEYS = new Set([
+  'AGENT_OS_HOSTED_ALLOWANCE_PILOT_ENABLED',
+  'AGENT_OS_ALLOWANCE_TREASURY_CCD',
+  'AGENT_OS_ALLOWANCE_TREASURY_NETWORK',
+  'AGENT_OS_HOSTED_LEDGER_PATH',
+  'AGENT_OS_TREASURY_READINESS_FILE',
+  'AGENT_OS_CONCORDIUM_GRPC_HOST',
+  'AGENT_OS_CONCORDIUM_GRPC_PORT',
+]);
+
+function loadHostEnvFile(filePath) {
+  const out = {};
+  if (!filePath || !existsSync(filePath)) return out;
+  try {
+    const lines = readFileSync(filePath, 'utf8').split(/\r?\n/);
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eq = line.indexOf('=');
+      if (eq <= 0) continue;
+      const key = line.slice(0, eq).trim();
+      if (!ALLOWED_HOST_ENV_KEYS.has(key)) continue;
+      let val = line.slice(eq + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      out[key] = val;
+    }
+  } catch {
+    // Ignore unreadable optional host config file
+  }
+  return out;
+}
+
+const hostLobbyEnv = loadHostEnvFile(process.env.AGENT_OS_HOST_ENV_FILE || '/etc/agent-os-lobby/treasury.env');
 
 // Durable lobby state (lobbies, provider keys, tasks, requests, KB, integrations, nicknames) lives
 // OUTSIDE the git checkout so `git reset --hard origin/main` on each deploy cannot touch it. The
@@ -47,6 +88,8 @@ module.exports = {
         // Canonical origin used to validate on-chain card URIs for hosted roster badges.
         AGENT_OS_AGENT_CARD_ORIGIN: process.env.AGENT_OS_AGENT_CARD_ORIGIN || 'https://lobby.agent-os-protocol.com',
         AGENT_OS_AGENT_CARD_LEGACY_ORIGINS: process.env.AGENT_OS_AGENT_CARD_LEGACY_ORIGINS ?? 'https://lobby.agent-os.gothard.dk',
+        // Non-secret hosted balance configuration loaded from host-only /etc/agent-os-lobby/treasury.env
+        ...hostLobbyEnv,
       },
       autorestart: true,
       max_restarts: 10,

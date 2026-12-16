@@ -411,7 +411,12 @@ export async function deployConcordiumAccount(
     credNumber,
   });
 
-  const address = submitted.accountAddress || derivedAddress || derivePreviewAccountAddress(publicKeyHex, network);
+  const address = submitted.accountAddress || derivedAddress;
+  if (!address) {
+    throw new Error(
+      'On-chain credential deployment did not return a confirmed Concordium account address (preview-address fallback is forbidden for confirmed accounts).',
+    );
+  }
   const account: StoredAccountRecord = {
     address,
     did: `did:ccd:${network}:${address}`,

@@ -17,7 +17,14 @@
  *    Arbitrary signing requests are rejected by both client and daemon.
  */
 
-import { createHash, createPublicKey, randomBytes, verify as cryptoVerify } from 'node:crypto';
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  randomBytes,
+  sign as cryptoSign,
+  verify as cryptoVerify,
+} from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import {
   AccountAddress,
@@ -25,6 +32,7 @@ import {
   CcdAmount,
   SequenceNumber,
   TransactionExpiry,
+  getAccountTransactionHash,
   type AccountTransaction,
   type AccountTransactionSignature,
 } from '@concordium/web-sdk';
@@ -112,6 +120,7 @@ export function buildTreasuryChallengeDomainMessage(input: {
 export function computeTreasuryPayoutAuthorizationDigest(req: {
   payoutId: string;
   purpose: TreasuryPayoutPurpose;
+  sourceRecordId?: string;
   network: ConcordiumChainNetwork;
   treasuryAddress: string;
   destination: string;
@@ -120,13 +129,16 @@ export function computeTreasuryPayoutAuthorizationDigest(req: {
   estimatedFeeAtomic: string;
   nonce: string;
   expiryUnixSec: number;
+  approvalNonce?: string;
+  approvalExpiresAt?: number;
 }): string {
   return createHash('sha256')
     .update(
       JSON.stringify({
-        schema: 'agent-os-treasury-payout-auth/v1',
+        schema: 'agent-os-treasury-payout-auth/v2',
         payoutId: req.payoutId,
         purpose: req.purpose,
+        sourceRecordId: req.sourceRecordId ?? req.payoutId,
         network: req.network,
         treasuryAddress: req.treasuryAddress,
         destination: req.destination,
@@ -135,10 +147,54 @@ export function computeTreasuryPayoutAuthorizationDigest(req: {
         estimatedFeeAtomic: req.estimatedFeeAtomic,
         nonce: req.nonce,
         expiryUnixSec: req.expiryUnixSec,
+        approvalNonce: req.approvalNonce ?? '',
+        approvalExpiresAt: req.approvalExpiresAt ?? 0,
       }),
       'utf8',
     )
     .digest('hex');
+}
+
+/** Generates an Ed25519 Payout Authority keypair (32-byte raw seed hex + 32-byte raw pubkey hex). */
+export function generateTreasuryPayoutAuthorityKeyPair(): { privateKeyHex: string; publicKeyHex: string } {
+  const seed = randomBytes(32);
+  const pkcs8Prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
+  const privKeyObj = createPrivateKey({
+    key: Buffer.concat([pkcs8Prefix, seed]),
+    format: 'der',
+    type: 'pkcs8',
+  });
+  const pubDer = createPublicKey(privKeyObj).export({ format: 'der', type: 'spki' });
+  const publicKeyHex = Buffer.from(pubDer).subarray(-32).toString('hex');
+  return { privateKeyHex: seed.toString('hex'), publicKeyHex };
+}
+
+/** Signs a canonical payout authorization digest using the isolated Payout Authority Ed25519 private key. */
+export function signTreasuryPayoutAuthorization(authorizationDigestHex: string, authorityPrivateKeyHex: string): string {
+  const clean = String(authorityPrivateKeyHex || '').trim().toLowerCase().replace(/^0x/, '');
+  if (!/^[0-9a-f]{64}$/.test(clean)) {
+    throw new Error(`${TREASURY_SIGNER_ERROR_CODES.PAYOUT_REQUEST_INVALID}: Authority signing key must be 32 bytes hex.`);
+  }
+  const pkcs8Prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
+  const privKeyObj = createPrivateKey({
+    key: Buffer.concat([pkcs8Prefix, Buffer.from(clean, 'hex')]),
+    format: 'der',
+    type: 'pkcs8',
+  });
+  return cryptoSign(null, Buffer.from(`agent-os-payout-auth-v2:${authorizationDigestHex}`, 'utf8'), privKeyObj).toString('hex');
+}
+
+/** Verifies an Ed25519 Payout Authority signature over a payout authorization digest. */
+export function verifyTreasuryPayoutAuthorization(
+  authorizationDigestHex: string,
+  authorityPublicKeyHex: string,
+  authoritySignatureHex: string,
+): boolean {
+  return verifyRawEd25519Hex(
+    authorityPublicKeyHex,
+    `agent-os-payout-auth-v2:${authorizationDigestHex}`,
+    authoritySignatureHex,
+  );
 }
 
 export interface TreasuryChallengeResponse {
@@ -168,6 +224,7 @@ export interface TreasuryReadinessVerification {
 export interface TreasuryPayoutSignRequest {
   payoutId: string;
   purpose: TreasuryPayoutPurpose;
+  sourceRecordId: string;
   network: ConcordiumChainNetwork;
   treasuryAddress: string;
   destination: string;
@@ -176,7 +233,10 @@ export interface TreasuryPayoutSignRequest {
   estimatedFeeAtomic: string;
   nonce: string;
   expiryUnixSec: number;
+  approvalNonce: string;
+  approvalExpiresAt: number;
   authorizationDigest: string;
+  authoritySignatureHex: string;
 }
 
 export interface TreasuryPayoutSignResponse {
@@ -189,6 +249,7 @@ export interface TreasuryPayoutSignResponse {
   nonce: string;
   expiryUnixSec: number;
   authorizationDigest: string;
+  txHash?: string;
   signature: AccountTransactionSignature;
 }
 
@@ -261,6 +322,7 @@ export interface TreasurySignerTransport {
 export class TreasurySignerClient {
   private readonly parsedRef?: ParsedTreasurySignerRef;
   private readonly customTransport?: TreasurySignerTransport;
+  private readonly authorityPrivateKeyHex?: string;
   private readonly readerOpts: ConcordiumChainReaderOptions;
   private readonly accountSnapshotReader?: (
     network: ConcordiumChainNetwork,
@@ -270,6 +332,7 @@ export class TreasurySignerClient {
   constructor(options: {
     signerRef?: string;
     transport?: TreasurySignerTransport;
+    authorityPrivateKeyHex?: string;
     readerOpts?: ConcordiumChainReaderOptions;
     accountSnapshotReader?: (
       network: ConcordiumChainNetwork,
@@ -283,6 +346,7 @@ export class TreasurySignerClient {
     } else {
       throw new Error(`${TREASURY_SIGNER_ERROR_CODES.SIGNER_UNCONFIGURED}: signerRef or transport is required.`);
     }
+    this.authorityPrivateKeyHex = options.authorityPrivateKeyHex?.trim() || undefined;
     this.readerOpts = options.readerOpts ?? {};
     this.accountSnapshotReader = options.accountSnapshotReader;
   }
@@ -395,6 +459,7 @@ export class TreasurySignerClient {
   async signAuthorizedPayout(input: {
     payoutId: string;
     purpose: TreasuryPayoutPurpose;
+    sourceRecordId?: string;
     network: ConcordiumChainNetwork;
     treasuryAddress: string;
     destination: string;
@@ -403,7 +468,13 @@ export class TreasurySignerClient {
     estimatedFeeAtomic: string;
     nonce: bigint;
     expiryUnixSec?: number;
-  }): Promise<{ transaction: AccountTransaction; signature: AccountTransactionSignature; authorizationDigest: string }> {
+    authorityPrivateKeyHex?: string;
+  }): Promise<{
+    transaction: AccountTransaction;
+    signature: AccountTransactionSignature;
+    txHash: string;
+    authorizationDigest: string;
+  }> {
     const network = normalizeConcordiumNetwork(input.network);
     const treasuryAddress = assertValidConcordiumAccountAddress(input.treasuryAddress);
     const destination = assertValidConcordiumAccountAddress(input.destination);
@@ -419,10 +490,20 @@ export class TreasurySignerClient {
     if (!/^\d+$/.test(input.estimatedFeeAtomic)) {
       throw new Error(`${TREASURY_SIGNER_ERROR_CODES.PAYOUT_REQUEST_INVALID}: estimatedFeeAtomic must be non-negative integer.`);
     }
+    const authPrivKey = input.authorityPrivateKeyHex?.trim() || this.authorityPrivateKeyHex;
+    if (!authPrivKey && !this.customTransport) {
+      throw new Error(
+        `${TREASURY_SIGNER_ERROR_CODES.SIGNER_REFUSED}: Isolated Payout Authority signing key is required to authorize treasury payouts.`,
+      );
+    }
     const expiryUnixSec = input.expiryUnixSec ?? Math.floor(Date.now() / 1000) + 600;
-    const reqPayload: TreasuryPayoutSignRequest = {
+    const approvalNonce = randomBytes(16).toString('hex');
+    const approvalExpiresAt = Math.floor(Date.now() / 1000) + 300;
+    const sourceRecordId = (input.sourceRecordId || input.payoutId).trim();
+    const authorizationDigest = computeTreasuryPayoutAuthorizationDigest({
       payoutId: input.payoutId.trim(),
       purpose: input.purpose,
+      sourceRecordId,
       network,
       treasuryAddress,
       destination,
@@ -431,18 +512,28 @@ export class TreasurySignerClient {
       estimatedFeeAtomic: input.estimatedFeeAtomic,
       nonce: input.nonce.toString(),
       expiryUnixSec,
-      authorizationDigest: computeTreasuryPayoutAuthorizationDigest({
-        payoutId: input.payoutId.trim(),
-        purpose: input.purpose,
-        network,
-        treasuryAddress,
-        destination,
-        amountAtomic: input.amountAtomic,
-        feePayer: input.feePayer,
-        estimatedFeeAtomic: input.estimatedFeeAtomic,
-        nonce: input.nonce.toString(),
-        expiryUnixSec,
-      }),
+      approvalNonce,
+      approvalExpiresAt,
+    });
+    const authoritySignatureHex = authPrivKey
+      ? signTreasuryPayoutAuthorization(authorizationDigest, authPrivKey)
+      : '';
+    const reqPayload: TreasuryPayoutSignRequest = {
+      payoutId: input.payoutId.trim(),
+      purpose: input.purpose,
+      sourceRecordId,
+      network,
+      treasuryAddress,
+      destination,
+      amountAtomic: input.amountAtomic,
+      feePayer: input.feePayer,
+      estimatedFeeAtomic: input.estimatedFeeAtomic,
+      nonce: input.nonce.toString(),
+      expiryUnixSec,
+      approvalNonce,
+      approvalExpiresAt,
+      authorizationDigest,
+      authoritySignatureHex,
     };
 
     let signed: TreasuryPayoutSignResponse;
@@ -479,9 +570,15 @@ export class TreasurySignerClient {
       type: AccountTransactionType.Transfer,
     };
 
+    const txHash = getAccountTransactionHash(transaction, signed.signature).toString();
+    if (signed.txHash && signed.txHash.toLowerCase() !== txHash.toLowerCase()) {
+      throw new Error(`${TREASURY_SIGNER_ERROR_CODES.SIGNER_REFUSED}: Signer returned txHash mismatch.`);
+    }
+
     return {
       transaction,
       signature: signed.signature,
+      txHash,
       authorizationDigest: reqPayload.authorizationDigest,
     };
   }

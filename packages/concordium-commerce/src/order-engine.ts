@@ -997,12 +997,14 @@ export class AuthoritativeOrderEngine {
         if (existing.revoked) {
           throw new Error(`${SPEND_CONTROL_ERROR_CODES.POLICY_REVOKED}: Revoked budget cannot be reactivated; create a new budget.`);
         }
-        if (existing.policy.ownerDid !== policy.ownerDid || existing.policy.payerAddress !== policy.payerAddress) {
-          throw new Error(`${SPEND_CONTROL_ERROR_CODES.PAYER_BINDING_MISMATCH}: Cannot reassign owner or payer of an existing budgetId.`);
+        if (existing.policy.ownerDid !== policy.ownerDid) {
+          throw new Error(`${SPEND_CONTROL_ERROR_CODES.PAYER_BINDING_MISMATCH}: Cannot reassign owner of an existing budgetId.`);
         }
         if (policy.version <= existing.policy.version) {
           throw new Error(`${SPEND_CONTROL_ERROR_CODES.POLICY_SUPERSEDED}: Policy version (${policy.version}) must be strictly greater than current version (${existing.policy.version}).`);
         }
+        // Owner-signed funding source / payer transitions on the same budgetId preserve all committed
+        // totals, order counts, open holds, and freeze state while invalidating superseded pre-submit holds!
         existing.policy = structuredClone(policy);
         existing.updatedAt = nowIso;
         this.saveBudgetRow(existing);
