@@ -22,6 +22,7 @@ import {
   createConcordiumLivePayerTransport,
   decimalToBaseUnits,
   evaluateSpendControlDecision,
+  migrateOrderEngineLedger,
 } from '../../packages/concordium-commerce/src/index.js';
 
 function parseFlags(args: string[]): { positionals: string[]; flags: Record<string, string | boolean> } {
@@ -56,9 +57,10 @@ function printUsage(): void {
 Usage:
   agent-os pay <slug-or-url> --budget <budgetId> --chain <caip2> --asset <symbol> [options]
   agent-os pay status <orderId> [--json]
-  agent-os pay resume <orderId> --service <slug-or-url> --payment-id <id> --amount <display> [--json]
-  agent-os pay recover <orderId> --service <slug-or-url> --payment-id <id> --amount <display> [--json]
+  agent-os pay resume <orderId> [--service <slug-or-url>] [--payment-id <id>] [--amount <display>] [--json]
+  agent-os pay recover <orderId> [--service <slug-or-url>] [--payment-id <id>] [--amount <display>] [--json]
   agent-os pay budget <budgetId> [--json]
+  agent-os pay migrate-ledger --source <path> --target <path> [--backup-dir <dir>] [--dry-run] [--overwrite] [--json]
 
 Options:
   --budget <id>         Authoritative Spend Control budgetId (or AGENT_OS_BUDGET_ID)
@@ -85,6 +87,24 @@ async function main(): Promise<void> {
 
   if (!sub || sub === 'help' || flags.help) {
     printUsage();
+    return;
+  }
+
+  if (sub === 'migrate-ledger') {
+    const sourcePath = typeof flags.source === 'string' ? flags.source : positionals[1] || '';
+    const targetPath = typeof flags.target === 'string' ? flags.target : positionals[2] || '';
+    if (!sourcePath || !targetPath) {
+      console.error('Error: migrate-ledger requires --source <path> --target <path>.');
+      process.exit(1);
+    }
+    const report = migrateOrderEngineLedger({
+      sourcePath,
+      targetPath,
+      backupDir: typeof flags['backup-dir'] === 'string' ? flags['backup-dir'] : undefined,
+      dryRun: Boolean(flags['dry-run']),
+      overwriteTarget: Boolean(flags.overwrite),
+    });
+    console.log(JSON.stringify(report, null, 2));
     return;
   }
 
@@ -126,11 +146,8 @@ async function main(): Promise<void> {
 
     if (sub === 'resume') {
       const orderId = positionals[1] || '';
-      const service = typeof flags.service === 'string' ? flags.service : '';
-      const paymentId = typeof flags['payment-id'] === 'string' ? flags['payment-id'] : '';
-      const amountDisplay = typeof flags.amount === 'string' ? flags.amount : '';
-      if (!orderId || !service || !paymentId || !amountDisplay) {
-        console.error('Error: resume requires <orderId> --service <slug-or-url> --payment-id <id> --amount <display>.');
+      if (!orderId) {
+        console.error('Error: resume requires <orderId>.');
         process.exit(1);
       }
       if (!payerKey) {
@@ -142,9 +159,18 @@ async function main(): Promise<void> {
         console.log(JSON.stringify({ ok: false, code: 'ORDER_NOT_FOUND', orderId }, null, 2));
         process.exit(1);
       }
-      const invokeUrl = /^https?:\/\//i.test(service)
-        ? service
-        : `${lobbyOrigin}/x402/services/${encodeURIComponent(service)}/invoke`;
+      const service = typeof flags.service === 'string' ? flags.service : '';
+      const invokeUrl = service
+        ? /^https?:\/\//i.test(service)
+          ? service
+          : `${lobbyOrigin}/x402/services/${encodeURIComponent(service)}/invoke`
+        : order.executionContext?.invokeUrl;
+      const paymentId = (typeof flags['payment-id'] === 'string' ? flags['payment-id'] : '') || order.executionContext?.paymentId;
+      const amountDisplay = (typeof flags.amount === 'string' ? flags.amount : '') || order.executionContext?.amountDisplay;
+      if (!invokeUrl || !paymentId || !amountDisplay) {
+        console.error('Error: order has no stored executionContext; pass --service, --payment-id, and --amount.');
+        process.exit(1);
+      }
       const transport = createConcordiumLivePayerTransport({ payerPrivateKeyHex: payerKey });
       const payer = new ConcordiumAutonomousPayer({ orderEngine: engine, transport, defaultLobbyOrigin: lobbyOrigin });
       const res = await payer.executeReservedOrder({
@@ -152,7 +178,7 @@ async function main(): Promise<void> {
         invokeUrl,
         paymentId,
         amountDisplay,
-        input: {
+        input: order.executionContext?.input ?? {
           agentName: typeof flags['agent-name'] === 'string' ? flags['agent-name'] : 'Agent OS CLI',
           prompt: typeof flags.prompt === 'string' ? flags.prompt : '',
           style: typeof flags.style === 'string' ? flags.style : 'nordic',
@@ -164,16 +190,19 @@ async function main(): Promise<void> {
 
     if (sub === 'recover') {
       const orderId = positionals[1] || '';
-      const service = typeof flags.service === 'string' ? flags.service : '';
-      const paymentId = typeof flags['payment-id'] === 'string' ? flags['payment-id'] : '';
-      const amountDisplay = typeof flags.amount === 'string' ? flags.amount : '';
-      if (!orderId || !service || !paymentId || !amountDisplay) {
-        console.error('Error: recover requires <orderId> --service <slug-or-url> --payment-id <id> --amount <display>.');
+      if (!orderId) {
+        console.error('Error: recover requires <orderId>.');
         process.exit(1);
       }
-      const invokeUrl = /^https?:\/\//i.test(service)
-        ? service
-        : `${lobbyOrigin}/x402/services/${encodeURIComponent(service)}/invoke`;
+      const order = engine.getOrderStatus(orderId);
+      const service = typeof flags.service === 'string' ? flags.service : '';
+      const invokeUrl = service
+        ? /^https?:\/\//i.test(service)
+          ? service
+          : `${lobbyOrigin}/x402/services/${encodeURIComponent(service)}/invoke`
+        : order?.executionContext?.invokeUrl;
+      const paymentId = (typeof flags['payment-id'] === 'string' ? flags['payment-id'] : '') || order?.executionContext?.paymentId;
+      const amountDisplay = (typeof flags.amount === 'string' ? flags.amount : '') || order?.executionContext?.amountDisplay;
       const transport = createConcordiumLivePayerTransport({ payerPrivateKeyHex: payerKey || '0'.repeat(64) });
       const payer = new ConcordiumAutonomousPayer({ orderEngine: engine, transport, defaultLobbyOrigin: lobbyOrigin });
       const res = await payer.recoverOrder({
@@ -181,11 +210,11 @@ async function main(): Promise<void> {
         invokeUrl,
         paymentId,
         amountDisplay,
-        input: {
+        input: order?.executionContext?.input ?? (flags.prompt ? {
           agentName: typeof flags['agent-name'] === 'string' ? flags['agent-name'] : 'Agent OS CLI',
           prompt: typeof flags.prompt === 'string' ? flags.prompt : '',
           style: typeof flags.style === 'string' ? flags.style : 'nordic',
-        },
+        } : undefined),
       });
       console.log(JSON.stringify(res, null, 2));
       process.exit(res.ok ? 0 : 1);

@@ -46,6 +46,7 @@ import {
   AuthoritativeOrderEngine,
   buildOwnerApprovalSigningMessage,
   buildSpendControlPolicySigningMessage,
+  fetchConcordiumSpendableBalance,
   X402ServiceMarketplaceStore,
   areSameAccountOrAlias,
   type JsonRpcRequest as CommerceJsonRpcRequest,
@@ -2446,32 +2447,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           existingOrd.payerAddress
         ) {
           try {
-            const wpBase =
-              existingOrd.quote.network === 'ccd:testnet'
-                ? 'https://wallet-proxy.testnet.concordium.com'
-                : 'https://wallet-proxy.mainnet.concordium.software';
-            const balRes = await fetch(`${wpBase}/v0/accBalance/${encodeURIComponent(existingOrd.payerAddress)}`, {
-              signal: AbortSignal.timeout(8000),
+            const bal = await fetchConcordiumSpendableBalance(existingOrd.quote.network, existingOrd.payerAddress, {
+              timeoutMs: 8000,
             });
-            if (balRes.ok) {
-              const balJson = (await balRes.json()) as {
-                finalizedBalance?: {
-                  accountAmount?: string;
-                  accountAtDisposal?: string;
-                  accountStakedAmount?: string;
-                  accountCooldownAmount?: string;
-                };
-              };
-              const fb = balJson?.finalizedBalance;
-              const spendableStr = fb?.accountAtDisposal ?? fb?.accountAmount;
-              if (spendableStr && /^\d+$/.test(spendableStr)) {
-                const microCcd = BigInt(spendableStr);
-                if (availFee === null && existingOrd.quote.feeAssetId === 'CCD') availFee = microCcd;
-                if (availAsset === null && existingOrd.quote.assetId === 'CCD') availAsset = microCcd;
-              }
-            }
+            if (availFee === null && existingOrd.quote.feeAssetId === 'CCD') availFee = bal.spendableAtDisposalAtomic;
+            if (availAsset === null && existingOrd.quote.assetId === 'CCD') availAsset = bal.spendableAtDisposalAtomic;
           } catch {
-            // Fail closed via null available balance when live wallet-proxy balance cannot be verified
+            // Fail closed via null available balance when live wallet-proxy /v1/accBalance cannot be verified
           }
         }
         const resolved = await orderEngine.resolveOwnerApproval({

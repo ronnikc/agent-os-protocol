@@ -17,15 +17,18 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { deflateSync } from 'node:zlib';
 import { AccountAddress, ReturnValue } from '@concordium/web-sdk';
 import {
   AgentOsCommerceMcpServer,
   AuthoritativeOrderEngine,
   ConcordiumAutonomousPayer,
+  ConcordiumDepositScanner,
+  ConcordiumNonceAllocator,
   HOSTED_PILOT_ERROR_CODES,
   HostedAllowancePilotLedger,
   ORDER_ENGINE_ERROR_CODES,
@@ -38,10 +41,17 @@ import {
   areSameAccountOrAlias,
   computeSpendControlPolicyDigest,
   convertAtomicToUsdMicrosCeiling,
+  createConcordiumLivePayerTransport,
   decodeX402Base64Json,
   encodeX402Base64Json,
   evaluateSpendControlDecision,
+  fetchConcordiumNextAccountNonce,
+  fetchConcordiumSimpleTransferCost,
+  fetchConcordiumSpendableBalance,
+  fetchConcordiumTransactionFinality,
+  migrateOrderEngineLedger,
   readNetworkWalletBinding,
+  validatePngImageBytes,
   validateSpendControlPolicy,
   type ConcordiumPayerTransport,
   type SignedSpendControlPolicy,
@@ -60,6 +70,55 @@ const SELLER_CCD = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, (_,
 const SELLER_DID = `did:ccd:testnet:${SELLER_CCD}`;
 const OWNER_DID = `did:ccd:testnet:${OWNER_CCD}`;
 const AGENT_DID = 'did:ccd:testnet:agent:shopper-alpha';
+
+function makeValidPngBuffer(width: number, height: number): Buffer {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (b: Buffer): number => {
+    let c = 0xffffffff;
+    for (let i = 0; i < b.length; i++) c = crcTable[(c ^ b[i]!) & 0xff]! ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const typeBuf = Buffer.from(type, 'ascii');
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+    return Buffer.concat([len, typeBuf, data, crcBuf]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bitDepth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  const rawScanlines = Buffer.alloc(height * (1 + width * 4));
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * (1 + width * 4);
+    rawScanlines[rowOff] = 0; // filter None
+    for (let x = 0; x < width; x++) {
+      const px = rowOff + 1 + x * 4;
+      rawScanlines[px] = (x * 17) & 0xff;
+      rawScanlines[px + 1] = (y * 23) & 0xff;
+      rawScanlines[px + 2] = 0xc8;
+      rawScanlines[px + 3] = 0xff;
+    }
+  }
+  const idat = deflateSync(rawScanlines);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', idat),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
 
 function makeConcordiumAlias(base58: string, aliasByte = 7): string {
   const parsed = AccountAddress.fromBase58(base58);
@@ -933,10 +992,7 @@ async function main(): Promise<void> {
       },
     };
 
-    const deliveredBytes = Buffer.concat([
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      Buffer.from('testnet-autonomous-avatar-png-bytes'),
-    ]);
+    const deliveredBytes = makeValidPngBuffer(16, 16);
     const deliveredSha = createHash('sha256').update(deliveredBytes).digest('hex');
     const mockMerchantFetch = (async (url: string | URL, init?: RequestInit) => {
       const u = String(url);
@@ -1655,10 +1711,472 @@ async function main(): Promise<void> {
     instC.close();
     engine.close();
     restarted.close();
-    autoEngine.close();
     console.log('  [PASS] AO-36N: Multi-instance SQLite WAL race, cross-instance freeze, policy-supersede expiry, same-asset fee holds, strict crypto verify, private artifact fail-closed restart & MCP token scrubbing verified');
 
-    console.log('\nPhase 36 Sprint 1+2+3+Audit-Closeout autonomous agent payments verification passed cleanly.\n');
+    // -----------------------------------------------------------------------
+    // 15. AO-36O: Full PNG Pixel Decoder Validation (PR A)
+    // -----------------------------------------------------------------------
+    const validPng = makeValidPngBuffer(32, 32);
+    const pngOk = validatePngImageBytes(validPng, { expectedWidth: 32, expectedHeight: 32 });
+    assert.equal(pngOk.valid, true);
+    assert.equal(pngOk.width, 32);
+    assert.equal(pngOk.height, 32);
+    assert.equal(validatePngImageBytes(validPng, { expectedWidth: 1024, expectedHeight: 1024 }).valid, false, 'Dimension mismatch must fail');
+    // Fake 8-byte PNG header + junk bytes MUST be rejected!
+    const fakeHeaderOnly = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('not-a-real-png-body-at-all-1234567890')]);
+    assert.equal(validatePngImageBytes(fakeHeaderOnly).valid, false, '8-byte header-only junk PNG must be rejected');
+    // Truncated PNG MUST be rejected!
+    assert.equal(validatePngImageBytes(validPng.subarray(0, validPng.length - 10)).valid, false, 'Truncated PNG must be rejected');
+    // CRC-corrupted PNG MUST be rejected!
+    const crcCorrupt = Buffer.from(validPng);
+    crcCorrupt[20] = (crcCorrupt[20]! ^ 0xff) & 0xff;
+    assert.equal(validatePngImageBytes(crcCorrupt).valid, false, 'CRC-corrupted PNG must be rejected');
+    console.log('  [PASS] AO-36O: Full PNG decoder (CRC-32, IHDR, zlib IDAT pixel stream, IEND & dimension check) verified');
+
+    // -----------------------------------------------------------------------
+    // 16. AO-36P: Concordium Chain Reader, SequenceNumber.create Signing, Serialized Nonces & Independent Network Fee Floor (PR A)
+    // -----------------------------------------------------------------------
+    const mockedProxyFetch = (async (url: string | URL) => {
+      const u = String(url);
+      if (u.includes('/v1/accBalance/')) {
+        return new Response(
+          JSON.stringify({ finalizedBalance: { accountAmount: '50000000', accountAtDisposal: '45000000', accountIndex: 77, accountNonce: 12 } }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/v0/transactionCost?type=simpleTransfer')) {
+        return new Response(JSON.stringify({ cost: '6636405', energy: 501 }), { status: 200 });
+      }
+      if (u.includes('/v0/accNonce/')) {
+        return new Response(JSON.stringify({ nonce: 12, allFinal: true }), { status: 200 });
+      }
+      if (u.includes('/v0/submissionStatus/rejected_no_cost')) {
+        return new Response(JSON.stringify({ status: 'finalized', outcome: 'reject', blockHashes: ['a'.repeat(64)] }), { status: 200 });
+      }
+      if (u.includes('/v0/submissionStatus/rejected_with_cost')) {
+        return new Response(JSON.stringify({ status: 'finalized', outcome: 'reject', cost: '6636405', blockHashes: ['b'.repeat(64)] }), { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const balCheck = await fetchConcordiumSpendableBalance('ccd:mainnet', PAYER_CCD, { fetchImpl: mockedProxyFetch });
+    assert.equal(balCheck.spendableAtDisposalAtomic, 45_000_000n);
+    const feeCheck = await fetchConcordiumSimpleTransferCost('ccd:mainnet', { fetchImpl: mockedProxyFetch });
+    assert.equal(feeCheck.costAtomic, 6_636_405n);
+    const nonceCheck = await fetchConcordiumNextAccountNonce('ccd:mainnet', PAYER_CCD, { fetchImpl: mockedProxyFetch });
+    assert.equal(nonceCheck.nonce, 12n);
+    // Missing nonce MUST fail closed (no ?? 1 fallback!)
+    await assert.rejects(() =>
+      fetchConcordiumNextAccountNonce('ccd:mainnet', PAYER_CCD, {
+        fetchImpl: (async () => new Response(JSON.stringify({ allFinal: true }), { status: 200 })) as typeof fetch,
+      }),
+    );
+    // Rejected tx without cost leaves actualFeeAtomic undefined (never silently '0')
+    const rejNoCost = await fetchConcordiumTransactionFinality('ccd:mainnet', 'rejected_no_cost', { fetchImpl: mockedProxyFetch });
+    assert.equal(rejNoCost.status, 'rejected');
+    assert.equal(rejNoCost.actualFeeAtomic, undefined);
+    const rejWithCost = await fetchConcordiumTransactionFinality('ccd:mainnet', 'rejected_with_cost', { fetchImpl: mockedProxyFetch });
+    assert.equal(rejWithCost.status, 'rejected');
+    assert.equal(rejWithCost.actualFeeAtomic, '6636405');
+
+    // Real `@concordium/web-sdk` signTransaction with SequenceNumber.create + serialized per-payer nonces under concurrency!
+    const testPrivKeyHex = randomBytes(32).toString('hex');
+    const seenNonces: bigint[] = [];
+    const liveSignedTransport = createConcordiumLivePayerTransport({
+      payerPrivateKeyHex: testPrivKeyHex,
+      nonceAllocator: new ConcordiumNonceAllocator(),
+      fetchImpl: mockedProxyFetch,
+      grpcSubmitFn: async (_net, tx, sig) => {
+        const nVal = BigInt(String(tx.header.nonce.value));
+        seenNonces.push(nVal);
+        assert.ok(sig && typeof sig === 'object' && '0' in sig, 'signTransaction must produce valid credential-0 signature map');
+        await new Promise((r) => setTimeout(r, 15));
+        return createHash('sha256').update(`tx:${nVal}`).digest('hex');
+      },
+    });
+    const [sub1, sub2] = await Promise.all([
+      liveSignedTransport.submitTransfer({
+        network: 'ccd:mainnet',
+        payerAddress: PAYER_CCD,
+        toAddress: SELLER_CCD,
+        asset: 'CCD',
+        amountAtomic: 1_000_000n,
+        orderId: 'ord_conc_1',
+        paymentId: 'pmt_conc_1',
+      }),
+      liveSignedTransport.submitTransfer({
+        network: 'ccd:mainnet',
+        payerAddress: PAYER_CCD,
+        toAddress: SELLER_CCD,
+        asset: 'CCD',
+        amountAtomic: 1_000_000n,
+        orderId: 'ord_conc_2',
+        paymentId: 'pmt_conc_2',
+      }),
+    ]);
+    assert.deepEqual(seenNonces, [12n, 13n], 'Concurrent transfers from same payer must serialize monotonically with SequenceNumber.create');
+    assert.equal(sub1.nonce, '12');
+    assert.equal(sub2.nonce, '13');
+
+    // Independent network fee floor: merchant quoting buyerFeeAtomic='1' cannot undercut live network fee (6.63 CCD)!
+    const feeFloorEngine = new AuthoritativeOrderEngine({ nowMs: () => nowMs });
+    await feeFloorEngine.registerOrUpdatePolicy(
+      makeSignedPolicy(
+        { budgetId: 'bdg_fee_floor', version: 1, network: 'ccd:testnet' },
+        { maxPerOrderAtomic: '5000000', maxDailyAtomic: '20000000', autoApproveMaxAtomic: '5000000', maxBuyerFeeAtomic: '1000000' }, // cap = 1 CCD
+      ),
+    );
+    const feeFloorPayer = new ConcordiumAutonomousPayer({
+      orderEngine: feeFloorEngine,
+      transport: {
+        async getPayerBalance() {
+          return { availableAssetAtomic: 50_000_000n, availableFeeAtomic: 50_000_000n, estimatedBuyerFeeAtomic: 6_636_405n, nextNonce: 1n };
+        },
+        async submitTransfer() {
+          throw new Error('Should never broadcast when network fee exceeds maxBuyerFeeAtomic');
+        },
+        async waitForFinality() {
+          return { status: 'uncertain' };
+        },
+      },
+      fetchImpl: (async (url: string | URL) => {
+        if (String(url).includes('?format=quote')) {
+          return new Response(
+            JSON.stringify({
+              paymentId: 'pmt_undercut',
+              expiresAt: new Date(nowMs + 300_000).toISOString(),
+              service: { slug: 'my-avatar-studio', publisherDid: SELLER_DID, backendReady: true },
+              accepts: [{ network: 'ccd:testnet', asset: 'CCD', amountDisplay: '1', buyerFeeAtomic: '1', payTo: SELLER_CCD }],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response('unexpected', { status: 500 });
+      }) as typeof fetch,
+    });
+    const feeFloorRes = await feeFloorPayer.executePurchase({
+      budgetId: 'bdg_fee_floor',
+      serviceSlugOrUrl: 'my-avatar-studio',
+      lobbyOrigin: 'https://lobby.agent-os-protocol.com',
+      selectedNetwork: 'ccd:testnet',
+      selectedAsset: 'CCD',
+      input: { prompt: 'undercut test' },
+      connectorId: 'fee-floor-test',
+    });
+    assert.equal(feeFloorRes.ok, false);
+    assert.equal(feeFloorRes.code, SPEND_CONTROL_ERROR_CODES.HARD_FEE_CAP_EXCEEDED, 'Merchant quote fee=1 must NOT undercut live 6.63 CCD network fee');
+    feeFloorEngine.close();
+    console.log('  [PASS] AO-36P: Concordium chain reader, SequenceNumber.create signing, serialized per-payer nonces & independent network fee floor verified');
+
+    // -----------------------------------------------------------------------
+    // 17. AO-36Q: markSubmitted() Expiry COMMIT Fix Across Both Backends & Restarts (PR A)
+    // -----------------------------------------------------------------------
+    for (const backendMode of ['sqlite', 'locked-file'] as const) {
+      let clock = Date.parse('2026-12-16T12:00:00.000Z');
+      const expPath = join(tmpDir, `expiry-commit-${backendMode}.${backendMode === 'sqlite' ? 'sqlite' : 'json'}`);
+      const expEng1 = new AuthoritativeOrderEngine({ persistPath: expPath, storageBackend: backendMode, nowMs: () => clock });
+      await expEng1.registerOrUpdatePolicy(
+        makeSignedPolicy(
+          { budgetId: 'bdg_exp_commit', version: 1, expiresAt: new Date(clock + 24 * 3600_000).toISOString() },
+          {
+            maxPerOrderAtomic: '2000000',
+            maxDailyAtomic: '2000000',
+            autoApproveMaxAtomic: '2000000',
+            maxBuyerFeeAtomic: '500000',
+            maxOrderCountPolicy: { mode: 'capped', count: 1 },
+          },
+        ),
+      );
+      const expResv = await expEng1.requestOrderReservation({
+        budgetId: 'bdg_exp_commit',
+        idempotencyKey: 'idem_exp_1',
+        requestDigest: 'req_exp_1',
+        buyerAgentDid: AGENT_DID,
+        connectorId: 'exp-test',
+        quote: { ...quoteBase, purchaseAtomic: '2000000', buyerFeeAtomic: '200000', quoteExpiresAt: new Date(clock + 60_000).toISOString() },
+        payerAvailableAssetAtomic: 5_000_000n,
+        payerAvailableFeeAtomic: 5_000_000n,
+      });
+      assert.equal(expResv.ok, true);
+      assert.equal(expEng1.getBudgetSummary('bdg_exp_commit')?.openHolds.orderCount, 1);
+
+      // Advance clock past quote expiry -> markSubmitted MUST throw AND COMMIT expiry release!
+      clock += 120_000;
+      await assert.rejects(() => expEng1.markSubmitted(expResv.order!.orderId, { attemptId: 'att_expired_quote' }), /POLICY_EXPIRED/);
+      expEng1.close();
+
+      // Reopen fresh instance after restart -> purchase hold, fee hold & order slot MUST be released!
+      const expEng2 = new AuthoritativeOrderEngine({ persistPath: expPath, storageBackend: backendMode, nowMs: () => clock });
+      assert.equal(expEng2.getOrderStatus(expResv.order!.orderId)?.status, 'expired', `${backendMode}: expired order must survive restart`);
+      assert.equal(expEng2.getOrderStatus(expResv.order!.orderId)?.reservationActive, false, `${backendMode}: hold must be released`);
+      assert.equal(expEng2.getBudgetSummary('bdg_exp_commit')?.openHolds.orderCount, 0, `${backendMode}: order slot must be freed`);
+      assert.equal(expEng2.getBudgetSummary('bdg_exp_commit')?.openHolds.purchaseAtomic, '0');
+      assert.equal(expEng2.getBudgetSummary('bdg_exp_commit')?.openHolds.feeAtomic, '0');
+
+      // New order now succeeds using the freed order slot, then markSubmitted + advance clock -> uncertain submitted order MUST NOT be released by sweep!
+      const ordSub = await expEng2.requestOrderReservation({
+        budgetId: 'bdg_exp_commit',
+        idempotencyKey: 'idem_sub_uncertain',
+        requestDigest: 'req_sub_uncertain',
+        buyerAgentDid: AGENT_DID,
+        connectorId: 'exp-test',
+        quote: { ...quoteBase, purchaseAtomic: '1500000', buyerFeeAtomic: '100000', quoteExpiresAt: new Date(clock + 60_000).toISOString() },
+        payerAvailableAssetAtomic: 5_000_000n,
+        payerAvailableFeeAtomic: 5_000_000n,
+      });
+      assert.equal(ordSub.ok, true);
+      await expEng2.markSubmitted(ordSub.order!.orderId, { attemptId: 'att_uncertain_1' });
+      clock += 300_000;
+      const releasedAfterSub = await expEng2.releaseExpiredUnsubmittedHolds('bdg_exp_commit');
+      assert.equal(releasedAfterSub, 0, `${backendMode}: uncertain submitted order must NEVER be timer-released!`);
+      assert.equal(expEng2.getOrderStatus(ordSub.order!.orderId)?.reservationActive, true);
+      expEng2.close();
+    }
+    console.log('  [PASS] AO-36Q: markSubmitted() expiry COMMIT release & protection of uncertain submitted holds verified on both sqlite-wal and locked-file');
+
+    // -----------------------------------------------------------------------
+    // 18. AO-36R: Node 20 -> Node 22+ Dual-Store Migration & Fail-Closed Guards (PR A)
+    // -----------------------------------------------------------------------
+    const migDir = join(tmpDir, 'ledger-migration-test');
+    const n20Base = join(migDir, 'spend-control-orders.sqlite');
+    const n20JsonPath = `${n20Base}.json`;
+    const n20Eng = new AuthoritativeOrderEngine({ persistPath: n20Base, storageBackend: 'locked-file', nowMs: () => nowMs });
+    await n20Eng.registerOrUpdatePolicy(makeSignedPolicy({ budgetId: 'bdg_n20_live', version: 1 }));
+    await n20Eng.registerOrUpdatePolicy(makeSignedPolicy({ budgetId: 'bdg_n20_frozen', version: 1 }));
+    await n20Eng.freezeBudget('bdg_n20_frozen', 'Operator freeze before upgrade');
+    const n20Hold = await n20Eng.requestOrderReservation({
+      budgetId: 'bdg_n20_live',
+      idempotencyKey: 'n20_idem_1',
+      requestDigest: 'n20_req_1',
+      buyerAgentDid: AGENT_DID,
+      connectorId: 'n20-cli',
+      quote: { ...quoteBase, purchaseAtomic: '1000000' },
+      payerAvailableAssetAtomic: 50_000_000n,
+      payerAvailableFeeAtomic: 50_000_000n,
+    });
+    assert.equal(n20Hold.ok, true);
+    n20Eng.close();
+
+    // Explicit verified migration from Node 20 `.sqlite.json` -> Node 22 `.sqlite`
+    const migTarget = join(migDir, 'migrated-n22.sqlite');
+    const migReport = migrateOrderEngineLedger({
+      sourcePath: n20JsonPath,
+      targetPath: migTarget,
+      backupDir: join(migDir, 'backups'),
+    });
+    assert.equal(migReport.ok, true);
+    assert.equal(migReport.budgetsMigrated, 2);
+    assert.equal(migReport.ordersMigrated, 1);
+    assert.deepEqual(migReport.frozenBudgetsVerified, ['bdg_n20_frozen']);
+    assert.deepEqual(migReport.activeHoldOrdersVerified, [n20Hold.order!.orderId]);
+    assert.ok(migReport.backupFiles.length >= 1);
+
+    // Fail-closed test: booting locked-file against a non-empty `.sqlite` with empty/missing `.sqlite.json` MUST refuse!
+    assert.throws(
+      () => new AuthoritativeOrderEngine({ persistPath: migTarget, storageBackend: 'locked-file' }),
+      new RegExp(ORDER_ENGINE_ERROR_CODES.SQLITE_REQUIRES_NODE22),
+    );
+
+    // Fail-closed test: diverged non-empty `.sqlite` AND `.sqlite.json` at the same base path MUST refuse!
+    const divBase = join(migDir, 'diverged.sqlite');
+    const divSql = new AuthoritativeOrderEngine({ persistPath: divBase, storageBackend: 'sqlite', nowMs: () => nowMs });
+    await divSql.registerOrUpdatePolicy(makeSignedPolicy({ budgetId: 'bdg_only_in_sqlite', version: 1 }));
+    divSql.close();
+    writeFileSync(`${divBase}.json`, readFileSync(n20JsonPath, 'utf8'));
+    assert.throws(
+      () => new AuthoritativeOrderEngine({ persistPath: divBase, storageBackend: 'sqlite' }),
+      new RegExp(ORDER_ENGINE_ERROR_CODES.AMBIGUOUS_DUAL_STORE),
+    );
+    console.log('  [PASS] AO-36R: Node 20 -> Node 22+ verified migration & fail-closed dual-store guards verified');
+
+    // -----------------------------------------------------------------------
+    // 19. AO-36S: Fresh intentId per Deliberate Purchase & Single-Arg orderId Recovery (PR A)
+    // -----------------------------------------------------------------------
+    await autoEngine.registerOrUpdatePolicy(
+      makeSignedPolicy(
+        { budgetId: 'bdg_intent_fresh', version: 1, network: 'ccd:testnet' },
+        { maxPerOrderAtomic: '5000000', maxDailyAtomic: '25000000', autoApproveMaxAtomic: '5000000', maxBuyerFeeAtomic: '500000' },
+      ),
+    );
+    const intentBuy1 = await autoPayer.executePurchase({
+      budgetId: 'bdg_intent_fresh',
+      serviceSlugOrUrl: 'my-avatar-studio',
+      lobbyOrigin: 'https://lobby.agent-os-protocol.com',
+      selectedNetwork: 'ccd:testnet',
+      selectedAsset: 'CCD',
+      input: { agentName: 'Repeat Buyer', prompt: 'Identical prompt run' },
+      connectorId: 'intent-test',
+    });
+    assert.equal(intentBuy1.ok, true);
+    const intentBuy2 = await autoPayer.executePurchase({
+      budgetId: 'bdg_intent_fresh',
+      serviceSlugOrUrl: 'my-avatar-studio',
+      lobbyOrigin: 'https://lobby.agent-os-protocol.com',
+      selectedNetwork: 'ccd:testnet',
+      selectedAsset: 'CCD',
+      input: { agentName: 'Repeat Buyer', prompt: 'Identical prompt run' },
+      connectorId: 'intent-test',
+    });
+    assert.equal(intentBuy2.ok, true);
+    assert.notEqual(intentBuy1.order.orderId, intentBuy2.order.orderId, 'Two deliberate purchases with identical prompt must get distinct orderIds via fresh intentId');
+    assert.ok(intentBuy2.order.executionContext?.invokeUrl.includes('/my-avatar-studio/invoke'), 'Order must persist executionContext');
+
+    // Drop merchant invoke on a fresh intent, then recover using ONLY `{ orderId }` (zero extra CLI flags!)
+    shouldDropFirstInvoke = true;
+    const droppedForSingleArg = await autoPayer.executePurchase({
+      budgetId: 'bdg_intent_fresh',
+      serviceSlugOrUrl: 'my-avatar-studio',
+      lobbyOrigin: 'https://lobby.agent-os-protocol.com',
+      selectedNetwork: 'ccd:testnet',
+      selectedAsset: 'CCD',
+      input: { agentName: 'Single Arg Recover', prompt: 'Persisted context recovery' },
+      connectorId: 'intent-test',
+    });
+    assert.equal(droppedForSingleArg.ok, false);
+    assert.equal(droppedForSingleArg.status, 'paid_delivery_pending');
+    const recoveredSingleArg = await autoPayer.recoverOrder({ orderId: droppedForSingleArg.order.orderId });
+    assert.equal(recoveredSingleArg.ok, true);
+    assert.equal(recoveredSingleArg.status, 'delivered');
+    autoEngine.close();
+    console.log('  [PASS] AO-36S: Fresh intentId per deliberate purchase & single-argument orderId recovery verified');
+
+    // -----------------------------------------------------------------------
+    // 20. AO-36T: Hosted Mainnet Transactional Ledger, Resumable Deposit Scanner, Unmatched Queue & Fee Attribution (PR A)
+    // -----------------------------------------------------------------------
+    const hostedDbPath = join(tmpDir, 'hosted-mainnet-ledger.sqlite');
+    const hostedTreasury = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, (_, i) => (i + 150) & 0xff).buffer).address;
+    const strangerCcd = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, (_, i) => (i + 190) & 0xff).buffer).address;
+    const hostedL1 = new HostedAllowancePilotLedger({
+      enabled: true,
+      treasuryAddress: hostedTreasury,
+      network: 'ccd:mainnet',
+      persistPath: hostedDbPath,
+    });
+    const ownerBinding = hostedL1.registerDepositBinding(OWNER_DID, OWNER_CCD);
+    assert.ok(ownerBinding.depositMemoCode.startsWith('aos:'));
+
+    const scanner = new ConcordiumDepositScanner({
+      ledger: hostedL1,
+      fetchTransactionsFn: async () => ({
+        count: 3,
+        transactions: [
+          {
+            id: '1001',
+            transactionHash: '1'.repeat(64),
+            blockHash: 'a'.repeat(64),
+            blockHeight: 55_650_000n,
+            blockTimeSec: 1797400000,
+            outcome: 'success',
+            type: 'transferWithMemo',
+            transferSource: OWNER_CCD,
+            transferDestination: hostedTreasury,
+            transferAmountAtomic: '25000000', // 25 CCD matched via memo
+            memoUtf8: ownerBinding.depositMemoCode,
+          },
+          {
+            id: '1002',
+            transactionHash: '2'.repeat(64),
+            blockHash: 'b'.repeat(64),
+            blockHeight: 55_650_010n,
+            blockTimeSec: 1797400010,
+            outcome: 'success',
+            type: 'transfer',
+            transferSource: strangerCcd,
+            transferDestination: hostedTreasury,
+            transferAmountAtomic: '5000000', // 5 CCD unmatched stranger deposit
+          },
+          {
+            id: '1003',
+            transactionHash: '3'.repeat(64),
+            blockHash: 'c'.repeat(64),
+            blockHeight: 55_650_020n,
+            blockTimeSec: 1797400020,
+            outcome: 'reject',
+            type: 'transfer',
+            transferSource: OWNER_CCD,
+            transferDestination: hostedTreasury,
+            transferAmountAtomic: '1000000', // failed tx must be ignored
+          },
+        ],
+      }),
+    });
+
+    const scan1 = await scanner.scanOnce();
+    assert.equal(scan1.creditedCount, 1);
+    assert.equal(scan1.unmatchedCount, 1);
+    assert.equal(scan1.skippedCount, 1);
+    assert.equal(hostedL1.getOwnerBalances(OWNER_DID).availableAtomic, '25000000');
+    assert.equal(hostedL1.listUnmatchedDeposits().length, 1);
+    assert.equal(hostedL1.verifyLedgerConservation().balanced, true);
+
+    // Re-running scanner (replay) MUST NOT double credit!
+    const scanReplay = await scanner.scanOnce();
+    assert.equal(scanReplay.creditedCount, 0);
+    assert.equal(scanReplay.unmatchedCount, 0);
+    assert.equal(hostedL1.getOwnerBalances(OWNER_DID).availableAtomic, '25000000');
+
+    // Reserve hosted hold -> commit internal merchant payable -> refund excess fee reserve cleanly
+    hostedL1.reserveHostedOrderHold({
+      ownerDid: OWNER_DID,
+      orderId: 'ord_hosted_1',
+      purchaseAtomic: '5000000',
+      feeReserveAtomic: '1000000',
+      feePayer: 'buyer',
+    });
+    assert.equal(hostedL1.getOwnerBalances(OWNER_DID).availableAtomic, '19000000');
+    assert.equal(hostedL1.getOwnerBalances(OWNER_DID).heldAtomic, '6000000');
+    const hCommit = hostedL1.debitForHostedOrder({
+      ownerDid: OWNER_DID,
+      sellerDid: SELLER_DID,
+      orderId: 'ord_hosted_1',
+      amountAtomic: '5000000',
+    });
+    assert.ok(hCommit.internalPaymentId.startsWith('hpay_'));
+    assert.equal(hostedL1.getOwnerBalances(OWNER_DID).availableAtomic, '20000000', 'Unused buyer fee reserve must refund on internal hosted settlement');
+    assert.equal(hostedL1.getSellerPayableAtomic(SELLER_DID), '5000000');
+
+    // Request seller payout (operator-paid fee) + owner withdrawal (buyer-paid fee with lower actual fee refund)
+    const sPay = hostedL1.requestSellerPayout({
+      sellerDid: SELLER_DID,
+      destinationAddress: SELLER_CCD,
+      amountAtomic: '5000000',
+      feePayer: 'operator',
+    });
+    hostedL1.finalizeSellerPayout(sPay.payoutId, '9'.repeat(64), '6636405');
+
+    const wdr2 = hostedL1.requestWithdrawal({
+      ownerDid: OWNER_DID,
+      destinationAddress: OWNER_CCD,
+      amountAtomic: '10000000',
+      feePayer: 'buyer',
+      reservedFeeAtomic: '7000000',
+    });
+    hostedL1.finalizeWithdrawal(wdr2.withdrawalId, '8'.repeat(64), '6636405');
+    // Available should be: 20_000_000 - 10_000_000 - 6_636_405 = 3_363_595!
+    assert.equal(hostedL1.getOwnerBalances(OWNER_DID).availableAtomic, '3363595');
+    assert.equal(hostedL1.verifyLedgerConservation().balanced, true);
+    assert.equal(hostedL1.verifyLedgerConservation().operatorFeeExpenseAtomic, '6636405');
+
+    // Reopen hosted ledger after restart & verify on-chain solvency reconciliation
+    hostedL1.close();
+    const hostedL2 = new HostedAllowancePilotLedger({
+      enabled: true,
+      treasuryAddress: hostedTreasury,
+      network: 'ccd:mainnet',
+      persistPath: hostedDbPath,
+    });
+    assert.equal(hostedL2.getOwnerBalances(OWNER_DID).availableAtomic, '3363595');
+    // Total remaining liabilities = 3_363_595 (owner) + 5_000_000 (unmatched) = 8_363_595
+    const reconSolvent = hostedL2.reconcileAgainstOnChainTreasury(10_000_000n);
+    assert.equal(reconSolvent.solvent, true);
+    assert.equal(reconSolvent.ledgerBalanced, true);
+    assert.equal(reconSolvent.totalLiabilitiesAtomic, '8363595');
+    const reconDeficit = hostedL2.reconcileAgainstOnChainTreasury(5_000_000n);
+    assert.equal(reconDeficit.solvent, false);
+    hostedL2.close();
+    console.log('  [PASS] AO-36T: Hosted mainnet ACID ledger, resumable deposit scanner, unmatched queue, buyer/operator fee conservation & chain solvency reconciliation verified');
+
+    console.log('\nPhase 36 + PR A autonomous agent payments verification passed cleanly.\n');
   } finally {
     try {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
