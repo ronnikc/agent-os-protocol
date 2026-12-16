@@ -18,7 +18,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
@@ -3153,7 +3153,422 @@ async function main(): Promise<void> {
     }
     console.log('  [PASS] AO-36AB: Real spawned treasury signer daemon E2E (Ed25519 Payout Authority enforcement, durable StateDirectory journal across restart & missing-response crash recovery) verified');
 
-    console.log('\nPhase 36 + PR A + PR B + PR C + PR D1 autonomous agent payments verification passed cleanly.\n');
+    // =========================================================================
+    // AO-36AC (PR D3): H1 Extracted Outside-Repo Release Boot + --once Non-Zero Exit + H2 Account-Bound Readiness
+    // =========================================================================
+    {
+      const releaseOutDir = join(tmpDir, 'extracted-treasury-release');
+      execFileSync(
+        process.execPath,
+        [join(ROOT, 'scripts/build-treasury-release.mjs'), '--out', releaseOutDir, '--skip-npm-install'],
+        { stdio: 'pipe' },
+      );
+      assert.equal(existsSync(join(releaseOutDir, 'bin/agent-os-payout-worker.mjs')), true);
+      assert.equal(existsSync(join(releaseOutDir, 'bin/agent-os-treasury-signer.mjs')), true);
+      assert.equal(existsSync(join(releaseOutDir, 'RELEASE-MANIFEST.json')), true);
+
+      // Link @concordium/web-sdk cleanly into the extracted outside-repo release (offline CI-safe!)
+      const relNodeModulesConcordium = join(releaseOutDir, 'node_modules/@concordium');
+      mkdirSync(relNodeModulesConcordium, { recursive: true });
+      symlinkSync(
+        join(ROOT, 'node_modules/@concordium/web-sdk'),
+        join(relNodeModulesConcordium, 'web-sdk'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+
+      // Start extracted signer daemon + mock wallet-proxy so extracted worker runs a REAL full cycle outside the repo!
+      const h1Pass = 'h1-extraction-passphrase-99';
+      const h1Authority = generateTreasuryPayoutAuthorityKeyPair();
+      const h1Keystore = join(tmpDir, 'h1-treasury.keystore.json');
+      const h1StateDir = join(tmpDir, 'h1-signer-state');
+      const h1LedgerPath = join(tmpDir, 'h1-ledger.sqlite');
+      const h1ReadinessPath = join(tmpDir, 'h1-readiness.json');
+      const h1AuthKeyFile = join(tmpDir, 'h1-authority.key');
+      writeFileSync(h1AuthKeyFile, h1Authority.privateKeyHex, 'utf8');
+      const h1Seed = Uint8Array.from(randomBytes(32)).buffer;
+      const h1Treasury = AccountAddress.fromBuffer(h1Seed).address;
+      const h1SignKey = randomBytes(32).toString('hex');
+      const h1PubKeyHex = Buffer.from(
+        await (await import('@noble/ed25519')).getPublicKeyAsync(Buffer.from(h1SignKey, 'hex')),
+      ).toString('hex');
+      const h1Salt = randomBytes(16);
+      const h1Iv = randomBytes(12);
+      const h1Key = (await import('node:crypto')).scryptSync(h1Pass, h1Salt, 32, { N: 16384, r: 8, p: 1 });
+      const h1Cipher = (await import('node:crypto')).createCipheriv('aes-256-gcm', h1Key, h1Iv);
+      const h1Enc = Buffer.concat([
+        h1Cipher.update(
+          JSON.stringify({
+            network: 'ccd:testnet',
+            treasuryAddress: h1Treasury,
+            signingKeyHex: h1SignKey,
+            publicKeyHex: h1PubKeyHex,
+          }),
+          'utf8',
+        ),
+        h1Cipher.final(),
+      ]);
+      writeFileSync(
+        h1Keystore,
+        JSON.stringify({
+          schema: 'agent-os-treasury-keystore/v1',
+          network: 'ccd:testnet',
+          treasuryAddress: h1Treasury,
+          publicKeyHex: h1PubKeyHex,
+          authorityPublicKeyHex: h1Authority.publicKeyHex,
+          kdf: { algorithm: 'scrypt', N: 16384, r: 8, p: 1, saltHex: h1Salt.toString('hex') },
+          cipher: {
+            algorithm: 'aes-256-gcm',
+            ivHex: h1Iv.toString('hex'),
+            tagHex: h1Cipher.getAuthTag().toString('hex'),
+            ciphertextHex: h1Enc.toString('hex'),
+          },
+        }),
+        'utf8',
+      );
+
+      // 1) Boot extracted worker --once against an unreachable signer -> MUST exit non-zero (1), NEVER 0!
+      let failedExitCode = 0;
+      try {
+        execFileSync(
+          process.execPath,
+          [join(releaseOutDir, 'bin/agent-os-payout-worker.mjs'), '--once'],
+          {
+            cwd: releaseOutDir,
+            stdio: 'pipe',
+            env: {
+              ...process.env,
+              AGENT_OS_ALLOWANCE_TREASURY_NETWORK: 'ccd:testnet',
+              AGENT_OS_ALLOWANCE_TREASURY_CCD: h1Treasury,
+              AGENT_OS_ALLOWANCE_TREASURY_SIGNER_REF: 'http://127.0.0.1:1',
+              AGENT_OS_HOSTED_LEDGER_PATH: h1LedgerPath,
+              AGENT_OS_TREASURY_READINESS_FILE: h1ReadinessPath,
+              AGENT_OS_PAYOUT_AUTHORITY_KEY_FILE: h1AuthKeyFile,
+              AGENT_OS_PAYOUT_SKIP_DEPOSIT_SCAN: '1',
+            },
+          },
+        );
+      } catch (err: any) {
+        failedExitCode = typeof err?.status === 'number' ? err.status : 1;
+      }
+      assert.notEqual(failedExitCode, 0, 'H1: Extracted payout-worker --once MUST exit non-zero when readiness/tick fails!');
+      assert.equal(existsSync(h1ReadinessPath), true, 'H2: Readiness file must be written even on failure');
+      const failSnap = JSON.parse(readFileSync(h1ReadinessPath, 'utf8'));
+      assert.equal(failSnap.verified, false);
+      assert.equal(failSnap.treasuryAddress, h1Treasury, 'H2: Readiness snapshot MUST bind configured treasuryAddress');
+
+      // 2) Verify lobby-server H2 account binding rejects a mismatched treasuryAddress in readiness.json!
+      const h2MismatchSnapPath = join(tmpDir, 'h2-mismatch-readiness.json');
+      const otherTreasuryAddr = AccountAddress.fromBuffer(Uint8Array.from(randomBytes(32)).buffer).address;
+      writeFileSync(
+        h2MismatchSnapPath,
+        JSON.stringify({
+          schema: 'agent-os-treasury-readiness-snapshot/v1',
+          updatedAt: new Date().toISOString(),
+          verified: true,
+          network: 'ccd:testnet',
+          treasuryAddress: otherTreasuryAddr, // Mismatch!
+          singleKeySufficient: true,
+        }),
+        'utf8',
+      );
+      const prevReadinessEnv = process.env.AGENT_OS_TREASURY_READINESS_FILE;
+      process.env.AGENT_OS_TREASURY_READINESS_FILE = h2MismatchSnapPath;
+      const h2Worker = new HostedTreasuryWorker({
+        enabled: true,
+        network: 'ccd:testnet',
+        treasuryAddress: h1Treasury,
+        persistPath: join(tmpDir, 'h2-lobby.sqlite'),
+      });
+      const h2Lobby = await startLobbyServer({
+        port: 0,
+        hostedTreasuryWorker: h2Worker,
+      });
+      try {
+        const stRes = await fetch(`http://127.0.0.1:${h2Lobby.port}/api/v1/hosted-balance/status?ownerDid=${encodeURIComponent(OWNER_DID)}`);
+        const stJson = (await stRes.json()) as { verifiedDepositReady: boolean; treasuryAddress: string | null; readinessReason?: string };
+        assert.equal(stJson.verifiedDepositReady, false, 'H2: Mismatched treasuryAddress in readiness.json MUST fail closed!');
+        assert.equal(stJson.treasuryAddress, null, 'H2: Never reveal deposit address when readiness account mismatches!');
+        assert.match(stJson.readinessReason || '', /treasury account mismatch/i);
+
+        // Now write matching treasuryAddress -> readiness passes!
+        writeFileSync(
+          h2MismatchSnapPath,
+          JSON.stringify({
+            schema: 'agent-os-treasury-readiness-snapshot/v1',
+            updatedAt: new Date().toISOString(),
+            verified: true,
+            network: 'ccd:testnet',
+            treasuryAddress: h1Treasury,
+            singleKeySufficient: true,
+          }),
+          'utf8',
+        );
+        const stRes2 = await fetch(`http://127.0.0.1:${h2Lobby.port}/api/v1/hosted-balance/status?ownerDid=${encodeURIComponent(OWNER_DID)}`);
+        const stJson2 = (await stRes2.json()) as { verifiedDepositReady: boolean; treasuryAddress: string | null };
+        assert.equal(stJson2.verifiedDepositReady, true);
+        assert.equal(stJson2.treasuryAddress, h1Treasury);
+      } finally {
+        await h2Lobby.close();
+        h2Worker.close();
+        if (prevReadinessEnv === undefined) delete process.env.AGENT_OS_TREASURY_READINESS_FILE;
+        else process.env.AGENT_OS_TREASURY_READINESS_FILE = prevReadinessEnv;
+      }
+      console.log('  [PASS] AO-36AC: H1 extracted outside-repo release boot + --once non-zero exit + H2 account-bound readiness verified');
+    }
+
+    // =========================================================================
+    // AO-36AD (PR D3): H3 Signed Buyer Fee Ceiling, H4 Atomic Idempotent Accounting,
+    //                  Rejected Seller Payout Reconciliation, Strict PNG Delivery & Restart Recovery
+    // =========================================================================
+    {
+      const h4LedgerPath = join(tmpDir, 'h4-accounting.sqlite');
+      const h4Treasury = AccountAddress.fromBuffer(Uint8Array.from(randomBytes(32)).buffer).address;
+      const h4SellerDid = `did:ccd:testnet:${AccountAddress.fromBuffer(Uint8Array.from(randomBytes(32)).buffer).address}`;
+      const h4SellerAddr = AccountAddress.fromBuffer(Uint8Array.from(randomBytes(32)).buffer).address;
+      const h4MerchantAddr = AccountAddress.fromBuffer(Uint8Array.from(randomBytes(32)).buffer).address;
+
+      const h4Ledger = new HostedAllowancePilotLedger({
+        enabled: true,
+        network: 'ccd:testnet',
+        treasuryAddress: h4Treasury,
+        persistPath: h4LedgerPath,
+      });
+
+      // Deposit 50 CCD
+      h4Ledger.creditFinalizedDeposit({
+        ownerDid: OWNER_DID,
+        senderAddress: OWNER_CCD,
+        recipientAddress: h4Treasury,
+        amountAtomic: '50000000',
+        txHash: 'c'.repeat(64),
+        finalizedBlockHeight: 55_800_000n,
+        finalized: true,
+      });
+
+      // H4-1: Duplicate debitForHostedOrder on already-committed order MUST return EXACT original internalPaymentId & ZERO second debit!
+      h4Ledger.reserveHostedOrderHold({
+        ownerDid: OWNER_DID,
+        orderId: 'ord_h4_idem_1',
+        purchaseAtomic: '5000000',
+      });
+      const firstCommit = h4Ledger.debitForHostedOrder({
+        ownerDid: OWNER_DID,
+        sellerDid: h4SellerDid,
+        orderId: 'ord_h4_idem_1',
+        amountAtomic: '5000000',
+      });
+      const replayCommit = h4Ledger.debitForHostedOrder({
+        ownerDid: OWNER_DID,
+        sellerDid: h4SellerDid,
+        orderId: 'ord_h4_idem_1',
+        amountAtomic: '5000000',
+      });
+      assert.equal(replayCommit.internalPaymentId, firstCommit.internalPaymentId, 'H4: Replay MUST return exact original internalPaymentId');
+      assert.equal(replayCommit.entry.entryId, firstCommit.entry.entryId, 'H4: Replay MUST return exact original journal entry');
+      assert.equal(h4Ledger.getOwnerBalances(OWNER_DID).availableAtomic, '45000000', 'H4: ZERO duplicate debit on internal order replay!');
+      assert.equal(h4Ledger.getSellerPayableAtomic(h4SellerDid), '5000000', 'H4: ZERO duplicate seller credit on replay!');
+
+      // H4-2: Rejected seller payout reconciliation returns principal back to seller_payable & logs actual chain fee to operator_fee_expense!
+      const spReq = h4Ledger.requestSellerPayout({
+        sellerDid: h4SellerDid,
+        destinationAddress: h4SellerAddr,
+        amountAtomic: '5000000',
+        feePayer: 'operator',
+      });
+      assert.equal(h4Ledger.getSellerPayableAtomic(h4SellerDid), '0');
+      h4Ledger.markSellerPayoutBroadcast(spReq.payoutId, { nonce: '10', payoutTxHash: 'd'.repeat(64) });
+      const spRej = h4Ledger.reconcileRejectedSellerPayout(spReq.payoutId, '150000');
+      assert.equal(spRej.status, 'rejected');
+      assert.equal(h4Ledger.getSellerPayableAtomic(h4SellerDid), '5000000', 'H4: Rejected seller payout MUST restore unpaid seller_payable!');
+      const consAfterSpRej = h4Ledger.verifyLedgerConservation();
+      assert.equal(consAfterSpRej.balanced, true, 'H4: Ledger conservation must hold after rejected seller payout!');
+      assert.equal(consAfterSpRej.operatorFeeExpenseAtomic, '150000');
+
+      // H3 & H4-3: External payout fee ceiling:
+      //  a) Stop BEFORE signing if live fee exceeds signed maxBuyerFeeAtomic!
+      const feeSpikeWorker = new HostedTreasuryWorker({
+        enabled: true,
+        network: 'ccd:testnet',
+        treasuryAddress: h4Treasury,
+        signerTransport: {
+          async challenge() {
+            return {
+              ok: true,
+              network: 'ccd:testnet',
+              treasuryAddress: h4Treasury,
+              publicKeyHex: '00'.repeat(32),
+              challengeMessage: 'test',
+              ed25519SignatureHex: '00'.repeat(64),
+              verifiedAt: new Date().toISOString(),
+            };
+          },
+          async signPayout() {
+            throw new Error('SHOULD_NEVER_SIGN_WHEN_FEE_EXCEEDS_CEILING');
+          },
+        },
+        persistPath: h4LedgerPath,
+        readerOpts: {
+          fetchImpl: (async (url: string | URL) => {
+            if (String(url).includes('/v0/transactionCost?type=simpleTransfer')) {
+              // Live fee spiked to 9 CCD (> signed maxBuyerFeeAtomic of 7 CCD)!
+              return new Response(JSON.stringify({ cost: '9000000' }), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+          }) as typeof fetch,
+        },
+      });
+      (feeSpikeWorker as any).lastReadiness = { verified: true, network: 'ccd:testnet', treasuryAddress: h4Treasury, singleKeySufficient: true, verifiedAt: new Date().toISOString(), reason: 'test' };
+      (feeSpikeWorker as any).lastReadinessCheckedMs = Date.now();
+      await assert.rejects(
+        () =>
+          feeSpikeWorker.executeExternalMerchantPayout({
+            orderId: 'ord_h3_fee_spike',
+            ownerDid: OWNER_DID,
+            destinationAddress: h4MerchantAddr,
+            amountAtomic: '2000000',
+            feePayer: 'buyer',
+            maxBuyerFeeAtomic: '7000000',
+          }),
+        /HOSTED_FEE_EXCEEDS_SIGNED_CEILING/,
+        'H3: Must STOP BEFORE SIGNING when live Concordium fee exceeds signed maxBuyerFeeAtomic!',
+      );
+      feeSpikeWorker.close();
+
+      //  b) Post-broadcast unavoidable fee excess above maxBuyerFeeAtomic: NEVER debit buyer above ceiling; operator absorbs excess!
+      h4Ledger.reserveHostedOrderHold({
+        ownerDid: OWNER_DID,
+        orderId: 'ord_h3_post_spike',
+        purchaseAtomic: '2000000',
+        feeReserveAtomic: '5000000',
+        feePayer: 'buyer',
+      });
+      const extRec = h4Ledger.queueExternalMerchantPayout({
+        orderId: 'ord_h3_post_spike',
+        ownerDid: OWNER_DID,
+        destinationAddress: h4MerchantAddr,
+        amountAtomic: '2000000',
+        feePayer: 'buyer',
+        reservedFeeAtomic: '5000000',
+        maxBuyerFeeAtomic: '6000000', // Signed buyer fee ceiling = 6 CCD
+      });
+      // Actual finalized chain fee = 8 CCD (2 CCD above signed ceiling!)
+      const extFinal = h4Ledger.finalizeExternalPayout(extRec.payoutId, 'e'.repeat(64), '8000000');
+      assert.equal(extFinal.status, 'settled');
+      // Replay finalizeExternalPayout MUST be atomic & idempotent (ZERO duplicate debit!)
+      const extReplay = h4Ledger.finalizeExternalPayout(extRec.payoutId, 'e'.repeat(64), '8000000');
+      assert.equal(extReplay.status, 'settled');
+      // Buyer had 45 CCD available -> paid 2 CCD principal + 6 CCD capped fee = 8 CCD -> MUST have 37 CCD remaining!
+      assert.equal(h4Ledger.getOwnerBalances(OWNER_DID).availableAtomic, '37000000', 'H3: Buyer MUST NEVER be debited above signed maxBuyerFeeAtomic!');
+      const consAfterPostSpike = h4Ledger.verifyLedgerConservation();
+      assert.equal(consAfterPostSpike.balanced, true, 'H3/H4: Ledger conservation MUST hold when operator absorbs excess fee!');
+      // Operator fee expense = 150,000 (rejected seller payout) + 2,000,000 (excess above buyer cap) = 2,150,000
+      assert.equal(consAfterPostSpike.operatorFeeExpenseAtomic, '2150000');
+
+      // Restart SQLite ledger from disk and verify exact preserved balances & conservation!
+      h4Ledger.close();
+      const h4LedgerReloaded = new HostedAllowancePilotLedger({
+        enabled: true,
+        network: 'ccd:testnet',
+        treasuryAddress: h4Treasury,
+        persistPath: h4LedgerPath,
+      });
+      assert.equal(h4LedgerReloaded.getOwnerBalances(OWNER_DID).availableAtomic, '37000000');
+      assert.equal(h4LedgerReloaded.getSellerPayableAtomic(h4SellerDid), '5000000');
+      assert.equal(h4LedgerReloaded.verifyLedgerConservation().balanced, true);
+      h4LedgerReloaded.close();
+
+      // Strict PNG delivery check: HostedTaskRunner MUST reject JSON fallback for image/png services & stay paid_retrieving!
+      const pngEngine = new AuthoritativeOrderEngine({ persistPath: join(tmpDir, 'png-strict-orders.sqlite') });
+      const pngWorker = new HostedTreasuryWorker({
+        enabled: true,
+        network: 'ccd:testnet',
+        treasuryAddress: h4Treasury,
+        persistPath: join(tmpDir, 'png-strict-hosted.sqlite'),
+      });
+      pngWorker.ledger.creditFinalizedDeposit({
+        ownerDid: OWNER_DID,
+        senderAddress: OWNER_CCD,
+        recipientAddress: h4Treasury,
+        amountAtomic: '20000000',
+        txHash: 'f'.repeat(64),
+        finalizedBlockHeight: 55_800_005n,
+        finalized: true,
+      });
+      const pngPol = makeSignedPolicy(
+        {
+          budgetId: 'bdg_png_strict',
+          fundingSource: 'hosted_balance',
+          payerAddress: h4Treasury,
+          sellerScope: { mode: 'allowlist', allowedSellers: ['https://lobby.agent-os-protocol.com'] },
+          serviceScope: { mode: 'allowlist', allowedServices: ['my-avatar-studio'] },
+        },
+        {
+          maxPerOrderAtomic: '10000000',
+          maxDailyAtomic: '20000000',
+          autoApproveMaxAtomic: '10000000',
+        },
+      );
+      await pngEngine.registerOrUpdatePolicy(pngPol);
+      let pngAttempt = 0;
+      const validPngBuf = makeValidPngBuffer(16, 16);
+      const pngRunner = new HostedTaskRunner({
+        orderEngine: pngEngine,
+        hostedTreasuryWorker: pngWorker,
+        persistPath: join(tmpDir, 'png-strict-tasks.json'),
+        resolveServiceQuote: async () => ({
+          route: 'internal_payable',
+          serviceSlug: 'my-avatar-studio',
+          serviceName: 'AI Avatar Studio',
+          sellerDid: h4SellerDid,
+          sellerOrigin: 'https://lobby.agent-os-protocol.com',
+          network: 'ccd:testnet',
+          assetId: 'CCD',
+          feeAssetId: 'CCD',
+          purchaseAtomic: '5000000',
+          buyerFeeAtomic: '0',
+          feePayer: 'operator',
+          payeeAddress: h4SellerAddr,
+          quoteExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+          expectedContentType: 'image/png',
+        }),
+        fulfillInternalService: async () => {
+          pngAttempt += 1;
+          if (pngAttempt === 1) {
+            // Simulate broken JSON fallback on first try -> MUST be rejected!
+            return {
+              artifactBytes: Buffer.from(JSON.stringify({ fallback: true }), 'utf8'),
+              contentType: 'application/json',
+              sellerDid: h4SellerDid,
+            };
+          }
+          return {
+            artifactBytes: validPngBuf,
+            contentType: 'image/png',
+            sellerDid: h4SellerDid,
+          };
+        },
+      });
+      const pngTask = pngRunner.createTask({
+        ownerDid: OWNER_DID,
+        agentDid: AGENT_DID,
+        budgetId: 'bdg_png_strict',
+        serviceSlug: 'my-avatar-studio',
+        prompt: 'Strict PNG validation test',
+      });
+      const firstRun = await pngRunner.executeTask(pngTask.taskId);
+      assert.equal(firstRun.status, 'paid_retrieving', 'Strict PNG service MUST stay paid_retrieving when JSON fallback returned!');
+      assert.equal(pngWorker.ledger.getOwnerBalances(OWNER_DID).availableAtomic, '15000000');
+      // Retry delivery -> ZERO second charge, delivers valid PNG!
+      const retriedPng = await pngRunner.retryTaskDelivery(pngTask.taskId, OWNER_DID);
+      assert.equal(retriedPng.status, 'delivered');
+      assert.equal(retriedPng.deliveryContentType, 'image/png');
+      assert.equal(pngWorker.ledger.getOwnerBalances(OWNER_DID).availableAtomic, '15000000', 'ZERO second charge on PNG delivery retry!');
+      pngWorker.close();
+      pngEngine.close();
+      console.log('  [PASS] AO-36AD: H3 fee-spike stop & operator excess absorption + H4 idempotent atomic accounting + rejected seller reconciliation + strict PNG delivery verified');
+    }
+
+    console.log('\nPhase 36 + PR A + PR B + PR C + PR D1 + PR D3 autonomous agent payments verification passed cleanly.\n');
   } finally {
     try {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

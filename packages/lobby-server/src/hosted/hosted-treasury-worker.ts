@@ -225,12 +225,14 @@ export class HostedTreasuryWorker {
     withdrawalsFinalized: number;
     withdrawalsRejected: number;
     sellerPayoutsFinalized: number;
+    sellerPayoutsRejected: number;
     externalPayoutsFinalized: number;
     externalPayoutsRejected: number;
   }> {
     let withdrawalsFinalized = 0;
     let withdrawalsRejected = 0;
     let sellerPayoutsFinalized = 0;
+    let sellerPayoutsRejected = 0;
     let externalPayoutsFinalized = 0;
     let externalPayoutsRejected = 0;
 
@@ -252,6 +254,9 @@ export class HostedTreasuryWorker {
         if (fin.status === 'finalized' && fin.actualFeeAtomic !== undefined) {
           this.ledger.finalizeSellerPayout(p.payoutId, p.payoutTxHash, fin.actualFeeAtomic);
           sellerPayoutsFinalized += 1;
+        } else if (fin.status === 'rejected' && fin.actualFeeAtomic !== undefined) {
+          this.ledger.reconcileRejectedSellerPayout(p.payoutId, fin.actualFeeAtomic);
+          sellerPayoutsRejected += 1;
         }
       }
     }
@@ -271,6 +276,7 @@ export class HostedTreasuryWorker {
       withdrawalsFinalized,
       withdrawalsRejected,
       sellerPayoutsFinalized,
+      sellerPayoutsRejected,
       externalPayoutsFinalized,
       externalPayoutsRejected,
     };
@@ -364,7 +370,7 @@ export class HostedTreasuryWorker {
     }
     const existing = this.ledger.listSellerPayouts().find((p) => p.payoutId === payoutId);
     if (!existing) throw new Error(`Seller payout "${payoutId}" not found.`);
-    if (existing.status === 'settled') return existing;
+    if (existing.status === 'settled' || existing.status === 'rejected') return existing;
     if (existing.status === 'broadcasting' && existing.payoutTxHash) {
       const fin = await fetchConcordiumTransactionFinality(this.network, existing.payoutTxHash, {
         ...this.readerOpts,
@@ -372,6 +378,9 @@ export class HostedTreasuryWorker {
       });
       if (fin.status === 'finalized' && fin.actualFeeAtomic !== undefined) {
         return this.ledger.finalizeSellerPayout(existing.payoutId, existing.payoutTxHash, fin.actualFeeAtomic);
+      }
+      if (fin.status === 'rejected' && fin.actualFeeAtomic !== undefined) {
+        return this.ledger.reconcileRejectedSellerPayout(existing.payoutId, fin.actualFeeAtomic);
       }
       return existing;
     }
@@ -416,11 +425,15 @@ export class HostedTreasuryWorker {
     if (finality.status === 'finalized' && finality.actualFeeAtomic !== undefined) {
       return this.ledger.finalizeSellerPayout(existing.payoutId, txHash, finality.actualFeeAtomic);
     }
+    if (finality.status === 'rejected' && finality.actualFeeAtomic !== undefined) {
+      return this.ledger.reconcileRejectedSellerPayout(existing.payoutId, finality.actualFeeAtomic);
+    }
     return this.ledger.listSellerPayouts().find((p) => p.payoutId === existing.payoutId)!;
   }
 
   /**
    * Pays an external on-chain merchant from the hosted treasury (after Spend Control reserved the order).
+   * Enforces the owner's signed `maxBuyerFeeAtomic` ceiling BEFORE signing/broadcasting!
    * Persists the external payout record and deterministic `txHash` BEFORE gRPC broadcast!
    */
   async executeExternalMerchantPayout(input: {
@@ -429,6 +442,7 @@ export class HostedTreasuryWorker {
     destinationAddress: string;
     amountAtomic: string;
     feePayer: HostedFeePayer;
+    maxBuyerFeeAtomic?: string;
   }): Promise<{ txHash: string; actualFeeAtomic?: string; blockHash?: string; record: HostedExternalPayoutRecord }> {
     if (!this.signerClient) {
       throw new Error('Isolated treasury signer is not configured in this process; external payout remains queued for agentos-payout.');
@@ -445,6 +459,7 @@ export class HostedTreasuryWorker {
       amountAtomic: input.amountAtomic,
       feePayer: input.feePayer,
       reservedFeeAtomic: input.feePayer === 'buyer' ? estFee : '0',
+      maxBuyerFeeAtomic: input.maxBuyerFeeAtomic,
     });
 
     if (queued.status === 'settled' && queued.payoutTxHash) {
@@ -464,6 +479,19 @@ export class HostedTreasuryWorker {
         throw new Error(`External merchant payout rejected on-chain (actualFeeAtomic=${rec.actualFeeAtomic}).`);
       }
       return { txHash: queued.payoutTxHash, record: queued };
+    }
+
+    // H3: Enforce signed owner fee ceiling BEFORE signing/broadcasting!
+    const effectiveMaxBuyerFee = input.maxBuyerFeeAtomic ?? queued.maxBuyerFeeAtomic;
+    if (
+      input.feePayer === 'buyer' &&
+      effectiveMaxBuyerFee !== undefined &&
+      /^\d+$/.test(effectiveMaxBuyerFee) &&
+      BigInt(estFee) > BigInt(effectiveMaxBuyerFee)
+    ) {
+      throw new Error(
+        `HOSTED_FEE_EXCEEDS_SIGNED_CEILING: Live Concordium fee (${estFee} microCCD) exceeds signed max buyer fee ceiling (${effectiveMaxBuyerFee} microCCD). Stopped before signing.`,
+      );
     }
 
     const { result: txHash } = await this.nonceAllocator.withAllocatedNonce(

@@ -9,6 +9,7 @@
 
 export { generateMnemonic, validateMnemonic, mnemonicToSeedSync } from '@scure/bip39';
 export { wordlist as englishWordlist } from '@scure/bip39/wordlists/english';
+export { getPublicKeyAsync as getEd25519PublicKeyAsync } from '@noble/ed25519';
 export {
   AccountAddress,
   AccountTransactionType,
@@ -22,7 +23,9 @@ export {
   createIdentityRecoveryRequestWithKeys,
   getAccountAddress,
   getAccountTransactionHash,
+  getCredentialDeploymentTransactionHash,
   serializeAccountTransactionForSubmission,
+  serializeCredentialDeploymentPayload,
   serializeCredentialDeploymentTransactionForSubmission,
   signCredentialTransaction,
   signMessage,

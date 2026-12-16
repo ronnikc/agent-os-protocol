@@ -67,6 +67,7 @@ export interface HostedTaskRecord {
   actualFeeAtomic?: string;
   assetId?: string;
   deliveryContentType?: string;
+  expectedContentType?: string;
   deliverySha256?: string;
   deliveryBytesLength?: number;
   deliveryJson?: Record<string, unknown>;
@@ -96,6 +97,7 @@ export interface HostedServiceQuoteResolution {
   payeeAddress: string;
   quoteExpiresAt: string;
   externalEndpointUrl?: string;
+  expectedContentType?: string;
 }
 
 export interface HostedTaskFulfillmentOutput {
@@ -441,6 +443,9 @@ export class HostedTaskRunner {
       task.serviceName = quote.serviceName;
       task.settlementRoute = quote.route;
       task.assetId = quote.assetId;
+      if (quote.expectedContentType) {
+        task.expectedContentType = quote.expectedContentType;
+      }
 
       // Strictly read THIS owner's isolated available hosted balance (never pooled treasury balance!)
       const ownerBalances = this.hostedTreasuryWorker.ledger.getOwnerBalances(task.ownerDid);
@@ -578,6 +583,10 @@ export class HostedTaskRunner {
       let extTxHash = task.payoutTxHash;
       let extActualFee = task.actualFeeAtomic;
 
+      const maxBuyerFeeAtomic =
+        policy.limits.maxBuyerFeeAtomic && /^\d+$/.test(policy.limits.maxBuyerFeeAtomic)
+          ? policy.limits.maxBuyerFeeAtomic
+          : undefined;
       if (this.hostedTreasuryWorker.hasDirectSigner) {
         const paid = await this.hostedTreasuryWorker.executeExternalMerchantPayout({
           orderId: order.orderId,
@@ -585,6 +594,7 @@ export class HostedTaskRunner {
           destinationAddress: order.quote.payeeAddress,
           amountAtomic: order.quote.purchaseAtomic,
           feePayer: quote.feePayer,
+          maxBuyerFeeAtomic,
         });
         extTxHash = paid.txHash;
         extActualFee = paid.actualFeeAtomic;
@@ -597,6 +607,7 @@ export class HostedTaskRunner {
           amountAtomic: order.quote.purchaseAtomic,
           feePayer: quote.feePayer,
           reservedFeeAtomic: feeReserve,
+          maxBuyerFeeAtomic,
         });
         if (queued.status !== 'settled' || !queued.payoutTxHash) {
           saveStatus(
@@ -690,10 +701,22 @@ export class HostedTaskRunner {
               internalPaymentId: task.internalPaymentId || order.settlement?.internalPaymentId || `hpay_${order.orderId}`,
             });
 
-      if (fulfilled.contentType.toLowerCase().includes('image/png')) {
+      if (task.expectedContentType) {
+        const expNorm = task.expectedContentType.toLowerCase();
+        const gotNorm = (fulfilled.contentType || '').toLowerCase();
+        if (!gotNorm.includes(expNorm)) {
+          throw new Error(
+            `Promised deliverable format mismatch: expected "${task.expectedContentType}", received "${fulfilled.contentType || 'unknown'}".`,
+          );
+        }
+      }
+      if (
+        fulfilled.contentType.toLowerCase().includes('image/png') ||
+        (task.expectedContentType || '').toLowerCase().includes('image/png')
+      ) {
         const pngCheck = validatePngImageBytes(fulfilled.artifactBytes);
-        if (!pngCheck.valid) {
-          throw new Error(`Delivered PNG failed validation: ${pngCheck.error || 'corrupt PNG'}`);
+        if (!pngCheck.valid || !pngCheck.width || !pngCheck.height || pngCheck.width <= 0 || pngCheck.height <= 0) {
+          throw new Error(`Delivered PNG failed validation: ${pngCheck.error || 'corrupt or zero-dimension PNG'}`);
         }
       }
 

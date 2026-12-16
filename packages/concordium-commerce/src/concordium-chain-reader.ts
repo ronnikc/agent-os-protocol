@@ -168,6 +168,45 @@ export async function fetchConcordiumSimpleTransferCost(
   };
 }
 
+/**
+ * Fetches the live Concordium transfer-with-memo fee bound via `/v0/transactionCost?type=transferWithMemo&memoSize=<n>`.
+ * Fails closed if the network does not return a valid integer microCCD cost.
+ */
+export async function fetchConcordiumMemoTransferCost(
+  networkInput: string,
+  memoSizeBytes: number,
+  opts: ConcordiumChainReaderOptions & { signatureCount?: number } = {},
+): Promise<ConcordiumTransferCostResult> {
+  const network = normalizeConcordiumNetwork(networkInput);
+  const memoSize = Math.max(1, Math.min(256, Math.floor(memoSizeBytes || 1)));
+  const signatureCount = Math.max(1, Math.floor(opts.signatureCount ?? 1));
+  const fetcher = opts.fetchImpl ?? fetch;
+  const proxy = resolveWalletProxyBaseUrl(network, opts);
+  const query =
+    signatureCount > 1
+      ? `type=transferWithMemo&memoSize=${memoSize}&numSignatures=${signatureCount}`
+      : `type=transferWithMemo&memoSize=${memoSize}`;
+  const res = await fetcher(`${proxy}/v0/transactionCost?${query}`, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
+  });
+  if (!res.ok) {
+    throw new Error(`Concordium /v0/transactionCost?${query} failed on ${network} (HTTP ${res.status}).`);
+  }
+  const data = (await res.json().catch(() => null)) as { cost?: string | number; energy?: number } | null;
+  const costStr = data?.cost !== undefined ? String(data.cost) : '';
+  if (!/^\d+$/.test(costStr) || BigInt(costStr) <= 0n) {
+    throw new Error(`Concordium /v0/transactionCost?${query} returned invalid cost "${costStr}".`);
+  }
+  return {
+    network,
+    costAtomic: BigInt(costStr),
+    energy: typeof data?.energy === 'number' ? data.energy : 600,
+    signatureCount,
+    queriedAt: new Date().toISOString(),
+  };
+}
+
 export interface ConcordiumAccountNonceResult {
   network: ConcordiumChainNetwork;
   address: string;
