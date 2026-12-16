@@ -5005,7 +5005,27 @@ function initLauncher() {
           actions.appendChild(refundBtn);
         }
 
-        if (t.status === 'delivered' && t.hasPrivateArtifact) {
+        if (t.status === 'delivered' && !t.hasPrivateArtifact) {
+          const warnLine = document.createElement('div');
+          warnLine.style.cssText = 'font-size:11.5px;color:#fbbf24;margin-bottom:4px;';
+          warnLine.textContent = `Paid, download unavailable${t.supportCaseId ? ` (Case ${t.supportCaseId})` : ''} — click Retry Delivery to restore your private file without paying again.`;
+          card.appendChild(warnLine);
+          const repairBtn = document.createElement('button');
+          repairBtn.type = 'button';
+          repairBtn.className = 'launch-btn sm';
+          repairBtn.textContent = 'Retry Delivery (No Second Charge)';
+          repairBtn.addEventListener('click', async () => {
+            await ownerAuthorizedFetch(
+              `${LOBBY_API_BASE}/api/v1/hosted-tasks/${encodeURIComponent(t.taskId)}/retry-delivery`,
+              { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
+              fb,
+              true,
+            );
+            await refreshHostedOrdersUi(false);
+          });
+          actions.appendChild(repairBtn);
+          card.appendChild(actions);
+        } else if (t.status === 'delivered' && t.hasPrivateArtifact) {
           const viewBtn = document.createElement('button');
           viewBtn.type = 'button';
           viewBtn.className = 'launch-btn sm';
@@ -5040,7 +5060,25 @@ function initLauncher() {
               dl.textContent = 'Download Private File';
               previewWrap.appendChild(dl);
             } catch (err) {
-              previewWrap.textContent = `Could not load private artifact: ${err instanceof Error ? err.message : String(err)}`;
+              previewWrap.textContent = '';
+              const errMsg = document.createElement('div');
+              errMsg.style.cssText = 'font-size:11.5px;color:#fbbf24;margin-bottom:4px;';
+              errMsg.textContent = `Paid, download unavailable (${err instanceof Error ? err.message : String(err)}). Click Retry Delivery to recover without paying again.`;
+              const retryMissingBtn = document.createElement('button');
+              retryMissingBtn.type = 'button';
+              retryMissingBtn.className = 'launch-btn sm';
+              retryMissingBtn.textContent = 'Retry Delivery (No Second Charge)';
+              retryMissingBtn.addEventListener('click', async () => {
+                await ownerAuthorizedFetch(
+                  `${LOBBY_API_BASE}/api/v1/hosted-tasks/${encodeURIComponent(t.taskId)}/retry-delivery`,
+                  { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
+                  fb,
+                  true,
+                );
+                await refreshHostedOrdersUi(false);
+              });
+              previewWrap.appendChild(errMsg);
+              previewWrap.appendChild(retryMissingBtn);
             }
           });
           actions.appendChild(viewBtn);

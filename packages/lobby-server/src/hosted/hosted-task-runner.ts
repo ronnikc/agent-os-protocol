@@ -22,7 +22,7 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
 import {
   validatePngImageBytes,
   type AuthoritativeOrderEngine,
@@ -190,6 +190,7 @@ export class HostedTaskRunner {
   }
 
   private reload(): void {
+    // 1) Load legacy monolithic `hosted-tasks.json` if present (migration-compatible)
     if (this.persistPath && existsSync(this.persistPath)) {
       try {
         const parsed = JSON.parse(readFileSync(this.persistPath, 'utf8')) as PersistedHostedTaskState;
@@ -200,9 +201,97 @@ export class HostedTaskRunner {
         // Leave empty map if unreadable
       }
     }
+    // 2) Overlay all durable per-task JSON files from `<store>/tasks/*.json` (wins over legacy snapshot)
+    this.syncTasksFromDiskStore();
     // Automatically repair ALL durable SQLite refund decisions on boot — independently of task JSON,
     // delivery retry count, owner session, or policy status!
     this.reconcileAllPendingOrderRefunds();
+  }
+
+  private taskStoreDir(): string | null {
+    if (!this.persistPath) return null;
+    const base = basename(this.persistPath, '.json').replace(/[^a-zA-Z0-9_-]/g, '_');
+    return `${dirname(this.persistPath)}/${base}-store`;
+  }
+
+  private taskFilePath(taskId: string): string | null {
+    const dir = this.taskStoreDir();
+    if (!dir) return null;
+    return `${dir}/tasks/${this.safeTaskKey(taskId)}.json`;
+  }
+
+  private intentFilePath(ownerDid: string, intentId: string): string | null {
+    const dir = this.taskStoreDir();
+    if (!dir) return null;
+    const key = createHash('sha256').update(`${ownerDid}\0${intentId}`, 'utf8').digest('hex');
+    return `${dir}/intents/${key}.json`;
+  }
+
+  /** Syncs per-task JSON files written by sibling/overlapping runners into memory without losing local tasks. */
+  private syncTasksFromDiskStore(): void {
+    const dir = this.taskStoreDir();
+    if (!dir) return;
+    const tasksDir = `${dir}/tasks`;
+    if (!existsSync(tasksDir)) return;
+    try {
+      for (const f of readdirSync(tasksDir)) {
+        if (!f.endsWith('.json')) continue;
+        try {
+          const parsed = JSON.parse(readFileSync(`${tasksDir}/${f}`, 'utf8')) as HostedTaskRecord;
+          if (!parsed?.taskId) continue;
+          if (this.activeTaskIds.has(parsed.taskId) || this.deliveringTaskIds.has(parsed.taskId)) continue;
+          const cur = this.tasks.get(parsed.taskId);
+          if (!cur || (parsed.updatedAt && (!cur.updatedAt || parsed.updatedAt > cur.updatedAt))) {
+            this.tasks.set(parsed.taskId, parsed);
+          }
+        } catch {
+          // ignore transient/corrupt single file
+        }
+      }
+    } catch {
+      // ignore readdir errors
+    }
+  }
+
+  private loadTaskFromDiskById(taskId: string): HostedTaskRecord | null {
+    if (this.activeTaskIds.has(taskId) || this.deliveringTaskIds.has(taskId)) {
+      return this.tasks.get(taskId) ?? null;
+    }
+    const fp = this.taskFilePath(taskId);
+    if (!fp || !existsSync(fp)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync(fp, 'utf8')) as HostedTaskRecord;
+      if (parsed?.taskId) {
+        const cur = this.tasks.get(parsed.taskId);
+        if (!cur || (parsed.updatedAt && (!cur.updatedAt || parsed.updatedAt > cur.updatedAt))) {
+          this.tasks.set(parsed.taskId, parsed);
+        }
+        return this.tasks.get(parsed.taskId) ?? parsed;
+      }
+    } catch {
+      // ignore read race
+    }
+    return null;
+  }
+
+  /**
+   * Verifies that a delivered task actually has its matching digest-verified private artifact on disk/memory.
+   * NEVER claims `hasPrivateArtifact: true` when the file is missing or its digest is wrong!
+   */
+  private hasVerifiedPrivateArtifact(task: HostedTaskRecord): boolean {
+    if (task.status !== 'delivered' || !task.orderId) return false;
+    const ord = this.orderEngine.getOrderStatus(task.orderId);
+    if (!ord || ord.status !== 'delivered' || !ord.delivery?.artifactSha256) return false;
+    const expectedSha = ord.delivery.artifactSha256.toLowerCase();
+    const bytes = this.readStoredPrivateArtifactBytes(task.taskId, expectedSha);
+    if (!bytes) return false;
+    return createHash('sha256').update(bytes).digest('hex') === expectedSha;
+  }
+
+  private toPublicTaskVerified(task: HostedTaskRecord): PublicHostedTaskRecord {
+    const pub = toPublicTask(task);
+    pub.hasPrivateArtifact = this.hasVerifiedPrivateArtifact(task);
+    return pub;
   }
 
   /**
@@ -283,7 +372,7 @@ export class HostedTaskRunner {
         task.statusDetail = `Refund processing (case ${caseId}) — awaiting hosted ledger availability to confirm buyer credit.`;
         if (changed) {
           task.updatedAt = new Date(this.nowFn()).toISOString();
-          this.persist();
+          this.persistTask(task);
         }
         return true;
       }
@@ -304,7 +393,7 @@ export class HostedTaskRunner {
           task.supportCaseId = caseId;
           task.statusDetail = `Refund processing (case ${caseId}) — operator escalation required to complete buyer credit: ${err?.message || String(err)}`;
           task.updatedAt = new Date(this.nowFn()).toISOString();
-          this.persist();
+          this.persistTask(task);
           return true;
         }
       }
@@ -313,7 +402,7 @@ export class HostedTaskRunner {
         task.supportCaseId = caseId;
         task.statusDetail = `Refund processing (case ${caseId}) — awaiting confirmed buyer ledger credit.`;
         task.updatedAt = new Date(this.nowFn()).toISOString();
-        this.persist();
+        this.persistTask(task);
         return true;
       }
     }
@@ -335,21 +424,20 @@ export class HostedTaskRunner {
     task.statusDetail = `Refunded ${refundAmt} microCCD to your hosted balance (case ${caseId}). Original Spend Control authorization usage remains recorded unless renewed.`;
     if (needsUpdate) {
       task.updatedAt = new Date(this.nowFn()).toISOString();
-      this.persist();
+      this.persistTask(task);
     }
     return true;
   }
 
-  private persist(): void {
-    if (!this.persistPath) return;
-    mkdirSync(dirname(this.persistPath), { recursive: true });
-    const tmp = `${this.persistPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-    const payload: PersistedHostedTaskState = {
-      schema: 'agent-os-hosted-tasks/v1',
-      tasks: Object.fromEntries(this.tasks.entries()),
-    };
-    writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-    renameSync(tmp, this.persistPath);
+  /** Persists a single task atomically to its own per-task file (overlapping runners never overwrite each other's tasks!). */
+  private persistTask(task: HostedTaskRecord): void {
+    this.tasks.set(task.taskId, task);
+    const fp = this.taskFilePath(task.taskId);
+    if (!fp) return;
+    mkdirSync(dirname(fp), { recursive: true, mode: 0o700 });
+    const tmp = `${fp}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    writeFileSync(tmp, JSON.stringify(task, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmp, fp);
   }
 
   startBackgroundLoop(intervalMs = 4_000): void {
@@ -391,9 +479,32 @@ export class HostedTaskRunner {
     }
     const intentId =
       input.intentId?.trim() || `htask_int_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const normAgentDid = input.agentDid || budget.budget.policy.agentDid;
+    const normServiceSlug = input.serviceSlug.trim();
+    const normPrompt = input.prompt.trim();
+    const normExtUrl = input.externalEndpointUrl?.trim() || undefined;
+    const normAgentName = input.agentName?.trim() || undefined;
+    const normStyle = input.style?.trim() || undefined;
+    const assertSameIntentTerms = (existing: HostedTaskRecord): void => {
+      if (
+        existing.budgetId !== input.budgetId ||
+        existing.agentDid !== normAgentDid ||
+        existing.serviceSlug !== normServiceSlug ||
+        existing.prompt !== normPrompt ||
+        (existing.externalEndpointUrl || undefined) !== normExtUrl ||
+        (existing.agentName || undefined) !== normAgentName ||
+        (existing.style || undefined) !== normStyle
+      ) {
+        throw new Error(
+          `INTENT_TERMS_CONFLICT: Intent "${intentId}" was already created for owner "${input.ownerDid}" with different request terms.`,
+        );
+      }
+    };
+    this.syncTasksFromDiskStore();
     for (const existing of this.tasks.values()) {
       if (existing.ownerDid === input.ownerDid && existing.intentId === intentId) {
-        return toPublicTask(existing);
+        assertSameIntentTerms(existing);
+        return this.toPublicTaskVerified(existing);
       }
     }
     const now = this.nowFn();
@@ -408,19 +519,47 @@ export class HostedTaskRunner {
         ? new Date(now + delaySec * 1000).toISOString()
         : undefined;
 
-    const taskId = `htask_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+    let taskId = `htask_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+    // OS-atomic unique `(ownerDid, intentId)` claim via `flag: 'wx'` BEFORE assigning/persisting a task record,
+    // so two overlapping runners receiving the same `(ownerDid, intentId)` ALWAYS share ONE durable taskId!
+    const intentPath = this.intentFilePath(input.ownerDid, intentId);
+    if (intentPath) {
+      mkdirSync(dirname(intentPath), { recursive: true, mode: 0o700 });
+      try {
+        writeFileSync(
+          intentPath,
+          JSON.stringify({ taskId, ownerDid: input.ownerDid, intentId, createdAt: nowIso }),
+          { encoding: 'utf8', mode: 0o600, flag: 'wx' },
+        );
+      } catch (err: any) {
+        if (err?.code === 'EEXIST') {
+          const claimed = JSON.parse(readFileSync(intentPath, 'utf8')) as { taskId?: string };
+          if (claimed?.taskId) {
+            taskId = claimed.taskId;
+            const existingDisk = this.loadTaskFromDiskById(taskId);
+            if (existingDisk) {
+              assertSameIntentTerms(existingDisk);
+              return this.toPublicTaskVerified(existingDisk);
+            }
+          }
+        } else {
+          throw err;
+        }
+      }
+    }
+
     const rec: HostedTaskRecord = {
       taskId,
       intentId,
       ownerDid: input.ownerDid,
-      agentDid: input.agentDid || budget.budget.policy.agentDid,
+      agentDid: normAgentDid,
       budgetId: input.budgetId,
-      serviceSlug: input.serviceSlug.trim(),
+      serviceSlug: normServiceSlug,
       serviceName: (input.serviceName || input.serviceSlug).trim(),
-      externalEndpointUrl: input.externalEndpointUrl?.trim() || undefined,
-      prompt: input.prompt.trim(),
-      agentName: input.agentName?.trim() || undefined,
-      style: input.style?.trim() || undefined,
+      externalEndpointUrl: normExtUrl,
+      prompt: normPrompt,
+      agentName: normAgentName,
+      style: normStyle,
       scheduledForIso,
       status: 'queued',
       statusDetail: scheduledForIso
@@ -429,9 +568,14 @@ export class HostedTaskRunner {
       createdAt: nowIso,
       updatedAt: nowIso,
     };
+    const existingAfterClaim = this.loadTaskFromDiskById(taskId);
+    if (existingAfterClaim) {
+      assertSameIntentTerms(existingAfterClaim);
+      return this.toPublicTaskVerified(existingAfterClaim);
+    }
     this.tasks.set(taskId, rec);
-    this.persist();
-    return toPublicTask(rec);
+    this.persistTask(rec);
+    return this.toPublicTaskVerified(rec);
   }
 
   /** Stops an unexecuted or waiting task WITHOUT freezing the agent's budget. Mutually exclusive with payment commitment. */
@@ -474,27 +618,29 @@ export class HostedTaskRunner {
     rec.status = 'stopped';
     rec.statusDetail = 'Stopped by owner before payment commitment (agent budget remains unchanged).';
     rec.updatedAt = new Date(this.nowFn()).toISOString();
-    this.persist();
-    return toPublicTask(rec);
+    this.persistTask(rec);
+    return this.toPublicTaskVerified(rec);
   }
 
   listTasksForOwner(ownerDid: string): PublicHostedTaskRecord[] {
+    this.syncTasksFromDiskStore();
     const owned = Array.from(this.tasks.values()).filter((t) => t.ownerDid === ownerDid);
     for (const t of owned) {
       if (t.orderId && (t.status === 'paid_retrieving' || t.status === 'refunded' || t.status === 'paused' || t.status === 'verifying_payment')) {
         this.reconcileDurableOrderRefundIfNeeded(t);
       }
     }
-    return owned.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(toPublicTask);
+    return owned.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((t) => this.toPublicTaskVerified(t));
   }
 
   getTaskForOwner(taskId: string, ownerDid: string): PublicHostedTaskRecord | null {
+    this.loadTaskFromDiskById(taskId);
     const t = this.tasks.get(taskId);
     if (!t || t.ownerDid !== ownerDid) return null;
     if (t.orderId && (t.status === 'paid_retrieving' || t.status === 'refunded' || t.status === 'paused' || t.status === 'verifying_payment')) {
       this.reconcileDurableOrderRefundIfNeeded(t);
     }
-    return toPublicTask(t);
+    return this.toPublicTaskVerified(t);
   }
 
   private artifactDirPath(): string | null {
@@ -679,6 +825,7 @@ export class HostedTaskRunner {
     taskId: string,
     ownerDid: string,
   ): { bytes: Buffer; contentType: string; sha256: string; orderId: string } | null {
+    this.loadTaskFromDiskById(taskId);
     const t = this.tasks.get(taskId);
     if (!t || t.ownerDid !== ownerDid || !t.orderId) return null;
     if (t.status !== 'delivered') return null;
@@ -707,6 +854,7 @@ export class HostedTaskRunner {
   }
 
   async tickDueTasks(): Promise<number> {
+    this.syncTasksFromDiskStore();
     const now = this.nowFn();
     // ALWAYS repair durable SQLite refund decisions FIRST — independently of task JSON, retry count, or session!
     let processed = this.reconcileAllPendingOrderRefunds();
@@ -725,7 +873,7 @@ export class HostedTaskRunner {
           task.status = 'failed';
           task.statusDetail = ord.decisionReason || `Owner ${ord.status} the order.`;
           task.updatedAt = new Date(this.nowFn()).toISOString();
-          this.persist();
+          this.persistTask(task);
         }
       } else if (task.status === 'verifying_payment' && task.orderId) {
         if (this.reconcileDurableOrderRefundIfNeeded(task)) {
@@ -803,21 +951,104 @@ export class HostedTaskRunner {
   }
 
   /**
+   * Shared recovery/sync path for an already-`delivered` order:
+   *  - If digest-verified bytes exist on disk, syncs local task cleanly WITHOUT rotating the shared retrieval token.
+   *  - If bytes are missing or corrupt, attempts merchant recovery by paid order, verifies exact SHA-256 against
+   *    the receipt, and republishes; if no matching bytes can be recovered, opens a tracked support case and
+   *    surfaces `"Paid, download unavailable"` with `hasPrivateArtifact: false`.
+   */
+  private async repairOrSyncDeliveredTask(
+    task: HostedTaskRecord,
+    existingOrd: AuthoritativeOrderRecord,
+  ): Promise<PublicHostedTaskRecord> {
+    if (!existingOrd.delivery) {
+      return this.toPublicTaskVerified(task);
+    }
+    const winningSha = existingOrd.delivery.artifactSha256;
+    const winningBytes = this.readStoredPrivateArtifactBytes(task.taskId, winningSha);
+    if (winningBytes && createHash('sha256').update(winningBytes).digest('hex') === winningSha.toLowerCase()) {
+      task.status = 'delivered';
+      task.statusDetail = 'Paid and delivered privately. Open or download below.';
+      task.deliveryContentType = existingOrd.delivery.contentType;
+      task.deliverySha256 = winningSha;
+      task.deliveryBytesLength = winningBytes.byteLength;
+      task.completedAt = task.completedAt || existingOrd.delivery.deliveredAt;
+      task.updatedAt = new Date(this.nowFn()).toISOString();
+      this.persistTask(task);
+      return this.toPublicTaskVerified(task);
+    }
+
+    // Missing or corrupt artifact for an already-delivered receipt: re-fetch from merchant by paid order!
+    try {
+      const recovered =
+        task.settlementRoute === 'external_onchain'
+          ? this.fulfillExternalService
+            ? await this.fulfillExternalService({
+                task,
+                order: existingOrd,
+                payoutTxHash: task.payoutTxHash || existingOrd.settlement?.txHash || '',
+              })
+            : null
+          : await this.fulfillInternalService({
+              task,
+              order: existingOrd,
+              internalPaymentId: task.internalPaymentId || existingOrd.settlement?.internalPaymentId || `hpay_${existingOrd.orderId}`,
+              isRecoveryRetry: true,
+            });
+      if (recovered && createHash('sha256').update(recovered.artifactBytes).digest('hex') === winningSha.toLowerCase()) {
+        const stagedRep = this.stageAttemptArtifact(task.taskId, `repair_${randomUUID().slice(0, 8)}`, recovered.artifactBytes);
+        this.publishDigestArtifact(task.taskId, winningSha, stagedRep.attemptPath, recovered.artifactBytes);
+        task.status = 'delivered';
+        task.statusDetail = 'Paid and delivered privately (file recovered and verified). Open or download below.';
+        task.deliveryContentType = existingOrd.delivery.contentType;
+        task.deliverySha256 = winningSha;
+        task.deliveryBytesLength = recovered.artifactBytes.byteLength;
+        task.completedAt = task.completedAt || existingOrd.delivery.deliveredAt;
+        task.updatedAt = new Date(this.nowFn()).toISOString();
+        this.persistTask(task);
+        return this.toPublicTaskVerified(task);
+      }
+    } catch {
+      // Fall through to tracked operator escalation case
+    }
+    const missingCaseId = task.supportCaseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const nowMs = this.nowFn();
+    const repairAttempts = (task.deliveryAttempts ?? 0) + 1;
+    task.deliveryAttempts = repairAttempts;
+    const backoffMs = Math.min(300_000, 15_000 * 2 ** Math.max(0, repairAttempts - 1));
+    task.supportCaseId = missingCaseId;
+    task.status = 'paid_retrieving';
+    if (repairAttempts >= 5) {
+      task.refundEligible = true;
+      task.nextRetryAfterIso = undefined;
+      task.statusDetail = `Paid, download unavailable (case ${missingCaseId}) — matching deliverable bytes could not be restored after ${repairAttempts} attempts. Retry manually or contact support with case ${missingCaseId}.`;
+    } else {
+      task.refundEligible = false;
+      task.nextRetryAfterIso = new Date(nowMs + backoffMs).toISOString();
+      task.statusDetail = `Paid, download unavailable (case ${missingCaseId}) — next automatic recovery retry in ${Math.round(backoffMs / 1000)}s.`;
+    }
+    task.updatedAt = new Date(nowMs).toISOString();
+    this.persistTask(task);
+    return this.toPublicTaskVerified(task);
+  }
+
+  /**
    * Executes or resumes a single hosted task cleanly through the authoritative order engine and
    * isolated owner balance. Safe to call repeatedly after restarts, freezes, or approvals!
    */
   async executeTask(taskId: string): Promise<PublicHostedTaskRecord> {
+    this.loadTaskFromDiskById(taskId);
     const task = this.tasks.get(taskId);
     if (!task) throw new Error(`Hosted task "${taskId}" not found.`);
     if (task.status === 'refunded') {
       this.reconcileDurableOrderRefundIfNeeded(task);
-      return toPublicTask(task);
+      return this.toPublicTaskVerified(task);
     }
-    if (task.status === 'stopped' || (task.status === 'delivered' && this.hasStoredPrivateArtifact(taskId, task.deliverySha256))) {
-      return toPublicTask(task);
+    if (task.status === 'stopped' || this.hasVerifiedPrivateArtifact(task)) {
+      return this.toPublicTaskVerified(task);
     }
     if (this.activeTaskIds.has(taskId)) {
-      return toPublicTask(task);
+      return this.toPublicTaskVerified(task);
     }
     this.activeTaskIds.add(taskId);
 
@@ -825,7 +1056,7 @@ export class HostedTaskRunner {
       task.status = status;
       task.statusDetail = detail;
       task.updatedAt = new Date(this.nowFn()).toISOString();
-      this.persist();
+      this.persistTask(task);
     };
 
     try {
@@ -835,59 +1066,11 @@ export class HostedTaskRunner {
       // NEW hosted spending; an already-settled order MUST still deliver under its original funding record!
       if (task.orderId) {
         if (this.reconcileDurableOrderRefundIfNeeded(task)) {
-          return toPublicTask(task);
+          return this.toPublicTaskVerified(task);
         }
         const existingOrd = this.orderEngine.getOrderStatus(task.orderId);
         if (existingOrd?.status === 'delivered' && existingOrd.delivery) {
-          const winningSha = existingOrd.delivery.artifactSha256;
-          const winningBytes = this.readStoredPrivateArtifactBytes(task.taskId, winningSha);
-          if (winningBytes && createHash('sha256').update(winningBytes).digest('hex') === winningSha.toLowerCase()) {
-            // Sync local task WITHOUT rotating the shared retrieval token so all active runners can serve reads!
-            task.deliveryContentType = existingOrd.delivery.contentType;
-            task.deliverySha256 = winningSha;
-            task.deliveryBytesLength = winningBytes.byteLength;
-            task.completedAt = task.completedAt || existingOrd.delivery.deliveredAt;
-            saveStatus('delivered', 'Paid and delivered privately. Open or download below.');
-            return toPublicTask(task);
-          }
-          // Repair path for legacy receipts whose bytes are missing: re-fetch from merchant by paid order,
-          // verify exact digest against receipt, or surface "Paid, download unavailable" with a tracked case ID!
-          try {
-            const recovered =
-              task.settlementRoute === 'external_onchain'
-                ? this.fulfillExternalService
-                  ? await this.fulfillExternalService({
-                      task,
-                      order: existingOrd,
-                      payoutTxHash: task.payoutTxHash || existingOrd.settlement?.txHash || '',
-                    })
-                  : null
-                : await this.fulfillInternalService({
-                    task,
-                    order: existingOrd,
-                    internalPaymentId: task.internalPaymentId || existingOrd.settlement?.internalPaymentId || `hpay_${existingOrd.orderId}`,
-                    isRecoveryRetry: true,
-                  });
-            if (recovered && createHash('sha256').update(recovered.artifactBytes).digest('hex') === winningSha.toLowerCase()) {
-              const stagedRep = this.stageAttemptArtifact(task.taskId, `repair_${randomUUID().slice(0, 8)}`, recovered.artifactBytes);
-              this.publishDigestArtifact(task.taskId, winningSha, stagedRep.attemptPath, recovered.artifactBytes);
-              task.deliveryContentType = existingOrd.delivery.contentType;
-              task.deliverySha256 = winningSha;
-              task.deliveryBytesLength = recovered.artifactBytes.byteLength;
-              task.completedAt = task.completedAt || existingOrd.delivery.deliveredAt;
-              saveStatus('delivered', 'Paid and delivered privately (file recovered and verified). Open or download below.');
-              return toPublicTask(task);
-            }
-          } catch {
-            // Fall through to tracked operator escalation case
-          }
-          const missingCaseId = task.supportCaseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-          task.supportCaseId = missingCaseId;
-          saveStatus(
-            'paid_retrieving',
-            `Paid, download unavailable (case ${missingCaseId}) — matching deliverable bytes could not be restored; operator support assigned.`,
-          );
-          return toPublicTask(task);
+          return await this.repairOrSyncDeliveredTask(task, existingOrd);
         }
         if (existingOrd?.status === 'paid_delivery_pending' || existingOrd?.status === 'settled') {
           return await this.completeDeliveryForSettledOrder(task, existingOrd);
@@ -909,7 +1092,7 @@ export class HostedTaskRunner {
                 actualBuyerFeeAtomic: '0',
                 settledAt: new Date(this.nowFn()).toISOString(),
               });
-              this.persist();
+              this.persistTask(task);
               return await this.completeDeliveryForSettledOrder(task, settledOrd);
             }
 
@@ -967,7 +1150,7 @@ export class HostedTaskRunner {
                   actualBuyerFeeAtomic: bFee,
                   settledAt: existingExt.settledAt ?? new Date(this.nowFn()).toISOString(),
                 });
-                this.persist();
+                this.persistTask(task);
                 return await this.completeDeliveryForSettledOrder(task, settledOrd);
               }
               saveStatus(
@@ -1032,7 +1215,7 @@ export class HostedTaskRunner {
       if (quote.expectedContentType) {
         task.expectedContentType = quote.expectedContentType;
       }
-      this.persist();
+      this.persistTask(task);
 
       // Strictly read THIS owner's isolated available hosted balance (never pooled treasury balance!)
       // Pass `alreadyHeldOrderIds` so holds already deducted in `HostedPilotLedger` are never double-deducted in `OrderEngine`.
@@ -1049,9 +1232,10 @@ export class HostedTaskRunner {
           .update(JSON.stringify({ serviceSlug: quote.serviceSlug, prompt: task.prompt, agentName: task.agentName, style: task.style }))
           .digest('hex');
 
+        const intentIdemKey = `htask_intent:${createHash('sha256').update(`${task.ownerDid}\0${task.intentId}`, 'utf8').digest('hex').slice(0, 32)}`;
         const resv = await this.orderEngine.requestOrderReservation({
           budgetId: task.budgetId,
-          idempotencyKey: `htask:${task.taskId}`,
+          idempotencyKey: intentIdemKey,
           intentId: task.intentId,
           fundingSource: 'hosted_balance',
           requestDigest,
@@ -1084,12 +1268,25 @@ export class HostedTaskRunner {
           } else {
             saveStatus('failed', resv.reason || 'Spend Control refused this purchase.');
           }
-          return toPublicTask(task);
+          return this.toPublicTaskVerified(task);
         }
 
         order = resv.order;
         task.orderId = order.orderId;
-        this.persist();
+        this.persistTask(task);
+      }
+
+      // If an overlapping runner ALREADY settled, delivered, or refunded this exact deduplicated order,
+      // converge cleanly on the authoritative order state without failing or re-charging!
+      if (order.status === 'delivered' && order.delivery) {
+        return await this.repairOrSyncDeliveredTask(task, order);
+      }
+      if (order.status === 'paid_delivery_pending' || order.status === 'settled') {
+        return await this.completeDeliveryForSettledOrder(task, order);
+      }
+      if (order.status === 'refunded') {
+        this.reconcileDurableOrderRefundIfNeeded(task);
+        return this.toPublicTaskVerified(task);
       }
 
       // Re-check stopTask() right before crossing the payment commitment boundary!
@@ -1165,7 +1362,7 @@ export class HostedTaskRunner {
           actualBuyerFeeAtomic: '0',
           settledAt: new Date(this.nowFn()).toISOString(),
         });
-        this.persist();
+        this.persistTask(task);
         return await this.completeDeliveryForSettledOrder(task, order);
       }
 
@@ -1295,7 +1492,7 @@ export class HostedTaskRunner {
         actualBuyerFeeAtomic: task.actualFeeAtomic,
         settledAt: new Date(this.nowFn()).toISOString(),
       });
-      this.persist();
+      this.persistTask(task);
       return await this.completeDeliveryForSettledOrder(task, order);
     } catch (err: any) {
       saveStatus('failed', err?.message || 'Hosted task execution failed.');
@@ -1311,6 +1508,7 @@ export class HostedTaskRunner {
    * using the existing settled `orderId` without EVER charging twice!
    */
   async retryTaskDelivery(taskId: string, ownerDid: string): Promise<PublicHostedTaskRecord> {
+    this.loadTaskFromDiskById(taskId);
     const task = this.tasks.get(taskId);
     if (!task || task.ownerDid !== ownerDid) {
       throw new Error(`Hosted task "${taskId}" not found.`);
@@ -1332,8 +1530,12 @@ export class HostedTaskRunner {
     if (!ord || (ord.status !== 'paid_delivery_pending' && ord.status !== 'settled' && ord.status !== 'delivered')) {
       throw new Error(`Order "${task.orderId}" is not settled yet (status=${ord?.status ?? 'missing'}).`);
     }
-    if (ord.status === 'delivered' && task.privateRetrievalToken && this.hasStoredPrivateArtifact(task.taskId, ord.delivery?.artifactSha256 || task.deliverySha256)) {
-      return toPublicTask(task);
+    if (ord.status === 'delivered') {
+      // Validate digest BEFORE taking delivered shortcut; if file is missing/corrupt, route through repair logic!
+      if (this.hasVerifiedPrivateArtifact(task)) {
+        return this.toPublicTaskVerified(task);
+      }
+      return await this.repairOrSyncDeliveredTask(task, ord);
     }
     return this.completeDeliveryForSettledOrder(task, ord);
   }
@@ -1362,6 +1564,7 @@ export class HostedTaskRunner {
     refundedAtomic: string;
     resolution: 'refunded_internal' | 'case_opened_external' | 'support_case_opened';
   }> {
+    this.loadTaskFromDiskById(taskId);
     const task = this.tasks.get(taskId);
     if (!task || task.ownerDid !== ownerDid) {
       throw new Error(`Hosted task "${taskId}" not found.`);
@@ -1408,7 +1611,7 @@ export class HostedTaskRunner {
         task.refundedAt = ord.refund?.refundedAt || task.refundedAt || new Date(this.nowFn()).toISOString();
         task.refundEligible = false;
         task.nextRetryAfterIso = undefined;
-        this.persist();
+        this.persistTask(task);
         return {
           task: toPublicTask(task),
           caseId: existingCaseId,
@@ -1426,7 +1629,7 @@ export class HostedTaskRunner {
         task.refundReason = reason;
         task.statusDetail = `Support case ${caseId} opened for external merchant payout ${task.payoutTxHash || ord.settlement?.txHash || 'recorded'}. Operator will pursue merchant return and credit upon finalized receipt.`;
         task.updatedAt = new Date(this.nowFn()).toISOString();
-        this.persist();
+        this.persistTask(task);
         return {
           task: toPublicTask(task),
           caseId,
@@ -1445,7 +1648,7 @@ export class HostedTaskRunner {
         task.refundReason = reason;
         task.statusDetail = `Support case ${caseId} opened (0 CCD credited yet). Automatic delivery retries remain active until 5 failed attempts; instant refund unlocks once retries exhaust.`;
         task.updatedAt = new Date(this.nowFn()).toISOString();
-        this.persist();
+        this.persistTask(task);
         return {
           task: toPublicTask(task),
           caseId,
@@ -1488,7 +1691,7 @@ export class HostedTaskRunner {
       task.nextRetryAfterIso = undefined;
       task.statusDetail = `Refunded ${refunded.refundedAtomic} microCCD to your hosted balance (case ${refunded.caseId}). Original Spend Control authorization usage remains recorded unless renewed.`;
       task.updatedAt = refunded.refundedAt;
-      this.persist();
+      this.persistTask(task);
       return {
         task: toPublicTask(task),
         caseId: refunded.caseId,
@@ -1541,7 +1744,7 @@ export class HostedTaskRunner {
           task.deliveryBytesLength = winBytes.byteLength;
           task.completedAt = task.completedAt || freshOrd.delivery.deliveredAt;
           task.updatedAt = new Date(this.nowFn()).toISOString();
-          this.persist();
+          this.persistTask(task);
           return toPublicTask(task);
         }
       }
@@ -1555,7 +1758,7 @@ export class HostedTaskRunner {
     const isRecoveryRetry = Boolean((task.deliveryAttempts ?? 0) > 0);
     task.deliveryAttempts = (task.deliveryAttempts ?? 0) + 1;
     task.updatedAt = new Date(this.nowFn()).toISOString();
-    this.persist();
+    this.persistTask(task);
 
     let attemptTmpPath: string | null = null;
     try {
@@ -1655,8 +1858,8 @@ export class HostedTaskRunner {
       task.privateRetrievalToken = delivered.privateRetrievalToken;
       task.completedAt = new Date(this.nowFn()).toISOString();
       task.updatedAt = task.completedAt;
-      this.persist();
-      return toPublicTask(task);
+      this.persistTask(task);
+      return this.toPublicTaskVerified(task);
     } catch (err: any) {
       this.cleanupAttemptStaging(attemptTmpPath);
       attemptTmpPath = null;
@@ -1683,7 +1886,7 @@ export class HostedTaskRunner {
           task.deliveryBytesLength = winBytes.byteLength;
           task.completedAt = task.completedAt || freshAfterErr.delivery.deliveredAt;
           task.updatedAt = new Date(this.nowFn()).toISOString();
-          this.persist();
+          this.persistTask(task);
           return toPublicTask(task);
         }
       }
@@ -1704,7 +1907,7 @@ export class HostedTaskRunner {
         task.statusDetail = `Paid (order ${order.orderId}), delivery pending retry #${attempts + 1} after ${Math.round(backoffMs / 1000)}s backoff: ${errMsg}`;
       }
       task.updatedAt = new Date(nowMs).toISOString();
-      this.persist();
+      this.persistTask(task);
       return toPublicTask(task);
     } finally {
       await this.orderEngine.releaseDeliveryClaim(order.orderId, claimId).catch(() => {});

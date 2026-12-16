@@ -2203,10 +2203,17 @@ export class AuthoritativeOrderEngine {
       if (order.status !== 'paid_delivery_pending' && order.status !== 'settled') {
         throw new Error(`${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot mark delivered before settlement (status: ${order.status}).`);
       }
-      if (input.expectedClaimId && order.deliveryClaim && order.deliveryClaim.claimId !== input.expectedClaimId) {
-        throw new Error(
-          `DELIVERY_CLAIM_LOST: Order "${orderId}" delivery claim belongs to "${order.deliveryClaim.claimId}", not "${input.expectedClaimId}".`,
-        );
+      if (input.expectedClaimId) {
+        const nowClaim = this.nowFn();
+        if (
+          !order.deliveryClaim ||
+          order.deliveryClaim.claimId !== input.expectedClaimId ||
+          Date.parse(order.deliveryClaim.leaseExpiresAt) <= nowClaim
+        ) {
+          throw new Error(
+            `DELIVERY_CLAIM_LOST: Order "${orderId}" requires an active, unexpired delivery claim matching "${input.expectedClaimId}" (current=${order.deliveryClaim?.claimId ?? 'none'}).`,
+          );
+        }
       }
       const now = this.nowFn();
       const nowIso = new Date(now).toISOString();

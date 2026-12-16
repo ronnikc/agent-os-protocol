@@ -5472,6 +5472,16 @@ async function main(): Promise<void> {
           // 2) After reload & removing the disk blocker, retry MUST deliver and serve the downloadable PNG!
           // 3) If publish keeps failing across 5 attempts, refund MUST succeed (NEVER denied as already delivered!).
           {
+            // Top up fixture hosted balance for Races F/G/H + Custody Switch
+            d6Worker.ledger.creditFinalizedDeposit({
+              ownerDid: d6OwnerDid,
+              senderAddress: d6OwnerAddr,
+              recipientAddress: d6Treasury,
+              amountAtomic: '20000000',
+              txHash: 'ac'.repeat(32),
+              finalizedBlockHeight: 57_000_002n,
+              finalized: true,
+            });
             internalFails = false;
             const pubPng = makeValidPngBuffer(16, 16);
             const pubSha = createHash('sha256').update(pubPng).digest('hex');
@@ -5501,8 +5511,103 @@ async function main(): Promise<void> {
             const reloadedPubRunner = makeD6TaskRunner(d6OrderEngineReader, 16);
             const pubRecovered = await reloadedPubRunner.retryTaskDelivery(pubRetryTask.taskId, d6OwnerDid);
             assert.equal(pubRecovered.status, 'delivered');
+            assert.equal(pubRecovered.hasPrivateArtifact, true);
             const pubArt = reloadedPubRunner.getPrivateArtifactForOwner(pubRetryTask.taskId, d6OwnerDid);
             assert.ok(pubArt && pubArt.bytes.equals(pubPng), 'Retried download after publish failure MUST return exact verified PNG!');
+
+            // Race G (Missing file for an ALREADY-DELIVERED receipt via `retryTaskDelivery()`):
+            // 1) Delete the `.bin` file on disk -> `getTaskForOwner().hasPrivateArtifact` MUST honestly be `false`!
+            // 2) Calling `retryTaskDelivery()` while merchant is unavailable MUST open a tracked case ("Paid, download unavailable")!
+            // 3) Calling `retryTaskDelivery()` when merchant returns matching bytes MUST recover & verify the file with `hasPrivateArtifact: true`!
+            const deliveredBinPath = join(artDir, `${pubRetryTask.taskId.replace(/[^a-zA-Z0-9_-]/g, '_')}.${pubSha}.bin`);
+            rmSync(deliveredBinPath, { force: true });
+            assert.equal(
+              reloadedPubRunner.getTaskForOwner(pubRetryTask.taskId, d6OwnerDid)?.hasPrivateArtifact,
+              false,
+              'Missing delivered artifact on disk MUST report hasPrivateArtifact=false!',
+            );
+            assert.equal(reloadedPubRunner.getPrivateArtifactForOwner(pubRetryTask.taskId, d6OwnerDid), null);
+            internalFails = true;
+            const repairFail = await reloadedPubRunner.retryTaskDelivery(pubRetryTask.taskId, d6OwnerDid);
+            assert.equal(repairFail.hasPrivateArtifact, false);
+            assert.ok(repairFail.supportCaseId, 'Failed missing-file recovery MUST open a tracked supportCaseId!');
+            assert.ok(String(repairFail.statusDetail).includes('Paid, download unavailable'));
+            internalFails = false;
+            const repairOk = await reloadedPubRunner.retryTaskDelivery(pubRetryTask.taskId, d6OwnerDid);
+            assert.equal(repairOk.status, 'delivered');
+            assert.equal(repairOk.hasPrivateArtifact, true, 'retryTaskDelivery MUST restore missing delivered file via merchant recovery!');
+            assert.ok(reloadedPubRunner.getPrivateArtifactForOwner(pubRetryTask.taskId, d6OwnerDid)?.bytes.equals(pubPng));
+
+            // Race H (P0 | Two overlapping hosted runners initialized BEFORE either request receiving the SAME owner/budget/prompt/intentId):
+            // MUST assign ONE durable unique taskId, execute ONE debit (ZERO double-charge!), and preserve distinct tasks via per-task persistence!
+            const overlapEng1 = new AuthoritativeOrderEngine({ persistPath: d6OrderPath, requireCryptographicVerification: false });
+            const overlapEng2 = new AuthoritativeOrderEngine({ persistPath: d6OrderPath, requireCryptographicVerification: false });
+            try {
+              const overlapR1 = makeD6TaskRunner(overlapEng1, 16);
+              const overlapR2 = makeD6TaskRunner(overlapEng2, 16);
+              const balBeforeOverlap = BigInt(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic);
+              const countBeforeOverlap = overlapEng1.getBudgetSummary(hostedV2Payload.budgetId)!.budget.distinctCommittedOrders;
+              const sharedIntentId = 'intent_overlap_dual_runner_dedup_1';
+              const ot1 = overlapR1.createTask({
+                ownerDid: d6OwnerDid,
+                agentDid: hostedV2Payload.agentDid,
+                budgetId: hostedV2Payload.budgetId,
+                serviceSlug: 'd7-overlap-same-intent',
+                prompt: 'Same intent submitted concurrently to two runners',
+                intentId: sharedIntentId,
+              });
+              const ot2 = overlapR2.createTask({
+                ownerDid: d6OwnerDid,
+                agentDid: hostedV2Payload.agentDid,
+                budgetId: hostedV2Payload.budgetId,
+                serviceSlug: 'd7-overlap-same-intent',
+                prompt: 'Same intent submitted concurrently to two runners',
+                intentId: sharedIntentId,
+              });
+              assert.equal(ot1.taskId, ot2.taskId, 'Two overlapping runners with identical (owner, intentId) MUST resolve to ONE durable taskId!');
+              const [oRes1, oRes2] = await Promise.all([
+                overlapR1.executeTask(ot1.taskId),
+                overlapR2.executeTask(ot2.taskId),
+              ]);
+              assert.equal(oRes1.orderId, oRes2.orderId, 'Concurrent executions of same intent MUST share ONE orderId!');
+              const balAfterOverlap = BigInt(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic);
+              assert.equal(
+                balBeforeOverlap - balAfterOverlap,
+                5_000_000n,
+                'Two overlapping runners submitting the same intentId MUST debit the buyer EXACTLY ONCE (5 CCD, not 10 CCD)!',
+              );
+              assert.equal(
+                overlapEng1.getBudgetSummary(hostedV2Payload.budgetId)!.budget.distinctCommittedOrders,
+                countBeforeOverlap + 1,
+                'Committed Spend Control order count MUST increase by exactly 1!',
+              );
+              // Per-task persistence check: creating two distinct tasks on runner 1 and runner 2 MUST preserve BOTH on a fresh reload!
+              const distinctA = overlapR1.createTask({
+                ownerDid: d6OwnerDid,
+                agentDid: hostedV2Payload.agentDid,
+                budgetId: hostedV2Payload.budgetId,
+                serviceSlug: 'd7-distinct-a',
+                prompt: 'Distinct task A',
+                intentId: 'intent_distinct_a',
+                delaySeconds: 3600,
+              });
+              const distinctB = overlapR2.createTask({
+                ownerDid: d6OwnerDid,
+                agentDid: hostedV2Payload.agentDid,
+                budgetId: hostedV2Payload.budgetId,
+                serviceSlug: 'd7-distinct-b',
+                prompt: 'Distinct task B',
+                intentId: 'intent_distinct_b',
+                delaySeconds: 3600,
+              });
+              const freshVerifyRunner = makeD6TaskRunner(overlapEng1, 16);
+              assert.ok(freshVerifyRunner.getTaskForOwner(distinctA.taskId, d6OwnerDid), 'Fresh runner MUST see runner 1 task!');
+              assert.ok(freshVerifyRunner.getTaskForOwner(distinctB.taskId, d6OwnerDid), 'Fresh runner MUST see runner 2 task!');
+              assert.ok(freshVerifyRunner.getPrivateArtifactForOwner(ot1.taskId, d6OwnerDid), 'Fresh runner MUST serve the single delivered artifact!');
+            } finally {
+              overlapEng1.close();
+              overlapEng2.close();
+            }
 
             // F2: Persistent publish failure through 5 attempts -> refund MUST be allowed (NOT denied as already delivered)!
             const buyerBeforePubRefund = d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic;
@@ -6031,7 +6136,162 @@ async function main(): Promise<void> {
       console.log('  [PASS] AO-36AH: Section 3 Launch expiry/refund UI + Section 4.1-4.5 (strict /settle chain evidence, /resolve-expired-absent, atomic x402 paid job + repricing recovery, unsent external payout cancel, strict CRC/IDAT PNG & /orders/:orderId/artifact download) verified');
     }
 
-    console.log('\nPhase 36 + PR A + PR B + PR C + PR D1 + PR D3 + PR D4 + PR D5 + PR D6 autonomous agent payments verification passed cleanly.\n');
+    // =========================================================================
+    // AO-36AI (PR #635 Independent Review Companion Suite):
+    //   Independent connections, one hosted task store — 8 core scenarios +
+    //   changed-terms conflict + multi-owner same-intent + repair backoff!
+    // =========================================================================
+    {
+      const failures: string[] = [];
+      for (const scenario of [
+        'sequential-control', 'same-intent', 'distinct-intents', 'missing-file', 'wrong-digest',
+        'lost-claim', 'expired-claim', 'current-claim-control',
+      ] as const) {
+        const dir = mkdtempSync(join(tmpDir, 'ai-' + scenario + '-'));
+        const orderFile = join(dir, 'orders.sqlite');
+        const ledgerFile = join(dir, 'ledger.sqlite');
+        const taskFile = join(dir, 'tasks.json');
+        let now = Date.now();
+        const clock = () => now;
+        const engine = () => new AuthoritativeOrderEngine({
+          persistPath: orderFile, nowMs: clock, requireCryptographicVerification: false,
+        });
+        const worker = () => new HostedTreasuryWorker({
+          enabled: true, network: 'ccd:testnet', treasuryAddress: PAYER_CCD, persistPath: ledgerFile,
+        });
+        const a = engine();
+        const b = engine();
+        const wa = worker();
+        const wb = worker();
+        try {
+          const policy = makeSignedPolicy({
+            fundingSource: 'hosted_balance',
+            sellerScope: { mode: 'explicit_any_verified' },
+            serviceScope: { mode: 'explicit_any_for_seller' },
+          });
+          await a.registerOrUpdatePolicy(policy);
+          wa.ledger.creditFinalizedDeposit({
+            ownerDid: OWNER_DID, senderAddress: OWNER_CCD, recipientAddress: PAYER_CCD,
+            amountAtomic: '20000000', txHash: 'ac'.repeat(32), finalizedBlockHeight: 57_000_002n, finalized: true,
+          });
+          let providerCalls = 0;
+          let offline = scenario.endsWith('-claim') || scenario === 'current-claim-control';
+          const bytes = Buffer.from('{"result":"original"}');
+          const start = (orderEngine: AuthoritativeOrderEngine, hostedTreasuryWorker: HostedTreasuryWorker) =>
+            new HostedTaskRunner({
+              orderEngine, hostedTreasuryWorker, persistPath: taskFile, nowMs: clock,
+              resolveServiceQuote: async ({ serviceSlug, network }) => ({
+                route: 'internal_payable', serviceSlug, serviceName: 'Recovery fixture',
+                network, sellerDid: SELLER_DID, sellerOrigin: 'https://seller.example',
+                assetId: 'CCD', feeAssetId: 'CCD', purchaseAtomic: '2000000', buyerFeeAtomic: '0',
+                feePayer: 'operator', payeeAddress: SELLER_CCD, expectedContentType: 'application/json',
+                quoteExpiresAt: new Date(now + 300_000).toISOString(),
+              }),
+              fulfillInternalService: async () => {
+                providerCalls++;
+                if (offline) throw new Error('Provider offline in claim fixture');
+                return { artifactBytes: bytes, contentType: 'application/json', sellerDid: SELLER_DID };
+              },
+            });
+          const input = {
+            ownerDid: OWNER_DID, agentDid: policy.agentDid, budgetId: policy.budgetId,
+            serviceSlug: 'ai-test', prompt: 'One private result', intentId: 'intent-a',
+          };
+          const first = start(a, wa);
+          const other = scenario === 'sequential-control' ? null : start(b, wb);
+          const task = first.createTask(input);
+          const paid = await first.executeTask(task.taskId);
+          assert.ok(paid.orderId);
+          const orderId = paid.orderId;
+          const usage = () => b.getBudgetSummary(policy.budgetId)?.budget.distinctCommittedOrders;
+
+          if (offline) {
+            assert.equal(paid.status, 'paid_retrieving');
+            assert.equal((await a.tryClaimDelivery(orderId, 'first', 120_000)).claimed, true);
+            if (scenario !== 'current-claim-control') now += 121_000;
+            if (scenario === 'lost-claim') {
+              assert.equal((await b.tryClaimDelivery(orderId, 'replacement', 120_000)).claimed, true);
+              await b.releaseDeliveryClaim(orderId, 'replacement');
+            }
+            const commit = () => a.markDelivered(orderId, {
+              expectedClaimId: 'first', artifactBytes: bytes, sellerDid: SELLER_DID, contentType: 'application/json',
+            });
+            if (scenario === 'current-claim-control') {
+              assert.equal((await commit()).order.status, 'delivered');
+            } else {
+              await assert.rejects(commit, /claim|lease/i, 'Expired or released claim must not finalize delivery');
+              assert.equal(b.getOrderStatus(orderId)?.status, 'paid_delivery_pending');
+            }
+          } else if (scenario === 'missing-file' || scenario === 'wrong-digest') {
+            const before = first.getPrivateArtifactForOwner(task.taskId, OWNER_DID);
+            assert.ok(before);
+            const file = join(dir, 'hosted-artifacts', task.taskId + '.' + before.sha256 + '.bin');
+            assert.ok(existsSync(file));
+            if (scenario === 'missing-file') rmSync(file);
+            else writeFileSync(file, Buffer.alloc(before.bytes.length));
+            const restored = start(b, wb);
+            assert.equal(restored.getPrivateArtifactForOwner(task.taskId, OWNER_DID), null);
+            assert.equal(restored.getTaskForOwner(task.taskId, OWNER_DID)?.hasPrivateArtifact, false);
+            // Verify repair backoff when merchant is unavailable (6 x 4s ticks MUST NOT hammer merchant!)
+            offline = true;
+            const callsBeforeBackoff = providerCalls;
+            const repairMiss = await restored.retryTaskDelivery(task.taskId, OWNER_DID);
+            assert.ok(repairMiss.supportCaseId);
+            assert.ok(repairMiss.nextRetryAfterIso, 'Failed repair MUST set backoff window!');
+            for (let t = 0; t < 3; t++) {
+              now += 4_000; // 4s < 15s backoff
+              assert.equal(await restored.tickDueTasks(), 0, 'Ticks inside repair backoff window MUST NOT hammer merchant!');
+            }
+            assert.equal(providerCalls, callsBeforeBackoff + 1);
+            // Merchant comes back online -> manual owner retry recovers exact bytes!
+            offline = false;
+            const retry = await restored.retryTaskDelivery(task.taskId, OWNER_DID);
+            assert.equal(retry.orderId, orderId);
+            assert.equal(retry.hasPrivateArtifact, true);
+            const fileAfter = start(a, wa).getPrivateArtifactForOwner(task.taskId, OWNER_DID);
+            assert.ok(fileAfter?.bytes.equals(bytes), 'Owner retry must restore the exact bytes of the paid receipt');
+            assert.equal(usage(), 1);
+            assert.equal(wa.ledger.getOwnerBalances(OWNER_DID).availableAtomic, '18000000');
+          } else {
+            const second = other ?? start(b, wb);
+            // Changed terms under the SAME (ownerDid, intentId) MUST be rejected!
+            assert.throws(
+              () => second.createTask({ ...input, prompt: 'Tampered prompt under same intent' }),
+              /INTENT_TERMS_CONFLICT/,
+              'Same intentId with changed terms MUST be rejected!',
+            );
+            const distinct = scenario === 'distinct-intents';
+            const next = second.createTask(distinct ? { ...input, intentId: 'intent-b' } : input);
+            const retried = await second.executeTask(next.taskId);
+            const expected = distinct ? 2 : 1;
+            assert.equal(retried.status, 'delivered');
+            assert.equal(usage(), expected, 'One committed order per distinct owner intent');
+            assert.equal(providerCalls, expected);
+            assert.equal(wa.ledger.getOwnerBalances(OWNER_DID).availableAtomic, distinct ? '16000000' : '18000000');
+            assert.equal(wb.ledger.getSellerPayableAtomic(SELLER_DID), distinct ? '4000000' : '2000000');
+            assert.equal(next.taskId === task.taskId, !distinct);
+            assert.equal(retried.orderId === orderId, !distinct);
+            const reloaded = start(a, wa);
+            assert.equal(reloaded.listTasksForOwner(OWNER_DID).length, expected, 'Do not overwrite a task owned by another runner');
+            for (const id of [task.taskId, next.taskId]) {
+              assert.ok(reloaded.getPrivateArtifactForOwner(id, OWNER_DID)?.bytes.equals(bytes));
+            }
+          }
+          assert.equal(wa.ledger.verifyLedgerConservation().balanced, true);
+        } catch (err) {
+          failures.push(scenario + ' | ' + String(err));
+        } finally {
+          wa.close();
+          wb.close();
+          a.close();
+          b.close();
+        }
+      }
+      assert.deepEqual(failures, [], 'AO-36AI hosted task, recovery and claim invariants');
+      console.log('  [PASS] AO-36AI: hosted intent dedup, changed-terms conflict, per-task persistence, missing/corrupt file recovery + backoff, and strict unexpired claim checks verified');
+    }
+
+    console.log('\nPhase 36 + PR A + PR B + PR C + PR D1 + PR D3 + PR D4 + PR D5 + PR D6 + PR D7 autonomous agent payments verification passed cleanly.\n');
   } finally {
     try {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
