@@ -149,13 +149,16 @@ function verifySellerPayoutAuthorization(payout, orderEnginePath, requireOrderEn
   }
   const engine = new AuthoritativeOrderEngine({ persistPath: orderEnginePath });
   try {
+    // Hold proceeds until VERIFIED DELIVERY: ONLY count `delivered` orders (NEVER `paid_delivery_pending`,
+    // `settled`, or refunded internal orders) toward seller payout entitlement!
     let entitledAtomic = 0n;
     for (const budgetSummary of engine.listBudgetsForOwner()) {
       for (const ord of engine.listOrdersForBudget(budgetSummary.budget.budgetId)) {
         if (
           ord.quote.sellerDid === payout.sellerDid &&
           ord.settlement?.kind === 'hosted_allowance_payable' &&
-          (ord.status === 'paid_delivery_pending' || ord.status === 'delivered' || ord.status === 'settled')
+          ord.status === 'delivered' &&
+          !ledger.isInternalOrderRefunded(ord.orderId)
         ) {
           entitledAtomic += BigInt(ord.settlement.actualPurchaseAtomic || ord.quote.purchaseAtomic || '0');
         }
@@ -170,7 +173,7 @@ function verifySellerPayoutAuthorization(payout, orderEnginePath, requireOrderEn
     if (alreadyPaidOrPendingAtomic > entitledAtomic) {
       return {
         ok: false,
-        reason: `Seller payout total (${alreadyPaidOrPendingAtomic}) exceeds authoritative settled internal entitlement (${entitledAtomic}) for ${payout.sellerDid}.`,
+        reason: `Seller payout total (${alreadyPaidOrPendingAtomic}) exceeds authoritative DELIVERED internal entitlement (${entitledAtomic}) for ${payout.sellerDid}.`,
       };
     }
     return { ok: true };

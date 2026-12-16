@@ -4016,7 +4016,19 @@ function initLauncher() {
         $('allowed-services').value = (pol.serviceScope.allowedServices || []).join(', ');
       }
     }
+    if (pol.expiresAt) {
+      const keepOpt = $('spend-expiry-keep-opt');
+      const expSel = $('spend-expiry-days');
+      const expCustom = $('spend-expiry-custom');
+      if (keepOpt) {
+        keepOpt.hidden = false;
+        keepOpt.textContent = `Keep current expiry (${String(pol.expiresAt).slice(0, 16).replace('T', ' ')} UTC)`;
+      }
+      if (expSel) expSel.value = 'keep';
+      if (expCustom) expCustom.hidden = true;
+    }
     syncFundingSourceUi();
+    updateSpendExpiryPreview();
 
     renderDurableOrders(data.orders || []);
     const pill = $('spend-policy-status-pill');
@@ -4068,6 +4080,55 @@ function initLauncher() {
     if (isHosted) void refreshHostedBalanceUi(false);
     updateHostedAgentReadinessUi();
   }
+
+  function updateSpendExpiryPreview() {
+    const sel = $('spend-expiry-days');
+    const customInp = $('spend-expiry-custom');
+    const prevEl = $('spend-expiry-preview');
+    if (!sel || !prevEl) return;
+    const mode = String(sel.value || '').trim();
+    if (customInp) customInp.hidden = mode !== 'custom';
+    const localTz = (() => {
+      try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local'; } catch { return 'Local'; }
+    })();
+    const fmt = (iso) => {
+      const d = new Date(iso);
+      if (!Number.isFinite(d.getTime())) return 'Invalid date';
+      return `${d.toLocaleString()} (${localTz}) · ${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+    };
+    if (!mode) {
+      prevEl.style.color = '#fbbf24';
+      prevEl.textContent = 'Select an explicit policy authorization expiry before signing.';
+    } else if (mode === 'keep') {
+      const cur = launcherState.activeSignedPolicy?.expiresAt;
+      if (cur && Date.parse(cur) > Date.now()) {
+        prevEl.style.color = '#86efac';
+        prevEl.textContent = `Keeping current expiry: ${fmt(cur)}`;
+      } else {
+        prevEl.style.color = '#fca5a5';
+        prevEl.textContent = 'Current expiry is in the past — choose a new future expiry.';
+      }
+    } else if (mode === 'custom') {
+      const raw = String(customInp?.value || '').trim();
+      const ms = raw ? Date.parse(raw) : NaN;
+      if (!raw) {
+        prevEl.style.color = '#fbbf24';
+        prevEl.textContent = `Enter a custom future date & time (${localTz}).`;
+      } else if (!Number.isFinite(ms) || ms <= Date.now() + 60_000) {
+        prevEl.style.color = '#fca5a5';
+        prevEl.textContent = 'Custom expiry must be a valid future date/time (at least 1 minute ahead).';
+      } else {
+        prevEl.style.color = '#86efac';
+        prevEl.textContent = `Expires: ${fmt(new Date(ms).toISOString())}`;
+      }
+    } else if (mode === '7' || mode === '30' || mode === '90') {
+      prevEl.style.color = '#94a3b8';
+      prevEl.textContent = `Expires in ${mode} days: ${fmt(new Date(Date.now() + Number(mode) * 86_400_000).toISOString())}`;
+    }
+  }
+  $('spend-expiry-days')?.addEventListener('change', updateSpendExpiryPreview);
+  $('spend-expiry-custom')?.addEventListener('input', updateSpendExpiryPreview);
+  updateSpendExpiryPreview();
 
   // ── Isolated-Origin Dedicated Self-Custody Web Wallet Bridge (`wallet.agent-os-protocol.com`, PR D2) ──
   const ISOLATED_WALLET_SIGNER_ORIGIN =
@@ -4759,6 +4820,33 @@ function initLauncher() {
             await refreshHostedOrdersUi(false);
           });
           actions.appendChild(retryBtn);
+
+          const refundBtn = document.createElement('button');
+          refundBtn.type = 'button';
+          refundBtn.className = 'launch-btn secondary sm';
+          refundBtn.textContent = t.supportCaseId ? `Case ${t.supportCaseId}` : 'Open Refund / Support Case';
+          refundBtn.addEventListener('click', async () => {
+            const refRes = await ownerAuthorizedFetch(
+              `${LOBBY_API_BASE}/api/v1/hosted-tasks/${encodeURIComponent(t.taskId)}/refund`,
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ reason: 'Owner requested refund/support resolution for undelivered order' }),
+              },
+              fb,
+              true,
+            );
+            const refJson = await refRes.json().catch(() => ({}));
+            if (fb) {
+              fb.style.color = refRes.ok ? '#86efac' : '#fca5a5';
+              fb.textContent = refRes.ok
+                ? `✓ Case ${refJson.caseId || ''} resolved (${refJson.resolution || 'recorded'}).`
+                : refJson?.error || `Refund case request failed (HTTP ${refRes.status}).`;
+            }
+            await refreshHostedBalanceUi(false);
+            await refreshHostedOrdersUi(false);
+          });
+          actions.appendChild(refundBtn);
         }
 
         if (t.status === 'delivered' && t.hasPrivateArtifact) {
@@ -5670,7 +5758,52 @@ function initLauncher() {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    const expiryDays = Math.max(1, Math.min(365, Number($('spend-expiry-days')?.value || 30)));
+    const expiryMode = String($('spend-expiry-days')?.value || '').trim();
+    const resolvePolicyExpiresAt = () => {
+      const nowMs = Date.now();
+      if (!expiryMode) {
+        return { ok: false, error: 'POLICY_EXPIRY_REQUIRED: Select an explicit policy authorization expiry (7 / 30 / 90 days, Keep current expiry on edit, or Custom date & time) before signing.' };
+      }
+      if (expiryMode === 'keep') {
+        const currentExp = launcherState.activeSignedPolicy?.expiresAt;
+        if (!currentExp || !Number.isFinite(Date.parse(currentExp))) {
+          return { ok: false, error: 'POLICY_EXPIRY_REQUIRED: No active policy expiry to keep; select a duration or custom date & time.' };
+        }
+        if (Date.parse(currentExp) <= nowMs) {
+          return { ok: false, error: `POLICY_EXPIRY_PAST: Current policy expiry (${currentExp}) is already in the past; select a new future expiry.` };
+        }
+        return { ok: true, expiresAt: currentExp };
+      }
+      if (expiryMode === 'custom') {
+        const rawCustom = String($('spend-expiry-custom')?.value || '').trim();
+        if (!rawCustom) {
+          return { ok: false, error: 'POLICY_EXPIRY_REQUIRED: Enter a custom local date & time before signing.' };
+        }
+        const parsedMs = Date.parse(rawCustom);
+        if (!Number.isFinite(parsedMs)) {
+          return { ok: false, error: `INVALID_POLICY_EXPIRY: Could not parse custom expiry "${rawCustom}".` };
+        }
+        if (parsedMs <= nowMs + 60_000) {
+          return { ok: false, error: 'POLICY_EXPIRY_PAST: Custom policy expiry must be in the future (at least 1 minute ahead).' };
+        }
+        if (parsedMs > nowMs + 365 * 86_400_000) {
+          return { ok: false, error: 'INVALID_POLICY_EXPIRY: Custom policy expiry cannot exceed 365 days from now.' };
+        }
+        return { ok: true, expiresAt: new Date(parsedMs).toISOString() };
+      }
+      if (expiryMode === '7' || expiryMode === '30' || expiryMode === '90') {
+        return { ok: true, expiresAt: new Date(nowMs + Number(expiryMode) * 86_400_000).toISOString() };
+      }
+      return { ok: false, error: `INVALID_POLICY_EXPIRY: Unsupported expiry selection "${expiryMode}".` };
+    };
+    const resolvedExpiry = resolvePolicyExpiresAt();
+    if (!resolvedExpiry.ok) {
+      if (fb) {
+        fb.style.color = '#fca5a5';
+        fb.textContent = resolvedExpiry.error;
+      }
+      return;
+    }
 
     // Blocker #3: Require explicit owner choices for optional limits, seller scope, AND service scope!
     if (approvalMode !== 'browse_only') {
@@ -5739,7 +5872,7 @@ function initLauncher() {
       return;
     }
     const nowIso = new Date().toISOString();
-    const expiresAt = new Date(Date.now() + expiryDays * 86_400_000).toISOString();
+    const expiresAt = resolvedExpiry.expiresAt;
 
     const unsignedPayload = {
       schema: 'agent-os-spend-control-policy/v1',
@@ -5800,12 +5933,21 @@ function initLauncher() {
     }
 
     let signature = '';
+    const expiresDateObj = new Date(expiresAt);
+    const localTz = (() => {
+      try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local'; } catch { return 'Local'; }
+    })();
+    const expiresDisplayLocal = expiresDateObj.toLocaleString();
     const expiresDisplayUtc = `${expiresAt.slice(0, 16).replace('T', ' ')} UTC`;
-    if (fb) { fb.style.color = 'var(--color-cyan)'; fb.textContent = `Approve Spend Control Policy v${nextVersion} (expires ${expiresDisplayUtc}) in your Concordium Wallet…`; }
+    if (fb) {
+      fb.style.color = 'var(--color-cyan)';
+      fb.textContent = `Approve Spend Control Policy v${nextVersion} (expires ${expiresDisplayLocal} ${localTz} · ${expiresDisplayUtc}) in your Concordium Wallet…`;
+    }
     try {
+      // Exact canonical message verified by `buildSpendControlPolicySigningMessage()` (`expiresAt` is cryptographically committed in `policyDigest`!).
       const rawSig = await ccd.signMessage(
         launcherState.ownerAddress,
-        `Agent OS Spend Control Policy v${nextVersion}\nBudget: ${budgetId}\nExpires: ${expiresAt}\nDigest: ${policyDigest}`,
+        `Agent OS Spend Control Policy v${nextVersion}\nBudget: ${budgetId}\nDigest: ${policyDigest}`,
       );
       signature = typeof rawSig === 'string' ? rawSig : JSON.stringify(rawSig);
     } catch (err) {

@@ -3963,6 +3963,39 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           return json({ ok: false, code: 'HOSTED_PILOT_DISABLED', error: 'Hosted Mainnet Balance is disabled.' }, 400);
         }
         try {
+          // Enforce delivered-only seller payout entitlement at the lobby API too (mirrors isolated payout worker):
+          // undelivered (`paid_delivery_pending`) or refunded orders NEVER qualify for seller payout!
+          const reqAmt = BigInt(String(hbBody.amountAtomic ?? '0'));
+          let deliveredEntitled = 0n;
+          for (const bSum of orderEngine.listBudgetsForOwner()) {
+            for (const ord of orderEngine.listOrdersForBudget(bSum.budget.budgetId)) {
+              if (
+                ord.quote.sellerDid === sellerDid &&
+                ord.settlement?.kind === 'hosted_allowance_payable' &&
+                ord.status === 'delivered' &&
+                !hostedTreasuryWorker.ledger.isInternalOrderRefunded(ord.orderId)
+              ) {
+                deliveredEntitled += BigInt(ord.settlement.actualPurchaseAtomic || ord.quote.purchaseAtomic || '0');
+              }
+            }
+          }
+          let priorPayouts = 0n;
+          for (const sp of hostedTreasuryWorker.ledger.listSellerPayouts(sellerDid)) {
+            if (sp.status === 'settled' || sp.status === 'broadcasting' || sp.status === 'pending_payout') {
+              priorPayouts += BigInt(sp.amountAtomic || '0');
+            }
+          }
+          if (reqAmt > 0n && priorPayouts + reqAmt > deliveredEntitled) {
+            return json(
+              {
+                ok: false,
+                code: 'SELLER_PAYOUT_UNDELIVERED_HOLD',
+                error: `Requested seller payout (${priorPayouts + reqAmt}) exceeds verified DELIVERED internal order entitlement (${deliveredEntitled}). Undelivered or refunded orders cannot be paid out.`,
+              },
+              400,
+            );
+          }
+
           const payout = hostedTreasuryWorker.ledger.requestSellerPayout({
             sellerDid,
             destinationAddress: String(hbBody.destinationAddress ?? ''),
@@ -4183,6 +4216,30 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           return json({ ok: true, task: retried }, 200);
         } catch (err: any) {
           return json({ ok: false, error: err?.message ?? 'Delivery retry failed.' }, 400);
+        }
+      }
+
+      const refundTaskMatch = path.match(/^\/api\/v1\/hosted-tasks\/([^/]+)\/refund$/);
+      if (refundTaskMatch && req.method === 'POST') {
+        if (hbDevice) return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Owner session required to open a refund case.' }, 403);
+        const ownerDid = hbOwnerDid ?? (isProduction() ? null : String(hbBody.ownerDid ?? '').trim() || null);
+        if (!ownerDid) return json({ ok: false, code: 'OWNER_AUTH_REQUIRED', error: 'Verified owner session required.' }, 401);
+        try {
+          const resolved = hostedTaskRunner.resolveUnrecoverableTaskRefund(
+            decodeURIComponent(refundTaskMatch[1]),
+            ownerDid,
+            typeof hbBody.reason === 'string' && hbBody.reason.trim() ? hbBody.reason.trim() : 'Unrecoverable merchant delivery failure',
+          );
+          return json(
+            {
+              ok: true,
+              ...resolved,
+              balances: hostedTreasuryWorker.isEnabled ? hostedTreasuryWorker.ledger.getOwnerBalances(ownerDid) : null,
+            },
+            200,
+          );
+        } catch (err: any) {
+          return json({ ok: false, error: err?.message ?? 'Refund case resolution failed.' }, 400);
         }
       }
 

@@ -22,7 +22,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
-import { AccountAddress, ReturnValue } from '@concordium/web-sdk';
+import { AccountAddress, ReturnValue, buildAccountSigner, signMessage } from '@concordium/web-sdk';
 import {
   AgentOsCommerceMcpServer,
   AuthoritativeOrderEngine,
@@ -44,6 +44,7 @@ import {
   X402ServiceMarketplaceStore,
   X402V2ClientAdapter,
   areSameAccountOrAlias,
+  buildSpendControlPolicySigningMessage,
   buildTreasuryChallengeDomainMessage,
   computeSpendControlPolicyDigest,
   convertAtomicToUsdMicrosCeiling,
@@ -4850,7 +4851,369 @@ async function main(): Promise<void> {
       console.log('  [PASS] AO-36AF: PR D5 all 6 P0 regressions verified (>1.5 MiB 1024x1024 PNG /deliver + 413, multi-owner hosted hold isolation, paid pending-delivery recovery, hosted quote/freeze/stop races, lost /submit & /txhash resume, independent /settle & exact zero-spare fee agreement)');
     }
 
-    console.log('\nPhase 36 + PR A + PR B + PR C + PR D1 + PR D3 + PR D4 + PR D5 autonomous agent payments verification passed cleanly.\n');
+    // =========================================================================
+    // AO-36AG (PR D6): Real-Crypto 4-Mode Website Policy Registration + Delivered-Only
+    //                  Seller Payout Hold + Backoff + Hosted Internal Refund Case
+    // =========================================================================
+    {
+      // 1) Verify apps/website/launch/app.js uses the EXACT canonical 3-line signing message (no extra Expires line!)
+      const launchJsSrc = readFileSync(join(ROOT, 'apps/website/launch/app.js'), 'utf8');
+      assert.ok(
+        launchJsSrc.includes('`Agent OS Spend Control Policy v${nextVersion}\\nBudget: ${budgetId}\\nDigest: ${policyDigest}`'),
+        'apps/website/launch/app.js MUST sign the exact canonical 3-line message matching buildSpendControlPolicySigningMessage()!',
+      );
+      assert.ok(
+        !launchJsSrc.includes('`Agent OS Spend Control Policy v${nextVersion}\\nBudget: ${budgetId}\\nExpires:'),
+        'apps/website/launch/app.js MUST NOT include an extra Expires line inside the Concordium signMessage string!',
+      );
+      // Verify custom expiry & keep-current-expiry controls exist in launch HTML
+      const launchHtmlSrc = readFileSync(join(ROOT, 'apps/website/launch/index.html'), 'utf8');
+      assert.ok(launchHtmlSrc.includes('id="spend-expiry-keep-opt"'), 'Launch UI must provide Keep current expiry on edit');
+      assert.ok(launchHtmlSrc.includes('id="spend-expiry-custom"'), 'Launch UI must provide Custom date & time expiry');
+
+      // 2) Real production-mode HTTP registration for ALL 4 website paths (Hosted new/edit + Dedicated new/edit)
+      //    using a REAL Ed25519 Concordium keypair, real `signMessage`, and `NODE_ENV=production` verifier!
+      const d6PrivKeyHex = randomBytes(32).toString('hex');
+      const d6PubKeyHex = Buffer.from(
+        await (await import('@noble/ed25519')).getPublicKeyAsync(Buffer.from(d6PrivKeyHex, 'hex')),
+      ).toString('hex');
+      const d6OwnerAddr = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0xa1).buffer).address;
+      const d6OwnerDid = `did:ccd:testnet:${d6OwnerAddr}`;
+      const d6Treasury = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0xa2).buffer).address;
+      const d6Dedicated = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0xa3).buffer).address;
+      const d6SellerAddr = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, () => 0xa4).buffer).address;
+      const d6SellerDid = `did:ccd:testnet:${d6SellerAddr}`;
+      const d6Signer = buildAccountSigner(d6PrivKeyHex);
+
+      const d6OrderPath = join(tmpDir, 'd6-prod-orders.sqlite');
+      const d6LedgerPath = join(tmpDir, 'd6-prod-hosted.sqlite');
+      const d6TasksPath = join(tmpDir, 'd6-prod-tasks.json');
+
+      const d6Worker = new HostedTreasuryWorker({
+        enabled: true,
+        network: 'ccd:testnet',
+        treasuryAddress: d6Treasury,
+        persistPath: d6LedgerPath,
+      });
+      d6Worker.ledger.creditFinalizedDeposit({
+        ownerDid: d6OwnerDid,
+        senderAddress: d6OwnerAddr,
+        recipientAddress: d6Treasury,
+        amountAtomic: '20000000',
+        txHash: 'ab'.repeat(32),
+        finalizedBlockHeight: 57_000_001n,
+        finalized: true,
+      });
+
+      const prevNodeEnvD6 = process.env.NODE_ENV;
+      const prevOrderPathD6 = process.env.AGENT_OS_ORDER_ENGINE_PATH;
+      process.env.NODE_ENV = 'production';
+      process.env.AGENT_OS_ORDER_ENGINE_PATH = d6OrderPath;
+
+      const d6Store = new InMemoryLobbyStore();
+      const d6Lobby = await startLobbyServer({
+        port: 0,
+        store: d6Store,
+        hostedTreasuryWorker: d6Worker,
+        accountInfoSource: {
+          getAccountInfo: async (address) => {
+            if (address !== d6OwnerAddr) return null;
+            return {
+              accountAddress: AccountAddress.fromBase58(d6OwnerAddr),
+              accountThreshold: 1,
+              accountCredentials: {
+                0: {
+                  value: {
+                    contents: {
+                      credentialPublicKeys: {
+                        threshold: 1,
+                        keys: { 0: { verifyKey: d6PubKeyHex } },
+                      },
+                    },
+                  },
+                },
+              },
+            } as any;
+          },
+        },
+      });
+
+      const d6OwnerToken = issueSessionToken(d6OwnerDid, 'seller-studio');
+      const d6SellerToken = issueSessionToken(d6SellerDid, 'seller-studio');
+      const signBrowserPolicy = async (payload: SpendControlPolicyPayload): Promise<SignedSpendControlPolicy> => {
+        const policyDigest = computeSpendControlPolicyDigest(payload);
+        // Exact same 3-line string formatted by apps/website/launch/app.js!
+        const msg = `Agent OS Spend Control Policy v${payload.version}\nBudget: ${payload.budgetId}\nDigest: ${policyDigest}`;
+        assert.equal(msg, buildSpendControlPolicySigningMessage({ version: payload.version, budgetId: payload.budgetId, policyDigest }));
+        const sigObj = await signMessage(AccountAddress.fromBase58(d6OwnerAddr), msg, d6Signer);
+        return {
+          ...payload,
+          policyDigest,
+          ownerSignature: {
+            scheme: 'concordium-ed25519',
+            signerRef: d6OwnerAddr,
+            signature: JSON.stringify(sigObj),
+            signedAt: new Date().toISOString(),
+          },
+        };
+      };
+
+      const postPolicy = async (signed: SignedSpendControlPolicy) => {
+        const r = await fetch(`http://127.0.0.1:${d6Lobby.port}/api/v1/spend-control/policies`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${d6OwnerToken}`,
+          },
+          body: JSON.stringify(signed),
+        });
+        return { status: r.status, body: (await r.json()) as any };
+      };
+
+      try {
+        const baseExp1 = new Date(Date.now() + 7 * 86_400_000).toISOString();
+        const customExp2 = new Date(Date.now() + 12 * 86_400_000 + 3_600_000).toISOString();
+
+        // Case 1: Hosted Balance, NEW (v1) -> HTTP 201!
+        const hostedV1Payload: SpendControlPolicyPayload = {
+          schema: SPEND_CONTROL_POLICY_SCHEMA,
+          policyId: 'pol_d6_hosted_v1',
+          budgetId: 'bdg_d6_hosted',
+          version: 1,
+          ownerDid: d6OwnerDid,
+          ownerAccountAddress: d6OwnerAddr,
+          agentDid: 'did:ccd:testnet:agent:d6-hosted',
+          network: 'ccd:testnet',
+          payerAddress: d6Treasury,
+          fundingSource: 'hosted_balance',
+          bindingNonce: '0',
+          asset: { assetId: 'CCD', symbol: 'CCD', decimals: 6 },
+          feeAsset: { assetId: 'CCD', symbol: 'CCD', decimals: 6 },
+          approvalMode: 'auto_within_limits',
+          limits: {
+            maxPerOrderAtomic: '5000000',
+            maxDailyAtomic: '10000000',
+            dailyResetTz: 'UTC',
+            maxTotalPolicy: { mode: 'capped', atomic: '20000000' },
+            maxOrderCountPolicy: { mode: 'capped', count: 5 },
+            maxBuyerFeeAtomic: '250000',
+            autoApproveMaxAtomic: '5000000',
+            usdLimits: { enabled: false },
+          },
+          sellerScope: { mode: 'explicit_any_verified' },
+          serviceScope: { mode: 'explicit_any_for_seller' },
+          allowedOperations: ['x402-pay'],
+          issuedAt: new Date().toISOString(),
+          expiresAt: baseExp1,
+        };
+        const h1Res = await postPolicy(await signBrowserPolicy(hostedV1Payload));
+        assert.equal(h1Res.status, 201, `AO-36AG Hosted new MUST return 201 (got ${h1Res.status}: ${JSON.stringify(h1Res.body)})`);
+        assert.equal(h1Res.body.budget.policy.version, 1);
+        assert.equal(h1Res.body.budget.policy.expiresAt, baseExp1);
+
+        // Case 2: Hosted Balance, EDIT (v2, keeping exact existing expiresAt & updating fee) -> HTTP 201!
+        const hostedV2Payload: SpendControlPolicyPayload = {
+          ...hostedV1Payload,
+          policyId: 'pol_d6_hosted_v2',
+          version: 2,
+          limits: { ...hostedV1Payload.limits, maxBuyerFeeAtomic: '300000' },
+          expiresAt: baseExp1, // Keep current expiry!
+        };
+        const h2Res = await postPolicy(await signBrowserPolicy(hostedV2Payload));
+        assert.equal(h2Res.status, 201, `AO-36AG Hosted edit MUST return 201 (got ${h2Res.status})`);
+        assert.equal(h2Res.body.budget.policy.version, 2);
+        assert.equal(h2Res.body.budget.policy.limits.maxBuyerFeeAtomic, '300000');
+        assert.equal(h2Res.body.budget.policy.expiresAt, baseExp1, 'Keep-current-expiry edit MUST preserve exact expiresAt!');
+
+        // Case 3: Dedicated Wallet, NEW (v1) -> HTTP 201!
+        const dedV1Payload: SpendControlPolicyPayload = {
+          ...hostedV1Payload,
+          policyId: 'pol_d6_ded_v1',
+          budgetId: 'bdg_d6_ded',
+          version: 1,
+          agentDid: 'did:ccd:testnet:agent:d6-ded',
+          payerAddress: d6Dedicated,
+          fundingSource: 'dedicated_payer',
+          expiresAt: baseExp1,
+        };
+        const d1Res = await postPolicy(await signBrowserPolicy(dedV1Payload));
+        assert.equal(d1Res.status, 201, `AO-36AG Dedicated new MUST return 201 (got ${d1Res.status})`);
+        assert.equal(d1Res.body.budget.policy.version, 1);
+
+        // Case 4: Dedicated Wallet, EDIT (v2 with custom expiry) -> HTTP 201!
+        const dedV2Payload: SpendControlPolicyPayload = {
+          ...dedV1Payload,
+          policyId: 'pol_d6_ded_v2',
+          version: 2,
+          limits: { ...dedV1Payload.limits, maxBuyerFeeAtomic: '450000' },
+          expiresAt: customExp2,
+        };
+        const d2Signed = await signBrowserPolicy(dedV2Payload);
+        const d2Res = await postPolicy(d2Signed);
+        assert.equal(d2Res.status, 201, `AO-36AG Dedicated edit MUST return 201 (got ${d2Res.status})`);
+        assert.equal(d2Res.body.budget.policy.version, 2);
+        assert.equal(d2Res.body.budget.policy.expiresAt, customExp2);
+
+        // Tamper test: Altering expiresAt & recomputing policyDigest WITHOUT a fresh signature MUST return 400!
+        const tamperedPayload: SpendControlPolicyPayload = {
+          ...dedV2Payload,
+          policyId: 'pol_d6_ded_v3',
+          version: 3,
+          expiresAt: new Date(Date.now() + 90 * 86_400_000).toISOString(),
+        };
+        const tamperedSigned: SignedSpendControlPolicy = {
+          ...tamperedPayload,
+          policyDigest: computeSpendControlPolicyDigest(tamperedPayload),
+          ownerSignature: d2Signed.ownerSignature, // reused v2 signature!
+        };
+        const tamperRes = await postPolicy(tamperedSigned);
+        assert.equal(tamperRes.status, 400, 'Altering expiresAt without a fresh signature MUST return HTTP 400!');
+
+        // 3) Delivered-only seller payout gating + exponential backoff + hosted internal refund case!
+        const d6OrderEngineReader = new AuthoritativeOrderEngine({
+          persistPath: d6OrderPath,
+          requireCryptographicVerification: false,
+        });
+        let simNowMs = Date.now();
+        let internalFails = true;
+        const d6TaskRunner = new HostedTaskRunner({
+          orderEngine: d6OrderEngineReader,
+          hostedTreasuryWorker: d6Worker,
+          persistPath: d6TasksPath,
+          nowMs: () => simNowMs,
+          resolveServiceQuote: async ({ serviceSlug, network }) => ({
+            route: 'internal_payable',
+            serviceSlug,
+            serviceName: 'D6 Flaky Internal Seller',
+            sellerDid: d6SellerDid,
+            sellerOrigin: `http://127.0.0.1:${d6Lobby.port}`,
+            network,
+            assetId: 'CCD',
+            feeAssetId: 'CCD',
+            purchaseAtomic: '5000000',
+            buyerFeeAtomic: '0',
+            feePayer: 'operator',
+            payeeAddress: d6SellerAddr,
+            quoteExpiresAt: new Date(simNowMs + 300_000).toISOString(),
+            expectedContentType: 'image/png',
+          }),
+          fulfillInternalService: async ({ order }) => {
+            if (internalFails) {
+              throw new Error('Simulated persistent seller provider outage');
+            }
+            return {
+              artifactBytes: makeValidPngBuffer(16, 16),
+              contentType: 'image/png',
+              sellerDid: order.quote.sellerDid,
+            };
+          },
+        });
+
+        try {
+          const failTask = d6TaskRunner.createTask({
+            ownerDid: d6OwnerDid,
+            agentDid: hostedV2Payload.agentDid,
+            budgetId: hostedV2Payload.budgetId,
+            serviceSlug: 'd6-internal-flaky',
+            prompt: 'Generate avatar while seller is down',
+          });
+          // Attempt 1 fails -> backoff set (15s), immediate tick does NOT hammer!
+          const a1 = await d6TaskRunner.executeTask(failTask.taskId);
+          assert.equal(a1.status, 'paid_retrieving');
+          assert.ok(a1.nextRetryAfterIso, 'Failed delivery MUST set nextRetryAfterIso backoff!');
+          assert.equal(a1.refundEligible, false);
+          assert.equal(await d6TaskRunner.tickDueTasks(), 0, 'Immediate tick inside backoff window MUST NOT retry!');
+
+          // Advance through remaining 4 backoff retries -> after 5th failure, refundEligible === true & auto-ticks stop!
+          for (let attempt = 2; attempt <= 5; attempt++) {
+            simNowMs += 310_000;
+            const processed = await d6TaskRunner.tickDueTasks();
+            assert.equal(processed, 1);
+          }
+          const after5 = d6TaskRunner.getTaskForOwner(failTask.taskId, d6OwnerDid)!;
+          assert.equal(after5.status, 'paid_retrieving');
+          assert.equal(after5.refundEligible, true, 'After 5 failures, task MUST surface refundEligible=true');
+          simNowMs += 600_000;
+          assert.equal(await d6TaskRunner.tickDueTasks(), 0, 'Once refundEligible=true, background ticks MUST halt auto-retries!');
+
+          // Seller tries to withdraw proceeds of the UNDELIVERED (`paid_delivery_pending`) order -> MUST BE REFUSED (HTTP 400)!
+          const undelivPayoutRes = await fetch(`http://127.0.0.1:${d6Lobby.port}/api/v1/hosted-balance/seller-payout`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              Authorization: `Bearer ${d6SellerToken}`,
+            },
+            body: JSON.stringify({
+              destinationAddress: d6SellerAddr,
+              amountAtomic: '5000000',
+              executeNow: false,
+            }),
+          });
+          assert.equal(undelivPayoutRes.status, 400, 'Undelivered order proceeds MUST be held — seller payout MUST return 400!');
+          const undelivPayoutJson = (await undelivPayoutRes.json()) as { code?: string };
+          assert.equal(undelivPayoutJson.code, 'SELLER_PAYOUT_UNDELIVERED_HOLD');
+
+          // Buyer resolves unrecoverable order refund -> credits buyer back to 20 CCD, zeroes seller_payable, keeps Spend Control counter!
+          assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '15000000');
+          const ref1 = d6TaskRunner.resolveUnrecoverableTaskRefund(failTask.taskId, d6OwnerDid, 'Persistent provider outage');
+          assert.equal(ref1.resolution, 'refunded_internal');
+          assert.equal(ref1.refundedAtomic, '5000000');
+          assert.equal(ref1.task.status, 'refunded');
+          assert.ok(ref1.caseId.startsWith('case_'));
+          assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '20000000', 'Refund MUST restore buyer hosted balance to exact 20 CCD!');
+          assert.equal(d6Worker.ledger.getSellerPayableAtomic(d6SellerDid), '0', 'Refund MUST reverse unpaid seller_payable to 0!');
+          assert.equal(d6Worker.ledger.verifyLedgerConservation().balanced, true);
+          assert.equal(d6OrderEngineReader.getBudgetSummary(hostedV2Payload.budgetId)?.budget.distinctCommittedOrders, 1, 'Spend Control spent counter remains consumed unless owner renews!');
+
+          // Idempotent duplicate refund call MUST NOT double-credit buyer!
+          const refDup = d6TaskRunner.resolveUnrecoverableTaskRefund(failTask.taskId, d6OwnerDid, 'Duplicate click');
+          assert.equal(refDup.caseId, ref1.caseId);
+          assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '20000000', 'Duplicate refund MUST NOT double-credit buyer!');
+
+          // Now verify a DELIVERED internal order CAN be paid out to seller AND CANNOT be refunded!
+          internalFails = false;
+          const okTask = d6TaskRunner.createTask({
+            ownerDid: d6OwnerDid,
+            agentDid: hostedV2Payload.agentDid,
+            budgetId: hostedV2Payload.budgetId,
+            serviceSlug: 'd6-internal-ok',
+            prompt: 'Generate avatar after recovery',
+          });
+          const okDone = await d6TaskRunner.executeTask(okTask.taskId);
+          assert.equal(okDone.status, 'delivered');
+          assert.throws(
+            () => d6TaskRunner.resolveUnrecoverableTaskRefund(okTask.taskId, d6OwnerDid, 'Cannot refund delivered'),
+            /REFUND_DENIED_ALREADY_DELIVERED/,
+          );
+          const delivPayoutRes = await fetch(`http://127.0.0.1:${d6Lobby.port}/api/v1/hosted-balance/seller-payout`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              Authorization: `Bearer ${d6SellerToken}`,
+            },
+            body: JSON.stringify({
+              destinationAddress: d6SellerAddr,
+              amountAtomic: '5000000',
+              executeNow: false,
+            }),
+          });
+          assert.equal(delivPayoutRes.status, 201, 'Verified DELIVERED internal order MUST allow seller payout!');
+        } finally {
+          d6OrderEngineReader.close();
+        }
+      } finally {
+        await d6Lobby.close();
+        d6Worker.close();
+        if (prevNodeEnvD6 === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = prevNodeEnvD6;
+        if (prevOrderPathD6 === undefined) delete process.env.AGENT_OS_ORDER_ENGINE_PATH;
+        else process.env.AGENT_OS_ORDER_ENGINE_PATH = prevOrderPathD6;
+      }
+
+      console.log('  [PASS] AO-36AG: PR D6 real-crypto 4-mode policy registration (Hosted/Dedicated new & edit + tamper reject), delivered-only seller payout hold, backoff & hosted internal refund case verified');
+    }
+
+    console.log('\nPhase 36 + PR A + PR B + PR C + PR D1 + PR D3 + PR D4 + PR D5 + PR D6 autonomous agent payments verification passed cleanly.\n');
   } finally {
     try {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

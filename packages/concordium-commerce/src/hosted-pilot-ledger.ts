@@ -253,6 +253,18 @@ interface PersistedHostedPilotState {
   unmatchedDeposits: Record<string, HostedUnmatchedDepositRecord>; // txHash -> record
   orderHolds: Record<string, HostedOrderHoldRecord>; // orderId -> hold
   committedInternalOrders: Record<string, { internalPaymentId: string; entryId: string }>; // orderId -> committed internal payable
+  refundedInternalOrders: Record<
+    string,
+    {
+      caseId: string;
+      entryId: string;
+      ownerDid: string;
+      sellerDid: string;
+      amountAtomic: string;
+      refundedAt: string;
+      reason: string;
+    }
+  >;
   balances: Record<string, string>;
   journal: HostedJournalEntry[];
   withdrawals: Record<string, HostedWithdrawalRecord>;
@@ -272,6 +284,7 @@ function emptyHostedState(): PersistedHostedPilotState {
     unmatchedDeposits: {},
     orderHolds: {},
     committedInternalOrders: {},
+    refundedInternalOrders: {},
     balances: {},
     journal: [],
     withdrawals: {},
@@ -295,6 +308,7 @@ function normalizeLoadedHostedState(raw: any): PersistedHostedPilotState {
     unmatchedDeposits: raw.unmatchedDeposits || {},
     orderHolds: raw.orderHolds || {},
     committedInternalOrders: raw.committedInternalOrders || {},
+    refundedInternalOrders: raw.refundedInternalOrders || {},
     balances: raw.balances || {},
     journal: Array.isArray(raw.journal) ? raw.journal : [],
     withdrawals: raw.withdrawals || {},
@@ -1358,6 +1372,96 @@ export class HostedAllowancePilotLedger {
       rec.actualFeeAtomic = actualFee.toString();
       rec.settledAt = new Date().toISOString();
       return structuredClone(rec);
+    });
+  }
+
+  /** Checks whether a committed internal hosted order has already been refunded (excluded from seller payouts). */
+  isInternalOrderRefunded(orderId: string): boolean {
+    const state = this.backend.readSnapshot();
+    return Boolean(state.refundedInternalOrders[orderId]);
+  }
+
+  /**
+   * Atomically refunds an unrecoverable undelivered internal hosted order in ONE ledger transaction:
+   * preserves the original debit and appends a balanced `order_refund` entry reversing
+   * `seller_payable:${sellerDid}` -> `user_available:${ownerDid}` exactly once (idempotent on replay).
+   */
+  refundInternalHostedOrder(input: {
+    orderId: string;
+    ownerDid: string;
+    sellerDid: string;
+    amountAtomic: string;
+    reason: string;
+    caseId?: string;
+  }): {
+    entry: HostedJournalEntry;
+    caseId: string;
+    refundedAtomic: string;
+    refundedAt: string;
+    alreadyRefunded: boolean;
+  } {
+    this.assertPilotActive();
+    const amt = assertPositiveAtomic(input.amountAtomic);
+    return this.backend.runTx((state) => {
+      const existingRefund = state.refundedInternalOrders[input.orderId];
+      if (existingRefund) {
+        if (existingRefund.ownerDid !== input.ownerDid || existingRefund.sellerDid !== input.sellerDid) {
+          throw new Error(`${HOSTED_PILOT_ERROR_CODES.INVALID_STATE}: Refund record mismatch for order ${input.orderId}.`);
+        }
+        const prevEntry = state.journal.find((e) => e.entryId === existingRefund.entryId);
+        if (prevEntry) {
+          return {
+            entry: structuredClone(prevEntry),
+            caseId: existingRefund.caseId,
+            refundedAtomic: existingRefund.amountAtomic,
+            refundedAt: existingRefund.refundedAt,
+            alreadyRefunded: true,
+          };
+        }
+      }
+
+      const committed = state.committedInternalOrders[input.orderId];
+      const committedEntry = committed
+        ? state.journal.find((e) => e.entryId === committed.entryId)
+        : state.journal.find((e) => e.kind === 'order_payable_commit' && e.referenceId.startsWith(`${input.orderId}:`));
+      if (!committedEntry) {
+        throw new Error(`${HOSTED_PILOT_ERROR_CODES.INVALID_STATE}: Order ${input.orderId} has no committed internal payment to refund.`);
+      }
+      const sellerLeg = committedEntry.legs.find((l) => l.account === `seller_payable:${input.sellerDid}` && l.direction === 'credit');
+      if (!sellerLeg || BigInt(sellerLeg.amountAtomic) !== amt) {
+        throw new Error(
+          `${HOSTED_PILOT_ERROR_CODES.INVALID_STATE}: Refund amount/seller does not match committed internal order ${input.orderId}.`,
+        );
+      }
+      const sellerPayableBal = this.getBalanceFromState(state, `seller_payable:${input.sellerDid}`);
+      if (sellerPayableBal < amt) {
+        throw new Error(
+          `${HOSTED_PILOT_ERROR_CODES.INSUFFICIENT_AVAILABLE_BALANCE}: Seller payable (${sellerPayableBal}) < refund (${amt}) for order ${input.orderId}.`,
+        );
+      }
+
+      const caseId = input.caseId?.trim() || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+      const refundedAt = new Date().toISOString();
+      const entry = this.postBalancedEntryInTx(state, 'order_refund', `${input.orderId}:${caseId}`, [
+        { account: `seller_payable:${input.sellerDid}`, direction: 'debit', amountAtomic: amt.toString() },
+        { account: `user_available:${input.ownerDid}`, direction: 'credit', amountAtomic: amt.toString() },
+      ]);
+      state.refundedInternalOrders[input.orderId] = {
+        caseId,
+        entryId: entry.entryId,
+        ownerDid: input.ownerDid,
+        sellerDid: input.sellerDid,
+        amountAtomic: amt.toString(),
+        refundedAt,
+        reason: input.reason.trim() || 'Unrecoverable delivery failure refund',
+      };
+      return {
+        entry,
+        caseId,
+        refundedAtomic: amt.toString(),
+        refundedAt,
+        alreadyRefunded: false,
+      };
     });
   }
 

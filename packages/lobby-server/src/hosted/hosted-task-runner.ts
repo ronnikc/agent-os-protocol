@@ -41,6 +41,7 @@ export type HostedTaskStatus =
   | 'verifying_payment'
   | 'paid_retrieving'
   | 'delivered'
+  | 'refunded'
   | 'stopped'
   | 'failed';
 
@@ -71,6 +72,14 @@ export interface HostedTaskRecord {
   /** Any excess network fee absorbed by operator_fee_expense. */
   operatorFeeExcessAtomic?: string;
   deliveryAttempts?: number;
+  /** Backoff timestamp after transient delivery failure so background ticks never hammer indefinitely. */
+  nextRetryAfterIso?: string;
+  /** True after repeated unrecoverable delivery failures; owner/support may open a refund case. */
+  refundEligible?: boolean;
+  supportCaseId?: string;
+  refundedAtomic?: string;
+  refundedAt?: string;
+  refundReason?: string;
   assetId?: string;
   deliveryContentType?: string;
   expectedContentType?: string;
@@ -413,7 +422,13 @@ export class HostedTaskRunner {
           task.updatedAt = new Date(this.nowFn()).toISOString();
           this.persist();
         }
-      } else if ((task.status === 'verifying_payment' || task.status === 'paid_retrieving') && task.orderId) {
+      } else if (task.status === 'verifying_payment' && task.orderId) {
+        await this.executeTask(task.taskId);
+        processed += 1;
+      } else if (task.status === 'paid_retrieving' && task.orderId) {
+        // Respect exponential backoff & stop automatic retries once refundEligible is reached!
+        if (task.refundEligible) continue;
+        if (task.nextRetryAfterIso && Date.parse(task.nextRetryAfterIso) > now) continue;
         await this.executeTask(task.taskId);
         processed += 1;
       } else if (task.status === 'paused') {
@@ -466,7 +481,7 @@ export class HostedTaskRunner {
   async executeTask(taskId: string): Promise<PublicHostedTaskRecord> {
     const task = this.tasks.get(taskId);
     if (!task) throw new Error(`Hosted task "${taskId}" not found.`);
-    if (task.status === 'stopped' || (task.status === 'delivered' && this.hasStoredPrivateArtifact(taskId))) {
+    if (task.status === 'stopped' || task.status === 'refunded' || (task.status === 'delivered' && this.hasStoredPrivateArtifact(taskId))) {
       return toPublicTask(task);
     }
     if (this.activeTaskIds.has(taskId)) {
@@ -912,10 +927,93 @@ export class HostedTaskRunner {
     if (!ord || (ord.status !== 'paid_delivery_pending' && ord.status !== 'settled' && ord.status !== 'delivered')) {
       throw new Error(`Order "${task.orderId}" is not settled yet (status=${ord?.status ?? 'missing'}).`);
     }
+    if (task.status === 'refunded') {
+      throw new Error(`Order "${task.orderId}" has already been refunded (case ${task.supportCaseId || 'recorded'}).`);
+    }
     if (ord.status === 'delivered' && task.privateRetrievalToken && this.hasStoredPrivateArtifact(task.taskId)) {
       return toPublicTask(task);
     }
     return this.completeDeliveryForSettledOrder(task, ord);
+  }
+
+  /**
+   * Operator/Owner Case Resolution for unrecoverable undelivered hosted orders:
+   *  - Refuses refund if the order is already `delivered` (prevents refund vs late-delivery race).
+   *  - For `internal_payable`: atomically reverses unpaid `seller_payable` -> `user_available` ONCE
+   *    in `HostedAllowancePilotLedger` (preserving original debit & Spend Control spent counters).
+   *  - For `external_onchain`: opens a tracked support case (`supportCaseId`) without issuing
+   *    unbacked treasury credits.
+   */
+  resolveUnrecoverableTaskRefund(
+    taskId: string,
+    ownerDid: string,
+    reason = 'Unrecoverable merchant delivery failure',
+  ): { task: PublicHostedTaskRecord; caseId: string; refundedAtomic: string; resolution: 'refunded_internal' | 'case_opened_external' } {
+    const task = this.tasks.get(taskId);
+    if (!task || task.ownerDid !== ownerDid) {
+      throw new Error(`Hosted task "${taskId}" not found.`);
+    }
+    if (!task.orderId) {
+      throw new Error('Task has no paid order to refund.');
+    }
+    if (task.status === 'refunded' && task.supportCaseId) {
+      return {
+        task: toPublicTask(task),
+        caseId: task.supportCaseId,
+        refundedAtomic: task.refundedAtomic || '0',
+        resolution: 'refunded_internal',
+      };
+    }
+    const ord = this.orderEngine.getOrderStatus(task.orderId);
+    if (!ord) {
+      throw new Error(`Order "${task.orderId}" not found.`);
+    }
+    if (ord.status === 'delivered' || task.status === 'delivered') {
+      throw new Error('REFUND_DENIED_ALREADY_DELIVERED: Order has already been verified delivered.');
+    }
+    if (ord.status !== 'paid_delivery_pending' && ord.status !== 'settled') {
+      throw new Error(`REFUND_NOT_ELIGIBLE: Order "${task.orderId}" is in status "${ord.status}" (not paid_delivery_pending).`);
+    }
+
+    if (task.settlementRoute === 'external_onchain' || ord.settlement?.kind !== 'hosted_allowance_payable') {
+      const caseId = task.supportCaseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+      task.supportCaseId = caseId;
+      task.refundReason = reason;
+      task.statusDetail = `Support case ${caseId} opened for external merchant payout ${task.payoutTxHash || ord.settlement?.txHash || 'recorded'}. Operator will pursue merchant return and credit upon finalized receipt.`;
+      task.updatedAt = new Date(this.nowFn()).toISOString();
+      this.persist();
+      return {
+        task: toPublicTask(task),
+        caseId,
+        refundedAtomic: '0',
+        resolution: 'case_opened_external',
+      };
+    }
+
+    const refunded = this.hostedTreasuryWorker.ledger.refundInternalHostedOrder({
+      orderId: ord.orderId,
+      ownerDid: task.ownerDid,
+      sellerDid: ord.quote.sellerDid,
+      amountAtomic: ord.settlement.actualPurchaseAtomic || ord.quote.purchaseAtomic,
+      reason,
+      caseId: task.supportCaseId,
+    });
+    task.status = 'refunded';
+    task.supportCaseId = refunded.caseId;
+    task.refundedAtomic = refunded.refundedAtomic;
+    task.refundedAt = refunded.refundedAt;
+    task.refundReason = reason;
+    task.refundEligible = false;
+    task.nextRetryAfterIso = undefined;
+    task.statusDetail = `Refunded ${refunded.refundedAtomic} microCCD to your hosted balance (case ${refunded.caseId}). Original Spend Control authorization usage remains recorded unless renewed.`;
+    task.updatedAt = refunded.refundedAt;
+    this.persist();
+    return {
+      task: toPublicTask(task),
+      caseId: refunded.caseId,
+      refundedAtomic: refunded.refundedAtomic,
+      resolution: 'refunded_internal',
+    };
   }
 
   private async completeDeliveryForSettledOrder(
@@ -985,6 +1083,8 @@ export class HostedTaskRunner {
 
       task.status = 'delivered';
       task.statusDetail = 'Paid and delivered privately. Open or download below.';
+      task.nextRetryAfterIso = undefined;
+      task.refundEligible = false;
       task.deliveryContentType = fulfilled.contentType;
       task.deliverySha256 = delivered.order.delivery?.artifactSha256;
       task.deliveryBytesLength = fulfilled.artifactBytes.byteLength;
@@ -995,10 +1095,23 @@ export class HostedTaskRunner {
       this.persist();
       return toPublicTask(task);
     } catch (err: any) {
-      // Keep status in `paid_retrieving` so owner can retry delivery without paying again!
+      // Keep status in `paid_retrieving` with exponential backoff (15s -> 30s -> 60s -> 120s -> 300s)
+      // and halt runaway background retries after 5 attempts while surfacing `refundEligible: true`!
+      const attempts = task.deliveryAttempts ?? 1;
+      const maxAutoRetries = 5;
+      const backoffMs = Math.min(300_000, 15_000 * 2 ** Math.max(0, attempts - 1));
+      const nowMs = this.nowFn();
       task.status = 'paid_retrieving';
-      task.statusDetail = `Paid (order ${order.orderId}), delivery pending retry: ${err?.message || String(err)}`;
-      task.updatedAt = new Date(this.nowFn()).toISOString();
+      if (attempts >= maxAutoRetries) {
+        task.refundEligible = true;
+        task.nextRetryAfterIso = undefined;
+        task.statusDetail = `Paid (order ${order.orderId}), delivery failed after ${attempts} attempts: ${err?.message || String(err)}. You may retry manually or open a refund case.`;
+      } else {
+        task.refundEligible = false;
+        task.nextRetryAfterIso = new Date(nowMs + backoffMs).toISOString();
+        task.statusDetail = `Paid (order ${order.orderId}), delivery pending retry #${attempts + 1} after ${Math.round(backoffMs / 1000)}s backoff: ${err?.message || String(err)}`;
+      }
+      task.updatedAt = new Date(nowMs).toISOString();
       this.persist();
       return toPublicTask(task);
     }
