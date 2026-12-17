@@ -8445,6 +8445,53 @@ async function main(): Promise<void> {
                 });
                 try {
                   const pBase2 = `http://127.0.0.1:${prodSrv2.port}`;
+
+                  // AO-36AK.3. A manual reconciliation flag stops polling without authorizing a refund.
+                  // Keep both existing ordinary 202 -> 200 controls and reuse their settled orders.
+                  {
+                    const savedFetch = globalThis.fetch;
+                    const observations: string[] = [];
+                    globalThis.fetch = (async (input: any, init?: any) => {
+                      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : String(input?.url || '');
+                      const internal = url.includes('/x402/services/prod-cb-json-202/invoke');
+                      if (!internal && url !== prodExtJsonUrl) return savedFetch(input, init);
+                      const jobId = internal ? 'int_json_202_job' : 'ext_json_202_job';
+                      return new Response(JSON.stringify({ ok: true, status: 'delivery_pending', reconciliationRequired: true, jobId }), {
+                        status: 202,
+                        headers: { 'content-type': 'application/json', 'x-provider-job-id': jobId, 'retry-after': '600' },
+                      });
+                    }) as typeof globalThis.fetch;
+                    try {
+                      const request = async (taskId: string, action: 'retry-delivery' | 'refund') => {
+                        const response = await fetch(pBase2 + '/api/v1/hosted-tasks/' + encodeURIComponent(taskId) + '/' + action, {
+                          method: 'POST', headers: { Authorization: 'Bearer ' + buyerAToken },
+                        });
+                        assert.equal(response.status, 200);
+                        return (await response.json()) as {
+                          task: {
+                            status: string; deliveryAttempts?: number; reconciliationRequired?: boolean;
+                            refundEligible?: boolean; nextRetryAfterIso?: string; hasPrivateArtifact?: boolean;
+                          };
+                          refundedAtomic?: string;
+                          caseId?: string;
+                        };
+                      };
+                      for (const [name, seed] of [['external', extJson202Seed], ['internal', intJson202Seed]] as const) {
+                        const { task } = await request(seed.taskId, 'retry-delivery');
+                        if (task.status !== 'paid_retrieving' || task.reconciliationRequired !== true ||
+                            task.nextRetryAfterIso || task.refundEligible || (task.deliveryAttempts ?? 0) !== 0 || task.hasPrivateArtifact) {
+                          observations.push(name + ' must stay paid, paused, and ineligible for automatic refund');
+                        }
+                      }
+                      const support = await request(intJson202Seed.taskId, 'refund');
+                      if (!support.caseId || support.refundedAtomic !== '0' || support.task.status !== 'paid_retrieving') {
+                        observations.push('Owner support request during reconciliation must not post a ledger credit');
+                      }
+                    } finally {
+                      globalThis.fetch = savedFetch;
+                    }
+                    assert.deepEqual(observations, []);
+                  }
                   // Internal recovery via production `fulfillInternalService`: MUST recover existing order with ZERO 2nd OpenAI call!
                   const intRec = await fetch(`${pBase2}/api/v1/hosted-tasks/${encodeURIComponent(intSeed.taskId)}/retry-delivery`, {
                     method: 'POST',
@@ -8492,6 +8539,7 @@ async function main(): Promise<void> {
                     task: { status: string; deliverySha256?: string; hasPrivateArtifact?: boolean };
                   };
                   assert.equal(extJsonRecBody.task.status, 'delivered');
+                  assert.equal(Boolean((extJsonRecBody.task as { reconciliationRequired?: boolean }).reconciliationRequired), false);
                   assert.equal(extJsonRecBody.task.hasPrivateArtifact, true);
                   assert.equal(
                     extJsonRecBody.task.deliverySha256,
@@ -8512,6 +8560,7 @@ async function main(): Promise<void> {
                     task: { status: string; deliverySha256?: string; hasPrivateArtifact?: boolean };
                   };
                   assert.equal(intJsonRecBody.task.status, 'delivered');
+                  assert.equal(Boolean((intJsonRecBody.task as { reconciliationRequired?: boolean }).reconciliationRequired), false);
                   assert.equal(intJsonRecBody.task.hasPrivateArtifact, true);
                   assert.equal(
                     intJsonRecBody.task.deliverySha256,
@@ -9454,6 +9503,109 @@ async function main(): Promise<void> {
                   }
                 }
                 assert.deepEqual(dispatchFailures, [], 'Paid provider dispatch must be single-use unless retry safety is established');
+
+                // AO-36AK.5. Dispatch exclusivity starts at settlement consumption.
+                // Two initialized instances can finish independent verification in either order.
+                {
+                  const admissionErrors: string[] = [];
+                  const freshPair = (tag: string) => {
+                    // Only damage the disposable copy in the storage-failure control below.
+                    const file = tkMarketPath + '.fixture-' + tag;
+                    writeFileSync(file, readFileSync(tkMarketPath));
+                    const open = () => new X402ServiceMarketplaceStore({ persistPath: file, seedDefaults: false });
+                    const first = open();
+                    const rail = first.getService(undeclaredSlug)!.paymentRails[0]!;
+                    const txHash = createHash('sha256').update('AO-36AK-' + tag).digest('hex');
+                    const consume = (market: X402ServiceMarketplaceStore, id: string) =>
+                      market.verifyAndConsumePayment(
+                        undeclaredSlug,
+                        {
+                          network: rail.chain, asset: rail.asset, payTo: rail.payTo, amountDisplay: rail.amountDisplay,
+                          payer: BUYER_A_CCD, paymentId: 'pay_' + id, paymentIdentifier: id, txEventIndex: 0, txHash,
+                        },
+                        {
+                          ownerDid: BUYER_A_DID, paymentIdentifier: id, txEventIndex: 0, evidenceType: 'simple_transfer',
+                          originalInput: { prompt: 'fixture' },
+                        },
+                      );
+                    return { first, open, consume, file };
+                  };
+                  {
+                    const { first, open, consume } = freshPair('same-event');
+                    const second = open();
+                    const before = first.countPendingDeliveries();
+                    consume(first, 'ak_consume_a');
+                    let rejected = false;
+                    try {
+                      consume(second, 'ak_consume_b');
+                    } catch (err) {
+                      if (!String(err).includes('X402_PAYMENT_REPLAY_DETECTED')) throw err;
+                      rejected = true;
+                    }
+                    if (!rejected || open().countPendingDeliveries() !== before + 1) {
+                      admissionErrors.push('One verified event must create only one pending purchase across warm stores');
+                    }
+                  }
+                  {
+                    const { first, open, consume, file } = freshPair('read-fault');
+                    const paymentIdentifier = 'ak_read_fault';
+                    consume(first, paymentIdentifier);
+                    const warm = open();
+                    const claim = (market: X402ServiceMarketplaceStore, attemptClaimId: string) =>
+                      market.claimPendingProviderDispatch(
+                        undeclaredSlug,
+                        { ownerScope: BUYER_A_DID, paymentIdentifier },
+                        { attemptClaimId, fallbackOperationKey: 'pop_fixture', serviceSupportsIdempotency: false },
+                      );
+                    assert.equal(claim(first, 'first_owner').outcome, 'claimed');
+                    const incomplete = '{"incomplete":';
+                    writeFileSync(file, incomplete);
+                    let admitted = false;
+                    try {
+                      admitted = claim(warm, 'stale_owner').outcome === 'claimed';
+                    } catch (err) {
+                      // An explicit storage error is also a safe refusal.
+                      if (!/storage|store|corrupt|read|json|parse|unavailable/i.test(String(err))) throw err;
+                    }
+                    if (admitted || readFileSync(file, 'utf8') !== incomplete) {
+                      admissionErrors.push('An unreadable snapshot must block dispatch and must not be replaced from a stale cache');
+                    }
+                  }
+                  // Live-owner stall control: a lockfile owned by a living process MUST NEVER be stolen even if >20s old!
+                  {
+                    const { utimesSync, existsSync: fsExists, unlinkSync: fsUnlink } = await import('node:fs');
+                    const { first, file } = freshPair('live-lock');
+                    const lockFile = `${file}.lock`;
+                    const liveLockPayload = JSON.stringify({ pid: process.pid, token: 'live_owner_token_1', acquiredAtMs: Date.now() - 25_000 });
+                    writeFileSync(lockFile, liveLockPayload, 'utf8');
+                    const oldTime = new Date(Date.now() - 25_000);
+                    utimesSync(lockFile, oldTime, oldTime);
+                    let timedOut = false;
+                    try {
+                      (first as any).withStoreLock(() => 'should_not_enter', { timeoutMs: 80 });
+                    } catch (err) {
+                      if (/X402_STORE_LOCK_TIMEOUT/.test(String(err))) timedOut = true;
+                      else throw err;
+                    } finally {
+                      if (fsExists(lockFile)) {
+                        assert.equal(readFileSync(lockFile, 'utf8'), liveLockPayload, 'Live owner lock MUST NOT be modified or stolen!');
+                        fsUnlink(lockFile);
+                      }
+                    }
+                    if (!timedOut) {
+                      admissionErrors.push('Live owner lock older than 15s MUST NOT be stolen by a contending worker');
+                    }
+                    // Dead-owner lock (unallocated high PID) IS cleanly reclaimed!
+                    const deadLockPayload = JSON.stringify({ pid: 999999, token: 'dead_owner_token_1', acquiredAtMs: Date.now() - 25_000 });
+                    writeFileSync(lockFile, deadLockPayload, 'utf8');
+                    utimesSync(lockFile, oldTime, oldTime);
+                    const reclaimed = (first as any).withStoreLock(() => 'reclaimed_ok', { timeoutMs: 500 });
+                    if (reclaimed !== 'reclaimed_ok') {
+                      admissionErrors.push('Dead owner lock MUST be reclaimed cleanly');
+                    }
+                  }
+                  assert.deepEqual(admissionErrors, []);
+                }
 
                 // Real two-process concurrent dispatch claim control:
                 // Spawn TWO independent Node processes racing simultaneously on `claimPendingProviderDispatch`

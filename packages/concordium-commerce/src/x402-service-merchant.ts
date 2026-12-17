@@ -1651,8 +1651,14 @@ export class X402ServiceMarketplaceStore {
   /**
    * Acquires an exclusive cross-process file lock (`<persistPath>.lock` via atomic O_CREAT|O_EXCL)
    * around durable state transitions. Always released in `finally` strictly BEFORE any network I/O!
+   *
+   * Live-owner safety: records `{ pid, token, acquiredAtMs }` inside the lockfile. Contending
+   * workers check `process.kill(pid, 0)` and NEVER steal a lock held by a living process regardless
+   * of elapsed duration; only proven-dead owners (`ESRCH`) or empty/corrupt locks >15s old are
+   * reclaimed, and release verifies `token` before unlinking so a stale owner can never remove a
+   * successor's lock.
    */
-  private withStoreLock<T>(fn: () => T): T {
+  private withStoreLock<T>(fn: () => T, opts?: { timeoutMs?: number }): T {
     if (!this.persistPath || this.lockDepth > 0) {
       this.lockDepth += 1;
       try {
@@ -1664,22 +1670,66 @@ export class X402ServiceMarketplaceStore {
     const dir = dirname(this.persistPath);
     mkdirSync(dir, { recursive: true });
     const lockPath = `${this.persistPath}.lock`;
+    const lockToken = `${process.pid}:${Date.now()}:${randomBytes(8).toString('hex')}`;
     const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
-    const deadline = Date.now() + 5_000;
+    const timeoutMs = Math.max(50, opts?.timeoutMs ?? 5_000);
+    const deadline = Date.now() + timeoutMs;
+    const isProcessAlive = (pid: number): boolean => {
+      if (!Number.isInteger(pid) || pid <= 0) return false;
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (e: any) {
+        return e?.code === 'EPERM';
+      }
+    };
     let fd: number | null = null;
     while (fd === null) {
       try {
         fd = openSync(lockPath, 'wx', 0o600);
+        writeFileSync(
+          fd,
+          JSON.stringify({ pid: process.pid, token: lockToken, acquiredAtMs: Date.now() }),
+          'utf8',
+        );
       } catch (err: any) {
+        if (fd !== null) {
+          try {
+            closeSync(fd);
+          } catch {}
+          fd = null;
+        }
         if (err?.code !== 'EEXIST') throw err;
         try {
           const st = statSync(lockPath);
-          if (Date.now() - st.mtimeMs > 15_000) {
+          const ageMs = Date.now() - st.mtimeMs;
+          let meta: { pid?: number; token?: string } | null = null;
+          try {
+            const rawMeta = readFileSync(lockPath, 'utf8').trim();
+            if (rawMeta) meta = JSON.parse(rawMeta) as { pid?: number; token?: string };
+          } catch {
+            meta = null;
+          }
+          if (meta && typeof meta.pid === 'number' && Number.isInteger(meta.pid) && meta.pid > 0) {
+            if (!isProcessAlive(meta.pid) && ageMs > 50) {
+              // Owner process is proven dead (`ESRCH`) — verify token hasn't rotated before reclaiming!
+              try {
+                const verifyRaw = readFileSync(lockPath, 'utf8').trim();
+                const verifyMeta = verifyRaw ? (JSON.parse(verifyRaw) as { token?: string }) : null;
+                if (verifyMeta?.token === meta.token) {
+                  unlinkSync(lockPath);
+                }
+              } catch {
+                // lock already rotated or disappeared
+              }
+              continue;
+            }
+            // Owner process IS ALIVE — NEVER steal a live owner's lock regardless of age!
+          } else if (ageMs > 15_000) {
+            // Uninitialized / corrupt lockfile with no live PID older than 15s
             try {
               unlinkSync(lockPath);
-            } catch {
-              // another worker may have reclaimed it
-            }
+            } catch {}
             continue;
           }
         } catch {
@@ -1687,7 +1737,7 @@ export class X402ServiceMarketplaceStore {
           continue;
         }
         if (Date.now() >= deadline) {
-          throw new Error(`X402_STORE_LOCK_TIMEOUT: Timed out acquiring store lock "${lockPath}".`);
+          throw new Error(`X402_STORE_LOCK_TIMEOUT: Storage lock "${lockPath}" is busy (retryable).`);
         }
         Atomics.wait(sleepBuf, 0, 0, 5);
       }
@@ -1701,8 +1751,14 @@ export class X402ServiceMarketplaceStore {
         closeSync(fd);
       } catch {}
       try {
-        unlinkSync(lockPath);
-      } catch {}
+        const curRaw = readFileSync(lockPath, 'utf8').trim();
+        const curMeta = curRaw ? (JSON.parse(curRaw) as { token?: string }) : null;
+        if (curMeta?.token === lockToken) {
+          unlinkSync(lockPath);
+        }
+      } catch {
+        // never blindly unlink a successor's lock
+      }
     }
   }
 
@@ -1789,10 +1845,14 @@ export class X402ServiceMarketplaceStore {
     }
   }
 
-  private loadFromDisk(): void {
+  private loadFromDisk(opts?: { throwOnError?: boolean }): void {
     if (!this.persistPath || !existsSync(this.persistPath)) return;
     try {
-      const raw = JSON.parse(readFileSync(this.persistPath, 'utf8')) as Partial<PersistedMarketplaceData>;
+      const parsed = JSON.parse(readFileSync(this.persistPath, 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Marketplace store JSON root must be an object.');
+      }
+      const raw = parsed as Partial<PersistedMarketplaceData>;
       if (Array.isArray(raw.services)) {
         for (const s of raw.services) {
           if (s && typeof s.slug === 'string' && !this.services.has(s.slug)) {
@@ -1874,8 +1934,14 @@ export class X402ServiceMarketplaceStore {
         }
       }
       this.migrateLegacyUsedPaymentKeys();
-    } catch {
-      // ignore corrupt or unreadable cache file; keep in-memory defaults
+    } catch (err) {
+      if (opts?.throwOnError) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `X402_STORE_CORRUPT: Failed to read/parse authoritative marketplace store "${this.persistPath}" (${msg}); refusing mutation from stale cache.`,
+        );
+      }
+      // ignore corrupt or unreadable cache file on non-mutating initial boot; keep in-memory defaults
     }
   }
 
@@ -1885,7 +1951,7 @@ export class X402ServiceMarketplaceStore {
       if (!opts?.skipPreSync) {
         // Strictly monotonic merge from disk BEFORE persisting so a stale worker can NEVER
         // clobber fulfilled orders, receipts, or replay keys committed by another worker!
-        this.loadFromDisk();
+        this.loadFromDisk({ throwOnError: true });
       }
       for (const [fk, fv] of this.fulfilledOrders.entries()) {
         this.prunePendingForFulfilled(fv, fk);
@@ -2375,75 +2441,80 @@ export class X402ServiceMarketplaceStore {
     paymentIdentifier?: string;
     txEventIndex?: number;
   } {
-    const ownerScope = (pendingJob?.ownerDid || payment.payer || '').trim() || undefined;
-    const validated = this.validatePaymentHeader(slug, payment, {
-      ownerScope,
-      evidenceType: pendingJob?.evidenceType,
-    });
-    const svc = this.getService(slug)!;
-    const effectivePaymentIdentifier = pendingJob?.paymentIdentifier?.trim() || payment.paymentIdentifier?.trim() || undefined;
-    const effectiveTxEventIndex =
-      pendingJob?.txEventIndex !== undefined ? pendingJob.txEventIndex : payment.txEventIndex;
+    return this.withStoreLock(() => {
+      // Reload latest authoritative replay ledger under exclusive lock BEFORE validating!
+      // Guarantees one verified settlement event can back strictly ONE purchase across all warm stores/processes.
+      this.loadFromDisk({ throwOnError: true });
+      const ownerScope = (pendingJob?.ownerDid || payment.payer || '').trim() || undefined;
+      const validated = this.validatePaymentHeader(slug, payment, {
+        ownerScope,
+        evidenceType: pendingJob?.evidenceType,
+      });
+      const svc = this.getService(slug)!;
+      const effectivePaymentIdentifier = pendingJob?.paymentIdentifier?.trim() || payment.paymentIdentifier?.trim() || undefined;
+      const effectiveTxEventIndex =
+        pendingJob?.txEventIndex !== undefined ? pendingJob.txEventIndex : payment.txEventIndex;
 
-    const nowIso = new Date().toISOString();
-    if (!payment.dryRun) {
-      for (const key of validated.replayKeys) this.usedPaymentKeys.add(key);
-      // ATOMICALLY persist the recoverable paid fulfillment job (with original paid rail & input)
-      // in the EXACT SAME disk commit as the replay lock, so a crash before fulfillment NEVER
-      // strands a buyer with HTTP 409 or breaks recovery if the seller later reprices the service!
-      if (validated.txHash || effectivePaymentIdentifier) {
-        const pendingKey = buildX402PaymentRecoveryKey(svc.slug, {
-          paymentIdentifier: effectivePaymentIdentifier,
-          txHash: validated.txHash,
-          txEventIndex: effectiveTxEventIndex,
-          network: validated.rail.chain,
-          ownerScope: pendingJob?.ownerDid || validated.payer,
-        });
-        if (!this.pendingDeliveries.has(pendingKey)) {
-          this.pendingDeliveries.set(pendingKey, {
-            slug: svc.slug,
+      const nowIso = new Date().toISOString();
+      if (!payment.dryRun) {
+        for (const key of validated.replayKeys) this.usedPaymentKeys.add(key);
+        // ATOMICALLY persist the recoverable paid fulfillment job (with original paid rail & input)
+        // in the EXACT SAME disk commit as the replay lock, so a crash before fulfillment NEVER
+        // strands a buyer with HTTP 409 or breaks recovery if the seller later reprices the service!
+        if (validated.txHash || effectivePaymentIdentifier) {
+          const pendingKey = buildX402PaymentRecoveryKey(svc.slug, {
+            paymentIdentifier: effectivePaymentIdentifier,
             txHash: validated.txHash,
-            paymentId: validated.paymentId,
-            ...(effectivePaymentIdentifier ? { paymentIdentifier: effectivePaymentIdentifier } : {}),
-            ...(effectiveTxEventIndex !== undefined ? { txEventIndex: effectiveTxEventIndex } : {}),
-            payer: validated.payer,
-            ownerDid: pendingJob?.ownerDid,
-            orderId: pendingJob?.orderId ?? payment.orderId,
+            txEventIndex: effectiveTxEventIndex,
             network: validated.rail.chain,
-            asset: validated.rail.asset,
-            amountDisplay: validated.rail.amountDisplay,
-            settlementKind: pendingJob?.settlementKind ?? payment.settlementKind,
-            internalPaymentId: pendingJob?.internalPaymentId ?? payment.internalPaymentId,
-            paidRail: structuredClone(validated.rail),
-            originalInput: pendingJob?.originalInput ? structuredClone(pendingJob.originalInput) : undefined,
-            // Server-owned opaque per-purchase operation key persisted atomically with payment consumption
-            // (strictly separate from caller's local `paymentIdentifier` so two buyers never collide upstream!).
-            providerOperationKey: `pop_${randomBytes(16).toString('hex')}`,
-            providerStatus: 'not_started',
-            providerRevision: 0,
-            ...(svc.providerSupportsIdempotency !== undefined
-              ? { providerSupportsIdempotency: svc.providerSupportsIdempotency }
-              : {}),
-            attemptCount: 0,
-            error: 'Payment consumed; fulfillment pending.',
-            recordedAt: nowIso,
+            ownerScope: pendingJob?.ownerDid || validated.payer,
           });
+          if (!this.pendingDeliveries.has(pendingKey)) {
+            this.pendingDeliveries.set(pendingKey, {
+              slug: svc.slug,
+              txHash: validated.txHash,
+              paymentId: validated.paymentId,
+              ...(effectivePaymentIdentifier ? { paymentIdentifier: effectivePaymentIdentifier } : {}),
+              ...(effectiveTxEventIndex !== undefined ? { txEventIndex: effectiveTxEventIndex } : {}),
+              payer: validated.payer,
+              ownerDid: pendingJob?.ownerDid,
+              orderId: pendingJob?.orderId ?? payment.orderId,
+              network: validated.rail.chain,
+              asset: validated.rail.asset,
+              amountDisplay: validated.rail.amountDisplay,
+              settlementKind: pendingJob?.settlementKind ?? payment.settlementKind,
+              internalPaymentId: pendingJob?.internalPaymentId ?? payment.internalPaymentId,
+              paidRail: structuredClone(validated.rail),
+              originalInput: pendingJob?.originalInput ? structuredClone(pendingJob.originalInput) : undefined,
+              // Server-owned opaque per-purchase operation key persisted atomically with payment consumption
+              // (strictly separate from caller's local `paymentIdentifier` so two buyers never collide upstream!).
+              providerOperationKey: `pop_${randomBytes(16).toString('hex')}`,
+              providerStatus: 'not_started',
+              providerRevision: 0,
+              ...(svc.providerSupportsIdempotency !== undefined
+                ? { providerSupportsIdempotency: svc.providerSupportsIdempotency }
+                : {}),
+              attemptCount: 0,
+              error: 'Payment consumed; fulfillment pending.',
+              recordedAt: nowIso,
+            });
+          }
         }
       }
-    }
 
-    svc.invocationsCount += 1;
-    svc.updatedAt = nowIso;
-    this.saveToDisk();
+      svc.invocationsCount += 1;
+      svc.updatedAt = nowIso;
+      this.saveToDisk({ skipPreSync: true });
 
-    return {
-      rail: validated.rail,
-      paymentId: validated.paymentId,
-      txHash: validated.txHash,
-      payer: validated.payer,
-      ...(effectivePaymentIdentifier ? { paymentIdentifier: effectivePaymentIdentifier } : {}),
-      ...(effectiveTxEventIndex !== undefined ? { txEventIndex: effectiveTxEventIndex } : {}),
-    };
+      return {
+        rail: validated.rail,
+        paymentId: validated.paymentId,
+        txHash: validated.txHash,
+        payer: validated.payer,
+        ...(effectivePaymentIdentifier ? { paymentIdentifier: effectivePaymentIdentifier } : {}),
+        ...(effectiveTxEventIndex !== undefined ? { txEventIndex: effectiveTxEventIndex } : {}),
+      };
+    });
   }
 
   /**
@@ -2457,26 +2528,28 @@ export class X402ServiceMarketplaceStore {
     txHash: string,
     opts?: { paymentIdentifier?: string; txEventIndex?: number; ownerScope?: string },
   ): void {
-    this.syncFromDisk();
-    const svc = this.getService(slug);
-    this.usedPaymentKeys.delete(`pid:${slug}:${paymentId}`);
-    if (opts?.paymentIdentifier) {
-      const cleanId = opts.paymentIdentifier.trim();
-      this.usedPaymentKeys.delete(`id:${slug}:${cleanId}`);
-      if (opts.ownerScope) {
-        this.usedPaymentKeys.delete(`id:${slug}:${opts.ownerScope.trim()}:${cleanId}`);
+    this.withStoreLock(() => {
+      this.loadFromDisk({ throwOnError: true });
+      const svc = this.getService(slug);
+      this.usedPaymentKeys.delete(`pid:${slug}:${paymentId}`);
+      if (opts?.paymentIdentifier) {
+        const cleanId = opts.paymentIdentifier.trim();
+        this.usedPaymentKeys.delete(`id:${slug}:${cleanId}`);
+        if (opts.ownerScope) {
+          this.usedPaymentKeys.delete(`id:${slug}:${opts.ownerScope.trim()}:${cleanId}`);
+        }
       }
-    }
-    if (txHash) {
-      const normChain = normalizeMerchantChain(chain);
-      const normTx = normalizeX402TxHashForChain(normChain, txHash);
-      this.usedPaymentKeys.delete(`tx:${normChain}:${normTx}`);
-      this.usedPaymentKeys.delete(`tx:${normChain}:${normTx}#${opts?.txEventIndex ?? 0}`);
-    }
-    if (svc && svc.invocationsCount > 0) {
-      svc.invocationsCount -= 1;
-    }
-    this.saveToDisk({ skipPreSync: true });
+      if (txHash) {
+        const normChain = normalizeMerchantChain(chain);
+        const normTx = normalizeX402TxHashForChain(normChain, txHash);
+        this.usedPaymentKeys.delete(`tx:${normChain}:${normTx}`);
+        this.usedPaymentKeys.delete(`tx:${normChain}:${normTx}#${opts?.txEventIndex ?? 0}`);
+      }
+      if (svc && svc.invocationsCount > 0) {
+        svc.invocationsCount -= 1;
+      }
+      this.saveToDisk({ skipPreSync: true });
+    });
   }
 
   storeArtifact(serviceSlug: string, contentType: string, base64Data: string): X402StoredArtifact {
@@ -2731,7 +2804,7 @@ export class X402ServiceMarketplaceStore {
    */
   recordFulfilledOrder(record: X402FulfilledOrderRecord): { committed: boolean; record: X402FulfilledOrderRecord } {
     return this.withStoreLock(() => {
-      this.loadFromDisk();
+      this.loadFromDisk({ throwOnError: true });
       const recOwner = record.ownerDid || record.payer;
       const key = buildX402PaymentRecoveryKey(record.slug, {
         paymentIdentifier: record.paymentIdentifier,
@@ -2777,7 +2850,7 @@ export class X402ServiceMarketplaceStore {
     | { outcome: 'claimed'; pending: X402PendingDeliveryRecord; operationKey: string; attemptClaimId: string; revision: number }
     | { outcome: 'not_found' } {
     return this.withStoreLock(() => {
-      this.loadFromDisk();
+      this.loadFromDisk({ throwOnError: true });
       const fulfilled = this.getFulfilledOrder(slug, lookup);
       if (fulfilled) {
         return { outcome: 'already_fulfilled', fulfilled: structuredClone(fulfilled) };
@@ -2866,7 +2939,7 @@ export class X402ServiceMarketplaceStore {
     opts?: { expectedAttemptClaimId?: string },
   ): X402PendingDeliveryRecord | undefined {
     return this.withStoreLock(() => {
-      this.loadFromDisk();
+      this.loadFromDisk({ throwOnError: true });
       if (this.getFulfilledOrder(slug, lookup)) {
         // Another worker already fulfilled this order — refuse stale pending-state mutation!
         return undefined;
@@ -2975,7 +3048,7 @@ export class X402ServiceMarketplaceStore {
     opts?: { expectedAttemptClaimId?: string },
   ): { recorded: boolean; alreadyFulfilled?: X402FulfilledOrderRecord } {
     return this.withStoreLock(() => {
-      this.loadFromDisk();
+      this.loadFromDisk({ throwOnError: true });
       const lookup: X402PaymentRecoveryLookup = {
         paymentIdentifier: record.paymentIdentifier,
         txHash: record.txHash,
@@ -3075,7 +3148,7 @@ export class X402ServiceMarketplaceStore {
 
   recordReceipt(receipt: X402DeliveryReceipt): void {
     this.withStoreLock(() => {
-      this.loadFromDisk();
+      this.loadFromDisk({ throwOnError: true });
       if (!this.receipts.some((r) => r.receiptId === receipt.receiptId)) {
         this.receipts.push(receipt);
       }
