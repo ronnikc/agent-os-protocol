@@ -301,6 +301,21 @@ async function run(): Promise<void> {
     assert.equal(missingChainVerifier.code, BUYER_PROOF_CHAIN_VERIFIER_REQUIRED_CODE);
   }
 
+  // A temporary verifier outage must remain distinct from an invalid credential.
+  const offlineVerifier = await verifyConcordiumBuyerProofEnvelope({
+    requirements: parsed.info,
+    paymentNetwork: 'eip155:8453',
+    payerAddress: mixedCaseBaseAddr,
+    resourceOrigin: 'https://api.example.com',
+    proofInfo: v2ProofInfo,
+    referenceDate: fixedUtc,
+    chainVerifier: async () => {
+      throw new Error('Mock node unavailable');
+    },
+  });
+  assert.equal(offlineVerifier.valid, false);
+  if (!offlineVerifier.valid) assert.equal(offlineVerifier.code, 'buyer_proof_verifier_unavailable');
+
   // With chainVerifier returning inactive credential -> fail closed
   const revokedCred = await verifyConcordiumBuyerProofEnvelope({
     requirements: parsed.info,
@@ -498,6 +513,7 @@ async function run(): Promise<void> {
   assert.equal(isValidRfc3339DateTime('2026-02-30T00:00:00Z'), false);
   assert.equal(isValidRfc3339DateTime('2026-12-17'), false);
   assert.equal(isValidRfc3339DateTime('2026-12-17T00:00:45'), false);
+  assert.equal(isValidRfc3339DateTime('2026-12-17T12:34:60Z'), false, 'An ordinary UTC minute cannot have a leap second');
 
   // 10. Normative payer.key derivation (EVM secp256k1-uncompressed + Solana ed25519; rejects compressed & unsupported)
   for (const vec of fixturePack.payerKeyDerivation) {

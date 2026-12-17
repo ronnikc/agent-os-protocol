@@ -19,7 +19,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { assertSafeCommerceHttpsUrl } from './commerce-mcp-server.js';
 
@@ -112,6 +112,8 @@ export interface X402ServiceListing {
   status: 'active' | 'paused';
   verified: boolean;
   backendReady: boolean;
+  /** When false, an interrupted in-flight attempt without a provider job handle is preserved as uncertain for reconciliation instead of blindly re-invoking. */
+  providerSupportsIdempotency?: boolean;
   invocationsCount: number;
   createdAt: string;
   updatedAt: string;
@@ -142,6 +144,7 @@ export interface PublishX402ServiceInput {
   sampleInput?: Record<string, unknown>;
   status?: 'active' | 'paused';
   backendReady?: boolean;
+  providerSupportsIdempotency?: boolean;
 }
 
 export interface X402ServiceFilter {
@@ -199,6 +202,9 @@ export interface X402ParsedPaymentHeader {
   paymentId?: string;
   /** Client-known pre-payment identifier (e.g. scheme nonce / idempotency ID) established before settlement. */
   paymentIdentifier?: string;
+  /** Set true if multiple identifier fields (e.g. flat `paymentIdentifier` vs `extensions["payment-identifier"].info.id`) disagreed. */
+  paymentIdentifierConflict?: boolean;
+  paymentIdentifierConflictDetail?: string;
   /** Optional zero-based transfer/event index when multiple payments settle inside one batch transaction. */
   txEventIndex?: number;
   network: string;
@@ -257,6 +263,12 @@ export interface X402StoredArtifact {
 
 export interface X402ExecutionResult {
   ok: true;
+  /** True when the upstream provider accepted async work (HTTP 202) and final bytes are not ready yet. */
+  pending?: boolean;
+  /** Provider-issued job handle returned by the upstream provider (never fabricated from local op key). */
+  providerJobId?: string;
+  retryAfterSeconds?: number;
+  detail?: string;
   contentType: 'image/png' | 'image/svg+xml' | 'text/markdown' | 'application/json';
   text?: string;
   json?: Record<string, unknown>;
@@ -535,9 +547,56 @@ export async function executeX402Service(params: {
   resolvedKey: ServiceProviderKey | null;
   dryRun?: boolean;
   fetchImpl?: typeof fetch;
+  /** Stable per-order local operation / idempotency key forwarded to upstream providers. */
+  idempotencyKey?: string;
+  /** Provider-issued remote job handle for status/reconciliation across restarts. */
+  providerJobId?: string;
+  /** Optional cancellation signal propagated to outbound provider HTTP requests. */
+  signal?: AbortSignal;
+  /** Callback invoked as soon as the upstream provider returns a provider-issued job handle. */
+  onProviderAccepted?: (providerJobId: string) => void | Promise<void>;
 }): Promise<X402ExecutionResult> {
-  const { service, input, resolvedKey, dryRun = false } = params;
+  const { service, input, resolvedKey, dryRun = false, idempotencyKey, providerJobId, signal, onProviderAccepted } = params;
   const fetcher = params.fetchImpl ?? fetch;
+
+  const parseRetryAfter = (hdr: string | null): number | undefined => {
+    if (!hdr) return undefined;
+    const t = hdr.trim();
+    if (/^\d+$/.test(t)) return Math.max(0, Math.min(86_400, Number(t)));
+    const parsed = Date.parse(t);
+    if (Number.isFinite(parsed)) return Math.max(0, Math.min(86_400, Math.ceil((parsed - Date.now()) / 1000)));
+    return undefined;
+  };
+  const upstreamOpHeaders: Record<string, string> = {
+    ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey, 'X-Idempotency-Key': idempotencyKey } : {}),
+    ...(providerJobId ? { 'X-Provider-Job-Id': providerJobId } : {}),
+  };
+  const handleUpstreamPending202 = async (
+    res: Response,
+    providerUsed: string,
+    modelUsed: string,
+    fallbackContentType: X402ExecutionResult['contentType'],
+  ): Promise<X402ExecutionResult> => {
+    const hdrJob = res.headers.get('x-provider-job-id')?.trim() || '';
+    const bodyObj = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    const bodyJob =
+      bodyObj && typeof bodyObj === 'object'
+        ? String(bodyObj.providerJobId ?? bodyObj.jobId ?? bodyObj.job_id ?? '').trim()
+        : '';
+    const acceptedJob = hdrJob || bodyJob || providerJobId || undefined;
+    if (acceptedJob) await onProviderAccepted?.(acceptedJob);
+    return {
+      ok: true,
+      pending: true,
+      ...(acceptedJob ? { providerJobId: acceptedJob } : {}),
+      retryAfterSeconds: parseRetryAfter(res.headers.get('retry-after')),
+      detail: `Upstream provider ${providerUsed}/${modelUsed} accepted async job${acceptedJob ? ` "${acceptedJob}"` : ''} (HTTP 202).`,
+      contentType: fallbackContentType,
+      providerUsed,
+      modelUsed,
+      liveModelExecuted: true,
+    };
+  };
 
   const skillPreamble = service.attachedSkills.length > 0
     ? `\nAttached Agent OS Skills: ${service.attachedSkills.join(', ')}.`
@@ -557,17 +616,23 @@ export async function executeX402Service(params: {
     const toolName = primaryMcp.toolName || service.slug;
     const rpcRes = await fetcher(safeUrl, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', Accept: 'application/json' },
+      headers: { 'content-type': 'application/json', Accept: 'application/json', ...upstreamOpHeaders },
       body: JSON.stringify({
         jsonrpc: '2.0',
-        id: `x402_${Date.now()}`,
+        id: idempotencyKey || `x402_${Date.now()}`,
         method: 'tools/call',
         params: { name: toolName, arguments: input },
       }),
+      signal,
     });
+    if (rpcRes.status === 202) {
+      return handleUpstreamPending202(rpcRes, 'mcp-streamable-http', `${safeUrl}#${toolName}`, 'application/json');
+    }
     if (!rpcRes.ok) {
       throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: MCP server ${safeUrl} returned HTTP ${rpcRes.status}`);
     }
+    const mcpJobId = rpcRes.headers.get('x-provider-job-id')?.trim() || undefined;
+    if (mcpJobId) await onProviderAccepted?.(mcpJobId);
     const rpcBody = (await rpcRes.json()) as {
       result?: { content?: Array<{ type?: string; text?: string; data?: string; mimeType?: string }>; structuredContent?: Record<string, unknown> };
       error?: { message?: string };
@@ -584,6 +649,7 @@ export async function executeX402Service(params: {
         providerUsed: 'mcp-streamable-http',
         modelUsed: `${safeUrl}#${toolName}`,
         liveModelExecuted: true,
+        ...(mcpJobId ? { providerJobId: mcpJobId } : {}),
       };
     }
     const textPart = rpcBody.result?.content?.map((c) => c.text || '').filter(Boolean).join('\n').trim();
@@ -595,6 +661,7 @@ export async function executeX402Service(params: {
       providerUsed: 'mcp-streamable-http',
       modelUsed: `${safeUrl}#${toolName}`,
       liveModelExecuted: true,
+      ...(mcpJobId ? { providerJobId: mcpJobId } : {}),
     };
   }
 
@@ -697,9 +764,16 @@ export async function executeX402Service(params: {
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${resolvedKey.apiKey}`,
+        ...upstreamOpHeaders,
       },
       body: JSON.stringify(bodyPayload),
+      signal,
     });
+    if (res.status === 202) {
+      return handleUpstreamPending202(res, 'openai', model, 'image/png');
+    }
+    const upstreamJobId = res.headers.get('x-provider-job-id')?.trim() || undefined;
+    if (upstreamJobId) await onProviderAccepted?.(upstreamJobId);
     if (!res.ok) {
       const errBody = await res.text().catch(() => '');
       const errHint = errBody.replace(/sk-[A-Za-z0-9_-]+/g, '[redacted]').slice(0, 260);
@@ -715,12 +789,13 @@ export async function executeX402Service(params: {
         providerUsed: 'openai',
         modelUsed: model,
         liveModelExecuted: true,
+        ...(upstreamJobId ? { providerJobId: upstreamJobId } : {}),
       };
     }
     const imgUrl = json?.data?.[0]?.url;
     if (imgUrl) {
       const safeImgUrl = assertSafeCommerceHttpsUrl(imgUrl);
-      const imgRes = await fetcher(safeImgUrl);
+      const imgRes = await fetcher(safeImgUrl, { signal });
       const buf = Buffer.from(await imgRes.arrayBuffer());
       return {
         ok: true,
@@ -729,6 +804,7 @@ export async function executeX402Service(params: {
         providerUsed: 'openai',
         modelUsed: model,
         liveModelExecuted: true,
+        ...(upstreamJobId ? { providerJobId: upstreamJobId } : {}),
       };
     }
     throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: OpenAI returned no image payload`);
@@ -743,12 +819,19 @@ export async function executeX402Service(params: {
         headers: {
           'content-type': 'application/json',
           'x-goog-api-key': resolvedKey.apiKey,
+          ...upstreamOpHeaders,
         },
         body: JSON.stringify({
           instances: [{ prompt: fullPrompt }],
           parameters: { sampleCount: 1, aspectRatio: '1:1' },
         }),
+        signal,
       });
+      if (res.status === 202) {
+        return handleUpstreamPending202(res, 'gemini', model, 'image/png');
+      }
+      const upstreamJobId = res.headers.get('x-provider-job-id')?.trim() || undefined;
+      if (upstreamJobId) await onProviderAccepted?.(upstreamJobId);
       if (!res.ok) {
         throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: Gemini Imagen HTTP ${res.status}`);
       }
@@ -762,6 +845,7 @@ export async function executeX402Service(params: {
         providerUsed: 'gemini',
         modelUsed: model,
         liveModelExecuted: true,
+        ...(upstreamJobId ? { providerJobId: upstreamJobId } : {}),
       };
     }
     const res = await fetcher(`${base}/models/${encodeURIComponent(model)}:generateContent`, {
@@ -769,12 +853,19 @@ export async function executeX402Service(params: {
       headers: {
         'content-type': 'application/json',
         'x-goog-api-key': resolvedKey.apiKey,
+        ...upstreamOpHeaders,
       },
       body: JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
         generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
       }),
+      signal,
     });
+    if (res.status === 202) {
+      return handleUpstreamPending202(res, 'gemini', model, 'image/png');
+    }
+    const upstreamJobId = res.headers.get('x-provider-job-id')?.trim() || undefined;
+    if (upstreamJobId) await onProviderAccepted?.(upstreamJobId);
     if (!res.ok) {
       throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: Gemini image generateContent HTTP ${res.status}`);
     }
@@ -792,6 +883,7 @@ export async function executeX402Service(params: {
       providerUsed: 'gemini',
       modelUsed: model,
       liveModelExecuted: true,
+      ...(upstreamJobId ? { providerJobId: upstreamJobId } : {}),
     };
   }
 
@@ -804,6 +896,7 @@ export async function executeX402Service(params: {
         'content-type': 'application/json',
         'x-api-key': resolvedKey.apiKey,
         'anthropic-version': '2023-06-01',
+        ...upstreamOpHeaders,
       },
       body: JSON.stringify({
         model,
@@ -811,11 +904,25 @@ export async function executeX402Service(params: {
         system: systemPrompt,
         messages: [{ role: 'user', content: userPrompt }],
       }),
+      signal,
     });
+    if (res.status === 202) {
+      return handleUpstreamPending202(res, 'anthropic', model, 'text/markdown');
+    }
+    const upstreamJobId = res.headers.get('x-provider-job-id')?.trim() || undefined;
+    if (upstreamJobId) await onProviderAccepted?.(upstreamJobId);
     if (!res.ok) throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: Anthropic HTTP ${res.status}`);
     const json = (await res.json()) as { content?: Array<{ text?: string }> };
     const text = json?.content?.map((c) => c.text || '').join('\n').trim() || '';
-    return { ok: true, contentType: 'text/markdown', text, providerUsed: 'anthropic', modelUsed: model, liveModelExecuted: true };
+    return {
+      ok: true,
+      contentType: 'text/markdown',
+      text,
+      providerUsed: 'anthropic',
+      modelUsed: model,
+      liveModelExecuted: true,
+      ...(upstreamJobId ? { providerJobId: upstreamJobId } : {}),
+    };
   }
 
   if (provider.includes('gemini')) {
@@ -825,18 +932,33 @@ export async function executeX402Service(params: {
       headers: {
         'content-type': 'application/json',
         'x-goog-api-key': resolvedKey.apiKey,
+        ...upstreamOpHeaders,
       },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
       }),
+      signal,
     });
+    if (res.status === 202) {
+      return handleUpstreamPending202(res, 'gemini', model, 'text/markdown');
+    }
+    const upstreamJobId = res.headers.get('x-provider-job-id')?.trim() || undefined;
+    if (upstreamJobId) await onProviderAccepted?.(upstreamJobId);
     if (!res.ok) throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: Gemini HTTP ${res.status}`);
     const json = (await res.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
     };
     const text = json?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('\n').trim() || '';
-    return { ok: true, contentType: 'text/markdown', text, providerUsed: 'gemini', modelUsed: model, liveModelExecuted: true };
+    return {
+      ok: true,
+      contentType: 'text/markdown',
+      text,
+      providerUsed: 'gemini',
+      modelUsed: model,
+      liveModelExecuted: true,
+      ...(upstreamJobId ? { providerJobId: upstreamJobId } : {}),
+    };
   }
 
   // OpenAI-compatible (OpenAI, OpenRouter, Ollama)
@@ -853,6 +975,7 @@ export async function executeX402Service(params: {
     headers: {
       'content-type': 'application/json',
       authorization: `Bearer ${resolvedKey.apiKey}`,
+      ...upstreamOpHeaders,
     },
     body: JSON.stringify({
       model,
@@ -861,11 +984,25 @@ export async function executeX402Service(params: {
         { role: 'user', content: userPrompt },
       ],
     }),
+    signal,
   });
+  if (res.status === 202) {
+    return handleUpstreamPending202(res, provider, model, service.outputType === 'application/json' ? 'application/json' : 'text/markdown');
+  }
+  const upstreamJobId = res.headers.get('x-provider-job-id')?.trim() || undefined;
+  if (upstreamJobId) await onProviderAccepted?.(upstreamJobId);
   if (!res.ok) throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: OpenAI-compatible HTTP ${res.status}`);
   const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
   const text = json?.choices?.[0]?.message?.content?.trim() || '';
-  return { ok: true, contentType: 'text/markdown', text, providerUsed: provider, modelUsed: model, liveModelExecuted: true };
+  return {
+    ok: true,
+    contentType: service.outputType === 'application/json' ? 'application/json' : 'text/markdown',
+    text,
+    providerUsed: provider,
+    modelUsed: model,
+    liveModelExecuted: true,
+    ...(upstreamJobId ? { providerJobId: upstreamJobId } : {}),
+  };
 }
 
 export function decimalsForX402Asset(asset: string, network?: string): number {
@@ -1013,6 +1150,10 @@ export function parseQuotedX402Rail(
 
 export interface BuildX402PaymentHeaderInput {
   paymentId?: string;
+  /** Client-known pre-payment identifier (e.g. scheme nonce / idempotency ID) for dropped-response recovery. */
+  paymentIdentifier?: string;
+  /** Optional zero-based transfer/event index when multiple payments settle in one batch transaction. */
+  txEventIndex?: number;
   network: string;
   asset: string;
   payTo: string;
@@ -1029,7 +1170,8 @@ export interface BuildX402PaymentHeaderInput {
 
 /**
  * Single canonical x402 payment header serializer shared by hosted runner, dedicated client & CLI.
- * Always emits exact `payTo` + `amountDisplay` (formatted strictly from base units) + `amountAtomic`.
+ * Always emits exact `payTo` + `amountDisplay` (formatted strictly from base units) + `amountAtomic`,
+ * and preserves optional `paymentIdentifier` and `txEventIndex` recovery fields.
  */
 export function buildX402PaymentHeaderPayload(input: BuildX402PaymentHeaderInput): Record<string, unknown> {
   const network = normalizeMerchantChain(input.network);
@@ -1040,6 +1182,9 @@ export function buildX402PaymentHeaderPayload(input: BuildX402PaymentHeaderInput
   if (!/^\d+$/.test(atomicStr) || BigInt(atomicStr) <= 0n) {
     throw new Error(`INVALID_ATOMIC_AMOUNT: Expected positive integer base units, got "${atomicStr}".`);
   }
+  if (input.txEventIndex !== undefined && (!Number.isInteger(input.txEventIndex) || input.txEventIndex < 0)) {
+    throw new Error(`INVALID_TX_EVENT_INDEX: Expected non-negative integer txEventIndex, got "${String(input.txEventIndex)}".`);
+  }
   const amountDisplay = formatBaseUnitsToDecimal(atomicStr, decimals);
   const payload: Record<string, unknown> = {
     network,
@@ -1049,6 +1194,17 @@ export function buildX402PaymentHeaderPayload(input: BuildX402PaymentHeaderInput
     amountAtomic: atomicStr,
   };
   if (input.paymentId) payload.paymentId = input.paymentId;
+  if (typeof input.paymentIdentifier === 'string' && input.paymentIdentifier.trim()) {
+    const cleanId = input.paymentIdentifier.trim();
+    payload.paymentIdentifier = cleanId;
+    // Standard x402 `payment-identifier` extension mapping alongside compatibility field
+    payload.extensions = {
+      'payment-identifier': {
+        info: { id: cleanId },
+      },
+    };
+  }
+  if (input.txEventIndex !== undefined) payload.txEventIndex = input.txEventIndex;
   if (input.payer) payload.payer = input.payer;
   if (input.txHash) payload.txHash = input.txHash;
   if (input.signature) payload.signature = input.signature;
@@ -1093,14 +1249,30 @@ export function parseX402PaymentHeader(rawHeader: string | undefined | null): X4
           continue;
         }
       }
-      const rawPaymentIdentifier =
-        typeof parsed.paymentIdentifier === 'string' && parsed.paymentIdentifier.trim()
-          ? parsed.paymentIdentifier.trim()
-          : typeof parsed.paymentNonce === 'string' && parsed.paymentNonce.trim()
-            ? parsed.paymentNonce.trim()
-            : typeof parsed.authorizationNonce === 'string' && parsed.authorizationNonce.trim()
-              ? parsed.authorizationNonce.trim()
-              : undefined;
+      const extPaymentIdRaw = (
+        (parsed.extensions as Record<string, unknown> | undefined)?.['payment-identifier'] as
+          | { info?: { id?: unknown } }
+          | undefined
+      )?.info?.id;
+      const suppliedIds: Array<{ field: string; value: string }> = [];
+      if (typeof parsed.paymentIdentifier === 'string' && parsed.paymentIdentifier.trim()) {
+        suppliedIds.push({ field: 'paymentIdentifier', value: parsed.paymentIdentifier.trim() });
+      }
+      if (typeof extPaymentIdRaw === 'string' && extPaymentIdRaw.trim()) {
+        suppliedIds.push({ field: 'extensions.payment-identifier.info.id', value: extPaymentIdRaw.trim() });
+      }
+      if (typeof parsed.paymentNonce === 'string' && parsed.paymentNonce.trim()) {
+        suppliedIds.push({ field: 'paymentNonce', value: parsed.paymentNonce.trim() });
+      }
+      if (typeof parsed.authorizationNonce === 'string' && parsed.authorizationNonce.trim()) {
+        suppliedIds.push({ field: 'authorizationNonce', value: parsed.authorizationNonce.trim() });
+      }
+      const distinctIds = [...new Set(suppliedIds.map((s) => s.value))];
+      const paymentIdentifierConflict = distinctIds.length > 1;
+      const paymentIdentifierConflictDetail = paymentIdentifierConflict
+        ? `Conflicting payment identifiers supplied in x-payment header: ${suppliedIds.map((s) => `${s.field}="${s.value}"`).join(' vs ')}.`
+        : undefined;
+      const rawPaymentIdentifier = suppliedIds[0]?.value;
       const rawTxEventIndex =
         typeof parsed.txEventIndex === 'number' && Number.isInteger(parsed.txEventIndex) && parsed.txEventIndex >= 0
           ? parsed.txEventIndex
@@ -1108,6 +1280,9 @@ export function parseX402PaymentHeader(rawHeader: string | undefined | null): X4
       return {
         paymentId: typeof parsed.paymentId === 'string' ? parsed.paymentId.trim() : undefined,
         ...(rawPaymentIdentifier ? { paymentIdentifier: rawPaymentIdentifier } : {}),
+        ...(paymentIdentifierConflict
+          ? { paymentIdentifierConflict: true, paymentIdentifierConflictDetail }
+          : {}),
         ...(rawTxEventIndex !== undefined ? { txEventIndex: rawTxEventIndex } : {}),
         network,
         asset,
@@ -1360,6 +1535,18 @@ export interface X402PendingDeliveryRecord {
   paidRail?: X402PaymentRail;
   /** Original paid invocation payload persisted so recovery executes the EXACT original job (never allowing prompt substitution). */
   originalInput?: Record<string, unknown>;
+  /** Local stable operation / idempotency key sent to upstream provider (distinct from `providerJobId`). */
+  providerOperationKey?: string;
+  /** Provider-issued remote job handle returned by upstream provider. */
+  providerJobId?: string;
+  /** Durable upstream provider execution state for crash/takeover reconciliation. */
+  providerStatus?: 'not_started' | 'in_flight' | 'accepted_pending' | 'uncertain_interrupted' | 'failed_retryable' | 'fulfilled';
+  /** Monotonic revision counter for pending provider state so long-lived workers always refresh newer disk claims. */
+  providerRevision?: number;
+  /** Whether the upstream provider declares contractual idempotency / safe status lookup. */
+  providerSupportsIdempotency?: boolean;
+  providerAttemptClaimId?: string;
+  providerAttemptStartedAt?: string;
   attemptCount?: number;
   error: string;
   recordedAt: string;
@@ -1369,20 +1556,43 @@ export interface X402PaymentRecoveryLookup {
   paymentIdentifier?: string;
   txHash?: string;
   txEventIndex?: number;
+  /** Optional chain / network used to preserve case for case-sensitive rails (e.g. Solana Base58). */
+  network?: string;
+  /** Authenticated owner/payer scope preventing local `paymentIdentifier` collisions across buyers. */
+  ownerScope?: string;
 }
 
 /**
- * Canonical per-payment storage/lock key supporting client-known pre-payment identifiers AND
- * multiple payments settling inside a single batch transaction (`txHash` + `txEventIndex`).
+ * Normalizes a transaction reference for replay & lookup keying:
+ *  - Lowercases case-insensitive hex hashes (`ccd:`, `eip155:`, `hosted:`).
+ *  - Preserves exact case for case-sensitive schemes such as Solana Base58 signatures (`solana:`).
+ */
+export function normalizeX402TxHashForChain(chain: string | undefined, txHash: string): string {
+  const clean = String(txHash || '').trim();
+  if (!clean) return '';
+  const normChain = String(chain || '').trim().toLowerCase();
+  if (normChain.startsWith('solana:') || (!normChain && /^[1-9A-HJ-NP-Za-km-z]{64,96}$/.test(clean) && !/^[0-9a-fA-F]{64}$/.test(clean))) {
+    return clean;
+  }
+  return clean.toLowerCase();
+}
+
+/**
+ * Canonical per-payment storage/lock key supporting opaque case-sensitive `paymentIdentifier`
+ * scoped per owner (`ownerScope`) AND multiple payments settling inside a single batch transaction
+ * (`txHash` + `txEventIndex`).
  */
 export function buildX402PaymentRecoveryKey(
   slug: string,
   lookup: X402PaymentRecoveryLookup,
 ): string {
   const cleanSlug = String(slug || '').trim().toLowerCase();
-  const cleanId = typeof lookup.paymentIdentifier === 'string' ? lookup.paymentIdentifier.trim().toLowerCase() : '';
-  if (cleanId) return `id:${cleanSlug}:${cleanId}`;
-  const cleanTx = typeof lookup.txHash === 'string' ? lookup.txHash.trim().toLowerCase() : '';
+  const cleanId = typeof lookup.paymentIdentifier === 'string' ? lookup.paymentIdentifier.trim() : '';
+  const cleanOwner = typeof lookup.ownerScope === 'string' ? lookup.ownerScope.trim() : '';
+  if (cleanId) {
+    return cleanOwner ? `id:${cleanSlug}:${cleanOwner}:${cleanId}` : `id:${cleanSlug}:${cleanId}`;
+  }
+  const cleanTx = normalizeX402TxHashForChain(lookup.network, lookup.txHash || '');
   if (typeof lookup.txEventIndex === 'number' && Number.isInteger(lookup.txEventIndex) && lookup.txEventIndex >= 0) {
     return `${cleanSlug}:${cleanTx}#${lookup.txEventIndex}`;
   }
@@ -1419,11 +1629,14 @@ function normalizeBuyerRequirementsForQuote(raw?: X402BuyerZkpRequirements): X40
 export class X402ServiceMarketplaceStore {
   private readonly services = new Map<string, X402ServiceListing>();
   private readonly usedPaymentKeys = new Set<string>();
+  /** Legacy multi-entry `:id:` transaction keys requiring operator reconciliation before further unverified reuse. */
+  private readonly legacyAmbiguousTxKeys = new Set<string>();
   private readonly receipts: X402DeliveryReceipt[] = [];
   private readonly artifacts = new Map<string, X402StoredArtifact>();
   private readonly fulfilledOrders = new Map<string, X402FulfilledOrderRecord>();
   private readonly pendingDeliveries = new Map<string, X402PendingDeliveryRecord>();
   private readonly persistPath?: string;
+  private lockDepth = 0;
 
   constructor(options?: { persistPath?: string; seedDefaults?: boolean }) {
     this.persistPath = options?.persistPath;
@@ -1435,51 +1648,277 @@ export class X402ServiceMarketplaceStore {
     this.loadFromDisk();
   }
 
+  /**
+   * Acquires an exclusive cross-process file lock (`<persistPath>.lock` via atomic O_CREAT|O_EXCL)
+   * around durable state transitions. Always released in `finally` strictly BEFORE any network I/O!
+   */
+  private withStoreLock<T>(fn: () => T): T {
+    if (!this.persistPath || this.lockDepth > 0) {
+      this.lockDepth += 1;
+      try {
+        return fn();
+      } finally {
+        this.lockDepth -= 1;
+      }
+    }
+    const dir = dirname(this.persistPath);
+    mkdirSync(dir, { recursive: true });
+    const lockPath = `${this.persistPath}.lock`;
+    const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+    const deadline = Date.now() + 5_000;
+    let fd: number | null = null;
+    while (fd === null) {
+      try {
+        fd = openSync(lockPath, 'wx', 0o600);
+      } catch (err: any) {
+        if (err?.code !== 'EEXIST') throw err;
+        try {
+          const st = statSync(lockPath);
+          if (Date.now() - st.mtimeMs > 15_000) {
+            try {
+              unlinkSync(lockPath);
+            } catch {
+              // another worker may have reclaimed it
+            }
+            continue;
+          }
+        } catch {
+          // lock just disappeared — retry immediately
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          throw new Error(`X402_STORE_LOCK_TIMEOUT: Timed out acquiring store lock "${lockPath}".`);
+        }
+        Atomics.wait(sleepBuf, 0, 0, 5);
+      }
+    }
+    this.lockDepth += 1;
+    try {
+      return fn();
+    } finally {
+      this.lockDepth -= 1;
+      try {
+        closeSync(fd);
+      } catch {}
+      try {
+        unlinkSync(lockPath);
+      } catch {}
+    }
+  }
+
+  /** Returns legacy ambiguous tx keys (`tx:<chain>:<normHash>`) flagged during store upgrade for operator reconciliation. */
+  getLegacyAmbiguousTransactions(): string[] {
+    return [...this.legacyAmbiguousTxKeys];
+  }
+
+  /** Synchronizes durable replay keys, fulfilled orders, and pending deliveries from disk (multi-worker coordination). */
+  syncFromDisk(): void {
+    this.loadFromDisk();
+  }
+
+  private migrateLegacyUsedPaymentKeys(): void {
+    // Legacy 06e3350 stores could save `tx:<chain>:<hash>:id:<legacyId>` keys.
+    // Unambiguous single-event records map once to `tx:<chain>:<normHash>#0` so consumed settlements
+    // stay consumed across upgrade while independently proven unused events (#1, #2, ...) remain available.
+    // Multiple distinct `:id:` entries for the same tx without event indices are flagged for reconciliation.
+    const legacyByTx = new Map<string, Set<string>>();
+    for (const key of [...this.usedPaymentKeys]) {
+      const m = /^tx:([^:]+:[^:]+):([^:]+):id:(.+)$/.exec(key);
+      if (!m) continue;
+      const chain = m[1]!;
+      const rawHash = m[2]!;
+      const legacyId = m[3]!;
+      const normHash = normalizeX402TxHashForChain(chain, rawHash);
+      const txBase = `tx:${chain}:${normHash}`;
+      let ids = legacyByTx.get(txBase);
+      if (!ids) {
+        ids = new Set<string>();
+        legacyByTx.set(txBase, ids);
+      }
+      ids.add(legacyId);
+    }
+    for (const [txBase, ids] of legacyByTx.entries()) {
+      const parts = txBase.split(':');
+      const chain = `${parts[1]}:${parts[2]}`;
+      const normHash = parts.slice(3).join(':');
+      // Check matching fulfilled/pending records to see if event indices were explicitly recorded.
+      const matchedIndices = new Set<number>();
+      let sawUnindexed = false;
+      for (const rec of this.fulfilledOrders.values()) {
+        if (normalizeX402TxHashForChain(rec.receipt.network || chain, rec.txHash) !== normHash) continue;
+        if (rec.txEventIndex !== undefined) matchedIndices.add(rec.txEventIndex);
+        else sawUnindexed = true;
+      }
+      for (const rec of this.pendingDeliveries.values()) {
+        if (normalizeX402TxHashForChain(rec.network || chain, rec.txHash) !== normHash) continue;
+        if (rec.txEventIndex !== undefined) matchedIndices.add(rec.txEventIndex);
+        else sawUnindexed = true;
+      }
+      if (ids.size === 1) {
+        const targetIdx = matchedIndices.size === 1 ? [...matchedIndices][0]! : 0;
+        this.usedPaymentKeys.add(`${txBase}#${targetIdx}`);
+      } else if (!sawUnindexed && matchedIndices.size >= ids.size) {
+        for (const idx of matchedIndices) {
+          this.usedPaymentKeys.add(`${txBase}#${idx}`);
+        }
+      } else {
+        // Ambiguous legacy history: multiple `:id:` suffixes on one tx without proven event indices!
+        this.usedPaymentKeys.add(`${txBase}#0`);
+        this.legacyAmbiguousTxKeys.add(txBase);
+      }
+    }
+  }
+
+  private prunePendingForFulfilled(record: X402FulfilledOrderRecord, primaryKey?: string): void {
+    if (primaryKey) this.pendingDeliveries.delete(primaryKey);
+    const recOwner = record.ownerDid || record.payer;
+    const recTxNorm = normalizeX402TxHashForChain(record.receipt.network, record.txHash);
+    for (const [pk, pv] of this.pendingDeliveries.entries()) {
+      if (pv.slug !== record.slug) continue;
+      const pvOwner = pv.ownerDid || pv.payer;
+      if (record.paymentIdentifier && pv.paymentIdentifier === record.paymentIdentifier && pvOwner === recOwner) {
+        this.pendingDeliveries.delete(pk);
+      } else if (
+        !record.paymentIdentifier &&
+        !pv.paymentIdentifier &&
+        normalizeX402TxHashForChain(pv.network ?? record.receipt.network, pv.txHash) === recTxNorm &&
+        (pv.txEventIndex ?? 0) === (record.txEventIndex ?? 0)
+      ) {
+        this.pendingDeliveries.delete(pk);
+      }
+    }
+  }
+
   private loadFromDisk(): void {
     if (!this.persistPath || !existsSync(this.persistPath)) return;
     try {
       const raw = JSON.parse(readFileSync(this.persistPath, 'utf8')) as Partial<PersistedMarketplaceData>;
       if (Array.isArray(raw.services)) {
         for (const s of raw.services) {
-          if (s && typeof s.slug === 'string') this.services.set(s.slug, s);
+          if (s && typeof s.slug === 'string' && !this.services.has(s.slug)) {
+            this.services.set(s.slug, s);
+          }
         }
       }
       if (Array.isArray(raw.usedPaymentKeys)) {
         for (const k of raw.usedPaymentKeys) this.usedPaymentKeys.add(String(k));
       }
       if (Array.isArray(raw.receipts)) {
-        this.receipts.push(...raw.receipts);
+        const existingReceiptIds = new Set(this.receipts.map((r) => r.receiptId));
+        for (const r of raw.receipts) {
+          if (r && typeof r.receiptId === 'string' && !existingReceiptIds.has(r.receiptId)) {
+            this.receipts.push(r);
+            existingReceiptIds.add(r.receiptId);
+          }
+        }
       }
       if (raw.fulfilledOrders && typeof raw.fulfilledOrders === 'object') {
         for (const [k, v] of Object.entries(raw.fulfilledOrders)) {
-          if (v && typeof v.txHash === 'string') this.fulfilledOrders.set(k, v);
+          if (v && typeof v.txHash === 'string') {
+            if (!this.fulfilledOrders.has(k)) {
+              this.fulfilledOrders.set(k, v);
+            }
+            this.prunePendingForFulfilled(v, k);
+          }
         }
       }
       if (raw.pendingDeliveries && typeof raw.pendingDeliveries === 'object') {
+        const statusRank = (s: X402PendingDeliveryRecord['providerStatus']): number => {
+          switch (s) {
+            case 'fulfilled':
+              return 5;
+            case 'uncertain_interrupted':
+              return 4;
+            case 'accepted_pending':
+              return 3;
+            case 'in_flight':
+              return 2;
+            case 'failed_retryable':
+              return 1;
+            default:
+              return 0;
+          }
+        };
         for (const [k, v] of Object.entries(raw.pendingDeliveries)) {
-          if (v && typeof v.txHash === 'string') this.pendingDeliveries.set(k, v);
+          if (
+            !v ||
+            typeof v.txHash !== 'string' ||
+            this.fulfilledOrders.has(k) ||
+            this.getFulfilledOrder(v.slug, {
+              paymentIdentifier: v.paymentIdentifier,
+              txHash: v.txHash,
+              txEventIndex: v.txEventIndex,
+              network: v.network ?? v.paidRail?.chain,
+              ownerScope: v.ownerDid || v.payer,
+            })
+          ) {
+            continue;
+          }
+          const local = this.pendingDeliveries.get(k);
+          if (!local) {
+            this.pendingDeliveries.set(k, v);
+          } else {
+            const diskRev = v.providerRevision ?? 0;
+            const localRev = local.providerRevision ?? 0;
+            const diskRank = statusRank(v.providerStatus);
+            const localRank = statusRank(local.providerStatus);
+            const diskIsNewer =
+              diskRev > localRev ||
+              (diskRev === localRev && diskRank > localRank) ||
+              (diskRev === localRev && diskRank === localRank && Boolean(v.providerJobId) && !local.providerJobId) ||
+              (diskRev === localRev && diskRank === localRank && (v.attemptCount ?? 0) > (local.attemptCount ?? 0));
+            if (diskIsNewer) {
+              this.pendingDeliveries.set(k, v);
+            }
+          }
         }
       }
+      this.migrateLegacyUsedPaymentKeys();
     } catch {
       // ignore corrupt or unreadable cache file; keep in-memory defaults
     }
   }
 
-  private saveToDisk(): void {
+  private saveToDisk(opts?: { skipPreSync?: boolean }): void {
     if (!this.persistPath) return;
-    mkdirSync(dirname(this.persistPath), { recursive: true });
-    const data: PersistedMarketplaceData = {
-      version: 1,
-      services: [...this.services.values()],
-      // Never silently truncate replay keys or durable receipts!
-      usedPaymentKeys: [...this.usedPaymentKeys],
-      receipts: [...this.receipts],
-      fulfilledOrders: Object.fromEntries(this.fulfilledOrders.entries()),
-      pendingDeliveries: Object.fromEntries(this.pendingDeliveries.entries()),
-    };
-    const tmp = `${this.persistPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-    writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-    renameSync(tmp, this.persistPath);
+    this.withStoreLock(() => {
+      if (!opts?.skipPreSync) {
+        // Strictly monotonic merge from disk BEFORE persisting so a stale worker can NEVER
+        // clobber fulfilled orders, receipts, or replay keys committed by another worker!
+        this.loadFromDisk();
+      }
+      for (const [fk, fv] of this.fulfilledOrders.entries()) {
+        this.prunePendingForFulfilled(fv, fk);
+      }
+      mkdirSync(dirname(this.persistPath!), { recursive: true });
+      const data: PersistedMarketplaceData = {
+        version: 1,
+        services: [...this.services.values()],
+        // Never silently truncate replay keys or durable receipts!
+        usedPaymentKeys: [...this.usedPaymentKeys],
+        receipts: [...this.receipts],
+        fulfilledOrders: Object.fromEntries(this.fulfilledOrders.entries()),
+        pendingDeliveries: Object.fromEntries(this.pendingDeliveries.entries()),
+      };
+      const tmp = `${this.persistPath!}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+      writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+      const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+      for (let attempt = 0; attempt < 8; attempt++) {
+        try {
+          renameSync(tmp, this.persistPath!);
+          return;
+        } catch (err: any) {
+          if ((err?.code === 'EPERM' || err?.code === 'EACCES') && attempt < 7) {
+            Atomics.wait(sleepBuf, 0, 0, 5);
+            continue;
+          }
+          try {
+            unlinkSync(tmp);
+          } catch {}
+          throw err;
+        }
+      }
+    });
   }
 
   publishService(input: PublishX402ServiceInput): X402ServiceListing {
@@ -1582,6 +2021,11 @@ export class X402ServiceMarketplaceStore {
       backendReady: typeof input.backendReady === 'boolean'
         ? input.backendReady
         : (executionMode === 'mcp-tool' && normalizedMcpConnectors.length > 0),
+      ...(typeof input.providerSupportsIdempotency === 'boolean'
+        ? { providerSupportsIdempotency: input.providerSupportsIdempotency }
+        : existing?.providerSupportsIdempotency !== undefined
+          ? { providerSupportsIdempotency: existing.providerSupportsIdempotency }
+          : {}),
       invocationsCount: existing?.invocationsCount ?? 0,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -1788,10 +2232,21 @@ export class X402ServiceMarketplaceStore {
   validatePaymentHeader(
     slug: string,
     payment: X402ParsedPaymentHeader,
+    options?: {
+      deferEventReplayUntilVerified?: boolean;
+      ownerScope?: string;
+      evidenceType?: 'event_log' | 'parsed_instruction' | 'simple_transfer' | 'tx_balance_delta';
+    },
   ): { rail: X402PaymentRail; paymentId: string; txHash: string; payer: string; replayKeys: string[] } {
     const svc = this.getService(slug);
     if (!svc) throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".`);
     if (svc.status !== 'active') throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_PAUSED}: Service "${slug}" is paused.`);
+
+    if (payment.paymentIdentifierConflict) {
+      throw new Error(
+        `${X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID}: ${payment.paymentIdentifierConflictDetail || 'Conflicting payment identifiers supplied in payment header.'}`,
+      );
+    }
 
     const rail = svc.paymentRails.find(
       (r) =>
@@ -1821,26 +2276,67 @@ export class X402ServiceMarketplaceStore {
 
     const paymentId = payment.paymentId || `pay_${randomBytes(6).toString('hex')}`;
     const paymentIdentifier = payment.paymentIdentifier?.trim() || undefined;
+    const ownerScope = (options?.ownerScope || payment.payer || '').trim() || undefined;
     const txEventIndex =
       typeof payment.txEventIndex === 'number' && Number.isInteger(payment.txEventIndex) && payment.txEventIndex >= 0
         ? payment.txEventIndex
         : undefined;
     const replayKeys = [`pid:${slug}:${paymentId}`];
     if (paymentIdentifier) {
-      replayKeys.push(`id:${slug}:${paymentIdentifier.toLowerCase()}`);
+      // Scope opaque case-sensitive paymentIdentifier per owner so two distinct buyers never collide on local IDs!
+      replayKeys.push(ownerScope ? `id:${slug}:${ownerScope}:${paymentIdentifier}` : `id:${slug}:${paymentIdentifier}`);
     }
+    // SECURITY INVARIANT: On-chain transaction replay protection MUST be scoped strictly by the
+    // verifier-proven on-chain event index (`tx:<chain>:<normTxHash>#<eventIndex>`), OR tx-level
+    // `tx:<chain>:<normTxHash>#tx` when only aggregate balance-delta evidence exists — NEVER by an
+    // arbitrary caller-chosen `paymentIdentifier`! Case is preserved for Solana Base58 signatures.
+    const effectiveEventIndex = txEventIndex ?? 0;
+    const txReplayKeysToCheck: string[] = [];
     if (txHash) {
-      if (txEventIndex !== undefined) {
-        replayKeys.push(`tx:${rail.chain}:${txHash.toLowerCase()}#${txEventIndex}`);
-      } else if (paymentIdentifier) {
-        replayKeys.push(`tx:${rail.chain}:${txHash.toLowerCase()}:id:${paymentIdentifier.toLowerCase()}`);
+      const normTx = normalizeX402TxHashForChain(rail.chain, txHash);
+      const txBase = `tx:${rail.chain}:${normTx}`;
+      if (this.legacyAmbiguousTxKeys.has(txBase)) {
+        throw new Error(
+          `${X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED}: LEGACY_AMBIGUOUS_SETTLEMENT_RECONCILIATION_REQUIRED for "${txBase}" (multiple legacy unindexed settlements recorded; operator reconciliation required).`,
+        );
+      }
+      const txLevelKey = `${txBase}#tx`;
+      const legacyBareKey = txBase;
+      if (options?.evidenceType === 'tx_balance_delta') {
+        if (txEventIndex !== undefined && txEventIndex > 0) {
+          throw new Error(
+            `${X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID}: X402_PAYMENT_TX_LEVEL_ONLY — aggregate balance-delta evidence cannot verify batch txEventIndex=${txEventIndex}.`,
+          );
+        }
+        replayKeys.push(txLevelKey);
+        txReplayKeysToCheck.push(legacyBareKey, `${txBase}#0`);
+        // Reverse check: if ANY parsed event index (`tx:<chain>:<normTx>#<n>`) was already consumed,
+        // refuse aggregate `tx_balance_delta` reuse on the same transaction!
+        if (!payment.dryRun) {
+          for (const existingKey of this.usedPaymentKeys) {
+            if (existingKey.startsWith(`${txBase}#`)) {
+              throw new Error(
+                `${X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED}: Payment "${existingKey}" was already consumed by the Pay-Once Idempotency Ledger (aggregate balance-delta cannot reuse a transaction with consumed events).`,
+              );
+            }
+          }
+        }
       } else {
-        replayKeys.push(`tx:${rail.chain}:${txHash.toLowerCase()}`);
+        const eventReplayKey = `${txBase}#${effectiveEventIndex}`;
+        if (!options?.deferEventReplayUntilVerified || txEventIndex !== undefined) {
+          replayKeys.push(eventReplayKey);
+          txReplayKeysToCheck.push(txLevelKey);
+          if (effectiveEventIndex === 0) {
+            txReplayKeysToCheck.push(legacyBareKey);
+          }
+        } else {
+          txReplayKeysToCheck.push(legacyBareKey, txLevelKey);
+        }
       }
     }
 
     if (!payment.dryRun) {
-      for (const key of replayKeys) {
+      for (const key of [...replayKeys, ...txReplayKeysToCheck]) {
         if (this.usedPaymentKeys.has(key)) {
           throw new Error(
             `${X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED}: Payment "${key}" was already consumed by the Pay-Once Idempotency Ledger.`,
@@ -1866,6 +2362,7 @@ export class X402ServiceMarketplaceStore {
       orderId?: string;
       paymentIdentifier?: string;
       txEventIndex?: number;
+      evidenceType?: 'event_log' | 'parsed_instruction' | 'simple_transfer' | 'tx_balance_delta';
       settlementKind?: string;
       internalPaymentId?: string;
       originalInput?: Record<string, unknown>;
@@ -1878,7 +2375,11 @@ export class X402ServiceMarketplaceStore {
     paymentIdentifier?: string;
     txEventIndex?: number;
   } {
-    const validated = this.validatePaymentHeader(slug, payment);
+    const ownerScope = (pendingJob?.ownerDid || payment.payer || '').trim() || undefined;
+    const validated = this.validatePaymentHeader(slug, payment, {
+      ownerScope,
+      evidenceType: pendingJob?.evidenceType,
+    });
     const svc = this.getService(slug)!;
     const effectivePaymentIdentifier = pendingJob?.paymentIdentifier?.trim() || payment.paymentIdentifier?.trim() || undefined;
     const effectiveTxEventIndex =
@@ -1895,6 +2396,8 @@ export class X402ServiceMarketplaceStore {
           paymentIdentifier: effectivePaymentIdentifier,
           txHash: validated.txHash,
           txEventIndex: effectiveTxEventIndex,
+          network: validated.rail.chain,
+          ownerScope: pendingJob?.ownerDid || validated.payer,
         });
         if (!this.pendingDeliveries.has(pendingKey)) {
           this.pendingDeliveries.set(pendingKey, {
@@ -1913,6 +2416,14 @@ export class X402ServiceMarketplaceStore {
             internalPaymentId: pendingJob?.internalPaymentId ?? payment.internalPaymentId,
             paidRail: structuredClone(validated.rail),
             originalInput: pendingJob?.originalInput ? structuredClone(pendingJob.originalInput) : undefined,
+            // Server-owned opaque per-purchase operation key persisted atomically with payment consumption
+            // (strictly separate from caller's local `paymentIdentifier` so two buyers never collide upstream!).
+            providerOperationKey: `pop_${randomBytes(16).toString('hex')}`,
+            providerStatus: 'not_started',
+            providerRevision: 0,
+            ...(svc.providerSupportsIdempotency !== undefined
+              ? { providerSupportsIdempotency: svc.providerSupportsIdempotency }
+              : {}),
             attemptCount: 0,
             error: 'Payment consumed; fulfillment pending.',
             recordedAt: nowIso,
@@ -1939,16 +2450,33 @@ export class X402ServiceMarketplaceStore {
    * Releases a locked payment key ONLY when upstream AI/MCP execution fails (HTTP 502) before any
    * deliverable was produced, so the buyer is not burned by a seller-side upstream outage.
    */
-  releaseConsumedPayment(slug: string, paymentId: string, chain: string, txHash: string): void {
+  releaseConsumedPayment(
+    slug: string,
+    paymentId: string,
+    chain: string,
+    txHash: string,
+    opts?: { paymentIdentifier?: string; txEventIndex?: number; ownerScope?: string },
+  ): void {
+    this.syncFromDisk();
     const svc = this.getService(slug);
     this.usedPaymentKeys.delete(`pid:${slug}:${paymentId}`);
+    if (opts?.paymentIdentifier) {
+      const cleanId = opts.paymentIdentifier.trim();
+      this.usedPaymentKeys.delete(`id:${slug}:${cleanId}`);
+      if (opts.ownerScope) {
+        this.usedPaymentKeys.delete(`id:${slug}:${opts.ownerScope.trim()}:${cleanId}`);
+      }
+    }
     if (txHash) {
-      this.usedPaymentKeys.delete(`tx:${normalizeMerchantChain(chain)}:${txHash.toLowerCase()}`);
+      const normChain = normalizeMerchantChain(chain);
+      const normTx = normalizeX402TxHashForChain(normChain, txHash);
+      this.usedPaymentKeys.delete(`tx:${normChain}:${normTx}`);
+      this.usedPaymentKeys.delete(`tx:${normChain}:${normTx}#${opts?.txEventIndex ?? 0}`);
     }
     if (svc && svc.invocationsCount > 0) {
       svc.invocationsCount -= 1;
     }
-    this.saveToDisk();
+    this.saveToDisk({ skipPreSync: true });
   }
 
   storeArtifact(serviceSlug: string, contentType: string, base64Data: string): X402StoredArtifact {
@@ -2197,92 +2725,336 @@ export class X402ServiceMarketplaceStore {
     return undefined;
   }
 
-  recordFulfilledOrder(record: X402FulfilledOrderRecord): void {
-    const key = buildX402PaymentRecoveryKey(record.slug, {
-      paymentIdentifier: record.paymentIdentifier,
-      txHash: record.txHash,
-      txEventIndex: record.txEventIndex,
-    });
-    this.fulfilledOrders.set(key, record);
-    this.pendingDeliveries.delete(key);
-    // Clean any legacy or alternate-key pending entry for the exact same payment
-    for (const [pk, pv] of this.pendingDeliveries.entries()) {
-      if (pv.slug !== record.slug) continue;
-      if (record.paymentIdentifier && pv.paymentIdentifier?.toLowerCase() === record.paymentIdentifier.toLowerCase()) {
-        this.pendingDeliveries.delete(pk);
-      } else if (
-        !record.paymentIdentifier &&
-        !pv.paymentIdentifier &&
-        pv.txHash.toLowerCase() === record.txHash.toLowerCase() &&
-        pv.txEventIndex === record.txEventIndex
-      ) {
-        this.pendingDeliveries.delete(pk);
+  /**
+   * Commits a fulfilled order record with cross-worker anti-stale-write fencing:
+   * reloads from disk under exclusive lock first, and NEVER overwrites an already-committed winning digest!
+   */
+  recordFulfilledOrder(record: X402FulfilledOrderRecord): { committed: boolean; record: X402FulfilledOrderRecord } {
+    return this.withStoreLock(() => {
+      this.loadFromDisk();
+      const recOwner = record.ownerDid || record.payer;
+      const key = buildX402PaymentRecoveryKey(record.slug, {
+        paymentIdentifier: record.paymentIdentifier,
+        txHash: record.txHash,
+        txEventIndex: record.txEventIndex,
+        network: record.receipt.network,
+        ownerScope: recOwner,
+      });
+      const existing = this.fulfilledOrders.get(key);
+      if (existing) {
+        // Another worker already won delivery for this paid order — refuse stale overwrite!
+        return { committed: false, record: existing };
       }
-    }
-    this.saveToDisk();
+      this.fulfilledOrders.set(key, record);
+      this.prunePendingForFulfilled(record, key);
+      this.saveToDisk({ skipPreSync: true });
+      return { committed: true, record };
+    });
+  }
+
+  /**
+   * Single authoritative transactional dispatch admission & claim gate shared by all workers/processes:
+   * 1) Re-reads authoritative terminal result, pending revision, current attempt, and retry contract under lock.
+   * 2) Returns winning receipt immediately if already fulfilled.
+   * 3) Enforces unified conservative retry eligibility ONCE: any previously dispatched job (`in_flight`,
+   *    `accepted_pending`, `uncertain_interrupted`, or legacy `failed_retryable`) without an explicitly
+   *    declared idempotent retry contract returns `reconciliation_required` with zero duplicate dispatch.
+   * 4) Otherwise atomically claims the job (`in_flight`, `attemptClaimId`, bumped `providerRevision`,
+   *    server-owned `providerOperationKey`), persists to disk, and releases lock BEFORE any network I/O!
+   */
+  claimPendingProviderDispatch(
+    slug: string,
+    lookup: X402PaymentRecoveryLookup,
+    opts: {
+      attemptClaimId: string;
+      fallbackOperationKey: string;
+      serviceSupportsIdempotency?: boolean;
+      requestedProviderJobId?: string;
+    },
+  ):
+    | { outcome: 'already_fulfilled'; fulfilled: X402FulfilledOrderRecord }
+    | { outcome: 'reconciliation_required'; pending: X402PendingDeliveryRecord }
+    | { outcome: 'claimed'; pending: X402PendingDeliveryRecord; operationKey: string; attemptClaimId: string; revision: number }
+    | { outcome: 'not_found' } {
+    return this.withStoreLock(() => {
+      this.loadFromDisk();
+      const fulfilled = this.getFulfilledOrder(slug, lookup);
+      if (fulfilled) {
+        return { outcome: 'already_fulfilled', fulfilled: structuredClone(fulfilled) };
+      }
+      const existing = this.getPendingDeliveryByLookup(slug, lookup);
+      if (!existing) {
+        return { outcome: 'not_found' };
+      }
+      const key = buildX402PaymentRecoveryKey(existing.slug, {
+        paymentIdentifier: existing.paymentIdentifier,
+        txHash: existing.txHash,
+        txEventIndex: existing.txEventIndex,
+        network: existing.network ?? existing.paidRail?.chain,
+        ownerScope: existing.ownerDid || existing.payer,
+      });
+      if (this.fulfilledOrders.has(key)) {
+        const win = this.fulfilledOrders.get(key)!;
+        this.prunePendingForFulfilled(win, key);
+        return { outcome: 'already_fulfilled', fulfilled: structuredClone(win) };
+      }
+      const explicitSafeRetry =
+        opts.serviceSupportsIdempotency === true && existing.providerSupportsIdempotency !== false;
+      const neverDispatched =
+        existing.providerStatus === undefined || existing.providerStatus === 'not_started';
+      if (!neverDispatched && !explicitSafeRetry) {
+        const updated: X402PendingDeliveryRecord = {
+          ...existing,
+          providerOperationKey: existing.providerOperationKey || opts.fallbackOperationKey,
+          ...(existing.providerJobId || opts.requestedProviderJobId
+            ? { providerJobId: existing.providerJobId || opts.requestedProviderJobId }
+            : {}),
+          providerStatus:
+            existing.providerStatus === 'accepted_pending' ? 'accepted_pending' : 'uncertain_interrupted',
+          providerRevision: (existing.providerRevision ?? 0) + 1,
+          error:
+            'Previous provider submission is already in flight, accepted, or uncertain without a declared idempotent retry contract; preserving state for reconciliation.',
+        };
+        this.pendingDeliveries.set(key, updated);
+        this.saveToDisk({ skipPreSync: true });
+        return { outcome: 'reconciliation_required', pending: structuredClone(updated) };
+      }
+      const operationKey = existing.providerOperationKey || opts.fallbackOperationKey;
+      const nextRev = (existing.providerRevision ?? 0) + 1;
+      const claimed: X402PendingDeliveryRecord = {
+        ...existing,
+        providerOperationKey: operationKey,
+        ...(existing.providerJobId || opts.requestedProviderJobId
+          ? { providerJobId: existing.providerJobId || opts.requestedProviderJobId }
+          : {}),
+        providerStatus: 'in_flight',
+        ...(opts.serviceSupportsIdempotency !== undefined
+          ? { providerSupportsIdempotency: opts.serviceSupportsIdempotency }
+          : {}),
+        providerAttemptClaimId: opts.attemptClaimId,
+        providerAttemptStartedAt: new Date().toISOString(),
+        providerRevision: nextRev,
+      };
+      this.pendingDeliveries.set(key, claimed);
+      this.saveToDisk({ skipPreSync: true });
+      return {
+        outcome: 'claimed',
+        pending: structuredClone(claimed),
+        operationKey,
+        attemptClaimId: opts.attemptClaimId,
+        revision: nextRev,
+      };
+    });
+  }
+
+  /** Persists upstream provider operation key / job handle / status on an active pending delivery record. */
+  updatePendingProviderState(
+    slug: string,
+    lookup: X402PaymentRecoveryLookup,
+    patch: Partial<
+      Pick<
+        X402PendingDeliveryRecord,
+        | 'providerOperationKey'
+        | 'providerJobId'
+        | 'providerStatus'
+        | 'providerSupportsIdempotency'
+        | 'providerAttemptClaimId'
+        | 'providerAttemptStartedAt'
+        | 'error'
+      >
+    >,
+    opts?: { expectedAttemptClaimId?: string },
+  ): X402PendingDeliveryRecord | undefined {
+    return this.withStoreLock(() => {
+      this.loadFromDisk();
+      if (this.getFulfilledOrder(slug, lookup)) {
+        // Another worker already fulfilled this order — refuse stale pending-state mutation!
+        return undefined;
+      }
+      const existing = this.getPendingDeliveryByLookup(slug, lookup);
+      if (!existing) return undefined;
+      if (
+        opts?.expectedAttemptClaimId &&
+        existing.providerAttemptClaimId &&
+        existing.providerAttemptClaimId !== opts.expectedAttemptClaimId
+      ) {
+        // Stale attempt no longer owns this pending job — refuse clobbering newer attempt metadata!
+        return undefined;
+      }
+      const key = buildX402PaymentRecoveryKey(existing.slug, {
+        paymentIdentifier: existing.paymentIdentifier,
+        txHash: existing.txHash,
+        txEventIndex: existing.txEventIndex,
+        network: existing.network ?? existing.paidRail?.chain,
+        ownerScope: existing.ownerDid || existing.payer,
+      });
+      if (this.fulfilledOrders.has(key)) {
+        this.pendingDeliveries.delete(key);
+        return undefined;
+      }
+      const updated: X402PendingDeliveryRecord = {
+        ...existing,
+        ...patch,
+        providerJobId: patch.providerJobId || existing.providerJobId,
+        providerOperationKey: patch.providerOperationKey || existing.providerOperationKey,
+        providerRevision: (existing.providerRevision ?? 0) + 1,
+      };
+      this.pendingDeliveries.set(key, updated);
+      this.saveToDisk({ skipPreSync: true });
+      return updated;
+    });
   }
 
   getFulfilledOrder(slug: string, lookup: X402PaymentRecoveryLookup): X402FulfilledOrderRecord | undefined {
     const primaryKey = buildX402PaymentRecoveryKey(slug, lookup);
     const direct = this.fulfilledOrders.get(primaryKey);
     if (direct) return direct;
-    const cleanId = lookup.paymentIdentifier?.trim().toLowerCase();
-    const cleanTx = lookup.txHash?.trim().toLowerCase();
-    for (const rec of this.fulfilledOrders.values()) {
-      if (rec.slug !== slug) continue;
-      if (cleanId) {
-        if (rec.paymentIdentifier?.toLowerCase() === cleanId) return rec;
-        continue;
-      }
-      if (cleanTx && rec.txHash.toLowerCase() === cleanTx) {
-        if (lookup.txEventIndex !== undefined) {
-          if (rec.txEventIndex === lookup.txEventIndex) return rec;
-        } else if (rec.txEventIndex === undefined) {
-          return rec;
+    const cleanId = lookup.paymentIdentifier?.trim();
+    const cleanOwner = lookup.ownerScope?.trim();
+    const cleanTx = normalizeX402TxHashForChain(lookup.network, lookup.txHash || '');
+    if (cleanId) {
+      const idMatches: X402FulfilledOrderRecord[] = [];
+      for (const rec of this.fulfilledOrders.values()) {
+        if (rec.slug !== slug || rec.paymentIdentifier !== cleanId) continue;
+        if (cleanOwner) {
+          const recOwner = rec.ownerDid || rec.payer;
+          if (
+            recOwner === cleanOwner ||
+            recOwner.toLowerCase() === cleanOwner.toLowerCase() ||
+            cleanOwner.toLowerCase().endsWith(`:${recOwner.toLowerCase()}`) ||
+            recOwner.toLowerCase().endsWith(`:${cleanOwner.toLowerCase()}`)
+          ) {
+            return rec;
+          }
+          continue;
         }
+        idMatches.push(rec);
+      }
+      if (!cleanOwner && idMatches.length === 1) return idMatches[0];
+      return undefined;
+    }
+    if (cleanTx) {
+      const txMatches: X402FulfilledOrderRecord[] = [];
+      for (const rec of this.fulfilledOrders.values()) {
+        if (rec.slug !== slug) continue;
+        if (normalizeX402TxHashForChain(lookup.network ?? rec.receipt.network, rec.txHash) !== cleanTx) continue;
+        if (lookup.txEventIndex !== undefined) {
+          const recIdx = rec.txEventIndex ?? 0;
+          if (recIdx === lookup.txEventIndex) return rec;
+        } else {
+          txMatches.push(rec);
+        }
+      }
+      // Only resolve a txHash-only lookup when strictly 1 single-event record exists for that txHash
+      if (lookup.txEventIndex === undefined && txMatches.length === 1 && (txMatches[0]!.txEventIndex === undefined || txMatches[0]!.txEventIndex === 0)) {
+        return txMatches[0];
       }
     }
     return undefined;
+  }
+
+  /** Checks whether ANY buyer owns a fulfilled or pending record under `paymentIdentifier` (for 403 vs 404 distinction). */
+  hasAnyRecordForPaymentIdentifier(slug: string, paymentIdentifier: string): boolean {
+    const cleanId = paymentIdentifier.trim();
+    if (!cleanId) return false;
+    for (const rec of this.fulfilledOrders.values()) {
+      if (rec.slug === slug && rec.paymentIdentifier === cleanId) return true;
+    }
+    for (const rec of this.pendingDeliveries.values()) {
+      if (rec.slug === slug && rec.paymentIdentifier === cleanId) return true;
+    }
+    return false;
   }
 
   getFulfilledOrderByTxHash(slug: string, txHash: string): X402FulfilledOrderRecord | undefined {
     return this.getFulfilledOrder(slug, { txHash });
   }
 
-  recordPendingDelivery(record: X402PendingDeliveryRecord): void {
-    const key = buildX402PaymentRecoveryKey(record.slug, {
-      paymentIdentifier: record.paymentIdentifier,
-      txHash: record.txHash,
-      txEventIndex: record.txEventIndex,
+  recordPendingDelivery(
+    record: X402PendingDeliveryRecord,
+    opts?: { expectedAttemptClaimId?: string },
+  ): { recorded: boolean; alreadyFulfilled?: X402FulfilledOrderRecord } {
+    return this.withStoreLock(() => {
+      this.loadFromDisk();
+      const lookup: X402PaymentRecoveryLookup = {
+        paymentIdentifier: record.paymentIdentifier,
+        txHash: record.txHash,
+        txEventIndex: record.txEventIndex,
+        network: record.network ?? record.paidRail?.chain,
+        ownerScope: record.ownerDid || record.payer,
+      };
+      const key = buildX402PaymentRecoveryKey(record.slug, lookup);
+      const alreadyFulfilled = this.fulfilledOrders.get(key) ?? this.getFulfilledOrder(record.slug, lookup);
+      if (alreadyFulfilled) {
+        // NEVER let a late worker error resurrect a pending delivery or clobber a winning fulfilled order & receipt!
+        this.prunePendingForFulfilled(alreadyFulfilled, key);
+        return { recorded: false, alreadyFulfilled };
+      }
+      const prev = this.pendingDeliveries.get(key);
+      if (
+        opts?.expectedAttemptClaimId &&
+        prev?.providerAttemptClaimId &&
+        prev.providerAttemptClaimId !== opts.expectedAttemptClaimId
+      ) {
+        // Another attempt now owns this pending job — refuse stale attempt error overwrite!
+        return { recorded: false };
+      }
+      this.pendingDeliveries.set(key, {
+        ...prev,
+        ...record,
+        providerJobId: record.providerJobId || prev?.providerJobId,
+        providerOperationKey: prev?.providerOperationKey || record.providerOperationKey || `pop_${randomBytes(16).toString('hex')}`,
+        providerRevision: Math.max(prev?.providerRevision ?? 0, record.providerRevision ?? 0) + (prev ? 1 : 0),
+        originalInput: prev?.originalInput ?? record.originalInput,
+        attemptCount: (prev?.attemptCount ?? 0) + 1,
+      });
+      this.saveToDisk({ skipPreSync: true });
+      return { recorded: true };
     });
-    const prev = this.pendingDeliveries.get(key);
-    this.pendingDeliveries.set(key, {
-      ...prev,
-      ...record,
-      originalInput: prev?.originalInput ?? record.originalInput,
-      attemptCount: (prev?.attemptCount ?? 0) + 1,
-    });
-    this.saveToDisk();
   }
 
   getPendingDeliveryByLookup(slug: string, lookup: X402PaymentRecoveryLookup): X402PendingDeliveryRecord | undefined {
     const primaryKey = buildX402PaymentRecoveryKey(slug, lookup);
     const direct = this.pendingDeliveries.get(primaryKey);
     if (direct) return direct;
-    const cleanId = lookup.paymentIdentifier?.trim().toLowerCase();
-    const cleanTx = lookup.txHash?.trim().toLowerCase();
-    for (const rec of this.pendingDeliveries.values()) {
-      if (rec.slug !== slug) continue;
-      if (cleanId) {
-        if (rec.paymentIdentifier?.toLowerCase() === cleanId) return rec;
-        continue;
-      }
-      if (cleanTx && rec.txHash.toLowerCase() === cleanTx) {
-        if (lookup.txEventIndex !== undefined) {
-          if (rec.txEventIndex === lookup.txEventIndex) return rec;
-        } else if (rec.txEventIndex === undefined) {
-          return rec;
+    const cleanId = lookup.paymentIdentifier?.trim();
+    const cleanOwner = lookup.ownerScope?.trim();
+    const cleanTx = normalizeX402TxHashForChain(lookup.network, lookup.txHash || '');
+    if (cleanId) {
+      const idMatches: X402PendingDeliveryRecord[] = [];
+      for (const rec of this.pendingDeliveries.values()) {
+        if (rec.slug !== slug || rec.paymentIdentifier !== cleanId) continue;
+        if (cleanOwner) {
+          const recOwner = rec.ownerDid || rec.payer;
+          if (
+            recOwner === cleanOwner ||
+            recOwner.toLowerCase() === cleanOwner.toLowerCase() ||
+            cleanOwner.toLowerCase().endsWith(`:${recOwner.toLowerCase()}`) ||
+            recOwner.toLowerCase().endsWith(`:${cleanOwner.toLowerCase()}`)
+          ) {
+            return rec;
+          }
+          continue;
         }
+        idMatches.push(rec);
+      }
+      if (!cleanOwner && idMatches.length === 1) return idMatches[0];
+      return undefined;
+    }
+    if (cleanTx) {
+      const txMatches: X402PendingDeliveryRecord[] = [];
+      for (const rec of this.pendingDeliveries.values()) {
+        if (rec.slug !== slug) continue;
+        if (normalizeX402TxHashForChain(lookup.network ?? rec.network ?? rec.paidRail?.chain, rec.txHash) !== cleanTx) continue;
+        if (lookup.txEventIndex !== undefined) {
+          const recIdx = rec.txEventIndex ?? 0;
+          if (recIdx === lookup.txEventIndex) return rec;
+        } else {
+          txMatches.push(rec);
+        }
+      }
+      if (lookup.txEventIndex === undefined && txMatches.length === 1 && (txMatches[0]!.txEventIndex === undefined || txMatches[0]!.txEventIndex === 0)) {
+        return txMatches[0];
       }
     }
     return undefined;
@@ -2302,8 +3074,13 @@ export class X402ServiceMarketplaceStore {
   }
 
   recordReceipt(receipt: X402DeliveryReceipt): void {
-    this.receipts.push(receipt);
-    this.saveToDisk();
+    this.withStoreLock(() => {
+      this.loadFromDisk();
+      if (!this.receipts.some((r) => r.receiptId === receipt.receiptId)) {
+        this.receipts.push(receipt);
+      }
+      this.saveToDisk({ skipPreSync: true });
+    });
   }
 
   listReceipts(slug?: string, limit = 50): X402DeliveryReceipt[] {

@@ -3833,7 +3833,8 @@ function initLauncher() {
   }
 
   /** Bug #2 fix: Single canonical x402 payment header serializer emitting exact `payTo` + `amountDisplay` + `amountAtomic`! */
-  function encodeX402PaymentHeaderBrowser({ paymentId, network, asset, payTo, amountAtomic, decimals = 6, payer, txHash, settlementKind, orderId }) {
+  function encodeX402PaymentHeaderBrowser({ paymentId, paymentIdentifier, txEventIndex, network, asset, payTo, amountAtomic, decimals = 6, payer, txHash, settlementKind, orderId }) {
+    const cleanOpId = typeof paymentIdentifier === 'string' && paymentIdentifier.trim() ? paymentIdentifier.trim() : '';
     const payload = {
       network,
       asset: String(asset || 'CCD').toUpperCase(),
@@ -3843,6 +3844,15 @@ function initLauncher() {
       payer,
       txHash,
       ...(paymentId ? { paymentId } : {}),
+      ...(cleanOpId
+        ? {
+            paymentIdentifier: cleanOpId,
+            extensions: { 'payment-identifier': { info: { id: cleanOpId } } },
+          }
+        : {}),
+      ...(typeof txEventIndex === 'number' && Number.isInteger(txEventIndex) && txEventIndex >= 0
+        ? { txEventIndex }
+        : {}),
       ...(settlementKind ? { settlementKind } : {}),
       ...(orderId ? { orderId } : {}),
     };
@@ -5684,6 +5694,8 @@ function initLauncher() {
     savePendingDedicatedIntent(pendingRec);
     const paymentHdr = encodeX402PaymentHeaderBrowser({
       paymentId: pendingRec.paymentId,
+      paymentIdentifier: pendingRec.intentId,
+      txEventIndex: 0,
       network,
       asset: 'CCD',
       payTo: order.quote.payeeAddress,
@@ -5698,7 +5710,9 @@ function initLauncher() {
       'content-type': 'application/json',
       Accept: 'application/json',
       'x-payment': paymentHdr,
-      ...(isDeliveryRecovery ? { 'x-agent-os-recovery': '1' } : {}),
+      ...(pendingRec.intentId ? { 'x-payment-identifier': pendingRec.intentId, 'x-idempotency-key': pendingRec.intentId } : {}),
+      ...(pendingRec.providerJobId ? { 'x-provider-job-id': pendingRec.providerJobId } : {}),
+      ...(isDeliveryRecovery || pendingRec.providerJobId ? { 'x-agent-os-recovery': '1' } : {}),
     };
     const invRes = await ownerAuthorizedFetch(
       `${LOBBY_API_BASE}/x402/services/${encodeURIComponent(serviceSlug)}/invoke`,
@@ -5711,7 +5725,40 @@ function initLauncher() {
       true,
     );
     const invData = await invRes.json().catch(() => ({}));
-    if (!invRes.ok || !invData?.ok) {
+    const acceptedJobId = String(
+      invRes.headers.get('x-provider-job-id') ||
+      invData?.providerJobId ||
+      invData?.jobId ||
+      invData?.job_id ||
+      '',
+    ).trim();
+    const invStatusNorm = typeof invData?.status === 'string' ? invData.status.trim().toLowerCase() : '';
+    const isDocumentedPending =
+      invRes.status === 202 ||
+      ((invStatusNorm === 'delivery_pending' || invStatusNorm === 'paid_delivery_pending') &&
+        !invData?.output &&
+        !invData?.artifactUrl &&
+        !invData?.privateArtifactUrl);
+    if (isDocumentedPending) {
+      if (acceptedJobId) {
+        pendingRec.providerJobId = acceptedJobId;
+        savePendingDedicatedIntent(pendingRec);
+      }
+      if (invData?.reconciliationRequired) {
+        const refLabel = order?.orderId || invData?.orderRef || finalTxHash.slice(0, 12);
+        throw new Error(
+          `Payment finalized (order ${refLabel}), but the provider job${acceptedJobId ? ` (${acceptedJobId})` : ''} requires manual reconciliation — clicking Retry again will not re-create the job. Check verified job status or contact support with order reference ${refLabel}.`,
+        );
+      }
+      throw new Error(
+        `Payment finalized (${finalTxHash.slice(0, 12)}…) and merchant accepted async job${acceptedJobId ? ` (${acceptedJobId})` : ''}; delivery still pending. Click Resume / Retry Delivery without paying again.`,
+      );
+    }
+    if (invRes.status !== 200 || !invData?.ok) {
+      if (acceptedJobId) {
+        pendingRec.providerJobId = acceptedJobId;
+        savePendingDedicatedIntent(pendingRec);
+      }
       throw new Error(`Payment finalized (${finalTxHash.slice(0, 12)}…), but merchant fulfillment failed: ${invData?.error || `HTTP ${invRes.status}`}. Retry without paying again.`);
     }
 
@@ -5730,7 +5777,10 @@ function initLauncher() {
       const artRes = await fetch(resolvedUrl, {
         headers: artTok ? { Authorization: `Bearer ${artTok}` } : {},
       });
-      if (!artRes.ok) {
+      if (artRes.status === 202) {
+        throw new Error('Private deliverable is still processing (HTTP 202); order remains paid for free recovery retry.');
+      }
+      if (artRes.status !== 200) {
         throw new Error(`Private deliverable retrieval failed (HTTP ${artRes.status}); order remains paid for free recovery retry.`);
       }
       artifactBytes = new Uint8Array(await artRes.arrayBuffer());

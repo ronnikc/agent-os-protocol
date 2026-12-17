@@ -42,10 +42,16 @@ async function main() {
   const solanaPayer = 'FVen3X669xLzsi6N2V91DoiyzHzg1uAgqiT8jZ9nS96Z';
   let credentialActive = true;
   let credentialIp = 1;
+  let simulateNode503 = false;
 
   const server = createServer((req, res) => {
     const u = new URL(req.url || '/', 'http://127.0.0.1');
     res.setHeader('content-type', 'application/json');
+    if (simulateNode503) {
+      res.statusCode = 503;
+      res.end(JSON.stringify({ error: 'service_unavailable' }));
+      return;
+    }
     if (u.pathname === '/v2/global') {
       res.end(JSON.stringify({ network: 'mainnet', genesisHash: '9dd9ca4d19e9393877d2c44b70f89acb' }));
       return;
@@ -309,7 +315,34 @@ async function main() {
     });
     assert.equal(badCrypto.valid, false);
 
-    console.log('  [PASS] SSRF node guard, live HTTP v1/v2 CIS-8 verification & fail-closed revocations/IdP/ZKP checks verified');
+    // 8. Live HTTP 503 verifier boundary outage returns buyer_proof_verifier_unavailable (distinct from invalid proof)
+    cryptoOk = true;
+    simulateNode503 = true;
+    const outage503 = await verifyConcordiumBuyerProofEnvelope({
+      requirements: v1Req,
+      paymentNetwork: 'ccd:9dd9ca4d19e9393877d2c44b70f89acb',
+      payerAddress: mainnetAcct,
+      resourceOrigin: 'https://api.example.com',
+      extractedStatements: buildConcordiumBuyerProofStatements(['adult']),
+      proofInfo: {
+        type: 'concordium-x402-buyer-proof',
+        version: 1,
+        network: 'mainnet',
+        account: mainnetAcct,
+        presentation: {
+          presentationContext: v1Challenge,
+          verifiableCredential: [{ credId: 'cred-live-01' }],
+        },
+      },
+      chainVerifier,
+    });
+    simulateNode503 = false;
+    assert.equal(outage503.valid, false);
+    if (!outage503.valid) {
+      assert.equal(outage503.code, 'buyer_proof_verifier_unavailable');
+    }
+
+    console.log('  [PASS] SSRF node guard, live HTTP v1/v2 CIS-8 verification, HTTP 503 outage boundary & fail-closed revocations/IdP/ZKP checks verified');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

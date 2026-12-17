@@ -21,7 +21,16 @@ export const X402_ONCHAIN_VERIFY_ERROR_CODES = {
   AMOUNT_INSUFFICIENT: 'X402_PAYMENT_AMOUNT_INSUFFICIENT',
   TX_TOO_OLD: 'X402_PAYMENT_TX_TOO_OLD',
   UNSUPPORTED_ASSET: 'X402_PAYMENT_UNSUPPORTED_ASSET',
+  EVENT_INDEX_MISMATCH: 'X402_PAYMENT_EVENT_INDEX_MISMATCH',
+  AMBIGUOUS_BATCH_EVENT: 'X402_PAYMENT_AMBIGUOUS_BATCH_EVENT',
+  TX_LEVEL_ONLY: 'X402_PAYMENT_TX_LEVEL_ONLY',
 } as const;
+
+export type X402OnChainEvidenceType =
+  | 'simple_transfer'
+  | 'event_log'
+  | 'parsed_instruction'
+  | 'tx_balance_delta';
 
 export interface X402OnChainVerifyResult {
   ok: true;
@@ -31,6 +40,12 @@ export interface X402OnChainVerifyResult {
   sender: string;
   recipient: string;
   amountAtomic: string;
+  /** Authoritative verifier-proven on-chain payment event index (`0` for single-transfer/tx-level txs, exact `logIndex` / instruction index for batch txs). */
+  verifiedEventIndex: number;
+  /** Distinguishes exact event/instruction proof from aggregate transaction-level balance-delta evidence. */
+  verifiedEvidenceType?: X402OnChainEvidenceType;
+  /** Canonical per-event replay identifier (`<network>:<txHash>#<verifiedEventIndex>` or `#tx` for tx-level balance delta). */
+  paymentEventKey?: string;
   blockHash?: string;
   blockTimeMs?: number;
   verifiedAt: string;
@@ -218,6 +233,12 @@ async function verifyConcordiumOnChain(params: X402OnChainVerifyParams): Promise
     );
   }
 
+  if (payment.txEventIndex !== undefined && payment.txEventIndex !== 0) {
+    throw new Error(
+      `${X402_ONCHAIN_VERIFY_ERROR_CODES.EVENT_INDEX_MISMATCH}: Concordium simpleTransfer tx "${txHash}" has only event index 0 (requested txEventIndex=${payment.txEventIndex}).`,
+    );
+  }
+
   return {
     ok: true,
     txHash,
@@ -226,6 +247,9 @@ async function verifyConcordiumOnChain(params: X402OnChainVerifyParams): Promise
     sender: sub.sender || claimedPayer || 'concordium-account',
     recipient: rail.payTo,
     amountAtomic: actualMicroCcd.toString(),
+    verifiedEventIndex: 0,
+    verifiedEvidenceType: 'simple_transfer',
+    paymentEventKey: `${rail.chain}:${txHash}#0`,
     blockHash: matched.blockHash || sub.blockHashes?.[0],
     blockTimeMs,
     verifiedAt: new Date(nowMs).toISOString(),
@@ -265,7 +289,7 @@ async function verifyEvmOnChain(params: X402OnChainVerifyParams): Promise<X402On
     from?: string;
     to?: string;
     blockHash?: string;
-    logs?: Array<{ address?: string; topics?: string[]; data?: string }>;
+    logs?: Array<{ address?: string; topics?: string[]; data?: string; logIndex?: string | number }>;
   }>(fetcher, rpcUrl, 'eth_getTransactionReceipt', [txHash]);
 
   if (!receipt || receipt.status !== '0x1') {
@@ -292,10 +316,22 @@ async function verifyEvmOnChain(params: X402OnChainVerifyParams): Promise<X402On
   const isNative = assetUpper === 'ETH' || assetUpper === 'BNB' || assetUpper === 'POL' || assetUpper === 'MATIC';
 
   if (isNative) {
+    if (payment.txEventIndex !== undefined && payment.txEventIndex !== 0) {
+      throw new Error(
+        `${X402_ONCHAIN_VERIFY_ERROR_CODES.EVENT_INDEX_MISMATCH}: EVM native transfer tx "${txHash}" has only event index 0 (requested txEventIndex=${payment.txEventIndex}).`,
+      );
+    }
     const tx = await evmRpcCall<{ from?: string; to?: string; value?: string }>(fetcher, rpcUrl, 'eth_getTransactionByHash', [txHash]);
     if (!tx || !tx.to || tx.to.toLowerCase() !== expectedPayTo) {
       throw new Error(
         `${X402_ONCHAIN_VERIFY_ERROR_CODES.RECIPIENT_MISMATCH}: EVM native transfer recipient "${tx?.to || 'unknown'}" does not match payTo "${rail.payTo}".`,
+      );
+    }
+    const actualSender = (tx.from || receipt.from || '').toLowerCase();
+    const claimedEvmPayer = typeof payment.payer === 'string' ? payment.payer.trim().toLowerCase() : '';
+    if (/^0x[a-f0-9]{40}$/.test(claimedEvmPayer) && actualSender && actualSender !== claimedEvmPayer) {
+      throw new Error(
+        `${X402_ONCHAIN_VERIFY_ERROR_CODES.PAYER_MISMATCH}: EVM tx sender "${actualSender}" does not match claimed payer "${claimedEvmPayer}".`,
       );
     }
     const expectedWei = decimalToBaseUnits(rail.amountDisplay, 18);
@@ -313,6 +349,9 @@ async function verifyEvmOnChain(params: X402OnChainVerifyParams): Promise<X402On
       sender: tx.from || receipt.from || payment.payer || 'evm-account',
       recipient: rail.payTo,
       amountAtomic: actualWei.toString(),
+      verifiedEventIndex: 0,
+      verifiedEvidenceType: 'simple_transfer',
+      paymentEventKey: `${rail.chain}:${txHash}#0`,
       blockHash: receipt.blockHash,
       verifiedAt: new Date(nowMs).toISOString(),
     };
@@ -324,25 +363,51 @@ async function verifyEvmOnChain(params: X402OnChainVerifyParams): Promise<X402On
   }
 
   const expectedBase = decimalToBaseUnits(rail.amountDisplay, tokenSpec.decimals);
-  let matchedTransfer: { from: string; amount: bigint } | null = null;
-  for (const log of receipt.logs ?? []) {
-    if (!log.address || log.address.toLowerCase() !== tokenSpec.address) continue;
+  const claimedEvmPayer = typeof payment.payer === 'string' ? payment.payer.trim().toLowerCase() : '';
+  const enforcePayerMatch = /^0x[a-f0-9]{40}$/.test(claimedEvmPayer);
+  const matchingTransfers: Array<{ eventIndex: number; from: string; amount: bigint }> = [];
+  const logs = receipt.logs ?? [];
+  for (let i = 0; i < logs.length; i++) {
+    const log = logs[i];
+    if (!log || !log.address || log.address.toLowerCase() !== tokenSpec.address) continue;
     if (!Array.isArray(log.topics) || log.topics.length < 3) continue;
     if (log.topics[0].toLowerCase() !== ERC20_TRANSFER_TOPIC) continue;
     const logTo = `0x${log.topics[2].slice(-40).toLowerCase()}`;
     if (logTo !== expectedPayTo) continue;
     const logFrom = `0x${log.topics[1].slice(-40).toLowerCase()}`;
+    if (enforcePayerMatch && logFrom !== claimedEvmPayer) continue;
     const amt = BigInt(log.data || '0x0');
-    if (amt >= expectedBase) {
-      matchedTransfer = { from: logFrom, amount: amt };
-      break;
+    if (amt < expectedBase) continue;
+    let eventIndex = i;
+    if (typeof log.logIndex === 'number' && Number.isInteger(log.logIndex) && log.logIndex >= 0) {
+      eventIndex = log.logIndex;
+    } else if (typeof log.logIndex === 'string' && log.logIndex.trim()) {
+      const parsedIdx = Number(BigInt(log.logIndex.trim()));
+      if (Number.isInteger(parsedIdx) && parsedIdx >= 0) eventIndex = parsedIdx;
     }
+    matchingTransfers.push({ eventIndex, from: logFrom, amount: amt });
   }
 
-  if (!matchedTransfer) {
-    throw new Error(
-      `${X402_ONCHAIN_VERIFY_ERROR_CODES.RECIPIENT_MISMATCH}: No verified ${assetUpper} Transfer log >= ${rail.amountDisplay} to ${rail.payTo} found in EVM tx "${txHash}".`,
-    );
+  let matchedTransfer: { eventIndex: number; from: string; amount: bigint } | null = null;
+  if (payment.txEventIndex !== undefined) {
+    matchedTransfer = matchingTransfers.find((t) => t.eventIndex === payment.txEventIndex) ?? null;
+    if (!matchedTransfer) {
+      throw new Error(
+        `${X402_ONCHAIN_VERIFY_ERROR_CODES.EVENT_INDEX_MISMATCH}: No verified ${assetUpper} Transfer log at txEventIndex=${payment.txEventIndex} (>= ${rail.amountDisplay} to ${rail.payTo}${enforcePayerMatch ? ` from ${claimedEvmPayer}` : ''}) found in EVM tx "${txHash}".`,
+      );
+    }
+  } else {
+    if (matchingTransfers.length === 0) {
+      throw new Error(
+        `${X402_ONCHAIN_VERIFY_ERROR_CODES.RECIPIENT_MISMATCH}: No verified ${assetUpper} Transfer log >= ${rail.amountDisplay} to ${rail.payTo} found in EVM tx "${txHash}".`,
+      );
+    }
+    if (matchingTransfers.length > 1) {
+      throw new Error(
+        `${X402_ONCHAIN_VERIFY_ERROR_CODES.AMBIGUOUS_BATCH_EVENT}: EVM tx "${txHash}" contains ${matchingTransfers.length} matching ${assetUpper} Transfer logs to ${rail.payTo}; specify exact txEventIndex (${matchingTransfers.map((t) => t.eventIndex).join(', ')}).`,
+      );
+    }
+    matchedTransfer = matchingTransfers[0]!;
   }
 
   return {
@@ -353,6 +418,9 @@ async function verifyEvmOnChain(params: X402OnChainVerifyParams): Promise<X402On
     sender: matchedTransfer.from,
     recipient: rail.payTo,
     amountAtomic: matchedTransfer.amount.toString(),
+    verifiedEventIndex: matchedTransfer.eventIndex,
+    verifiedEvidenceType: 'event_log',
+    paymentEventKey: `${rail.chain}:${txHash}#${matchedTransfer.eventIndex}`,
     blockHash: receipt.blockHash,
     verifiedAt: new Date(nowMs).toISOString(),
   };
@@ -381,8 +449,16 @@ async function verifySolanaOnChain(params: X402OnChainVerifyParams): Promise<X40
       postBalances?: number[];
       preTokenBalances?: Array<{ accountIndex?: number; owner?: string; mint?: string; uiTokenAmount?: { amount?: string } }>;
       postTokenBalances?: Array<{ accountIndex?: number; owner?: string; mint?: string; uiTokenAmount?: { amount?: string } }>;
+      innerInstructions?: Array<{
+        instructions?: Array<{ program?: string; parsed?: { type?: string; info?: Record<string, unknown> } }>;
+      }>;
     };
-    transaction?: { message?: { accountKeys?: Array<string | { pubkey?: string }> } };
+    transaction?: {
+      message?: {
+        accountKeys?: Array<string | { pubkey?: string }>;
+        instructions?: Array<{ program?: string; parsed?: { type?: string; info?: Record<string, unknown> } }>;
+      };
+    };
   } | null = null;
   for (const rpcUrl of rpcCandidates) {
     tx = await evmRpcCall(fetcher, rpcUrl, 'getTransaction', [
@@ -401,14 +477,71 @@ async function verifySolanaOnChain(params: X402OnChainVerifyParams): Promise<X40
   }
 
   const keys = (tx.transaction?.message?.accountKeys ?? []).map((k) => (typeof k === 'string' ? k : k.pubkey || ''));
+  const allParsedInstructions: Array<{ program?: string; parsed?: { type?: string; info?: Record<string, unknown> } }> = [
+    ...(tx.transaction?.message?.instructions ?? []),
+    ...(tx.meta.innerInstructions ?? []).flatMap((group) => group.instructions ?? []),
+  ];
+  const claimedSolPayer =
+    typeof payment.payer === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,48}$/.test(payment.payer.trim())
+      ? payment.payer.trim()
+      : '';
   const assetUpper = rail.asset.toUpperCase();
   if (assetUpper === 'SOL') {
+    const expectedLamports = decimalToBaseUnits(rail.amountDisplay, 9);
+    const matchedSolTransfers: Array<{ eventIndex: number; sender: string; amount: bigint }> = [];
+    for (let i = 0; i < allParsedInstructions.length; i++) {
+      const ix = allParsedInstructions[i];
+      if (ix?.program !== 'system' || ix.parsed?.type !== 'transfer') continue;
+      const info = ix.parsed.info ?? {};
+      const dest = String(info.destination || '');
+      const src = String(info.source || '');
+      const lamports = BigInt(String(info.lamports ?? '0'));
+      if (dest !== rail.payTo || lamports < expectedLamports) continue;
+      if (claimedSolPayer && src && src !== claimedSolPayer) continue;
+      matchedSolTransfers.push({ eventIndex: i, sender: src || keys[0] || 'solana-account', amount: lamports });
+    }
+    if (matchedSolTransfers.length > 0) {
+      let chosen: { eventIndex: number; sender: string; amount: bigint } | null = null;
+      if (payment.txEventIndex !== undefined) {
+        chosen = matchedSolTransfers.find((t) => t.eventIndex === payment.txEventIndex) ?? null;
+        if (!chosen) {
+          throw new Error(
+            `${X402_ONCHAIN_VERIFY_ERROR_CODES.EVENT_INDEX_MISMATCH}: No verified Solana SOL transfer instruction at txEventIndex=${payment.txEventIndex} in tx "${sig}".`,
+          );
+        }
+      } else if (matchedSolTransfers.length > 1) {
+        throw new Error(
+          `${X402_ONCHAIN_VERIFY_ERROR_CODES.AMBIGUOUS_BATCH_EVENT}: Solana tx "${sig}" contains ${matchedSolTransfers.length} matching SOL transfers to ${rail.payTo}; specify exact txEventIndex.`,
+        );
+      } else {
+        chosen = matchedSolTransfers[0]!;
+      }
+      return {
+        ok: true,
+        txHash: sig,
+        network: rail.chain,
+        asset: 'SOL',
+        sender: chosen.sender,
+        recipient: rail.payTo,
+        amountAtomic: chosen.amount.toString(),
+        verifiedEventIndex: chosen.eventIndex,
+        verifiedEvidenceType: 'parsed_instruction',
+        paymentEventKey: `${rail.chain}:${sig}#${chosen.eventIndex}`,
+        blockTimeMs: tx.blockTime * 1000,
+        verifiedAt: new Date(nowMs).toISOString(),
+      };
+    }
+
+    if (payment.txEventIndex !== undefined && payment.txEventIndex !== 0) {
+      throw new Error(
+        `${X402_ONCHAIN_VERIFY_ERROR_CODES.TX_LEVEL_ONLY}: Solana SOL tx "${sig}" has only aggregate balance-delta evidence (no parsed instruction at txEventIndex=${payment.txEventIndex}).`,
+      );
+    }
     const idx = keys.indexOf(rail.payTo);
     if (idx < 0) {
       throw new Error(`${X402_ONCHAIN_VERIFY_ERROR_CODES.RECIPIENT_MISMATCH}: Solana payTo "${rail.payTo}" not found in transaction accounts.`);
     }
     const delta = BigInt((tx.meta.postBalances?.[idx] ?? 0) - (tx.meta.preBalances?.[idx] ?? 0));
-    const expectedLamports = decimalToBaseUnits(rail.amountDisplay, 9);
     if (delta < expectedLamports) {
       throw new Error(`${X402_ONCHAIN_VERIFY_ERROR_CODES.AMOUNT_INSUFFICIENT}: Solana SOL transfer delta ${delta.toString()} < required ${expectedLamports.toString()} lamports.`);
     }
@@ -420,19 +553,84 @@ async function verifySolanaOnChain(params: X402OnChainVerifyParams): Promise<X40
       sender: keys[0] || payment.payer || 'solana-account',
       recipient: rail.payTo,
       amountAtomic: delta.toString(),
+      verifiedEventIndex: 0,
+      verifiedEvidenceType: 'tx_balance_delta',
+      paymentEventKey: `${rail.chain}:${sig}#tx`,
       blockTimeMs: tx.blockTime * 1000,
       verifiedAt: new Date(nowMs).toISOString(),
     };
   }
 
   if (assetUpper === 'USDC') {
+    const expected = decimalToBaseUnits(rail.amountDisplay, 6);
+    const recipientTokenAccounts = new Set<string>([rail.payTo]);
+    for (const b of [...(tx.meta.preTokenBalances ?? []), ...(tx.meta.postTokenBalances ?? [])]) {
+      if (b.mint === SOLANA_USDC_MINT && b.owner === rail.payTo && typeof b.accountIndex === 'number' && keys[b.accountIndex]) {
+        recipientTokenAccounts.add(keys[b.accountIndex]!);
+      }
+    }
+    const matchedUsdcTransfers: Array<{ eventIndex: number; sender: string; amount: bigint }> = [];
+    for (let i = 0; i < allParsedInstructions.length; i++) {
+      const ix = allParsedInstructions[i];
+      if (ix?.program !== 'spl-token') continue;
+      if (ix.parsed?.type !== 'transfer' && ix.parsed?.type !== 'transferChecked') continue;
+      const info = ix.parsed.info ?? {};
+      if (info.mint && String(info.mint) !== SOLANA_USDC_MINT) continue;
+      const dest = String(info.destination || '');
+      if (!recipientTokenAccounts.has(dest)) continue;
+      const authority = String(info.authority || info.source || '');
+      if (claimedSolPayer && authority && authority !== claimedSolPayer) continue;
+      const rawAmt =
+        typeof (info.tokenAmount as { amount?: string } | undefined)?.amount === 'string'
+          ? (info.tokenAmount as { amount: string }).amount
+          : String(info.amount ?? '0');
+      const amt = BigInt(rawAmt);
+      if (amt < expected) continue;
+      matchedUsdcTransfers.push({ eventIndex: i, sender: authority || keys[0] || 'solana-account', amount: amt });
+    }
+    if (matchedUsdcTransfers.length > 0) {
+      let chosen: { eventIndex: number; sender: string; amount: bigint } | null = null;
+      if (payment.txEventIndex !== undefined) {
+        chosen = matchedUsdcTransfers.find((t) => t.eventIndex === payment.txEventIndex) ?? null;
+        if (!chosen) {
+          throw new Error(
+            `${X402_ONCHAIN_VERIFY_ERROR_CODES.EVENT_INDEX_MISMATCH}: No verified Solana USDC transfer instruction at txEventIndex=${payment.txEventIndex} in tx "${sig}".`,
+          );
+        }
+      } else if (matchedUsdcTransfers.length > 1) {
+        throw new Error(
+          `${X402_ONCHAIN_VERIFY_ERROR_CODES.AMBIGUOUS_BATCH_EVENT}: Solana tx "${sig}" contains ${matchedUsdcTransfers.length} matching USDC transfers to ${rail.payTo}; specify exact txEventIndex.`,
+        );
+      } else {
+        chosen = matchedUsdcTransfers[0]!;
+      }
+      return {
+        ok: true,
+        txHash: sig,
+        network: rail.chain,
+        asset: 'USDC',
+        sender: chosen.sender,
+        recipient: rail.payTo,
+        amountAtomic: chosen.amount.toString(),
+        verifiedEventIndex: chosen.eventIndex,
+        verifiedEvidenceType: 'parsed_instruction',
+        paymentEventKey: `${rail.chain}:${sig}#${chosen.eventIndex}`,
+        blockTimeMs: tx.blockTime * 1000,
+        verifiedAt: new Date(nowMs).toISOString(),
+      };
+    }
+
+    if (payment.txEventIndex !== undefined && payment.txEventIndex !== 0) {
+      throw new Error(
+        `${X402_ONCHAIN_VERIFY_ERROR_CODES.TX_LEVEL_ONLY}: Solana USDC tx "${sig}" has only aggregate token-balance-delta evidence (no parsed instruction at txEventIndex=${payment.txEventIndex}).`,
+      );
+    }
     const matchesRecipient = (b: { accountIndex?: number; owner?: string; mint?: string }) =>
       b.mint === SOLANA_USDC_MINT &&
       (b.owner === rail.payTo || (typeof b.accountIndex === 'number' && keys[b.accountIndex] === rail.payTo));
     const pre = (tx.meta.preTokenBalances ?? []).find(matchesRecipient);
     const post = (tx.meta.postTokenBalances ?? []).find(matchesRecipient);
     const delta = BigInt(post?.uiTokenAmount?.amount || '0') - BigInt(pre?.uiTokenAmount?.amount || '0');
-    const expected = decimalToBaseUnits(rail.amountDisplay, 6);
     if (delta < expected) {
       throw new Error(`${X402_ONCHAIN_VERIFY_ERROR_CODES.AMOUNT_INSUFFICIENT}: Solana USDC transfer delta ${delta.toString()} < required ${expected.toString()}.`);
     }
@@ -444,6 +642,9 @@ async function verifySolanaOnChain(params: X402OnChainVerifyParams): Promise<X40
       sender: keys[0] || payment.payer || 'solana-account',
       recipient: rail.payTo,
       amountAtomic: delta.toString(),
+      verifiedEventIndex: 0,
+      verifiedEvidenceType: 'tx_balance_delta',
+      paymentEventKey: `${rail.chain}:${sig}#tx`,
       blockTimeMs: tx.blockTime * 1000,
       verifiedAt: new Date(nowMs).toISOString(),
     };

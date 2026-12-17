@@ -46,6 +46,7 @@ import {
   areSameAccountOrAlias,
   buildSpendControlPolicySigningMessage,
   buildTreasuryChallengeDomainMessage,
+  buildX402PaymentHeaderPayload,
   computeSpendControlPolicyDigest,
   convertAtomicToUsdMicrosCeiling,
   createConcordiumLivePayerTransport,
@@ -68,6 +69,7 @@ import {
   signDeviceProofOfPossession,
   validatePngImageBytes,
   validateSpendControlPolicy,
+  verifyX402PaymentOnChain,
   type ConcordiumPayerTransport,
   type SignedSpendControlPolicy,
   type SpendControlPolicyPayload,
@@ -3693,6 +3695,39 @@ async function main(): Promise<void> {
       assert.equal(parsedHdr.orderId, 'ord_hdr_test');
       assert.equal(parsedHdr.internalPaymentId, 'hpay_hdr_test');
 
+      // Round-trip the client-known identifier (including standard x402 payment-identifier extension) and explicit event zero via the public serializer.
+      const recoveryFields = {
+        network: 'eip155:8453',
+        asset: 'USDC',
+        payTo: '0x1111111111111111111111111111111111111111',
+        amountAtomic: '1',
+        paymentIdentifier: 'pi_roundtrip_638_A',
+        txEventIndex: 0,
+      };
+      const encodedRec = encodeX402PaymentHeader(recoveryFields);
+      const roundTrip = parseX402PaymentHeader(encodedRec);
+      assert.ok(roundTrip);
+      assert.deepEqual(
+        [roundTrip.paymentIdentifier, roundTrip.txEventIndex],
+        [recoveryFields.paymentIdentifier, recoveryFields.txEventIndex],
+        'The client serializer must preserve the payment identifier and event zero',
+      );
+      const decodedRaw = JSON.parse(Buffer.from(encodedRec, 'base64').toString('utf8')) as {
+        extensions?: { 'payment-identifier'?: { info?: { id?: string } } };
+      };
+      assert.equal(decodedRaw.extensions?.['payment-identifier']?.info?.id, 'pi_roundtrip_638_A');
+      // Verify standard extension-only payload (without top-level paymentIdentifier) also parses cleanly!
+      const extOnlyParsed = parseX402PaymentHeader(
+        JSON.stringify({
+          network: 'eip155:8453',
+          asset: 'USDC',
+          payTo: '0x1111111111111111111111111111111111111111',
+          amountDisplay: '0.000001',
+          extensions: { 'payment-identifier': { info: { id: 'pi_ext_only_CaseSensitive' } } },
+        }),
+      );
+      assert.equal(extOnlyParsed?.paymentIdentifier, 'pi_ext_only_CaseSensitive');
+
       // 3) Real HostedTaskRunner -> REAL /x402/services/:slug/invoke -> REAL private artifact download (zero mocked fulfillment!)
       const d4SharedOrderPath = join(tmpDir, 'd4-shared-orders.sqlite');
       const d4HostedLedgerPath = join(tmpDir, 'd4-hosted-ledger.sqlite');
@@ -3726,6 +3761,9 @@ async function main(): Promise<void> {
 
       // Start tiny local external x402 merchant server that returns real HTTP 402 (amountDisplay: "2") & validates real parseX402PaymentHeader!
       const d4ExtPayee = AccountAddress.fromBuffer(Uint8Array.from(randomBytes(32)).buffer).address;
+      const d4JobId = 'job_639_async';
+      const d4PaidRequests: Array<{ key: string; job: string; hash: string; recovery: string }> = [];
+      let d4Broadcasts = 0;
       const mockExtSrv = (await import('node:http')).createServer((req, res) => {
         const payHdr = typeof req.headers['x-payment'] === 'string' ? req.headers['x-payment'] : '';
         if (!payHdr) {
@@ -3753,6 +3791,21 @@ async function main(): Promise<void> {
         if (!parsedExtPay || parsedExtPay.payTo !== d4ExtPayee || parsedExtPay.amountDisplay !== '2' || !parsedExtPay.txHash) {
           res.writeHead(402, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: 'Invalid external x-payment header' }));
+          return;
+        }
+        d4PaidRequests.push({
+          key: String(req.headers['x-idempotency-key'] || ''),
+          job: String(req.headers['x-provider-job-id'] || ''),
+          hash: parsedExtPay.txHash,
+          recovery: String(req.headers['x-agent-os-recovery'] || ''),
+        });
+        if (d4PaidRequests.length === 1) {
+          res.writeHead(202, {
+            'content-type': 'application/json',
+            'x-provider-job-id': d4JobId,
+            'retry-after': '0',
+          });
+          res.end(JSON.stringify({ ok: true, status: 'delivery_pending', jobId: d4JobId }));
           return;
         }
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -3810,6 +3863,7 @@ async function main(): Promise<void> {
           }) as typeof fetch,
         },
         grpcSubmitFn: async (_net, tx, sig) => {
+          d4Broadcasts += 1;
           const { getAccountTransactionHash } = await import('@concordium/web-sdk');
           d4ExtTxHash = getAccountTransactionHash(tx, sig).toString();
           return d4ExtTxHash;
@@ -3949,7 +4003,44 @@ async function main(): Promise<void> {
         });
         const extTaskJson = (await extTaskRes.json()) as { ok: boolean; task: any };
         assert.equal(extTaskRes.status, 201);
-        assert.equal(extTaskJson.task.status, 'delivered', `Slug-only verified external task MUST retain endpoint & deliver (got: ${extTaskJson.task.statusDetail})`);
+        // The status body has the same MIME type as the final product. Only the final product can be delivered.
+        assert.equal(extTaskJson.task.status, 'paid_retrieving', 'HTTP 202 must leave the paid order awaiting delivery');
+        assert.equal(extTaskJson.task.hasPrivateArtifact, false);
+        assert.equal(extTaskJson.task.deliveryAttempts ?? 0, 0, 'A normal HTTP 202 pending poll MUST NOT increment deliveryAttempts!');
+        assert.equal(extTaskJson.task.refundEligible ?? false, false, 'A normal HTTP 202 pending poll MUST NOT create refund eligibility!');
+        const d4PendingReader = new AuthoritativeOrderEngine({ persistPath: d4SharedOrderPath });
+        try {
+          const pending = d4PendingReader.getOrderStatus(extTaskJson.task.orderId);
+          assert.ok(pending);
+          assert.equal(pending.providerJobId, d4JobId);
+          assert.ok(['paid_delivery_pending', 'settled'].includes(pending.status));
+          assert.equal(pending.delivery, undefined, 'Never receipt the status JSON');
+        } finally {
+          d4PendingReader.close();
+        }
+        const d4PaidBalance = d4Worker.ledger.getOwnerBalances(OWNER_DID).availableAtomic;
+        const d4TaskPath = `${d4Base}/api/v1/hosted-tasks/${encodeURIComponent(extTaskJson.task.taskId)}`;
+        const retry639 = await fetch(`${d4TaskPath}/retry-delivery`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ownerDid: OWNER_DID }),
+        });
+        assert.equal(retry639.status, 200);
+        const retried639 = (await retry639.json()) as { task: { status: string; orderId: string } };
+        assert.equal(retried639.task.status, 'delivered');
+        assert.equal(retried639.task.orderId, extTaskJson.task.orderId);
+        assert.equal(d4PaidRequests.length, 2);
+        assert.ok(d4PaidRequests[0]!.key);
+        assert.equal(d4PaidRequests[1]!.key, d4PaidRequests[0]!.key);
+        assert.equal(d4PaidRequests[1]!.job, d4JobId);
+        assert.equal(d4PaidRequests[1]!.recovery, '1');
+        assert.equal(d4PaidRequests[0]!.hash, d4ExtTxHash);
+        assert.equal(d4PaidRequests[1]!.hash, d4ExtTxHash);
+        assert.equal(d4Broadcasts, 1, 'Retry must not broadcast another transfer');
+        assert.equal(d4Worker.ledger.getOwnerBalances(OWNER_DID).availableAtomic, d4PaidBalance);
+        const final639 = await fetch(`${d4TaskPath}/artifact?ownerDid=${encodeURIComponent(OWNER_DID)}`);
+        assert.equal(final639.status, 200);
+        assert.deepEqual(await final639.json(), { ok: true, externalFulfilled: true, txHash: d4ExtTxHash });
         assert.equal(extTaskJson.task.payoutTxHash, d4ExtTxHash);
         assert.equal(d4Worker.ledger.getSellerPayableAtomic(`did:ccd:testnet:${d4ExtPayee}`), '0', 'External merchant MUST have ZERO internal seller_payable!');
 
@@ -4082,11 +4173,13 @@ async function main(): Promise<void> {
       let providerCalls = 0;
       let providerShouldFail = true;
       let lastProviderPrompt = '';
+      const safeRetryKeys: string[] = [];
       const flakyImgSrv = (await import('node:http')).createServer(async (req, res) => {
         const chunks: Buffer[] = [];
         for await (const c of req) chunks.push(c as Buffer);
         const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { prompt?: string };
         providerCalls += 1;
+        safeRetryKeys.push(String(req.headers['idempotency-key'] || '').trim());
         lastProviderPrompt = String(parsed.prompt || '');
         if (providerShouldFail) {
           providerShouldFail = false;
@@ -4135,6 +4228,8 @@ async function main(): Promise<void> {
         executionMode: 'lobby-api',
         provider: 'openai',
         modelId: 'gpt-image-1',
+        // This controlled provider guarantees retry under one operation key.
+        providerSupportsIdempotency: true,
         paymentRails: [
           {
             chain: 'ccd:testnet',
@@ -4168,7 +4263,7 @@ async function main(): Promise<void> {
           sender: payment.payer || d5DedicatedAddr,
           recipient: payment.payTo,
           amountAtomic: '5000000',
-          finalized: true,
+          verifiedEventIndex: 0,
           blockHash: 'c3'.repeat(32),
           verifiedAt: new Date().toISOString(),
         }),
@@ -4379,6 +4474,8 @@ async function main(): Promise<void> {
         assert.equal(recInvJson.recoveredPendingDelivery, true);
         assert.equal(recInvJson.output?.sha256, largePngSha);
         assert.equal(providerCalls, 2);
+        assert.ok(safeRetryKeys[0]);
+        assert.equal(safeRetryKeys[1], safeRetryKeys[0], 'Safe retries must reuse the original operation key');
         assert.ok(lastProviderPrompt.includes('ORIGINAL PAID PROMPT'), 'P0-3: Pending recovery MUST execute original persisted prompt!');
         assert.ok(!lastProviderPrompt.includes('ATTEMPTED PROMPT SUBSTITUTION'), 'P0-3: Recovery MUST ignore substituted prompt!');
 
@@ -6766,11 +6863,21 @@ async function main(): Promise<void> {
       const pngBSha = createHash('sha256').update(pngB).digest('hex');
 
       let akProviderCalls = 0;
+      const akUpstreamKeys: string[] = [];
+      let akAccepted!: () => void;
+      let akRelease!: () => void;
+      const firstAccepted = new Promise<void>((resolve) => { akAccepted = resolve; });
+      const firstMayFinish = new Promise<void>((resolve) => { akRelease = resolve; });
       const akMockImgSrv = (await import('node:http')).createServer(async (req, res) => {
         const chunks: Buffer[] = [];
         for await (const c of req) chunks.push(c as Buffer);
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { prompt?: string };
         akProviderCalls += 1;
+        akUpstreamKeys.push(String(req.headers['idempotency-key'] ?? req.headers['x-idempotency-key'] ?? '').trim());
+        if (akProviderCalls === 1) {
+          akAccepted();
+          await firstMayFinish;
+        }
         const imgBuf = String(body.prompt || '').includes('BUYER_B') ? pngB : pngA;
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ data: [{ b64_json: imgBuf.toString('base64') }] }));
@@ -6796,6 +6903,43 @@ async function main(): Promise<void> {
           model: 'gpt-image-2',
           identityRef: SELLER_DID,
         });
+
+        const SELLER_EVM = '0x209693bc6afc0c5328ba36faf03c514ef312287c';
+        const BUYER_A_EVM = '0x1111111111111111111111111111111111111111';
+        const BUYER_B_EVM = '0x2222222222222222222222222222222222222222';
+        const BASE_USDC_ADDR = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+        const ERC20_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+        const padTopicAddr = (addr: string) => `0x${addr.replace(/^0x/i, '').toLowerCase().padStart(64, '0')}`;
+        const evmBatchTxHash = `0x${'ab'.repeat(32)}`;
+        const ccdSingleTxHash = 'c3'.repeat(32);
+
+        // Verify shared client serializer preserves BOTH `paymentIdentifier` and `txEventIndex` cleanly!
+        const serRoundtripRaw = encodeX402PaymentHeader({
+          paymentId: 'pay_ser_check',
+          paymentIdentifier: 'pi_ser_roundtrip_1',
+          txEventIndex: 1,
+          network: 'eip155:8453',
+          asset: 'USDC',
+          payTo: SELLER_EVM,
+          amountAtomic: '100000',
+          decimals: 6,
+          payer: BUYER_B_EVM,
+          txHash: evmBatchTxHash,
+        });
+        const serParsed = parseX402PaymentHeader(serRoundtripRaw);
+        assert.equal(serParsed?.paymentIdentifier, 'pi_ser_roundtrip_1', 'Shared serializer MUST preserve paymentIdentifier');
+        assert.equal(serParsed?.txEventIndex, 1, 'Shared serializer MUST preserve txEventIndex');
+        const serPayloadObj = buildX402PaymentHeaderPayload({
+          paymentIdentifier: 'pi_ser_roundtrip_1',
+          txEventIndex: 0,
+          network: 'ccd:testnet',
+          asset: 'CCD',
+          payTo: SELLER_CCD,
+          amountAtomic: '5000000',
+          decimals: 6,
+        });
+        assert.equal(serPayloadObj.paymentIdentifier, 'pi_ser_roundtrip_1');
+        assert.equal(serPayloadObj.txEventIndex, 0);
 
         const akMarket1 = new X402ServiceMarketplaceStore({ persistPath: akMarketPath, seedDefaults: false });
         akMarket1.publishService({
@@ -6823,8 +6967,110 @@ async function main(): Promise<void> {
               payTo: SELLER_CCD,
               scheme: 'x402-concordium',
             },
+            {
+              chain: 'eip155:8453',
+              networkName: 'Base',
+              asset: 'USDC',
+              amountDisplay: '0.1',
+              amountUsdEstimate: 0.1,
+              payTo: SELLER_EVM,
+              scheme: 'x402-evm',
+            },
           ],
         });
+
+        // Real local EVM JSON-RPC server (2 ERC-20 Transfer logs inside ONE batch tx) + Concordium wallet-proxy (1 simpleTransfer)
+        const nowSec = Math.floor(Date.now() / 1000);
+        const mockRpcSrv = (await import('node:http')).createServer(async (req, res) => {
+          const u = new URL(req.url || '/', 'http://127.0.0.1');
+          if (u.pathname === `/v0/submissionStatus/${ccdSingleTxHash}`) {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                status: 'finalized',
+                outcome: 'success',
+                sender: BUYER_A_CCD,
+                to: SELLER_CCD,
+                amount: '5000000',
+                blockHashes: ['d4'.repeat(32)],
+              }),
+            );
+            return;
+          }
+          if (u.pathname.startsWith('/v3/accTransactions/')) {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                transactions: [
+                  {
+                    transactionHash: ccdSingleTxHash,
+                    blockTime: nowSec - 10,
+                    blockHash: 'd4'.repeat(32),
+                  },
+                ],
+              }),
+            );
+            return;
+          }
+          if (req.method === 'POST') {
+            const chunks: Buffer[] = [];
+            for await (const c of req) chunks.push(c as Buffer);
+            const rpc = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as {
+              id?: number;
+              method?: string;
+              params?: unknown[];
+            };
+            res.writeHead(200, { 'content-type': 'application/json' });
+            if (rpc.method === 'eth_getTransactionReceipt' && String(rpc.params?.[0] || '').toLowerCase() === evmBatchTxHash) {
+              res.end(
+                JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: rpc.id ?? 1,
+                  result: {
+                    status: '0x1',
+                    from: BUYER_A_EVM,
+                    blockHash: `0x${'ee'.repeat(32)}`,
+                    logs: [
+                      {
+                        logIndex: '0x0',
+                        address: BASE_USDC_ADDR,
+                        topics: [ERC20_TRANSFER_TOPIC, padTopicAddr(BUYER_A_EVM), padTopicAddr(SELLER_EVM)],
+                        data: `0x${(100_000n).toString(16).padStart(64, '0')}`,
+                      },
+                      {
+                        logIndex: '0x1',
+                        address: BASE_USDC_ADDR,
+                        topics: [ERC20_TRANSFER_TOPIC, padTopicAddr(BUYER_B_EVM), padTopicAddr(SELLER_EVM)],
+                        data: `0x${(100_000n).toString(16).padStart(64, '0')}`,
+                      },
+                    ],
+                  },
+                }),
+              );
+              return;
+            }
+            if (rpc.method === 'eth_getBlockByHash') {
+              res.end(
+                JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: rpc.id ?? 1,
+                  result: { timestamp: `0x${(nowSec - 10).toString(16)}` },
+                }),
+              );
+              return;
+            }
+            res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id ?? 1, result: null }));
+            return;
+          }
+          res.writeHead(404);
+          res.end('{}');
+        });
+        await new Promise<void>((r) => mockRpcSrv.listen(0, '127.0.0.1', () => r()));
+        const mockRpcPort = (mockRpcSrv.address() as any).port;
+        const prevEvm8453Env = process.env.AGENT_OS_EVM_RPC_8453;
+        const prevCcdTestProxyEnv = process.env.AGENT_OS_CCD_TESTNET_PROXY_URL;
+        process.env.AGENT_OS_EVM_RPC_8453 = `http://127.0.0.1:${mockRpcPort}`;
+        process.env.AGENT_OS_CCD_TESTNET_PROXY_URL = `http://127.0.0.1:${mockRpcPort}`;
 
         const akWorker1 = new HostedTreasuryWorker({
           enabled: true,
@@ -6912,127 +7158,403 @@ async function main(): Promise<void> {
           actualBuyerFeeAtomic: '0',
           settledAt: new Date().toISOString(),
         });
+
+        // Also pre-settle a legitimate Buyer B hosted order on the SAME service & SAME hosted treasury
+        // so we can test colliding local paymentIdentifiers AND cross-reference spoofing!
+        const polB = makeSignedPolicy(
+          {
+            policyId: 'pol_ak_buyer_b',
+            budgetId: 'bdg_ak_buyer_b',
+            network: 'ccd:testnet',
+            ownerDid: BUYER_B_DID,
+            ownerAccountAddress: BUYER_B_CCD,
+            payerAddress: hostedTreasury,
+            fundingSource: 'hosted_balance',
+            sellerScope: { mode: 'explicit_any_verified' },
+            serviceScope: { mode: 'explicit_any_for_seller' },
+          },
+          { maxPerOrderAtomic: '10000000', maxDailyAtomic: '20000000', autoApproveMaxAtomic: '10000000', maxBuyerFeeAtomic: '0' },
+        );
+        await akOrderSeed.registerOrUpdatePolicy(polB);
+        const resB = await akOrderSeed.requestOrderReservation({
+          budgetId: polB.budgetId,
+          idempotencyKey: 'ak_hosted_buyer_b_1',
+          requestDigest: 'ak_req_b_1',
+          buyerAgentDid: AGENT_DID,
+          connectorId: 'ak-connector',
+          fundingSource: 'hosted_balance',
+          quote: {
+            network: 'ccd:testnet',
+            assetId: 'CCD',
+            purchaseAtomic: '5000000',
+            feeAssetId: 'CCD',
+            buyerFeeAtomic: '0',
+            sellerDid: SELLER_DID,
+            sellerOrigin: 'https://lobby.agent-os-protocol.com',
+            serviceSlug: 'ak-avatar-service',
+            payeeAddress: SELLER_CCD,
+            operation: 'x402-pay',
+            quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+          },
+          payerAvailableAssetAtomic: 20_000_000n,
+          payerAvailableFeeAtomic: 20_000_000n,
+        });
+        assert.equal(resB.ok, true);
+        const ordB = resB.order!;
+        const internalPayB = akWorker1.ledger.debitForHostedOrder({
+          orderId: ordB.orderId,
+          ownerDid: BUYER_B_DID,
+          sellerDid: SELLER_DID,
+          amountAtomic: '5000000',
+        });
+        await akOrderSeed.markSettled(ordB.orderId, {
+          kind: 'hosted_allowance_payable',
+          internalPaymentId: internalPayB.internalPaymentId,
+          verifiedOnChain: false,
+          actualPurchaseAtomic: '5000000',
+          actualBuyerFeeAtomic: '0',
+          settledAt: new Date().toISOString(),
+        });
         akOrderSeed.close();
 
-        // Start server instance #1 and execute Buyer A hosted purchase + two batch direct payments sharing ONE txHash!
-        const batchTxHash = 'c3'.repeat(32);
+        // Start server instance #1 using the REAL production `verifyX402PaymentOnChain` (ZERO mock verifiers!)
+        // and the REAL shared client serializer `encodeX402PaymentHeader`!
         const akLobby1 = await startLobbyServer({
           port: 0,
           store: akStore,
           x402ServiceMarketplace: akMarket1,
           hostedTreasuryWorker: akWorker1,
-          verifyX402PaymentOnChain: async ({ rail, payment }) => ({
-            ok: true,
-            txHash: payment.txHash || batchTxHash,
-            network: rail.chain,
-            asset: rail.asset,
-            sender: payment.payer || BUYER_A_CCD,
-            recipient: rail.payTo,
-            amountAtomic: '5000000',
-            blockHash: 'd4'.repeat(32),
-            verifiedAt: new Date().toISOString(),
-          }),
+          verifyX402PaymentOnChain,
         });
 
         try {
           const base1 = `http://127.0.0.1:${akLobby1.port}`;
           const hostedPayId = 'pi_shared_treasury_buyer_a_1';
-          const hostedHdr = JSON.stringify({
+          const hostedHdr = encodeX402PaymentHeader({
             paymentId: 'pay_ak_a_1',
             paymentIdentifier: hostedPayId,
             network: 'ccd:testnet',
             asset: 'CCD',
             payTo: SELLER_CCD,
-            amountDisplay: '5',
+            amountAtomic: '5000000',
+            decimals: 6,
             payer: BUYER_A_DID,
             txHash: `hosted:${internalPayA.internalPaymentId}`,
             settlementKind: 'hosted_allowance_payable',
             orderId: ordA.orderId,
             internalPaymentId: internalPayA.internalPaymentId,
           });
-          const payResA = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+          // Drop the client after the provider has accepted the work and before it can return bytes.
+          const abortCtrl = new AbortController();
+          const abortResult = fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
               'payment-signature': hostedHdr,
-              'x-payment-identifier': hostedPayId,
               Authorization: `Bearer ${buyerAToken}`,
             },
             body: JSON.stringify({ input: { agentName: 'BuyerA', prompt: 'BUYER_A portrait' } }),
+            signal: abortCtrl.signal,
+          }).then(
+            (response) => `HTTP ${response.status}`,
+            (error: unknown) => (error as { name?: string })?.name ?? 'unknown error',
+          );
+          let guard: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              firstAccepted,
+              abortResult.then((value) => { throw new Error(`Unexpected early response: ${value}`); }),
+              new Promise<never>((_, reject) => {
+                guard = setTimeout(() => reject(new Error('Provider did not accept the paid request')), 10_000);
+              }),
+            ]);
+            abortCtrl.abort();
+            assert.equal(await abortResult, 'AbortError');
+          } finally {
+            if (guard) clearTimeout(guard);
+            abortCtrl.abort();
+            akRelease();
+          }
+          const firstRecord = () => akMarket1.getFulfilledOrder('ak-avatar-service', {
+            paymentIdentifier: hostedPayId, ownerScope: BUYER_A_DID,
           });
-          assert.equal(payResA.status, 200);
-          const payBodyA = (await payResA.json()) as { ok: boolean; output: { sha256: string } };
-          assert.equal(payBodyA.ok, true);
-          assert.equal(payBodyA.output.sha256, pngASha);
+          for (let wait = 0; wait < 200 && !firstRecord(); wait++) {
+            await new Promise((r) => setTimeout(r, 25));
+          }
+          assert.ok(firstRecord(), 'The original paid invocation must finish after disconnect, without a second POST');
+          assert.equal(akProviderCalls, 1);
 
-          // AO-36AK.2: Two distinct payments inside ONE shared batch txHash (txEventIndex 0 and 1)!
+          // Buyer B ALSO pays legitimately on the SAME service & SAME hosted treasury using the EXACT SAME colliding local ID!
+          const hostedHdrB = encodeX402PaymentHeader({
+            paymentId: 'pay_ak_b_1',
+            paymentIdentifier: hostedPayId,
+            network: 'ccd:testnet',
+            asset: 'CCD',
+            payTo: SELLER_CCD,
+            amountAtomic: '5000000',
+            decimals: 6,
+            payer: BUYER_B_DID,
+            txHash: `hosted:${internalPayB.internalPaymentId}`,
+            settlementKind: 'hosted_allowance_payable',
+            orderId: ordB.orderId,
+            internalPaymentId: internalPayB.internalPaymentId,
+          });
+          const payResB = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'payment-signature': hostedHdrB,
+              Authorization: `Bearer ${buyerBToken}`,
+            },
+            body: JSON.stringify({ input: { agentName: 'BuyerB', prompt: 'BUYER_B portrait' } }),
+          });
+          assert.equal(payResB.status, 200, 'Buyer B using same local paymentIdentifier MUST NOT collide with Buyer A!');
+          const payBodyB = (await payResB.json()) as { ok: boolean; output: { sha256: string } };
+          assert.equal(payBodyB.ok, true);
+          assert.equal(payBodyB.output.sha256, pngBSha);
+          // The two owners deliberately used the same client identifier with different paid orders.
+          assert.equal(akUpstreamKeys.length, 2);
+          assert.ok(akUpstreamKeys[0] && akUpstreamKeys[1], 'Both paid invocations need provider keys');
+          assert.notEqual(akUpstreamKeys[0], akUpstreamKeys[1], 'One seller must send different provider keys for different paid orders');
+
+          // Conflicting x-payment-identifier vs x-payment body AND mismatched canonical network MUST fail closed (403) for BOTH Buyer A & Buyer B!
+          for (const [label, tok, hdr, ordId, intPayId, ownerDid] of [
+            ['BuyerA', buyerAToken, hostedHdr, ordA.orderId, internalPayA.internalPaymentId, BUYER_A_DID],
+            ['BuyerB', buyerBToken, hostedHdrB, ordB.orderId, internalPayB.internalPaymentId, BUYER_B_DID],
+          ] as const) {
+            const conflictHdrRes = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                Authorization: `Bearer ${tok}`,
+                'x-agent-os-recovery': '1',
+                'payment-signature': hdr,
+                'x-payment-identifier': 'conflicting_header_id',
+              },
+              body: JSON.stringify({ input: { agentName: label, prompt: 'conflict' } }),
+            });
+            assert.equal(conflictHdrRes.status, 403, `${label}: conflicting x-payment-identifier vs x-payment MUST return 403`);
+            const conflictHdrBody = (await conflictHdrRes.json()) as { code?: string };
+            assert.equal(conflictHdrBody.code, 'RECOVERY_REFERENCE_MISMATCH');
+
+            const wrongNetHdr = encodeX402PaymentHeader({
+              paymentId: `pay_wrong_net_${label}`,
+              paymentIdentifier: hostedPayId,
+              network: 'eip155:8453', // valid rail on service, but stored order was ccd:testnet!
+              asset: 'USDC',
+              payTo: SELLER_EVM,
+              amountAtomic: '100000',
+              decimals: 6,
+              payer: ownerDid,
+              txHash: `hosted:${intPayId}`,
+              settlementKind: 'hosted_allowance_payable',
+              orderId: ordId,
+              internalPaymentId: intPayId,
+            });
+            const wrongNetRes = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                Authorization: `Bearer ${tok}`,
+                'x-agent-os-recovery': '1',
+                'payment-signature': wrongNetHdr,
+              },
+              body: JSON.stringify({ input: { agentName: label, prompt: 'wrong net' } }),
+            });
+            assert.equal(wrongNetRes.status, 403, `${label}: mismatched canonical network on recovery MUST return 403`);
+            const wrongNetBody = (await wrongNetRes.json()) as { code?: string };
+            assert.equal(wrongNetBody.code, 'RECOVERY_REFERENCE_MISMATCH');
+          }
+
+          // AO-36AK.2: REAL production EVM verifier + REAL encodeX402PaymentHeader across ONE batch tx (2 Transfer logs)!
+          // First verify ambiguous batch request (omitting txEventIndex and payer) fails closed with 402 AMBIGUOUS_BATCH_EVENT!
+          const ambigBatchRes = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'payment-signature': encodeX402PaymentHeader({
+                paymentId: 'pay_batch_ambig',
+                paymentIdentifier: 'pi_batch_ambig',
+                network: 'eip155:8453',
+                asset: 'USDC',
+                payTo: SELLER_EVM,
+                amountAtomic: '100000',
+                decimals: 6,
+                txHash: evmBatchTxHash,
+              }),
+            },
+            body: JSON.stringify({ input: { agentName: 'Ambig', prompt: 'BUYER_A ambig' } }),
+          });
+          assert.equal(ambigBatchRes.status, 402, 'Ambiguous multi-transfer batch tx without txEventIndex MUST fail closed with 402');
+          const ambigBody = (await ambigBatchRes.json()) as { error?: string };
+          assert.match(String(ambigBody.error || ''), /X402_PAYMENT_AMBIGUOUS_BATCH_EVENT/);
+
+          // Forged txEventIndex=2 (non-existent logIndex in batch tx) MUST fail closed with 402 EVENT_INDEX_MISMATCH!
+          const forgedIdxRes = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'payment-signature': encodeX402PaymentHeader({
+                paymentId: 'pay_batch_forged_idx',
+                paymentIdentifier: 'pi_batch_forged_idx',
+                txEventIndex: 2,
+                network: 'eip155:8453',
+                asset: 'USDC',
+                payTo: SELLER_EVM,
+                amountAtomic: '100000',
+                decimals: 6,
+                payer: BUYER_A_EVM,
+                txHash: evmBatchTxHash,
+              }),
+            },
+            body: JSON.stringify({ input: { agentName: 'Forged', prompt: 'BUYER_A forged' } }),
+          });
+          assert.equal(forgedIdxRes.status, 402, 'Forged txEventIndex=2 MUST fail closed with 402');
+          const forgedIdxBody = (await forgedIdxRes.json()) as { error?: string };
+          assert.match(String(forgedIdxBody.error || ''), /X402_PAYMENT_EVENT_INDEX_MISMATCH/);
+
+          // Legitimate batch event #0 (Buyer A) via shared encodeX402PaymentHeader -> 200 (pngA)
           const batch0Res = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
-              'x-payment-identifier': 'pi_batch_ev_0',
-              'payment-signature': JSON.stringify({
+              'payment-signature': encodeX402PaymentHeader({
                 paymentId: 'pay_batch_0',
                 paymentIdentifier: 'pi_batch_ev_0',
                 txEventIndex: 0,
-                network: 'ccd:testnet',
-                asset: 'CCD',
-                payTo: SELLER_CCD,
-                amountDisplay: '5',
-                payer: BUYER_A_CCD,
-                txHash: batchTxHash,
+                network: 'eip155:8453',
+                asset: 'USDC',
+                payTo: SELLER_EVM,
+                amountAtomic: '100000',
+                decimals: 6,
+                payer: BUYER_A_EVM,
+                txHash: evmBatchTxHash,
               }),
             },
             body: JSON.stringify({ input: { agentName: 'BatchA', prompt: 'BUYER_A batch 0' } }),
           });
-          assert.equal(batch0Res.status, 200, 'Batch tx payment event #0 must succeed');
+          assert.equal(batch0Res.status, 200, 'Verified EVM batch payment logIndex=0 must succeed');
           const batch0Body = (await batch0Res.json()) as { ok: boolean; output: { sha256: string } };
           assert.equal(batch0Body.output.sha256, pngASha);
 
+          // Legitimate batch event #1 (Buyer B) in SAME txHash via shared encodeX402PaymentHeader -> 200 (pngB)
           const batch1Res = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
-              'x-payment-identifier': 'pi_batch_ev_1',
-              'payment-signature': JSON.stringify({
+              'payment-signature': encodeX402PaymentHeader({
                 paymentId: 'pay_batch_1',
                 paymentIdentifier: 'pi_batch_ev_1',
                 txEventIndex: 1,
-                network: 'ccd:testnet',
-                asset: 'CCD',
-                payTo: SELLER_CCD,
-                amountDisplay: '5',
-                payer: BUYER_B_CCD,
-                txHash: batchTxHash,
+                network: 'eip155:8453',
+                asset: 'USDC',
+                payTo: SELLER_EVM,
+                amountAtomic: '100000',
+                decimals: 6,
+                payer: BUYER_B_EVM,
+                txHash: evmBatchTxHash,
               }),
             },
             body: JSON.stringify({ input: { agentName: 'BatchB', prompt: 'BUYER_B batch 1' } }),
           });
-          assert.equal(batch1Res.status, 200, 'Second payment in SAME batch txHash (txEventIndex=1) must NOT collide!');
+          assert.equal(batch1Res.status, 200, 'Second verified EVM batch payment logIndex=1 in SAME txHash must NOT collide!');
           const batch1Body = (await batch1Res.json()) as { ok: boolean; output: { sha256: string } };
           assert.equal(batch1Body.output.sha256, pngBSha);
 
-          // Exact replay of batch event #0 without recovery flag MUST still be blocked (409)!
-          const batch0Replay = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+          // Replay of batch event #0 with a BRAND NEW paymentIdentifier MUST STILL return 409 PAYMENT_REPLAY_DETECTED!
+          const batch0SneakyReplay = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
-              'x-payment-identifier': 'pi_batch_ev_0',
-              'payment-signature': JSON.stringify({
-                paymentId: 'pay_batch_0_replay',
-                paymentIdentifier: 'pi_batch_ev_0',
+              'payment-signature': encodeX402PaymentHeader({
+                paymentId: 'pay_batch_0_sneaky',
+                paymentIdentifier: 'pi_sneaky_fresh_id',
                 txEventIndex: 0,
+                network: 'eip155:8453',
+                asset: 'USDC',
+                payTo: SELLER_EVM,
+                amountAtomic: '100000',
+                decimals: 6,
+                payer: BUYER_A_EVM,
+                txHash: evmBatchTxHash,
+              }),
+            },
+            body: JSON.stringify({ input: { agentName: 'BatchA', prompt: 'BUYER_A sneaky replay' } }),
+          });
+          assert.equal(
+            batch0SneakyReplay.status,
+            409,
+            'Fresh paymentIdentifier MUST NEVER bypass tx-event replay lock on already-consumed logIndex=0!',
+          );
+
+          // REAL Concordium single-transfer replay & forged-index checks:
+          // (a) Forged txEventIndex=1 on a Concordium simpleTransfer MUST fail closed (402 EVENT_INDEX_MISMATCH)!
+          const ccdForgedIdx = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'payment-signature': encodeX402PaymentHeader({
+                paymentId: 'pay_ccd_forged_1',
+                paymentIdentifier: 'pi_ccd_forged_1',
+                txEventIndex: 1,
                 network: 'ccd:testnet',
                 asset: 'CCD',
                 payTo: SELLER_CCD,
-                amountDisplay: '5',
+                amountAtomic: '5000000',
+                decimals: 6,
                 payer: BUYER_A_CCD,
-                txHash: batchTxHash,
+                txHash: ccdSingleTxHash,
               }),
             },
-            body: JSON.stringify({ input: { agentName: 'BatchA', prompt: 'BUYER_A replay' } }),
+            body: JSON.stringify({ input: { agentName: 'CcdForged', prompt: 'BUYER_A ccd forged' } }),
           });
-          assert.equal(batch0Replay.status, 409, 'Replaying consumed batch event #0 must return 409');
+          assert.equal(ccdForgedIdx.status, 402, 'Concordium simpleTransfer with txEventIndex=1 MUST fail closed with 402');
+
+          // (b) First spend of Concordium simpleTransfer with pi_ccd_single_1 succeeds (200)
+          const ccdFirstRes = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'payment-signature': encodeX402PaymentHeader({
+                paymentId: 'pay_ccd_single_1',
+                paymentIdentifier: 'pi_ccd_single_1',
+                network: 'ccd:testnet',
+                asset: 'CCD',
+                payTo: SELLER_CCD,
+                amountAtomic: '5000000',
+                decimals: 6,
+                payer: BUYER_A_CCD,
+                txHash: ccdSingleTxHash,
+              }),
+            },
+            body: JSON.stringify({ input: { agentName: 'CcdFirst', prompt: 'BUYER_A ccd single' } }),
+          });
+          assert.equal(ccdFirstRes.status, 200, 'First verified Concordium simpleTransfer must succeed');
+
+          // (c) Replaying SAME Concordium tx with a DIFFERENT paymentIdentifier (pi_ccd_single_2) MUST return 409!
+          const ccdSecondReplay = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'payment-signature': encodeX402PaymentHeader({
+                paymentId: 'pay_ccd_single_2',
+                paymentIdentifier: 'pi_ccd_single_2',
+                network: 'ccd:testnet',
+                asset: 'CCD',
+                payTo: SELLER_CCD,
+                amountAtomic: '5000000',
+                decimals: 6,
+                payer: BUYER_A_CCD,
+                txHash: ccdSingleTxHash,
+              }),
+            },
+            body: JSON.stringify({ input: { agentName: 'CcdReplay', prompt: 'BUYER_A ccd replay' } }),
+          });
+          assert.equal(
+            ccdSecondReplay.status,
+            409,
+            'Replaying single Concordium tx with a new paymentIdentifier MUST return 409 PAYMENT_REPLAY_DETECTED!',
+          );
 
           // Seller reprices service 5x higher (5 CCD -> 25 CCD) BEFORE server restart!
           akMarket1.publishService({
@@ -7086,8 +7608,27 @@ async function main(): Promise<void> {
           const base2 = `http://127.0.0.1:${akLobby2.port}`;
           const hostedPayId = 'pi_shared_treasury_buyer_a_1';
 
-          // Buyer B (sharing same hosted treasury!) tries to recover Buyer A's order by x-payment-identifier -> 403!
-          const bIdTry = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+          // A browser cannot send a custom recovery header unless the preflight permits it.
+          const preflight = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'OPTIONS',
+            headers: {
+              origin: 'https://agent-os-protocol.com',
+              'access-control-request-method': 'POST',
+              'access-control-request-headers': 'authorization,content-type,x-agent-os-recovery,x-payment-identifier',
+            },
+          });
+          assert.ok(preflight.ok);
+          const allowed = (preflight.headers.get('access-control-allow-headers') ?? '')
+            .toLowerCase()
+            .split(',')
+            .map((v) => v.trim());
+          for (const name of ['authorization', 'content-type', 'x-agent-os-recovery', 'x-payment-identifier']) {
+            assert.ok(allowed.includes(name), `Recovery preflight must permit ${name}`);
+          }
+
+          // Colliding local paymentIdentifier isolation:
+          // Buyer A recovering `hostedPayId` gets ONLY pngA; Buyer B recovering the SAME `hostedPayId` gets ONLY pngB!
+          const bOwnRec = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
@@ -7097,7 +7638,50 @@ async function main(): Promise<void> {
             },
             body: '{}',
           });
-          assert.equal(bIdTry.status, 403, 'Buyer B behind shared hosted treasury MUST get 403 on paymentIdentifier recovery');
+          assert.equal(bOwnRec.status, 200);
+          const bOwnBody = (await bOwnRec.json()) as { output: { sha256: string } };
+          assert.equal(bOwnBody.output.sha256, pngBSha, 'Buyer B must receive strictly their own pngB even when local paymentIdentifier collides');
+
+          // Third unauthorized buyer C trying `hostedPayId` MUST get 403!
+          const BUYER_C_CCD = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, (_, i) => (i + 199) & 0xff).buffer).address;
+          const buyerCToken = issueSessionToken(`did:ccd:testnet:${BUYER_C_CCD}`, 'seller-studio');
+          const cIdTry = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-agent-os-recovery': '1',
+              'x-payment-identifier': hostedPayId,
+              Authorization: `Bearer ${buyerCToken}`,
+            },
+            body: '{}',
+          });
+          assert.equal(cIdTry.status, 403, 'Unauthorized Buyer C MUST get 403 on paymentIdentifier recovery');
+
+          // Cross-reference spoof: Buyer B sends Buyer B's valid orderId/internalPaymentId + mismatched paymentIdentifier -> 403!
+          const bCrossRefTry = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-agent-os-recovery': '1',
+              Authorization: `Bearer ${buyerBToken}`,
+              'payment-signature': encodeX402PaymentHeader({
+                paymentId: 'pay_ak_b_spoof',
+                paymentIdentifier: 'pi_mismatched_other_id',
+                network: 'ccd:testnet',
+                asset: 'CCD',
+                payTo: SELLER_CCD,
+                amountAtomic: '5000000',
+                decimals: 6,
+                payer: BUYER_B_DID,
+                txHash: `hosted:${internalPayB.internalPaymentId}`,
+                settlementKind: 'hosted_allowance_payable',
+                orderId: ordB.orderId,
+                internalPaymentId: internalPayB.internalPaymentId,
+              }),
+            },
+            body: '{}',
+          });
+          assert.equal(bCrossRefTry.status, 403, 'Mismatched cross-reference (valid orderB + wrong paymentIdentifier) MUST return 403');
 
           // Buyer B tries hosted PAYMENT-SIGNATURE recovery of Buyer A's order -> 403!
           const bHdrTry = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
@@ -7107,13 +7691,14 @@ async function main(): Promise<void> {
               'x-agent-os-recovery': '1',
               'x-payment-identifier': hostedPayId,
               Authorization: `Bearer ${buyerBToken}`,
-              'payment-signature': JSON.stringify({
+              'payment-signature': encodeX402PaymentHeader({
                 paymentId: 'pay_ak_a_1',
                 paymentIdentifier: hostedPayId,
                 network: 'ccd:testnet',
                 asset: 'CCD',
                 payTo: SELLER_CCD,
-                amountDisplay: '5',
+                amountAtomic: '5000000',
+                decimals: 6,
                 payer: BUYER_A_DID,
                 txHash: `hosted:${internalPayA.internalPaymentId}`,
                 settlementKind: 'hosted_allowance_payable',
@@ -7154,14 +7739,15 @@ async function main(): Promise<void> {
           assert.equal(akWorker2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, '15000000', 'Buyer A charged strictly once');
           assert.equal(akProviderCalls, callsBeforeRestartRecovery, 'Recovery of fulfilled order MUST NOT re-invoke upstream model');
 
-          // Batch recovery isolation: Buyer B recovers pi_batch_ev_1 -> pngB; Buyer B trying pi_batch_ev_0 -> 403!
+          // Batch recovery isolation: Buyer B EVM session recovers pi_batch_ev_1 -> pngB; Buyer B trying pi_batch_ev_0 -> 403!
+          const buyerBEvmToken = issueSessionToken(BUYER_B_EVM, 'seller-studio');
           const bBatch0Denied = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
               'x-agent-os-recovery': '1',
               'x-payment-identifier': 'pi_batch_ev_0',
-              Authorization: `Bearer ${buyerBToken}`,
+              Authorization: `Bearer ${buyerBEvmToken}`,
             },
             body: '{}',
           });
@@ -7173,7 +7759,7 @@ async function main(): Promise<void> {
               'content-type': 'application/json',
               'x-agent-os-recovery': '1',
               'x-payment-identifier': 'pi_batch_ev_1',
-              Authorization: `Bearer ${buyerBToken}`,
+              Authorization: `Bearer ${buyerBEvmToken}`,
             },
             body: '{}',
           });
@@ -7183,6 +7769,11 @@ async function main(): Promise<void> {
         } finally {
           await akLobby2.close();
           akWorker2.close();
+          if (prevEvm8453Env === undefined) delete process.env.AGENT_OS_EVM_RPC_8453;
+          else process.env.AGENT_OS_EVM_RPC_8453 = prevEvm8453Env;
+          if (prevCcdTestProxyEnv === undefined) delete process.env.AGENT_OS_CCD_TESTNET_PROXY_URL;
+          else process.env.AGENT_OS_CCD_TESTNET_PROXY_URL = prevCcdTestProxyEnv;
+          await new Promise<void>((r) => mockRpcSrv.close(() => r()));
         }
 
         // AO-36AK.3: Renewable delivery lease heartbeat + monotonic fencing epoch + providerJobId takeover reconciliation!
@@ -7219,7 +7810,13 @@ async function main(): Promise<void> {
                 sellerScope: { mode: 'explicit_any_verified' },
                 serviceScope: { mode: 'explicit_any_for_seller' },
               },
-              { maxPerOrderAtomic: '10000000', maxDailyAtomic: '20000000', autoApproveMaxAtomic: '10000000', maxBuyerFeeAtomic: '0' },
+              {
+                maxPerOrderAtomic: '10000000',
+                maxDailyAtomic: '20000000',
+                autoApproveMaxAtomic: '10000000',
+                maxBuyerFeeAtomic: '0',
+                maxOrderCountPolicy: { mode: 'capped', count: 10 },
+              },
             );
             await leaseEng1.registerOrUpdatePolicy(leasePol);
 
@@ -7348,6 +7945,668 @@ async function main(): Promise<void> {
               expectedClaimEpoch: 2,
             });
             assert.equal(r2Delivered.order.status, 'delivered');
+
+            // 3c) P0-4 REAL production `server.ts` callback tests (NO custom callbacks, NO source-text checks!):
+            //     (i) Failed heartbeat renewal aborts stale runner's AbortSignal
+            //     (ii) Production `fulfillInternalService` reconciles existing fulfilled order across server restart (1 upstream model call!)
+            //     (iii) Production `fulfillExternalService` reconciles across BOTH persisted `providerJobId` AND interrupted `providerJobId` write (1 external job!)
+            {
+              // (i) Failed heartbeat renewal immediately aborts stale runner's AbortSignal
+              let runner1Aborted = false;
+              let runner1Release!: () => void;
+              const runner1Gate = new Promise<void>((r) => { runner1Release = r; });
+              let runner1OrderId = '';
+              const abortRunner = new HostedTaskRunner({
+                orderEngine: leaseEng1,
+                hostedTreasuryWorker: leaseW1,
+                persistPath: join(leaseDir, 'abort-tasks.json'),
+                deliveryLeaseMs: 80,
+                deliveryHeartbeatMs: 30,
+                resolveServiceQuote: quoteFn,
+                fulfillInternalService: async ({ order, signal }) => {
+                  runner1OrderId = order.orderId;
+                  signal?.addEventListener('abort', () => { runner1Aborted = true; });
+                  await runner1Gate;
+                  if (signal?.aborted) throw new Error('DELIVERY_LEASE_LOST');
+                  return { artifactBytes: pngA, contentType: 'image/png', sellerDid: order.quote.sellerDid };
+                },
+              });
+              const tAb = abortRunner.createTask({
+                ownerDid: BUYER_A_DID,
+                agentDid: AGENT_DID,
+                budgetId: leasePol.budgetId,
+                serviceSlug: 'ak-abort-service',
+                prompt: 'Lease abort test',
+                intentId: 'ak_abort_1',
+              });
+              const abPromise = abortRunner.executeTask(tAb.taskId);
+              for (let w = 0; w < 30 && !runner1OrderId; w++) await new Promise((r) => setTimeout(r, 15));
+              assert.ok(runner1OrderId, 'Abort test task should have entered fulfillment');
+              // Force claim epoch takeover from leaseEng2 (simulating lease loss) and let heartbeat fire
+              await leaseEng2.releaseDeliveryClaim(runner1OrderId, leaseEng2.getOrderStatus(runner1OrderId)!.deliveryClaim!.claimId);
+              const hijacked = await leaseEng2.tryClaimDelivery(runner1OrderId, 'takeover_runner', 5_000);
+              assert.equal(hijacked.claimed, true);
+              for (let w = 0; w < 20 && !runner1Aborted; w++) await new Promise((r) => setTimeout(r, 20));
+              runner1Release();
+              await abPromise;
+              assert.equal(runner1Aborted, true, 'Failed heartbeat renewal MUST abort stale runner AbortSignal!');
+            }
+
+            {
+              // (ii) & (iii) Exercise REAL production `server.ts` `fulfillInternalService` & `fulfillExternalService`!
+              const prodCbDir = join(akDir, 'prod-callbacks');
+              mkdirSync(prodCbDir, { recursive: true });
+              const prodOrderPath = join(prodCbDir, 'orders.sqlite');
+              const prodLedgerPath = join(prodCbDir, 'ledger.sqlite');
+              const prodMarketPath = join(prodCbDir, 'market.json');
+              const prodTasksPath = join(prodCbDir, 'tasks.json');
+
+              // Recording stub for upstream OpenAI (internal service) + recording external merchant stub!
+              let prodInternalUpstreamCalls = 0;
+              const prodOpenAiStub = (await import('node:http')).createServer(async (_req, res) => {
+                prodInternalUpstreamCalls += 1;
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ data: [{ b64_json: pngA.toString('base64') }] }));
+              });
+              await new Promise<void>((r) => prodOpenAiStub.listen(0, '127.0.0.1', () => r()));
+              const prodOpenAiPort = (prodOpenAiStub.address() as any).port;
+
+              const extJobsByIdem = new Map<string, { jobId: string; calls: number; sawJobIdOnRetry?: string; sawRecoveryOnRetry?: boolean }>();
+              const extJson202Body = JSON.stringify({ status: 'pending', jobId: 'ext_json_202_job' });
+              const extJson200Body = JSON.stringify({ answer: 'final-ext-json-200' });
+              const extJson200Sha = createHash('sha256').update(extJson200Body, 'utf8').digest('hex');
+              const extJson202Stats = { calls: 0, sawJobIdOnRetry: '' as string, sawRecoveryOnRetry: false };
+              let extShouldDropWithJobHeader = true;
+              let extShouldDropWithoutJobHeader = false;
+              const prodExtStub = (await import('node:http')).createServer(async (req, res) => {
+                const idemKey = String(req.headers['x-idempotency-key'] || '').trim();
+                const payIdHdr = String(req.headers['x-payment-identifier'] || '').trim();
+                const recHdr = String(req.headers['x-agent-os-recovery'] || '').trim() === '1';
+                const prevJobHdr = String(req.headers['x-provider-job-id'] || '').trim();
+                assert.ok(idemKey, 'Production fulfillExternalService MUST send x-idempotency-key');
+                assert.equal(payIdHdr, idemKey, 'Production fulfillExternalService MUST send matching x-payment-identifier');
+                if ((req.url || '').startsWith('/x402/ext-json-202')) {
+                  extJson202Stats.calls += 1;
+                  if (extJson202Stats.calls === 1) {
+                    res.writeHead(202, {
+                      'content-type': 'application/json',
+                      'x-provider-job-id': 'ext_json_202_job',
+                    });
+                    res.end(extJson202Body);
+                    return;
+                  }
+                  extJson202Stats.sawJobIdOnRetry = prevJobHdr;
+                  extJson202Stats.sawRecoveryOnRetry = recHdr;
+                  res.writeHead(200, {
+                    'content-type': 'application/json',
+                    'x-provider-job-id': 'ext_json_202_job',
+                  });
+                  res.end(extJson200Body);
+                  return;
+                }
+                let job = extJobsByIdem.get(idemKey);
+                if (!job) {
+                  job = { jobId: `ext_job_${extJobsByIdem.size + 1}`, calls: 0 };
+                  extJobsByIdem.set(idemKey, job);
+                }
+                job.calls += 1;
+                if (job.calls === 1 && extShouldDropWithJobHeader) {
+                  extShouldDropWithJobHeader = false;
+                  res.writeHead(503, {
+                    'content-type': 'application/json',
+                    'x-provider-job-id': job.jobId,
+                  });
+                  res.end(JSON.stringify({ error: 'Simulated interruption after upstream acceptance (job header sent)' }));
+                  return;
+                }
+                if (job.calls === 1 && extShouldDropWithoutJobHeader) {
+                  extShouldDropWithoutJobHeader = false;
+                  // Interrupted BEFORE returning x-provider-job-id header (interrupted job-ID write!)
+                  res.writeHead(503, { 'content-type': 'application/json' });
+                  res.end(JSON.stringify({ error: 'Simulated interruption before job-ID write' }));
+                  return;
+                }
+                job.sawJobIdOnRetry = prevJobHdr || undefined;
+                job.sawRecoveryOnRetry = recHdr;
+                res.writeHead(200, {
+                  'content-type': 'image/png',
+                  'x-provider-job-id': job.jobId,
+                });
+                res.end(pngA);
+              });
+              await new Promise<void>((r) => prodExtStub.listen(0, '127.0.0.1', () => r()));
+              const prodExtPort = (prodExtStub.address() as any).port;
+              const prodExtUrl = `http://127.0.0.1:${prodExtPort}/x402/ext-deliver`;
+              const prodExtJsonUrl = `http://127.0.0.1:${prodExtPort}/x402/ext-json-202`;
+
+              const prevProdOrderEnv = process.env.AGENT_OS_ORDER_ENGINE_PATH;
+              const prevProdTasksEnv = process.env.AGENT_OS_HOSTED_TASKS_PATH;
+              const prevAllowExtEnv = process.env.AGENT_OS_ALLOWED_EXTERNAL_MERCHANT_ORIGINS;
+              process.env.AGENT_OS_ORDER_ENGINE_PATH = prodOrderPath;
+              process.env.AGENT_OS_HOSTED_TASKS_PATH = prodTasksPath;
+              process.env.AGENT_OS_ALLOWED_EXTERNAL_MERCHANT_ORIGINS = `http://127.0.0.1:${prodExtPort}`;
+
+              try {
+                const prodStore = new InMemoryLobbyStore();
+                const prodLobbyId = 'lby_prod_cb';
+                const { setProviderKey: setProdKey } = await import('../../packages/lobby-server/src/providers/key-custody.js');
+                await setProdKey(prodStore, {
+                  lobbyId: prodLobbyId,
+                  provider: 'openai',
+                  apiKey: 'sk-prod-cb',
+                  baseUrl: `http://127.0.0.1:${prodOpenAiPort}/v1`,
+                  model: 'gpt-image-2',
+                  identityRef: SELLER_DID,
+                });
+                const prodMarket1 = new X402ServiceMarketplaceStore({ persistPath: prodMarketPath, seedDefaults: false });
+                prodMarket1.publishService({
+                  slug: 'prod-cb-service',
+                  title: 'Prod Callback Avatar Service',
+                  description: 'Real production callback test',
+                  category: 'image-avatars',
+                  outputType: 'image/png',
+                  agentDid: 'did:ccd:testnet:agent:prod-cb',
+                  agentName: 'Prod CB Artist',
+                  publisherDid: SELLER_DID,
+                  lobbyId: prodLobbyId,
+                  executionMode: 'lobby-api',
+                  provider: 'openai',
+                  modelId: 'gpt-image-2',
+                  backendReady: true,
+                  buyerRequirements: { notInEmbargo: false, requiredFacts: [] },
+                  paymentRails: [
+                    {
+                      chain: 'ccd:testnet',
+                      networkName: 'Concordium Testnet',
+                      asset: 'CCD',
+                      amountDisplay: '2',
+                      amountUsdEstimate: 0.01,
+                      payTo: SELLER_CCD,
+                      scheme: 'x402-concordium',
+                    },
+                  ],
+                });
+
+                const prodSeedEng = new AuthoritativeOrderEngine({ persistPath: prodOrderPath, requireCryptographicVerification: false });
+                const prodPol = makeSignedPolicy(
+                  {
+                    policyId: 'pol_prod_cb',
+                    budgetId: 'bdg_prod_cb',
+                    network: 'ccd:testnet',
+                    ownerDid: BUYER_A_DID,
+                    ownerAccountAddress: BUYER_A_CCD,
+                    payerAddress: hostedTreasury,
+                    fundingSource: 'hosted_balance',
+                    sellerScope: { mode: 'explicit_any_verified' },
+                    serviceScope: { mode: 'explicit_any_for_seller' },
+                  },
+                  {
+                    maxPerOrderAtomic: '10000000',
+                    maxDailyAtomic: '50000000',
+                    autoApproveMaxAtomic: '10000000',
+                    maxBuyerFeeAtomic: '0',
+                    maxOrderCountPolicy: { mode: 'capped', count: 10 },
+                  },
+                );
+                await prodSeedEng.registerOrUpdatePolicy(prodPol);
+
+                const prodWSeed = new HostedTreasuryWorker({ enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: prodLedgerPath });
+                prodWSeed.ledger.registerDepositBinding(BUYER_A_DID, BUYER_A_CCD);
+                prodWSeed.ledger.creditFinalizedDeposit({
+                  ownerDid: BUYER_A_DID,
+                  senderAddress: BUYER_A_CCD,
+                  recipientAddress: hostedTreasury,
+                  amountAtomic: '30000000',
+                  txHash: '77'.repeat(32),
+                  finalizedBlockHeight: 55_700_050n,
+                  finalized: true,
+                });
+
+                // Seed 5 settled orders (internal PNG, internal JSON 202->200, external PNG x2, external JSON 202->200)
+                // with matching persisted tasks in `paid_retrieving`, then execute them strictly via `server.ts`'s REAL
+                // production `HostedTaskRunner` HTTP endpoints!
+                const seedSettledTask = async (
+                  kind: 'internal' | 'ext_with_job' | 'ext_interrupted_job' | 'ext_json_202' | 'int_json_202',
+                ) => {
+                  const isInt = kind === 'internal' || kind === 'int_json_202';
+                  const isJson = kind === 'ext_json_202' || kind === 'int_json_202';
+                  const svcSlug = kind === 'int_json_202' ? 'prod-cb-json-202' : 'prod-cb-service';
+                  const extTarget = kind === 'ext_json_202' ? prodExtJsonUrl : prodExtUrl;
+                  const resv = await prodSeedEng.requestOrderReservation({
+                    budgetId: prodPol.budgetId,
+                    idempotencyKey: `prod_cb_${kind}`,
+                    requestDigest: `prod_cb_req_${kind}`,
+                    buyerAgentDid: AGENT_DID,
+                    connectorId: 'prod-cb',
+                    fundingSource: 'hosted_balance',
+                    quote: {
+                      network: 'ccd:testnet',
+                      assetId: 'CCD',
+                      purchaseAtomic: '2000000',
+                      feeAssetId: 'CCD',
+                      buyerFeeAtomic: '0',
+                      sellerDid: SELLER_DID,
+                      sellerOrigin: isInt ? 'https://lobby.agent-os-protocol.com' : `http://127.0.0.1:${prodExtPort}`,
+                      serviceSlug: svcSlug,
+                      payeeAddress: SELLER_CCD,
+                      operation: 'x402-pay',
+                      quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+                    },
+                    payerAvailableAssetAtomic: 30_000_000n,
+                    payerAvailableFeeAtomic: 30_000_000n,
+                  });
+                  assert.equal(resv.ok, true);
+                  const ord = resv.order!;
+                  let internalPaymentId: string | undefined;
+                  let txHash: string | undefined;
+                  if (isInt) {
+                    const deb = prodWSeed.ledger.debitForHostedOrder({
+                      orderId: ord.orderId,
+                      ownerDid: BUYER_A_DID,
+                      sellerDid: SELLER_DID,
+                      amountAtomic: '2000000',
+                    });
+                    internalPaymentId = deb.internalPaymentId;
+                    await prodSeedEng.markSettled(ord.orderId, {
+                      kind: 'hosted_allowance_payable',
+                      internalPaymentId,
+                      verifiedOnChain: false,
+                      actualPurchaseAtomic: '2000000',
+                      actualBuyerFeeAtomic: '0',
+                      settledAt: new Date().toISOString(),
+                    });
+                  } else {
+                    txHash = (
+                      kind === 'ext_with_job' ? '81' : kind === 'ext_interrupted_job' ? '82' : '83'
+                    ).repeat(32);
+                    await prodSeedEng.markSettled(ord.orderId, {
+                      kind: 'direct_onchain',
+                      txHash,
+                      verifiedOnChain: true,
+                      actualPurchaseAtomic: '2000000',
+                      actualBuyerFeeAtomic: '0',
+                      settledAt: new Date().toISOString(),
+                    });
+                  }
+                  const seedRunner = new HostedTaskRunner({
+                    orderEngine: prodSeedEng,
+                    hostedTreasuryWorker: prodWSeed,
+                    persistPath: prodTasksPath,
+                    resolveServiceQuote: async () => null,
+                    fulfillInternalService: async () => { throw new Error('unused'); },
+                  });
+                  const t = seedRunner.createTask({
+                    ownerDid: BUYER_A_DID,
+                    agentDid: AGENT_DID,
+                    budgetId: prodPol.budgetId,
+                    serviceSlug: svcSlug,
+                    externalEndpointUrl: isInt ? undefined : extTarget,
+                    prompt: `Prod callback ${kind}`,
+                    intentId: `prod_cb_intent_${kind}`,
+                  });
+                  const rawT = (seedRunner as any).tasks.get(t.taskId);
+                  rawT.orderId = ord.orderId;
+                  rawT.settlementRoute = isInt ? 'internal_payable' : 'external_onchain';
+                  rawT.internalPaymentId = internalPaymentId;
+                  rawT.payoutTxHash = txHash;
+                  rawT.status = 'paid_retrieving';
+                  rawT.expectedContentType = isJson ? 'application/json' : 'image/png';
+                  (seedRunner as any).persistTask(rawT);
+                  return { taskId: t.taskId, orderId: ord.orderId, internalPaymentId };
+                };
+
+                const intSeed = await seedSettledTask('internal');
+                const extJobSeed = await seedSettledTask('ext_with_job');
+                const extNoJobSeed = await seedSettledTask('ext_interrupted_job');
+                const extJson202Seed = await seedSettledTask('ext_json_202');
+                const intJson202Seed = await seedSettledTask('int_json_202');
+                prodSeedEng.close();
+                prodWSeed.close();
+
+                // Targeted fetch interceptor strictly for `/x402/services/prod-cb-json-202/invoke`
+                // so we test production `fulfillInternalService` handling HTTP 202 pending JSON vs HTTP 200 final JSON!
+                const origGlobalFetch = globalThis.fetch;
+                const intJson200Output = { answer: 'final-int-json-200' };
+                const intJson200Sha = createHash('sha256')
+                  .update(JSON.stringify(intJson200Output, null, 2), 'utf8')
+                  .digest('hex');
+                const intJson202Stats = { calls: 0, sawJobIdOnRetry: '' as string, sawRecoveryOnRetry: false };
+                globalThis.fetch = (async (input: any, init?: any) => {
+                  const targetUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : String(input?.url || '');
+                  if (targetUrl.includes('/x402/services/prod-cb-json-202/invoke')) {
+                    const hdrs = new Headers(init?.headers || (input && typeof input === 'object' ? input.headers : undefined));
+                    intJson202Stats.calls += 1;
+                    if (intJson202Stats.calls === 1) {
+                      return new Response(
+                        JSON.stringify({ ok: true, status: 'pending', jobId: 'int_json_202_job' }),
+                        {
+                          status: 202,
+                          headers: {
+                            'content-type': 'application/json',
+                            'x-provider-job-id': 'int_json_202_job',
+                          },
+                        },
+                      );
+                    }
+                    intJson202Stats.sawJobIdOnRetry = String(hdrs.get('x-provider-job-id') || '').trim();
+                    intJson202Stats.sawRecoveryOnRetry = String(hdrs.get('x-agent-os-recovery') || '').trim() === '1';
+                    return new Response(
+                      JSON.stringify({ ok: true, output: intJson200Output }),
+                      {
+                        status: 200,
+                        headers: {
+                          'content-type': 'application/json',
+                          'x-provider-job-id': 'int_json_202_job',
+                        },
+                      },
+                    );
+                  }
+                  return origGlobalFetch(input, init);
+                }) as typeof globalThis.fetch;
+                try {
+
+                // Server #1 (REAL production `HostedTaskRunner` inside `server.ts` — NO custom hostedTaskRunner injected!)
+                const prodW1 = new HostedTreasuryWorker({ enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: prodLedgerPath });
+                const prodSrv1 = await startLobbyServer({
+                  port: 0,
+                  store: prodStore,
+                  x402ServiceMarketplace: prodMarket1,
+                  hostedTreasuryWorker: prodW1,
+                });
+                try {
+                  const pBase1 = `http://127.0.0.1:${prodSrv1.port}`;
+                  // (ii) Internal: simulate merchant already fulfilled order (e.g. crash before HostedTaskRunner marked delivered!)
+                  const preFulfillRes = await fetch(`${pBase1}/x402/services/prod-cb-service/invoke`, {
+                    method: 'POST',
+                    headers: {
+                      'content-type': 'application/json',
+                      Authorization: `Bearer ${buyerAToken}`,
+                      'x-payment-identifier': `prov_${intSeed.orderId}`,
+                      'payment-signature': encodeX402PaymentHeader({
+                        paymentIdentifier: `prov_${intSeed.orderId}`,
+                        settlementKind: 'hosted_allowance_payable',
+                        orderId: intSeed.orderId,
+                        internalPaymentId: intSeed.internalPaymentId!,
+                        network: 'ccd:testnet',
+                        asset: 'CCD',
+                        payTo: SELLER_CCD,
+                        amountAtomic: '2000000',
+                        decimals: 6,
+                        payer: BUYER_A_DID,
+                      }),
+                    },
+                    body: JSON.stringify({ prompt: 'Prod callback internal' }),
+                  });
+                  assert.equal(preFulfillRes.status, 200);
+                  assert.equal(prodInternalUpstreamCalls, 1);
+
+                  // (iii.a) External with job header: attempt #1 gets 503 + x-provider-job-id -> persists providerJobId in SQLite!
+                  const ext1Try1 = await fetch(`${pBase1}/api/v1/hosted-tasks/${encodeURIComponent(extJobSeed.taskId)}/retry-delivery`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${buyerAToken}` },
+                  });
+                  assert.equal(ext1Try1.status, 200);
+                  const ext1Try1Body = (await ext1Try1.json()) as { task: { status: string; providerJobId?: string } };
+                  assert.equal(ext1Try1Body.task.status, 'paid_retrieving');
+                  assert.equal(ext1Try1Body.task.providerJobId, 'ext_job_1', 'Production fulfillExternalService MUST persist returned x-provider-job-id!');
+
+                  // (iii.b) External with interrupted job-ID write: attempt #1 gets 503 WITHOUT x-provider-job-id!
+                  extShouldDropWithoutJobHeader = true;
+                  const ext2Try1 = await fetch(`${pBase1}/api/v1/hosted-tasks/${encodeURIComponent(extNoJobSeed.taskId)}/retry-delivery`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${buyerAToken}` },
+                  });
+                  assert.equal(ext2Try1.status, 200);
+                  const ext2Try1Body = (await ext2Try1.json()) as { task: { status: string; providerJobId?: string } };
+                  assert.equal(ext2Try1Body.task.status, 'paid_retrieving');
+                  assert.equal(ext2Try1Body.task.providerJobId, undefined, 'Interrupted job-ID write leaves providerJobId unset');
+
+                  // (iv.a) External JSON service HTTP 202 Accepted: MUST NOT pass 202 status JSON to markDelivered()!
+                  const extJsonTry1 = await fetch(`${pBase1}/api/v1/hosted-tasks/${encodeURIComponent(extJson202Seed.taskId)}/retry-delivery`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${buyerAToken}` },
+                  });
+                  assert.equal(extJsonTry1.status, 200);
+                  const extJsonTry1Body = (await extJsonTry1.json()) as {
+                    task: { status: string; providerJobId?: string; hasPrivateArtifact?: boolean };
+                  };
+                  assert.equal(
+                    extJsonTry1Body.task.status,
+                    'paid_retrieving',
+                    'HTTP 202 Accepted from external JSON service MUST stay paid_retrieving (NEVER delivered!)',
+                  );
+                  assert.equal(
+                    extJsonTry1Body.task.providerJobId,
+                    'ext_json_202_job',
+                    'HTTP 202 Accepted MUST persist x-provider-job-id for takeover polling',
+                  );
+                  assert.equal(
+                    extJsonTry1Body.task.hasPrivateArtifact,
+                    false,
+                    'HTTP 202 status JSON MUST NOT be stored as a delivered private artifact',
+                  );
+
+                  // (iv.b) Internal JSON service HTTP 202 Accepted: MUST NOT pass 202 status JSON to markDelivered()!
+                  const intJsonTry1 = await fetch(`${pBase1}/api/v1/hosted-tasks/${encodeURIComponent(intJson202Seed.taskId)}/retry-delivery`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${buyerAToken}` },
+                  });
+                  assert.equal(intJsonTry1.status, 200);
+                  const intJsonTry1Body = (await intJsonTry1.json()) as {
+                    task: { status: string; providerJobId?: string; hasPrivateArtifact?: boolean };
+                  };
+                  assert.equal(
+                    intJsonTry1Body.task.status,
+                    'paid_retrieving',
+                    'HTTP 202 Accepted from internal JSON service MUST stay paid_retrieving (NEVER delivered!)',
+                  );
+                  assert.equal(
+                    intJsonTry1Body.task.providerJobId,
+                    'int_json_202_job',
+                    'Internal HTTP 202 Accepted MUST persist x-provider-job-id for takeover polling',
+                  );
+                  assert.equal(
+                    intJsonTry1Body.task.hasPrivateArtifact,
+                    false,
+                    'Internal HTTP 202 status JSON MUST NOT be stored as a delivered private artifact',
+                  );
+                } finally {
+                  await prodSrv1.close();
+                  prodW1.close();
+                }
+
+                // Verify authoritative SQLite orders for both HTTP 202 tasks are NOT marked delivered!
+                {
+                  const checkEng = new AuthoritativeOrderEngine({ persistPath: prodOrderPath, requireCryptographicVerification: false });
+                  try {
+                    assert.notEqual(
+                      checkEng.getOrderStatus(extJson202Seed.orderId)?.status,
+                      'delivered',
+                      'Authoritative order for external HTTP 202 JSON job MUST NOT be marked delivered!',
+                    );
+                    assert.notEqual(
+                      checkEng.getOrderStatus(intJson202Seed.orderId)?.status,
+                      'delivered',
+                      'Authoritative order for internal HTTP 202 JSON job MUST NOT be marked delivered!',
+                    );
+                  } finally {
+                    checkEng.close();
+                  }
+                }
+
+                // Server #2 (restarted from disk, REAL production `HostedTaskRunner` inside `server.ts`!) reconciles ALL 3!
+                const prodMarket2 = new X402ServiceMarketplaceStore({ persistPath: prodMarketPath, seedDefaults: false });
+                const prodW2 = new HostedTreasuryWorker({ enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: prodLedgerPath });
+                const prodSrv2 = await startLobbyServer({
+                  port: 0,
+                  store: prodStore,
+                  x402ServiceMarketplace: prodMarket2,
+                  hostedTreasuryWorker: prodW2,
+                });
+                try {
+                  const pBase2 = `http://127.0.0.1:${prodSrv2.port}`;
+                  // Internal recovery via production `fulfillInternalService`: MUST recover existing order with ZERO 2nd OpenAI call!
+                  const intRec = await fetch(`${pBase2}/api/v1/hosted-tasks/${encodeURIComponent(intSeed.taskId)}/retry-delivery`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${buyerAToken}` },
+                  });
+                  assert.equal(intRec.status, 200);
+                  const intRecBody = (await intRec.json()) as { task: { status: string; deliverySha256?: string } };
+                  assert.equal(intRecBody.task.status, 'delivered');
+                  assert.equal(intRecBody.task.deliverySha256, pngASha);
+                  assert.equal(prodInternalUpstreamCalls, 1, 'Production fulfillInternalService takeover MUST NOT double-bill upstream OpenAI!');
+
+                  // External #1 recovery via production `fulfillExternalService`: sends persisted x-provider-job-id='ext_job_1' + x-idempotency-key!
+                  const ext1Rec = await fetch(`${pBase2}/api/v1/hosted-tasks/${encodeURIComponent(extJobSeed.taskId)}/retry-delivery`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${buyerAToken}` },
+                  });
+                  assert.equal(ext1Rec.status, 200);
+                  const ext1RecBody = (await ext1Rec.json()) as { task: { status: string; deliverySha256?: string } };
+                  assert.equal(ext1RecBody.task.status, 'delivered');
+                  assert.equal(ext1RecBody.task.deliverySha256, pngASha);
+                  const job1Stat = extJobsByIdem.get(`prov_${extJobSeed.orderId}`);
+                  assert.equal(job1Stat?.sawJobIdOnRetry, 'ext_job_1', 'Takeover runner MUST send persisted x-provider-job-id');
+                  assert.equal(job1Stat?.sawRecoveryOnRetry, true);
+
+                  // External #2 recovery (after interrupted job-ID write!): STILL deduplicates via deterministic x-idempotency-key!
+                  const ext2Rec = await fetch(`${pBase2}/api/v1/hosted-tasks/${encodeURIComponent(extNoJobSeed.taskId)}/retry-delivery`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${buyerAToken}` },
+                  });
+                  assert.equal(ext2Rec.status, 200);
+                  const ext2RecBody = (await ext2Rec.json()) as { task: { status: string; deliverySha256?: string } };
+                  assert.equal(ext2RecBody.task.status, 'delivered');
+                  assert.equal(ext2RecBody.task.deliverySha256, pngASha);
+                  const job2Stat = extJobsByIdem.get(`prov_${extNoJobSeed.orderId}`);
+                  assert.equal(job2Stat?.sawRecoveryOnRetry, true);
+                  assert.equal(extJobsByIdem.size, 2, 'Exactly ONE upstream job per external order across both crash/takeover paths!');
+
+                  // External JSON 202 -> 200 recovery: sends persisted x-provider-job-id + delivers real HTTP 200 JSON!
+                  const extJsonRec = await fetch(`${pBase2}/api/v1/hosted-tasks/${encodeURIComponent(extJson202Seed.taskId)}/retry-delivery`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${buyerAToken}` },
+                  });
+                  assert.equal(extJsonRec.status, 200);
+                  const extJsonRecBody = (await extJsonRec.json()) as {
+                    task: { status: string; deliverySha256?: string; hasPrivateArtifact?: boolean };
+                  };
+                  assert.equal(extJsonRecBody.task.status, 'delivered');
+                  assert.equal(extJsonRecBody.task.hasPrivateArtifact, true);
+                  assert.equal(
+                    extJsonRecBody.task.deliverySha256,
+                    extJson200Sha,
+                    'External JSON delivery MUST match HTTP 200 final JSON (NOT 202 pending status JSON!)',
+                  );
+                  assert.equal(extJson202Stats.calls, 2);
+                  assert.equal(extJson202Stats.sawJobIdOnRetry, 'ext_json_202_job');
+                  assert.equal(extJson202Stats.sawRecoveryOnRetry, true);
+
+                  // Internal JSON 202 -> 200 recovery: sends persisted x-provider-job-id + delivers real HTTP 200 JSON!
+                  const intJsonRec = await fetch(`${pBase2}/api/v1/hosted-tasks/${encodeURIComponent(intJson202Seed.taskId)}/retry-delivery`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${buyerAToken}` },
+                  });
+                  assert.equal(intJsonRec.status, 200);
+                  const intJsonRecBody = (await intJsonRec.json()) as {
+                    task: { status: string; deliverySha256?: string; hasPrivateArtifact?: boolean };
+                  };
+                  assert.equal(intJsonRecBody.task.status, 'delivered');
+                  assert.equal(intJsonRecBody.task.hasPrivateArtifact, true);
+                  assert.equal(
+                    intJsonRecBody.task.deliverySha256,
+                    intJson200Sha,
+                    'Internal JSON delivery MUST match HTTP 200 final JSON (NOT 202 pending status JSON!)',
+                  );
+                  assert.equal(intJson202Stats.calls, 2);
+                  assert.equal(intJson202Stats.sawJobIdOnRetry, 'int_json_202_job');
+                  assert.equal(intJson202Stats.sawRecoveryOnRetry, true);
+                } finally {
+                  await prodSrv2.close();
+                  prodW2.close();
+                }
+                } finally {
+                  globalThis.fetch = origGlobalFetch;
+                }
+              } finally {
+                if (prevProdOrderEnv === undefined) delete process.env.AGENT_OS_ORDER_ENGINE_PATH;
+                else process.env.AGENT_OS_ORDER_ENGINE_PATH = prevProdOrderEnv;
+                if (prevProdTasksEnv === undefined) delete process.env.AGENT_OS_HOSTED_TASKS_PATH;
+                else process.env.AGENT_OS_HOSTED_TASKS_PATH = prevProdTasksEnv;
+                if (prevAllowExtEnv === undefined) delete process.env.AGENT_OS_ALLOWED_EXTERNAL_MERCHANT_ORIGINS;
+                else process.env.AGENT_OS_ALLOWED_EXTERNAL_MERCHANT_ORIGINS = prevAllowExtEnv;
+                await new Promise<void>((r) => prodOpenAiStub.close(() => r()));
+                await new Promise<void>((r) => prodExtStub.close(() => r()));
+              }
+            }
+
+            // External refund repeat resolution MUST stay `case_opened_external` with 0 credited (NEVER `refunded_internal`!)
+            const extRefResv = await leaseEng1.requestOrderReservation({
+              budgetId: leasePol.budgetId,
+              idempotencyKey: 'ak_ext_ref_1',
+              requestDigest: 'ak_ext_ref_req_1',
+              buyerAgentDid: AGENT_DID,
+              connectorId: 'ak-conn',
+              fundingSource: 'hosted_balance',
+              quote: {
+                network: 'ccd:testnet',
+                assetId: 'CCD',
+                purchaseAtomic: '2000000',
+                feeAssetId: 'CCD',
+                buyerFeeAtomic: '0',
+                sellerDid: SELLER_DID,
+                sellerOrigin: 'https://external.example.com',
+                serviceSlug: 'ak-ext-service',
+                payeeAddress: SELLER_CCD,
+                operation: 'x402-pay',
+                quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+              },
+              payerAvailableAssetAtomic: 16_000_000n,
+              payerAvailableFeeAtomic: 16_000_000n,
+            });
+            const extOrd = extRefResv.order!;
+            await leaseEng1.markSettled(extOrd.orderId, {
+              kind: 'direct_onchain',
+              txHash: '9a'.repeat(32),
+              verifiedOnChain: true,
+              actualPurchaseAtomic: '2000000',
+              actualBuyerFeeAtomic: '0',
+              settledAt: new Date().toISOString(),
+            });
+            // Legacy markRefunded WITHOUT settlementRef MUST NOT mark terminal `refunded` (stays `refund_pending`)!
+            const extPendingRef = await leaseEng1.markRefunded(extOrd.orderId, {
+              caseId: 'case_ext_pending_1',
+              refundedAtomic: '2000000',
+              reason: 'Awaiting external return transfer',
+            });
+            assert.equal(extPendingRef.status, 'refund_pending', 'markRefunded without settlementRef MUST stay refund_pending, never terminal refunded!');
+
+            const extTaskRunner = new HostedTaskRunner({
+              orderEngine: leaseEng1,
+              hostedTreasuryWorker: leaseW1,
+              persistPath: join(leaseDir, 'ext-tasks.json'),
+              resolveServiceQuote: async () => null,
+              fulfillInternalService: async () => {
+                throw new Error('unused');
+              },
+            });
+            const extTask = extTaskRunner.createTask({
+              ownerDid: BUYER_A_DID,
+              agentDid: AGENT_DID,
+              budgetId: leasePol.budgetId,
+              serviceSlug: 'ak-ext-service',
+              prompt: 'External refund repeat test',
+              intentId: 'ext_ref_repeat_1',
+            });
+            // Attach settled external order to task and call resolveUnrecoverableTaskRefund TWICE while pending!
+            (extTaskRunner as any).tasks.get(extTask.taskId).orderId = extOrd.orderId;
+            (extTaskRunner as any).tasks.get(extTask.taskId).settlementRoute = 'external_onchain';
+            const extRes1 = await extTaskRunner.resolveUnrecoverableTaskRefund(extTask.taskId, BUYER_A_DID, 'External timeout');
+            const extRes2 = await extTaskRunner.resolveUnrecoverableTaskRefund(extTask.taskId, BUYER_A_DID, 'External timeout repeat');
+            assert.equal(extRes1.resolution, 'case_opened_external');
+            assert.equal(extRes2.resolution, 'case_opened_external', 'Repeat external refund resolution while pending MUST NEVER label as refunded_internal!');
+            assert.equal(extRes2.refundedAtomic, '0');
+            assert.notEqual(extRes2.task.status, 'refunded', 'External task without confirmed refundSettlementRef MUST NOT display refunded!');
           } finally {
             leaseW1.close();
             leaseW2.close();
@@ -7391,7 +8650,13 @@ async function main(): Promise<void> {
                   sellerScope: { mode: 'explicit_any_verified' },
                   serviceScope: { mode: 'explicit_any_for_seller' },
                 },
-                { maxPerOrderAtomic: '10000000', maxDailyAtomic: '20000000', autoApproveMaxAtomic: '10000000', maxBuyerFeeAtomic: '0' },
+                {
+                maxPerOrderAtomic: '10000000',
+                maxDailyAtomic: '20000000',
+                autoApproveMaxAtomic: '10000000',
+                maxBuyerFeeAtomic: '0',
+                maxOrderCountPolicy: { mode: 'capped', count: 10 },
+              },
               );
               await engA.registerOrUpdatePolicy(refPol);
 
@@ -7496,6 +8761,1163 @@ async function main(): Promise<void> {
               engA.close();
               engB?.close();
             }
+          }
+        }
+
+        // AO-36AK.5: Real /x402/services/:slug/invoke two-worker takeover + anti-stale-write fencing
+        // + non-idempotent provider uncertain-state preservation!
+        {
+          const tkDir = join(akDir, 'invoke-takeover');
+          mkdirSync(tkDir, { recursive: true });
+          const tkMarketPath = join(tkDir, 'market.json');
+          const tkOrdersPath = join(tkDir, 'orders.sqlite');
+          const tkLedgerPath = join(tkDir, 'ledger.sqlite');
+          const tkLobbyId = 'lby_tk_1';
+          const tkStore = new InMemoryLobbyStore();
+
+          // Controlled upstream provider tracking logical jobs by Idempotency-Key across late 200, late 503, and late 202!
+          const logicalJobs = new Map<string, { jobId: string; requests: number }>();
+          let tkMode: 'late_200_stale' | 'late_503_error' | 'late_202_pending' = 'late_200_stale';
+          let tkFirstAccepted!: () => void;
+          let tkReleaseFirst!: () => void;
+          let tkAcceptedP = new Promise<void>((r) => { tkFirstAccepted = r; });
+          let tkReleaseP = new Promise<void>((r) => { tkReleaseFirst = r; });
+          const resetTkBarrier = () => {
+            tkAcceptedP = new Promise<void>((r) => { tkFirstAccepted = r; });
+            tkReleaseP = new Promise<void>((r) => { tkReleaseFirst = r; });
+          };
+          let nonIdemCalls = 0;
+          let undeclaredCapCalls = 0;
+          const dispatchCalls = new Map<string, number>();
+          let leaseCancelUpstreamAccepted!: () => void;
+          let leaseCancelUpstreamClosed!: () => void;
+          const leaseCancelAcceptedP = new Promise<void>((r) => { leaseCancelUpstreamAccepted = r; });
+          const leaseCancelClosedP = new Promise<void>((r) => { leaseCancelUpstreamClosed = r; });
+          const tkProvSrv = (await import('node:http')).createServer(async (req, res) => {
+            const chunks: Buffer[] = [];
+            for await (const c of req) chunks.push(c as Buffer);
+            const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { prompt?: string };
+            const idem = String(req.headers['idempotency-key'] || req.headers['x-idempotency-key'] || '').trim();
+            // The provider has read the complete request. A missing reply says nothing about execution.
+            const dispatchKind = String(body.prompt || '').match(/DISPATCH_(DROP|TRUNCATED|JOB503|LEGACY|RACE)/)?.[1];
+            if (dispatchKind) {
+              const count = (dispatchCalls.get(dispatchKind) ?? 0) + 1;
+              dispatchCalls.set(dispatchKind, count);
+              if (count === 1 && dispatchKind === 'DROP') {
+                res.destroy();
+                return;
+              }
+              if (count === 1 && dispatchKind === 'TRUNCATED') {
+                res.writeHead(200, { 'content-type': 'application/json', 'x-provider-job-id': 'job-partial' });
+                res.end('{"data":[');
+                return;
+              }
+              if (count === 1 && dispatchKind === 'JOB503') {
+                res.writeHead(503, { 'content-type': 'application/json', 'x-provider-job-id': 'job-503' });
+                res.end(JSON.stringify({ error: 'Accepted, result unavailable' }));
+                return;
+              }
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ data: [{ b64_json: pngA.toString('base64') }] }));
+              return;
+            }
+            if (String(body.prompt || '').includes('LEASE_CANCEL_PROBE')) {
+              res.once('close', () => {
+                if (!res.writableEnded) leaseCancelUpstreamClosed();
+              });
+              leaseCancelUpstreamAccepted();
+              // Hold open until upstream caller aborts via lease-bound cancellation!
+              await Promise.race([leaseCancelClosedP, new Promise((r) => setTimeout(r, 5000))]);
+              if (!res.destroyed && !res.writableEnded) {
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ data: [{ b64_json: pngA.toString('base64') }] }));
+              }
+              return;
+            }
+            if (String(body.prompt || '').includes('UNDECLARED_CAP')) {
+              undeclaredCapCalls += 1;
+              if (String(body.prompt || '').includes('UNDECLARED_CAP_DROP')) {
+                // Accept the request and abruptly close the socket before sending any HTTP reply!
+                req.socket?.destroy();
+                res.destroy();
+                return;
+              }
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ data: [{ b64_json: pngA.toString('base64') }] }));
+              return;
+            }
+            if (String(body.prompt || '').includes('NON_IDEM')) {
+              nonIdemCalls += 1;
+              if (String(body.prompt || '').includes('NON_IDEM_ACCEPTED')) {
+                res.writeHead(202, { 'content-type': 'application/json', 'retry-after': '0' });
+                res.end(JSON.stringify({ status: 'delivery_pending' }));
+                return;
+              }
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ data: [{ b64_json: pngA.toString('base64') }] }));
+              return;
+            }
+            assert.ok(idem, 'Real /invoke -> executeX402Service MUST propagate Idempotency-Key to upstream provider!');
+            let job = logicalJobs.get(idem);
+            if (!job) {
+              job = { jobId: `remote_job_${logicalJobs.size + 1}`, requests: 0 };
+              logicalJobs.set(idem, job);
+            }
+            job.requests += 1;
+            if (job.requests === 1) {
+              // Worker #1 accepted; hold its late response (stale 200 / 503 error / 202 pending) until Worker #2 wins with `pngA`!
+              const modeSnapshot = tkMode;
+              tkFirstAccepted();
+              await tkReleaseP;
+              if (modeSnapshot === 'late_503_error') {
+                res.writeHead(503, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ error: 'Late upstream 503 after Worker #2 already delivered' }));
+                return;
+              }
+              if (modeSnapshot === 'late_202_pending') {
+                res.writeHead(202, { 'content-type': 'application/json', 'x-provider-job-id': job.jobId, 'retry-after': '5' });
+                res.end(JSON.stringify({ status: 'delivery_pending', jobId: job.jobId }));
+                return;
+              }
+              res.writeHead(200, { 'content-type': 'application/json', 'x-provider-job-id': job.jobId });
+              res.end(JSON.stringify({ data: [{ b64_json: pngB.toString('base64') }] }));
+              return;
+            }
+            // Worker #2 takeover with exact same Idempotency-Key deduplicates to the SAME logical job and returns winning `pngA`!
+            res.writeHead(200, { 'content-type': 'application/json', 'x-provider-job-id': job.jobId });
+            res.end(JSON.stringify({ data: [{ b64_json: pngA.toString('base64') }] }));
+          });
+          await new Promise<void>((r) => tkProvSrv.listen(0, '127.0.0.1', () => r()));
+          const tkProvPort = (tkProvSrv.address() as any).port;
+
+          const prevTkOrderEnv = process.env.AGENT_OS_ORDER_ENGINE_PATH;
+          process.env.AGENT_OS_ORDER_ENGINE_PATH = tkOrdersPath;
+          try {
+            const { setProviderKey: setTkKey } = await import('../../packages/lobby-server/src/providers/key-custody.js');
+            await setTkKey(tkStore, {
+              lobbyId: tkLobbyId,
+              provider: 'openai',
+              apiKey: 'sk-tk-test',
+              baseUrl: `http://127.0.0.1:${tkProvPort}/v1`,
+              model: 'gpt-image-2',
+              identityRef: SELLER_DID,
+            });
+            const tkMarket1 = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+            tkMarket1.publishService({
+              slug: 'tk-idem-service',
+              title: 'Takeover Idempotent Service',
+              description: 'Tests two-worker takeover & anti-stale-write',
+              category: 'image-avatars',
+              outputType: 'image/png',
+              agentDid: 'did:ccd:testnet:agent:tk-idem',
+              agentName: 'TK Idem',
+              publisherDid: SELLER_DID,
+              lobbyId: tkLobbyId,
+              executionMode: 'lobby-api',
+              provider: 'openai',
+              modelId: 'gpt-image-2',
+              backendReady: true,
+              providerSupportsIdempotency: true,
+              buyerRequirements: { notInEmbargo: false, requiredFacts: [] },
+              paymentRails: [
+                {
+                  chain: 'ccd:testnet',
+                  networkName: 'Concordium Testnet',
+                  asset: 'CCD',
+                  amountDisplay: '2',
+                  amountUsdEstimate: 0.01,
+                  payTo: SELLER_CCD,
+                  scheme: 'x402-concordium',
+                },
+              ],
+            });
+            tkMarket1.publishService({
+              slug: 'tk-non-idem-service',
+              title: 'Non-Idempotent Uncertain Service',
+              description: 'Preserves uncertain interrupted state without blind duplicate call',
+              category: 'image-avatars',
+              outputType: 'image/png',
+              agentDid: 'did:ccd:testnet:agent:tk-non-idem',
+              agentName: 'TK NonIdem',
+              publisherDid: SELLER_DID,
+              lobbyId: tkLobbyId,
+              executionMode: 'lobby-api',
+              provider: 'openai',
+              modelId: 'gpt-image-2',
+              backendReady: true,
+              providerSupportsIdempotency: false,
+              buyerRequirements: { notInEmbargo: false, requiredFacts: [] },
+              paymentRails: [
+                {
+                  chain: 'ccd:testnet',
+                  networkName: 'Concordium Testnet',
+                  asset: 'CCD',
+                  amountDisplay: '2',
+                  amountUsdEstimate: 0.01,
+                  payTo: SELLER_CCD,
+                  scheme: 'x402-concordium',
+                },
+              ],
+            });
+
+            // Seed 3 paid hosted orders on tkOrdersPath / tkLedgerPath (one each for late 200, late 503, and late 202!)
+            const tkSeedEng = new AuthoritativeOrderEngine({ persistPath: tkOrdersPath, requireCryptographicVerification: false });
+            const tkPol = makeSignedPolicy(
+              {
+                policyId: 'pol_tk',
+                budgetId: 'bdg_tk',
+                network: 'ccd:testnet',
+                ownerDid: BUYER_A_DID,
+                ownerAccountAddress: BUYER_A_CCD,
+                payerAddress: hostedTreasury,
+                fundingSource: 'hosted_balance',
+                sellerScope: { mode: 'explicit_any_verified' },
+                serviceScope: { mode: 'explicit_any_for_seller' },
+              },
+              {
+                maxPerOrderAtomic: '10000000',
+                maxDailyAtomic: '50000000',
+                autoApproveMaxAtomic: '10000000',
+                maxBuyerFeeAtomic: '0',
+                maxOrderCountPolicy: { mode: 'capped', count: 10 },
+              },
+            );
+            await tkSeedEng.registerOrUpdatePolicy(tkPol);
+            const tkWSeed = new HostedTreasuryWorker({ enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: tkLedgerPath });
+            tkWSeed.ledger.registerDepositBinding(BUYER_A_DID, BUYER_A_CCD);
+            tkWSeed.ledger.creditFinalizedDeposit({
+              ownerDid: BUYER_A_DID,
+              senderAddress: BUYER_A_CCD,
+              recipientAddress: hostedTreasury,
+              amountAtomic: '20000000',
+              txHash: '88'.repeat(32),
+              finalizedBlockHeight: 55_800_000n,
+              finalized: true,
+            });
+            const tkModes: Array<'late_200_stale' | 'late_503_error' | 'late_202_pending'> = [
+              'late_200_stale',
+              'late_503_error',
+              'late_202_pending',
+            ];
+            const tkSeededOrders: Array<{
+              mode: 'late_200_stale' | 'late_503_error' | 'late_202_pending';
+              orderId: string;
+              internalPaymentId: string;
+              opKey: string;
+            }> = [];
+            for (const mode of tkModes) {
+              const tkResv = await tkSeedEng.requestOrderReservation({
+                budgetId: tkPol.budgetId,
+                idempotencyKey: `tk_idem_${mode}`,
+                requestDigest: `tk_req_${mode}`,
+                buyerAgentDid: AGENT_DID,
+                connectorId: 'tk-conn',
+                fundingSource: 'hosted_balance',
+                quote: {
+                  network: 'ccd:testnet',
+                  assetId: 'CCD',
+                  purchaseAtomic: '2000000',
+                  feeAssetId: 'CCD',
+                  buyerFeeAtomic: '0',
+                  sellerDid: SELLER_DID,
+                  sellerOrigin: 'https://lobby.agent-os-protocol.com',
+                  serviceSlug: 'tk-idem-service',
+                  payeeAddress: SELLER_CCD,
+                  operation: 'x402-pay',
+                  quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+                },
+                payerAvailableAssetAtomic: 20_000_000n,
+                payerAvailableFeeAtomic: 20_000_000n,
+              });
+              const ord = tkResv.order!;
+              const deb = tkWSeed.ledger.debitForHostedOrder({
+                orderId: ord.orderId,
+                ownerDid: BUYER_A_DID,
+                sellerDid: SELLER_DID,
+                amountAtomic: '2000000',
+              });
+              await tkSeedEng.markSettled(ord.orderId, {
+                kind: 'hosted_allowance_payable',
+                internalPaymentId: deb.internalPaymentId,
+                verifiedOnChain: false,
+                actualPurchaseAtomic: '2000000',
+                actualBuyerFeeAtomic: '0',
+                settledAt: new Date().toISOString(),
+              });
+              tkSeededOrders.push({ mode, orderId: ord.orderId, internalPaymentId: deb.internalPaymentId, opKey: `op_tk_${mode}` });
+            }
+            tkSeedEng.close();
+            tkWSeed.close();
+
+            // Worker #1 and Worker #2 share the SAME persisted market/order/ledger stores!
+            const tkW1 = new HostedTreasuryWorker({ enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: tkLedgerPath });
+            const tkSrv1 = await startLobbyServer({ port: 0, store: tkStore, x402ServiceMarketplace: tkMarket1, hostedTreasuryWorker: tkW1 });
+            const tkMarket2 = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+            const tkW2 = new HostedTreasuryWorker({ enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: tkLedgerPath });
+            const tkSrv2 = await startLobbyServer({ port: 0, store: tkStore, x402ServiceMarketplace: tkMarket2, hostedTreasuryWorker: tkW2 });
+            try {
+              const tkBase1 = `http://127.0.0.1:${tkSrv1.port}`;
+              const tkBase2 = `http://127.0.0.1:${tkSrv2.port}`;
+
+              let expectedReceipts = 0;
+              for (const tc of tkSeededOrders) {
+                tkMode = tc.mode;
+                resetTkBarrier();
+                const tkPayHdr = encodeX402PaymentHeader({
+                  paymentIdentifier: tc.opKey,
+                  settlementKind: 'hosted_allowance_payable',
+                  orderId: tc.orderId,
+                  internalPaymentId: tc.internalPaymentId,
+                  network: 'ccd:testnet',
+                  asset: 'CCD',
+                  payTo: SELLER_CCD,
+                  amountAtomic: '2000000',
+                  decimals: 6,
+                  payer: BUYER_A_DID,
+                });
+
+                // Worker #1 starts invocation and pauses inside controlled provider after acceptance!
+                const w1Promise = fetch(`${tkBase1}/x402/services/tk-idem-service/invoke`, {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    Authorization: `Bearer ${buyerAToken}`,
+                    'x-payment': tkPayHdr,
+                    'x-payment-identifier': tc.opKey,
+                    'x-idempotency-key': tc.opKey,
+                  },
+                  body: JSON.stringify({ prompt: `Takeover test ${tc.mode}` }),
+                });
+                await tkAcceptedP;
+
+                // Worker #2 takes over on the SAME store while Worker #1 is stuck before publication!
+                const w2Res = await fetch(`${tkBase2}/x402/services/tk-idem-service/invoke`, {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    Authorization: `Bearer ${buyerAToken}`,
+                    'x-payment': tkPayHdr,
+                    'x-payment-identifier': tc.opKey,
+                    'x-idempotency-key': tc.opKey,
+                    'x-agent-os-recovery': '1',
+                  },
+                  body: JSON.stringify({ prompt: `Takeover test ${tc.mode}` }),
+                });
+                assert.equal(w2Res.status, 200, `${tc.mode}: Worker #2 must deliver`);
+                const w2Json = (await w2Res.json()) as { output: { sha256: string } };
+                assert.equal(w2Json.output.sha256, pngASha, `${tc.mode}: Worker #2 must win with pngASha`);
+                expectedReceipts += 1;
+
+                // Fresh reader BEFORE releasing late Worker #1 sees winning result + exact receipt count!
+                const preReleaseReader = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                assert.equal(
+                  preReleaseReader.getFulfilledOrder('tk-idem-service', { paymentIdentifier: tc.opKey, ownerScope: BUYER_A_DID })?.sha256,
+                  pngASha,
+                );
+                assert.equal(preReleaseReader.listReceipts('tk-idem-service').length, expectedReceipts);
+
+                // NOW release Worker #1's late response (stale 200 pngB OR 503 error OR 202 pending)!
+                tkReleaseFirst();
+                const w1Res = await w1Promise;
+                assert.equal(w1Res.status, 200, `${tc.mode}: Late Worker #1 MUST return winning 200 (NEVER 502 or 202 downgrade!)`);
+                const w1Json = (await w1Res.json()) as { output: { sha256: string } };
+                assert.equal(w1Json.output.sha256, pngASha, `${tc.mode}: Late Worker #1 MUST return winning pngASha!`);
+
+                // Fresh disk reader AFTER late Worker #1 confirms winning delivery & receipt are COMPLETELY INTACT and NOT undone to pending!
+                const postReleaseReader = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                const storedWin = postReleaseReader.getFulfilledOrder('tk-idem-service', {
+                  paymentIdentifier: tc.opKey,
+                  ownerScope: BUYER_A_DID,
+                });
+                assert.equal(storedWin?.sha256, pngASha, `${tc.mode}: Disk store MUST keep winning pngASha after late Worker #1!`);
+                assert.equal(
+                  postReleaseReader.getPendingDeliveryByLookup('tk-idem-service', {
+                    paymentIdentifier: tc.opKey,
+                    ownerScope: BUYER_A_DID,
+                  }),
+                  undefined,
+                  `${tc.mode}: Late Worker #1 MUST NEVER resurrect pendingDeliveries after Worker #2 won!`,
+                );
+                assert.equal(
+                  postReleaseReader.listReceipts('tk-idem-service').length,
+                  expectedReceipts,
+                  `${tc.mode}: Late Worker #1 MUST NEVER wipe or duplicate winning receipts!`,
+                );
+              }
+              assert.equal(logicalJobs.size, 3, 'Strictly ONE logical provider job per order across all 3 takeover modes!');
+              assert.equal(tkW2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, '14000000', 'Strictly ONE settled buyer charge per order (3 x 2 CCD = 6 CCD)');
+
+              // Non-idempotent provider interrupted mid-flight without remote job handle -> Worker #2 MUST return HTTP 202 reconciliationRequired (0 duplicate calls!)
+              const nonIdemTx = '99'.repeat(32);
+              tkMarket1.recordPendingDelivery({
+                slug: 'tk-non-idem-service',
+                txHash: nonIdemTx,
+                paymentId: 'pay_non_idem_1',
+                paymentIdentifier: 'op_non_idem_1',
+                txEventIndex: 0,
+                payer: BUYER_A_CCD,
+                ownerDid: BUYER_A_DID,
+                network: 'ccd:testnet',
+                asset: 'CCD',
+                amountDisplay: '2',
+                paidRail: tkMarket1.getService('tk-non-idem-service')!.paymentRails[0],
+                originalInput: { prompt: 'NON_IDEM interrupted job' },
+                providerOperationKey: 'op_non_idem_1',
+                providerStatus: 'in_flight',
+                providerSupportsIdempotency: false,
+                error: 'Worker 1 died mid-flight',
+                recordedAt: new Date().toISOString(),
+              });
+              const nonIdemRec = await fetch(`${tkBase2}/x402/services/tk-non-idem-service/invoke`, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  Authorization: `Bearer ${buyerAToken}`,
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': 'op_non_idem_1',
+                },
+                body: JSON.stringify({ prompt: 'NON_IDEM interrupted job' }),
+              });
+              assert.equal(nonIdemRec.status, 202, 'Non-idempotent interrupted attempt without job handle MUST return HTTP 202 for reconciliation!');
+              const nonIdemBody = (await nonIdemRec.json()) as { status: string; reconciliationRequired?: boolean };
+              assert.equal(nonIdemBody.status, 'delivery_pending');
+              assert.equal(nonIdemBody.reconciliationRequired, true);
+              assert.equal(nonIdemCalls, 0, 'Non-idempotent uncertain state MUST NOT fire a blind duplicate provider call!');
+
+              // The provider accepts work, but returns neither a job handle nor a safe polling method.
+              {
+                const warmedId = 'op_non_idem_warm';
+                const acceptedId = 'op_non_idem_accepted';
+                const acceptedSlug = 'tk-non-idem-service';
+                const freshStore = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                // A long-lived worker loaded this purchase before another worker started it.
+                freshStore.recordPendingDelivery({
+                  slug: acceptedSlug, txHash: '9b'.repeat(32), paymentId: 'pay_warm', txEventIndex: 0,
+                  paymentIdentifier: warmedId, payer: BUYER_A_CCD, ownerDid: BUYER_A_DID,
+                  network: 'ccd:testnet', asset: 'CCD', amountDisplay: '2',
+                  paidRail: freshStore.getService(acceptedSlug)!.paymentRails[0],
+                  originalInput: { prompt: 'NON_IDEM warm worker' },
+                  providerStatus: 'not_started', providerSupportsIdempotency: false,
+                  error: 'Queued', recordedAt: new Date().toISOString(),
+                });
+                const warmedLookup = { paymentIdentifier: warmedId, ownerScope: BUYER_A_DID };
+                tkMarket2.syncFromDisk();
+                assert.equal(tkMarket2.getPendingDeliveryByLookup(acceptedSlug, warmedLookup)?.providerStatus, 'not_started');
+                freshStore.updatePendingProviderState(acceptedSlug, warmedLookup, {
+                  providerStatus: 'in_flight', providerAttemptClaimId: 'active_worker',
+                  providerAttemptStartedAt: new Date().toISOString(),
+                });
+                const reopened = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                assert.equal(reopened.getPendingDeliveryByLookup(acceptedSlug, warmedLookup)?.providerStatus, 'in_flight');
+                tkMarket2.syncFromDisk();
+                assert.equal(tkMarket2.getPendingDeliveryByLookup(acceptedSlug, warmedLookup)?.providerStatus, 'in_flight',
+                  'An older queued snapshot must not hide a durable, already running provider job');
+
+                freshStore.recordPendingDelivery({
+                  slug: acceptedSlug, txHash: '9a'.repeat(32), paymentId: 'pay_no_handle', txEventIndex: 0,
+                  paymentIdentifier: acceptedId, payer: BUYER_A_CCD, ownerDid: BUYER_A_DID,
+                  network: 'ccd:testnet', asset: 'CCD', amountDisplay: '2',
+                  paidRail: freshStore.getService(acceptedSlug)!.paymentRails[0],
+                  originalInput: { prompt: 'NON_IDEM_ACCEPTED' },
+                  providerStatus: 'not_started', providerSupportsIdempotency: false,
+                  error: 'Paid before first invocation', recordedAt: new Date().toISOString(),
+                });
+                const resume = async (base: string) => {
+                  const resp = await fetch(base + '/x402/services/' + acceptedSlug + '/invoke', {
+                    method: 'POST',
+                    headers: {
+                      'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken,
+                      'x-agent-os-recovery': '1', 'x-payment-identifier': acceptedId,
+                    },
+                    body: JSON.stringify({ prompt: 'NON_IDEM_ACCEPTED' }),
+                  });
+                  const result = (await resp.json()) as { status?: string; reconciliationRequired?: boolean };
+                  assert.equal(resp.status, 202);
+                  assert.equal(result.status, 'delivery_pending');
+                  return result;
+                };
+                await resume(tkBase1);
+                assert.equal(nonIdemCalls, 1);
+                const held = await resume(tkBase2);
+                assert.equal(nonIdemCalls, 1, 'An accepted job without safe lookup must never be submitted twice');
+                assert.equal(held.reconciliationRequired, true);
+                const after = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                const ctx = { paymentIdentifier: acceptedId, ownerScope: BUYER_A_DID };
+                assert.equal(after.getFulfilledOrder(acceptedSlug, ctx), undefined);
+                assert.ok(after.getPendingDeliveryByLookup(acceptedSlug, ctx));
+
+                // Undeclared capability (`providerSupportsIdempotency` omitted/undefined) MUST be treated conservatively after an uncertain in_flight submission!
+                const undeclaredSlug = 'tk-undeclared-cap-svc';
+                tkMarket1.publishService({
+                  slug: undeclaredSlug,
+                  title: 'Undeclared Capability Service',
+                  description: 'No explicit providerSupportsIdempotency declared',
+                  category: 'image-avatars',
+                  outputType: 'image/png',
+                  agentDid: 'did:ccd:testnet:agent:tk-undeclared',
+                  agentName: 'TK Undeclared',
+                  publisherDid: SELLER_DID,
+                  lobbyId: tkLobbyId,
+                  executionMode: 'lobby-api',
+                  provider: 'openai',
+                  modelId: 'gpt-image-2',
+                  backendReady: true,
+                  buyerRequirements: { notInEmbargo: false, requiredFacts: [] },
+                  paymentRails: [
+                    { chain: 'ccd:testnet', networkName: 'Concordium Testnet', asset: 'CCD', amountDisplay: '2', amountUsdEstimate: 0.01, payTo: SELLER_CCD, scheme: 'x402-concordium' },
+                  ],
+                });
+                const undeclaredId = 'op_undeclared_inflight';
+                tkMarket1.recordPendingDelivery({
+                  slug: undeclaredSlug, txHash: '9c'.repeat(32), paymentId: 'pay_undeclared', txEventIndex: 0,
+                  paymentIdentifier: undeclaredId, payer: BUYER_A_CCD, ownerDid: BUYER_A_DID,
+                  network: 'ccd:testnet', asset: 'CCD', amountDisplay: '2',
+                  paidRail: tkMarket1.getService(undeclaredSlug)!.paymentRails[0],
+                  originalInput: { prompt: 'UNDECLARED_CAP interrupted' },
+                  providerStatus: 'in_flight',
+                  error: 'Worker died mid-flight', recordedAt: new Date().toISOString(),
+                });
+                tkMarket2.syncFromDisk();
+                const undeclaredRes = await fetch(`${tkBase2}/x402/services/${undeclaredSlug}/invoke`, {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    Authorization: `Bearer ${buyerAToken}`,
+                    'x-agent-os-recovery': '1',
+                    'x-payment-identifier': undeclaredId,
+                  },
+                  body: JSON.stringify({ prompt: 'UNDECLARED_CAP interrupted' }),
+                });
+                assert.equal(undeclaredRes.status, 202, 'Undeclared provider capability MUST fail conservatively to HTTP 202 after interrupted in_flight!');
+                const undeclaredBody = (await undeclaredRes.json()) as { status?: string; reconciliationRequired?: boolean };
+                assert.equal(undeclaredBody.status, 'delivery_pending');
+                assert.equal(undeclaredBody.reconciliationRequired, true);
+                assert.equal(undeclaredCapCalls, 0, 'Undeclared capability MUST NOT re-invoke provider blindly after uncertain submission!');
+
+                // Undeclared capability where provider accepts request and closes connection before replying:
+                // MUST save `uncertain_interrupted` (NOT `failed_retryable`), so after restart ZERO second creation request is sent!
+                const dropId = 'op_undeclared_drop';
+                tkMarket1.recordPendingDelivery({
+                  slug: undeclaredSlug, txHash: '9e'.repeat(32), paymentId: 'pay_undeclared_drop', txEventIndex: 0,
+                  paymentIdentifier: dropId, payer: BUYER_A_CCD, ownerDid: BUYER_A_DID,
+                  network: 'ccd:testnet', asset: 'CCD', amountDisplay: '2',
+                  paidRail: tkMarket1.getService(undeclaredSlug)!.paymentRails[0],
+                  originalInput: { prompt: 'UNDECLARED_CAP_DROP mid-flight close' },
+                  providerStatus: 'not_started',
+                  error: 'Queued', recordedAt: new Date().toISOString(),
+                });
+                const dropAttempt1 = await fetch(`${tkBase1}/x402/services/${undeclaredSlug}/invoke`, {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    Authorization: `Bearer ${buyerAToken}`,
+                    'x-agent-os-recovery': '1',
+                    'x-payment-identifier': dropId,
+                  },
+                  body: JSON.stringify({ prompt: 'UNDECLARED_CAP_DROP mid-flight close' }),
+                });
+                assert.equal(dropAttempt1.status, 502, 'Dropped provider socket returns 502 paid_delivery_pending');
+                assert.equal(undeclaredCapCalls, 1, 'First attempt reached provider once before socket closed');
+                const afterDropReader = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                assert.equal(
+                  afterDropReader.getPendingDeliveryByLookup(undeclaredSlug, { paymentIdentifier: dropId, ownerScope: BUYER_A_DID })?.providerStatus,
+                  'uncertain_interrupted',
+                  'Connection close before reply on undeclared provider MUST save uncertain_interrupted (NEVER failed_retryable!)',
+                );
+                // After restart (Worker #2), recovery MUST return 202 reconciliationRequired with ZERO second provider call!
+                const dropAttempt2 = await fetch(`${tkBase2}/x402/services/${undeclaredSlug}/invoke`, {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    Authorization: `Bearer ${buyerAToken}`,
+                    'x-agent-os-recovery': '1',
+                    'x-payment-identifier': dropId,
+                  },
+                  body: JSON.stringify({ prompt: 'UNDECLARED_CAP_DROP mid-flight close' }),
+                });
+                assert.equal(dropAttempt2.status, 202, 'Post-restart retry after mid-flight close on undeclared provider MUST return 202 reconciliationRequired!');
+                const dropBody2 = (await dropAttempt2.json()) as { status?: string; reconciliationRequired?: boolean };
+                assert.equal(dropBody2.status, 'delivery_pending');
+                assert.equal(dropBody2.reconciliationRequired, true);
+                assert.equal(undeclaredCapCalls, 1, 'Undeclared provider MUST NOT receive a second creation request after connection close!');
+
+                // Lease-bound cancellation (`x-agent-os-cancel-on-close: 1`, wired by production `server.ts` when `signal` is set):
+                // Aborting after provider acceptance MUST close the upstream provider connection and record ZERO receipts!
+                const cancelId = 'op_lease_cancel_probe';
+                tkMarket1.recordPendingDelivery({
+                  slug: undeclaredSlug, txHash: '9d'.repeat(32), paymentId: 'pay_lease_cancel', txEventIndex: 0,
+                  paymentIdentifier: cancelId, payer: BUYER_A_CCD, ownerDid: BUYER_A_DID,
+                  network: 'ccd:testnet', asset: 'CCD', amountDisplay: '2',
+                  paidRail: tkMarket1.getService(undeclaredSlug)!.paymentRails[0],
+                  originalInput: { prompt: 'LEASE_CANCEL_PROBE' },
+                  providerStatus: 'not_started',
+                  error: 'Queued', recordedAt: new Date().toISOString(),
+                });
+                const leaseAbort = new AbortController();
+                const cancelReqP = fetch(`${tkBase1}/x402/services/${undeclaredSlug}/invoke`, {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    Authorization: `Bearer ${buyerAToken}`,
+                    'x-agent-os-recovery': '1',
+                    'x-payment-identifier': cancelId,
+                    'x-agent-os-cancel-on-close': '1',
+                  },
+                  body: JSON.stringify({ prompt: 'LEASE_CANCEL_PROBE' }),
+                  signal: leaseAbort.signal,
+                }).catch((e) => (e as { name?: string })?.name ?? 'aborted');
+                await leaseCancelAcceptedP;
+                leaseAbort.abort();
+                await cancelReqP;
+                await Promise.race([
+                  leaseCancelClosedP,
+                  new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Upstream provider connection did not close on lease cancellation!')), 5000)),
+                ]);
+                await new Promise((r) => setTimeout(r, 80));
+                const afterCancel = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                assert.equal(afterCancel.listReceipts(undeclaredSlug).length, 0, 'Lease-cancelled provider request MUST produce ZERO receipts!');
+                assert.equal(
+                  afterCancel.getFulfilledOrder(undeclaredSlug, { paymentIdentifier: cancelId, ownerScope: BUYER_A_DID }),
+                  undefined,
+                );
+
+                // Each case starts with a paid job. Reopen the persisted store before judging outcomes.
+                const dispatchFailures: string[] = [];
+                for (const [kind, byte] of [
+                  ['DROP', 'a1'], ['TRUNCATED', 'a2'], ['JOB503', 'a3'], ['LEGACY', 'a4'], ['RACE', 'a5'],
+                ] as const) {
+                  const paymentIdentifier = 'dispatch_' + kind;
+                  const lookup = { paymentIdentifier, ownerScope: BUYER_A_DID };
+                  const openMarket = () => new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                  const seed = openMarket();
+                  seed.recordPendingDelivery({
+                    slug: undeclaredSlug, txHash: byte.repeat(32), paymentId: 'pay_' + paymentIdentifier,
+                    txEventIndex: 0, paymentIdentifier, ownerDid: BUYER_A_DID, payer: BUYER_A_CCD,
+                    network: 'ccd:testnet', asset: 'CCD', amountDisplay: '2',
+                    paidRail: seed.getService(undeclaredSlug)!.paymentRails[0],
+                    originalInput: { prompt: 'DISPATCH_' + kind },
+                    providerStatus: kind === 'LEGACY' ? 'failed_retryable' : 'not_started',
+                    error: kind === 'LEGACY' ? 'fetch failed' : 'Paid, awaiting provider',
+                    recordedAt: new Date().toISOString(),
+                  });
+                  const recover = async (base: string) => {
+                    const response = await fetch(base + '/x402/services/' + undeclaredSlug + '/invoke', {
+                      method: 'POST',
+                      headers: {
+                        'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken,
+                        'x-agent-os-recovery': '1', 'x-payment-identifier': paymentIdentifier,
+                      },
+                      body: JSON.stringify({ prompt: 'DISPATCH_' + kind }),
+                    });
+                    const body = (await response.json()) as { reconciliationRequired?: boolean; status?: string };
+                    return { code: response.status, ...body };
+                  };
+                  const originalClaim = tkMarket2.claimPendingProviderDispatch;
+                  let raced = false;
+                  try {
+                    if (kind === 'RACE') {
+                      // Replay the interleaving right at the atomic dispatch claim entry!
+                      tkMarket2.claimPendingProviderDispatch = function (slug, ref, opts) {
+                        if (!raced && ref.paymentIdentifier === paymentIdentifier) {
+                          raced = true;
+                          const winner = openMarket().updatePendingProviderState(slug, ref, {
+                            providerStatus: 'accepted_pending', providerAttemptClaimId: 'first_worker',
+                            providerAttemptStartedAt: new Date().toISOString(), providerJobId: 'winner_job',
+                          });
+                          assert.equal(winner?.providerJobId, 'winner_job');
+                        }
+                        return originalClaim.call(this, slug, ref, opts);
+                      };
+                    } else if (kind !== 'LEGACY') {
+                      const first = await recover(tkBase1);
+                      assert.ok(first.code === 502 || first.code === 202, 'First response must preserve paid state');
+                      assert.equal(dispatchCalls.get(kind), 1);
+                    }
+                    const result = await recover(tkBase2);
+                    const disk = openMarket();
+                    if (kind === 'RACE') assert.ok(raced, 'Competing claim was not exercised');
+                    const expected = kind === 'LEGACY' || kind === 'RACE' ? 0 : 1;
+                    assert.equal(dispatchCalls.get(kind) ?? 0, expected, 'Recovery issued an unsafe provider creation');
+                    assert.equal(result.code, 202);
+                    assert.equal(result.status, 'delivery_pending');
+                    assert.equal(result.reconciliationRequired, true);
+                    assert.equal(disk.getFulfilledOrder(undeclaredSlug, lookup), undefined);
+                    const pending = disk.getPendingDeliveryByLookup(undeclaredSlug, lookup);
+                    assert.ok(pending);
+                    if (kind === 'RACE') assert.equal(pending.providerJobId, 'winner_job');
+                    if (kind === 'JOB503') assert.equal(pending.providerJobId, 'job-503');
+                    if (kind === 'TRUNCATED') assert.equal(pending.providerJobId, 'job-partial');
+                  } catch (error) {
+                    dispatchFailures.push(kind + ' ' + String(error));
+                  } finally {
+                    tkMarket2.claimPendingProviderDispatch = originalClaim;
+                  }
+                }
+                assert.deepEqual(dispatchFailures, [], 'Paid provider dispatch must be single-use unless retry safety is established');
+
+                // Real two-process concurrent dispatch claim control:
+                // Spawn TWO independent Node processes racing simultaneously on `claimPendingProviderDispatch`
+                // against the EXACT SAME persisted marketplace file -> strictly ONE wins `claimed`, ONE gets `reconciliation_required`!
+                {
+                  const { spawn } = await import('node:child_process');
+                  const { pathToFileURL } = await import('node:url');
+                  const twoProcId = 'dispatch_two_proc_race';
+                  const seedTwo = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                  seedTwo.recordPendingDelivery({
+                    slug: undeclaredSlug, txHash: 'a6'.repeat(32), paymentId: 'pay_two_proc',
+                    txEventIndex: 0, paymentIdentifier: twoProcId, ownerDid: BUYER_A_DID, payer: BUYER_A_CCD,
+                    network: 'ccd:testnet', asset: 'CCD', amountDisplay: '2',
+                    paidRail: seedTwo.getService(undeclaredSlug)!.paymentRails[0],
+                    originalInput: { prompt: 'TWO_PROC_RACE' },
+                    providerStatus: 'not_started',
+                    error: 'Paid, awaiting provider',
+                    recordedAt: new Date().toISOString(),
+                  });
+                  const commerceDistUrl = pathToFileURL(
+                    join(process.cwd(), 'packages', 'concordium-commerce', 'dist', 'index.js'),
+                  ).href;
+                  const workerCode = `
+                    import { X402ServiceMarketplaceStore } from ${JSON.stringify(commerceDistUrl)};
+                    const store = new X402ServiceMarketplaceStore({ persistPath: process.env.TK_MARKET_PATH, seedDefaults: false });
+                    const res = store.claimPendingProviderDispatch(
+                      process.env.TK_SLUG,
+                      { paymentIdentifier: process.env.TK_PAY_ID, ownerScope: process.env.TK_OWNER },
+                      { attemptClaimId: process.env.TK_CLAIM_ID, fallbackOperationKey: 'pop_fallback_' + process.env.TK_CLAIM_ID },
+                    );
+                    process.stdout.write(JSON.stringify({ outcome: res.outcome, claimId: process.env.TK_CLAIM_ID }));
+                  `;
+                  const runWorker = (claimId: string) =>
+                    new Promise<{ outcome: string; claimId: string }>((resolve, reject) => {
+                      const child = spawn(process.execPath, ['--input-type=module', '-e', workerCode], {
+                        env: {
+                          ...process.env,
+                          TK_MARKET_PATH: tkMarketPath,
+                          TK_SLUG: undeclaredSlug,
+                          TK_PAY_ID: twoProcId,
+                          TK_OWNER: BUYER_A_DID,
+                          TK_CLAIM_ID: claimId,
+                        },
+                        stdio: ['ignore', 'pipe', 'pipe'],
+                      });
+                      let out = '';
+                      let errOut = '';
+                      child.stdout.on('data', (d) => (out += String(d)));
+                      child.stderr.on('data', (d) => (errOut += String(d)));
+                      child.on('exit', (code) => {
+                        if (code !== 0) return reject(new Error(`Worker ${claimId} exited ${code}: ${errOut}`));
+                        try {
+                          resolve(JSON.parse(out.trim()));
+                        } catch (e) {
+                          reject(new Error(`Worker ${claimId} bad JSON "${out}": ${String(e)}`));
+                        }
+                      });
+                    });
+                  const [r1, r2] = await Promise.all([runWorker('proc_claim_1'), runWorker('proc_claim_2')]);
+                  const outcomes = [r1.outcome, r2.outcome].sort();
+                  assert.deepEqual(
+                    outcomes,
+                    ['claimed', 'reconciliation_required'],
+                    `Two independent OS processes racing on the same paid job MUST yield strictly one winner and one reconciliation_required (got: ${JSON.stringify(outcomes)})`,
+                  );
+                }
+              }
+            } finally {
+              tkReleaseFirst();
+              await tkSrv1.close();
+              await tkSrv2.close();
+              tkW1.close();
+              tkW2.close();
+            }
+          } finally {
+            if (prevTkOrderEnv === undefined) delete process.env.AGENT_OS_ORDER_ENGINE_PATH;
+            else process.env.AGENT_OS_ORDER_ENGINE_PATH = prevTkOrderEnv;
+            await new Promise<void>((r) => tkProvSrv.close(() => r()));
+          }
+        }
+
+        // AO-36AK.6: Legacy 06e3350 settlement upgrade + Solana aggregate vs parsed evidence
+        // + conflicting flat/extension/header IDs & canonical network check + external refund trusted boundary!
+        {
+          // (a) Legacy 06e3350 store migration fixture
+          const legDir = join(akDir, 'legacy-upgrade');
+          mkdirSync(legDir, { recursive: true });
+          const legPath = join(legDir, 'market.json');
+          const basePayTo = '0x2222222222222222222222222222222222222222';
+          const legHashUnambig = `0x${'ab'.repeat(32)}`;
+          const legHashAmbig = `0x${'cd'.repeat(32)}`;
+          const baseSvc = new X402ServiceMarketplaceStore({ seedDefaults: false }).publishService({
+            slug: 'leg-upgrade-svc',
+            title: 'Legacy Upgrade Svc',
+            description: 'Tests legacy :id: key upgrade',
+            publisherDid: SELLER_DID,
+            paymentRails: [
+              { chain: 'eip155:8453', networkName: 'Base', asset: 'USDC', amountDisplay: '0.05', payTo: basePayTo, scheme: 'x402-evm' },
+            ],
+          });
+          writeFileSync(
+            legPath,
+            JSON.stringify({
+              version: 1,
+              services: [baseSvc],
+              usedPaymentKeys: [
+                `tx:eip155:8453:${legHashUnambig}:id:old_client_1`,
+                `tx:eip155:8453:${legHashAmbig}:id:old_a`,
+                `tx:eip155:8453:${legHashAmbig}:id:old_b`,
+              ],
+              receipts: [],
+              fulfilledOrders: {
+                [`id:leg-upgrade-svc:${BUYER_A_DID}:old_client_1`]: {
+                  slug: 'leg-upgrade-svc',
+                  txHash: legHashUnambig,
+                  paymentId: 'pay_leg_1',
+                  paymentIdentifier: 'old_client_1',
+                  payer: '0x1111111111111111111111111111111111111111',
+                  ownerDid: BUYER_A_DID,
+                  orderRef: 'ord_leg_1',
+                  contentType: 'application/json',
+                  text: '{"legacy":true}',
+                  sha256: '1'.repeat(64),
+                  providerUsed: 'openai',
+                  modelUsed: 'gpt-4o',
+                  liveModelExecuted: true,
+                  receipt: {
+                    schema: 'agent-os-x402-delivery-receipt/v1',
+                    receiptId: 'rcpt_leg_1',
+                    serviceSlug: 'leg-upgrade-svc',
+                    agentDid: baseSvc.agentDid,
+                    publisherDid: SELLER_DID,
+                    paymentId: 'pay_leg_1',
+                    network: 'eip155:8453',
+                    asset: 'USDC',
+                    amountDisplay: '0.05',
+                    payTo: basePayTo,
+                    payer: '0x1111111111111111111111111111111111111111',
+                    txHash: legHashUnambig,
+                    settlementMode: 'x402-instant',
+                    dryRun: false,
+                    outputContentType: 'application/json',
+                    outputSha256: '1'.repeat(64),
+                    deliveredAt: new Date().toISOString(),
+                  },
+                  fulfilledAt: new Date().toISOString(),
+                },
+              },
+              pendingDeliveries: {},
+            }),
+            'utf8',
+          );
+          const upgradedStore = new X402ServiceMarketplaceStore({ persistPath: legPath, seedDefaults: false });
+          // Event #0 of unambiguous legacy tx stays consumed!
+          assert.throws(
+            () =>
+              upgradedStore.validatePaymentHeader('leg-upgrade-svc', {
+                network: 'eip155:8453',
+                asset: 'USDC',
+                payTo: basePayTo,
+                amountDisplay: '0.05',
+                txHash: legHashUnambig,
+                txEventIndex: 0,
+              }),
+            /PAYMENT_REPLAY_DETECTED/,
+            'Legacy unambiguous :id: settlement MUST remain consumed at event #0 after upgrade!',
+          );
+          // Authorized recovery of legacy fulfilled order still works!
+          assert.ok(
+            upgradedStore.getFulfilledOrder('leg-upgrade-svc', { paymentIdentifier: 'old_client_1', ownerScope: BUYER_A_DID }),
+            'Authorized recovery of legacy fulfilled order MUST still work after upgrade!',
+          );
+          // Independently proven unused event #1 on the same tx remains available!
+          const unusedEvent1 = upgradedStore.validatePaymentHeader('leg-upgrade-svc', {
+            network: 'eip155:8453',
+            asset: 'USDC',
+            payTo: basePayTo,
+            amountDisplay: '0.05',
+            txHash: legHashUnambig,
+            txEventIndex: 1,
+          });
+          assert.equal(unusedEvent1.txHash, legHashUnambig);
+          // Ambiguous multi-:id: legacy tx is flagged for reconciliation AND blocked fail-closed!
+          assert.ok(
+            upgradedStore.getLegacyAmbiguousTransactions().includes(`tx:eip155:8453:${legHashAmbig}`),
+            'Ambiguous legacy multi-:id: tx MUST be flagged for operator reconciliation!',
+          );
+          assert.throws(
+            () =>
+              upgradedStore.validatePaymentHeader('leg-upgrade-svc', {
+                network: 'eip155:8453',
+                asset: 'USDC',
+                payTo: basePayTo,
+                amountDisplay: '0.05',
+                txHash: legHashAmbig,
+                txEventIndex: 1,
+              }),
+            /LEGACY_AMBIGUOUS_SETTLEMENT_RECONCILIATION_REQUIRED/,
+          );
+
+          // (b) Solana aggregate-only (`tx_balance_delta`) vs parsed instruction (`parsed_instruction`) verification!
+          const { verifyX402PaymentOnChain } = await import('@agent-os-protocol/concordium-commerce');
+          const solPayTo = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
+          const solPayer = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
+          const solSigAgg = '5j7s6NiJS3JAkvgkoc18WVAsiSaci2pxB2A6ueCJP4tprA2TFg9wSyTLeYouxPBJEMzJinENTkpA52YStRW5Dia7';
+          const solSigParsed = '4k8t7PjKT4KBmwhmpd29XWBtjTbdj3qyC3B7vfDKQ5uqsB3UGh9xTzUMfZpvyQCKFNzKjoFNUmqB63ZTuSX6Ejb8';
+          const solNow = Date.now();
+          const solRail = {
+            chain: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+            networkName: 'Solana',
+            asset: 'SOL',
+            amountDisplay: '0.1',
+            amountUsdEstimate: 15,
+            payTo: solPayTo,
+            scheme: 'x402-solana' as const,
+          };
+          const aggSolRes = await verifyX402PaymentOnChain({
+            rail: solRail,
+            payment: { network: solRail.chain, asset: 'SOL', payTo: solPayTo, amountDisplay: '0.1', txHash: solSigAgg, payer: solPayer },
+            nowMs: solNow,
+            fetchImpl: (async () =>
+              new Response(
+                JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: 1,
+                  result: {
+                    blockTime: Math.floor(solNow / 1000) - 5,
+                    meta: { err: null, preBalances: [500_000_000, 0], postBalances: [399_995_000, 100_000_000] },
+                    transaction: { message: { accountKeys: [solPayer, solPayTo], instructions: [] } },
+                  },
+                }),
+                { status: 200 },
+              )) as typeof fetch,
+          });
+          assert.equal(aggSolRes.verifiedEvidenceType, 'tx_balance_delta');
+          assert.equal(aggSolRes.paymentEventKey, `${solRail.chain}:${solSigAgg}#tx`);
+          await assert.rejects(
+            () =>
+              verifyX402PaymentOnChain({
+                rail: solRail,
+                payment: { network: solRail.chain, asset: 'SOL', payTo: solPayTo, amountDisplay: '0.1', txHash: solSigAgg, txEventIndex: 1 },
+                nowMs: solNow,
+                fetchImpl: (async () =>
+                  new Response(
+                    JSON.stringify({
+                      jsonrpc: '2.0',
+                      id: 1,
+                      result: {
+                        blockTime: Math.floor(solNow / 1000) - 5,
+                        meta: { err: null, preBalances: [500_000_000, 0], postBalances: [399_995_000, 100_000_000] },
+                        transaction: { message: { accountKeys: [solPayer, solPayTo], instructions: [] } },
+                      },
+                    }),
+                    { status: 200 },
+                  )) as typeof fetch,
+              }),
+            /X402_PAYMENT_TX_LEVEL_ONLY/,
+            'Aggregate-only Solana balance delta MUST reject batch txEventIndex > 0!',
+          );
+          const parsedSolFetch = (async () =>
+            new Response(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: 1,
+                result: {
+                  blockTime: Math.floor(solNow / 1000) - 5,
+                  meta: { err: null, preBalances: [500_000_000, 0], postBalances: [299_995_000, 200_000_000] },
+                  transaction: {
+                    message: {
+                      accountKeys: [solPayer, solPayTo],
+                      instructions: [
+                        { program: 'system', parsed: { type: 'transfer', info: { source: solPayer, destination: solPayTo, lamports: 100_000_000 } } },
+                        { program: 'system', parsed: { type: 'transfer', info: { source: solPayer, destination: solPayTo, lamports: 100_000_000 } } },
+                      ],
+                    },
+                  },
+                },
+              }),
+              { status: 200 },
+            )) as typeof fetch;
+          const parsedSol0 = await verifyX402PaymentOnChain({
+            rail: solRail,
+            payment: { network: solRail.chain, asset: 'SOL', payTo: solPayTo, amountDisplay: '0.1', txHash: solSigParsed, txEventIndex: 0 },
+            nowMs: solNow,
+            fetchImpl: parsedSolFetch,
+          });
+          const parsedSol1 = await verifyX402PaymentOnChain({
+            rail: solRail,
+            payment: { network: solRail.chain, asset: 'SOL', payTo: solPayTo, amountDisplay: '0.1', txHash: solSigParsed, txEventIndex: 1 },
+            nowMs: solNow,
+            fetchImpl: parsedSolFetch,
+          });
+          assert.equal(parsedSol0.verifiedEvidenceType, 'parsed_instruction');
+          assert.equal(parsedSol0.verifiedEventIndex, 0);
+          assert.equal(parsedSol1.verifiedEvidenceType, 'parsed_instruction');
+          assert.equal(parsedSol1.verifiedEventIndex, 1);
+          // Reverse check: consuming parsed instruction #1 MUST block subsequent aggregate `tx_balance_delta` reuse of the same tx!
+          const solStore = new X402ServiceMarketplaceStore({ seedDefaults: false });
+          solStore.publishService({
+            slug: 'sol-rev-svc',
+            title: 'Solana Reverse Check',
+            description: 'Tests parsed #1 -> aggregate tx_balance_delta rejection',
+            publisherDid: SELLER_DID,
+            paymentRails: [solRail],
+          });
+          solStore.verifyAndConsumePayment(
+            'sol-rev-svc',
+            { network: solRail.chain, asset: 'SOL', payTo: solPayTo, amountDisplay: '0.1', txHash: solSigParsed, txEventIndex: 1, payer: solPayer },
+            { txEventIndex: 1, evidenceType: 'parsed_instruction' },
+          );
+          assert.throws(
+            () =>
+              solStore.validatePaymentHeader(
+                'sol-rev-svc',
+                { network: solRail.chain, asset: 'SOL', payTo: solPayTo, amountDisplay: '0.1', txHash: solSigParsed, payer: solPayer },
+                { evidenceType: 'tx_balance_delta' },
+              ),
+            /PAYMENT_REPLAY_DETECTED/,
+            'Aggregate tx_balance_delta MUST be rejected when a parsed nonzero event index on the same tx was already consumed!',
+          );
+
+          // (c) Conflicting flat vs extension paymentIdentifier MUST be flagged & rejected!
+          const conflictingHdr = Buffer.from(
+            JSON.stringify({
+              network: 'ccd:testnet',
+              asset: 'CCD',
+              payTo: SELLER_CCD,
+              amountDisplay: '5',
+              txHash: 'aa'.repeat(32),
+              paymentIdentifier: 'flat_id_1',
+              extensions: { 'payment-identifier': { info: { id: 'ext_id_DIFFERENT' } } },
+            }),
+            'utf8',
+          ).toString('base64');
+          const parsedConflict = parseX402PaymentHeader(conflictingHdr);
+          assert.equal(parsedConflict?.paymentIdentifierConflict, true, 'Conflicting flat vs extension paymentIdentifier MUST be flagged!');
+          assert.throws(
+            () => upgradedStore.validatePaymentHeader('leg-upgrade-svc', { ...parsedConflict!, network: 'eip155:8453', asset: 'USDC', payTo: basePayTo }),
+            /Conflicting payment identifiers/,
+          );
+
+          // (d) External refund trusted reconciliation boundary (direct_onchain requires verified onchain_finalized_tx evidence!)
+          const extEvDir = join(akDir, 'ext-refund-evidence');
+          mkdirSync(extEvDir, { recursive: true });
+          const extEvEng = new AuthoritativeOrderEngine({ persistPath: join(extEvDir, 'orders.sqlite'), requireCryptographicVerification: false });
+          try {
+            const evPol = makeSignedPolicy(
+              {
+                policyId: 'pol_ext_ev',
+                budgetId: 'bdg_ext_ev',
+                network: 'ccd:testnet',
+                ownerDid: BUYER_A_DID,
+                ownerAccountAddress: BUYER_A_CCD,
+                payerAddress: hostedTreasury,
+                fundingSource: 'hosted_balance',
+                sellerScope: { mode: 'explicit_any_verified' },
+                serviceScope: { mode: 'explicit_any_for_seller' },
+              },
+              { maxPerOrderAtomic: '10000000', maxDailyAtomic: '50000000', autoApproveMaxAtomic: '10000000', maxBuyerFeeAtomic: '0' },
+            );
+            await extEvEng.registerOrUpdatePolicy(evPol);
+            const evResv = await extEvEng.requestOrderReservation({
+              budgetId: evPol.budgetId,
+              idempotencyKey: 'ev_ext_1',
+              requestDigest: 'ev_ext_req_1',
+              buyerAgentDid: AGENT_DID,
+              connectorId: 'ev-conn',
+              fundingSource: 'hosted_balance',
+              quote: {
+                network: 'ccd:testnet',
+                assetId: 'CCD',
+                purchaseAtomic: '2000000',
+                feeAssetId: 'CCD',
+                buyerFeeAtomic: '0',
+                sellerDid: SELLER_DID,
+                sellerOrigin: 'https://external.example.com',
+                serviceSlug: 'ev-ext-svc',
+                payeeAddress: SELLER_CCD,
+                operation: 'x402-pay',
+                quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+              },
+              payerAvailableAssetAtomic: 20_000_000n,
+              payerAvailableFeeAtomic: 20_000_000n,
+            });
+            const evOrd = evResv.order!;
+            await extEvEng.markSettled(evOrd.orderId, {
+              kind: 'direct_onchain',
+              txHash: 'cc'.repeat(32),
+              verifiedOnChain: true,
+              actualPurchaseAtomic: '2000000',
+              actualBuyerFeeAtomic: '0',
+              settledAt: new Date().toISOString(),
+            });
+            // Non-empty string WITHOUT verifiedEvidence MUST keep external order in `refund_pending`!
+            const bareStrRes = await extEvEng.markRefunded(evOrd.orderId, {
+              caseId: 'case_ext_ev_1',
+              refundedAtomic: '2000000',
+              reason: 'Unverified claim',
+              refundSettlementRef: 'unverified_string_only',
+            });
+            assert.equal(bareStrRes.status, 'refund_pending', 'External direct_onchain refund with bare string (no verifiedEvidence) MUST stay refund_pending!');
+            // Mismatched evidence (wrong recipient / wrong amount / wrong network) MUST fail closed!
+            await assert.rejects(
+              () =>
+                extEvEng.completeRefund(evOrd.orderId, {
+                  refundSettlementRef: 'dd'.repeat(32),
+                  refundTxHash: 'dd'.repeat(32),
+                  verifiedEvidence: {
+                    source: 'onchain_finalized_tx',
+                    amountAtomic: '1000000', // too low!
+                    assetId: 'CCD',
+                    network: 'ccd:testnet',
+                    recipientAddress: BUYER_A_CCD,
+                  },
+                }),
+              /REFUND_EVIDENCE_MISMATCH/,
+            );
+            await assert.rejects(
+              () =>
+                extEvEng.completeRefund(evOrd.orderId, {
+                  refundSettlementRef: 'dd'.repeat(32),
+                  refundTxHash: 'dd'.repeat(32),
+                  verifiedEvidence: {
+                    source: 'onchain_finalized_tx',
+                    amountAtomic: '2000000',
+                    assetId: 'CCD',
+                    network: 'ccd:mainnet', // wrong network!
+                    recipientAddress: BUYER_A_CCD,
+                  },
+                }),
+              /REFUND_EVIDENCE_MISMATCH/,
+            );
+            await assert.rejects(
+              () =>
+                extEvEng.completeRefund(evOrd.orderId, {
+                  refundSettlementRef: 'dd'.repeat(32),
+                  refundTxHash: 'dd'.repeat(32),
+                  verifiedEvidence: {
+                    source: 'onchain_finalized_tx',
+                    amountAtomic: '2000000',
+                    assetId: 'CCD',
+                    network: 'ccd:testnet',
+                    recipientAddress: SELLER_CCD, // wrong recipient!
+                  },
+                }),
+              /REFUND_EVIDENCE_MISMATCH/,
+            );
+            // Valid verified finalized transfer evidence promotes cleanly to terminal `refunded`!
+            const verifiedExtRef = await extEvEng.completeRefund(evOrd.orderId, {
+              refundSettlementRef: 'ee'.repeat(32),
+              refundTxHash: 'ee'.repeat(32),
+              verifiedEvidence: {
+                source: 'onchain_finalized_tx',
+                amountAtomic: '2000000',
+                assetId: 'CCD',
+                network: 'ccd:testnet',
+                recipientAddress: BUYER_A_CCD,
+              },
+            });
+            assert.equal(verifiedExtRef.status, 'refunded');
+            assert.equal(verifiedExtRef.refund?.status, 'completed');
+            assert.equal(verifiedExtRef.refund?.refundSettlementRef, 'ee'.repeat(32));
+          } finally {
+            extEvEng.close();
           }
         }
       } finally {
