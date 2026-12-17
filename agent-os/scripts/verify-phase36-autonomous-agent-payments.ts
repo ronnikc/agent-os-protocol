@@ -6923,6 +6923,7 @@ async function main(): Promise<void> {
       const pngBSha = createHash('sha256').update(pngB).digest('hex');
 
       let akProviderCalls = 0;
+      let akFailDedicatedOnce = false;
       const akUpstreamKeys: string[] = [];
       let akAccepted!: () => void;
       let akRelease!: () => void;
@@ -6934,6 +6935,12 @@ async function main(): Promise<void> {
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { prompt?: string };
         akProviderCalls += 1;
         akUpstreamKeys.push(String(req.headers['idempotency-key'] ?? req.headers['x-idempotency-key'] ?? '').trim());
+        if (akFailDedicatedOnce && String(body.prompt || '').includes('DEDICATED_OUTAGE_DROP')) {
+          akFailDedicatedOnce = false;
+          res.writeHead(502, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Injected dedicated provider outage' }));
+          return;
+        }
         if (akProviderCalls === 1) {
           akAccepted();
           await firstMayFinish;
@@ -7039,8 +7046,12 @@ async function main(): Promise<void> {
           ],
         });
 
-        // Real local EVM JSON-RPC server (2 ERC-20 Transfer logs inside ONE batch tx) + Concordium wallet-proxy (1 simpleTransfer + 1 unadmitted recovery tx)
+        // Real local EVM JSON-RPC server (2 ERC-20 Transfer logs inside ONE batch tx) + Concordium wallet-proxy (1 simpleTransfer + 1 unadmitted recovery tx + 1 dedicated self-custody tx)
         const ccdUnadmittedTxHash = 'c6'.repeat(32);
+        const ccdDedicatedTxHash = 'c7'.repeat(32);
+        const DEDICATED_BUYER_A_CCD = AccountAddress.fromBuffer(
+          Uint8Array.from({ length: 32 }, (_, i) => (i + 151) & 0xff).buffer,
+        ).address;
         const nowSec = Math.floor(Date.now() / 1000);
         const mockRpcSrv = (await import('node:http')).createServer(async (req, res) => {
           const u = new URL(req.url || '/', 'http://127.0.0.1');
@@ -7072,6 +7083,20 @@ async function main(): Promise<void> {
             );
             return;
           }
+          if (u.pathname === `/v0/submissionStatus/${ccdDedicatedTxHash}`) {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                status: 'finalized',
+                outcome: 'success',
+                sender: DEDICATED_BUYER_A_CCD,
+                to: SELLER_CCD,
+                amount: '25000000',
+                blockHashes: ['d6'.repeat(32)],
+              }),
+            );
+            return;
+          }
           if (u.pathname.startsWith('/v3/accTransactions/')) {
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(
@@ -7086,6 +7111,11 @@ async function main(): Promise<void> {
                     transactionHash: ccdUnadmittedTxHash,
                     blockTime: nowSec - 5,
                     blockHash: 'd5'.repeat(32),
+                  },
+                  {
+                    transactionHash: ccdDedicatedTxHash,
+                    blockTime: nowSec - 3,
+                    blockHash: 'd6'.repeat(32),
                   },
                 ],
               }),
@@ -7310,6 +7340,95 @@ async function main(): Promise<void> {
           { maxPerOrderAtomic: '10000000', maxDailyAtomic: '20000000', autoApproveMaxAtomic: '10000000', maxBuyerFeeAtomic: '0' },
         );
         await akOrderSeed.registerOrUpdatePolicy(polAOther);
+        // Reserve & settle a second hosted order for Buyer A under polAOther.budgetId (for cross-budget raw-hosted oracle regression!)
+        const resAOther = await akOrderSeed.requestOrderReservation({
+          budgetId: polAOther.budgetId,
+          idempotencyKey: 'ak_hosted_buyer_a_other_budget_1',
+          requestDigest: 'ak_req_a_other_1',
+          buyerAgentDid: AGENT_DID,
+          connectorId: 'ak-connector',
+          fundingSource: 'hosted_balance',
+          quote: {
+            network: 'ccd:testnet',
+            assetId: 'CCD',
+            purchaseAtomic: '2000000',
+            feeAssetId: 'CCD',
+            buyerFeeAtomic: '0',
+            sellerDid: SELLER_DID,
+            sellerOrigin: 'https://lobby.agent-os-protocol.com',
+            serviceSlug: 'ak-avatar-service',
+            payeeAddress: SELLER_CCD,
+            operation: 'x402-pay',
+            quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+          },
+          payerAvailableAssetAtomic: 20_000_000n,
+          payerAvailableFeeAtomic: 20_000_000n,
+        });
+        assert.equal(resAOther.ok, true);
+        const ordAOther = resAOther.order!;
+        await akOrderSeed.markSettled(ordAOther.orderId, {
+          kind: 'hosted_allowance_payable',
+          internalPaymentId: 'hpay_ak_a_other_budget_1',
+          verifiedOnChain: false,
+          actualPurchaseAtomic: '2000000',
+          actualBuyerFeeAtomic: '0',
+          settledAt: new Date().toISOString(),
+        });
+        // Register dedicated self-custody policy & settled order for Buyer A (different payerAddress != ownerAccountAddress!)
+        const polADed = makeSignedPolicy(
+          {
+            policyId: 'pol_ak_buyer_a_dedicated',
+            budgetId: 'bdg_ak_buyer_a_dedicated',
+            network: 'ccd:testnet',
+            ownerDid: BUYER_A_DID,
+            ownerAccountAddress: BUYER_A_CCD,
+            payerAddress: DEDICATED_BUYER_A_CCD,
+            fundingSource: 'dedicated_payer',
+            sellerScope: { mode: 'explicit_any_verified' },
+            serviceScope: { mode: 'explicit_any_for_seller' },
+          },
+          {
+            maxPerOrderAtomic: '30000000',
+            maxDailyAtomic: '50000000',
+            maxTotalPolicy: { mode: 'capped', atomic: '50000000' },
+            autoApproveMaxAtomic: '30000000',
+            maxBuyerFeeAtomic: '500000',
+          },
+        );
+        await akOrderSeed.registerOrUpdatePolicy(polADed);
+        const resADed = await akOrderSeed.requestOrderReservation({
+          budgetId: polADed.budgetId,
+          idempotencyKey: 'ak_ded_buyer_a_1',
+          requestDigest: 'ak_req_ded_a_1',
+          buyerAgentDid: AGENT_DID,
+          connectorId: 'ak-connector',
+          fundingSource: 'dedicated_payer',
+          quote: {
+            network: 'ccd:testnet',
+            assetId: 'CCD',
+            purchaseAtomic: '25000000',
+            feeAssetId: 'CCD',
+            buyerFeeAtomic: '100000',
+            sellerDid: SELLER_DID,
+            sellerOrigin: 'https://lobby.agent-os-protocol.com',
+            serviceSlug: 'ak-avatar-service',
+            payeeAddress: SELLER_CCD,
+            operation: 'x402-pay',
+            quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+          },
+          payerAvailableAssetAtomic: 50_000_000n,
+          payerAvailableFeeAtomic: 50_000_000n,
+        });
+        assert.equal(resADed.ok, true);
+        const ordADed = resADed.order!;
+        await akOrderSeed.markSettled(ordADed.orderId, {
+          kind: 'direct_onchain',
+          txHash: ccdDedicatedTxHash,
+          verifiedOnChain: true,
+          actualPurchaseAtomic: '25000000',
+          actualBuyerFeeAtomic: '100000',
+          settledAt: new Date().toISOString(),
+        });
         akOrderSeed.close();
 
         // Start server instance #1 using the REAL production `verifyX402PaymentOnChain` (ZERO mock verifiers!)
@@ -7880,6 +7999,106 @@ async function main(): Promise<void> {
             'Wrong-budget paired device on pending identifier-only order MUST get opaque 404 before digest check (never 409!)',
           );
           assert.deepEqual(deniedPendingOtherBudget, absentOtherBudget);
+
+          // Cross-budget raw hosted oracle regression:
+          // Owner A has TWO fulfilled orders in TWO budgets (`ordA` in `polA` with `hostedPayId`, and `ordAOther` in `polAOther`
+          // with `otherBudgetPrivateAlias`). Device bound ONLY to `polA` keeps its OWN valid `ordA` / `internalPayA` fixed
+          // and probes `otherBudgetPrivateAlias` vs `pi_nonexistent_cross_budget_alias`: BOTH MUST yield identical responses!
+          const otherBudgetPrivateAlias = 'pi_private_alias_in_other_budget_1';
+          const ordAFulfilledTemplate = akMarket2.getFulfilledOrder('ak-avatar-service', {
+            paymentIdentifier: hostedPayId,
+            ownerScope: BUYER_A_DID,
+          })!;
+          akMarket2.recordFulfilledOrder({
+            ...ordAFulfilledTemplate,
+            txHash: 'hosted:hpay_ak_a_other_budget_1',
+            paymentId: 'pay_ak_a_other_budget_1',
+            paymentIdentifier: otherBudgetPrivateAlias,
+            ownerDid: BUYER_A_DID,
+            orderId: ordAOther.orderId,
+            payer: BUYER_A_DID,
+          });
+          const rawCrossBudgetForeign = await recoverDevice(akRightBudgetToken, otherBudgetPrivateAlias, true);
+          const rawCrossBudgetAbsent = await recoverDevice(akRightBudgetToken, 'pi_nonexistent_cross_budget_alias', true);
+          assert.equal(rawCrossBudgetForeign.status, 403);
+          assert.deepEqual(
+            rawCrossBudgetForeign,
+            rawCrossBudgetAbsent,
+            'Paired device holding its own order ref MUST get identical 403 for foreign-budget alias vs absent alias (zero cross-budget oracle!)',
+          );
+          // Positive control: own paid alias still succeeds (200)
+          assert.equal((await recoverDevice(akRightBudgetToken, hostedPayId, true)).status, 200);
+
+          // Network provenance for wallet-session principals on bare-payer Concordium records (both directions + controls!):
+          const buyerAMainnetSessionToken = issueSessionToken(`did:ccd:mainnet:${BUYER_A_CCD}`, 'seller-studio');
+          const mainSessOnTestnetBare = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-agent-os-recovery': '1',
+              'x-payment-identifier': 'pi_ccd_single_1',
+              Authorization: `Bearer ${buyerAMainnetSessionToken}`,
+            },
+            body: '{}',
+          });
+          assert.equal(
+            mainSessOnTestnetBare.status,
+            404,
+            'Mainnet wallet session DID MUST NOT recover testnet bare-payer record!',
+          );
+          const testSessOnTestnetBare = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-agent-os-recovery': '1',
+              'x-payment-identifier': 'pi_ccd_single_1',
+              Authorization: `Bearer ${buyerAToken}`,
+            },
+            body: '{}',
+          });
+          assert.equal(testSessOnTestnetBare.status, 200, 'Matching testnet wallet session DID recovers testnet bare-payer record');
+          // Reverse direction: mainnet bare-payer record refuses testnet session DID and allows mainnet session DID!
+          const mainnetBareAlias = 'pi_ccd_mainnet_bare_1';
+          const ccdSingleTemplate = akMarket2.getFulfilledOrder('ak-avatar-service', {
+            paymentIdentifier: 'pi_ccd_single_1',
+            ownerScope: BUYER_A_CCD,
+          })!;
+          akMarket2.recordFulfilledOrder({
+            ...ccdSingleTemplate,
+            txHash: 'c8'.repeat(32),
+            paymentId: 'pay_ccd_mainnet_bare_1',
+            paymentIdentifier: mainnetBareAlias,
+            ownerDid: undefined,
+            orderId: undefined,
+            payer: BUYER_A_CCD,
+            receipt: { ...ccdSingleTemplate.receipt, network: 'ccd:mainnet' },
+          });
+          const testSessOnMainnetBare = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-agent-os-recovery': '1',
+              'x-payment-identifier': mainnetBareAlias,
+              Authorization: `Bearer ${buyerAToken}`,
+            },
+            body: '{}',
+          });
+          assert.equal(
+            testSessOnMainnetBare.status,
+            404,
+            'Testnet wallet session DID MUST NOT recover mainnet bare-payer record!',
+          );
+          const mainSessOnMainnetBare = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-agent-os-recovery': '1',
+              'x-payment-identifier': mainnetBareAlias,
+              Authorization: `Bearer ${buyerAMainnetSessionToken}`,
+            },
+            body: '{}',
+          });
+          assert.equal(mainSessOnMainnetBare.status, 200, 'Matching mainnet wallet session DID recovers mainnet bare-payer record');
 
           // Oracle-free paymentIdentifier recovery:
           // (1) Unauthenticated probes (no Bearer token, no recovery proof) MUST return IDENTICAL 401 BEFORE
@@ -8553,6 +8772,116 @@ async function main(): Promise<void> {
           assert.equal(bBatch1Ok.status, 200);
           const bBatch1Body = (await bBatch1Ok.json()) as { output: { sha256: string } };
           assert.equal(bBatch1Body.output.sha256, pngBSha, 'Buyer B batch payment #1 must recover pngB, never pngA');
+
+          // P0 Dedicated self-custody recovery binding regression:
+          // Different owner wallet (`BUYER_A_DID`) vs dedicated self-custody payer (`DEDICATED_BUYER_A_CCD`):
+          // 1) First authenticated recovery/admission of paid-but-unrecorded order hits injected provider drop (502).
+          // 2) Durable pending record on disk MUST preserve `ownerDid === BUYER_A_DID` AND `orderId === ordADed.orderId`!
+          // 3) After fresh server restart from disk, owner's identifier-only poll (NO txHash/orderId) delivers (200)
+          //    with ZERO second charge!
+          {
+            const dedAlias = 'pi_dedicated_unadmitted_restart_1';
+            const prevProdDed = process.env.AGENT_OS_ENV;
+            process.env.AGENT_OS_ENV = 'production';
+            // Declare provider idempotency on this mock service so safe post-outage retry completes to 200!
+            akMarket2.publishService({
+              ...akMarket2.getService('ak-avatar-service')!,
+              providerSupportsIdempotency: true,
+            });
+            akFailDedicatedOnce = true;
+            try {
+              const dedFirstAttempt = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': dedAlias,
+                  Authorization: `Bearer ${buyerAToken}`,
+                  'payment-signature': encodeX402PaymentHeader({
+                    paymentId: 'pay_ak_ded_1',
+                    paymentIdentifier: dedAlias,
+                    network: 'ccd:testnet',
+                    asset: 'CCD',
+                    payTo: SELLER_CCD,
+                    amountAtomic: '25000000',
+                    decimals: 6,
+                    payer: DEDICATED_BUYER_A_CCD,
+                    txHash: ccdDedicatedTxHash,
+                    orderId: ordADed.orderId,
+                  }),
+                },
+                body: JSON.stringify({ agentName: 'DedicatedBuyer', prompt: 'DEDICATED_OUTAGE_DROP first try' }),
+              });
+              assert.equal(dedFirstAttempt.status, 502, 'Injected provider drop must return 502 while preserving durable pending order');
+
+              // Fresh disk reader MUST see durable ownerDid === BUYER_A_DID & orderId === ordADed.orderId!
+              const diskAfterDedDrop = new X402ServiceMarketplaceStore({ persistPath: akMarketPath, seedDefaults: false });
+              const storedDedPending = diskAfterDedDrop.getPendingDeliveryByLookup('ak-avatar-service', {
+                paymentIdentifier: dedAlias,
+                ownerScope: BUYER_A_DID,
+              });
+              assert.ok(storedDedPending, 'Durable pending record must be indexed under authenticated ownerDid');
+              assert.equal(storedDedPending!.ownerDid, BUYER_A_DID, 'Dedicated recovery MUST persist verified ownerDid!');
+              assert.equal(storedDedPending!.orderId, ordADed.orderId, 'Dedicated recovery MUST persist verified orderId!');
+
+              // Restart fresh server #3 from disk and recover using ONLY owner's identifier-only poll (NO txHash, NO orderId)!
+              const akMarket3 = new X402ServiceMarketplaceStore({ persistPath: akMarketPath, seedDefaults: false });
+              const akWorker3 = new HostedTreasuryWorker({
+                enabled: true,
+                network: 'ccd:testnet',
+                treasuryAddress: hostedTreasury,
+                persistPath: akLedgerPath,
+              });
+              const akLobby3 = await startLobbyServer({
+                port: 0,
+                store: akStore,
+                x402ServiceMarketplace: akMarket3,
+                hostedTreasuryWorker: akWorker3,
+              });
+              try {
+                const base3 = `http://127.0.0.1:${akLobby3.port}`;
+                const ownerPollRes = await fetch(`${base3}/x402/services/ak-avatar-service/invoke`, {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    'x-agent-os-recovery': '1',
+                    'x-payment-identifier': dedAlias,
+                    Authorization: `Bearer ${buyerAToken}`,
+                  },
+                  body: '{}',
+                });
+                assert.equal(
+                  ownerPollRes.status,
+                  200,
+                  'Owner identifier-only poll after restart MUST recover dedicated-wallet pending order (200)!',
+                );
+                const ownerPollBody = (await ownerPollRes.json()) as {
+                  ok: boolean;
+                  recoveredPendingDelivery?: boolean;
+                  output: { sha256: string };
+                };
+                assert.equal(ownerPollBody.ok, true);
+                assert.equal(ownerPollBody.recoveredPendingDelivery, true);
+                assert.equal(ownerPollBody.output.sha256, pngASha);
+                // Confirm fulfilled record also preserved verified ownerDid & orderId with zero second debit!
+                const diskAfterDedDeliver = new X402ServiceMarketplaceStore({ persistPath: akMarketPath, seedDefaults: false });
+                const storedDedFulfilled = diskAfterDedDeliver.getFulfilledOrder('ak-avatar-service', {
+                  paymentIdentifier: dedAlias,
+                  ownerScope: BUYER_A_DID,
+                });
+                assert.equal(storedDedFulfilled?.ownerDid, BUYER_A_DID);
+                assert.equal(storedDedFulfilled?.orderId, ordADed.orderId);
+                assert.equal(akWorker3.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, '15000000', 'Zero hosted debit on dedicated recovery');
+              } finally {
+                await akLobby3.close();
+                akWorker3.close();
+              }
+            } finally {
+              akFailDedicatedOnce = false;
+              if (prevProdDed === undefined) delete process.env.AGENT_OS_ENV;
+              else process.env.AGENT_OS_ENV = prevProdDed;
+            }
+          }
         } finally {
           await akLobby2.close();
           akWorker2.close();

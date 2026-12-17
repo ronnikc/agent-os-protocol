@@ -1278,9 +1278,23 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         | { kind: 'paired_device'; ownerDid: string; budgetId: string; payerAddress: string; network: string }
         | { kind: 'concordium_proof'; payer: string; network: 'ccd:mainnet' | 'ccd:testnet'; verifiedRef: string };
 
+      type EntitlementResult =
+        | { entitled: false }
+        | { entitled: true; boundOwnerDid?: string; boundOrderId?: string };
+
+      const extractConcordiumDidParts = (
+        did: string,
+      ): { network: 'ccd:mainnet' | 'ccd:testnet'; address: string } | null => {
+        const m = /^did:ccd:(mainnet|testnet):([1-9A-HJ-NP-Za-km-z]{40,60})$/.exec(did.trim());
+        if (!m) return null;
+        return { network: m[1] === 'testnet' ? 'ccd:testnet' : 'ccd:mainnet', address: m[2] };
+      };
+
       /**
-       * Chain-aware address/identity comparison:
-       *  - Concordium & Solana Base58 addresses are compared CASE-SENSITIVELY (including `did:ccd:<net>:<Base58>`).
+       * Chain-aware address/identity comparison with strict Concordium DID network provenance:
+       *  - Concordium & Solana Base58 addresses are compared CASE-SENSITIVELY.
+       *  - Matching a Concordium wallet DID (`did:ccd:<net>:<Base58>`) against a bare Base58 address
+       *    REQUIRES `network` to match `<net>` (`ccd:mainnet` vs `ccd:testnet`) — never crossing chains!
        *  - EVM hex addresses (`eip155:*` or `0x...`) are compared case-insensitively.
        */
       const matchesChainAddress = (a?: string, b?: string, network?: string): boolean => {
@@ -1298,8 +1312,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           return xl === yl || xl.endsWith(`:${yl}`) || yl.endsWith(`:${xl}`);
         }
         if (x === y) return true;
-        if (x.startsWith('did:ccd:') && x.slice(x.lastIndexOf(':') + 1) === y) return true;
-        if (y.startsWith('did:ccd:') && y.slice(y.lastIndexOf(':') + 1) === x) return true;
+        const xDid = extractConcordiumDidParts(x);
+        const yDid = extractConcordiumDidParts(y);
+        if (xDid && !yDid) {
+          return Boolean(canonNet && xDid.network === canonNet && xDid.address === y);
+        }
+        if (yDid && !xDid) {
+          return Boolean(canonNet && yDid.network === canonNet && yDid.address === x);
+        }
         return false;
       };
 
@@ -1336,11 +1356,98 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       };
 
       /**
-       * Single authoritative final-entitlement check separating lookup scope from authorization:
-       *  - `owner_session`: authorized for exact ownerDid, exact chain address/DID payer, or OrderEngine owner binding.
-       *  - `paired_device`: MUST match BOTH exact ownerDid AND bound order budgetId (never bypassed by owner scope!).
-       *  - `concordium_proof`: MUST match BOTH exact Base58 payer AND verified Concordium network (`ccd:mainnet` vs `ccd:testnet`).
+       * Single authoritative final-entitlement resolver separating lookup scope from authorization:
+       *  - `owner_session`: authorized for exact `ownerDid`, network-pinned Concordium DID / exact chain address,
+       *    or verified `OrderEngine` dedicated-wallet delegation (returning verified `boundOwnerDid` & `boundOrderId`).
+       *  - `paired_device`: MUST match exact `ownerDid` AND candidate's own authoritative `budgetId` (never bypassed
+       *    by owner scope or by a caller-supplied sibling order's budget!).
+       *  - `concordium_proof`: MUST match BOTH exact Base58 payer AND verified Concordium network (`ccd:mainnet` | `ccd:testnet`).
        */
+      const evaluatePrincipalEntitlement = (
+        principal: VerifiedRecoveryPrincipal,
+        rec: {
+          ownerDid?: string;
+          orderId?: string;
+          payer?: string;
+          network?: string;
+          txHash?: string;
+        },
+      ): EntitlementResult => {
+        const recNet = rec.network ? normalizeMerchantChain(rec.network) : '';
+        if (principal.kind === 'owner_session') {
+          if (rec.ownerDid) {
+            return principal.identityRef === rec.ownerDid
+              ? { entitled: true, boundOwnerDid: rec.ownerDid, boundOrderId: rec.orderId }
+              : { entitled: false };
+          }
+          if (rec.payer && matchesChainAddress(principal.identityRef, rec.payer, recNet)) {
+            return { entitled: true };
+          }
+          if (orderEngine && rec.orderId) {
+            const boundOrd = orderEngine.getOrderStatus(rec.orderId, principal.identityRef);
+            const ordNet = boundOrd?.quote?.network ? normalizeMerchantChain(boundOrd.quote.network) : '';
+            if (
+              boundOrd &&
+              boundOrd.ownerDid === principal.identityRef &&
+              (!recNet || !ordNet || ordNet === recNet) &&
+              (!rec.payer || matchesChainAddress(boundOrd.payerAddress, rec.payer, recNet || ordNet)) &&
+              (!rec.txHash ||
+                boundOrd.settlement?.txHash?.toLowerCase() === rec.txHash.toLowerCase() ||
+                boundOrd.submissionAttempt?.txHash?.toLowerCase() === rec.txHash.toLowerCase())
+            ) {
+              return { entitled: true, boundOwnerDid: boundOrd.ownerDid, boundOrderId: boundOrd.orderId };
+            }
+          }
+          return { entitled: false };
+        }
+        if (principal.kind === 'paired_device') {
+          if (rec.ownerDid) {
+            if (principal.ownerDid !== rec.ownerDid) return { entitled: false };
+            if (rec.orderId) {
+              if (!orderEngine) return { entitled: false };
+              const boundOrd = orderEngine.getOrderStatus(rec.orderId);
+              if (!boundOrd || boundOrd.ownerDid !== principal.ownerDid || boundOrd.budgetId !== principal.budgetId) {
+                return { entitled: false };
+              }
+              return { entitled: true, boundOwnerDid: boundOrd.ownerDid, boundOrderId: boundOrd.orderId };
+            }
+            return rec.payer && matchesChainAddress(principal.payerAddress, rec.payer, recNet)
+              ? { entitled: true, boundOwnerDid: principal.ownerDid }
+              : { entitled: false };
+          }
+          if (!rec.payer || !matchesChainAddress(principal.payerAddress, rec.payer, recNet)) {
+            return { entitled: false };
+          }
+          if (recNet && principal.network && normalizeMerchantChain(principal.network) !== recNet) {
+            return { entitled: false };
+          }
+          if (rec.orderId && orderEngine) {
+            const boundOrd = orderEngine.getOrderStatus(rec.orderId);
+            const ordNet = boundOrd?.quote?.network ? normalizeMerchantChain(boundOrd.quote.network) : '';
+            if (
+              !boundOrd ||
+              boundOrd.ownerDid !== principal.ownerDid ||
+              boundOrd.budgetId !== principal.budgetId ||
+              (recNet && ordNet && ordNet !== recNet) ||
+              (rec.txHash &&
+                boundOrd.settlement?.txHash?.toLowerCase() !== rec.txHash.toLowerCase() &&
+                boundOrd.submissionAttempt?.txHash?.toLowerCase() !== rec.txHash.toLowerCase())
+            ) {
+              return { entitled: false };
+            }
+            return { entitled: true, boundOwnerDid: boundOrd.ownerDid, boundOrderId: boundOrd.orderId };
+          }
+          return { entitled: true };
+        }
+        // `concordium_proof`: enforce verified Concordium network provenance AND exact Base58 payer!
+        if (recNet !== principal.network) return { entitled: false };
+        if (!rec.payer || rec.payer.trim() !== principal.payer) return { entitled: false };
+        if (rec.ownerDid && !matchesChainAddress(rec.ownerDid, principal.payer, principal.network)) {
+          return { entitled: false };
+        }
+        return { entitled: true };
+      };
+
       const isPrincipalEntitledToRecord = (
         principal: VerifiedRecoveryPrincipal,
         rec: {
@@ -1350,61 +1457,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           network?: string;
           txHash?: string;
         },
-      ): boolean => {
-        const recNet = rec.network ? normalizeMerchantChain(rec.network) : '';
-        if (principal.kind === 'owner_session') {
-          if (rec.ownerDid) {
-            return principal.identityRef === rec.ownerDid;
-          }
-          if (rec.payer && matchesChainAddress(principal.identityRef, rec.payer, recNet)) {
-            return true;
-          }
-          if (orderEngine && rec.orderId) {
-            const boundOrd = orderEngine.getOrderStatus(rec.orderId, principal.identityRef);
-            if (
-              boundOrd &&
-              boundOrd.ownerDid === principal.identityRef &&
-              (!rec.payer || matchesChainAddress(boundOrd.payerAddress, rec.payer, recNet)) &&
-              (!rec.txHash ||
-                boundOrd.settlement?.txHash?.toLowerCase() === rec.txHash.toLowerCase() ||
-                boundOrd.submissionAttempt?.txHash?.toLowerCase() === rec.txHash.toLowerCase())
-            ) {
-              return true;
-            }
-          }
-          return false;
-        }
-        if (principal.kind === 'paired_device') {
-          if (rec.ownerDid) {
-            if (principal.ownerDid !== rec.ownerDid) return false;
-            if (rec.orderId) {
-              if (!orderEngine) return false;
-              const boundOrd = orderEngine.getOrderStatus(rec.orderId);
-              if (!boundOrd || boundOrd.ownerDid !== principal.ownerDid) return false;
-              return boundOrd.budgetId === principal.budgetId;
-            }
-            return Boolean(rec.payer && matchesChainAddress(principal.payerAddress, rec.payer, recNet));
-          }
-          if (!rec.payer || !matchesChainAddress(principal.payerAddress, rec.payer, recNet)) {
-            return false;
-          }
-          if (recNet && principal.network && normalizeMerchantChain(principal.network) !== recNet) {
-            return false;
-          }
-          if (rec.orderId && orderEngine) {
-            const boundOrd = orderEngine.getOrderStatus(rec.orderId);
-            if (!boundOrd || boundOrd.budgetId !== principal.budgetId) return false;
-          }
-          return true;
-        }
-        // `concordium_proof`: enforce verified Concordium network provenance AND exact Base58 payer!
-        if (recNet !== principal.network) return false;
-        if (!rec.payer || rec.payer.trim() !== principal.payer) return false;
-        if (rec.ownerDid && !matchesChainAddress(rec.ownerDid, principal.payer, principal.network)) {
-          return false;
-        }
-        return true;
-      };
+      ): boolean => evaluatePrincipalEntitlement(principal, rec).entitled;
 
       const checkRecoveryRecordReferencesMatch = (
         rec: {
@@ -1961,22 +2014,110 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           ownerScope: verifiedOrd.ownerDid,
         };
 
-        // Single unified owner + cross-reference authorization decision tied strictly to the stored purchase!
-        const existingHostedFulfilled = isHostedRecoveryReq
-          ? (x402Store.getFulfilledOrder(svc.slug, hostedLookup) ??
-              x402Store.getFulfilledOrder(svc.slug, { txHash: syntheticTxKey, network: parsedPayment.network }))
-          : undefined;
-        const existingHostedPending = !existingHostedFulfilled
-          ? (x402Store.getPendingDeliveryByLookup(svc.slug, hostedLookup) ??
-              x402Store.getPendingDeliveryByLookup(svc.slug, { txHash: syntheticTxKey, network: parsedPayment.network }))
-          : undefined;
+        // Resolve hosted candidates with strict CANDIDATE-BOUND entitlement (checking EACH candidate's
+        // OWN authoritative order budget — NEVER `verifiedOrd.budgetId`!), so a paired device probing a
+        // foreign-budget alias while holding its own valid order reference gets the exact same response
+        // as probing a nonexistent alias (zero cross-budget alias existence oracle!).
+        const isEntitledToHostedCandidate = (cand: {
+          ownerDid?: string;
+          orderId?: string;
+          payer?: string;
+          network?: string;
+          txHash?: string;
+        }): boolean => {
+          if (hostedPrincipal) {
+            return isPrincipalEntitledToRecord(hostedPrincipal, cand);
+          }
+          if (isProduction() || Boolean(hostedBearerTok)) return false;
+          const candOrd = cand.orderId ? orderEngine!.getOrderStatus(cand.orderId) : null;
+          const candOwner = cand.ownerDid || candOrd?.ownerDid || verifiedOrd.ownerDid;
+          const candBudget = candOrd?.budgetId;
+          return hostedAuthCheck(candOwner, candBudget);
+        };
+
+        const resolveEntitledHostedFulfilled = () => {
+          if (!isHostedRecoveryReq) return undefined;
+          if (parsedPayment.paymentIdentifier) {
+            const byAlias = x402Store.getFulfilledOrder(svc.slug, {
+              paymentIdentifier: parsedPayment.paymentIdentifier,
+              ownerScope: verifiedOrd.ownerDid,
+            });
+            if (
+              byAlias &&
+              isEntitledToHostedCandidate({
+                ownerDid: byAlias.ownerDid,
+                orderId: byAlias.orderId,
+                payer: byAlias.payer,
+                network: byAlias.receipt.network,
+                txHash: byAlias.txHash,
+              })
+            ) {
+              return byAlias;
+            }
+          }
+          const byTx = x402Store.getFulfilledOrder(svc.slug, {
+            txHash: syntheticTxKey,
+            network: parsedPayment.network,
+            ownerScope: verifiedOrd.ownerDid,
+          });
+          if (
+            byTx &&
+            isEntitledToHostedCandidate({
+              ownerDid: byTx.ownerDid,
+              orderId: byTx.orderId,
+              payer: byTx.payer,
+              network: byTx.receipt.network,
+              txHash: byTx.txHash,
+            })
+          ) {
+            return byTx;
+          }
+          return undefined;
+        };
+
+        const resolveEntitledHostedPending = () => {
+          if (parsedPayment.paymentIdentifier) {
+            const byAlias = x402Store.getPendingDeliveryByLookup(svc.slug, {
+              paymentIdentifier: parsedPayment.paymentIdentifier,
+              ownerScope: verifiedOrd.ownerDid,
+            });
+            if (
+              byAlias &&
+              isEntitledToHostedCandidate({
+                ownerDid: byAlias.ownerDid,
+                orderId: byAlias.orderId,
+                payer: byAlias.payer,
+                network: byAlias.network ?? byAlias.paidRail?.chain,
+                txHash: byAlias.txHash,
+              })
+            ) {
+              return byAlias;
+            }
+          }
+          const byTx = x402Store.getPendingDeliveryByLookup(svc.slug, {
+            txHash: syntheticTxKey,
+            network: parsedPayment.network,
+            ownerScope: verifiedOrd.ownerDid,
+          });
+          if (
+            byTx &&
+            isEntitledToHostedCandidate({
+              ownerDid: byTx.ownerDid,
+              orderId: byTx.orderId,
+              payer: byTx.payer,
+              network: byTx.network ?? byTx.paidRail?.chain,
+              txHash: byTx.txHash,
+            })
+          ) {
+            return byTx;
+          }
+          return undefined;
+        };
+
+        const existingHostedFulfilled = resolveEntitledHostedFulfilled();
+        const existingHostedPending = !existingHostedFulfilled ? resolveEntitledHostedPending() : undefined;
         let resumedHostedPending = false;
         if (existingHostedFulfilled) {
-          // Verify entitlement FIRST before revealing any reference mismatch or request-digest conflict!
-          const storedOwner = existingHostedFulfilled.ownerDid || verifiedOrd.ownerDid;
-          if (!hostedAuthCheck(storedOwner, verifiedOrd.budgetId)) {
-            return replyOpaqueRecoveryNotFound();
-          }
           const refCheck = checkRecoveryRecordReferencesMatch(
             {
               ownerDid: existingHostedFulfilled.ownerDid,
@@ -2057,21 +2198,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           return true;
         }
         if (existingHostedPending && (isHostedRecoveryReq || existingHostedPending.attemptCount === 0)) {
-          // Verify entitlement FIRST before revealing reference mismatch or request-digest conflict!
           const storedOwner = existingHostedPending.ownerDid || verifiedOrd.ownerDid;
-          if (!hostedAuthCheck(storedOwner, verifiedOrd.budgetId)) {
-            return isHostedRecoveryReq
-              ? replyOpaqueRecoveryNotFound()
-              : (json(
-                  {
-                    ok: false,
-                    code: 'RECOVERY_OWNERSHIP_PROOF_REQUIRED',
-                    error: 'Hosted pending delivery recovery requires verified owner session or bound paired device.',
-                  },
-                  403,
-                ),
-                true);
-          }
           const refCheck = checkRecoveryRecordReferencesMatch(
             {
               ownerDid: existingHostedPending.ownerDid,
@@ -2504,23 +2631,54 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             return true;
           }
 
-          // On explicit recovery of paid-but-not-yet-admitted on-chain work, verify the ACTUAL on-chain
-          // sender + network belong to the authenticated typed principal before admitting!
+          // On direct on-chain admission (both explicit recovery of paid-but-unrecorded work and normal
+          // first admission), verify authoritative OrderEngine binding against the FINALIZED on-chain
+          // sender/network/txHash before propagating `paidOwnerDid` / `paidOrderId` — never trusting an
+          // unverified caller-supplied `orderId` as authority!
+          const actualSender = (verifiedOnChain.sender || '').trim();
+          const finalRailNet = normalizeMerchantChain(validated.rail.chain);
           if (strictDirectAuth) {
-            const actualSender = (verifiedOnChain.sender || '').trim();
-            const ownsOnChainSender = Boolean(
-              actualSender &&
-                verifiedDirectPrincipal &&
-                isPrincipalEntitledToRecord(verifiedDirectPrincipal, {
-                  payer: actualSender,
-                  network: validated.rail.chain,
-                  orderId: parsedPayment.orderId,
-                  txHash: verifiedOnChain.txHash,
-                }),
-            );
-            if (!ownsOnChainSender) {
+            const onChainEnt =
+              actualSender && verifiedDirectPrincipal
+                ? evaluatePrincipalEntitlement(verifiedDirectPrincipal, {
+                    payer: actualSender,
+                    network: finalRailNet,
+                    orderId: parsedPayment.orderId,
+                    txHash: verifiedOnChain.txHash,
+                  })
+                : ({ entitled: false } as const);
+            if (!onChainEnt.entitled) {
               return replyOpaqueRecoveryNotFound();
             }
+            paidOwnerDid = onChainEnt.boundOwnerDid;
+            paidOrderId = onChainEnt.boundOrderId;
+          } else if (orderEngine && parsedPayment.orderId) {
+            const authPrincipal = directBearerPrincipal;
+            if (authPrincipal) {
+              const authEnt = evaluatePrincipalEntitlement(authPrincipal, {
+                payer: actualSender || parsedPayment.payer,
+                network: finalRailNet,
+                orderId: parsedPayment.orderId,
+                txHash: verifiedOnChain.txHash,
+              });
+              paidOwnerDid = authEnt.entitled ? authEnt.boundOwnerDid : undefined;
+              paidOrderId = authEnt.entitled ? authEnt.boundOrderId : undefined;
+            } else {
+              const boundOrd = orderEngine.getOrderStatus(parsedPayment.orderId);
+              const ordNet = boundOrd?.quote?.network ? normalizeMerchantChain(boundOrd.quote.network) : '';
+              const verifiedUnauthOrder = Boolean(
+                boundOrd &&
+                  (!ordNet || ordNet === finalRailNet) &&
+                  matchesChainAddress(boundOrd.payerAddress, actualSender || parsedPayment.payer, finalRailNet) &&
+                  (boundOrd.settlement?.txHash?.toLowerCase() === verifiedOnChain.txHash.toLowerCase() ||
+                    boundOrd.submissionAttempt?.txHash?.toLowerCase() === verifiedOnChain.txHash.toLowerCase()),
+              );
+              paidOwnerDid = verifiedUnauthOrder ? boundOrd!.ownerDid : undefined;
+              paidOrderId = verifiedUnauthOrder ? boundOrd!.orderId : undefined;
+            }
+          } else {
+            paidOwnerDid = undefined;
+            paidOrderId = undefined;
           }
 
           // Fail closed unless the verifier proved the exact on-chain payment event index!
