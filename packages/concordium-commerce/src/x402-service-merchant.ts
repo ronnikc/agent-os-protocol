@@ -1732,6 +1732,28 @@ function buildDefaultShowcaseListings(): X402ServiceListing[] {
   ];
 }
 
+function canonicalizeX402JsonValue(val: unknown): string {
+  if (val === null || typeof val !== 'object') {
+    return JSON.stringify(val);
+  }
+  if (Array.isArray(val)) {
+    return `[${val.map((item) => (item === undefined ? 'null' : canonicalizeX402JsonValue(item))).join(',')}]`;
+  }
+  const entries = Object.entries(val as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalizeX402JsonValue(v)}`).join(',')}}`;
+}
+
+/**
+ * Computes a deterministic RFC 8785 (JCS-style) SHA-256 request fingerprint over the invocation body
+ * so recovery retries with reordered keys or whitespace match while modified bodies fail closed with
+ * HTTP `409 request_terms_mismatch`.
+ */
+export function computeCanonicalX402RequestDigest(input: Record<string, unknown>): string {
+  return `sha256:${createHash('sha256').update(canonicalizeX402JsonValue(input), 'utf8').digest('hex')}`;
+}
+
 export interface X402FulfilledOrderRecord {
   slug: string;
   txHash: string;
@@ -1744,6 +1766,8 @@ export interface X402FulfilledOrderRecord {
   orderId?: string;
   payer: string;
   orderRef: string;
+  /** Canonical JCS SHA-256 fingerprint of the original paid request body (`sha256:<hex>`). */
+  requestDigest?: string;
   contentType: string;
   text?: string;
   privateArtifactId?: string;
@@ -1776,6 +1800,8 @@ export interface X402PendingDeliveryRecord {
   paidRail?: X402PaymentRail;
   /** Original paid invocation payload persisted so recovery executes the EXACT original job (never allowing prompt substitution). */
   originalInput?: Record<string, unknown>;
+  /** Canonical JCS SHA-256 fingerprint of `originalInput` (`sha256:<hex>`), enforced on recovery retries (`409 request_terms_mismatch`). */
+  requestDigest?: string;
   /** Local stable operation / idempotency key sent to upstream provider (distinct from `providerJobId`). */
   providerOperationKey?: string;
   /** Provider-issued remote job handle returned by upstream provider. */
@@ -3035,6 +3061,9 @@ export class X402ServiceMarketplaceStore {
               internalPaymentId: pendingJob?.internalPaymentId ?? payment.internalPaymentId,
               paidRail: structuredClone(validated.rail),
               originalInput: pendingJob?.originalInput ? structuredClone(pendingJob.originalInput) : undefined,
+              ...(pendingJob?.originalInput && Object.keys(pendingJob.originalInput).length > 0
+                ? { requestDigest: computeCanonicalX402RequestDigest(pendingJob.originalInput) }
+                : {}),
               // Server-owned opaque per-purchase operation key persisted atomically with payment consumption
               // (strictly separate from caller's local `paymentIdentifier` so two buyers never collide upstream!).
               providerOperationKey: `pop_${randomBytes(16).toString('hex')}`,
@@ -3367,10 +3396,20 @@ export class X402ServiceMarketplaceStore {
         // Another worker already won delivery for this paid order — refuse stale overwrite!
         return { committed: false, record: existing };
       }
-      this.fulfilledOrders.set(key, record);
-      this.prunePendingForFulfilled(record, key);
+      const prevPending = this.pendingDeliveries.get(key);
+      const boundDigest =
+        record.requestDigest ??
+        prevPending?.requestDigest ??
+        (prevPending?.originalInput && Object.keys(prevPending.originalInput).length > 0
+          ? computeCanonicalX402RequestDigest(prevPending.originalInput)
+          : undefined);
+      const recordToStore: X402FulfilledOrderRecord = boundDigest
+        ? { ...record, requestDigest: boundDigest }
+        : record;
+      this.fulfilledOrders.set(key, recordToStore);
+      this.prunePendingForFulfilled(recordToStore, key);
       this.saveToDisk({ skipPreSync: true });
-      return { committed: true, record };
+      return { committed: true, record: recordToStore };
     });
   }
 
@@ -3663,13 +3702,21 @@ export class X402ServiceMarketplaceStore {
         // Another attempt now owns this pending job — refuse stale attempt error overwrite!
         return { recorded: false };
       }
+      const resolvedOriginalInput = prev?.originalInput ?? record.originalInput;
+      const resolvedRequestDigest =
+        prev?.requestDigest ??
+        record.requestDigest ??
+        (resolvedOriginalInput && Object.keys(resolvedOriginalInput).length > 0
+          ? computeCanonicalX402RequestDigest(resolvedOriginalInput)
+          : undefined);
       this.pendingDeliveries.set(key, {
         ...prev,
         ...record,
         providerJobId: record.providerJobId || prev?.providerJobId,
         providerOperationKey: prev?.providerOperationKey || record.providerOperationKey || `pop_${randomBytes(16).toString('hex')}`,
         providerRevision: Math.max(prev?.providerRevision ?? 0, record.providerRevision ?? 0) + (prev ? 1 : 0),
-        originalInput: prev?.originalInput ?? record.originalInput,
+        originalInput: resolvedOriginalInput,
+        ...(resolvedRequestDigest ? { requestDigest: resolvedRequestDigest } : {}),
         attemptCount:
           !prev && record.providerStatus === 'not_started'
             ? (record.attemptCount ?? 0)

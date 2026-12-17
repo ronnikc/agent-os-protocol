@@ -1265,25 +1265,7 @@ export class HostedTaskRunner {
     }
   }
 
-  /** Removes a non-winning attempt's published digest file ONLY if it does NOT match the order's winning digest! */
-  private cleanupUncommittedDigestArtifact(taskId: string, orderId: string, loserSha256: string): void {
-    const cleanSha = loserSha256.toLowerCase();
-    const freshOrd = this.orderEngine.getOrderStatus(orderId);
-    if (freshOrd?.status === 'delivered' && freshOrd.delivery?.artifactSha256?.toLowerCase() === cleanSha) {
-      return;
-    }
-    this.artifactMemoryStore.delete(`${taskId}:${cleanSha}`);
-    const p = this.artifactFilePath(taskId, cleanSha);
-    if (p && existsSync(p)) {
-      try {
-        unlinkSync(p);
-      } catch {
-        // ignore cleanup error
-      }
-    }
-  }
-
-  /** Removes ONLY the current attempt's staging temp file (NEVER deletes a winning digest artifact!). */
+  /** Removes ONLY the current attempt's staging temp file (NEVER deletes immutable content-addressed `<taskId>.<sha256>.bin`!). */
   private cleanupAttemptStaging(attemptPath: string | null): void {
     if (attemptPath && existsSync(attemptPath)) {
       try {
@@ -2422,20 +2404,22 @@ export class HostedTaskRunner {
       }
 
       // PHASE 1 (SQLite `BEGIN IMMEDIATE`): atomically transition to `refund_pending`, locking out late `markDelivered()`!
-      await this.orderEngine.beginRefund(ord.orderId, {
+      // Always use the durable `refund` identity returned by `beginRefund()` (even if already `refund_pending`).
+      const pendingRefund = await this.orderEngine.beginRefund(ord.orderId, {
         caseId,
         refundedAtomic: refundAmt,
         reason,
         refundIdempotencyKey: `ref_${ord.orderId}`,
       });
+      const durableCaseId = pendingRefund.refund?.caseId || caseId;
 
       const refunded = this.hostedTreasuryWorker.ledger.refundInternalHostedOrder({
         orderId: ord.orderId,
         ownerDid: task.ownerDid,
         sellerDid: ord.quote.sellerDid,
-        amountAtomic: refundAmt,
-        reason,
-        caseId,
+        amountAtomic: pendingRefund.refund?.refundedAtomic || refundAmt,
+        reason: pendingRefund.refund?.reason || reason,
+        caseId: durableCaseId,
       });
 
       // PHASE 2 (SQLite `BEGIN IMMEDIATE`): record durable `refundSettlementRef` (`entry.entryId`) and finalize `refunded`!
@@ -2693,22 +2677,18 @@ export class HostedTaskRunner {
       this.publishDigestArtifact(task.taskId, staged.sha256, attemptTmpPath, fulfilled.artifactBytes);
       attemptTmpPath = null;
 
-      let delivered;
-      try {
-        delivered = await this.orderEngine.markDelivered(order.orderId, {
-          artifactBytes: fulfilled.artifactBytes,
-          expectedSha256: fulfilled.expectedSha256,
-          contentType: fulfilled.contentType,
-          sellerDid: fulfilled.sellerDid,
-          retrievalTtlMs: 7 * 24 * 60 * 60_000,
-          expectedClaimId: claimId,
-          expectedClaimEpoch: claimEpoch,
-        });
-      } catch (markErr) {
-        // Losing attempt removes ONLY its own uncommitted digest file (NEVER the winning runner's digest file!)
-        this.cleanupUncommittedDigestArtifact(task.taskId, order.orderId, staged.sha256);
-        throw markErr;
-      }
+      // Immutable content-addressed `<taskId>.<sha256>.bin` is NEVER unlinked by a losing delivery attempt
+      // (a winning sibling attempt with identical bytes may still be committing `markDelivered()`; only a
+      // committed terminal refund removes artifact bytes via `removeRefundedArtifactBytes()`).
+      const delivered = await this.orderEngine.markDelivered(order.orderId, {
+        artifactBytes: fulfilled.artifactBytes,
+        expectedSha256: fulfilled.expectedSha256,
+        contentType: fulfilled.contentType,
+        sellerDid: fulfilled.sellerDid,
+        retrievalTtlMs: 7 * 24 * 60 * 60_000,
+        expectedClaimId: claimId,
+        expectedClaimEpoch: claimEpoch,
+      });
 
       const winningSha = delivered.order.delivery?.artifactSha256 || staged.sha256;
 

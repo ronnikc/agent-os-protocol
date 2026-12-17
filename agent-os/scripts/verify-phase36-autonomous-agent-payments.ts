@@ -4439,7 +4439,10 @@ async function main(): Promise<void> {
         assert.equal(dedBdgAfter?.budget.dailyCommittedAtomic, '5000000', 'Idempotent /settle retry MUST NOT double-count spend!');
 
         // P0-3 (Direct): Invoke paid merchant while provider is down (1st call fails 502 with paid_delivery_pending),
-        // then recover with x-agent-os-recovery: 1 (even with attempted substituted prompt -> MUST use original prompt!)
+        // then verify canonical request-digest binding on recovery:
+        //  (a) Substituted prompt MUST fail closed with HTTP 409 request_terms_mismatch (0 duplicate provider call!),
+        //  (b) Semantically identical body with reordered JSON keys MUST recover with HTTP 200 and reuse operation key,
+        //  (c) Post-fulfillment recovery with a substituted prompt MUST ALSO fail closed with HTTP 409!
         const directPayHdr = encodeX402PaymentHeader({
           paymentId: `pay_d5_${dedOrdId}`,
           network: 'ccd:testnet',
@@ -4460,12 +4463,31 @@ async function main(): Promise<void> {
         assert.equal(failInv.status, 502, 'Provider outage must return 502 paid_delivery_pending');
         assert.equal(providerCalls, 1);
 
-        const recInv = await fetch(`http://127.0.0.1:${d5Lobby.port}/x402/services/d5-avatar-studio/invoke`, {
+        const mismatchInv = await fetch(`http://127.0.0.1:${d5Lobby.port}/x402/services/d5-avatar-studio/invoke`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-payment': directPayHdr, 'x-agent-os-recovery': '1' },
           body: JSON.stringify({ prompt: 'ATTEMPTED PROMPT SUBSTITUTION', agentName: 'D5 Buyer' }),
         });
-        assert.equal(recInv.status, 200, 'P0-3: Authenticated pending delivery recovery MUST return 200 (NOT 409 replay!)');
+        assert.equal(mismatchInv.status, 409, 'P0-3: Substituted prompt on pending recovery MUST fail closed with HTTP 409!');
+        const mismatchInvJson = (await mismatchInv.json()) as {
+          ok: boolean;
+          code?: string;
+          expectedRequestDigest?: string;
+          suppliedRequestDigest?: string;
+        };
+        assert.equal(mismatchInvJson.ok, false);
+        assert.equal(mismatchInvJson.code, 'request_terms_mismatch');
+        assert.ok(mismatchInvJson.expectedRequestDigest && mismatchInvJson.suppliedRequestDigest);
+        assert.notEqual(mismatchInvJson.expectedRequestDigest, mismatchInvJson.suppliedRequestDigest);
+        assert.equal(providerCalls, 1, 'Request-digest mismatch MUST NOT invoke upstream provider!');
+
+        // Reordered JSON keys produce the exact same canonical JCS digest -> recovery MUST succeed with 200!
+        const recInv = await fetch(`http://127.0.0.1:${d5Lobby.port}/x402/services/d5-avatar-studio/invoke`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-payment': directPayHdr, 'x-agent-os-recovery': '1' },
+          body: JSON.stringify({ agentName: 'D5 Buyer', prompt: 'ORIGINAL PAID PROMPT' }),
+        });
+        assert.equal(recInv.status, 200, 'P0-3: Canonically equivalent reordered-key pending recovery MUST return 200!');
         const recInvJson = (await recInv.json()) as {
           ok: boolean;
           recoveredPendingDelivery?: boolean;
@@ -4477,7 +4499,17 @@ async function main(): Promise<void> {
         assert.ok(safeRetryKeys[0]);
         assert.equal(safeRetryKeys[1], safeRetryKeys[0], 'Safe retries must reuse the original operation key');
         assert.ok(lastProviderPrompt.includes('ORIGINAL PAID PROMPT'), 'P0-3: Pending recovery MUST execute original persisted prompt!');
-        assert.ok(!lastProviderPrompt.includes('ATTEMPTED PROMPT SUBSTITUTION'), 'P0-3: Recovery MUST ignore substituted prompt!');
+        assert.ok(!lastProviderPrompt.includes('ATTEMPTED PROMPT SUBSTITUTION'), 'P0-3: Recovery MUST never execute substituted prompt!');
+
+        // Post-fulfillment recovery with a substituted prompt MUST ALSO fail closed with HTTP 409 request_terms_mismatch!
+        const fulfilledMismatch = await fetch(`http://127.0.0.1:${d5Lobby.port}/x402/services/d5-avatar-studio/invoke`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-payment': directPayHdr, 'x-agent-os-recovery': '1' },
+          body: JSON.stringify({ prompt: 'POST-FULFILLMENT SUBSTITUTION', agentName: 'D5 Buyer' }),
+        });
+        assert.equal(fulfilledMismatch.status, 409, 'Substituted prompt on fulfilled recovery MUST return 409 request_terms_mismatch!');
+        const fulfilledMismatchJson = (await fulfilledMismatch.json()) as { code?: string };
+        assert.equal(fulfilledMismatchJson.code, 'request_terms_mismatch');
 
         // Download real >1.5 MiB 1024x1024 PNG via private Bearer token
         const artFetch = await fetch(recInvJson.output!.artifactUrl!, {
@@ -7670,7 +7702,37 @@ async function main(): Promise<void> {
           const bOwnBody = (await bOwnRec.json()) as { output: { sha256: string } };
           assert.equal(bOwnBody.output.sha256, pngBSha, 'Buyer B must receive strictly their own pngB even when local paymentIdentifier collides');
 
-          // Third unauthorized buyer C trying `hostedPayId` MUST get 403!
+          // Oracle-free paymentIdentifier recovery:
+          // (1) Unauthenticated probes (no Bearer token, no recovery proof) MUST return IDENTICAL 401 BEFORE
+          //     looking up the store for BOTH an existing paymentIdentifier AND a non-existent paymentIdentifier!
+          const unauthExisting = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-agent-os-recovery': '1',
+              'x-payment-identifier': hostedPayId,
+            },
+            body: '{}',
+          });
+          const unauthUnknown = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-agent-os-recovery': '1',
+              'x-payment-identifier': 'pi_nonexistent_oracle_probe_999',
+            },
+            body: '{}',
+          });
+          assert.equal(unauthExisting.status, 401, 'Unauthenticated paymentIdentifier recovery on existing ID MUST return 401');
+          assert.equal(unauthUnknown.status, 401, 'Unauthenticated paymentIdentifier recovery on unknown ID MUST return 401');
+          assert.deepEqual(
+            await unauthExisting.json(),
+            await unauthUnknown.json(),
+            'Unauthenticated existing vs unknown paymentIdentifier MUST return byte-identical 401 (zero existence oracle!)',
+          );
+
+          // (2) Authenticated third buyer C probing Buyer A/B's `hostedPayId` MUST get the EXACT SAME 404
+          //     RECOVERY_PAYMENT_NOT_FOUND as an unknown paymentIdentifier (no 403-vs-404 existence oracle!).
           const BUYER_C_CCD = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, (_, i) => (i + 199) & 0xff).buffer).address;
           const buyerCToken = issueSessionToken(`did:ccd:testnet:${BUYER_C_CCD}`, 'seller-studio');
           const cIdTry = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
@@ -7683,7 +7745,38 @@ async function main(): Promise<void> {
             },
             body: '{}',
           });
-          assert.equal(cIdTry.status, 403, 'Unauthorized Buyer C MUST get 403 on paymentIdentifier recovery');
+          const cUnknownTry = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-agent-os-recovery': '1',
+              'x-payment-identifier': 'pi_nonexistent_oracle_probe_999',
+              Authorization: `Bearer ${buyerCToken}`,
+            },
+            body: '{}',
+          });
+          assert.equal(cIdTry.status, 404, 'Wrong-owner Buyer C MUST get oracle-free 404 on paymentIdentifier recovery');
+          assert.equal(cUnknownTry.status, 404, 'Unknown paymentIdentifier MUST get 404');
+          const cIdBody = (await cIdTry.json()) as { ok: boolean; code: string };
+          const cUnknownBody = (await cUnknownTry.json()) as { ok: boolean; code: string };
+          assert.equal(cIdBody.code, 'RECOVERY_PAYMENT_NOT_FOUND');
+          assert.equal(cUnknownBody.code, 'RECOVERY_PAYMENT_NOT_FOUND');
+
+          // (3) Request-digest binding on fulfilled paymentIdentifier recovery:
+          //     Buyer A sending a tampered non-empty body MUST get HTTP 409 request_terms_mismatch!
+          const aDigestMismatch = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-agent-os-recovery': '1',
+              'x-payment-identifier': hostedPayId,
+              Authorization: `Bearer ${buyerAToken}`,
+            },
+            body: JSON.stringify({ prompt: 'TAMPERED_REQUEST_BODY_FOR_BUYER_A' }),
+          });
+          assert.equal(aDigestMismatch.status, 409, 'Mismatched body on paymentIdentifier recovery MUST fail closed with 409');
+          const aDigestMismatchBody = (await aDigestMismatch.json()) as { ok: boolean; code?: string };
+          assert.equal(aDigestMismatchBody.code, 'request_terms_mismatch');
 
           // Cross-reference spoof: Buyer B sends Buyer B's valid orderId/internalPaymentId + mismatched paymentIdentifier -> 403!
           const bCrossRefTry = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
@@ -7767,7 +7860,8 @@ async function main(): Promise<void> {
           assert.equal(akWorker2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, '15000000', 'Buyer A charged strictly once');
           assert.equal(akProviderCalls, callsBeforeRestartRecovery, 'Recovery of fulfilled order MUST NOT re-invoke upstream model');
 
-          // Batch recovery isolation: Buyer B EVM session recovers pi_batch_ev_1 -> pngB; Buyer B trying pi_batch_ev_0 -> 403!
+          // Batch recovery isolation: Buyer B EVM session recovers pi_batch_ev_1 -> pngB;
+          // Buyer B trying Buyer A's pi_batch_ev_0 -> oracle-free 404 RECOVERY_PAYMENT_NOT_FOUND!
           const buyerBEvmToken = issueSessionToken(BUYER_B_EVM, 'seller-studio');
           const bBatch0Denied = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
             method: 'POST',
@@ -7779,7 +7873,9 @@ async function main(): Promise<void> {
             },
             body: '{}',
           });
-          assert.equal(bBatch0Denied.status, 403, 'Buyer B MUST NOT recover Buyer A batch payment #0');
+          assert.equal(bBatch0Denied.status, 404, 'Buyer B MUST get oracle-free 404 (never 403 oracle or Buyer A pngA) on pi_batch_ev_0');
+          const bBatch0Body = (await bBatch0Denied.json()) as { code?: string };
+          assert.equal(bBatch0Body.code, 'RECOVERY_PAYMENT_NOT_FOUND');
 
           const bBatch1Ok = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
             method: 'POST',
@@ -7973,6 +8069,118 @@ async function main(): Promise<void> {
               expectedClaimEpoch: 2,
             });
             assert.equal(r2Delivered.order.status, 'delivered');
+
+            // 3c) Same-digest artifact-pointer race regression:
+            // Runner 1 (stale epoch 1) and Runner 2 (winning epoch 2) BOTH produce identical `pngA` bytes
+            // sharing `<taskId>.<sha256>.bin`. Runner 1 publishes `<taskId>.<sha256>.bin` and fails `markDelivered`
+            // with `DELIVERY_CLAIM_LOST` WHILE the order is STILL `paid_delivery_pending` (before Runner 2 commits!).
+            // Runner 1 MUST NEVER unlink the shared content-addressed digest file; Runner 2 commits cleanly and
+            // private artifact download serves the exact intact `pngA` bytes!
+            {
+              const raceDir = join(akDir, 'race-runner');
+              const raceTasksPath = join(raceDir, 'race-tasks.json');
+              const raceArtDir = join(raceDir, 'hosted-artifacts');
+              let releaseLoser!: () => void;
+              const loserGate = new Promise<void>((r) => {
+                releaseLoser = r;
+              });
+              let loserStarted!: () => void;
+              const loserStartedP = new Promise<void>((r) => {
+                loserStarted = r;
+              });
+              let releaseWinner!: () => void;
+              const winnerGate = new Promise<void>((r) => {
+                releaseWinner = r;
+              });
+              let winnerStarted!: () => void;
+              const winnerStartedP = new Promise<void>((r) => {
+                winnerStarted = r;
+              });
+              let raceOrderId = '';
+              const raceRunner1 = new HostedTaskRunner({
+                orderEngine: leaseEng1,
+                hostedTreasuryWorker: leaseW1,
+                persistPath: raceTasksPath,
+                deliveryLeaseMs: 80,
+                deliveryHeartbeatMs: 60_000, // intentionally disabled so Runner 2 steals epoch 2 cleanly
+                resolveServiceQuote: quoteFn,
+                fulfillInternalService: async ({ order }) => {
+                  raceOrderId = order.orderId;
+                  loserStarted();
+                  await loserGate;
+                  return { artifactBytes: pngA, contentType: 'image/png', sellerDid: order.quote.sellerDid };
+                },
+              });
+              const raceRunner2 = new HostedTaskRunner({
+                orderEngine: leaseEng2,
+                hostedTreasuryWorker: leaseW2,
+                persistPath: raceTasksPath,
+                deliveryLeaseMs: 5_000,
+                deliveryHeartbeatMs: 1_000,
+                resolveServiceQuote: quoteFn,
+                fulfillInternalService: async ({ order }) => {
+                  winnerStarted();
+                  await winnerGate;
+                  return { artifactBytes: pngA, contentType: 'image/png', sellerDid: order.quote.sellerDid };
+                },
+              });
+              const tRace = raceRunner1.createTask({
+                ownerDid: BUYER_A_DID,
+                agentDid: AGENT_DID,
+                budgetId: leasePol.budgetId,
+                serviceSlug: 'ak-race-service',
+                prompt: 'Same-digest artifact pointer race',
+                intentId: 'ak_same_digest_race_1',
+              });
+              const p1 = raceRunner1.executeTask(tRace.taskId);
+              await loserStartedP;
+              assert.ok(raceOrderId, 'Runner 1 should have created & settled race order');
+              // Wait for Runner 1's 80ms lease to expire, then Runner 2 takes over with epoch 2 and holds BEFORE commit!
+              await new Promise((r) => setTimeout(r, 110));
+              const p2 = raceRunner2.executeTask(tRace.taskId);
+              await winnerStartedP;
+              assert.equal(leaseEng2.getOrderStatus(raceOrderId)?.status, 'paid_delivery_pending');
+              assert.equal(leaseEng2.getOrderStatus(raceOrderId)?.deliveryClaim?.claimEpoch, 2);
+
+              // Release stale epoch-1 loser WHILE order is still `paid_delivery_pending`!
+              // Loser writes `<taskId>.<pngASha>.bin` and hits `DELIVERY_CLAIM_LOST` in `markDelivered()`.
+              releaseLoser();
+              await p1;
+
+              // Order is STILL `paid_delivery_pending`, and shared `<taskId>.<pngASha>.bin` MUST survive untouched!
+              assert.equal(
+                leaseEng2.getOrderStatus(raceOrderId)?.status,
+                'paid_delivery_pending',
+                'Order must still be paid_delivery_pending while winner has not committed yet',
+              );
+              const sharedDigestPath = join(raceArtDir, `${tRace.taskId}.${pngASha}.bin`);
+              assert.ok(
+                existsSync(sharedDigestPath),
+                'Stale-epoch loser failing DELIVERY_CLAIM_LOST MUST NOT unlink shared content-addressed <taskId>.<sha256>.bin!',
+              );
+
+              // Now let winning epoch-2 Runner 2 commit `markDelivered()` and verify private download succeeds!
+              releaseWinner();
+              const raceWinnerTask = await p2;
+              assert.equal(raceWinnerTask.status, 'delivered', 'Winning epoch-2 runner MUST commit delivered');
+              assert.equal(raceWinnerTask.hasPrivateArtifact, true);
+              const raceReader = new HostedTaskRunner({
+                orderEngine: leaseEng2,
+                hostedTreasuryWorker: leaseW2,
+                persistPath: raceTasksPath,
+                resolveServiceQuote: quoteFn,
+                fulfillInternalService: async () => {
+                  throw new Error('reader must not invoke fulfillment');
+                },
+              });
+              const downloadedRaceArt = raceReader.getPrivateArtifactForOwner(tRace.taskId, BUYER_A_DID);
+              assert.ok(downloadedRaceArt, 'Private artifact MUST remain downloadable after stale loser hit DELIVERY_CLAIM_LOST');
+              assert.equal(
+                createHash('sha256').update(downloadedRaceArt.bytes).digest('hex'),
+                pngASha,
+                'Downloaded artifact bytes MUST match exact committed SHA-256 digest',
+              );
+            }
 
             // 3c) P0-4 REAL production `server.ts` callback tests (NO custom callbacks, NO source-text checks!):
             //     (i) Failed heartbeat renewal aborts stale runner's AbortSignal
@@ -8363,7 +8571,11 @@ async function main(): Promise<void> {
                         payer: BUYER_A_DID,
                       }),
                     },
-                    body: JSON.stringify({ prompt: 'Prod callback internal' }),
+                    body: JSON.stringify({
+                      prompt: 'Prod callback internal',
+                      agentName: 'Agent OS Autonomous Shopper',
+                      style: 'Nordic Geometric Crest',
+                    }),
                   });
                   assert.equal(preFulfillRes.status, 200);
                   assert.equal(prodInternalUpstreamCalls, 1);
@@ -10689,6 +10901,22 @@ async function main(): Promise<void> {
                   },
                 }),
               /REFUND_EVIDENCE_MISMATCH/,
+            );
+            // Retry calling beginRefund with a different refundIdempotencyKey while status is refund_pending
+            // MUST return the original persisted refundIdempotencyKey so callers never broadcast a duplicate refund!
+            const origKey = bareStrRes.refund?.refundIdempotencyKey;
+            assert.ok(origKey, 'beginRefund must persist refundIdempotencyKey');
+            const retryBegin = await extEvEng.beginRefund(evOrd.orderId, {
+              caseId: 'case_ext_ev_retry',
+              refundedAtomic: '2000000',
+              reason: 'Retry with different key',
+              refundIdempotencyKey: 'ref_different_retry_key_must_not_replace',
+            });
+            assert.equal(retryBegin.status, 'refund_pending');
+            assert.equal(
+              retryBegin.refund?.refundIdempotencyKey,
+              origKey,
+              'Retry beginRefund while refund_pending MUST preserve and return the original stored refundIdempotencyKey!',
             );
             // Valid verified finalized transfer evidence promotes cleanly to terminal `refunded`!
             const verifiedExtRef = await extEvEng.completeRefund(evOrd.orderId, {

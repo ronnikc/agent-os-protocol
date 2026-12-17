@@ -28,6 +28,7 @@ import {
   applySpotPricesToListing,
   applySpotPricesToRails,
   buildX402PaymentRecoveryKey,
+  computeCanonicalX402RequestDigest,
   executeX402Service,
   getLiveX402SpotPrices,
   normalizeMerchantChain,
@@ -1263,7 +1264,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           }
         }
         if (authorized) return true;
-        if (bearerTok || isProduction()) return false;
+        if (bearerTok || recoverySigRaw || isProduction()) return false;
         return true;
       };
 
@@ -1334,6 +1335,37 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         return { ok: true };
       };
 
+      const verifyRecoveryRequestDigestMatches = (
+        stored: { requestDigest?: string; originalInput?: Record<string, unknown> },
+        suppliedInput: Record<string, unknown>,
+      ): { ok: true } | { ok: false; expectedRequestDigest: string; suppliedRequestDigest: string } => {
+        const expectedRequestDigest =
+          stored.requestDigest ?? (stored.originalInput ? computeCanonicalX402RequestDigest(stored.originalInput) : undefined);
+        if (!expectedRequestDigest) return { ok: true };
+        // Empty `{}` body is a pure status/artifact recovery poll; any non-empty body MUST match the
+        // canonical request digest originally bound at first payment admission.
+        if (Object.keys(suppliedInput).length === 0) return { ok: true };
+        const suppliedRequestDigest = computeCanonicalX402RequestDigest(suppliedInput);
+        if (suppliedRequestDigest !== expectedRequestDigest) {
+          return { ok: false, expectedRequestDigest, suppliedRequestDigest };
+        }
+        return { ok: true };
+      };
+
+      const replyRequestTermsMismatch = (expectedRequestDigest: string, suppliedRequestDigest: string): true => {
+        json(
+          {
+            ok: false,
+            code: 'request_terms_mismatch',
+            error: 'Recovery request body does not match the canonical request digest originally bound to this payment.',
+            expectedRequestDigest,
+            suppliedRequestDigest,
+          },
+          409,
+        );
+        return true;
+      };
+
       // Sync multi-worker durable marketplace store before resolving recovery or consuming payments.
       x402Store.syncFromDisk();
 
@@ -1344,7 +1376,35 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
 
       let parsedPayment: X402ParsedPaymentHeader | null = null;
       if (!rawPaymentHeader && isExplicitRecoveryReq && headerPaymentIdentifier) {
+        // Oracle-free recovery lookup:
+        // 1. Require authenticated buyer ownership proof (Bearer session/device OR Concordium recovery signature)
+        //    BEFORE consulting the store so unauthenticated probes get identical 401 for existing & unknown IDs.
+        // 2. Return the exact same 404 RECOVERY_PAYMENT_NOT_FOUND for BOTH unknown IDs and records owned by
+        //    another buyer so 403-vs-404 can never act as a paymentIdentifier existence oracle.
         const callerOwnerScope = resolveCallerOwnerScope();
+        const hasRecoveryProofHeader = Boolean(String(req.headers['x-agent-os-recovery-proof'] || '').trim());
+        if (!callerOwnerScope && !hasRecoveryProofHeader) {
+          json(
+            {
+              ok: false,
+              code: 'RECOVERY_OWNERSHIP_PROOF_REQUIRED',
+              error: 'Private delivery recovery by paymentIdentifier requires verified buyer ownership.',
+            },
+            401,
+          );
+          return true;
+        }
+        const replyRecoveryNotFound = (): true => {
+          json(
+            {
+              ok: false,
+              code: 'RECOVERY_PAYMENT_NOT_FOUND',
+              error: `No paid order found for paymentIdentifier "${headerPaymentIdentifier}".`,
+            },
+            404,
+          );
+          return true;
+        };
         const fulfilledById = x402Store.getFulfilledOrder(svc.slug, {
           paymentIdentifier: headerPaymentIdentifier,
           ownerScope: callerOwnerScope,
@@ -1359,15 +1419,11 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             paymentIdentifier: fulfilledById.paymentIdentifier ?? headerPaymentIdentifier,
           });
           if (!authorized) {
-            json(
-              {
-                ok: false,
-                code: 'RECOVERY_OWNERSHIP_PROOF_REQUIRED',
-                error: 'Private delivery recovery by paymentIdentifier requires verified buyer ownership.',
-              },
-              403,
-            );
-            return true;
+            return replyRecoveryNotFound();
+          }
+          const digestCheck = verifyRecoveryRequestDigestMatches(fulfilledById, input);
+          if (!digestCheck.ok) {
+            return replyRequestTermsMismatch(digestCheck.expectedRequestDigest, digestCheck.suppliedRequestDigest);
           }
           let recoveredUrl: string | undefined;
           let recoveredToken: string | undefined;
@@ -1423,27 +1479,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           ownerScope: callerOwnerScope,
         });
         if (!pendingById) {
-          // If another buyer owns a record under this paymentIdentifier, refuse with 403 (never leak or cross-serve!)
-          if (x402Store.hasAnyRecordForPaymentIdentifier(svc.slug, headerPaymentIdentifier)) {
-            json(
-              {
-                ok: false,
-                code: 'RECOVERY_OWNERSHIP_PROOF_REQUIRED',
-                error: 'Private delivery recovery by paymentIdentifier requires verified buyer ownership.',
-              },
-              403,
-            );
-            return true;
-          }
-          json(
-            {
-              ok: false,
-              code: 'RECOVERY_PAYMENT_NOT_FOUND',
-              error: `No paid order found for paymentIdentifier "${headerPaymentIdentifier}".`,
-            },
-            404,
-          );
-          return true;
+          return replyRecoveryNotFound();
         }
         const pendingAuth = await verifyRecoveryRecordAuth({
           ownerDid: pendingById.ownerDid,
@@ -1454,15 +1490,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           paymentIdentifier: pendingById.paymentIdentifier ?? headerPaymentIdentifier,
         });
         if (!pendingAuth) {
-          json(
-            {
-              ok: false,
-              code: 'RECOVERY_OWNERSHIP_PROOF_REQUIRED',
-              error: 'Pending delivery recovery by paymentIdentifier requires verified buyer ownership.',
-            },
-            403,
+          return replyRecoveryNotFound();
+        }
+        const pendingDigestCheck = verifyRecoveryRequestDigestMatches(pendingById, input);
+        if (!pendingDigestCheck.ok) {
+          return replyRequestTermsMismatch(
+            pendingDigestCheck.expectedRequestDigest,
+            pendingDigestCheck.suppliedRequestDigest,
           );
-          return true;
         }
         parsedPayment = {
           paymentId: pendingById.paymentId,
@@ -1729,6 +1764,13 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             );
             return true;
           }
+          const hostedFulfilledDigestCheck = verifyRecoveryRequestDigestMatches(existingHostedFulfilled, input);
+          if (!hostedFulfilledDigestCheck.ok) {
+            return replyRequestTermsMismatch(
+              hostedFulfilledDigestCheck.expectedRequestDigest,
+              hostedFulfilledDigestCheck.suppliedRequestDigest,
+            );
+          }
           let recoveredUrl: string | undefined;
           let recoveredToken: string | undefined;
           let recoveredExpiresAt: string | undefined;
@@ -1816,6 +1858,13 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
               403,
             );
             return true;
+          }
+          const hostedPendingDigestCheck = verifyRecoveryRequestDigestMatches(existingHostedPending, input);
+          if (!hostedPendingDigestCheck.ok) {
+            return replyRequestTermsMismatch(
+              hostedPendingDigestCheck.expectedRequestDigest,
+              hostedPendingDigestCheck.suppliedRequestDigest,
+            );
           }
           const lockKey = buildX402PaymentRecoveryKey(svc.slug, {
             paymentIdentifier: existingHostedPending.paymentIdentifier ?? parsedPayment.paymentIdentifier,
@@ -2004,6 +2053,13 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
               );
               return true;
             }
+            const directFulfilledDigestCheck = verifyRecoveryRequestDigestMatches(fulfilled, input);
+            if (!directFulfilledDigestCheck.ok) {
+              return replyRequestTermsMismatch(
+                directFulfilledDigestCheck.expectedRequestDigest,
+                directFulfilledDigestCheck.suppliedRequestDigest,
+              );
+            }
 
             let recoveredUrl: string | undefined;
             let recoveredToken: string | undefined;
@@ -2131,6 +2187,13 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
                   403,
                 );
                 return true;
+              }
+              const directPendingDigestCheck = verifyRecoveryRequestDigestMatches(pending, input);
+              if (!directPendingDigestCheck.ok) {
+                return replyRequestTermsMismatch(
+                  directPendingDigestCheck.expectedRequestDigest,
+                  directPendingDigestCheck.suppliedRequestDigest,
+                );
               }
               const lockKey = buildX402PaymentRecoveryKey(svc.slug, {
                 paymentIdentifier: pending.paymentIdentifier ?? parsedPayment.paymentIdentifier,
@@ -2573,6 +2636,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           ...(paidOwnerDid ? { ownerDid: paidOwnerDid } : {}),
           ...(paidOrderId ? { orderId: paidOrderId } : {}),
           payer: consumed.payer,
+          requestDigest: computeCanonicalX402RequestDigest(executionInput),
           orderRef,
           contentType: execResult.contentType,
           text: execResult.contentType.startsWith('image/') ? undefined : execResult.text,

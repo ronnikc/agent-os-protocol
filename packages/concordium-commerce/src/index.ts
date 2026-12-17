@@ -559,6 +559,7 @@ export {
   X402ServiceMarketplaceStore,
   buildX402PaymentHeaderPayload,
   buildX402PaymentRecoveryKey,
+  computeCanonicalX402RequestDigest,
   decimalsForX402Asset,
   encodeX402PaymentHeader,
   executeX402Service,
