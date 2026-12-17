@@ -1708,13 +1708,35 @@ export class X402ServiceMarketplaceStore {
     }
   }
 
+  private prunePendingForFulfilled(record: X402FulfilledOrderRecord, primaryKey?: string): void {
+    if (primaryKey) this.pendingDeliveries.delete(primaryKey);
+    const recOwner = record.ownerDid || record.payer;
+    const recTxNorm = normalizeX402TxHashForChain(record.receipt.network, record.txHash);
+    for (const [pk, pv] of this.pendingDeliveries.entries()) {
+      if (pv.slug !== record.slug) continue;
+      const pvOwner = pv.ownerDid || pv.payer;
+      if (record.paymentIdentifier && pv.paymentIdentifier === record.paymentIdentifier && pvOwner === recOwner) {
+        this.pendingDeliveries.delete(pk);
+      } else if (
+        !record.paymentIdentifier &&
+        !pv.paymentIdentifier &&
+        normalizeX402TxHashForChain(pv.network ?? record.receipt.network, pv.txHash) === recTxNorm &&
+        (pv.txEventIndex ?? 0) === (record.txEventIndex ?? 0)
+      ) {
+        this.pendingDeliveries.delete(pk);
+      }
+    }
+  }
+
   private loadFromDisk(): void {
     if (!this.persistPath || !existsSync(this.persistPath)) return;
     try {
       const raw = JSON.parse(readFileSync(this.persistPath, 'utf8')) as Partial<PersistedMarketplaceData>;
       if (Array.isArray(raw.services)) {
         for (const s of raw.services) {
-          if (s && typeof s.slug === 'string') this.services.set(s.slug, s);
+          if (s && typeof s.slug === 'string' && !this.services.has(s.slug)) {
+            this.services.set(s.slug, s);
+          }
         }
       }
       if (Array.isArray(raw.usedPaymentKeys)) {
@@ -1731,14 +1753,29 @@ export class X402ServiceMarketplaceStore {
       }
       if (raw.fulfilledOrders && typeof raw.fulfilledOrders === 'object') {
         for (const [k, v] of Object.entries(raw.fulfilledOrders)) {
-          if (v && typeof v.txHash === 'string' && !this.fulfilledOrders.has(k)) {
-            this.fulfilledOrders.set(k, v);
+          if (v && typeof v.txHash === 'string') {
+            if (!this.fulfilledOrders.has(k)) {
+              this.fulfilledOrders.set(k, v);
+            }
+            this.prunePendingForFulfilled(v, k);
           }
         }
       }
       if (raw.pendingDeliveries && typeof raw.pendingDeliveries === 'object') {
         for (const [k, v] of Object.entries(raw.pendingDeliveries)) {
-          if (v && typeof v.txHash === 'string' && !this.fulfilledOrders.has(k)) {
+          if (
+            v &&
+            typeof v.txHash === 'string' &&
+            !this.fulfilledOrders.has(k) &&
+            !this.getFulfilledOrder(v.slug, {
+              paymentIdentifier: v.paymentIdentifier,
+              txHash: v.txHash,
+              txEventIndex: v.txEventIndex,
+              network: v.network ?? v.paidRail?.chain,
+              ownerScope: v.ownerDid || v.payer,
+            }) &&
+            !this.pendingDeliveries.has(k)
+          ) {
             this.pendingDeliveries.set(k, v);
           }
         }
@@ -1749,8 +1786,16 @@ export class X402ServiceMarketplaceStore {
     }
   }
 
-  private saveToDisk(): void {
+  private saveToDisk(opts?: { skipPreSync?: boolean }): void {
     if (!this.persistPath) return;
+    if (!opts?.skipPreSync) {
+      // Strictly monotonic merge from disk BEFORE persisting so a stale worker can NEVER
+      // clobber fulfilled orders, receipts, or replay keys committed by another worker!
+      this.syncFromDisk();
+    }
+    for (const [fk, fv] of this.fulfilledOrders.entries()) {
+      this.prunePendingForFulfilled(fv, fk);
+    }
     mkdirSync(dirname(this.persistPath), { recursive: true });
     const data: PersistedMarketplaceData = {
       version: 1,
@@ -2283,6 +2328,7 @@ export class X402ServiceMarketplaceStore {
     txHash: string,
     opts?: { paymentIdentifier?: string; txEventIndex?: number; ownerScope?: string },
   ): void {
+    this.syncFromDisk();
     const svc = this.getService(slug);
     this.usedPaymentKeys.delete(`pid:${slug}:${paymentId}`);
     if (opts?.paymentIdentifier) {
@@ -2301,7 +2347,7 @@ export class X402ServiceMarketplaceStore {
     if (svc && svc.invocationsCount > 0) {
       svc.invocationsCount -= 1;
     }
-    this.saveToDisk();
+    this.saveToDisk({ skipPreSync: true });
   }
 
   storeArtifact(serviceSlug: string, contentType: string, base64Data: string): X402StoredArtifact {
@@ -2609,6 +2655,10 @@ export class X402ServiceMarketplaceStore {
     >,
   ): X402PendingDeliveryRecord | undefined {
     this.syncFromDisk();
+    if (this.getFulfilledOrder(slug, lookup)) {
+      // Another worker already fulfilled this order — refuse stale pending-state mutation!
+      return undefined;
+    }
     const existing = this.getPendingDeliveryByLookup(slug, lookup);
     if (!existing) return undefined;
     const key = buildX402PaymentRecoveryKey(existing.slug, {
@@ -2618,6 +2668,10 @@ export class X402ServiceMarketplaceStore {
       network: existing.network ?? existing.paidRail?.chain,
       ownerScope: existing.ownerDid || existing.payer,
     });
+    if (this.fulfilledOrders.has(key)) {
+      this.pendingDeliveries.delete(key);
+      return undefined;
+    }
     const updated: X402PendingDeliveryRecord = {
       ...existing,
       ...patch,
@@ -2694,14 +2748,22 @@ export class X402ServiceMarketplaceStore {
     return this.getFulfilledOrder(slug, { txHash });
   }
 
-  recordPendingDelivery(record: X402PendingDeliveryRecord): void {
-    const key = buildX402PaymentRecoveryKey(record.slug, {
+  recordPendingDelivery(record: X402PendingDeliveryRecord): { recorded: boolean; alreadyFulfilled?: X402FulfilledOrderRecord } {
+    this.syncFromDisk();
+    const lookup: X402PaymentRecoveryLookup = {
       paymentIdentifier: record.paymentIdentifier,
       txHash: record.txHash,
       txEventIndex: record.txEventIndex,
       network: record.network ?? record.paidRail?.chain,
       ownerScope: record.ownerDid || record.payer,
-    });
+    };
+    const key = buildX402PaymentRecoveryKey(record.slug, lookup);
+    const alreadyFulfilled = this.fulfilledOrders.get(key) ?? this.getFulfilledOrder(record.slug, lookup);
+    if (alreadyFulfilled) {
+      // NEVER let a late worker error resurrect a pending delivery or clobber a winning fulfilled order & receipt!
+      this.prunePendingForFulfilled(alreadyFulfilled, key);
+      return { recorded: false, alreadyFulfilled };
+    }
     const prev = this.pendingDeliveries.get(key);
     this.pendingDeliveries.set(key, {
       ...prev,
@@ -2710,6 +2772,7 @@ export class X402ServiceMarketplaceStore {
       attemptCount: (prev?.attemptCount ?? 0) + 1,
     });
     this.saveToDisk();
+    return { recorded: true };
   }
 
   getPendingDeliveryByLookup(slug: string, lookup: X402PaymentRecoveryLookup): X402PendingDeliveryRecord | undefined {
@@ -2773,7 +2836,10 @@ export class X402ServiceMarketplaceStore {
   }
 
   recordReceipt(receipt: X402DeliveryReceipt): void {
-    this.receipts.push(receipt);
+    this.syncFromDisk();
+    if (!this.receipts.some((r) => r.receiptId === receipt.receiptId)) {
+      this.receipts.push(receipt);
+    }
     this.saveToDisk();
   }
 

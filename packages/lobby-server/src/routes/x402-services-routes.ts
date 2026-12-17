@@ -2322,14 +2322,63 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         }
       }
 
+      const providerLookup = {
+        paymentIdentifier: consumed.paymentIdentifier,
+        txHash: consumed.txHash,
+        txEventIndex: consumed.txEventIndex,
+        network: consumed.rail.chain,
+        ownerScope: paidOwnerDid || consumed.payer,
+      };
+      const replyWithWinningFulfilled = (winning: NonNullable<ReturnType<typeof x402Store.getFulfilledOrder>>): void => {
+        let winUrl: string | undefined;
+        let winToken: string | undefined;
+        let winExpiresAt: string | undefined;
+        if (winning.privateArtifactId) {
+          const reissued = x402Store.reissuePrivateArtifactAccessToken(winning.privateArtifactId);
+          if (reissued) {
+            winToken = reissued.accessToken;
+            winExpiresAt = reissued.artifact.accessExpiresAt;
+            winUrl = `${publicOrigin}/x402/artifacts/${reissued.artifact.id}`;
+          }
+        }
+        json(
+          {
+            ok: true,
+            dryRun: false,
+            recoveredExisting: true,
+            orderRef: winning.orderRef,
+            output: {
+              contentType: winning.contentType,
+              text: winning.text,
+              artifactId: winning.privateArtifactId,
+              isPrivate: true,
+              artifactUrl: winUrl,
+              privateArtifactId: winning.privateArtifactId,
+              privateAccessToken: winToken,
+              privateDelivery: true,
+              sha256: winning.sha256,
+              delivery: winning.privateArtifactId
+                ? {
+                    isPrivate: true,
+                    artifactId: winning.privateArtifactId,
+                    sha256: winning.sha256,
+                    contentType: winning.contentType,
+                    retrievalPath: `/x402/artifacts/${winning.privateArtifactId}`,
+                    authMethod: 'Authorization: Bearer <privateAccessToken>',
+                    expiresAt: winExpiresAt,
+                  }
+                : undefined,
+              providerUsed: winning.providerUsed,
+              modelUsed: winning.modelUsed,
+              liveModelExecuted: winning.liveModelExecuted,
+            },
+            deliveryReceipt: winning.receipt,
+          },
+          200,
+        );
+      };
+
       try {
-        const providerLookup = {
-          paymentIdentifier: consumed.paymentIdentifier,
-          txHash: consumed.txHash,
-          txEventIndex: consumed.txEventIndex,
-          network: consumed.rail.chain,
-          ownerScope: paidOwnerDid || consumed.payer,
-        };
         const existingPendingBeforeExec = x402Store.getPendingDeliveryByLookup(svc.slug, providerLookup);
         const stableProviderOpKey =
           existingPendingBeforeExec?.providerOperationKey ||
@@ -2423,6 +2472,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         // Persist provider-issued job handle, NEVER record a delivered receipt or private artifact,
         // and return HTTP 202 so the caller retries under the original payment!
         if (execResult.pending) {
+          // Anti-stale-write check: if another worker ALREADY fulfilled while this worker got a late 202,
+          // return the winning fulfilled result verbatim and NEVER downgrade to pending!
+          x402Store.syncFromDisk();
+          const alreadyWonOnPending = x402Store.getFulfilledOrder(svc.slug, providerLookup);
+          if (alreadyWonOnPending) {
+            replyWithWinningFulfilled(alreadyWonOnPending);
+            return true;
+          }
           const acceptedJobId = execResult.providerJobId || existingRemoteProviderJobId;
           x402Store.updatePendingProviderState(svc.slug, providerLookup, {
             ...(acceptedJobId ? { providerJobId: acceptedJobId } : {}),
@@ -2518,53 +2575,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         if (!commitResult.committed) {
           // Another worker already committed the winning fulfilled digest — return the winning
           // record verbatim with ZERO stale write!
-          const winning = commitResult.record;
-          let winUrl: string | undefined;
-          let winToken: string | undefined;
-          let winExpiresAt: string | undefined;
-          if (winning.privateArtifactId) {
-            const reissued = x402Store.reissuePrivateArtifactAccessToken(winning.privateArtifactId);
-            if (reissued) {
-              winToken = reissued.accessToken;
-              winExpiresAt = reissued.artifact.accessExpiresAt;
-              winUrl = `${publicOrigin}/x402/artifacts/${reissued.artifact.id}`;
-            }
-          }
-          json(
-            {
-              ok: true,
-              dryRun: false,
-              recoveredExisting: true,
-              orderRef: winning.orderRef,
-              output: {
-                contentType: winning.contentType,
-                text: winning.text,
-                artifactId: winning.privateArtifactId,
-                isPrivate: true,
-                artifactUrl: winUrl,
-                privateArtifactId: winning.privateArtifactId,
-                privateAccessToken: winToken,
-                privateDelivery: true,
-                sha256: winning.sha256,
-                delivery: winning.privateArtifactId
-                  ? {
-                      isPrivate: true,
-                      artifactId: winning.privateArtifactId,
-                      sha256: winning.sha256,
-                      contentType: winning.contentType,
-                      retrievalPath: `/x402/artifacts/${winning.privateArtifactId}`,
-                      authMethod: 'Authorization: Bearer <privateAccessToken>',
-                      expiresAt: winExpiresAt,
-                    }
-                  : undefined,
-                providerUsed: winning.providerUsed,
-                modelUsed: winning.modelUsed,
-                liveModelExecuted: winning.liveModelExecuted,
-              },
-              deliveryReceipt: winning.receipt,
-            },
-            200,
-          );
+          replyWithWinningFulfilled(commitResult.record);
           return true;
         }
         x402Store.recordReceipt(receipt);
@@ -2636,7 +2647,16 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         );
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
-        x402Store.recordPendingDelivery({
+        // Anti-stale-error check: if another worker ALREADY fulfilled and committed a winning
+        // result while this older worker failed with a late 503/network error, NEVER overwrite
+        // disk, NEVER resurrect `pendingDeliveries`, and NEVER lose the winning receipt!
+        x402Store.syncFromDisk();
+        const alreadyWonOnErr = x402Store.getFulfilledOrder(svc.slug, providerLookup);
+        if (alreadyWonOnErr) {
+          replyWithWinningFulfilled(alreadyWonOnErr);
+          return true;
+        }
+        const pendingRes = x402Store.recordPendingDelivery({
           slug: svc.slug,
           txHash: consumed!.txHash,
           paymentId: consumed!.paymentId,
@@ -2654,6 +2674,10 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           error: errMsg,
           recordedAt: new Date().toISOString(),
         });
+        if (!pendingRes.recorded && pendingRes.alreadyFulfilled) {
+          replyWithWinningFulfilled(pendingRes.alreadyFulfilled);
+          return true;
+        }
         // Security invariant (v5.0.0): If an on-chain transfer ALREADY finalized, NEVER silently
         // release the replay lock as if payment didn't happen — preserve the payment record and
         // surface `paid_delivery_pending` so fulfillment can be retried or refunded cleanly!

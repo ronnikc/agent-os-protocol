@@ -8763,12 +8763,17 @@ async function main(): Promise<void> {
           const tkLobbyId = 'lby_tk_1';
           const tkStore = new InMemoryLobbyStore();
 
-          // Controlled upstream provider tracking logical jobs by Idempotency-Key!
+          // Controlled upstream provider tracking logical jobs by Idempotency-Key across late 200, late 503, and late 202!
           const logicalJobs = new Map<string, { jobId: string; requests: number }>();
+          let tkMode: 'late_200_stale' | 'late_503_error' | 'late_202_pending' = 'late_200_stale';
           let tkFirstAccepted!: () => void;
           let tkReleaseFirst!: () => void;
-          const tkAcceptedP = new Promise<void>((r) => { tkFirstAccepted = r; });
-          const tkReleaseP = new Promise<void>((r) => { tkReleaseFirst = r; });
+          let tkAcceptedP = new Promise<void>((r) => { tkFirstAccepted = r; });
+          let tkReleaseP = new Promise<void>((r) => { tkReleaseFirst = r; });
+          const resetTkBarrier = () => {
+            tkAcceptedP = new Promise<void>((r) => { tkFirstAccepted = r; });
+            tkReleaseP = new Promise<void>((r) => { tkReleaseFirst = r; });
+          };
           let nonIdemCalls = 0;
           const tkProvSrv = (await import('node:http')).createServer(async (req, res) => {
             const chunks: Buffer[] = [];
@@ -8789,9 +8794,20 @@ async function main(): Promise<void> {
             }
             job.requests += 1;
             if (job.requests === 1) {
-              // Worker #1 accepted; hold its late response (`pngB`, stale bytes!) until Worker #2 wins with `pngA`!
+              // Worker #1 accepted; hold its late response (stale 200 / 503 error / 202 pending) until Worker #2 wins with `pngA`!
+              const modeSnapshot = tkMode;
               tkFirstAccepted();
               await tkReleaseP;
+              if (modeSnapshot === 'late_503_error') {
+                res.writeHead(503, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ error: 'Late upstream 503 after Worker #2 already delivered' }));
+                return;
+              }
+              if (modeSnapshot === 'late_202_pending') {
+                res.writeHead(202, { 'content-type': 'application/json', 'x-provider-job-id': job.jobId, 'retry-after': '5' });
+                res.end(JSON.stringify({ status: 'delivery_pending', jobId: job.jobId }));
+                return;
+              }
               res.writeHead(200, { 'content-type': 'application/json', 'x-provider-job-id': job.jobId });
               res.end(JSON.stringify({ data: [{ b64_json: pngB.toString('base64') }] }));
               return;
@@ -8873,7 +8889,7 @@ async function main(): Promise<void> {
               ],
             });
 
-            // Seed ONE paid hosted order + debit on tkOrdersPath / tkLedgerPath
+            // Seed 3 paid hosted orders on tkOrdersPath / tkLedgerPath (one each for late 200, late 503, and late 202!)
             const tkSeedEng = new AuthoritativeOrderEngine({ persistPath: tkOrdersPath, requireCryptographicVerification: false });
             const tkPol = makeSignedPolicy(
               {
@@ -8887,7 +8903,13 @@ async function main(): Promise<void> {
                 sellerScope: { mode: 'explicit_any_verified' },
                 serviceScope: { mode: 'explicit_any_for_seller' },
               },
-              { maxPerOrderAtomic: '10000000', maxDailyAtomic: '50000000', autoApproveMaxAtomic: '10000000', maxBuyerFeeAtomic: '0' },
+              {
+                maxPerOrderAtomic: '10000000',
+                maxDailyAtomic: '50000000',
+                autoApproveMaxAtomic: '10000000',
+                maxBuyerFeeAtomic: '0',
+                maxOrderCountPolicy: { mode: 'capped', count: 10 },
+              },
             );
             await tkSeedEng.registerOrUpdatePolicy(tkPol);
             const tkWSeed = new HostedTreasuryWorker({ enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: tkLedgerPath });
@@ -8901,44 +8923,58 @@ async function main(): Promise<void> {
               finalizedBlockHeight: 55_800_000n,
               finalized: true,
             });
-            const tkResv = await tkSeedEng.requestOrderReservation({
-              budgetId: tkPol.budgetId,
-              idempotencyKey: 'tk_idem_1',
-              requestDigest: 'tk_req_1',
-              buyerAgentDid: AGENT_DID,
-              connectorId: 'tk-conn',
-              fundingSource: 'hosted_balance',
-              quote: {
-                network: 'ccd:testnet',
-                assetId: 'CCD',
-                purchaseAtomic: '2000000',
-                feeAssetId: 'CCD',
-                buyerFeeAtomic: '0',
+            const tkModes: Array<'late_200_stale' | 'late_503_error' | 'late_202_pending'> = [
+              'late_200_stale',
+              'late_503_error',
+              'late_202_pending',
+            ];
+            const tkSeededOrders: Array<{
+              mode: 'late_200_stale' | 'late_503_error' | 'late_202_pending';
+              orderId: string;
+              internalPaymentId: string;
+              opKey: string;
+            }> = [];
+            for (const mode of tkModes) {
+              const tkResv = await tkSeedEng.requestOrderReservation({
+                budgetId: tkPol.budgetId,
+                idempotencyKey: `tk_idem_${mode}`,
+                requestDigest: `tk_req_${mode}`,
+                buyerAgentDid: AGENT_DID,
+                connectorId: 'tk-conn',
+                fundingSource: 'hosted_balance',
+                quote: {
+                  network: 'ccd:testnet',
+                  assetId: 'CCD',
+                  purchaseAtomic: '2000000',
+                  feeAssetId: 'CCD',
+                  buyerFeeAtomic: '0',
+                  sellerDid: SELLER_DID,
+                  sellerOrigin: 'https://lobby.agent-os-protocol.com',
+                  serviceSlug: 'tk-idem-service',
+                  payeeAddress: SELLER_CCD,
+                  operation: 'x402-pay',
+                  quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+                },
+                payerAvailableAssetAtomic: 20_000_000n,
+                payerAvailableFeeAtomic: 20_000_000n,
+              });
+              const ord = tkResv.order!;
+              const deb = tkWSeed.ledger.debitForHostedOrder({
+                orderId: ord.orderId,
+                ownerDid: BUYER_A_DID,
                 sellerDid: SELLER_DID,
-                sellerOrigin: 'https://lobby.agent-os-protocol.com',
-                serviceSlug: 'tk-idem-service',
-                payeeAddress: SELLER_CCD,
-                operation: 'x402-pay',
-                quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
-              },
-              payerAvailableAssetAtomic: 20_000_000n,
-              payerAvailableFeeAtomic: 20_000_000n,
-            });
-            const tkOrd = tkResv.order!;
-            const tkDeb = tkWSeed.ledger.debitForHostedOrder({
-              orderId: tkOrd.orderId,
-              ownerDid: BUYER_A_DID,
-              sellerDid: SELLER_DID,
-              amountAtomic: '2000000',
-            });
-            await tkSeedEng.markSettled(tkOrd.orderId, {
-              kind: 'hosted_allowance_payable',
-              internalPaymentId: tkDeb.internalPaymentId,
-              verifiedOnChain: false,
-              actualPurchaseAtomic: '2000000',
-              actualBuyerFeeAtomic: '0',
-              settledAt: new Date().toISOString(),
-            });
+                amountAtomic: '2000000',
+              });
+              await tkSeedEng.markSettled(ord.orderId, {
+                kind: 'hosted_allowance_payable',
+                internalPaymentId: deb.internalPaymentId,
+                verifiedOnChain: false,
+                actualPurchaseAtomic: '2000000',
+                actualBuyerFeeAtomic: '0',
+                settledAt: new Date().toISOString(),
+              });
+              tkSeededOrders.push({ mode, orderId: ord.orderId, internalPaymentId: deb.internalPaymentId, opKey: `op_tk_${mode}` });
+            }
             tkSeedEng.close();
             tkWSeed.close();
 
@@ -8951,67 +8987,94 @@ async function main(): Promise<void> {
             try {
               const tkBase1 = `http://127.0.0.1:${tkSrv1.port}`;
               const tkBase2 = `http://127.0.0.1:${tkSrv2.port}`;
-              const tkOpKey = 'op_tk_takeover_1';
-              const tkPayHdr = encodeX402PaymentHeader({
-                paymentIdentifier: tkOpKey,
-                settlementKind: 'hosted_allowance_payable',
-                orderId: tkOrd.orderId,
-                internalPaymentId: tkDeb.internalPaymentId,
-                network: 'ccd:testnet',
-                asset: 'CCD',
-                payTo: SELLER_CCD,
-                amountAtomic: '2000000',
-                decimals: 6,
-                payer: BUYER_A_DID,
-              });
 
-              // Worker #1 starts invocation and pauses inside controlled provider after acceptance!
-              const w1Promise = fetch(`${tkBase1}/x402/services/tk-idem-service/invoke`, {
-                method: 'POST',
-                headers: {
-                  'content-type': 'application/json',
-                  Authorization: `Bearer ${buyerAToken}`,
-                  'x-payment': tkPayHdr,
-                  'x-payment-identifier': tkOpKey,
-                  'x-idempotency-key': tkOpKey,
-                },
-                body: JSON.stringify({ prompt: 'Takeover test' }),
-              });
-              await tkAcceptedP;
+              let expectedReceipts = 0;
+              for (const tc of tkSeededOrders) {
+                tkMode = tc.mode;
+                resetTkBarrier();
+                const tkPayHdr = encodeX402PaymentHeader({
+                  paymentIdentifier: tc.opKey,
+                  settlementKind: 'hosted_allowance_payable',
+                  orderId: tc.orderId,
+                  internalPaymentId: tc.internalPaymentId,
+                  network: 'ccd:testnet',
+                  asset: 'CCD',
+                  payTo: SELLER_CCD,
+                  amountAtomic: '2000000',
+                  decimals: 6,
+                  payer: BUYER_A_DID,
+                });
 
-              // Worker #2 takes over on the SAME store while Worker #1 is stuck before publication!
-              const w2Res = await fetch(`${tkBase2}/x402/services/tk-idem-service/invoke`, {
-                method: 'POST',
-                headers: {
-                  'content-type': 'application/json',
-                  Authorization: `Bearer ${buyerAToken}`,
-                  'x-payment': tkPayHdr,
-                  'x-payment-identifier': tkOpKey,
-                  'x-idempotency-key': tkOpKey,
-                  'x-agent-os-recovery': '1',
-                },
-                body: JSON.stringify({ prompt: 'Takeover test' }),
-              });
-              assert.equal(w2Res.status, 200);
-              const w2Json = (await w2Res.json()) as { output: { sha256: string } };
-              assert.equal(w2Json.output.sha256, pngASha, 'Worker #2 must win with pngASha');
+                // Worker #1 starts invocation and pauses inside controlled provider after acceptance!
+                const w1Promise = fetch(`${tkBase1}/x402/services/tk-idem-service/invoke`, {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    Authorization: `Bearer ${buyerAToken}`,
+                    'x-payment': tkPayHdr,
+                    'x-payment-identifier': tc.opKey,
+                    'x-idempotency-key': tc.opKey,
+                  },
+                  body: JSON.stringify({ prompt: `Takeover test ${tc.mode}` }),
+                });
+                await tkAcceptedP;
 
-              // NOW release Worker #1's late response (which returned DIFFERENT bytes `pngB`)!
-              tkReleaseFirst();
-              const w1Res = await w1Promise;
-              assert.equal(w1Res.status, 200);
-              const w1Json = (await w1Res.json()) as { output: { sha256: string } };
-              assert.equal(w1Json.output.sha256, pngASha, 'Late Worker #1 MUST return winning pngASha and NEVER overwrite with stale pngB!');
+                // Worker #2 takes over on the SAME store while Worker #1 is stuck before publication!
+                const w2Res = await fetch(`${tkBase2}/x402/services/tk-idem-service/invoke`, {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    Authorization: `Bearer ${buyerAToken}`,
+                    'x-payment': tkPayHdr,
+                    'x-payment-identifier': tc.opKey,
+                    'x-idempotency-key': tc.opKey,
+                    'x-agent-os-recovery': '1',
+                  },
+                  body: JSON.stringify({ prompt: `Takeover test ${tc.mode}` }),
+                });
+                assert.equal(w2Res.status, 200, `${tc.mode}: Worker #2 must deliver`);
+                const w2Json = (await w2Res.json()) as { output: { sha256: string } };
+                assert.equal(w2Json.output.sha256, pngASha, `${tc.mode}: Worker #2 must win with pngASha`);
+                expectedReceipts += 1;
 
-              // Fresh disk reader confirms ONE logical provider job, ONE settled buyer charge, ONE winning digest!
-              const tkVerifyMarket = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
-              const storedWin = tkVerifyMarket.getFulfilledOrder('tk-idem-service', {
-                paymentIdentifier: tkOpKey,
-                ownerScope: BUYER_A_DID,
-              });
-              assert.equal(storedWin?.sha256, pngASha, 'Disk store MUST keep winning pngASha with zero stale write');
-              assert.equal(logicalJobs.size, 1, 'Controlled provider MUST have strictly ONE logical job across takeover!');
-              assert.equal(tkW2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, '18000000', 'Strictly ONE settled buyer charge (2 CCD)');
+                // Fresh reader BEFORE releasing late Worker #1 sees winning result + exact receipt count!
+                const preReleaseReader = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                assert.equal(
+                  preReleaseReader.getFulfilledOrder('tk-idem-service', { paymentIdentifier: tc.opKey, ownerScope: BUYER_A_DID })?.sha256,
+                  pngASha,
+                );
+                assert.equal(preReleaseReader.listReceipts('tk-idem-service').length, expectedReceipts);
+
+                // NOW release Worker #1's late response (stale 200 pngB OR 503 error OR 202 pending)!
+                tkReleaseFirst();
+                const w1Res = await w1Promise;
+                assert.equal(w1Res.status, 200, `${tc.mode}: Late Worker #1 MUST return winning 200 (NEVER 502 or 202 downgrade!)`);
+                const w1Json = (await w1Res.json()) as { output: { sha256: string } };
+                assert.equal(w1Json.output.sha256, pngASha, `${tc.mode}: Late Worker #1 MUST return winning pngASha!`);
+
+                // Fresh disk reader AFTER late Worker #1 confirms winning delivery & receipt are COMPLETELY INTACT and NOT undone to pending!
+                const postReleaseReader = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                const storedWin = postReleaseReader.getFulfilledOrder('tk-idem-service', {
+                  paymentIdentifier: tc.opKey,
+                  ownerScope: BUYER_A_DID,
+                });
+                assert.equal(storedWin?.sha256, pngASha, `${tc.mode}: Disk store MUST keep winning pngASha after late Worker #1!`);
+                assert.equal(
+                  postReleaseReader.getPendingDeliveryByLookup('tk-idem-service', {
+                    paymentIdentifier: tc.opKey,
+                    ownerScope: BUYER_A_DID,
+                  }),
+                  undefined,
+                  `${tc.mode}: Late Worker #1 MUST NEVER resurrect pendingDeliveries after Worker #2 won!`,
+                );
+                assert.equal(
+                  postReleaseReader.listReceipts('tk-idem-service').length,
+                  expectedReceipts,
+                  `${tc.mode}: Late Worker #1 MUST NEVER wipe or duplicate winning receipts!`,
+                );
+              }
+              assert.equal(logicalJobs.size, 3, 'Strictly ONE logical provider job per order across all 3 takeover modes!');
+              assert.equal(tkW2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, '14000000', 'Strictly ONE settled buyer charge per order (3 x 2 CCD = 6 CCD)');
 
               // Non-idempotent provider interrupted mid-flight without remote job handle -> Worker #2 MUST return HTTP 202 reconciliationRequired (0 duplicate calls!)
               const nonIdemTx = '99'.repeat(32);
