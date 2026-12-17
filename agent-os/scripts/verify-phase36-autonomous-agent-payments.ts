@@ -5269,6 +5269,19 @@ async function main(): Promise<void> {
           const after5 = d6TaskRunner.getTaskForOwner(failTask.taskId, d6OwnerDid)!;
           assert.equal(after5.status, 'paid_retrieving');
           assert.equal(after5.refundEligible, true, 'After 5 failures, task MUST surface refundEligible=true');
+          // Secondary alignment control: when manual reconciliation is also active at 5 failures,
+          // public `refundEligible` MUST stay aligned (`true`) with the 5-failure credit rule!
+          {
+            const orig5 = (d6TaskRunner as any).tasks.get(failTask.taskId);
+            const rec5 = { ...orig5, reconciliationRequired: true };
+            (d6TaskRunner as any).tasks.set(failTask.taskId, rec5);
+            assert.equal(
+              d6TaskRunner.getTaskForOwner(failTask.taskId, d6OwnerDid)?.refundEligible,
+              true,
+              'Public refundEligible flag MUST stay aligned with counter-based refund authority at 5 failures!',
+            );
+            (d6TaskRunner as any).tasks.set(failTask.taskId, orig5);
+          }
           simNowMs += 600_000;
           assert.equal(await d6TaskRunner.tickDueTasks(), 0, 'Once refundEligible=true, background ticks MUST halt auto-retries!');
 
@@ -9650,7 +9663,8 @@ async function main(): Promise<void> {
                       admissionErrors.push('Invalid replay collections must block dispatch and preserve the damaged snapshot');
                     }
                   }
-                  // Live-owner stall, empty-lock fail-closed, dead-owner reclamation & pre-commit fencing controls:
+                  // Fallback file-lock controls (Node 20 path): live-owner stall, empty-lock fail-closed,
+                  // dead-owner reclamation & pre-commit fencing.
                   {
                     const { utimesSync, existsSync: fsExists, unlinkSync: fsUnlink } = await import('node:fs');
                     const { first, file, open, consume } = freshPair('live-lock');
@@ -9661,7 +9675,7 @@ async function main(): Promise<void> {
                     utimesSync(lockFile, oldTime, oldTime);
                     let timedOut = false;
                     try {
-                      (first as any).withStoreLock(() => 'should_not_enter', { timeoutMs: 80 });
+                      (first as any).withFileStoreLock(() => 'should_not_enter', { timeoutMs: 80 });
                     } catch (err) {
                       if (/X402_STORE_LOCK_TIMEOUT/.test(String(err))) timedOut = true;
                       else throw err;
@@ -9679,7 +9693,7 @@ async function main(): Promise<void> {
                     utimesSync(lockFile, oldTime, oldTime);
                     let emptyTimedOut = false;
                     try {
-                      (first as any).withStoreLock(() => 'should_not_enter_empty', { timeoutMs: 80 });
+                      (first as any).withFileStoreLock(() => 'should_not_enter_empty', { timeoutMs: 80 });
                     } catch (err) {
                       if (/X402_STORE_LOCK_TIMEOUT/.test(String(err))) emptyTimedOut = true;
                       else throw err;
@@ -9696,7 +9710,7 @@ async function main(): Promise<void> {
                     const deadLockPayload = JSON.stringify({ pid: 999999, token: 'dead_owner_token_1', acquiredAtMs: Date.now() - 25_000 });
                     writeFileSync(lockFile, deadLockPayload, 'utf8');
                     utimesSync(lockFile, oldTime, oldTime);
-                    const reclaimed = (first as any).withStoreLock(() => 'reclaimed_ok', { timeoutMs: 500 });
+                    const reclaimed = (first as any).withFileStoreLock(() => 'reclaimed_ok', { timeoutMs: 500 });
                     if (reclaimed !== 'reclaimed_ok') {
                       admissionErrors.push('Dead owner lock MUST be reclaimed cleanly');
                     }
@@ -9705,7 +9719,7 @@ async function main(): Promise<void> {
                     const pendingBeforeFence = first.countPendingDeliveries();
                     let fencedOut = false;
                     try {
-                      (first as any).withStoreLock(() => {
+                      (first as any).withFileStoreLock(() => {
                         // Simulate external lock loss / rotation before commit
                         writeFileSync(lockFile, JSON.stringify({ pid: process.pid, token: 'other_owner_token', acquiredAtMs: Date.now() }), 'utf8');
                         consume(first, 'ak_fenced_stale_writer');
@@ -9718,6 +9732,219 @@ async function main(): Promise<void> {
                     }
                     if (!fencedOut || first.countPendingDeliveries() !== pendingBeforeFence || readFileSync(file, 'utf8') !== snapshotBeforeFence || open().countPendingDeliveries() !== pendingBeforeFence) {
                       admissionErrors.push('Stale writer whose lock ownership changed MUST be fenced before commit and rolled back');
+                    }
+                  }
+                  // Version-1 snapshots with evidence of a consumed payment cannot silently lose replay state.
+                  for (const damage of ['missing-keys', 'empty-keys', 'missing-status', 'lost-during-recovery'] as const) {
+                    const { first, open, consume, file } = freshPair('partial-' + damage);
+                    const id = 'ak_partial_' + damage;
+                    const warm = open();
+                    consume(first, id);
+                    const claim = (store: X402ServiceMarketplaceStore, attemptClaimId: string) =>
+                      store.claimPendingProviderDispatch(undeclaredSlug, { ownerScope: BUYER_A_DID, paymentIdentifier: id }, {
+                        attemptClaimId, fallbackOperationKey: 'pop_partial', serviceSupportsIdempotency: false,
+                      });
+                    assert.equal(claim(first, 'owner_a').outcome, 'claimed');
+                    const disk = JSON.parse(readFileSync(file, 'utf8'));
+                    const job = Object.values(disk.pendingDeliveries).find((v: any) => v.paymentIdentifier === id) as any;
+                    assert.equal(job.providerAttemptClaimId, 'owner_a');
+                    if (damage === 'missing-keys') delete disk.usedPaymentKeys;
+                    if (damage === 'empty-keys') disk.usedPaymentKeys = [];
+                    if (damage === 'missing-status') delete job.providerStatus;
+                    const damaged = JSON.stringify(disk);
+                    if (damage === 'lost-during-recovery') {
+                      writeFileSync(file, '{"version":');
+                      assert.throws(() => consume(warm, id + '_other'), /CORRUPT|INVALID|RECOVERY/i);
+                      rmSync(file);
+                    } else {
+                      writeFileSync(file, damaged);
+                    }
+                    let unsafe = false;
+                    try {
+                      if (damage === 'missing-status') {
+                        unsafe = claim(warm, 'owner_b').outcome === 'claimed';
+                      } else {
+                        consume(warm, id + '_other');
+                        unsafe = true;
+                      }
+                    } catch (err) {
+                      if (!/STORE|SCHEMA|RECOVERY|INVALID|REPLAY|CORRUPT|ENOENT/i.test(String(err))) throw err;
+                    }
+                    if (unsafe || (damage === 'lost-during-recovery' && existsSync(file))) {
+                      admissionErrors.push(damage + ': incomplete authority allowed a second purchase or dispatch');
+                    }
+                  }
+
+                  // Two contenders observe the same abandoned lock. Pause only the child processes,
+                  // never the CI parent's filesystem. No network or real funds are involved.
+                  {
+                    const { spawn, spawnSync } = await import('node:child_process');
+                    const { pathToFileURL } = await import('node:url');
+                    const { utimesSync } = await import('node:fs');
+                    const { file, first, consume } = freshPair('two-reclaimers');
+                    const id = 'ak_reclaim_once';
+                    consume(first, id);
+                    const exited = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+                    assert.equal(exited.status, 0);
+                    const old = new Date(Date.now() - 30000);
+                    writeFileSync(file + '.lock', JSON.stringify({ pid: exited.pid, token: 'exited', acquiredAtMs: old.getTime() }));
+                    utimesSync(file + '.lock', old, old);
+                    const dist = pathToFileURL(join(process.cwd(), 'packages', 'concordium-commerce', 'dist', 'index.js')).href;
+                    const worker = `
+                      import fs from 'node:fs';
+                      import { syncBuiltinESMExports } from 'node:module';
+                      import { X402ServiceMarketplaceStore } from ${JSON.stringify(dist)};
+                      const { file, role, slug, ownerScope, paymentIdentifier } = JSON.parse(process.env.AK_RECLAIM);
+                      const store = new X402ServiceMarketplaceStore({ persistPath: file, seedDefaults: false });
+                      const wait = (suffix, ms) => {
+                        const deadline = Date.now() + ms;
+                        while (!fs.existsSync(file + suffix) && !fs.existsSync(file + '.done-' + (role === 'late' ? 'early' : 'late'))) {
+                          if (Date.now() > deadline) return false;
+                          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4);
+                        }
+                        return true;
+                      };
+                      if (role === 'late') {
+                        const unlink = fs.unlinkSync;
+                        let once = true;
+                        fs.unlinkSync = p => {
+                          if (p === file + '.lock' && once) {
+                            once = false;
+                            fs.writeFileSync(file + '.observed', '1');
+                            if (!wait('.publishing', 9000)) throw Error('Reclamation barrier timed out');
+                          }
+                          return unlink(p);
+                        };
+                      } else {
+                        if (!wait('.observed', 9000)) throw Error('No contender reached the recovery barrier');
+                        const rename = fs.renameSync;
+                        fs.renameSync = (src, dest) => {
+                          if (dest === file) {
+                            fs.writeFileSync(file + '.publishing', '1');
+                            wait('.done-late', 1200);
+                          }
+                          return rename(src, dest);
+                        };
+                      }
+                      syncBuiltinESMExports();
+                      try {
+                        const result = store.claimPendingProviderDispatch(slug, { ownerScope, paymentIdentifier }, {
+                          attemptClaimId: role, fallbackOperationKey: 'pop_reclaim', serviceSupportsIdempotency: false,
+                        });
+                        process.stdout.write(result.outcome);
+                      } catch (err) {
+                        if (!/X402_STORE_LOCK_(LOST|TIMEOUT)/.test(String(err))) throw err;
+                        process.stdout.write('fenced');
+                      } finally {
+                        fs.writeFileSync(file + '.done-' + role, '1');
+                      }
+                    `;
+                    const run = (role: string) => new Promise<string>((resolve, reject) => {
+                      const child = spawn(process.execPath, ['--input-type=module', '-e', worker], {
+                        env: { ...process.env, AK_RECLAIM: JSON.stringify({ role, file, slug: undeclaredSlug, ownerScope: BUYER_A_DID, paymentIdentifier: id }) },
+                        stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000,
+                      });
+                      let out = '', err = '';
+                      child.stdout.on('data', chunk => { out += String(chunk); });
+                      child.stderr.on('data', chunk => { err += String(chunk); });
+                      child.on('error', reject);
+                      child.on('close', code => code === 0 ? resolve(out.trim()) : reject(new Error(role + ' failed: ' + err)));
+                    });
+                    const results = await Promise.all([run('late'), run('early')]);
+                    if (results.filter(x => x === 'claimed').length !== 1) {
+                      admissionErrors.push('Abandoned lock must yield exactly one dispatch winner: ' + results.join(', '));
+                    }
+                  }
+
+                  // OS-kernel SQLite lock contention + SIGKILL abandoned-lock recovery + paused-rename serialization:
+                  // 1) A live child holding SQLite `BEGIN IMMEDIATE` blocks contenders cleanly with `X402_STORE_LOCK_TIMEOUT`.
+                  // 2) After `SIGKILL`, the OS kernel releases the lock immediately (zero PID/unlink TOCTOU).
+                  // 3) Two competing workers racing to claim — with the first paused 400ms inside `renameSync` —
+                  //    produce strictly ONE `claimed` winner whose `providerAttemptClaimId` matches disk!
+                  {
+                    const { spawn } = await import('node:child_process');
+                    const { pathToFileURL } = await import('node:url');
+                    const { file, first, open, consume } = freshPair('sqlite-kernel-lock');
+                    const id = 'ak_sqlite_kernel_once';
+                    consume(first, id);
+                    const holderScript = `
+                      import { DatabaseSync } from 'node:sqlite';
+                      const db = new DatabaseSync(process.env.AK_LOCK_DB);
+                      db.exec('BEGIN IMMEDIATE;');
+                      process.stdout.write('LOCKED\\n');
+                      setInterval(() => {}, 1000);
+                    `;
+                    const holder = spawn(process.execPath, ['--input-type=module', '-e', holderScript], {
+                      env: { ...process.env, AK_LOCK_DB: `${file}.lock.sqlite` },
+                      stdio: ['ignore', 'pipe', 'pipe'],
+                    });
+                    await new Promise<void>((resolve, reject) => {
+                      let buf = '';
+                      holder.stdout.on('data', (c) => {
+                        buf += String(c);
+                        if (buf.includes('LOCKED')) resolve();
+                      });
+                      holder.on('error', reject);
+                      holder.on('exit', (code) => reject(new Error(`Holder exited early: ${code}`)));
+                    });
+                    let liveBlocked = false;
+                    try {
+                      (first as any).withStoreLock(() => 'should_not_enter', { timeoutMs: 120 });
+                    } catch (err) {
+                      if (/X402_STORE_LOCK_TIMEOUT/.test(String(err))) liveBlocked = true;
+                      else throw err;
+                    } finally {
+                      holder.kill('SIGKILL');
+                      await new Promise<void>((resolve) => holder.once('close', () => resolve()));
+                    }
+                    if (!liveBlocked) {
+                      admissionErrors.push('Live SQLite kernel lock holder MUST block contending workers cleanly');
+                    }
+                    const dist = pathToFileURL(join(process.cwd(), 'packages', 'concordium-commerce', 'dist', 'index.js')).href;
+                    const raceWorker = `
+                      import fs from 'node:fs';
+                      import { syncBuiltinESMExports } from 'node:module';
+                      import { X402ServiceMarketplaceStore } from ${JSON.stringify(dist)};
+                      const { file, role, slug, ownerScope, paymentIdentifier } = JSON.parse(process.env.AK_SQLITE_RACE);
+                      const store = new X402ServiceMarketplaceStore({ persistPath: file, seedDefaults: false });
+                      if (role === 'first') {
+                        const rename = fs.renameSync;
+                        fs.renameSync = (src, dest) => {
+                          if (dest === file) {
+                            fs.writeFileSync(file + '.in-rename', '1');
+                            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+                          }
+                          return rename(src, dest);
+                        };
+                        syncBuiltinESMExports();
+                      } else {
+                        const deadline = Date.now() + 5000;
+                        while (!fs.existsSync(file + '.in-rename') && Date.now() < deadline) {
+                          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4);
+                        }
+                      }
+                      const res = store.claimPendingProviderDispatch(slug, { ownerScope, paymentIdentifier }, {
+                        attemptClaimId: role, fallbackOperationKey: 'pop_sqlite_race', serviceSupportsIdempotency: false,
+                      });
+                      process.stdout.write(JSON.stringify({ role, outcome: res.outcome }));
+                    `;
+                    const runRace = (role: string) => new Promise<{ role: string; outcome: string }>((resolve, reject) => {
+                      const child = spawn(process.execPath, ['--input-type=module', '-e', raceWorker], {
+                        env: { ...process.env, AK_SQLITE_RACE: JSON.stringify({ role, file, slug: undeclaredSlug, ownerScope: BUYER_A_DID, paymentIdentifier: id }) },
+                        stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000,
+                      });
+                      let out = '', err = '';
+                      child.stdout.on('data', (c) => { out += String(c); });
+                      child.stderr.on('data', (c) => { err += String(c); });
+                      child.on('error', reject);
+                      child.on('close', (code) => code === 0 ? resolve(JSON.parse(out.trim())) : reject(new Error(`${role} failed: ${err}`)));
+                    });
+                    const raceResults = await Promise.all([runRace('first'), runRace('second')]);
+                    const winners = raceResults.filter((r) => r.outcome === 'claimed');
+                    const losers = raceResults.filter((r) => r.outcome === 'reconciliation_required');
+                    const durableJob = open().getPendingDeliveryByLookup(undeclaredSlug, { ownerScope: BUYER_A_DID, paymentIdentifier: id });
+                    if (winners.length !== 1 || losers.length !== 1 || durableJob?.providerAttemptClaimId !== winners[0]?.role) {
+                      admissionErrors.push(`SQLite kernel lock race must yield 1 claimed matching durable owner: ${JSON.stringify({ raceResults, durableOwner: durableJob?.providerAttemptClaimId })}`);
                     }
                   }
                   assert.deepEqual(admissionErrors, []);

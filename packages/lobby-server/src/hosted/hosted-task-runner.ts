@@ -229,10 +229,10 @@ function hasQualifyingRefundFailures(
 }
 
 function deriveRefundEligibleDisplayFlag(
-  task: Pick<HostedTaskRecord, 'status' | 'reconciliationRequired' | 'deliveryAttempts' | 'repairFailureCount'>,
+  task: Pick<HostedTaskRecord, 'status' | 'deliveryAttempts' | 'repairFailureCount'>,
 ): boolean {
   if (task.status === 'delivered' || task.status === 'refunded') return false;
-  return !task.reconciliationRequired && hasQualifyingRefundFailures(task);
+  return hasQualifyingRefundFailures(task);
 }
 
 function toPublicTask(t: HostedTaskRecord): PublicHostedTaskRecord {
