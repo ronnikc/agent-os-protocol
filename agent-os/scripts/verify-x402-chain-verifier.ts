@@ -34,8 +34,12 @@ async function main() {
 
   // 2. Start local mock Concordium node HTTP gateway for live HTTP path testing
   const mainnetAcct = '4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW';
-  const basePayer = '0x857b06519e91e3a54538791bdbb0e22373e36b66';
-  const cis8Key = '11223344'.repeat(8);
+  // Normative secp256k1 uncompressed public key (generator point G) -> exact Keccak-256 address
+  const basePayer = '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf';
+  const cis8Key =
+    '0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8';
+  const solanaPubHex = 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a';
+  const solanaPayer = 'FVen3X669xLzsi6N2V91DoiyzHzg1uAgqiT8jZ9nS96Z';
   let credentialActive = true;
   let credentialIp = 1;
 
@@ -62,10 +66,10 @@ async function main() {
       );
       return;
     }
-    if (u.pathname === `/v2/cis8/${cis8Key}`) {
+    if (u.pathname === `/v2/cis8/${cis8Key}` || u.pathname === `/v2/cis8/${solanaPubHex}`) {
       res.end(
         JSON.stringify({
-          publicKeyHex: cis8Key,
+          publicKeyHex: u.pathname.endsWith(solanaPubHex) ? solanaPubHex : cis8Key,
           credId: 'cred-live-01',
           accountAddress: mainnetAcct,
           stillBound: true,
@@ -129,14 +133,13 @@ async function main() {
     assert.equal(v1Ok.chainVerified, true);
     assert.equal(v1Ok.credentialIdentityProviderIndex, 1);
 
-    // 4. Live HTTP v2 cross-chain Base (eip155:8453) CIS-8 verification succeeds
+    // 4. Live HTTP v2 cross-chain Base (eip155:8453) CIS-8 verification succeeds with exact secp256k1-uncompressed derivation
     const v2Challenge = computeConcordiumBuyerProofChallengeV2({
       network: 'mainnet',
       origin: 'https://api.example.com',
       payerNetwork: 'eip155:8453',
       payerAddress: basePayer,
     });
-    assert.equal(v2Challenge, '9856d5040622f0c7db8610e4e8a396bebebdde6f440ee494df5ec1ebd533192b');
 
     const v2Req: X402BuyerRequirementsInfo = {
       facts: ['adult', 'eu-residence'],
@@ -146,7 +149,7 @@ async function main() {
           version: 2,
           binding: 'payer-key',
           verifier: 'seller',
-          networks: ['eip155:8453'],
+          networks: ['eip155:8453', 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp'],
           issuers: { network: 'mainnet', identityProviders: [0, 1] },
         },
       ],
@@ -165,7 +168,7 @@ async function main() {
         payer: {
           network: 'eip155:8453',
           address: basePayer,
-          key: { public_key_hex: cis8Key, scheme: 'secp256k1' },
+          key: { namespace: 'eip155', key_type: 'secp256k1-uncompressed', public_key_hex: cis8Key },
         },
         presentation: {
           presentationContext: v2Challenge,
@@ -175,6 +178,68 @@ async function main() {
       chainVerifier,
     });
     assert.equal(v2Ok.valid, true);
+
+    // 4b. Live HTTP v2 cross-chain Solana CIS-8 verification succeeds with exact Ed25519 -> Base58 derivation
+    const solChallenge = computeConcordiumBuyerProofChallengeV2({
+      network: 'mainnet',
+      origin: 'https://api.example.com',
+      payerNetwork: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+      payerAddress: solanaPayer,
+    });
+    const solOk = await verifyConcordiumBuyerProofEnvelope({
+      requirements: v2Req,
+      paymentNetwork: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+      payerAddress: solanaPayer,
+      resourceOrigin: 'https://api.example.com',
+      extractedStatements: buildConcordiumBuyerProofStatements(['adult', 'eu-residence']),
+      proofInfo: {
+        type: 'concordium-x402-buyer-proof',
+        version: 2,
+        network: 'mainnet',
+        origin: 'https://api.example.com',
+        payer: {
+          network: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+          address: solanaPayer,
+          key: { namespace: 'solana', key_type: 'ed25519', public_key_hex: solanaPubHex },
+        },
+        presentation: {
+          presentationContext: solChallenge,
+          verifiableCredential: [{ credId: 'cred-live-01' }],
+        },
+      },
+      chainVerifier,
+    });
+    assert.equal(solOk.valid, true);
+
+    // 4c. Direct chainVerifier call MUST reject compressed secp256k1 key & mismatched payer address fail-closed
+    const directCompressedFail = await chainVerifier({
+      proofInfo: {
+        type: 'concordium-x402-buyer-proof',
+        version: 2,
+        network: 'mainnet',
+        origin: 'https://api.example.com',
+        payer: {
+          network: 'eip155:8453',
+          address: basePayer,
+          key: {
+            namespace: 'eip155',
+            key_type: 'secp256k1-compressed',
+            public_key_hex: '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
+          },
+        },
+        presentation: {
+          presentationContext: v2Challenge,
+          verifiableCredential: [{ credId: 'cred-live-01' }],
+        },
+      },
+      matchedEntry: v2Req.accepted[0]!,
+      expectedChallenge: v2Challenge,
+      paymentNetwork: 'eip155:8453',
+      payerAddress: basePayer,
+      resourceOrigin: 'https://api.example.com',
+    });
+    assert.equal(directCompressedFail.accountOrCis8Bound, false);
+    assert.equal(directCompressedFail.presentationValid, false);
 
     // 5. Fail-closed on revoked credential
     credentialActive = false;

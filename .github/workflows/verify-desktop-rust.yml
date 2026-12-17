@@ -5,6 +5,7 @@ on:
     paths:
       - 'apps/desktop/**'
       - 'sdks/rust/**'
+      - 'spec/conformance/**'
       - 'spec/v1/**'
       - 'spec/v1.1/**'
       - 'spec/v1.2/**'

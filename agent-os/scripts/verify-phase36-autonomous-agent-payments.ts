@@ -5706,8 +5706,10 @@ async function main(): Promise<void> {
       assert.ok(launchJsSrc.includes("expRes && expRes.ok && expJson?.order?.status === 'expired'"), 'Launch UI MUST only clear pending dedicated intent after confirmed terminal expired response!');
       const x402RoutesSrc = readFileSync(join(ROOT, 'packages/lobby-server/src/routes/x402-services-routes.ts'), 'utf8');
       assert.ok(
-        x402RoutesSrc.includes('const initialLockKey = `${svc.slug}:${syntheticTxKey.toLowerCase()}`;') &&
-          x402RoutesSrc.includes('const initialDirectLockKey = `${svc.slug}:${verifiedOnChain.txHash.toLowerCase()}`;'),
+        x402RoutesSrc.includes('const initialLockKey = buildX402PaymentRecoveryKey(svc.slug, hostedLookup);') &&
+          x402RoutesSrc.includes('const initialDirectLockKey = buildX402PaymentRecoveryKey(svc.slug, {') &&
+          x402RoutesSrc.includes('X402_IN_FLIGHT_PENDING_RECOVERIES.add(initialLockKey);') &&
+          x402RoutesSrc.includes('X402_IN_FLIGHT_PENDING_RECOVERIES.add(initialDirectLockKey);'),
         'x402 merchant route MUST share exclusive fulfillment lock between initial execution and concurrent recovery!',
       );
 
@@ -6738,6 +6740,773 @@ async function main(): Promise<void> {
       }
       assert.deepEqual(failures, [], 'AO-36AJ hosted task cancellation, restart and identity');
       console.log('  [PASS] AO-36AJ: 22/22 Stop, restart, rollback, request identity, unreadable artifact, and repair lifecycle scenarios verified');
+    }
+
+    // -----------------------------------------------------------------------
+    // 32. AO-36AK: x402#4774 Delivery-Recovery Hardening Suite
+    //     (1) Shared-treasury Buyer A vs Buyer B isolation + dropped response + repricing + restart
+    //     (2) Multi-payment-per-tx batch isolation + client-known pre-payment recovery without txHash/orderId
+    //     (3) Renewable delivery lease heartbeat + monotonic fencing epoch + providerJobId takeover reconciliation
+    //     (4) Two-phase refund_pending -> refunded crash reconciliation with durable refundSettlementRef
+    // -----------------------------------------------------------------------
+    {
+      const akDir = join(tmpDir, 'ao36ak');
+      mkdirSync(akDir, { recursive: true });
+
+      const BUYER_A_CCD = OWNER_CCD;
+      const BUYER_A_DID = OWNER_DID;
+      const BUYER_B_CCD = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, (_, i) => (i + 177) & 0xff).buffer).address;
+      const BUYER_B_DID = `did:ccd:testnet:${BUYER_B_CCD}`;
+      const buyerAToken = issueSessionToken(BUYER_A_DID, 'seller-studio');
+      const buyerBToken = issueSessionToken(BUYER_B_DID, 'seller-studio');
+
+      const pngA = makeValidPngBuffer(16, 16);
+      const pngB = makeValidPngBuffer(24, 24);
+      const pngASha = createHash('sha256').update(pngA).digest('hex');
+      const pngBSha = createHash('sha256').update(pngB).digest('hex');
+
+      let akProviderCalls = 0;
+      const akMockImgSrv = (await import('node:http')).createServer(async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(c as Buffer);
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { prompt?: string };
+        akProviderCalls += 1;
+        const imgBuf = String(body.prompt || '').includes('BUYER_B') ? pngB : pngA;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ b64_json: imgBuf.toString('base64') }] }));
+      });
+      await new Promise<void>((r) => akMockImgSrv.listen(0, '127.0.0.1', () => r()));
+      const akMockPort = (akMockImgSrv.address() as any).port;
+
+      const akOrderPath = join(akDir, 'orders.sqlite');
+      const akMarketPath = join(akDir, 'market.json');
+      const akLedgerPath = join(akDir, 'hosted-ledger.sqlite');
+      const prevOrderEnv = process.env.AGENT_OS_ORDER_ENGINE_PATH;
+      process.env.AGENT_OS_ORDER_ENGINE_PATH = akOrderPath;
+
+      try {
+        const akStore = new InMemoryLobbyStore();
+        const akLobbyId = 'lby_ak_recovery';
+        const { setProviderKey: setAkProviderKey } = await import('../../packages/lobby-server/src/providers/key-custody.js');
+        await setAkProviderKey(akStore, {
+          lobbyId: akLobbyId,
+          provider: 'openai',
+          apiKey: 'sk-ak-test',
+          baseUrl: `http://127.0.0.1:${akMockPort}/v1`,
+          model: 'gpt-image-2',
+          identityRef: SELLER_DID,
+        });
+
+        const akMarket1 = new X402ServiceMarketplaceStore({ persistPath: akMarketPath, seedDefaults: false });
+        akMarket1.publishService({
+          slug: 'ak-avatar-service',
+          title: 'AK Recovery Avatar Service',
+          description: 'Recovery test service',
+          category: 'image-avatars',
+          outputType: 'image/png',
+          agentDid: 'did:ccd:testnet:agent:ak-avatar',
+          agentName: 'AK Artist',
+          publisherDid: SELLER_DID,
+          lobbyId: akLobbyId,
+          executionMode: 'lobby-api',
+          provider: 'openai',
+          modelId: 'gpt-image-2',
+          backendReady: true,
+          buyerRequirements: { notInEmbargo: false, requiredFacts: [] },
+          paymentRails: [
+            {
+              chain: 'ccd:testnet',
+              networkName: 'Concordium Testnet',
+              asset: 'CCD',
+              amountDisplay: '5',
+              amountUsdEstimate: 0.02,
+              payTo: SELLER_CCD,
+              scheme: 'x402-concordium',
+            },
+          ],
+        });
+
+        const akWorker1 = new HostedTreasuryWorker({
+          enabled: true,
+          network: 'ccd:testnet',
+          treasuryAddress: hostedTreasury,
+          persistPath: akLedgerPath,
+        });
+        akWorker1.ledger.registerDepositBinding(BUYER_A_DID, BUYER_A_CCD);
+        akWorker1.ledger.registerDepositBinding(BUYER_B_DID, BUYER_B_CCD);
+        akWorker1.ledger.creditFinalizedDeposit({
+          ownerDid: BUYER_A_DID,
+          senderAddress: BUYER_A_CCD,
+          recipientAddress: hostedTreasury,
+          amountAtomic: '20000000',
+          txHash: 'a1'.repeat(32),
+          finalizedBlockHeight: 55_700_000n,
+          finalized: true,
+        });
+        akWorker1.ledger.creditFinalizedDeposit({
+          ownerDid: BUYER_B_DID,
+          senderAddress: BUYER_B_CCD,
+          recipientAddress: hostedTreasury,
+          amountAtomic: '20000000',
+          txHash: 'b2'.repeat(32),
+          finalizedBlockHeight: 55_700_001n,
+          finalized: true,
+        });
+
+        // Pre-settle Buyer A's hosted order on the shared SQLite OrderEngine (same hosted treasury as Buyer B!)
+        const akOrderSeed = new AuthoritativeOrderEngine({
+          persistPath: akOrderPath,
+          requireCryptographicVerification: false,
+        });
+        const polA = makeSignedPolicy(
+          {
+            policyId: 'pol_ak_buyer_a',
+            budgetId: 'bdg_ak_buyer_a',
+            network: 'ccd:testnet',
+            ownerDid: BUYER_A_DID,
+            ownerAccountAddress: BUYER_A_CCD,
+            payerAddress: hostedTreasury,
+            fundingSource: 'hosted_balance',
+            sellerScope: { mode: 'explicit_any_verified' },
+            serviceScope: { mode: 'explicit_any_for_seller' },
+          },
+          { maxPerOrderAtomic: '10000000', maxDailyAtomic: '20000000', autoApproveMaxAtomic: '10000000', maxBuyerFeeAtomic: '0' },
+        );
+        await akOrderSeed.registerOrUpdatePolicy(polA);
+        const resA = await akOrderSeed.requestOrderReservation({
+          budgetId: polA.budgetId,
+          idempotencyKey: 'ak_hosted_buyer_a_1',
+          requestDigest: 'ak_req_a_1',
+          buyerAgentDid: AGENT_DID,
+          connectorId: 'ak-connector',
+          fundingSource: 'hosted_balance',
+          quote: {
+            network: 'ccd:testnet',
+            assetId: 'CCD',
+            purchaseAtomic: '5000000',
+            feeAssetId: 'CCD',
+            buyerFeeAtomic: '0',
+            sellerDid: SELLER_DID,
+            sellerOrigin: 'https://lobby.agent-os-protocol.com',
+            serviceSlug: 'ak-avatar-service',
+            payeeAddress: SELLER_CCD,
+            operation: 'x402-pay',
+            quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+          },
+          payerAvailableAssetAtomic: 20_000_000n,
+          payerAvailableFeeAtomic: 20_000_000n,
+        });
+        assert.equal(resA.ok, true);
+        const ordA = resA.order!;
+        const internalPayA = akWorker1.ledger.debitForHostedOrder({
+          orderId: ordA.orderId,
+          ownerDid: BUYER_A_DID,
+          sellerDid: SELLER_DID,
+          amountAtomic: '5000000',
+        });
+        await akOrderSeed.markSettled(ordA.orderId, {
+          kind: 'hosted_allowance_payable',
+          internalPaymentId: internalPayA.internalPaymentId,
+          verifiedOnChain: false,
+          actualPurchaseAtomic: '5000000',
+          actualBuyerFeeAtomic: '0',
+          settledAt: new Date().toISOString(),
+        });
+        akOrderSeed.close();
+
+        // Start server instance #1 and execute Buyer A hosted purchase + two batch direct payments sharing ONE txHash!
+        const batchTxHash = 'c3'.repeat(32);
+        const akLobby1 = await startLobbyServer({
+          port: 0,
+          store: akStore,
+          x402ServiceMarketplace: akMarket1,
+          hostedTreasuryWorker: akWorker1,
+          verifyX402PaymentOnChain: async ({ rail, payment }) => ({
+            ok: true,
+            txHash: payment.txHash || batchTxHash,
+            network: rail.chain,
+            asset: rail.asset,
+            sender: payment.payer || BUYER_A_CCD,
+            recipient: rail.payTo,
+            amountAtomic: '5000000',
+            blockHash: 'd4'.repeat(32),
+            verifiedAt: new Date().toISOString(),
+          }),
+        });
+
+        try {
+          const base1 = `http://127.0.0.1:${akLobby1.port}`;
+          const hostedPayId = 'pi_shared_treasury_buyer_a_1';
+          const hostedHdr = JSON.stringify({
+            paymentId: 'pay_ak_a_1',
+            paymentIdentifier: hostedPayId,
+            network: 'ccd:testnet',
+            asset: 'CCD',
+            payTo: SELLER_CCD,
+            amountDisplay: '5',
+            payer: BUYER_A_DID,
+            txHash: `hosted:${internalPayA.internalPaymentId}`,
+            settlementKind: 'hosted_allowance_payable',
+            orderId: ordA.orderId,
+            internalPaymentId: internalPayA.internalPaymentId,
+          });
+          const payResA = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'payment-signature': hostedHdr,
+              'x-payment-identifier': hostedPayId,
+              Authorization: `Bearer ${buyerAToken}`,
+            },
+            body: JSON.stringify({ input: { agentName: 'BuyerA', prompt: 'BUYER_A portrait' } }),
+          });
+          assert.equal(payResA.status, 200);
+          const payBodyA = (await payResA.json()) as { ok: boolean; output: { sha256: string } };
+          assert.equal(payBodyA.ok, true);
+          assert.equal(payBodyA.output.sha256, pngASha);
+
+          // AO-36AK.2: Two distinct payments inside ONE shared batch txHash (txEventIndex 0 and 1)!
+          const batch0Res = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-payment-identifier': 'pi_batch_ev_0',
+              'payment-signature': JSON.stringify({
+                paymentId: 'pay_batch_0',
+                paymentIdentifier: 'pi_batch_ev_0',
+                txEventIndex: 0,
+                network: 'ccd:testnet',
+                asset: 'CCD',
+                payTo: SELLER_CCD,
+                amountDisplay: '5',
+                payer: BUYER_A_CCD,
+                txHash: batchTxHash,
+              }),
+            },
+            body: JSON.stringify({ input: { agentName: 'BatchA', prompt: 'BUYER_A batch 0' } }),
+          });
+          assert.equal(batch0Res.status, 200, 'Batch tx payment event #0 must succeed');
+          const batch0Body = (await batch0Res.json()) as { ok: boolean; output: { sha256: string } };
+          assert.equal(batch0Body.output.sha256, pngASha);
+
+          const batch1Res = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-payment-identifier': 'pi_batch_ev_1',
+              'payment-signature': JSON.stringify({
+                paymentId: 'pay_batch_1',
+                paymentIdentifier: 'pi_batch_ev_1',
+                txEventIndex: 1,
+                network: 'ccd:testnet',
+                asset: 'CCD',
+                payTo: SELLER_CCD,
+                amountDisplay: '5',
+                payer: BUYER_B_CCD,
+                txHash: batchTxHash,
+              }),
+            },
+            body: JSON.stringify({ input: { agentName: 'BatchB', prompt: 'BUYER_B batch 1' } }),
+          });
+          assert.equal(batch1Res.status, 200, 'Second payment in SAME batch txHash (txEventIndex=1) must NOT collide!');
+          const batch1Body = (await batch1Res.json()) as { ok: boolean; output: { sha256: string } };
+          assert.equal(batch1Body.output.sha256, pngBSha);
+
+          // Exact replay of batch event #0 without recovery flag MUST still be blocked (409)!
+          const batch0Replay = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-payment-identifier': 'pi_batch_ev_0',
+              'payment-signature': JSON.stringify({
+                paymentId: 'pay_batch_0_replay',
+                paymentIdentifier: 'pi_batch_ev_0',
+                txEventIndex: 0,
+                network: 'ccd:testnet',
+                asset: 'CCD',
+                payTo: SELLER_CCD,
+                amountDisplay: '5',
+                payer: BUYER_A_CCD,
+                txHash: batchTxHash,
+              }),
+            },
+            body: JSON.stringify({ input: { agentName: 'BatchA', prompt: 'BUYER_A replay' } }),
+          });
+          assert.equal(batch0Replay.status, 409, 'Replaying consumed batch event #0 must return 409');
+
+          // Seller reprices service 5x higher (5 CCD -> 25 CCD) BEFORE server restart!
+          akMarket1.publishService({
+            slug: 'ak-avatar-service',
+            title: 'AK Recovery Avatar Service',
+            description: 'Repriced 5x higher after paid fulfillment',
+            category: 'image-avatars',
+            outputType: 'image/png',
+            agentDid: 'did:ccd:testnet:agent:ak-avatar',
+            agentName: 'AK Artist',
+            publisherDid: SELLER_DID,
+            lobbyId: akLobbyId,
+            executionMode: 'lobby-api',
+            provider: 'openai',
+            modelId: 'gpt-image-2',
+            backendReady: true,
+            buyerRequirements: { notInEmbargo: false, requiredFacts: [] },
+            paymentRails: [
+              {
+                chain: 'ccd:testnet',
+                networkName: 'Concordium Testnet',
+                asset: 'CCD',
+                amountDisplay: '25',
+                amountUsdEstimate: 0.1,
+                payTo: SELLER_CCD,
+                scheme: 'x402-concordium',
+              },
+            ],
+          });
+        } finally {
+          await akLobby1.close();
+          akWorker1.close();
+        }
+
+        // Restart fresh store + server from disk!
+        const callsBeforeRestartRecovery = akProviderCalls;
+        const akMarket2 = new X402ServiceMarketplaceStore({ persistPath: akMarketPath, seedDefaults: false });
+        const akWorker2 = new HostedTreasuryWorker({
+          enabled: true,
+          network: 'ccd:testnet',
+          treasuryAddress: hostedTreasury,
+          persistPath: akLedgerPath,
+        });
+        const akLobby2 = await startLobbyServer({
+          port: 0,
+          store: akStore,
+          x402ServiceMarketplace: akMarket2,
+          hostedTreasuryWorker: akWorker2,
+        });
+        try {
+          const base2 = `http://127.0.0.1:${akLobby2.port}`;
+          const hostedPayId = 'pi_shared_treasury_buyer_a_1';
+
+          // Buyer B (sharing same hosted treasury!) tries to recover Buyer A's order by x-payment-identifier -> 403!
+          const bIdTry = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-agent-os-recovery': '1',
+              'x-payment-identifier': hostedPayId,
+              Authorization: `Bearer ${buyerBToken}`,
+            },
+            body: '{}',
+          });
+          assert.equal(bIdTry.status, 403, 'Buyer B behind shared hosted treasury MUST get 403 on paymentIdentifier recovery');
+
+          // Buyer B tries hosted PAYMENT-SIGNATURE recovery of Buyer A's order -> 403!
+          const bHdrTry = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-agent-os-recovery': '1',
+              'x-payment-identifier': hostedPayId,
+              Authorization: `Bearer ${buyerBToken}`,
+              'payment-signature': JSON.stringify({
+                paymentId: 'pay_ak_a_1',
+                paymentIdentifier: hostedPayId,
+                network: 'ccd:testnet',
+                asset: 'CCD',
+                payTo: SELLER_CCD,
+                amountDisplay: '5',
+                payer: BUYER_A_DID,
+                txHash: `hosted:${internalPayA.internalPaymentId}`,
+                settlementKind: 'hosted_allowance_payable',
+                orderId: ordA.orderId,
+                internalPaymentId: internalPayA.internalPaymentId,
+              }),
+            },
+            body: '{}',
+          });
+          assert.equal(bHdrTry.status, 403, 'Buyer B MUST get 403 on hosted PAYMENT-SIGNATURE recovery');
+
+          // Buyer A recovers privately using ONLY client-known x-payment-identifier (NO txHash, NO orderId, after 5x reprice + restart)!
+          const aRecRes = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-agent-os-recovery': '1',
+              'x-payment-identifier': hostedPayId,
+              Authorization: `Bearer ${buyerAToken}`,
+            },
+            body: '{}',
+          });
+          assert.equal(aRecRes.status, 200, 'Buyer A must recover privately by paymentIdentifier after restart + 5x repricing');
+          const aRecBody = (await aRecRes.json()) as {
+            ok: boolean;
+            recoveredExisting: boolean;
+            output: { sha256: string; artifactUrl?: string; privateAccessToken?: string };
+          };
+          assert.equal(aRecBody.ok, true);
+          assert.equal(aRecBody.recoveredExisting, true);
+          assert.equal(aRecBody.output.sha256, pngASha);
+          assert.ok(aRecBody.output.artifactUrl && aRecBody.output.privateAccessToken);
+          const dlRes = await fetch(aRecBody.output.artifactUrl!, {
+            headers: { Authorization: `Bearer ${aRecBody.output.privateAccessToken}` },
+          });
+          assert.equal(dlRes.status, 200);
+          assert.equal(createHash('sha256').update(Buffer.from(await dlRes.arrayBuffer())).digest('hex'), pngASha);
+          assert.equal(akWorker2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, '15000000', 'Buyer A charged strictly once');
+          assert.equal(akProviderCalls, callsBeforeRestartRecovery, 'Recovery of fulfilled order MUST NOT re-invoke upstream model');
+
+          // Batch recovery isolation: Buyer B recovers pi_batch_ev_1 -> pngB; Buyer B trying pi_batch_ev_0 -> 403!
+          const bBatch0Denied = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-agent-os-recovery': '1',
+              'x-payment-identifier': 'pi_batch_ev_0',
+              Authorization: `Bearer ${buyerBToken}`,
+            },
+            body: '{}',
+          });
+          assert.equal(bBatch0Denied.status, 403, 'Buyer B MUST NOT recover Buyer A batch payment #0');
+
+          const bBatch1Ok = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-agent-os-recovery': '1',
+              'x-payment-identifier': 'pi_batch_ev_1',
+              Authorization: `Bearer ${buyerBToken}`,
+            },
+            body: '{}',
+          });
+          assert.equal(bBatch1Ok.status, 200);
+          const bBatch1Body = (await bBatch1Ok.json()) as { output: { sha256: string } };
+          assert.equal(bBatch1Body.output.sha256, pngBSha, 'Buyer B batch payment #1 must recover pngB, never pngA');
+        } finally {
+          await akLobby2.close();
+          akWorker2.close();
+        }
+
+        // AO-36AK.3: Renewable delivery lease heartbeat + monotonic fencing epoch + providerJobId takeover reconciliation!
+        {
+          const leaseDir = join(akDir, 'lease');
+          mkdirSync(leaseDir, { recursive: true });
+          const leaseOrdersPath = join(leaseDir, 'orders.sqlite');
+          const leaseLedgerPath = join(leaseDir, 'ledger.sqlite');
+          const leaseTasksPath = join(leaseDir, 'tasks.json');
+          const leaseEng1 = new AuthoritativeOrderEngine({ persistPath: leaseOrdersPath, requireCryptographicVerification: false });
+          const leaseEng2 = new AuthoritativeOrderEngine({ persistPath: leaseOrdersPath, requireCryptographicVerification: false });
+          const leaseW1 = new HostedTreasuryWorker({ enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: leaseLedgerPath });
+          const leaseW2 = new HostedTreasuryWorker({ enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: leaseLedgerPath });
+          try {
+            leaseW1.ledger.registerDepositBinding(BUYER_A_DID, BUYER_A_CCD);
+            leaseW1.ledger.creditFinalizedDeposit({
+              ownerDid: BUYER_A_DID,
+              senderAddress: BUYER_A_CCD,
+              recipientAddress: hostedTreasury,
+              amountAtomic: '20000000',
+              txHash: 'e5'.repeat(32),
+              finalizedBlockHeight: 55_700_010n,
+              finalized: true,
+            });
+            const leasePol = makeSignedPolicy(
+              {
+                policyId: 'pol_ak_lease',
+                budgetId: 'bdg_ak_lease',
+                network: 'ccd:testnet',
+                ownerDid: BUYER_A_DID,
+                ownerAccountAddress: BUYER_A_CCD,
+                payerAddress: hostedTreasury,
+                fundingSource: 'hosted_balance',
+                sellerScope: { mode: 'explicit_any_verified' },
+                serviceScope: { mode: 'explicit_any_for_seller' },
+              },
+              { maxPerOrderAtomic: '10000000', maxDailyAtomic: '20000000', autoApproveMaxAtomic: '10000000', maxBuyerFeeAtomic: '0' },
+            );
+            await leaseEng1.registerOrUpdatePolicy(leasePol);
+
+            const quoteFn = async ({ serviceSlug, network }: { serviceSlug: string; network: any }) => ({
+              route: 'internal_payable' as const,
+              serviceSlug,
+              serviceName: 'Slow Lease Service',
+              sellerDid: SELLER_DID,
+              sellerOrigin: 'https://lobby.agent-os-protocol.com',
+              network,
+              assetId: 'CCD',
+              feeAssetId: 'CCD',
+              purchaseAtomic: '2000000',
+              buyerFeeAtomic: '0',
+              feePayer: 'operator' as const,
+              payeeAddress: SELLER_CCD,
+              quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+            });
+
+            // 3a) Heartbeat extends a 180ms lease during a 340ms job so runner 2 CANNOT steal it!
+            let slowCalls = 0;
+            let midJobOrderId = '';
+            const r1 = new HostedTaskRunner({
+              orderEngine: leaseEng1,
+              hostedTreasuryWorker: leaseW1,
+              persistPath: leaseTasksPath,
+              deliveryLeaseMs: 180,
+              deliveryHeartbeatMs: 50,
+              resolveServiceQuote: quoteFn,
+              fulfillInternalService: async ({ order, recordProviderJob }) => {
+                slowCalls += 1;
+                midJobOrderId = order.orderId;
+                await recordProviderJob?.('job_slow_1');
+                await new Promise((r) => setTimeout(r, 340));
+                return { artifactBytes: pngA, contentType: 'image/png', sellerDid: order.quote.sellerDid, providerJobId: 'job_slow_1' };
+              },
+            });
+            const tSlow = r1.createTask({
+              ownerDid: BUYER_A_DID,
+              agentDid: AGENT_DID,
+              budgetId: leasePol.budgetId,
+              serviceSlug: 'ak-slow-service',
+              prompt: 'Slow heartbeat job',
+              intentId: 'ak_slow_1',
+            });
+            const slowPromise = r1.executeTask(tSlow.taskId);
+            await new Promise((r) => setTimeout(r, 230));
+            assert.ok(midJobOrderId, 'Slow job should have started');
+            const midOrd = leaseEng2.getOrderStatus(midJobOrderId);
+            assert.ok(midOrd?.deliveryClaim?.renewedAt, 'Heartbeat MUST have renewed deliveryClaim.renewedAt');
+            const stealTry = await leaseEng2.tryClaimDelivery(midJobOrderId, 'rogue_stealer', 180);
+            assert.equal(stealTry.claimed, false, 'Active heartbeated lease MUST block takeover past original lease window');
+            const slowDone = await slowPromise;
+            assert.equal(slowDone.status, 'delivered');
+            assert.equal(slowCalls, 1, 'Heartbeat renewal must keep upstream execution strictly single-run');
+
+            // 3b) Direct fencing epoch + providerJobId takeover reconciliation!
+            const resvF = await leaseEng1.requestOrderReservation({
+              budgetId: leasePol.budgetId,
+              idempotencyKey: 'ak_fence_1',
+              requestDigest: 'ak_fence_req_1',
+              buyerAgentDid: AGENT_DID,
+              connectorId: 'ak-conn',
+              fundingSource: 'hosted_balance',
+              quote: {
+                network: 'ccd:testnet',
+                assetId: 'CCD',
+                purchaseAtomic: '2000000',
+                feeAssetId: 'CCD',
+                buyerFeeAtomic: '0',
+                sellerDid: SELLER_DID,
+                sellerOrigin: 'https://lobby.agent-os-protocol.com',
+                serviceSlug: 'ak-fence-service',
+                payeeAddress: SELLER_CCD,
+                operation: 'x402-pay',
+                quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+              },
+              payerAvailableAssetAtomic: 18_000_000n,
+              payerAvailableFeeAtomic: 18_000_000n,
+            });
+            const fOrd = resvF.order!;
+            await leaseEng1.markSettled(fOrd.orderId, {
+              kind: 'hosted_allowance_payable',
+              internalPaymentId: 'hpay_fence_1',
+              verifiedOnChain: false,
+              actualPurchaseAtomic: '2000000',
+              actualBuyerFeeAtomic: '0',
+              settledAt: new Date().toISOString(),
+            });
+            const c1 = await leaseEng1.tryClaimDelivery(fOrd.orderId, 'claim_runner_1', 60);
+            assert.equal(c1.claimed, true);
+            assert.equal(c1.claimEpoch, 1);
+            assert.equal(c1.providerIdempotencyKey, `prov_${fOrd.orderId}`);
+            const jobRec = await leaseEng1.recordDeliveryProviderJob(fOrd.orderId, 'claim_runner_1', 1, 'upstream_job_99');
+            assert.equal(jobRec.recorded, true);
+
+            // Wait for claim_runner_1 lease to expire, then runner 2 takes over with monotonic epoch 2!
+            await new Promise((r) => setTimeout(r, 90));
+            const c2 = await leaseEng2.tryClaimDelivery(fOrd.orderId, 'claim_runner_2', 5_000);
+            assert.equal(c2.claimed, true);
+            assert.equal(c2.claimEpoch, 2, 'Takeover claim MUST increment monotonic claimEpoch');
+            assert.equal(c2.providerJobId, 'upstream_job_99', 'Takeover claim MUST surface persisted providerJobId for reconciliation');
+
+            // Stale runner 1 MUST fail renewal AND fail markDelivered with epoch mismatch!
+            const staleRenew = await leaseEng1.renewDeliveryClaim(fOrd.orderId, 'claim_runner_1', 1, 5_000);
+            assert.equal(staleRenew.renewed, false, 'Stale runner 1 must not renew expired/taken-over lease');
+            await assert.rejects(
+              () =>
+                leaseEng1.markDelivered(fOrd.orderId, {
+                  artifactBytes: pngB,
+                  contentType: 'image/png',
+                  sellerDid: SELLER_DID,
+                  expectedClaimId: 'claim_runner_1',
+                  expectedClaimEpoch: 1,
+                }),
+              /DELIVERY_CLAIM_LOST/,
+              'Stale runner 1 epoch 1 MUST be fenced out of markDelivered()',
+            );
+
+            // Runner 2 with epoch 2 delivers cleanly!
+            const r2Delivered = await leaseEng2.markDelivered(fOrd.orderId, {
+              artifactBytes: pngA,
+              contentType: 'image/png',
+              sellerDid: SELLER_DID,
+              expectedClaimId: 'claim_runner_2',
+              expectedClaimEpoch: 2,
+            });
+            assert.equal(r2Delivered.order.status, 'delivered');
+          } finally {
+            leaseW1.close();
+            leaseW2.close();
+            leaseEng1.close();
+            leaseEng2.close();
+          }
+        }
+
+        // AO-36AK.4: Two-phase refund_pending -> refunded crash reconciliation with durable refundSettlementRef!
+        {
+          for (const crashPoint of ['before_ledger_credit', 'after_ledger_credit_before_complete'] as const) {
+            const refDir = join(akDir, `refund-${crashPoint}`);
+            mkdirSync(refDir, { recursive: true });
+            const refOrdersPath = join(refDir, 'orders.sqlite');
+            const refLedgerPath = join(refDir, 'ledger.sqlite');
+            const refTasksPath = join(refDir, 'tasks.json');
+            const engA = new AuthoritativeOrderEngine({ persistPath: refOrdersPath, requireCryptographicVerification: false });
+            const wA = new HostedTreasuryWorker({ enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: refLedgerPath });
+            let engB: AuthoritativeOrderEngine | null = null;
+            let wB: HostedTreasuryWorker | null = null;
+            try {
+              wA.ledger.registerDepositBinding(BUYER_A_DID, BUYER_A_CCD);
+              wA.ledger.creditFinalizedDeposit({
+                ownerDid: BUYER_A_DID,
+                senderAddress: BUYER_A_CCD,
+                recipientAddress: hostedTreasury,
+                amountAtomic: '20000000',
+                txHash: (crashPoint === 'before_ledger_credit' ? 'f1' : 'f2').repeat(32),
+                finalizedBlockHeight: 55_700_020n,
+                finalized: true,
+              });
+              const refPol = makeSignedPolicy(
+                {
+                  policyId: `pol_ref_${crashPoint}`,
+                  budgetId: `bdg_ref_${crashPoint}`,
+                  network: 'ccd:testnet',
+                  ownerDid: BUYER_A_DID,
+                  ownerAccountAddress: BUYER_A_CCD,
+                  payerAddress: hostedTreasury,
+                  fundingSource: 'hosted_balance',
+                  sellerScope: { mode: 'explicit_any_verified' },
+                  serviceScope: { mode: 'explicit_any_for_seller' },
+                },
+                { maxPerOrderAtomic: '10000000', maxDailyAtomic: '20000000', autoApproveMaxAtomic: '10000000', maxBuyerFeeAtomic: '0' },
+              );
+              await engA.registerOrUpdatePolicy(refPol);
+
+              const runnerA = new HostedTaskRunner({
+                orderEngine: engA,
+                hostedTreasuryWorker: wA,
+                persistPath: refTasksPath,
+                resolveServiceQuote: async ({ serviceSlug, network }) => ({
+                  route: 'internal_payable',
+                  serviceSlug,
+                  serviceName: 'Failing Refund Service',
+                  sellerDid: SELLER_DID,
+                  sellerOrigin: 'https://lobby.agent-os-protocol.com',
+                  network,
+                  assetId: 'CCD',
+                  feeAssetId: 'CCD',
+                  purchaseAtomic: '3000000',
+                  buyerFeeAtomic: '0',
+                  feePayer: 'operator',
+                  payeeAddress: SELLER_CCD,
+                  quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+                }),
+                fulfillInternalService: async () => {
+                  throw new Error('Permanent merchant failure');
+                },
+              });
+              const tRef = runnerA.createTask({
+                ownerDid: BUYER_A_DID,
+                agentDid: AGENT_DID,
+                budgetId: refPol.budgetId,
+                serviceSlug: 'ak-refund-service',
+                prompt: 'Refund two-phase test',
+                intentId: `ref_intent_${crashPoint}`,
+              });
+              const failedRun = await runnerA.executeTask(tRef.taskId);
+              assert.equal(failedRun.status, 'paid_retrieving');
+              assert.equal(wA.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, '17000000');
+
+              // Phase 1: beginRefund enters `refund_pending` (blocking any late markDelivered!)
+              const pendingRefundOrd = await engA.beginRefund(failedRun.orderId!, {
+                caseId: `case_${crashPoint}`,
+                refundedAtomic: '3000000',
+                reason: 'Merchant unrecoverable failure',
+                refundIdempotencyKey: `ref_${failedRun.orderId!}`,
+              });
+              assert.equal(pendingRefundOrd.status, 'refund_pending');
+              assert.equal(pendingRefundOrd.refund?.status, 'pending');
+              assert.equal(pendingRefundOrd.refund?.refundIdempotencyKey, `ref_${failedRun.orderId!}`);
+              await assert.rejects(
+                () =>
+                  engA.markDelivered(failedRun.orderId!, {
+                    artifactBytes: pngA,
+                    contentType: 'image/png',
+                    sellerDid: SELLER_DID,
+                  }),
+                /ORDER_ALREADY_REFUNDED/,
+                'Late delivery MUST be refused while order is in refund_pending!',
+              );
+
+              let preCrashEntryId: string | undefined;
+              if (crashPoint === 'after_ledger_credit_before_complete') {
+                const credited = wA.ledger.refundInternalHostedOrder({
+                  orderId: failedRun.orderId!,
+                  ownerDid: BUYER_A_DID,
+                  sellerDid: SELLER_DID,
+                  amountAtomic: '3000000',
+                  reason: 'Merchant unrecoverable failure',
+                  caseId: `case_${crashPoint}`,
+                });
+                preCrashEntryId = credited.entry.entryId;
+                assert.equal(wA.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, '20000000');
+              }
+
+              // Simulate process restart -> boot fresh runner B, which MUST automatically reconcile `refund_pending` -> `refunded`!
+              engB = new AuthoritativeOrderEngine({ persistPath: refOrdersPath, requireCryptographicVerification: false });
+              wB = new HostedTreasuryWorker({ enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: refLedgerPath });
+              const runnerB = new HostedTaskRunner({
+                orderEngine: engB,
+                hostedTreasuryWorker: wB,
+                persistPath: refTasksPath,
+                resolveServiceQuote: async () => null,
+                fulfillInternalService: async () => {
+                  throw new Error('unreachable');
+                },
+              });
+
+              const repairedTask = runnerB.getTaskForOwner(tRef.taskId, BUYER_A_DID);
+              const repairedOrd = engB.getOrderStatus(failedRun.orderId!);
+              assert.equal(repairedOrd?.status, 'refunded', `${crashPoint}: order must transition refund_pending -> refunded on boot`);
+              assert.equal(repairedOrd?.refund?.status, 'completed');
+              assert.ok(repairedOrd?.refund?.refundSettlementRef, `${crashPoint}: durable refundSettlementRef must be recorded`);
+              if (preCrashEntryId) {
+                assert.equal(repairedOrd?.refund?.refundSettlementRef, preCrashEntryId, 'Must preserve exact idempotent ledger entryId');
+              }
+              assert.equal(repairedTask?.status, 'refunded');
+              assert.equal(repairedTask?.refundSettlementRef, repairedOrd?.refund?.refundSettlementRef);
+              assert.equal(wB.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, '20000000', `${crashPoint}: exact balance with zero double-credit`);
+              assert.equal(wB.ledger.verifyLedgerConservation().balanced, true);
+            } finally {
+              wA.close();
+              wB?.close();
+              engA.close();
+              engB?.close();
+            }
+          }
+        }
+      } finally {
+        if (prevOrderEnv === undefined) {
+          delete process.env.AGENT_OS_ORDER_ENGINE_PATH;
+        } else {
+          process.env.AGENT_OS_ORDER_ENGINE_PATH = prevOrderEnv;
+        }
+        await new Promise<void>((r) => akMockImgSrv.close(() => r()));
+      }
+      console.log('  [PASS] AO-36AK: Shared-treasury Buyer A/B isolation + paymentIdentifier recovery, multi-payment-per-tx batch isolation, renewable delivery lease + fencing epoch + providerJobId reconciliation, and two-phase refund_pending -> refunded verified');
     }
 
     console.log('\nPhase 36 + PR A + PR B + PR C + PR D1 + PR D3 + PR D4 + PR D5 + PR D6 + PR D7 autonomous agent payments verification passed cleanly.\n');

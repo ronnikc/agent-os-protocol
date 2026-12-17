@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'sdks/go/**'
+      - 'spec/conformance/**'
       - 'spec/v1/**'
       - 'spec/v1.1/**'
       - 'spec/v1.2/**'

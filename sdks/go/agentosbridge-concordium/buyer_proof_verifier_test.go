@@ -5,6 +5,9 @@ package agentosbridgeconcordium
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -41,6 +44,55 @@ func TestBuyerProofFixedChallengeVectors(t *testing.T) {
 	}
 	if v2 != expectedV2 {
 		t.Fatalf("v2 challenge mismatch: got %s want %s", v2, expectedV2)
+	}
+}
+
+func TestSharedX402PR4767ChallengeFixtures(t *testing.T) {
+	fixturePath := filepath.Join("..", "..", "..", "spec", "conformance", "x402-buyer-requirements-4767-vectors.json")
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("failed to read shared x402#4767 fixture pack %s: %v", fixturePath, err)
+	}
+	var pack struct {
+		Challenges []struct {
+			ID          string `json:"id"`
+			Version     int    `json:"version"`
+			ExpectedHex string `json:"expectedHex"`
+			Input       struct {
+				Network string `json:"network"`
+				Account string `json:"account"`
+				Origin  string `json:"origin"`
+				Payer   *struct {
+					Network string `json:"network"`
+					Address string `json:"address"`
+				} `json:"payer"`
+			} `json:"input"`
+		} `json:"challenges"`
+	}
+	if err := json.Unmarshal(raw, &pack); err != nil {
+		t.Fatalf("failed to parse shared x402#4767 fixture pack: %v", err)
+	}
+	if len(pack.Challenges) < 4 {
+		t.Fatalf("expected >= 4 challenge vectors in shared fixture pack, got %d", len(pack.Challenges))
+	}
+	for _, vec := range pack.Challenges {
+		t.Run(vec.ID, func(t *testing.T) {
+			var got string
+			var err error
+			if vec.Version == 1 {
+				got, err = ComputeBuyerProofChallengeV1(vec.Input.Network, vec.Input.Account)
+			} else if vec.Version == 2 && vec.Input.Payer != nil {
+				got, err = ComputeBuyerProofChallengeV2(vec.Input.Network, vec.Input.Origin, vec.Input.Payer.Network, vec.Input.Payer.Address)
+			} else {
+				t.Fatalf("unexpected fixture vector version=%d", vec.Version)
+			}
+			if err != nil {
+				t.Fatalf("challenge computation failed for %s: %v", vec.ID, err)
+			}
+			if got != vec.ExpectedHex {
+				t.Fatalf("challenge mismatch for %s: got %s want %s", vec.ID, got, vec.ExpectedHex)
+			}
+		})
 	}
 }
 

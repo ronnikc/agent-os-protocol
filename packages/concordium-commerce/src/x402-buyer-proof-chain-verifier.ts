@@ -15,11 +15,13 @@
  */
 
 import { isIP } from 'node:net';
-import type {
-  ConcordiumBuyerProofChainVerificationResult,
-  ConcordiumBuyerProofChainVerifier,
-  ConcordiumBuyerProofInfo,
-  X402AcceptedBuyerProof,
+import {
+  derivePayerAddressFromBuyerProofKey,
+  type ConcordiumBuyerProofChainVerificationResult,
+  type ConcordiumBuyerProofChainVerifier,
+  type ConcordiumBuyerProofInfo,
+  type X402AcceptedBuyerProof,
+  type X402BuyerProofMinimumLevel,
 } from './x402-buyer-requirements.js';
 
 export const BUYER_PROOF_NODE_URL_UNSAFE_CODE = 'BUYER_PROOF_NODE_URL_UNSAFE' as const;
@@ -103,6 +105,12 @@ export interface ConcordiumNodeBuyerProofChainVerifierOptions {
   timeoutMs?: number;
   /** Optional clock override for `validToYyyymm` checks. */
   now?: () => Date;
+  /**
+   * Optional explicit operator-configured mapping from Concordium `ipIdentity` to a formal
+   * trust-framework assurance level (e.g. `{ framework: "eidas", level: "substantial" }`).
+   * Unmapped IdPs are never implicitly credited with a framework assurance level.
+   */
+  issuerAssuranceByIdp?: Readonly<Record<number, X402BuyerProofMinimumLevel>>;
 }
 
 function isPrivateOrMetadataHost(hostname: string): boolean {
@@ -311,7 +319,29 @@ export function createConcordiumNodeBuyerProofChainVerifier(
         (c) => c.credId.toLowerCase() === credId.toLowerCase(),
       );
     } else {
-      const cis8Key = proofInfo.payer.key?.public_key_hex?.trim();
+      const cis8KeyObj = proofInfo.payer.key;
+      if (matchedEntry.binding === 'payer-key' || cis8KeyObj !== undefined) {
+        const derived = derivePayerAddressFromBuyerProofKey(params.paymentNetwork, cis8KeyObj);
+        if (!derived.ok) {
+          return {
+            presentationValid: false,
+            credentialActive: false,
+            accountOrCis8Bound: false,
+            reason: `${BUYER_PROOF_BINDING_MISMATCH_CODE}: ${derived.reason}`,
+          };
+        }
+        const expectedAddr =
+          derived.namespace === 'eip155' ? params.payerAddress.toLowerCase() : params.payerAddress;
+        if (derived.derivedAddress !== expectedAddr) {
+          return {
+            presentationValid: false,
+            credentialActive: false,
+            accountOrCis8Bound: false,
+            reason: `${BUYER_PROOF_BINDING_MISMATCH_CODE}: payer.key derives "${derived.derivedAddress}", which does not match payer.address "${expectedAddr}".`,
+          };
+        }
+      }
+      const cis8Key = cis8KeyObj?.public_key_hex?.trim();
       if (cis8Key && provider.getCis8Binding) {
         const cis8 = await provider.getCis8Binding(proofInfo.network, cis8Key);
         if (!cis8 || !cis8.stillBound || cis8.credId.toLowerCase() !== credId.toLowerCase()) {
@@ -398,11 +428,13 @@ export function createConcordiumNodeBuyerProofChainVerifier(
       };
     }
 
+    const mappedAssurance = options.issuerAssuranceByIdp?.[matchedCred.ipIdentity];
     return {
       presentationValid: true,
       credentialActive: true,
       accountOrCis8Bound: true,
       credentialIdentityProviderIndex: matchedCred.ipIdentity,
+      ...(mappedAssurance ? { issuerAssurance: mappedAssurance } : {}),
     };
   };
 }

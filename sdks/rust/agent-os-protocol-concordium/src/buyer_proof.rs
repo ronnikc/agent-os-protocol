@@ -412,4 +412,43 @@ mod tests {
         assert!(ok.valid && ok.chain_verified);
         assert_eq!(ok.ip_identity, Some(1));
     }
+
+    #[test]
+    fn shared_x402_4767_challenge_fixtures_match_byte_for_byte() {
+        let fixture_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../spec/conformance/x402-buyer-requirements-4767-vectors.json"
+        );
+        let raw = std::fs::read_to_string(fixture_path)
+            .expect("shared x402-buyer-requirements-4767-vectors.json must be readable");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&raw).expect("shared x402#4767 fixture JSON must parse");
+        let challenges = parsed["challenges"]
+            .as_array()
+            .expect("challenges array must be present");
+        assert!(challenges.len() >= 4);
+
+        for vec in challenges {
+            let id = vec["id"].as_str().unwrap();
+            let version = vec["version"].as_u64().unwrap();
+            let expected = vec["expectedHex"].as_str().unwrap();
+            let input = &vec["input"];
+            let network = input["network"].as_str().unwrap();
+            let got = if version == 1 {
+                compute_buyer_proof_challenge_v1(network, input["account"].as_str().unwrap())
+                    .unwrap()
+            } else {
+                let origin = input["origin"].as_str().unwrap();
+                let payer = &input["payer"];
+                compute_buyer_proof_challenge_v2(
+                    network,
+                    origin,
+                    payer["network"].as_str().unwrap(),
+                    payer["address"].as_str().unwrap(),
+                )
+                .unwrap()
+            };
+            assert_eq!(got, expected, "shared x402#4767 vector '{}' mismatch", id);
+        }
+    }
 }

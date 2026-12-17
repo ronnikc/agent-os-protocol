@@ -816,6 +816,7 @@ export type AuthoritativeOrderStatus =
   | 'paid_delivery_pending'
   | 'settled'
   | 'delivered'
+  | 'refund_pending'
   | 'refunded'
   | 'denied'
   | 'expired'
@@ -905,17 +906,31 @@ export interface AuthoritativeOrderRecord {
     nonce?: string;
     expiryUnixSec?: number;
   };
+  /** Monotonic fencing epoch incremented on every new delivery lease acquisition/takeover. */
+  deliveryClaimEpoch?: number;
+  /** Deterministic provider-level idempotency key (`prov_<orderId>`) surviving restarts/takeovers. */
+  providerIdempotencyKey?: string;
+  /** Upstream async provider job ID persisted so takeover runners reconcile instead of double-billing. */
+  providerJobId?: string;
   deliveryClaim?: {
     claimId: string;
+    claimEpoch: number;
     claimedAt: string;
+    renewedAt?: string;
     leaseExpiresAt: string;
+    providerJobId?: string;
   };
   settlement?: OrderSettlementEvidence;
   delivery?: OrderPrivateDeliveryRecord;
   refund?: {
+    status?: 'pending' | 'completed';
     caseId: string;
     refundedAtomic: string;
+    initiatedAt?: string;
     refundedAt: string;
+    refundIdempotencyKey?: string;
+    refundSettlementRef?: string;
+    refundTxHash?: string;
     reason: string;
     ownerDid?: string;
     sellerDid?: string;
@@ -2150,14 +2165,22 @@ export class AuthoritativeOrderEngine {
   }
 
   /**
-   * Durable per-order delivery lease inside SQLite `BEGIN IMMEDIATE` so overlapping runner processes
-   * (e.g. during a rolling restart) cannot run conflicting fulfillment calls or delete each other's files.
+   * Durable per-order delivery lease inside SQLite `BEGIN IMMEDIATE` with a monotonic fencing epoch
+   * (`claimEpoch`) and persisted `providerIdempotencyKey` / `providerJobId` so overlapping runners
+   * cannot run conflicting fulfillment calls, double-bill upstream providers, or commit stale results.
    */
   async tryClaimDelivery(
     orderId: string,
     claimId: string,
     leaseMs = 120_000,
-  ): Promise<{ claimed: boolean; existingClaimId?: string; status?: AuthoritativeOrderStatus }> {
+  ): Promise<{
+    claimed: boolean;
+    claimEpoch?: number;
+    providerIdempotencyKey?: string;
+    providerJobId?: string;
+    existingClaimId?: string;
+    status?: AuthoritativeOrderStatus;
+  }> {
     return this.withImmediateTx(() => {
       const order = this.loadOrderRow(orderId);
       if (!order) return { claimed: false };
@@ -2170,14 +2193,111 @@ export class AuthoritativeOrderEngine {
         return { claimed: false, existingClaimId: existing.claimId, status: order.status };
       }
       const nowIso = new Date(now).toISOString();
+      const isSameActiveClaim =
+        Boolean(existing && existing.claimId === claimId && Date.parse(existing.leaseExpiresAt) > now);
+      const nextEpoch = isSameActiveClaim
+        ? (existing!.claimEpoch || order.deliveryClaimEpoch || 1)
+        : (order.deliveryClaimEpoch ?? existing?.claimEpoch ?? 0) + 1;
+      order.deliveryClaimEpoch = nextEpoch;
+      if (!order.providerIdempotencyKey) {
+        order.providerIdempotencyKey = `prov_${order.orderId}`;
+      }
       order.deliveryClaim = {
         claimId,
-        claimedAt: nowIso,
-        leaseExpiresAt: new Date(now + Math.max(5_000, leaseMs)).toISOString(),
+        claimEpoch: nextEpoch,
+        claimedAt: isSameActiveClaim ? existing!.claimedAt : nowIso,
+        ...(isSameActiveClaim ? { renewedAt: nowIso } : {}),
+        leaseExpiresAt: new Date(now + Math.max(50, leaseMs)).toISOString(),
+        ...(order.providerJobId ? { providerJobId: order.providerJobId } : {}),
       };
       order.updatedAt = nowIso;
       this.saveOrderRow(order);
-      return { claimed: true, status: order.status };
+      return {
+        claimed: true,
+        claimEpoch: nextEpoch,
+        providerIdempotencyKey: order.providerIdempotencyKey,
+        providerJobId: order.providerJobId,
+        status: order.status,
+      };
+    });
+  }
+
+  /**
+   * Heartbeat lease renewal for long-running deliveries. Verifies active ownership (`claimId` +
+   * monotonic `expectedEpoch` + unexpired lease) inside `BEGIN IMMEDIATE` before extending.
+   */
+  async renewDeliveryClaim(
+    orderId: string,
+    claimId: string,
+    expectedEpoch: number,
+    extendMs = 120_000,
+  ): Promise<{
+    renewed: boolean;
+    claimEpoch?: number;
+    leaseExpiresAt?: string;
+    status?: AuthoritativeOrderStatus;
+  }> {
+    return this.withImmediateTx(() => {
+      const order = this.loadOrderRow(orderId);
+      if (!order) return { renewed: false };
+      if (order.status !== 'paid_delivery_pending' && order.status !== 'settled') {
+        return { renewed: false, status: order.status };
+      }
+      const now = this.nowFn();
+      const existing = order.deliveryClaim;
+      if (
+        !existing ||
+        existing.claimId !== claimId ||
+        existing.claimEpoch !== expectedEpoch ||
+        Date.parse(existing.leaseExpiresAt) <= now
+      ) {
+        return { renewed: false, status: order.status };
+      }
+      const nowIso = new Date(now).toISOString();
+      const nextExpiry = new Date(now + Math.max(50, extendMs)).toISOString();
+      existing.renewedAt = nowIso;
+      existing.leaseExpiresAt = nextExpiry;
+      order.updatedAt = nowIso;
+      this.saveOrderRow(order);
+      return {
+        renewed: true,
+        claimEpoch: existing.claimEpoch,
+        leaseExpiresAt: nextExpiry,
+        status: order.status,
+      };
+    });
+  }
+
+  /**
+   * Persists an upstream provider job ID under the active delivery fencing epoch so any takeover
+   * runner after a crash reconciles the existing upstream job instead of creating a duplicate one.
+   */
+  async recordDeliveryProviderJob(
+    orderId: string,
+    claimId: string,
+    expectedEpoch: number,
+    providerJobId: string,
+  ): Promise<{ recorded: boolean; providerJobId?: string }> {
+    const cleanJobId = String(providerJobId || '').trim();
+    if (!cleanJobId) return { recorded: false };
+    return this.withImmediateTx(() => {
+      const order = this.loadOrderRow(orderId);
+      if (!order) return { recorded: false };
+      const now = this.nowFn();
+      const existing = order.deliveryClaim;
+      if (
+        !existing ||
+        existing.claimId !== claimId ||
+        existing.claimEpoch !== expectedEpoch ||
+        Date.parse(existing.leaseExpiresAt) <= now
+      ) {
+        return { recorded: false };
+      }
+      order.providerJobId = cleanJobId;
+      existing.providerJobId = cleanJobId;
+      order.updatedAt = new Date(now).toISOString();
+      this.saveOrderRow(order);
+      return { recorded: true, providerJobId: cleanJobId };
     });
   }
 
@@ -2386,6 +2506,7 @@ export class AuthoritativeOrderEngine {
       expectedWidth?: number;
       expectedHeight?: number;
       expectedClaimId?: string;
+      expectedClaimEpoch?: number;
       preserveExistingToken?: boolean;
     },
   ): Promise<{ order: AuthoritativeOrderRecord; privateRetrievalToken: string }> {
@@ -2414,9 +2535,9 @@ export class AuthoritativeOrderEngine {
       if (input.expectedSha256 && input.expectedSha256.toLowerCase() !== computedSha) {
         throw new Error(`${ORDER_ENGINE_ERROR_CODES.DELIVERY_DIGEST_MISMATCH}: Delivered artifact SHA-256 does not match expected digest.`);
       }
-      if (order.status === 'refunded') {
+      if (order.status === 'refunded' || order.status === 'refund_pending') {
         throw new Error(
-          `ORDER_ALREADY_REFUNDED: Order "${orderId}" was already refunded (case ${order.refund?.caseId ?? 'recorded'}); refusing to mark delivered.`,
+          `ORDER_ALREADY_REFUNDED: Order "${orderId}" is in status "${order.status}" (case ${order.refund?.caseId ?? 'recorded'}); refusing to mark delivered.`,
         );
       }
       if (order.status === 'delivered') {
@@ -2438,15 +2559,16 @@ export class AuthoritativeOrderEngine {
       if (order.status !== 'paid_delivery_pending' && order.status !== 'settled') {
         throw new Error(`${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot mark delivered before settlement (status: ${order.status}).`);
       }
-      if (input.expectedClaimId) {
+      if (input.expectedClaimId || input.expectedClaimEpoch !== undefined) {
         const nowClaim = this.nowFn();
         if (
           !order.deliveryClaim ||
-          order.deliveryClaim.claimId !== input.expectedClaimId ||
+          (input.expectedClaimId && order.deliveryClaim.claimId !== input.expectedClaimId) ||
+          (input.expectedClaimEpoch !== undefined && order.deliveryClaim.claimEpoch !== input.expectedClaimEpoch) ||
           Date.parse(order.deliveryClaim.leaseExpiresAt) <= nowClaim
         ) {
           throw new Error(
-            `DELIVERY_CLAIM_LOST: Order "${orderId}" requires an active, unexpired delivery claim matching "${input.expectedClaimId}" (current=${order.deliveryClaim?.claimId ?? 'none'}).`,
+            `DELIVERY_CLAIM_LOST: Order "${orderId}" requires an active, unexpired delivery claim matching id="${input.expectedClaimId ?? '*'}" epoch=${String(input.expectedClaimEpoch ?? '*')} (current id="${order.deliveryClaim?.claimId ?? 'none'}" epoch=${String(order.deliveryClaim?.claimEpoch ?? 'none')}).`,
           );
         }
       }
@@ -2484,19 +2606,18 @@ export class AuthoritativeOrderEngine {
   }
 
   /**
-   * Single durable terminal refund decision inside SQLite `BEGIN IMMEDIATE`, strictly mutually exclusive
-   * with `markDelivered()` so an order can NEVER be both refunded and delivered!
-   * Persists the complete recoverable obligation (`caseId`, `ownerDid`, `sellerDid`, `refundedAtomic`, `settlementKind`)
-   * so startup & periodic reconciliation can always post the matching ledger credit independently of task JSON.
+   * Phase 1 of two-phase refund evidence (`refund_pending` -> `refunded`):
+   * Atomically locks out late `markDelivered()` inside SQLite `BEGIN IMMEDIATE` and persists a
+   * durable `refundIdempotencyKey` BEFORE posting the ledger credit or on-chain return.
    */
-  async markRefunded(
+  async beginRefund(
     orderId: string,
-    input: { caseId: string; refundedAtomic: string; reason: string },
+    input: { caseId: string; refundedAtomic: string; reason: string; refundIdempotencyKey?: string },
   ): Promise<AuthoritativeOrderRecord> {
     return this.withImmediateTx(() => {
       const order = this.loadOrderRow(orderId);
       if (!order) throw new Error(`${ORDER_ENGINE_ERROR_CODES.ORDER_NOT_FOUND}: Order "${orderId}" not found.`);
-      if (order.status === 'refunded') {
+      if (order.status === 'refunded' || order.status === 'refund_pending') {
         return structuredClone(order);
       }
       if (order.status === 'delivered') {
@@ -2505,6 +2626,125 @@ export class AuthoritativeOrderEngine {
         );
       }
       if (order.status !== 'paid_delivery_pending' && order.status !== 'settled') {
+        throw new Error(
+          `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot begin refund in status "${order.status}".`,
+        );
+      }
+      const nowIso = new Date(this.nowFn()).toISOString();
+      order.status = 'refund_pending';
+      order.reservationActive = false;
+      order.delivery = undefined;
+      order.deliveryClaim = undefined;
+      order.refund = {
+        status: 'pending',
+        caseId: input.caseId,
+        refundedAtomic: input.refundedAtomic,
+        initiatedAt: nowIso,
+        refundedAt: '',
+        refundIdempotencyKey: input.refundIdempotencyKey?.trim() || `ref_${order.orderId}`,
+        reason: input.reason,
+        ownerDid: order.ownerDid,
+        sellerDid: order.quote.sellerDid,
+        settlementKind: order.settlement?.kind,
+      };
+      order.updatedAt = nowIso;
+      this.saveOrderRow(order);
+      return structuredClone(order);
+    });
+  }
+
+  /**
+   * Synchronous Phase 2 helper completing `'refund_pending'` -> `'refunded'` once a durable
+   * `refundSettlementRef` (internal ledger journal `entryId` or finalized on-chain `refundTxHash`) exists.
+   */
+  completeRefundSync(
+    orderId: string,
+    input: { caseId?: string; refundSettlementRef: string; refundTxHash?: string; refundedAt?: string },
+  ): AuthoritativeOrderRecord {
+    const cleanRef = String(input.refundSettlementRef || '').trim();
+    if (!cleanRef) {
+      throw new Error('REFUND_SETTLEMENT_REF_REQUIRED: Completing a refund requires a durable refundSettlementRef.');
+    }
+    return this.backend.runImmediateTx(() => {
+      const order = this.loadOrderRow(orderId);
+      if (!order) throw new Error(`${ORDER_ENGINE_ERROR_CODES.ORDER_NOT_FOUND}: Order "${orderId}" not found.`);
+      if (order.status === 'refunded' && order.refund?.refundSettlementRef) {
+        return structuredClone(order);
+      }
+      if (order.status !== 'refund_pending' && order.status !== 'refunded') {
+        throw new Error(
+          `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot complete refund in status "${order.status}".`,
+        );
+      }
+      const nowIso = input.refundedAt || new Date(this.nowFn()).toISOString();
+      order.status = 'refunded';
+      order.reservationActive = false;
+      order.delivery = undefined;
+      order.deliveryClaim = undefined;
+      order.refund = {
+        caseId: input.caseId || order.refund?.caseId || `case_${order.orderId}`,
+        refundedAtomic: order.refund?.refundedAtomic || order.settlement?.actualPurchaseAtomic || order.quote.purchaseAtomic,
+        reason: order.refund?.reason || 'Refund settled',
+        ownerDid: order.refund?.ownerDid || order.ownerDid,
+        sellerDid: order.refund?.sellerDid || order.quote.sellerDid,
+        settlementKind: order.refund?.settlementKind || order.settlement?.kind,
+        initiatedAt: order.refund?.initiatedAt || nowIso,
+        refundIdempotencyKey: order.refund?.refundIdempotencyKey || `ref_${order.orderId}`,
+        ...order.refund,
+        status: 'completed',
+        refundedAt: nowIso,
+        refundSettlementRef: cleanRef,
+        ...(input.refundTxHash ? { refundTxHash: input.refundTxHash } : {}),
+      };
+      order.updatedAt = nowIso;
+      this.saveOrderRow(order);
+      return structuredClone(order);
+    });
+  }
+
+  async completeRefund(
+    orderId: string,
+    input: { caseId?: string; refundSettlementRef: string; refundTxHash?: string; refundedAt?: string },
+  ): Promise<AuthoritativeOrderRecord> {
+    return this.withLock(() => this.completeRefundSync(orderId, input));
+  }
+
+  /**
+   * Single durable terminal refund decision inside SQLite `BEGIN IMMEDIATE`, strictly mutually exclusive
+   * with `markDelivered()` so an order can NEVER be both refunded and delivered!
+   * Persists the complete recoverable obligation (`caseId`, `ownerDid`, `sellerDid`, `refundedAtomic`, `settlementKind`)
+   * plus optional `refundSettlementRef` / `refundIdempotencyKey` so startup & periodic reconciliation
+   * can always post the matching ledger credit independently of task JSON.
+   */
+  async markRefunded(
+    orderId: string,
+    input: {
+      caseId: string;
+      refundedAtomic: string;
+      reason: string;
+      refundIdempotencyKey?: string;
+      refundSettlementRef?: string;
+      refundTxHash?: string;
+    },
+  ): Promise<AuthoritativeOrderRecord> {
+    return this.withImmediateTx(() => {
+      const order = this.loadOrderRow(orderId);
+      if (!order) throw new Error(`${ORDER_ENGINE_ERROR_CODES.ORDER_NOT_FOUND}: Order "${orderId}" not found.`);
+      if (order.status === 'refunded') {
+        if (input.refundSettlementRef && order.refund && !order.refund.refundSettlementRef) {
+          order.refund.refundSettlementRef = input.refundSettlementRef;
+          order.refund.status = 'completed';
+          if (input.refundTxHash) order.refund.refundTxHash = input.refundTxHash;
+          this.saveOrderRow(order);
+        }
+        return structuredClone(order);
+      }
+      if (order.status === 'delivered') {
+        throw new Error(
+          `REFUND_DENIED_ALREADY_DELIVERED: Order "${orderId}" has already been verified delivered and cannot be refunded.`,
+        );
+      }
+      if (order.status !== 'paid_delivery_pending' && order.status !== 'settled' && order.status !== 'refund_pending') {
         throw new Error(
           `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot mark order refunded in status "${order.status}".`,
         );
@@ -2515,9 +2755,14 @@ export class AuthoritativeOrderEngine {
       order.delivery = undefined;
       order.deliveryClaim = undefined;
       order.refund = {
+        status: 'completed',
         caseId: input.caseId,
         refundedAtomic: input.refundedAtomic,
+        initiatedAt: order.refund?.initiatedAt || nowIso,
         refundedAt: nowIso,
+        refundIdempotencyKey: input.refundIdempotencyKey || order.refund?.refundIdempotencyKey || `ref_${order.orderId}`,
+        ...(input.refundSettlementRef ? { refundSettlementRef: input.refundSettlementRef } : {}),
+        ...(input.refundTxHash ? { refundTxHash: input.refundTxHash } : {}),
         reason: input.reason,
         ownerDid: order.ownerDid,
         sellerDid: order.quote.sellerDid,

@@ -21,6 +21,9 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   attachBuyerProofToPaymentPayload,
   buildConcordiumBuyerProofStatements,
@@ -32,12 +35,17 @@ import {
   computeConcordiumBuyerProofChallengeV2,
   CONCORDIUM_BUYER_PROOF_INFO_TYPE,
   CONCORDIUM_MAINNET_GENESIS_CAIP2,
+  derivePayerAddressFromBuyerProofKey,
+  evaluateAssuranceMinimumLevel,
+  isValidRfc3339DateTime,
   parseBuyerRequirementsFrom402,
   validateConcordiumBuyerProofEnvelopeStructure,
   verifyConcordiumBuyerProofEnvelope,
   verifyConcordiumBuyerProofStatementsCoverFacts,
   X402_BUYER_REQUIREMENTS_EXTENSION_KEY,
   X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY,
+  type ConcordiumBuyerProofPayerKey,
+  type X402BuyerProofMinimumLevel,
   type X402PaymentRequiredLike,
 } from '@agent-os-protocol/concordium-commerce';
 
@@ -388,6 +396,9 @@ async function run(): Promise<void> {
     { value: 'a1b2' },
     { expiresAt: '2026-12-17T00:00:00Z' },
     { value: 'a1b2', expiresAt: 'not-an-iso-date' },
+    { value: 'a1b2', expiresAt: '2026-12-17' },
+    { value: 'a1b2', expiresAt: '2026-02-30T00:00:00Z' },
+    { value: 'a1b2', expiresAt: '2026-12-17T00:00:45' },
   ]) {
     const res = parseBuyerRequirementsFrom402({
       resource: { url: 'https://api.example.com/resource' },
@@ -407,16 +418,353 @@ async function run(): Promise<void> {
         },
       },
     });
-    assert.equal(res.valid, false, `Invalid challenge XOR (${JSON.stringify(badChallenge)}) must be rejected!`);
+    assert.equal(res.valid, false, `Invalid challenge XOR / RFC 3339 (${JSON.stringify(badChallenge)}) must be rejected!`);
   }
+
+  // 9. Shared cross-language conformance fixture pack (spec/conformance/x402-buyer-requirements-4767-vectors.json)
+  const scriptDir = dirname(fileURLToPath(import.meta.url));
+  const fixturePath = resolve(scriptDir, '..', '..', 'spec', 'conformance', 'x402-buyer-requirements-4767-vectors.json');
+  const fixturePack = JSON.parse(readFileSync(fixturePath, 'utf8')) as {
+    resourceUrl: string;
+    challenges: Array<{
+      id: string;
+      version: 1 | 2;
+      expectedHex: string;
+      input: {
+        network: string;
+        account?: string;
+        origin?: string;
+        payer?: { network: string; address: string };
+      };
+    }>;
+    requirements: Array<{
+      id: string;
+      info: unknown;
+      expectedValid: boolean;
+    }>;
+    payerKeyDerivation: Array<{
+      id: string;
+      payerNetwork: string;
+      key: ConcordiumBuyerProofPayerKey;
+      expectedValid: boolean;
+      expectedAddress?: string;
+    }>;
+    minimumLevelAssurance: Array<{
+      id: string;
+      required: X402BuyerProofMinimumLevel;
+      actual: X402BuyerProofMinimumLevel | null;
+      expectedValid: boolean;
+    }>;
+    countryAndUtcFacts: {
+      euResidenceAccepted: string[];
+      euResidenceRejected: string[];
+      utcRolloverReferenceIso: string;
+      expectedAdultUpperYyyymmdd: string;
+      rejectedAdultUpperYyyymmdd: string;
+      expectedIdDocLowerYyyymmdd: string;
+      rejectedIdDocLowerYyyymmdd: string;
+    };
+  };
+
+  for (const vec of fixturePack.challenges) {
+    const got =
+      vec.version === 1
+        ? computeConcordiumBuyerProofChallengeV1(vec.input.network, vec.input.account!)
+        : computeConcordiumBuyerProofChallengeV2({
+            network: vec.input.network,
+            origin: vec.input.origin!,
+            payerNetwork: vec.input.payer!.network,
+            payerAddress: vec.input.payer!.address,
+          });
+    assert.equal(got, vec.expectedHex, `Shared challenge vector "${vec.id}" mismatch`);
+  }
+
+  for (const vec of fixturePack.requirements) {
+    const parsedVec = parseBuyerRequirementsFrom402({
+      resource: { url: fixturePack.resourceUrl },
+      extensions: {
+        [X402_BUYER_REQUIREMENTS_EXTENSION_KEY]: { info: vec.info },
+      },
+    });
+    assert.equal(parsedVec.valid, vec.expectedValid, `Shared requirement vector "${vec.id}" expectedValid=${vec.expectedValid}`);
+  }
+
+  // Explicit RFC 3339 date-time checks
+  assert.equal(isValidRfc3339DateTime('2026-12-17T00:00:45Z'), true);
+  assert.equal(isValidRfc3339DateTime('2026-12-17T00:00:45.123456Z'), true);
+  assert.equal(isValidRfc3339DateTime('2026-12-17T01:00:45+01:00'), true);
+  assert.equal(isValidRfc3339DateTime('2024-02-29T12:00:00Z'), true);
+  assert.equal(isValidRfc3339DateTime('2026-02-29T12:00:00Z'), false);
+  assert.equal(isValidRfc3339DateTime('2026-02-30T00:00:00Z'), false);
+  assert.equal(isValidRfc3339DateTime('2026-12-17'), false);
+  assert.equal(isValidRfc3339DateTime('2026-12-17T00:00:45'), false);
+
+  // 10. Normative payer.key derivation (EVM secp256k1-uncompressed + Solana ed25519; rejects compressed & unsupported)
+  for (const vec of fixturePack.payerKeyDerivation) {
+    const derived = derivePayerAddressFromBuyerProofKey(vec.payerNetwork, vec.key);
+    assert.equal(derived.ok, vec.expectedValid, `payer.key derivation vector "${vec.id}" expectedValid=${vec.expectedValid}`);
+    if (vec.expectedValid && derived.ok) {
+      assert.equal(derived.derivedAddress, vec.expectedAddress, `payer.key address mismatch for "${vec.id}"`);
+    }
+  }
+
+  // Verify compressed key & mismatched derived address are rejected in validateConcordiumBuyerProofEnvelopeStructure
+  const evmGPub =
+    '0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8';
+  const evmGAddr = '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf';
+  const evmPayerKeyReq = {
+    facts: ['adult'] as const,
+    accepted: [
+      {
+        proof: X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY,
+        version: 2,
+        binding: 'payer-key' as const,
+        verifier: 'seller' as const,
+        networks: ['eip155:8453'],
+        minimumLevel: { framework: 'eidas', level: 'substantial' },
+      },
+    ],
+  };
+  const evmGChallenge = computeConcordiumBuyerProofChallengeV2({
+    network: 'mainnet',
+    origin: 'https://api.example.com',
+    payerNetwork: 'eip155:8453',
+    payerAddress: evmGAddr,
+  });
+
+  const validEvmKeyStruct = validateConcordiumBuyerProofEnvelopeStructure({
+    requirements: { facts: [...evmPayerKeyReq.facts], accepted: [...evmPayerKeyReq.accepted] },
+    paymentNetwork: 'eip155:8453',
+    payerAddress: evmGAddr,
+    resourceOrigin: 'https://api.example.com',
+    proofInfo: {
+      type: CONCORDIUM_BUYER_PROOF_INFO_TYPE,
+      version: 2,
+      network: 'mainnet',
+      origin: 'https://api.example.com',
+      payer: {
+        network: 'eip155:8453',
+        address: evmGAddr,
+        key: { namespace: 'eip155', key_type: 'secp256k1-uncompressed', public_key_hex: evmGPub },
+      },
+      presentation: {
+        presentationContext: evmGChallenge,
+        verifiableCredential: [{ id: 'did:ccd:mainnet:cred:01' }],
+      },
+    },
+  });
+  assert.equal(validEvmKeyStruct.structureValid, true);
+
+  const compressedRejected = validateConcordiumBuyerProofEnvelopeStructure({
+    requirements: { facts: [...evmPayerKeyReq.facts], accepted: [...evmPayerKeyReq.accepted] },
+    paymentNetwork: 'eip155:8453',
+    payerAddress: evmGAddr,
+    resourceOrigin: 'https://api.example.com',
+    proofInfo: {
+      type: CONCORDIUM_BUYER_PROOF_INFO_TYPE,
+      version: 2,
+      network: 'mainnet',
+      origin: 'https://api.example.com',
+      payer: {
+        network: 'eip155:8453',
+        address: evmGAddr,
+        key: {
+          namespace: 'eip155',
+          key_type: 'secp256k1-compressed',
+          public_key_hex: '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
+        },
+      },
+      presentation: {
+        presentationContext: evmGChallenge,
+        verifiableCredential: [{ id: 'did:ccd:mainnet:cred:01' }],
+      },
+    },
+  });
+  assert.equal(compressedRejected.structureValid, false);
+
+  const wrongAddrRejected = validateConcordiumBuyerProofEnvelopeStructure({
+    requirements: { facts: [...evmPayerKeyReq.facts], accepted: [...evmPayerKeyReq.accepted] },
+    paymentNetwork: 'eip155:8453',
+    payerAddress: mixedCaseBaseAddr,
+    resourceOrigin: 'https://api.example.com',
+    proofInfo: {
+      type: CONCORDIUM_BUYER_PROOF_INFO_TYPE,
+      version: 2,
+      network: 'mainnet',
+      origin: 'https://api.example.com',
+      payer: {
+        network: 'eip155:8453',
+        address: mixedCaseBaseAddr.toLowerCase(),
+        key: { namespace: 'eip155', key_type: 'secp256k1-uncompressed', public_key_hex: evmGPub },
+      },
+      presentation: {
+        presentationContext: expectedV2,
+        verifiableCredential: [{ id: 'did:ccd:mainnet:cred:01' }],
+      },
+    },
+  });
+  assert.equal(wrongAddrRejected.structureValid, false);
+
+  // 11. minimumLevel assurance enforcement (unit + full verifyConcordiumBuyerProofEnvelope)
+  for (const vec of fixturePack.minimumLevelAssurance) {
+    const res = evaluateAssuranceMinimumLevel(vec.required, vec.actual);
+    assert.equal(res.ok, vec.expectedValid, `minimumLevel vector "${vec.id}" expectedValid=${vec.expectedValid}`);
+  }
+
+  // Unmapped Concordium IdP MUST fail closed when minimumLevel is declared
+  const unmappedAssuranceFail = await verifyConcordiumBuyerProofEnvelope({
+    requirements: { facts: [...evmPayerKeyReq.facts], accepted: [...evmPayerKeyReq.accepted] },
+    paymentNetwork: 'eip155:8453',
+    payerAddress: evmGAddr,
+    resourceOrigin: 'https://api.example.com',
+    proofInfo: {
+      type: CONCORDIUM_BUYER_PROOF_INFO_TYPE,
+      version: 2,
+      network: 'mainnet',
+      origin: 'https://api.example.com',
+      payer: {
+        network: 'eip155:8453',
+        address: evmGAddr,
+        key: { namespace: 'eip155', key_type: 'secp256k1-uncompressed', public_key_hex: evmGPub },
+      },
+      presentation: {
+        presentationContext: evmGChallenge,
+        verifiableCredential: [{ id: 'did:ccd:mainnet:cred:01' }],
+      },
+    },
+    chainVerifier: async () => ({
+      presentationValid: true,
+      credentialActive: true,
+      accountOrCis8Bound: true,
+      credentialIdentityProviderIndex: 0,
+    }),
+  });
+  assert.equal(unmappedAssuranceFail.valid, false, 'Unmapped Concordium IdP must fail closed under minimumLevel');
+
+  // Insufficient level (eidas:low < eidas:substantial) fails closed
+  const lowAssuranceFail = await verifyConcordiumBuyerProofEnvelope({
+    requirements: { facts: [...evmPayerKeyReq.facts], accepted: [...evmPayerKeyReq.accepted] },
+    paymentNetwork: 'eip155:8453',
+    payerAddress: evmGAddr,
+    resourceOrigin: 'https://api.example.com',
+    proofInfo: {
+      type: CONCORDIUM_BUYER_PROOF_INFO_TYPE,
+      version: 2,
+      network: 'mainnet',
+      origin: 'https://api.example.com',
+      payer: {
+        network: 'eip155:8453',
+        address: evmGAddr,
+        key: { namespace: 'eip155', key_type: 'secp256k1-uncompressed', public_key_hex: evmGPub },
+      },
+      presentation: {
+        presentationContext: evmGChallenge,
+        verifiableCredential: [{ id: 'did:ccd:mainnet:cred:01' }],
+      },
+    },
+    chainVerifier: async () => ({
+      presentationValid: true,
+      credentialActive: true,
+      accountOrCis8Bound: true,
+      credentialIdentityProviderIndex: 0,
+      issuerAssurance: { framework: 'eidas', level: 'low' },
+    }),
+  });
+  assert.equal(lowAssuranceFail.valid, false);
+
+  // Verified eidas:high satisfies eidas:substantial
+  const highAssurancePass = await verifyConcordiumBuyerProofEnvelope({
+    requirements: { facts: [...evmPayerKeyReq.facts], accepted: [...evmPayerKeyReq.accepted] },
+    paymentNetwork: 'eip155:8453',
+    payerAddress: evmGAddr,
+    resourceOrigin: 'https://api.example.com',
+    proofInfo: {
+      type: CONCORDIUM_BUYER_PROOF_INFO_TYPE,
+      version: 2,
+      network: 'mainnet',
+      origin: 'https://api.example.com',
+      payer: {
+        network: 'eip155:8453',
+        address: evmGAddr,
+        key: { namespace: 'eip155', key_type: 'secp256k1-uncompressed', public_key_hex: evmGPub },
+      },
+      presentation: {
+        presentationContext: evmGChallenge,
+        verifiableCredential: [{ id: 'did:ccd:mainnet:cred:01' }],
+      },
+    },
+    chainVerifier: async () => ({
+      presentationValid: true,
+      credentialActive: true,
+      accountOrCis8Bound: true,
+      credentialIdentityProviderIndex: 0,
+      issuerAssurance: { framework: 'eidas', level: 'high' },
+    }),
+  });
+  assert.equal(highAssurancePass.valid, true);
+
+  // 12. EU-27 vs NO/CH & UTC payment-day rollover vectors
+  const utcRolloverDate = new Date(fixturePack.countryAndUtcFacts.utcRolloverReferenceIso);
+  for (const okCountry of fixturePack.countryAndUtcFacts.euResidenceAccepted) {
+    const res = verifyConcordiumBuyerProofStatementsCoverFacts(
+      [{ type: 'AttributeInSet', attributeTag: 'countryOfResidence', set: [okCountry] }],
+      ['eu-residence'],
+      utcRolloverDate,
+    );
+    assert.equal(res.ok, true, `EU-27 member ${okCountry} should satisfy eu-residence`);
+  }
+  for (const badCountry of fixturePack.countryAndUtcFacts.euResidenceRejected) {
+    const res = verifyConcordiumBuyerProofStatementsCoverFacts(
+      [{ type: 'AttributeInSet', attributeTag: 'countryOfResidence', set: [badCountry] }],
+      ['eu-residence'],
+      utcRolloverDate,
+    );
+    assert.equal(res.ok, false, `Non-EU-27 country ${badCountry} must NOT satisfy eu-residence`);
+  }
+  assert.equal(
+    verifyConcordiumBuyerProofStatementsCoverFacts(
+      [
+        {
+          type: 'AttributeInRange',
+          attributeTag: 'dob',
+          lower: '19000101',
+          upper: fixturePack.countryAndUtcFacts.expectedAdultUpperYyyymmdd,
+        },
+        {
+          type: 'AttributeInRange',
+          attributeTag: 'idDocExpiresAt',
+          lower: fixturePack.countryAndUtcFacts.expectedIdDocLowerYyyymmdd,
+          upper: '99991231',
+        },
+      ],
+      ['adult', 'id-document-valid'],
+      utcRolloverDate,
+    ).ok,
+    true,
+  );
+  assert.equal(
+    verifyConcordiumBuyerProofStatementsCoverFacts(
+      [
+        {
+          type: 'AttributeInRange',
+          attributeTag: 'dob',
+          lower: '19000101',
+          upper: fixturePack.countryAndUtcFacts.rejectedAdultUpperYyyymmdd,
+        },
+      ],
+      ['adult'],
+      utcRolloverDate,
+    ).ok,
+    false,
+  );
 
   console.log('\n=== x402 buyer-requirements & concordium-buyer-proof Verification (x402#4182 / #4767) ===');
   console.log('  [PASS] Multi-network 402 buyer-requirements parsing & strict 5-fact vocabulary guard');
-  console.log('  [PASS] Normative v1 (payer-account) & v2 (Base eip155:8453 origin+payer) SHA-256 challenges + locked Fizzl vectors');
-  console.log('  [PASS] All 5 facts -> UTC Concordium AtomicStatementV2 mapping & incomplete-coverage fail-closed');
+  console.log('  [PASS] Normative v1 (payer-account) & v2 (Base eip155:8453 / Solana) SHA-256 challenges + shared JSON fixtures');
+  console.log('  [PASS] All 5 facts -> UTC Concordium AtomicStatementV2 mapping, EU-27 vs NO/CH & UTC rollover');
   console.log('  [PASS] SSRF challenge.url guard & linkability consent guard (BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED)');
   console.log('  [PASS] Fail-closed chainVerifier requirement (BUYER_PROOF_CHAIN_VERIFIER_REQUIRED) & structural-only separation');
-  console.log('  [PASS] PR #4767 schema alignment: minimumLevel { framework, level } & strict challenge XOR (url vs value+expiresAt)\n');
+  console.log('  [PASS] PR #4767 strict RFC 3339 date-time, secp256k1-uncompressed/ed25519 payer.key derivation & minimumLevel assurance\n');
 }
 
 run().catch((err) => {
