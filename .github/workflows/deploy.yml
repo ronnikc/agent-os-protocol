@@ -18,8 +18,11 @@
 # deploy/apache-lobby.conf.
 #
 # Required repository secrets:
-#   SSH_HOST                 server hostname or IP (shared)
-#   SSH_PORT                 ssh port, e.g. 22 (shared)
+#   SSH_HOST                 hostname or IP of the WEBSITE (landing page) server
+#   SSH_HOST_LOBBY           hostname or IP of the LOBBY server (lobby backend + isolated
+#                            wallet-signer both deploy here; may differ from SSH_HOST)
+#   SSH_PORT                 ssh port of the WEBSITE server (SSH_HOST)
+#   SSH_PORT_LOBBY           ssh port of the LOBBY server (SSH_HOST_LOBBY; optional, defaults to 22)
 #   SSH_USER_WEBSITE         ssh user for the website deploy (git pull + restart)
 #   SSH_PRIVATE_KEY_WEBSITE  private key (PEM) for the website user
 #   SSH_PATH_WEBSITE         absolute path of the git checkout (website runs here on :4802)
@@ -71,6 +74,15 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     steps:
+      - name: Preflight lobby host
+        env:
+          LOBBY_SSH_HOST: ${{ secrets.SSH_HOST_LOBBY }}
+        run: |
+          if [[ -z "$LOBBY_SSH_HOST" ]]; then
+            echo "::error::Preflight failed BEFORE touching any site: SSH_HOST_LOBBY secret is missing (lobby + wallet-signer host)." >&2
+            exit 1
+          fi
+
       - name: Preflight wallet-signer deployment requirement
         env:
           WALLET_SSH_PATH: ${{ secrets.SSH_PATH_WALLET }}
@@ -89,6 +101,10 @@ jobs:
       - name: Set up SSH
         env:
           PINNED_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          WEBSITE_SSH_HOST: ${{ secrets.SSH_HOST }}
+          LOBBY_SSH_HOST: ${{ secrets.SSH_HOST_LOBBY }}
+          WEBSITE_SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+          LOBBY_SSH_PORT: ${{ secrets.SSH_PORT_LOBBY || '22' }}
         run: |
           mkdir -p ~/.ssh
           echo "${{ secrets.SSH_PRIVATE_KEY_WEBSITE }}" > ~/.ssh/website_key
@@ -98,7 +114,8 @@ jobs:
             printf '%s\n' "$PINNED_KNOWN_HOSTS" >> ~/.ssh/known_hosts
           else
             echo "::warning::SSH_KNOWN_HOSTS secret is not set; falling back to ssh-keyscan. Pin host keys via SSH_KNOWN_HOSTS before release."
-            ssh-keyscan -p "${{ secrets.SSH_PORT }}" -H "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
+            ssh-keyscan -p "$WEBSITE_SSH_PORT" -H "$WEBSITE_SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+            ssh-keyscan -p "$LOBBY_SSH_PORT" -H "$LOBBY_SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
           fi
 
       - name: Deploy website (Node server)
@@ -109,7 +126,7 @@ jobs:
             echo "Invalid AGENT_OS_WALLETCONNECT_PROJECT_ID format" >&2
             exit 1
           fi
-          SSH="ssh -i ~/.ssh/website_key -p ${{ secrets.SSH_PORT }} ${{ secrets.SSH_USER_WEBSITE }}@${{ secrets.SSH_HOST }}"
+          SSH="ssh -i ~/.ssh/website_key -p ${{ secrets.SSH_PORT || '22' }} ${{ secrets.SSH_USER_WEBSITE }}@${{ secrets.SSH_HOST }}"
           # The server keeps a git checkout at SSH_PATH_WEBSITE.
           # Pull the pushed commit, install deps, restart under pm2, verify health.
           # Fully userspace — NO sudo. nvm is sourced because a non-interactive SSH shell
@@ -141,7 +158,7 @@ jobs:
             echo "Invalid live test-admin configuration" >&2
             exit 1
           fi
-          SSH="ssh -i ~/.ssh/lobby_key -p ${{ secrets.SSH_PORT }} ${{ secrets.SSH_USER_LOBBY }}@${{ secrets.SSH_HOST }}"
+          SSH="ssh -i ~/.ssh/lobby_key -p ${{ secrets.SSH_PORT_LOBBY || '22' }} ${{ secrets.SSH_USER_LOBBY }}@${{ secrets.SSH_HOST_LOBBY }}"
           # The server keeps a git checkout at SSH_PATH_LOBBY.
           # Pull the pushed commit, install deps, restart under pm2, verify health.
           # Fully userspace — NO sudo. nvm is sourced because a non-interactive SSH shell
@@ -178,7 +195,7 @@ jobs:
           fi
           printf '%s\n' "$WALLET_SSH_KEY" > ~/.ssh/wallet_key
           chmod 600 ~/.ssh/wallet_key
-          SSH="ssh -i ~/.ssh/wallet_key -p ${{ secrets.SSH_PORT }} ${WALLET_SSH_USER}@${{ secrets.SSH_HOST }}"
+          SSH="ssh -i ~/.ssh/wallet_key -p ${{ secrets.SSH_PORT_LOBBY || '22' }} ${WALLET_SSH_USER}@${{ secrets.SSH_HOST_LOBBY }}"
           $SSH "set -e; \
             export NVM_DIR=\"\$HOME/.nvm\"; [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"; \
             cd '${WALLET_SSH_PATH}'; \
