@@ -217,15 +217,31 @@ interface PersistedHostedTaskState {
   tasks: Record<string, HostedTaskRecord>;
 }
 
+const REFUND_QUALIFYING_FAILURE_THRESHOLD = 5;
+
+function hasQualifyingRefundFailures(
+  task: Pick<HostedTaskRecord, 'deliveryAttempts' | 'repairFailureCount'>,
+): boolean {
+  return (
+    (task.deliveryAttempts ?? 0) >= REFUND_QUALIFYING_FAILURE_THRESHOLD ||
+    (task.repairFailureCount ?? 0) >= REFUND_QUALIFYING_FAILURE_THRESHOLD
+  );
+}
+
+function deriveRefundEligibleDisplayFlag(
+  task: Pick<HostedTaskRecord, 'status' | 'reconciliationRequired' | 'deliveryAttempts' | 'repairFailureCount'>,
+): boolean {
+  if (task.status === 'delivered' || task.status === 'refunded') return false;
+  return !task.reconciliationRequired && hasQualifyingRefundFailures(task);
+}
+
 function toPublicTask(t: HostedTaskRecord): PublicHostedTaskRecord {
   const { privateRetrievalToken, ...rest } = t;
-  // Repair pre-fix persisted tasks that set `refundEligible` solely to pause polling during manual reconciliation
-  const hasQualifyingFailures = (rest.deliveryAttempts ?? 0) >= 5 || (rest.repairFailureCount ?? 0) >= 5;
-  const repairedRefundEligible =
-    rest.reconciliationRequired && !hasQualifyingFailures ? false : rest.refundEligible;
+  // Derive display-only `refundEligible` strictly from qualifying failure counters — never trust a stale boolean.
+  const derivedRefundEligible = deriveRefundEligibleDisplayFlag(rest);
   return {
     ...structuredClone(rest),
-    ...(repairedRefundEligible !== undefined ? { refundEligible: repairedRefundEligible } : {}),
+    refundEligible: derivedRefundEligible,
     hasPrivateArtifact: t.status === 'delivered' && Boolean(privateRetrievalToken || t.deliverySha256),
   };
 }
@@ -1442,8 +1458,8 @@ export class HostedTaskRunner {
           processed += 1;
           continue;
         }
-        // Respect reconciliation pause, exponential backoff & stop automatic delivery retries once refundEligible is reached!
-        if (task.reconciliationRequired || task.refundEligible) continue;
+        // Respect reconciliation pause, exponential backoff & stop automatic delivery retries once qualifying failure threshold is reached!
+        if (task.reconciliationRequired || hasQualifyingRefundFailures(task)) continue;
         if (task.nextRetryAfterIso && Date.parse(task.nextRetryAfterIso) > now) continue;
         await this.executeTask(task.taskId);
         processed += 1;
@@ -2374,18 +2390,12 @@ export class HostedTaskRunner {
         throw new Error(`REFUND_NOT_ELIGIBLE: Order "${task.orderId}" is in status "${ord.status}" (not paid_delivery_pending).`);
       }
 
-      // Enforce qualifying failure threshold for automatic/instant internal credits unless operator explicitly overrides.
-      // Manual reconciliation pauses polling WITHOUT authorizing a ledger credit (0 CCD credited; support case opened).
-      const hasQualifyingFailures =
-        (task.deliveryAttempts ?? 0) >= 5 || (task.repairFailureCount ?? 0) >= 5;
-      if (task.reconciliationRequired && !hasQualifyingFailures && task.refundEligible) {
-        // Repair pre-fix tasks that set refundEligible solely to pause polling during reconciliation!
-        task.refundEligible = false;
-      }
-      const eligibleForInstantCredit =
-        Boolean(opts?.operatorOverride) ||
-        (!task.reconciliationRequired && Boolean(task.refundEligible)) ||
-        hasQualifyingFailures;
+      // Enforce qualifying failure counters strictly for automatic/instant internal credits unless operator explicitly overrides.
+      // A persisted display boolean (`task.refundEligible`) is NEVER an authorization source; manual reconciliation pauses polling
+      // without granting a ledger credit (0 CCD credited; support case opened).
+      const hasQualifyingFailures = hasQualifyingRefundFailures(task);
+      task.refundEligible = deriveRefundEligibleDisplayFlag(task);
+      const eligibleForInstantCredit = Boolean(opts?.operatorOverride) || hasQualifyingFailures;
       if (!eligibleForInstantCredit) {
         const caseId = task.supportCaseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
         task.supportCaseId = caseId;

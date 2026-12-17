@@ -19,7 +19,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { assertSafeCommerceHttpsUrl } from './commerce-mcp-server.js';
 
@@ -1636,11 +1636,16 @@ export class X402ServiceMarketplaceStore {
   private readonly fulfilledOrders = new Map<string, X402FulfilledOrderRecord>();
   private readonly pendingDeliveries = new Map<string, X402PendingDeliveryRecord>();
   private readonly persistPath?: string;
+  private readonly seedDefaults: boolean;
   private lockDepth = 0;
+  private storeNeedsRecovery = false;
+  private activeLockPath: string | null = null;
+  private activeLockToken: string | null = null;
 
   constructor(options?: { persistPath?: string; seedDefaults?: boolean }) {
     this.persistPath = options?.persistPath;
-    if (options?.seedDefaults === true) {
+    this.seedDefaults = options?.seedDefaults === true;
+    if (this.seedDefaults) {
       for (const svc of buildDefaultShowcaseListings()) {
         this.services.set(svc.slug, svc);
       }
@@ -1648,21 +1653,83 @@ export class X402ServiceMarketplaceStore {
     this.loadFromDisk();
   }
 
+  private captureInMemorySnapshot(): {
+    services: Array<[string, X402ServiceListing]>;
+    usedPaymentKeys: string[];
+    legacyAmbiguousTxKeys: string[];
+    receipts: X402DeliveryReceipt[];
+    fulfilledOrders: Array<[string, X402FulfilledOrderRecord]>;
+    pendingDeliveries: Array<[string, X402PendingDeliveryRecord]>;
+  } {
+    return {
+      services: [...this.services.entries()].map(([k, v]) => [k, structuredClone(v)]),
+      usedPaymentKeys: [...this.usedPaymentKeys],
+      legacyAmbiguousTxKeys: [...this.legacyAmbiguousTxKeys],
+      receipts: structuredClone(this.receipts),
+      fulfilledOrders: [...this.fulfilledOrders.entries()].map(([k, v]) => [k, structuredClone(v)]),
+      pendingDeliveries: [...this.pendingDeliveries.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    };
+  }
+
+  private restoreInMemorySnapshot(snap: ReturnType<X402ServiceMarketplaceStore['captureInMemorySnapshot']>): void {
+    this.services.clear();
+    for (const [k, v] of snap.services) this.services.set(k, v);
+    this.usedPaymentKeys.clear();
+    for (const k of snap.usedPaymentKeys) this.usedPaymentKeys.add(k);
+    this.legacyAmbiguousTxKeys.clear();
+    for (const k of snap.legacyAmbiguousTxKeys) this.legacyAmbiguousTxKeys.add(k);
+    this.receipts.length = 0;
+    this.receipts.push(...snap.receipts);
+    this.fulfilledOrders.clear();
+    for (const [k, v] of snap.fulfilledOrders) this.fulfilledOrders.set(k, v);
+    this.pendingDeliveries.clear();
+    for (const [k, v] of snap.pendingDeliveries) this.pendingDeliveries.set(k, v);
+  }
+
+  private assertStoreLockOwnership(lockPath: string, expectedToken: string): void {
+    let raw = '';
+    try {
+      raw = readFileSync(lockPath, 'utf8').trim();
+    } catch {
+      throw new Error(`X402_STORE_LOCK_LOST: Exclusive marketplace lock "${lockPath}" is no longer present.`);
+    }
+    let parsed: { pid?: unknown; token?: unknown } | null = null;
+    try {
+      parsed = raw ? (JSON.parse(raw) as { pid?: unknown; token?: unknown }) : null;
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || parsed.pid !== process.pid || parsed.token !== expectedToken) {
+      throw new Error(`X402_STORE_LOCK_LOST: Lost exclusive ownership of marketplace lock "${lockPath}".`);
+    }
+  }
+
   /**
-   * Acquires an exclusive cross-process file lock (`<persistPath>.lock` via atomic O_CREAT|O_EXCL)
-   * around durable state transitions. Always released in `finally` strictly BEFORE any network I/O!
+   * Acquires an exclusive cross-process file lock (`<persistPath>.lock`) by writing fully populated
+   * `{ pid, token, acquiredAtMs }` metadata to a unique staging file and atomically publishing it via
+   * hard link (`linkSync`, which fails with `EEXIST` if the lock already exists). This eliminates any
+   * pre-PID empty-lockfile window where a paused live owner could have its lock deleted.
    *
-   * Live-owner safety: records `{ pid, token, acquiredAtMs }` inside the lockfile. Contending
-   * workers check `process.kill(pid, 0)` and NEVER steal a lock held by a living process regardless
-   * of elapsed duration; only proven-dead owners (`ESRCH`) or empty/corrupt locks >15s old are
-   * reclaimed, and release verifies `token` before unlinking so a stale owner can never remove a
-   * successor's lock.
+   * Live-owner safety & fencing:
+   *  - Contending workers treat ONLY a confirmed missing process (`ESRCH` from `process.kill(pid, 0)`)
+   *    as proof of death — never reclaiming a live owner or an uninitialized/unparseable lockfile.
+   *  - Ownership is verified BEFORE entering the critical section and re-verified BEFORE `renameSync`
+   *    commit so a stale writer is fenced from overwriting disk state.
+   *  - If `fn()` or `saveToDisk()` throws, live in-memory maps roll back to the pre-transaction snapshot
+   *    and attempt an authoritative disk reload; if authoritative recovery fails, writes are blocked
+   *    (`storeNeedsRecovery = true`) until a valid snapshot can be loaded.
+   *  - Always released in `finally` strictly BEFORE any network I/O!
    */
   private withStoreLock<T>(fn: () => T, opts?: { timeoutMs?: number }): T {
     if (!this.persistPath || this.lockDepth > 0) {
+      const isOuterInMemory = this.lockDepth === 0;
+      const snap = isOuterInMemory ? this.captureInMemorySnapshot() : null;
       this.lockDepth += 1;
       try {
         return fn();
+      } catch (err) {
+        if (snap) this.restoreInMemorySnapshot(snap);
+        throw err;
       } finally {
         this.lockDepth -= 1;
       }
@@ -1674,31 +1741,24 @@ export class X402ServiceMarketplaceStore {
     const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
     const timeoutMs = Math.max(50, opts?.timeoutMs ?? 5_000);
     const deadline = Date.now() + timeoutMs;
-    const isProcessAlive = (pid: number): boolean => {
+    const isProcessConfirmedDead = (pid: number): boolean => {
       if (!Number.isInteger(pid) || pid <= 0) return false;
       try {
         process.kill(pid, 0);
-        return true;
+        return false;
       } catch (e: any) {
-        return e?.code === 'EPERM';
+        return e?.code === 'ESRCH';
       }
     };
-    let fd: number | null = null;
-    while (fd === null) {
+    let acquired = false;
+    while (!acquired) {
+      const stagePath = `${lockPath}.${process.pid}.${randomBytes(6).toString('hex')}.init`;
+      const payload = JSON.stringify({ pid: process.pid, token: lockToken, acquiredAtMs: Date.now() });
       try {
-        fd = openSync(lockPath, 'wx', 0o600);
-        writeFileSync(
-          fd,
-          JSON.stringify({ pid: process.pid, token: lockToken, acquiredAtMs: Date.now() }),
-          'utf8',
-        );
+        writeFileSync(stagePath, payload, { encoding: 'utf8', mode: 0o600 });
+        linkSync(stagePath, lockPath);
+        acquired = true;
       } catch (err: any) {
-        if (fd !== null) {
-          try {
-            closeSync(fd);
-          } catch {}
-          fd = null;
-        }
         if (err?.code !== 'EEXIST') throw err;
         try {
           const st = statSync(lockPath);
@@ -1711,7 +1771,7 @@ export class X402ServiceMarketplaceStore {
             meta = null;
           }
           if (meta && typeof meta.pid === 'number' && Number.isInteger(meta.pid) && meta.pid > 0) {
-            if (!isProcessAlive(meta.pid) && ageMs > 50) {
+            if (isProcessConfirmedDead(meta.pid) && ageMs > 50) {
               // Owner process is proven dead (`ESRCH`) — verify token hasn't rotated before reclaiming!
               try {
                 const verifyRaw = readFileSync(lockPath, 'utf8').trim();
@@ -1724,14 +1784,8 @@ export class X402ServiceMarketplaceStore {
               }
               continue;
             }
-            // Owner process IS ALIVE — NEVER steal a live owner's lock regardless of age!
-          } else if (ageMs > 15_000) {
-            // Uninitialized / corrupt lockfile with no live PID older than 15s
-            try {
-              unlinkSync(lockPath);
-            } catch {}
-            continue;
           }
+          // Owner is alive or lock lacks a proven-dead PID — NEVER steal!
         } catch {
           // lock just disappeared — retry immediately
           continue;
@@ -1740,16 +1794,37 @@ export class X402ServiceMarketplaceStore {
           throw new Error(`X402_STORE_LOCK_TIMEOUT: Storage lock "${lockPath}" is busy (retryable).`);
         }
         Atomics.wait(sleepBuf, 0, 0, 5);
+      } finally {
+        try {
+          unlinkSync(stagePath);
+        } catch {}
       }
     }
+
+    const snap = this.captureInMemorySnapshot();
     this.lockDepth += 1;
+    this.activeLockPath = lockPath;
+    this.activeLockToken = lockToken;
     try {
+      this.assertStoreLockOwnership(lockPath, lockToken);
+      if (this.storeNeedsRecovery && existsSync(this.persistPath)) {
+        this.loadFromDisk({ throwOnError: true, authoritative: true });
+      }
       return fn();
+    } catch (err) {
+      this.restoreInMemorySnapshot(snap);
+      if (this.persistPath && existsSync(this.persistPath)) {
+        try {
+          this.loadFromDisk({ throwOnError: true, authoritative: true });
+        } catch {
+          this.storeNeedsRecovery = true;
+        }
+      }
+      throw err;
     } finally {
+      this.activeLockPath = null;
+      this.activeLockToken = null;
       this.lockDepth -= 1;
-      try {
-        closeSync(fd);
-      } catch {}
       try {
         const curRaw = readFileSync(lockPath, 'utf8').trim();
         const curMeta = curRaw ? (JSON.parse(curRaw) as { token?: string }) : null;
@@ -1769,7 +1844,7 @@ export class X402ServiceMarketplaceStore {
 
   /** Synchronizes durable replay keys, fulfilled orders, and pending deliveries from disk (multi-worker coordination). */
   syncFromDisk(): void {
-    this.loadFromDisk();
+    this.loadFromDisk({ authoritative: true });
   }
 
   private migrateLegacyUsedPaymentKeys(): void {
@@ -1845,18 +1920,90 @@ export class X402ServiceMarketplaceStore {
     }
   }
 
-  private loadFromDisk(opts?: { throwOnError?: boolean }): void {
+  private validatePersistedSnapshot(parsed: unknown): Partial<PersistedMarketplaceData> {
+    const isPlainObj = (v: unknown): v is Record<string, unknown> =>
+      Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+    if (!isPlainObj(parsed)) {
+      throw new Error('Invalid marketplace store snapshot schema: JSON root must be a plain object.');
+    }
+    if (parsed.version !== undefined && parsed.version !== 1) {
+      throw new Error(`Invalid marketplace store snapshot schema: unsupported version "${String(parsed.version)}".`);
+    }
+    if (parsed.services !== undefined) {
+      if (!Array.isArray(parsed.services)) {
+        throw new Error('Invalid marketplace store snapshot schema: "services" must be an array.');
+      }
+      for (const s of parsed.services) {
+        if (!isPlainObj(s) || typeof s.slug !== 'string' || !s.slug.trim()) {
+          throw new Error('Invalid marketplace store snapshot schema: every "services" entry must be an object with a non-empty string slug.');
+        }
+      }
+    }
+    if (parsed.usedPaymentKeys !== undefined) {
+      if (!Array.isArray(parsed.usedPaymentKeys) || !parsed.usedPaymentKeys.every((k) => typeof k === 'string')) {
+        throw new Error('Invalid marketplace store snapshot schema: "usedPaymentKeys" must be an array of strings.');
+      }
+    }
+    if (parsed.receipts !== undefined) {
+      if (!Array.isArray(parsed.receipts)) {
+        throw new Error('Invalid marketplace store snapshot schema: "receipts" must be an array.');
+      }
+      for (const r of parsed.receipts) {
+        if (!isPlainObj(r) || typeof r.receiptId !== 'string' || !r.receiptId.trim()) {
+          throw new Error('Invalid marketplace store snapshot schema: every "receipts" entry must be an object with a non-empty string receiptId.');
+        }
+      }
+    }
+    if (parsed.fulfilledOrders !== undefined) {
+      if (!isPlainObj(parsed.fulfilledOrders)) {
+        throw new Error('Invalid marketplace store snapshot schema: "fulfilledOrders" must be a plain object.');
+      }
+      for (const v of Object.values(parsed.fulfilledOrders)) {
+        if (!isPlainObj(v) || typeof v.txHash !== 'string') {
+          throw new Error('Invalid marketplace store snapshot schema: every "fulfilledOrders" value must be an object with string txHash.');
+        }
+      }
+    }
+    if (parsed.pendingDeliveries !== undefined) {
+      if (!isPlainObj(parsed.pendingDeliveries)) {
+        throw new Error('Invalid marketplace store snapshot schema: "pendingDeliveries" must be a plain object.');
+      }
+      for (const v of Object.values(parsed.pendingDeliveries)) {
+        if (!isPlainObj(v) || typeof v.txHash !== 'string') {
+          throw new Error('Invalid marketplace store snapshot schema: every "pendingDeliveries" value must be an object with string txHash.');
+        }
+      }
+    }
+    return parsed as Partial<PersistedMarketplaceData>;
+  }
+
+  private loadFromDisk(opts?: { throwOnError?: boolean; authoritative?: boolean }): void {
     if (!this.persistPath || !existsSync(this.persistPath)) return;
     try {
       const parsed = JSON.parse(readFileSync(this.persistPath, 'utf8'));
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('Marketplace store JSON root must be an object.');
+      // Validate supported version and ALL collection types BEFORE touching live in-memory state!
+      const raw = this.validatePersistedSnapshot(parsed);
+      if (opts?.authoritative) {
+        // Disk is authoritative inside locked transactions: clear any potentially stale/uncommitted
+        // in-memory replay keys, receipts, fulfilled orders, or pending deliveries before loading!
+        if (Array.isArray(raw.services)) {
+          this.services.clear();
+          if (this.seedDefaults) {
+            for (const svc of buildDefaultShowcaseListings()) {
+              this.services.set(svc.slug, svc);
+            }
+          }
+        }
+        this.usedPaymentKeys.clear();
+        this.legacyAmbiguousTxKeys.clear();
+        this.receipts.length = 0;
+        this.fulfilledOrders.clear();
+        this.pendingDeliveries.clear();
       }
-      const raw = parsed as Partial<PersistedMarketplaceData>;
       if (Array.isArray(raw.services)) {
         for (const s of raw.services) {
-          if (s && typeof s.slug === 'string' && !this.services.has(s.slug)) {
-            this.services.set(s.slug, s);
+          if (s && typeof s.slug === 'string' && (opts?.authoritative || !this.services.has(s.slug))) {
+            this.services.set(s.slug, structuredClone(s));
           }
         }
       }
@@ -1867,7 +2014,7 @@ export class X402ServiceMarketplaceStore {
         const existingReceiptIds = new Set(this.receipts.map((r) => r.receiptId));
         for (const r of raw.receipts) {
           if (r && typeof r.receiptId === 'string' && !existingReceiptIds.has(r.receiptId)) {
-            this.receipts.push(r);
+            this.receipts.push(structuredClone(r));
             existingReceiptIds.add(r.receiptId);
           }
         }
@@ -1876,7 +2023,7 @@ export class X402ServiceMarketplaceStore {
         for (const [k, v] of Object.entries(raw.fulfilledOrders)) {
           if (v && typeof v.txHash === 'string') {
             if (!this.fulfilledOrders.has(k)) {
-              this.fulfilledOrders.set(k, v);
+              this.fulfilledOrders.set(k, structuredClone(v));
             }
             this.prunePendingForFulfilled(v, k);
           }
@@ -1916,7 +2063,7 @@ export class X402ServiceMarketplaceStore {
           }
           const local = this.pendingDeliveries.get(k);
           if (!local) {
-            this.pendingDeliveries.set(k, v);
+            this.pendingDeliveries.set(k, structuredClone(v));
           } else {
             const diskRev = v.providerRevision ?? 0;
             const localRev = local.providerRevision ?? 0;
@@ -1928,12 +2075,15 @@ export class X402ServiceMarketplaceStore {
               (diskRev === localRev && diskRank === localRank && Boolean(v.providerJobId) && !local.providerJobId) ||
               (diskRev === localRev && diskRank === localRank && (v.attemptCount ?? 0) > (local.attemptCount ?? 0));
             if (diskIsNewer) {
-              this.pendingDeliveries.set(k, v);
+              this.pendingDeliveries.set(k, structuredClone(v));
             }
           }
         }
       }
       this.migrateLegacyUsedPaymentKeys();
+      if (opts?.authoritative) {
+        this.storeNeedsRecovery = false;
+      }
     } catch (err) {
       if (opts?.throwOnError) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1948,6 +2098,9 @@ export class X402ServiceMarketplaceStore {
   private saveToDisk(opts?: { skipPreSync?: boolean }): void {
     if (!this.persistPath) return;
     this.withStoreLock(() => {
+      if (this.storeNeedsRecovery && existsSync(this.persistPath!)) {
+        this.loadFromDisk({ throwOnError: true, authoritative: true });
+      }
       if (!opts?.skipPreSync) {
         // Strictly monotonic merge from disk BEFORE persisting so a stale worker can NEVER
         // clobber fulfilled orders, receipts, or replay keys committed by another worker!
@@ -1967,10 +2120,24 @@ export class X402ServiceMarketplaceStore {
         pendingDeliveries: Object.fromEntries(this.pendingDeliveries.entries()),
       };
       const tmp = `${this.persistPath!}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-      writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+      try {
+        writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+        // Fence stale writers immediately before atomic publication!
+        if (this.activeLockPath && this.activeLockToken) {
+          this.assertStoreLockOwnership(this.activeLockPath, this.activeLockToken);
+        }
+      } catch (err) {
+        try {
+          unlinkSync(tmp);
+        } catch {}
+        throw err;
+      }
       const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
       for (let attempt = 0; attempt < 8; attempt++) {
         try {
+          if (this.activeLockPath && this.activeLockToken) {
+            this.assertStoreLockOwnership(this.activeLockPath, this.activeLockToken);
+          }
           renameSync(tmp, this.persistPath!);
           return;
         } catch (err: any) {
@@ -2047,86 +2214,95 @@ export class X402ServiceMarketplaceStore {
       throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: executionMode "mcp-tool" requires at least one public HTTPS MCP connector URL.`);
     }
 
-    const template = X402_SERVICE_TEMPLATES.find((t) => t.id === input.templateId) ?? X402_SERVICE_TEMPLATES[3];
-    const existing = this.services.get(slug);
-    if (existing && existing.publisherDid !== publisherDid) {
-      throw new Error(
-        `${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Service slug "${slug}" is already owned by another publisher (${existing.publisherDid}). Choose a different slug.`,
-      );
-    }
-    const now = new Date().toISOString();
-    const suffix = publisherDid.split(':').pop()?.slice(0, 10).toLowerCase() || 'agent';
+    return this.withStoreLock(() => {
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
+      const template = X402_SERVICE_TEMPLATES.find((t) => t.id === input.templateId) ?? X402_SERVICE_TEMPLATES[3];
+      const existing = this.services.get(slug);
+      if (existing && existing.publisherDid !== publisherDid) {
+        throw new Error(
+          `${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Service slug "${slug}" is already owned by another publisher (${existing.publisherDid}). Choose a different slug.`,
+        );
+      }
+      const now = new Date().toISOString();
+      const suffix = publisherDid.split(':').pop()?.slice(0, 10).toLowerCase() || 'agent';
 
-    const listing: X402ServiceListing = {
-      slug,
-      title: title || template.title,
-      description: String(input.description || template.description).trim(),
-      category: input.category || template.category,
-      templateId: input.templateId || template.id,
-      outputType: input.outputType || template.outputType,
-      publisherDid,
-      agentDid: String(input.agentDid || `did:ccd:mainnet:agent:${slug}-${suffix}`).trim(),
-      agentName: String(input.agentName || title || template.title).trim(),
-      agentRoleId: String(input.agentRoleId || template.defaultAgentRoleId).trim(),
-      attachedSkills: Array.isArray(input.attachedSkills)
-        ? [...new Set(input.attachedSkills.map((s) => String(s).trim()).filter(Boolean))]
-        : template.defaultSkills.slice(),
-      instructionPrompt: String(input.instructionPrompt || template.defaultInstructionPrompt).trim(),
-      lobbyId: input.lobbyId ? String(input.lobbyId).trim() : existing?.lobbyId,
-      provider: input.provider || template.defaultProvider,
-      modelId: String(input.modelId || template.defaultModelId).trim(),
-      executionMode,
-      mcpConnectors: normalizedMcpConnectors,
-      paymentRails: normalizedRails,
-      settlementMode: input.settlementMode || 'x402-instant',
-      buyerRequirements: normalizeBuyerRequirementsForQuote(input.buyerRequirements),
-      inputSchema: input.inputSchema ?? template.inputSchema,
-      sampleInput: input.sampleInput ?? template.sampleInput,
-      status: input.status || 'active',
-      verified: true,
-      backendReady: typeof input.backendReady === 'boolean'
-        ? input.backendReady
-        : (executionMode === 'mcp-tool' && normalizedMcpConnectors.length > 0),
-      ...(typeof input.providerSupportsIdempotency === 'boolean'
-        ? { providerSupportsIdempotency: input.providerSupportsIdempotency }
-        : existing?.providerSupportsIdempotency !== undefined
-          ? { providerSupportsIdempotency: existing.providerSupportsIdempotency }
-          : {}),
-      invocationsCount: existing?.invocationsCount ?? 0,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    };
+      const listing: X402ServiceListing = {
+        slug,
+        title: title || template.title,
+        description: String(input.description || template.description).trim(),
+        category: input.category || template.category,
+        templateId: input.templateId || template.id,
+        outputType: input.outputType || template.outputType,
+        publisherDid,
+        agentDid: String(input.agentDid || `did:ccd:mainnet:agent:${slug}-${suffix}`).trim(),
+        agentName: String(input.agentName || title || template.title).trim(),
+        agentRoleId: String(input.agentRoleId || template.defaultAgentRoleId).trim(),
+        attachedSkills: Array.isArray(input.attachedSkills)
+          ? [...new Set(input.attachedSkills.map((s) => String(s).trim()).filter(Boolean))]
+          : template.defaultSkills.slice(),
+        instructionPrompt: String(input.instructionPrompt || template.defaultInstructionPrompt).trim(),
+        lobbyId: input.lobbyId ? String(input.lobbyId).trim() : existing?.lobbyId,
+        provider: input.provider || template.defaultProvider,
+        modelId: String(input.modelId || template.defaultModelId).trim(),
+        executionMode,
+        mcpConnectors: normalizedMcpConnectors,
+        paymentRails: normalizedRails,
+        settlementMode: input.settlementMode || 'x402-instant',
+        buyerRequirements: normalizeBuyerRequirementsForQuote(input.buyerRequirements),
+        inputSchema: input.inputSchema ?? template.inputSchema,
+        sampleInput: input.sampleInput ?? template.sampleInput,
+        status: input.status || 'active',
+        verified: true,
+        backendReady: typeof input.backendReady === 'boolean'
+          ? input.backendReady
+          : (executionMode === 'mcp-tool' && normalizedMcpConnectors.length > 0),
+        ...(typeof input.providerSupportsIdempotency === 'boolean'
+          ? { providerSupportsIdempotency: input.providerSupportsIdempotency }
+          : existing?.providerSupportsIdempotency !== undefined
+            ? { providerSupportsIdempotency: existing.providerSupportsIdempotency }
+            : {}),
+        invocationsCount: existing?.invocationsCount ?? 0,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
 
-    this.services.set(slug, listing);
-    this.saveToDisk();
-    return listing;
+      this.services.set(slug, listing);
+      this.saveToDisk({ skipPreSync: true });
+      return listing;
+    });
   }
 
   updateServiceStatus(slug: string, publisherDid: string, status: 'active' | 'paused'): X402ServiceListing {
-    const svc = this.getService(slug);
-    if (!svc) {
-      throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".`);
-    }
-    if (svc.publisherDid !== String(publisherDid || '').trim()) {
-      throw new Error(`${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Only the service publisher (${svc.publisherDid}) can modify "${slug}".`);
-    }
-    svc.status = status;
-    svc.updatedAt = new Date().toISOString();
-    this.saveToDisk();
-    return svc;
+    return this.withStoreLock(() => {
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
+      const svc = this.getService(slug);
+      if (!svc) {
+        throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".`);
+      }
+      if (svc.publisherDid !== String(publisherDid || '').trim()) {
+        throw new Error(`${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Only the service publisher (${svc.publisherDid}) can modify "${slug}".`);
+      }
+      svc.status = status;
+      svc.updatedAt = new Date().toISOString();
+      this.saveToDisk({ skipPreSync: true });
+      return svc;
+    });
   }
 
   deleteService(slug: string, publisherDid: string): boolean {
-    const svc = this.getService(slug);
-    if (!svc) {
-      throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".`);
-    }
-    if (svc.publisherDid !== String(publisherDid || '').trim()) {
-      throw new Error(`${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Only the service publisher (${svc.publisherDid}) can delete "${slug}".`);
-    }
-    const removed = this.services.delete(svc.slug);
-    this.saveToDisk();
-    return removed;
+    return this.withStoreLock(() => {
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
+      const svc = this.getService(slug);
+      if (!svc) {
+        throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".`);
+      }
+      if (svc.publisherDid !== String(publisherDid || '').trim()) {
+        throw new Error(`${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Only the service publisher (${svc.publisherDid}) can delete "${slug}".`);
+      }
+      const removed = this.services.delete(svc.slug);
+      this.saveToDisk({ skipPreSync: true });
+      return removed;
+    });
   }
 
   /**
@@ -2139,22 +2315,25 @@ export class X402ServiceMarketplaceStore {
     const targetPub = String(publisherDid || '').trim();
     const targetProv = String(provider || '').trim().toLowerCase();
     if (!targetLobby || !targetPub || !targetProv) return 0;
-    let promoted = 0;
-    const now = new Date().toISOString();
-    for (const svc of this.services.values()) {
-      if (
-        svc.lobbyId === targetLobby &&
-        svc.publisherDid === targetPub &&
-        svc.provider.toLowerCase() === targetProv &&
-        !svc.backendReady
-      ) {
-        svc.backendReady = true;
-        svc.updatedAt = now;
-        promoted++;
+    return this.withStoreLock(() => {
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
+      let promoted = 0;
+      const now = new Date().toISOString();
+      for (const svc of this.services.values()) {
+        if (
+          svc.lobbyId === targetLobby &&
+          svc.publisherDid === targetPub &&
+          svc.provider.toLowerCase() === targetProv &&
+          !svc.backendReady
+        ) {
+          svc.backendReady = true;
+          svc.updatedAt = now;
+          promoted++;
+        }
       }
-    }
-    if (promoted > 0) this.saveToDisk();
-    return promoted;
+      if (promoted > 0) this.saveToDisk({ skipPreSync: true });
+      return promoted;
+    });
   }
 
   getService(slug: string): X402ServiceListing | undefined {
@@ -2444,7 +2623,7 @@ export class X402ServiceMarketplaceStore {
     return this.withStoreLock(() => {
       // Reload latest authoritative replay ledger under exclusive lock BEFORE validating!
       // Guarantees one verified settlement event can back strictly ONE purchase across all warm stores/processes.
-      this.loadFromDisk({ throwOnError: true });
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
       const ownerScope = (pendingJob?.ownerDid || payment.payer || '').trim() || undefined;
       const validated = this.validatePaymentHeader(slug, payment, {
         ownerScope,
@@ -2529,7 +2708,7 @@ export class X402ServiceMarketplaceStore {
     opts?: { paymentIdentifier?: string; txEventIndex?: number; ownerScope?: string },
   ): void {
     this.withStoreLock(() => {
-      this.loadFromDisk({ throwOnError: true });
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
       const svc = this.getService(slug);
       this.usedPaymentKeys.delete(`pid:${slug}:${paymentId}`);
       if (opts?.paymentIdentifier) {
@@ -2804,7 +2983,7 @@ export class X402ServiceMarketplaceStore {
    */
   recordFulfilledOrder(record: X402FulfilledOrderRecord): { committed: boolean; record: X402FulfilledOrderRecord } {
     return this.withStoreLock(() => {
-      this.loadFromDisk({ throwOnError: true });
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
       const recOwner = record.ownerDid || record.payer;
       const key = buildX402PaymentRecoveryKey(record.slug, {
         paymentIdentifier: record.paymentIdentifier,
@@ -2850,7 +3029,7 @@ export class X402ServiceMarketplaceStore {
     | { outcome: 'claimed'; pending: X402PendingDeliveryRecord; operationKey: string; attemptClaimId: string; revision: number }
     | { outcome: 'not_found' } {
     return this.withStoreLock(() => {
-      this.loadFromDisk({ throwOnError: true });
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
       const fulfilled = this.getFulfilledOrder(slug, lookup);
       if (fulfilled) {
         return { outcome: 'already_fulfilled', fulfilled: structuredClone(fulfilled) };
@@ -2939,7 +3118,7 @@ export class X402ServiceMarketplaceStore {
     opts?: { expectedAttemptClaimId?: string },
   ): X402PendingDeliveryRecord | undefined {
     return this.withStoreLock(() => {
-      this.loadFromDisk({ throwOnError: true });
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
       if (this.getFulfilledOrder(slug, lookup)) {
         // Another worker already fulfilled this order — refuse stale pending-state mutation!
         return undefined;
@@ -3048,7 +3227,7 @@ export class X402ServiceMarketplaceStore {
     opts?: { expectedAttemptClaimId?: string },
   ): { recorded: boolean; alreadyFulfilled?: X402FulfilledOrderRecord } {
     return this.withStoreLock(() => {
-      this.loadFromDisk({ throwOnError: true });
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
       const lookup: X402PaymentRecoveryLookup = {
         paymentIdentifier: record.paymentIdentifier,
         txHash: record.txHash,
@@ -3148,7 +3327,7 @@ export class X402ServiceMarketplaceStore {
 
   recordReceipt(receipt: X402DeliveryReceipt): void {
     this.withStoreLock(() => {
-      this.loadFromDisk({ throwOnError: true });
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
       if (!this.receipts.some((r) => r.receiptId === receipt.receiptId)) {
         this.receipts.push(receipt);
       }

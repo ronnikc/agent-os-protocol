@@ -5245,6 +5245,21 @@ async function main(): Promise<void> {
           assert.ok(earlyCase.caseId.startsWith('case_'));
           assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '15000000', 'No premature credit before 5 failures!');
 
+          // An inconsistent persisted display flag must not grant refund authority.
+          {
+            const original = (d6TaskRunner as any).tasks.get(failTask.taskId);
+            const inconsistent = { ...original, refundEligible: true, reconciliationRequired: false };
+            assert.equal(inconsistent.deliveryAttempts, 1);
+            (d6TaskRunner as any).tasks.set(failTask.taskId, inconsistent);
+            (d6TaskRunner as any).persistTask(inconsistent);
+            const repeated = await d6TaskRunner.resolveUnrecoverableTaskRefund(failTask.taskId, d6OwnerDid, 'Check refund status');
+            assert.equal(repeated.resolution, 'support_case_opened', 'A display flag cannot substitute for qualifying failures');
+            assert.equal(repeated.refundedAtomic, '0');
+            assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '15000000');
+            (d6TaskRunner as any).tasks.set(failTask.taskId, original);
+            (d6TaskRunner as any).persistTask(original);
+          }
+
           // Advance through remaining 4 backoff retries -> after 5th failure, refundEligible === true & auto-ticks stop!
           for (let attempt = 2; attempt <= 5; attempt++) {
             simNowMs += 310_000;
@@ -9571,10 +9586,74 @@ async function main(): Promise<void> {
                       admissionErrors.push('An unreadable snapshot must block dispatch and must not be replaced from a stale cache');
                     }
                   }
-                  // Live-owner stall control: a lockfile owned by a living process MUST NEVER be stolen even if >20s old!
+                  // Fault during publication. A rejected attempt must not survive in a warm store
+                  // (including after an unrelated service update by Worker A once Worker B commits!).
+                  {
+                    const { first, open, consume, file } = freshPair('write-fault');
+                    const before = first.countPendingDeliveries();
+                    const initial = readFileSync(file);
+                    const second = open();
+                    const svcOwner = first.getService(undeclaredSlug)!.publisherDid;
+                    // Fail only this disposable instance, immediately before its first snapshot is written.
+                    const writer = first as unknown as { saveToDisk: (opts?: { skipPreSync?: boolean }) => void };
+                    const save = writer.saveToDisk;
+                    try {
+                      writer.saveToDisk = () => { throw new Error('TEST_SNAPSHOT_WRITE_FAILED'); };
+                      assert.throws(() => consume(first, 'ak_uncommitted'), /TEST_SNAPSHOT_WRITE_FAILED/);
+                    } finally {
+                      writer.saveToDisk = save;
+                    }
+                    assert.deepEqual(readFileSync(file), initial, 'A failed write must preserve the committed file');
+                    if (first.countPendingDeliveries() !== before) {
+                      admissionErrors.push('Rejected admission leaked into memory before commit');
+                    }
+                    consume(second, 'ak_committed');
+                    // Alternative control: an unrelated service update by Worker A after Worker B commits
+                    // MUST NOT persist Worker A's previously rejected admission!
+                    first.updateServiceStatus(undeclaredSlug, svcOwner, 'active');
+                    const claim = (store: X402ServiceMarketplaceStore, id: string) =>
+                      store.claimPendingProviderDispatch(
+                        undeclaredSlug,
+                        { ownerScope: BUYER_A_DID, paymentIdentifier: id },
+                        { attemptClaimId: id, fallbackOperationKey: 'pop_' + id, serviceSupportsIdempotency: false },
+                      );
+                    assert.equal(claim(second, 'ak_committed').outcome, 'claimed');
+                    first.syncFromDisk();
+                    const failedClaim = claim(first, 'ak_uncommitted');
+                    const disk = open();
+                    if (failedClaim.outcome === 'claimed' || disk.countPendingDeliveries() !== before + 1 ||
+                        disk.getPendingDeliveryByLookup(undeclaredSlug, { ownerScope: BUYER_A_DID, paymentIdentifier: 'ak_uncommitted' })) {
+                      admissionErrors.push('Rejected admission became dispatchable or durable after a different worker committed');
+                    }
+                  }
+                  // A syntactically valid object with invalid replay collections is not a usable snapshot.
+                  {
+                    const { first, open, consume, file } = freshPair('bad-shape');
+                    const paymentIdentifier = 'ak_invalid_collections';
+                    consume(first, paymentIdentifier);
+                    const warm = open();
+                    const lookup = { ownerScope: BUYER_A_DID, paymentIdentifier };
+                    const claim = (store: X402ServiceMarketplaceStore, attemptClaimId: string) =>
+                      store.claimPendingProviderDispatch(undeclaredSlug, lookup, {
+                        attemptClaimId, fallbackOperationKey: 'pop_shape', serviceSupportsIdempotency: false,
+                      });
+                    assert.equal(claim(first, 'owner_a').outcome, 'claimed');
+                    const damaged = JSON.stringify({ version: 1, services: {}, usedPaymentKeys: 'invalid', pendingDeliveries: [] });
+                    writeFileSync(file, damaged);
+                    let admitted = false;
+                    try {
+                      admitted = claim(warm, 'owner_b').outcome === 'claimed';
+                    } catch (err) {
+                      if (!/storage|store|schema|invalid|corrupt|read|json|parse|unavailable/i.test(String(err))) throw err;
+                    }
+                    if (admitted || readFileSync(file, 'utf8') !== damaged) {
+                      admissionErrors.push('Invalid replay collections must block dispatch and preserve the damaged snapshot');
+                    }
+                  }
+                  // Live-owner stall, empty-lock fail-closed, dead-owner reclamation & pre-commit fencing controls:
                   {
                     const { utimesSync, existsSync: fsExists, unlinkSync: fsUnlink } = await import('node:fs');
-                    const { first, file } = freshPair('live-lock');
+                    const { first, file, open, consume } = freshPair('live-lock');
                     const lockFile = `${file}.lock`;
                     const liveLockPayload = JSON.stringify({ pid: process.pid, token: 'live_owner_token_1', acquiredAtMs: Date.now() - 25_000 });
                     writeFileSync(lockFile, liveLockPayload, 'utf8');
@@ -9595,13 +9674,50 @@ async function main(): Promise<void> {
                     if (!timedOut) {
                       admissionErrors.push('Live owner lock older than 15s MUST NOT be stolen by a contending worker');
                     }
-                    // Dead-owner lock (unallocated high PID) IS cleanly reclaimed!
+                    // Empty / uninitialized lockfile (no proven-dead PID) MUST NOT be stolen even if >20s old!
+                    writeFileSync(lockFile, '', 'utf8');
+                    utimesSync(lockFile, oldTime, oldTime);
+                    let emptyTimedOut = false;
+                    try {
+                      (first as any).withStoreLock(() => 'should_not_enter_empty', { timeoutMs: 80 });
+                    } catch (err) {
+                      if (/X402_STORE_LOCK_TIMEOUT/.test(String(err))) emptyTimedOut = true;
+                      else throw err;
+                    } finally {
+                      if (fsExists(lockFile)) {
+                        assert.equal(readFileSync(lockFile, 'utf8'), '', 'Empty lockfile without ESRCH proof MUST NOT be deleted!');
+                        fsUnlink(lockFile);
+                      }
+                    }
+                    if (!emptyTimedOut) {
+                      admissionErrors.push('Uninitialized lockfile without confirmed missing PID MUST fail closed');
+                    }
+                    // Dead-owner lock (unallocated high PID -> ESRCH) IS cleanly reclaimed!
                     const deadLockPayload = JSON.stringify({ pid: 999999, token: 'dead_owner_token_1', acquiredAtMs: Date.now() - 25_000 });
                     writeFileSync(lockFile, deadLockPayload, 'utf8');
                     utimesSync(lockFile, oldTime, oldTime);
                     const reclaimed = (first as any).withStoreLock(() => 'reclaimed_ok', { timeoutMs: 500 });
                     if (reclaimed !== 'reclaimed_ok') {
                       admissionErrors.push('Dead owner lock MUST be reclaimed cleanly');
+                    }
+                    // Pre-commit stale-writer fence: if lock ownership changes before renameSync, commit MUST fail & roll back!
+                    const snapshotBeforeFence = readFileSync(file, 'utf8');
+                    const pendingBeforeFence = first.countPendingDeliveries();
+                    let fencedOut = false;
+                    try {
+                      (first as any).withStoreLock(() => {
+                        // Simulate external lock loss / rotation before commit
+                        writeFileSync(lockFile, JSON.stringify({ pid: process.pid, token: 'other_owner_token', acquiredAtMs: Date.now() }), 'utf8');
+                        consume(first, 'ak_fenced_stale_writer');
+                      });
+                    } catch (err) {
+                      if (/X402_STORE_LOCK_LOST/.test(String(err))) fencedOut = true;
+                      else throw err;
+                    } finally {
+                      if (fsExists(lockFile)) fsUnlink(lockFile);
+                    }
+                    if (!fencedOut || first.countPendingDeliveries() !== pendingBeforeFence || readFileSync(file, 'utf8') !== snapshotBeforeFence || open().countPendingDeliveries() !== pendingBeforeFence) {
+                      admissionErrors.push('Stale writer whose lock ownership changed MUST be fenced before commit and rolled back');
                     }
                   }
                   assert.deepEqual(admissionErrors, []);
