@@ -9955,6 +9955,88 @@ async function main(): Promise<void> {
                       if (probe.stdout !== 'blocked') admissionErrors.push('Fallback entered while the SQLite writer held the store');
                     });
                   }
+                  // An idempotency guarantee added after dispatch cannot cover an older, unkeyed request.
+                  for (const paused of [false, true]) {
+                    const { first, open, consume, file } = freshPair('changed-contract-' + paused);
+                    const id = 'ak_contract_' + paused;
+                    const ref = { ownerScope: BUYER_A_DID, paymentIdentifier: id };
+                    consume(first, id);
+                    const disk = JSON.parse(readFileSync(file, 'utf8'));
+                    const row = Object.values(disk.pendingDeliveries).find((r: any) => r.paymentIdentifier === id) as any;
+                    assert.ok(row);
+                    for (const field of ['providerStatus', 'providerRevision', 'providerAttemptClaimId',
+                      'providerAttemptStartedAt', 'providerJobId', 'providerOperationKey', 'providerSupportsIdempotency']) {
+                      delete row[field];
+                    }
+                    row.attemptCount = 1;
+                    row.error = 'Legacy upstream accepted the request and dropped its response';
+                    writeFileSync(file, JSON.stringify(disk));
+                    if (paused) {
+                      const decision = open().claimPendingProviderDispatch(undeclaredSlug, ref, {
+                        attemptClaimId: 'old_contract', fallbackOperationKey: 'pop_generated_later',
+                      });
+                      assert.equal(decision.outcome, 'reconciliation_required');
+                    }
+                    const publisher = open();
+                    publisher.publishService({ ...publisher.getService(undeclaredSlug)!, providerSupportsIdempotency: true });
+                    const retry = open();
+                    const decision = retry.claimPendingProviderDispatch(undeclaredSlug, ref, {
+                      attemptClaimId: 'after_change', fallbackOperationKey: 'pop_generated_later',
+                      serviceSupportsIdempotency: retry.getService(undeclaredSlug)!.providerSupportsIdempotency,
+                    });
+                    if (decision.outcome !== 'reconciliation_required') {
+                      admissionErrors.push('Legacy unkeyed attempt re-dispatched after capability change, paused=' + paused);
+                    }
+                  }
+
+                  // Positive control. An explicitly keyed, idempotent first attempt can reuse that exact operation key.
+                  {
+                    const { first, open, consume } = freshPair('stable-contract');
+                    first.publishService({ ...first.getService(undeclaredSlug)!, providerSupportsIdempotency: true });
+                    const id = 'ak_stable_contract';
+                    const ref = { ownerScope: BUYER_A_DID, paymentIdentifier: id };
+                    consume(first, id);
+                    const claim = (attempt: string) => open().claimPendingProviderDispatch(undeclaredSlug, ref, {
+                      attemptClaimId: attempt, fallbackOperationKey: 'fallback_' + attempt, serviceSupportsIdempotency: true,
+                    });
+                    const before = claim('first_attempt');
+                    assert.ok(before.outcome === 'claimed');
+                    const after = claim('second_attempt');
+                    assert.ok(after.outcome === 'claimed');
+                    assert.equal(after.operationKey, before.operationKey);
+                  }
+
+                  // Read-only upgrade startup certification: opening a pre-sidecar JSON store certifies it
+                  // in `.lock.sqlite` immediately so even if JSON disappears before the first write, cold restart blocks replay!
+                  {
+                    const { first, open, consume, file } = freshPair('readonly-upgrade-cert');
+                    const id = 'ak_readonly_cert';
+                    consume(first, id);
+                    const listing = first.getService(undeclaredSlug)!;
+                    const intact = readFileSync(file);
+                    // Simulate pre-sidecar upgraded store (JSON exists, no `.lock.sqlite` yet)
+                    rmSync(file + '.lock.sqlite', { force: true });
+                    assert.equal(existsSync(file + '.lock.sqlite'), false);
+                    // Read-only startup MUST certify the existing snapshot in `.lock.sqlite`!
+                    const upgraded = open();
+                    assert.ok(upgraded.getService(undeclaredSlug));
+                    assert.equal(existsSync(file + '.lock.sqlite'), true, 'Startup MUST certify pre-existing JSON snapshot in sidecar!');
+                    // Delete JSON before any write occurs, then attempt cold restart + republish + replay
+                    rmSync(file);
+                    try {
+                      const cold = open();
+                      cold.publishService(listing);
+                      consume(cold, id + '_replay');
+                      admissionErrors.push('Read-only upgraded store allowed reinitialization after JSON loss');
+                    } catch (err) {
+                      if (!/CORRUPT|INVALID|RECOVERY|REPLAY/i.test(String(err))) throw err;
+                    }
+                    if (existsSync(file)) {
+                      admissionErrors.push('Read-only upgraded store recreated missing JSON before restoration');
+                    }
+                    writeFileSync(file, intact);
+                    assert.throws(() => consume(open(), id + '_restored'), /REPLAY/i);
+                  }
                   assert.deepEqual(admissionErrors, []);
                 }
 

@@ -1683,6 +1683,38 @@ export class X402ServiceMarketplaceStore {
       }
     }
     this.loadFromDisk();
+    this.certifyExistingSnapshotOnStartup();
+  }
+
+  /**
+   * Certifies a pre-existing valid JSON snapshot in `<persistPath>.lock.sqlite` during startup
+   * (upgrade path before the first write transaction), so even a read-only upgraded instance
+   * persists `store_meta.snapshot_committed = 1` and prevents cold reinitialization if JSON is lost.
+   */
+  private certifyExistingSnapshotOnStartup(): void {
+    if (!this.persistPath || !this.hasObservedPersistedSnapshot || !existsSync(this.persistPath)) return;
+    const sqliteMod = loadMerchantNodeSqlite();
+    if (!sqliteMod) return;
+    const sqliteLockPath = `${this.persistPath}.lock.sqlite`;
+    // Fast path: if sidecar already certifies this snapshot, avoid taking a write lock during read-only boot.
+    if (existsSync(sqliteLockPath)) {
+      let checkDb: MerchantSqliteDatabaseLike | null = null;
+      try {
+        checkDb = new sqliteMod.DatabaseSync(sqliteLockPath);
+        checkDb.exec('PRAGMA busy_timeout = 100;');
+        const row = checkDb.prepare('SELECT snapshot_committed FROM store_meta WHERE id = 1').get();
+        if (Number(row?.snapshot_committed ?? 0) === 1) return;
+      } catch {
+        // Table missing or busy — fall through to locked certification.
+      } finally {
+        try {
+          checkDb?.close();
+        } catch {}
+      }
+    }
+    this.withSqliteStoreLock(sqliteMod, () => {
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
+    });
   }
 
   private captureInMemorySnapshot(): {
@@ -1751,7 +1783,7 @@ export class X402ServiceMarketplaceStore {
     const sqliteMod = loadMerchantNodeSqlite();
     if (!sqliteMod) {
       throw new Error(
-        `X402_STORE_SQLITE_REQUIRED: Persistent marketplace store "${this.persistPath}" requires built-in node:sqlite (Node >=22.13.0) for cross-process locking; refusing unsafe fallback lock.`,
+        `X402_STORE_SQLITE_REQUIRED: Persistent marketplace store "${this.persistPath}" requires built-in node:sqlite (Node >=22.19.0) for cross-process locking; refusing unsafe fallback lock.`,
       );
     }
     return this.withSqliteStoreLock(sqliteMod, fn, opts);
@@ -3176,8 +3208,15 @@ export class X402ServiceMarketplaceStore {
         this.prunePendingForFulfilled(win, key);
         return { outcome: 'already_fulfilled', fulfilled: structuredClone(win) };
       }
+      // For a previously attempted job, automatic resubmission requires proof that the ORIGINAL
+      // attempt was explicitly keyed under the provider's idempotency guarantee — a capability
+      // enabled later or a newly generated fallback key CANNOT retroactively cover an older attempt.
+      const hasDurableOriginalKey =
+        typeof existing.providerOperationKey === 'string' && existing.providerOperationKey.trim().length > 0;
       const explicitSafeRetry =
-        opts.serviceSupportsIdempotency === true && existing.providerSupportsIdempotency !== false;
+        opts.serviceSupportsIdempotency === true &&
+        existing.providerSupportsIdempotency === true &&
+        hasDurableOriginalKey;
       const hasPriorDispatchEvidence =
         Boolean(existing.providerAttemptClaimId) ||
         Boolean(existing.providerAttemptStartedAt) ||
@@ -3190,7 +3229,11 @@ export class X402ServiceMarketplaceStore {
       if (!neverDispatched && !explicitSafeRetry) {
         const updated: X402PendingDeliveryRecord = {
           ...existing,
-          providerOperationKey: existing.providerOperationKey || opts.fallbackOperationKey,
+          // NEVER fabricate a fallback key onto a previously unkeyed attempt, and lock
+          // non-idempotent/unknown historical attempts so a later capability flip cannot re-dispatch them!
+          ...(hasDurableOriginalKey ? { providerOperationKey: existing.providerOperationKey } : {}),
+          providerSupportsIdempotency:
+            existing.providerSupportsIdempotency === true && hasDurableOriginalKey ? true : false,
           ...(existing.providerJobId || opts.requestedProviderJobId
             ? { providerJobId: existing.providerJobId || opts.requestedProviderJobId }
             : {}),
@@ -3198,14 +3241,17 @@ export class X402ServiceMarketplaceStore {
             existing.providerStatus === 'accepted_pending' ? 'accepted_pending' : 'uncertain_interrupted',
           providerRevision: (existing.providerRevision ?? 0) + 1,
           error:
-            'Previous provider submission is already in flight, accepted, or uncertain without a declared idempotent retry contract; preserving state for reconciliation.',
+            'Previous provider submission is already in flight, accepted, or uncertain without a proven original idempotent retry contract; preserving state for reconciliation.',
         };
         this.pendingDeliveries.set(key, updated);
         this.saveToDisk({ skipPreSync: true });
         return { outcome: 'reconciliation_required', pending: structuredClone(updated) };
       }
-      const operationKey = existing.providerOperationKey || opts.fallbackOperationKey;
+      const operationKey = hasDurableOriginalKey ? existing.providerOperationKey! : opts.fallbackOperationKey;
       const nextRev = (existing.providerRevision ?? 0) + 1;
+      const effectiveOriginalIdempotency = neverDispatched
+        ? opts.serviceSupportsIdempotency === true
+        : true;
       const claimed: X402PendingDeliveryRecord = {
         ...existing,
         providerOperationKey: operationKey,
@@ -3213,9 +3259,7 @@ export class X402ServiceMarketplaceStore {
           ? { providerJobId: existing.providerJobId || opts.requestedProviderJobId }
           : {}),
         providerStatus: 'in_flight',
-        ...(opts.serviceSupportsIdempotency !== undefined
-          ? { providerSupportsIdempotency: opts.serviceSupportsIdempotency }
-          : {}),
+        providerSupportsIdempotency: effectiveOriginalIdempotency,
         providerAttemptClaimId: opts.attemptClaimId,
         providerAttemptStartedAt: new Date().toISOString(),
         providerRevision: nextRev,
