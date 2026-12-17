@@ -9537,26 +9537,38 @@ async function main(): Promise<void> {
                 {
                   const { createServer } = await import('node:http');
                   const failures: string[] = [];
-                  for (const mode of ['reprice', 'lobby', 'endpoint'] as const) {
+                  for (const mode of ['reprice', 'lobby', 'endpoint', 'account', 'path-case', 'model', 'mcp-order'] as const) {
                     const id = 'ak_route_' + mode;
                     const slug = 'tk-restore-' + mode;
                     const lobbyA = 'lby_' + id + '_a';
                     const lobbyB = 'lby_' + id + '_b';
                     const calls: string[] = [];
                     const jobs = new Set<string>();
+                    const savedFetch = globalThis.fetch;
+                    const connectors = ['a', 'b'].map(label => ({ url: 'https://provider-' + label + '.invalid/tool', toolName: 'render' }));
                     const provider = (name: string) => createServer(async (req, res) => {
-                      for await (const _ of req) { /* consume the request before dropping its response */ }
+                      const chunks: Buffer[] = [];
+                      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+                      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                      // Route by the request actually received. These operations have independent key stores.
+                      const changed = req.url?.startsWith('/V1/') || payload.model === 'model-b'
+                        || req.headers.authorization === 'Bearer sk-fixture-replacement';
+                      const target = changed ? 'B' : name;
                       const key = String(req.headers['idempotency-key'] || '');
-                      jobs.add(name + '/' + (key || 'missing-' + calls.length));
-                      calls.push(name);
+                      jobs.add(target + '/' + (key || 'missing-' + calls.length));
+                      calls.push(target);
                       if (calls.length === 1) { res.destroy(); return; }
                       res.writeHead(200, { 'content-type': 'application/json' });
-                      res.end(JSON.stringify({ data: [{ b64_json: pngA.toString('base64') }] }));
+                      const data = pngA.toString('base64');
+                      res.end(JSON.stringify(mode === 'mcp-order'
+                        ? { result: { content: [{ type: 'image', mimeType: 'image/png', data }] } }
+                        : { data: [{ b64_json: data }] }));
                     });
                     const a = provider('A'), b = provider('B');
-                    const configure = (lobbyId: string, srv: typeof a) => setTkKey(tkStore, {
-                      lobbyId, provider: 'openai', apiKey: 'sk-fixture-' + lobbyId,
-                      baseUrl: 'http://127.0.0.1:' + (srv.address() as { port: number }).port + '/v1',
+                    const local = (srv: typeof a) => 'http://127.0.0.1:' + (srv.address() as { port: number }).port;
+                    const configure = (lobbyId: string, srv: typeof a, path = '/v1', account = lobbyId) => setTkKey(tkStore, {
+                      lobbyId, provider: 'openai', apiKey: 'sk-fixture-' + account,
+                      baseUrl: local(srv) + path,
                       model: 'gpt-image-2', identityRef: SELLER_DID,
                     });
                     try {
@@ -9564,10 +9576,19 @@ async function main(): Promise<void> {
                         srv.once('error', reject);
                         srv.listen(0, '127.0.0.1', () => resolve());
                       });
+                      if (mode === 'mcp-order') {
+                        // Redirect the two reserved fixture URLs to local servers. No external MCP calls.
+                        globalThis.fetch = (async (input: any, init?: any) => {
+                          const index = connectors.findIndex(c => c.url === String(input));
+                          if (index >= 0) return savedFetch(local(index === 0 ? a : b) + '/tool', init);
+                          return savedFetch(input, init);
+                        }) as typeof globalThis.fetch;
+                      }
                       await configure(lobbyA, a);
                       await configure(lobbyB, b);
                       const svc = tkMarket1.publishService({
                         ...tkMarket1.getService(undeclaredSlug)!, slug, lobbyId: lobbyA, providerSupportsIdempotency: true,
+                        ...(mode === 'mcp-order' ? { executionMode: 'mcp-tool' as const, mcpConnectors: connectors } : {}),
                       });
                       const rail = svc.paymentRails[0]!;
                       const input = { prompt: 'Recovery scope ' + mode };
@@ -9590,6 +9611,10 @@ async function main(): Promise<void> {
                       assert.deepEqual(calls, ['A']);
                       if (mode === 'lobby') tkMarket1.publishService({ ...svc, lobbyId: lobbyB });
                       if (mode === 'endpoint') await configure(lobbyA, b);
+                      if (mode === 'account') await configure(lobbyA, a, '/v1', 'replacement');
+                      if (mode === 'path-case') await configure(lobbyA, a, '/V1');
+                      if (mode === 'model') tkMarket1.publishService({ ...svc, modelId: 'model-b' });
+                      if (mode === 'mcp-order') tkMarket1.publishService({ ...svc, mcpConnectors: [...connectors].reverse() });
                       if (mode === 'reprice') tkMarket1.publishService({
                         ...svc, paymentRails: svc.paymentRails.map(r => ({ ...r, amountDisplay: '3' })),
                       });
@@ -9600,6 +9625,7 @@ async function main(): Promise<void> {
                         failures.push(mode + ' HTTP ' + retry.status + ' calls=' + calls.join(',') + ' jobs=' + jobs.size);
                       }
                     } finally {
+                      globalThis.fetch = savedFetch;
                       for (const srv of [a, b]) {
                         srv.closeAllConnections();
                         if (srv.listening) await new Promise<void>(resolve => srv.close(() => resolve()));
@@ -10066,21 +10092,27 @@ async function main(): Promise<void> {
                     }
                   }
 
-                  // Positive control. An explicitly keyed, idempotent first attempt can reuse that exact operation key.
+                  // Positive control. An explicitly keyed, idempotent first attempt can reuse that exact operation key
+                  // when the caller supplies the same explicit providerScopeFingerprint (omitting scope fails closed!).
                   {
                     const { first, open, consume } = freshPair('stable-contract');
                     first.publishService({ ...first.getService(undeclaredSlug)!, providerSupportsIdempotency: true });
                     const id = 'ak_stable_contract';
                     const ref = { ownerScope: BUYER_A_DID, paymentIdentifier: id };
+                    const stableScope = 'pscope_stable_fixture_scope_01';
                     consume(first, id);
-                    const claim = (attempt: string) => open().claimPendingProviderDispatch(undeclaredSlug, ref, {
+                    const claim = (attempt: string, scope?: string) => open().claimPendingProviderDispatch(undeclaredSlug, ref, {
                       attemptClaimId: attempt, fallbackOperationKey: 'fallback_' + attempt, serviceSupportsIdempotency: true,
+                      ...(scope ? { providerScopeFingerprint: scope } : {}),
                     });
-                    const before = claim('first_attempt');
+                    const before = claim('first_attempt', stableScope);
                     assert.ok(before.outcome === 'claimed');
-                    const after = claim('second_attempt');
+                    const after = claim('second_attempt', stableScope);
                     assert.ok(after.outcome === 'claimed');
                     assert.equal(after.operationKey, before.operationKey);
+                    // Direct store API hardening: omitting scope on retry MUST fail closed!
+                    const missingScopeRetry = claim('missing_scope_attempt', undefined);
+                    assert.equal(missingScopeRetry.outcome, 'reconciliation_required');
                   }
 
                   // Read-only upgrade startup certification: opening a pre-sidecar JSON store certifies it

@@ -566,6 +566,203 @@ export interface ServiceProviderKey {
   apiKey: string;
   baseUrl?: string;
   model?: string;
+  scope?: string;
+}
+
+export type X402ApiTransportOperation =
+  | 'openai:images/generations'
+  | 'gemini:predict'
+  | 'gemini:image-generateContent'
+  | 'anthropic:messages'
+  | 'gemini:text-generateContent'
+  | 'openai-compat:chat/completions';
+
+export interface X402ResolvedExecutionTarget {
+  kind: 'mcp-tool' | 'lobby-api' | 'hybrid-api-and-mcp' | 'preview';
+  lobbyId: string;
+  /** Exact effective MCP endpoint & tool (preserves case-sensitive path/query & connector order). */
+  mcpTarget?: {
+    url: string;
+    toolName: string;
+  };
+  /** Exact effective AI API transport target & non-secret account digest. */
+  apiTarget?: {
+    provider: string;
+    model: string;
+    operation: X402ApiTransportOperation;
+    requestUrl: string;
+    keyScope: string;
+    /** Non-secret one-way SHA-256 digest of the credential bound to provider+requestUrl. */
+    accountDigest: string;
+  };
+  /** Non-secret one-way SHA-256 scope fingerprint derived strictly from this exact resolved target. */
+  providerScopeFingerprint: string;
+}
+
+function normalizeCasePreservingBaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/$/, '');
+  try {
+    const parsed = new URL(trimmed);
+    // RFC 3986: scheme and host are case-insensitive; pathname and query are strictly case-sensitive!
+    const normPath = parsed.pathname.replace(/\/$/, '');
+    return `${parsed.protocol}//${parsed.host}${normPath}${parsed.search}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+/**
+ * Single source of truth resolving the exact outbound execution target(s) AND the non-secret
+ * `providerScopeFingerprint` for both `claimPendingProviderDispatch()` and `executeX402Service()`.
+ *
+ * Guarantees the fingerprint and outbound HTTP transport can NEVER diverge on URL path/query case,
+ * model precedence (`service.modelId || resolvedKey.model`), MCP connector ordering/tool name,
+ * hybrid dual destinations, or provider API account. Excludes service price/rails so repricing
+ * still recovers against the original target with the original idempotency key.
+ */
+export function resolveX402ExecutionTarget(
+  service: X402ServiceListing,
+  resolvedKey: ServiceProviderKey | null,
+): X402ResolvedExecutionTarget {
+  const lobbyId = String(service.lobbyId || '').trim();
+  const primaryMcp = Array.isArray(service.mcpConnectors) ? service.mcpConnectors[0] : undefined;
+  const mcpTarget =
+    primaryMcp?.url && primaryMcp.url.trim()
+      ? {
+          url: assertSafeCommerceHttpsUrl(primaryMcp.url.trim()),
+          toolName: String(primaryMcp.toolName || service.slug).trim(),
+        }
+      : undefined;
+
+  if (service.executionMode === 'mcp-tool' && mcpTarget) {
+    const fingerprint = `pscope_${createHash('sha256')
+      .update(
+        JSON.stringify([
+          'agent-os-provider-scope/v2',
+          'mcp-tool',
+          lobbyId,
+          mcpTarget.url,
+          mcpTarget.toolName,
+        ]),
+      )
+      .digest('hex')
+      .slice(0, 32)}`;
+    return {
+      kind: 'mcp-tool',
+      lobbyId,
+      mcpTarget,
+      providerScopeFingerprint: fingerprint,
+    };
+  }
+
+  if (!resolvedKey?.apiKey) {
+    const fingerprint = `pscope_${createHash('sha256')
+      .update(
+        JSON.stringify([
+          'agent-os-provider-scope/v2',
+          'preview',
+          lobbyId,
+          service.slug,
+          service.outputType,
+          mcpTarget?.url ?? null,
+          mcpTarget?.toolName ?? null,
+        ]),
+      )
+      .digest('hex')
+      .slice(0, 32)}`;
+    return {
+      kind: 'preview',
+      lobbyId,
+      ...(mcpTarget ? { mcpTarget } : {}),
+      providerScopeFingerprint: fingerprint,
+    };
+  }
+
+  const kind: 'lobby-api' | 'hybrid-api-and-mcp' =
+    service.executionMode === 'hybrid-api-and-mcp' ? 'hybrid-api-and-mcp' : 'lobby-api';
+  const provider = String(resolvedKey.provider || service.provider || 'openai').trim().toLowerCase();
+  const model = String(service.modelId || resolvedKey.model || 'gpt-4o-mini').trim();
+  const isImageTask =
+    service.category === 'image-avatars' ||
+    service.outputType === 'image/png' ||
+    /image|imagen|dall-e/i.test(model);
+
+  let operation: X402ApiTransportOperation;
+  let requestUrl: string;
+  if (isImageTask && provider.includes('openai')) {
+    const base = normalizeCasePreservingBaseUrl(resolvedKey.baseUrl || 'https://api.openai.com/v1');
+    operation = 'openai:images/generations';
+    requestUrl = `${base}/images/generations`;
+  } else if (isImageTask && provider.includes('gemini')) {
+    const base = normalizeCasePreservingBaseUrl(resolvedKey.baseUrl || 'https://generativelanguage.googleapis.com/v1beta');
+    if (/imagen/i.test(model)) {
+      operation = 'gemini:predict';
+      requestUrl = `${base}/models/${encodeURIComponent(model)}:predict`;
+    } else {
+      operation = 'gemini:image-generateContent';
+      requestUrl = `${base}/models/${encodeURIComponent(model)}:generateContent`;
+    }
+  } else if (provider.includes('anthropic')) {
+    const base = normalizeCasePreservingBaseUrl(resolvedKey.baseUrl || 'https://api.anthropic.com/v1');
+    operation = 'anthropic:messages';
+    requestUrl = `${base}/messages`;
+  } else if (provider.includes('gemini')) {
+    const base = normalizeCasePreservingBaseUrl(resolvedKey.baseUrl || 'https://generativelanguage.googleapis.com/v1beta');
+    operation = 'gemini:text-generateContent';
+    requestUrl = `${base}/models/${encodeURIComponent(model)}:generateContent`;
+  } else {
+    const base = normalizeCasePreservingBaseUrl(
+      resolvedKey.baseUrl ||
+        (provider.includes('openrouter')
+          ? 'https://openrouter.ai/api/v1'
+          : provider.includes('ollama')
+            ? 'http://127.0.0.1:11434/v1'
+            : 'https://api.openai.com/v1'),
+    );
+    operation = 'openai-compat:chat/completions';
+    requestUrl = `${base}/chat/completions`;
+  }
+
+  const keyScope = String(resolvedKey.scope || '').trim();
+  // Non-secret one-way digest detecting account/credential switches without persisting raw secrets!
+  const accountDigest = createHash('sha256')
+    .update(`agent-os-provider-account/v2|${provider}|${requestUrl}|${resolvedKey.apiKey}`)
+    .digest('hex');
+
+  const hybridMcp = kind === 'hybrid-api-and-mcp' ? mcpTarget : undefined;
+  const fingerprint = `pscope_${createHash('sha256')
+    .update(
+      JSON.stringify([
+        'agent-os-provider-scope/v2',
+        kind,
+        lobbyId,
+        hybridMcp?.url ?? null,
+        hybridMcp?.toolName ?? null,
+        provider,
+        operation,
+        requestUrl,
+        model,
+        keyScope,
+        accountDigest,
+      ]),
+    )
+    .digest('hex')
+    .slice(0, 32)}`;
+
+  return {
+    kind,
+    lobbyId,
+    ...(hybridMcp ? { mcpTarget: hybridMcp } : {}),
+    apiTarget: {
+      provider,
+      model,
+      operation,
+      requestUrl,
+      keyScope,
+      accountDigest,
+    },
+    providerScopeFingerprint: fingerprint,
+  };
 }
 
 /**
@@ -577,6 +774,8 @@ export async function executeX402Service(params: {
   service: X402ServiceListing;
   input: Record<string, unknown>;
   resolvedKey: ServiceProviderKey | null;
+  /** Pre-resolved target from `resolveX402ExecutionTarget()` so transport & scope fingerprint share one source of truth. */
+  resolvedTarget?: X402ResolvedExecutionTarget;
   dryRun?: boolean;
   fetchImpl?: typeof fetch;
   /** Stable per-order local operation / idempotency key forwarded to upstream providers. */
@@ -590,6 +789,7 @@ export async function executeX402Service(params: {
 }): Promise<X402ExecutionResult> {
   const { service, input, resolvedKey, dryRun = false, idempotencyKey, providerJobId, signal, onProviderAccepted } = params;
   const fetcher = params.fetchImpl ?? fetch;
+  const target = params.resolvedTarget ?? resolveX402ExecutionTarget(service, resolvedKey);
 
   const parseRetryAfter = (hdr: string | null): number | undefined => {
     if (!hdr) return undefined;
@@ -641,11 +841,10 @@ export async function executeX402Service(params: {
     .filter(Boolean)
     .join('\n');
 
-  // Direct Streamable-HTTP MCP tool execution (`executionMode: 'mcp-tool'` or `hybrid-api-and-mcp` pre-fetch)
-  const primaryMcp = Array.isArray(service.mcpConnectors) ? service.mcpConnectors[0] : undefined;
-  if (!dryRun && service.executionMode === 'mcp-tool' && primaryMcp?.url) {
-    const safeUrl = assertSafeCommerceHttpsUrl(primaryMcp.url);
-    const toolName = primaryMcp.toolName || service.slug;
+  // Direct Streamable-HTTP MCP tool execution (`executionMode: 'mcp-tool'`)
+  if (!dryRun && target.kind === 'mcp-tool' && target.mcpTarget) {
+    const safeUrl = target.mcpTarget.url;
+    const toolName = target.mcpTarget.toolName;
     const rpcRes = await fetcher(safeUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/json', Accept: 'application/json', ...upstreamOpHeaders },
@@ -747,10 +946,10 @@ export async function executeX402Service(params: {
 
   // Hybrid API + MCP: optionally pre-fetch context from primary MCP connector before calling the AI model
   let hybridMcpContext = '';
-  if (service.executionMode === 'hybrid-api-and-mcp' && primaryMcp?.url) {
+  if (target.kind === 'hybrid-api-and-mcp' && target.mcpTarget) {
     try {
-      const safeUrl = assertSafeCommerceHttpsUrl(primaryMcp.url);
-      const toolName = primaryMcp.toolName || service.slug;
+      const safeUrl = target.mcpTarget.url;
+      const toolName = target.mcpTarget.toolName;
       const rpcRes = await fetcher(safeUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/json', Accept: 'application/json' },
@@ -770,20 +969,14 @@ export async function executeX402Service(params: {
     }
   }
 
-  const provider = (resolvedKey.provider || service.provider || 'openai').toLowerCase();
-  const model = service.modelId || resolvedKey.model || 'gpt-4o-mini';
+  const apiTarget = target.apiTarget!;
+  const provider = apiTarget.provider;
+  const model = apiTarget.model;
   const userPrompt = (typeof input.prompt === 'string' && input.prompt.trim()
     ? input.prompt.trim()
     : JSON.stringify(input, null, 2)) + hybridMcpContext;
 
-  // Image generation path (OpenAI gpt-image-1 / dall-e-3 or Gemini imagen / gemini-2.5-flash-image)
-  const isImageTask =
-    service.category === 'image-avatars' ||
-    service.outputType === 'image/png' ||
-    /image|imagen|dall-e/i.test(model);
-
-  if (isImageTask && provider.includes('openai')) {
-    const base = (resolvedKey.baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
+  if (apiTarget.operation === 'openai:images/generations') {
     const fullPrompt = `${service.instructionPrompt}\nAgent Name: ${String(input.agentName || service.agentName)}\nStyle: ${String(input.style || 'nordic')}\nBrief: ${userPrompt}`.slice(0, 3200);
     const bodyPayload: Record<string, unknown> = {
       model,
@@ -791,7 +984,7 @@ export async function executeX402Service(params: {
       size: '1024x1024',
     };
     if (/dall-e/i.test(model)) bodyPayload.response_format = 'b64_json';
-    const res = await fetcher(`${base}/images/generations`, {
+    const res = await fetcher(apiTarget.requestUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -842,11 +1035,10 @@ export async function executeX402Service(params: {
     throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: OpenAI returned no image payload`);
   }
 
-  if (isImageTask && provider.includes('gemini')) {
-    const base = (resolvedKey.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '');
+  if (apiTarget.operation === 'gemini:predict' || apiTarget.operation === 'gemini:image-generateContent') {
     const fullPrompt = `${service.instructionPrompt}\nAgent Name: ${String(input.agentName || service.agentName)}\nStyle: ${String(input.style || 'nordic')}\nBrief: ${userPrompt}`.slice(0, 3200);
-    if (/imagen/i.test(model)) {
-      const res = await fetcher(`${base}/models/${encodeURIComponent(model)}:predict`, {
+    if (apiTarget.operation === 'gemini:predict') {
+      const res = await fetcher(apiTarget.requestUrl, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -880,7 +1072,7 @@ export async function executeX402Service(params: {
         ...(upstreamJobId ? { providerJobId: upstreamJobId } : {}),
       };
     }
-    const res = await fetcher(`${base}/models/${encodeURIComponent(model)}:generateContent`, {
+    const res = await fetcher(apiTarget.requestUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -920,9 +1112,8 @@ export async function executeX402Service(params: {
   }
 
   // Text / Markdown / JSON specialist service execution (OpenAI, Anthropic, Gemini, OpenRouter, Ollama)
-  if (provider.includes('anthropic')) {
-    const base = (resolvedKey.baseUrl || 'https://api.anthropic.com/v1').replace(/\/$/, '');
-    const res = await fetcher(`${base}/messages`, {
+  if (apiTarget.operation === 'anthropic:messages') {
+    const res = await fetcher(apiTarget.requestUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -957,9 +1148,8 @@ export async function executeX402Service(params: {
     };
   }
 
-  if (provider.includes('gemini')) {
-    const base = (resolvedKey.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '');
-    const res = await fetcher(`${base}/models/${encodeURIComponent(model)}:generateContent`, {
+  if (apiTarget.operation === 'gemini:text-generateContent') {
+    const res = await fetcher(apiTarget.requestUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -994,15 +1184,7 @@ export async function executeX402Service(params: {
   }
 
   // OpenAI-compatible (OpenAI, OpenRouter, Ollama)
-  const base = (
-    resolvedKey.baseUrl ||
-    (provider.includes('openrouter')
-      ? 'https://openrouter.ai/api/v1'
-      : provider.includes('ollama')
-        ? 'http://127.0.0.1:11434/v1'
-        : 'https://api.openai.com/v1')
-  ).replace(/\/$/, '');
-  const res = await fetcher(`${base}/chat/completions`, {
+  const res = await fetcher(apiTarget.requestUrl, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -3225,10 +3407,8 @@ export class X402ServiceMarketplaceStore {
         typeof existing.providerScopeFingerprint === 'string' && existing.providerScopeFingerprint.trim().length > 0
           ? existing.providerScopeFingerprint.trim()
           : undefined;
-      const scopeMatchesOriginal =
-        incomingScope !== undefined || existingScope !== undefined
-          ? Boolean(incomingScope && existingScope && incomingScope === existingScope)
-          : true;
+      // API hardening: retries require an explicit, non-empty original scope matching the current target.
+      const scopeMatchesOriginal = Boolean(incomingScope && existingScope && incomingScope === existingScope);
       const explicitSafeRetry =
         opts.serviceSupportsIdempotency === true &&
         existing.providerSupportsIdempotency === true &&
