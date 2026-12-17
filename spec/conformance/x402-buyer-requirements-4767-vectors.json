@@ -1,0 +1,508 @@
+{
+  "schema": "agent-os-x402-buyer-requirements-4767-vectors/v1",
+  "status": "Cross-language conformance fixtures aligned with x402-foundation/x402#4767.",
+  "source": "https://github.com/x402-foundation/x402/pull/4767",
+  "revision": "fa9934579dd5f229b50e1c44d1528509aaa011e4",
+  "challengeScope": "Hashing only. spec-v1 and spec-v2 reproduce the draft examples. additional-v2-case checks origin and EVM case folding. solana-v2-case checks origin lowercasing while preserving Solana Base58 case.",
+  "challenges": [
+    {
+      "id": "spec-v1",
+      "version": 1,
+      "input": {
+        "network": "mainnet",
+        "account": "4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW"
+      },
+      "expectedHex": "76d655feba3d50015bc4df00e3fdf6b010b2ab25d6d3528a7592fd8c444a5a2c"
+    },
+    {
+      "id": "spec-v2",
+      "version": 2,
+      "input": {
+        "network": "mainnet",
+        "origin": "https://api.example.com",
+        "payer": {
+          "network": "eip155:8453",
+          "address": "0x857b06519e91e3a54538791bdbb0e22373e36b66"
+        }
+      },
+      "expectedHex": "9856d5040622f0c7db8610e4e8a396bebebdde6f440ee494df5ec1ebd533192b"
+    },
+    {
+      "id": "additional-v2-case",
+      "version": 2,
+      "input": {
+        "network": "mainnet",
+        "origin": "https://API.Example.com",
+        "payer": {
+          "network": "eip155:8453",
+          "address": "0x857B06519E91E3A54538791BDBB0E22373E36B66"
+        }
+      },
+      "expectedHex": "9856d5040622f0c7db8610e4e8a396bebebdde6f440ee494df5ec1ebd533192b"
+    },
+    {
+      "id": "solana-v2-case",
+      "version": 2,
+      "input": {
+        "network": "mainnet",
+        "origin": "https://API.Example.com",
+        "payer": {
+          "network": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+          "address": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
+        }
+      },
+      "expectedHex": "ace7085f23079bf5d9086b82386dea4ec602e066433fa196248db1b21b9ffc3b"
+    }
+  ],
+  "requirementsScope": "Validate each info against the draft buyer-requirements schema with strict RFC 3339 date-time validation enabled.",
+  "resourceUrl": "https://api.example.com/resource",
+  "requirements": [
+    {
+      "id": "url",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller",
+            "challenge": {
+              "url": "https://api.example.com/x402/challenge"
+            }
+          }
+        ]
+      },
+      "expectedValid": true
+    },
+    {
+      "id": "inline-with-level",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller",
+            "minimumLevel": {
+              "framework": "eidas",
+              "level": "substantial"
+            },
+            "challenge": {
+              "value": "a1b2c3d4",
+              "expiresAt": "2026-12-17T00:00:45Z"
+            }
+          }
+        ]
+      },
+      "expectedValid": true
+    },
+    {
+      "id": "level-string",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller",
+            "minimumLevel": "substantial",
+            "challenge": {
+              "url": "https://api.example.com/x402/challenge"
+            }
+          }
+        ]
+      },
+      "expectedValid": false
+    },
+    {
+      "id": "level-missing-framework",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller",
+            "minimumLevel": {
+              "level": "substantial"
+            },
+            "challenge": {
+              "url": "https://api.example.com/x402/challenge"
+            }
+          }
+        ]
+      },
+      "expectedValid": false
+    },
+    {
+      "id": "level-empty",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller",
+            "minimumLevel": {
+              "framework": "eidas",
+              "level": ""
+            },
+            "challenge": {
+              "url": "https://api.example.com/x402/challenge"
+            }
+          }
+        ]
+      },
+      "expectedValid": false
+    },
+    {
+      "id": "challenge-absent",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller"
+          }
+        ]
+      },
+      "expectedValid": false
+    },
+    {
+      "id": "challenge-empty",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller",
+            "challenge": {}
+          }
+        ]
+      },
+      "expectedValid": false
+    },
+    {
+      "id": "url-plus-inline",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller",
+            "challenge": {
+              "url": "https://api.example.com/x402/challenge",
+              "value": "a1b2c3d4",
+              "expiresAt": "2026-12-17T00:00:45Z"
+            }
+          }
+        ]
+      },
+      "expectedValid": false
+    },
+    {
+      "id": "url-plus-value",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller",
+            "challenge": {
+              "url": "https://api.example.com/x402/challenge",
+              "value": "a1b2c3d4"
+            }
+          }
+        ]
+      },
+      "expectedValid": false
+    },
+    {
+      "id": "url-plus-expiry",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller",
+            "challenge": {
+              "url": "https://api.example.com/x402/challenge",
+              "expiresAt": "2026-12-17T00:00:45Z"
+            }
+          }
+        ]
+      },
+      "expectedValid": false
+    },
+    {
+      "id": "only-value",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller",
+            "challenge": {
+              "value": "a1b2c3d4"
+            }
+          }
+        ]
+      },
+      "expectedValid": false
+    },
+    {
+      "id": "only-expiry",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller",
+            "challenge": {
+              "expiresAt": "2026-12-17T00:00:45Z"
+            }
+          }
+        ]
+      },
+      "expectedValid": false
+    },
+    {
+      "id": "date-only",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller",
+            "challenge": {
+              "value": "a1b2c3d4",
+              "expiresAt": "2026-12-17"
+            }
+          }
+        ]
+      },
+      "expectedValid": false
+    },
+    {
+      "id": "invalid-calendar-date",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller",
+            "challenge": {
+              "value": "a1b2c3d4",
+              "expiresAt": "2026-02-30T00:00:00Z"
+            }
+          }
+        ]
+      },
+      "expectedValid": false
+    },
+    {
+      "id": "missing-timezone-offset",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller",
+            "challenge": {
+              "value": "a1b2c3d4",
+              "expiresAt": "2026-12-17T00:00:45"
+            }
+          }
+        ]
+      },
+      "expectedValid": false
+    },
+    {
+      "id": "fractional-seconds-utc",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller",
+            "challenge": {
+              "value": "a1b2c3d4",
+              "expiresAt": "2026-12-17T00:00:45.123Z"
+            }
+          }
+        ]
+      },
+      "expectedValid": true
+    },
+    {
+      "id": "valid-timezone-offset",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "example-proof",
+            "binding": "request",
+            "verifier": "seller",
+            "challenge": {
+              "value": "a1b2c3d4",
+              "expiresAt": "2026-12-17T01:00:45+01:00"
+            }
+          }
+        ]
+      },
+      "expectedValid": true
+    },
+    {
+      "id": "missing-verifier",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "concordium-buyer-proof",
+            "binding": "payer-account",
+            "networks": ["ccd:9dd9ca4d19e9393877d2c44b70f89acb"]
+          }
+        ]
+      },
+      "expectedValid": false
+    },
+    {
+      "id": "explicit-facilitator",
+      "info": {
+        "facts": ["adult"],
+        "accepted": [
+          {
+            "proof": "concordium-buyer-proof",
+            "binding": "payer-account",
+            "networks": ["ccd:9dd9ca4d19e9393877d2c44b70f89acb"],
+            "verifier": "facilitator"
+          }
+        ]
+      },
+      "expectedValid": true
+    }
+  ],
+  "payerKeyDerivation": [
+    {
+      "id": "eip155-secp256k1-uncompressed-valid",
+      "payerNetwork": "eip155:8453",
+      "key": {
+        "namespace": "eip155",
+        "key_type": "secp256k1-uncompressed",
+        "public_key_hex": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8"
+      },
+      "expectedValid": true,
+      "expectedAddress": "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"
+    },
+    {
+      "id": "eip155-secp256k1-compressed-type-rejected",
+      "payerNetwork": "eip155:8453",
+      "key": {
+        "namespace": "eip155",
+        "key_type": "secp256k1-compressed",
+        "public_key_hex": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+      },
+      "expectedValid": false
+    },
+    {
+      "id": "eip155-compressed-bytes-under-uncompressed-type-rejected",
+      "payerNetwork": "eip155:8453",
+      "key": {
+        "namespace": "eip155",
+        "key_type": "secp256k1-uncompressed",
+        "public_key_hex": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+      },
+      "expectedValid": false
+    },
+    {
+      "id": "solana-ed25519-rfc8032-valid",
+      "payerNetwork": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+      "key": {
+        "namespace": "solana",
+        "key_type": "ed25519",
+        "public_key_hex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+      },
+      "expectedValid": true,
+      "expectedAddress": "FVen3X669xLzsi6N2V91DoiyzHzg1uAgqiT8jZ9nS96Z"
+    },
+    {
+      "id": "solana-ed25519-zero-key-valid",
+      "payerNetwork": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+      "key": {
+        "namespace": "solana",
+        "key_type": "ed25519",
+        "public_key_hex": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expectedValid": true,
+      "expectedAddress": "11111111111111111111111111111111"
+    },
+    {
+      "id": "unsupported-namespace-rejected",
+      "payerNetwork": "cosmos:cosmoshub-4",
+      "key": {
+        "namespace": "cosmos",
+        "key_type": "secp256k1-uncompressed",
+        "public_key_hex": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8"
+      },
+      "expectedValid": false
+    }
+  ],
+  "minimumLevelAssurance": [
+    {
+      "id": "eidas-substantial-meets-substantial",
+      "required": { "framework": "eidas", "level": "substantial" },
+      "actual": { "framework": "eidas", "level": "substantial" },
+      "expectedValid": true
+    },
+    {
+      "id": "eidas-high-exceeds-substantial",
+      "required": { "framework": "eidas", "level": "substantial" },
+      "actual": { "framework": "eidas", "level": "high" },
+      "expectedValid": true
+    },
+    {
+      "id": "eidas-low-below-substantial",
+      "required": { "framework": "eidas", "level": "substantial" },
+      "actual": { "framework": "eidas", "level": "low" },
+      "expectedValid": false
+    },
+    {
+      "id": "unmapped-issuer-rejected",
+      "required": { "framework": "eidas", "level": "substantial" },
+      "actual": null,
+      "expectedValid": false
+    },
+    {
+      "id": "unsupported-framework-rejected",
+      "required": { "framework": "custom-unknown-framework", "level": "gold" },
+      "actual": { "framework": "custom-unknown-framework", "level": "gold" },
+      "expectedValid": false
+    },
+    {
+      "id": "framework-mismatch-rejected",
+      "required": { "framework": "eidas", "level": "substantial" },
+      "actual": { "framework": "nist-800-63", "level": "ial3" },
+      "expectedValid": false
+    }
+  ],
+  "countryAndUtcFacts": {
+    "euResidenceAccepted": ["DK", "DE", "FR", "SE"],
+    "euResidenceRejected": ["NO", "CH", "GB", "US"],
+    "utcRolloverReferenceIso": "2026-12-17T00:00:01.000Z",
+    "expectedAdultUpperYyyymmdd": "20081217",
+    "rejectedAdultUpperYyyymmdd": "20081218",
+    "expectedIdDocLowerYyyymmdd": "20261217",
+    "rejectedIdDocLowerYyyymmdd": "20261216"
+  }
+}

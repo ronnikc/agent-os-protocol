@@ -107,6 +107,10 @@ export interface HostedTaskRecord {
   refundedAtomic?: string;
   refundedAt?: string;
   refundReason?: string;
+  /** Durable internal ledger journal entryId or on-chain refund txHash proving settled refund. */
+  refundSettlementRef?: string;
+  /** Upstream async provider job ID persisted for takeover reconciliation. */
+  providerJobId?: string;
   assetId?: string;
   deliveryContentType?: string;
   expectedContentType?: string;
@@ -148,12 +152,18 @@ export interface HostedTaskFulfillmentOutput {
   sellerDid: string;
   expectedSha256?: string;
   deliveryJson?: Record<string, unknown>;
+  /** Optional upstream async provider job ID returned by the fulfillment handler. */
+  providerJobId?: string;
 }
 
 export interface HostedTaskRunnerOptions {
   orderEngine: AuthoritativeOrderEngine;
   hostedTreasuryWorker: HostedTreasuryWorker;
   persistPath?: string;
+  /** Durable delivery claim lease duration in ms (default 120_000). */
+  deliveryLeaseMs?: number;
+  /** Heartbeat renewal interval in ms for long-running deliveries (default 30_000). */
+  deliveryHeartbeatMs?: number;
   resolveServiceQuote: (input: {
     serviceSlug: string;
     externalEndpointUrl?: string;
@@ -164,11 +174,21 @@ export interface HostedTaskRunnerOptions {
     order: AuthoritativeOrderRecord;
     internalPaymentId: string;
     isRecoveryRetry?: boolean;
+    claimId?: string;
+    claimEpoch?: number;
+    providerIdempotencyKey?: string;
+    existingProviderJobId?: string;
+    recordProviderJob?: (providerJobId: string) => Promise<void>;
   }) => Promise<HostedTaskFulfillmentOutput>;
   fulfillExternalService?: (input: {
     task: HostedTaskRecord;
     order: AuthoritativeOrderRecord;
     payoutTxHash: string;
+    claimId?: string;
+    claimEpoch?: number;
+    providerIdempotencyKey?: string;
+    existingProviderJobId?: string;
+    recordProviderJob?: (providerJobId: string) => Promise<void>;
   }) => Promise<HostedTaskFulfillmentOutput>;
   nowMs?: () => number;
 }
@@ -194,6 +214,8 @@ export class HostedTaskRunner {
   private readonly fulfillInternalService: HostedTaskRunnerOptions['fulfillInternalService'];
   private readonly fulfillExternalService?: HostedTaskRunnerOptions['fulfillExternalService'];
   private readonly nowFn: () => number;
+  private readonly deliveryLeaseMs: number;
+  private readonly deliveryHeartbeatMs: number;
   private readonly runnerInstanceId = `runner_${process.pid}_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
   private tasks = new Map<string, HostedTaskRecord>();
   private artifactMemoryStore = new Map<string, Buffer>();
@@ -213,6 +235,11 @@ export class HostedTaskRunner {
     this.resolveServiceQuote = options.resolveServiceQuote;
     this.fulfillInternalService = options.fulfillInternalService;
     this.fulfillExternalService = options.fulfillExternalService;
+    this.deliveryLeaseMs = Math.max(50, options.deliveryLeaseMs ?? 120_000);
+    this.deliveryHeartbeatMs = Math.max(
+      20,
+      options.deliveryHeartbeatMs ?? Math.min(30_000, Math.floor(this.deliveryLeaseMs / 3)),
+    );
     this.nowFn = options.nowMs ?? (() => Date.now());
     this.reload();
   }
@@ -566,8 +593,11 @@ export class HostedTaskRunner {
    */
   reconcileAllPendingOrderRefunds(): number {
     let repairedCount = 0;
-    const refundedOrders = this.orderEngine.listOrdersByStatus('refunded');
-    for (const ord of refundedOrders) {
+    const refundCandidateOrders = [
+      ...this.orderEngine.listOrdersByStatus('refund_pending'),
+      ...this.orderEngine.listOrdersByStatus('refunded'),
+    ];
+    for (const ord of refundCandidateOrders) {
       const settlementKind = ord.refund?.settlementKind ?? ord.settlement?.kind;
       const isInternal = settlementKind === 'hosted_allowance_payable';
       const caseId = ord.refund?.caseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
@@ -576,17 +606,25 @@ export class HostedTaskRunner {
       const ownerDid = ord.refund?.ownerDid || ord.ownerDid;
       const sellerDid = ord.refund?.sellerDid || ord.quote.sellerDid;
 
-      if (isInternal && this.hostedTreasuryWorker.isEnabled && !this.hostedTreasuryWorker.ledger.isInternalOrderRefunded(ord.orderId)) {
+      if (isInternal && this.hostedTreasuryWorker.isEnabled) {
         try {
-          this.hostedTreasuryWorker.ledger.refundInternalHostedOrder({
-            orderId: ord.orderId,
-            ownerDid,
-            sellerDid,
-            amountAtomic: refundAmt,
-            reason,
-            caseId,
-          });
-          repairedCount += 1;
+          const alreadyRefunded = this.hostedTreasuryWorker.ledger.isInternalOrderRefunded(ord.orderId);
+          if (!alreadyRefunded || ord.status === 'refund_pending' || !ord.refund?.refundSettlementRef) {
+            const settled = this.hostedTreasuryWorker.ledger.refundInternalHostedOrder({
+              orderId: ord.orderId,
+              ownerDid,
+              sellerDid,
+              amountAtomic: refundAmt,
+              reason,
+              caseId,
+            });
+            this.orderEngine.completeRefundSync(ord.orderId, {
+              caseId: settled.caseId,
+              refundSettlementRef: settled.entry.entryId,
+              refundedAt: settled.refundedAt,
+            });
+            repairedCount += 1;
+          }
         } catch {
           // Leave credit pending; matching task below will surface "Refund processing" & operator escalation
         }
@@ -613,15 +651,15 @@ export class HostedTaskRunner {
   }
 
   /**
-   * Automatically repairs any refund interrupted between durable SQLite `orderEngine.markRefunded()`
-   * and `HostedAllowancePilotLedger.refundInternalHostedOrder()`.
-   * NEVER marks or displays a task as `refunded` until the buyer's ledger credit is durably verified;
-   * while credit is pending or fails, surfaces "Refund processing" with the original case ID!
+   * Automatically repairs any refund interrupted during two-phase `beginRefund()` (`refund_pending`)
+   * -> `HostedAllowancePilotLedger.refundInternalHostedOrder()` -> `completeRefundSync()` (`refunded`).
+   * NEVER marks or displays a task as `refunded` until the buyer's ledger credit AND durable
+   * `refundSettlementRef` are verified; while pending or failed, surfaces "Refund processing"!
    */
   private reconcileDurableOrderRefundIfNeeded(task: HostedTaskRecord): boolean {
     if (!task.orderId || this.refundingTaskIds.has(task.taskId)) return false;
-    const ord = this.orderEngine.getOrderStatus(task.orderId);
-    if (!ord || ord.status !== 'refunded') return false;
+    let ord = this.orderEngine.getOrderStatus(task.orderId);
+    if (!ord || (ord.status !== 'refund_pending' && ord.status !== 'refunded')) return false;
 
     const caseId = ord.refund?.caseId || task.supportCaseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     const refundAmt = ord.refund?.refundedAtomic || task.refundedAtomic || ord.settlement?.actualPurchaseAtomic || ord.quote.purchaseAtomic;
@@ -641,7 +679,11 @@ export class HostedTaskRunner {
         }
         return true;
       }
-      if (!this.hostedTreasuryWorker.ledger.isInternalOrderRefunded(ord.orderId)) {
+      if (
+        !this.hostedTreasuryWorker.ledger.isInternalOrderRefunded(ord.orderId) ||
+        ord.status === 'refund_pending' ||
+        !ord.refund?.refundSettlementRef
+      ) {
         try {
           const repaired = this.hostedTreasuryWorker.ledger.refundInternalHostedOrder({
             orderId: ord.orderId,
@@ -651,7 +693,13 @@ export class HostedTaskRunner {
             reason,
             caseId,
           });
+          ord = this.orderEngine.completeRefundSync(ord.orderId, {
+            caseId: repaired.caseId,
+            refundSettlementRef: repaired.entry.entryId,
+            refundedAt: repaired.refundedAt,
+          });
           task.refundedAt = repaired.refundedAt;
+          task.refundSettlementRef = repaired.entry.entryId;
         } catch (err: any) {
           // Keep task non-terminal until ledger credit actually succeeds — show "Refund processing" & escalate with case ID!
           task.status = 'paid_retrieving';
@@ -662,7 +710,11 @@ export class HostedTaskRunner {
           return true;
         }
       }
-      if (!this.hostedTreasuryWorker.ledger.isInternalOrderRefunded(ord.orderId)) {
+      if (
+        !this.hostedTreasuryWorker.ledger.isInternalOrderRefunded(ord.orderId) ||
+        ord.status !== 'refunded' ||
+        !ord.refund?.refundSettlementRef
+      ) {
         task.status = 'paid_retrieving';
         task.supportCaseId = caseId;
         task.statusDetail = `Refund processing (case ${caseId}) — awaiting confirmed buyer ledger credit.`;
@@ -670,13 +722,26 @@ export class HostedTaskRunner {
         this.persistTask(task);
         return true;
       }
+    } else if (ord.status === 'refund_pending') {
+      // External / non-internal refund still pending settlement reference
+      const changed = task.status !== 'paid_retrieving' || task.supportCaseId !== caseId || !String(task.statusDetail || '').includes('Refund processing');
+      task.status = 'paid_retrieving';
+      task.supportCaseId = caseId;
+      task.statusDetail = `Refund processing (case ${caseId}) — awaiting confirmed refund settlement reference.`;
+      if (changed) {
+        task.updatedAt = new Date(this.nowFn()).toISOString();
+        this.persistTask(task);
+      }
+      return true;
     }
 
+    const settlementRef = ord.refund?.refundSettlementRef || task.refundSettlementRef;
     const needsUpdate =
       task.status !== 'refunded' ||
       Boolean(task.privateRetrievalToken) ||
       task.supportCaseId !== caseId ||
-      task.refundedAtomic !== refundAmt;
+      task.refundedAtomic !== refundAmt ||
+      task.refundSettlementRef !== settlementRef;
     this.removeRefundedArtifactBytes(task.taskId, ord.orderId);
     task.privateRetrievalToken = undefined;
     task.status = 'refunded';
@@ -684,9 +749,10 @@ export class HostedTaskRunner {
     task.refundedAtomic = refundAmt;
     task.refundedAt = task.refundedAt || ord.refund?.refundedAt || new Date(this.nowFn()).toISOString();
     task.refundReason = reason;
+    task.refundSettlementRef = settlementRef;
     task.refundEligible = false;
     task.nextRetryAfterIso = undefined;
-    task.statusDetail = `Refunded ${refundAmt} microCCD to your hosted balance (case ${caseId}). Original Spend Control authorization usage remains recorded unless renewed.`;
+    task.statusDetail = `Refunded ${refundAmt} microCCD to your hosted balance (case ${caseId}${settlementRef ? `, ref ${settlementRef}` : ''}). Original Spend Control authorization usage remains recorded unless renewed.`;
     if (needsUpdate) {
       task.updatedAt = new Date(this.nowFn()).toISOString();
       this.persistTask(task);
@@ -2197,18 +2263,25 @@ export class HostedTaskRunner {
       if (ord.status === 'delivered' || task.status === 'delivered') {
         throw new Error('REFUND_DENIED_ALREADY_DELIVERED: Order has already been verified delivered.');
       }
-      if (ord.status === 'refunded' || (task.status === 'refunded' && task.supportCaseId)) {
+      if (ord.status === 'refund_pending' || ord.status === 'refunded' || (task.status === 'refunded' && task.supportCaseId)) {
         const existingCaseId = ord.refund?.caseId || task.supportCaseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
         const existingAmt = ord.refund?.refundedAtomic || task.refundedAtomic || ord.settlement?.actualPurchaseAtomic || ord.quote.purchaseAtomic;
-        // Idempotently ensure ledger refund completed even if a prior crash occurred right after markRefunded()!
+        let settlementRef = ord.refund?.refundSettlementRef || task.refundSettlementRef;
+        // Idempotently ensure ledger refund AND durable refundSettlementRef completed even after a crash in refund_pending!
         if (task.settlementRoute !== 'external_onchain' && ord.settlement?.kind === 'hosted_allowance_payable') {
-          this.hostedTreasuryWorker.ledger.refundInternalHostedOrder({
+          const settled = this.hostedTreasuryWorker.ledger.refundInternalHostedOrder({
             orderId: ord.orderId,
             ownerDid: ord.refund?.ownerDid || task.ownerDid,
             sellerDid: ord.refund?.sellerDid || ord.quote.sellerDid,
             amountAtomic: existingAmt,
             reason,
             caseId: existingCaseId,
+          });
+          settlementRef = settled.entry.entryId;
+          await this.orderEngine.completeRefund(ord.orderId, {
+            caseId: settled.caseId,
+            refundSettlementRef: settlementRef,
+            refundedAt: settled.refundedAt,
           });
         }
         this.removeRefundedArtifactBytes(task.taskId, ord.orderId);
@@ -2217,6 +2290,7 @@ export class HostedTaskRunner {
         task.supportCaseId = existingCaseId;
         task.refundedAtomic = existingAmt;
         task.refundedAt = ord.refund?.refundedAt || task.refundedAt || new Date(this.nowFn()).toISOString();
+        task.refundSettlementRef = settlementRef;
         task.refundEligible = false;
         task.nextRetryAfterIso = undefined;
         this.persistTask(task);
@@ -2273,11 +2347,12 @@ export class HostedTaskRunner {
         throw new Error(`REFUND_NOT_ELIGIBLE: No matching internal hosted payment found for order "${ord.orderId}".`);
       }
 
-      // SINGLE DURABLE DECISION IN SQLITE (`BEGIN IMMEDIATE`): atomically locks out late `markDelivered()`!
-      await this.orderEngine.markRefunded(ord.orderId, {
+      // PHASE 1 (SQLite `BEGIN IMMEDIATE`): atomically transition to `refund_pending`, locking out late `markDelivered()`!
+      await this.orderEngine.beginRefund(ord.orderId, {
         caseId,
         refundedAtomic: refundAmt,
         reason,
+        refundIdempotencyKey: `ref_${ord.orderId}`,
       });
 
       const refunded = this.hostedTreasuryWorker.ledger.refundInternalHostedOrder({
@@ -2288,16 +2363,25 @@ export class HostedTaskRunner {
         reason,
         caseId,
       });
+
+      // PHASE 2 (SQLite `BEGIN IMMEDIATE`): record durable `refundSettlementRef` (`entry.entryId`) and finalize `refunded`!
+      await this.orderEngine.completeRefund(ord.orderId, {
+        caseId: refunded.caseId,
+        refundSettlementRef: refunded.entry.entryId,
+        refundedAt: refunded.refundedAt,
+      });
+
       this.removeRefundedArtifactBytes(task.taskId, ord.orderId);
       task.privateRetrievalToken = undefined;
       task.status = 'refunded';
       task.supportCaseId = refunded.caseId;
       task.refundedAtomic = refunded.refundedAtomic;
       task.refundedAt = refunded.refundedAt;
+      task.refundSettlementRef = refunded.entry.entryId;
       task.refundReason = reason;
       task.refundEligible = false;
       task.nextRetryAfterIso = undefined;
-      task.statusDetail = `Refunded ${refunded.refundedAtomic} microCCD to your hosted balance (case ${refunded.caseId}). Original Spend Control authorization usage remains recorded unless renewed.`;
+      task.statusDetail = `Refunded ${refunded.refundedAtomic} microCCD to your hosted balance (case ${refunded.caseId}, ref ${refunded.entry.entryId}). Original Spend Control authorization usage remains recorded unless renewed.`;
       task.updatedAt = refunded.refundedAt;
       this.persistTask(task);
       return {
@@ -2318,10 +2402,12 @@ export class HostedTaskRunner {
     if (this.deliveringTaskIds.has(task.taskId)) {
       return toPublicTask(task);
     }
+    const preCheckOrd = this.orderEngine.getOrderStatus(order.orderId);
     if (
       this.refundingTaskIds.has(task.taskId) ||
       task.status === 'refunded' ||
-      this.orderEngine.getOrderStatus(order.orderId)?.status === 'refunded'
+      preCheckOrd?.status === 'refunded' ||
+      preCheckOrd?.status === 'refund_pending'
     ) {
       this.removeRefundedArtifactBytes(task.taskId, order.orderId);
       task.privateRetrievalToken = undefined;
@@ -2329,13 +2415,13 @@ export class HostedTaskRunner {
       return toPublicTask(task);
     }
 
-    // Acquire durable per-order delivery lease in SQLite so overlapping runners (e.g. rolling restart)
-    // do not invoke the provider twice or overwrite each other's winning deliverable!
+    // Acquire durable per-order delivery lease + monotonic fencing epoch in SQLite so overlapping
+    // runners cannot invoke the provider twice or commit stale results after a takeover!
     const claimId = `claim_${process.pid}_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-    const claim = await this.orderEngine.tryClaimDelivery(order.orderId, claimId, 120_000);
+    const claim = await this.orderEngine.tryClaimDelivery(order.orderId, claimId, this.deliveryLeaseMs);
     if (!claim.claimed) {
       const freshOrd = this.orderEngine.getOrderStatus(order.orderId);
-      if (freshOrd?.status === 'refunded') {
+      if (freshOrd?.status === 'refunded' || freshOrd?.status === 'refund_pending') {
         this.reconcileDurableOrderRefundIfNeeded(task);
         return toPublicTask(task);
       }
@@ -2360,6 +2446,23 @@ export class HostedTaskRunner {
       return toPublicTask(task);
     }
 
+    const claimEpoch = claim.claimEpoch ?? 1;
+    const providerIdempotencyKey = claim.providerIdempotencyKey || `prov_${order.orderId}`;
+    const existingProviderJobId = claim.providerJobId || task.providerJobId;
+    const recordProviderJob = async (providerJobId: string): Promise<void> => {
+      const rec = await this.orderEngine.recordDeliveryProviderJob(order.orderId, claimId, claimEpoch, providerJobId);
+      if (rec.recorded && rec.providerJobId) {
+        task.providerJobId = rec.providerJobId;
+        this.persistTask(task);
+      }
+    };
+
+    // Heartbeat lease renewal timer for long-running jobs (>120s image/research pipelines)
+    const heartbeatTimer = setInterval(() => {
+      void this.orderEngine.renewDeliveryClaim(order.orderId, claimId, claimEpoch, this.deliveryLeaseMs).catch(() => {});
+    }, this.deliveryHeartbeatMs);
+    heartbeatTimer.unref?.();
+
     this.deliveringTaskIds.add(task.taskId);
     task.status = 'paid_retrieving';
     task.statusDetail = 'Payment confirmed — retrieving and validating your private deliverable…';
@@ -2377,6 +2480,11 @@ export class HostedTaskRunner {
                 task,
                 order,
                 payoutTxHash: task.payoutTxHash || order.settlement?.txHash || '',
+                claimId,
+                claimEpoch,
+                providerIdempotencyKey,
+                existingProviderJobId,
+                recordProviderJob,
               })
             : {
                 artifactBytes: Buffer.from(
@@ -2391,7 +2499,16 @@ export class HostedTaskRunner {
               order,
               internalPaymentId: task.internalPaymentId || order.settlement?.internalPaymentId || `hpay_${order.orderId}`,
               isRecoveryRetry,
+              claimId,
+              claimEpoch,
+              providerIdempotencyKey,
+              existingProviderJobId,
+              recordProviderJob,
             });
+
+      if (fulfilled.providerJobId && fulfilled.providerJobId !== task.providerJobId) {
+        await recordProviderJob(fulfilled.providerJobId);
+      }
 
       // CRITICAL PRE-PUBLISH CHECK: Re-read authoritative order state & ledger refund status BEFORE writing
       // any private file or committing `markDelivered()`!
@@ -2399,6 +2516,7 @@ export class HostedTaskRunner {
       if (
         (task.status as HostedTaskStatus) === 'refunded' ||
         freshBeforePublish?.status === 'refunded' ||
+        freshBeforePublish?.status === 'refund_pending' ||
         (this.hostedTreasuryWorker.isEnabled && this.hostedTreasuryWorker.ledger.isInternalOrderRefunded(order.orderId))
       ) {
         this.removeRefundedArtifactBytes(task.taskId, order.orderId);
@@ -2446,6 +2564,7 @@ export class HostedTaskRunner {
           sellerDid: fulfilled.sellerDid,
           retrievalTtlMs: 7 * 24 * 60 * 60_000,
           expectedClaimId: claimId,
+          expectedClaimEpoch: claimEpoch,
         });
       } catch (markErr) {
         // Losing attempt removes ONLY its own uncommitted digest file (NEVER the winning runner's digest file!)
@@ -2473,7 +2592,7 @@ export class HostedTaskRunner {
       attemptTmpPath = null;
       const errMsg = err?.message || String(err);
       const freshAfterErr = this.orderEngine.getOrderStatus(order.orderId);
-      if (errMsg.includes('ORDER_ALREADY_REFUNDED') || freshAfterErr?.status === 'refunded') {
+      if (errMsg.includes('ORDER_ALREADY_REFUNDED') || freshAfterErr?.status === 'refunded' || freshAfterErr?.status === 'refund_pending') {
         this.removeRefundedArtifactBytes(task.taskId, order.orderId);
         task.privateRetrievalToken = undefined;
         this.reconcileDurableOrderRefundIfNeeded(task);
@@ -2518,6 +2637,7 @@ export class HostedTaskRunner {
       this.persistTask(task);
       return toPublicTask(task);
     } finally {
+      clearInterval(heartbeatTimer);
       await this.orderEngine.releaseDeliveryClaim(order.orderId, claimId).catch(() => {});
       this.deliveringTaskIds.delete(task.taskId);
     }

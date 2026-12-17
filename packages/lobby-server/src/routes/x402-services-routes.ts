@@ -27,6 +27,7 @@ import {
   X402_SERVICE_TEMPLATES,
   applySpotPricesToListing,
   applySpotPricesToRails,
+  buildX402PaymentRecoveryKey,
   executeX402Service,
   getLiveX402SpotPrices,
   parseX402PaymentHeader,
@@ -37,6 +38,7 @@ import {
   type X402DeliveryReceipt,
   type X402OnChainVerifier,
   type X402OnChainVerifyResult,
+  type X402ParsedPaymentHeader,
   type X402ServiceMarketplaceStore,
 } from '@agent-os-protocol/concordium-commerce';
 import { listProviderKeys, resolveProviderKey, setProviderKey } from '../providers/key-custody.js';
@@ -1188,11 +1190,192 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         return true;
       }
 
-      // Live x402-gated invocation: require PAYMENT-SIGNATURE or X-PAYMENT header
+      // Live x402-gated invocation: accept PAYMENT-SIGNATURE / X-PAYMENT OR client-known pre-payment
+      // `x-payment-identifier` recovery when the buyer lost the initial response (no txHash/orderId yet).
       const rawPaymentHeader =
         (typeof req.headers['payment-signature'] === 'string' ? req.headers['payment-signature'] : '') ||
         (typeof req.headers['x-payment'] === 'string' ? req.headers['x-payment'] : '');
-      if (!rawPaymentHeader) {
+      const headerPaymentIdentifier =
+        typeof req.headers['x-payment-identifier'] === 'string' ? req.headers['x-payment-identifier'].trim() : '';
+      const isExplicitRecoveryReq = String(req.headers['x-agent-os-recovery'] || '').trim() === '1';
+
+      const verifyRecoveryRecordAuth = async (rec: {
+        ownerDid?: string;
+        orderId?: string;
+        payer?: string;
+        network?: string;
+        txHash?: string;
+        paymentIdentifier?: string;
+      }): Promise<boolean> => {
+        const bearerTok = extractBearerToken(req);
+        const ownerSess = bearerTok ? validateSessionToken(bearerTok, 'seller-studio') : null;
+        const pairedDev =
+          !ownerSess && bearerTok && devicePairingStore ? devicePairingStore.authenticateDeviceToken(bearerTok) : null;
+        if (rec.ownerDid) {
+          const boundOrder = rec.orderId && orderEngine ? orderEngine.getOrderStatus(rec.orderId) : null;
+          const matchesOwner = Boolean(
+            (ownerSess && ownerSess.identityRef === rec.ownerDid) ||
+              (pairedDev &&
+                pairedDev.ownerDid === rec.ownerDid &&
+                (!boundOrder || pairedDev.budgetId === boundOrder.budgetId)),
+          );
+          if (matchesOwner) return true;
+          if (bearerTok || isProduction()) return false;
+          return false;
+        }
+        const expectedPayer = (rec.payer || '').trim();
+        let authorized =
+          Boolean(
+            ownerSess &&
+              expectedPayer &&
+              (ownerSess.identityRef.toLowerCase() === expectedPayer.toLowerCase() ||
+                ownerSess.identityRef.toLowerCase().endsWith(`:${expectedPayer.toLowerCase()}`)),
+          ) ||
+          Boolean(pairedDev && expectedPayer && pairedDev.payerAddress.toLowerCase() === expectedPayer.toLowerCase());
+        if (!authorized && ownerSess && orderEngine && rec.orderId) {
+          const boundOrd = orderEngine.getOrderStatus(rec.orderId, ownerSess.identityRef);
+          if (boundOrd && boundOrd.ownerDid === ownerSess.identityRef) {
+            authorized = true;
+          }
+        }
+        const recoverySigRaw = String(req.headers['x-agent-os-recovery-proof'] || '').trim();
+        if (!authorized && recoverySigRaw && accountInfoSource && expectedPayer && (rec.network || '').startsWith('ccd:')) {
+          try {
+            const parsedSig = recoverySigRaw.startsWith('{') ? JSON.parse(recoverySigRaw) : recoverySigRaw;
+            const net = rec.network === 'ccd:testnet' ? 'testnet' : 'mainnet';
+            const bindRef = (rec.paymentIdentifier || rec.txHash || '').toLowerCase();
+            const recMsg = `agent-os-x402-recover-v1:${svc.slug}:${bindRef}:${expectedPayer}`;
+            authorized = await verifyAccountSignatureFresh(recMsg, expectedPayer, parsedSig, net, accountInfoSource);
+          } catch {
+            authorized = false;
+          }
+        }
+        if (authorized) return true;
+        if (bearerTok || isProduction()) return false;
+        return true;
+      };
+
+      let parsedPayment: X402ParsedPaymentHeader | null = null;
+      if (!rawPaymentHeader && isExplicitRecoveryReq && headerPaymentIdentifier) {
+        const fulfilledById = x402Store.getFulfilledOrder(svc.slug, { paymentIdentifier: headerPaymentIdentifier });
+        if (fulfilledById) {
+          const authorized = await verifyRecoveryRecordAuth({
+            ownerDid: fulfilledById.ownerDid,
+            orderId: fulfilledById.orderId,
+            payer: fulfilledById.payer,
+            network: fulfilledById.receipt.network,
+            txHash: fulfilledById.txHash,
+            paymentIdentifier: fulfilledById.paymentIdentifier ?? headerPaymentIdentifier,
+          });
+          if (!authorized) {
+            json(
+              {
+                ok: false,
+                code: 'RECOVERY_OWNERSHIP_PROOF_REQUIRED',
+                error: 'Private delivery recovery by paymentIdentifier requires verified buyer ownership.',
+              },
+              403,
+            );
+            return true;
+          }
+          let recoveredUrl: string | undefined;
+          let recoveredToken: string | undefined;
+          let recoveredExpiresAt: string | undefined;
+          if (fulfilledById.privateArtifactId) {
+            const reissued = x402Store.reissuePrivateArtifactAccessToken(fulfilledById.privateArtifactId);
+            if (reissued) {
+              recoveredToken = reissued.accessToken;
+              recoveredExpiresAt = reissued.artifact.accessExpiresAt;
+              recoveredUrl = `${publicOrigin}/x402/artifacts/${reissued.artifact.id}`;
+            }
+          }
+          json(
+            {
+              ok: true,
+              dryRun: false,
+              recoveredExisting: true,
+              paymentIdentifier: headerPaymentIdentifier,
+              orderRef: fulfilledById.orderRef,
+              output: {
+                contentType: fulfilledById.contentType,
+                text: fulfilledById.text,
+                artifactId: fulfilledById.privateArtifactId,
+                isPrivate: true,
+                artifactUrl: recoveredUrl,
+                privateArtifactId: fulfilledById.privateArtifactId,
+                privateAccessToken: recoveredToken,
+                privateDelivery: true,
+                sha256: fulfilledById.sha256,
+                delivery: fulfilledById.privateArtifactId
+                  ? {
+                      isPrivate: true,
+                      artifactId: fulfilledById.privateArtifactId,
+                      sha256: fulfilledById.sha256,
+                      contentType: fulfilledById.contentType,
+                      retrievalPath: `/x402/artifacts/${fulfilledById.privateArtifactId}`,
+                      authMethod: 'Authorization: Bearer <privateAccessToken>',
+                      expiresAt: recoveredExpiresAt,
+                    }
+                  : undefined,
+                providerUsed: fulfilledById.providerUsed,
+                modelUsed: fulfilledById.modelUsed,
+                liveModelExecuted: fulfilledById.liveModelExecuted,
+              },
+              deliveryReceipt: fulfilledById.receipt,
+            },
+            200,
+          );
+          return true;
+        }
+        const pendingById = x402Store.getPendingDeliveryByLookup(svc.slug, {
+          paymentIdentifier: headerPaymentIdentifier,
+        });
+        if (!pendingById) {
+          json(
+            {
+              ok: false,
+              code: 'RECOVERY_PAYMENT_NOT_FOUND',
+              error: `No paid order found for paymentIdentifier "${headerPaymentIdentifier}".`,
+            },
+            404,
+          );
+          return true;
+        }
+        const pendingAuth = await verifyRecoveryRecordAuth({
+          ownerDid: pendingById.ownerDid,
+          orderId: pendingById.orderId,
+          payer: pendingById.payer,
+          network: pendingById.network ?? pendingById.paidRail?.chain,
+          txHash: pendingById.txHash,
+          paymentIdentifier: pendingById.paymentIdentifier ?? headerPaymentIdentifier,
+        });
+        if (!pendingAuth) {
+          json(
+            {
+              ok: false,
+              code: 'RECOVERY_OWNERSHIP_PROOF_REQUIRED',
+              error: 'Pending delivery recovery by paymentIdentifier requires verified buyer ownership.',
+            },
+            403,
+          );
+          return true;
+        }
+        parsedPayment = {
+          paymentId: pendingById.paymentId,
+          paymentIdentifier: pendingById.paymentIdentifier ?? headerPaymentIdentifier,
+          txEventIndex: pendingById.txEventIndex,
+          network: pendingById.paidRail?.chain || pendingById.network || svc.paymentRails[0]?.chain || 'ccd:mainnet',
+          asset: pendingById.paidRail?.asset || pendingById.asset || svc.paymentRails[0]?.asset || 'CCD',
+          payTo: pendingById.paidRail?.payTo || svc.paymentRails[0]?.payTo || '',
+          amountDisplay: pendingById.paidRail?.amountDisplay || pendingById.amountDisplay || '0',
+          payer: pendingById.payer,
+          txHash: pendingById.txHash,
+          settlementKind:
+            pendingById.settlementKind === 'hosted_allowance_payable' ? 'hosted_allowance_payable' : 'direct_onchain',
+          orderId: pendingById.orderId,
+          internalPaymentId: pendingById.internalPaymentId,
+        };
+      } else if (!rawPaymentHeader) {
         const quote = x402Store.buildHttp402Quote(svc.slug, publicOrigin);
         res.writeHead(402, {
           'content-type': 'application/json; charset=utf-8',
@@ -1208,9 +1391,12 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           }),
         );
         return true;
+      } else {
+        parsedPayment = parseX402PaymentHeader(rawPaymentHeader);
+        if (parsedPayment && headerPaymentIdentifier && !parsedPayment.paymentIdentifier) {
+          parsedPayment.paymentIdentifier = headerPaymentIdentifier;
+        }
       }
-
-      const parsedPayment = parseX402PaymentHeader(rawPaymentHeader);
       if (!parsedPayment) {
         json(
           {
@@ -1299,7 +1485,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       const isHostedSettlement =
         parsedPayment.settlementKind === 'hosted_allowance_payable' &&
         Boolean(parsedPayment.orderId && parsedPayment.internalPaymentId && orderEngine);
-      let consumed!: { rail: (typeof svc.paymentRails)[number]; paymentId: string; txHash: string; payer: string };
+      let consumed!: {
+        rail: (typeof svc.paymentRails)[number];
+        paymentId: string;
+        txHash: string;
+        payer: string;
+        paymentIdentifier?: string;
+        txEventIndex?: number;
+      };
       let verifiedOnChainBlockHash: string | undefined;
       let verifiedOnChainFlag = true;
       let verifiedBuyerRef: string | undefined;
@@ -1338,6 +1531,10 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           return true;
         }
         const syntheticTxKey = `hosted:${parsedPayment.internalPaymentId}`;
+        const hostedLookup = {
+          paymentIdentifier: parsedPayment.paymentIdentifier,
+          txHash: syntheticTxKey,
+        };
         const isHostedRecoveryReq = String(req.headers['x-agent-os-recovery'] || '').trim() === '1';
         const hostedAuthCheck = (): boolean => {
           const bearerTok = extractBearerToken(req);
@@ -1346,16 +1543,27 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           return Boolean(
             (ownerSess && ownerSess.identityRef === ord.ownerDid) ||
               (pairedDev && pairedDev.ownerDid === ord.ownerDid && pairedDev.budgetId === ord.budgetId) ||
-              (!isProduction() && !ownerSess && !pairedDev),
+              (!isProduction() && !bearerTok),
           );
         };
 
         // Check durable fulfilled/pending job FIRST before price validation so seller repricing after a
         // paid outage NEVER causes HTTP 402 on recovery!
-        const existingHostedFulfilled = isHostedRecoveryReq ? x402Store.getFulfilledOrderByTxHash(svc.slug, syntheticTxKey) : undefined;
-        const existingHostedPending = !existingHostedFulfilled ? x402Store.getPendingDelivery(svc.slug, syntheticTxKey) : undefined;
+        const existingHostedFulfilled = isHostedRecoveryReq ? x402Store.getFulfilledOrder(svc.slug, hostedLookup) : undefined;
+        const existingHostedPending = !existingHostedFulfilled ? x402Store.getPendingDeliveryByLookup(svc.slug, hostedLookup) : undefined;
         let resumedHostedPending = false;
-        if (existingHostedFulfilled && hostedAuthCheck()) {
+        if (existingHostedFulfilled) {
+          if (!hostedAuthCheck()) {
+            json(
+              {
+                ok: false,
+                code: 'RECOVERY_OWNERSHIP_PROOF_REQUIRED',
+                error: 'Hosted private delivery recovery requires verified owner session or bound paired device.',
+              },
+              403,
+            );
+            return true;
+          }
           let recoveredUrl: string | undefined;
           let recoveredToken: string | undefined;
           let recoveredExpiresAt: string | undefined;
@@ -1416,7 +1624,10 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             );
             return true;
           }
-          const lockKey = `${svc.slug}:${syntheticTxKey.toLowerCase()}`;
+          const lockKey = buildX402PaymentRecoveryKey(svc.slug, {
+            paymentIdentifier: existingHostedPending.paymentIdentifier ?? parsedPayment.paymentIdentifier,
+            txHash: syntheticTxKey,
+          });
           if (X402_IN_FLIGHT_PENDING_RECOVERIES.has(lockKey)) {
             json(
               {
@@ -1438,11 +1649,12 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             paymentId: existingHostedPending.paymentId,
             txHash: syntheticTxKey,
             payer: existingHostedPending.payer,
+            paymentIdentifier: existingHostedPending.paymentIdentifier ?? parsedPayment.paymentIdentifier,
           };
         }
 
         if (!resumedHostedPending) {
-          const initialLockKey = `${svc.slug}:${syntheticTxKey.toLowerCase()}`;
+          const initialLockKey = buildX402PaymentRecoveryKey(svc.slug, hostedLookup);
           if (X402_IN_FLIGHT_PENDING_RECOVERIES.has(initialLockKey)) {
             json(
               {
@@ -1465,6 +1677,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
               {
                 ownerDid: ord.ownerDid,
                 orderId: ord.orderId,
+                paymentIdentifier: parsedPayment.paymentIdentifier,
                 settlementKind: 'hosted_allowance_payable',
                 internalPaymentId: parsedPayment.internalPaymentId,
                 originalInput: executionInput,
@@ -1532,11 +1745,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           return recoveryAuthorized;
         };
 
-        if (parsedPayment.txHash && isDirectRecoveryReq) {
-          const fulfilled = x402Store.getFulfilledOrderByTxHash(svc.slug, parsedPayment.txHash);
-          if (fulfilled && fulfilled.payer && parsedPayment.payer && fulfilled.payer.toLowerCase() === parsedPayment.payer.toLowerCase()) {
-            const recoveryAuthorized = await checkDirectRecoveryAuth(fulfilled.payer, fulfilled.receipt.network);
-            if (isProduction() && !recoveryAuthorized) {
+        const directLookup = {
+          paymentIdentifier: parsedPayment.paymentIdentifier,
+          txHash: parsedPayment.txHash,
+          txEventIndex: parsedPayment.txEventIndex,
+        };
+        if ((parsedPayment.txHash || parsedPayment.paymentIdentifier) && isDirectRecoveryReq) {
+          const fulfilled = x402Store.getFulfilledOrder(svc.slug, directLookup);
+          if (fulfilled) {
+            const payerMatches =
+              !parsedPayment.payer || fulfilled.payer.toLowerCase() === parsedPayment.payer.toLowerCase();
+            const bearerTok = extractBearerToken(req);
+            const recoveryAuthorized =
+              payerMatches &&
+              (await checkDirectRecoveryAuth(fulfilled.payer, fulfilled.receipt.network, fulfilled.orderId));
+            if (!payerMatches || ((isProduction() || Boolean(bearerTok)) && !recoveryAuthorized)) {
               json(
                 {
                   ok: false,
@@ -1564,6 +1787,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
                 ok: true,
                 dryRun: false,
                 recoveredExisting: true,
+                ...(fulfilled.paymentIdentifier ? { paymentIdentifier: fulfilled.paymentIdentifier } : {}),
                 orderRef: fulfilled.orderRef,
                 output: {
                   contentType: fulfilled.contentType,
@@ -1598,8 +1822,10 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           }
 
           // Resume durable paid pending fulfillment job using the SAVED ORIGINAL PAID TERMS & INPUT!
-          const pending = x402Store.getPendingDelivery(svc.slug, parsedPayment.txHash);
-          if (pending && pending.payer && parsedPayment.payer && pending.payer.toLowerCase() === parsedPayment.payer.toLowerCase()) {
+          const pending = x402Store.getPendingDeliveryByLookup(svc.slug, directLookup);
+          if (pending) {
+            const payerMatches =
+              !parsedPayment.payer || pending.payer.toLowerCase() === parsedPayment.payer.toLowerCase();
             const savedRail =
               pending.paidRail ??
               svc.paymentRails.find(
@@ -1607,13 +1833,25 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
                   r.chain.toLowerCase() === (pending.network || parsedPayment.network).toLowerCase() &&
                   r.asset.toUpperCase() === (pending.asset || parsedPayment.asset).toUpperCase(),
               );
+            if (!payerMatches) {
+              json(
+                {
+                  ok: false,
+                  code: 'RECOVERY_OWNERSHIP_PROOF_REQUIRED',
+                  error: 'Pending delivery recovery payer does not match original buyer.',
+                },
+                403,
+              );
+              return true;
+            }
             if (savedRail) {
+              const bearerTok = extractBearerToken(req);
               const recoveryAuthorized = await checkDirectRecoveryAuth(
                 pending.payer,
                 pending.network || savedRail.chain,
                 pending.orderId,
               );
-              if (isProduction() && !recoveryAuthorized) {
+              if ((isProduction() || Boolean(bearerTok)) && !recoveryAuthorized) {
                 json(
                   {
                     ok: false,
@@ -1624,7 +1862,11 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
                 );
                 return true;
               }
-              const lockKey = `${svc.slug}:${pending.txHash.toLowerCase()}`;
+              const lockKey = buildX402PaymentRecoveryKey(svc.slug, {
+                paymentIdentifier: pending.paymentIdentifier ?? parsedPayment.paymentIdentifier,
+                txHash: pending.txHash,
+                txEventIndex: pending.txEventIndex ?? parsedPayment.txEventIndex,
+              });
               if (X402_IN_FLIGHT_PENDING_RECOVERIES.has(lockKey)) {
                 json(
                   {
@@ -1648,6 +1890,8 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
                 paymentId: pending.paymentId,
                 txHash: pending.txHash,
                 payer: pending.payer,
+                paymentIdentifier: pending.paymentIdentifier ?? parsedPayment.paymentIdentifier,
+                txEventIndex: pending.txEventIndex ?? parsedPayment.txEventIndex,
               };
               verifiedBuyerRef = pending.payer;
             }
@@ -1688,7 +1932,11 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           }
 
           // 3. Atomically lock replay keys AND persist the durable pending fulfillment job (original paid terms + input)!
-          const initialDirectLockKey = `${svc.slug}:${verifiedOnChain.txHash.toLowerCase()}`;
+          const initialDirectLockKey = buildX402PaymentRecoveryKey(svc.slug, {
+            paymentIdentifier: parsedPayment.paymentIdentifier,
+            txHash: verifiedOnChain.txHash,
+            txEventIndex: parsedPayment.txEventIndex,
+          });
           if (X402_IN_FLIGHT_PENDING_RECOVERIES.has(initialDirectLockKey)) {
             json(
               {
@@ -1711,6 +1959,8 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
               {
                 ownerDid: paidOwnerDid,
                 orderId: paidOrderId,
+                paymentIdentifier: parsedPayment.paymentIdentifier,
+                txEventIndex: parsedPayment.txEventIndex,
                 settlementKind: parsedPayment.settlementKind,
                 internalPaymentId: parsedPayment.internalPaymentId,
                 originalInput: executionInput,
@@ -1864,6 +2114,10 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           slug: svc.slug,
           txHash: consumed.txHash,
           paymentId: consumed.paymentId,
+          ...(consumed.paymentIdentifier ? { paymentIdentifier: consumed.paymentIdentifier } : {}),
+          ...(consumed.txEventIndex !== undefined ? { txEventIndex: consumed.txEventIndex } : {}),
+          ...(paidOwnerDid ? { ownerDid: paidOwnerDid } : {}),
+          ...(paidOrderId ? { orderId: paidOrderId } : {}),
           payer: consumed.payer,
           orderRef,
           contentType: execResult.contentType,
@@ -1915,6 +2169,8 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           slug: svc.slug,
           txHash: consumed!.txHash,
           paymentId: consumed!.paymentId,
+          ...(consumed!.paymentIdentifier ? { paymentIdentifier: consumed!.paymentIdentifier } : {}),
+          ...(consumed!.txEventIndex !== undefined ? { txEventIndex: consumed!.txEventIndex } : {}),
           payer: consumed!.payer,
           ownerDid: paidOwnerDid,
           orderId: paidOrderId,

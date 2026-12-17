@@ -197,6 +197,10 @@ export interface X402QuoteResponse {
 
 export interface X402ParsedPaymentHeader {
   paymentId?: string;
+  /** Client-known pre-payment identifier (e.g. scheme nonce / idempotency ID) established before settlement. */
+  paymentIdentifier?: string;
+  /** Optional zero-based transfer/event index when multiple payments settle inside one batch transaction. */
+  txEventIndex?: number;
   network: string;
   asset: string;
   payTo: string;
@@ -1089,8 +1093,22 @@ export function parseX402PaymentHeader(rawHeader: string | undefined | null): X4
           continue;
         }
       }
+      const rawPaymentIdentifier =
+        typeof parsed.paymentIdentifier === 'string' && parsed.paymentIdentifier.trim()
+          ? parsed.paymentIdentifier.trim()
+          : typeof parsed.paymentNonce === 'string' && parsed.paymentNonce.trim()
+            ? parsed.paymentNonce.trim()
+            : typeof parsed.authorizationNonce === 'string' && parsed.authorizationNonce.trim()
+              ? parsed.authorizationNonce.trim()
+              : undefined;
+      const rawTxEventIndex =
+        typeof parsed.txEventIndex === 'number' && Number.isInteger(parsed.txEventIndex) && parsed.txEventIndex >= 0
+          ? parsed.txEventIndex
+          : undefined;
       return {
         paymentId: typeof parsed.paymentId === 'string' ? parsed.paymentId.trim() : undefined,
+        ...(rawPaymentIdentifier ? { paymentIdentifier: rawPaymentIdentifier } : {}),
+        ...(rawTxEventIndex !== undefined ? { txEventIndex: rawTxEventIndex } : {}),
         network,
         asset,
         payTo,
@@ -1302,6 +1320,12 @@ export interface X402FulfilledOrderRecord {
   slug: string;
   txHash: string;
   paymentId: string;
+  /** Client-known pre-payment identifier enabling recovery even when the initial response dropped. */
+  paymentIdentifier?: string;
+  /** Optional zero-based transfer/event index inside a multi-payment batch transaction. */
+  txEventIndex?: number;
+  ownerDid?: string;
+  orderId?: string;
   payer: string;
   orderRef: string;
   contentType: string;
@@ -1319,6 +1343,10 @@ export interface X402PendingDeliveryRecord {
   slug: string;
   txHash: string;
   paymentId: string;
+  /** Client-known pre-payment identifier enabling recovery before/without knowing txHash or orderId. */
+  paymentIdentifier?: string;
+  /** Optional zero-based transfer/event index inside a multi-payment batch transaction. */
+  txEventIndex?: number;
   payer: string;
   ownerDid?: string;
   orderId?: string;
@@ -1335,6 +1363,30 @@ export interface X402PendingDeliveryRecord {
   attemptCount?: number;
   error: string;
   recordedAt: string;
+}
+
+export interface X402PaymentRecoveryLookup {
+  paymentIdentifier?: string;
+  txHash?: string;
+  txEventIndex?: number;
+}
+
+/**
+ * Canonical per-payment storage/lock key supporting client-known pre-payment identifiers AND
+ * multiple payments settling inside a single batch transaction (`txHash` + `txEventIndex`).
+ */
+export function buildX402PaymentRecoveryKey(
+  slug: string,
+  lookup: X402PaymentRecoveryLookup,
+): string {
+  const cleanSlug = String(slug || '').trim().toLowerCase();
+  const cleanId = typeof lookup.paymentIdentifier === 'string' ? lookup.paymentIdentifier.trim().toLowerCase() : '';
+  if (cleanId) return `id:${cleanSlug}:${cleanId}`;
+  const cleanTx = typeof lookup.txHash === 'string' ? lookup.txHash.trim().toLowerCase() : '';
+  if (typeof lookup.txEventIndex === 'number' && Number.isInteger(lookup.txEventIndex) && lookup.txEventIndex >= 0) {
+    return `${cleanSlug}:${cleanTx}#${lookup.txEventIndex}`;
+  }
+  return `${cleanSlug}:${cleanTx}`;
 }
 
 interface PersistedMarketplaceData {
@@ -1768,8 +1820,24 @@ export class X402ServiceMarketplaceStore {
     }
 
     const paymentId = payment.paymentId || `pay_${randomBytes(6).toString('hex')}`;
+    const paymentIdentifier = payment.paymentIdentifier?.trim() || undefined;
+    const txEventIndex =
+      typeof payment.txEventIndex === 'number' && Number.isInteger(payment.txEventIndex) && payment.txEventIndex >= 0
+        ? payment.txEventIndex
+        : undefined;
     const replayKeys = [`pid:${slug}:${paymentId}`];
-    if (txHash) replayKeys.push(`tx:${rail.chain}:${txHash.toLowerCase()}`);
+    if (paymentIdentifier) {
+      replayKeys.push(`id:${slug}:${paymentIdentifier.toLowerCase()}`);
+    }
+    if (txHash) {
+      if (txEventIndex !== undefined) {
+        replayKeys.push(`tx:${rail.chain}:${txHash.toLowerCase()}#${txEventIndex}`);
+      } else if (paymentIdentifier) {
+        replayKeys.push(`tx:${rail.chain}:${txHash.toLowerCase()}:id:${paymentIdentifier.toLowerCase()}`);
+      } else {
+        replayKeys.push(`tx:${rail.chain}:${txHash.toLowerCase()}`);
+      }
+    }
 
     if (!payment.dryRun) {
       for (const key of replayKeys) {
@@ -1796,13 +1864,25 @@ export class X402ServiceMarketplaceStore {
     pendingJob?: {
       ownerDid?: string;
       orderId?: string;
+      paymentIdentifier?: string;
+      txEventIndex?: number;
       settlementKind?: string;
       internalPaymentId?: string;
       originalInput?: Record<string, unknown>;
     },
-  ): { rail: X402PaymentRail; paymentId: string; txHash: string; payer: string } {
+  ): {
+    rail: X402PaymentRail;
+    paymentId: string;
+    txHash: string;
+    payer: string;
+    paymentIdentifier?: string;
+    txEventIndex?: number;
+  } {
     const validated = this.validatePaymentHeader(slug, payment);
     const svc = this.getService(slug)!;
+    const effectivePaymentIdentifier = pendingJob?.paymentIdentifier?.trim() || payment.paymentIdentifier?.trim() || undefined;
+    const effectiveTxEventIndex =
+      pendingJob?.txEventIndex !== undefined ? pendingJob.txEventIndex : payment.txEventIndex;
 
     const nowIso = new Date().toISOString();
     if (!payment.dryRun) {
@@ -1810,13 +1890,19 @@ export class X402ServiceMarketplaceStore {
       // ATOMICALLY persist the recoverable paid fulfillment job (with original paid rail & input)
       // in the EXACT SAME disk commit as the replay lock, so a crash before fulfillment NEVER
       // strands a buyer with HTTP 409 or breaks recovery if the seller later reprices the service!
-      if (validated.txHash) {
-        const pendingKey = `${svc.slug}:${validated.txHash.toLowerCase()}`;
+      if (validated.txHash || effectivePaymentIdentifier) {
+        const pendingKey = buildX402PaymentRecoveryKey(svc.slug, {
+          paymentIdentifier: effectivePaymentIdentifier,
+          txHash: validated.txHash,
+          txEventIndex: effectiveTxEventIndex,
+        });
         if (!this.pendingDeliveries.has(pendingKey)) {
           this.pendingDeliveries.set(pendingKey, {
             slug: svc.slug,
             txHash: validated.txHash,
             paymentId: validated.paymentId,
+            ...(effectivePaymentIdentifier ? { paymentIdentifier: effectivePaymentIdentifier } : {}),
+            ...(effectiveTxEventIndex !== undefined ? { txEventIndex: effectiveTxEventIndex } : {}),
             payer: validated.payer,
             ownerDid: pendingJob?.ownerDid,
             orderId: pendingJob?.orderId ?? payment.orderId,
@@ -1844,6 +1930,8 @@ export class X402ServiceMarketplaceStore {
       paymentId: validated.paymentId,
       txHash: validated.txHash,
       payer: validated.payer,
+      ...(effectivePaymentIdentifier ? { paymentIdentifier: effectivePaymentIdentifier } : {}),
+      ...(effectiveTxEventIndex !== undefined ? { txEventIndex: effectiveTxEventIndex } : {}),
     };
   }
 
@@ -2110,19 +2198,63 @@ export class X402ServiceMarketplaceStore {
   }
 
   recordFulfilledOrder(record: X402FulfilledOrderRecord): void {
-    const key = `${record.slug}:${record.txHash.toLowerCase()}`;
+    const key = buildX402PaymentRecoveryKey(record.slug, {
+      paymentIdentifier: record.paymentIdentifier,
+      txHash: record.txHash,
+      txEventIndex: record.txEventIndex,
+    });
     this.fulfilledOrders.set(key, record);
     this.pendingDeliveries.delete(key);
+    // Clean any legacy or alternate-key pending entry for the exact same payment
+    for (const [pk, pv] of this.pendingDeliveries.entries()) {
+      if (pv.slug !== record.slug) continue;
+      if (record.paymentIdentifier && pv.paymentIdentifier?.toLowerCase() === record.paymentIdentifier.toLowerCase()) {
+        this.pendingDeliveries.delete(pk);
+      } else if (
+        !record.paymentIdentifier &&
+        !pv.paymentIdentifier &&
+        pv.txHash.toLowerCase() === record.txHash.toLowerCase() &&
+        pv.txEventIndex === record.txEventIndex
+      ) {
+        this.pendingDeliveries.delete(pk);
+      }
+    }
     this.saveToDisk();
   }
 
+  getFulfilledOrder(slug: string, lookup: X402PaymentRecoveryLookup): X402FulfilledOrderRecord | undefined {
+    const primaryKey = buildX402PaymentRecoveryKey(slug, lookup);
+    const direct = this.fulfilledOrders.get(primaryKey);
+    if (direct) return direct;
+    const cleanId = lookup.paymentIdentifier?.trim().toLowerCase();
+    const cleanTx = lookup.txHash?.trim().toLowerCase();
+    for (const rec of this.fulfilledOrders.values()) {
+      if (rec.slug !== slug) continue;
+      if (cleanId) {
+        if (rec.paymentIdentifier?.toLowerCase() === cleanId) return rec;
+        continue;
+      }
+      if (cleanTx && rec.txHash.toLowerCase() === cleanTx) {
+        if (lookup.txEventIndex !== undefined) {
+          if (rec.txEventIndex === lookup.txEventIndex) return rec;
+        } else if (rec.txEventIndex === undefined) {
+          return rec;
+        }
+      }
+    }
+    return undefined;
+  }
+
   getFulfilledOrderByTxHash(slug: string, txHash: string): X402FulfilledOrderRecord | undefined {
-    const key = `${slug}:${String(txHash || '').trim().toLowerCase()}`;
-    return this.fulfilledOrders.get(key);
+    return this.getFulfilledOrder(slug, { txHash });
   }
 
   recordPendingDelivery(record: X402PendingDeliveryRecord): void {
-    const key = `${record.slug}:${record.txHash.toLowerCase()}`;
+    const key = buildX402PaymentRecoveryKey(record.slug, {
+      paymentIdentifier: record.paymentIdentifier,
+      txHash: record.txHash,
+      txEventIndex: record.txEventIndex,
+    });
     const prev = this.pendingDeliveries.get(key);
     this.pendingDeliveries.set(key, {
       ...prev,
@@ -2133,9 +2265,31 @@ export class X402ServiceMarketplaceStore {
     this.saveToDisk();
   }
 
+  getPendingDeliveryByLookup(slug: string, lookup: X402PaymentRecoveryLookup): X402PendingDeliveryRecord | undefined {
+    const primaryKey = buildX402PaymentRecoveryKey(slug, lookup);
+    const direct = this.pendingDeliveries.get(primaryKey);
+    if (direct) return direct;
+    const cleanId = lookup.paymentIdentifier?.trim().toLowerCase();
+    const cleanTx = lookup.txHash?.trim().toLowerCase();
+    for (const rec of this.pendingDeliveries.values()) {
+      if (rec.slug !== slug) continue;
+      if (cleanId) {
+        if (rec.paymentIdentifier?.toLowerCase() === cleanId) return rec;
+        continue;
+      }
+      if (cleanTx && rec.txHash.toLowerCase() === cleanTx) {
+        if (lookup.txEventIndex !== undefined) {
+          if (rec.txEventIndex === lookup.txEventIndex) return rec;
+        } else if (rec.txEventIndex === undefined) {
+          return rec;
+        }
+      }
+    }
+    return undefined;
+  }
+
   getPendingDelivery(slug: string, txHash: string): X402PendingDeliveryRecord | undefined {
-    const key = `${slug}:${String(txHash || '').trim().toLowerCase()}`;
-    return this.pendingDeliveries.get(key);
+    return this.getPendingDeliveryByLookup(slug, { txHash });
   }
 
   countPendingDeliveries(slugs?: Set<string>): number {
