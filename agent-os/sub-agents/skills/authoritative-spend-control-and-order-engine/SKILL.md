@@ -2,7 +2,7 @@ Title: Authoritative Spend Control & Transactional Order Engine
 Keywords: spend-control-policy, authoritative-order-engine, sqlite-wal-immediate, zero-preset-limits, out-of-band-approval-ticket, concordium-alias-rejection, payer-wide-open-holds, canonical-policy-signing, device-pairing-pop, locked-file-fallback
 Agents: spend-control-and-order-engine-architect, personal-agent-commerce-engineer, hosted-treasury-and-payout-security-engineer, security
 When to use: Design or audit zero-preset Spend Control policies, SQLite WAL + OS-lockfile order engines, payer-wide holds, out-of-band approvals, and paired device PoP.
-Version: 1.0.0
+Version: 1.1.0
 Last updated: 2026-12-17
 
 # Authoritative Spend Control & Transactional Order Engine
@@ -19,17 +19,18 @@ Implement and audit Agent OS Protocol's single source of authority for autonomou
 2. **Serialize All Order State Inside ACID `BEGIN IMMEDIATE` Transactions:**
    - Deduplicate reservations by `(budgetId, idempotencyKey)` and hosted `(ownerDid, intentId)`; compute payer-wide open holds across both purchase and fee assets (passing `alreadyHeldOrderIds` to avoid double-deduction with `HostedPilotLedger`).
    - Commit expired unsubmitted order transitions (`expired`, `reservationActive = false`) BEFORE throwing in `markSubmitted()`, and NEVER release uncertain `submitted` or `recovery_pending` holds on expiry sweeps.
-3. **Enforce Out-of-Band Approvals, Delivery Claims & Mutually Exclusive Terminal States:**
+3. **Enforce Out-of-Band Approvals, Renewable Delivery Leases & Two-Phase Terminal States:**
    - Reject `voice`, `chat`, and `model_mcp` approval origins fail-closed; require fresh cryptographic owner evidence on `/launch/?approve=<orderId>`.
-   - Require valid unexpired `expectedClaimId` on `markDelivered()`, enforce strict 4-field on-chain settlement evidence on `/settle`, and keep `markDelivered()` vs `markRefunded()` strictly mutually exclusive inside `BEGIN IMMEDIATE`.
+   - Support heartbeat lease extension via `renewDeliveryClaim()` with monotonically checked `claimEpoch` fencing on `markDelivered()` (alongside valid unexpired `expectedClaimId`) so stalled runners can never commit after takeover.
+   - Enforce strict 4-field on-chain settlement evidence on `/settle`, and keep `markDelivered()` strictly mutually exclusive with two-phase `beginRefund()` (`refund_pending`) → `completeRefund()` (`refunded`) inside `BEGIN IMMEDIATE` (recording durable `refundSettlementRef` and `refundIdempotencyKey`, and verifying external `direct_onchain` refund evidence).
 4. **Authenticate Paired Devices & Preserve Node 20/22+ Store Integrity:**
    - Enforce 5-minute pairing codes and per-request Ed25519 PoP headers on paired MCP/CLI clients (`device-pairing.ts`), and fail closed (`ORDER_LEDGER_AMBIGUOUS_DUAL_STORE` / `ORDER_LEDGER_SQLITE_REQUIRES_NODE22`) on diverged SQLite vs locked-file stores.
 
 ## Quality Gate
 
-- `npx tsx agent-os/scripts/verify-phase36-autonomous-agent-payments.ts` (`AO-36A`–`AO-36AJ`) passes on both `sqlite-wal` and `locked-file`
+- `npx tsx agent-os/scripts/verify-phase36-autonomous-agent-payments.ts` (`AO-36A`–`AO-36AK`) passes on both `sqlite-wal` and `locked-file`
 - Zero hardcoded positive monetary caps or suggested funding amounts exist in UI or policy defaults
-- Concurrent reservation, approval, freeze, and delivery/refund races maintain exact accounting conservation
+- Concurrent reservation, approval, freeze, lease-fencing, and two-phase delivery/refund races maintain exact accounting conservation
 
 ## Chain Metadata
 

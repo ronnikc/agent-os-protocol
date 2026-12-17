@@ -2,7 +2,7 @@ Title: x402 Delivery Recovery, Multi-Runner Safety & Crash Reconciliation
 Keywords: x402-delivery-recovery, publish-before-commit, content-addressed-artifact, png-crc-idat-validator, execution-lease-restart, sqlite-busy-hold-retry, rollback-safe-mirror, boundary-decision-indeterminate, repair-failure-counter, eisdir-artifact-isolation
 Agents: x402-delivery-recovery-and-lifecycle-auditor, spend-control-and-order-engine-architect, x402-merchant-and-marketplace-architect, harness-reliability-and-recovery-engineer
 When to use: Implement or audit paid-but-undelivered x402 recovery, publish-before-commit storage, atomic SQLite boundaries, expired-hold retry, and rollback mirrors.
-Version: 1.0.0
+Version: 1.1.0
 Last updated: 2026-12-17
 
 # x402 Delivery Recovery, Multi-Runner Safety & Crash Reconciliation
@@ -25,12 +25,18 @@ Implement and audit end-to-end post-payment delivery reliability across `package
 4. **Isolate Unreadable Files, Bound Repairs & Maintain Rollback-Safe Mirrors:**
    - Wrap artifact `statSync().isFile()` + `readFileSync()` so `EISDIR`/unreadable paths return `hasPrivateArtifact: false` without breaking order lists.
    - Count consecutive post-delivery repair failures independently (`repairFailureCount`, 5 attempts), clear retry/eligibility flags on successful recovery while keeping `supportCaseId` history, and maintain a lockfile-serialized rollback mirror in `hosted-tasks.json` containing ONLY terminal and order-linked tasks (zero `queued` tasks).
+5. **Apply the Two-Axis x402 Recovery Model, Renewable Leases & Counter-Only Refund Authority (`x402#4774`):**
+   - **Order lifecycle vs. portable evidence:** Enforce `paid_delivery_pending` → `delivered` XOR `refunded` atomically, with crash-safe two-phase `beginRefund()` (`refund_pending`) → `completeRefund()` (`refunded`) recording durable `refundSettlementRef` and verifying external `direct_onchain` refund evidence. Bind merchant-signed delivery receipts to payment identity, canonical RFC 8785 (JCS) `requestDigest`, and deliverable SHA-256; treat buyer-signed `accepted` as an optional independent stamp layered on `delivered`, never a blocking peer terminal state.
+   - **Client-held recovery identity & separate entitlement:** Key recovery lookup on client-held `paymentIdentifier` / signed payment credential (owner-scoped) instead of `txHash` or server-generated `orderId` alone; validate canonical resource + `requestDigest` as fail-closed bound terms (`409 request_terms_mismatch`) and separately verify buyer entitlement before serving private artifacts (critical when multiple buyers share a treasury).
+   - **Typed HTTP `202` pending outcomes, renewable leases & reconciliation pauses:** Branch explicitly on typed `HostedTaskFulfillmentPending` (`HTTP 202`, preserving `Retry-After` up to `86,400s` without closing JSON orders or inflating `deliveryAttempts`), renew long-running leases via `renewDeliveryClaim()` with monotonically checked `claimEpoch` fencing and `x-agent-os-cancel-on-close: 1` propagation, and isolate `reconciliationRequired` / `unknown` rows (`delivered + refunded + pending + unknown == paid`) so polling pauses without setting `refundEligible` or issuing 0-failure credits.
+   - **Counter-only refund authority:** Derive both `toPublicTask().refundEligible` and automatic internal ledger credit strictly from qualifying failure counters (`deliveryAttempts >= 5 || repairFailureCount >= 5`) or explicit `operatorOverride` — never trust a stale persisted boolean flag.
 
 ## Quality Gate
 
-- `npx tsx agent-os/scripts/verify-phase36-autonomous-agent-payments.ts` (`AO-36AG`, `AO-36AH`, `AO-36AI`, and all **22/22 `AO-36AJ`** scenarios) passes on Ubuntu and Windows CI
+- `npx tsx agent-os/scripts/verify-phase36-autonomous-agent-payments.ts` (`AO-36AG`, `AO-36AH`, `AO-36AI`, all **22/22 `AO-36AJ`**, and **`AO-36AK`** scenarios) passes on Ubuntu and Windows CI
 - Real SQLite lock timeout tests recover full buyer balance with 0 merchant calls and 0 debits
 - Rollback to prior scheduler followed by identical owner retry resolves to the original `taskId` and charges once
+- Reconciliation pauses (`reconciliationRequired: true`) schedule 0 background retries and issue 0 internal credit below 5 qualifying failures even with stale persisted flags
 
 ## Chain Metadata
 
