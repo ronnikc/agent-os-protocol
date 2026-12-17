@@ -1028,6 +1028,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           (task.expectedContentType || svc?.outputType || '').toLowerCase().includes('image/png');
         // Bug #2 fix: Use single canonical x402 payment header serializer (payTo + exact amountDisplay + amountAtomic)!
         const paymentHdr = encodeX402PaymentHeader({
+          paymentIdentifier: order.idempotencyKey || internalPaymentId,
           settlementKind: 'hosted_allowance_payable',
           orderId: order.orderId,
           internalPaymentId,
@@ -1042,6 +1043,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           'content-type': 'application/json',
           Accept: 'application/json',
           'x-payment': paymentHdr,
+          'x-payment-identifier': order.idempotencyKey || internalPaymentId,
         };
         if (isRecoveryRetry) {
           invokeHeaders['x-agent-os-recovery'] = '1';
@@ -1149,6 +1151,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           throw new Error('Missing externalEndpointUrl for external merchant fulfillment.');
         }
         const paymentHdr = encodeX402PaymentHeader({
+          paymentIdentifier: order.idempotencyKey || order.orderId,
+          txEventIndex: 0,
           settlementKind: 'direct_onchain',
           orderId: order.orderId,
           network: order.quote.network,
@@ -1165,6 +1169,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             'content-type': 'application/json',
             Accept: 'application/json, image/png, */*',
             'x-payment': paymentHdr,
+            'x-payment-identifier': order.idempotencyKey || order.orderId,
           },
           body: JSON.stringify({ prompt: task.prompt, agentName: task.agentName, style: task.style }),
           signal: AbortSignal.timeout(60_000),

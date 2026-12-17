@@ -1900,7 +1900,11 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
 
         if (!resumedDirectPending) {
           try {
-            validated = x402Store.validatePaymentHeader(svc.slug, parsedPayment);
+            // Defer event-indexed tx replay check when caller omitted txEventIndex until on-chain
+            // verification resolves the exact authoritative `verifiedEventIndex`!
+            validated = x402Store.validatePaymentHeader(svc.slug, parsedPayment, {
+              deferEventReplayUntilVerified: parsedPayment.txEventIndex === undefined,
+            });
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             const isReplay = msg.includes(X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED);
@@ -1931,11 +1935,31 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             return true;
           }
 
-          // 3. Atomically lock replay keys AND persist the durable pending fulfillment job (original paid terms + input)!
+          // Fail closed unless the verifier proved the exact on-chain payment event index!
+          const verifiedEventIndex = verifiedOnChain.verifiedEventIndex;
+          if (
+            typeof verifiedEventIndex !== 'number' ||
+            !Number.isInteger(verifiedEventIndex) ||
+            verifiedEventIndex < 0 ||
+            (parsedPayment.txEventIndex !== undefined && parsedPayment.txEventIndex !== verifiedEventIndex)
+          ) {
+            json(
+              {
+                ok: false,
+                code: X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID,
+                error: `X402_PAYMENT_EVENT_INDEX_MISMATCH: Verifier event index (${String(verifiedEventIndex)}) did not match payment txEventIndex (${String(parsedPayment.txEventIndex)}).`,
+              },
+              402,
+            );
+            return true;
+          }
+
+          // 3. Atomically lock replay keys (keyed strictly by verifier-proven `verifiedEventIndex`!)
+          // AND persist the durable pending fulfillment job (original paid terms + input)!
           const initialDirectLockKey = buildX402PaymentRecoveryKey(svc.slug, {
             paymentIdentifier: parsedPayment.paymentIdentifier,
             txHash: verifiedOnChain.txHash,
-            txEventIndex: parsedPayment.txEventIndex,
+            txEventIndex: verifiedEventIndex,
           });
           if (X402_IN_FLIGHT_PENDING_RECOVERIES.has(initialDirectLockKey)) {
             json(
@@ -1955,12 +1979,13 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
                 ...parsedPayment,
                 payer: verifiedOnChain.sender || parsedPayment.payer,
                 txHash: verifiedOnChain.txHash,
+                txEventIndex: verifiedEventIndex,
               },
               {
                 ownerDid: paidOwnerDid,
                 orderId: paidOrderId,
                 paymentIdentifier: parsedPayment.paymentIdentifier,
-                txEventIndex: parsedPayment.txEventIndex,
+                txEventIndex: verifiedEventIndex,
                 settlementKind: parsedPayment.settlementKind,
                 internalPaymentId: parsedPayment.internalPaymentId,
                 originalInput: executionInput,

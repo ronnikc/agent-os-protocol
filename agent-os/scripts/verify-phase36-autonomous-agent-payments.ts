@@ -46,6 +46,7 @@ import {
   areSameAccountOrAlias,
   buildSpendControlPolicySigningMessage,
   buildTreasuryChallengeDomainMessage,
+  buildX402PaymentHeaderPayload,
   computeSpendControlPolicyDigest,
   convertAtomicToUsdMicrosCeiling,
   createConcordiumLivePayerTransport,
@@ -68,6 +69,7 @@ import {
   signDeviceProofOfPossession,
   validatePngImageBytes,
   validateSpendControlPolicy,
+  verifyX402PaymentOnChain,
   type ConcordiumPayerTransport,
   type SignedSpendControlPolicy,
   type SpendControlPolicyPayload,
@@ -4168,7 +4170,7 @@ async function main(): Promise<void> {
           sender: payment.payer || d5DedicatedAddr,
           recipient: payment.payTo,
           amountAtomic: '5000000',
-          finalized: true,
+          verifiedEventIndex: 0,
           blockHash: 'c3'.repeat(32),
           verifiedAt: new Date().toISOString(),
         }),
@@ -6797,6 +6799,43 @@ async function main(): Promise<void> {
           identityRef: SELLER_DID,
         });
 
+        const SELLER_EVM = '0x209693bc6afc0c5328ba36faf03c514ef312287c';
+        const BUYER_A_EVM = '0x1111111111111111111111111111111111111111';
+        const BUYER_B_EVM = '0x2222222222222222222222222222222222222222';
+        const BASE_USDC_ADDR = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+        const ERC20_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+        const padTopicAddr = (addr: string) => `0x${addr.replace(/^0x/i, '').toLowerCase().padStart(64, '0')}`;
+        const evmBatchTxHash = `0x${'ab'.repeat(32)}`;
+        const ccdSingleTxHash = 'c3'.repeat(32);
+
+        // Verify shared client serializer preserves BOTH `paymentIdentifier` and `txEventIndex` cleanly!
+        const serRoundtripRaw = encodeX402PaymentHeader({
+          paymentId: 'pay_ser_check',
+          paymentIdentifier: 'pi_ser_roundtrip_1',
+          txEventIndex: 1,
+          network: 'eip155:8453',
+          asset: 'USDC',
+          payTo: SELLER_EVM,
+          amountAtomic: '100000',
+          decimals: 6,
+          payer: BUYER_B_EVM,
+          txHash: evmBatchTxHash,
+        });
+        const serParsed = parseX402PaymentHeader(serRoundtripRaw);
+        assert.equal(serParsed?.paymentIdentifier, 'pi_ser_roundtrip_1', 'Shared serializer MUST preserve paymentIdentifier');
+        assert.equal(serParsed?.txEventIndex, 1, 'Shared serializer MUST preserve txEventIndex');
+        const serPayloadObj = buildX402PaymentHeaderPayload({
+          paymentIdentifier: 'pi_ser_roundtrip_1',
+          txEventIndex: 0,
+          network: 'ccd:testnet',
+          asset: 'CCD',
+          payTo: SELLER_CCD,
+          amountAtomic: '5000000',
+          decimals: 6,
+        });
+        assert.equal(serPayloadObj.paymentIdentifier, 'pi_ser_roundtrip_1');
+        assert.equal(serPayloadObj.txEventIndex, 0);
+
         const akMarket1 = new X402ServiceMarketplaceStore({ persistPath: akMarketPath, seedDefaults: false });
         akMarket1.publishService({
           slug: 'ak-avatar-service',
@@ -6823,8 +6862,110 @@ async function main(): Promise<void> {
               payTo: SELLER_CCD,
               scheme: 'x402-concordium',
             },
+            {
+              chain: 'eip155:8453',
+              networkName: 'Base',
+              asset: 'USDC',
+              amountDisplay: '0.1',
+              amountUsdEstimate: 0.1,
+              payTo: SELLER_EVM,
+              scheme: 'x402-evm',
+            },
           ],
         });
+
+        // Real local EVM JSON-RPC server (2 ERC-20 Transfer logs inside ONE batch tx) + Concordium wallet-proxy (1 simpleTransfer)
+        const nowSec = Math.floor(Date.now() / 1000);
+        const mockRpcSrv = (await import('node:http')).createServer(async (req, res) => {
+          const u = new URL(req.url || '/', 'http://127.0.0.1');
+          if (u.pathname === `/v0/submissionStatus/${ccdSingleTxHash}`) {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                status: 'finalized',
+                outcome: 'success',
+                sender: BUYER_A_CCD,
+                to: SELLER_CCD,
+                amount: '5000000',
+                blockHashes: ['d4'.repeat(32)],
+              }),
+            );
+            return;
+          }
+          if (u.pathname.startsWith('/v3/accTransactions/')) {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                transactions: [
+                  {
+                    transactionHash: ccdSingleTxHash,
+                    blockTime: nowSec - 10,
+                    blockHash: 'd4'.repeat(32),
+                  },
+                ],
+              }),
+            );
+            return;
+          }
+          if (req.method === 'POST') {
+            const chunks: Buffer[] = [];
+            for await (const c of req) chunks.push(c as Buffer);
+            const rpc = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as {
+              id?: number;
+              method?: string;
+              params?: unknown[];
+            };
+            res.writeHead(200, { 'content-type': 'application/json' });
+            if (rpc.method === 'eth_getTransactionReceipt' && String(rpc.params?.[0] || '').toLowerCase() === evmBatchTxHash) {
+              res.end(
+                JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: rpc.id ?? 1,
+                  result: {
+                    status: '0x1',
+                    from: BUYER_A_EVM,
+                    blockHash: `0x${'ee'.repeat(32)}`,
+                    logs: [
+                      {
+                        logIndex: '0x0',
+                        address: BASE_USDC_ADDR,
+                        topics: [ERC20_TRANSFER_TOPIC, padTopicAddr(BUYER_A_EVM), padTopicAddr(SELLER_EVM)],
+                        data: `0x${(100_000n).toString(16).padStart(64, '0')}`,
+                      },
+                      {
+                        logIndex: '0x1',
+                        address: BASE_USDC_ADDR,
+                        topics: [ERC20_TRANSFER_TOPIC, padTopicAddr(BUYER_B_EVM), padTopicAddr(SELLER_EVM)],
+                        data: `0x${(100_000n).toString(16).padStart(64, '0')}`,
+                      },
+                    ],
+                  },
+                }),
+              );
+              return;
+            }
+            if (rpc.method === 'eth_getBlockByHash') {
+              res.end(
+                JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: rpc.id ?? 1,
+                  result: { timestamp: `0x${(nowSec - 10).toString(16)}` },
+                }),
+              );
+              return;
+            }
+            res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id ?? 1, result: null }));
+            return;
+          }
+          res.writeHead(404);
+          res.end('{}');
+        });
+        await new Promise<void>((r) => mockRpcSrv.listen(0, '127.0.0.1', () => r()));
+        const mockRpcPort = (mockRpcSrv.address() as any).port;
+        const prevEvm8453Env = process.env.AGENT_OS_EVM_RPC_8453;
+        const prevCcdTestProxyEnv = process.env.AGENT_OS_CCD_TESTNET_PROXY_URL;
+        process.env.AGENT_OS_EVM_RPC_8453 = `http://127.0.0.1:${mockRpcPort}`;
+        process.env.AGENT_OS_CCD_TESTNET_PROXY_URL = `http://127.0.0.1:${mockRpcPort}`;
 
         const akWorker1 = new HostedTreasuryWorker({
           enabled: true,
@@ -6914,36 +7055,27 @@ async function main(): Promise<void> {
         });
         akOrderSeed.close();
 
-        // Start server instance #1 and execute Buyer A hosted purchase + two batch direct payments sharing ONE txHash!
-        const batchTxHash = 'c3'.repeat(32);
+        // Start server instance #1 using the REAL production `verifyX402PaymentOnChain` (ZERO mock verifiers!)
+        // and the REAL shared client serializer `encodeX402PaymentHeader`!
         const akLobby1 = await startLobbyServer({
           port: 0,
           store: akStore,
           x402ServiceMarketplace: akMarket1,
           hostedTreasuryWorker: akWorker1,
-          verifyX402PaymentOnChain: async ({ rail, payment }) => ({
-            ok: true,
-            txHash: payment.txHash || batchTxHash,
-            network: rail.chain,
-            asset: rail.asset,
-            sender: payment.payer || BUYER_A_CCD,
-            recipient: rail.payTo,
-            amountAtomic: '5000000',
-            blockHash: 'd4'.repeat(32),
-            verifiedAt: new Date().toISOString(),
-          }),
+          verifyX402PaymentOnChain,
         });
 
         try {
           const base1 = `http://127.0.0.1:${akLobby1.port}`;
           const hostedPayId = 'pi_shared_treasury_buyer_a_1';
-          const hostedHdr = JSON.stringify({
+          const hostedHdr = encodeX402PaymentHeader({
             paymentId: 'pay_ak_a_1',
             paymentIdentifier: hostedPayId,
             network: 'ccd:testnet',
             asset: 'CCD',
             payTo: SELLER_CCD,
-            amountDisplay: '5',
+            amountAtomic: '5000000',
+            decimals: 6,
             payer: BUYER_A_DID,
             txHash: `hosted:${internalPayA.internalPaymentId}`,
             settlementKind: 'hosted_allowance_payable',
@@ -6955,7 +7087,6 @@ async function main(): Promise<void> {
             headers: {
               'content-type': 'application/json',
               'payment-signature': hostedHdr,
-              'x-payment-identifier': hostedPayId,
               Authorization: `Bearer ${buyerAToken}`,
             },
             body: JSON.stringify({ input: { agentName: 'BuyerA', prompt: 'BUYER_A portrait' } }),
@@ -6965,74 +7096,195 @@ async function main(): Promise<void> {
           assert.equal(payBodyA.ok, true);
           assert.equal(payBodyA.output.sha256, pngASha);
 
-          // AO-36AK.2: Two distinct payments inside ONE shared batch txHash (txEventIndex 0 and 1)!
+          // AO-36AK.2: REAL production EVM verifier + REAL encodeX402PaymentHeader across ONE batch tx (2 Transfer logs)!
+          // First verify ambiguous batch request (omitting txEventIndex and payer) fails closed with 402 AMBIGUOUS_BATCH_EVENT!
+          const ambigBatchRes = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'payment-signature': encodeX402PaymentHeader({
+                paymentId: 'pay_batch_ambig',
+                paymentIdentifier: 'pi_batch_ambig',
+                network: 'eip155:8453',
+                asset: 'USDC',
+                payTo: SELLER_EVM,
+                amountAtomic: '100000',
+                decimals: 6,
+                txHash: evmBatchTxHash,
+              }),
+            },
+            body: JSON.stringify({ input: { agentName: 'Ambig', prompt: 'BUYER_A ambig' } }),
+          });
+          assert.equal(ambigBatchRes.status, 402, 'Ambiguous multi-transfer batch tx without txEventIndex MUST fail closed with 402');
+          const ambigBody = (await ambigBatchRes.json()) as { error?: string };
+          assert.match(String(ambigBody.error || ''), /X402_PAYMENT_AMBIGUOUS_BATCH_EVENT/);
+
+          // Forged txEventIndex=2 (non-existent logIndex in batch tx) MUST fail closed with 402 EVENT_INDEX_MISMATCH!
+          const forgedIdxRes = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'payment-signature': encodeX402PaymentHeader({
+                paymentId: 'pay_batch_forged_idx',
+                paymentIdentifier: 'pi_batch_forged_idx',
+                txEventIndex: 2,
+                network: 'eip155:8453',
+                asset: 'USDC',
+                payTo: SELLER_EVM,
+                amountAtomic: '100000',
+                decimals: 6,
+                payer: BUYER_A_EVM,
+                txHash: evmBatchTxHash,
+              }),
+            },
+            body: JSON.stringify({ input: { agentName: 'Forged', prompt: 'BUYER_A forged' } }),
+          });
+          assert.equal(forgedIdxRes.status, 402, 'Forged txEventIndex=2 MUST fail closed with 402');
+          const forgedIdxBody = (await forgedIdxRes.json()) as { error?: string };
+          assert.match(String(forgedIdxBody.error || ''), /X402_PAYMENT_EVENT_INDEX_MISMATCH/);
+
+          // Legitimate batch event #0 (Buyer A) via shared encodeX402PaymentHeader -> 200 (pngA)
           const batch0Res = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
-              'x-payment-identifier': 'pi_batch_ev_0',
-              'payment-signature': JSON.stringify({
+              'payment-signature': encodeX402PaymentHeader({
                 paymentId: 'pay_batch_0',
                 paymentIdentifier: 'pi_batch_ev_0',
                 txEventIndex: 0,
-                network: 'ccd:testnet',
-                asset: 'CCD',
-                payTo: SELLER_CCD,
-                amountDisplay: '5',
-                payer: BUYER_A_CCD,
-                txHash: batchTxHash,
+                network: 'eip155:8453',
+                asset: 'USDC',
+                payTo: SELLER_EVM,
+                amountAtomic: '100000',
+                decimals: 6,
+                payer: BUYER_A_EVM,
+                txHash: evmBatchTxHash,
               }),
             },
             body: JSON.stringify({ input: { agentName: 'BatchA', prompt: 'BUYER_A batch 0' } }),
           });
-          assert.equal(batch0Res.status, 200, 'Batch tx payment event #0 must succeed');
+          assert.equal(batch0Res.status, 200, 'Verified EVM batch payment logIndex=0 must succeed');
           const batch0Body = (await batch0Res.json()) as { ok: boolean; output: { sha256: string } };
           assert.equal(batch0Body.output.sha256, pngASha);
 
+          // Legitimate batch event #1 (Buyer B) in SAME txHash via shared encodeX402PaymentHeader -> 200 (pngB)
           const batch1Res = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
-              'x-payment-identifier': 'pi_batch_ev_1',
-              'payment-signature': JSON.stringify({
+              'payment-signature': encodeX402PaymentHeader({
                 paymentId: 'pay_batch_1',
                 paymentIdentifier: 'pi_batch_ev_1',
                 txEventIndex: 1,
-                network: 'ccd:testnet',
-                asset: 'CCD',
-                payTo: SELLER_CCD,
-                amountDisplay: '5',
-                payer: BUYER_B_CCD,
-                txHash: batchTxHash,
+                network: 'eip155:8453',
+                asset: 'USDC',
+                payTo: SELLER_EVM,
+                amountAtomic: '100000',
+                decimals: 6,
+                payer: BUYER_B_EVM,
+                txHash: evmBatchTxHash,
               }),
             },
             body: JSON.stringify({ input: { agentName: 'BatchB', prompt: 'BUYER_B batch 1' } }),
           });
-          assert.equal(batch1Res.status, 200, 'Second payment in SAME batch txHash (txEventIndex=1) must NOT collide!');
+          assert.equal(batch1Res.status, 200, 'Second verified EVM batch payment logIndex=1 in SAME txHash must NOT collide!');
           const batch1Body = (await batch1Res.json()) as { ok: boolean; output: { sha256: string } };
           assert.equal(batch1Body.output.sha256, pngBSha);
 
-          // Exact replay of batch event #0 without recovery flag MUST still be blocked (409)!
-          const batch0Replay = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+          // Replay of batch event #0 with a BRAND NEW paymentIdentifier MUST STILL return 409 PAYMENT_REPLAY_DETECTED!
+          const batch0SneakyReplay = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
-              'x-payment-identifier': 'pi_batch_ev_0',
-              'payment-signature': JSON.stringify({
-                paymentId: 'pay_batch_0_replay',
-                paymentIdentifier: 'pi_batch_ev_0',
+              'payment-signature': encodeX402PaymentHeader({
+                paymentId: 'pay_batch_0_sneaky',
+                paymentIdentifier: 'pi_sneaky_fresh_id',
                 txEventIndex: 0,
+                network: 'eip155:8453',
+                asset: 'USDC',
+                payTo: SELLER_EVM,
+                amountAtomic: '100000',
+                decimals: 6,
+                payer: BUYER_A_EVM,
+                txHash: evmBatchTxHash,
+              }),
+            },
+            body: JSON.stringify({ input: { agentName: 'BatchA', prompt: 'BUYER_A sneaky replay' } }),
+          });
+          assert.equal(
+            batch0SneakyReplay.status,
+            409,
+            'Fresh paymentIdentifier MUST NEVER bypass tx-event replay lock on already-consumed logIndex=0!',
+          );
+
+          // REAL Concordium single-transfer replay & forged-index checks:
+          // (a) Forged txEventIndex=1 on a Concordium simpleTransfer MUST fail closed (402 EVENT_INDEX_MISMATCH)!
+          const ccdForgedIdx = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'payment-signature': encodeX402PaymentHeader({
+                paymentId: 'pay_ccd_forged_1',
+                paymentIdentifier: 'pi_ccd_forged_1',
+                txEventIndex: 1,
                 network: 'ccd:testnet',
                 asset: 'CCD',
                 payTo: SELLER_CCD,
-                amountDisplay: '5',
+                amountAtomic: '5000000',
+                decimals: 6,
                 payer: BUYER_A_CCD,
-                txHash: batchTxHash,
+                txHash: ccdSingleTxHash,
               }),
             },
-            body: JSON.stringify({ input: { agentName: 'BatchA', prompt: 'BUYER_A replay' } }),
+            body: JSON.stringify({ input: { agentName: 'CcdForged', prompt: 'BUYER_A ccd forged' } }),
           });
-          assert.equal(batch0Replay.status, 409, 'Replaying consumed batch event #0 must return 409');
+          assert.equal(ccdForgedIdx.status, 402, 'Concordium simpleTransfer with txEventIndex=1 MUST fail closed with 402');
+
+          // (b) First spend of Concordium simpleTransfer with pi_ccd_single_1 succeeds (200)
+          const ccdFirstRes = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'payment-signature': encodeX402PaymentHeader({
+                paymentId: 'pay_ccd_single_1',
+                paymentIdentifier: 'pi_ccd_single_1',
+                network: 'ccd:testnet',
+                asset: 'CCD',
+                payTo: SELLER_CCD,
+                amountAtomic: '5000000',
+                decimals: 6,
+                payer: BUYER_A_CCD,
+                txHash: ccdSingleTxHash,
+              }),
+            },
+            body: JSON.stringify({ input: { agentName: 'CcdFirst', prompt: 'BUYER_A ccd single' } }),
+          });
+          assert.equal(ccdFirstRes.status, 200, 'First verified Concordium simpleTransfer must succeed');
+
+          // (c) Replaying SAME Concordium tx with a DIFFERENT paymentIdentifier (pi_ccd_single_2) MUST return 409!
+          const ccdSecondReplay = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'payment-signature': encodeX402PaymentHeader({
+                paymentId: 'pay_ccd_single_2',
+                paymentIdentifier: 'pi_ccd_single_2',
+                network: 'ccd:testnet',
+                asset: 'CCD',
+                payTo: SELLER_CCD,
+                amountAtomic: '5000000',
+                decimals: 6,
+                payer: BUYER_A_CCD,
+                txHash: ccdSingleTxHash,
+              }),
+            },
+            body: JSON.stringify({ input: { agentName: 'CcdReplay', prompt: 'BUYER_A ccd replay' } }),
+          });
+          assert.equal(
+            ccdSecondReplay.status,
+            409,
+            'Replaying single Concordium tx with a new paymentIdentifier MUST return 409 PAYMENT_REPLAY_DETECTED!',
+          );
 
           // Seller reprices service 5x higher (5 CCD -> 25 CCD) BEFORE server restart!
           akMarket1.publishService({
@@ -7107,13 +7359,14 @@ async function main(): Promise<void> {
               'x-agent-os-recovery': '1',
               'x-payment-identifier': hostedPayId,
               Authorization: `Bearer ${buyerBToken}`,
-              'payment-signature': JSON.stringify({
+              'payment-signature': encodeX402PaymentHeader({
                 paymentId: 'pay_ak_a_1',
                 paymentIdentifier: hostedPayId,
                 network: 'ccd:testnet',
                 asset: 'CCD',
                 payTo: SELLER_CCD,
-                amountDisplay: '5',
+                amountAtomic: '5000000',
+                decimals: 6,
                 payer: BUYER_A_DID,
                 txHash: `hosted:${internalPayA.internalPaymentId}`,
                 settlementKind: 'hosted_allowance_payable',
@@ -7154,14 +7407,15 @@ async function main(): Promise<void> {
           assert.equal(akWorker2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, '15000000', 'Buyer A charged strictly once');
           assert.equal(akProviderCalls, callsBeforeRestartRecovery, 'Recovery of fulfilled order MUST NOT re-invoke upstream model');
 
-          // Batch recovery isolation: Buyer B recovers pi_batch_ev_1 -> pngB; Buyer B trying pi_batch_ev_0 -> 403!
+          // Batch recovery isolation: Buyer B EVM session recovers pi_batch_ev_1 -> pngB; Buyer B trying pi_batch_ev_0 -> 403!
+          const buyerBEvmToken = issueSessionToken(BUYER_B_EVM, 'seller-studio');
           const bBatch0Denied = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
               'x-agent-os-recovery': '1',
               'x-payment-identifier': 'pi_batch_ev_0',
-              Authorization: `Bearer ${buyerBToken}`,
+              Authorization: `Bearer ${buyerBEvmToken}`,
             },
             body: '{}',
           });
@@ -7173,7 +7427,7 @@ async function main(): Promise<void> {
               'content-type': 'application/json',
               'x-agent-os-recovery': '1',
               'x-payment-identifier': 'pi_batch_ev_1',
-              Authorization: `Bearer ${buyerBToken}`,
+              Authorization: `Bearer ${buyerBEvmToken}`,
             },
             body: '{}',
           });
@@ -7183,6 +7437,11 @@ async function main(): Promise<void> {
         } finally {
           await akLobby2.close();
           akWorker2.close();
+          if (prevEvm8453Env === undefined) delete process.env.AGENT_OS_EVM_RPC_8453;
+          else process.env.AGENT_OS_EVM_RPC_8453 = prevEvm8453Env;
+          if (prevCcdTestProxyEnv === undefined) delete process.env.AGENT_OS_CCD_TESTNET_PROXY_URL;
+          else process.env.AGENT_OS_CCD_TESTNET_PROXY_URL = prevCcdTestProxyEnv;
+          await new Promise<void>((r) => mockRpcSrv.close(() => r()));
         }
 
         // AO-36AK.3: Renewable delivery lease heartbeat + monotonic fencing epoch + providerJobId takeover reconciliation!
