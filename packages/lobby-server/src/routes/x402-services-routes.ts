@@ -2679,6 +2679,18 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           replyWithWinningFulfilled(alreadyWonOnErr);
           return true;
         }
+        // Only treat an error as `failed_retryable` when contractual idempotency is declared (`true`)
+        // OR capability is not `false` AND the upstream provider returned a definite HTTP error
+        // response (400/401/403/404/422/429/500/502/503). Any mid-flight connection close, socket drop,
+        // timeout, 504, or abort on an undeclared or non-idempotent provider MUST be recorded as
+        // `uncertain_interrupted` so restarts never issue a blind second creation request!
+        const providerReturnedDefiniteHttpRejection = /\bHTTP\s+(400|401|403|404|422|429|500|502|503)\b/.test(errMsg);
+        const nextProviderStatus: 'failed_retryable' | 'uncertain_interrupted' =
+          svc.providerSupportsIdempotency === true
+            ? 'failed_retryable'
+            : svc.providerSupportsIdempotency !== false && providerReturnedDefiniteHttpRejection
+              ? 'failed_retryable'
+              : 'uncertain_interrupted';
         const pendingRes = x402Store.recordPendingDelivery({
           slug: svc.slug,
           txHash: consumed!.txHash,
@@ -2694,10 +2706,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           settlementKind: parsedPayment.settlementKind,
           internalPaymentId: parsedPayment.internalPaymentId,
           originalInput: executionInput,
-          providerStatus:
-            svc.providerSupportsIdempotency === false || /CALLER_CANCELLED|AbortError/i.test(errMsg)
-              ? 'uncertain_interrupted'
-              : 'failed_retryable',
+          providerStatus: nextProviderStatus,
           error: errMsg,
           recordedAt: new Date().toISOString(),
         });

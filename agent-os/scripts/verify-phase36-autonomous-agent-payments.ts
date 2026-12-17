@@ -8806,6 +8806,12 @@ async function main(): Promise<void> {
             }
             if (String(body.prompt || '').includes('UNDECLARED_CAP')) {
               undeclaredCapCalls += 1;
+              if (String(body.prompt || '').includes('UNDECLARED_CAP_DROP')) {
+                // Accept the request and abruptly close the socket before sending any HTTP reply!
+                req.socket?.destroy();
+                res.destroy();
+                return;
+              }
               res.writeHead(200, { 'content-type': 'application/json' });
               res.end(JSON.stringify({ data: [{ b64_json: pngA.toString('base64') }] }));
               return;
@@ -9257,6 +9263,53 @@ async function main(): Promise<void> {
                 assert.equal(undeclaredBody.status, 'delivery_pending');
                 assert.equal(undeclaredBody.reconciliationRequired, true);
                 assert.equal(undeclaredCapCalls, 0, 'Undeclared capability MUST NOT re-invoke provider blindly after uncertain submission!');
+
+                // Undeclared capability where provider accepts request and closes connection before replying:
+                // MUST save `uncertain_interrupted` (NOT `failed_retryable`), so after restart ZERO second creation request is sent!
+                const dropId = 'op_undeclared_drop';
+                tkMarket1.recordPendingDelivery({
+                  slug: undeclaredSlug, txHash: '9e'.repeat(32), paymentId: 'pay_undeclared_drop', txEventIndex: 0,
+                  paymentIdentifier: dropId, payer: BUYER_A_CCD, ownerDid: BUYER_A_DID,
+                  network: 'ccd:testnet', asset: 'CCD', amountDisplay: '2',
+                  paidRail: tkMarket1.getService(undeclaredSlug)!.paymentRails[0],
+                  originalInput: { prompt: 'UNDECLARED_CAP_DROP mid-flight close' },
+                  providerStatus: 'not_started',
+                  error: 'Queued', recordedAt: new Date().toISOString(),
+                });
+                const dropAttempt1 = await fetch(`${tkBase1}/x402/services/${undeclaredSlug}/invoke`, {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    Authorization: `Bearer ${buyerAToken}`,
+                    'x-agent-os-recovery': '1',
+                    'x-payment-identifier': dropId,
+                  },
+                  body: JSON.stringify({ prompt: 'UNDECLARED_CAP_DROP mid-flight close' }),
+                });
+                assert.equal(dropAttempt1.status, 502, 'Dropped provider socket returns 502 paid_delivery_pending');
+                assert.equal(undeclaredCapCalls, 1, 'First attempt reached provider once before socket closed');
+                const afterDropReader = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                assert.equal(
+                  afterDropReader.getPendingDeliveryByLookup(undeclaredSlug, { paymentIdentifier: dropId, ownerScope: BUYER_A_DID })?.providerStatus,
+                  'uncertain_interrupted',
+                  'Connection close before reply on undeclared provider MUST save uncertain_interrupted (NEVER failed_retryable!)',
+                );
+                // After restart (Worker #2), recovery MUST return 202 reconciliationRequired with ZERO second provider call!
+                const dropAttempt2 = await fetch(`${tkBase2}/x402/services/${undeclaredSlug}/invoke`, {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    Authorization: `Bearer ${buyerAToken}`,
+                    'x-agent-os-recovery': '1',
+                    'x-payment-identifier': dropId,
+                  },
+                  body: JSON.stringify({ prompt: 'UNDECLARED_CAP_DROP mid-flight close' }),
+                });
+                assert.equal(dropAttempt2.status, 202, 'Post-restart retry after mid-flight close on undeclared provider MUST return 202 reconciliationRequired!');
+                const dropBody2 = (await dropAttempt2.json()) as { status?: string; reconciliationRequired?: boolean };
+                assert.equal(dropBody2.status, 'delivery_pending');
+                assert.equal(dropBody2.reconciliationRequired, true);
+                assert.equal(undeclaredCapCalls, 1, 'Undeclared provider MUST NOT receive a second creation request after connection close!');
 
                 // Lease-bound cancellation (`x-agent-os-cancel-on-close: 1`, wired by production `server.ts` when `signal` is set):
                 // Aborting after provider acceptance MUST close the upstream provider connection and record ZERO receipts!
