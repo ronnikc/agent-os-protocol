@@ -1651,6 +1651,26 @@ export class HostedTaskRunner {
       this.persistTask(task);
     };
 
+    const releasePreSubmitOrderReservation = async (reason: string): Promise<void> => {
+      if (!task.orderId) return;
+      const curOrd = this.orderEngine.getOrderStatus(task.orderId);
+      if (
+        curOrd &&
+        (curOrd.status === 'reserved' || curOrd.status === 'authorized' || curOrd.status === 'approval_pending') &&
+        !curOrd.submissionAttempt &&
+        !curOrd.settlement
+      ) {
+        await this.orderEngine.markFailedBeforeSubmit(curOrd.orderId, reason).catch(() => {});
+        if (this.hostedTreasuryWorker.isEnabled) {
+          try {
+            this.hostedTreasuryWorker.ledger.releaseHostedOrderHold(curOrd.orderId);
+          } catch {
+            // ignore if no hosted hold existed
+          }
+        }
+      }
+    };
+
     try {
       // CRITICAL P0-4 & P1 CUSTODY-SWITCH FIX: Reconcile ANY already-paid, settled, delivered, refunded,
       // or already-submitted hosted order FIRST — BEFORE checking current policy fundingSource, freeze,
@@ -1874,8 +1894,10 @@ export class HostedTaskRunner {
         return this.toPublicTaskVerified(task);
       }
       if (!quote) {
-        saveStatus('failed', `Live service "${task.serviceSlug}" is unavailable or does not accept ${network} CCD.`);
-        return toPublicTask(task);
+        const detail = `Live service "${task.serviceSlug}" is unavailable or does not accept ${network} CCD.`;
+        await releasePreSubmitOrderReservation(detail);
+        saveStatus('failed', detail);
+        return this.toPublicTaskVerified(task);
       }
       task.serviceName = quote.serviceName;
       task.settlementRoute = quote.route;
@@ -2220,8 +2242,9 @@ export class HostedTaskRunner {
         saveStatus('paused', msg);
         throw err;
       }
+      await releasePreSubmitOrderReservation(msg);
       saveStatus('failed', msg);
-      return toPublicTask(task);
+      return this.toPublicTaskVerified(task);
     } finally {
       if (task.executionLeaseOwner === this.runnerInstanceId) {
         task.executionLeaseOwner = undefined;

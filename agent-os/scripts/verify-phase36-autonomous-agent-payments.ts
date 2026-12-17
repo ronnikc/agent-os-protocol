@@ -2360,6 +2360,43 @@ async function main(): Promise<void> {
       finalized: true,
     });
 
+    // Seed active service & seller key for AO-36V's live `settle-internal` verification
+    const prbLobbyId = 'lby_prb_seller';
+    const { setProviderKey: setPrbProviderKey } = await import('../../packages/lobby-server/src/providers/key-custody.js');
+    await setPrbProviderKey(prbStore, {
+      lobbyId: prbLobbyId,
+      provider: 'openai',
+      apiKey: 'sk-test-prb-key-123456',
+      model: 'gpt-image-1',
+      identityRef: SELLER_DID,
+    });
+    prbX402.publishService({
+      slug: 'my-avatar-studio',
+      title: 'PR B Avatar Studio',
+      description: 'Hosted internal settlement test listing',
+      category: 'image-avatars',
+      outputType: 'image/png',
+      agentDid: 'did:ccd:testnet:agent:prb-avatar',
+      agentName: 'PR B Artist',
+      publisherDid: SELLER_DID,
+      lobbyId: prbLobbyId,
+      executionMode: 'lobby-api',
+      provider: 'openai',
+      modelId: 'gpt-image-1',
+      backendReady: true,
+      paymentRails: [
+        {
+          chain: 'ccd:testnet',
+          networkName: 'Concordium Testnet',
+          asset: 'CCD',
+          amountDisplay: '2',
+          amountUsdEstimate: 0.01,
+          payTo: SELLER_CCD,
+          scheme: 'x402-concordium',
+        },
+      ],
+    });
+
     // Store one private artifact to verify HEADER-ONLY enforcement (`?token=` MUST return 403!)
     const prbPrivArt = prbX402.storePrivateArtifact('my-avatar-studio', 'image/png', validPng.toString('base64'), {
       orderRef: 'ord_header_only_test',
@@ -9828,6 +9865,234 @@ async function main(): Promise<void> {
                       assert.ok([201, 400, 503].includes(response.status), String(response.status));
                       assert.ok(!['paid_retrieving', 'delivered', 'verifying_payment'].includes(body.task?.status ?? ''));
                       assert.match([body.code, body.error, body.task?.statusDetail].join(' '), /provider|offline|unavailable|key missing/i);
+
+                      // Guard 2: Separate `settle-internal` endpoint MUST also fail closed with zero debit
+                      // and immediately release the pre-submit Spend Control reservation when the seller key is offline!
+                      const offlineResv = await prodSeedEng.requestOrderReservation({
+                        budgetId: prodPol.budgetId,
+                        idempotencyKey: 'offline_settle_internal_1',
+                        requestDigest: 'offline_settle_internal_req_1',
+                        buyerAgentDid: prodPol.agentDid,
+                        connectorId: 'direct-api',
+                        fundingSource: 'hosted_balance',
+                        quote: {
+                          network: 'ccd:testnet',
+                          assetId: 'CCD',
+                          purchaseAtomic: '2000000',
+                          feeAssetId: 'CCD',
+                          buyerFeeAtomic: '0',
+                          sellerDid: SELLER_DID,
+                          sellerOrigin: 'http://127.0.0.1',
+                          serviceSlug: 'prod-cb-service',
+                          payeeAddress: SELLER_CCD,
+                          operation: 'x402-pay',
+                          quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+                        },
+                        payerAvailableAssetAtomic: 30_000_000n,
+                        payerAvailableFeeAtomic: 30_000_000n,
+                      });
+                      assert.equal(offlineResv.ok, true);
+                      assert.equal(prodSeedEng.getBudgetSummary(prodPol.budgetId)?.openHolds.orderCount, 1);
+                      const offlineSettleRes = await fetch(
+                        `http://127.0.0.1:${guard.port}/api/v1/hosted-balance/orders/${encodeURIComponent(offlineResv.order!.orderId)}/settle-internal`,
+                        {
+                          method: 'POST',
+                          headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken },
+                          body: '{}',
+                        },
+                      );
+                      assert.equal(offlineSettleRes.status, 503, 'settle-internal MUST return 503 when seller key is offline');
+                      const offlineSettleJson = (await offlineSettleRes.json()) as { ok?: boolean; code?: string };
+                      assert.equal(offlineSettleJson.ok, false);
+                      assert.equal(offlineSettleJson.code, 'X402_SERVICE_PROVIDER_KEY_MISSING');
+                      assert.equal(prodSeedEng.getOrderStatus(offlineResv.order!.orderId)?.status, 'failed_before_submit');
+                      assert.equal(prodSeedEng.getBudgetSummary(prodPol.budgetId)?.openHolds.orderCount, 0, 'Offline settle-internal must release Spend Control hold immediately');
+                      assert.equal(prodWSeed.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, before.availableAtomic);
+                      assert.equal(prodWSeed.ledger.getSellerPayableAtomic(SELLER_DID), '0');
+
+                      // Guard 3: `settle-internal` MUST also fail closed (410) when listing is quarantined (even with key online!)
+                      const { FIXED_PLATFORM_ADMIN_MAINNET_DID: qAdminDid } =
+                        await import('../../packages/lobby-server/src/auth/platform-admin.js');
+                      prodMarket1.publishService({
+                        slug: 'prod-cb-quarantine-guard',
+                        title: 'Quarantine Guard Service',
+                        description: 'Tests settle-internal refusal on quarantined listing',
+                        category: 'image-avatars',
+                        outputType: 'image/png',
+                        agentDid: 'did:ccd:testnet:agent:prod-cb-qguard',
+                        agentName: 'QGuard',
+                        publisherDid: SELLER_DID,
+                        lobbyId: prodLobbyId,
+                        executionMode: 'lobby-api',
+                        provider: 'openai',
+                        modelId: 'gpt-image-2',
+                        backendReady: true,
+                        paymentRails: [
+                          {
+                            chain: 'ccd:testnet',
+                            networkName: 'Concordium Testnet',
+                            asset: 'CCD',
+                            amountDisplay: '2',
+                            amountUsdEstimate: 0.01,
+                            payTo: SELLER_CCD,
+                            scheme: 'x402-concordium',
+                          },
+                        ],
+                      });
+                      prodMarket1.updateServiceStatus('prod-cb-quarantine-guard', qAdminDid, 'quarantined', {
+                        isAdmin: true,
+                        reason: 'Guard test quarantine',
+                      });
+                      const qResv = await prodSeedEng.requestOrderReservation({
+                        budgetId: prodPol.budgetId,
+                        idempotencyKey: 'quarantine_settle_internal_1',
+                        requestDigest: 'quarantine_settle_internal_req_1',
+                        buyerAgentDid: prodPol.agentDid,
+                        connectorId: 'direct-api',
+                        fundingSource: 'hosted_balance',
+                        quote: {
+                          network: 'ccd:testnet',
+                          assetId: 'CCD',
+                          purchaseAtomic: '2000000',
+                          feeAssetId: 'CCD',
+                          buyerFeeAtomic: '0',
+                          sellerDid: SELLER_DID,
+                          sellerOrigin: 'http://127.0.0.1',
+                          serviceSlug: 'prod-cb-quarantine-guard',
+                          payeeAddress: SELLER_CCD,
+                          operation: 'x402-pay',
+                          quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+                        },
+                        payerAvailableAssetAtomic: 30_000_000n,
+                        payerAvailableFeeAtomic: 30_000_000n,
+                      });
+                      assert.equal(qResv.ok, true);
+                      const keyedGuardWorker = new HostedTreasuryWorker({
+                        enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: prodLedgerPath,
+                      });
+                      const keyedGuardSrv = await startLobbyServer({
+                        port: 0,
+                        store: prodStore,
+                        x402ServiceMarketplace: prodMarket1,
+                        hostedTreasuryWorker: keyedGuardWorker,
+                      });
+                      try {
+                        const qSettleRes = await fetch(
+                          `http://127.0.0.1:${keyedGuardSrv.port}/api/v1/hosted-balance/orders/${encodeURIComponent(qResv.order!.orderId)}/settle-internal`,
+                          {
+                            method: 'POST',
+                            headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken },
+                            body: '{}',
+                          },
+                        );
+                        assert.equal(qSettleRes.status, 410, 'settle-internal MUST return 410 when listing is quarantined');
+                        const qSettleJson = (await qSettleRes.json()) as { ok?: boolean; code?: string };
+                        assert.equal(qSettleJson.ok, false);
+                        assert.equal(qSettleJson.code, 'X402_SERVICE_QUARANTINED');
+                        assert.equal(prodSeedEng.getOrderStatus(qResv.order!.orderId)?.status, 'failed_before_submit');
+                        assert.equal(prodSeedEng.getBudgetSummary(prodPol.budgetId)?.openHolds.orderCount, 0);
+                        assert.equal(prodWSeed.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, before.availableAtomic);
+                        assert.equal(prodWSeed.ledger.getSellerPayableAtomic(SELLER_DID), '0');
+
+                        // Guard 4: Approved website task MUST immediately release its Spend Control allowance slot
+                        // when the seller key goes offline before submission (never leaving a hold stuck until expiry!)
+                        const apprPol = makeSignedPolicy(
+                          {
+                            policyId: 'pol_prod_cb_appr_guard',
+                            budgetId: 'bdg_prod_cb_appr_guard',
+                            ownerDid: BUYER_A_DID,
+                            network: 'ccd:testnet',
+                            payerAddress: hostedTreasury,
+                            fundingSource: 'hosted_balance',
+                            sellerScope: { mode: 'explicit_any_verified' },
+                            serviceScope: { mode: 'explicit_any_for_seller' },
+                          },
+                          {
+                            maxPerOrderAtomic: '5000000',
+                            maxDailyAtomic: '10000000',
+                            autoApproveMaxAtomic: '1000000', // 1 CCD < 2 CCD service price -> requires owner approval!
+                            maxBuyerFeeAtomic: '1000000',
+                          },
+                        );
+                        await prodSeedEng.registerOrUpdatePolicy(apprPol);
+                        const createApprRes = await fetch(`http://127.0.0.1:${keyedGuardSrv.port}/api/v1/hosted-tasks`, {
+                          method: 'POST',
+                          headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken },
+                          body: JSON.stringify({
+                            serviceSlug: 'prod-cb-service',
+                            budgetId: apprPol.budgetId,
+                            agentDid: apprPol.agentDid,
+                            prompt: 'Approved task before seller key outage',
+                            intentId: 'approved-before-offline-guard',
+                            awaitCompletion: true,
+                          }),
+                        });
+                        assert.equal(createApprRes.status, 201);
+                        const createApprJson = (await createApprRes.json()) as {
+                          task?: { taskId: string; status: string; orderId?: string };
+                        };
+                        assert.equal(createApprJson.task?.status, 'waiting_approval');
+                        const apprOrderId = createApprJson.task!.orderId!;
+                        assert.ok(apprOrderId);
+                        assert.equal(prodSeedEng.getOrderStatus(apprOrderId)?.status, 'approval_pending');
+
+                        // Owner approves the order (status -> authorized, still holding 1 allowance slot!)
+                        const apprOrdRec = prodSeedEng.getOrderStatus(apprOrderId);
+                        assert.ok(apprOrdRec?.approvalChallenge?.challengeId);
+                        const apprDecision = await prodSeedEng.resolveOwnerApproval({
+                          orderId: apprOrderId,
+                          decision: 'approve',
+                          evidence: {
+                            challengeId: apprOrdRec!.approvalChallenge!.challengeId,
+                            signerDid: BUYER_A_DID,
+                            scheme: 'concordium-ed25519',
+                            signature: 'sig_owner_approved_guard',
+                            signedAt: new Date().toISOString(),
+                            originChannel: 'owner_desktop_ui',
+                          },
+                          payerAvailableAssetAtomic: 30_000_000n,
+                          payerAvailableFeeAtomic: 30_000_000n,
+                        });
+                        assert.equal(apprDecision.ok, true);
+                        assert.equal(prodSeedEng.getOrderStatus(apprOrderId)?.status, 'reserved');
+                        assert.equal(prodSeedEng.getBudgetSummary(apprPol.budgetId)?.openHolds.orderCount, 1);
+
+                        // Now seller key is offline (execute the approved task against `guard` which has empty-lobby.json):
+                        const runApprOfflineRes = await fetch(`http://127.0.0.1:${guard.port}/api/v1/hosted-tasks`, {
+                          method: 'POST',
+                          headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken },
+                          body: JSON.stringify({
+                            serviceSlug: 'prod-cb-service',
+                            budgetId: apprPol.budgetId,
+                            agentDid: apprPol.agentDid,
+                            prompt: 'Approved task before seller key outage',
+                            intentId: 'approved-before-offline-guard',
+                            awaitCompletion: true,
+                          }),
+                        });
+                        assert.equal(runApprOfflineRes.status, 201);
+                        const runApprOfflineJson = (await runApprOfflineRes.json()) as {
+                          task?: { status: string; statusDetail?: string };
+                        };
+                        assert.equal(runApprOfflineJson.task?.status, 'failed');
+                        assert.equal(
+                          prodSeedEng.getOrderStatus(apprOrderId)?.status,
+                          'failed_before_submit',
+                          'Approved task failing on offline seller key MUST transition order to failed_before_submit',
+                        );
+                        assert.equal(
+                          prodSeedEng.getBudgetSummary(apprPol.budgetId)?.openHolds.orderCount,
+                          0,
+                          'Approved task failing on offline seller key MUST release Spend Control allowance slot immediately!',
+                        );
+                        assert.equal(prodSeedEng.getBudgetSummary(apprPol.budgetId)?.budget.distinctCommittedOrders, 0);
+                        assert.equal(prodWSeed.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, before.availableAtomic);
+                        assert.equal(prodWSeed.ledger.getOwnerBalances(BUYER_A_DID).heldAtomic, '0');
+                        assert.equal(prodWSeed.ledger.getSellerPayableAtomic(SELLER_DID), '0');
+                      } finally {
+                        await keyedGuardSrv.close();
+                        keyedGuardWorker.close();
+                      }
                     } finally {
                       await guard.close();
                     }

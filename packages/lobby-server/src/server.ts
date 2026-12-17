@@ -918,6 +918,47 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     })();
     return [...(options.verifiedExternalCatalog ?? []), ...envEntries];
   };
+  const checkInternalServiceReadyForHostedDebit = async (
+    serviceSlug: string,
+  ): Promise<
+    | { ok: true; svc: NonNullable<ReturnType<typeof x402ServiceMarketplace.getService>> }
+    | { ok: false; status: number; code: string; error: string }
+  > => {
+    x402ServiceMarketplace.syncFromDisk();
+    const svc = x402ServiceMarketplace.getService(serviceSlug);
+    if (!svc) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'X402_SERVICE_NOT_FOUND',
+        error: `X402_SERVICE_NOT_FOUND: Service "${serviceSlug}" is unavailable or removed; no hosted funds or Spend Control allowance were consumed.`,
+      };
+    }
+    if (svc.status === 'quarantined' || svc.status === 'paused') {
+      const isQuarantined = svc.status === 'quarantined';
+      return {
+        ok: false,
+        status: isQuarantined ? 410 : 503,
+        code: isQuarantined ? 'X402_SERVICE_QUARANTINED' : 'X402_SERVICE_UNAVAILABLE',
+        error: `${isQuarantined ? 'X402_SERVICE_QUARANTINED' : 'X402_SERVICE_UNAVAILABLE'}: Service "${svc.slug}" is currently ${svc.status} and unavailable for hosted settlement; no hosted funds or Spend Control allowance were consumed.`,
+      };
+    }
+    const resolvedSellerKey = svc.lobbyId
+      ? await resolveProviderKey(store, svc.lobbyId, svc.provider, svc.agentRoleId).catch(() => null)
+      : null;
+    const hasLiveSellerBackend =
+      (svc.executionMode === 'mcp-tool' && Array.isArray(svc.mcpConnectors) && svc.mcpConnectors.length > 0) ||
+      Boolean(resolvedSellerKey?.apiKey);
+    if (!hasLiveSellerBackend) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'X402_SERVICE_PROVIDER_KEY_MISSING',
+        error: `X402_SERVICE_PROVIDER_KEY_MISSING: Service "${svc.slug}" provider key is currently unavailable; no hosted funds or Spend Control allowance were consumed.`,
+      };
+    }
+    return { ok: true, svc };
+  };
   const hostedTaskRunner =
     options.hostedTaskRunner ??
     new HostedTaskRunner({
@@ -1000,24 +1041,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             expectedContentType: expectedExtContentType,
           };
         }
-        const svc = x402ServiceMarketplace.getService(serviceSlug);
-        if (!svc) return null;
-        if (svc.status === 'quarantined' || svc.status === 'paused') {
-          throw new Error(
-            `X402_SERVICE_UNAVAILABLE: Service "${svc.slug}" is currently ${svc.status} and unavailable for new hosted purchases.`,
-          );
+        const ready = await checkInternalServiceReadyForHostedDebit(serviceSlug);
+        if (!ready.ok) {
+          if (ready.code === 'X402_SERVICE_NOT_FOUND') return null;
+          throw new Error(ready.error);
         }
-        const resolvedSellerKey = svc.lobbyId
-          ? await resolveProviderKey(store, svc.lobbyId, svc.provider, svc.agentRoleId).catch(() => null)
-          : null;
-        const hasLiveSellerBackend =
-          (svc.executionMode === 'mcp-tool' && Array.isArray(svc.mcpConnectors) && svc.mcpConnectors.length > 0) ||
-          Boolean(resolvedSellerKey?.apiKey);
-        if (!hasLiveSellerBackend) {
-          throw new Error(
-            `X402_SERVICE_PROVIDER_KEY_MISSING: Service "${svc.slug}" provider key is currently unavailable; no hosted funds or Spend Control allowance were consumed.`,
-          );
-        }
+        const svc = ready.svc;
         const rail = svc.paymentRails.find(
           (r) => r.chain.toLowerCase() === network.toLowerCase() && r.asset.toUpperCase() === 'CCD',
         );
@@ -4479,6 +4508,20 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         }
         if (!hostedTreasuryWorker.isEnabled) {
           return json({ ok: false, code: 'HOSTED_PILOT_DISABLED', error: 'Hosted Mainnet Balance is disabled.' }, 400);
+        }
+        // Fail closed before debiting or marking submitted if the target internal service is quarantined,
+        // paused, removed, or missing its live seller API key — and immediately release any open pre-submit hold!
+        if (ord.status === 'reserved' || ord.status === 'authorized' || ord.status === 'approval_pending') {
+          const ready = await checkInternalServiceReadyForHostedDebit(ord.quote.serviceSlug);
+          if (!ready.ok) {
+            await orderEngine.markFailedBeforeSubmit(ord.orderId, ready.error).catch(() => {});
+            try {
+              hostedTreasuryWorker.ledger.releaseHostedOrderHold(ord.orderId);
+            } catch {
+              // ignore if no hosted hold existed
+            }
+            return json({ ok: false, code: ready.code, error: ready.error }, ready.status);
+          }
         }
         try {
           await orderEngine.markSubmitted(orderId, { attemptId: `hosted_${orderId}` });
