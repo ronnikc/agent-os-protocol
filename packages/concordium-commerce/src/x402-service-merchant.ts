@@ -1577,6 +1577,8 @@ export interface X402PendingDeliveryRecord {
   providerRevision?: number;
   /** Whether the upstream provider declares contractual idempotency / safe status lookup. */
   providerSupportsIdempotency?: boolean;
+  /** Non-secret one-way fingerprint binding the operation key to the original provider account, destination & operation. */
+  providerScopeFingerprint?: string;
   providerAttemptClaimId?: string;
   providerAttemptStartedAt?: string;
   attemptCount?: number;
@@ -3179,6 +3181,7 @@ export class X402ServiceMarketplaceStore {
       attemptClaimId: string;
       fallbackOperationKey: string;
       serviceSupportsIdempotency?: boolean;
+      providerScopeFingerprint?: string;
       requestedProviderJobId?: string;
     },
   ):
@@ -3209,14 +3212,28 @@ export class X402ServiceMarketplaceStore {
         return { outcome: 'already_fulfilled', fulfilled: structuredClone(win) };
       }
       // For a previously attempted job, automatic resubmission requires proof that the ORIGINAL
-      // attempt was explicitly keyed under the provider's idempotency guarantee — a capability
-      // enabled later or a newly generated fallback key CANNOT retroactively cover an older attempt.
+      // attempt was explicitly keyed under the SAME provider account, destination & operation scope
+      // with contractual idempotency — a later capability flip, newly generated key, or destination/account
+      // change CANNOT cover an earlier attempt.
       const hasDurableOriginalKey =
         typeof existing.providerOperationKey === 'string' && existing.providerOperationKey.trim().length > 0;
+      const incomingScope =
+        typeof opts.providerScopeFingerprint === 'string' && opts.providerScopeFingerprint.trim().length > 0
+          ? opts.providerScopeFingerprint.trim()
+          : undefined;
+      const existingScope =
+        typeof existing.providerScopeFingerprint === 'string' && existing.providerScopeFingerprint.trim().length > 0
+          ? existing.providerScopeFingerprint.trim()
+          : undefined;
+      const scopeMatchesOriginal =
+        incomingScope !== undefined || existingScope !== undefined
+          ? Boolean(incomingScope && existingScope && incomingScope === existingScope)
+          : true;
       const explicitSafeRetry =
         opts.serviceSupportsIdempotency === true &&
         existing.providerSupportsIdempotency === true &&
-        hasDurableOriginalKey;
+        hasDurableOriginalKey &&
+        scopeMatchesOriginal;
       const hasPriorDispatchEvidence =
         Boolean(existing.providerAttemptClaimId) ||
         Boolean(existing.providerAttemptStartedAt) ||
@@ -3229,9 +3246,10 @@ export class X402ServiceMarketplaceStore {
       if (!neverDispatched && !explicitSafeRetry) {
         const updated: X402PendingDeliveryRecord = {
           ...existing,
-          // NEVER fabricate a fallback key onto a previously unkeyed attempt, and lock
-          // non-idempotent/unknown historical attempts so a later capability flip cannot re-dispatch them!
+          // NEVER fabricate a fallback key onto a previously unkeyed attempt, preserve original scope,
+          // and lock non-idempotent/unknown historical attempts so a later capability flip cannot re-dispatch them!
           ...(hasDurableOriginalKey ? { providerOperationKey: existing.providerOperationKey } : {}),
+          ...(existingScope ? { providerScopeFingerprint: existingScope } : {}),
           providerSupportsIdempotency:
             existing.providerSupportsIdempotency === true && hasDurableOriginalKey ? true : false,
           ...(existing.providerJobId || opts.requestedProviderJobId
@@ -3240,8 +3258,9 @@ export class X402ServiceMarketplaceStore {
           providerStatus:
             existing.providerStatus === 'accepted_pending' ? 'accepted_pending' : 'uncertain_interrupted',
           providerRevision: (existing.providerRevision ?? 0) + 1,
-          error:
-            'Previous provider submission is already in flight, accepted, or uncertain without a proven original idempotent retry contract; preserving state for reconciliation.',
+          error: !scopeMatchesOriginal
+            ? 'Original provider destination/account changed since first dispatch; preserving paid job for reconciliation instead of sending to a different backend.'
+            : 'Previous provider submission is already in flight, accepted, or uncertain without a proven original idempotent retry contract; preserving state for reconciliation.',
         };
         this.pendingDeliveries.set(key, updated);
         this.saveToDisk({ skipPreSync: true });
@@ -3252,9 +3271,11 @@ export class X402ServiceMarketplaceStore {
       const effectiveOriginalIdempotency = neverDispatched
         ? opts.serviceSupportsIdempotency === true
         : true;
+      const effectiveScope = neverDispatched ? incomingScope : existingScope;
       const claimed: X402PendingDeliveryRecord = {
         ...existing,
         providerOperationKey: operationKey,
+        ...(effectiveScope ? { providerScopeFingerprint: effectiveScope } : {}),
         ...(existing.providerJobId || opts.requestedProviderJobId
           ? { providerJobId: existing.providerJobId || opts.requestedProviderJobId }
           : {}),

@@ -2388,10 +2388,46 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           .digest('hex')
           .slice(0, 32)}`;
         const candidateClaimId = `pclaim_${process.pid}_${randomBytes(6).toString('hex')}`;
+        // Non-secret one-way scope fingerprint binding the operation key to the original provider
+        // account, destination & operation (excludes price/rails so repricing still recovers cleanly!).
+        const normBaseUrl = String(resolvedKey?.baseUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+        const normProvider = String(resolvedKey?.provider || svc.provider || '').trim().toLowerCase();
+        const normModel = String(resolvedKey?.model || svc.modelId || '').trim();
+        const normLobby = String(svc.lobbyId || '').trim();
+        const normKeyScope = String(resolvedKey?.scope || '').trim();
+        const normConnectors = Array.isArray(svc.mcpConnectors)
+          ? svc.mcpConnectors
+              .map((c) => `${String(c.url || '').trim().replace(/\/+$/, '').toLowerCase()}|${String(c.toolName || '').trim()}`)
+              .sort()
+              .join(',')
+          : '';
+        const accountDigest = resolvedKey?.apiKey
+          ? createHash('sha256')
+              .update(`agent-os-provider-account/v1|${normProvider}|${normBaseUrl}|${resolvedKey.apiKey}`)
+              .digest('hex')
+          : 'none';
+        const providerScopeFingerprint = `pscope_${createHash('sha256')
+          .update(
+            JSON.stringify([
+              'agent-os-provider-scope/v1',
+              svc.executionMode,
+              svc.outputType,
+              normLobby,
+              normProvider,
+              normBaseUrl,
+              normModel,
+              normKeyScope,
+              normConnectors,
+              accountDigest,
+            ]),
+          )
+          .digest('hex')
+          .slice(0, 32)}`;
         const claimRes = x402Store.claimPendingProviderDispatch(svc.slug, providerLookup, {
           attemptClaimId: candidateClaimId,
           fallbackOperationKey,
           serviceSupportsIdempotency: svc.providerSupportsIdempotency,
+          providerScopeFingerprint,
           requestedProviderJobId: headerProviderJobId || undefined,
         });
         if (claimRes.outcome === 'already_fulfilled') {

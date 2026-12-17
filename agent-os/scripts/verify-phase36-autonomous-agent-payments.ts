@@ -9532,6 +9532,83 @@ async function main(): Promise<void> {
                 }
                 assert.deepEqual(dispatchFailures, [], 'Paid provider dispatch must be single-use unless retry safety is established');
 
+                // Keys deduplicate only inside the original provider's account and operation scope.
+                // Keep a repricing control. Never send a pending job to an independent destination.
+                {
+                  const { createServer } = await import('node:http');
+                  const failures: string[] = [];
+                  for (const mode of ['reprice', 'lobby', 'endpoint'] as const) {
+                    const id = 'ak_route_' + mode;
+                    const slug = 'tk-restore-' + mode;
+                    const lobbyA = 'lby_' + id + '_a';
+                    const lobbyB = 'lby_' + id + '_b';
+                    const calls: string[] = [];
+                    const jobs = new Set<string>();
+                    const provider = (name: string) => createServer(async (req, res) => {
+                      for await (const _ of req) { /* consume the request before dropping its response */ }
+                      const key = String(req.headers['idempotency-key'] || '');
+                      jobs.add(name + '/' + (key || 'missing-' + calls.length));
+                      calls.push(name);
+                      if (calls.length === 1) { res.destroy(); return; }
+                      res.writeHead(200, { 'content-type': 'application/json' });
+                      res.end(JSON.stringify({ data: [{ b64_json: pngA.toString('base64') }] }));
+                    });
+                    const a = provider('A'), b = provider('B');
+                    const configure = (lobbyId: string, srv: typeof a) => setTkKey(tkStore, {
+                      lobbyId, provider: 'openai', apiKey: 'sk-fixture-' + lobbyId,
+                      baseUrl: 'http://127.0.0.1:' + (srv.address() as { port: number }).port + '/v1',
+                      model: 'gpt-image-2', identityRef: SELLER_DID,
+                    });
+                    try {
+                      for (const srv of [a, b]) await new Promise<void>((resolve, reject) => {
+                        srv.once('error', reject);
+                        srv.listen(0, '127.0.0.1', () => resolve());
+                      });
+                      await configure(lobbyA, a);
+                      await configure(lobbyB, b);
+                      const svc = tkMarket1.publishService({
+                        ...tkMarket1.getService(undeclaredSlug)!, slug, lobbyId: lobbyA, providerSupportsIdempotency: true,
+                      });
+                      const rail = svc.paymentRails[0]!;
+                      const input = { prompt: 'Recovery scope ' + mode };
+                      tkMarket1.verifyAndConsumePayment(slug, {
+                        payer: BUYER_A_CCD, paymentId: 'pay_' + id, paymentIdentifier: id,
+                        network: rail.chain, asset: rail.asset, amountDisplay: rail.amountDisplay, payTo: rail.payTo,
+                        txHash: createHash('sha256').update(id).digest('hex'), txEventIndex: 0,
+                      }, { ownerDid: BUYER_A_DID, paymentIdentifier: id, txEventIndex: 0,
+                        evidenceType: 'simple_transfer', originalInput: input });
+                      const recover = async () => {
+                        const response = await fetch(tkBase1 + '/x402/services/' + slug + '/invoke', {
+                          method: 'POST', body: JSON.stringify(input),
+                          headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken,
+                            'x-agent-os-recovery': '1', 'x-payment-identifier': id },
+                        });
+                        const body = await response.json() as { reconciliationRequired?: boolean };
+                        return { status: response.status, pause: body.reconciliationRequired };
+                      };
+                      assert.ok([502, 202].includes((await recover()).status));
+                      assert.deepEqual(calls, ['A']);
+                      if (mode === 'lobby') tkMarket1.publishService({ ...svc, lobbyId: lobbyB });
+                      if (mode === 'endpoint') await configure(lobbyA, b);
+                      if (mode === 'reprice') tkMarket1.publishService({
+                        ...svc, paymentRails: svc.paymentRails.map(r => ({ ...r, amountDisplay: '3' })),
+                      });
+                      const retry = await recover();
+                      const safe = mode === 'reprice' ? retry.status === 200
+                        : (retry.status === 202 && retry.pause === true) || retry.status === 200;
+                      if (!safe || calls.includes('B') || jobs.size !== 1) {
+                        failures.push(mode + ' HTTP ' + retry.status + ' calls=' + calls.join(',') + ' jobs=' + jobs.size);
+                      }
+                    } finally {
+                      for (const srv of [a, b]) {
+                        srv.closeAllConnections();
+                        if (srv.listening) await new Promise<void>(resolve => srv.close(() => resolve()));
+                      }
+                    }
+                  }
+                  assert.deepEqual(failures, [], 'A retry must keep its original provider scope or pause for reconciliation');
+                }
+
                 // AO-36AK.5. Dispatch exclusivity starts at settlement consumption.
                 // Two initialized instances can finish independent verification in either order.
                 {
