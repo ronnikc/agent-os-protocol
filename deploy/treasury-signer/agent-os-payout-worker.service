@@ -5,9 +5,11 @@
 # Group & Readiness Permissions (H2):
 #  - `Group=agentos-readiness` + `RuntimeDirectoryMode=0750` + explicit `chmod 0640` in the worker creates
 #    `/run/agent-os-payout/readiness.json` with mode `0640 agentos-payout:agentos-readiness`, surviving atomic renames and reboots.
-#  - `UMask=0007` ensures both shared SQLite databases and their recreated `-wal`/`-shm` files inside the setgid
-#    `/var/lib/agent-os-hosted-ledger` (`2770 agentos-payout:agentos-ledger`) directory remain `0660` group-writable
-#    by BOTH `agentos-payout` and `<LOBBY_PM2_USER>` after cold restarts.
+#  - SQLite creates new files as `0644 & ~umask` (at most `0640`) regardless of `UMask`, and copies the main file's
+#    mode onto `-wal`/`-shm`. So the worker and lobby pre-create missing databases in the setgid
+#    `/var/lib/agent-os-hosted-ledger` (`2770 agentos-payout:agentos-ledger`) as `0660` (`ensureSharedSqliteFile`),
+#    keeping them group-writable by BOTH `agentos-payout` and `<LOBBY_PM2_USER>` after cold restarts.
+#    `UMask=0007` still keeps any other files the worker creates there out of reach of other users.
 #  - Add the PM2 lobby OS user ONLY to `agentos-readiness` (read-only access to readiness snapshot) and
 #    `agentos-ledger` (shared SQLite ledger directory), NEVER to `agentos-treasury-client`!
 

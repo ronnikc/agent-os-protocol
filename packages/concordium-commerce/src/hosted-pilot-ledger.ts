@@ -41,6 +41,7 @@ import {
   type ConcordiumAccountTransactionRecord,
   type ConcordiumChainReaderOptions,
 } from './concordium-chain-reader.js';
+import { ensureSharedSqliteFile } from './shared-sqlite-file.js';
 
 interface SqliteStatementLike {
   run(...params: unknown[]): unknown;
@@ -541,6 +542,8 @@ export class HostedAllowancePilotLedger {
             ? `${config.persistPath}.sqlite`
             : config.persistPath;
         if (sqlitePath !== ':memory:') mkdirSync(dirname(sqlitePath), { recursive: true });
+        // Shared setgid ledger dir: make the file group-writable before SQLite creates it as 0640.
+        ensureSharedSqliteFile(sqlitePath);
         const db = new sqliteMod.DatabaseSync(sqlitePath);
         const legacyJson = config.persistPath?.endsWith('.json')
           ? config.persistPath

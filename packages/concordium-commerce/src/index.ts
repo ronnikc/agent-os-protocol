@@ -786,3 +786,4 @@ export {
   type SpendControlAuthority,
   type SpendControlBudgetSummary,
 } from './spend-control-authority.js';
+export { ensureSharedSqliteFile } from './shared-sqlite-file.js';
