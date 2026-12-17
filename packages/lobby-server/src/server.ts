@@ -136,6 +136,7 @@ import { createWalletChallenge, verifyWalletChallenge } from './auth/wallet-sign
 import { GrpcAccountInfoSource, verifyAccountSignatureFresh, type AccountInfoSource } from './auth/concordium-verifier.js';
 import { authorizeLobbyManager, isLobbyManager, claimLobbyOwnership, lobbyOwnerRef } from './auth/lobbyAuthz.js';
 import { TEST_ADMIN_IDENTITY, TEST_ADMIN_LOBBY_ID, liveTestAdminConfig, testAdminKeyDigest } from './auth/identityProof.js';
+import { isPlatformAdminDid, requireVerifiedSellerPrincipal } from './auth/platform-admin.js';
 import { signInTestAdmin } from './auth/testAdmin.js';
 import { setProviderKey, listProviderKeys, revokeProviderKey, resolveProviderKey } from './providers/key-custody.js';
 import {
@@ -951,6 +952,15 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         status: isQuarantined ? 410 : 503,
         code: isQuarantined ? 'X402_SERVICE_QUARANTINED' : 'X402_SERVICE_UNAVAILABLE',
         error: `${isQuarantined ? 'X402_SERVICE_QUARANTINED' : 'X402_SERVICE_UNAVAILABLE'}: Service "${svc.slug}" is currently ${svc.status} and unavailable for hosted settlement; no hosted funds or Spend Control allowance were consumed.`,
+      };
+    }
+    const linkedLobby = svc.lobbyId ? await store.getLobby(svc.lobbyId) : undefined;
+    if (linkedLobby && (linkedLobby.status === 'quarantined' || linkedLobby.status === 'closed')) {
+      return {
+        ok: false,
+        status: 410,
+        code: 'X402_LOBBY_QUARANTINED',
+        error: `X402_LOBBY_QUARANTINED: Backing lobby "${linkedLobby.lobby_id}" for service "${svc.slug}" is currently ${linkedLobby.status}; no hosted funds or Spend Control allowance were consumed.`,
       };
     }
     const resolvedSellerKey = svc.lobbyId
@@ -4805,7 +4815,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const scopedLobbyId = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)/)?.[1];
     const scopedLobby = scopedLobbyId ? await store.getLobby(scopedLobbyId) : undefined;
     const isJoinInviteRoute = req.method === 'POST' && /^\/api\/v1\/agent-lobby\/lobbies\/[^/]+\/join-invite$/.test(path);
-    if (scopedLobby?.visibility === 'private' && !isJoinInviteRoute) {
+    const platformAdminSession = requireVerifiedSellerPrincipal(req);
+    const isVerifiedPlatformAdminReq = Boolean(platformAdminSession.ok && platformAdminSession.principal.isPlatformAdmin);
+    if (scopedLobby?.visibility === 'private' && !isJoinInviteRoute && !isVerifiedPlatformAdminReq) {
       const identity = sessionIdentity(scopedLobby.lobby_id);
       if (!identity) return json({ error: 'authentication required' }, 401);
       if (!(await hasPrivateMembership(scopedLobby, identity)) && !(await isLobbyManager(store, scopedLobby.lobby_id, identity))) {
@@ -4813,13 +4825,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
     }
 
-    const managementRequest = req.method === 'PATCH' && /^\/api\/v1\/agent-lobby\/lobbies\/[^/]+$/.test(path) ||
+    const managementRequest =
+      (req.method === 'PATCH' || req.method === 'DELETE') && /^\/api\/v1\/agent-lobby\/lobbies\/[^/]+$/.test(path) ||
       req.method === 'POST' && /^\/api\/v1\/agent-lobby\/lobbies\/[^/]+\/members(?:\/[^/]+\/status)?$/.test(path);
-    const managementActor = managementRequest && scopedLobbyId ? sessionIdentity(scopedLobbyId) : null;
+    const managementActor = managementRequest && scopedLobbyId
+      ? (sessionIdentity(scopedLobbyId) ?? (isVerifiedPlatformAdminReq && platformAdminSession.ok ? platformAdminSession.principal.canonicalDid : null))
+      : null;
+    const isManagementPlatformAdmin = Boolean(isVerifiedPlatformAdminReq || isPlatformAdminDid(managementActor));
     if (managementRequest && scopedLobbyId) {
       if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
       if (!managementActor) return json({ error: 'authentication required' }, 401);
-      if (!(await isLobbyManager(store, scopedLobbyId, managementActor))) {
+      if (!isManagementPlatformAdmin && !(await isLobbyManager(store, scopedLobbyId, managementActor))) {
         return json({ error: 'not authorized to manage this lobby' }, 403);
       }
     }
@@ -7275,7 +7291,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
     // ── Lobby management (Manage view): settings + membership ──
 
-    // PATCH /api/v1/agent-lobby/lobbies/:id — update name / visibility / join policy / allowlist
+    // PATCH /api/v1/agent-lobby/lobbies/:id — update name / visibility / join policy / allowlist / status (quarantine admin-only)
     const lobbySettingsMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)$/);
     if (lobbySettingsMatch && req.method === 'PATCH') {
       const lobbyId = lobbySettingsMatch[1];
@@ -7286,6 +7302,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (lobbyId === TEST_ADMIN_LOBBY_ID && body.visibility === 'public') {
         return json({ error: 'the test lobby must stay private' }, 403);
       }
+      if ((body.status === 'quarantined' || lobby.status === 'quarantined') && !isManagementPlatformAdmin) {
+        return json({ code: 'PLATFORM_ADMIN_REQUIRED', error: 'only the fixed mainnet platform admin may quarantine or modify a quarantined lobby' }, 403);
+      }
       if (typeof body.name === 'string') patch.name = body.name.slice(0, 120);
       if (body.visibility === 'public' || body.visibility === 'private') patch.visibility = body.visibility;
       const JOIN_POLICIES = new Set(['none', 'registered', 'allowlisted', 'verified_human_link']);
@@ -7293,8 +7312,19 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (Array.isArray(body.allowlist)) {
         patch.allowlist = body.allowlist.filter((x: unknown) => typeof x === 'string').slice(0, 200);
       }
-      if (body.status === 'active' || body.status === 'paused' || body.status === 'closed') {
+      if (body.status === 'active' || body.status === 'paused' || body.status === 'closed' || body.status === 'quarantined') {
         patch.status = body.status;
+        if (body.status === 'quarantined') {
+          patch.quarantined_at = new Date().toISOString();
+          patch.quarantined_by = managementActor;
+          patch.quarantine_reason = typeof body.reason === 'string' && body.reason.trim()
+            ? body.reason.trim().slice(0, 300)
+            : 'Quarantined by platform admin';
+        } else if (lobby.status === 'quarantined') {
+          patch.quarantined_at = undefined;
+          patch.quarantined_by = undefined;
+          patch.quarantine_reason = undefined;
+        }
       }
       const updated = await store.updateLobby(lobbyId, patch);
       if (updated?.status !== 'active' || patch.visibility !== undefined && patch.visibility !== lobby.visibility ||
@@ -7302,7 +7332,23 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         await disconnectLobbyAgents(lobbyId);
       }
       await recordEvent(lobbyId, 'lobby_settings_updated', managementActor!, { changed: Object.keys(patch) });
-      return json({ lobby: updated });
+      return json({ lobby: updated, actedAsAdmin: isManagementPlatformAdmin });
+    }
+
+    // DELETE /api/v1/agent-lobby/lobbies/:id — permanently delete lobby (owner on non-quarantined, or fixed platform admin on any)
+    if (lobbySettingsMatch && req.method === 'DELETE') {
+      const lobbyId = lobbySettingsMatch[1];
+      const lobby = await store.getLobby(lobbyId);
+      if (!lobby) return json({ error: 'lobby not found' }, 404);
+      if (lobbyId === TEST_ADMIN_LOBBY_ID) {
+        return json({ error: 'the built-in test lobby cannot be deleted' }, 403);
+      }
+      if (lobby.status === 'quarantined' && !isManagementPlatformAdmin) {
+        return json({ code: 'PLATFORM_ADMIN_REQUIRED', error: 'only the fixed mainnet platform admin may delete a quarantined lobby' }, 403);
+      }
+      await disconnectLobbyAgents(lobbyId);
+      await store.deleteLobby(lobbyId);
+      return json({ ok: true, deleted: lobbyId, actedAsAdmin: isManagementPlatformAdmin });
     }
 
     // POST /api/v1/agent-lobby/lobbies/:id/agents/:slug/identity — update DID identity reference in GitHub repo

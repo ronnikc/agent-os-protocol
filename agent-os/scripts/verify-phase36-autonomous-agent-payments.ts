@@ -9434,23 +9434,31 @@ async function main(): Promise<void> {
               const originalExpiry = Date.parse(first.leaseExpiresAt);
               assert.equal(originalExpiry, Date.parse(first.claimedAt) + 180);
 
-              // Advancing test time cannot renew a claim. The live timer must extend it in SQLite.
-              heartbeatClock = Date.parse(first.claimedAt) + 50;
+              // Preserve the original long-job check. A one-shot timer can extend this
+              // 180 ms lease to +230 ms, but cannot keep it live through +340 ms.
+              const claimedAt = Date.parse(first.claimedAt);
               const deadline = Date.now() + 5_000;
-              let renewed = readClaim();
-              while (renewed && Date.parse(renewed.leaseExpiresAt) <= originalExpiry && Date.now() < deadline) {
-                await new Promise((resolve) => setTimeout(resolve, 10));
-                renewed = readClaim();
+              let previousExpiry = originalExpiry;
+              for (const offset of [50, 100, 150, 200]) {
+                const expectedRenewal = claimedAt + offset;
+                heartbeatClock = expectedRenewal;
+                let renewed = readClaim();
+                while (renewed && Date.parse(renewed.leaseExpiresAt) <= previousExpiry && Date.now() < deadline) {
+                  await new Promise((resolve) => setTimeout(resolve, 10));
+                  renewed = readClaim();
+                }
+                assert.ok(renewed?.renewedAt, 'Heartbeat MUST have renewed deliveryClaim.renewedAt');
+                assert.equal(renewed.claimId, first.claimId);
+                assert.equal(renewed.claimEpoch, first.claimEpoch);
+                assert.equal(Date.parse(renewed.renewedAt), expectedRenewal, 'Heartbeat must renew at +' + offset + 'ms');
+                previousExpiry = Date.parse(renewed.leaseExpiresAt);
+                assert.equal(previousExpiry, expectedRenewal + 180);
               }
-              assert.ok(renewed?.renewedAt, 'Heartbeat MUST have renewed deliveryClaim.renewedAt');
-              assert.equal(renewed.claimId, first.claimId);
-              assert.equal(renewed.claimEpoch, first.claimEpoch);
-              assert.equal(Date.parse(renewed.renewedAt), heartbeatClock);
-              assert.equal(Date.parse(renewed.leaseExpiresAt), heartbeatClock + 180);
 
-              heartbeatClock = originalExpiry + 1;
+              // Only the fourth extension covers this instant. Check ownership before release.
+              heartbeatClock = claimedAt + 340;
               const stealTry = await leaseEng2.tryClaimDelivery(midJobOrderId, 'rogue_stealer', 180);
-              assert.equal(stealTry.claimed, false, 'Active heartbeat MUST block takeover past original expiry');
+              assert.equal(stealTry.claimed, false, 'Repeated heartbeats MUST block takeover through +340ms');
               assert.equal(stealTry.existingClaimId, first.claimId);
             } finally {
               clearTimeout(startTimer);

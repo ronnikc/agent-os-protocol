@@ -117,6 +117,10 @@ export async function resolveProviderKey(
   agentRef?: string | null,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ResolvedProviderKey | null> {
+  const lobby = await store.getLobby(lobbyId);
+  if (lobby && (lobby.status === 'quarantined' || lobby.status === 'closed')) {
+    return null;
+  }
   const config = await store.getProviderKey(lobbyId, provider, agentRef ?? null);
   if (!config) return null;
   return {

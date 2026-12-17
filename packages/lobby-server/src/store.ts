@@ -62,6 +62,7 @@ export interface LobbyStore {
   getLobby(lobbyId: string): Promise<LobbySession | undefined>;
   listLobbies(): Promise<LobbySession[]>;
   updateLobby(lobbyId: string, patch: Partial<LobbySession>): Promise<LobbySession | undefined>;
+  deleteLobby(lobbyId: string): Promise<boolean>;
   claimLobbyOwner(lobbyId: string, owner: LobbyMember): Promise<boolean>;
 
   addAgent(lobbyId: string, agent: LobbyAgent): Promise<void>;
@@ -423,8 +424,62 @@ export class InMemoryLobbyStore implements LobbyStore {
     const b = this.bucket(lobbyId);
     if (!b) return undefined;
     b.lobby = { ...b.lobby, ...patch, updated_at: new Date().toISOString() };
-    this.queueSave();
+    if (patch.status === 'quarantined' || b.lobby.status === 'quarantined') {
+      this.saveSync(true);
+    } else {
+      this.queueSave();
+    }
     return b.lobby;
+  }
+
+  async deleteLobby(lobbyId: string): Promise<boolean> {
+    if (!this.lobbies.has(lobbyId)) return false;
+    this.lobbies.delete(lobbyId);
+    for (const [id, m] of this.members) {
+      if (m.lobby_id === lobbyId) this.members.delete(id);
+    }
+    const removedIntegrationIds = new Set<string>();
+    for (const [id, i] of this.integrations) {
+      if (i.lobby_id === lobbyId) {
+        removedIntegrationIds.add(id);
+        this.integrations.delete(id);
+      }
+    }
+    if (removedIntegrationIds.size > 0) {
+      for (const [id, s] of this.secrets) {
+        if (removedIntegrationIds.has(s.integration_id)) this.secrets.delete(id);
+      }
+    }
+    for (const [id, k] of this.providerKeys) {
+      if (k.lobby_id === lobbyId) this.providerKeys.delete(id);
+    }
+    this.knowledgeBases.delete(lobbyId);
+    this.agentNicknames.delete(lobbyId);
+    for (const [key, spec] of this.hostedAgentSpecs) {
+      if (spec.lobby_id === lobbyId || key.startsWith(`${lobbyId}::`)) {
+        this.hostedAgentSpecs.delete(key);
+      }
+    }
+    this.lobbySessions.delete(lobbyId);
+    for (const [id, job] of this.syncJobs) {
+      if (job.lobby_id === lobbyId) this.syncJobs.delete(id);
+    }
+    for (const [ref, n] of this.nonces) {
+      if (n.lobbyId === lobbyId) this.nonces.delete(ref);
+    }
+    for (const [taskId, task] of this.marketplaceTasks) {
+      if (task.lobby_id === lobbyId) {
+        this.marketplaceTasks.delete(taskId);
+        this.bids.delete(taskId);
+      }
+    }
+    for (const [reqId, reqItem] of this.requests) {
+      if (reqItem.context?.lobby_id === lobbyId) this.requests.delete(reqId);
+    }
+    this.hosted.delete(lobbyId);
+    this.marketplace.delete(lobbyId);
+    this.saveSync(true);
+    return true;
   }
 
   async claimLobbyOwner(lobbyId: string, owner: LobbyMember): Promise<boolean> {
