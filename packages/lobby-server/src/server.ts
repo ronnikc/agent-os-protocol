@@ -1320,11 +1320,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           if (acceptedJobId) {
             await recordProviderJob?.(acceptedJobId);
           }
+          const extReconciliationRequired = Boolean(
+            pendingBody && typeof pendingBody === 'object' && pendingBody.reconciliationRequired,
+          );
           return {
             status: 'pending',
             providerJobId: acceptedJobId || existingProviderJobId,
             retryAfterSeconds: parseExtRetryAfter(res.headers.get('retry-after')),
-            detail: `External merchant accepted async job "${acceptedJobId || stableOpId}" (HTTP 202); delivery still pending.`,
+            ...(extReconciliationRequired ? { reconciliationRequired: true } : {}),
+            detail: extReconciliationRequired
+              ? `Paid (order ${order.orderId}), external merchant job "${acceptedJobId || existingProviderJobId || 'unconfirmed'}" requires reconciliation (another retry will not re-create the job); check verified status or contact support with order ${order.orderId}.`
+              : `External merchant accepted async job "${acceptedJobId || stableOpId}" (HTTP 202); delivery still pending.`,
           };
         }
         const bytes = Buffer.from(await res.arrayBuffer());

@@ -5245,6 +5245,21 @@ async function main(): Promise<void> {
           assert.ok(earlyCase.caseId.startsWith('case_'));
           assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '15000000', 'No premature credit before 5 failures!');
 
+          // An inconsistent persisted display flag must not grant refund authority.
+          {
+            const original = (d6TaskRunner as any).tasks.get(failTask.taskId);
+            const inconsistent = { ...original, refundEligible: true, reconciliationRequired: false };
+            assert.equal(inconsistent.deliveryAttempts, 1);
+            (d6TaskRunner as any).tasks.set(failTask.taskId, inconsistent);
+            (d6TaskRunner as any).persistTask(inconsistent);
+            const repeated = await d6TaskRunner.resolveUnrecoverableTaskRefund(failTask.taskId, d6OwnerDid, 'Check refund status');
+            assert.equal(repeated.resolution, 'support_case_opened', 'A display flag cannot substitute for qualifying failures');
+            assert.equal(repeated.refundedAtomic, '0');
+            assert.equal(d6Worker.ledger.getOwnerBalances(d6OwnerDid).availableAtomic, '15000000');
+            (d6TaskRunner as any).tasks.set(failTask.taskId, original);
+            (d6TaskRunner as any).persistTask(original);
+          }
+
           // Advance through remaining 4 backoff retries -> after 5th failure, refundEligible === true & auto-ticks stop!
           for (let attempt = 2; attempt <= 5; attempt++) {
             simNowMs += 310_000;
@@ -5254,6 +5269,19 @@ async function main(): Promise<void> {
           const after5 = d6TaskRunner.getTaskForOwner(failTask.taskId, d6OwnerDid)!;
           assert.equal(after5.status, 'paid_retrieving');
           assert.equal(after5.refundEligible, true, 'After 5 failures, task MUST surface refundEligible=true');
+          // Secondary alignment control: when manual reconciliation is also active at 5 failures,
+          // public `refundEligible` MUST stay aligned (`true`) with the 5-failure credit rule!
+          {
+            const orig5 = (d6TaskRunner as any).tasks.get(failTask.taskId);
+            const rec5 = { ...orig5, reconciliationRequired: true };
+            (d6TaskRunner as any).tasks.set(failTask.taskId, rec5);
+            assert.equal(
+              d6TaskRunner.getTaskForOwner(failTask.taskId, d6OwnerDid)?.refundEligible,
+              true,
+              'Public refundEligible flag MUST stay aligned with counter-based refund authority at 5 failures!',
+            );
+            (d6TaskRunner as any).tasks.set(failTask.taskId, orig5);
+          }
           simNowMs += 600_000;
           assert.equal(await d6TaskRunner.tickDueTasks(), 0, 'Once refundEligible=true, background ticks MUST halt auto-retries!');
 
@@ -8445,6 +8473,53 @@ async function main(): Promise<void> {
                 });
                 try {
                   const pBase2 = `http://127.0.0.1:${prodSrv2.port}`;
+
+                  // AO-36AK.3. A manual reconciliation flag stops polling without authorizing a refund.
+                  // Keep both existing ordinary 202 -> 200 controls and reuse their settled orders.
+                  {
+                    const savedFetch = globalThis.fetch;
+                    const observations: string[] = [];
+                    globalThis.fetch = (async (input: any, init?: any) => {
+                      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : String(input?.url || '');
+                      const internal = url.includes('/x402/services/prod-cb-json-202/invoke');
+                      if (!internal && url !== prodExtJsonUrl) return savedFetch(input, init);
+                      const jobId = internal ? 'int_json_202_job' : 'ext_json_202_job';
+                      return new Response(JSON.stringify({ ok: true, status: 'delivery_pending', reconciliationRequired: true, jobId }), {
+                        status: 202,
+                        headers: { 'content-type': 'application/json', 'x-provider-job-id': jobId, 'retry-after': '600' },
+                      });
+                    }) as typeof globalThis.fetch;
+                    try {
+                      const request = async (taskId: string, action: 'retry-delivery' | 'refund') => {
+                        const response = await fetch(pBase2 + '/api/v1/hosted-tasks/' + encodeURIComponent(taskId) + '/' + action, {
+                          method: 'POST', headers: { Authorization: 'Bearer ' + buyerAToken },
+                        });
+                        assert.equal(response.status, 200);
+                        return (await response.json()) as {
+                          task: {
+                            status: string; deliveryAttempts?: number; reconciliationRequired?: boolean;
+                            refundEligible?: boolean; nextRetryAfterIso?: string; hasPrivateArtifact?: boolean;
+                          };
+                          refundedAtomic?: string;
+                          caseId?: string;
+                        };
+                      };
+                      for (const [name, seed] of [['external', extJson202Seed], ['internal', intJson202Seed]] as const) {
+                        const { task } = await request(seed.taskId, 'retry-delivery');
+                        if (task.status !== 'paid_retrieving' || task.reconciliationRequired !== true ||
+                            task.nextRetryAfterIso || task.refundEligible || (task.deliveryAttempts ?? 0) !== 0 || task.hasPrivateArtifact) {
+                          observations.push(name + ' must stay paid, paused, and ineligible for automatic refund');
+                        }
+                      }
+                      const support = await request(intJson202Seed.taskId, 'refund');
+                      if (!support.caseId || support.refundedAtomic !== '0' || support.task.status !== 'paid_retrieving') {
+                        observations.push('Owner support request during reconciliation must not post a ledger credit');
+                      }
+                    } finally {
+                      globalThis.fetch = savedFetch;
+                    }
+                    assert.deepEqual(observations, []);
+                  }
                   // Internal recovery via production `fulfillInternalService`: MUST recover existing order with ZERO 2nd OpenAI call!
                   const intRec = await fetch(`${pBase2}/api/v1/hosted-tasks/${encodeURIComponent(intSeed.taskId)}/retry-delivery`, {
                     method: 'POST',
@@ -8492,6 +8567,7 @@ async function main(): Promise<void> {
                     task: { status: string; deliverySha256?: string; hasPrivateArtifact?: boolean };
                   };
                   assert.equal(extJsonRecBody.task.status, 'delivered');
+                  assert.equal(Boolean((extJsonRecBody.task as { reconciliationRequired?: boolean }).reconciliationRequired), false);
                   assert.equal(extJsonRecBody.task.hasPrivateArtifact, true);
                   assert.equal(
                     extJsonRecBody.task.deliverySha256,
@@ -8512,6 +8588,7 @@ async function main(): Promise<void> {
                     task: { status: string; deliverySha256?: string; hasPrivateArtifact?: boolean };
                   };
                   assert.equal(intJsonRecBody.task.status, 'delivered');
+                  assert.equal(Boolean((intJsonRecBody.task as { reconciliationRequired?: boolean }).reconciliationRequired), false);
                   assert.equal(intJsonRecBody.task.hasPrivateArtifact, true);
                   assert.equal(
                     intJsonRecBody.task.deliverySha256,
@@ -9454,6 +9531,718 @@ async function main(): Promise<void> {
                   }
                 }
                 assert.deepEqual(dispatchFailures, [], 'Paid provider dispatch must be single-use unless retry safety is established');
+
+                // Keys deduplicate only inside the original provider's account and operation scope.
+                // Keep a repricing control. Never send a pending job to an independent destination.
+                {
+                  const { createServer } = await import('node:http');
+                  const failures: string[] = [];
+                  for (const mode of ['reprice', 'lobby', 'endpoint', 'account', 'path-case', 'model', 'mcp-order'] as const) {
+                    const id = 'ak_route_' + mode;
+                    const slug = 'tk-restore-' + mode;
+                    const lobbyA = 'lby_' + id + '_a';
+                    const lobbyB = 'lby_' + id + '_b';
+                    const calls: string[] = [];
+                    const jobs = new Set<string>();
+                    const savedFetch = globalThis.fetch;
+                    const connectors = ['a', 'b'].map(label => ({ url: 'https://provider-' + label + '.invalid/tool', toolName: 'render' }));
+                    const provider = (name: string) => createServer(async (req, res) => {
+                      const chunks: Buffer[] = [];
+                      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+                      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                      // Route by the request actually received. These operations have independent key stores.
+                      const changed = req.url?.startsWith('/V1/') || payload.model === 'model-b'
+                        || req.headers.authorization === 'Bearer sk-fixture-replacement';
+                      const target = changed ? 'B' : name;
+                      const key = String(req.headers['idempotency-key'] || '');
+                      jobs.add(target + '/' + (key || 'missing-' + calls.length));
+                      calls.push(target);
+                      if (calls.length === 1) { res.destroy(); return; }
+                      res.writeHead(200, { 'content-type': 'application/json' });
+                      const data = pngA.toString('base64');
+                      res.end(JSON.stringify(mode === 'mcp-order'
+                        ? { result: { content: [{ type: 'image', mimeType: 'image/png', data }] } }
+                        : { data: [{ b64_json: data }] }));
+                    });
+                    const a = provider('A'), b = provider('B');
+                    const local = (srv: typeof a) => 'http://127.0.0.1:' + (srv.address() as { port: number }).port;
+                    const configure = (lobbyId: string, srv: typeof a, path = '/v1', account = lobbyId) => setTkKey(tkStore, {
+                      lobbyId, provider: 'openai', apiKey: 'sk-fixture-' + account,
+                      baseUrl: local(srv) + path,
+                      model: 'gpt-image-2', identityRef: SELLER_DID,
+                    });
+                    try {
+                      for (const srv of [a, b]) await new Promise<void>((resolve, reject) => {
+                        srv.once('error', reject);
+                        srv.listen(0, '127.0.0.1', () => resolve());
+                      });
+                      if (mode === 'mcp-order') {
+                        // Redirect the two reserved fixture URLs to local servers. No external MCP calls.
+                        globalThis.fetch = (async (input: any, init?: any) => {
+                          const index = connectors.findIndex(c => c.url === String(input));
+                          if (index >= 0) return savedFetch(local(index === 0 ? a : b) + '/tool', init);
+                          return savedFetch(input, init);
+                        }) as typeof globalThis.fetch;
+                      }
+                      await configure(lobbyA, a);
+                      await configure(lobbyB, b);
+                      const svc = tkMarket1.publishService({
+                        ...tkMarket1.getService(undeclaredSlug)!, slug, lobbyId: lobbyA, providerSupportsIdempotency: true,
+                        ...(mode === 'mcp-order' ? { executionMode: 'mcp-tool' as const, mcpConnectors: connectors } : {}),
+                      });
+                      const rail = svc.paymentRails[0]!;
+                      const input = { prompt: 'Recovery scope ' + mode };
+                      tkMarket1.verifyAndConsumePayment(slug, {
+                        payer: BUYER_A_CCD, paymentId: 'pay_' + id, paymentIdentifier: id,
+                        network: rail.chain, asset: rail.asset, amountDisplay: rail.amountDisplay, payTo: rail.payTo,
+                        txHash: createHash('sha256').update(id).digest('hex'), txEventIndex: 0,
+                      }, { ownerDid: BUYER_A_DID, paymentIdentifier: id, txEventIndex: 0,
+                        evidenceType: 'simple_transfer', originalInput: input });
+                      const recover = async () => {
+                        const response = await fetch(tkBase1 + '/x402/services/' + slug + '/invoke', {
+                          method: 'POST', body: JSON.stringify(input),
+                          headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken,
+                            'x-agent-os-recovery': '1', 'x-payment-identifier': id },
+                        });
+                        const body = await response.json() as { reconciliationRequired?: boolean };
+                        return { status: response.status, pause: body.reconciliationRequired };
+                      };
+                      assert.ok([502, 202].includes((await recover()).status));
+                      assert.deepEqual(calls, ['A']);
+                      if (mode === 'lobby') tkMarket1.publishService({ ...svc, lobbyId: lobbyB });
+                      if (mode === 'endpoint') await configure(lobbyA, b);
+                      if (mode === 'account') await configure(lobbyA, a, '/v1', 'replacement');
+                      if (mode === 'path-case') await configure(lobbyA, a, '/V1');
+                      if (mode === 'model') tkMarket1.publishService({ ...svc, modelId: 'model-b' });
+                      if (mode === 'mcp-order') tkMarket1.publishService({ ...svc, mcpConnectors: [...connectors].reverse() });
+                      if (mode === 'reprice') tkMarket1.publishService({
+                        ...svc, paymentRails: svc.paymentRails.map(r => ({ ...r, amountDisplay: '3' })),
+                      });
+                      const retry = await recover();
+                      const safe = mode === 'reprice' ? retry.status === 200
+                        : (retry.status === 202 && retry.pause === true) || retry.status === 200;
+                      if (!safe || calls.includes('B') || jobs.size !== 1) {
+                        failures.push(mode + ' HTTP ' + retry.status + ' calls=' + calls.join(',') + ' jobs=' + jobs.size);
+                      }
+                    } finally {
+                      globalThis.fetch = savedFetch;
+                      for (const srv of [a, b]) {
+                        srv.closeAllConnections();
+                        if (srv.listening) await new Promise<void>(resolve => srv.close(() => resolve()));
+                      }
+                    }
+                  }
+                  assert.deepEqual(failures, [], 'A retry must keep its original provider scope or pause for reconciliation');
+                }
+
+                // Query-bearing API base URL compatibility: append operation path BEFORE preserving query string!
+                {
+                  const { resolveX402ExecutionTarget } = await import('../../packages/concordium-commerce/dist/index.js');
+                  const targetWithQuery = resolveX402ExecutionTarget(
+                    tkMarket1.getService(undeclaredSlug)!,
+                    { provider: 'openai', apiKey: 'sk-query-test', baseUrl: 'https://example.invalid/V1?tenant=A', model: 'gpt-image-2' },
+                  );
+                  assert.equal(
+                    targetWithQuery.apiTarget?.requestUrl,
+                    'https://example.invalid/V1/images/generations?tenant=A',
+                    'Query-bearing base URLs MUST append endpoint path to pathname before query string!',
+                  );
+                }
+
+                // Hybrid execution makes TWO upstream requests; a key on the final model request
+                // cannot deduplicate an earlier unkeyed MCP side effect. No live endpoints or funds.
+                {
+                  const { createServer } = await import('node:http');
+                  const id = 'ak_hybrid_retry';
+                  const slug = 'tk-hybrid-retry';
+                  const lobbyId = 'lby_ak_hybrid_retry';
+                  const mcpUrl = 'https://hybrid-agent.invalid/tool';
+                  const originalFetch = globalThis.fetch;
+                  const mcpKeys: string[] = [];
+                  const apiKeys: string[] = [];
+                  const mcpJobs = new Set<string>();
+                  const apiJobs = new Set<string>();
+                  const mcp = createServer(async (req, res) => {
+                    for await (const _ of req) { /* consume the complete request */ }
+                    const key = String(req.headers['idempotency-key'] || '');
+                    mcpKeys.push(key);
+                    mcpJobs.add(key || 'unkeyed-' + mcpKeys.length);
+                    res.writeHead(200, { 'content-type': 'application/json' });
+                    res.end(JSON.stringify({ result: { content: [{ type: 'text', text: 'stable context' }] } }));
+                  });
+                  const api = createServer(async (req, res) => {
+                    for await (const _ of req) { /* consume the complete request */ }
+                    const key = String(req.headers['idempotency-key'] || '');
+                    apiKeys.push(key);
+                    apiJobs.add(key || 'unkeyed-' + apiKeys.length);
+                    if (apiKeys.length === 1) { res.destroy(); return; }
+                    res.writeHead(200, { 'content-type': 'application/json' });
+                    res.end(JSON.stringify({ data: [{ b64_json: pngA.toString('base64') }] }));
+                  });
+                  const local = (srv: typeof api) => 'http://127.0.0.1:' + (srv.address() as { port: number }).port;
+                  try {
+                    for (const srv of [mcp, api]) await new Promise<void>((resolve, reject) => {
+                      srv.once('error', reject);
+                      srv.listen(0, '127.0.0.1', () => resolve());
+                    });
+                    globalThis.fetch = (async (input: any, init?: any) =>
+                      String(input) === mcpUrl ? originalFetch(local(mcp) + '/tool', init) : originalFetch(input, init)
+                    ) as typeof globalThis.fetch;
+                    await setTkKey(tkStore, {
+                      lobbyId, provider: 'openai', apiKey: 'sk-fixture-hybrid',
+                      baseUrl: local(api) + '/v1', model: 'gpt-image-2', identityRef: SELLER_DID,
+                    });
+                    const svc = tkMarket1.publishService({
+                      ...tkMarket1.getService(undeclaredSlug)!, slug, lobbyId,
+                      executionMode: 'hybrid-api-and-mcp', mcpConnectors: [{ url: mcpUrl, toolName: 'prepare' }],
+                      providerSupportsIdempotency: true,
+                    });
+                    const rail = svc.paymentRails[0]!;
+                    const input = { prompt: 'Hybrid recovery fixture' };
+                    tkMarket1.verifyAndConsumePayment(slug, {
+                      payer: BUYER_A_CCD, paymentId: 'pay_' + id, paymentIdentifier: id, network: rail.chain,
+                      asset: rail.asset, amountDisplay: rail.amountDisplay, payTo: rail.payTo,
+                      txHash: createHash('sha256').update(id).digest('hex'), txEventIndex: 0,
+                    }, { ownerDid: BUYER_A_DID, paymentIdentifier: id, txEventIndex: 0,
+                      evidenceType: 'simple_transfer', originalInput: input });
+                    const recover = async (base: string) => {
+                      const response = await fetch(base + '/x402/services/' + slug + '/invoke', {
+                        method: 'POST', body: JSON.stringify(input),
+                        headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken,
+                          'x-agent-os-recovery': '1', 'x-payment-identifier': id },
+                      });
+                      const body = await response.json() as { reconciliationRequired?: boolean };
+                      return { status: response.status, pause: body.reconciliationRequired };
+                    };
+                    assert.ok([502, 202].includes((await recover(tkBase1)).status));
+                    assert.equal(mcpJobs.size, 1);
+                    assert.equal(apiJobs.size, 1);
+                    const retry = await recover(tkBase1);
+                    assert.ok(retry.status === 200 || (retry.status === 202 && retry.pause === true));
+                    assert.equal(mcpJobs.size, 1, 'Hybrid recovery created a second MCP side effect');
+                    assert.equal(apiJobs.size, 1, 'Hybrid recovery created a second model job');
+                  } finally {
+                    globalThis.fetch = originalFetch;
+                    for (const srv of [mcp, api]) {
+                      srv.closeAllConnections();
+                      if (srv.listening) await new Promise<void>(resolve => srv.close(() => resolve()));
+                    }
+                  }
+                }
+
+                // AO-36AK.5. Dispatch exclusivity starts at settlement consumption.
+                // Two initialized instances can finish independent verification in either order.
+                {
+                  const admissionErrors: string[] = [];
+                  const freshPair = (tag: string) => {
+                    // Only damage the disposable copy in the storage-failure control below.
+                    const file = tkMarketPath + '.fixture-' + tag;
+                    writeFileSync(file, readFileSync(tkMarketPath));
+                    const open = () => new X402ServiceMarketplaceStore({ persistPath: file, seedDefaults: false });
+                    const first = open();
+                    const rail = first.getService(undeclaredSlug)!.paymentRails[0]!;
+                    const txHash = createHash('sha256').update('AO-36AK-' + tag).digest('hex');
+                    const consume = (market: X402ServiceMarketplaceStore, id: string) =>
+                      market.verifyAndConsumePayment(
+                        undeclaredSlug,
+                        {
+                          network: rail.chain, asset: rail.asset, payTo: rail.payTo, amountDisplay: rail.amountDisplay,
+                          payer: BUYER_A_CCD, paymentId: 'pay_' + id, paymentIdentifier: id, txEventIndex: 0, txHash,
+                        },
+                        {
+                          ownerDid: BUYER_A_DID, paymentIdentifier: id, txEventIndex: 0, evidenceType: 'simple_transfer',
+                          originalInput: { prompt: 'fixture' },
+                        },
+                      );
+                    return { first, open, consume, file };
+                  };
+                  {
+                    const { first, open, consume } = freshPair('same-event');
+                    const second = open();
+                    const before = first.countPendingDeliveries();
+                    consume(first, 'ak_consume_a');
+                    let rejected = false;
+                    try {
+                      consume(second, 'ak_consume_b');
+                    } catch (err) {
+                      if (!String(err).includes('X402_PAYMENT_REPLAY_DETECTED')) throw err;
+                      rejected = true;
+                    }
+                    if (!rejected || open().countPendingDeliveries() !== before + 1) {
+                      admissionErrors.push('One verified event must create only one pending purchase across warm stores');
+                    }
+                  }
+                  {
+                    const { first, open, consume, file } = freshPair('read-fault');
+                    const paymentIdentifier = 'ak_read_fault';
+                    consume(first, paymentIdentifier);
+                    const warm = open();
+                    const claim = (market: X402ServiceMarketplaceStore, attemptClaimId: string) =>
+                      market.claimPendingProviderDispatch(
+                        undeclaredSlug,
+                        { ownerScope: BUYER_A_DID, paymentIdentifier },
+                        { attemptClaimId, fallbackOperationKey: 'pop_fixture', serviceSupportsIdempotency: false },
+                      );
+                    assert.equal(claim(first, 'first_owner').outcome, 'claimed');
+                    const incomplete = '{"incomplete":';
+                    writeFileSync(file, incomplete);
+                    let admitted = false;
+                    try {
+                      admitted = claim(warm, 'stale_owner').outcome === 'claimed';
+                    } catch (err) {
+                      // An explicit storage error is also a safe refusal.
+                      if (!/storage|store|corrupt|read|json|parse|unavailable/i.test(String(err))) throw err;
+                    }
+                    if (admitted || readFileSync(file, 'utf8') !== incomplete) {
+                      admissionErrors.push('An unreadable snapshot must block dispatch and must not be replaced from a stale cache');
+                    }
+                  }
+                  // Fault during publication. A rejected attempt must not survive in a warm store
+                  // (including after an unrelated service update by Worker A once Worker B commits!).
+                  {
+                    const { first, open, consume, file } = freshPair('write-fault');
+                    const before = first.countPendingDeliveries();
+                    const initial = readFileSync(file);
+                    const second = open();
+                    const svcOwner = first.getService(undeclaredSlug)!.publisherDid;
+                    // Fail only this disposable instance, immediately before its first snapshot is written.
+                    const writer = first as unknown as { saveToDisk: (opts?: { skipPreSync?: boolean }) => void };
+                    const save = writer.saveToDisk;
+                    try {
+                      writer.saveToDisk = () => { throw new Error('TEST_SNAPSHOT_WRITE_FAILED'); };
+                      assert.throws(() => consume(first, 'ak_uncommitted'), /TEST_SNAPSHOT_WRITE_FAILED/);
+                    } finally {
+                      writer.saveToDisk = save;
+                    }
+                    assert.deepEqual(readFileSync(file), initial, 'A failed write must preserve the committed file');
+                    if (first.countPendingDeliveries() !== before) {
+                      admissionErrors.push('Rejected admission leaked into memory before commit');
+                    }
+                    consume(second, 'ak_committed');
+                    // Alternative control: an unrelated service update by Worker A after Worker B commits
+                    // MUST NOT persist Worker A's previously rejected admission!
+                    first.updateServiceStatus(undeclaredSlug, svcOwner, 'active');
+                    const claim = (store: X402ServiceMarketplaceStore, id: string) =>
+                      store.claimPendingProviderDispatch(
+                        undeclaredSlug,
+                        { ownerScope: BUYER_A_DID, paymentIdentifier: id },
+                        { attemptClaimId: id, fallbackOperationKey: 'pop_' + id, serviceSupportsIdempotency: false },
+                      );
+                    assert.equal(claim(second, 'ak_committed').outcome, 'claimed');
+                    first.syncFromDisk();
+                    const failedClaim = claim(first, 'ak_uncommitted');
+                    const disk = open();
+                    if (failedClaim.outcome === 'claimed' || disk.countPendingDeliveries() !== before + 1 ||
+                        disk.getPendingDeliveryByLookup(undeclaredSlug, { ownerScope: BUYER_A_DID, paymentIdentifier: 'ak_uncommitted' })) {
+                      admissionErrors.push('Rejected admission became dispatchable or durable after a different worker committed');
+                    }
+                  }
+                  // A syntactically valid object with invalid replay collections is not a usable snapshot.
+                  {
+                    const { first, open, consume, file } = freshPair('bad-shape');
+                    const paymentIdentifier = 'ak_invalid_collections';
+                    consume(first, paymentIdentifier);
+                    const warm = open();
+                    const lookup = { ownerScope: BUYER_A_DID, paymentIdentifier };
+                    const claim = (store: X402ServiceMarketplaceStore, attemptClaimId: string) =>
+                      store.claimPendingProviderDispatch(undeclaredSlug, lookup, {
+                        attemptClaimId, fallbackOperationKey: 'pop_shape', serviceSupportsIdempotency: false,
+                      });
+                    assert.equal(claim(first, 'owner_a').outcome, 'claimed');
+                    const damaged = JSON.stringify({ version: 1, services: {}, usedPaymentKeys: 'invalid', pendingDeliveries: [] });
+                    writeFileSync(file, damaged);
+                    let admitted = false;
+                    try {
+                      admitted = claim(warm, 'owner_b').outcome === 'claimed';
+                    } catch (err) {
+                      if (!/storage|store|schema|invalid|corrupt|read|json|parse|unavailable/i.test(String(err))) throw err;
+                    }
+                    if (admitted || readFileSync(file, 'utf8') !== damaged) {
+                      admissionErrors.push('Invalid replay collections must block dispatch and preserve the damaged snapshot');
+                    }
+                  }
+                  // Version-1 snapshots with evidence of a consumed payment cannot silently lose replay state.
+                  for (const damage of ['missing-keys', 'empty-keys', 'missing-status', 'lost-during-recovery'] as const) {
+                    const { first, open, consume, file } = freshPair('partial-' + damage);
+                    const id = 'ak_partial_' + damage;
+                    const warm = open();
+                    consume(first, id);
+                    const claim = (store: X402ServiceMarketplaceStore, attemptClaimId: string) =>
+                      store.claimPendingProviderDispatch(undeclaredSlug, { ownerScope: BUYER_A_DID, paymentIdentifier: id }, {
+                        attemptClaimId, fallbackOperationKey: 'pop_partial', serviceSupportsIdempotency: false,
+                      });
+                    assert.equal(claim(first, 'owner_a').outcome, 'claimed');
+                    const disk = JSON.parse(readFileSync(file, 'utf8'));
+                    const job = Object.values(disk.pendingDeliveries).find((v: any) => v.paymentIdentifier === id) as any;
+                    assert.equal(job.providerAttemptClaimId, 'owner_a');
+                    if (damage === 'missing-keys') delete disk.usedPaymentKeys;
+                    if (damage === 'empty-keys') disk.usedPaymentKeys = [];
+                    if (damage === 'missing-status') delete job.providerStatus;
+                    const damaged = JSON.stringify(disk);
+                    if (damage === 'lost-during-recovery') {
+                      writeFileSync(file, '{"version":');
+                      assert.throws(() => consume(warm, id + '_other'), /CORRUPT|INVALID|RECOVERY/i);
+                      rmSync(file);
+                    } else {
+                      writeFileSync(file, damaged);
+                    }
+                    let unsafe = false;
+                    try {
+                      if (damage === 'missing-status') {
+                        unsafe = claim(warm, 'owner_b').outcome === 'claimed';
+                      } else {
+                        consume(warm, id + '_other');
+                        unsafe = true;
+                      }
+                    } catch (err) {
+                      if (!/STORE|SCHEMA|RECOVERY|INVALID|REPLAY|CORRUPT|ENOENT/i.test(String(err))) throw err;
+                    }
+                    if (unsafe || (damage === 'lost-during-recovery' && existsSync(file))) {
+                      admissionErrors.push(damage + ': incomplete authority allowed a second purchase or dispatch');
+                    }
+                  }
+
+                  // Two contenders observe the same abandoned lock. Pause only the child processes,
+                  // never the CI parent's filesystem. No network or real funds are involved.
+                  {
+                    const { spawn, spawnSync } = await import('node:child_process');
+                    const { pathToFileURL } = await import('node:url');
+                    const { utimesSync } = await import('node:fs');
+                    const { file, first, consume } = freshPair('two-reclaimers');
+                    const id = 'ak_reclaim_once';
+                    consume(first, id);
+                    const exited = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+                    assert.equal(exited.status, 0);
+                    const old = new Date(Date.now() - 30000);
+                    writeFileSync(file + '.lock', JSON.stringify({ pid: exited.pid, token: 'exited', acquiredAtMs: old.getTime() }));
+                    utimesSync(file + '.lock', old, old);
+                    const dist = pathToFileURL(join(process.cwd(), 'packages', 'concordium-commerce', 'dist', 'index.js')).href;
+                    const worker = `
+                      import fs from 'node:fs';
+                      import { syncBuiltinESMExports } from 'node:module';
+                      import { X402ServiceMarketplaceStore } from ${JSON.stringify(dist)};
+                      const { file, role, slug, ownerScope, paymentIdentifier } = JSON.parse(process.env.AK_RECLAIM);
+                      const store = new X402ServiceMarketplaceStore({ persistPath: file, seedDefaults: false });
+                      const wait = (suffix, ms) => {
+                        const deadline = Date.now() + ms;
+                        while (!fs.existsSync(file + suffix) && !fs.existsSync(file + '.done-' + (role === 'late' ? 'early' : 'late'))) {
+                          if (Date.now() > deadline) return false;
+                          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4);
+                        }
+                        return true;
+                      };
+                      if (role === 'late') {
+                        const unlink = fs.unlinkSync;
+                        let once = true;
+                        fs.unlinkSync = p => {
+                          if (p === file + '.lock' && once) {
+                            once = false;
+                            fs.writeFileSync(file + '.observed', '1');
+                            if (!wait('.publishing', 9000)) throw Error('Reclamation barrier timed out');
+                          }
+                          return unlink(p);
+                        };
+                      } else {
+                        if (!wait('.observed', 9000)) throw Error('No contender reached the recovery barrier');
+                        const rename = fs.renameSync;
+                        fs.renameSync = (src, dest) => {
+                          if (dest === file) {
+                            fs.writeFileSync(file + '.publishing', '1');
+                            wait('.done-late', 1200);
+                          }
+                          return rename(src, dest);
+                        };
+                      }
+                      syncBuiltinESMExports();
+                      try {
+                        const result = store.claimPendingProviderDispatch(slug, { ownerScope, paymentIdentifier }, {
+                          attemptClaimId: role, fallbackOperationKey: 'pop_reclaim', serviceSupportsIdempotency: false,
+                        });
+                        process.stdout.write(result.outcome);
+                      } catch (err) {
+                        if (!/X402_STORE_LOCK_(LOST|TIMEOUT)/.test(String(err))) throw err;
+                        process.stdout.write('fenced');
+                      } finally {
+                        fs.writeFileSync(file + '.done-' + role, '1');
+                      }
+                    `;
+                    const run = (role: string) => new Promise<string>((resolve, reject) => {
+                      const child = spawn(process.execPath, ['--input-type=module', '-e', worker], {
+                        env: { ...process.env, AK_RECLAIM: JSON.stringify({ role, file, slug: undeclaredSlug, ownerScope: BUYER_A_DID, paymentIdentifier: id }) },
+                        stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000,
+                      });
+                      let out = '', err = '';
+                      child.stdout.on('data', chunk => { out += String(chunk); });
+                      child.stderr.on('data', chunk => { err += String(chunk); });
+                      child.on('error', reject);
+                      child.on('close', code => code === 0 ? resolve(out.trim()) : reject(new Error(role + ' failed: ' + err)));
+                    });
+                    const results = await Promise.all([run('late'), run('early')]);
+                    if (results.filter(x => x === 'claimed').length !== 1) {
+                      admissionErrors.push('Abandoned lock must yield exactly one dispatch winner: ' + results.join(', '));
+                    }
+                  }
+
+                  // OS-kernel SQLite lock contention + SIGKILL abandoned-lock recovery + paused-rename serialization:
+                  // 1) A live child holding SQLite `BEGIN IMMEDIATE` blocks contenders cleanly with `X402_STORE_LOCK_TIMEOUT`.
+                  // 2) After `SIGKILL`, the OS kernel releases the lock immediately (zero PID/unlink TOCTOU).
+                  // 3) Two competing workers racing to claim — with the first paused 400ms inside `renameSync` —
+                  //    produce strictly ONE `claimed` winner whose `providerAttemptClaimId` matches disk!
+                  {
+                    const { spawn } = await import('node:child_process');
+                    const { pathToFileURL } = await import('node:url');
+                    const { file, first, open, consume } = freshPair('sqlite-kernel-lock');
+                    const id = 'ak_sqlite_kernel_once';
+                    consume(first, id);
+                    const holderScript = `
+                      import { DatabaseSync } from 'node:sqlite';
+                      const db = new DatabaseSync(process.env.AK_LOCK_DB);
+                      db.exec('BEGIN IMMEDIATE;');
+                      process.stdout.write('LOCKED\\n');
+                      setInterval(() => {}, 1000);
+                    `;
+                    const holder = spawn(process.execPath, ['--input-type=module', '-e', holderScript], {
+                      env: { ...process.env, AK_LOCK_DB: `${file}.lock.sqlite` },
+                      stdio: ['ignore', 'pipe', 'pipe'],
+                    });
+                    await new Promise<void>((resolve, reject) => {
+                      let buf = '';
+                      holder.stdout.on('data', (c) => {
+                        buf += String(c);
+                        if (buf.includes('LOCKED')) resolve();
+                      });
+                      holder.on('error', reject);
+                      holder.on('exit', (code) => reject(new Error(`Holder exited early: ${code}`)));
+                    });
+                    let liveBlocked = false;
+                    try {
+                      (first as any).withStoreLock(() => 'should_not_enter', { timeoutMs: 120 });
+                    } catch (err) {
+                      if (/X402_STORE_LOCK_TIMEOUT/.test(String(err))) liveBlocked = true;
+                      else throw err;
+                    } finally {
+                      holder.kill('SIGKILL');
+                      await new Promise<void>((resolve) => holder.once('close', () => resolve()));
+                    }
+                    if (!liveBlocked) {
+                      admissionErrors.push('Live SQLite kernel lock holder MUST block contending workers cleanly');
+                    }
+                    const dist = pathToFileURL(join(process.cwd(), 'packages', 'concordium-commerce', 'dist', 'index.js')).href;
+                    const raceWorker = `
+                      import fs from 'node:fs';
+                      import { syncBuiltinESMExports } from 'node:module';
+                      import { X402ServiceMarketplaceStore } from ${JSON.stringify(dist)};
+                      const { file, role, slug, ownerScope, paymentIdentifier } = JSON.parse(process.env.AK_SQLITE_RACE);
+                      const store = new X402ServiceMarketplaceStore({ persistPath: file, seedDefaults: false });
+                      if (role === 'first') {
+                        const rename = fs.renameSync;
+                        fs.renameSync = (src, dest) => {
+                          if (dest === file) {
+                            fs.writeFileSync(file + '.in-rename', '1');
+                            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+                          }
+                          return rename(src, dest);
+                        };
+                        syncBuiltinESMExports();
+                      } else {
+                        const deadline = Date.now() + 5000;
+                        while (!fs.existsSync(file + '.in-rename') && Date.now() < deadline) {
+                          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4);
+                        }
+                      }
+                      const res = store.claimPendingProviderDispatch(slug, { ownerScope, paymentIdentifier }, {
+                        attemptClaimId: role, fallbackOperationKey: 'pop_sqlite_race', serviceSupportsIdempotency: false,
+                      });
+                      process.stdout.write(JSON.stringify({ role, outcome: res.outcome }));
+                    `;
+                    const runRace = (role: string) => new Promise<{ role: string; outcome: string }>((resolve, reject) => {
+                      const child = spawn(process.execPath, ['--input-type=module', '-e', raceWorker], {
+                        env: { ...process.env, AK_SQLITE_RACE: JSON.stringify({ role, file, slug: undeclaredSlug, ownerScope: BUYER_A_DID, paymentIdentifier: id }) },
+                        stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000,
+                      });
+                      let out = '', err = '';
+                      child.stdout.on('data', (c) => { out += String(c); });
+                      child.stderr.on('data', (c) => { err += String(c); });
+                      child.on('error', reject);
+                      child.on('close', (code) => code === 0 ? resolve(JSON.parse(out.trim())) : reject(new Error(`${role} failed: ${err}`)));
+                    });
+                    const raceResults = await Promise.all([runRace('first'), runRace('second')]);
+                    const winners = raceResults.filter((r) => r.outcome === 'claimed');
+                    const losers = raceResults.filter((r) => r.outcome === 'reconciliation_required');
+                    const durableJob = open().getPendingDeliveryByLookup(undeclaredSlug, { ownerScope: BUYER_A_DID, paymentIdentifier: id });
+                    if (winners.length !== 1 || losers.length !== 1 || durableJob?.providerAttemptClaimId !== winners[0]?.role) {
+                      admissionErrors.push(`SQLite kernel lock race must yield 1 claimed matching durable owner: ${JSON.stringify({ raceResults, durableOwner: durableJob?.providerAttemptClaimId })}`);
+                    }
+                  }
+                  // Older stores recorded a failed submission using only attemptCount and error.
+                  for (const attempts of [0, 1] as const) {
+                    const { first, open, consume, file } = freshPair('legacy-attempts-' + attempts);
+                    const id = 'legacy_attempts_' + attempts;
+                    consume(first, id);
+                    const disk = JSON.parse(readFileSync(file, 'utf8'));
+                    const row = Object.values(disk.pendingDeliveries).find((v: any) => v.paymentIdentifier === id) as any;
+                    assert.ok(row);
+                    for (const k of ['providerStatus', 'providerAttemptClaimId', 'providerAttemptStartedAt',
+                      'providerRevision', 'providerJobId', 'providerOperationKey', 'providerSupportsIdempotency']) delete row[k];
+                    row.attemptCount = attempts;
+                    row.error = attempts ? 'upstream disconnected' : 'Payment consumed; fulfillment pending.';
+                    writeFileSync(file, JSON.stringify(disk));
+                    const decision = open().claimPendingProviderDispatch(undeclaredSlug, {
+                      ownerScope: BUYER_A_DID, paymentIdentifier: id,
+                    }, { attemptClaimId: 'after_upgrade', fallbackOperationKey: 'pop_upgrade', serviceSupportsIdempotency: false });
+                    const expected = attempts ? 'reconciliation_required' : 'claimed';
+                    if (decision.outcome !== expected) {
+                      admissionErrors.push('Legacy attempts=' + attempts + ' expected ' + expected + ', got ' + decision.outcome);
+                    }
+                  }
+
+                  // Damage only the disposable copies. Do not silently initialize over evidence of a previous store.
+                  for (const scenario of ['empty-object', 'cold-missing'] as const) {
+                    const { first, open, consume, file } = freshPair('recovery-' + scenario);
+                    const id = 'paid_before_' + scenario;
+                    consume(first, id);
+                    const listing = first.getService(undeclaredSlug)!;
+                    const ref = { ownerScope: BUYER_A_DID, paymentIdentifier: id };
+                    assert.equal(first.claimPendingProviderDispatch(undeclaredSlug, ref, {
+                      attemptClaimId: 'before', fallbackOperationKey: 'pop_before', serviceSupportsIdempotency: false,
+                    }).outcome, 'claimed');
+                    const intact = readFileSync(file);
+                    if (scenario === 'cold-missing') {
+                      assert.ok(existsSync(file + '.lock.sqlite'));
+                      rmSync(file);
+                    } else {
+                      writeFileSync(file, '{}');
+                    }
+                    try {
+                      const writer = scenario === 'cold-missing' ? open() : first;
+                      if (scenario === 'cold-missing') writer.publishService(listing);
+                      consume(writer, id + '_replay');
+                      admissionErrors.push(scenario + ' admitted the already consumed settlement again');
+                    } catch (err) {
+                      if (!/CORRUPT|INVALID|RECOVERY|REPLAY/i.test(String(err))) throw err;
+                    }
+                    if (scenario === 'cold-missing' ? existsSync(file) : readFileSync(file, 'utf8') !== '{}') {
+                      admissionErrors.push(scenario + ' allowed a write before restoration');
+                    }
+                    writeFileSync(file, intact);
+                    assert.throws(() => consume(open(), id + '_restored'), /REPLAY/i);
+                  }
+
+                  // Hold a real SQLite writer and require a worker without SQLite to wait or refuse writes.
+                  {
+                    const { spawnSync } = await import('node:child_process');
+                    const { pathToFileURL } = await import('node:url');
+                    const { first, file, consume } = freshPair('mixed-runtime');
+                    consume(first, 'mixed_runtime');
+                    const moduleUrl = pathToFileURL(join(process.cwd(), 'packages', 'concordium-commerce', 'dist', 'x402-service-merchant.js')).href;
+                    const childCode = `
+                      import { X402ServiceMarketplaceStore } from ${JSON.stringify(moduleUrl)};
+                      try {
+                        const worker = new X402ServiceMarketplaceStore({ persistPath: process.env.AK_MIX_FILE, seedDefaults: false });
+                        worker.withStoreLock(() => process.stdout.write('entered'), { timeoutMs: 150 });
+                      } catch (err) {
+                        if (!/LOCK_TIMEOUT|SQLITE.*(REQUIRED|UNAVAILABLE)|UNSUPPORTED|NO SUCH BUILT-IN MODULE/i.test(String(err))) throw err;
+                        process.stdout.write('blocked');
+                      }
+                    `;
+                    (first as any).withStoreLock(() => {
+                      const probe = spawnSync(process.execPath, ['--no-experimental-sqlite', '--input-type=module', '-e', childCode], {
+                        env: { ...process.env, AK_MIX_FILE: file }, timeout: 10000, encoding: 'utf8',
+                      });
+                      assert.equal(probe.status, 0, String(probe.error || probe.stderr));
+                      if (probe.stdout !== 'blocked') admissionErrors.push('Fallback entered while the SQLite writer held the store');
+                    });
+                  }
+                  // An idempotency guarantee added after dispatch cannot cover an older, unkeyed request.
+                  for (const paused of [false, true]) {
+                    const { first, open, consume, file } = freshPair('changed-contract-' + paused);
+                    const id = 'ak_contract_' + paused;
+                    const ref = { ownerScope: BUYER_A_DID, paymentIdentifier: id };
+                    consume(first, id);
+                    const disk = JSON.parse(readFileSync(file, 'utf8'));
+                    const row = Object.values(disk.pendingDeliveries).find((r: any) => r.paymentIdentifier === id) as any;
+                    assert.ok(row);
+                    for (const field of ['providerStatus', 'providerRevision', 'providerAttemptClaimId',
+                      'providerAttemptStartedAt', 'providerJobId', 'providerOperationKey', 'providerSupportsIdempotency']) {
+                      delete row[field];
+                    }
+                    row.attemptCount = 1;
+                    row.error = 'Legacy upstream accepted the request and dropped its response';
+                    writeFileSync(file, JSON.stringify(disk));
+                    if (paused) {
+                      const decision = open().claimPendingProviderDispatch(undeclaredSlug, ref, {
+                        attemptClaimId: 'old_contract', fallbackOperationKey: 'pop_generated_later',
+                      });
+                      assert.equal(decision.outcome, 'reconciliation_required');
+                    }
+                    const publisher = open();
+                    publisher.publishService({ ...publisher.getService(undeclaredSlug)!, providerSupportsIdempotency: true });
+                    const retry = open();
+                    const decision = retry.claimPendingProviderDispatch(undeclaredSlug, ref, {
+                      attemptClaimId: 'after_change', fallbackOperationKey: 'pop_generated_later',
+                      serviceSupportsIdempotency: retry.getService(undeclaredSlug)!.providerSupportsIdempotency,
+                    });
+                    if (decision.outcome !== 'reconciliation_required') {
+                      admissionErrors.push('Legacy unkeyed attempt re-dispatched after capability change, paused=' + paused);
+                    }
+                  }
+
+                  // Positive control. An explicitly keyed, idempotent first attempt can reuse that exact operation key
+                  // when the caller supplies the same explicit providerScopeFingerprint (omitting scope fails closed!).
+                  {
+                    const { first, open, consume } = freshPair('stable-contract');
+                    first.publishService({ ...first.getService(undeclaredSlug)!, providerSupportsIdempotency: true });
+                    const id = 'ak_stable_contract';
+                    const ref = { ownerScope: BUYER_A_DID, paymentIdentifier: id };
+                    const stableScope = 'pscope_stable_fixture_scope_01';
+                    consume(first, id);
+                    const claim = (attempt: string, scope?: string) => open().claimPendingProviderDispatch(undeclaredSlug, ref, {
+                      attemptClaimId: attempt, fallbackOperationKey: 'fallback_' + attempt, serviceSupportsIdempotency: true,
+                      ...(scope ? { providerScopeFingerprint: scope } : {}),
+                    });
+                    const before = claim('first_attempt', stableScope);
+                    assert.ok(before.outcome === 'claimed');
+                    const after = claim('second_attempt', stableScope);
+                    assert.ok(after.outcome === 'claimed');
+                    assert.equal(after.operationKey, before.operationKey);
+                    // Direct store API hardening: omitting scope on retry MUST fail closed!
+                    const missingScopeRetry = claim('missing_scope_attempt', undefined);
+                    assert.equal(missingScopeRetry.outcome, 'reconciliation_required');
+                  }
+
+                  // Read-only upgrade startup certification: opening a pre-sidecar JSON store certifies it
+                  // in `.lock.sqlite` immediately so even if JSON disappears before the first write, cold restart blocks replay!
+                  {
+                    const { first, open, consume, file } = freshPair('readonly-upgrade-cert');
+                    const id = 'ak_readonly_cert';
+                    consume(first, id);
+                    const listing = first.getService(undeclaredSlug)!;
+                    const intact = readFileSync(file);
+                    // Simulate pre-sidecar upgraded store (JSON exists, no `.lock.sqlite` yet)
+                    rmSync(file + '.lock.sqlite', { force: true });
+                    assert.equal(existsSync(file + '.lock.sqlite'), false);
+                    // Read-only startup MUST certify the existing snapshot in `.lock.sqlite`!
+                    const upgraded = open();
+                    assert.ok(upgraded.getService(undeclaredSlug));
+                    assert.equal(existsSync(file + '.lock.sqlite'), true, 'Startup MUST certify pre-existing JSON snapshot in sidecar!');
+                    // Delete JSON before any write occurs, then attempt cold restart + republish + replay
+                    rmSync(file);
+                    try {
+                      const cold = open();
+                      cold.publishService(listing);
+                      consume(cold, id + '_replay');
+                      admissionErrors.push('Read-only upgraded store allowed reinitialization after JSON loss');
+                    } catch (err) {
+                      if (!/CORRUPT|INVALID|RECOVERY|REPLAY/i.test(String(err))) throw err;
+                    }
+                    if (existsSync(file)) {
+                      admissionErrors.push('Read-only upgraded store recreated missing JSON before restoration');
+                    }
+                    writeFileSync(file, intact);
+                    assert.throws(() => consume(open(), id + '_restored'), /REPLAY/i);
+                  }
+                  assert.deepEqual(admissionErrors, []);
+                }
 
                 // Real two-process concurrent dispatch claim control:
                 // Spawn TWO independent Node processes racing simultaneously on `claimPendingProviderDispatch`

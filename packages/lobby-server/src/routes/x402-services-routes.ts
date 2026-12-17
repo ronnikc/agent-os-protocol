@@ -33,6 +33,7 @@ import {
   normalizeMerchantChain,
   normalizeX402TxHashForChain,
   parseX402PaymentHeader,
+  resolveX402ExecutionTarget,
   verifyX402PaymentOnChain,
   type AuthoritativeOrderEngine,
   type DevicePairingStore,
@@ -2388,10 +2389,17 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           .digest('hex')
           .slice(0, 32)}`;
         const candidateClaimId = `pclaim_${process.pid}_${randomBytes(6).toString('hex')}`;
+        // Resolve the effective execution target ONCE and share it between scope fingerprinting and
+        // outbound transport so destination URL case, model precedence, connector order & account match 100%!
+        const resolvedExecTarget = resolveX402ExecutionTarget(svc, resolvedKey);
+        const isMultiStageHybrid =
+          resolvedExecTarget.kind === 'hybrid-api-and-mcp' && Boolean(resolvedExecTarget.mcpTarget);
         const claimRes = x402Store.claimPendingProviderDispatch(svc.slug, providerLookup, {
           attemptClaimId: candidateClaimId,
           fallbackOperationKey,
           serviceSupportsIdempotency: svc.providerSupportsIdempotency,
+          multiStageExecution: isMultiStageHybrid,
+          providerScopeFingerprint: resolvedExecTarget.providerScopeFingerprint,
           requestedProviderJobId: headerProviderJobId || undefined,
         });
         if (claimRes.outcome === 'already_fulfilled') {
@@ -2447,6 +2455,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           service: svc,
           input: executionInput,
           resolvedKey,
+          resolvedTarget: resolvedExecTarget,
           dryRun: false,
           idempotencyKey: stableProviderOpKey,
           providerJobId: existingRemoteProviderJobId,

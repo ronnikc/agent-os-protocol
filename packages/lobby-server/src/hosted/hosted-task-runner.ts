@@ -217,10 +217,31 @@ interface PersistedHostedTaskState {
   tasks: Record<string, HostedTaskRecord>;
 }
 
+const REFUND_QUALIFYING_FAILURE_THRESHOLD = 5;
+
+function hasQualifyingRefundFailures(
+  task: Pick<HostedTaskRecord, 'deliveryAttempts' | 'repairFailureCount'>,
+): boolean {
+  return (
+    (task.deliveryAttempts ?? 0) >= REFUND_QUALIFYING_FAILURE_THRESHOLD ||
+    (task.repairFailureCount ?? 0) >= REFUND_QUALIFYING_FAILURE_THRESHOLD
+  );
+}
+
+function deriveRefundEligibleDisplayFlag(
+  task: Pick<HostedTaskRecord, 'status' | 'deliveryAttempts' | 'repairFailureCount'>,
+): boolean {
+  if (task.status === 'delivered' || task.status === 'refunded') return false;
+  return hasQualifyingRefundFailures(task);
+}
+
 function toPublicTask(t: HostedTaskRecord): PublicHostedTaskRecord {
   const { privateRetrievalToken, ...rest } = t;
+  // Derive display-only `refundEligible` strictly from qualifying failure counters — never trust a stale boolean.
+  const derivedRefundEligible = deriveRefundEligibleDisplayFlag(rest);
   return {
     ...structuredClone(rest),
+    refundEligible: derivedRefundEligible,
     hasPrivateArtifact: t.status === 'delivered' && Boolean(privateRetrievalToken || t.deliverySha256),
   };
 }
@@ -769,6 +790,7 @@ export class HostedTaskRunner {
     task.refundedAt = task.refundedAt || ord.refund?.refundedAt || new Date(this.nowFn()).toISOString();
     task.refundReason = reason;
     task.refundSettlementRef = settlementRef;
+    task.reconciliationRequired = false;
     task.refundEligible = false;
     task.nextRetryAfterIso = undefined;
     task.statusDetail = `Refunded ${refundAmt} microCCD to your hosted balance (case ${caseId}${settlementRef ? `, ref ${settlementRef}` : ''}). Original Spend Control authorization usage remains recorded unless renewed.`;
@@ -1436,8 +1458,8 @@ export class HostedTaskRunner {
           processed += 1;
           continue;
         }
-        // Respect exponential backoff & stop automatic delivery retries once refundEligible is reached!
-        if (task.refundEligible) continue;
+        // Respect reconciliation pause, exponential backoff & stop automatic delivery retries once qualifying failure threshold is reached!
+        if (task.reconciliationRequired || hasQualifyingRefundFailures(task)) continue;
         if (task.nextRetryAfterIso && Date.parse(task.nextRetryAfterIso) > now) continue;
         await this.executeTask(task.taskId);
         processed += 1;
@@ -2302,6 +2324,7 @@ export class HostedTaskRunner {
           task.refundedAtomic = refundedAmt;
           task.refundSettlementRef = ord.refund?.refundSettlementRef || ord.refund?.refundTxHash;
           task.refundedAt = ord.refund?.refundedAt || task.refundedAt || new Date(this.nowFn()).toISOString();
+          task.reconciliationRequired = false;
           task.refundEligible = false;
           task.nextRetryAfterIso = undefined;
           this.persistTask(task);
@@ -2352,6 +2375,7 @@ export class HostedTaskRunner {
         task.refundedAtomic = existingAmt;
         task.refundedAt = ord.refund?.refundedAt || settled.refundedAt || task.refundedAt || new Date(this.nowFn()).toISOString();
         task.refundSettlementRef = settlementRef;
+        task.reconciliationRequired = false;
         task.refundEligible = false;
         task.nextRetryAfterIso = undefined;
         this.persistTask(task);
@@ -2366,15 +2390,19 @@ export class HostedTaskRunner {
         throw new Error(`REFUND_NOT_ELIGIBLE: Order "${task.orderId}" is in status "${ord.status}" (not paid_delivery_pending).`);
       }
 
-      // Enforce 5-failure threshold for automatic/instant internal credits unless operator explicitly overrides.
-      // Owners can still open a tracked support case immediately after the first failure without premature credit.
-      const eligibleForInstantCredit =
-        Boolean(opts?.operatorOverride) || Boolean(task.refundEligible) || (task.deliveryAttempts ?? 0) >= 5;
+      // Enforce qualifying failure counters strictly for automatic/instant internal credits unless operator explicitly overrides.
+      // A persisted display boolean (`task.refundEligible`) is NEVER an authorization source; manual reconciliation pauses polling
+      // without granting a ledger credit (0 CCD credited; support case opened).
+      const hasQualifyingFailures = hasQualifyingRefundFailures(task);
+      task.refundEligible = deriveRefundEligibleDisplayFlag(task);
+      const eligibleForInstantCredit = Boolean(opts?.operatorOverride) || hasQualifyingFailures;
       if (!eligibleForInstantCredit) {
         const caseId = task.supportCaseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
         task.supportCaseId = caseId;
         task.refundReason = reason;
-        task.statusDetail = `Support case ${caseId} opened (0 CCD credited yet). Automatic delivery retries remain active until 5 failed attempts; instant refund unlocks once retries exhaust.`;
+        task.statusDetail = task.reconciliationRequired
+          ? `Support case ${caseId} opened for order ${ord.orderId} (0 CCD credited while provider reconciliation is unresolved). Paid state and seller payable remain preserved until verified resolution.`
+          : `Support case ${caseId} opened (0 CCD credited yet). Automatic delivery retries remain active until 5 failed attempts; instant refund unlocks once retries exhaust.`;
         task.updatedAt = new Date(this.nowFn()).toISOString();
         this.persistTask(task);
         return {
@@ -2425,6 +2453,7 @@ export class HostedTaskRunner {
       task.refundedAt = refunded.refundedAt;
       task.refundSettlementRef = refunded.entry.entryId;
       task.refundReason = reason;
+      task.reconciliationRequired = false;
       task.refundEligible = false;
       task.nextRetryAfterIso = undefined;
       task.statusDetail = `Refunded ${refunded.refundedAtomic} microCCD to your hosted balance (case ${refunded.caseId}, ref ${refunded.entry.entryId}). Original Spend Control authorization usage remains recorded unless renewed.`;
@@ -2479,6 +2508,7 @@ export class HostedTaskRunner {
           task.status = 'delivered';
           task.statusDetail = 'Paid and delivered privately. Open or download below.';
           task.nextRetryAfterIso = undefined;
+          task.reconciliationRequired = false;
           task.refundEligible = false;
           task.deliveryContentType = freshOrd.delivery.contentType;
           task.deliverySha256 = freshOrd.delivery.artifactSha256;
@@ -2599,10 +2629,12 @@ export class HostedTaskRunner {
         if (fulfilled.reconciliationRequired) {
           task.reconciliationRequired = true;
           task.nextRetryAfterIso = undefined;
-          task.refundEligible = true;
+          // NEVER set `refundEligible = true` to pause polling — reconciliation pauses scheduling
+          // explicitly while preserving buyer balance & seller payable until verified resolution!
+          task.refundEligible = false;
           task.statusDetail =
             fulfilled.detail ||
-            `Paid (order ${order.orderId}), provider job "${fulfilled.providerJobId || task.providerJobId || providerIdempotencyKey}" requires reconciliation — another retry click will not re-create the job; check verified job status or open a support/refund case.`;
+            `Paid (order ${order.orderId}), provider job "${fulfilled.providerJobId || task.providerJobId || providerIdempotencyKey}" requires reconciliation — another retry click will not re-create the job; check verified job status or open a support case with order ${order.orderId}.`;
         } else {
           task.reconciliationRequired = false;
           task.nextRetryAfterIso = new Date(nowMs + retrySec * 1000).toISOString();
@@ -2683,6 +2715,7 @@ export class HostedTaskRunner {
       task.status = 'delivered';
       task.statusDetail = 'Paid and delivered privately. Open or download below.';
       task.nextRetryAfterIso = undefined;
+      task.reconciliationRequired = false;
       task.refundEligible = false;
       task.deliveryContentType = fulfilled.contentType;
       task.deliverySha256 = winningSha;
@@ -2713,6 +2746,7 @@ export class HostedTaskRunner {
           task.status = 'delivered';
           task.statusDetail = 'Paid and delivered privately. Open or download below.';
           task.nextRetryAfterIso = undefined;
+          task.reconciliationRequired = false;
           task.refundEligible = false;
           task.deliveryContentType = freshAfterErr.delivery.contentType;
           task.deliverySha256 = freshAfterErr.delivery.artifactSha256;

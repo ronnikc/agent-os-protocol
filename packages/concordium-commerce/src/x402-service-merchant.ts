@@ -19,9 +19,41 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { assertSafeCommerceHttpsUrl } from './commerce-mcp-server.js';
+
+interface MerchantSqliteStatementLike {
+  run(...params: unknown[]): unknown;
+  get(...params: unknown[]): Record<string, unknown> | undefined;
+}
+
+interface MerchantSqliteDatabaseLike {
+  exec(sql: string): void;
+  prepare(sql: string): MerchantSqliteStatementLike;
+  close(): void;
+}
+
+const requireMerchantSqlite = createRequire(import.meta.url);
+
+function loadMerchantNodeSqlite(): { DatabaseSync: new (path: string) => MerchantSqliteDatabaseLike } | null {
+  try {
+    return requireMerchantSqlite('node:sqlite') as { DatabaseSync: new (path: string) => MerchantSqliteDatabaseLike };
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || '');
+    if (
+      code === 'ERR_UNKNOWN_BUILTIN_MODULE' ||
+      code === 'MODULE_NOT_FOUND' ||
+      msg.includes('No such built-in module: node:sqlite') ||
+      msg.includes("Cannot find module 'node:sqlite'")
+    ) {
+      return null;
+    }
+    throw err;
+  }
+}
 
 export const X402_MERCHANT_ERROR_CODES = {
   PUBLISHER_DID_REQUIRED: 'X402_SERVICE_PUBLISHER_DID_REQUIRED',
@@ -534,6 +566,204 @@ export interface ServiceProviderKey {
   apiKey: string;
   baseUrl?: string;
   model?: string;
+  scope?: string;
+}
+
+export type X402ApiTransportOperation =
+  | 'openai:images/generations'
+  | 'gemini:predict'
+  | 'gemini:image-generateContent'
+  | 'anthropic:messages'
+  | 'gemini:text-generateContent'
+  | 'openai-compat:chat/completions';
+
+export interface X402ResolvedExecutionTarget {
+  kind: 'mcp-tool' | 'lobby-api' | 'hybrid-api-and-mcp' | 'preview';
+  lobbyId: string;
+  /** Exact effective MCP endpoint & tool (preserves case-sensitive path/query & connector order). */
+  mcpTarget?: {
+    url: string;
+    toolName: string;
+  };
+  /** Exact effective AI API transport target & non-secret account digest. */
+  apiTarget?: {
+    provider: string;
+    model: string;
+    operation: X402ApiTransportOperation;
+    requestUrl: string;
+    keyScope: string;
+    /** Non-secret one-way SHA-256 digest of the credential bound to provider+requestUrl. */
+    accountDigest: string;
+  };
+  /** Non-secret one-way SHA-256 scope fingerprint derived strictly from this exact resolved target. */
+  providerScopeFingerprint: string;
+}
+
+function appendEndpointPathToBaseUrl(rawBaseUrl: string, suffixPath: string): string {
+  const trimmed = rawBaseUrl.trim();
+  const cleanSuffix = suffixPath.startsWith('/') ? suffixPath : `/${suffixPath}`;
+  try {
+    const parsed = new URL(trimmed);
+    // RFC 3986: scheme and host are case-insensitive; pathname and query are strictly case-sensitive!
+    // Append operation path strictly to pathname BEFORE serializing the original query string.
+    const normPath = parsed.pathname.replace(/\/$/, '');
+    return `${parsed.protocol}//${parsed.host}${normPath}${cleanSuffix}${parsed.search}`;
+  } catch {
+    return `${trimmed.replace(/\/$/, '')}${cleanSuffix}`;
+  }
+}
+
+/**
+ * Single source of truth resolving the exact outbound execution target(s) AND the non-secret
+ * `providerScopeFingerprint` for both `claimPendingProviderDispatch()` and `executeX402Service()`.
+ *
+ * Guarantees the fingerprint and outbound HTTP transport can NEVER diverge on URL path/query case,
+ * model precedence (`service.modelId || resolvedKey.model`), MCP connector ordering/tool name,
+ * hybrid dual destinations, or provider API account. Excludes service price/rails so repricing
+ * still recovers against the original target with the original idempotency key.
+ */
+export function resolveX402ExecutionTarget(
+  service: X402ServiceListing,
+  resolvedKey: ServiceProviderKey | null,
+): X402ResolvedExecutionTarget {
+  const lobbyId = String(service.lobbyId || '').trim();
+  const primaryMcp = Array.isArray(service.mcpConnectors) ? service.mcpConnectors[0] : undefined;
+  const mcpTarget =
+    primaryMcp?.url && primaryMcp.url.trim()
+      ? {
+          url: assertSafeCommerceHttpsUrl(primaryMcp.url.trim()),
+          toolName: String(primaryMcp.toolName || service.slug).trim(),
+        }
+      : undefined;
+
+  if (service.executionMode === 'mcp-tool' && mcpTarget) {
+    const fingerprint = `pscope_${createHash('sha256')
+      .update(
+        JSON.stringify([
+          'agent-os-provider-scope/v2',
+          'mcp-tool',
+          lobbyId,
+          mcpTarget.url,
+          mcpTarget.toolName,
+        ]),
+      )
+      .digest('hex')
+      .slice(0, 32)}`;
+    return {
+      kind: 'mcp-tool',
+      lobbyId,
+      mcpTarget,
+      providerScopeFingerprint: fingerprint,
+    };
+  }
+
+  if (!resolvedKey?.apiKey) {
+    const fingerprint = `pscope_${createHash('sha256')
+      .update(
+        JSON.stringify([
+          'agent-os-provider-scope/v2',
+          'preview',
+          lobbyId,
+          service.slug,
+          service.outputType,
+          mcpTarget?.url ?? null,
+          mcpTarget?.toolName ?? null,
+        ]),
+      )
+      .digest('hex')
+      .slice(0, 32)}`;
+    return {
+      kind: 'preview',
+      lobbyId,
+      ...(mcpTarget ? { mcpTarget } : {}),
+      providerScopeFingerprint: fingerprint,
+    };
+  }
+
+  const kind: 'lobby-api' | 'hybrid-api-and-mcp' =
+    service.executionMode === 'hybrid-api-and-mcp' ? 'hybrid-api-and-mcp' : 'lobby-api';
+  const provider = String(resolvedKey.provider || service.provider || 'openai').trim().toLowerCase();
+  const model = String(service.modelId || resolvedKey.model || 'gpt-4o-mini').trim();
+  const isImageTask =
+    service.category === 'image-avatars' ||
+    service.outputType === 'image/png' ||
+    /image|imagen|dall-e/i.test(model);
+
+  let operation: X402ApiTransportOperation;
+  let requestUrl: string;
+  if (isImageTask && provider.includes('openai')) {
+    operation = 'openai:images/generations';
+    requestUrl = appendEndpointPathToBaseUrl(resolvedKey.baseUrl || 'https://api.openai.com/v1', '/images/generations');
+  } else if (isImageTask && provider.includes('gemini')) {
+    const geminiBase = resolvedKey.baseUrl || 'https://generativelanguage.googleapis.com/v1beta';
+    if (/imagen/i.test(model)) {
+      operation = 'gemini:predict';
+      requestUrl = appendEndpointPathToBaseUrl(geminiBase, `/models/${encodeURIComponent(model)}:predict`);
+    } else {
+      operation = 'gemini:image-generateContent';
+      requestUrl = appendEndpointPathToBaseUrl(geminiBase, `/models/${encodeURIComponent(model)}:generateContent`);
+    }
+  } else if (provider.includes('anthropic')) {
+    operation = 'anthropic:messages';
+    requestUrl = appendEndpointPathToBaseUrl(resolvedKey.baseUrl || 'https://api.anthropic.com/v1', '/messages');
+  } else if (provider.includes('gemini')) {
+    operation = 'gemini:text-generateContent';
+    requestUrl = appendEndpointPathToBaseUrl(
+      resolvedKey.baseUrl || 'https://generativelanguage.googleapis.com/v1beta',
+      `/models/${encodeURIComponent(model)}:generateContent`,
+    );
+  } else {
+    const compatBase =
+      resolvedKey.baseUrl ||
+      (provider.includes('openrouter')
+        ? 'https://openrouter.ai/api/v1'
+        : provider.includes('ollama')
+          ? 'http://127.0.0.1:11434/v1'
+          : 'https://api.openai.com/v1');
+    operation = 'openai-compat:chat/completions';
+    requestUrl = appendEndpointPathToBaseUrl(compatBase, '/chat/completions');
+  }
+
+  const keyScope = String(resolvedKey.scope || '').trim();
+  // Non-secret one-way digest detecting account/credential switches without persisting raw secrets!
+  const accountDigest = createHash('sha256')
+    .update(`agent-os-provider-account/v2|${provider}|${requestUrl}|${resolvedKey.apiKey}`)
+    .digest('hex');
+
+  const hybridMcp = kind === 'hybrid-api-and-mcp' ? mcpTarget : undefined;
+  const fingerprint = `pscope_${createHash('sha256')
+    .update(
+      JSON.stringify([
+        'agent-os-provider-scope/v2',
+        kind,
+        lobbyId,
+        hybridMcp?.url ?? null,
+        hybridMcp?.toolName ?? null,
+        provider,
+        operation,
+        requestUrl,
+        model,
+        keyScope,
+        accountDigest,
+      ]),
+    )
+    .digest('hex')
+    .slice(0, 32)}`;
+
+  return {
+    kind,
+    lobbyId,
+    ...(hybridMcp ? { mcpTarget: hybridMcp } : {}),
+    apiTarget: {
+      provider,
+      model,
+      operation,
+      requestUrl,
+      keyScope,
+      accountDigest,
+    },
+    providerScopeFingerprint: fingerprint,
+  };
 }
 
 /**
@@ -545,6 +775,8 @@ export async function executeX402Service(params: {
   service: X402ServiceListing;
   input: Record<string, unknown>;
   resolvedKey: ServiceProviderKey | null;
+  /** Pre-resolved target from `resolveX402ExecutionTarget()` so transport & scope fingerprint share one source of truth. */
+  resolvedTarget?: X402ResolvedExecutionTarget;
   dryRun?: boolean;
   fetchImpl?: typeof fetch;
   /** Stable per-order local operation / idempotency key forwarded to upstream providers. */
@@ -558,6 +790,7 @@ export async function executeX402Service(params: {
 }): Promise<X402ExecutionResult> {
   const { service, input, resolvedKey, dryRun = false, idempotencyKey, providerJobId, signal, onProviderAccepted } = params;
   const fetcher = params.fetchImpl ?? fetch;
+  const target = params.resolvedTarget ?? resolveX402ExecutionTarget(service, resolvedKey);
 
   const parseRetryAfter = (hdr: string | null): number | undefined => {
     if (!hdr) return undefined;
@@ -609,11 +842,10 @@ export async function executeX402Service(params: {
     .filter(Boolean)
     .join('\n');
 
-  // Direct Streamable-HTTP MCP tool execution (`executionMode: 'mcp-tool'` or `hybrid-api-and-mcp` pre-fetch)
-  const primaryMcp = Array.isArray(service.mcpConnectors) ? service.mcpConnectors[0] : undefined;
-  if (!dryRun && service.executionMode === 'mcp-tool' && primaryMcp?.url) {
-    const safeUrl = assertSafeCommerceHttpsUrl(primaryMcp.url);
-    const toolName = primaryMcp.toolName || service.slug;
+  // Direct Streamable-HTTP MCP tool execution (`executionMode: 'mcp-tool'`)
+  if (!dryRun && target.kind === 'mcp-tool' && target.mcpTarget) {
+    const safeUrl = target.mcpTarget.url;
+    const toolName = target.mcpTarget.toolName;
     const rpcRes = await fetcher(safeUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/json', Accept: 'application/json', ...upstreamOpHeaders },
@@ -715,19 +947,25 @@ export async function executeX402Service(params: {
 
   // Hybrid API + MCP: optionally pre-fetch context from primary MCP connector before calling the AI model
   let hybridMcpContext = '';
-  if (service.executionMode === 'hybrid-api-and-mcp' && primaryMcp?.url) {
+  if (target.kind === 'hybrid-api-and-mcp' && target.mcpTarget) {
     try {
-      const safeUrl = assertSafeCommerceHttpsUrl(primaryMcp.url);
-      const toolName = primaryMcp.toolName || service.slug;
+      const safeUrl = target.mcpTarget.url;
+      const toolName = target.mcpTarget.toolName;
+      const hybridMcpOpKey = idempotencyKey ? `${idempotencyKey}:mcp` : undefined;
       const rpcRes = await fetcher(safeUrl, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', Accept: 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          Accept: 'application/json',
+          ...(hybridMcpOpKey ? { 'Idempotency-Key': hybridMcpOpKey, 'X-Idempotency-Key': hybridMcpOpKey } : {}),
+        },
         body: JSON.stringify({
           jsonrpc: '2.0',
-          id: `x402_hyb_${Date.now()}`,
+          id: hybridMcpOpKey || `x402_hyb_${Date.now()}`,
           method: 'tools/call',
           params: { name: toolName, arguments: input },
         }),
+        signal,
       });
       if (rpcRes.ok) {
         const rpcJson = await rpcRes.json().catch(() => ({}));
@@ -738,20 +976,14 @@ export async function executeX402Service(params: {
     }
   }
 
-  const provider = (resolvedKey.provider || service.provider || 'openai').toLowerCase();
-  const model = service.modelId || resolvedKey.model || 'gpt-4o-mini';
+  const apiTarget = target.apiTarget!;
+  const provider = apiTarget.provider;
+  const model = apiTarget.model;
   const userPrompt = (typeof input.prompt === 'string' && input.prompt.trim()
     ? input.prompt.trim()
     : JSON.stringify(input, null, 2)) + hybridMcpContext;
 
-  // Image generation path (OpenAI gpt-image-1 / dall-e-3 or Gemini imagen / gemini-2.5-flash-image)
-  const isImageTask =
-    service.category === 'image-avatars' ||
-    service.outputType === 'image/png' ||
-    /image|imagen|dall-e/i.test(model);
-
-  if (isImageTask && provider.includes('openai')) {
-    const base = (resolvedKey.baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
+  if (apiTarget.operation === 'openai:images/generations') {
     const fullPrompt = `${service.instructionPrompt}\nAgent Name: ${String(input.agentName || service.agentName)}\nStyle: ${String(input.style || 'nordic')}\nBrief: ${userPrompt}`.slice(0, 3200);
     const bodyPayload: Record<string, unknown> = {
       model,
@@ -759,7 +991,7 @@ export async function executeX402Service(params: {
       size: '1024x1024',
     };
     if (/dall-e/i.test(model)) bodyPayload.response_format = 'b64_json';
-    const res = await fetcher(`${base}/images/generations`, {
+    const res = await fetcher(apiTarget.requestUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -810,11 +1042,10 @@ export async function executeX402Service(params: {
     throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: OpenAI returned no image payload`);
   }
 
-  if (isImageTask && provider.includes('gemini')) {
-    const base = (resolvedKey.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '');
+  if (apiTarget.operation === 'gemini:predict' || apiTarget.operation === 'gemini:image-generateContent') {
     const fullPrompt = `${service.instructionPrompt}\nAgent Name: ${String(input.agentName || service.agentName)}\nStyle: ${String(input.style || 'nordic')}\nBrief: ${userPrompt}`.slice(0, 3200);
-    if (/imagen/i.test(model)) {
-      const res = await fetcher(`${base}/models/${encodeURIComponent(model)}:predict`, {
+    if (apiTarget.operation === 'gemini:predict') {
+      const res = await fetcher(apiTarget.requestUrl, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -848,7 +1079,7 @@ export async function executeX402Service(params: {
         ...(upstreamJobId ? { providerJobId: upstreamJobId } : {}),
       };
     }
-    const res = await fetcher(`${base}/models/${encodeURIComponent(model)}:generateContent`, {
+    const res = await fetcher(apiTarget.requestUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -888,9 +1119,8 @@ export async function executeX402Service(params: {
   }
 
   // Text / Markdown / JSON specialist service execution (OpenAI, Anthropic, Gemini, OpenRouter, Ollama)
-  if (provider.includes('anthropic')) {
-    const base = (resolvedKey.baseUrl || 'https://api.anthropic.com/v1').replace(/\/$/, '');
-    const res = await fetcher(`${base}/messages`, {
+  if (apiTarget.operation === 'anthropic:messages') {
+    const res = await fetcher(apiTarget.requestUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -925,9 +1155,8 @@ export async function executeX402Service(params: {
     };
   }
 
-  if (provider.includes('gemini')) {
-    const base = (resolvedKey.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '');
-    const res = await fetcher(`${base}/models/${encodeURIComponent(model)}:generateContent`, {
+  if (apiTarget.operation === 'gemini:text-generateContent') {
+    const res = await fetcher(apiTarget.requestUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -962,15 +1191,7 @@ export async function executeX402Service(params: {
   }
 
   // OpenAI-compatible (OpenAI, OpenRouter, Ollama)
-  const base = (
-    resolvedKey.baseUrl ||
-    (provider.includes('openrouter')
-      ? 'https://openrouter.ai/api/v1'
-      : provider.includes('ollama')
-        ? 'http://127.0.0.1:11434/v1'
-        : 'https://api.openai.com/v1')
-  ).replace(/\/$/, '');
-  const res = await fetcher(`${base}/chat/completions`, {
+  const res = await fetcher(apiTarget.requestUrl, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -1545,6 +1766,8 @@ export interface X402PendingDeliveryRecord {
   providerRevision?: number;
   /** Whether the upstream provider declares contractual idempotency / safe status lookup. */
   providerSupportsIdempotency?: boolean;
+  /** Non-secret one-way fingerprint binding the operation key to the original provider account, destination & operation. */
+  providerScopeFingerprint?: string;
   providerAttemptClaimId?: string;
   providerAttemptStartedAt?: string;
   attemptCount?: number;
@@ -1636,72 +1859,229 @@ export class X402ServiceMarketplaceStore {
   private readonly fulfilledOrders = new Map<string, X402FulfilledOrderRecord>();
   private readonly pendingDeliveries = new Map<string, X402PendingDeliveryRecord>();
   private readonly persistPath?: string;
+  private readonly seedDefaults: boolean;
   private lockDepth = 0;
+  private storeNeedsRecovery = false;
+  private hasObservedPersistedSnapshot = false;
+  private snapshotCommittedInCurrentTx = false;
 
   constructor(options?: { persistPath?: string; seedDefaults?: boolean }) {
     this.persistPath = options?.persistPath;
-    if (options?.seedDefaults === true) {
+    this.seedDefaults = options?.seedDefaults === true;
+    if (this.seedDefaults) {
       for (const svc of buildDefaultShowcaseListings()) {
         this.services.set(svc.slug, svc);
       }
     }
     this.loadFromDisk();
+    this.certifyExistingSnapshotOnStartup();
   }
 
   /**
-   * Acquires an exclusive cross-process file lock (`<persistPath>.lock` via atomic O_CREAT|O_EXCL)
-   * around durable state transitions. Always released in `finally` strictly BEFORE any network I/O!
+   * Certifies a pre-existing valid JSON snapshot in `<persistPath>.lock.sqlite` during startup
+   * (upgrade path before the first write transaction), so even a read-only upgraded instance
+   * persists `store_meta.snapshot_committed = 1` and prevents cold reinitialization if JSON is lost.
    */
-  private withStoreLock<T>(fn: () => T): T {
+  private certifyExistingSnapshotOnStartup(): void {
+    if (!this.persistPath || !this.hasObservedPersistedSnapshot || !existsSync(this.persistPath)) return;
+    const sqliteMod = loadMerchantNodeSqlite();
+    if (!sqliteMod) return;
+    const sqliteLockPath = `${this.persistPath}.lock.sqlite`;
+    // Fast path: if sidecar already certifies this snapshot, avoid taking a write lock during read-only boot.
+    if (existsSync(sqliteLockPath)) {
+      let checkDb: MerchantSqliteDatabaseLike | null = null;
+      try {
+        checkDb = new sqliteMod.DatabaseSync(sqliteLockPath);
+        checkDb.exec('PRAGMA busy_timeout = 100;');
+        const row = checkDb.prepare('SELECT snapshot_committed FROM store_meta WHERE id = 1').get();
+        if (Number(row?.snapshot_committed ?? 0) === 1) return;
+      } catch {
+        // Table missing or busy — fall through to locked certification.
+      } finally {
+        try {
+          checkDb?.close();
+        } catch {}
+      }
+    }
+    this.withSqliteStoreLock(sqliteMod, () => {
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
+    });
+  }
+
+  private captureInMemorySnapshot(): {
+    services: Array<[string, X402ServiceListing]>;
+    usedPaymentKeys: string[];
+    legacyAmbiguousTxKeys: string[];
+    receipts: X402DeliveryReceipt[];
+    fulfilledOrders: Array<[string, X402FulfilledOrderRecord]>;
+    pendingDeliveries: Array<[string, X402PendingDeliveryRecord]>;
+  } {
+    return {
+      services: [...this.services.entries()].map(([k, v]) => [k, structuredClone(v)]),
+      usedPaymentKeys: [...this.usedPaymentKeys],
+      legacyAmbiguousTxKeys: [...this.legacyAmbiguousTxKeys],
+      receipts: structuredClone(this.receipts),
+      fulfilledOrders: [...this.fulfilledOrders.entries()].map(([k, v]) => [k, structuredClone(v)]),
+      pendingDeliveries: [...this.pendingDeliveries.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    };
+  }
+
+  private restoreInMemorySnapshot(snap: ReturnType<X402ServiceMarketplaceStore['captureInMemorySnapshot']>): void {
+    this.services.clear();
+    for (const [k, v] of snap.services) this.services.set(k, v);
+    this.usedPaymentKeys.clear();
+    for (const k of snap.usedPaymentKeys) this.usedPaymentKeys.add(k);
+    this.legacyAmbiguousTxKeys.clear();
+    for (const k of snap.legacyAmbiguousTxKeys) this.legacyAmbiguousTxKeys.add(k);
+    this.receipts.length = 0;
+    this.receipts.push(...snap.receipts);
+    this.fulfilledOrders.clear();
+    for (const [k, v] of snap.fulfilledOrders) this.fulfilledOrders.set(k, v);
+    this.pendingDeliveries.clear();
+    for (const [k, v] of snap.pendingDeliveries) this.pendingDeliveries.set(k, v);
+  }
+
+  /**
+   * Acquires a single common OS-kernel-enforced SQLite `BEGIN IMMEDIATE` transaction lock on
+   * `<persistPath>.lock.sqlite` (`node:sqlite` `DatabaseSync`, required for Node >=22.13.0) around
+   * all persistent state transitions.
+   *
+   * Single-authority locking & crash safety:
+   *  - Persistent stores refuse to fall back to a separate file lock when `node:sqlite` is unavailable
+   *    (`X402_STORE_SQLITE_REQUIRED`), preventing mixed-runtime writers from entering concurrently.
+   *  - The OS kernel owns the SQLite byte-range lock for the lifetime of the file descriptor and
+   *    automatically releases it on process exit / `SIGKILL`, eliminating lock-reclamation TOCTOU,
+   *    stale-PID races, and paused-rename races.
+   *  - Durable snapshot certification (`store_meta.snapshot_committed = 1`) is persisted inside the
+   *    SQLite sidecar ONLY once a JSON snapshot has been committed/observed, preventing a cold restart
+   *    from silently initializing an empty ledger if the JSON snapshot disappears.
+   *  - Always released in `finally` strictly BEFORE any remote provider network I/O!
+   */
+  private withStoreLock<T>(fn: () => T, opts?: { timeoutMs?: number }): T {
     if (!this.persistPath || this.lockDepth > 0) {
+      const isOuterInMemory = this.lockDepth === 0;
+      const snap = isOuterInMemory ? this.captureInMemorySnapshot() : null;
       this.lockDepth += 1;
       try {
         return fn();
+      } catch (err) {
+        if (snap) this.restoreInMemorySnapshot(snap);
+        throw err;
       } finally {
         this.lockDepth -= 1;
       }
     }
-    const dir = dirname(this.persistPath);
-    mkdirSync(dir, { recursive: true });
-    const lockPath = `${this.persistPath}.lock`;
-    const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
-    const deadline = Date.now() + 5_000;
-    let fd: number | null = null;
-    while (fd === null) {
-      try {
-        fd = openSync(lockPath, 'wx', 0o600);
-      } catch (err: any) {
-        if (err?.code !== 'EEXIST') throw err;
-        try {
-          const st = statSync(lockPath);
-          if (Date.now() - st.mtimeMs > 15_000) {
-            try {
-              unlinkSync(lockPath);
-            } catch {
-              // another worker may have reclaimed it
-            }
-            continue;
-          }
-        } catch {
-          // lock just disappeared — retry immediately
-          continue;
-        }
-        if (Date.now() >= deadline) {
-          throw new Error(`X402_STORE_LOCK_TIMEOUT: Timed out acquiring store lock "${lockPath}".`);
-        }
-        Atomics.wait(sleepBuf, 0, 0, 5);
-      }
+    const sqliteMod = loadMerchantNodeSqlite();
+    if (!sqliteMod) {
+      throw new Error(
+        `X402_STORE_SQLITE_REQUIRED: Persistent marketplace store "${this.persistPath}" requires built-in node:sqlite (Node >=22.19.0) for cross-process locking; refusing unsafe fallback lock.`,
+      );
     }
-    this.lockDepth += 1;
+    return this.withSqliteStoreLock(sqliteMod, fn, opts);
+  }
+
+  private rollbackAfterLockError(
+    snap: ReturnType<X402ServiceMarketplaceStore['captureInMemorySnapshot']>,
+  ): void {
+    this.restoreInMemorySnapshot(snap);
+    if (!this.persistPath) return;
+    if (!existsSync(this.persistPath)) {
+      if (this.hasObservedPersistedSnapshot || this.storeNeedsRecovery) {
+        this.storeNeedsRecovery = true;
+      }
+      return;
+    }
     try {
-      return fn();
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
+    } catch {
+      this.storeNeedsRecovery = true;
+    }
+  }
+
+  private withSqliteStoreLock<T>(
+    sqliteMod: { DatabaseSync: new (path: string) => MerchantSqliteDatabaseLike },
+    fn: () => T,
+    opts?: { timeoutMs?: number },
+  ): T {
+    const dir = dirname(this.persistPath!);
+    mkdirSync(dir, { recursive: true });
+    const sqliteLockPath = `${this.persistPath!}.lock.sqlite`;
+    const timeoutMs = Math.max(50, opts?.timeoutMs ?? 5_000);
+    const deadline = Date.now() + timeoutMs;
+    const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+    const isBusyErr = (err: unknown): boolean =>
+      /SQLITE_BUSY|database is locked|database table is locked/i.test(String(err));
+    const db = new sqliteMod.DatabaseSync(sqliteLockPath);
+    let inTx = false;
+    try {
+      while (!inTx) {
+        const remaining = Math.max(10, deadline - Date.now());
+        try {
+          db.exec(`PRAGMA busy_timeout = ${Math.min(remaining, 250)};`);
+          db.exec('BEGIN IMMEDIATE;');
+          inTx = true;
+        } catch (err) {
+          if (!isBusyErr(err)) throw err;
+          if (Date.now() >= deadline) {
+            throw new Error(`X402_STORE_LOCK_TIMEOUT: SQLite transaction lock "${sqliteLockPath}" is busy (retryable).`);
+          }
+          Atomics.wait(sleepBuf, 0, 0, 5);
+        }
+      }
+      db.exec('CREATE TABLE IF NOT EXISTS tx_lock (id INTEGER PRIMARY KEY CHECK (id = 1), seq INTEGER NOT NULL, updated_at TEXT NOT NULL);');
+      db.exec('CREATE TABLE IF NOT EXISTS store_meta (id INTEGER PRIMARY KEY CHECK (id = 1), snapshot_committed INTEGER NOT NULL, last_commit_at TEXT NOT NULL);');
+      const metaRow = db.prepare('SELECT snapshot_committed FROM store_meta WHERE id = 1').get();
+      const durablyInitialized = Number(metaRow?.snapshot_committed ?? 0) === 1;
+      if (durablyInitialized) {
+        this.hasObservedPersistedSnapshot = true;
+      }
+      const snap = this.captureInMemorySnapshot();
+      this.snapshotCommittedInCurrentTx = false;
+      this.lockDepth += 1;
+      try {
+        if ((durablyInitialized || this.hasObservedPersistedSnapshot || this.storeNeedsRecovery) && !existsSync(this.persistPath!)) {
+          this.storeNeedsRecovery = true;
+          throw new Error(
+            `X402_STORE_RECOVERY_REQUIRED: Previously committed marketplace snapshot "${this.persistPath}" is missing on disk; restore the snapshot before accepting writes.`,
+          );
+        }
+        if (this.storeNeedsRecovery) {
+          this.loadFromDisk({ throwOnError: true, authoritative: true });
+        }
+        const result = fn();
+        const nowIso = new Date().toISOString();
+        db.prepare(
+          'INSERT INTO tx_lock (id, seq, updated_at) VALUES (1, 1, ?) ON CONFLICT(id) DO UPDATE SET seq = seq + 1, updated_at = excluded.updated_at',
+        ).run(nowIso);
+        if (this.snapshotCommittedInCurrentTx) {
+          db.prepare(
+            'INSERT INTO store_meta (id, snapshot_committed, last_commit_at) VALUES (1, 1, ?) ON CONFLICT(id) DO UPDATE SET snapshot_committed = 1, last_commit_at = excluded.last_commit_at',
+          ).run(nowIso);
+        }
+        db.exec('COMMIT;');
+        inTx = false;
+        return result;
+      } catch (err) {
+        if (inTx) {
+          try {
+            db.exec('ROLLBACK;');
+          } catch {}
+          inTx = false;
+        }
+        this.rollbackAfterLockError(snap);
+        throw err;
+      } finally {
+        this.snapshotCommittedInCurrentTx = false;
+        this.lockDepth -= 1;
+      }
     } finally {
-      this.lockDepth -= 1;
+      if (inTx) {
+        try {
+          db.exec('ROLLBACK;');
+        } catch {}
+      }
       try {
-        closeSync(fd);
-      } catch {}
-      try {
-        unlinkSync(lockPath);
+        db.close();
       } catch {}
     }
   }
@@ -1713,7 +2093,7 @@ export class X402ServiceMarketplaceStore {
 
   /** Synchronizes durable replay keys, fulfilled orders, and pending deliveries from disk (multi-worker coordination). */
   syncFromDisk(): void {
-    this.loadFromDisk();
+    this.loadFromDisk({ authoritative: true });
   }
 
   private migrateLegacyUsedPaymentKeys(): void {
@@ -1789,14 +2169,121 @@ export class X402ServiceMarketplaceStore {
     }
   }
 
-  private loadFromDisk(): void {
-    if (!this.persistPath || !existsSync(this.persistPath)) return;
+  private validatePersistedSnapshot(parsed: unknown): Partial<PersistedMarketplaceData> {
+    const isPlainObj = (v: unknown): v is Record<string, unknown> =>
+      Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+    if (!isPlainObj(parsed)) {
+      throw new Error('Invalid marketplace store snapshot schema: JSON root must be a plain object.');
+    }
+    if (parsed.version !== 1) {
+      throw new Error(`Invalid marketplace store snapshot schema: missing or unsupported version "${String(parsed.version)}".`);
+    }
+    // Every supported v1 snapshot MUST include authoritative `services`, `usedPaymentKeys`, and `receipts`.
+    // Reject unrecognized or stripped roots (such as `{}`) without clearing replay history or modifying disk.
+    if (parsed.services === undefined) {
+      throw new Error('Invalid marketplace store snapshot schema: version 1 snapshot is missing required "services" array.');
+    }
+    if (parsed.usedPaymentKeys === undefined) {
+      throw new Error('Invalid marketplace store snapshot schema: version 1 snapshot is missing required "usedPaymentKeys" array.');
+    }
+    if (parsed.receipts === undefined) {
+      throw new Error('Invalid marketplace store snapshot schema: version 1 snapshot is missing required "receipts" array.');
+    }
+    if (parsed.services !== undefined) {
+      if (!Array.isArray(parsed.services)) {
+        throw new Error('Invalid marketplace store snapshot schema: "services" must be an array.');
+      }
+      for (const s of parsed.services) {
+        if (!isPlainObj(s) || typeof s.slug !== 'string' || !s.slug.trim()) {
+          throw new Error('Invalid marketplace store snapshot schema: every "services" entry must be an object with a non-empty string slug.');
+        }
+      }
+    }
+    if (parsed.usedPaymentKeys !== undefined) {
+      if (!Array.isArray(parsed.usedPaymentKeys) || !parsed.usedPaymentKeys.every((k) => typeof k === 'string')) {
+        throw new Error('Invalid marketplace store snapshot schema: "usedPaymentKeys" must be an array of strings.');
+      }
+    }
+    if (parsed.receipts !== undefined) {
+      if (!Array.isArray(parsed.receipts)) {
+        throw new Error('Invalid marketplace store snapshot schema: "receipts" must be an array.');
+      }
+      for (const r of parsed.receipts) {
+        if (!isPlainObj(r) || typeof r.receiptId !== 'string' || !r.receiptId.trim()) {
+          throw new Error('Invalid marketplace store snapshot schema: every "receipts" entry must be an object with a non-empty string receiptId.');
+        }
+      }
+    }
+    if (parsed.fulfilledOrders !== undefined) {
+      if (!isPlainObj(parsed.fulfilledOrders)) {
+        throw new Error('Invalid marketplace store snapshot schema: "fulfilledOrders" must be a plain object.');
+      }
+      for (const v of Object.values(parsed.fulfilledOrders)) {
+        if (!isPlainObj(v) || typeof v.txHash !== 'string') {
+          throw new Error('Invalid marketplace store snapshot schema: every "fulfilledOrders" value must be an object with string txHash.');
+        }
+      }
+    }
+    if (parsed.pendingDeliveries !== undefined) {
+      if (!isPlainObj(parsed.pendingDeliveries)) {
+        throw new Error('Invalid marketplace store snapshot schema: "pendingDeliveries" must be a plain object.');
+      }
+      for (const v of Object.values(parsed.pendingDeliveries)) {
+        if (!isPlainObj(v) || typeof v.txHash !== 'string') {
+          throw new Error('Invalid marketplace store snapshot schema: every "pendingDeliveries" value must be an object with string txHash.');
+        }
+      }
+    }
+    // Cross-consistency invariant: if any pending or fulfilled paid record exists, replay keys CANNOT be empty!
+    const pendingCount = isPlainObj(parsed.pendingDeliveries) ? Object.keys(parsed.pendingDeliveries).length : 0;
+    const fulfilledCount = isPlainObj(parsed.fulfilledOrders) ? Object.keys(parsed.fulfilledOrders).length : 0;
+    const replayKeys = Array.isArray(parsed.usedPaymentKeys) ? (parsed.usedPaymentKeys as string[]) : [];
+    if ((pendingCount > 0 || fulfilledCount > 0) && replayKeys.length === 0) {
+      throw new Error(
+        'Invalid marketplace store snapshot schema: paid pending/fulfilled order records exist with an empty "usedPaymentKeys" replay ledger.',
+      );
+    }
+    return parsed as Partial<PersistedMarketplaceData>;
+  }
+
+  private loadFromDisk(opts?: { throwOnError?: boolean; authoritative?: boolean }): void {
+    if (!this.persistPath) return;
+    if (!existsSync(this.persistPath)) {
+      if (this.storeNeedsRecovery || this.hasObservedPersistedSnapshot) {
+        this.storeNeedsRecovery = true;
+        if (opts?.throwOnError) {
+          throw new Error(
+            `X402_STORE_RECOVERY_REQUIRED: Marketplace snapshot "${this.persistPath}" is missing after a prior committed snapshot or corrupt read; refusing to recreate an empty ledger.`,
+          );
+        }
+      }
+      return;
+    }
     try {
-      const raw = JSON.parse(readFileSync(this.persistPath, 'utf8')) as Partial<PersistedMarketplaceData>;
+      const parsed = JSON.parse(readFileSync(this.persistPath, 'utf8'));
+      // Validate supported version, required fields, collection types, and cross-consistency BEFORE touching live state!
+      const raw = this.validatePersistedSnapshot(parsed);
+      if (opts?.authoritative) {
+        // Disk is authoritative inside locked transactions: clear any potentially stale/uncommitted
+        // in-memory replay keys, receipts, fulfilled orders, or pending deliveries before loading!
+        if (Array.isArray(raw.services)) {
+          this.services.clear();
+          if (this.seedDefaults) {
+            for (const svc of buildDefaultShowcaseListings()) {
+              this.services.set(svc.slug, svc);
+            }
+          }
+        }
+        this.usedPaymentKeys.clear();
+        this.legacyAmbiguousTxKeys.clear();
+        this.receipts.length = 0;
+        this.fulfilledOrders.clear();
+        this.pendingDeliveries.clear();
+      }
       if (Array.isArray(raw.services)) {
         for (const s of raw.services) {
-          if (s && typeof s.slug === 'string' && !this.services.has(s.slug)) {
-            this.services.set(s.slug, s);
+          if (s && typeof s.slug === 'string' && (opts?.authoritative || !this.services.has(s.slug))) {
+            this.services.set(s.slug, structuredClone(s));
           }
         }
       }
@@ -1807,7 +2294,7 @@ export class X402ServiceMarketplaceStore {
         const existingReceiptIds = new Set(this.receipts.map((r) => r.receiptId));
         for (const r of raw.receipts) {
           if (r && typeof r.receiptId === 'string' && !existingReceiptIds.has(r.receiptId)) {
-            this.receipts.push(r);
+            this.receipts.push(structuredClone(r));
             existingReceiptIds.add(r.receiptId);
           }
         }
@@ -1816,7 +2303,7 @@ export class X402ServiceMarketplaceStore {
         for (const [k, v] of Object.entries(raw.fulfilledOrders)) {
           if (v && typeof v.txHash === 'string') {
             if (!this.fulfilledOrders.has(k)) {
-              this.fulfilledOrders.set(k, v);
+              this.fulfilledOrders.set(k, structuredClone(v));
             }
             this.prunePendingForFulfilled(v, k);
           }
@@ -1856,7 +2343,7 @@ export class X402ServiceMarketplaceStore {
           }
           const local = this.pendingDeliveries.get(k);
           if (!local) {
-            this.pendingDeliveries.set(k, v);
+            this.pendingDeliveries.set(k, structuredClone(v));
           } else {
             const diskRev = v.providerRevision ?? 0;
             const localRev = local.providerRevision ?? 0;
@@ -1868,24 +2355,40 @@ export class X402ServiceMarketplaceStore {
               (diskRev === localRev && diskRank === localRank && Boolean(v.providerJobId) && !local.providerJobId) ||
               (diskRev === localRev && diskRank === localRank && (v.attemptCount ?? 0) > (local.attemptCount ?? 0));
             if (diskIsNewer) {
-              this.pendingDeliveries.set(k, v);
+              this.pendingDeliveries.set(k, structuredClone(v));
             }
           }
         }
       }
       this.migrateLegacyUsedPaymentKeys();
-    } catch {
-      // ignore corrupt or unreadable cache file; keep in-memory defaults
+      this.hasObservedPersistedSnapshot = true;
+      if (this.lockDepth > 0) {
+        this.snapshotCommittedInCurrentTx = true;
+      }
+      if (opts?.authoritative) {
+        this.storeNeedsRecovery = false;
+      }
+    } catch (err) {
+      if (opts?.throwOnError) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `X402_STORE_CORRUPT: Failed to read/parse authoritative marketplace store "${this.persistPath}" (${msg}); refusing mutation from stale cache.`,
+        );
+      }
+      // ignore corrupt or unreadable cache file on non-mutating initial boot; keep in-memory defaults
     }
   }
 
   private saveToDisk(opts?: { skipPreSync?: boolean }): void {
     if (!this.persistPath) return;
     this.withStoreLock(() => {
+      if (this.storeNeedsRecovery) {
+        this.loadFromDisk({ throwOnError: true, authoritative: true });
+      }
       if (!opts?.skipPreSync) {
         // Strictly monotonic merge from disk BEFORE persisting so a stale worker can NEVER
         // clobber fulfilled orders, receipts, or replay keys committed by another worker!
-        this.loadFromDisk();
+        this.loadFromDisk({ throwOnError: true });
       }
       for (const [fk, fv] of this.fulfilledOrders.entries()) {
         this.prunePendingForFulfilled(fv, fk);
@@ -1901,11 +2404,21 @@ export class X402ServiceMarketplaceStore {
         pendingDeliveries: Object.fromEntries(this.pendingDeliveries.entries()),
       };
       const tmp = `${this.persistPath!}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-      writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+      try {
+        writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+      } catch (err) {
+        try {
+          unlinkSync(tmp);
+        } catch {}
+        throw err;
+      }
       const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
       for (let attempt = 0; attempt < 8; attempt++) {
         try {
           renameSync(tmp, this.persistPath!);
+          this.hasObservedPersistedSnapshot = true;
+          this.snapshotCommittedInCurrentTx = true;
+          this.storeNeedsRecovery = false;
           return;
         } catch (err: any) {
           if ((err?.code === 'EPERM' || err?.code === 'EACCES') && attempt < 7) {
@@ -1981,86 +2494,95 @@ export class X402ServiceMarketplaceStore {
       throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: executionMode "mcp-tool" requires at least one public HTTPS MCP connector URL.`);
     }
 
-    const template = X402_SERVICE_TEMPLATES.find((t) => t.id === input.templateId) ?? X402_SERVICE_TEMPLATES[3];
-    const existing = this.services.get(slug);
-    if (existing && existing.publisherDid !== publisherDid) {
-      throw new Error(
-        `${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Service slug "${slug}" is already owned by another publisher (${existing.publisherDid}). Choose a different slug.`,
-      );
-    }
-    const now = new Date().toISOString();
-    const suffix = publisherDid.split(':').pop()?.slice(0, 10).toLowerCase() || 'agent';
+    return this.withStoreLock(() => {
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
+      const template = X402_SERVICE_TEMPLATES.find((t) => t.id === input.templateId) ?? X402_SERVICE_TEMPLATES[3];
+      const existing = this.services.get(slug);
+      if (existing && existing.publisherDid !== publisherDid) {
+        throw new Error(
+          `${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Service slug "${slug}" is already owned by another publisher (${existing.publisherDid}). Choose a different slug.`,
+        );
+      }
+      const now = new Date().toISOString();
+      const suffix = publisherDid.split(':').pop()?.slice(0, 10).toLowerCase() || 'agent';
 
-    const listing: X402ServiceListing = {
-      slug,
-      title: title || template.title,
-      description: String(input.description || template.description).trim(),
-      category: input.category || template.category,
-      templateId: input.templateId || template.id,
-      outputType: input.outputType || template.outputType,
-      publisherDid,
-      agentDid: String(input.agentDid || `did:ccd:mainnet:agent:${slug}-${suffix}`).trim(),
-      agentName: String(input.agentName || title || template.title).trim(),
-      agentRoleId: String(input.agentRoleId || template.defaultAgentRoleId).trim(),
-      attachedSkills: Array.isArray(input.attachedSkills)
-        ? [...new Set(input.attachedSkills.map((s) => String(s).trim()).filter(Boolean))]
-        : template.defaultSkills.slice(),
-      instructionPrompt: String(input.instructionPrompt || template.defaultInstructionPrompt).trim(),
-      lobbyId: input.lobbyId ? String(input.lobbyId).trim() : existing?.lobbyId,
-      provider: input.provider || template.defaultProvider,
-      modelId: String(input.modelId || template.defaultModelId).trim(),
-      executionMode,
-      mcpConnectors: normalizedMcpConnectors,
-      paymentRails: normalizedRails,
-      settlementMode: input.settlementMode || 'x402-instant',
-      buyerRequirements: normalizeBuyerRequirementsForQuote(input.buyerRequirements),
-      inputSchema: input.inputSchema ?? template.inputSchema,
-      sampleInput: input.sampleInput ?? template.sampleInput,
-      status: input.status || 'active',
-      verified: true,
-      backendReady: typeof input.backendReady === 'boolean'
-        ? input.backendReady
-        : (executionMode === 'mcp-tool' && normalizedMcpConnectors.length > 0),
-      ...(typeof input.providerSupportsIdempotency === 'boolean'
-        ? { providerSupportsIdempotency: input.providerSupportsIdempotency }
-        : existing?.providerSupportsIdempotency !== undefined
-          ? { providerSupportsIdempotency: existing.providerSupportsIdempotency }
-          : {}),
-      invocationsCount: existing?.invocationsCount ?? 0,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    };
+      const listing: X402ServiceListing = {
+        slug,
+        title: title || template.title,
+        description: String(input.description || template.description).trim(),
+        category: input.category || template.category,
+        templateId: input.templateId || template.id,
+        outputType: input.outputType || template.outputType,
+        publisherDid,
+        agentDid: String(input.agentDid || `did:ccd:mainnet:agent:${slug}-${suffix}`).trim(),
+        agentName: String(input.agentName || title || template.title).trim(),
+        agentRoleId: String(input.agentRoleId || template.defaultAgentRoleId).trim(),
+        attachedSkills: Array.isArray(input.attachedSkills)
+          ? [...new Set(input.attachedSkills.map((s) => String(s).trim()).filter(Boolean))]
+          : template.defaultSkills.slice(),
+        instructionPrompt: String(input.instructionPrompt || template.defaultInstructionPrompt).trim(),
+        lobbyId: input.lobbyId ? String(input.lobbyId).trim() : existing?.lobbyId,
+        provider: input.provider || template.defaultProvider,
+        modelId: String(input.modelId || template.defaultModelId).trim(),
+        executionMode,
+        mcpConnectors: normalizedMcpConnectors,
+        paymentRails: normalizedRails,
+        settlementMode: input.settlementMode || 'x402-instant',
+        buyerRequirements: normalizeBuyerRequirementsForQuote(input.buyerRequirements),
+        inputSchema: input.inputSchema ?? template.inputSchema,
+        sampleInput: input.sampleInput ?? template.sampleInput,
+        status: input.status || 'active',
+        verified: true,
+        backendReady: typeof input.backendReady === 'boolean'
+          ? input.backendReady
+          : (executionMode === 'mcp-tool' && normalizedMcpConnectors.length > 0),
+        ...(typeof input.providerSupportsIdempotency === 'boolean'
+          ? { providerSupportsIdempotency: input.providerSupportsIdempotency }
+          : existing?.providerSupportsIdempotency !== undefined
+            ? { providerSupportsIdempotency: existing.providerSupportsIdempotency }
+            : {}),
+        invocationsCount: existing?.invocationsCount ?? 0,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
 
-    this.services.set(slug, listing);
-    this.saveToDisk();
-    return listing;
+      this.services.set(slug, listing);
+      this.saveToDisk({ skipPreSync: true });
+      return listing;
+    });
   }
 
   updateServiceStatus(slug: string, publisherDid: string, status: 'active' | 'paused'): X402ServiceListing {
-    const svc = this.getService(slug);
-    if (!svc) {
-      throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".`);
-    }
-    if (svc.publisherDid !== String(publisherDid || '').trim()) {
-      throw new Error(`${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Only the service publisher (${svc.publisherDid}) can modify "${slug}".`);
-    }
-    svc.status = status;
-    svc.updatedAt = new Date().toISOString();
-    this.saveToDisk();
-    return svc;
+    return this.withStoreLock(() => {
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
+      const svc = this.getService(slug);
+      if (!svc) {
+        throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".`);
+      }
+      if (svc.publisherDid !== String(publisherDid || '').trim()) {
+        throw new Error(`${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Only the service publisher (${svc.publisherDid}) can modify "${slug}".`);
+      }
+      svc.status = status;
+      svc.updatedAt = new Date().toISOString();
+      this.saveToDisk({ skipPreSync: true });
+      return svc;
+    });
   }
 
   deleteService(slug: string, publisherDid: string): boolean {
-    const svc = this.getService(slug);
-    if (!svc) {
-      throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".`);
-    }
-    if (svc.publisherDid !== String(publisherDid || '').trim()) {
-      throw new Error(`${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Only the service publisher (${svc.publisherDid}) can delete "${slug}".`);
-    }
-    const removed = this.services.delete(svc.slug);
-    this.saveToDisk();
-    return removed;
+    return this.withStoreLock(() => {
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
+      const svc = this.getService(slug);
+      if (!svc) {
+        throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".`);
+      }
+      if (svc.publisherDid !== String(publisherDid || '').trim()) {
+        throw new Error(`${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Only the service publisher (${svc.publisherDid}) can delete "${slug}".`);
+      }
+      const removed = this.services.delete(svc.slug);
+      this.saveToDisk({ skipPreSync: true });
+      return removed;
+    });
   }
 
   /**
@@ -2073,22 +2595,25 @@ export class X402ServiceMarketplaceStore {
     const targetPub = String(publisherDid || '').trim();
     const targetProv = String(provider || '').trim().toLowerCase();
     if (!targetLobby || !targetPub || !targetProv) return 0;
-    let promoted = 0;
-    const now = new Date().toISOString();
-    for (const svc of this.services.values()) {
-      if (
-        svc.lobbyId === targetLobby &&
-        svc.publisherDid === targetPub &&
-        svc.provider.toLowerCase() === targetProv &&
-        !svc.backendReady
-      ) {
-        svc.backendReady = true;
-        svc.updatedAt = now;
-        promoted++;
+    return this.withStoreLock(() => {
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
+      let promoted = 0;
+      const now = new Date().toISOString();
+      for (const svc of this.services.values()) {
+        if (
+          svc.lobbyId === targetLobby &&
+          svc.publisherDid === targetPub &&
+          svc.provider.toLowerCase() === targetProv &&
+          !svc.backendReady
+        ) {
+          svc.backendReady = true;
+          svc.updatedAt = now;
+          promoted++;
+        }
       }
-    }
-    if (promoted > 0) this.saveToDisk();
-    return promoted;
+      if (promoted > 0) this.saveToDisk({ skipPreSync: true });
+      return promoted;
+    });
   }
 
   getService(slug: string): X402ServiceListing | undefined {
@@ -2343,6 +2868,75 @@ export class X402ServiceMarketplaceStore {
           );
         }
       }
+      // Defense-in-depth cross-check against pendingDeliveries and fulfilledOrders so even if
+      // replay keys were incomplete, one verified settlement event can NEVER back a second purchase
+      // (while preserving distinct verified event indices #0, #1, ... within one batch transaction).
+      const targetNormTx = txHash ? normalizeX402TxHashForChain(rail.chain, txHash) : '';
+      const targetEventIdx = payment.txEventIndex ?? 0;
+      const isTxLevelBalanceDelta = options?.evidenceType === 'tx_balance_delta';
+      const targetPaymentIdentifier = payment.paymentIdentifier?.trim() || undefined;
+      const targetOwnerScope = (options?.ownerScope || payment.payer || 'anonymous').trim();
+      const checkExistingPaidRecord = (rec: {
+        slug: string;
+        txHash: string;
+        txEventIndex?: number;
+        paymentId?: string;
+        paymentIdentifier?: string;
+        ownerDid?: string;
+        payer?: string;
+        network?: string;
+      }) => {
+        if (rec.slug === svc.slug && rec.paymentId && rec.paymentId === paymentId) {
+          throw new Error(
+            `${X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED}: Payment ID "${paymentId}" already exists in durable order history.`,
+          );
+        }
+        if (
+          targetPaymentIdentifier &&
+          rec.slug === svc.slug &&
+          rec.paymentIdentifier === targetPaymentIdentifier &&
+          (rec.ownerDid || rec.payer || 'anonymous').trim() === targetOwnerScope
+        ) {
+          throw new Error(
+            `${X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED}: Payment identifier "${targetPaymentIdentifier}" already exists in durable order history.`,
+          );
+        }
+        if (targetNormTx && rec.txHash) {
+          const recChain = normalizeMerchantChain(rec.network || rail.chain);
+          if (recChain === rail.chain && normalizeX402TxHashForChain(recChain, rec.txHash) === targetNormTx) {
+            const recEventIdx = rec.txEventIndex ?? 0;
+            if (isTxLevelBalanceDelta || recEventIdx === targetEventIdx) {
+              throw new Error(
+                `${X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED}: Settlement "${rail.chain}:${targetNormTx}#${recEventIdx}" already backs a durable pending or fulfilled order.`,
+              );
+            }
+          }
+        }
+      };
+      for (const pending of this.pendingDeliveries.values()) {
+        checkExistingPaidRecord({
+          slug: pending.slug,
+          txHash: pending.txHash,
+          txEventIndex: pending.txEventIndex,
+          paymentId: pending.paymentId,
+          paymentIdentifier: pending.paymentIdentifier,
+          ownerDid: pending.ownerDid,
+          payer: pending.payer,
+          network: pending.network ?? pending.paidRail?.chain,
+        });
+      }
+      for (const fulfilled of this.fulfilledOrders.values()) {
+        checkExistingPaidRecord({
+          slug: fulfilled.slug,
+          txHash: fulfilled.txHash,
+          txEventIndex: fulfilled.txEventIndex,
+          paymentId: fulfilled.paymentId,
+          paymentIdentifier: fulfilled.paymentIdentifier,
+          ownerDid: fulfilled.ownerDid,
+          payer: fulfilled.payer,
+          network: fulfilled.receipt?.network,
+        });
+      }
     }
 
     return {
@@ -2375,75 +2969,80 @@ export class X402ServiceMarketplaceStore {
     paymentIdentifier?: string;
     txEventIndex?: number;
   } {
-    const ownerScope = (pendingJob?.ownerDid || payment.payer || '').trim() || undefined;
-    const validated = this.validatePaymentHeader(slug, payment, {
-      ownerScope,
-      evidenceType: pendingJob?.evidenceType,
-    });
-    const svc = this.getService(slug)!;
-    const effectivePaymentIdentifier = pendingJob?.paymentIdentifier?.trim() || payment.paymentIdentifier?.trim() || undefined;
-    const effectiveTxEventIndex =
-      pendingJob?.txEventIndex !== undefined ? pendingJob.txEventIndex : payment.txEventIndex;
+    return this.withStoreLock(() => {
+      // Reload latest authoritative replay ledger under exclusive lock BEFORE validating!
+      // Guarantees one verified settlement event can back strictly ONE purchase across all warm stores/processes.
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
+      const ownerScope = (pendingJob?.ownerDid || payment.payer || '').trim() || undefined;
+      const validated = this.validatePaymentHeader(slug, payment, {
+        ownerScope,
+        evidenceType: pendingJob?.evidenceType,
+      });
+      const svc = this.getService(slug)!;
+      const effectivePaymentIdentifier = pendingJob?.paymentIdentifier?.trim() || payment.paymentIdentifier?.trim() || undefined;
+      const effectiveTxEventIndex =
+        pendingJob?.txEventIndex !== undefined ? pendingJob.txEventIndex : payment.txEventIndex;
 
-    const nowIso = new Date().toISOString();
-    if (!payment.dryRun) {
-      for (const key of validated.replayKeys) this.usedPaymentKeys.add(key);
-      // ATOMICALLY persist the recoverable paid fulfillment job (with original paid rail & input)
-      // in the EXACT SAME disk commit as the replay lock, so a crash before fulfillment NEVER
-      // strands a buyer with HTTP 409 or breaks recovery if the seller later reprices the service!
-      if (validated.txHash || effectivePaymentIdentifier) {
-        const pendingKey = buildX402PaymentRecoveryKey(svc.slug, {
-          paymentIdentifier: effectivePaymentIdentifier,
-          txHash: validated.txHash,
-          txEventIndex: effectiveTxEventIndex,
-          network: validated.rail.chain,
-          ownerScope: pendingJob?.ownerDid || validated.payer,
-        });
-        if (!this.pendingDeliveries.has(pendingKey)) {
-          this.pendingDeliveries.set(pendingKey, {
-            slug: svc.slug,
+      const nowIso = new Date().toISOString();
+      if (!payment.dryRun) {
+        for (const key of validated.replayKeys) this.usedPaymentKeys.add(key);
+        // ATOMICALLY persist the recoverable paid fulfillment job (with original paid rail & input)
+        // in the EXACT SAME disk commit as the replay lock, so a crash before fulfillment NEVER
+        // strands a buyer with HTTP 409 or breaks recovery if the seller later reprices the service!
+        if (validated.txHash || effectivePaymentIdentifier) {
+          const pendingKey = buildX402PaymentRecoveryKey(svc.slug, {
+            paymentIdentifier: effectivePaymentIdentifier,
             txHash: validated.txHash,
-            paymentId: validated.paymentId,
-            ...(effectivePaymentIdentifier ? { paymentIdentifier: effectivePaymentIdentifier } : {}),
-            ...(effectiveTxEventIndex !== undefined ? { txEventIndex: effectiveTxEventIndex } : {}),
-            payer: validated.payer,
-            ownerDid: pendingJob?.ownerDid,
-            orderId: pendingJob?.orderId ?? payment.orderId,
+            txEventIndex: effectiveTxEventIndex,
             network: validated.rail.chain,
-            asset: validated.rail.asset,
-            amountDisplay: validated.rail.amountDisplay,
-            settlementKind: pendingJob?.settlementKind ?? payment.settlementKind,
-            internalPaymentId: pendingJob?.internalPaymentId ?? payment.internalPaymentId,
-            paidRail: structuredClone(validated.rail),
-            originalInput: pendingJob?.originalInput ? structuredClone(pendingJob.originalInput) : undefined,
-            // Server-owned opaque per-purchase operation key persisted atomically with payment consumption
-            // (strictly separate from caller's local `paymentIdentifier` so two buyers never collide upstream!).
-            providerOperationKey: `pop_${randomBytes(16).toString('hex')}`,
-            providerStatus: 'not_started',
-            providerRevision: 0,
-            ...(svc.providerSupportsIdempotency !== undefined
-              ? { providerSupportsIdempotency: svc.providerSupportsIdempotency }
-              : {}),
-            attemptCount: 0,
-            error: 'Payment consumed; fulfillment pending.',
-            recordedAt: nowIso,
+            ownerScope: pendingJob?.ownerDid || validated.payer,
           });
+          if (!this.pendingDeliveries.has(pendingKey)) {
+            this.pendingDeliveries.set(pendingKey, {
+              slug: svc.slug,
+              txHash: validated.txHash,
+              paymentId: validated.paymentId,
+              ...(effectivePaymentIdentifier ? { paymentIdentifier: effectivePaymentIdentifier } : {}),
+              ...(effectiveTxEventIndex !== undefined ? { txEventIndex: effectiveTxEventIndex } : {}),
+              payer: validated.payer,
+              ownerDid: pendingJob?.ownerDid,
+              orderId: pendingJob?.orderId ?? payment.orderId,
+              network: validated.rail.chain,
+              asset: validated.rail.asset,
+              amountDisplay: validated.rail.amountDisplay,
+              settlementKind: pendingJob?.settlementKind ?? payment.settlementKind,
+              internalPaymentId: pendingJob?.internalPaymentId ?? payment.internalPaymentId,
+              paidRail: structuredClone(validated.rail),
+              originalInput: pendingJob?.originalInput ? structuredClone(pendingJob.originalInput) : undefined,
+              // Server-owned opaque per-purchase operation key persisted atomically with payment consumption
+              // (strictly separate from caller's local `paymentIdentifier` so two buyers never collide upstream!).
+              providerOperationKey: `pop_${randomBytes(16).toString('hex')}`,
+              providerStatus: 'not_started',
+              providerRevision: 0,
+              ...(svc.providerSupportsIdempotency !== undefined
+                ? { providerSupportsIdempotency: svc.providerSupportsIdempotency }
+                : {}),
+              attemptCount: 0,
+              error: 'Payment consumed; fulfillment pending.',
+              recordedAt: nowIso,
+            });
+          }
         }
       }
-    }
 
-    svc.invocationsCount += 1;
-    svc.updatedAt = nowIso;
-    this.saveToDisk();
+      svc.invocationsCount += 1;
+      svc.updatedAt = nowIso;
+      this.saveToDisk({ skipPreSync: true });
 
-    return {
-      rail: validated.rail,
-      paymentId: validated.paymentId,
-      txHash: validated.txHash,
-      payer: validated.payer,
-      ...(effectivePaymentIdentifier ? { paymentIdentifier: effectivePaymentIdentifier } : {}),
-      ...(effectiveTxEventIndex !== undefined ? { txEventIndex: effectiveTxEventIndex } : {}),
-    };
+      return {
+        rail: validated.rail,
+        paymentId: validated.paymentId,
+        txHash: validated.txHash,
+        payer: validated.payer,
+        ...(effectivePaymentIdentifier ? { paymentIdentifier: effectivePaymentIdentifier } : {}),
+        ...(effectiveTxEventIndex !== undefined ? { txEventIndex: effectiveTxEventIndex } : {}),
+      };
+    });
   }
 
   /**
@@ -2457,26 +3056,28 @@ export class X402ServiceMarketplaceStore {
     txHash: string,
     opts?: { paymentIdentifier?: string; txEventIndex?: number; ownerScope?: string },
   ): void {
-    this.syncFromDisk();
-    const svc = this.getService(slug);
-    this.usedPaymentKeys.delete(`pid:${slug}:${paymentId}`);
-    if (opts?.paymentIdentifier) {
-      const cleanId = opts.paymentIdentifier.trim();
-      this.usedPaymentKeys.delete(`id:${slug}:${cleanId}`);
-      if (opts.ownerScope) {
-        this.usedPaymentKeys.delete(`id:${slug}:${opts.ownerScope.trim()}:${cleanId}`);
+    this.withStoreLock(() => {
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
+      const svc = this.getService(slug);
+      this.usedPaymentKeys.delete(`pid:${slug}:${paymentId}`);
+      if (opts?.paymentIdentifier) {
+        const cleanId = opts.paymentIdentifier.trim();
+        this.usedPaymentKeys.delete(`id:${slug}:${cleanId}`);
+        if (opts.ownerScope) {
+          this.usedPaymentKeys.delete(`id:${slug}:${opts.ownerScope.trim()}:${cleanId}`);
+        }
       }
-    }
-    if (txHash) {
-      const normChain = normalizeMerchantChain(chain);
-      const normTx = normalizeX402TxHashForChain(normChain, txHash);
-      this.usedPaymentKeys.delete(`tx:${normChain}:${normTx}`);
-      this.usedPaymentKeys.delete(`tx:${normChain}:${normTx}#${opts?.txEventIndex ?? 0}`);
-    }
-    if (svc && svc.invocationsCount > 0) {
-      svc.invocationsCount -= 1;
-    }
-    this.saveToDisk({ skipPreSync: true });
+      if (txHash) {
+        const normChain = normalizeMerchantChain(chain);
+        const normTx = normalizeX402TxHashForChain(normChain, txHash);
+        this.usedPaymentKeys.delete(`tx:${normChain}:${normTx}`);
+        this.usedPaymentKeys.delete(`tx:${normChain}:${normTx}#${opts?.txEventIndex ?? 0}`);
+      }
+      if (svc && svc.invocationsCount > 0) {
+        svc.invocationsCount -= 1;
+      }
+      this.saveToDisk({ skipPreSync: true });
+    });
   }
 
   storeArtifact(serviceSlug: string, contentType: string, base64Data: string): X402StoredArtifact {
@@ -2731,7 +3332,7 @@ export class X402ServiceMarketplaceStore {
    */
   recordFulfilledOrder(record: X402FulfilledOrderRecord): { committed: boolean; record: X402FulfilledOrderRecord } {
     return this.withStoreLock(() => {
-      this.loadFromDisk();
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
       const recOwner = record.ownerDid || record.payer;
       const key = buildX402PaymentRecoveryKey(record.slug, {
         paymentIdentifier: record.paymentIdentifier,
@@ -2769,6 +3370,9 @@ export class X402ServiceMarketplaceStore {
       attemptClaimId: string;
       fallbackOperationKey: string;
       serviceSupportsIdempotency?: boolean;
+      /** True when execution spans multiple independent upstream stages (e.g. hybrid MCP + AI API) without per-stage checkpoints. */
+      multiStageExecution?: boolean;
+      providerScopeFingerprint?: string;
       requestedProviderJobId?: string;
     },
   ):
@@ -2777,7 +3381,7 @@ export class X402ServiceMarketplaceStore {
     | { outcome: 'claimed'; pending: X402PendingDeliveryRecord; operationKey: string; attemptClaimId: string; revision: number }
     | { outcome: 'not_found' } {
     return this.withStoreLock(() => {
-      this.loadFromDisk();
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
       const fulfilled = this.getFulfilledOrder(slug, lookup);
       if (fulfilled) {
         return { outcome: 'already_fulfilled', fulfilled: structuredClone(fulfilled) };
@@ -2798,39 +3402,78 @@ export class X402ServiceMarketplaceStore {
         this.prunePendingForFulfilled(win, key);
         return { outcome: 'already_fulfilled', fulfilled: structuredClone(win) };
       }
+      // For a previously attempted job, automatic resubmission requires proof that the ORIGINAL
+      // attempt was explicitly keyed under the SAME provider account, destination & operation scope
+      // with contractual idempotency — a later capability flip, newly generated key, or destination/account
+      // change CANNOT cover an earlier attempt.
+      const hasDurableOriginalKey =
+        typeof existing.providerOperationKey === 'string' && existing.providerOperationKey.trim().length > 0;
+      const incomingScope =
+        typeof opts.providerScopeFingerprint === 'string' && opts.providerScopeFingerprint.trim().length > 0
+          ? opts.providerScopeFingerprint.trim()
+          : undefined;
+      const existingScope =
+        typeof existing.providerScopeFingerprint === 'string' && existing.providerScopeFingerprint.trim().length > 0
+          ? existing.providerScopeFingerprint.trim()
+          : undefined;
+      // API hardening: retries require an explicit, non-empty original scope matching the current target,
+      // AND single-stage proven retry safety (multi-stage hybrid MCP+API jobs require reconciliation rather
+      // than replaying uncheckpointed prior-stage side effects).
+      const scopeMatchesOriginal = Boolean(incomingScope && existingScope && incomingScope === existingScope);
+      const isMultiStage = opts.multiStageExecution === true;
       const explicitSafeRetry =
-        opts.serviceSupportsIdempotency === true && existing.providerSupportsIdempotency !== false;
+        !isMultiStage &&
+        opts.serviceSupportsIdempotency === true &&
+        existing.providerSupportsIdempotency === true &&
+        hasDurableOriginalKey &&
+        scopeMatchesOriginal;
+      const hasPriorDispatchEvidence =
+        Boolean(existing.providerAttemptClaimId) ||
+        Boolean(existing.providerAttemptStartedAt) ||
+        Boolean(existing.providerJobId) ||
+        (typeof existing.attemptCount === 'number' && existing.attemptCount > 0) ||
+        (typeof existing.providerRevision === 'number' && existing.providerRevision > 0);
       const neverDispatched =
-        existing.providerStatus === undefined || existing.providerStatus === 'not_started';
+        (existing.providerStatus === undefined || existing.providerStatus === 'not_started') &&
+        !hasPriorDispatchEvidence;
       if (!neverDispatched && !explicitSafeRetry) {
         const updated: X402PendingDeliveryRecord = {
           ...existing,
-          providerOperationKey: existing.providerOperationKey || opts.fallbackOperationKey,
+          // NEVER fabricate a fallback key onto a previously unkeyed attempt, preserve original scope,
+          // and lock non-idempotent/unknown historical attempts so a later capability flip cannot re-dispatch them!
+          ...(hasDurableOriginalKey ? { providerOperationKey: existing.providerOperationKey } : {}),
+          ...(existingScope ? { providerScopeFingerprint: existingScope } : {}),
+          providerSupportsIdempotency:
+            existing.providerSupportsIdempotency === true && hasDurableOriginalKey ? true : false,
           ...(existing.providerJobId || opts.requestedProviderJobId
             ? { providerJobId: existing.providerJobId || opts.requestedProviderJobId }
             : {}),
           providerStatus:
             existing.providerStatus === 'accepted_pending' ? 'accepted_pending' : 'uncertain_interrupted',
           providerRevision: (existing.providerRevision ?? 0) + 1,
-          error:
-            'Previous provider submission is already in flight, accepted, or uncertain without a declared idempotent retry contract; preserving state for reconciliation.',
+          error: !scopeMatchesOriginal
+            ? 'Original provider destination/account changed since first dispatch; preserving paid job for reconciliation instead of sending to a different backend.'
+            : 'Previous provider submission is already in flight, accepted, or uncertain without a proven original idempotent retry contract; preserving state for reconciliation.',
         };
         this.pendingDeliveries.set(key, updated);
         this.saveToDisk({ skipPreSync: true });
         return { outcome: 'reconciliation_required', pending: structuredClone(updated) };
       }
-      const operationKey = existing.providerOperationKey || opts.fallbackOperationKey;
+      const operationKey = hasDurableOriginalKey ? existing.providerOperationKey! : opts.fallbackOperationKey;
       const nextRev = (existing.providerRevision ?? 0) + 1;
+      const effectiveOriginalIdempotency = neverDispatched
+        ? !isMultiStage && opts.serviceSupportsIdempotency === true
+        : true;
+      const effectiveScope = neverDispatched ? incomingScope : existingScope;
       const claimed: X402PendingDeliveryRecord = {
         ...existing,
         providerOperationKey: operationKey,
+        ...(effectiveScope ? { providerScopeFingerprint: effectiveScope } : {}),
         ...(existing.providerJobId || opts.requestedProviderJobId
           ? { providerJobId: existing.providerJobId || opts.requestedProviderJobId }
           : {}),
         providerStatus: 'in_flight',
-        ...(opts.serviceSupportsIdempotency !== undefined
-          ? { providerSupportsIdempotency: opts.serviceSupportsIdempotency }
-          : {}),
+        providerSupportsIdempotency: effectiveOriginalIdempotency,
         providerAttemptClaimId: opts.attemptClaimId,
         providerAttemptStartedAt: new Date().toISOString(),
         providerRevision: nextRev,
@@ -2866,7 +3509,7 @@ export class X402ServiceMarketplaceStore {
     opts?: { expectedAttemptClaimId?: string },
   ): X402PendingDeliveryRecord | undefined {
     return this.withStoreLock(() => {
-      this.loadFromDisk();
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
       if (this.getFulfilledOrder(slug, lookup)) {
         // Another worker already fulfilled this order — refuse stale pending-state mutation!
         return undefined;
@@ -2975,7 +3618,7 @@ export class X402ServiceMarketplaceStore {
     opts?: { expectedAttemptClaimId?: string },
   ): { recorded: boolean; alreadyFulfilled?: X402FulfilledOrderRecord } {
     return this.withStoreLock(() => {
-      this.loadFromDisk();
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
       const lookup: X402PaymentRecoveryLookup = {
         paymentIdentifier: record.paymentIdentifier,
         txHash: record.txHash,
@@ -3006,7 +3649,10 @@ export class X402ServiceMarketplaceStore {
         providerOperationKey: prev?.providerOperationKey || record.providerOperationKey || `pop_${randomBytes(16).toString('hex')}`,
         providerRevision: Math.max(prev?.providerRevision ?? 0, record.providerRevision ?? 0) + (prev ? 1 : 0),
         originalInput: prev?.originalInput ?? record.originalInput,
-        attemptCount: (prev?.attemptCount ?? 0) + 1,
+        attemptCount:
+          !prev && record.providerStatus === 'not_started'
+            ? (record.attemptCount ?? 0)
+            : (prev?.attemptCount ?? 0) + 1,
       });
       this.saveToDisk({ skipPreSync: true });
       return { recorded: true };
@@ -3075,7 +3721,7 @@ export class X402ServiceMarketplaceStore {
 
   recordReceipt(receipt: X402DeliveryReceipt): void {
     this.withStoreLock(() => {
-      this.loadFromDisk();
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
       if (!this.receipts.some((r) => r.receiptId === receipt.receiptId)) {
         this.receipts.push(receipt);
       }
