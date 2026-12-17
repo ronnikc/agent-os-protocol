@@ -10102,6 +10102,116 @@ async function main(): Promise<void> {
                   }
                 }
 
+                // AO-36AK.3. The seller can edit a listing while a buyer is confirming a quote.
+                // No funds have moved yet. These cases must never use paid-recovery repricing rules.
+                {
+                  const failures: string[] = [];
+                  for (const path of ['website', 'internal'] as const) {
+                    for (const change of ['price', 'payee', 'missing', 'malformed'] as const) {
+                      const label = path + '-' + change;
+                      const d = mkdtempSync(join(prodCbDir, 'terms-' + label + '-'));
+                      const snapshot = join(d, 'market.json');
+                      const market = new X402ServiceMarketplaceStore({ persistPath: snapshot, seedDefaults: false });
+                      const listing = {
+                        slug: 'terms-test', title: 'Terms fixture', description: 'Test change before payment',
+                        publisherDid: SELLER_DID, lobbyId: prodLobbyId, provider: 'openai' as const,
+                        executionMode: 'lobby-api' as const, modelId: 'gpt-image-2', backendReady: true,
+                        outputType: 'image/png' as const, buyerRequirements: { notInEmbargo: false, requiredFacts: [] },
+                        paymentRails: [{ chain: 'ccd:testnet', asset: 'CCD', amountDisplay: '2', payTo: SELLER_CCD }],
+                      };
+                      const original = market.publishService(listing);
+                      const ordersFile = join(d, 'orders.sqlite');
+                      const orders = new AuthoritativeOrderEngine({ persistPath: ordersFile, requireCryptographicVerification: false });
+                      const worker = new HostedTreasuryWorker({
+                        enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: join(d, 'ledger.sqlite'),
+                      });
+                      process.env.AGENT_OS_ORDER_ENGINE_PATH = ordersFile;
+                      process.env.AGENT_OS_HOSTED_TASKS_PATH = join(d, 'tasks.json');
+                      try {
+                        const pol = makeSignedPolicy({
+                          policyId: 'pol_terms', budgetId: 'bdg_terms', ownerDid: BUYER_A_DID,
+                          ownerAccountAddress: BUYER_A_CCD, payerAddress: hostedTreasury, fundingSource: 'hosted_balance',
+                          approvalMode: 'ask_every_time', network: 'ccd:testnet',
+                          sellerScope: { mode: 'explicit_any_verified' }, serviceScope: { mode: 'explicit_any_for_seller' },
+                        }, { autoApproveMaxAtomic: null });
+                        await orders.registerOrUpdatePolicy(pol);
+                        worker.ledger.registerDepositBinding(BUYER_A_DID, BUYER_A_CCD);
+                        worker.ledger.creditFinalizedDeposit({
+                          ownerDid: BUYER_A_DID, senderAddress: BUYER_A_CCD, recipientAddress: hostedTreasury,
+                          amountAtomic: '20000000', txHash: 'cd'.repeat(32), finalizedBlockHeight: 55_700_051n, finalized: true,
+                        });
+                        const srv = await startLobbyServer({
+                          port: 0, store: prodStore, x402ServiceMarketplace: market, hostedTreasuryWorker: worker,
+                        });
+                        try {
+                          const post = async (url: string, body: object) => fetch('http://127.0.0.1:' + srv.port + url, {
+                            method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + buyerAToken },
+                            body: JSON.stringify(body),
+                          });
+                          const task = {
+                            serviceSlug: original.slug, budgetId: pol.budgetId, agentDid: pol.agentDid,
+                            intentId: 'terms-' + label, prompt: 'One private avatar', awaitCompletion: true,
+                          };
+                          const first = await post('/api/v1/hosted-tasks', task);
+                          assert.equal(first.status, 201);
+                          const pending = (await first.json()) as { task: { orderId: string; status: string } };
+                          assert.equal(pending.task.status, 'waiting_approval');
+                          const id = pending.task.orderId;
+                          const approved = await orders.resolveOwnerApproval({
+                            orderId: id, decision: 'approve',
+                            evidence: {
+                              challengeId: orders.getOrderStatus(id)!.approvalChallenge!.challengeId,
+                              signerDid: BUYER_A_DID, scheme: 'concordium-ed25519', signature: 'sig_terms_fixture',
+                              signedAt: new Date().toISOString(), originChannel: 'owner_desktop_ui',
+                            },
+                            payerAvailableAssetAtomic: 20_000_000n, payerAvailableFeeAtomic: 20_000_000n,
+                          });
+                          assert.equal(approved.order?.status, 'reserved');
+                          assert.equal(approved.order?.quote.purchaseAtomic, '2000000');
+                          assert.equal(approved.order?.quote.payeeAddress, SELLER_CCD);
+                          const callsBefore = prodInternalUpstreamCalls;
+                          if (change === 'missing') rmSync(snapshot);
+                          else if (change === 'malformed') writeFileSync(snapshot, '{', 'utf8');
+                          else market.publishService({
+                            ...listing, mode: 'edit', expectedRevision: original.revision, requireExpectedRevision: true,
+                            confirmPayeeChange: true,
+                            paymentRails: [{
+                              chain: 'ccd:testnet', asset: 'CCD',
+                              amountDisplay: change === 'price' ? '3' : '2',
+                              payTo: change === 'payee' ? BUYER_B_CCD : SELLER_CCD,
+                            }],
+                          });
+                          const response = path === 'website'
+                            ? await post('/api/v1/hosted-tasks', task)
+                            : await post('/api/v1/hosted-balance/orders/' + encodeURIComponent(id) + '/settle-internal', {});
+                          const result = (await response.json()) as { ok?: boolean; task?: { status?: string } };
+                          const order = orders.getOrderStatus(id);
+                          const balance = worker.ledger.getOwnerBalances(BUYER_A_DID);
+                          const summary = orders.getBudgetSummary(pol.budgetId);
+                          const refused = path === 'website' && response.status === 201
+                            ? result.task?.status === 'failed'
+                            : [400, 404, 409, 410, 503].includes(response.status) && result.ok === false;
+                          if (!refused || !order || order.submissionAttempt || order.settlement || order.reservationActive ||
+                              summary?.openHolds.orderCount !== 0 || summary?.budget.distinctCommittedOrders !== 0 ||
+                              balance.availableAtomic !== '20000000' || balance.heldAtomic !== '0' ||
+                              worker.ledger.getSellerPayableAtomic(SELLER_DID) !== '0' ||
+                              worker.ledger.findInternalOrderPayment(id) || prodInternalUpstreamCalls !== callsBefore) {
+                            failures.push(label + ' HTTP ' + response.status + ' ' + order?.status + ' available=' + balance.availableAtomic);
+                          }
+                        } finally {
+                          await srv.close();
+                        }
+                      } finally {
+                        process.env.AGENT_OS_ORDER_ENGINE_PATH = prodOrderPath;
+                        process.env.AGENT_OS_HOSTED_TASKS_PATH = prodTasksPath;
+                        worker.close();
+                        orders.close();
+                      }
+                    }
+                  }
+                  assert.deepEqual(failures, [], 'Refuse stale or unverifiable terms before first payment');
+                }
+
                 // Seed 5 settled orders (internal PNG, internal JSON 202->200, external PNG x2, external JSON 202->200)
                 // with matching persisted tasks in `paid_retrieving`, then execute them strictly via `server.ts`'s REAL
                 // production `HostedTaskRunner` HTTP endpoints!

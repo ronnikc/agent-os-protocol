@@ -1986,6 +1986,30 @@ export class HostedTaskRunner {
         return this.toPublicTaskVerified(task);
       }
 
+      // Fail closed BEFORE debiting if a pre-submit order's approved/reserved payment terms
+      // (price, payee, seller, asset, or network) no longer match the seller's live quote!
+      // Non-payment metadata edits (such as title changes) keep identical terms and proceed cleanly.
+      if (order.status === 'reserved' || order.status === 'authorized' || order.status === 'approval_pending') {
+        const isCcdNetwork = quote.network.toLowerCase().startsWith('ccd:');
+        const payeeMatches = isCcdNetwork
+          ? order.quote.payeeAddress.trim() === quote.payeeAddress.trim()
+          : order.quote.payeeAddress.trim().toLowerCase() === quote.payeeAddress.trim().toLowerCase();
+        const quoteTermsMatch =
+          order.quote.serviceSlug === quote.serviceSlug &&
+          order.quote.purchaseAtomic === quote.purchaseAtomic &&
+          payeeMatches &&
+          order.quote.sellerDid === quote.sellerDid &&
+          order.quote.assetId.toUpperCase() === quote.assetId.toUpperCase() &&
+          order.quote.network.toLowerCase() === quote.network.toLowerCase();
+        if (!quoteTermsMatch) {
+          const mismatchMsg =
+            `QUOTE_TERMS_CHANGED: Live payment terms for "${quote.serviceSlug}" changed after order reservation (price, payee, or seller no longer matches approved quote); no hosted funds or Spend Control allowance were consumed.`;
+          await releasePreSubmitOrderReservation(mismatchMsg);
+          saveStatus('failed', mismatchMsg);
+          return this.toPublicTaskVerified(task);
+        }
+      }
+
       // Re-check durable cross-runner stopTask() right before crossing the payment commitment boundary!
       if (this.isTaskDurablyStopped(task)) {
         if (order.status === 'reserved' || order.status === 'authorized') {

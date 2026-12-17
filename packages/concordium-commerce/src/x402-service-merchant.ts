@@ -2471,8 +2471,8 @@ export class X402ServiceMarketplaceStore {
   }
 
   /** Synchronizes durable replay keys, fulfilled orders, and pending deliveries from disk (multi-worker coordination). */
-  syncFromDisk(): void {
-    this.loadFromDisk({ authoritative: true });
+  syncFromDisk(opts?: { strict?: boolean }): void {
+    this.loadFromDisk({ authoritative: true, ...(opts?.strict ? { throwOnError: true } : {}) });
   }
 
   private migrateLegacyUsedPaymentKeys(): void {
@@ -2797,6 +2797,7 @@ export class X402ServiceMarketplaceStore {
       }
     } catch (err) {
       if (opts?.throwOnError) {
+        this.storeNeedsRecovery = true;
         const msg = err instanceof Error ? err.message : String(err);
         throw new Error(
           `X402_STORE_CORRUPT: Failed to read/parse authoritative marketplace store "${this.persistPath}" (${msg}); refusing mutation from stale cache.`,

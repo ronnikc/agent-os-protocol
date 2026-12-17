@@ -924,7 +924,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     | { ok: true; svc: NonNullable<ReturnType<typeof x402ServiceMarketplace.getService>> }
     | { ok: false; status: number; code: string; error: string }
   > => {
-    x402ServiceMarketplace.syncFromDisk();
+    try {
+      x402ServiceMarketplace.syncFromDisk({ strict: true });
+    } catch {
+      // Never disclose internal filesystem paths to buyers; fail closed with a recoverable error!
+      return {
+        ok: false,
+        status: 503,
+        code: 'X402_MARKETPLACE_UNAVAILABLE',
+        error: `X402_MARKETPLACE_UNAVAILABLE: Service "${serviceSlug}" marketplace terms could not be verified right now; no hosted funds or Spend Control allowance were consumed. Please retry shortly.`,
+      };
+    }
     const svc = x402ServiceMarketplace.getService(serviceSlug);
     if (!svc) {
       return {
@@ -4510,7 +4520,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           return json({ ok: false, code: 'HOSTED_PILOT_DISABLED', error: 'Hosted Mainnet Balance is disabled.' }, 400);
         }
         // Fail closed before debiting or marking submitted if the target internal service is quarantined,
-        // paused, removed, or missing its live seller API key — and immediately release any open pre-submit hold!
+        // paused, removed, missing its live seller API key, or changed its live payment terms (price/payee/seller)
+        // after order reservation — and immediately release any open pre-submit hold!
         if (ord.status === 'reserved' || ord.status === 'authorized' || ord.status === 'approval_pending') {
           const ready = await checkInternalServiceReadyForHostedDebit(ord.quote.serviceSlug);
           if (!ready.ok) {
@@ -4521,6 +4532,35 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               // ignore if no hosted hold existed
             }
             return json({ ok: false, code: ready.code, error: ready.error }, ready.status);
+          }
+          const liveRail = ready.svc.paymentRails.find(
+            (r) =>
+              r.chain.toLowerCase() === ord.quote.network.toLowerCase() &&
+              r.asset.toUpperCase() === ord.quote.assetId.toUpperCase(),
+          );
+          const liveAmountAtomic = liveRail ? decimalToBaseUnits(liveRail.amountDisplay, 6).toString() : null;
+          const isCcdNet = ord.quote.network.toLowerCase().startsWith('ccd:');
+          const payeeMatches =
+            Boolean(liveRail) &&
+            (isCcdNet
+              ? liveRail!.payTo.trim() === ord.quote.payeeAddress.trim()
+              : liveRail!.payTo.trim().toLowerCase() === ord.quote.payeeAddress.trim().toLowerCase());
+          const termsMatch =
+            Boolean(liveRail) &&
+            ready.svc.slug === ord.quote.serviceSlug &&
+            liveAmountAtomic === ord.quote.purchaseAtomic &&
+            payeeMatches &&
+            ready.svc.publisherDid === ord.quote.sellerDid;
+          if (!termsMatch) {
+            const mismatchErr =
+              `QUOTE_TERMS_CHANGED: Live payment terms for "${ready.svc.slug}" changed after order reservation (price, payee, or seller no longer matches approved quote); no hosted funds or Spend Control allowance were consumed.`;
+            await orderEngine.markFailedBeforeSubmit(ord.orderId, mismatchErr).catch(() => {});
+            try {
+              hostedTreasuryWorker.ledger.releaseHostedOrderHold(ord.orderId);
+            } catch {
+              // ignore if no hosted hold existed
+            }
+            return json({ ok: false, code: 'QUOTE_TERMS_CHANGED', error: mismatchErr }, 409);
           }
         }
         try {
