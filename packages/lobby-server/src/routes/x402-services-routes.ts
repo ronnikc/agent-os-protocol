@@ -1273,70 +1273,137 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         typeof req.headers['x-payment-identifier'] === 'string' ? req.headers['x-payment-identifier'].trim() : '';
       const isExplicitRecoveryReq = String(req.headers['x-agent-os-recovery'] || '').trim() === '1';
 
-      const verifyRecoveryRecordAuth = async (rec: {
-        ownerDid?: string;
-        orderId?: string;
-        payer?: string;
-        network?: string;
-        txHash?: string;
-        paymentIdentifier?: string;
-      }): Promise<boolean> => {
-        const bearerTok = extractBearerToken(req);
-        const ownerSess = bearerTok ? validateSessionToken(bearerTok, 'seller-studio') : null;
-        const pairedDev =
-          !ownerSess && bearerTok && devicePairingStore ? devicePairingStore.authenticateDeviceToken(bearerTok) : null;
-        if (rec.ownerDid) {
-          const boundOrder = rec.orderId && orderEngine ? orderEngine.getOrderStatus(rec.orderId) : null;
-          const matchesOwner = Boolean(
-            (ownerSess && ownerSess.identityRef === rec.ownerDid) ||
-              (pairedDev &&
-                pairedDev.ownerDid === rec.ownerDid &&
-                (!boundOrder || pairedDev.budgetId === boundOrder.budgetId)),
-          );
-          if (matchesOwner) return true;
-          if (bearerTok || isProduction()) return false;
-          return false;
+      type VerifiedRecoveryPrincipal =
+        | { kind: 'owner_session'; identityRef: string }
+        | { kind: 'paired_device'; ownerDid: string; budgetId: string; payerAddress: string; network: string }
+        | { kind: 'concordium_proof'; payer: string; network: 'ccd:mainnet' | 'ccd:testnet'; verifiedRef: string };
+
+      /**
+       * Chain-aware address/identity comparison:
+       *  - Concordium & Solana Base58 addresses are compared CASE-SENSITIVELY (including `did:ccd:<net>:<Base58>`).
+       *  - EVM hex addresses (`eip155:*` or `0x...`) are compared case-insensitively.
+       */
+      const matchesChainAddress = (a?: string, b?: string, network?: string): boolean => {
+        const x = (a || '').trim();
+        const y = (b || '').trim();
+        if (!x || !y) return false;
+        const canonNet = network ? normalizeMerchantChain(network) : '';
+        const isEvm =
+          canonNet.startsWith('eip155:') ||
+          /^0x[0-9a-f]{40}$/i.test(x) ||
+          /^0x[0-9a-f]{40}$/i.test(y);
+        if (isEvm) {
+          const xl = x.toLowerCase();
+          const yl = y.toLowerCase();
+          return xl === yl || xl.endsWith(`:${yl}`) || yl.endsWith(`:${xl}`);
         }
-        const expectedPayer = (rec.payer || '').trim();
-        let authorized =
-          Boolean(
-            ownerSess &&
-              expectedPayer &&
-              (ownerSess.identityRef.toLowerCase() === expectedPayer.toLowerCase() ||
-                ownerSess.identityRef.toLowerCase().endsWith(`:${expectedPayer.toLowerCase()}`)),
-          ) ||
-          Boolean(pairedDev && expectedPayer && pairedDev.payerAddress.toLowerCase() === expectedPayer.toLowerCase());
-        if (!authorized && ownerSess && orderEngine && rec.orderId) {
-          const boundOrd = orderEngine.getOrderStatus(rec.orderId, ownerSess.identityRef);
-          if (boundOrd && boundOrd.ownerDid === ownerSess.identityRef) {
-            authorized = true;
-          }
-        }
-        const recoverySigRaw = String(req.headers['x-agent-os-recovery-proof'] || '').trim();
-        if (!authorized && recoverySigRaw && accountInfoSource && expectedPayer && (rec.network || '').startsWith('ccd:')) {
-          try {
-            const parsedSig = recoverySigRaw.startsWith('{') ? JSON.parse(recoverySigRaw) : recoverySigRaw;
-            const net = rec.network === 'ccd:testnet' ? 'testnet' : 'mainnet';
-            const bindRef = (rec.paymentIdentifier || rec.txHash || '').toLowerCase();
-            const recMsg = `agent-os-x402-recover-v1:${svc.slug}:${bindRef}:${expectedPayer}`;
-            authorized = await verifyAccountSignatureFresh(recMsg, expectedPayer, parsedSig, net, accountInfoSource);
-          } catch {
-            authorized = false;
-          }
-        }
-        if (authorized) return true;
-        if (bearerTok || recoverySigRaw || isProduction()) return false;
-        return true;
+        if (x === y) return true;
+        if (x.startsWith('did:ccd:') && x.slice(x.lastIndexOf(':') + 1) === y) return true;
+        if (y.startsWith('did:ccd:') && y.slice(y.lastIndexOf(':') + 1) === x) return true;
+        return false;
       };
 
-      const resolveCallerOwnerScope = (): string | undefined => {
+      const resolveBearerPrincipal = (): VerifiedRecoveryPrincipal | null => {
         const bearerTok = extractBearerToken(req);
-        if (!bearerTok) return undefined;
+        if (!bearerTok) return null;
         const ownerSess = validateSessionToken(bearerTok, 'seller-studio');
-        if (ownerSess) return ownerSess.identityRef;
+        if (ownerSess) {
+          return { kind: 'owner_session', identityRef: ownerSess.identityRef };
+        }
         const pairedDev = devicePairingStore ? devicePairingStore.authenticateDeviceToken(bearerTok) : null;
-        if (pairedDev) return pairedDev.ownerDid || pairedDev.payerAddress;
-        return undefined;
+        if (pairedDev) {
+          return {
+            kind: 'paired_device',
+            ownerDid: pairedDev.ownerDid,
+            budgetId: pairedDev.budgetId,
+            payerAddress: pairedDev.payerAddress,
+            network: pairedDev.network,
+          };
+        }
+        return null;
+      };
+
+      /** Lookup-only index key derived from a verified principal — NEVER used as final entitlement! */
+      const principalLookupScope = (p: VerifiedRecoveryPrincipal): string => {
+        switch (p.kind) {
+          case 'owner_session':
+            return p.identityRef;
+          case 'paired_device':
+            return p.ownerDid || p.payerAddress;
+          case 'concordium_proof':
+            return p.payer;
+        }
+      };
+
+      /**
+       * Single authoritative final-entitlement check separating lookup scope from authorization:
+       *  - `owner_session`: authorized for exact ownerDid, exact chain address/DID payer, or OrderEngine owner binding.
+       *  - `paired_device`: MUST match BOTH exact ownerDid AND bound order budgetId (never bypassed by owner scope!).
+       *  - `concordium_proof`: MUST match BOTH exact Base58 payer AND verified Concordium network (`ccd:mainnet` vs `ccd:testnet`).
+       */
+      const isPrincipalEntitledToRecord = (
+        principal: VerifiedRecoveryPrincipal,
+        rec: {
+          ownerDid?: string;
+          orderId?: string;
+          payer?: string;
+          network?: string;
+          txHash?: string;
+        },
+      ): boolean => {
+        const recNet = rec.network ? normalizeMerchantChain(rec.network) : '';
+        if (principal.kind === 'owner_session') {
+          if (rec.ownerDid) {
+            return principal.identityRef === rec.ownerDid;
+          }
+          if (rec.payer && matchesChainAddress(principal.identityRef, rec.payer, recNet)) {
+            return true;
+          }
+          if (orderEngine && rec.orderId) {
+            const boundOrd = orderEngine.getOrderStatus(rec.orderId, principal.identityRef);
+            if (
+              boundOrd &&
+              boundOrd.ownerDid === principal.identityRef &&
+              (!rec.payer || matchesChainAddress(boundOrd.payerAddress, rec.payer, recNet)) &&
+              (!rec.txHash ||
+                boundOrd.settlement?.txHash?.toLowerCase() === rec.txHash.toLowerCase() ||
+                boundOrd.submissionAttempt?.txHash?.toLowerCase() === rec.txHash.toLowerCase())
+            ) {
+              return true;
+            }
+          }
+          return false;
+        }
+        if (principal.kind === 'paired_device') {
+          if (rec.ownerDid) {
+            if (principal.ownerDid !== rec.ownerDid) return false;
+            if (rec.orderId) {
+              if (!orderEngine) return false;
+              const boundOrd = orderEngine.getOrderStatus(rec.orderId);
+              if (!boundOrd || boundOrd.ownerDid !== principal.ownerDid) return false;
+              return boundOrd.budgetId === principal.budgetId;
+            }
+            return Boolean(rec.payer && matchesChainAddress(principal.payerAddress, rec.payer, recNet));
+          }
+          if (!rec.payer || !matchesChainAddress(principal.payerAddress, rec.payer, recNet)) {
+            return false;
+          }
+          if (recNet && principal.network && normalizeMerchantChain(principal.network) !== recNet) {
+            return false;
+          }
+          if (rec.orderId && orderEngine) {
+            const boundOrd = orderEngine.getOrderStatus(rec.orderId);
+            if (!boundOrd || boundOrd.budgetId !== principal.budgetId) return false;
+          }
+          return true;
+        }
+        // `concordium_proof`: enforce verified Concordium network provenance AND exact Base58 payer!
+        if (recNet !== principal.network) return false;
+        if (!rec.payer || rec.payer.trim() !== principal.payer) return false;
+        if (rec.ownerDid && !matchesChainAddress(rec.ownerDid, principal.payer, principal.network)) {
+          return false;
+        }
+        return true;
       };
 
       const checkRecoveryRecordReferencesMatch = (
@@ -1478,24 +1545,18 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         return true;
       };
 
-      const matchesVerifiedOwnerScope = (verifiedScope: string, candidateRef?: string): boolean => {
-        const s = verifiedScope.trim().toLowerCase();
-        const c = (candidateRef || '').trim().toLowerCase();
-        if (!s || !c) return false;
-        return s === c || s.endsWith(`:${c}`) || c.endsWith(`:${s}`);
-      };
-
       /**
        * Verifies a Concordium buyer recovery signature INDEPENDENTLY of stored records so
        * `x-agent-os-recovery-proof` can never trigger conditional external verification or act as an
-       * existence oracle against `x402Store`!
+       * existence oracle against `x402Store`! Preserves the verified network (`ccd:mainnet` | `ccd:testnet`)
+       * in the returned typed principal and rejects unsupported network values instead of defaulting them.
        */
       const verifyIndependentRecoveryProof = async (opts: {
         claimedPayer?: string;
         paymentIdentifier?: string;
         txHash?: string;
         network?: string;
-      }): Promise<{ verified: true; payer: string } | { verified: false }> => {
+      }): Promise<{ verified: true; principal: Extract<VerifiedRecoveryPrincipal, { kind: 'concordium_proof' }> } | { verified: false }> => {
         const recoverySigRaw = String(req.headers['x-agent-os-recovery-proof'] || '').trim();
         if (!recoverySigRaw || !accountInfoSource) return { verified: false };
         let parsedEnvelope: unknown;
@@ -1512,21 +1573,38 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         const envelopePayer = typeof envObj?.account === 'string' ? envObj.account.trim() : '';
         const payer = (opts.claimedPayer || envelopePayer || headerPayer).trim();
         if (!payer) return { verified: false };
-        if (opts.claimedPayer && envelopePayer && opts.claimedPayer.toLowerCase() !== envelopePayer.toLowerCase()) {
+        // Exact Base58 comparison for Concordium accounts (never fold case!).
+        if (opts.claimedPayer && envelopePayer && opts.claimedPayer.trim() !== envelopePayer) {
           return { verified: false };
         }
         const rawSig = envObj && 'signature' in envObj ? envObj.signature : parsedEnvelope;
         const headerNet = String(req.headers['x-agent-os-recovery-network'] || '').trim();
-        const defaultCcdNet = svc.paymentRails.find((r) => normalizeMerchantChain(r.chain).startsWith('ccd:'))?.chain;
-        const canonicalNet = normalizeMerchantChain(opts.network || headerNet || defaultCcdNet || 'ccd:mainnet');
-        if (!canonicalNet.startsWith('ccd:')) return { verified: false };
+        const defaultCcdNet = svc.paymentRails.find((r) => {
+          const c = normalizeMerchantChain(r.chain);
+          return c === 'ccd:mainnet' || c === 'ccd:testnet';
+        })?.chain;
+        const suppliedNetRaw = (opts.network || headerNet || defaultCcdNet || '').trim();
+        const canonicalNet = suppliedNetRaw ? normalizeMerchantChain(suppliedNetRaw) : '';
+        if (canonicalNet !== 'ccd:mainnet' && canonicalNet !== 'ccd:testnet') {
+          return { verified: false };
+        }
         const net: 'mainnet' | 'testnet' = canonicalNet === 'ccd:testnet' ? 'testnet' : 'mainnet';
         const refs = [...new Set([opts.paymentIdentifier, opts.txHash].map((r) => (r || '').trim().toLowerCase()).filter(Boolean))];
         for (const bindRef of refs) {
           try {
             const recMsg = `agent-os-x402-recover-v1:${svc.slug}:${bindRef}:${payer}`;
             const ok = await verifyAccountSignatureFresh(recMsg, payer, rawSig as any, net, accountInfoSource);
-            if (ok) return { verified: true, payer };
+            if (ok) {
+              return {
+                verified: true,
+                principal: {
+                  kind: 'concordium_proof',
+                  payer,
+                  network: canonicalNet,
+                  verifiedRef: bindRef,
+                },
+              };
+            }
           } catch {
             // try next bindRef if any
           }
@@ -1545,39 +1623,38 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       let parsedPayment: X402ParsedPaymentHeader | null = null;
       if (!rawPaymentHeader && isExplicitRecoveryReq && headerPaymentIdentifier) {
         // Oracle-free identifier-only recovery lookup:
-        // 1. Verify buyer ownership credential (Bearer session/device OR independent Concordium recovery signature)
+        // 1. Authenticate a typed principal (owner_session, paired_device, or network-pinned concordium_proof)
         //    BEFORE consulting `x402Store` so unauthenticated & bogus-proof probes get identical 401 with zero
         //    store lookups and zero conditional external signature verification!
-        // 2. Return the exact same opaque 404 RECOVERY_PAYMENT_NOT_FOUND for unknown IDs and foreign-owner records.
-        const callerOwnerScope = resolveCallerOwnerScope();
-        let verifiedIdentifierScope = callerOwnerScope;
-        if (!verifiedIdentifierScope) {
+        // 2. Use `principalLookupScope` ONLY to locate candidate records; enforce full typed entitlement
+        //    (`isPrincipalEntitledToRecord` — including paired-device `budgetId` and Concordium proof `network`!)
+        //    BEFORE any request-digest check or private artifact reissue. Unauthorized & absent both return 404.
+        let verifiedPrincipal = resolveBearerPrincipal();
+        if (!verifiedPrincipal) {
           const proofCheck = await verifyIndependentRecoveryProof({
             paymentIdentifier: headerPaymentIdentifier,
           });
           if (proofCheck.verified) {
-            verifiedIdentifierScope = proofCheck.payer;
+            verifiedPrincipal = proofCheck.principal;
           }
         }
-        if (!verifiedIdentifierScope) {
+        if (!verifiedPrincipal) {
           return replyRecoveryAuthRequired();
         }
+        const lookupScope = principalLookupScope(verifiedPrincipal);
         const fulfilledById = x402Store.getFulfilledOrder(svc.slug, {
           paymentIdentifier: headerPaymentIdentifier,
-          ownerScope: verifiedIdentifierScope,
+          ownerScope: lookupScope,
         });
         if (fulfilledById) {
-          const authorized =
-            matchesVerifiedOwnerScope(verifiedIdentifierScope, fulfilledById.ownerDid || fulfilledById.payer) ||
-            (await verifyRecoveryRecordAuth({
-              ownerDid: fulfilledById.ownerDid,
-              orderId: fulfilledById.orderId,
-              payer: fulfilledById.payer,
-              network: fulfilledById.receipt.network,
-              txHash: fulfilledById.txHash,
-              paymentIdentifier: fulfilledById.paymentIdentifier ?? headerPaymentIdentifier,
-            }));
-          if (!authorized) {
+          const entitled = isPrincipalEntitledToRecord(verifiedPrincipal, {
+            ownerDid: fulfilledById.ownerDid,
+            orderId: fulfilledById.orderId,
+            payer: fulfilledById.payer,
+            network: fulfilledById.receipt.network,
+            txHash: fulfilledById.txHash,
+          });
+          if (!entitled) {
             return replyOpaqueRecoveryNotFound();
           }
           const digestCheck = verifyRecoveryRequestDigestMatches(fulfilledById, input);
@@ -1635,22 +1712,19 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         }
         const pendingById = x402Store.getPendingDeliveryByLookup(svc.slug, {
           paymentIdentifier: headerPaymentIdentifier,
-          ownerScope: verifiedIdentifierScope,
+          ownerScope: lookupScope,
         });
         if (!pendingById) {
           return replyOpaqueRecoveryNotFound();
         }
-        const pendingAuth =
-          matchesVerifiedOwnerScope(verifiedIdentifierScope, pendingById.ownerDid || pendingById.payer) ||
-          (await verifyRecoveryRecordAuth({
-            ownerDid: pendingById.ownerDid,
-            orderId: pendingById.orderId,
-            payer: pendingById.payer,
-            network: pendingById.network ?? pendingById.paidRail?.chain,
-            txHash: pendingById.txHash,
-            paymentIdentifier: pendingById.paymentIdentifier ?? headerPaymentIdentifier,
-          }));
-        if (!pendingAuth) {
+        const pendingEntitled = isPrincipalEntitledToRecord(verifiedPrincipal, {
+          ownerDid: pendingById.ownerDid,
+          orderId: pendingById.orderId,
+          payer: pendingById.payer,
+          network: pendingById.network ?? pendingById.paidRail?.chain,
+          txHash: pendingById.txHash,
+        });
+        if (!pendingEntitled) {
           return replyOpaqueRecoveryNotFound();
         }
         const pendingDigestCheck = verifyRecoveryRequestDigestMatches(pendingById, input);
@@ -1826,25 +1900,23 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       if (isHostedSettlement) {
         const isHostedRecoveryReq = String(req.headers['x-agent-os-recovery'] || '').trim() === '1';
         const hostedBearerTok = extractBearerToken(req);
-        const hostedCallerScope = resolveCallerOwnerScope();
+        const hostedPrincipal = resolveBearerPrincipal();
         // Oracle-free pre-store gate for hosted explicit recovery:
         // Require verified session/device auth BEFORE inspecting `orderEngine` or `x402Store`!
-        if (isHostedRecoveryReq && (isProduction() || Boolean(hostedBearerTok)) && !hostedCallerScope) {
+        if (isHostedRecoveryReq && (isProduction() || Boolean(hostedBearerTok)) && !hostedPrincipal) {
           return replyRecoveryAuthRequired();
         }
         const hostedAuthCheck = (targetOwnerDid: string, targetBudgetId?: string): boolean => {
-          const ownerSess = hostedBearerTok ? validateSessionToken(hostedBearerTok, 'seller-studio') : null;
-          const pairedDev =
-            !ownerSess && hostedBearerTok && devicePairingStore
-              ? devicePairingStore.authenticateDeviceToken(hostedBearerTok)
-              : null;
-          return Boolean(
-            (ownerSess && ownerSess.identityRef === targetOwnerDid) ||
-              (pairedDev &&
-                pairedDev.ownerDid === targetOwnerDid &&
-                (!targetBudgetId || pairedDev.budgetId === targetBudgetId)) ||
-              (!isProduction() && !hostedBearerTok),
-          );
+          if (hostedPrincipal?.kind === 'owner_session') {
+            return hostedPrincipal.identityRef === targetOwnerDid;
+          }
+          if (hostedPrincipal?.kind === 'paired_device') {
+            return (
+              hostedPrincipal.ownerDid === targetOwnerDid &&
+              Boolean(targetBudgetId && hostedPrincipal.budgetId === targetBudgetId)
+            );
+          }
+          return !isProduction() && !hostedBearerTok;
         };
         const ord = orderEngine!.getOrderStatus(parsedPayment.orderId!);
         const hostedOrdValid = Boolean(
@@ -2111,64 +2183,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         let resumedDirectPending = false;
         const isDirectRecoveryReq = String(req.headers['x-agent-os-recovery'] || '').trim() === '1';
 
-        const checkDirectRecoveryAuth = async (expectedPayer: string, expectedNetwork: string, recordOrderId?: string): Promise<boolean> => {
-          const bearerTok = extractBearerToken(req);
-          const ownerSess = bearerTok ? validateSessionToken(bearerTok, 'seller-studio') : null;
-          const pairedDev = !ownerSess && bearerTok && devicePairingStore ? devicePairingStore.authenticateDeviceToken(bearerTok) : null;
-          const recoverySigRaw = String(req.headers['x-agent-os-recovery-proof'] || '').trim();
-          let recoveryAuthorized =
-            Boolean(
-              ownerSess &&
-                (ownerSess.identityRef.toLowerCase() === expectedPayer.toLowerCase() ||
-                  ownerSess.identityRef.toLowerCase().endsWith(`:${expectedPayer.toLowerCase()}`)),
-            ) ||
-            Boolean(pairedDev && pairedDev.payerAddress.toLowerCase() === expectedPayer.toLowerCase());
-
-          // P0-3 FIX: Authorize dedicated-wallet owner session via the authoritative OrderEngine owner<->payer binding!
-          if (!recoveryAuthorized && ownerSess && orderEngine) {
-            const candidateOrderId = recordOrderId || parsedPayment.orderId;
-            const boundOrd = candidateOrderId ? orderEngine.getOrderStatus(candidateOrderId, ownerSess.identityRef) : null;
-            if (
-              boundOrd &&
-              boundOrd.ownerDid === ownerSess.identityRef &&
-              boundOrd.payerAddress.toLowerCase() === expectedPayer.toLowerCase() &&
-              (boundOrd.settlement?.txHash?.toLowerCase() === parsedPayment.txHash!.toLowerCase() ||
-                boundOrd.submissionAttempt?.txHash?.toLowerCase() === parsedPayment.txHash!.toLowerCase())
-            ) {
-              recoveryAuthorized = true;
-              paidOwnerDid = boundOrd.ownerDid;
-              paidOrderId = boundOrd.orderId;
-            }
-          }
-
-          if (!recoveryAuthorized && recoverySigRaw && accountInfoSource && expectedNetwork.startsWith('ccd:')) {
-            try {
-              const parsedSig = recoverySigRaw.startsWith('{') ? JSON.parse(recoverySigRaw) : recoverySigRaw;
-              const net = expectedNetwork === 'ccd:testnet' ? 'testnet' : 'mainnet';
-              const recMsg = `agent-os-x402-recover-v1:${svc.slug}:${parsedPayment.txHash!.toLowerCase()}:${expectedPayer}`;
-              recoveryAuthorized = await verifyAccountSignatureFresh(recMsg, expectedPayer, parsedSig, net, accountInfoSource);
-            } catch {
-              recoveryAuthorized = false;
-            }
-          }
-          return recoveryAuthorized;
-        };
-
         const directBearerTok = extractBearerToken(req);
         const directRecoveryProofRaw = String(req.headers['x-agent-os-recovery-proof'] || '').trim();
-        const directCallerScopeFromToken = resolveCallerOwnerScope();
+        const directBearerPrincipal = resolveBearerPrincipal();
         const strictDirectAuth = isDirectRecoveryReq && (isProduction() || Boolean(directBearerTok) || Boolean(directRecoveryProofRaw));
-        let verifiedDirectScope: string | undefined = directCallerScopeFromToken;
+        let verifiedDirectPrincipal: VerifiedRecoveryPrincipal | null = directBearerPrincipal;
 
         // Oracle-free pre-store authentication gate for explicit raw-header direct recovery:
         // Raw payment headers (`X-PAYMENT` / `PAYMENT-SIGNATURE`) are unverified lookup hints, NEVER ownership proof!
-        // Verify caller credentials independently BEFORE touching `x402Store` or `verifyOnChain` so existing,
-        // foreign, and absent aliases are strictly indistinguishable prior to entitlement verification.
+        // Authenticate a typed principal (carrying budget / network provenance) independently BEFORE touching
+        // `x402Store` or `verifyOnChain` so existing, foreign, and absent aliases are strictly indistinguishable.
         if (strictDirectAuth) {
-          if (!verifiedDirectScope && !directRecoveryProofRaw) {
+          if (!verifiedDirectPrincipal && !directRecoveryProofRaw) {
             return replyRecoveryAuthRequired();
           }
-          if (!verifiedDirectScope && directRecoveryProofRaw) {
+          if (!verifiedDirectPrincipal && directRecoveryProofRaw) {
             const indepProof = await verifyIndependentRecoveryProof({
               claimedPayer: parsedPayment.payer,
               paymentIdentifier: parsedPayment.paymentIdentifier,
@@ -2178,29 +2207,26 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             if (!indepProof.verified) {
               return replyRecoveryAuthRequired();
             }
-            verifiedDirectScope = indepProof.payer;
+            verifiedDirectPrincipal = indepProof.principal;
           }
-          // When authenticated caller supplies a claimed payer in the raw header that they do NOT own
-          // (neither direct/DID match nor authoritative OrderEngine binding), fail with opaque 404 BEFORE store lookup!
-          if (verifiedDirectScope && parsedPayment.payer) {
-            let ownsClaimedPayer = matchesVerifiedOwnerScope(verifiedDirectScope, parsedPayment.payer);
-            if (!ownsClaimedPayer && orderEngine && parsedPayment.orderId) {
-              const boundOrd = orderEngine.getOrderStatus(parsedPayment.orderId, verifiedDirectScope);
-              if (
-                boundOrd &&
-                boundOrd.ownerDid === verifiedDirectScope &&
-                boundOrd.payerAddress.toLowerCase() === parsedPayment.payer.toLowerCase()
-              ) {
-                ownsClaimedPayer = true;
-              }
-            }
-            if (!ownsClaimedPayer) {
+          // When authenticated caller supplies a claimed payer in the raw header that their principal does NOT own,
+          // fail with opaque 404 BEFORE store lookup!
+          if (verifiedDirectPrincipal && parsedPayment.payer) {
+            const claimsOwnPayer = isPrincipalEntitledToRecord(verifiedDirectPrincipal, {
+              payer: parsedPayment.payer,
+              network: parsedPayment.network,
+              orderId: parsedPayment.orderId,
+              txHash: parsedPayment.txHash,
+            });
+            if (!claimsOwnPayer) {
               return replyOpaqueRecoveryNotFound();
             }
           }
         }
 
-        const directLookupOwnerScope = strictDirectAuth ? verifiedDirectScope : (directCallerScopeFromToken || parsedPayment.payer);
+        const directLookupOwnerScope = strictDirectAuth
+          ? (verifiedDirectPrincipal ? principalLookupScope(verifiedDirectPrincipal) : undefined)
+          : (directBearerPrincipal ? principalLookupScope(directBearerPrincipal) : parsedPayment.payer);
         const directLookup = {
           paymentIdentifier: parsedPayment.paymentIdentifier,
           txHash: parsedPayment.txHash,
@@ -2219,16 +2245,22 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
                 })
               : undefined);
           if (fulfilled) {
-            // Check entitlement FIRST before revealing any reference mismatch or request-digest conflict!
+            // Check typed final entitlement FIRST (never using lookup scope as an OR bypass!)
+            // before revealing any reference mismatch or request-digest conflict!
             const payerMatches =
-              !parsedPayment.payer || fulfilled.payer.toLowerCase() === parsedPayment.payer.toLowerCase();
+              !parsedPayment.payer || matchesChainAddress(fulfilled.payer, parsedPayment.payer, fulfilled.receipt.network);
             const entitledToFulfilled =
               payerMatches &&
               (!strictDirectAuth ||
                 Boolean(
-                  verifiedDirectScope &&
-                    (matchesVerifiedOwnerScope(verifiedDirectScope, fulfilled.ownerDid || fulfilled.payer) ||
-                      (await checkDirectRecoveryAuth(fulfilled.payer, fulfilled.receipt.network, fulfilled.orderId))),
+                  verifiedDirectPrincipal &&
+                    isPrincipalEntitledToRecord(verifiedDirectPrincipal, {
+                      ownerDid: fulfilled.ownerDid,
+                      orderId: fulfilled.orderId,
+                      payer: fulfilled.payer,
+                      network: fulfilled.receipt.network,
+                      txHash: fulfilled.txHash,
+                    }),
                 ));
             if (!entitledToFulfilled) {
               return replyOpaqueRecoveryNotFound();
@@ -2327,28 +2359,29 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
                 })
               : undefined);
           if (pending) {
+            const pendingNet = pending.network || pending.paidRail?.chain || parsedPayment.network;
             const payerMatches =
-              !parsedPayment.payer || pending.payer.toLowerCase() === parsedPayment.payer.toLowerCase();
+              !parsedPayment.payer || matchesChainAddress(pending.payer, parsedPayment.payer, pendingNet);
             const savedRail =
               pending.paidRail ??
               svc.paymentRails.find(
                 (r) =>
-                  normalizeMerchantChain(r.chain) === normalizeMerchantChain(pending.network || parsedPayment.network) &&
+                  normalizeMerchantChain(r.chain) === normalizeMerchantChain(pendingNet) &&
                   r.asset.toUpperCase() === (pending.asset || parsedPayment.asset).toUpperCase(),
               );
-            // Check entitlement FIRST before revealing reference mismatch or request-digest conflict!
+            // Check typed final entitlement FIRST (never using lookup scope as an OR bypass!)
             const entitledToPending =
               payerMatches &&
               (!strictDirectAuth ||
                 Boolean(
-                  verifiedDirectScope &&
-                    (matchesVerifiedOwnerScope(verifiedDirectScope, pending.ownerDid || pending.payer) ||
-                      (savedRail &&
-                        (await checkDirectRecoveryAuth(
-                          pending.payer,
-                          pending.network || savedRail.chain,
-                          pending.orderId,
-                        )))),
+                  verifiedDirectPrincipal &&
+                    isPrincipalEntitledToRecord(verifiedDirectPrincipal, {
+                      ownerDid: pending.ownerDid,
+                      orderId: pending.orderId,
+                      payer: pending.payer,
+                      network: pending.network || savedRail?.chain,
+                      txHash: pending.txHash,
+                    }),
                 ));
             if (!entitledToPending) {
               return replyOpaqueRecoveryNotFound();
@@ -2472,14 +2505,19 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           }
 
           // On explicit recovery of paid-but-not-yet-admitted on-chain work, verify the ACTUAL on-chain
-          // sender belongs to the authenticated caller before admitting (never turn an unauthorized miss
-          // or foreign txHash into fresh admission!).
+          // sender + network belong to the authenticated typed principal before admitting!
           if (strictDirectAuth) {
             const actualSender = (verifiedOnChain.sender || '').trim();
-            const ownsOnChainSender =
-              Boolean(actualSender && verifiedDirectScope) &&
-              (matchesVerifiedOwnerScope(verifiedDirectScope!, actualSender) ||
-                (await checkDirectRecoveryAuth(actualSender, validated.rail.chain, parsedPayment.orderId)));
+            const ownsOnChainSender = Boolean(
+              actualSender &&
+                verifiedDirectPrincipal &&
+                isPrincipalEntitledToRecord(verifiedDirectPrincipal, {
+                  payer: actualSender,
+                  network: validated.rail.chain,
+                  orderId: parsedPayment.orderId,
+                  txHash: verifiedOnChain.txHash,
+                }),
+            );
             if (!ownsOnChainSender) {
               return replyOpaqueRecoveryNotFound();
             }

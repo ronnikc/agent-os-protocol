@@ -7295,6 +7295,21 @@ async function main(): Promise<void> {
           actualBuyerFeeAtomic: '0',
           settledAt: new Date().toISOString(),
         });
+        const polAOther = makeSignedPolicy(
+          {
+            policyId: 'pol_ak_buyer_a_other',
+            budgetId: 'bdg_ak_buyer_a_other',
+            network: 'ccd:testnet',
+            ownerDid: BUYER_A_DID,
+            ownerAccountAddress: BUYER_A_CCD,
+            payerAddress: hostedTreasury,
+            fundingSource: 'hosted_balance',
+            sellerScope: { mode: 'explicit_any_verified' },
+            serviceScope: { mode: 'explicit_any_for_seller' },
+          },
+          { maxPerOrderAtomic: '10000000', maxDailyAtomic: '20000000', autoApproveMaxAtomic: '10000000', maxBuyerFeeAtomic: '0' },
+        );
+        await akOrderSeed.registerOrUpdatePolicy(polAOther);
         akOrderSeed.close();
 
         // Start server instance #1 using the REAL production `verifyX402PaymentOnChain` (ZERO mock verifiers!)
@@ -7680,6 +7695,32 @@ async function main(): Promise<void> {
           akProofKeyPair.privateKey.export({ format: 'der', type: 'pkcs8' }) as Buffer
         ).subarray(-32).toString('hex');
         const akBuyerASigner = buildAccountSigner(akProofPrivKeyHex);
+        const akMainProofKeyPair = generateKeyPairSync('ed25519');
+        const akMainProofPubKeyHex = (
+          akMainProofKeyPair.publicKey.export({ format: 'der', type: 'spki' }) as Buffer
+        ).subarray(-32).toString('hex');
+        const akMainProofPrivKeyHex = (
+          akMainProofKeyPair.privateKey.export({ format: 'der', type: 'pkcs8' }) as Buffer
+        ).subarray(-32).toString('hex');
+        const akMainBuyerASigner = buildAccountSigner(akMainProofPrivKeyHex);
+        const akPairing = new DevicePairingStore({ persistPath: join(akDir, 'recovery-pairing.json') });
+        const createAkDevice = (budgetId: string) => {
+          const pair = akPairing.createPairingCode({
+            ownerDid: BUYER_A_DID,
+            agentDid: AGENT_DID,
+            budgetId,
+            policyVersion: 1,
+            network: 'ccd:testnet',
+            fundingSource: 'hosted_balance',
+            payerAddress: hostedTreasury,
+          });
+          return akPairing.claimPairingCode({
+            code: pair.code,
+            devicePublicKeyHex: generatePairedDeviceKeyPair().publicKeyHex,
+          }).deviceToken;
+        };
+        const akRightBudgetToken = createAkDevice(polA.budgetId);
+        const akOtherBudgetToken = createAkDevice(polAOther.budgetId);
         let akAccountInfoLookups = 0;
 
         const callsBeforeRestartRecovery = akProviderCalls;
@@ -7695,8 +7736,9 @@ async function main(): Promise<void> {
           store: akStore,
           x402ServiceMarketplace: akMarket2,
           hostedTreasuryWorker: akWorker2,
+          devicePairingStore: akPairing,
           accountInfoSource: {
-            getAccountInfo: async (address) => {
+            getAccountInfo: async (address, network) => {
               akAccountInfoLookups += 1;
               if (address !== BUYER_A_CCD) return null;
               return {
@@ -7708,7 +7750,7 @@ async function main(): Promise<void> {
                       contents: {
                         credentialPublicKeys: {
                           threshold: 1,
-                          keys: { 0: { verifyKey: akProofPubKeyHex } },
+                          keys: { 0: { verifyKey: network === 'mainnet' ? akMainProofPubKeyHex : akProofPubKeyHex } },
                         },
                       },
                     },
@@ -7755,6 +7797,89 @@ async function main(): Promise<void> {
           assert.equal(bOwnRec.status, 200);
           const bOwnBody = (await bOwnRec.json()) as { output: { sha256: string } };
           assert.equal(bOwnBody.output.sha256, pngBSha, 'Buyer B must receive strictly their own pngB even when local paymentIdentifier collides');
+
+          // Paired-device per-budget entitlement: same owner on a different budget MUST NOT recover
+          // private hosted fulfilled OR pending records (nor observe digest conflicts!), while a device
+          // bound to the paid order's budget retains full recovery access across both identifier-only & raw paths.
+          const recoverDevice = async (token: string, alias: string, raw = false, body = '{}') => {
+            const response = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                'x-agent-os-recovery': '1',
+                'x-payment-identifier': alias,
+                Authorization: `Bearer ${token}`,
+                ...(raw
+                  ? {
+                      'payment-signature': encodeX402PaymentHeader({
+                        paymentId: 'pay_ak_a_1',
+                        paymentIdentifier: alias,
+                        network: 'ccd:testnet',
+                        asset: 'CCD',
+                        payTo: SELLER_CCD,
+                        amountAtomic: '5000000',
+                        decimals: 6,
+                        payer: BUYER_A_DID,
+                        txHash: `hosted:${internalPayA.internalPaymentId}`,
+                        settlementKind: 'hosted_allowance_payable',
+                        orderId: ordA.orderId,
+                        internalPaymentId: internalPayA.internalPaymentId,
+                      }),
+                    }
+                  : {}),
+              },
+              body,
+            });
+            return { status: response.status, body: await response.json() };
+          };
+          const deniedOtherBudget = await recoverDevice(akOtherBudgetToken, hostedPayId);
+          const deniedRawOtherBudget = await recoverDevice(akOtherBudgetToken, hostedPayId, true);
+          const absentOtherBudget = await recoverDevice(akOtherBudgetToken, 'pi_absent_other_budget');
+          assert.equal(deniedRawOtherBudget.status, 404);
+          assert.equal(deniedOtherBudget.status, 404, 'Identifier-only recovery must enforce paired device budget');
+          assert.deepEqual(deniedOtherBudget, absentOtherBudget);
+          assert.equal(
+            (await recoverDevice(akRightBudgetToken, hostedPayId)).status,
+            200,
+            'Paired device for the paid order budget retains identifier-only recovery access',
+          );
+          assert.equal(
+            (await recoverDevice(akRightBudgetToken, hostedPayId, true)).status,
+            200,
+            'Paired device for the paid order budget retains raw hosted recovery access',
+          );
+          // Pending hosted order: wrong-budget paired device with mismatched body MUST get opaque 404 (NEVER 409 digest disclosure!)
+          const pendingBudgetAlias = 'pi_pending_hosted_budget_scope_1';
+          akMarket2.recordPendingDelivery({
+            slug: 'ak-avatar-service',
+            txHash: `hosted:pending_${ordA.orderId}`,
+            paymentId: 'pay_pending_hosted_budget_1',
+            paymentIdentifier: pendingBudgetAlias,
+            ownerDid: BUYER_A_DID,
+            orderId: ordA.orderId,
+            payer: BUYER_A_DID,
+            settlementKind: 'hosted_allowance_payable',
+            internalPaymentId: internalPayA.internalPaymentId,
+            network: 'ccd:testnet',
+            asset: 'CCD',
+            amountDisplay: '5',
+            paidRail: akMarket2.getService('ak-avatar-service')!.paymentRails[0],
+            originalInput: { agentName: 'BuyerA', prompt: 'PENDING_BUDGET_BOUND_PROMPT' },
+            error: 'Pending test',
+            recordedAt: new Date().toISOString(),
+          });
+          const deniedPendingOtherBudget = await recoverDevice(
+            akOtherBudgetToken,
+            pendingBudgetAlias,
+            false,
+            JSON.stringify({ prompt: 'WRONG_BODY_MUST_NOT_DISCLOSE_409' }),
+          );
+          assert.equal(
+            deniedPendingOtherBudget.status,
+            404,
+            'Wrong-budget paired device on pending identifier-only order MUST get opaque 404 before digest check (never 409!)',
+          );
+          assert.deepEqual(deniedPendingOtherBudget, absentOtherBudget);
 
           // Oracle-free paymentIdentifier recovery:
           // (1) Unauthenticated probes (no Bearer token, no recovery proof) MUST return IDENTICAL 401 BEFORE
@@ -7951,6 +8076,35 @@ async function main(): Promise<void> {
                 body: '{}',
               });
               assert.equal(proofIdOk.status, 200, 'Same-owner valid Ed25519 proof on identifier-only recovery MUST return 200');
+              const mainSig = await signMessage(AccountAddress.fromBase58(BUYER_A_CCD), validRecMsg, akMainBuyerASigner);
+              const wrongProofNetwork = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': 'pi_ccd_single_1',
+                  'x-agent-os-recovery-network': 'ccd:mainnet',
+                  'x-agent-os-recovery-proof': JSON.stringify({ account: BUYER_A_CCD, signature: mainSig }),
+                },
+                body: '{}',
+              });
+              assert.equal(wrongProofNetwork.status, 404, 'Valid mainnet-only proof must not authorize testnet record');
+              const unsupportedProofNetwork = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': 'pi_ccd_single_1',
+                  'x-agent-os-recovery-network': 'ccd:unsupported-chain',
+                  'x-agent-os-recovery-proof': JSON.stringify({ account: BUYER_A_CCD, signature: mainSig }),
+                },
+                body: '{}',
+              });
+              assert.equal(
+                unsupportedProofNetwork.status,
+                401,
+                'Unsupported recovery-network header must be rejected (401), never silently defaulted',
+              );
               for (const header of ['x-payment', 'payment-signature']) {
                 const proofRawOk = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
                   method: 'POST',
