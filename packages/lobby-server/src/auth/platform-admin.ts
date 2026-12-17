@@ -9,10 +9,11 @@
  *    session token (`Authorization: Bearer <token>`). Untrusted body/query publisher strings
  *    NEVER establish identity or grant authority.
  *  - Identities are strictly network-bound (`did:ccd:mainnet:<addr>` != `did:ccd:testnet:<addr>`).
- *  - The fixed platform admin role is bound exclusively to the verified mainnet Concordium wallet
- *    `did:ccd:mainnet:4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H` (plus any optional
- *    mainnet DIDs listed in `AGENT_OS_PLATFORM_ADMIN_DIDS`). A testnet session or an
- *    unauthenticated claim NEVER receives admin authority.
+ *  - The fixed platform admin role is bound EXCLUSIVELY to the verified mainnet Concordium wallet
+ *    `did:ccd:mainnet:4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H`.
+ *    No runtime environment variable or unauthenticated claim can add or elevate another admin;
+ *    rotation requires an explicit signed source update and deployment.
+ *    A testnet session NEVER receives platform admin authority.
  */
 
 import type { IncomingMessage } from 'node:http';
@@ -78,33 +79,25 @@ export function parseConcordiumAddressOrDid(
 
 /**
  * Returns the exact set of authorized mainnet platform admin DIDs.
- * Always includes the fixed founder admin wallet `FIXED_PLATFORM_ADMIN_MAINNET_DID`.
+ * Enforces the strict single-admin policy: ONLY `FIXED_PLATFORM_ADMIN_MAINNET_DID`
+ * (`did:ccd:mainnet:4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H`) is permitted.
+ * Environment variables cannot expand or override this allowlist at runtime.
  */
-export function getPlatformAdminDids(env: NodeJS.ProcessEnv = process.env): Set<string> {
-  const admins = new Set<string>([FIXED_PLATFORM_ADMIN_MAINNET_DID]);
-  const extra = String(env.AGENT_OS_PLATFORM_ADMIN_DIDS || '').trim();
-  if (extra) {
-    for (const part of extra.split(',')) {
-      const candidate = part.trim();
-      if (STRICT_MAINNET_DID_RE.test(candidate)) {
-        admins.add(candidate);
-      }
-    }
-  }
-  return admins;
+export function getPlatformAdminDids(): Set<string> {
+  return new Set<string>([FIXED_PLATFORM_ADMIN_MAINNET_DID]);
 }
 
 /**
  * Checks whether an ALREADY-VERIFIED canonical Concordium DID holds the fixed platform admin role.
- * Strictly requires `did:ccd:mainnet:<address>`; testnet DIDs always return `false`.
+ * Strictly requires `did:ccd:mainnet:4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H`;
+ * testnet DIDs and all other wallets always return `false`.
  */
 export function isPlatformAdminDid(
   canonicalDid: string | undefined | null,
-  env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   const parsed = parseStrictConcordiumDid(canonicalDid);
   if (!parsed || parsed.network !== 'mainnet') return false;
-  return getPlatformAdminDids(env).has(parsed.canonicalDid);
+  return parsed.canonicalDid === FIXED_PLATFORM_ADMIN_MAINNET_DID;
 }
 
 export function extractBearerAuthorization(req: IncomingMessage): string {
@@ -158,7 +151,7 @@ export function requireVerifiedSellerPrincipal(
       canonicalDid: parsed.canonicalDid,
       network: parsed.network,
       address: parsed.address,
-      isPlatformAdmin: isPlatformAdminDid(parsed.canonicalDid, opts.env),
+      isPlatformAdmin: isPlatformAdminDid(parsed.canonicalDid),
       lobbyScope: session.lobbyId,
     },
   };

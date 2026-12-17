@@ -2203,6 +2203,7 @@ interface PersistedMarketplaceData {
   fulfilledOrders?: Record<string, X402FulfilledOrderRecord>;
   pendingDeliveries?: Record<string, X402PendingDeliveryRecord>;
   serviceAuditLog?: X402ServiceAuditEvent[];
+  quarantinedSlugs?: Record<string, { quarantinedAt: string; quarantinedBy: string; reason: string }>;
 }
 
 function normalizeBuyerRequirementsForQuote(raw?: X402BuyerZkpRequirements): X402BuyerZkpRequirements {
@@ -2233,6 +2234,7 @@ export class X402ServiceMarketplaceStore {
   private readonly fulfilledOrders = new Map<string, X402FulfilledOrderRecord>();
   private readonly pendingDeliveries = new Map<string, X402PendingDeliveryRecord>();
   private readonly serviceAuditLog: X402ServiceAuditEvent[] = [];
+  private readonly quarantinedSlugs = new Map<string, { quarantinedAt: string; quarantinedBy: string; reason: string }>();
   private readonly persistPath?: string;
   private readonly seedDefaults: boolean;
   private lockDepth = 0;
@@ -2655,6 +2657,14 @@ export class X402ServiceMarketplaceStore {
         this.fulfilledOrders.clear();
         this.pendingDeliveries.clear();
         this.serviceAuditLog.length = 0;
+        this.quarantinedSlugs.clear();
+      }
+      if (raw.quarantinedSlugs && typeof raw.quarantinedSlugs === 'object') {
+        for (const [qSlug, qMeta] of Object.entries(raw.quarantinedSlugs)) {
+          if (qMeta && typeof qMeta.quarantinedAt === 'string') {
+            this.quarantinedSlugs.set(slugifyServiceName(qSlug), structuredClone(qMeta));
+          }
+        }
       }
       if (Array.isArray(raw.services)) {
         for (const s of raw.services) {
@@ -2662,6 +2672,24 @@ export class X402ServiceMarketplaceStore {
             const copy = structuredClone(s);
             if (typeof copy.revision !== 'number' || !Number.isInteger(copy.revision) || copy.revision < 1) {
               copy.revision = 1;
+            }
+            // Migrate legacy pre-upgrade `verified: true` flags: public `verified` MUST derive
+            // strictly from explicit independent review evidence (`independentlyReviewed === true`).
+            copy.independentlyReviewed = copy.independentlyReviewed === true;
+            copy.verified = copy.independentlyReviewed;
+            // Preserve persisted moderation lock across restarts/reloads until explicitly released by admin.
+            const qLock = this.quarantinedSlugs.get(copy.slug);
+            if (qLock) {
+              copy.status = 'quarantined';
+              copy.quarantinedAt = copy.quarantinedAt ?? qLock.quarantinedAt;
+              copy.quarantinedBy = copy.quarantinedBy ?? qLock.quarantinedBy;
+              copy.quarantineReason = copy.quarantineReason ?? qLock.reason;
+            } else if (copy.status === 'quarantined') {
+              this.quarantinedSlugs.set(copy.slug, {
+                quarantinedAt: copy.quarantinedAt ?? copy.updatedAt ?? new Date().toISOString(),
+                quarantinedBy: copy.quarantinedBy ?? 'platform_admin',
+                reason: copy.quarantineReason ?? 'Quarantined by platform admin',
+              });
             }
             this.services.set(copy.slug, copy);
           }
@@ -2800,6 +2828,7 @@ export class X402ServiceMarketplaceStore {
         fulfilledOrders: Object.fromEntries(this.fulfilledOrders.entries()),
         pendingDeliveries: Object.fromEntries(this.pendingDeliveries.entries()),
         serviceAuditLog: [...this.serviceAuditLog],
+        quarantinedSlugs: Object.fromEntries(this.quarantinedSlugs.entries()),
       };
       const tmp = `${this.persistPath!}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
       try {
@@ -2920,6 +2949,12 @@ export class X402ServiceMarketplaceStore {
       this.loadFromDisk({ throwOnError: true, authoritative: true });
       const template = X402_SERVICE_TEMPLATES.find((t) => t.id === input.templateId) ?? X402_SERVICE_TEMPLATES[3];
       const existing = this.services.get(slug);
+      const quarantineLock = this.quarantinedSlugs.get(slug);
+      if (quarantineLock && !existing && input.actorRole !== 'platform_admin') {
+        throw new Error(
+          `${X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED}: Service slug "${slug}" is under an active admin moderation lock and cannot be re-created until explicitly released by a platform admin.`,
+        );
+      }
 
       if (mode === 'create' && existing) {
         throw new Error(
@@ -2954,11 +2989,26 @@ export class X402ServiceMarketplaceStore {
         existing &&
           (beforePayTos.length !== afterPayTos.length || beforePayTos.some((v, idx) => v !== afterPayTos[idx])),
       );
-      if (mode === 'edit' && payeeChanged && !input.confirmPayeeChange) {
+      if (mode === 'edit' && payeeChanged && input.confirmPayeeChange !== true) {
         throw new Error(
           `${X402_MERCHANT_ERROR_CODES.PAYEE_CHANGE_CONFIRMATION_REQUIRED}: Changing payment receiving addresses on "${slug}" requires explicit confirmPayeeChange: true.`,
         );
       }
+
+      const nextLobbyId = input.lobbyId !== undefined ? (String(input.lobbyId).trim() || undefined) : existing?.lobbyId;
+      const nextProvider = input.provider || template.defaultProvider;
+      const nextModelId = String(input.modelId || template.defaultModelId).trim();
+      const formatConnectors = (conns: X402ServiceMcpConnector[]): string =>
+        JSON.stringify(conns.map((c) => ({ url: c.url, toolName: c.toolName ?? '' })));
+      const materialTargetChanged = Boolean(
+        existing &&
+          (payeeChanged ||
+            existing.lobbyId !== nextLobbyId ||
+            existing.executionMode !== executionMode ||
+            existing.provider !== nextProvider ||
+            existing.modelId !== nextModelId ||
+            formatConnectors(existing.mcpConnectors) !== formatConnectors(normalizedMcpConnectors)),
+      );
 
       const now = new Date().toISOString();
       const suffix = publisherDid.split(':').pop()?.slice(0, 10).toLowerCase() || 'agent';
@@ -2966,11 +3016,15 @@ export class X402ServiceMarketplaceStore {
       // Preserve admin quarantine status across seller edits — only a verified platform admin can set or lift quarantine via updateServiceStatus.
       const requestedStatus = input.status === 'paused' ? 'paused' : input.status === 'active' ? 'active' : undefined;
       const nextStatus: X402ServiceListing['status'] =
-        existing?.status === 'quarantined' ? 'quarantined' : (requestedStatus || existing?.status || 'active');
-      const independentlyReviewed =
-        typeof input.independentlyReviewed === 'boolean'
+        existing?.status === 'quarantined' || quarantineLock
+          ? 'quarantined'
+          : (requestedStatus || existing?.status || 'active');
+      // Reset independent review status after any material change to payee, lobby, or execution target!
+      const independentlyReviewed = materialTargetChanged
+        ? false
+        : typeof input.independentlyReviewed === 'boolean'
           ? input.independentlyReviewed
-          : Boolean(existing?.independentlyReviewed ?? false);
+          : existing?.independentlyReviewed === true;
       const publisherVerified =
         typeof input.publisherVerified === 'boolean'
           ? input.publisherVerified
@@ -2991,9 +3045,9 @@ export class X402ServiceMarketplaceStore {
           ? [...new Set(input.attachedSkills.map((s) => String(s).trim()).filter(Boolean))]
           : template.defaultSkills.slice(),
         instructionPrompt: String(input.instructionPrompt || template.defaultInstructionPrompt).trim(),
-        lobbyId: input.lobbyId !== undefined ? (String(input.lobbyId).trim() || undefined) : existing?.lobbyId,
-        provider: input.provider || template.defaultProvider,
-        modelId: String(input.modelId || template.defaultModelId).trim(),
+        lobbyId: nextLobbyId,
+        provider: nextProvider,
+        modelId: nextModelId,
         executionMode,
         mcpConnectors: normalizedMcpConnectors,
         paymentRails: normalizedRails,
@@ -3071,13 +3125,20 @@ export class X402ServiceMarketplaceStore {
       svc.revision = prevRev + 1;
       svc.updatedAt = now;
       if (status === 'quarantined') {
+        const qReason = opts?.reason?.trim() || 'Quarantined by platform admin';
         svc.quarantinedAt = now;
         svc.quarantinedBy = cleanActor;
-        svc.quarantineReason = opts?.reason?.trim() || 'Quarantined by platform admin';
+        svc.quarantineReason = qReason;
+        this.quarantinedSlugs.set(svc.slug, {
+          quarantinedAt: now,
+          quarantinedBy: cleanActor,
+          reason: qReason,
+        });
       } else if (prevStatus === 'quarantined') {
         delete svc.quarantinedAt;
         delete svc.quarantinedBy;
         delete svc.quarantineReason;
+        this.quarantinedSlugs.delete(svc.slug);
       }
       this.appendServiceAudit({
         action: status === 'quarantined' ? 'quarantine' : prevStatus === 'quarantined' ? 'unquarantine' : 'status_change',
@@ -3274,7 +3335,7 @@ export class X402ServiceMarketplaceStore {
         executionMode: svc.executionMode,
         mcpConnectors: svc.mcpConnectors,
         settlementMode: svc.settlementMode,
-        verified: svc.verified,
+        verified: svc.independentlyReviewed === true,
         backendReady: svc.backendReady,
       },
       paymentId,
@@ -4341,7 +4402,8 @@ export class X402ServiceMarketplaceStore {
         name: s.title,
         description: s.description,
         category: s.category,
-        verified: s.verified,
+        verified: s.independentlyReviewed === true,
+        publisher_verified: Boolean(s.publisherVerified),
         payment_ready: true,
         base_url: `${cleanOrigin}/x402/services/${encodeURIComponent(s.slug)}`,
         invoke_url: `${cleanOrigin}/x402/services/${encodeURIComponent(s.slug)}/invoke`,

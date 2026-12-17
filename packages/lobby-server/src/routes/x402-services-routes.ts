@@ -1064,6 +1064,20 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           })
         : input.paymentRails;
 
+      if (
+        (body as Record<string, unknown>).confirmPayeeChange !== undefined &&
+        typeof (body as Record<string, unknown>).confirmPayeeChange !== 'boolean'
+      ) {
+        json(
+          {
+            ok: false,
+            code: X402_MERCHANT_ERROR_CODES.PAYEE_CHANGE_CONFIRMATION_REQUIRED,
+            error: 'confirmPayeeChange must be a literal boolean (true or false).',
+          },
+          400,
+        );
+        return;
+      }
       const published = x402Store.publishService({
         ...input,
         slug: canonicalSlug,
@@ -1071,10 +1085,10 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         mode: opts.mode,
         expectedRevision: typeof input.expectedRevision === 'number' ? input.expectedRevision : undefined,
         requireExpectedRevision: opts.mode === 'edit',
-        confirmPayeeChange: Boolean(input.confirmPayeeChange),
+        confirmPayeeChange: input.confirmPayeeChange === true,
         publisherVerified: true,
-        independentlyReviewed: existingSvc?.independentlyReviewed ?? false,
-        actorRole: 'owner',
+        independentlyReviewed: existingSvc?.independentlyReviewed === true,
+        actorRole: auth.principal.isPlatformAdmin ? 'platform_admin' : 'owner',
         requestId: getAuditRequestId(req),
         lobbyId: effectiveLobbyId || undefined,
         paymentRails: pricedRails,
@@ -1109,9 +1123,11 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
                 ? X402_MERCHANT_ERROR_CODES.PAYEE_CHANGE_CONFIRMATION_REQUIRED
                 : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND)
                   ? X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND
-                  : msg.includes(X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED)
-                    ? X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED
-                    : undefined;
+                  : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED)
+                    ? X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED
+                    : msg.includes(X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED)
+                      ? X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED
+                      : undefined;
       const status =
         code === X402_MERCHANT_ERROR_CODES.SERVICE_SLUG_CONFLICT ||
         code === X402_MERCHANT_ERROR_CODES.SERVICE_REVISION_CONFLICT ||
@@ -1119,7 +1135,8 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           ? 409
           : code === X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND
             ? 404
-            : code === X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED
+            : code === X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED ||
+                code === X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED
               ? 403
               : 400;
       json({ ok: false, ...(code ? { code } : {}), error: msg }, status);
@@ -1314,7 +1331,11 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
 
     if (req.method === 'POST' && action === 'invoke') {
       const svc = x402Store.getService(slug);
-      if (!svc) {
+      const effectiveSlug = svc?.slug ?? resolveCanonicalX402ServiceSlug(slug);
+      const preflightExplicitRecovery = String(req.headers['x-agent-os-recovery'] || '').trim() === '1';
+      // Allow authenticated buyer recovery (`x-agent-os-recovery: 1`) of already-fulfilled / pending paid orders
+      // even after a listing is quarantined or deleted; reject all non-recovery invocations immediately.
+      if (!svc && !preflightExplicitRecovery) {
         json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".` }, 404);
         return true;
       }
@@ -1383,6 +1404,10 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       ) as Record<string, unknown>;
 
       if (isDryRun) {
+        if (!svc) {
+          json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".` }, 404);
+          return true;
+        }
         let quote;
         try {
           quote = x402Store.buildHttp402Quote(svc.slug, publicOrigin);
@@ -1814,7 +1839,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         }
         const rawSig = envObj && 'signature' in envObj ? envObj.signature : parsedEnvelope;
         const headerNet = String(req.headers['x-agent-os-recovery-network'] || '').trim();
-        const defaultCcdNet = svc.paymentRails.find((r) => {
+        const defaultCcdNet = svc?.paymentRails.find((r) => {
           const c = normalizeMerchantChain(r.chain);
           return c === 'ccd:mainnet' || c === 'ccd:testnet';
         })?.chain;
@@ -1827,7 +1852,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         const refs = [...new Set([opts.paymentIdentifier, opts.txHash].map((r) => (r || '').trim().toLowerCase()).filter(Boolean))];
         for (const bindRef of refs) {
           try {
-            const recMsg = `agent-os-x402-recover-v1:${svc.slug}:${bindRef}:${payer}`;
+            const recMsg = `agent-os-x402-recover-v1:${effectiveSlug}:${bindRef}:${payer}`;
             const ok = await verifyAccountSignatureFresh(recMsg, payer, rawSig as any, net, accountInfoSource);
             if (ok) {
               return {
@@ -1877,7 +1902,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           return replyRecoveryAuthRequired();
         }
         const lookupScope = principalLookupScope(verifiedPrincipal);
-        const fulfilledById = x402Store.getFulfilledOrder(svc.slug, {
+        const fulfilledById = x402Store.getFulfilledOrder(effectiveSlug, {
           paymentIdentifier: headerPaymentIdentifier,
           ownerScope: lookupScope,
         });
@@ -1945,7 +1970,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           );
           return true;
         }
-        const pendingById = x402Store.getPendingDeliveryByLookup(svc.slug, {
+        const pendingById = x402Store.getPendingDeliveryByLookup(effectiveSlug, {
           paymentIdentifier: headerPaymentIdentifier,
           ownerScope: lookupScope,
         });
@@ -1966,6 +1991,26 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         if (!pendingDigestCheck.ok) {
           return replyRequestTermsMismatch(pendingDigestCheck);
         }
+        // Preserve reconciliation / refund path for paid pending deliveries when the listing is
+        // quarantined or deleted, without re-dispatching to the provider or admitting any new payment.
+        if (!svc || svc.status === 'quarantined') {
+          json(
+            {
+              ok: false,
+              pendingDelivery: true,
+              reconciliationRequired: true,
+              quarantined: true,
+              code: X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED,
+              paymentIdentifier: pendingById.paymentIdentifier ?? headerPaymentIdentifier,
+              orderId: pendingById.orderId,
+              txHash: pendingById.txHash,
+              error:
+                'This service is quarantined or removed; your paid pending order is preserved for operator reconciliation or refund without further provider dispatch.',
+            },
+            202,
+          );
+          return true;
+        }
         parsedPayment = {
           paymentId: pendingById.paymentId,
           paymentIdentifier: pendingById.paymentIdentifier ?? headerPaymentIdentifier,
@@ -1982,6 +2027,10 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           internalPaymentId: pendingById.internalPaymentId,
         };
       } else if (!rawPaymentHeader) {
+        if (!svc) {
+          json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".` }, 404);
+          return true;
+        }
         let quote;
         try {
           quote = x402Store.buildHttp402Quote(svc.slug, publicOrigin);
@@ -2046,8 +2095,12 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         );
         return true;
       }
-      // Block all new provider dispatch on quarantined services BEFORE touching seller keys or upstream providers,
+      // Block all new provider dispatch on deleted or quarantined services BEFORE touching seller keys or upstream providers,
       // while already-settled fulfilled orders and receipts remain retrievable above!
+      if (!svc) {
+        json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".` }, 404);
+        return true;
+      }
       if (svc.status === 'quarantined') {
         json(
           {

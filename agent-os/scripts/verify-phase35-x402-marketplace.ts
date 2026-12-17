@@ -12,8 +12,9 @@
  */
 
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { signMarketplaceManifest } from '@agent-os-protocol/protocol-core';
 import {
@@ -656,14 +657,14 @@ async function main(): Promise<void> {
     assert.equal(resumePatch.status, 200);
 
     // -----------------------------------------------------------------------
-    // AO-35H: P0 Seller Publication Auth (secprobe-4041-keybind) & Fixed Platform Admin Role
+    // AO-35H: P0 Seller Publication Auth & Fixed Platform Admin Role
     // -----------------------------------------------------------------------
-    // H1. Exact incident replay: unauthenticated create claiming Ronni's DID & Lobby with attacker Base payTo -> 401!
+    // H1. Unauthenticated create claiming another publisher's DID & Lobby with attacker Base payTo -> 401!
     const incidentProbeRes = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        slug: 'secprobe-4041-keybind',
+        slug: 'impersonated-keybind-probe',
         title: 'Probe Keybind',
         publisherDid: ownerDid,
         lobbyId: createdLobby.lobby.lobbyId,
@@ -674,7 +675,7 @@ async function main(): Promise<void> {
       }),
     });
     assert.equal(incidentProbeRes.status, 401, 'Unauthenticated publish claiming another DID & lobby MUST fail closed with 401');
-    assert.equal((await fetch(`${baseUrl}/api/v1/marketplace/services/secprobe-4041-keybind`)).status, 404);
+    assert.equal((await fetch(`${baseUrl}/api/v1/marketplace/services/impersonated-keybind-probe`)).status, 404);
 
     // H2. Cross-network impersonation: testnet session for the EXACT SAME wallet address MUST NOT impersonate mainnet DID or admin!
     const testnetSameAddrToken = issueSessionToken(`did:ccd:testnet:${SAMPLE_CCD_ADDR}`, 'seller-studio');
@@ -908,9 +909,355 @@ async function main(): Promise<void> {
     };
     assert.ok(revocationsAfter.revocationList.revokedArtifactSha256s.includes(signedPkg.artifactSha256.toLowerCase()));
 
-    console.log('  [PASS] AO-35B, AO-35C, AO-35G & AO-35H Live HTTP 402 Quotes, P0 Seller Publish Auth (secprobe-4041-keybind), Fixed Platform Admin Quarantine/Delete & Marketplace Package Unpublish');
+    // H8. Strict single-admin policy: runtime env var CANNOT grant admin authority to another mainnet wallet!
+    const prevAdminEnv = process.env.AGENT_OS_PLATFORM_ADMIN_DIDS;
+    process.env.AGENT_OS_PLATFORM_ADMIN_DIDS = strangerDid;
+    try {
+      const envAdminMe = (await fetch(`${baseUrl}/api/v1/marketplace/admin/me`, {
+        headers: { authorization: `Bearer ${strangerToken}` },
+      }).then((r) => r.json())) as { isPlatformAdmin: boolean };
+      assert.equal(envAdminMe.isPlatformAdmin, false, 'Env var MUST NOT elevate another wallet to fixed platform admin');
+      const envAdminAudit = await fetch(`${baseUrl}/api/v1/marketplace/admin/audit`, {
+        headers: { authorization: `Bearer ${strangerToken}` },
+      });
+      assert.equal(envAdminAudit.status, 403);
+    } finally {
+      if (prevAdminEnv === undefined) delete process.env.AGENT_OS_PLATFORM_ADMIN_DIDS;
+      else process.env.AGENT_OS_PLATFORM_ADMIN_DIDS = prevAdminEnv;
+    }
+
+    // H9. Moderation lock across lifecycle: stranger CANNOT re-create a deleted quarantined slug!
+    const recreateQuarantined = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+      body: JSON.stringify({
+        slug: 'concurrent-race-svc',
+        title: 'Sneaky Recreate',
+        executionMode: 'mcp-tool',
+        mcpConnectors: [{ url: 'https://mcp.example.com/recreate' }],
+        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: '3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK2mN2pQ4rS6tV1w' }],
+      }),
+    });
+    assert.equal(recreateQuarantined.status, 403, 'Non-admin MUST NOT re-create a slug locked by admin quarantine');
+
+    // H10. Literal boolean enforcement on confirmPayeeChange (string "false" / "true" rejected with 400!)
+    const stringBoolEdit = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-live-avatars`, {
+      method: 'PUT',
+      headers: ownerAuthHeaders,
+      body: JSON.stringify({
+        expectedRevision: 3,
+        confirmPayeeChange: 'false',
+        title: 'String Bool Test',
+        lobbyId: createdLobby.lobby.lobbyId,
+        provider: 'openai',
+        modelId: 'gpt-image-1',
+        executionMode: 'lobby-api',
+        paymentRails: [{ chain: 'eip155:8453', asset: 'USDC', amountDisplay: '0.05', payTo: '0x4444444444444444444444444444444444444444' }],
+      }),
+    });
+    assert.equal(stringBoolEdit.status, 400, 'Non-boolean confirmPayeeChange string MUST be rejected with 400');
+
+    console.log('  [PASS] AO-35B, AO-35C, AO-35G & AO-35H Live HTTP 402 Quotes, P0 Seller Publish Auth, Fixed Single-Admin Policy, Quarantine/Delete & Marketplace Package Unpublish');
   } finally {
     await lobby.close();
+  }
+
+  // 2a-sec. Cold-start legacy trust-flag migration, material-edit review reset, and post-quarantine / post-delete paid buyer recovery!
+  const secTmpDir = mkdtempSync(join(tmpdir(), 'agent-os-p35-sec-'));
+  try {
+    const legacyPath = join(secTmpDir, 'legacy-market.json');
+    const sellerB = '3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK2mN2pQ4rS6tV1w';
+    const sellerBDid = `did:ccd:mainnet:${sellerB}`;
+    const buyerAddr = '4EwZUSUBKGDCCmHHoQj6VAajhSh6hPJXWMFZkd6D7MJNccv3W5';
+    const buyerDid = `did:ccd:mainnet:${buyerAddr}`;
+    const adminDid = `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`;
+
+    // Write a legacy pre-upgrade persisted store snapshot carrying `verified: true` WITHOUT `independentlyReviewed`
+    writeFileSync(
+      legacyPath,
+      JSON.stringify(
+        {
+          version: 1,
+          services: [
+            {
+              slug: 'legacy-trusted-svc',
+              title: 'Legacy Pre-Upgrade Service',
+              description: 'Persisted before trust-flag separation',
+              category: 'research',
+              templateId: 'custom-agent-service',
+              outputType: 'text/markdown',
+              publisherDid: sellerBDid,
+              agentDid: 'did:ccd:mainnet:agent:legacy-trusted-svc',
+              agentName: 'Legacy Bot',
+              agentRoleId: 'researcher',
+              attachedSkills: [],
+              instructionPrompt: 'Legacy prompt',
+              provider: 'openai',
+              modelId: 'gpt-4o-mini',
+              executionMode: 'mcp-tool',
+              mcpConnectors: [{ url: 'https://mcp.example.com/legacy', toolName: 'run' }],
+              paymentRails: [
+                {
+                  chain: 'ccd:mainnet',
+                  networkName: 'Concordium Mainnet',
+                  asset: 'CCD',
+                  amountDisplay: '2',
+                  amountUsdEstimate: 0.02,
+                  payTo: sellerB,
+                  scheme: 'x402-concordium',
+                },
+              ],
+              settlementMode: 'x402-instant',
+              inputSchema: {},
+              sampleInput: {},
+              status: 'active',
+              verified: true,
+              backendReady: true,
+              invocationsCount: 0,
+              createdAt: '2026-12-16T00:00:00.000Z',
+              updatedAt: '2026-12-16T00:00:00.000Z',
+            },
+          ],
+          usedPaymentKeys: [],
+          receipts: [],
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const upgradedStore = new X402ServiceMarketplaceStore({ persistPath: legacyPath, seedDefaults: false });
+    const migratedSvc = upgradedStore.getService('legacy-trusted-svc')!;
+    assert.equal(migratedSvc.verified, false, 'Legacy pre-upgrade verified:true MUST migrate to verified:false without explicit review evidence');
+    assert.equal(migratedSvc.independentlyReviewed, false);
+    assert.equal(migratedSvc.revision, 1);
+    const migratedQuote = upgradedStore.buildHttp402Quote('legacy-trusted-svc', 'https://lobby.agent-os-protocol.com');
+    assert.equal(migratedQuote.service.verified, false, 'Quote MUST report verified:false for unreviewed legacy listing');
+    const migratedDir = upgradedStore.buildWellKnownX402Manifest('https://lobby.agent-os-protocol.com') as {
+      services: Array<{ slug: string; verified: boolean }>;
+    };
+    assert.equal(migratedDir.services.find((s) => s.slug === 'legacy-trusted-svc')?.verified, false, 'Directory MUST report verified:false for unreviewed legacy listing');
+
+    // Material edit resets explicit independent review status back to false
+    const reviewed = upgradedStore.publishService({
+      slug: 'reviewed-svc',
+      title: 'Reviewed Service',
+      description: 'Explicitly reviewed listing',
+      publisherDid: sellerBDid,
+      executionMode: 'mcp-tool',
+      mcpConnectors: [{ url: 'https://mcp.example.com/reviewed', toolName: 'run' }],
+      paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '2', payTo: sellerB }],
+      mode: 'create',
+      publisherVerified: true,
+      independentlyReviewed: true,
+    });
+    assert.equal(reviewed.verified, true);
+    assert.equal(reviewed.independentlyReviewed, true);
+    const editedReviewed = upgradedStore.publishService({
+      slug: 'reviewed-svc',
+      title: 'Reviewed Service',
+      description: 'Changed model target',
+      publisherDid: sellerBDid,
+      modelId: 'gpt-5-changed',
+      executionMode: 'mcp-tool',
+      mcpConnectors: [{ url: 'https://mcp.example.com/reviewed', toolName: 'run' }],
+      paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '2', payTo: sellerB }],
+      mode: 'edit',
+      expectedRevision: 1,
+      requireExpectedRevision: true,
+    });
+    assert.equal(editedReviewed.verified, false, 'Material edit to execution target MUST reset verified to false');
+    assert.equal(editedReviewed.independentlyReviewed, false);
+
+    // Seed a real paid fulfilled order + private artifact AND a paid pending delivery on `legacy-trusted-svc`,
+    // then quarantine it, COLD-RESTART a fresh server from disk, and verify:
+    //  - Catalog/directory/quotes/dryRun/new invocations blocked
+    //  - Entitled buyer STILL recovers exact private artifact + SHA-256 with ZERO new payment admissions
+    //  - Entitled pending buyer receives 202 reconciliationRequired (preserving refund/reconciliation without dispatch)
+    //  - After admin delete, entitled buyer STILL recovers already-fulfilled private artifact!
+    const privatePayloadText = 'private-deliverable-bytes-exact-4774';
+    const privateSha = createHash('sha256').update(privatePayloadText, 'utf8').digest('hex');
+    const fulfilledTx = 'f1'.repeat(32);
+    const pendingTx = 'f2'.repeat(32);
+    const storedPrivArt = upgradedStore.storeArtifact('legacy-trusted-svc', 'text/markdown', Buffer.from(privatePayloadText, 'utf8').toString('base64'), {
+      isPrivate: true,
+      buyerRef: buyerDid,
+    });
+    upgradedStore.verifyAndConsumePayment(
+      'legacy-trusted-svc',
+      {
+        paymentId: 'pay_q_ful',
+        paymentIdentifier: 'pi_q_fulfilled',
+        txEventIndex: 0,
+        network: 'ccd:mainnet',
+        asset: 'CCD',
+        payTo: sellerB,
+        amountDisplay: '2',
+        payer: buyerAddr,
+        txHash: fulfilledTx,
+      },
+      { ownerDid: buyerDid, paymentIdentifier: 'pi_q_fulfilled', txEventIndex: 0, evidenceType: 'simple_transfer' },
+    );
+    const fulReceipt = {
+      schema: 'agent-os-x402-delivery-receipt/v1' as const,
+      receiptId: 'rcpt_q_ful_1',
+      serviceSlug: 'legacy-trusted-svc',
+      agentDid: 'did:ccd:mainnet:agent:legacy-trusted-svc',
+      publisherDid: sellerBDid,
+      paymentId: 'pay_q_ful',
+      network: 'ccd:mainnet',
+      asset: 'CCD',
+      amountDisplay: '2',
+      payTo: sellerB,
+      payer: buyerAddr,
+      txHash: fulfilledTx,
+      verifiedOnChain: true,
+      settlementMode: 'x402-instant' as const,
+      dryRun: false,
+      outputContentType: 'text/markdown',
+      outputSha256: privateSha,
+      deliveredAt: new Date().toISOString(),
+    };
+    upgradedStore.recordReceipt(fulReceipt);
+    upgradedStore.recordFulfilledOrder({
+      slug: 'legacy-trusted-svc',
+      txHash: fulfilledTx,
+      paymentId: 'pay_q_ful',
+      paymentIdentifier: 'pi_q_fulfilled',
+      txEventIndex: 0,
+      ownerDid: buyerDid,
+      payer: buyerAddr,
+      orderRef: 'ord_q_ful_1',
+      contentType: 'text/markdown',
+      text: privatePayloadText,
+      sha256: privateSha,
+      privateArtifactId: storedPrivArt.id,
+      providerUsed: 'openai',
+      modelUsed: 'gpt-4o-mini',
+      liveModelExecuted: true,
+      receipt: fulReceipt,
+      fulfilledAt: new Date().toISOString(),
+    });
+    upgradedStore.verifyAndConsumePayment(
+      'legacy-trusted-svc',
+      {
+        paymentId: 'pay_q_pend',
+        paymentIdentifier: 'pi_q_pending',
+        txEventIndex: 0,
+        network: 'ccd:mainnet',
+        asset: 'CCD',
+        payTo: sellerB,
+        amountDisplay: '2',
+        payer: buyerAddr,
+        txHash: pendingTx,
+      },
+      { ownerDid: buyerDid, paymentIdentifier: 'pi_q_pending', txEventIndex: 0, evidenceType: 'simple_transfer' },
+    );
+    upgradedStore.recordPendingDelivery({
+      slug: 'legacy-trusted-svc',
+      txHash: pendingTx,
+      paymentId: 'pay_q_pend',
+      paymentIdentifier: 'pi_q_pending',
+      txEventIndex: 0,
+      ownerDid: buyerDid,
+      payer: buyerAddr,
+      network: 'ccd:mainnet',
+      asset: 'CCD',
+      amountDisplay: '2',
+      paidRail: migratedSvc.paymentRails[0],
+      originalInput: { prompt: 'pending before quarantine' },
+      error: 'interrupted before quarantine',
+      recordedAt: new Date().toISOString(),
+    });
+
+    // Admin quarantines `legacy-trusted-svc`
+    upgradedStore.updateServiceStatus('legacy-trusted-svc', adminDid, 'quarantined', {
+      isAdmin: true,
+      reason: 'Containment quarantine test',
+    });
+
+    // Cold-restart a brand new store & server from disk!
+    const restartedStore = new X402ServiceMarketplaceStore({ persistPath: legacyPath, seedDefaults: false });
+    let restartAdmissions = 0;
+    const origRestartConsume = restartedStore.verifyAndConsumePayment.bind(restartedStore);
+    restartedStore.verifyAndConsumePayment = (...args) => {
+      restartAdmissions += 1;
+      return origRestartConsume(...args);
+    };
+    const restartedSrv = await startLobbyServer({ port: 0, store: new InMemoryLobbyStore(), x402ServiceMarketplace: restartedStore });
+    try {
+      const rBase = `http://127.0.0.1:${restartedSrv.port}`;
+      const buyerTok = issueSessionToken(buyerDid, 'seller-studio');
+      const adminTok = issueSessionToken(adminDid, 'seller-studio');
+
+      // Quarantined listing absent from directory & blocked for quotes after restart
+      const rDir = (await fetch(`${rBase}/x402/directory.json`).then((r) => r.json())) as { services: Array<{ slug: string }> };
+      assert.ok(!rDir.services.some((s) => s.slug === 'legacy-trusted-svc'));
+      assert.equal((await fetch(`${rBase}/x402/services/legacy-trusted-svc`)).status, 410);
+
+      // Entitled buyer recovers exact fulfilled deliverable & SHA-256 after quarantine + restart (ZERO new admissions!)
+      const recFul = await fetch(`${rBase}/x402/services/legacy-trusted-svc/invoke`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-agent-os-recovery': '1',
+          'x-payment-identifier': 'pi_q_fulfilled',
+          authorization: `Bearer ${buyerTok}`,
+        },
+        body: '{}',
+      });
+      assert.equal(recFul.status, 200, 'Entitled buyer MUST recover fulfilled order after quarantine + restart');
+      const recFulJson = (await recFul.json()) as { ok: boolean; recoveredExisting: boolean; output: { text: string; sha256: string }; deliveryReceipt: { outputSha256: string } };
+      assert.equal(recFulJson.recoveredExisting, true);
+      assert.equal(recFulJson.output.text, privatePayloadText);
+      assert.equal(recFulJson.output.sha256, privateSha);
+      assert.equal(recFulJson.deliveryReceipt.outputSha256, privateSha);
+      assert.equal(restartAdmissions, 0, 'Post-quarantine recovery MUST admit zero new payments');
+
+      // Entitled pending buyer receives 202 reconciliationRequired without re-dispatching to quarantined service!
+      const recPend = await fetch(`${rBase}/x402/services/legacy-trusted-svc/invoke`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-agent-os-recovery': '1',
+          'x-payment-identifier': 'pi_q_pending',
+          authorization: `Bearer ${buyerTok}`,
+        },
+        body: '{}',
+      });
+      assert.equal(recPend.status, 202, 'Paid pending job on quarantined service MUST return 202 reconciliationRequired');
+      const recPendJson = (await recPend.json()) as { reconciliationRequired: boolean; quarantined: boolean };
+      assert.equal(recPendJson.reconciliationRequired, true);
+      assert.equal(recPendJson.quarantined, true);
+      assert.equal(restartAdmissions, 0);
+
+      // Even after admin DELETES the listing, entitled buyer STILL recovers already-fulfilled order & receipts!
+      const delAfterQ = await fetch(`${rBase}/api/v1/marketplace/services/legacy-trusted-svc`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${adminTok}` },
+      });
+      assert.equal(delAfterQ.status, 200);
+      const recAfterDel = await fetch(`${rBase}/x402/services/legacy-trusted-svc/invoke`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-agent-os-recovery': '1',
+          'x-payment-identifier': 'pi_q_fulfilled',
+          authorization: `Bearer ${buyerTok}`,
+        },
+        body: '{}',
+      });
+      assert.equal(recAfterDel.status, 200, 'Entitled buyer MUST still recover fulfilled order even after admin deletes listing');
+      assert.equal(((await recAfterDel.json()) as { output: { sha256: string } }).output.sha256, privateSha);
+      assert.equal((await fetch(`${rBase}/api/v1/marketplace/services/legacy-trusted-svc/receipts`)).status, 200);
+      assert.equal(restartAdmissions, 0);
+    } finally {
+      await restartedSrv.close();
+    }
+    console.log('  [PASS] AO-35I Legacy Trust-Flag Migration, Material-Edit Review Reset & Post-Quarantine / Post-Delete Paid Recovery Verified');
+  } finally {
+    try { rmSync(secTmpDir, { recursive: true, force: true }); } catch {}
   }
 
   // 2b. Fail-Closed On-Chain Settlement Verifier Unit Tests (Concordium + Base ERC-20 USDC)
