@@ -2750,18 +2750,23 @@ export class AuthoritativeOrderEngine {
         );
       }
       const nowIso = new Date(this.nowFn()).toISOString();
-      order.status = 'refunded';
+      const settlementRef = input.refundSettlementRef?.trim() || input.refundTxHash?.trim() || '';
+      const hasSettlementEvidence = Boolean(settlementRef);
+      // Never promote an order to terminal `refunded` without a durable settlement reference
+      // (internal ledger journal `entryId` or finalized on-chain `refundTxHash`); remain `refund_pending`
+      // until settlement evidence is confirmed!
+      order.status = hasSettlementEvidence ? 'refunded' : 'refund_pending';
       order.reservationActive = false;
       order.delivery = undefined;
       order.deliveryClaim = undefined;
       order.refund = {
-        status: 'completed',
+        status: hasSettlementEvidence ? 'completed' : 'pending',
         caseId: input.caseId,
         refundedAtomic: input.refundedAtomic,
         initiatedAt: order.refund?.initiatedAt || nowIso,
-        refundedAt: nowIso,
+        refundedAt: hasSettlementEvidence ? nowIso : '',
         refundIdempotencyKey: input.refundIdempotencyKey || order.refund?.refundIdempotencyKey || `ref_${order.orderId}`,
-        ...(input.refundSettlementRef ? { refundSettlementRef: input.refundSettlementRef } : {}),
+        ...(settlementRef ? { refundSettlementRef: settlementRef } : {}),
         ...(input.refundTxHash ? { refundTxHash: input.refundTxHash } : {}),
         reason: input.reason,
         ownerDid: order.ownerDid,

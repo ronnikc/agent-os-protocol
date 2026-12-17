@@ -3833,7 +3833,8 @@ function initLauncher() {
   }
 
   /** Bug #2 fix: Single canonical x402 payment header serializer emitting exact `payTo` + `amountDisplay` + `amountAtomic`! */
-  function encodeX402PaymentHeaderBrowser({ paymentId, network, asset, payTo, amountAtomic, decimals = 6, payer, txHash, settlementKind, orderId }) {
+  function encodeX402PaymentHeaderBrowser({ paymentId, paymentIdentifier, txEventIndex, network, asset, payTo, amountAtomic, decimals = 6, payer, txHash, settlementKind, orderId }) {
+    const cleanOpId = typeof paymentIdentifier === 'string' && paymentIdentifier.trim() ? paymentIdentifier.trim() : '';
     const payload = {
       network,
       asset: String(asset || 'CCD').toUpperCase(),
@@ -3843,6 +3844,15 @@ function initLauncher() {
       payer,
       txHash,
       ...(paymentId ? { paymentId } : {}),
+      ...(cleanOpId
+        ? {
+            paymentIdentifier: cleanOpId,
+            extensions: { 'payment-identifier': { info: { id: cleanOpId } } },
+          }
+        : {}),
+      ...(typeof txEventIndex === 'number' && Number.isInteger(txEventIndex) && txEventIndex >= 0
+        ? { txEventIndex }
+        : {}),
       ...(settlementKind ? { settlementKind } : {}),
       ...(orderId ? { orderId } : {}),
     };
@@ -5684,6 +5694,8 @@ function initLauncher() {
     savePendingDedicatedIntent(pendingRec);
     const paymentHdr = encodeX402PaymentHeaderBrowser({
       paymentId: pendingRec.paymentId,
+      paymentIdentifier: pendingRec.intentId,
+      txEventIndex: 0,
       network,
       asset: 'CCD',
       payTo: order.quote.payeeAddress,
@@ -5698,6 +5710,7 @@ function initLauncher() {
       'content-type': 'application/json',
       Accept: 'application/json',
       'x-payment': paymentHdr,
+      ...(pendingRec.intentId ? { 'x-payment-identifier': pendingRec.intentId } : {}),
       ...(isDeliveryRecovery ? { 'x-agent-os-recovery': '1' } : {}),
     };
     const invRes = await ownerAuthorizedFetch(

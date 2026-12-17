@@ -562,6 +562,7 @@ export {
   executeX402Service,
   formatBaseUnitsToDecimal,
   normalizeMerchantChain,
+  normalizeX402TxHashForChain,
   parseDecimalToBaseUnitsStrict,
   parseQuotedX402Rail,
   parseX402PaymentHeader,

@@ -1058,7 +1058,14 @@ export function buildX402PaymentHeaderPayload(input: BuildX402PaymentHeaderInput
   };
   if (input.paymentId) payload.paymentId = input.paymentId;
   if (typeof input.paymentIdentifier === 'string' && input.paymentIdentifier.trim()) {
-    payload.paymentIdentifier = input.paymentIdentifier.trim();
+    const cleanId = input.paymentIdentifier.trim();
+    payload.paymentIdentifier = cleanId;
+    // Standard x402 `payment-identifier` extension mapping alongside compatibility field
+    payload.extensions = {
+      'payment-identifier': {
+        info: { id: cleanId },
+      },
+    };
   }
   if (input.txEventIndex !== undefined) payload.txEventIndex = input.txEventIndex;
   if (input.payer) payload.payer = input.payer;
@@ -1105,14 +1112,21 @@ export function parseX402PaymentHeader(rawHeader: string | undefined | null): X4
           continue;
         }
       }
+      const extPaymentIdRaw = (
+        (parsed.extensions as Record<string, unknown> | undefined)?.['payment-identifier'] as
+          | { info?: { id?: unknown } }
+          | undefined
+      )?.info?.id;
       const rawPaymentIdentifier =
         typeof parsed.paymentIdentifier === 'string' && parsed.paymentIdentifier.trim()
           ? parsed.paymentIdentifier.trim()
-          : typeof parsed.paymentNonce === 'string' && parsed.paymentNonce.trim()
-            ? parsed.paymentNonce.trim()
-            : typeof parsed.authorizationNonce === 'string' && parsed.authorizationNonce.trim()
-              ? parsed.authorizationNonce.trim()
-              : undefined;
+          : typeof extPaymentIdRaw === 'string' && extPaymentIdRaw.trim()
+            ? extPaymentIdRaw.trim()
+            : typeof parsed.paymentNonce === 'string' && parsed.paymentNonce.trim()
+              ? parsed.paymentNonce.trim()
+              : typeof parsed.authorizationNonce === 'string' && parsed.authorizationNonce.trim()
+                ? parsed.authorizationNonce.trim()
+                : undefined;
       const rawTxEventIndex =
         typeof parsed.txEventIndex === 'number' && Number.isInteger(parsed.txEventIndex) && parsed.txEventIndex >= 0
           ? parsed.txEventIndex
@@ -1381,20 +1395,43 @@ export interface X402PaymentRecoveryLookup {
   paymentIdentifier?: string;
   txHash?: string;
   txEventIndex?: number;
+  /** Optional chain / network used to preserve case for case-sensitive rails (e.g. Solana Base58). */
+  network?: string;
+  /** Authenticated owner/payer scope preventing local `paymentIdentifier` collisions across buyers. */
+  ownerScope?: string;
 }
 
 /**
- * Canonical per-payment storage/lock key supporting client-known pre-payment identifiers AND
- * multiple payments settling inside a single batch transaction (`txHash` + `txEventIndex`).
+ * Normalizes a transaction reference for replay & lookup keying:
+ *  - Lowercases case-insensitive hex hashes (`ccd:`, `eip155:`, `hosted:`).
+ *  - Preserves exact case for case-sensitive schemes such as Solana Base58 signatures (`solana:`).
+ */
+export function normalizeX402TxHashForChain(chain: string | undefined, txHash: string): string {
+  const clean = String(txHash || '').trim();
+  if (!clean) return '';
+  const normChain = String(chain || '').trim().toLowerCase();
+  if (normChain.startsWith('solana:') || (!normChain && /^[1-9A-HJ-NP-Za-km-z]{64,96}$/.test(clean) && !/^[0-9a-fA-F]{64}$/.test(clean))) {
+    return clean;
+  }
+  return clean.toLowerCase();
+}
+
+/**
+ * Canonical per-payment storage/lock key supporting opaque case-sensitive `paymentIdentifier`
+ * scoped per owner (`ownerScope`) AND multiple payments settling inside a single batch transaction
+ * (`txHash` + `txEventIndex`).
  */
 export function buildX402PaymentRecoveryKey(
   slug: string,
   lookup: X402PaymentRecoveryLookup,
 ): string {
   const cleanSlug = String(slug || '').trim().toLowerCase();
-  const cleanId = typeof lookup.paymentIdentifier === 'string' ? lookup.paymentIdentifier.trim().toLowerCase() : '';
-  if (cleanId) return `id:${cleanSlug}:${cleanId}`;
-  const cleanTx = typeof lookup.txHash === 'string' ? lookup.txHash.trim().toLowerCase() : '';
+  const cleanId = typeof lookup.paymentIdentifier === 'string' ? lookup.paymentIdentifier.trim() : '';
+  const cleanOwner = typeof lookup.ownerScope === 'string' ? lookup.ownerScope.trim() : '';
+  if (cleanId) {
+    return cleanOwner ? `id:${cleanSlug}:${cleanOwner}:${cleanId}` : `id:${cleanSlug}:${cleanId}`;
+  }
+  const cleanTx = normalizeX402TxHashForChain(lookup.network, lookup.txHash || '');
   if (typeof lookup.txEventIndex === 'number' && Number.isInteger(lookup.txEventIndex) && lookup.txEventIndex >= 0) {
     return `${cleanSlug}:${cleanTx}#${lookup.txEventIndex}`;
   }
@@ -1800,7 +1837,7 @@ export class X402ServiceMarketplaceStore {
   validatePaymentHeader(
     slug: string,
     payment: X402ParsedPaymentHeader,
-    options?: { deferEventReplayUntilVerified?: boolean },
+    options?: { deferEventReplayUntilVerified?: boolean; ownerScope?: string },
   ): { rail: X402PaymentRail; paymentId: string; txHash: string; payer: string; replayKeys: string[] } {
     const svc = this.getService(slug);
     if (!svc) throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".`);
@@ -1834,29 +1871,31 @@ export class X402ServiceMarketplaceStore {
 
     const paymentId = payment.paymentId || `pay_${randomBytes(6).toString('hex')}`;
     const paymentIdentifier = payment.paymentIdentifier?.trim() || undefined;
+    const ownerScope = (options?.ownerScope || payment.payer || '').trim() || undefined;
     const txEventIndex =
       typeof payment.txEventIndex === 'number' && Number.isInteger(payment.txEventIndex) && payment.txEventIndex >= 0
         ? payment.txEventIndex
         : undefined;
     const replayKeys = [`pid:${slug}:${paymentId}`];
     if (paymentIdentifier) {
-      replayKeys.push(`id:${slug}:${paymentIdentifier.toLowerCase()}`);
+      // Scope opaque case-sensitive paymentIdentifier per owner so two distinct buyers never collide on local IDs!
+      replayKeys.push(ownerScope ? `id:${slug}:${ownerScope}:${paymentIdentifier}` : `id:${slug}:${paymentIdentifier}`);
     }
     // SECURITY INVARIANT: On-chain transaction replay protection MUST be scoped strictly by the
-    // verifier-proven on-chain event index (`tx:<chain>:<txHash>#<eventIndex>`), NEVER by an
-    // arbitrary caller-chosen `paymentIdentifier`!
+    // verifier-proven on-chain event index (`tx:<chain>:<normTxHash>#<eventIndex>`), NEVER by an
+    // arbitrary caller-chosen `paymentIdentifier`! Case is preserved for Solana Base58 signatures.
     const effectiveEventIndex = txEventIndex ?? 0;
     const txReplayKeysToCheck: string[] = [];
     if (txHash) {
-      const eventReplayKey = `tx:${rail.chain}:${txHash.toLowerCase()}#${effectiveEventIndex}`;
-      const legacyBareKey = `tx:${rail.chain}:${txHash.toLowerCase()}`;
+      const normTx = normalizeX402TxHashForChain(rail.chain, txHash);
+      const eventReplayKey = `tx:${rail.chain}:${normTx}#${effectiveEventIndex}`;
+      const legacyBareKey = `tx:${rail.chain}:${normTx}`;
       if (!options?.deferEventReplayUntilVerified || txEventIndex !== undefined) {
         replayKeys.push(eventReplayKey);
         if (effectiveEventIndex === 0) {
           txReplayKeysToCheck.push(legacyBareKey);
         }
       } else {
-        // Still reject legacy bare-tx locks before hitting RPC
         txReplayKeysToCheck.push(legacyBareKey);
       }
     }
@@ -1900,7 +1939,8 @@ export class X402ServiceMarketplaceStore {
     paymentIdentifier?: string;
     txEventIndex?: number;
   } {
-    const validated = this.validatePaymentHeader(slug, payment);
+    const ownerScope = (pendingJob?.ownerDid || payment.payer || '').trim() || undefined;
+    const validated = this.validatePaymentHeader(slug, payment, { ownerScope });
     const svc = this.getService(slug)!;
     const effectivePaymentIdentifier = pendingJob?.paymentIdentifier?.trim() || payment.paymentIdentifier?.trim() || undefined;
     const effectiveTxEventIndex =
@@ -1917,6 +1957,8 @@ export class X402ServiceMarketplaceStore {
           paymentIdentifier: effectivePaymentIdentifier,
           txHash: validated.txHash,
           txEventIndex: effectiveTxEventIndex,
+          network: validated.rail.chain,
+          ownerScope: pendingJob?.ownerDid || validated.payer,
         });
         if (!this.pendingDeliveries.has(pendingKey)) {
           this.pendingDeliveries.set(pendingKey, {
@@ -1966,16 +2008,20 @@ export class X402ServiceMarketplaceStore {
     paymentId: string,
     chain: string,
     txHash: string,
-    opts?: { paymentIdentifier?: string; txEventIndex?: number },
+    opts?: { paymentIdentifier?: string; txEventIndex?: number; ownerScope?: string },
   ): void {
     const svc = this.getService(slug);
     this.usedPaymentKeys.delete(`pid:${slug}:${paymentId}`);
     if (opts?.paymentIdentifier) {
-      this.usedPaymentKeys.delete(`id:${slug}:${opts.paymentIdentifier.trim().toLowerCase()}`);
+      const cleanId = opts.paymentIdentifier.trim();
+      this.usedPaymentKeys.delete(`id:${slug}:${cleanId}`);
+      if (opts.ownerScope) {
+        this.usedPaymentKeys.delete(`id:${slug}:${opts.ownerScope.trim()}:${cleanId}`);
+      }
     }
     if (txHash) {
       const normChain = normalizeMerchantChain(chain);
-      const normTx = txHash.toLowerCase();
+      const normTx = normalizeX402TxHashForChain(normChain, txHash);
       this.usedPaymentKeys.delete(`tx:${normChain}:${normTx}`);
       this.usedPaymentKeys.delete(`tx:${normChain}:${normTx}#${opts?.txEventIndex ?? 0}`);
     }
@@ -2232,23 +2278,28 @@ export class X402ServiceMarketplaceStore {
   }
 
   recordFulfilledOrder(record: X402FulfilledOrderRecord): void {
+    const recOwner = record.ownerDid || record.payer;
     const key = buildX402PaymentRecoveryKey(record.slug, {
       paymentIdentifier: record.paymentIdentifier,
       txHash: record.txHash,
       txEventIndex: record.txEventIndex,
+      network: record.receipt.network,
+      ownerScope: recOwner,
     });
     this.fulfilledOrders.set(key, record);
     this.pendingDeliveries.delete(key);
-    // Clean any legacy or alternate-key pending entry for the exact same payment
+    const recTxNorm = normalizeX402TxHashForChain(record.receipt.network, record.txHash);
+    // Clean any legacy or alternate-key pending entry for the EXACT SAME owner + payment
     for (const [pk, pv] of this.pendingDeliveries.entries()) {
       if (pv.slug !== record.slug) continue;
-      if (record.paymentIdentifier && pv.paymentIdentifier?.toLowerCase() === record.paymentIdentifier.toLowerCase()) {
+      const pvOwner = pv.ownerDid || pv.payer;
+      if (record.paymentIdentifier && pv.paymentIdentifier === record.paymentIdentifier && pvOwner === recOwner) {
         this.pendingDeliveries.delete(pk);
       } else if (
         !record.paymentIdentifier &&
         !pv.paymentIdentifier &&
-        pv.txHash.toLowerCase() === record.txHash.toLowerCase() &&
-        pv.txEventIndex === record.txEventIndex
+        normalizeX402TxHashForChain(pv.network ?? record.receipt.network, pv.txHash) === recTxNorm &&
+        (pv.txEventIndex ?? 0) === (record.txEventIndex ?? 0)
       ) {
         this.pendingDeliveries.delete(pk);
       }
@@ -2260,18 +2311,35 @@ export class X402ServiceMarketplaceStore {
     const primaryKey = buildX402PaymentRecoveryKey(slug, lookup);
     const direct = this.fulfilledOrders.get(primaryKey);
     if (direct) return direct;
-    const cleanId = lookup.paymentIdentifier?.trim().toLowerCase();
-    const cleanTx = lookup.txHash?.trim().toLowerCase();
+    const cleanId = lookup.paymentIdentifier?.trim();
+    const cleanOwner = lookup.ownerScope?.trim();
+    const cleanTx = normalizeX402TxHashForChain(lookup.network, lookup.txHash || '');
     if (cleanId) {
+      const idMatches: X402FulfilledOrderRecord[] = [];
       for (const rec of this.fulfilledOrders.values()) {
-        if (rec.slug === slug && rec.paymentIdentifier?.toLowerCase() === cleanId) return rec;
+        if (rec.slug !== slug || rec.paymentIdentifier !== cleanId) continue;
+        if (cleanOwner) {
+          const recOwner = rec.ownerDid || rec.payer;
+          if (
+            recOwner === cleanOwner ||
+            recOwner.toLowerCase() === cleanOwner.toLowerCase() ||
+            cleanOwner.toLowerCase().endsWith(`:${recOwner.toLowerCase()}`) ||
+            recOwner.toLowerCase().endsWith(`:${cleanOwner.toLowerCase()}`)
+          ) {
+            return rec;
+          }
+          continue;
+        }
+        idMatches.push(rec);
       }
+      if (!cleanOwner && idMatches.length === 1) return idMatches[0];
       return undefined;
     }
     if (cleanTx) {
       const txMatches: X402FulfilledOrderRecord[] = [];
       for (const rec of this.fulfilledOrders.values()) {
-        if (rec.slug !== slug || rec.txHash.toLowerCase() !== cleanTx) continue;
+        if (rec.slug !== slug) continue;
+        if (normalizeX402TxHashForChain(lookup.network ?? rec.receipt.network, rec.txHash) !== cleanTx) continue;
         if (lookup.txEventIndex !== undefined) {
           const recIdx = rec.txEventIndex ?? 0;
           if (recIdx === lookup.txEventIndex) return rec;
@@ -2279,12 +2347,25 @@ export class X402ServiceMarketplaceStore {
           txMatches.push(rec);
         }
       }
-      // Only resolve an ambiguous txHash-only lookup when strictly 1 single-event record exists for that txHash
+      // Only resolve a txHash-only lookup when strictly 1 single-event record exists for that txHash
       if (lookup.txEventIndex === undefined && txMatches.length === 1 && (txMatches[0]!.txEventIndex === undefined || txMatches[0]!.txEventIndex === 0)) {
         return txMatches[0];
       }
     }
     return undefined;
+  }
+
+  /** Checks whether ANY buyer owns a fulfilled or pending record under `paymentIdentifier` (for 403 vs 404 distinction). */
+  hasAnyRecordForPaymentIdentifier(slug: string, paymentIdentifier: string): boolean {
+    const cleanId = paymentIdentifier.trim();
+    if (!cleanId) return false;
+    for (const rec of this.fulfilledOrders.values()) {
+      if (rec.slug === slug && rec.paymentIdentifier === cleanId) return true;
+    }
+    for (const rec of this.pendingDeliveries.values()) {
+      if (rec.slug === slug && rec.paymentIdentifier === cleanId) return true;
+    }
+    return false;
   }
 
   getFulfilledOrderByTxHash(slug: string, txHash: string): X402FulfilledOrderRecord | undefined {
@@ -2296,6 +2377,8 @@ export class X402ServiceMarketplaceStore {
       paymentIdentifier: record.paymentIdentifier,
       txHash: record.txHash,
       txEventIndex: record.txEventIndex,
+      network: record.network ?? record.paidRail?.chain,
+      ownerScope: record.ownerDid || record.payer,
     });
     const prev = this.pendingDeliveries.get(key);
     this.pendingDeliveries.set(key, {
@@ -2311,18 +2394,35 @@ export class X402ServiceMarketplaceStore {
     const primaryKey = buildX402PaymentRecoveryKey(slug, lookup);
     const direct = this.pendingDeliveries.get(primaryKey);
     if (direct) return direct;
-    const cleanId = lookup.paymentIdentifier?.trim().toLowerCase();
-    const cleanTx = lookup.txHash?.trim().toLowerCase();
+    const cleanId = lookup.paymentIdentifier?.trim();
+    const cleanOwner = lookup.ownerScope?.trim();
+    const cleanTx = normalizeX402TxHashForChain(lookup.network, lookup.txHash || '');
     if (cleanId) {
+      const idMatches: X402PendingDeliveryRecord[] = [];
       for (const rec of this.pendingDeliveries.values()) {
-        if (rec.slug === slug && rec.paymentIdentifier?.toLowerCase() === cleanId) return rec;
+        if (rec.slug !== slug || rec.paymentIdentifier !== cleanId) continue;
+        if (cleanOwner) {
+          const recOwner = rec.ownerDid || rec.payer;
+          if (
+            recOwner === cleanOwner ||
+            recOwner.toLowerCase() === cleanOwner.toLowerCase() ||
+            cleanOwner.toLowerCase().endsWith(`:${recOwner.toLowerCase()}`) ||
+            recOwner.toLowerCase().endsWith(`:${cleanOwner.toLowerCase()}`)
+          ) {
+            return rec;
+          }
+          continue;
+        }
+        idMatches.push(rec);
       }
+      if (!cleanOwner && idMatches.length === 1) return idMatches[0];
       return undefined;
     }
     if (cleanTx) {
       const txMatches: X402PendingDeliveryRecord[] = [];
       for (const rec of this.pendingDeliveries.values()) {
-        if (rec.slug !== slug || rec.txHash.toLowerCase() !== cleanTx) continue;
+        if (rec.slug !== slug) continue;
+        if (normalizeX402TxHashForChain(lookup.network ?? rec.network ?? rec.paidRail?.chain, rec.txHash) !== cleanTx) continue;
         if (lookup.txEventIndex !== undefined) {
           const recIdx = rec.txEventIndex ?? 0;
           if (recIdx === lookup.txEventIndex) return rec;

@@ -1021,14 +1021,30 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           expectedContentType: svc.outputType,
         };
       },
-      fulfillInternalService: async ({ task, order, internalPaymentId, isRecoveryRetry }) => {
+      fulfillInternalService: async ({
+        task,
+        order,
+        internalPaymentId,
+        isRecoveryRetry,
+        providerIdempotencyKey,
+        existingProviderJobId,
+        recordProviderJob,
+        signal,
+      }) => {
+        if (signal?.aborted) {
+          throw new Error('DELIVERY_LEASE_LOST: Aborting internal fulfillment because delivery lease was lost.');
+        }
         const localBase = `http://127.0.0.1:${boundServerPort}`;
         const svc = x402ServiceMarketplace.getService(task.serviceSlug);
         const expectsPng =
           (task.expectedContentType || svc?.outputType || '').toLowerCase().includes('image/png');
-        // Bug #2 fix: Use single canonical x402 payment header serializer (payTo + exact amountDisplay + amountAtomic)!
+        const stableOpId = providerIdempotencyKey || order.idempotencyKey || internalPaymentId;
+        // Persist provider operation key BEFORE invoking so a crash/takeover reconciles the same job!
+        if (!existingProviderJobId) {
+          await recordProviderJob?.(stableOpId);
+        }
         const paymentHdr = encodeX402PaymentHeader({
-          paymentIdentifier: order.idempotencyKey || internalPaymentId,
+          paymentIdentifier: stableOpId,
           settlementKind: 'hosted_allowance_payable',
           orderId: order.orderId,
           internalPaymentId,
@@ -1043,12 +1059,19 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           'content-type': 'application/json',
           Accept: 'application/json',
           'x-payment': paymentHdr,
-          'x-payment-identifier': order.idempotencyKey || internalPaymentId,
+          'x-payment-identifier': stableOpId,
+          'x-idempotency-key': stableOpId,
+          authorization: `Bearer ${issueSessionToken(order.ownerDid, 'seller-studio')}`,
         };
-        if (isRecoveryRetry) {
+        if (isRecoveryRetry || existingProviderJobId) {
           invokeHeaders['x-agent-os-recovery'] = '1';
-          invokeHeaders.authorization = `Bearer ${issueSessionToken(order.ownerDid, 'seller-studio')}`;
+          if (existingProviderJobId) {
+            invokeHeaders['x-provider-job-id'] = existingProviderJobId;
+          }
         }
+        const combinedSignal = signal
+          ? AbortSignal.any([AbortSignal.timeout(90_000), signal])
+          : AbortSignal.timeout(90_000);
         const invRes = await fetch(`${localBase}/x402/services/${encodeURIComponent(task.serviceSlug)}/invoke`, {
           method: 'POST',
           headers: invokeHeaders,
@@ -1057,7 +1080,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             agentName: task.agentName || 'Agent OS Autonomous Shopper',
             style: task.style || 'Nordic Geometric Crest',
           }),
-          signal: AbortSignal.timeout(90_000),
+          signal: combinedSignal,
         });
         const invData = (await invRes.json().catch(() => ({}))) as any;
         if (!invRes.ok || !invData?.ok) {
@@ -1145,13 +1168,26 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           deliveryJson: invData.output ?? invData,
         };
       },
-      fulfillExternalService: async ({ task, order, payoutTxHash }) => {
+      fulfillExternalService: async ({
+        task,
+        order,
+        payoutTxHash,
+        isRecoveryRetry,
+        providerIdempotencyKey,
+        existingProviderJobId,
+        recordProviderJob,
+        signal,
+      }) => {
+        if (signal?.aborted) {
+          throw new Error('DELIVERY_LEASE_LOST: Aborting external fulfillment because delivery lease was lost.');
+        }
         const externalTargetUrl = task.resolvedExternalEndpointUrl || task.externalEndpointUrl;
         if (!externalTargetUrl) {
           throw new Error('Missing externalEndpointUrl for external merchant fulfillment.');
         }
+        const stableOpId = providerIdempotencyKey || order.idempotencyKey || order.orderId;
         const paymentHdr = encodeX402PaymentHeader({
-          paymentIdentifier: order.idempotencyKey || order.orderId,
+          paymentIdentifier: stableOpId,
           txEventIndex: 0,
           settlementKind: 'direct_onchain',
           orderId: order.orderId,
@@ -1163,17 +1199,35 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           txHash: payoutTxHash,
           payer: hostedTreasuryWorker.ledger.configuredTreasuryAddress,
         });
+        const extHeaders: Record<string, string> = {
+          'content-type': 'application/json',
+          Accept: 'application/json, image/png, */*',
+          'x-payment': paymentHdr,
+          'x-payment-identifier': stableOpId,
+          'x-idempotency-key': stableOpId,
+        };
+        if (isRecoveryRetry || existingProviderJobId) {
+          extHeaders['x-agent-os-recovery'] = '1';
+          if (existingProviderJobId) {
+            extHeaders['x-provider-job-id'] = existingProviderJobId;
+          }
+        }
+        const combinedSignal = signal
+          ? AbortSignal.any([AbortSignal.timeout(60_000), signal])
+          : AbortSignal.timeout(60_000);
         const res = await fetch(externalTargetUrl, {
           method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            Accept: 'application/json, image/png, */*',
-            'x-payment': paymentHdr,
-            'x-payment-identifier': order.idempotencyKey || order.orderId,
-          },
+          headers: extHeaders,
           body: JSON.stringify({ prompt: task.prompt, agentName: task.agentName, style: task.style }),
-          signal: AbortSignal.timeout(60_000),
+          signal: combinedSignal,
         });
+        const acceptedJobId =
+          res.headers.get('x-provider-job-id')?.trim() ||
+          res.headers.get('x-agent-os-order-id')?.trim() ||
+          '';
+        if (acceptedJobId) {
+          await recordProviderJob?.(acceptedJobId);
+        }
         if (!res.ok) {
           const errText = await res.text().catch(() => '');
           throw new Error(`External merchant returned HTTP ${res.status}: ${errText.slice(0, 200)}`);
@@ -1184,6 +1238,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           artifactBytes: bytes,
           contentType: ct,
           sellerDid: order.quote.sellerDid,
+          ...(acceptedJobId ? { providerJobId: acceptedJobId } : {}),
         };
       },
     });
@@ -2724,7 +2779,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         'access-control-allow-origin': '*',
         'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
         'access-control-allow-headers':
-          'content-type, authorization, mcp-session-id, x-payment, payment-signature, x-agent-os-recovery, x-agent-os-recovery-proof, x-concordium-buyer-proof, x-agentos-device-timestamp, x-agentos-device-nonce, x-agentos-device-signature',
+          'content-type, authorization, mcp-session-id, x-payment, payment-signature, x-payment-identifier, x-idempotency-key, x-provider-job-id, x-agent-os-recovery, x-agent-os-recovery-proof, x-concordium-buyer-proof, x-agentos-device-timestamp, x-agentos-device-nonce, x-agentos-device-signature',
         'access-control-expose-headers': 'mcp-session-id, x-payment-protocol, x-agent-os-artifact-sha256, x-agent-os-order-id',
         'access-control-max-age': '86400',
       });

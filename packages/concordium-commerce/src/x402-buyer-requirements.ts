@@ -195,9 +195,10 @@ const RFC3339_DATE_TIME_RE =
   /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
 
 /**
- * Strict RFC 3339 `date-time` validator:
+ * Strict RFC 3339 `date-time` validator (non-leap-second profile):
  *  - Requires full date + time + explicit timezone (`Z`/`z` or `±HH:MM`)
- *  - Rejects date-only strings (`2026-12-17`), missing offsets, and invalid calendar dates (`2026-02-30`)
+ *  - Rejects date-only strings (`2026-12-17`), missing offsets, invalid calendar dates (`2026-02-30`),
+ *    and leap-second `:60` timestamps (per RFC 3339 §5.7, ordinary minutes cannot have 60 seconds)
  *  - Accepts fractional seconds and valid `±HH:MM` offsets.
  */
 export function isValidRfc3339DateTime(value: string): boolean {
@@ -216,7 +217,7 @@ export function isValidRfc3339DateTime(value: string): boolean {
   const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
   const maxDays = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0;
   if (day < 1 || day > maxDays) return false;
-  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) return false;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return false;
   if (m[8] !== undefined) {
     const offHour = Number(m[9]);
     const offMin = Number(m[10]);

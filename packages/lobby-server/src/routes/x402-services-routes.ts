@@ -30,6 +30,7 @@ import {
   buildX402PaymentRecoveryKey,
   executeX402Service,
   getLiveX402SpotPrices,
+  normalizeX402TxHashForChain,
   parseX402PaymentHeader,
   verifyX402PaymentOnChain,
   type AuthoritativeOrderEngine,
@@ -1255,9 +1256,70 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         return true;
       };
 
+      const resolveCallerOwnerScope = (): string | undefined => {
+        const bearerTok = extractBearerToken(req);
+        if (!bearerTok) return undefined;
+        const ownerSess = validateSessionToken(bearerTok, 'seller-studio');
+        if (ownerSess) return ownerSess.identityRef;
+        const pairedDev = devicePairingStore ? devicePairingStore.authenticateDeviceToken(bearerTok) : null;
+        if (pairedDev) return pairedDev.ownerDid || pairedDev.payerAddress;
+        return undefined;
+      };
+
+      const checkRecoveryRecordReferencesMatch = (
+        rec: {
+          ownerDid?: string;
+          orderId?: string;
+          txHash?: string;
+          txEventIndex?: number;
+          paymentIdentifier?: string;
+          network?: string;
+        },
+        supplied: {
+          ownerDid?: string;
+          orderId?: string;
+          txHash?: string;
+          txEventIndex?: number;
+          paymentIdentifier?: string;
+          network?: string;
+        },
+      ): { ok: true } | { ok: false; reason: string } => {
+        if (supplied.ownerDid && rec.ownerDid && rec.ownerDid !== supplied.ownerDid) {
+          return { ok: false, reason: 'Supplied owner does not match stored purchase owner.' };
+        }
+        if (supplied.orderId && rec.orderId && rec.orderId !== supplied.orderId) {
+          return { ok: false, reason: 'Supplied orderId does not match stored purchase orderId.' };
+        }
+        if (supplied.txHash && rec.txHash) {
+          const net = supplied.network || rec.network;
+          if (normalizeX402TxHashForChain(net, supplied.txHash) !== normalizeX402TxHashForChain(net, rec.txHash)) {
+            return { ok: false, reason: 'Supplied txHash/settlement reference does not match stored purchase.' };
+          }
+        }
+        if (
+          supplied.txEventIndex !== undefined &&
+          rec.txEventIndex !== undefined &&
+          supplied.txEventIndex !== rec.txEventIndex
+        ) {
+          return { ok: false, reason: 'Supplied txEventIndex does not match stored purchase event index.' };
+        }
+        if (
+          supplied.paymentIdentifier &&
+          rec.paymentIdentifier &&
+          supplied.paymentIdentifier !== rec.paymentIdentifier
+        ) {
+          return { ok: false, reason: 'Supplied paymentIdentifier does not match stored purchase operation ID.' };
+        }
+        return { ok: true };
+      };
+
       let parsedPayment: X402ParsedPaymentHeader | null = null;
       if (!rawPaymentHeader && isExplicitRecoveryReq && headerPaymentIdentifier) {
-        const fulfilledById = x402Store.getFulfilledOrder(svc.slug, { paymentIdentifier: headerPaymentIdentifier });
+        const callerOwnerScope = resolveCallerOwnerScope();
+        const fulfilledById = x402Store.getFulfilledOrder(svc.slug, {
+          paymentIdentifier: headerPaymentIdentifier,
+          ownerScope: callerOwnerScope,
+        });
         if (fulfilledById) {
           const authorized = await verifyRecoveryRecordAuth({
             ownerDid: fulfilledById.ownerDid,
@@ -1329,8 +1391,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         }
         const pendingById = x402Store.getPendingDeliveryByLookup(svc.slug, {
           paymentIdentifier: headerPaymentIdentifier,
+          ownerScope: callerOwnerScope,
         });
         if (!pendingById) {
+          // If another buyer owns a record under this paymentIdentifier, refuse with 403 (never leak or cross-serve!)
+          if (x402Store.hasAnyRecordForPaymentIdentifier(svc.slug, headerPaymentIdentifier)) {
+            json(
+              {
+                ok: false,
+                code: 'RECOVERY_OWNERSHIP_PROOF_REQUIRED',
+                error: 'Private delivery recovery by paymentIdentifier requires verified buyer ownership.',
+              },
+              403,
+            );
+            return true;
+          }
           json(
             {
               ok: false,
@@ -1534,26 +1609,63 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         const hostedLookup = {
           paymentIdentifier: parsedPayment.paymentIdentifier,
           txHash: syntheticTxKey,
+          network: parsedPayment.network,
+          ownerScope: ord.ownerDid,
         };
         const isHostedRecoveryReq = String(req.headers['x-agent-os-recovery'] || '').trim() === '1';
-        const hostedAuthCheck = (): boolean => {
+        const hostedAuthCheck = (targetOwnerDid: string, targetBudgetId?: string): boolean => {
           const bearerTok = extractBearerToken(req);
           const ownerSess = bearerTok ? validateSessionToken(bearerTok, 'seller-studio') : null;
           const pairedDev = !ownerSess && bearerTok && devicePairingStore ? devicePairingStore.authenticateDeviceToken(bearerTok) : null;
           return Boolean(
-            (ownerSess && ownerSess.identityRef === ord.ownerDid) ||
-              (pairedDev && pairedDev.ownerDid === ord.ownerDid && pairedDev.budgetId === ord.budgetId) ||
+            (ownerSess && ownerSess.identityRef === targetOwnerDid) ||
+              (pairedDev &&
+                pairedDev.ownerDid === targetOwnerDid &&
+                (!targetBudgetId || pairedDev.budgetId === targetBudgetId)) ||
               (!isProduction() && !bearerTok),
           );
         };
 
-        // Check durable fulfilled/pending job FIRST before price validation so seller repricing after a
-        // paid outage NEVER causes HTTP 402 on recovery!
-        const existingHostedFulfilled = isHostedRecoveryReq ? x402Store.getFulfilledOrder(svc.slug, hostedLookup) : undefined;
-        const existingHostedPending = !existingHostedFulfilled ? x402Store.getPendingDeliveryByLookup(svc.slug, hostedLookup) : undefined;
+        // Single unified owner + cross-reference authorization decision tied strictly to the stored purchase!
+        const existingHostedFulfilled = isHostedRecoveryReq
+          ? (x402Store.getFulfilledOrder(svc.slug, hostedLookup) ??
+              x402Store.getFulfilledOrder(svc.slug, { txHash: syntheticTxKey, network: parsedPayment.network }))
+          : undefined;
+        const existingHostedPending = !existingHostedFulfilled
+          ? (x402Store.getPendingDeliveryByLookup(svc.slug, hostedLookup) ??
+              x402Store.getPendingDeliveryByLookup(svc.slug, { txHash: syntheticTxKey, network: parsedPayment.network }))
+          : undefined;
         let resumedHostedPending = false;
         if (existingHostedFulfilled) {
-          if (!hostedAuthCheck()) {
+          const refCheck = checkRecoveryRecordReferencesMatch(
+            {
+              ownerDid: existingHostedFulfilled.ownerDid,
+              orderId: existingHostedFulfilled.orderId,
+              txHash: existingHostedFulfilled.txHash,
+              paymentIdentifier: existingHostedFulfilled.paymentIdentifier,
+              network: existingHostedFulfilled.receipt.network,
+            },
+            {
+              ownerDid: ord.ownerDid,
+              orderId: ord.orderId,
+              txHash: syntheticTxKey,
+              paymentIdentifier: parsedPayment.paymentIdentifier,
+              network: parsedPayment.network,
+            },
+          );
+          if (!refCheck.ok) {
+            json(
+              {
+                ok: false,
+                code: 'RECOVERY_REFERENCE_MISMATCH',
+                error: refCheck.reason,
+              },
+              403,
+            );
+            return true;
+          }
+          const storedOwner = existingHostedFulfilled.ownerDid || ord.ownerDid;
+          if (!hostedAuthCheck(storedOwner, ord.budgetId)) {
             json(
               {
                 ok: false,
@@ -1613,7 +1725,35 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           return true;
         }
         if (existingHostedPending && (isHostedRecoveryReq || existingHostedPending.attemptCount === 0)) {
-          if (!hostedAuthCheck()) {
+          const refCheck = checkRecoveryRecordReferencesMatch(
+            {
+              ownerDid: existingHostedPending.ownerDid,
+              orderId: existingHostedPending.orderId,
+              txHash: existingHostedPending.txHash,
+              paymentIdentifier: existingHostedPending.paymentIdentifier,
+              network: existingHostedPending.network,
+            },
+            {
+              ownerDid: ord.ownerDid,
+              orderId: ord.orderId,
+              txHash: syntheticTxKey,
+              paymentIdentifier: parsedPayment.paymentIdentifier,
+              network: parsedPayment.network,
+            },
+          );
+          if (!refCheck.ok) {
+            json(
+              {
+                ok: false,
+                code: 'RECOVERY_REFERENCE_MISMATCH',
+                error: refCheck.reason,
+              },
+              403,
+            );
+            return true;
+          }
+          const storedOwner = existingHostedPending.ownerDid || ord.ownerDid;
+          if (!hostedAuthCheck(storedOwner, ord.budgetId)) {
             json(
               {
                 ok: false,
@@ -1627,6 +1767,8 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           const lockKey = buildX402PaymentRecoveryKey(svc.slug, {
             paymentIdentifier: existingHostedPending.paymentIdentifier ?? parsedPayment.paymentIdentifier,
             txHash: syntheticTxKey,
+            network: parsedPayment.network,
+            ownerScope: storedOwner,
           });
           if (X402_IN_FLIGHT_PENDING_RECOVERIES.has(lockKey)) {
             json(
@@ -1745,14 +1887,53 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           return recoveryAuthorized;
         };
 
+        const directCallerScope = resolveCallerOwnerScope() || parsedPayment.payer;
         const directLookup = {
           paymentIdentifier: parsedPayment.paymentIdentifier,
           txHash: parsedPayment.txHash,
           txEventIndex: parsedPayment.txEventIndex,
+          network: parsedPayment.network,
+          ownerScope: directCallerScope,
         };
         if ((parsedPayment.txHash || parsedPayment.paymentIdentifier) && isDirectRecoveryReq) {
-          const fulfilled = x402Store.getFulfilledOrder(svc.slug, directLookup);
+          const fulfilled =
+            x402Store.getFulfilledOrder(svc.slug, directLookup) ??
+            (parsedPayment.txHash
+              ? x402Store.getFulfilledOrder(svc.slug, {
+                  txHash: parsedPayment.txHash,
+                  txEventIndex: parsedPayment.txEventIndex,
+                  network: parsedPayment.network,
+                })
+              : undefined);
           if (fulfilled) {
+            const refCheck = checkRecoveryRecordReferencesMatch(
+              {
+                ownerDid: fulfilled.ownerDid,
+                orderId: fulfilled.orderId,
+                txHash: fulfilled.txHash,
+                txEventIndex: fulfilled.txEventIndex,
+                paymentIdentifier: fulfilled.paymentIdentifier,
+                network: fulfilled.receipt.network,
+              },
+              {
+                orderId: parsedPayment.orderId,
+                txHash: parsedPayment.txHash,
+                txEventIndex: parsedPayment.txEventIndex,
+                paymentIdentifier: parsedPayment.paymentIdentifier,
+                network: parsedPayment.network,
+              },
+            );
+            if (!refCheck.ok) {
+              json(
+                {
+                  ok: false,
+                  code: 'RECOVERY_REFERENCE_MISMATCH',
+                  error: refCheck.reason,
+                },
+                403,
+              );
+              return true;
+            }
             const payerMatches =
               !parsedPayment.payer || fulfilled.payer.toLowerCase() === parsedPayment.payer.toLowerCase();
             const bearerTok = extractBearerToken(req);
@@ -1822,8 +2003,44 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           }
 
           // Resume durable paid pending fulfillment job using the SAVED ORIGINAL PAID TERMS & INPUT!
-          const pending = x402Store.getPendingDeliveryByLookup(svc.slug, directLookup);
+          const pending =
+            x402Store.getPendingDeliveryByLookup(svc.slug, directLookup) ??
+            (parsedPayment.txHash
+              ? x402Store.getPendingDeliveryByLookup(svc.slug, {
+                  txHash: parsedPayment.txHash,
+                  txEventIndex: parsedPayment.txEventIndex,
+                  network: parsedPayment.network,
+                })
+              : undefined);
           if (pending) {
+            const refCheck = checkRecoveryRecordReferencesMatch(
+              {
+                ownerDid: pending.ownerDid,
+                orderId: pending.orderId,
+                txHash: pending.txHash,
+                txEventIndex: pending.txEventIndex,
+                paymentIdentifier: pending.paymentIdentifier,
+                network: pending.network,
+              },
+              {
+                orderId: parsedPayment.orderId,
+                txHash: parsedPayment.txHash,
+                txEventIndex: parsedPayment.txEventIndex,
+                paymentIdentifier: parsedPayment.paymentIdentifier,
+                network: parsedPayment.network,
+              },
+            );
+            if (!refCheck.ok) {
+              json(
+                {
+                  ok: false,
+                  code: 'RECOVERY_REFERENCE_MISMATCH',
+                  error: refCheck.reason,
+                },
+                403,
+              );
+              return true;
+            }
             const payerMatches =
               !parsedPayment.payer || pending.payer.toLowerCase() === parsedPayment.payer.toLowerCase();
             const savedRail =
@@ -1866,6 +2083,8 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
                 paymentIdentifier: pending.paymentIdentifier ?? parsedPayment.paymentIdentifier,
                 txHash: pending.txHash,
                 txEventIndex: pending.txEventIndex ?? parsedPayment.txEventIndex,
+                network: pending.network || savedRail.chain,
+                ownerScope: pending.ownerDid || pending.payer,
               });
               if (X402_IN_FLIGHT_PENDING_RECOVERIES.has(lockKey)) {
                 json(

@@ -179,16 +179,19 @@ export interface HostedTaskRunnerOptions {
     providerIdempotencyKey?: string;
     existingProviderJobId?: string;
     recordProviderJob?: (providerJobId: string) => Promise<void>;
+    signal?: AbortSignal;
   }) => Promise<HostedTaskFulfillmentOutput>;
   fulfillExternalService?: (input: {
     task: HostedTaskRecord;
     order: AuthoritativeOrderRecord;
     payoutTxHash: string;
+    isRecoveryRetry?: boolean;
     claimId?: string;
     claimEpoch?: number;
     providerIdempotencyKey?: string;
     existingProviderJobId?: string;
     recordProviderJob?: (providerJobId: string) => Promise<void>;
+    signal?: AbortSignal;
   }) => Promise<HostedTaskFulfillmentOutput>;
   nowMs?: () => number;
 }
@@ -2263,33 +2266,70 @@ export class HostedTaskRunner {
       if (ord.status === 'delivered' || task.status === 'delivered') {
         throw new Error('REFUND_DENIED_ALREADY_DELIVERED: Order has already been verified delivered.');
       }
+      const isExternalOrder =
+        task.settlementRoute === 'external_onchain' || ord.settlement?.kind !== 'hosted_allowance_payable';
+      if (isExternalOrder) {
+        const externalHasVerifiedRefundRef =
+          ord.status === 'refunded' && Boolean(ord.refund?.refundSettlementRef || ord.refund?.refundTxHash);
+        const caseId = ord.refund?.caseId || task.supportCaseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        if (externalHasVerifiedRefundRef) {
+          const refundedAmt = ord.refund?.refundedAtomic || ord.settlement?.actualPurchaseAtomic || ord.quote.purchaseAtomic;
+          this.removeRefundedArtifactBytes(task.taskId, ord.orderId);
+          task.privateRetrievalToken = undefined;
+          task.status = 'refunded';
+          task.supportCaseId = caseId;
+          task.refundedAtomic = refundedAmt;
+          task.refundSettlementRef = ord.refund?.refundSettlementRef || ord.refund?.refundTxHash;
+          task.refundedAt = ord.refund?.refundedAt || task.refundedAt || new Date(this.nowFn()).toISOString();
+          task.refundEligible = false;
+          task.nextRetryAfterIso = undefined;
+          this.persistTask(task);
+          return {
+            task: toPublicTask(task),
+            caseId,
+            refundedAtomic: refundedAmt,
+            resolution: 'case_opened_external',
+          };
+        }
+        // External order still pending on-chain/merchant refund settlement (including repeat resolution calls!)
+        // NEVER label as `refunded_internal` or display terminal `refunded` without a confirmed settlement reference!
+        task.status = 'paid_retrieving';
+        task.supportCaseId = caseId;
+        task.refundReason = reason;
+        task.statusDetail = `Support case ${caseId} opened (0 CCD credited yet) for external merchant payout ${task.payoutTxHash || ord.settlement?.txHash || 'recorded'}. Awaiting confirmed external refund settlement reference.`;
+        task.updatedAt = new Date(this.nowFn()).toISOString();
+        this.persistTask(task);
+        return {
+          task: toPublicTask(task),
+          caseId,
+          refundedAtomic: '0',
+          resolution: 'case_opened_external',
+        };
+      }
+
       if (ord.status === 'refund_pending' || ord.status === 'refunded' || (task.status === 'refunded' && task.supportCaseId)) {
         const existingCaseId = ord.refund?.caseId || task.supportCaseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
         const existingAmt = ord.refund?.refundedAtomic || task.refundedAtomic || ord.settlement?.actualPurchaseAtomic || ord.quote.purchaseAtomic;
-        let settlementRef = ord.refund?.refundSettlementRef || task.refundSettlementRef;
-        // Idempotently ensure ledger refund AND durable refundSettlementRef completed even after a crash in refund_pending!
-        if (task.settlementRoute !== 'external_onchain' && ord.settlement?.kind === 'hosted_allowance_payable') {
-          const settled = this.hostedTreasuryWorker.ledger.refundInternalHostedOrder({
-            orderId: ord.orderId,
-            ownerDid: ord.refund?.ownerDid || task.ownerDid,
-            sellerDid: ord.refund?.sellerDid || ord.quote.sellerDid,
-            amountAtomic: existingAmt,
-            reason,
-            caseId: existingCaseId,
-          });
-          settlementRef = settled.entry.entryId;
-          await this.orderEngine.completeRefund(ord.orderId, {
-            caseId: settled.caseId,
-            refundSettlementRef: settlementRef,
-            refundedAt: settled.refundedAt,
-          });
-        }
+        const settled = this.hostedTreasuryWorker.ledger.refundInternalHostedOrder({
+          orderId: ord.orderId,
+          ownerDid: ord.refund?.ownerDid || task.ownerDid,
+          sellerDid: ord.refund?.sellerDid || ord.quote.sellerDid,
+          amountAtomic: existingAmt,
+          reason,
+          caseId: existingCaseId,
+        });
+        const settlementRef = settled.entry.entryId;
+        await this.orderEngine.completeRefund(ord.orderId, {
+          caseId: settled.caseId,
+          refundSettlementRef: settlementRef,
+          refundedAt: settled.refundedAt,
+        });
         this.removeRefundedArtifactBytes(task.taskId, ord.orderId);
         task.privateRetrievalToken = undefined;
         task.status = 'refunded';
         task.supportCaseId = existingCaseId;
         task.refundedAtomic = existingAmt;
-        task.refundedAt = ord.refund?.refundedAt || task.refundedAt || new Date(this.nowFn()).toISOString();
+        task.refundedAt = ord.refund?.refundedAt || settled.refundedAt || task.refundedAt || new Date(this.nowFn()).toISOString();
         task.refundSettlementRef = settlementRef;
         task.refundEligible = false;
         task.nextRetryAfterIso = undefined;
@@ -2303,21 +2343,6 @@ export class HostedTaskRunner {
       }
       if (ord.status !== 'paid_delivery_pending' && ord.status !== 'settled') {
         throw new Error(`REFUND_NOT_ELIGIBLE: Order "${task.orderId}" is in status "${ord.status}" (not paid_delivery_pending).`);
-      }
-
-      if (task.settlementRoute === 'external_onchain' || ord.settlement?.kind !== 'hosted_allowance_payable') {
-        const caseId = task.supportCaseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-        task.supportCaseId = caseId;
-        task.refundReason = reason;
-        task.statusDetail = `Support case ${caseId} opened for external merchant payout ${task.payoutTxHash || ord.settlement?.txHash || 'recorded'}. Operator will pursue merchant return and credit upon finalized receipt.`;
-        task.updatedAt = new Date(this.nowFn()).toISOString();
-        this.persistTask(task);
-        return {
-          task: toPublicTask(task),
-          caseId,
-          refundedAtomic: '0',
-          resolution: 'case_opened_external',
-        };
       }
 
       // Enforce 5-failure threshold for automatic/instant internal credits unless operator explicitly overrides.
@@ -2339,7 +2364,7 @@ export class HostedTaskRunner {
         };
       }
 
-      const refundAmt = ord.settlement.actualPurchaseAtomic || ord.quote.purchaseAtomic;
+      const refundAmt = ord.settlement?.actualPurchaseAtomic || ord.quote.purchaseAtomic;
       const caseId = task.supportCaseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
       // Verify seller payable has sufficient backing BEFORE flipping authoritative order state to `refunded`
       const internalPaid = this.hostedTreasuryWorker.ledger.findInternalOrderPayment(ord.orderId);
@@ -2457,16 +2482,29 @@ export class HostedTaskRunner {
       }
     };
 
-    // Heartbeat lease renewal timer for long-running jobs (>120s image/research pipelines)
+    // Heartbeat lease renewal timer for long-running jobs (>120s image/research pipelines).
+    // If renewal fails (lease lost/expired/taken over), immediately abort outbound provider work!
+    const leaseAbortController = new AbortController();
     const heartbeatTimer = setInterval(() => {
-      void this.orderEngine.renewDeliveryClaim(order.orderId, claimId, claimEpoch, this.deliveryLeaseMs).catch(() => {});
+      void this.orderEngine
+        .renewDeliveryClaim(order.orderId, claimId, claimEpoch, this.deliveryLeaseMs)
+        .then((res) => {
+          if (!res.renewed && !leaseAbortController.signal.aborted) {
+            leaseAbortController.abort(new Error(`DELIVERY_LEASE_LOST: Heartbeat renewal failed for epoch ${claimEpoch}.`));
+          }
+        })
+        .catch(() => {
+          if (!leaseAbortController.signal.aborted) {
+            leaseAbortController.abort(new Error(`DELIVERY_LEASE_LOST: Heartbeat renewal errored for epoch ${claimEpoch}.`));
+          }
+        });
     }, this.deliveryHeartbeatMs);
     heartbeatTimer.unref?.();
 
     this.deliveringTaskIds.add(task.taskId);
     task.status = 'paid_retrieving';
     task.statusDetail = 'Payment confirmed — retrieving and validating your private deliverable…';
-    const isRecoveryRetry = Boolean((task.deliveryAttempts ?? 0) > 0);
+    const isRecoveryRetry = Boolean((task.deliveryAttempts ?? 0) > 0 || existingProviderJobId);
     task.deliveryAttempts = (task.deliveryAttempts ?? 0) + 1;
     task.updatedAt = new Date(this.nowFn()).toISOString();
     this.persistTask(task);
@@ -2480,11 +2518,13 @@ export class HostedTaskRunner {
                 task,
                 order,
                 payoutTxHash: task.payoutTxHash || order.settlement?.txHash || '',
+                isRecoveryRetry,
                 claimId,
                 claimEpoch,
                 providerIdempotencyKey,
                 existingProviderJobId,
                 recordProviderJob,
+                signal: leaseAbortController.signal,
               })
             : {
                 artifactBytes: Buffer.from(
@@ -2504,6 +2544,7 @@ export class HostedTaskRunner {
               providerIdempotencyKey,
               existingProviderJobId,
               recordProviderJob,
+              signal: leaseAbortController.signal,
             });
 
       if (fulfilled.providerJobId && fulfilled.providerJobId !== task.providerJobId) {
