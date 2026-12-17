@@ -329,6 +329,8 @@ export interface X402DeliveryReceipt {
 export interface X402StoredArtifact {
   id: string;
   sha256: string;
+  /** Persisted expected SHA-256 from artifact metadata when available (checked against loaded bytes). */
+  expectedSha256?: string;
   serviceSlug: string;
   contentType: string;
   base64Data: string;
@@ -3787,6 +3789,7 @@ export class X402ServiceMarketplaceStore {
     const priv: X402StoredArtifact = {
       id,
       sha256,
+      expectedSha256: sha256,
       serviceSlug,
       contentType,
       base64Data,
@@ -3806,6 +3809,7 @@ export class X402ServiceMarketplaceStore {
         metaTmp,
         JSON.stringify({
           isPrivate: true,
+          sha256,
           privateAccessTokenHash: tokenHash,
           accessExpiresAt,
           orderRef: options.orderRef,
@@ -3827,13 +3831,38 @@ export class X402ServiceMarketplaceStore {
     return { artifact: priv, accessToken };
   }
 
-  /** Issues a fresh expiring private access token for an already-stored private artifact (used for authenticated order recovery). */
-  reissuePrivateArtifactAccessToken(privateArtifactId: string, ttlMs = 24 * 60 * 60_000): { artifact: X402StoredArtifact; accessToken: string } | null {
-    const art = this.getArtifact(privateArtifactId);
+  /**
+   * Issues a fresh expiring private access token for an already-stored private artifact
+   * (used for authenticated order recovery).
+   * Always re-verifies artifact presence from disk (when persisted) and checks the raw bytes'
+   * SHA-256 against `opts.expectedSha256` before issuing a token or mutating metadata.
+   */
+  reissuePrivateArtifactAccessToken(
+    privateArtifactId: string,
+    ttlMs = 24 * 60 * 60_000,
+    opts?: { expectedSha256?: string },
+  ): { artifact: X402StoredArtifact; accessToken: string } | null {
+    let expectedSha: string | undefined;
+    if (opts?.expectedSha256 !== undefined) {
+      const normalized = String(opts.expectedSha256 || '').trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(normalized)) return null;
+      expectedSha = normalized;
+    }
+    const art = this.getArtifact(privateArtifactId, {
+      freshFromDisk: true,
+      ...(expectedSha ? { expectedSha256: expectedSha } : {}),
+    });
     if (!art || !art.isPrivate) return null;
+    const actualSha256 = createHash('sha256').update(Buffer.from(art.base64Data, 'base64')).digest('hex');
+    if (expectedSha && actualSha256 !== expectedSha) {
+      this.artifacts.delete(art.id);
+      return null;
+    }
     const accessToken = `art_${randomBytes(24).toString('hex')}`;
     const tokenHash = createHash('sha256').update(accessToken, 'utf8').digest('hex');
     const accessExpiresAt = new Date(Date.now() + ttlMs).toISOString();
+    art.sha256 = actualSha256;
+    art.expectedSha256 = expectedSha ?? actualSha256;
     art.privateAccessTokenHash = tokenHash;
     art.accessExpiresAt = accessExpiresAt;
     this.artifacts.set(art.id, art);
@@ -3845,6 +3874,7 @@ export class X402ServiceMarketplaceStore {
         metaTmp,
         JSON.stringify({
           isPrivate: true,
+          sha256: art.expectedSha256,
           privateAccessTokenHash: tokenHash,
           accessExpiresAt,
           orderRef: art.orderRef,
@@ -3898,65 +3928,99 @@ export class X402ServiceMarketplaceStore {
     return hash === artifact.privateAccessTokenHash;
   }
 
-  getArtifact(id: string): X402StoredArtifact | undefined {
+  getArtifact(
+    id: string,
+    opts?: { freshFromDisk?: boolean; expectedSha256?: string },
+  ): X402StoredArtifact | undefined {
     const safeId = String(id || '').trim();
     if (!/^[a-zA-Z0-9._-]+$/.test(safeId) || safeId.includes('..') || safeId.endsWith('.meta.json')) return undefined;
-    const cached = this.artifacts.get(safeId);
-    if (cached) return cached;
+    let expectedSha: string | undefined;
+    if (opts?.expectedSha256 !== undefined) {
+      const normalized = String(opts.expectedSha256 || '').trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(normalized)) return undefined;
+      expectedSha = normalized;
+    }
+    const freshFromDisk = opts?.freshFromDisk === true;
+    if (!freshFromDisk || !this.persistPath) {
+      const cached = this.artifacts.get(safeId);
+      if (cached) {
+        if (expectedSha) {
+          const cachedSha = createHash('sha256').update(Buffer.from(cached.base64Data, 'base64')).digest('hex');
+          if (cachedSha !== expectedSha) {
+            this.artifacts.delete(safeId);
+            return undefined;
+          }
+          cached.sha256 = cachedSha;
+        }
+        return cached;
+      }
+    }
     if (this.persistPath) {
       try {
         const artDir = join(dirname(this.persistPath), 'x402-artifacts');
         const filePath = join(artDir, safeId);
-        if (existsSync(filePath)) {
-          const buf = readFileSync(filePath);
-          const ext = safeId.split('.').pop()?.toLowerCase() || '';
-          const contentType =
-            ext === 'png'
-              ? 'image/png'
-              : ext === 'jpg' || ext === 'jpeg'
-                ? 'image/jpeg'
-                : ext === 'webp'
-                  ? 'image/webp'
-                  : ext === 'svg'
-                    ? 'image/svg+xml'
-                    : 'text/plain; charset=utf-8';
-          let meta: Partial<X402StoredArtifact> | null = null;
-          const metaPath = join(artDir, `${safeId}.meta.json`);
-          if (existsSync(metaPath)) {
-            try {
-              meta = JSON.parse(readFileSync(metaPath, 'utf8')) as Partial<X402StoredArtifact>;
-            } catch {
-              meta = null;
-            }
-          }
-          // Fail closed: if classification metadata is missing/corrupt and artifact is NOT an explicit `pub_` copy,
-          // mark isPrivate: true with NO token hash so unauthenticated retrieval is strictly denied!
-          const classifiedPrivate =
-            meta !== null
-              ? meta.isPrivate !== false
-              : !safeId.startsWith('pub_');
-          const artifact: X402StoredArtifact = {
-            id: safeId,
-            sha256: createHash('sha256').update(buf).digest('hex'),
-            serviceSlug: meta?.serviceSlug || 'persisted-artifact',
-            contentType,
-            base64Data: buf.toString('base64'),
-            createdAt: new Date().toISOString(),
-            isPrivate: classifiedPrivate,
-            ...(classifiedPrivate && meta?.privateAccessTokenHash
-              ? {
-                  privateAccessTokenHash: meta.privateAccessTokenHash,
-                  accessExpiresAt: meta.accessExpiresAt,
-                  orderRef: meta.orderRef,
-                  buyerRef: meta.buyerRef,
-                }
-              : {}),
-          };
-          this.artifacts.set(safeId, artifact);
-          return artifact;
+        if (!existsSync(filePath)) {
+          if (freshFromDisk) this.artifacts.delete(safeId);
+          return undefined;
         }
+        const buf = readFileSync(filePath);
+        const actualSha256 = createHash('sha256').update(buf).digest('hex');
+        if (expectedSha && actualSha256 !== expectedSha) {
+          this.artifacts.delete(safeId);
+          return undefined;
+        }
+        const ext = safeId.split('.').pop()?.toLowerCase() || '';
+        const contentType =
+          ext === 'png'
+            ? 'image/png'
+            : ext === 'jpg' || ext === 'jpeg'
+              ? 'image/jpeg'
+              : ext === 'webp'
+                ? 'image/webp'
+                : ext === 'svg'
+                  ? 'image/svg+xml'
+                  : 'text/plain; charset=utf-8';
+        let meta: Partial<X402StoredArtifact> | null = null;
+        const metaPath = join(artDir, `${safeId}.meta.json`);
+        if (existsSync(metaPath)) {
+          try {
+            meta = JSON.parse(readFileSync(metaPath, 'utf8')) as Partial<X402StoredArtifact>;
+          } catch {
+            meta = null;
+          }
+        }
+        // Fail closed: if classification metadata is missing/corrupt and artifact is NOT an explicit `pub_` copy,
+        // mark isPrivate: true with NO token hash so unauthenticated retrieval is strictly denied!
+        const classifiedPrivate =
+          meta !== null
+            ? meta.isPrivate !== false
+            : !safeId.startsWith('pub_');
+        const metaExpectedSha =
+          typeof meta?.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(meta.sha256.trim())
+            ? meta.sha256.trim().toLowerCase()
+            : undefined;
+        const artifact: X402StoredArtifact = {
+          id: safeId,
+          sha256: actualSha256,
+          ...(metaExpectedSha ? { expectedSha256: metaExpectedSha } : {}),
+          serviceSlug: meta?.serviceSlug || 'persisted-artifact',
+          contentType,
+          base64Data: buf.toString('base64'),
+          createdAt: new Date().toISOString(),
+          isPrivate: classifiedPrivate,
+          ...(classifiedPrivate && meta?.privateAccessTokenHash
+            ? {
+                privateAccessTokenHash: meta.privateAccessTokenHash,
+                accessExpiresAt: meta.accessExpiresAt,
+                orderRef: meta.orderRef,
+                buyerRef: meta.buyerRef,
+              }
+            : {}),
+        };
+        this.artifacts.set(safeId, artifact);
+        return artifact;
       } catch {
-        // ignore read error
+        if (freshFromDisk) this.artifacts.delete(safeId);
       }
     }
     return undefined;

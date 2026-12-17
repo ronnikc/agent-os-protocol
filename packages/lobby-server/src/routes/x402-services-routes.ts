@@ -415,7 +415,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
   // Query-string `?token=` is strictly rejected so secrets never leak to access logs, Referer headers, or browser history.
   const artMatch = path.match(/^\/x402\/artifacts\/([a-zA-Z0-9._-]+)$/);
   if (artMatch && req.method === 'GET') {
-    const artifact = x402Store.getArtifact(artMatch[1]);
+    const artifact = x402Store.getArtifact(artMatch[1], { freshFromDisk: true });
     if (!artifact) {
       json({ error: 'Artifact not found or expired' }, 404);
       return true;
@@ -435,6 +435,19 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       const bToken = extractBearerToken(req);
       if (!x402Store.verifyArtifactAccessToken(artifact, bToken)) {
         json({ ok: false, code: 'ARTIFACT_AUTH_REQUIRED', error: 'Valid Authorization: Bearer <token> required to retrieve this paid deliverable.' }, 403);
+        return true;
+      }
+      if (artifact.expectedSha256 && artifact.expectedSha256 !== artifact.sha256) {
+        json(
+          {
+            ok: false,
+            reconciliationRequired: true,
+            artifactIntegrityFailure: true,
+            code: 'ARTIFACT_INTEGRITY_MISMATCH',
+            error: 'Stored private artifact bytes do not match the expected SHA-256 digest; operator reconciliation required.',
+          },
+          503,
+        );
         return true;
       }
     }
@@ -1875,6 +1888,100 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       // Sync multi-worker durable marketplace store before resolving recovery or consuming payments.
       x402Store.syncFromDisk();
 
+      /**
+       * Shared fulfilled-order recovery responder.
+       * For private file deliverables (`rec.privateArtifactId`), verifies that the artifact bytes
+       * currently exist on disk/store and match the immutable receipt's `outputSha256` BEFORE
+       * issuing a fresh private access token. If bytes are missing or corrupted, fails closed with
+       * HTTP 202 `reconciliationRequired: true` (preserving the settled payment without charging
+       * again, invoking any provider, or granting automatic refund eligibility). Genuinely
+       * inline-only results (no `privateArtifactId`) return HTTP 200 without requiring a file.
+       */
+      const replyFulfilledRecovery = (
+        rec: NonNullable<ReturnType<typeof x402Store.getFulfilledOrder>>,
+        opts?: { paymentIdentifier?: string },
+      ): true => {
+        const effectivePaymentId = opts?.paymentIdentifier ?? rec.paymentIdentifier;
+        let recoveredUrl: string | undefined;
+        let recoveredToken: string | undefined;
+        let recoveredExpiresAt: string | undefined;
+        let verifiedSha256 = rec.sha256;
+        if (rec.privateArtifactId) {
+          const receiptSha = String(rec.receipt?.outputSha256 || '').trim().toLowerCase();
+          const recordSha = String(rec.sha256 || '').trim().toLowerCase();
+          const shaConsistent =
+            /^[0-9a-f]{64}$/.test(receiptSha) &&
+            /^[0-9a-f]{64}$/.test(recordSha) &&
+            receiptSha === recordSha;
+          const reissued = shaConsistent
+            ? x402Store.reissuePrivateArtifactAccessToken(rec.privateArtifactId, undefined, {
+                expectedSha256: receiptSha,
+              })
+            : null;
+          if (!reissued) {
+            json(
+              {
+                ok: false,
+                dryRun: false,
+                recoveredExisting: false,
+                reconciliationRequired: true,
+                artifactIntegrityFailure: true,
+                refundEligible: false,
+                code: 'ARTIFACT_RECOVERY_REQUIRED',
+                ...(effectivePaymentId ? { paymentIdentifier: effectivePaymentId } : {}),
+                orderRef: rec.orderRef,
+                deliveryReceipt: rec.receipt,
+                error:
+                  'Settled payment receipt exists, but the private artifact file is missing or its SHA-256 does not match the immutable receipt. Restore the original artifact or perform operator reconciliation; no new payment or provider dispatch was triggered.',
+              },
+              202,
+            );
+            return true;
+          }
+          recoveredToken = reissued.accessToken;
+          recoveredExpiresAt = reissued.artifact.accessExpiresAt;
+          recoveredUrl = `${publicOrigin}/x402/artifacts/${reissued.artifact.id}`;
+          verifiedSha256 = reissued.artifact.sha256;
+        }
+        json(
+          {
+            ok: true,
+            dryRun: false,
+            recoveredExisting: true,
+            ...(effectivePaymentId ? { paymentIdentifier: effectivePaymentId } : {}),
+            orderRef: rec.orderRef,
+            output: {
+              contentType: rec.contentType,
+              text: rec.text,
+              artifactId: rec.privateArtifactId,
+              isPrivate: true,
+              artifactUrl: recoveredUrl,
+              privateArtifactId: rec.privateArtifactId,
+              privateAccessToken: recoveredToken,
+              privateDelivery: true,
+              sha256: verifiedSha256,
+              delivery: rec.privateArtifactId
+                ? {
+                    isPrivate: true,
+                    artifactId: rec.privateArtifactId,
+                    sha256: verifiedSha256,
+                    contentType: rec.contentType,
+                    retrievalPath: `/x402/artifacts/${rec.privateArtifactId}`,
+                    authMethod: 'Authorization: Bearer <privateAccessToken>',
+                    expiresAt: recoveredExpiresAt,
+                  }
+                : undefined,
+              providerUsed: rec.providerUsed,
+              modelUsed: rec.modelUsed,
+              liveModelExecuted: rec.liveModelExecuted,
+            },
+            deliveryReceipt: rec.receipt,
+          },
+          200,
+        );
+        return true;
+      };
+
       const headerIdempotencyKey =
         typeof req.headers['x-idempotency-key'] === 'string' ? req.headers['x-idempotency-key'].trim() : '';
       const headerProviderJobId =
@@ -1921,54 +2028,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           if (!digestCheck.ok) {
             return replyRequestTermsMismatch(digestCheck);
           }
-          let recoveredUrl: string | undefined;
-          let recoveredToken: string | undefined;
-          let recoveredExpiresAt: string | undefined;
-          if (fulfilledById.privateArtifactId) {
-            const reissued = x402Store.reissuePrivateArtifactAccessToken(fulfilledById.privateArtifactId);
-            if (reissued) {
-              recoveredToken = reissued.accessToken;
-              recoveredExpiresAt = reissued.artifact.accessExpiresAt;
-              recoveredUrl = `${publicOrigin}/x402/artifacts/${reissued.artifact.id}`;
-            }
-          }
-          json(
-            {
-              ok: true,
-              dryRun: false,
-              recoveredExisting: true,
-              paymentIdentifier: headerPaymentIdentifier,
-              orderRef: fulfilledById.orderRef,
-              output: {
-                contentType: fulfilledById.contentType,
-                text: fulfilledById.text,
-                artifactId: fulfilledById.privateArtifactId,
-                isPrivate: true,
-                artifactUrl: recoveredUrl,
-                privateArtifactId: fulfilledById.privateArtifactId,
-                privateAccessToken: recoveredToken,
-                privateDelivery: true,
-                sha256: fulfilledById.sha256,
-                delivery: fulfilledById.privateArtifactId
-                  ? {
-                      isPrivate: true,
-                      artifactId: fulfilledById.privateArtifactId,
-                      sha256: fulfilledById.sha256,
-                      contentType: fulfilledById.contentType,
-                      retrievalPath: `/x402/artifacts/${fulfilledById.privateArtifactId}`,
-                      authMethod: 'Authorization: Bearer <privateAccessToken>',
-                      expiresAt: recoveredExpiresAt,
-                    }
-                  : undefined,
-                providerUsed: fulfilledById.providerUsed,
-                modelUsed: fulfilledById.modelUsed,
-                liveModelExecuted: fulfilledById.liveModelExecuted,
-              },
-              deliveryReceipt: fulfilledById.receipt,
-            },
-            200,
-          );
-          return true;
+          return replyFulfilledRecovery(fulfilledById, { paymentIdentifier: headerPaymentIdentifier });
         }
         const pendingById = x402Store.getPendingDeliveryByLookup(effectiveSlug, {
           paymentIdentifier: headerPaymentIdentifier,
@@ -2239,54 +2299,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             if (!digestCheck.ok) {
               return replyRequestTermsMismatch(digestCheck);
             }
-            let recoveredUrl: string | undefined;
-            let recoveredToken: string | undefined;
-            let recoveredExpiresAt: string | undefined;
-            if (fulfilledMod.privateArtifactId) {
-              const reissued = x402Store.reissuePrivateArtifactAccessToken(fulfilledMod.privateArtifactId);
-              if (reissued) {
-                recoveredToken = reissued.accessToken;
-                recoveredExpiresAt = reissued.artifact.accessExpiresAt;
-                recoveredUrl = `${publicOrigin}/x402/artifacts/${reissued.artifact.id}`;
-              }
-            }
-            json(
-              {
-                ok: true,
-                dryRun: false,
-                recoveredExisting: true,
-                paymentIdentifier: fulfilledMod.paymentIdentifier ?? effPayId,
-                orderRef: fulfilledMod.orderRef,
-                output: {
-                  contentType: fulfilledMod.contentType,
-                  text: fulfilledMod.text,
-                  artifactId: fulfilledMod.privateArtifactId,
-                  isPrivate: true,
-                  artifactUrl: recoveredUrl,
-                  privateArtifactId: fulfilledMod.privateArtifactId,
-                  privateAccessToken: recoveredToken,
-                  privateDelivery: true,
-                  sha256: fulfilledMod.sha256,
-                  delivery: fulfilledMod.privateArtifactId
-                    ? {
-                        isPrivate: true,
-                        artifactId: fulfilledMod.privateArtifactId,
-                        sha256: fulfilledMod.sha256,
-                        contentType: fulfilledMod.contentType,
-                        retrievalPath: `/x402/artifacts/${fulfilledMod.privateArtifactId}`,
-                        authMethod: 'Authorization: Bearer <privateAccessToken>',
-                        expiresAt: recoveredExpiresAt,
-                      }
-                    : undefined,
-                  providerUsed: fulfilledMod.providerUsed,
-                  modelUsed: fulfilledMod.modelUsed,
-                  liveModelExecuted: fulfilledMod.liveModelExecuted,
-                },
-                deliveryReceipt: fulfilledMod.receipt,
-              },
-              200,
-            );
-            return true;
+            return replyFulfilledRecovery(fulfilledMod, { paymentIdentifier: fulfilledMod.paymentIdentifier ?? effPayId });
           }
 
           const pendingMod = x402Store.getPendingDeliveryByLookup(effectiveSlug, moderatedLookup);
@@ -2643,53 +2656,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           if (!hostedFulfilledDigestCheck.ok) {
             return replyRequestTermsMismatch(hostedFulfilledDigestCheck);
           }
-          let recoveredUrl: string | undefined;
-          let recoveredToken: string | undefined;
-          let recoveredExpiresAt: string | undefined;
-          if (existingHostedFulfilled.privateArtifactId) {
-            const reissued = x402Store.reissuePrivateArtifactAccessToken(existingHostedFulfilled.privateArtifactId);
-            if (reissued) {
-              recoveredToken = reissued.accessToken;
-              recoveredExpiresAt = reissued.artifact.accessExpiresAt;
-              recoveredUrl = `${publicOrigin}/x402/artifacts/${reissued.artifact.id}`;
-            }
-          }
-          json(
-            {
-              ok: true,
-              dryRun: false,
-              recoveredExisting: true,
-              orderRef: existingHostedFulfilled.orderRef,
-              output: {
-                contentType: existingHostedFulfilled.contentType,
-                text: existingHostedFulfilled.text,
-                artifactId: existingHostedFulfilled.privateArtifactId,
-                isPrivate: true,
-                artifactUrl: recoveredUrl,
-                privateArtifactId: existingHostedFulfilled.privateArtifactId,
-                privateAccessToken: recoveredToken,
-                privateDelivery: true,
-                sha256: existingHostedFulfilled.sha256,
-                delivery: existingHostedFulfilled.privateArtifactId
-                  ? {
-                      isPrivate: true,
-                      artifactId: existingHostedFulfilled.privateArtifactId,
-                      sha256: existingHostedFulfilled.sha256,
-                      contentType: existingHostedFulfilled.contentType,
-                      retrievalPath: `/x402/artifacts/${existingHostedFulfilled.privateArtifactId}`,
-                      authMethod: 'Authorization: Bearer <privateAccessToken>',
-                      expiresAt: recoveredExpiresAt,
-                    }
-                  : undefined,
-                providerUsed: existingHostedFulfilled.providerUsed,
-                modelUsed: existingHostedFulfilled.modelUsed,
-                liveModelExecuted: existingHostedFulfilled.liveModelExecuted,
-              },
-              deliveryReceipt: existingHostedFulfilled.receipt,
-            },
-            200,
-          );
-          return true;
+          return replyFulfilledRecovery(existingHostedFulfilled);
         }
         if (existingHostedPending && (isHostedRecoveryReq || existingHostedPending.attemptCount === 0)) {
           const storedOwner = existingHostedPending.ownerDid || verifiedOrd.ownerDid;
@@ -2918,55 +2885,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             if (!directFulfilledDigestCheck.ok) {
               return replyRequestTermsMismatch(directFulfilledDigestCheck);
             }
-
-            let recoveredUrl: string | undefined;
-            let recoveredToken: string | undefined;
-            let recoveredExpiresAt: string | undefined;
-            if (fulfilled.privateArtifactId) {
-              const reissued = x402Store.reissuePrivateArtifactAccessToken(fulfilled.privateArtifactId);
-              if (reissued) {
-                recoveredToken = reissued.accessToken;
-                recoveredExpiresAt = reissued.artifact.accessExpiresAt;
-                recoveredUrl = `${publicOrigin}/x402/artifacts/${reissued.artifact.id}`;
-              }
-            }
-            json(
-              {
-                ok: true,
-                dryRun: false,
-                recoveredExisting: true,
-                ...(fulfilled.paymentIdentifier ? { paymentIdentifier: fulfilled.paymentIdentifier } : {}),
-                orderRef: fulfilled.orderRef,
-                output: {
-                  contentType: fulfilled.contentType,
-                  text: fulfilled.text,
-                  artifactId: fulfilled.privateArtifactId,
-                  isPrivate: true,
-                  artifactUrl: recoveredUrl,
-                  privateArtifactId: fulfilled.privateArtifactId,
-                  privateAccessToken: recoveredToken,
-                  privateDelivery: true,
-                  sha256: fulfilled.sha256,
-                  delivery: fulfilled.privateArtifactId
-                    ? {
-                        isPrivate: true,
-                        artifactId: fulfilled.privateArtifactId,
-                        sha256: fulfilled.sha256,
-                        contentType: fulfilled.contentType,
-                        retrievalPath: `/x402/artifacts/${fulfilled.privateArtifactId}`,
-                        authMethod: 'Authorization: Bearer <privateAccessToken>',
-                        expiresAt: recoveredExpiresAt,
-                      }
-                    : undefined,
-                  providerUsed: fulfilled.providerUsed,
-                  modelUsed: fulfilled.modelUsed,
-                  liveModelExecuted: fulfilled.liveModelExecuted,
-                },
-                deliveryReceipt: fulfilled.receipt,
-              },
-              200,
-            );
-            return true;
+            return replyFulfilledRecovery(fulfilled);
           }
 
           // Resume durable paid pending fulfillment job using the SAVED ORIGINAL PAID TERMS & INPUT!
@@ -3305,52 +3224,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         ownerScope: paidOwnerDid || consumed.payer,
       };
       const replyWithWinningFulfilled = (winning: NonNullable<ReturnType<typeof x402Store.getFulfilledOrder>>): void => {
-        let winUrl: string | undefined;
-        let winToken: string | undefined;
-        let winExpiresAt: string | undefined;
-        if (winning.privateArtifactId) {
-          const reissued = x402Store.reissuePrivateArtifactAccessToken(winning.privateArtifactId);
-          if (reissued) {
-            winToken = reissued.accessToken;
-            winExpiresAt = reissued.artifact.accessExpiresAt;
-            winUrl = `${publicOrigin}/x402/artifacts/${reissued.artifact.id}`;
-          }
-        }
-        json(
-          {
-            ok: true,
-            dryRun: false,
-            recoveredExisting: true,
-            orderRef: winning.orderRef,
-            output: {
-              contentType: winning.contentType,
-              text: winning.text,
-              artifactId: winning.privateArtifactId,
-              isPrivate: true,
-              artifactUrl: winUrl,
-              privateArtifactId: winning.privateArtifactId,
-              privateAccessToken: winToken,
-              privateDelivery: true,
-              sha256: winning.sha256,
-              delivery: winning.privateArtifactId
-                ? {
-                    isPrivate: true,
-                    artifactId: winning.privateArtifactId,
-                    sha256: winning.sha256,
-                    contentType: winning.contentType,
-                    retrievalPath: `/x402/artifacts/${winning.privateArtifactId}`,
-                    authMethod: 'Authorization: Bearer <privateAccessToken>',
-                    expiresAt: winExpiresAt,
-                  }
-                : undefined,
-              providerUsed: winning.providerUsed,
-              modelUsed: winning.modelUsed,
-              liveModelExecuted: winning.liveModelExecuted,
-            },
-            deliveryReceipt: winning.receipt,
-          },
-          200,
-        );
+        replyFulfilledRecovery(winning);
       };
 
       let activeAttemptClaimId: string | undefined;

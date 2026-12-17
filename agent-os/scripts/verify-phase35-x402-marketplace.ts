@@ -13,7 +13,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { signMarketplaceManifest } from '@agent-os-protocol/protocol-core';
@@ -1347,6 +1347,241 @@ async function main(): Promise<void> {
       assert.deepEqual(mismatches, [], 'Paid recovery must work with the original payment headers');
     } finally {
       await restartedSrv.close();
+    }
+    // Restore a deleted listing's paid order into fresh stores with three artifact states.
+    // Keep the original store intact so an in-memory cache cannot hide disk loss.
+    const sourceDir = join(secTmpDir, 'x402-artifacts');
+    const originalFile = readFileSync(join(sourceDir, storedPrivArt.id));
+    const originalMeta = readFileSync(join(sourceDir, storedPrivArt.id + '.meta.json'));
+    const paymentHeader = encodeX402PaymentHeader({
+      paymentId: 'pay_q_ful', paymentIdentifier: 'pi_q_fulfilled', txEventIndex: 0,
+      network: 'ccd:mainnet', asset: 'CCD', payTo: sellerB, amountAtomic: '2000000',
+      decimals: 6, payer: buyerAddr, txHash: fulfilledTx, settlementKind: 'direct_onchain',
+    });
+    const storageFailures: string[] = [];
+    for (const variant of ['missing', 'digest-mismatch', 'intact'] as const) {
+      const freshDir = mkdtempSync(join(secTmpDir, 'restore-'));
+      const freshPath = join(freshDir, 'market.json');
+      const files = join(freshDir, 'x402-artifacts');
+      mkdirSync(files);
+      writeFileSync(freshPath, readFileSync(legacyPath));
+      writeFileSync(join(files, storedPrivArt.id + '.meta.json'), originalMeta);
+      if (variant !== 'missing') {
+        writeFileSync(join(files, storedPrivArt.id), variant === 'intact' ? originalFile : Buffer.from('unrelated bytes'));
+      }
+      const cold = new X402ServiceMarketplaceStore({ persistPath: freshPath, seedDefaults: false });
+      let admissions = 0;
+      cold.verifyAndConsumePayment = () => { admissions++; throw new Error('Unexpected new payment'); };
+      const srv = await startLobbyServer({ port: 0, store: new InMemoryLobbyStore(), x402ServiceMarketplace: cold });
+      try {
+        const origin = 'http://127.0.0.1:' + srv.port;
+        for (const mode of ['identifier', 'x-payment', 'payment-signature'] as const) {
+          const label = variant + ' / ' + mode;
+          const poll = await fetch(origin + '/x402/services/legacy-trusted-svc/invoke', {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: 'Bearer ' + issueSessionToken(buyerDid, 'seller-studio'),
+              'x-agent-os-recovery': '1', 'x-payment-identifier': 'pi_q_fulfilled',
+              ...(mode === 'identifier' ? {} : { [mode]: paymentHeader }),
+            },
+            body: '{}',
+          });
+          const data = (await poll.json()) as {
+            ok?: boolean; recoveredExisting?: boolean; reconciliationRequired?: boolean;
+            output?: { privateAccessToken?: string; sha256?: string };
+            deliveryReceipt?: { outputSha256?: string };
+          };
+          assert.equal(admissions, 0, label);
+          const token = data.output?.privateAccessToken;
+          if (poll.status === 200) {
+            // A verified repair from trusted bytes is also acceptable.
+            if (!token || !data.recoveredExisting || data.output?.sha256 !== privateSha ||
+                data.deliveryReceipt?.outputSha256 !== privateSha) {
+              storageFailures.push(label + ' claimed recovery without verified access');
+              continue;
+            }
+            const file = await fetch(origin + '/x402/artifacts/' + encodeURIComponent(storedPrivArt.id), {
+              headers: { authorization: 'Bearer ' + token },
+            });
+            const actual = Buffer.from(await file.arrayBuffer());
+            if (file.status !== 200 || !actual.equals(originalFile)) {
+              storageFailures.push(label + ' issued access to missing or different bytes');
+            }
+          } else if (variant === 'intact' || poll.status !== 202 || data.ok === true ||
+                     data.reconciliationRequired !== true || token) {
+            storageFailures.push(label + ' expected verified delivery or explicit reconciliation');
+          }
+        }
+      } finally {
+        await srv.close();
+      }
+    }
+    assert.deepEqual(storageFailures, [], 'Paid recovery must match the private artifact to its receipt');
+
+    // Live in-place restoration & inline-only control on a single running server instance:
+    // 1. Missing bytes -> 202 reconciliationRequired: true, refundEligible: false, no token, zero admissions.
+    // 2. Corrupted bytes -> 202 reconciliationRequired: true, refundEligible: false, no token, zero admissions.
+    // 3. Restoring original bytes on disk -> immediate 200 recovery + exact private download across all 3 modes.
+    // 4. Corrupting disk bytes AFTER token issuance -> GET /x402/artifacts/:id fails closed (503, never serves bad bytes).
+    // 5. Genuinely inline-only fulfilled order (no privateArtifactId) -> still returns 200 without requiring any file.
+    {
+      const liveDir = mkdtempSync(join(secTmpDir, 'live-restore-'));
+      const livePath = join(liveDir, 'market.json');
+      const liveArtDir = join(liveDir, 'x402-artifacts');
+      mkdirSync(liveArtDir);
+      writeFileSync(livePath, readFileSync(legacyPath));
+      writeFileSync(join(liveArtDir, storedPrivArt.id + '.meta.json'), originalMeta);
+      const liveStore = new X402ServiceMarketplaceStore({ persistPath: livePath, seedDefaults: false });
+      const inlineText = 'Inline verified markdown deliverable (no private artifact file)';
+      const inlineSha = createHash('sha256').update(inlineText, 'utf8').digest('hex');
+      const inlineTx = 'f'.repeat(64);
+      const inlineReceipt = {
+        ...fulReceipt,
+        receiptId: 'rcpt_inline_ok',
+        paymentId: 'pay_inline_ok',
+        txHash: inlineTx,
+        outputContentType: 'text/markdown',
+        outputSha256: inlineSha,
+        deliveredAt: new Date().toISOString(),
+      };
+      liveStore.recordReceipt(inlineReceipt);
+      liveStore.recordFulfilledOrder({
+        slug: 'legacy-trusted-svc',
+        txHash: inlineTx,
+        paymentId: 'pay_inline_ok',
+        paymentIdentifier: 'pi_inline_ok',
+        txEventIndex: 0,
+        ownerDid: buyerDid,
+        payer: buyerAddr,
+        orderRef: 'ord_inline_ok',
+        contentType: 'text/markdown',
+        text: inlineText,
+        sha256: inlineSha,
+        providerUsed: 'local-inline',
+        modelUsed: 'inline-v1',
+        liveModelExecuted: true,
+        receipt: inlineReceipt,
+        fulfilledAt: new Date().toISOString(),
+      });
+      let liveAdmissions = 0;
+      liveStore.verifyAndConsumePayment = () => { liveAdmissions++; throw new Error('Unexpected new payment during restore'); };
+      const liveSrv = await startLobbyServer({ port: 0, store: new InMemoryLobbyStore(), x402ServiceMarketplace: liveStore });
+      try {
+        const liveOrigin = 'http://127.0.0.1:' + liveSrv.port;
+        const buyerAuth = 'Bearer ' + issueSessionToken(buyerDid, 'seller-studio');
+        const marketBefore = readFileSync(livePath);
+
+        // Step 1: missing artifact -> 202 reconciliationRequired, refundEligible: false, no token
+        const missRes = await fetch(liveOrigin + '/x402/services/legacy-trusted-svc/invoke', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: buyerAuth,
+            'x-agent-os-recovery': '1',
+            'x-payment-identifier': 'pi_q_fulfilled',
+            'x-payment': paymentHeader,
+          },
+          body: '{}',
+        });
+        const missJson = (await missRes.json()) as {
+          ok?: boolean; reconciliationRequired?: boolean; refundEligible?: boolean;
+          output?: { privateAccessToken?: string }; deliveryReceipt?: { outputSha256?: string };
+        };
+        assert.equal(missRes.status, 202, 'Missing artifact must return HTTP 202');
+        assert.equal(missJson.ok, false);
+        assert.equal(missJson.reconciliationRequired, true);
+        assert.equal(missJson.refundEligible, false);
+        assert.equal(missJson.output, undefined, '202 artifact reconciliation must omit output/token');
+        assert.equal(missJson.deliveryReceipt?.outputSha256, privateSha, '202 must preserve immutable receipt');
+
+        // Step 2: corrupted bytes -> still 202 reconciliationRequired, refundEligible: false
+        writeFileSync(join(liveArtDir, storedPrivArt.id), Buffer.from('corrupted bytes'));
+        const badRes = await fetch(liveOrigin + '/x402/services/legacy-trusted-svc/invoke', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: buyerAuth,
+            'x-agent-os-recovery': '1',
+            'x-payment-identifier': 'pi_q_fulfilled',
+            'payment-signature': paymentHeader,
+          },
+          body: '{}',
+        });
+        const badJson = (await badRes.json()) as {
+          ok?: boolean; reconciliationRequired?: boolean; refundEligible?: boolean; output?: unknown;
+        };
+        assert.equal(badRes.status, 202, 'Corrupted artifact must return HTTP 202');
+        assert.equal(badJson.ok, false);
+        assert.equal(badJson.reconciliationRequired, true);
+        assert.equal(badJson.refundEligible, false);
+        assert.equal(badJson.output, undefined);
+        assert.equal(Buffer.compare(readFileSync(livePath), marketBefore), 0, 'Settled marketplace store must remain untouched');
+
+        // Step 3: restore exact original bytes on disk (no server restart!) -> immediate 200 across all 3 modes
+        writeFileSync(join(liveArtDir, storedPrivArt.id), originalFile);
+        let latestToken = '';
+        for (const mode of ['identifier', 'x-payment', 'payment-signature'] as const) {
+          const okRes = await fetch(liveOrigin + '/x402/services/legacy-trusted-svc/invoke', {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: buyerAuth,
+              'x-agent-os-recovery': '1',
+              'x-payment-identifier': 'pi_q_fulfilled',
+              ...(mode === 'identifier' ? {} : { [mode]: paymentHeader }),
+            },
+            body: '{}',
+          });
+          const okJson = (await okRes.json()) as {
+            ok?: boolean; recoveredExisting?: boolean;
+            output?: { privateAccessToken?: string; sha256?: string };
+            deliveryReceipt?: { outputSha256?: string };
+          };
+          assert.equal(okRes.status, 200, `Restored artifact (${mode}) must immediately recover with HTTP 200`);
+          assert.equal(okJson.ok, true);
+          assert.equal(okJson.recoveredExisting, true);
+          assert.equal(okJson.output?.sha256, privateSha);
+          assert.equal(okJson.deliveryReceipt?.outputSha256, privateSha);
+          assert.ok(okJson.output?.privateAccessToken);
+          latestToken = okJson.output!.privateAccessToken!;
+          const dlRes = await fetch(liveOrigin + '/x402/artifacts/' + encodeURIComponent(storedPrivArt.id), {
+            headers: { authorization: 'Bearer ' + latestToken },
+          });
+          assert.equal(dlRes.status, 200, `Restored artifact download (${mode}) must succeed`);
+          assert.ok(Buffer.from(await dlRes.arrayBuffer()).equals(originalFile), `Restored bytes (${mode}) must match exactly`);
+        }
+
+        // Step 4: corrupting file AFTER valid token was issued must fail closed on GET /x402/artifacts/:id
+        writeFileSync(join(liveArtDir, storedPrivArt.id), Buffer.from('post-token tampering'));
+        const tamperedDl = await fetch(liveOrigin + '/x402/artifacts/' + encodeURIComponent(storedPrivArt.id), {
+          headers: { authorization: 'Bearer ' + latestToken },
+        });
+        assert.equal(tamperedDl.status, 503, 'Post-issuance disk corruption must fail closed on artifact download');
+
+        // Step 5: genuinely inline-only fulfilled order still recovers with HTTP 200 without any artifact file
+        const inlineRes = await fetch(liveOrigin + '/x402/services/legacy-trusted-svc/invoke', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: buyerAuth,
+            'x-agent-os-recovery': '1',
+            'x-payment-identifier': 'pi_inline_ok',
+          },
+          body: '{}',
+        });
+        const inlineJson = (await inlineRes.json()) as {
+          ok?: boolean; recoveredExisting?: boolean; output?: { text?: string; sha256?: string };
+        };
+        assert.equal(inlineRes.status, 200, 'Inline-only fulfilled recovery must return HTTP 200 without requiring a file');
+        assert.equal(inlineJson.ok, true);
+        assert.equal(inlineJson.recoveredExisting, true);
+        assert.equal(inlineJson.output?.text, inlineText);
+        assert.equal(inlineJson.output?.sha256, inlineSha);
+        assert.equal(liveAdmissions, 0, 'Live restore & inline recovery must trigger zero new payment admissions');
+      } finally {
+        await liveSrv.close();
+      }
     }
     console.log('  [PASS] AO-35I Legacy Trust-Flag Migration, Material-Edit Review Reset & Post-Quarantine / Post-Delete Paid Recovery Verified');
   } finally {
