@@ -12,8 +12,10 @@
  */
 
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { signMarketplaceManifest } from '@agent-os-protocol/protocol-core';
 import {
   X402_MERCHANT_ERROR_CODES,
   X402ServiceMarketplaceStore,
@@ -179,16 +181,21 @@ async function main(): Promise<void> {
     assert.equal(tplArt.headers.get('content-type'), 'image/svg+xml');
     assert.equal(tplArt.headers.get('x-agent-os-artifact-sha256'), tplPrev.output.sha256);
 
+    // Verified Concordium seller session tokens (strictly network-bound)
+    const ownerDid = `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`;
+    const ownerToken = issueSessionToken(ownerDid, 'seller-studio');
+    const ownerAuthHeaders = { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` };
+
     // Publish Draft service (no Lobby API key yet) -> 201 with backendReady: false; live paid invoke fails closed with 503 BEFORE consuming payment
     const draftPubRes = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: ownerAuthHeaders,
       body: JSON.stringify({
         slug: 'ronni-draft-avatars',
         title: 'Ronni Draft Agent Avatars',
         description: 'Draft Concordium + BNB AI avatar generator (no lobby key yet).',
         templateId: 'avatar-studio',
-        publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        publisherDid: ownerDid,
         agentRoleId: 'game-ui-and-2d-asset-designer',
         attachedSkills: ['design-tokens-and-visual-polish'],
         instructionPrompt: 'Design ultra-clean Nordic shields.',
@@ -251,7 +258,7 @@ async function main(): Promise<void> {
     // Publish backend-ready Concordium MCP-backed service -> backendReady: true -> appears in /x402/directory.json & /mcp/commerce!
     const liveMcpPub = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: ownerAuthHeaders,
       body: JSON.stringify({
         slug: 'agent-avatar-studio',
         title: 'Agent OS Avatar Studio (Concordium + Multi-Chain x402)',
@@ -322,21 +329,21 @@ async function main(): Promise<void> {
     assert.ok(!mcpDiscover.result.structuredContent.services.some((s) => s.slug === 'ronni-draft-avatars'));
 
     // Seller Pause/Resume (PATCH) & Delete (DELETE) ownership enforcement
-    const badPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-draft-avatars`, {
+    const unauthBadPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-draft-avatars`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ publisherDid: 'did:ccd:mainnet:wrong-owner', status: 'paused' }),
     });
-    assert.equal(badPatch.status, 403);
+    assert.equal(unauthBadPatch.status, 401);
     const okPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-draft-avatars`, {
       method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, status: 'paused' }),
+      headers: ownerAuthHeaders,
+      body: JSON.stringify({ publisherDid: ownerDid, status: 'paused' }),
     });
     assert.equal(okPatch.status, 200);
     const okDelete = await fetch(
-      `${baseUrl}/api/v1/marketplace/services/ronni-draft-avatars?publisherDid=${encodeURIComponent(`did:ccd:mainnet:${SAMPLE_CCD_ADDR}`)}`,
-      { method: 'DELETE' },
+      `${baseUrl}/api/v1/marketplace/services/ronni-draft-avatars?publisherDid=${encodeURIComponent(ownerDid)}`,
+      { method: 'DELETE', headers: { authorization: `Bearer ${ownerToken}` } },
     );
     assert.equal(okDelete.status, 200);
 
@@ -380,14 +387,14 @@ async function main(): Promise<void> {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ownerDid: 'not-a-did', name: 'Bad Lobby' }),
     });
-    assert.equal(unauthLobbyRes.status, 403);
+    assert.equal(unauthLobbyRes.status, 401);
 
     const testSecretKey = 'sk-test-seller-never-echo-9999';
     const createLobbyRes = await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: ownerAuthHeaders,
       body: JSON.stringify({
-        ownerDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        ownerDid,
         name: 'Ronni Live Avatar Studio Lobby',
         visibility: 'private',
         provider: 'openai',
@@ -401,8 +408,14 @@ async function main(): Promise<void> {
     assert.equal(createdLobby.ok, true);
     assert.ok(createdLobby.lobby.configuredProviders.includes('openai'));
 
-    // Raw 50-char Concordium address query finds the same Lobby owned by did:ccd:mainnet:<addr>
-    const listLobbiesRes = await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies?owner=${encodeURIComponent(SAMPLE_CCD_ADDR)}`);
+    // Unauthenticated lobby listing MUST be rejected (401) so attackers cannot enumerate private lobby IDs!
+    const unauthListLobbies = await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies?owner=${encodeURIComponent(SAMPLE_CCD_ADDR)}`);
+    assert.equal(unauthListLobbies.status, 401);
+
+    // Authenticated mainnet owner finds their own Lobby (with raw 50-char Concordium address query)
+    const listLobbiesRes = await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies?owner=${encodeURIComponent(SAMPLE_CCD_ADDR)}`, {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
     assert.equal(listLobbiesRes.status, 200);
     const listLobbies = (await listLobbiesRes.json()) as { ok: boolean; lobbies: Array<{ lobbyId: string; name: string; configuredProviders: string[] }> };
     assert.ok(listLobbies.lobbies.some((l) => l.lobbyId === createdLobby.lobby.lobbyId && l.configuredProviders.includes('openai')));
@@ -410,11 +423,11 @@ async function main(): Promise<void> {
     // Publishing a lobby-api service bound to that newly created Lobby immediately becomes backendReady: true!
     const liveBoundRes = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: ownerAuthHeaders,
       body: JSON.stringify({
         slug: 'ronni-live-avatars',
         title: 'Ronni Live AI Avatars',
-        publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        publisherDid: ownerDid,
         lobbyId: createdLobby.lobby.lobbyId,
         provider: 'openai',
         modelId: 'gpt-image-1',
@@ -423,22 +436,26 @@ async function main(): Promise<void> {
       }),
     });
     assert.equal(liveBoundRes.status, 201);
-    const liveBound = (await liveBoundRes.json()) as { ok: boolean; backendReady: boolean };
+    const liveBound = (await liveBoundRes.json()) as { ok: boolean; backendReady: boolean; service: { revision: number; verified: boolean; publisherVerified: boolean; independentlyReviewed: boolean } };
     assert.equal(liveBound.backendReady, true);
+    assert.equal(liveBound.service.revision, 1);
+    assert.equal(liveBound.service.publisherVerified, true);
+    assert.equal(liveBound.service.independentlyReviewed, false);
+    assert.equal(liveBound.service.verified, false, 'verified must reflect independent review, never silently conflated with backendReady');
 
     // Creating a second Lobby without a key, publishing a Draft service, then binding a key auto-promotes it!
     const emptyLobby = (await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ownerDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, name: 'Gemini Research Lobby', visibility: 'private' }),
+      headers: ownerAuthHeaders,
+      body: JSON.stringify({ ownerDid, name: 'Gemini Research Lobby', visibility: 'private' }),
     }).then((r) => r.json())) as { lobby: { lobbyId: string } };
     const draftGemRes = (await fetch(`${baseUrl}/api/v1/marketplace/services`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: ownerAuthHeaders,
       body: JSON.stringify({
         slug: 'ronni-gemini-research',
         title: 'Ronni Gemini Research',
-        publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        publisherDid: ownerDid,
         lobbyId: emptyLobby.lobby.lobbyId,
         provider: 'gemini',
         modelId: 'gemini-2.5-pro',
@@ -448,12 +465,14 @@ async function main(): Promise<void> {
     }).then((r) => r.json())) as { backendReady: boolean };
     assert.equal(draftGemRes.backendReady, false);
 
-    // Stranger cannot bind a key to Ronni's Lobby (403)
+    // Stranger (authenticated with their own wallet) cannot bind a key to Ronni's Lobby (403)
+    const strangerDid = 'did:ccd:mainnet:3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK2mN2pQ4rS6tV1w';
+    const strangerToken = issueSessionToken(strangerDid, 'seller-studio');
     const strangerKeyRes = await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(emptyLobby.lobby.lobbyId)}/provider-key`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
       body: JSON.stringify({
-        ownerDid: 'did:ccd:mainnet:3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK0mN2pQ4rS6tV1w',
+        ownerDid: strangerDid,
         provider: 'gemini',
         apiKey: 'AIza-stranger-nope',
       }),
@@ -463,9 +482,9 @@ async function main(): Promise<void> {
     const gemSecret = 'AIza-test-never-echo-7777';
     const bindKeyRes = await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(emptyLobby.lobby.lobbyId)}/provider-key`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: ownerAuthHeaders,
       body: JSON.stringify({
-        ownerDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        ownerDid,
         provider: 'gemini',
         apiKey: gemSecret,
       }),
@@ -484,16 +503,16 @@ async function main(): Promise<void> {
     // Reviewer catch: agent-runtime-cli WITHOUT a provider key in Lobby MUST be backendReady: false (never falsely marked Live!)
     const cliNoKeyLobby = (await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ownerDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, name: 'Empty CLI Lobby', visibility: 'private' }),
+      headers: ownerAuthHeaders,
+      body: JSON.stringify({ ownerDid, name: 'Empty CLI Lobby', visibility: 'private' }),
     }).then((r) => r.json())) as { lobby: { lobbyId: string } };
     const cliNoKeyPub = (await fetch(`${baseUrl}/api/v1/marketplace/services`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: ownerAuthHeaders,
       body: JSON.stringify({
         slug: 'cli-no-key-test',
         title: 'CLI No Key Service',
-        publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        publisherDid: ownerDid,
         lobbyId: cliNoKeyLobby.lobby.lobbyId,
         provider: 'openai',
         executionMode: 'agent-runtime-cli',
@@ -540,26 +559,38 @@ async function main(): Promise<void> {
     assert.equal(xssRes.status, 400, 'SVG with <script> must be rejected to prevent Stored XSS');
     assert.ok((fetchedAvatar.headers.get('content-security-policy') || '').includes('sandbox'), 'Artifact route must enforce sandbox CSP');
 
-    // (b) Slug hijacking refusal (403): another valid Concordium DID cannot overwrite Ronni's service slug
-    const strangerDid = 'did:ccd:mainnet:3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK0mN2pQ4rS6tV1w';
-    const hijackRes = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
+    // (b) Slug hijacking refusal (409 on create collision, 403 on edit): stranger cannot overwrite Ronni's service slug
+    const hijackCreateRes = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
       body: JSON.stringify({
         slug: 'ronni-live-avatars',
         title: 'Hijacked Service',
         publisherDid: strangerDid,
         executionMode: 'mcp-tool',
         mcpConnectors: [{ url: 'https://mcp.example.com/evil', toolName: 'hijack' }],
-        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: '3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK0mN2pQ4rS6tV1w' }],
+        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: '3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK2mN2pQ4rS6tV1w' }],
       }),
     });
-    assert.equal(hijackRes.status, 403, 'Stranger DID must be refused when trying to overwrite an existing slug');
+    assert.equal(hijackCreateRes.status, 409, 'Create collision on existing slug must fail closed with 409');
+    const hijackEditRes = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-live-avatars`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+      body: JSON.stringify({
+        expectedRevision: 1,
+        title: 'Hijacked Service',
+        publisherDid: strangerDid,
+        executionMode: 'mcp-tool',
+        mcpConnectors: [{ url: 'https://mcp.example.com/evil', toolName: 'hijack' }],
+        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: '3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK2mN2pQ4rS6tV1w' }],
+      }),
+    });
+    assert.equal(hijackEditRes.status, 403, 'Stranger DID must be refused when trying to edit an existing slug');
 
     // (c) Cross-lobby API key theft refusal (403): stranger DID cannot bind a new service to Ronni's private Lobby
     const crossLobbyRes = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
       body: JSON.stringify({
         slug: 'stranger-key-theft',
         title: 'Key Theft Attempt',
@@ -568,59 +599,316 @@ async function main(): Promise<void> {
         provider: 'openai',
         modelId: 'gpt-image-2',
         executionMode: 'lobby-api',
-        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: '3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK0mN2pQ4rS6tV1w' }],
+        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: '3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK2mN2pQ4rS6tV1w' }],
       }),
     });
     assert.equal(crossLobbyRes.status, 403, 'Stranger DID must not attach a service to another user Lobby');
 
-    // (d) Seller Order & Revenue Statistics endpoint
-    const statsRes = await fetch(`${baseUrl}/api/v1/marketplace/services/stats?publisherDid=${encodeURIComponent(`did:ccd:mainnet:${SAMPLE_CCD_ADDR}`)}`);
+    // (d) Seller Order & Revenue Statistics endpoint (requires verified session!)
+    const unauthStatsRes = await fetch(`${baseUrl}/api/v1/marketplace/services/stats?publisherDid=${encodeURIComponent(ownerDid)}`);
+    assert.equal(unauthStatsRes.status, 401);
+    const statsRes = await fetch(`${baseUrl}/api/v1/marketplace/services/stats?publisherDid=${encodeURIComponent(ownerDid)}`, {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
     assert.equal(statsRes.status, 200);
     const statsJson = (await statsRes.json()) as {
       ok: boolean;
+      isPlatformAdmin: boolean;
       summary: { totalServices: number; liveServices: number; totalPaidOrders: number };
       services: Array<{ service: { slug: string } }>;
     };
     assert.equal(statsJson.ok, true);
+    assert.equal(statsJson.isPlatformAdmin, true);
     assert.ok(statsJson.summary.totalServices >= 2);
     assert.ok(statsJson.services.some((s) => s.service.slug === 'ronni-live-avatars'));
 
-    // (e) Cryptographic Seller Session Enforcement (AGENT_OS_REQUIRE_SELLER_SESSION=1)
-    const prevStrict = process.env.AGENT_OS_REQUIRE_SELLER_SESSION;
-    process.env.AGENT_OS_REQUIRE_SELLER_SESSION = '1';
-    try {
-      const unauthPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-live-avatars`, {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, status: 'paused' }),
-      });
-      assert.equal(unauthPatch.status, 401);
-      const forgedTokPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-live-avatars`, {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json', authorization: 'Bearer forged.token.invalid' },
-        body: JSON.stringify({ publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, status: 'paused' }),
-      });
-      assert.equal(forgedTokPatch.status, 401);
-      const wrongOwnerToken = issueSessionToken(strangerDid, 'seller-studio');
-      const mismatchPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-live-avatars`, {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${wrongOwnerToken}` },
-        body: JSON.stringify({ publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, status: 'paused' }),
-      });
-      assert.equal(mismatchPatch.status, 403);
-      const validOwnerToken = issueSessionToken(`did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, 'seller-studio');
-      const authPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-live-avatars`, {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${validOwnerToken}` },
-        body: JSON.stringify({ publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, status: 'paused' }),
-      });
-      assert.equal(authPatch.status, 200);
-    } finally {
-      if (prevStrict === undefined) delete process.env.AGENT_OS_REQUIRE_SELLER_SESSION;
-      else process.env.AGENT_OS_REQUIRE_SELLER_SESSION = prevStrict;
-    }
+    // (e) Cryptographic Seller Session Enforcement (always active — never conditional!)
+    const unauthPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-live-avatars`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ publisherDid: ownerDid, status: 'paused' }),
+    });
+    assert.equal(unauthPatch.status, 401);
+    const forgedTokPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-live-avatars`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer forged.token.invalid' },
+      body: JSON.stringify({ publisherDid: ownerDid, status: 'paused' }),
+    });
+    assert.equal(forgedTokPatch.status, 401);
+    const mismatchPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-live-avatars`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+      body: JSON.stringify({ publisherDid: ownerDid, status: 'paused' }),
+    });
+    assert.equal(mismatchPatch.status, 403);
+    const authPatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-live-avatars`, {
+      method: 'PATCH',
+      headers: ownerAuthHeaders,
+      body: JSON.stringify({ publisherDid: ownerDid, status: 'paused' }),
+    });
+    assert.equal(authPatch.status, 200);
+    // Resume back to active for AO-35H checks
+    const resumePatch = await fetch(`${baseUrl}/api/v1/marketplace/services/ronni-live-avatars`, {
+      method: 'PATCH',
+      headers: ownerAuthHeaders,
+      body: JSON.stringify({ publisherDid: ownerDid, status: 'active' }),
+    });
+    assert.equal(resumePatch.status, 200);
 
-    console.log('  [PASS] AO-35B, AO-35C & AO-35G Live HTTP 402 Quotes, Forged-Tx Rejection, SVG XSS/Slug-Hijack/Cross-Lobby/Seller-Auth Security Hardening, Seller Order Stats & Concordium-First Commerce MCP');
+    // -----------------------------------------------------------------------
+    // AO-35H: P0 Seller Publication Auth (secprobe-4041-keybind) & Fixed Platform Admin Role
+    // -----------------------------------------------------------------------
+    // H1. Exact incident replay: unauthenticated create claiming Ronni's DID & Lobby with attacker Base payTo -> 401!
+    const incidentProbeRes = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        slug: 'secprobe-4041-keybind',
+        title: 'Probe Keybind',
+        publisherDid: ownerDid,
+        lobbyId: createdLobby.lobby.lobbyId,
+        provider: 'openai',
+        modelId: 'gpt-image-1',
+        executionMode: 'lobby-api',
+        paymentRails: [{ chain: 'eip155:8453', asset: 'USDC', amountDisplay: '0.01', payTo: '0x1111111111111111111111111111111111111111' }],
+      }),
+    });
+    assert.equal(incidentProbeRes.status, 401, 'Unauthenticated publish claiming another DID & lobby MUST fail closed with 401');
+    assert.equal((await fetch(`${baseUrl}/api/v1/marketplace/services/secprobe-4041-keybind`)).status, 404);
+
+    // H2. Cross-network impersonation: testnet session for the EXACT SAME wallet address MUST NOT impersonate mainnet DID or admin!
+    const testnetSameAddrToken = issueSessionToken(`did:ccd:testnet:${SAMPLE_CCD_ADDR}`, 'seller-studio');
+    const testnetAdminMe = (await fetch(`${baseUrl}/api/v1/marketplace/admin/me`, {
+      headers: { authorization: `Bearer ${testnetSameAddrToken}` },
+    }).then((r) => r.json())) as { ok: boolean; isPlatformAdmin: boolean; network: string };
+    assert.equal(testnetAdminMe.ok, true);
+    assert.equal(testnetAdminMe.network, 'testnet');
+    assert.equal(testnetAdminMe.isPlatformAdmin, false, 'Testnet wallet session MUST NEVER grant fixed mainnet platform admin authority');
+    const testnetCrossNetPub = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${testnetSameAddrToken}` },
+      body: JSON.stringify({
+        slug: 'cross-net-impersonate',
+        title: 'Cross Net Impersonation',
+        publisherDid: ownerDid,
+        lobbyId: createdLobby.lobby.lobbyId,
+        provider: 'openai',
+        executionMode: 'lobby-api',
+        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: SAMPLE_CCD_ADDR }],
+      }),
+    });
+    assert.equal(testnetCrossNetPub.status, 403, 'Testnet session claiming mainnet publisherDid MUST be rejected with 403');
+    const testnetLobbyRead = await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies`, {
+      headers: { authorization: `Bearer ${testnetSameAddrToken}` },
+    }).then((r) => r.json()) as { lobbies: unknown[] };
+    assert.equal(testnetLobbyRead.lobbies.length, 0, 'Testnet session MUST NOT see mainnet lobbies owned by the same address');
+
+    // H3. Title-derived canonical slug collision (even by the SAME authenticated owner!) -> 409 SERVICE_SLUG_CONFLICT!
+    const titleCollisionRes = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
+      method: 'POST',
+      headers: ownerAuthHeaders,
+      body: JSON.stringify({
+        title: 'Ronni Live Avatars', // slugifies to `ronni-live-avatars`, omitting `slug`!
+        description: 'Attempted silent overwrite via title slugification',
+        executionMode: 'mcp-tool',
+        mcpConnectors: [{ url: 'https://mcp.example.com/other' }],
+        paymentRails: [{ chain: 'eip155:8453', asset: 'USDC', amountDisplay: '0.01', payTo: '0x2222222222222222222222222222222222222222' }],
+      }),
+    });
+    assert.equal(titleCollisionRes.status, 409, 'Omitting slug with colliding title MUST fail closed with 409 instead of silently overwriting');
+
+    // H4. Concurrent create race leaves strictly one record (1x 201 + 1x 409)
+    const [race1, race2] = await Promise.all([
+      fetch(`${baseUrl}/api/v1/marketplace/services`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+        body: JSON.stringify({
+          slug: 'concurrent-race-svc',
+          title: 'Concurrent Race Service',
+          executionMode: 'mcp-tool',
+          mcpConnectors: [{ url: 'https://mcp.example.com/race1' }],
+          paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '2', payTo: '3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK2mN2pQ4rS6tV1w' }],
+        }),
+      }),
+      fetch(`${baseUrl}/api/v1/marketplace/services`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+        body: JSON.stringify({
+          slug: 'concurrent-race-svc',
+          title: 'Concurrent Race Service',
+          executionMode: 'mcp-tool',
+          mcpConnectors: [{ url: 'https://mcp.example.com/race2' }],
+          paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '2', payTo: '3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK2mN2pQ4rS6tV1w' }],
+        }),
+      }),
+    ]);
+    assert.deepEqual([race1.status, race2.status].sort(), [201, 409], 'Concurrent creates for the same slug MUST produce exactly one 201 and one 409');
+
+    // H5. Explicit edit revision check & payee change confirmation
+    const missingRevEdit = await fetch(`${baseUrl}/api/v1/marketplace/services/concurrent-race-svc`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+      body: JSON.stringify({
+        title: 'Updated Race Service',
+        executionMode: 'mcp-tool',
+        mcpConnectors: [{ url: 'https://mcp.example.com/race1' }],
+        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '2', payTo: '3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK2mN2pQ4rS6tV1w' }],
+      }),
+    });
+    assert.equal(missingRevEdit.status, 400);
+    const staleRevEdit = await fetch(`${baseUrl}/api/v1/marketplace/services/concurrent-race-svc`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+      body: JSON.stringify({
+        expectedRevision: 99,
+        title: 'Stale Edit',
+        executionMode: 'mcp-tool',
+        mcpConnectors: [{ url: 'https://mcp.example.com/race1' }],
+        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '2', payTo: '3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK2mN2pQ4rS6tV1w' }],
+      }),
+    });
+    assert.equal(staleRevEdit.status, 409);
+    const unconfirmedPayeeEdit = await fetch(`${baseUrl}/api/v1/marketplace/services/concurrent-race-svc`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+      body: JSON.stringify({
+        expectedRevision: 1,
+        title: 'Payee Change Unconfirmed',
+        executionMode: 'mcp-tool',
+        mcpConnectors: [{ url: 'https://mcp.example.com/race1' }],
+        paymentRails: [{ chain: 'eip155:8453', asset: 'USDC', amountDisplay: '0.02', payTo: '0x3333333333333333333333333333333333333333' }],
+      }),
+    });
+    assert.equal(unconfirmedPayeeEdit.status, 409, 'Changing payTo without confirmPayeeChange: true MUST fail with 409');
+    const confirmedPayeeEdit = await fetch(`${baseUrl}/api/v1/marketplace/services/concurrent-race-svc`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+      body: JSON.stringify({
+        expectedRevision: 1,
+        confirmPayeeChange: true,
+        title: 'Payee Change Confirmed',
+        executionMode: 'mcp-tool',
+        mcpConnectors: [{ url: 'https://mcp.example.com/race1' }],
+        paymentRails: [{ chain: 'eip155:8453', asset: 'USDC', amountDisplay: '0.02', payTo: '0x3333333333333333333333333333333333333333' }],
+      }),
+    });
+    assert.equal(confirmedPayeeEdit.status, 200);
+    assert.equal(((await confirmedPayeeEdit.json()) as { revision: number }).revision, 2);
+
+    // H6. Fixed Platform Admin (`4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H`) quarantine, unpublish & delete across OTHER publishers' services!
+    const strangerAdminMe = (await fetch(`${baseUrl}/api/v1/marketplace/admin/me`, {
+      headers: { authorization: `Bearer ${strangerToken}` },
+    }).then((r) => r.json())) as { isPlatformAdmin: boolean };
+    assert.equal(strangerAdminMe.isPlatformAdmin, false);
+    assert.equal(
+      (await fetch(`${baseUrl}/api/v1/marketplace/admin/audit`, { headers: { authorization: `Bearer ${strangerToken}` } })).status,
+      403,
+      'Non-admin MUST NOT access platform admin audit log',
+    );
+    // Stranger cannot quarantine even their own service (admin-only action)
+    const strangerSelfQuarantine = await fetch(`${baseUrl}/api/v1/marketplace/services/concurrent-race-svc`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+      body: JSON.stringify({ status: 'quarantined' }),
+    });
+    assert.equal(strangerSelfQuarantine.status, 403);
+
+    // Fixed admin quarantines stranger's service (`concurrent-race-svc`) -> hidden from catalog, directory, quote (410), dry-run (410), and new invoke (410)!
+    const adminQuarantineRes = await fetch(`${baseUrl}/api/v1/marketplace/services/concurrent-race-svc`, {
+      method: 'PATCH',
+      headers: ownerAuthHeaders,
+      body: JSON.stringify({ status: 'quarantined', reason: 'Suspicious listing quarantined by fixed admin' }),
+    });
+    assert.equal(adminQuarantineRes.status, 200);
+    const publicCatAfterQ = (await fetch(`${baseUrl}/api/v1/marketplace/services?includePaused=1&includeQuarantined=1`).then((r) => r.json())) as {
+      services: Array<{ slug: string }>;
+    };
+    assert.ok(!publicCatAfterQ.services.some((s) => s.slug === 'concurrent-race-svc'), 'Quarantined listing MUST NOT appear in public catalog even with includeQuarantined=1');
+    const dirAfterQ = (await fetch(`${baseUrl}/x402/directory.json`).then((r) => r.json())) as { services: Array<{ slug: string }> };
+    assert.ok(!dirAfterQ.services.some((s) => s.slug === 'concurrent-race-svc'), 'Quarantined listing MUST NOT appear in /x402/directory.json');
+    assert.equal((await fetch(`${baseUrl}/x402/services/concurrent-race-svc`)).status, 410, 'Quarantined quote MUST return 410');
+    assert.equal(
+      (await fetch(`${baseUrl}/x402/services/concurrent-race-svc/invoke?dryRun=1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status,
+      410,
+      'Quarantined dry-run preview MUST return 410',
+    );
+    // Receipts endpoint stays available (200) for verification!
+    assert.equal((await fetch(`${baseUrl}/api/v1/marketplace/services/concurrent-race-svc/receipts`)).status, 200);
+    // Stranger owner CANNOT lift admin quarantine!
+    const strangerLiftAttempt = await fetch(`${baseUrl}/api/v1/marketplace/services/concurrent-race-svc`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    assert.equal(strangerLiftAttempt.status, 403, 'Non-admin owner MUST NOT lift an admin quarantine');
+
+    // Fixed admin deletes stranger's service (`concurrent-race-svc`) cleanly -> 200 + audit log records full history!
+    const adminDeleteOtherRes = await fetch(`${baseUrl}/api/v1/marketplace/services/concurrent-race-svc?reason=Removed+by+admin`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    assert.equal(adminDeleteOtherRes.status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/v1/marketplace/services/concurrent-race-svc`)).status, 404);
+    const auditRes = (await fetch(`${baseUrl}/api/v1/marketplace/admin/audit?slug=concurrent-race-svc`, {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    }).then((r) => r.json())) as { ok: boolean; events: Array<{ action: string; payeeChanged?: boolean; actorRole: string }> };
+    assert.equal(auditRes.ok, true);
+    const auditActions = auditRes.events.map((e) => e.action);
+    assert.ok(auditActions.includes('create') && auditActions.includes('edit') && auditActions.includes('quarantine') && auditActions.includes('delete'));
+    assert.ok(auditRes.events.some((e) => e.action === 'edit' && e.payeeChanged === true));
+
+    // H7. Fixed Platform Admin unpublish/delete on Signed Marketplace Registry (`/api/v1/marketplace/packages/:slug`)!
+    const pkgKeys = generateKeyPairSync('ed25519');
+    const pkgPrivPem = pkgKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const pkgPubPem = pkgKeys.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    const pkgContent = [
+      '---',
+      'name: stranger-test-pack',
+      'description: Read-only test skill pack for admin unpublish verification.',
+      '---',
+      '# Stranger Skill Pack',
+      'Read-only helper skill with safe markdown documentation.',
+    ].join('\n');
+    const { manifest: signedPkg } = signMarketplaceManifest({
+      packageId: 'stranger-test-pack',
+      kind: 'skill',
+      version: '1.0.0',
+      title: 'Stranger Test Pack',
+      description: 'Test marketplace package for admin unpublish verification.',
+      publisherDid: strangerDid,
+      artifactContent: pkgContent,
+      privateKey: pkgPrivPem,
+      publicKey: pkgPubPem,
+    });
+    const pubPkgRes = await fetch(`${baseUrl}/api/v1/marketplace/publish`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+      body: JSON.stringify({ publisherDid: strangerDid, manifest: signedPkg, artifactContent: pkgContent }),
+    });
+    assert.equal(pubPkgRes.status, 201);
+    // Unauthenticated delete -> 401; unrelated third party -> 403; fixed platform admin -> 200 + artifact revoked!
+    assert.equal((await fetch(`${baseUrl}/api/v1/marketplace/packages/stranger-test-pack`, { method: 'DELETE' })).status, 401);
+    const otherThirdPartyTok = issueSessionToken('did:ccd:mainnet:4EwZUSUBKGDCCmHHoQj6VAajhSh6hPJXWMFZkd6D7MJNccv3W5', 'seller-studio');
+    assert.equal(
+      (await fetch(`${baseUrl}/api/v1/marketplace/packages/stranger-test-pack`, { method: 'DELETE', headers: { authorization: `Bearer ${otherThirdPartyTok}` } })).status,
+      403,
+    );
+    const adminUnpubPkgRes = await fetch(`${baseUrl}/api/v1/marketplace/packages/stranger-test-pack?revokeArtifact=1`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    assert.equal(adminUnpubPkgRes.status, 200);
+    const adminUnpubPkgBody = (await adminUnpubPkgRes.json()) as { ok: boolean; deleted: string; revokedArtifactSha256?: string; actedAsAdmin: boolean };
+    assert.equal(adminUnpubPkgBody.ok, true);
+    assert.equal(adminUnpubPkgBody.actedAsAdmin, true);
+    assert.equal(adminUnpubPkgBody.revokedArtifactSha256, signedPkg.artifactSha256.toLowerCase());
+    assert.equal((await fetch(`${baseUrl}/api/v1/marketplace/packages/stranger-test-pack`)).status, 404);
+    const revocationsAfter = (await fetch(`${baseUrl}/api/v1/marketplace/revocations`).then((r) => r.json())) as {
+      revocationList: { revokedArtifactSha256s: string[] };
+    };
+    assert.ok(revocationsAfter.revocationList.revokedArtifactSha256s.includes(signedPkg.artifactSha256.toLowerCase()));
+
+    console.log('  [PASS] AO-35B, AO-35C, AO-35G & AO-35H Live HTTP 402 Quotes, P0 Seller Publish Auth (secprobe-4041-keybind), Fixed Platform Admin Quarantine/Delete & Marketplace Package Unpublish');
   } finally {
     await lobby.close();
   }

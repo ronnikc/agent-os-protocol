@@ -109,6 +109,9 @@ const state = {
   templates: DEFAULT_STARTER_TEMPLATES.slice(),
   sellerLobbies: [],
   editingSlug: '',
+  editingRevision: null,
+  editingPayTos: '',
+  isPlatformAdmin: false,
   spotPrices: { source: 'stablecoin-par-only', pricesUsd: { USDC: 1, USDT: 1, USDR: 1 } },
   liveModelsCache: new Map(),
   chainFilter: 'all',
@@ -147,6 +150,7 @@ function refreshGlobalIdentityBar() {
   if (pill) {
     const parts = [];
     if (addr) parts.push(`CCD ${addr.slice(0, 6)}…${addr.slice(-4)}`);
+    if (state.isPlatformAdmin) parts.push('★ Platform Admin');
     if (saved.evmAddress) parts.push(`EVM ${saved.evmAddress.slice(0, 6)}…${saved.evmAddress.slice(-4)}`);
     if (saved.solanaAddress) parts.push(`SOL ${saved.solanaAddress.slice(0, 5)}…${saved.solanaAddress.slice(-4)}`);
     if (saved.passkeyCredentialId) parts.push('Passkey ✓');
@@ -161,9 +165,10 @@ function refreshGlobalIdentityBar() {
   }
 }
 
-async function sellerAuthorizedFetch(url, options = {}, statusEl = null) {
-  const did = ($('seller-publisher-did')?.value || '').trim();
-  const account = did.replace(/^did:ccd:(?:mainnet|testnet):/, '').trim();
+async function sellerAuthorizedFetch(url, options = {}, statusEl = null, interactive = true) {
+  const saved = readGlobalWalletSession();
+  const did = ($('seller-publisher-did')?.value || saved.concordiumDid || '').trim();
+  const account = did.replace(/^did:ccd:(?:mainnet|testnet):/, '').trim() || saved.concordiumAddress || '';
   const buildHeaders = (token) => ({
     ...(options.headers || {}),
     ...(token ? { authorization: `Bearer ${token}` } : {}),
@@ -171,7 +176,7 @@ async function sellerAuthorizedFetch(url, options = {}, statusEl = null) {
 
   let token = readSellerSessionToken(account);
   let res = await fetch(url, { ...options, headers: buildHeaders(token) });
-  if (res.status === 401 && account && window.concordium) {
+  if (res.status === 401 && interactive && account && window.concordium) {
     const errData = await res.clone().json().catch(() => ({}));
     if (errData?.code === 'SELLER_AUTH_REQUIRED' || errData?.code === 'SELLER_AUTH_INVALID') {
       token = await ensureSellerAuthToken({
@@ -187,6 +192,32 @@ async function sellerAuthorizedFetch(url, options = {}, statusEl = null) {
     }
   }
   return res;
+}
+
+async function refreshAdminSessionRole(interactive = false) {
+  const saved = readGlobalWalletSession();
+  const did = ($('seller-publisher-did')?.value || saved.concordiumDid || '').trim();
+  const account = did.replace(/^did:ccd:(?:mainnet|testnet):/, '').trim() || saved.concordiumAddress || '';
+  if (!account) {
+    state.isPlatformAdmin = false;
+    refreshGlobalIdentityBar();
+    return false;
+  }
+  try {
+    const res = await sellerAuthorizedFetch(`${LOBBY_ORIGIN}/api/v1/marketplace/admin/me`, {}, $('seller-wallet-status'), interactive);
+    const data = await res.json().catch(() => ({}));
+    const prev = state.isPlatformAdmin;
+    state.isPlatformAdmin = Boolean(res.ok && data?.ok && data?.isPlatformAdmin);
+    refreshGlobalIdentityBar();
+    if (prev !== state.isPlatformAdmin) {
+      renderServicesGrid();
+    }
+    return state.isPlatformAdmin;
+  } catch {
+    state.isPlatformAdmin = false;
+    refreshGlobalIdentityBar();
+    return false;
+  }
 }
 
 function switchTab(tabId) {
@@ -290,8 +321,11 @@ async function fetchLiveSellerModels(preferredModel = '', forceRefresh = false) 
     statusEl.textContent = `Fetching live ${provider} models enabled on your Lobby key…`;
   }
   try {
-    const res = await fetch(
+    const res = await sellerAuthorizedFetch(
       `${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(lobbyId)}/models?owner=${encodeURIComponent(did)}&provider=${encodeURIComponent(provider)}`,
+      {},
+      statusEl,
+      Boolean(forceRefresh),
     );
     const data = await res.json().catch(() => ({}));
     if (res.ok && data?.ok && Array.isArray(data.models) && data.models.length > 0) {
@@ -537,11 +571,21 @@ function renderServicesGrid() {
     const liveBadge = isLivePaid
       ? `<span class="svc-badge ccd">✓ Live &amp; Accepting x402</span>`
       : `<span class="svc-badge" style="background:rgba(251,191,36,0.12);border-color:rgba(251,191,36,0.4);color:#fde68a;">Draft · Preview Only (Connect Lobby Key)</span>`;
+    const trustBadge = svc.independentlyReviewed
+      ? `<span class="svc-badge ccd">★ Platform Reviewed</span>`
+      : svc.publisherVerified
+        ? `<span class="svc-badge">Publisher Verified</span>`
+        : '';
+    const adminBtns = state.isPlatformAdmin
+      ? `<button type="button" class="mkt-btn secondary sm" data-admin-quarantine="${escapeHtml(svc.slug)}" style="border-color:rgba(251,191,36,0.5);color:#fde68a;">Admin: Unpublish</button>
+         <button type="button" class="mkt-btn secondary sm" data-admin-delete="${escapeHtml(svc.slug)}" style="border-color:rgba(248,113,113,0.55);color:#fca5a5;">Admin: Delete</button>`
+      : '';
     card.innerHTML = `
       <div class="svc-card-head">
         <h3>${escapeHtml(svc.title)}</h3>
         <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
           ${mcpBadge}
+          ${trustBadge}
           ${liveBadge}
         </div>
       </div>
@@ -556,6 +600,7 @@ function renderServicesGrid() {
         ${isLivePaid ? `<button type="button" class="mkt-btn sm" data-buy-slug="${escapeHtml(svc.slug)}">Buy &amp; Run Live (Wallet) →</button>` : ''}
         <button type="button" class="mkt-btn secondary sm" data-try-slug="${escapeHtml(svc.slug)}">Try Free Preview</button>
         <button type="button" class="mkt-btn secondary sm" data-quote-slug="${escapeHtml(svc.slug)}">Inspect HTTP 402 Quote</button>
+        ${adminBtns}
       </div>
     `;
     grid.appendChild(card);
@@ -569,6 +614,50 @@ function renderServicesGrid() {
   });
   grid.querySelectorAll('[data-quote-slug]').forEach((btn) => {
     btn.addEventListener('click', () => openServiceDrawer(btn.getAttribute('data-quote-slug'), 'quote'));
+  });
+  grid.querySelectorAll('[data-admin-quarantine]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const slug = btn.getAttribute('data-admin-quarantine');
+      if (!slug || !window.confirm(`Unpublish & quarantine "${slug}"? It will be removed from catalog, discovery, quotes, and new invocations while preserving existing buyer receipts.`)) return;
+      try {
+        const r = await sellerAuthorizedFetch(
+          `${LOBBY_ORIGIN}/api/v1/marketplace/services/${encodeURIComponent(slug)}`,
+          {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ status: 'quarantined', reason: 'Unpublished by platform admin' }),
+          },
+          $('svc-status'),
+          true,
+        );
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || !data?.ok) throw new Error(data?.error || `HTTP ${r.status}`);
+        if ($('svc-status')) $('svc-status').textContent = `✓ Admin quarantined "${slug}".`;
+        await loadMarketplaceCatalog();
+      } catch (err) {
+        if ($('svc-status')) $('svc-status').textContent = `Admin unpublish failed: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    });
+  });
+  grid.querySelectorAll('[data-admin-delete]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const slug = btn.getAttribute('data-admin-delete');
+      if (!slug || !window.confirm(`Permanently delete listing "${slug}" from the catalog? (Existing buyer receipts and recovery records are retained.)`)) return;
+      try {
+        const r = await sellerAuthorizedFetch(
+          `${LOBBY_ORIGIN}/api/v1/marketplace/services/${encodeURIComponent(slug)}?reason=${encodeURIComponent('Deleted by platform admin')}`,
+          { method: 'DELETE' },
+          $('svc-status'),
+          true,
+        );
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || !data?.ok) throw new Error(data?.error || `HTTP ${r.status}`);
+        if ($('svc-status')) $('svc-status').textContent = `✓ Admin deleted "${slug}".`;
+        await loadMarketplaceCatalog();
+      } catch (err) {
+        if ($('svc-status')) $('svc-status').textContent = `Admin delete failed: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    });
   });
 }
 
@@ -943,6 +1032,8 @@ async function loadMarketplaceCatalog({ preferFastSameOrigin = false } = {}) {
 
 function cancelEditingSellerService() {
   state.editingSlug = '';
+  state.editingRevision = null;
+  state.editingPayTos = '';
   if ($('seller-editing-banner')) $('seller-editing-banner').hidden = true;
   if ($('seller-slug')) $('seller-slug').readOnly = false;
   if ($('btn-publish-service')) $('btn-publish-service').textContent = 'Publish Live x402 Service →';
@@ -951,6 +1042,11 @@ function cancelEditingSellerService() {
 async function startEditingSellerService(svc) {
   if (!svc) return;
   state.editingSlug = svc.slug;
+  state.editingRevision = Number(svc.revision || 1);
+  state.editingPayTos = (Array.isArray(svc.paymentRails) ? svc.paymentRails : [])
+    .map((r) => `${r.chain}:${String(r.asset || '').toUpperCase()}:${String(r.payTo || '').trim()}`)
+    .sort()
+    .join('|');
   if ($('seller-editing-banner')) $('seller-editing-banner').hidden = false;
   if ($('seller-editing-label')) $('seller-editing-label').textContent = `Editing "${svc.title}" (slug: ${svc.slug}) — update model, pricing, prompt, or rails and click Save Changes.`;
   if ($('btn-publish-service')) $('btn-publish-service').textContent = `Save Changes to "${svc.slug}" →`;
@@ -1013,20 +1109,35 @@ async function startEditingSellerService(svc) {
   $('seller-editing-banner')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
-async function renderMyPublishedServices() {
+async function renderMyPublishedServices(interactive = false) {
   const listEl = $('seller-my-services-list');
   const statsBar = $('seller-stats-summary');
   if (!listEl) return;
   const did = ($('seller-publisher-did')?.value || '').trim();
   if (!did) {
     if (statsBar) statsBar.hidden = true;
-    listEl.textContent = 'Connect your Concordium Wallet above (or enter your Publisher DID) to edit your services and view live order statistics.';
+    listEl.textContent = 'Connect your Concordium Wallet above to edit your services and view live order statistics.';
     return;
   }
   try {
-    const res = await fetch(`${LOBBY_ORIGIN}/api/v1/marketplace/services/stats?publisherDid=${encodeURIComponent(did)}`);
+    const scopeParam = state.isPlatformAdmin ? '&scope=all' : '';
+    const res = await sellerAuthorizedFetch(
+      `${LOBBY_ORIGIN}/api/v1/marketplace/services/stats?publisherDid=${encodeURIComponent(did)}${scopeParam}`,
+      {},
+      $('seller-wallet-status'),
+      interactive,
+    );
+    if (res.status === 401) {
+      listEl.textContent = 'Click "Connect Concordium Wallet" or "Refresh" to sign in and manage your published services.';
+      return;
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
+    if (typeof data.isPlatformAdmin === 'boolean' && data.isPlatformAdmin !== state.isPlatformAdmin) {
+      state.isPlatformAdmin = data.isPlatformAdmin;
+      refreshGlobalIdentityBar();
+      renderServicesGrid();
+    }
     const mine = Array.isArray(data.services) ? data.services : [];
     const summary = data.summary || {};
 
@@ -1087,21 +1198,29 @@ async function renderMyPublishedServices() {
               </div>
             </details>`
           : '';
+        const isMine = s.publisherDid === did;
+        const statusColor = s.status === 'quarantined' ? '#fca5a5' : (s.status === 'active' && s.backendReady ? '#86efac' : '#fde68a');
+        const statusLabel = s.status === 'quarantined' ? 'Quarantined (Admin)' : s.status === 'paused' ? 'Paused' : s.backendReady ? 'Live & Accepting x402' : 'Draft · Preview Only';
+        const ownerLine = state.isPlatformAdmin && !isMine ? ` · Publisher: <code>${escapeHtml(s.publisherDid)}</code>` : '';
+        const quarantineBtn = state.isPlatformAdmin
+          ? `<button type="button" class="mkt-btn secondary sm" data-toggle-slug="${escapeHtml(s.slug)}" data-next-status="${s.status === 'quarantined' ? 'active' : 'quarantined'}" style="border-color:rgba(251,191,36,0.5);color:#fde68a;">${s.status === 'quarantined' ? 'Lift Quarantine' : 'Quarantine'}</button>`
+          : '';
         return `
         <div style="padding:10px 12px;border-radius:10px;background:rgba(4,9,20,0.85);border:1px solid var(--color-border);margin-bottom:8px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
-              <strong>${escapeHtml(s.title)}</strong> (<code>${escapeHtml(s.slug)}</code>)
-              · <span style="color:${s.status === 'active' && s.backendReady ? '#86efac' : '#fde68a'};">${s.status === 'paused' ? 'Paused' : s.backendReady ? 'Live & Accepting x402' : 'Draft · Preview Only'}</span>
+              <strong>${escapeHtml(s.title)}</strong> (<code>${escapeHtml(s.slug)}</code> · rev ${Number(s.revision || 1)})
+              · <span style="color:${statusColor};">${statusLabel}</span>
               <div style="font-size:11.5px;color:var(--color-text-muted);margin-top:3px;">
                 Model: <code>${escapeHtml(s.provider || 'openai')} / ${escapeHtml(s.modelId || 'unset')}</code>
                 · Paid Orders: <strong>${Number(entry.paidOrdersCount || 0)}</strong>
-                · Revenue: <strong>${escapeHtml(assetSummary)}${escapeHtml(usdRev)}</strong>
+                · Revenue: <strong>${escapeHtml(assetSummary)}${escapeHtml(usdRev)}</strong>${ownerLine}
               </div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="mkt-btn sm" data-edit-slug="${escapeHtml(s.slug)}">Edit</button>
-              <button type="button" class="mkt-btn secondary sm" data-toggle-slug="${escapeHtml(s.slug)}" data-next-status="${s.status === 'paused' ? 'active' : 'paused'}">${s.status === 'paused' ? 'Resume' : 'Pause'}</button>
+              ${isMine ? `<button type="button" class="mkt-btn sm" data-edit-slug="${escapeHtml(s.slug)}">Edit</button>` : ''}
+              ${s.status !== 'quarantined' ? `<button type="button" class="mkt-btn secondary sm" data-toggle-slug="${escapeHtml(s.slug)}" data-next-status="${s.status === 'paused' ? 'active' : 'paused'}">${s.status === 'paused' ? 'Resume' : 'Pause'}</button>` : ''}
+              ${quarantineBtn}
               <button type="button" class="mkt-btn secondary sm" data-delete-slug="${escapeHtml(s.slug)}" style="border-color:rgba(248,113,113,0.45);color:#fca5a5;">Delete</button>
             </div>
           </div>
@@ -1166,7 +1285,7 @@ async function renderMyPublishedServices() {
   }
 }
 
-async function loadSellerLobbies(preferredLobbyId = '') {
+async function loadSellerLobbies(preferredLobbyId = '', interactive = false) {
   const selectEl = $('seller-lobby-select');
   const readinessEl = $('seller-lobby-readiness');
   const bindBtn = $('btn-open-bind-key');
@@ -1189,8 +1308,23 @@ async function loadSellerLobbies(preferredLobbyId = '') {
     readinessEl.textContent = 'Loading Swarm Lobbies accessible by your Concordium Wallet…';
   }
   try {
-    const res = await fetch(`${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies?owner=${encodeURIComponent(did)}`);
+    const res = await sellerAuthorizedFetch(
+      `${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies?owner=${encodeURIComponent(did)}`,
+      {},
+      readinessEl,
+      interactive,
+    );
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      state.sellerLobbies = [];
+      selectEl.innerHTML = '<option value="">Sign in with Concordium Wallet ("Refresh Lobbies") to load your Lobbies</option>';
+      if (bindBtn) bindBtn.disabled = true;
+      if (readinessEl) {
+        readinessEl.style.color = '#fde68a';
+        readinessEl.textContent = 'Wallet signature session required to load your private Swarm Lobbies. Click "Refresh Lobbies" to sign in.';
+      }
+      return;
+    }
     if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
     const lobbies = Array.isArray(data.lobbies) ? data.lobbies : [];
     state.sellerLobbies = lobbies;
@@ -1313,17 +1447,22 @@ async function submitCreateLobbyModal() {
   }
   if (statusEl) statusEl.textContent = apiKey ? 'Creating Lobby & encrypting your AI key via AES-256-GCM…' : 'Creating your private Service Lobby…';
   try {
-    const res = await fetch(`${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        ownerDid: did,
-        name,
-        visibility,
-        provider: provider && apiKey ? provider : undefined,
-        apiKey: provider && apiKey ? apiKey : undefined,
-      }),
-    });
+    const res = await sellerAuthorizedFetch(
+      `${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          ownerDid: did,
+          name,
+          visibility,
+          provider: provider && apiKey ? provider : undefined,
+          apiKey: provider && apiKey ? apiKey : undefined,
+        }),
+      },
+      statusEl,
+      true,
+    );
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
     if ($('modal-lobby-apikey')) $('modal-lobby-apikey').value = '';
@@ -1425,8 +1564,9 @@ async function connectSellerConcordium() {
     saveGlobalWalletSession({ concordiumAddress: addr, concordiumDid: `did:ccd:mainnet:${addr}` });
     if ($('btn-seller-connect-ccd')) $('btn-seller-connect-ccd').textContent = `✓ Concordium: ${addr.slice(0, 6)}…${addr.slice(-4)}`;
     refreshGlobalIdentityBar();
-    if (statusEl) statusEl.textContent = `✓ Connected Concordium Mainnet wallet ${addr.slice(0, 8)}…${addr.slice(-6)} (synced across /launch/, /services/ & /marketplace/).`;
-    await Promise.all([loadSellerLobbies(), renderMyPublishedServices()]);
+    if (statusEl) statusEl.textContent = `✓ Connected Concordium Mainnet wallet ${addr.slice(0, 8)}…${addr.slice(-6)} — requesting free wallet session sign-in…`;
+    await refreshAdminSessionRole(true);
+    await Promise.all([loadSellerLobbies('', true), renderMyPublishedServices(true)]);
   } catch (err) {
     if (statusEl) statusEl.textContent = `Concordium connect failed: ${err instanceof Error ? err.message : String(err)}`;
   }
@@ -1562,7 +1702,23 @@ async function publishSellerService() {
     toolName: idx === 0 ? primaryToolName : undefined,
   }));
 
+  const isEdit = Boolean(state.editingSlug);
+  const nextPayTos = rails
+    .map((r) => `${r.chain}:${String(r.asset || '').toUpperCase()}:${String(r.payTo || '').trim()}`)
+    .sort()
+    .join('|');
+  let confirmPayeeChange = false;
+  if (isEdit && state.editingPayTos && nextPayTos !== state.editingPayTos) {
+    if (!window.confirm('You changed one or more receiving payment addresses (payTo) on this service. Confirm updating payment destinations?')) {
+      if (statusEl) statusEl.textContent = 'Save cancelled — payment destination change was not confirmed.';
+      return;
+    }
+    confirmPayeeChange = true;
+  }
+
   const payload = {
+    mode: isEdit ? 'edit' : 'create',
+    ...(isEdit ? { expectedRevision: state.editingRevision || 1, confirmPayeeChange } : {}),
     slug: $('seller-slug')?.value?.trim() || undefined,
     title: $('seller-title')?.value?.trim() || 'Custom Specialist Agent Service',
     description: $('seller-description')?.value?.trim() || '',
@@ -1671,7 +1827,7 @@ function initServicesPage() {
     $(id)?.addEventListener('input', updateSellerRailUsdHints);
     $(id)?.addEventListener('change', updateSellerRailUsdHints);
   }
-  $('btn-refresh-seller-lobbies')?.addEventListener('click', () => { void loadSellerLobbies(); });
+  $('btn-refresh-seller-lobbies')?.addEventListener('click', () => { void loadSellerLobbies('', true); });
   $('btn-open-create-lobby')?.addEventListener('click', openCreateLobbyModal);
   $('btn-close-create-lobby')?.addEventListener('click', closeCreateLobbyModal);
   $('btn-cancel-create-lobby')?.addEventListener('click', closeCreateLobbyModal);
@@ -1703,22 +1859,14 @@ function initServicesPage() {
   $('btn-seller-passkey')?.addEventListener('click', () => { void handlePasskeyAction(); });
   $('btn-cancel-edit-service')?.addEventListener('click', cancelEditingSellerService);
   $('btn-seller-demo')?.addEventListener('click', () => {
-    if ($('seller-publisher-did')) $('seller-publisher-did').value = 'did:ccd:mainnet:4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H';
-    if ($('rail-ccd-payto')) $('rail-ccd-payto').value = '4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H';
-    if ($('rail-eth-payto')) $('rail-eth-payto').value = '0xa099fc4b7fa5f01ab3977be3d518dafef13de19c';
-    if ($('rail-bnb-payto')) $('rail-bnb-payto').value = '0xa099fc4b7fa5f01ab3977be3d518dafef13de19c';
-    if ($('rail-base-payto')) $('rail-base-payto').value = '0xa099fc4b7fa5f01ab3977be3d518dafef13de19c';
-    if ($('rail-eth-on')) $('rail-eth-on').checked = true;
-    if ($('rail-bnb-on')) $('rail-bnb-on').checked = true;
-    if ($('rail-base-on')) $('rail-base-on').checked = true;
-    refreshGlobalIdentityBar();
-    if ($('seller-wallet-status')) $('seller-wallet-status').textContent = '✓ Loaded demo Concordium + ETH + BNB + Base seller wallets.';
-    void loadSellerLobbies();
-    void renderMyPublishedServices();
+    if ($('seller-wallet-status')) {
+      $('seller-wallet-status').textContent = 'Publishing requires a verified Concordium Wallet signature. Click "Connect Concordium Wallet" above to sign in with your own wallet.';
+    }
+    $('btn-seller-connect-ccd')?.focus();
   });
   $('btn-publish-service')?.addEventListener('click', () => { void publishSellerService(); });
   $('btn-jump-seller-studio')?.addEventListener('click', () => switchTab('seller'));
-  $('btn-refresh-my-services')?.addEventListener('click', () => { void renderMyPublishedServices(); });
+  $('btn-refresh-my-services')?.addEventListener('click', () => { void renderMyPublishedServices(true); });
   $('seller-publisher-did')?.addEventListener('change', () => {
     refreshGlobalIdentityBar();
     void loadSellerLobbies();
@@ -1772,7 +1920,8 @@ function initServicesPage() {
       if ($('seller-wallet-status')) {
         $('seller-wallet-status').textContent = `✓ Auto-connected Concordium wallet ${session.concordiumAddress.slice(0, 8)}…${session.concordiumAddress.slice(-6)} (shared session).`;
       }
-      await Promise.all([loadSellerLobbies(), renderMyPublishedServices()]);
+      await refreshAdminSessionRole(false);
+      await Promise.all([loadSellerLobbies('', false), renderMyPublishedServices(false)]);
     }
   });
 

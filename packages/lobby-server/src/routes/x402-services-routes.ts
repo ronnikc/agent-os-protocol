@@ -35,6 +35,7 @@ import {
   normalizeX402TxHashForChain,
   parseStrictIJsonObject,
   parseX402PaymentHeader,
+  resolveCanonicalX402ServiceSlug,
   resolveX402ExecutionTarget,
   verifyX402PaymentOnChain,
   type AuthoritativeOrderEngine,
@@ -48,6 +49,14 @@ import {
 } from '@agent-os-protocol/concordium-commerce';
 import { listProviderKeys, resolveProviderKey, setProviderKey } from '../providers/key-custody.js';
 import { isProduction, validateSessionToken } from '../auth/identityProof.js';
+import {
+  buildNetworkBoundPrincipalEquivalents,
+  doesClaimedDidMatchPrincipal,
+  extractBearerAuthorization,
+  isPlatformAdminDid,
+  parseConcordiumAddressOrDid,
+  requireVerifiedSellerPrincipal,
+} from '../auth/platform-admin.js';
 import { createWalletChallenge, verifyWalletChallenge } from '../auth/wallet-signin.js';
 import { verifyAccountSignatureFresh, type AccountInfoSource } from '../auth/concordium-verifier.js';
 import type { LobbyStore } from '../store.js';
@@ -76,77 +85,12 @@ function checkIpRateLimit(req: IncomingMessage, bucket: string, maxRequests: num
 }
 
 function extractBearerToken(req: IncomingMessage): string {
-  const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
-  const m = auth.match(/^Bearer\s+(.+)$/i);
-  return m ? m[1].trim() : '';
+  return extractBearerAuthorization(req);
 }
 
-function checkSellerAuthorization(
-  req: IncomingMessage,
-  claimedOwnerEquivalents: Set<string>,
-  requireStrictInProd: boolean,
-): { ok: true; verifiedBySignature: boolean } | { ok: false; status: number; code: string; error: string } {
-  const token = extractBearerToken(req);
-  if (token) {
-    const session = validateSessionToken(token, 'seller-studio');
-    if (!session) {
-      return {
-        ok: false,
-        status: 401,
-        code: 'SELLER_AUTH_INVALID',
-        error: 'Seller wallet session token is invalid or expired. Please sign in with your Concordium Wallet again.',
-      };
-    }
-    const tokenParsed = parseConcordiumOwner(session.identityRef);
-    const tokenMatches =
-      claimedOwnerEquivalents.has(session.identityRef) ||
-      Boolean(tokenParsed && [...tokenParsed.equivalents].some((eq) => claimedOwnerEquivalents.has(eq)));
-    if (!tokenMatches) {
-      return {
-        ok: false,
-        status: 403,
-        code: 'SELLER_AUTH_MISMATCH',
-        error: 'Signed Seller wallet session does not match the requested publisher DID.',
-      };
-    }
-    return { ok: true, verifiedBySignature: true };
-  }
-  const strictRequired =
-    requireStrictInProd && (isProduction() || /^(1|true|on)$/i.test(process.env.AGENT_OS_REQUIRE_SELLER_SESSION ?? ''));
-  if (strictRequired) {
-    return {
-      ok: false,
-      status: 401,
-      code: 'SELLER_AUTH_REQUIRED',
-      error: 'Wallet signature session required for this seller action. Click "Connect & Sign In" with your Concordium Wallet.',
-    };
-  }
-  return { ok: true, verifiedBySignature: false };
-}
-
-function parseConcordiumOwner(rawInput: string): { canonicalDid: string; address: string; equivalents: Set<string> } | null {
-  const raw = String(rawInput || '').trim();
-  if (!raw) return null;
-  let address = '';
-  let network = 'mainnet';
-  const didMatch = raw.match(/^did:ccd:(mainnet|testnet):([1-9A-HJ-NP-Za-km-z]{40,60})$/);
-  if (didMatch) {
-    network = didMatch[1];
-    address = didMatch[2];
-  } else if (CONCORDIUM_BASE58_RE.test(raw)) {
-    address = raw;
-  } else {
-    return null;
-  }
-  const canonicalDid = `did:ccd:${network}:${address}`;
-  const equivalents = new Set<string>([
-    raw,
-    address,
-    `did:ccd:mainnet:${address}`,
-    `did:ccd:testnet:${address}`,
-    `concordium:${address}`,
-  ]);
-  return { canonicalDid, address, equivalents };
+function getAuditRequestId(req: IncomingMessage): string {
+  const raw = typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'].trim() : '';
+  return raw ? raw.slice(0, 128) : `req_${randomUUID()}`;
 }
 
 async function canSellerAccessLobby(
@@ -257,7 +201,8 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
   // 1-auth. Cryptographic Concordium Wallet Seller Session Sign-In (24h HMAC token)
   if (path === '/api/v1/marketplace/seller-auth/challenge' && req.method === 'POST') {
     const body = await readBody(req);
-    const parsed = parseConcordiumOwner(String(body.account || body.ownerDid || body.publisherDid || ''));
+    const requestedNet = body.network === 'testnet' ? 'testnet' : 'mainnet';
+    const parsed = parseConcordiumAddressOrDid(String(body.account || body.ownerDid || body.publisherDid || ''), requestedNet);
     if (!parsed) {
       json({ ok: false, error: 'Valid Concordium account address is required.' }, 400);
       return true;
@@ -268,7 +213,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         account: parsed.address,
         origin: reqOrigin,
         lobbyId: 'seller-studio',
-        network: body.network === 'testnet' ? 'testnet' : 'mainnet',
+        network: parsed.explicitNetwork ? parsed.network : requestedNet,
       });
       json({ ok: true, ...challenge }, 200);
     } catch (err) {
@@ -283,7 +228,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       return true;
     }
     const body = await readBody(req);
-    const parsed = parseConcordiumOwner(String(body.account || body.ownerDid || ''));
+    const parsed = parseConcordiumAddressOrDid(String(body.account || body.ownerDid || ''));
     const challengeId = String(body.challengeId || body.challenge_id || '').trim();
     const sessionId = String(body.sessionId || body.session_id || '').trim();
     const reqOrigin = typeof req.headers.origin === 'string' && req.headers.origin.trim() ? req.headers.origin.trim() : publicOrigin;
@@ -302,15 +247,54 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       json({ ok: false, code: 'SELLER_AUTH_INVALID', error: 'Concordium wallet signature verification failed or challenge expired.' }, 401);
       return true;
     }
+    const canonicalDid = `did:ccd:${verified.network}:${parsed.address}`;
     json(
       {
         ok: true,
         token: verified.token,
         identityRef: verified.identityRef,
-        canonicalDid: `did:ccd:${verified.network}:${parsed.address}`,
+        canonicalDid,
+        network: verified.network,
+        isPlatformAdmin: isPlatformAdminDid(canonicalDid),
       },
       200,
     );
+    return true;
+  }
+
+  // 1-admin. Authenticated session role inspection & platform admin audit log
+  if (path === '/api/v1/marketplace/admin/me' && req.method === 'GET') {
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+      return true;
+    }
+    json(
+      {
+        ok: true,
+        identityRef: auth.principal.canonicalDid,
+        network: auth.principal.network,
+        address: auth.principal.address,
+        isPlatformAdmin: auth.principal.isPlatformAdmin,
+      },
+      200,
+    );
+    return true;
+  }
+
+  if (path === '/api/v1/marketplace/admin/audit' && req.method === 'GET') {
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+      return true;
+    }
+    if (!auth.principal.isPlatformAdmin) {
+      json({ ok: false, code: 'PLATFORM_ADMIN_REQUIRED', error: 'Verified platform admin wallet session required.' }, 403);
+      return true;
+    }
+    const slug = url.searchParams.get('slug') || undefined;
+    const limit = Number(url.searchParams.get('limit') ?? 100);
+    json({ ok: true, events: x402Store.listServiceAuditLog({ slug, limit }) }, 200);
     return true;
   }
 
@@ -527,17 +511,23 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
   }
 
   // 2b. Seller Studio Lobby Discovery, Creation & Encrypted Provider Key Binding
+  // SECURITY: Every private seller lobby read/write requires a verified network-bound wallet session.
   if (path === '/api/v1/marketplace/seller-lobbies' && req.method === 'GET') {
-    const ownerRaw = url.searchParams.get('owner') || url.searchParams.get('publisherDid') || '';
-    const parsed = parseConcordiumOwner(ownerRaw);
-    if (!parsed) {
-      json({ ok: false, error: 'Valid Concordium wallet address or did:ccd: owner parameter is required.' }, 400);
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
       return true;
     }
+    const ownerRaw = url.searchParams.get('owner') || url.searchParams.get('publisherDid') || '';
+    if (ownerRaw && !doesClaimedDidMatchPrincipal(ownerRaw, auth.principal)) {
+      json({ ok: false, code: 'SELLER_AUTH_MISMATCH', error: 'Signed Seller wallet session does not match the requested owner identity or network.' }, 403);
+      return true;
+    }
+    const equivalents = buildNetworkBoundPrincipalEquivalents(auth.principal);
     const allLobbies = await store.listLobbies();
     const accessible: Array<Awaited<ReturnType<typeof summarizeSellerLobby>>> = [];
     for (const lobby of allLobbies) {
-      const access = await canSellerAccessLobby(store, lobby, parsed.equivalents, false);
+      const access = await canSellerAccessLobby(store, lobby, equivalents, false);
       if (access.allowed) {
         accessible.push(await summarizeSellerLobby(store, lobby, access.role));
       }
@@ -547,15 +537,20 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       if (b.configuredProviders.length > 0 && a.configuredProviders.length === 0) return 1;
       return String(b.createdAt).localeCompare(String(a.createdAt));
     });
-    json({ ok: true, owner: parsed.canonicalDid, count: accessible.length, lobbies: accessible }, 200);
+    json({ ok: true, owner: auth.principal.canonicalDid, count: accessible.length, lobbies: accessible }, 200);
     return true;
   }
 
   if (path === '/api/v1/marketplace/seller-lobbies' && req.method === 'POST') {
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+      return true;
+    }
     const body = await readBody(req);
-    const parsed = parseConcordiumOwner(String(body.ownerDid || body.publisherDid || body.owner || ''));
-    if (!parsed) {
-      json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Connect a verified Concordium wallet (did:ccd:) to create a Service Lobby.` }, 403);
+    const claimedOwner = String(body.ownerDid || body.publisherDid || body.owner || '').trim();
+    if (claimedOwner && !doesClaimedDidMatchPrincipal(claimedOwner, auth.principal)) {
+      json({ ok: false, code: 'SELLER_AUTH_MISMATCH', error: 'Signed Seller wallet session does not match the requested owner DID or network.' }, 403);
       return true;
     }
     const name = String(body.name || '').trim();
@@ -576,13 +571,13 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       message_seq: 0,
       created_at: now,
       updated_at: now,
-      created_by: parsed.canonicalDid,
+      created_by: auth.principal.canonicalDid,
     };
     await store.createLobby(lobby, false);
     await store.addMember({
       id: `mem_${randomUUID()}`,
       lobby_id: lobbyId,
-      identity_ref: parsed.canonicalDid,
+      identity_ref: auth.principal.canonicalDid,
       role: 'owner',
       status: 'active',
     });
@@ -597,7 +592,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           provider,
           apiKey,
           model,
-          identityRef: parsed.canonicalDid,
+          identityRef: auth.principal.canonicalDid,
         });
       } catch (err) {
         json({ ok: false, error: `Lobby created, but AI key failed validation: ${err instanceof Error ? err.message : String(err)}` }, 400);
@@ -613,12 +608,16 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
   // 2c. Live model-list fetcher using the seller's encrypted Lobby API key (key NEVER leaves the server!)
   const sellerModelsMatch = path.match(/^\/api\/v1\/marketplace\/seller-lobbies\/([^/]+)\/models$/);
   if (sellerModelsMatch && req.method === 'GET') {
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+      return true;
+    }
     const lobbyId = decodeURIComponent(sellerModelsMatch[1]);
     const ownerRaw = url.searchParams.get('owner') || url.searchParams.get('publisherDid') || '';
     const provider = String(url.searchParams.get('provider') || 'openai').trim().toLowerCase();
-    const parsed = parseConcordiumOwner(ownerRaw);
-    if (!parsed) {
-      json({ ok: false, error: 'Valid Concordium owner parameter is required to inspect Lobby models.' }, 403);
+    if (ownerRaw && !doesClaimedDidMatchPrincipal(ownerRaw, auth.principal)) {
+      json({ ok: false, code: 'SELLER_AUTH_MISMATCH', error: 'Signed Seller wallet session does not match the requested owner identity or network.' }, 403);
       return true;
     }
     const lobby = await store.getLobby(lobbyId);
@@ -626,7 +625,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       json({ ok: false, error: `Lobby "${lobbyId}" not found.` }, 404);
       return true;
     }
-    const access = await canSellerAccessLobby(store, lobby, parsed.equivalents, false);
+    const access = await canSellerAccessLobby(store, lobby, buildNetworkBoundPrincipalEquivalents(auth.principal), false);
     if (!access.allowed) {
       json({ ok: false, error: 'Only Lobby owners/members can query live models for this Lobby.' }, 403);
       return true;
@@ -740,16 +739,16 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
 
   const sellerKeyMatch = path.match(/^\/api\/v1\/marketplace\/seller-lobbies\/([^/]+)\/provider-key$/);
   if (sellerKeyMatch && req.method === 'POST') {
-    const lobbyId = decodeURIComponent(sellerKeyMatch[1]);
-    const body = await readBody(req);
-    const parsed = parseConcordiumOwner(String(body.ownerDid || body.publisherDid || body.owner || ''));
-    if (!parsed) {
-      json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Connect your Concordium wallet (did:ccd:) to bind an AI provider key.` }, 403);
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
       return true;
     }
-    const keyAuth = checkSellerAuthorization(req, parsed.equivalents, true);
-    if (!keyAuth.ok) {
-      json({ ok: false, code: keyAuth.code, error: keyAuth.error }, keyAuth.status);
+    const lobbyId = decodeURIComponent(sellerKeyMatch[1]);
+    const body = await readBody(req);
+    const claimedOwner = String(body.ownerDid || body.publisherDid || body.owner || '').trim();
+    if (claimedOwner && !doesClaimedDidMatchPrincipal(claimedOwner, auth.principal)) {
+      json({ ok: false, code: 'SELLER_AUTH_MISMATCH', error: 'Signed Seller wallet session does not match the requested owner DID or network.' }, 403);
       return true;
     }
     const lobby = await store.getLobby(lobbyId);
@@ -757,7 +756,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       json({ ok: false, error: `Lobby "${lobbyId}" not found.` }, 404);
       return true;
     }
-    const access = await canSellerAccessLobby(store, lobby, parsed.equivalents, true);
+    const access = await canSellerAccessLobby(store, lobby, buildNetworkBoundPrincipalEquivalents(auth.principal), true);
     if (!access.allowed) {
       json({ ok: false, error: 'Only the Lobby owner or admin can bind an AI provider key to this Lobby.' }, 403);
       return true;
@@ -771,9 +770,11 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         provider,
         apiKey,
         model,
-        identityRef: parsed.canonicalDid,
+        identityRef: auth.principal.canonicalDid,
       });
-      const promotedServices = x402Store.markLobbyProviderReady(lobbyId, parsed.canonicalDid, provider);
+      const promotedServices = x402Store.markLobbyProviderReady(lobbyId, auth.principal.canonicalDid, provider, {
+        requestId: getAuditRequestId(req),
+      });
       const summary = await summarizeSellerLobby(store, lobby, access.role);
       json(
         {
@@ -795,19 +796,26 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     return true;
   }
 
-  // 3a. Seller Order & Revenue Statistics (/api/v1/marketplace/services/stats?publisherDid=...)
+  // 3a. Seller Order & Revenue Statistics (/api/v1/marketplace/services/stats)
   if (path === '/api/v1/marketplace/services/stats' && req.method === 'GET') {
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+      return true;
+    }
     const ownerRaw = url.searchParams.get('publisherDid') || url.searchParams.get('owner') || '';
-    const parsedOwner = parseConcordiumOwner(ownerRaw);
-    if (!parsedOwner) {
-      json({ ok: false, error: 'Valid publisherDid or Concordium wallet address is required.' }, 400);
+    const adminScopeAll = url.searchParams.get('scope') === 'all' && auth.principal.isPlatformAdmin;
+    if (!adminScopeAll && ownerRaw && !doesClaimedDidMatchPrincipal(ownerRaw, auth.principal)) {
+      json({ ok: false, code: 'SELLER_AUTH_MISMATCH', error: 'Signed Seller wallet session does not match the requested publisherDid or network.' }, 403);
       return true;
     }
     const spot = await getLiveX402SpotPrices().catch(() => null);
-    const mine = x402Store
-      .listServices({ activeOnly: false, limit: 100 })
-      .filter((s) => parsedOwner.equivalents.has(s.publisherDid))
-      .map((s) => (spot ? applySpotPricesToListing(s, spot) : s));
+    const allListings = x402Store.listServices({ activeOnly: false, limit: 100 });
+    const mine = (
+      adminScopeAll
+        ? allListings
+        : allListings.filter((s) => s.publisherDid === auth.principal.canonicalDid)
+    ).map((s) => (spot ? applySpotPricesToListing(s, spot) : s));
 
     const revenueByAsset: Record<string, number> = {};
     let totalPaidOrders = 0;
@@ -838,6 +846,8 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         slug: s.slug,
         title: s.title,
         status: s.status,
+        revision: s.revision ?? 1,
+        publisherDid: s.publisherDid,
         backendReady: s.backendReady,
         provider: s.provider,
         modelId: s.modelId,
@@ -858,12 +868,15 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     json(
       {
         ok: true,
-        publisherDid: parsedOwner.canonicalDid,
+        publisherDid: auth.principal.canonicalDid,
+        isPlatformAdmin: auth.principal.isPlatformAdmin,
+        scope: adminScopeAll ? 'all' : 'owner',
         spotSource: spot?.source || 'stablecoin-par-only',
         summary: {
           totalServices: mine.length,
           liveServices: mine.filter((s) => s.status === 'active' && s.backendReady).length,
           pausedServices: mine.filter((s) => s.status === 'paused').length,
+          quarantinedServices: mine.filter((s) => s.status === 'quarantined').length,
           totalPaidOrders,
           directOnChainOrders: totalPaidOrders,
           // Hosted allowance pilot is disabled by default — report null instead of fake 0!
@@ -884,16 +897,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     const maxPriceRaw = url.searchParams.get('maxPriceUsd');
     const maxPriceUsd = maxPriceRaw !== null && maxPriceRaw !== '' ? Number(maxPriceRaw) : undefined;
     const chainsParam = url.searchParams.get('chains');
-    const services = x402Store.listServices({
-      query: url.searchParams.get('q') ?? url.searchParams.get('query') ?? undefined,
-      category: url.searchParams.get('category') ?? undefined,
-      chain: url.searchParams.get('chain') ?? undefined,
-      chains: chainsParam ? chainsParam.split(',').map((c) => c.trim()).filter(Boolean) : undefined,
-      maxPriceUsd: Number.isFinite(maxPriceUsd) ? maxPriceUsd : undefined,
-      publisherDid: url.searchParams.get('publisherDid') ?? undefined,
-      activeOnly: url.searchParams.get('includePaused') !== '1',
-      limit: Number(url.searchParams.get('limit') ?? 50),
-    });
+    const wantQuarantined = url.searchParams.get('includeQuarantined') === '1';
+    const maybeAdminAuth = wantQuarantined ? requireVerifiedSellerPrincipal(req) : null;
+    const allowQuarantined = Boolean(wantQuarantined && maybeAdminAuth?.ok && maybeAdminAuth.principal.isPlatformAdmin);
+    const services = x402Store
+      .listServices({
+        query: url.searchParams.get('q') ?? url.searchParams.get('query') ?? undefined,
+        category: url.searchParams.get('category') ?? undefined,
+        chain: url.searchParams.get('chain') ?? undefined,
+        chains: chainsParam ? chainsParam.split(',').map((c) => c.trim()).filter(Boolean) : undefined,
+        maxPriceUsd: Number.isFinite(maxPriceUsd) ? maxPriceUsd : undefined,
+        publisherDid: url.searchParams.get('publisherDid') ?? undefined,
+        activeOnly: url.searchParams.get('includePaused') !== '1' && !allowQuarantined,
+        limit: Number(url.searchParams.get('limit') ?? 50),
+      })
+      .filter((s) => allowQuarantined || s.status !== 'quarantined');
     const spot = await getLiveX402SpotPrices().catch(() => null);
     const enrichedServices = spot ? services.map((s) => applySpotPricesToListing(s, spot)) : services;
     const allActive = x402Store.listServices({ activeOnly: true, limit: 100 });
@@ -921,46 +939,111 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     return true;
   }
 
-  if (path === '/api/v1/marketplace/services' && req.method === 'POST') {
-    const body = await readBody(req);
+  const handleAuthenticatedServiceWrite = async (opts: {
+    mode: 'create' | 'edit';
+    forcedSlug?: string;
+    parsedBody?: Record<string, unknown>;
+  }): Promise<void> => {
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+      return;
+    }
+    const body = opts.parsedBody ?? (await readBody(req));
     try {
       const input = body as unknown as PublishX402ServiceInput;
-      const parsedOwner = parseConcordiumOwner(String(input.publisherDid || ''));
-      if (!parsedOwner) {
-        json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Publishing an x402 service requires a verified Concordium did:ccd: identity.` }, 403);
-        return true;
+      // Reject any claimed publisherDid that does not match the verified principal on the EXACT same network.
+      if (input.publisherDid && !doesClaimedDidMatchPrincipal(String(input.publisherDid), auth.principal)) {
+        json(
+          {
+            ok: false,
+            code: 'SELLER_AUTH_MISMATCH',
+            error: 'Signed Seller wallet session does not match the requested publisher DID or network.',
+          },
+          403,
+        );
+        return;
       }
-      const existingSvc = input.slug ? x402Store.getService(input.slug) : undefined;
-      if (existingSvc && !parsedOwner.equivalents.has(existingSvc.publisherDid)) {
-        json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Service slug "${existingSvc.slug}" is owned by another publisher.` }, 403);
-        return true;
+
+      // Compute the single canonical service slug BEFORE any lookup or authorization decision.
+      const canonicalSlug = resolveCanonicalX402ServiceSlug(opts.forcedSlug ?? input.slug, input.title);
+      if (!canonicalSlug || canonicalSlug.length < 3) {
+        json(
+          {
+            ok: false,
+            code: X402_MERCHANT_ERROR_CODES.INVALID_SLUG,
+            error: `${X402_MERCHANT_ERROR_CODES.INVALID_SLUG}: Service slug must be at least 3 alphanumeric characters.`,
+          },
+          400,
+        );
+        return;
       }
-      const pubAuth = checkSellerAuthorization(req, parsedOwner.equivalents, Boolean(existingSvc));
-      if (!pubAuth.ok) {
-        json({ ok: false, code: pubAuth.code, error: pubAuth.error }, pubAuth.status);
-        return true;
+
+      const existingSvc = x402Store.getService(canonicalSlug);
+      if (opts.mode === 'create' && existingSvc) {
+        json(
+          {
+            ok: false,
+            code: X402_MERCHANT_ERROR_CODES.SERVICE_SLUG_CONFLICT,
+            error: `${X402_MERCHANT_ERROR_CODES.SERVICE_SLUG_CONFLICT}: Service slug "${canonicalSlug}" already exists. Use an explicit edit request with expectedRevision to update an existing listing, or choose a different slug.`,
+          },
+          409,
+        );
+        return;
+      }
+      if (opts.mode === 'edit') {
+        if (!existingSvc) {
+          json(
+            {
+              ok: false,
+              code: X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND,
+              error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${canonicalSlug}".`,
+            },
+            404,
+          );
+          return;
+        }
+        if (existingSvc.publisherDid !== auth.principal.canonicalDid) {
+          json(
+            {
+              ok: false,
+              code: X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED,
+              error: `${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Service slug "${existingSvc.slug}" is owned by another publisher.`,
+            },
+            403,
+          );
+          return;
+        }
       }
 
       const spot = await getLiveX402SpotPrices().catch(() => null);
       const execMode = input.executionMode || (Array.isArray(input.mcpConnectors) && input.mcpConnectors.length > 0 ? 'hybrid-api-and-mcp' : 'lobby-api');
+      const effectiveLobbyId =
+        input.lobbyId !== undefined
+          ? String(input.lobbyId).trim()
+          : (opts.mode === 'edit' ? String(existingSvc?.lobbyId || '').trim() : '');
       let hasLiveLobbyKey = false;
-      if (input.lobbyId && String(input.lobbyId).trim()) {
-        const lobbyId = String(input.lobbyId).trim();
-        const targetLobby = await store.getLobby(lobbyId);
+      if (effectiveLobbyId) {
+        const targetLobby = await store.getLobby(effectiveLobbyId);
         if (!targetLobby) {
-          json({ ok: false, error: `Selected Swarm Lobby "${lobbyId}" was not found.` }, 404);
-          return true;
+          json({ ok: false, error: `Selected Swarm Lobby "${effectiveLobbyId}" was not found.` }, 404);
+          return;
         }
-        const lobbyAccess = await canSellerAccessLobby(store, targetLobby, parsedOwner.equivalents, true);
+        const lobbyAccess = await canSellerAccessLobby(
+          store,
+          targetLobby,
+          buildNetworkBoundPrincipalEquivalents(auth.principal),
+          true,
+        );
         if (!lobbyAccess.allowed) {
           json({ ok: false, error: 'Cross-lobby key binding denied: only the owner or admin of this Swarm Lobby can bind a paid service to its API keys.' }, 403);
-          return true;
+          return;
         }
         const keyCheck = await resolveProviderKey(
           store,
-          lobbyId,
-          String(input.provider || 'openai'),
-          input.agentRoleId || null,
+          effectiveLobbyId,
+          String(input.provider || existingSvc?.provider || 'openai'),
+          input.agentRoleId || existingSvc?.agentRoleId || null,
         ).catch(() => null);
         hasLiveLobbyKey = Boolean(keyCheck?.apiKey);
       }
@@ -983,6 +1066,17 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
 
       const published = x402Store.publishService({
         ...input,
+        slug: canonicalSlug,
+        publisherDid: auth.principal.canonicalDid,
+        mode: opts.mode,
+        expectedRevision: typeof input.expectedRevision === 'number' ? input.expectedRevision : undefined,
+        requireExpectedRevision: opts.mode === 'edit',
+        confirmPayeeChange: Boolean(input.confirmPayeeChange),
+        publisherVerified: true,
+        independentlyReviewed: existingSvc?.independentlyReviewed ?? false,
+        actorRole: 'owner',
+        requestId: getAuditRequestId(req),
+        lobbyId: effectiveLobbyId || undefined,
         paymentRails: pricedRails,
         backendReady,
       });
@@ -990,6 +1084,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         {
           ok: true,
           backendReady: published.backendReady,
+          revision: published.revision ?? 1,
           notice: published.backendReady
             ? 'Service is LIVE and ready to accept real x402 payments!'
             : 'Saved as Preview/Draft — connect an API key for this provider inside your Swarm Lobby (or switch to MCP Server Tool mode) to activate live paid x402 invocations.',
@@ -999,36 +1094,88 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             invokeUrl: `${publicOrigin}/x402/services/${encodeURIComponent(published.slug)}/invoke`,
           },
         },
-        201,
+        opts.mode === 'create' ? 201 : 200,
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const status = msg.includes(X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED) ? 403 : 400;
-      json({ ok: false, error: msg }, status);
+      const code =
+        msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_SLUG_CONFLICT)
+          ? X402_MERCHANT_ERROR_CODES.SERVICE_SLUG_CONFLICT
+          : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_REVISION_CONFLICT)
+            ? X402_MERCHANT_ERROR_CODES.SERVICE_REVISION_CONFLICT
+            : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_REVISION_REQUIRED)
+              ? X402_MERCHANT_ERROR_CODES.SERVICE_REVISION_REQUIRED
+              : msg.includes(X402_MERCHANT_ERROR_CODES.PAYEE_CHANGE_CONFIRMATION_REQUIRED)
+                ? X402_MERCHANT_ERROR_CODES.PAYEE_CHANGE_CONFIRMATION_REQUIRED
+                : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND)
+                  ? X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND
+                  : msg.includes(X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED)
+                    ? X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED
+                    : undefined;
+      const status =
+        code === X402_MERCHANT_ERROR_CODES.SERVICE_SLUG_CONFLICT ||
+        code === X402_MERCHANT_ERROR_CODES.SERVICE_REVISION_CONFLICT ||
+        code === X402_MERCHANT_ERROR_CODES.PAYEE_CHANGE_CONFIRMATION_REQUIRED
+          ? 409
+          : code === X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND
+            ? 404
+            : code === X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED
+              ? 403
+              : 400;
+      json({ ok: false, ...(code ? { code } : {}), error: msg }, status);
     }
+  };
+
+  if (path === '/api/v1/marketplace/services' && req.method === 'POST') {
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+      return true;
+    }
+    const rawPeek = await readBody(req);
+    const reqMode = rawPeek.mode === undefined ? 'create' : String(rawPeek.mode).trim();
+    if (reqMode !== 'create' && reqMode !== 'edit') {
+      json({ ok: false, code: 'INVALID_WRITE_MODE', error: 'Publish mode must be explicitly "create" or "edit".' }, 400);
+      return true;
+    }
+    await handleAuthenticatedServiceWrite({ mode: reqMode, parsedBody: rawPeek });
     return true;
   }
 
-  // 4. Service details, pause/resume (PATCH), delete (DELETE) & receipts (/api/v1/marketplace/services/:slug[/receipts])
+  // 4. Service details, explicit edit (PUT), pause/resume/quarantine (PATCH), delete (DELETE) & receipts (/api/v1/marketplace/services/:slug[/receipts])
   const detailMatch = path.match(/^\/api\/v1\/marketplace\/services\/([^/]+)(?:\/(receipts))?$/);
-  if (detailMatch && (req.method === 'GET' || req.method === 'PATCH' || req.method === 'DELETE')) {
+  if (detailMatch && (req.method === 'GET' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE')) {
     const slug = decodeURIComponent(detailMatch[1]);
     const sub = detailMatch[2];
+    if (req.method === 'PUT' && !sub) {
+      await handleAuthenticatedServiceWrite({ mode: 'edit', forcedSlug: slug });
+      return true;
+    }
     if (req.method === 'PATCH' && !sub) {
+      const auth = requireVerifiedSellerPrincipal(req);
+      if (!auth.ok) {
+        json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+        return true;
+      }
       const body = await readBody(req);
       try {
-        const publisherDid = String(body.publisherDid || '').trim();
-        const parsedPatchOwner = parseConcordiumOwner(publisherDid);
-        if (parsedPatchOwner) {
-          const patchAuth = checkSellerAuthorization(req, parsedPatchOwner.equivalents, true);
-          if (!patchAuth.ok) {
-            json({ ok: false, code: patchAuth.code, error: patchAuth.error }, patchAuth.status);
-            return true;
-          }
+        const claimedDid = String(body.publisherDid || '').trim();
+        if (!auth.principal.isPlatformAdmin && claimedDid && !doesClaimedDidMatchPrincipal(claimedDid, auth.principal)) {
+          json({ ok: false, code: 'SELLER_AUTH_MISMATCH', error: 'Signed Seller wallet session does not match the requested publisher DID or network.' }, 403);
+          return true;
         }
-        const nextStatus = body.status === 'paused' ? 'paused' : 'active';
-        const updated = x402Store.updateServiceStatus(slug, publisherDid, nextStatus);
-        json({ ok: true, service: updated }, 200);
+        const rawStatus = String(body.status || '').trim();
+        if (rawStatus !== 'active' && rawStatus !== 'paused' && rawStatus !== 'quarantined') {
+          json({ ok: false, error: 'status must be "active", "paused", or "quarantined".' }, 400);
+          return true;
+        }
+        const reason = typeof body.reason === 'string' ? body.reason.trim() : undefined;
+        const updated = x402Store.updateServiceStatus(slug, auth.principal.canonicalDid, rawStatus, {
+          isAdmin: auth.principal.isPlatformAdmin,
+          reason,
+          requestId: getAuditRequestId(req),
+        });
+        json({ ok: true, service: updated, actedAsAdmin: auth.principal.isPlatformAdmin && updated.publisherDid !== auth.principal.canonicalDid }, 200);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const status = msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND)
@@ -1041,19 +1188,27 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       return true;
     }
     if (req.method === 'DELETE' && !sub) {
-      const body = await readBody(req).catch(() => ({} as Record<string, unknown>));
-      const publisherDid = String(body.publisherDid || url.searchParams.get('publisherDid') || '').trim();
-      const parsedDelOwner = parseConcordiumOwner(publisherDid);
-      if (parsedDelOwner) {
-        const delAuth = checkSellerAuthorization(req, parsedDelOwner.equivalents, true);
-        if (!delAuth.ok) {
-          json({ ok: false, code: delAuth.code, error: delAuth.error }, delAuth.status);
-          return true;
-        }
+      const auth = requireVerifiedSellerPrincipal(req);
+      if (!auth.ok) {
+        json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+        return true;
       }
+      const body = await readBody(req).catch(() => ({} as Record<string, unknown>));
+      const claimedDid = String(body.publisherDid || url.searchParams.get('publisherDid') || '').trim();
+      if (!auth.principal.isPlatformAdmin && claimedDid && !doesClaimedDidMatchPrincipal(claimedDid, auth.principal)) {
+        json({ ok: false, code: 'SELLER_AUTH_MISMATCH', error: 'Signed Seller wallet session does not match the requested publisher DID or network.' }, 403);
+        return true;
+      }
+      const reason = typeof body.reason === 'string'
+        ? body.reason.trim()
+        : (url.searchParams.get('reason') || '').trim() || undefined;
       try {
-        x402Store.deleteService(slug, publisherDid);
-        json({ ok: true, deleted: slug }, 200);
+        x402Store.deleteService(slug, auth.principal.canonicalDid, {
+          isAdmin: auth.principal.isPlatformAdmin,
+          reason,
+          requestId: getAuditRequestId(req),
+        });
+        json({ ok: true, deleted: slug, actedAsAdmin: auth.principal.isPlatformAdmin }, 200);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const status = msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND)
@@ -1063,11 +1218,6 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             : 400;
         json({ ok: false, error: msg }, status);
       }
-      return true;
-    }
-    const svc = x402Store.getService(slug);
-    if (!svc) {
-      json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".` }, 404);
       return true;
     }
     const sanitizePublicReceipt = (r: X402DeliveryReceipt) => ({
@@ -1085,9 +1235,28 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       outputSha256: r.outputSha256,
       deliveredAt: r.deliveredAt,
     });
+    // Retain public receipt verification even after a listing is quarantined or deleted!
     if (sub === 'receipts') {
-      json({ ok: true, slug: svc.slug, receipts: x402Store.listReceipts(svc.slug, 50).map(sanitizePublicReceipt) }, 200);
+      const existingReceipts = x402Store.listReceipts(slug, 50);
+      const svcCheck = x402Store.getService(slug);
+      if (!svcCheck && existingReceipts.length === 0) {
+        json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".` }, 404);
+        return true;
+      }
+      json({ ok: true, slug: svcCheck?.slug ?? slug, receipts: existingReceipts.map(sanitizePublicReceipt) }, 200);
       return true;
+    }
+    const svc = x402Store.getService(slug);
+    if (!svc) {
+      json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".` }, 404);
+      return true;
+    }
+    if (svc.status === 'quarantined') {
+      const maybeAdmin = requireVerifiedSellerPrincipal(req);
+      if (!maybeAdmin.ok || !maybeAdmin.principal.isPlatformAdmin) {
+        json({ ok: false, code: X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED, error: `${X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED}: Service "${slug}" is quarantined.` }, 410);
+        return true;
+      }
     }
     json(
       {
@@ -1133,7 +1302,12 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         res.end(JSON.stringify(quote));
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        json({ ok: false, error: msg }, msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND) ? 404 : 400);
+        const status = msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED)
+          ? 410
+          : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND)
+            ? 404
+            : 400;
+        json({ ok: false, error: msg }, status);
       }
       return true;
     }
@@ -1209,7 +1383,15 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       ) as Record<string, unknown>;
 
       if (isDryRun) {
-        const quote = x402Store.buildHttp402Quote(svc.slug, publicOrigin);
+        let quote;
+        try {
+          quote = x402Store.buildHttp402Quote(svc.slug, publicOrigin);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const status = msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED) ? 410 : 400;
+          json({ ok: false, error: msg }, status);
+          return true;
+        }
         const execResult = await executeX402Service({
           service: svc,
           input,
@@ -1800,7 +1982,15 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           internalPaymentId: pendingById.internalPaymentId,
         };
       } else if (!rawPaymentHeader) {
-        const quote = x402Store.buildHttp402Quote(svc.slug, publicOrigin);
+        let quote;
+        try {
+          quote = x402Store.buildHttp402Quote(svc.slug, publicOrigin);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const status = msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED) ? 410 : 400;
+          json({ ok: false, error: msg }, status);
+          return true;
+        }
         res.writeHead(402, {
           'content-type': 'application/json; charset=utf-8',
           'access-control-allow-origin': '*',
@@ -1853,6 +2043,19 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             error: 'Could not parse PAYMENT-SIGNATURE / X-PAYMENT JSON or base64 payload.',
           },
           402,
+        );
+        return true;
+      }
+      // Block all new provider dispatch on quarantined services BEFORE touching seller keys or upstream providers,
+      // while already-settled fulfilled orders and receipts remain retrievable above!
+      if (svc.status === 'quarantined') {
+        json(
+          {
+            ok: false,
+            code: X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED,
+            error: `${X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED}: Service "${svc.slug}" is quarantined and unavailable for new invocations.`,
+          },
+          410,
         );
         return true;
       }

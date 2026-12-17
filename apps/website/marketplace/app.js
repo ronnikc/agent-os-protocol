@@ -11,10 +11,12 @@
 import {
   bindGlobalDevicePasskey,
   ensureLobbySessionToken,
+  ensureSellerAuthToken,
   initMobileNavToggle,
   isWebAuthnSupported,
   readGlobalWalletSession,
   readLobbySessionToken,
+  readSellerSessionToken,
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
@@ -68,6 +70,7 @@ const FEATURED_SIGNED_PACKAGES = [
 const state = {
   concordiumAddress: '',
   concordiumDid: '',
+  isPlatformAdmin: false,
   lobbies: [],
   activeLobbyId: '',
   bounties: [],
@@ -116,6 +119,7 @@ function refreshIdentityBar() {
   if (pill) {
     const parts = [];
     if (addr) parts.push(`CCD ${addr.slice(0, 6)}…${addr.slice(-4)}`);
+    if (state.isPlatformAdmin) parts.push('★ Platform Admin');
     if (saved.evmAddress) parts.push(`EVM ${saved.evmAddress.slice(0, 6)}…${saved.evmAddress.slice(-4)}`);
     if (saved.solanaAddress) parts.push(`SOL ${saved.solanaAddress.slice(0, 5)}…${saved.solanaAddress.slice(-4)}`);
     if (saved.passkeyCredentialId) parts.push('Passkey ✓');
@@ -126,6 +130,55 @@ function refreshIdentityBar() {
   }
   if (passBtn && isWebAuthnSupported() && saved.passkeyCredentialId) {
     passBtn.textContent = '✓ Passkey Ready (Unlock)';
+  }
+}
+
+async function marketplaceAuthorizedFetch(url, options = {}, statusEl = null, interactive = true) {
+  const account = state.concordiumAddress || readGlobalWalletSession().concordiumAddress || '';
+  const buildHeaders = (token) => ({
+    ...(options.headers || {}),
+    ...(token ? { authorization: `Bearer ${token}` } : {}),
+  });
+  let token = readSellerSessionToken(account);
+  let res = await fetch(url, { ...options, headers: buildHeaders(token) });
+  if (res.status === 401 && interactive && account && window.concordium) {
+    const errData = await res.clone().json().catch(() => ({}));
+    if (errData?.code === 'SELLER_AUTH_REQUIRED' || errData?.code === 'SELLER_AUTH_INVALID') {
+      token = await ensureSellerAuthToken({
+        lobbyOrigin: LOBBY_ORIGIN,
+        account,
+        onStatus: (msg) => {
+          if (statusEl) statusEl.textContent = msg;
+        },
+      });
+      if (token) {
+        res = await fetch(url, { ...options, headers: buildHeaders(token) });
+      }
+    }
+  }
+  return res;
+}
+
+async function refreshAdminRole(interactive = false) {
+  if (!state.concordiumAddress) {
+    state.isPlatformAdmin = false;
+    refreshIdentityBar();
+    return false;
+  }
+  try {
+    const res = await marketplaceAuthorizedFetch(`${LOBBY_ORIGIN}/api/v1/marketplace/admin/me`, {}, $('mkt-workspace-status'), interactive);
+    const data = await res.json().catch(() => ({}));
+    const prev = state.isPlatformAdmin;
+    state.isPlatformAdmin = Boolean(res.ok && data?.ok && data?.isPlatformAdmin);
+    refreshIdentityBar();
+    if (prev !== state.isPlatformAdmin) {
+      void loadSignedPackages($('pkg-search-input')?.value?.trim() || '');
+    }
+    return state.isPlatformAdmin;
+  } catch {
+    state.isPlatformAdmin = false;
+    refreshIdentityBar();
+    return false;
   }
 }
 
@@ -144,8 +197,9 @@ async function connectConcordiumWallet() {
     state.concordiumDid = `did:ccd:mainnet:${addr}`;
     saveGlobalWalletSession({ concordiumAddress: addr, concordiumDid: state.concordiumDid });
     refreshIdentityBar();
-    if (statusEl) statusEl.textContent = `✓ Connected Concordium wallet ${addr.slice(0, 8)}…${addr.slice(-6)} (synced across /launch/, /services/ & /marketplace/).`;
-    await loadUserWorkspaces();
+    if (statusEl) statusEl.textContent = `✓ Connected Concordium wallet ${addr.slice(0, 8)}…${addr.slice(-6)} — verifying session…`;
+    await refreshAdminRole(true);
+    await loadUserWorkspaces('', true);
   } catch (err) {
     if (statusEl) statusEl.textContent = `Concordium connect failed: ${err instanceof Error ? err.message : String(err)}`;
   }
@@ -182,7 +236,7 @@ async function handlePasskeyAction() {
   }
 }
 
-async function loadUserWorkspaces(preferredLobbyId = '') {
+async function loadUserWorkspaces(preferredLobbyId = '', interactive = false) {
   const selectEl = $('mkt-lobby-select');
   const unlockBtn = $('btn-mkt-unlock-session');
   const statusEl = $('mkt-workspace-status');
@@ -195,7 +249,17 @@ async function loadUserWorkspaces(preferredLobbyId = '') {
   }
 
   try {
-    const res = await fetch(`${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies?owner=${encodeURIComponent(state.concordiumDid)}`);
+    const res = await marketplaceAuthorizedFetch(
+      `${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies?owner=${encodeURIComponent(state.concordiumDid)}`,
+      {},
+      statusEl,
+      interactive,
+    );
+    if (res.status === 401) {
+      selectEl.innerHTML = '<option value="">Click "Connect Concordium Wallet" to sign in and load your workspaces</option>';
+      if (unlockBtn) unlockBtn.disabled = true;
+      return;
+    }
     const data = await res.json().catch(() => ({}));
     const lobbies = Array.isArray(data.lobbies) ? data.lobbies : [];
     state.lobbies = lobbies;
@@ -428,6 +492,7 @@ async function loadSignedPackages(query = '') {
           safetyScore: r.safetyScore ?? r.manifest?.safetyScore ?? 100,
           publisherDid: r.publisherDid || r.manifest?.publisherDid || 'did:ccd:mainnet:agent-os-official',
           description: r.manifest?.description || '',
+          liveRemote: true,
         }));
       }
     }
@@ -451,6 +516,7 @@ async function loadSignedPackages(query = '') {
         </div>
         <div class="svc-actions">
           <button type="button" class="mkt-btn secondary sm" data-copy-install="${escapeHtml(p.slug || p.title)}">Copy CLI Install Command</button>
+          ${state.isPlatformAdmin && p.liveRemote ? `<button type="button" class="mkt-btn secondary sm" data-admin-unpublish-pkg="${escapeHtml(p.slug)}" style="border-color:rgba(248,113,113,0.55);color:#fca5a5;">Admin: Unpublish &amp; Delete</button>` : ''}
         </div>
       </article>`,
     )
@@ -464,6 +530,25 @@ async function loadSignedPackages(query = '') {
         btn.textContent = '✓ Copied Install Command';
         setTimeout(() => { btn.textContent = 'Copy CLI Install Command'; }, 2000);
       } catch {}
+    });
+  });
+  grid.querySelectorAll('[data-admin-unpublish-pkg]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const slug = btn.getAttribute('data-admin-unpublish-pkg') || '';
+      if (!slug || !window.confirm(`Unpublish and delete marketplace entry "${slug}" (and revoke its artifact digest)?`)) return;
+      try {
+        const res = await marketplaceAuthorizedFetch(
+          `${LOBBY_ORIGIN}/api/v1/marketplace/packages/${encodeURIComponent(slug)}?revokeArtifact=1`,
+          { method: 'DELETE' },
+          $('mkt-workspace-status'),
+          true,
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+        await loadSignedPackages($('pkg-search-input')?.value?.trim() || '');
+      } catch (err) {
+        if ($('mkt-workspace-status')) $('mkt-workspace-status').textContent = `Admin unpublish failed: ${err instanceof Error ? err.message : String(err)}`;
+      }
     });
   });
 }
@@ -512,11 +597,16 @@ async function submitNewWorkspace() {
   }
   if (statusEl) statusEl.textContent = 'Creating Concordium-owned workspace…';
   try {
-    const res = await fetch(`${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ownerDid: state.concordiumDid, name, visibility }),
-    });
+    const res = await marketplaceAuthorizedFetch(
+      `${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ownerDid: state.concordiumDid, name, visibility }),
+      },
+      statusEl,
+      true,
+    );
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
     if ($('new-workspace-modal')) $('new-workspace-modal').hidden = true;
@@ -589,7 +679,8 @@ function initMarketplace() {
     }
     refreshIdentityBar();
     if (state.concordiumDid) {
-      await loadUserWorkspaces();
+      await refreshAdminRole(false);
+      await loadUserWorkspaces('', false);
     }
   });
 

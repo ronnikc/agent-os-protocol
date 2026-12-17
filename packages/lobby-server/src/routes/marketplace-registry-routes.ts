@@ -27,6 +27,10 @@ import {
 } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import {
+  doesClaimedDidMatchPrincipal,
+  requireVerifiedSellerPrincipal,
+} from '../auth/platform-admin.js';
+import {
   canonicalDecisionJson,
   computeProofBackedReputation,
   verifyMarketplacePackageWithRevocation,
@@ -314,6 +318,46 @@ export class LiveMarketplaceRegistry {
     return { listing, revoked };
   }
 
+  /**
+   * Unpublishes / deletes a hosted marketplace package entry.
+   * Authorized strictly for the verified publisher DID OR a verified fixed platform admin.
+   * Optionally adds the artifact's SHA-256 to the signed revocation list.
+   */
+  unpublishPackage(
+    slug: string,
+    actorDid: string,
+    opts?: { isAdmin?: boolean; revokeArtifact?: boolean },
+  ): { status: number; ok: boolean; code: string; deleted?: string; revokedArtifactSha256?: string; error?: string } {
+    const listing = this.listings.get(slug);
+    if (!listing) {
+      return { status: 404, ok: false, code: 'PACKAGE_NOT_FOUND', error: `Package '${slug}' not found.` };
+    }
+    const cleanActor = String(actorDid || '').trim();
+    const isOwner = listing.publisherDid === cleanActor;
+    const isAdmin = Boolean(opts?.isAdmin);
+    if (!isOwner && !isAdmin) {
+      return {
+        status: 403,
+        ok: false,
+        code: PUBLISHER_IDENTITY_REQUIRED_CODE,
+        error: `Only publisher '${listing.publisherDid}' or a verified platform admin can unpublish/delete '${slug}'.`,
+      };
+    }
+    this.listings.delete(slug);
+    let revokedSha: string | undefined;
+    if (opts?.revokeArtifact && listing.manifest.artifactSha256) {
+      revokedSha = listing.manifest.artifactSha256.toLowerCase();
+      this.revokeArtifactSha256(revokedSha);
+    }
+    return {
+      status: 200,
+      ok: true,
+      code: 'PACKAGE_UNPUBLISHED',
+      deleted: slug,
+      ...(revokedSha ? { revokedArtifactSha256: revokedSha } : {}),
+    };
+  }
+
   search(params: {
     q?: string;
     kind?: MarketplacePackageKind | string;
@@ -389,8 +433,8 @@ export async function handleMarketplaceRegistryRoutes(
     return true;
   }
 
-  const pkgMatch = path.match(/^\/api\/v1\/marketplace\/packages\/([^/]+)$/);
-  if (pkgMatch && req.method === 'GET') {
+  const pkgMatch = path.match(/^\/api\/v1\/marketplace\/packages\/([^/]+)(?:\/(unpublish))?$/);
+  if (pkgMatch && req.method === 'GET' && !pkgMatch[2]) {
     const slug = decodeURIComponent(pkgMatch[1]);
     const found = registry.getPackage(slug);
     if (!found) {
@@ -398,6 +442,30 @@ export async function handleMarketplaceRegistryRoutes(
       return true;
     }
     json({ ok: true, package: found.listing, revoked: found.revoked });
+    return true;
+  }
+
+  if (pkgMatch && ((req.method === 'DELETE' && !pkgMatch[2]) || (req.method === 'POST' && pkgMatch[2] === 'unpublish'))) {
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+      return true;
+    }
+    const slug = decodeURIComponent(pkgMatch[1]);
+    const body = await readBody(req).catch(() => ({} as Record<string, unknown>));
+    const revokeArtifact =
+      body.revokeArtifact === true || url.searchParams.get('revokeArtifact') === '1';
+    const result = registry.unpublishPackage(slug, auth.principal.canonicalDid, {
+      isAdmin: auth.principal.isPlatformAdmin,
+      revokeArtifact,
+    });
+    json(
+      {
+        ...result,
+        actedAsAdmin: auth.principal.isPlatformAdmin,
+      },
+      result.status,
+    );
     return true;
   }
 
@@ -410,7 +478,28 @@ export async function handleMarketplaceRegistryRoutes(
     const headerDid = typeof req.headers['x-agent-os-publisher-did'] === 'string'
       ? req.headers['x-agent-os-publisher-did'].trim()
       : '';
-    const publisherDid = headerDid || (typeof body.publisherDid === 'string' ? body.publisherDid.trim() : '');
+    const claimedDid = headerDid || (typeof body.publisherDid === 'string' ? body.publisherDid.trim() : '');
+    const hasBearer = typeof req.headers.authorization === 'string' && /^Bearer\s+/i.test(req.headers.authorization.trim());
+    let publisherDid = claimedDid;
+    if (hasBearer || process.env.AGENT_OS_ENV === 'production') {
+      const auth = requireVerifiedSellerPrincipal(req);
+      if (!auth.ok) {
+        json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+        return true;
+      }
+      if (claimedDid && !doesClaimedDidMatchPrincipal(claimedDid, auth.principal)) {
+        json(
+          {
+            ok: false,
+            code: 'SELLER_AUTH_MISMATCH',
+            error: 'Signed wallet session does not match the requested package publisherDid or network.',
+          },
+          403,
+        );
+        return true;
+      }
+      publisherDid = auth.principal.canonicalDid;
+    }
     const result = await registry.publish({
       publisherDid,
       identityAttestation:

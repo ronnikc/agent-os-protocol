@@ -1894,7 +1894,7 @@ async function main(): Promise<void> {
       const expEng1 = new AuthoritativeOrderEngine({ persistPath: expPath, storageBackend: backendMode, nowMs: () => clock });
       await expEng1.registerOrUpdatePolicy(
         makeSignedPolicy(
-          { budgetId: 'bdg_exp_commit', version: 1, expiresAt: new Date(clock + 24 * 3600_000).toISOString() },
+          { budgetId: 'bdg_exp_commit', version: 1, issuedAt: new Date(clock).toISOString(), expiresAt: new Date(clock + 24 * 3600_000).toISOString() },
           {
             maxPerOrderAtomic: '2000000',
             maxDailyAtomic: '2000000',
