@@ -623,6 +623,15 @@ export class HostedTaskRunner {
   private toPublicTaskVerified(task: HostedTaskRecord): PublicHostedTaskRecord {
     const pub = toPublicTask(task);
     pub.hasPrivateArtifact = this.hasVerifiedPrivateArtifact(task);
+    // Keep refund availability strictly consistent with the authoritative order state, even for
+    // previously saved tasks with stale failure counters: already-delivered or refunded orders
+    // must never advertise `refundEligible: true`.
+    if (task.orderId) {
+      const ord = this.orderEngine.getOrderStatus(task.orderId);
+      if (ord?.status === 'delivered' || ord?.status === 'refunded' || ord?.status === 'refund_pending') {
+        pub.refundEligible = false;
+      }
+    }
     return pub;
   }
 
@@ -1524,6 +1533,7 @@ export class HostedTaskRunner {
       task.deliverySha256 = winningSha;
       task.deliveryBytesLength = winningBytes.byteLength;
       task.completedAt = task.completedAt || existingOrd.delivery.deliveredAt;
+      task.reconciliationRequired = false;
       task.repairFailureCount = 0;
       task.refundEligible = false;
       task.nextRetryAfterIso = undefined;
@@ -1554,6 +1564,21 @@ export class HostedTaskRunner {
               providerIdempotencyKey: existingOrd.providerIdempotencyKey || `prov_${existingOrd.orderId}`,
               existingProviderJobId: existingOrd.providerJobId || task.providerJobId,
             });
+      if (recovered && recovered.status === 'pending' && recovered.reconciliationRequired) {
+        const missingCaseId = task.supportCaseId || `case_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        const nowMs = this.nowFn();
+        task.supportCaseId = missingCaseId;
+        task.status = 'paid_retrieving';
+        task.reconciliationRequired = true;
+        task.refundEligible = false;
+        task.nextRetryAfterIso = undefined;
+        task.statusDetail = recovered.detail
+          ? `Paid, download unavailable (case ${missingCaseId}) — ${recovered.detail}`
+          : `Paid, download unavailable (case ${missingCaseId}) — manual artifact reconciliation required; automatic repair polling is paused.`;
+        task.updatedAt = new Date(nowMs).toISOString();
+        this.persistTask(task);
+        return this.toPublicTaskVerified(task);
+      }
       if (recovered && recovered.status !== 'pending' && createHash('sha256').update(recovered.artifactBytes).digest('hex') === winningSha.toLowerCase()) {
         const stagedRep = this.stageAttemptArtifact(task.taskId, `repair_${randomUUID().slice(0, 8)}`, recovered.artifactBytes);
         this.publishDigestArtifact(task.taskId, winningSha, stagedRep.attemptPath, recovered.artifactBytes);
@@ -1563,7 +1588,8 @@ export class HostedTaskRunner {
         task.deliverySha256 = winningSha;
         task.deliveryBytesLength = recovered.artifactBytes.byteLength;
         task.completedAt = task.completedAt || existingOrd.delivery.deliveredAt;
-        // Clear retry/eligibility flags on successful recovery while keeping supportCaseId history!
+        // Clear retry/reconciliation/eligibility flags on successful recovery while keeping supportCaseId history!
+        task.reconciliationRequired = false;
         task.repairFailureCount = 0;
         task.refundEligible = false;
         task.nextRetryAfterIso = undefined;
@@ -1583,12 +1609,13 @@ export class HostedTaskRunner {
     const backoffMs = Math.min(300_000, 15_000 * 2 ** Math.max(0, repairFailures - 1));
     task.supportCaseId = missingCaseId;
     task.status = 'paid_retrieving';
+    task.reconciliationRequired = false;
+    // Already-delivered orders are never automatically refund-eligible (delivered-order guard denies refund).
+    task.refundEligible = false;
     if (repairFailures >= 5) {
-      task.refundEligible = true;
       task.nextRetryAfterIso = undefined;
       task.statusDetail = `Paid, download unavailable (case ${missingCaseId}) — matching deliverable bytes could not be restored after ${repairFailures} repair attempts. Retry manually or view case ${missingCaseId}.`;
     } else {
-      task.refundEligible = false;
       task.nextRetryAfterIso = new Date(nowMs + backoffMs).toISOString();
       task.statusDetail = `Paid, download unavailable (case ${missingCaseId}) — next automatic recovery retry in ${Math.round(backoffMs / 1000)}s.`;
     }
@@ -2233,8 +2260,9 @@ export class HostedTaskRunner {
       throw new Error(`Order "${task.orderId}" is not settled yet (status=${ord?.status ?? 'missing'}).`);
     }
     if (ord.status === 'delivered') {
-      // Validate digest BEFORE taking delivered shortcut; if file is missing/corrupt, route through repair logic!
-      if (this.hasVerifiedPrivateArtifact(task)) {
+      // Validate digest BEFORE taking delivered shortcut; if file is missing/corrupt OR task is still
+      // paused/not marked delivered, route through repairOrSyncDeliveredTask so pause flags clear cleanly!
+      if (task.status === 'delivered' && !task.reconciliationRequired && this.hasVerifiedPrivateArtifact(task)) {
         return this.toPublicTaskVerified(task);
       }
       return await this.repairOrSyncDeliveredTask(task, ord);

@@ -6305,7 +6305,7 @@ async function main(): Promise<void> {
       for (const scenario of [
         'sequential-control', 'same-intent', 'distinct-intents', 'missing-file', 'wrong-digest',
         'lost-claim', 'expired-claim', 'current-claim-control', 'cross-runner-stop-during-quote',
-        'legacy-rollback-safety',
+        'legacy-rollback-safety', 'repair-reconciliation',
       ] as const) {
         const dir = mkdtempSync(join(tmpDir, 'ai-' + scenario + '-'));
         const orderFile = join(dir, 'orders.sqlite');
@@ -6359,6 +6359,9 @@ async function main(): Promise<void> {
               },
               fulfillInternalService: async () => {
                 providerCalls++;
+                if (offline && scenario === 'repair-reconciliation') {
+                  return { status: 'pending' as const, reconciliationRequired: true, detail: 'ARTIFACT_RECOVERY_REQUIRED' };
+                }
                 if (offline) throw new Error('Provider offline in claim fixture');
                 return { artifactBytes: bytes, contentType: 'application/json', sellerDid: SELLER_DID };
               },
@@ -6501,6 +6504,84 @@ async function main(): Promise<void> {
               await assert.rejects(commit, /claim|lease/i, 'Expired or released claim must not finalize delivery');
               assert.equal(b.getOrderStatus(orderId)?.status, 'paid_delivery_pending');
             }
+          } else if (scenario === 'repair-reconciliation') {
+            // An already-delivered order has a missing local file. The merchant returns
+            // the same typed pending result as HTTP 202 ARTIFACT_RECOVERY_REQUIRED.
+            const original = first.getPrivateArtifactForOwner(task.taskId, OWNER_DID);
+            assert.ok(original);
+            rmSync(join(dir, 'hosted-artifacts', task.taskId + '.' + original.sha256 + '.bin'));
+            const restored = start(b, wb);
+            now += 1_000;
+            offline = true;
+            const callsAtStart = providerCalls;
+            const originalAttempts = paid.deliveryAttempts ?? 0;
+            const paused = await restored.retryTaskDelivery(task.taskId, OWNER_DID);
+            const restarted = start(a, wa);
+            for (let tick = 0; tick < 6; tick++) {
+              now += 301_000;
+              await restarted.tickDueTasks();
+            }
+            const afterTicks = restarted.getTaskForOwner(task.taskId, OWNER_DID);
+            assert.ok(afterTicks);
+            const observed = {
+              paused: Boolean(paused.reconciliationRequired),
+              scheduled: Boolean(paused.nextRetryAfterIso),
+              pausedAfterRestart: Boolean(afterTicks.reconciliationRequired),
+              repairCalls: providerCalls - callsAtStart,
+              addedAttempts: (afterTicks.deliveryAttempts ?? 0) - originalAttempts,
+              repairFailures: afterTicks.repairFailureCount ?? 0,
+              refundEligible: Boolean(afterTicks.refundEligible),
+            };
+            assert.equal(a.getOrderStatus(orderId)?.status, 'delivered');
+            await assert.rejects(
+              () => restarted.resolveUnrecoverableTaskRefund(task.taskId, OWNER_DID),
+              /REFUND_DENIED_ALREADY_DELIVERED/,
+            );
+            // Once matching bytes are back, the buyer can explicitly retry without paying again.
+            offline = false;
+            now += 1_000;
+            const repaired = await restarted.retryTaskDelivery(task.taskId, OWNER_DID);
+            assert.equal(repaired.status, 'delivered');
+            assert.equal(Boolean(repaired.reconciliationRequired), false);
+            assert.equal(Boolean(repaired.refundEligible), false);
+            assert.ok(restarted.getPrivateArtifactForOwner(task.taskId, OWNER_DID)?.bytes.equals(bytes));
+            assert.equal(usage(), 1);
+            assert.equal(wa.ledger.getOwnerBalances(OWNER_DID).availableAtomic, '18000000');
+            assert.equal(wa.ledger.getSellerPayableAtomic(SELLER_DID), '2000000');
+            assert.equal(wa.ledger.verifyLedgerConservation().balanced, true);
+            assert.deepEqual(observed, {
+              paused: true, scheduled: false, pausedAfterRestart: true, repairCalls: 1,
+              addedAttempts: 0, repairFailures: 0, refundEligible: false,
+            }, 'Manual reconciliation must pause repairs without counting delivery failures or suggesting a refund');
+            // Verify stale-counter consistency & local-copy pause clearing:
+            // Even if a previously saved task record carries stale failure counters and reconciliationRequired: true
+            // for an already-delivered order, public refundEligible MUST stay false, and restoring via an existing
+            // valid local copy MUST clear reconciliationRequired without calling the merchant.
+            const staleTaskFile = join(dir, 'tasks-store', 'tasks', task.taskId + '.json');
+            const staleJson = JSON.parse(readFileSync(staleTaskFile, 'utf8'));
+            now += 1_000;
+            writeFileSync(
+              staleTaskFile,
+              JSON.stringify({
+                ...staleJson,
+                status: 'paid_retrieving',
+                reconciliationRequired: true,
+                repairFailureCount: 5,
+                deliveryAttempts: 6,
+                refundEligible: true,
+                updatedAt: new Date(now).toISOString(),
+              }),
+            );
+            const staleReader = start(b, wb);
+            const staleView = staleReader.getTaskForOwner(task.taskId, OWNER_DID);
+            assert.equal(Boolean(staleView?.refundEligible), false, 'Authoritative delivered order must never advertise refundEligible even with stale counters');
+            assert.equal(Boolean(staleView?.reconciliationRequired), true);
+            const callsBeforeLocalSync = providerCalls;
+            const localCleared = await staleReader.retryTaskDelivery(task.taskId, OWNER_DID);
+            assert.equal(localCleared.status, 'delivered');
+            assert.equal(Boolean(localCleared.reconciliationRequired), false, 'Valid local copy must clear reconciliationRequired pause');
+            assert.equal(Boolean(localCleared.refundEligible), false);
+            assert.equal(providerCalls, callsBeforeLocalSync, 'Valid local copy sync must not call merchant');
           } else if (scenario === 'missing-file' || scenario === 'wrong-digest') {
             const before = first.getPrivateArtifactForOwner(task.taskId, OWNER_DID);
             assert.ok(before);
