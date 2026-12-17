@@ -19,18 +19,15 @@ import { join, resolve } from 'node:path';
 import { signMarketplaceManifest } from '@agent-os-protocol/protocol-core';
 import {
   X402_MERCHANT_ERROR_CODES,
-  X402ServiceMarketplaceStore,
-  executeX402Service,
-} from '../../packages/concordium-commerce/src/x402-service-merchant.js';
-import {
   X402_ONCHAIN_VERIFY_ERROR_CODES,
-  decimalToBaseUnits,
-  verifyX402PaymentOnChain,
-} from '../../packages/concordium-commerce/src/x402-onchain-verifier.js';
-import {
+  X402ServiceMarketplaceStore,
   applySpotPricesToRails,
   computeFactualUsdEstimate,
-} from '../../packages/concordium-commerce/src/x402-spot-prices.js';
+  decimalToBaseUnits,
+  encodeX402PaymentHeader,
+  executeX402Service,
+  verifyX402PaymentOnChain,
+} from '@agent-os-protocol/concordium-commerce';
 import { startLobbyServer } from '../../packages/lobby-server/src/server.js';
 import { InMemoryLobbyStore } from '../../packages/lobby-server/src/store.js';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
@@ -146,7 +143,7 @@ async function main(): Promise<void> {
 
   // 2. Live Lobby Server HTTP 402 quote, dry-run SVG artifact delivery, live payment + replay refusal (409), /.well-known/x402.json, and /mcp/commerce
   const store = new InMemoryLobbyStore();
-  const lobby = await startLobbyServer({ port: 0, host: '127.0.0.1', store });
+  const lobby = await startLobbyServer({ port: 0, store });
   try {
     const baseUrl = `http://127.0.0.1:${lobby.port}`;
 
@@ -1080,10 +1077,11 @@ async function main(): Promise<void> {
     const privateSha = createHash('sha256').update(privatePayloadText, 'utf8').digest('hex');
     const fulfilledTx = 'f1'.repeat(32);
     const pendingTx = 'f2'.repeat(32);
-    const storedPrivArt = upgradedStore.storeArtifact('legacy-trusted-svc', 'text/markdown', Buffer.from(privatePayloadText, 'utf8').toString('base64'), {
-      isPrivate: true,
+    const { artifact: storedPrivArt } = upgradedStore.storePrivateArtifact('legacy-trusted-svc', 'text/markdown', Buffer.from(privatePayloadText, 'utf8').toString('base64'), {
+      orderRef: 'ord_q_ful_1',
       buyerRef: buyerDid,
     });
+    assert.equal(storedPrivArt.isPrivate, true);
     upgradedStore.verifyAndConsumePayment(
       'legacy-trusted-svc',
       {
@@ -1196,6 +1194,66 @@ async function main(): Promise<void> {
       assert.ok(!rDir.services.some((s) => s.slug === 'legacy-trusted-svc'));
       assert.equal((await fetch(`${rBase}/x402/services/legacy-trusted-svc`)).status, 410);
 
+      // Exercise the client's two recovery headers and check actual private bytes.
+      const assertPrivateDownload = async (response: Response, label: string) => {
+        const data = (await response.json()) as {
+          recoveredExisting?: boolean;
+          output?: { privateAccessToken?: string; privateArtifactId?: string; sha256?: string };
+          deliveryReceipt?: { outputSha256?: string };
+        };
+        assert.equal(data.recoveredExisting, true, label);
+        assert.equal(data.output?.privateArtifactId, storedPrivArt.id, label);
+        assert.equal(data.output?.sha256, privateSha, label);
+        assert.equal(data.deliveryReceipt?.outputSha256, privateSha, label);
+        const token = data.output?.privateAccessToken;
+        assert.ok(token, label + ' missing private access token');
+        const file = rBase + '/x402/artifacts/' + encodeURIComponent(storedPrivArt.id);
+        const anonymous = await fetch(file);
+        assert.equal(anonymous.status, 403, label + ' uncredentialed read');
+        await anonymous.arrayBuffer();
+        const download = await fetch(file, { headers: { authorization: 'Bearer ' + token } });
+        assert.equal(download.status, 200, label + ' owner download');
+        assert.equal(download.headers.get('cache-control'), 'private, no-store', label);
+        const bytes = Buffer.from(await download.arrayBuffer());
+        assert.deepEqual(bytes, Buffer.from(privatePayloadText, 'utf8'), label);
+        assert.equal(createHash('sha256').update(bytes).digest('hex'), privateSha, label);
+      };
+      const mismatches: string[] = [];
+      const checkModeratedRecovery = async (state: 'quarantined' | 'deleted') => {
+        for (const header of ['x-payment', 'payment-signature'] as const) {
+          for (const pending of [false, true]) {
+            const paymentIdentifier = pending ? 'pi_q_pending' : 'pi_q_fulfilled';
+            const label = [state, header, pending ? 'pending' : 'fulfilled'].join(' / ');
+            const envelope = encodeX402PaymentHeader({
+              paymentId: pending ? 'pay_q_pend' : 'pay_q_ful',
+              paymentIdentifier, txEventIndex: 0, network: 'ccd:mainnet', asset: 'CCD',
+              payTo: sellerB, amountAtomic: '2000000', decimals: 6, payer: buyerAddr,
+              txHash: pending ? pendingTx : fulfilledTx, settlementKind: 'direct_onchain',
+            });
+            const res = await fetch(rBase + '/x402/services/legacy-trusted-svc/invoke', {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json', authorization: 'Bearer ' + buyerTok,
+                'x-agent-os-recovery': '1', 'x-payment-identifier': paymentIdentifier,
+                'x-idempotency-key': paymentIdentifier, [header]: envelope,
+              },
+              body: '{}',
+            });
+            const expected = pending ? 202 : 200;
+            if (res.status !== expected) {
+              mismatches.push(label + ' expected ' + expected + ', got ' + res.status);
+              await res.arrayBuffer();
+            } else if (pending) {
+              const data = (await res.json()) as { reconciliationRequired?: boolean };
+              assert.equal(data.reconciliationRequired, true, label);
+            } else {
+              await assertPrivateDownload(res, label);
+            }
+            assert.equal(restartAdmissions, 0, label + ' must recover without admitting a payment');
+          }
+        }
+      };
+
       // Entitled buyer recovers exact fulfilled deliverable & SHA-256 after quarantine + restart (ZERO new admissions!)
       const recFul = await fetch(`${rBase}/x402/services/legacy-trusted-svc/invoke`, {
         method: 'POST',
@@ -1208,6 +1266,7 @@ async function main(): Promise<void> {
         body: '{}',
       });
       assert.equal(recFul.status, 200, 'Entitled buyer MUST recover fulfilled order after quarantine + restart');
+      await assertPrivateDownload(recFul.clone(), 'quarantined identifier poll');
       const recFulJson = (await recFul.json()) as { ok: boolean; recoveredExisting: boolean; output: { text: string; sha256: string }; deliveryReceipt: { outputSha256: string } };
       assert.equal(recFulJson.recoveredExisting, true);
       assert.equal(recFulJson.output.text, privatePayloadText);
@@ -1231,6 +1290,7 @@ async function main(): Promise<void> {
       assert.equal(recPendJson.reconciliationRequired, true);
       assert.equal(recPendJson.quarantined, true);
       assert.equal(restartAdmissions, 0);
+      await checkModeratedRecovery('quarantined');
 
       // Even after admin DELETES the listing, entitled buyer STILL recovers already-fulfilled order & receipts!
       const delAfterQ = await fetch(`${rBase}/api/v1/marketplace/services/legacy-trusted-svc`, {
@@ -1249,9 +1309,42 @@ async function main(): Promise<void> {
         body: '{}',
       });
       assert.equal(recAfterDel.status, 200, 'Entitled buyer MUST still recover fulfilled order even after admin deletes listing');
-      assert.equal(((await recAfterDel.json()) as { output: { sha256: string } }).output.sha256, privateSha);
+      await assertPrivateDownload(recAfterDel, 'deleted identifier poll');
       assert.equal((await fetch(`${rBase}/api/v1/marketplace/services/legacy-trusted-svc/receipts`)).status, 200);
+      await checkModeratedRecovery('deleted');
+      // Negative security controls on moderated recovery with payment header:
+      // unauthenticated -> 401; foreign owner -> opaque 404; mismatched txHash -> 403 RECOVERY_REFERENCE_MISMATCH.
+      const validFulEnv = encodeX402PaymentHeader({
+        paymentId: 'pay_q_ful', paymentIdentifier: 'pi_q_fulfilled', txEventIndex: 0,
+        network: 'ccd:mainnet', asset: 'CCD', payTo: sellerB, amountAtomic: '2000000',
+        decimals: 6, payer: buyerAddr, txHash: fulfilledTx, settlementKind: 'direct_onchain',
+      });
+      const unauthMod = await fetch(rBase + '/x402/services/legacy-trusted-svc/invoke', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-agent-os-recovery': '1', 'x-payment-identifier': 'pi_q_fulfilled', 'x-payment': validFulEnv },
+        body: '{}',
+      });
+      assert.equal(unauthMod.status, 401, 'Unauthenticated moderated recovery with X-PAYMENT MUST fail with 401');
+      const foreignTok = issueSessionToken(sellerBDid, 'seller-studio');
+      const foreignMod = await fetch(rBase + '/x402/services/legacy-trusted-svc/invoke', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + foreignTok, 'x-agent-os-recovery': '1', 'x-payment-identifier': 'pi_q_fulfilled', 'x-payment': validFulEnv },
+        body: '{}',
+      });
+      assert.equal(foreignMod.status, 404, 'Foreign owner moderated recovery MUST return opaque 404');
+      const badTxEnv = encodeX402PaymentHeader({
+        paymentId: 'pay_q_ful', paymentIdentifier: 'pi_q_fulfilled', txEventIndex: 0,
+        network: 'ccd:mainnet', asset: 'CCD', payTo: sellerB, amountAtomic: '2000000',
+        decimals: 6, payer: buyerAddr, txHash: '99'.repeat(32), settlementKind: 'direct_onchain',
+      });
+      const mismatchMod = await fetch(rBase + '/x402/services/legacy-trusted-svc/invoke', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + buyerTok, 'x-agent-os-recovery': '1', 'x-payment-identifier': 'pi_q_fulfilled', 'x-payment': badTxEnv },
+        body: '{}',
+      });
+      assert.equal(mismatchMod.status, 403, 'Entitled owner sending mismatched txHash on moderated recovery MUST fail with 403');
       assert.equal(restartAdmissions, 0);
+      assert.deepEqual(mismatches, [], 'Paid recovery must work with the original payment headers');
     } finally {
       await restartedSrv.close();
     }

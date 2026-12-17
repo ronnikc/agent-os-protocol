@@ -8882,6 +8882,51 @@ async function main(): Promise<void> {
               else process.env.AGENT_OS_ENV = prevProdDed;
             }
           }
+
+          // The production hosted worker sends both a payment header and the local identifier.
+          // Reuse the existing settled order and verify that moderation preserves delivery.
+          {
+            const { FIXED_PLATFORM_ADMIN_MAINNET_DID: moderator } =
+              await import('../../packages/lobby-server/src/auth/platform-admin.js');
+            const slug = 'ak-avatar-service';
+            const beforeCalls = akProviderCalls;
+            const beforeBalance = akWorker2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic;
+            const payment = encodeX402PaymentHeader({
+              paymentIdentifier: hostedPayId, network: 'ccd:testnet', asset: 'CCD',
+              payTo: SELLER_CCD, amountAtomic: '5000000', decimals: 6, payer: BUYER_A_DID,
+              settlementKind: 'hosted_allowance_payable', orderId: ordA.orderId,
+              internalPaymentId: internalPayA.internalPaymentId,
+            });
+            const failures: string[] = [];
+            akMarket2.updateServiceStatus(slug, moderator, 'quarantined', { isAdmin: true });
+            for (const state of ['quarantined', 'deleted'] as const) {
+              if (state === 'deleted') akMarket2.deleteService(slug, moderator, { isAdmin: true });
+              for (const includePayment of [false, true]) {
+                const label = state + (includePayment ? ' hosted with X-PAYMENT' : ' hosted identifier');
+                const response = await fetch(base2 + '/x402/services/' + slug + '/invoke', {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json', authorization: 'Bearer ' + buyerAToken,
+                    'x-agent-os-recovery': '1', 'x-payment-identifier': hostedPayId,
+                    'x-idempotency-key': hostedPayId,
+                    ...(includePayment ? { 'x-payment': payment } : {}),
+                  },
+                  body: '{}',
+                });
+                const data = (await response.json()) as typeof aRecBody;
+                assert.equal(akProviderCalls, beforeCalls, label + ' called the provider');
+                assert.equal(akWorker2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, beforeBalance, label);
+                if (response.status !== 200) {
+                  failures.push(label + ' got ' + response.status);
+                  continue;
+                }
+                assert.equal(data.recoveredExisting, true, label);
+                assert.ok(data.output.privateAccessToken, label);
+                assert.equal(data.output.sha256, pngASha, label);
+              }
+            }
+            assert.deepEqual(failures, [], 'Hosted buyer must retain access to the existing PNG');
+          }
         } finally {
           await akLobby2.close();
           akWorker2.close();

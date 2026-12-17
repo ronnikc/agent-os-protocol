@@ -105,6 +105,7 @@
     "agent-os/scripts/verify-receipt-cli.ts",
     "agent-os/scripts/commerce-mcp-cli.ts",
     "agent-os/scripts/pay-cli.ts",
+    "agent-os/scripts/verify-phase35-x402-marketplace.ts",
     "agent-os/scripts/verify-phase36-autonomous-agent-payments.ts",
     "agent-os/scripts/verify-pr-d2-isolated-wallet-signer.ts",
     "examples/verifiable-approvals/**/*.ts"

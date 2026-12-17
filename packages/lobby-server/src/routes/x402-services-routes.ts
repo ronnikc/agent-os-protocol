@@ -2095,13 +2095,251 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         );
         return true;
       }
-      // Block all new provider dispatch on deleted or quarantined services BEFORE touching seller keys or upstream providers,
-      // while already-settled fulfilled orders and receipts remain retrievable above!
-      if (!svc) {
-        json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".` }, 404);
-        return true;
-      }
-      if (svc.status === 'quarantined') {
+      // Moderated listing (quarantined or deleted) gate:
+      // 1. If this is an explicit buyer recovery request (`x-agent-os-recovery: 1`) carrying a payment header
+      //    (`X-PAYMENT` or `PAYMENT-SIGNATURE`, as sent by first-party hosted workers and dedicated Launch wallets),
+      //    run a strictly read-only recovery check BEFORE blocking new execution: authenticate, enforce ownership &
+      //    budget entitlement, validate every supplied reference/network/settlement binding and non-empty request
+      //    digest against durable purchase evidence, and either reissue private artifact access (200) or pause for
+      //    reconciliation (202). NEVER fall through to payment admission, key resolution, or provider dispatch!
+      // 2. For all non-recovery invocations on deleted/quarantined services, fail closed with 404/410.
+      if (!svc || svc.status === 'quarantined') {
+        if (isExplicitRecoveryReq) {
+          const effPayId = parsedPayment.paymentIdentifier || headerPaymentIdentifier || undefined;
+          const isHostedMod = parsedPayment.settlementKind === 'hosted_allowance_payable';
+          const effTxHash = isHostedMod
+            ? (parsedPayment.internalPaymentId ? `hosted:${parsedPayment.internalPaymentId}` : undefined)
+            : (parsedPayment.txHash
+                ? normalizeX402TxHashForChain(parsedPayment.network || '', parsedPayment.txHash)
+                : undefined);
+
+          let verifiedPrincipal = resolveBearerPrincipal();
+          if (!verifiedPrincipal && !isHostedMod) {
+            const proofCheck = await verifyIndependentRecoveryProof({
+              paymentIdentifier: effPayId,
+              txHash: parsedPayment.txHash,
+              claimedPayer: parsedPayment.payer,
+              network: parsedPayment.network,
+            });
+            if (proofCheck.verified) {
+              verifiedPrincipal = proofCheck.principal;
+            }
+          }
+          if (!verifiedPrincipal) {
+            return replyRecoveryAuthRequired();
+          }
+
+          if (isHostedMod) {
+            if (!parsedPayment.orderId || !parsedPayment.internalPaymentId) {
+              return replyOpaqueRecoveryNotFound();
+            }
+            if (orderEngine) {
+              const ord = orderEngine.getOrderStatus(parsedPayment.orderId);
+              const hostedOrdValid = Boolean(
+                ord &&
+                  ord.fundingSource === 'hosted_balance' &&
+                  ord.quote.serviceSlug === effectiveSlug &&
+                  ord.settlement?.kind === 'hosted_allowance_payable' &&
+                  ord.settlement.internalPaymentId === parsedPayment.internalPaymentId,
+              );
+              if (
+                !hostedOrdValid ||
+                !isPrincipalEntitledToRecord(verifiedPrincipal, {
+                  ownerDid: ord!.ownerDid,
+                  orderId: ord!.orderId,
+                  network: ord!.quote.network,
+                })
+              ) {
+                return replyOpaqueRecoveryNotFound();
+              }
+            }
+          }
+
+          const lookupScope = principalLookupScope(verifiedPrincipal);
+          const moderatedLookup = {
+            paymentIdentifier: effPayId,
+            txHash: effTxHash,
+            txEventIndex: parsedPayment.txEventIndex,
+            network: parsedPayment.network || undefined,
+            ownerScope: lookupScope,
+          };
+
+          const verifySuppliedReferencesMatch = (rec: {
+            paymentId?: string;
+            paymentIdentifier?: string;
+            txHash?: string;
+            txEventIndex?: number;
+            orderId?: string;
+            internalPaymentId?: string;
+            network?: string;
+            paidRail?: { chain?: string };
+            receipt?: { network?: string };
+          }): boolean => {
+            if (effPayId && rec.paymentIdentifier && effPayId !== rec.paymentIdentifier) return false;
+            if (parsedPayment!.paymentId && rec.paymentId && parsedPayment!.paymentId !== rec.paymentId) return false;
+            const recNet = rec.network ?? rec.receipt?.network ?? rec.paidRail?.chain;
+            if (parsedPayment!.network && recNet && normalizeMerchantChain(parsedPayment!.network) !== normalizeMerchantChain(recNet)) {
+              return false;
+            }
+            if (effTxHash && rec.txHash) {
+              const normStoredTx = rec.txHash.startsWith('hosted:')
+                ? rec.txHash
+                : normalizeX402TxHashForChain(recNet || parsedPayment!.network || '', rec.txHash);
+              if (effTxHash !== normStoredTx) return false;
+            }
+            if (
+              typeof parsedPayment!.txEventIndex === 'number' &&
+              typeof rec.txEventIndex === 'number' &&
+              parsedPayment!.txEventIndex !== rec.txEventIndex
+            ) {
+              return false;
+            }
+            if (parsedPayment!.orderId && rec.orderId && parsedPayment!.orderId !== rec.orderId) return false;
+            if (
+              parsedPayment!.internalPaymentId &&
+              rec.internalPaymentId &&
+              parsedPayment!.internalPaymentId !== rec.internalPaymentId
+            ) {
+              return false;
+            }
+            return true;
+          };
+
+          const fulfilledMod = x402Store.getFulfilledOrder(effectiveSlug, moderatedLookup);
+          if (fulfilledMod) {
+            const entitled = isPrincipalEntitledToRecord(verifiedPrincipal, {
+              ownerDid: fulfilledMod.ownerDid,
+              orderId: fulfilledMod.orderId,
+              payer: fulfilledMod.payer,
+              network: fulfilledMod.receipt?.network,
+              txHash: fulfilledMod.txHash,
+            });
+            if (!entitled) {
+              return replyOpaqueRecoveryNotFound();
+            }
+            if (
+              !verifySuppliedReferencesMatch({
+                ...fulfilledMod,
+                internalPaymentId: fulfilledMod.txHash?.startsWith('hosted:')
+                  ? fulfilledMod.txHash.slice('hosted:'.length)
+                  : undefined,
+              })
+            ) {
+              json(
+                {
+                  ok: false,
+                  code: 'RECOVERY_REFERENCE_MISMATCH',
+                  error: 'Supplied payment recovery reference does not match the recorded fulfilled order.',
+                },
+                403,
+              );
+              return true;
+            }
+            const digestCheck = verifyRecoveryRequestDigestMatches(fulfilledMod, input);
+            if (!digestCheck.ok) {
+              return replyRequestTermsMismatch(digestCheck);
+            }
+            let recoveredUrl: string | undefined;
+            let recoveredToken: string | undefined;
+            let recoveredExpiresAt: string | undefined;
+            if (fulfilledMod.privateArtifactId) {
+              const reissued = x402Store.reissuePrivateArtifactAccessToken(fulfilledMod.privateArtifactId);
+              if (reissued) {
+                recoveredToken = reissued.accessToken;
+                recoveredExpiresAt = reissued.artifact.accessExpiresAt;
+                recoveredUrl = `${publicOrigin}/x402/artifacts/${reissued.artifact.id}`;
+              }
+            }
+            json(
+              {
+                ok: true,
+                dryRun: false,
+                recoveredExisting: true,
+                paymentIdentifier: fulfilledMod.paymentIdentifier ?? effPayId,
+                orderRef: fulfilledMod.orderRef,
+                output: {
+                  contentType: fulfilledMod.contentType,
+                  text: fulfilledMod.text,
+                  artifactId: fulfilledMod.privateArtifactId,
+                  isPrivate: true,
+                  artifactUrl: recoveredUrl,
+                  privateArtifactId: fulfilledMod.privateArtifactId,
+                  privateAccessToken: recoveredToken,
+                  privateDelivery: true,
+                  sha256: fulfilledMod.sha256,
+                  delivery: fulfilledMod.privateArtifactId
+                    ? {
+                        isPrivate: true,
+                        artifactId: fulfilledMod.privateArtifactId,
+                        sha256: fulfilledMod.sha256,
+                        contentType: fulfilledMod.contentType,
+                        retrievalPath: `/x402/artifacts/${fulfilledMod.privateArtifactId}`,
+                        authMethod: 'Authorization: Bearer <privateAccessToken>',
+                        expiresAt: recoveredExpiresAt,
+                      }
+                    : undefined,
+                  providerUsed: fulfilledMod.providerUsed,
+                  modelUsed: fulfilledMod.modelUsed,
+                  liveModelExecuted: fulfilledMod.liveModelExecuted,
+                },
+                deliveryReceipt: fulfilledMod.receipt,
+              },
+              200,
+            );
+            return true;
+          }
+
+          const pendingMod = x402Store.getPendingDeliveryByLookup(effectiveSlug, moderatedLookup);
+          if (pendingMod) {
+            const pendingEntitled = isPrincipalEntitledToRecord(verifiedPrincipal, {
+              ownerDid: pendingMod.ownerDid,
+              orderId: pendingMod.orderId,
+              payer: pendingMod.payer,
+              network: pendingMod.network ?? pendingMod.paidRail?.chain,
+              txHash: pendingMod.txHash,
+            });
+            if (!pendingEntitled) {
+              return replyOpaqueRecoveryNotFound();
+            }
+            if (!verifySuppliedReferencesMatch(pendingMod)) {
+              json(
+                {
+                  ok: false,
+                  code: 'RECOVERY_REFERENCE_MISMATCH',
+                  error: 'Supplied payment recovery reference does not match the recorded pending delivery.',
+                },
+                403,
+              );
+              return true;
+            }
+            const pendingDigestCheck = verifyRecoveryRequestDigestMatches(pendingMod, input);
+            if (!pendingDigestCheck.ok) {
+              return replyRequestTermsMismatch(pendingDigestCheck);
+            }
+            json(
+              {
+                ok: false,
+                pendingDelivery: true,
+                reconciliationRequired: true,
+                quarantined: true,
+                code: X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED,
+                paymentIdentifier: pendingMod.paymentIdentifier ?? effPayId,
+                orderId: pendingMod.orderId,
+                txHash: pendingMod.txHash,
+                error:
+                  'This service is quarantined or removed; your paid pending order is preserved for operator reconciliation or refund without further provider dispatch.',
+              },
+              202,
+            );
+            return true;
+          }
+
+          return replyOpaqueRecoveryNotFound();
+        }
+        if (!svc) {
+          json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".` }, 404);
+          return true;
+        }
         json(
           {
             ok: false,
