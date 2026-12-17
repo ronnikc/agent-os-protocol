@@ -7039,7 +7039,8 @@ async function main(): Promise<void> {
           ],
         });
 
-        // Real local EVM JSON-RPC server (2 ERC-20 Transfer logs inside ONE batch tx) + Concordium wallet-proxy (1 simpleTransfer)
+        // Real local EVM JSON-RPC server (2 ERC-20 Transfer logs inside ONE batch tx) + Concordium wallet-proxy (1 simpleTransfer + 1 unadmitted recovery tx)
+        const ccdUnadmittedTxHash = 'c6'.repeat(32);
         const nowSec = Math.floor(Date.now() / 1000);
         const mockRpcSrv = (await import('node:http')).createServer(async (req, res) => {
           const u = new URL(req.url || '/', 'http://127.0.0.1');
@@ -7057,6 +7058,20 @@ async function main(): Promise<void> {
             );
             return;
           }
+          if (u.pathname === `/v0/submissionStatus/${ccdUnadmittedTxHash}`) {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                status: 'finalized',
+                outcome: 'success',
+                sender: BUYER_A_CCD,
+                to: SELLER_CCD,
+                amount: '25000000',
+                blockHashes: ['d5'.repeat(32)],
+              }),
+            );
+            return;
+          }
           if (u.pathname.startsWith('/v3/accTransactions/')) {
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(
@@ -7066,6 +7081,11 @@ async function main(): Promise<void> {
                     transactionHash: ccdSingleTxHash,
                     blockTime: nowSec - 10,
                     blockHash: 'd4'.repeat(32),
+                  },
+                  {
+                    transactionHash: ccdUnadmittedTxHash,
+                    blockTime: nowSec - 5,
+                    blockHash: 'd5'.repeat(32),
                   },
                 ],
               }),
@@ -7650,6 +7670,18 @@ async function main(): Promise<void> {
         }
 
         // Restart fresh store + server from disk!
+        // Include a real Ed25519 accountInfoSource for BUYER_A_CCD so we verify BOTH bogus proof (no conditional
+        // external-lookup oracle!) AND valid same-owner Concordium proof recovery (identifier-only + raw headers!).
+        const akProofKeyPair = generateKeyPairSync('ed25519');
+        const akProofPubKeyHex = (
+          akProofKeyPair.publicKey.export({ format: 'der', type: 'spki' }) as Buffer
+        ).subarray(-32).toString('hex');
+        const akProofPrivKeyHex = (
+          akProofKeyPair.privateKey.export({ format: 'der', type: 'pkcs8' }) as Buffer
+        ).subarray(-32).toString('hex');
+        const akBuyerASigner = buildAccountSigner(akProofPrivKeyHex);
+        let akAccountInfoLookups = 0;
+
         const callsBeforeRestartRecovery = akProviderCalls;
         const akMarket2 = new X402ServiceMarketplaceStore({ persistPath: akMarketPath, seedDefaults: false });
         const akWorker2 = new HostedTreasuryWorker({
@@ -7663,6 +7695,28 @@ async function main(): Promise<void> {
           store: akStore,
           x402ServiceMarketplace: akMarket2,
           hostedTreasuryWorker: akWorker2,
+          accountInfoSource: {
+            getAccountInfo: async (address) => {
+              akAccountInfoLookups += 1;
+              if (address !== BUYER_A_CCD) return null;
+              return {
+                accountAddress: AccountAddress.fromBase58(BUYER_A_CCD),
+                accountThreshold: 1,
+                accountCredentials: {
+                  0: {
+                    value: {
+                      contents: {
+                        credentialPublicKeys: {
+                          threshold: 1,
+                          keys: { 0: { verifyKey: akProofPubKeyHex } },
+                        },
+                      },
+                    },
+                  },
+                },
+              } as any;
+            },
+          },
         });
         try {
           const base2 = `http://127.0.0.1:${akLobby2.port}`;
@@ -7731,10 +7785,430 @@ async function main(): Promise<void> {
             'Unauthenticated existing vs unknown paymentIdentifier MUST return byte-identical 401 (zero existence oracle!)',
           );
 
-          // (2) Authenticated third buyer C probing Buyer A/B's `hostedPayId` MUST get the EXACT SAME 404
-          //     RECOVERY_PAYMENT_NOT_FOUND as an unknown paymentIdentifier (no 403-vs-404 existence oracle!).
+          // Regression: raw payment headers are unverified lookup hints, not ownership proof.
+          // An existing direct-payment alias (fulfilled OR pending) and an unknown alias must be indistinguishable
+          // before ownership authentication, including with fictitious transactions, bogus proof headers, or wrong owners.
           const BUYER_C_CCD = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, (_, i) => (i + 199) & 0xff).buffer).address;
           const buyerCToken = issueSessionToken(`did:ccd:testnet:${BUYER_C_CCD}`, 'seller-studio');
+          {
+            // Seed a synthetic direct-pending alias owned by Buyer A so we cover BOTH fulfilled (`pi_ccd_single_1`) AND pending!
+            const pendingOracleId = 'pi_ccd_pending_oracle_1';
+            const pendingOracleTx = 'c4'.repeat(32);
+            akMarket2.recordPendingDelivery({
+              slug: 'ak-avatar-service',
+              txHash: pendingOracleTx,
+              paymentId: 'pay_ccd_pending_oracle_1',
+              paymentIdentifier: pendingOracleId,
+              txEventIndex: 0,
+              payer: BUYER_A_CCD,
+              network: 'ccd:testnet',
+              asset: 'CCD',
+              amountDisplay: '5',
+              paidRail: akMarket2.getService('ak-avatar-service')!.paymentRails[0],
+              originalInput: { agentName: 'BuyerA', prompt: 'PENDING_ORACLE_ORIGINAL' },
+              error: 'Simulated outage before delivery',
+              recordedAt: new Date().toISOString(),
+            });
+
+            const prevAgentEnv = process.env.AGENT_OS_ENV;
+            process.env.AGENT_OS_ENV = 'production';
+            try {
+              const priorCalls = akProviderCalls;
+              // (a) Unauthenticated raw-header recovery (both x-payment & payment-signature) for fulfilled, pending, and absent -> identical 401!
+              for (const header of ['x-payment', 'payment-signature']) {
+                const rawProbe = async (id: string, extraHeaders?: Record<string, string>, claimedPayer = BUYER_A_CCD) => {
+                  const res = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+                    method: 'POST',
+                    headers: {
+                      'content-type': 'application/json',
+                      'x-agent-os-recovery': '1',
+                      'x-payment-identifier': id,
+                      [header]: encodeX402PaymentHeader({
+                        paymentId: 'pay_raw_oracle_probe',
+                        paymentIdentifier: id,
+                        txEventIndex: 0,
+                        network: 'ccd:testnet',
+                        asset: 'CCD',
+                        payTo: SELLER_CCD,
+                        amountAtomic: '25000000',
+                        decimals: 6,
+                        payer: claimedPayer,
+                        txHash: 'f7'.repeat(32), // unverified fixture hash, not a real payment
+                      }),
+                      ...(extraHeaders ?? {}),
+                    },
+                    body: '{}',
+                  });
+                  const data = (await res.json()) as { code?: string };
+                  return { status: res.status, code: data.code };
+                };
+                const existingFulfilled = await rawProbe('pi_ccd_single_1');
+                const existingPending = await rawProbe(pendingOracleId);
+                const absent = await rawProbe('pi_raw_oracle_absent_fixture');
+                assert.equal(existingFulfilled.status, 401, 'Raw-header recovery without verified ownership must return 401');
+                assert.deepEqual(existingFulfilled, absent, 'Raw-payment-header fulfilled recovery must not reveal stored aliases before authentication');
+                assert.deepEqual(existingPending, absent, 'Raw-payment-header pending recovery must not reveal stored aliases before authentication');
+
+                // (b) Bogus x-agent-os-recovery-proof header is NOT verified ownership -> identical 401 before store lookup!
+                const bogusFulfilled = await rawProbe('pi_ccd_single_1', { 'x-agent-os-recovery-proof': 'bogus-nonempty-proof' });
+                const bogusPending = await rawProbe(pendingOracleId, { 'x-agent-os-recovery-proof': 'bogus-nonempty-proof' });
+                const bogusAbsent = await rawProbe('pi_raw_oracle_absent_fixture', { 'x-agent-os-recovery-proof': 'bogus-nonempty-proof' });
+                assert.equal(bogusFulfilled.status, 401);
+                assert.deepEqual(bogusFulfilled, bogusAbsent, 'Bogus proof header on raw fulfilled recovery must be opaque 401');
+                assert.deepEqual(bogusPending, bogusAbsent, 'Bogus proof header on raw pending recovery must be opaque 401');
+
+                // (c) Wrong authenticated owner (Buyer C claiming Buyer A OR claiming Buyer C) -> identical opaque 404!
+                for (const claimedPayer of [BUYER_A_CCD, BUYER_C_CCD]) {
+                  const wrongFulfilled = await rawProbe('pi_ccd_single_1', { Authorization: `Bearer ${buyerCToken}` }, claimedPayer);
+                  const wrongPending = await rawProbe(pendingOracleId, { Authorization: `Bearer ${buyerCToken}` }, claimedPayer);
+                  const wrongAbsent = await rawProbe('pi_raw_oracle_absent_fixture', { Authorization: `Bearer ${buyerCToken}` }, claimedPayer);
+                  assert.equal(wrongFulfilled.status, 404);
+                  assert.equal(wrongFulfilled.code, 'RECOVERY_PAYMENT_NOT_FOUND');
+                  assert.deepEqual(wrongFulfilled, wrongAbsent, 'Wrong-owner raw fulfilled probe must match absent alias (404)');
+                  assert.deepEqual(wrongPending, wrongAbsent, 'Wrong-owner raw pending probe must match absent alias (404)');
+                }
+              }
+
+              // (d) Bogus proof header on identifier-only recovery (no Bearer) -> identical 401 for existing vs absent!
+              const bogusIdExisting = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': hostedPayId,
+                  'x-agent-os-recovery-proof': 'bogus-nonempty-proof',
+                },
+                body: '{}',
+              });
+              const bogusIdAbsent = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': 'pi_nonexistent_bogus_proof',
+                  'x-agent-os-recovery-proof': 'bogus-nonempty-proof',
+                },
+                body: '{}',
+              });
+              assert.equal(bogusIdExisting.status, 401);
+              assert.deepEqual(await bogusIdExisting.json(), await bogusIdAbsent.json(), 'Bogus proof on identifier-only recovery must be byte-identical 401');
+
+              // (d.2) Structurally valid proof envelope with wrong signature MUST invoke external signature check
+              //       IDENTICALLY for existing vs absent aliases (zero conditional-verification oracle!) -> identical 401!
+              const bogusSignedEnvelope = JSON.stringify({
+                account: BUYER_A_CCD,
+                signature: { 0: { 0: '00'.repeat(64) } },
+              });
+              const lookupsBeforeExisting = akAccountInfoLookups;
+              const badSigExisting = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': 'pi_ccd_single_1',
+                  'x-agent-os-recovery-network': 'ccd:testnet',
+                  'x-agent-os-recovery-proof': bogusSignedEnvelope,
+                },
+                body: '{}',
+              });
+              const lookupsDeltaExisting = akAccountInfoLookups - lookupsBeforeExisting;
+              const lookupsBeforeAbsent = akAccountInfoLookups;
+              const badSigAbsent = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': 'pi_nonexistent_sig_probe',
+                  'x-agent-os-recovery-network': 'ccd:testnet',
+                  'x-agent-os-recovery-proof': bogusSignedEnvelope,
+                },
+                body: '{}',
+              });
+              const lookupsDeltaAbsent = akAccountInfoLookups - lookupsBeforeAbsent;
+              assert.equal(badSigExisting.status, 401);
+              assert.equal(badSigAbsent.status, 401);
+              assert.equal(
+                lookupsDeltaExisting,
+                lookupsDeltaAbsent,
+                'External accountInfo verification count MUST be identical for existing vs absent aliases (zero conditional-lookup oracle!)',
+              );
+              assert.deepEqual(await badSigExisting.json(), await badSigAbsent.json());
+
+              // (d.3) Same-owner CORRECT Ed25519 Concordium recovery proof (NO Bearer token!) MUST succeed (200)
+              //       on BOTH identifier-only recovery AND raw-header (`x-payment` + `payment-signature`) recovery!
+              const validRecMsg = `agent-os-x402-recover-v1:ak-avatar-service:pi_ccd_single_1:${BUYER_A_CCD}`;
+              const validRecSig = await signMessage(AccountAddress.fromBase58(BUYER_A_CCD), validRecMsg, akBuyerASigner);
+              const validProofEnvelope = JSON.stringify({ account: BUYER_A_CCD, signature: validRecSig });
+              const proofIdOk = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': 'pi_ccd_single_1',
+                  'x-agent-os-recovery-network': 'ccd:testnet',
+                  'x-agent-os-recovery-proof': validProofEnvelope,
+                },
+                body: '{}',
+              });
+              assert.equal(proofIdOk.status, 200, 'Same-owner valid Ed25519 proof on identifier-only recovery MUST return 200');
+              for (const header of ['x-payment', 'payment-signature']) {
+                const proofRawOk = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    'x-agent-os-recovery': '1',
+                    'x-payment-identifier': 'pi_ccd_single_1',
+                    'x-agent-os-recovery-proof': validProofEnvelope,
+                    [header]: encodeX402PaymentHeader({
+                      paymentId: 'pay_ccd_single_1',
+                      paymentIdentifier: 'pi_ccd_single_1',
+                      network: 'ccd:testnet',
+                      asset: 'CCD',
+                      payTo: SELLER_CCD,
+                      amountAtomic: '5000000',
+                      decimals: 6,
+                      payer: BUYER_A_CCD,
+                      txHash: ccdSingleTxHash,
+                    }),
+                  },
+                  body: '{}',
+                });
+                assert.equal(proofRawOk.status, 200, `Same-owner valid Ed25519 proof on ${header} recovery MUST return 200`);
+              }
+
+              // (e) Entitled owner (Buyer A) on pending direct alias with mismatched txHash -> 403 RECOVERY_REFERENCE_MISMATCH (ONLY AFTER entitlement!)
+              const ownerRefConflict = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': pendingOracleId,
+                  Authorization: `Bearer ${buyerAToken}`,
+                  'payment-signature': encodeX402PaymentHeader({
+                    paymentId: 'pay_ccd_pending_oracle_1',
+                    paymentIdentifier: pendingOracleId,
+                    txEventIndex: 0,
+                    network: 'ccd:testnet',
+                    asset: 'CCD',
+                    payTo: SELLER_CCD,
+                    amountAtomic: '25000000',
+                    decimals: 6,
+                    payer: BUYER_A_CCD,
+                    txHash: 'f7'.repeat(32), // mismatched txHash from entitled owner
+                  }),
+                },
+                body: '{}',
+              });
+              assert.equal(ownerRefConflict.status, 403, 'Entitled owner with mismatched txHash MUST still receive 403 RECOVERY_REFERENCE_MISMATCH');
+              assert.equal(((await ownerRefConflict.json()) as { code?: string }).code, 'RECOVERY_REFERENCE_MISMATCH');
+
+              // (f) Unauthenticated hosted raw-header recovery in production -> identical 401 for existing vs absent orderId!
+              const unauthHostedExisting = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-agent-os-recovery': '1',
+                  'payment-signature': encodeX402PaymentHeader({
+                    paymentId: 'pay_ak_a_1',
+                    paymentIdentifier: hostedPayId,
+                    network: 'ccd:testnet',
+                    asset: 'CCD',
+                    payTo: SELLER_CCD,
+                    amountAtomic: '5000000',
+                    decimals: 6,
+                    payer: BUYER_A_DID,
+                    txHash: `hosted:${internalPayA.internalPaymentId}`,
+                    settlementKind: 'hosted_allowance_payable',
+                    orderId: ordA.orderId,
+                    internalPaymentId: internalPayA.internalPaymentId,
+                  }),
+                },
+                body: '{}',
+              });
+              const unauthHostedAbsent = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-agent-os-recovery': '1',
+                  'payment-signature': encodeX402PaymentHeader({
+                    paymentId: 'pay_ak_absent',
+                    paymentIdentifier: 'pi_absent_hosted',
+                    network: 'ccd:testnet',
+                    asset: 'CCD',
+                    payTo: SELLER_CCD,
+                    amountAtomic: '5000000',
+                    decimals: 6,
+                    payer: BUYER_A_DID,
+                    txHash: 'hosted:absent_internal_pay',
+                    settlementKind: 'hosted_allowance_payable',
+                    orderId: 'ord_absent_hosted_probe',
+                    internalPaymentId: 'absent_internal_pay',
+                  }),
+                },
+                body: '{}',
+              });
+              assert.equal(unauthHostedExisting.status, 401);
+              assert.deepEqual(await unauthHostedExisting.json(), await unauthHostedAbsent.json(), 'Unauthenticated hosted raw recovery must be identical 401');
+
+              // (g) Explicit recovery of paid-but-not-yet-admitted direct on-chain tx:
+              //     - Wrong owner (Buyer C) trying Buyer A's real finalized unadmitted tx -> 404 (ZERO admission, ZERO provider calls!)
+              const wrongUnadmitted = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-agent-os-recovery': '1',
+                  Authorization: `Bearer ${buyerCToken}`,
+                  'payment-signature': encodeX402PaymentHeader({
+                    paymentId: 'pay_unadmitted_1',
+                    paymentIdentifier: 'pi_unadmitted_1',
+                    network: 'ccd:testnet',
+                    asset: 'CCD',
+                    payTo: SELLER_CCD,
+                    amountAtomic: '25000000',
+                    decimals: 6,
+                    payer: BUYER_C_CCD,
+                    txHash: ccdUnadmittedTxHash,
+                  }),
+                },
+                body: JSON.stringify({ agentName: 'WrongOwner', prompt: 'Should never admit' }),
+              });
+              assert.equal(wrongUnadmitted.status, 404, 'Wrong owner submitting foreign unadmitted on-chain tx MUST fail with opaque 404');
+              assert.equal(akProviderCalls, priorCalls, 'Oracle & unauthorized probes must never invoke the provider');
+
+              //     - Legitimate verified owner (Buyer A) recovering their own paid-but-not-yet-admitted tx -> 200!
+              const rightUnadmitted = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-agent-os-recovery': '1',
+                  Authorization: `Bearer ${buyerAToken}`,
+                  'payment-signature': encodeX402PaymentHeader({
+                    paymentId: 'pay_unadmitted_1',
+                    paymentIdentifier: 'pi_unadmitted_1',
+                    network: 'ccd:testnet',
+                    asset: 'CCD',
+                    payTo: SELLER_CCD,
+                    amountAtomic: '25000000',
+                    decimals: 6,
+                    payer: BUYER_A_CCD,
+                    txHash: ccdUnadmittedTxHash,
+                  }),
+                },
+                body: JSON.stringify({ agentName: 'BuyerA', prompt: 'BUYER_A unadmitted recovery' }),
+              });
+              assert.equal(rightUnadmitted.status, 200, 'Legitimate verified owner recovering paid-but-not-yet-admitted on-chain tx MUST succeed (200)');
+              assert.equal(akProviderCalls, priorCalls + 1, 'Legitimate unadmitted recovery must execute provider once');
+            } finally {
+              if (prevAgentEnv === undefined) delete process.env.AGENT_OS_ENV;
+              else process.env.AGENT_OS_ENV = prevAgentEnv;
+            }
+          }
+
+          // RFC 8785 I-JSON validity is part of canonicalization AND the HTTP /invoke boundary, not only sorting.
+          {
+            const { computeCanonicalX402RequestDigest, parseStrictIJsonObject } = await import('../../packages/concordium-commerce/dist/index.js');
+            assert.equal(
+              computeCanonicalX402RequestDigest({ nested: { b: 2, a: 1 }, array: [3, 4] }),
+              computeCanonicalX402RequestDigest({ array: [3, 4], nested: { a: 1, b: 2 } }),
+            );
+            assert.throws(
+              () => computeCanonicalX402RequestDigest(JSON.parse('{"amount":1e400}')),
+              /INVALID_IJSON_NUMBER/,
+              'RFC 8785 must reject nonfinite numbers, not normalize them to null',
+            );
+            assert.throws(
+              () => computeCanonicalX402RequestDigest({ text: String.fromCharCode(0xd800) }),
+              /INVALID_IJSON_SURROGATE/,
+              'RFC 8785 must reject unpaired surrogate code points',
+            );
+            assert.throws(
+              () => parseStrictIJsonObject('{"prompt":"a","prompt":"b"}'),
+              /DUPLICATE_JSON_KEY/,
+              'Strict I-JSON parser must reject duplicate object keys',
+            );
+            assert.throws(
+              () => parseStrictIJsonObject('{malformed'),
+              /INVALID_JSON_SYNTAX/,
+              'Strict I-JSON parser must reject malformed JSON rather than returning {}',
+            );
+
+            // Live HTTP /invoke boundary: malformed JSON, duplicate keys, 1e400, and unpaired surrogates MUST return 400
+            // BEFORE settlement, storage mutation, or provider dispatch (never treated as empty {} recovery poll!).
+            const callsBeforeBadBodies = akProviderCalls;
+            for (const badBody of [
+              '{malformed',
+              '{"prompt":"a","prompt":"b"}',
+              '{"amount":1e400}',
+              '{"text":"\\uD800"}',
+              '["not-an-object"]',
+            ]) {
+              const badRes = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': hostedPayId,
+                  Authorization: `Bearer ${buyerAToken}`,
+                },
+                body: badBody,
+              });
+              assert.equal(badRes.status, 400, `Strict /invoke boundary must reject "${badBody}" with HTTP 400`);
+              const badJson = (await badRes.json()) as { code?: string };
+              assert.equal(badJson.code, 'INVALID_REQUEST_BODY');
+            }
+            assert.equal(akProviderCalls, callsBeforeBadBodies, 'Invalid I-JSON bodies must never dispatch provider');
+
+            // Legacy pre-644 fulfilled record (neither requestDigest nor originalInput stored):
+            //  - Authorized empty {} poll MUST still recover the paid artifact (200)
+            //  - Authorized non-empty modified body MUST fail closed with 409 legacy_request_digest_unavailable!
+            const legacyPayId = 'pi_legacy_no_digest_644';
+            const legacyFulfilledRecord = akMarket2.getFulfilledOrder('ak-avatar-service', {
+              paymentIdentifier: hostedPayId,
+              ownerScope: BUYER_A_DID,
+            })!;
+            const legacyTx = 'c5'.repeat(32);
+            akMarket2.recordFulfilledOrder({
+              ...legacyFulfilledRecord,
+              txHash: legacyTx,
+              paymentId: 'pay_legacy_no_digest_644',
+              paymentIdentifier: legacyPayId,
+              requestDigest: undefined,
+            });
+            // Strip requestDigest from the in-memory legacy record to simulate a pre-644 snapshot on disk
+            const rawLegacyRec = (akMarket2 as any).fulfilledOrders.get(
+              `ak-avatar-service:${BUYER_A_DID}:id:${legacyPayId}`,
+            );
+            if (rawLegacyRec) delete rawLegacyRec.requestDigest;
+            for (const rec of (akMarket2 as any).fulfilledOrders.values()) {
+              if (rec.paymentIdentifier === legacyPayId) delete rec.requestDigest;
+            }
+            const legacyEmptyPoll = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                'x-agent-os-recovery': '1',
+                'x-payment-identifier': legacyPayId,
+                Authorization: `Bearer ${buyerAToken}`,
+              },
+              body: '{}',
+            });
+            assert.equal(legacyEmptyPoll.status, 200, 'Pre-644 legacy order MUST allow authorized empty {} retrieval');
+            const legacyNonEmpty = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                'x-agent-os-recovery': '1',
+                'x-payment-identifier': legacyPayId,
+                Authorization: `Bearer ${buyerAToken}`,
+              },
+              body: JSON.stringify({ prompt: 'NEW_TERMS_ON_LEGACY_ORDER' }),
+            });
+            assert.equal(legacyNonEmpty.status, 409, 'Pre-644 legacy order without stored digest MUST fail closed (409) on non-empty body');
+            assert.equal(((await legacyNonEmpty.json()) as { code?: string }).code, 'legacy_request_digest_unavailable');
+          }
+
+          // (2) Authenticated third buyer C probing Buyer A/B's `hostedPayId` MUST get the EXACT SAME 404
+          //     RECOVERY_PAYMENT_NOT_FOUND as an unknown paymentIdentifier (no 403-vs-404 existence oracle!).
           const cIdTry = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
             method: 'POST',
             headers: {
@@ -7804,7 +8278,7 @@ async function main(): Promise<void> {
           });
           assert.equal(bCrossRefTry.status, 403, 'Mismatched cross-reference (valid orderB + wrong paymentIdentifier) MUST return 403');
 
-          // Buyer B tries hosted PAYMENT-SIGNATURE recovery of Buyer A's order -> 403!
+          // Buyer B tries hosted PAYMENT-SIGNATURE recovery of Buyer A's order vs absent hosted order -> identical opaque 404!
           const bHdrTry = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
             method: 'POST',
             headers: {
@@ -7829,9 +8303,39 @@ async function main(): Promise<void> {
             },
             body: '{}',
           });
-          assert.equal(bHdrTry.status, 403, 'Buyer B MUST get 403 on hosted PAYMENT-SIGNATURE recovery');
+          const bHdrAbsentTry = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-agent-os-recovery': '1',
+              'x-payment-identifier': 'pi_absent_hosted_order',
+              Authorization: `Bearer ${buyerBToken}`,
+              'payment-signature': encodeX402PaymentHeader({
+                paymentId: 'pay_ak_absent_order',
+                paymentIdentifier: 'pi_absent_hosted_order',
+                network: 'ccd:testnet',
+                asset: 'CCD',
+                payTo: SELLER_CCD,
+                amountAtomic: '5000000',
+                decimals: 6,
+                payer: BUYER_A_DID,
+                txHash: 'hosted:absent_pay_id',
+                settlementKind: 'hosted_allowance_payable',
+                orderId: 'ord_absent_hosted_order',
+                internalPaymentId: 'absent_pay_id',
+              }),
+            },
+            body: '{}',
+          });
+          assert.equal(bHdrTry.status, 404, 'Buyer B MUST get oracle-free 404 on foreign hosted PAYMENT-SIGNATURE recovery');
+          assert.deepEqual(
+            await bHdrTry.json(),
+            await bHdrAbsentTry.json(),
+            'Foreign hosted PAYMENT-SIGNATURE recovery MUST match absent hosted order (byte-identical 404)!',
+          );
 
           // Buyer A recovers privately using ONLY client-known x-payment-identifier (NO txHash, NO orderId, after 5x reprice + restart)!
+          const callsBeforeFulfilledRec = akProviderCalls;
           const aRecRes = await fetch(`${base2}/x402/services/ak-avatar-service/invoke`, {
             method: 'POST',
             headers: {
@@ -7858,7 +8362,12 @@ async function main(): Promise<void> {
           assert.equal(dlRes.status, 200);
           assert.equal(createHash('sha256').update(Buffer.from(await dlRes.arrayBuffer())).digest('hex'), pngASha);
           assert.equal(akWorker2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, '15000000', 'Buyer A charged strictly once');
-          assert.equal(akProviderCalls, callsBeforeRestartRecovery, 'Recovery of fulfilled order MUST NOT re-invoke upstream model');
+          assert.equal(akProviderCalls, callsBeforeFulfilledRec, 'Recovery of fulfilled order MUST NOT re-invoke upstream model');
+          assert.equal(
+            akProviderCalls,
+            callsBeforeRestartRecovery + 1,
+            'Only the single legitimate unadmitted on-chain recovery may invoke upstream model after restart',
+          );
 
           // Batch recovery isolation: Buyer B EVM session recovers pi_batch_ev_1 -> pngB;
           // Buyer B trying Buyer A's pi_batch_ev_0 -> oracle-free 404 RECOVERY_PAYMENT_NOT_FOUND!

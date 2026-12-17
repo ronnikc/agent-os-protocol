@@ -560,6 +560,7 @@ export {
   buildX402PaymentHeaderPayload,
   buildX402PaymentRecoveryKey,
   computeCanonicalX402RequestDigest,
+  parseStrictIJsonObject,
   decimalsForX402Asset,
   encodeX402PaymentHeader,
   executeX402Service,

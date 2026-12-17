@@ -1732,23 +1732,293 @@ function buildDefaultShowcaseListings(): X402ServiceListing[] {
   ];
 }
 
-function canonicalizeX402JsonValue(val: unknown): string {
-  if (val === null || typeof val !== 'object') {
+function assertValidIJsonString(s: string, context: string): void {
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) {
+        throw new Error(`INVALID_IJSON_SURROGATE: Unpaired high UTF-16 surrogate in ${context} at index ${i}.`);
+      }
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      throw new Error(`INVALID_IJSON_SURROGATE: Unpaired low UTF-16 surrogate in ${context} at index ${i}.`);
+    }
+  }
+}
+
+function canonicalizeX402JsonValue(val: unknown, depth = 0): string {
+  if (depth > 64) {
+    throw new Error('INVALID_IJSON_DEPTH: JSON nesting depth exceeds maximum allowed limit (64).');
+  }
+  if (val === null) return 'null';
+  const t = typeof val;
+  if (t === 'boolean') return val ? 'true' : 'false';
+  if (t === 'number') {
+    if (!Number.isFinite(val)) {
+      throw new Error('INVALID_IJSON_NUMBER: Non-finite numbers (NaN, Infinity, -Infinity) are forbidden by RFC 8785.');
+    }
+    return Object.is(val, -0) ? '0' : JSON.stringify(val);
+  }
+  if (t === 'string') {
+    assertValidIJsonString(val as string, 'string value');
     return JSON.stringify(val);
   }
+  if (t !== 'object') {
+    throw new Error(`INVALID_IJSON_VALUE: Unsupported JSON value type "${t}" for RFC 8785 canonicalization.`);
+  }
   if (Array.isArray(val)) {
-    return `[${val.map((item) => (item === undefined ? 'null' : canonicalizeX402JsonValue(item))).join(',')}]`;
+    return `[${val
+      .map((item) => {
+        if (item === undefined) {
+          throw new Error('INVALID_IJSON_VALUE: Undefined array elements are forbidden by RFC 8785.');
+        }
+        return canonicalizeX402JsonValue(item, depth + 1);
+      })
+      .join(',')}]`;
   }
   const entries = Object.entries(val as Record<string, unknown>)
     .filter(([, v]) => v !== undefined)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalizeX402JsonValue(v)}`).join(',')}}`;
+  return `{${entries
+    .map(([k, v]) => {
+      assertValidIJsonString(k, 'object key');
+      return `${JSON.stringify(k)}:${canonicalizeX402JsonValue(v, depth + 1)}`;
+    })
+    .join(',')}}`;
 }
 
 /**
- * Computes a deterministic RFC 8785 (JCS-style) SHA-256 request fingerprint over the invocation body
+ * Strictly parses a raw UTF-8 JSON request body according to RFC 8259 + RFC 7493 (I-JSON) + RFC 8785 §3.1/§3.2.2:
+ *  - Rejects malformed JSON syntax (never silently returns `{}`)
+ *  - Rejects duplicate object property names at any nesting depth
+ *  - Rejects non-finite numeric literals (e.g. `1e400`)
+ *  - Rejects unpaired UTF-16 surrogates (raw or `\uD800`–`\uDFFF` escapes)
+ *  - Rejects non-object top-level JSON values
+ *  - Preserves empty / whitespace-only bodies and `{}` as `{ isEmptyBody: true, value: {} }`
+ */
+export function parseStrictIJsonObject(rawText: string): { isEmptyBody: boolean; value: Record<string, unknown> } {
+  if (typeof rawText !== 'string') {
+    throw new Error('INVALID_JSON_SYNTAX: Request body must be a UTF-8 string.');
+  }
+  assertValidIJsonString(rawText, 'request body');
+  const trimmed = rawText.trim();
+  if (trimmed.length === 0) {
+    return { isEmptyBody: true, value: {} };
+  }
+  const len = rawText.length;
+  let pos = 0;
+
+  const skipWs = (): void => {
+    while (pos < len) {
+      const ch = rawText.charCodeAt(pos);
+      if (ch === 0x20 || ch === 0x09 || ch === 0x0a || ch === 0x0d) pos += 1;
+      else break;
+    }
+  };
+
+  const parseHex4 = (): number => {
+    if (pos + 4 > len) {
+      throw new Error('INVALID_JSON_SYNTAX: Truncated \\uXXXX escape sequence.');
+    }
+    let code = 0;
+    for (let i = 0; i < 4; i += 1) {
+      const c = rawText.charCodeAt(pos + i);
+      let digit = -1;
+      if (c >= 0x30 && c <= 0x39) digit = c - 0x30;
+      else if (c >= 0x41 && c <= 0x46) digit = c - 0x41 + 10;
+      else if (c >= 0x61 && c <= 0x66) digit = c - 0x61 + 10;
+      if (digit < 0) {
+        throw new Error('INVALID_JSON_SYNTAX: Invalid hex digit in \\uXXXX escape sequence.');
+      }
+      code = (code << 4) | digit;
+    }
+    pos += 4;
+    return code;
+  };
+
+  const parseString = (): string => {
+    if (rawText.charCodeAt(pos) !== 0x22) {
+      throw new Error(`INVALID_JSON_SYNTAX: Expected '"' at offset ${pos}.`);
+    }
+    pos += 1;
+    let out = '';
+    while (pos < len) {
+      const c = rawText.charCodeAt(pos);
+      if (c === 0x22) {
+        pos += 1;
+        assertValidIJsonString(out, 'JSON string');
+        return out;
+      }
+      if (c < 0x20) {
+        throw new Error(`INVALID_JSON_SYNTAX: Unescaped control character 0x${c.toString(16)} in string.`);
+      }
+      if (c === 0x5c) {
+        pos += 1;
+        if (pos >= len) throw new Error('INVALID_JSON_SYNTAX: Truncated escape sequence in string.');
+        const esc = rawText.charCodeAt(pos);
+        pos += 1;
+        switch (esc) {
+          case 0x22: out += '"'; break;
+          case 0x5c: out += '\\'; break;
+          case 0x2f: out += '/'; break;
+          case 0x62: out += '\b'; break;
+          case 0x66: out += '\f'; break;
+          case 0x6e: out += '\n'; break;
+          case 0x72: out += '\r'; break;
+          case 0x74: out += '\t'; break;
+          case 0x75: {
+            const unit = parseHex4();
+            out += String.fromCharCode(unit);
+            break;
+          }
+          default:
+            throw new Error(`INVALID_JSON_SYNTAX: Invalid escape character "\\${String.fromCharCode(esc)}".`);
+        }
+      } else {
+        out += rawText[pos];
+        pos += 1;
+      }
+    }
+    throw new Error('INVALID_JSON_SYNTAX: Unterminated string literal.');
+  };
+
+  const parseNumber = (): number => {
+    const start = pos;
+    if (rawText.charCodeAt(pos) === 0x2d) pos += 1;
+    if (pos >= len) throw new Error('INVALID_JSON_SYNTAX: Incomplete number literal.');
+    if (rawText.charCodeAt(pos) === 0x30) {
+      pos += 1;
+    } else if (rawText.charCodeAt(pos) >= 0x31 && rawText.charCodeAt(pos) <= 0x39) {
+      pos += 1;
+      while (pos < len && rawText.charCodeAt(pos) >= 0x30 && rawText.charCodeAt(pos) <= 0x39) pos += 1;
+    } else {
+      throw new Error(`INVALID_JSON_SYNTAX: Invalid number at offset ${start}.`);
+    }
+    if (pos < len && rawText.charCodeAt(pos) === 0x2e) {
+      pos += 1;
+      if (pos >= len || rawText.charCodeAt(pos) < 0x30 || rawText.charCodeAt(pos) > 0x39) {
+        throw new Error(`INVALID_JSON_SYNTAX: Expected fractional digits in number at offset ${start}.`);
+      }
+      while (pos < len && rawText.charCodeAt(pos) >= 0x30 && rawText.charCodeAt(pos) <= 0x39) pos += 1;
+    }
+    if (pos < len && (rawText.charCodeAt(pos) === 0x65 || rawText.charCodeAt(pos) === 0x45)) {
+      pos += 1;
+      if (pos < len && (rawText.charCodeAt(pos) === 0x2b || rawText.charCodeAt(pos) === 0x2d)) pos += 1;
+      if (pos >= len || rawText.charCodeAt(pos) < 0x30 || rawText.charCodeAt(pos) > 0x39) {
+        throw new Error(`INVALID_JSON_SYNTAX: Expected exponent digits in number at offset ${start}.`);
+      }
+      while (pos < len && rawText.charCodeAt(pos) >= 0x30 && rawText.charCodeAt(pos) <= 0x39) pos += 1;
+    }
+    const num = Number(rawText.slice(start, pos));
+    if (!Number.isFinite(num)) {
+      throw new Error(`INVALID_IJSON_NUMBER: Numeric literal "${rawText.slice(start, pos)}" overflows IEEE-754 finite range (forbidden by RFC 8785).`);
+    }
+    return Object.is(num, -0) ? 0 : num;
+  };
+
+  const parseValue = (depth: number): unknown => {
+    if (depth > 64) {
+      throw new Error('INVALID_IJSON_DEPTH: JSON nesting depth exceeds maximum allowed limit (64).');
+    }
+    skipWs();
+    if (pos >= len) throw new Error('INVALID_JSON_SYNTAX: Unexpected end of JSON input.');
+    const ch = rawText.charCodeAt(pos);
+    if (ch === 0x7b) {
+      pos += 1;
+      skipWs();
+      const obj: Record<string, unknown> = {};
+      const seen = new Set<string>();
+      if (pos < len && rawText.charCodeAt(pos) === 0x7d) {
+        pos += 1;
+        return obj;
+      }
+      while (true) {
+        skipWs();
+        if (pos >= len || rawText.charCodeAt(pos) !== 0x22) {
+          throw new Error(`INVALID_JSON_SYNTAX: Expected object property key at offset ${pos}.`);
+        }
+        const key = parseString();
+        if (seen.has(key)) {
+          throw new Error(`DUPLICATE_JSON_KEY: Duplicate object property "${key}" is forbidden by RFC 8785 I-JSON.`);
+        }
+        seen.add(key);
+        skipWs();
+        if (pos >= len || rawText.charCodeAt(pos) !== 0x3a) {
+          throw new Error(`INVALID_JSON_SYNTAX: Expected ':' after property "${key}" at offset ${pos}.`);
+        }
+        pos += 1;
+        const val = parseValue(depth + 1);
+        Object.defineProperty(obj, key, { value: val, enumerable: true, writable: true, configurable: true });
+        skipWs();
+        if (pos >= len) throw new Error('INVALID_JSON_SYNTAX: Unterminated JSON object.');
+        const sep = rawText.charCodeAt(pos);
+        if (sep === 0x7d) {
+          pos += 1;
+          return obj;
+        }
+        if (sep !== 0x2c) {
+          throw new Error(`INVALID_JSON_SYNTAX: Expected ',' or '}' in object at offset ${pos}.`);
+        }
+        pos += 1;
+      }
+    }
+    if (ch === 0x5b) {
+      pos += 1;
+      skipWs();
+      const arr: unknown[] = [];
+      if (pos < len && rawText.charCodeAt(pos) === 0x5d) {
+        pos += 1;
+        return arr;
+      }
+      while (true) {
+        arr.push(parseValue(depth + 1));
+        skipWs();
+        if (pos >= len) throw new Error('INVALID_JSON_SYNTAX: Unterminated JSON array.');
+        const sep = rawText.charCodeAt(pos);
+        if (sep === 0x5d) {
+          pos += 1;
+          return arr;
+        }
+        if (sep !== 0x2c) {
+          throw new Error(`INVALID_JSON_SYNTAX: Expected ',' or ']' in array at offset ${pos}.`);
+        }
+        pos += 1;
+      }
+    }
+    if (ch === 0x22) return parseString();
+    if (ch === 0x2d || (ch >= 0x30 && ch <= 0x39)) return parseNumber();
+    if (rawText.startsWith('true', pos)) {
+      pos += 4;
+      return true;
+    }
+    if (rawText.startsWith('false', pos)) {
+      pos += 5;
+      return false;
+    }
+    if (rawText.startsWith('null', pos)) {
+      pos += 4;
+      return null;
+    }
+    throw new Error(`INVALID_JSON_SYNTAX: Unexpected token at offset ${pos}.`);
+  };
+
+  const root = parseValue(0);
+  skipWs();
+  if (pos !== len) {
+    throw new Error(`INVALID_JSON_SYNTAX: Unexpected trailing content at offset ${pos}.`);
+  }
+  if (!root || typeof root !== 'object' || Array.isArray(root)) {
+    throw new Error('INVALID_JSON_SYNTAX: Request body must be a JSON object.');
+  }
+  const obj = root as Record<string, unknown>;
+  return { isEmptyBody: Object.keys(obj).length === 0, value: obj };
+}
+
+/**
+ * Computes a deterministic RFC 8785 (JCS) SHA-256 request fingerprint over a strict I-JSON invocation body
  * so recovery retries with reordered keys or whitespace match while modified bodies fail closed with
- * HTTP `409 request_terms_mismatch`.
+ * HTTP `409 request_terms_mismatch` and non-I-JSON inputs (nonfinite numbers, unpaired surrogates) throw.
  */
 export function computeCanonicalX402RequestDigest(input: Record<string, unknown>): string {
   return `sha256:${createHash('sha256').update(canonicalizeX402JsonValue(input), 'utf8').digest('hex')}`;
@@ -2387,21 +2657,29 @@ export class X402ServiceMarketplaceStore {
           ) {
             continue;
           }
+          const incoming = structuredClone(v);
+          if (!incoming.requestDigest && incoming.originalInput && typeof incoming.originalInput === 'object') {
+            try {
+              incoming.requestDigest = computeCanonicalX402RequestDigest(incoming.originalInput);
+            } catch {
+              // preserve legacy record if stored originalInput cannot be canonicalized
+            }
+          }
           const local = this.pendingDeliveries.get(k);
           if (!local) {
-            this.pendingDeliveries.set(k, structuredClone(v));
+            this.pendingDeliveries.set(k, incoming);
           } else {
-            const diskRev = v.providerRevision ?? 0;
+            const diskRev = incoming.providerRevision ?? 0;
             const localRev = local.providerRevision ?? 0;
-            const diskRank = statusRank(v.providerStatus);
+            const diskRank = statusRank(incoming.providerStatus);
             const localRank = statusRank(local.providerStatus);
             const diskIsNewer =
               diskRev > localRev ||
               (diskRev === localRev && diskRank > localRank) ||
-              (diskRev === localRev && diskRank === localRank && Boolean(v.providerJobId) && !local.providerJobId) ||
-              (diskRev === localRev && diskRank === localRank && (v.attemptCount ?? 0) > (local.attemptCount ?? 0));
+              (diskRev === localRev && diskRank === localRank && Boolean(incoming.providerJobId) && !local.providerJobId) ||
+              (diskRev === localRev && diskRank === localRank && (incoming.attemptCount ?? 0) > (local.attemptCount ?? 0));
             if (diskIsNewer) {
-              this.pendingDeliveries.set(k, structuredClone(v));
+              this.pendingDeliveries.set(k, incoming);
             }
           }
         }
