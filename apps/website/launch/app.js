@@ -36,7 +36,7 @@ const FALLBACK_X402_SERVICES = [
     verified: true,
     payment_ready: true,
     min_price_usd: 0.01,
-    networks_caip2: ['ccd:mainnet', 'eip155:8453', 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp'],
+    networks_caip2: ['ccd:9dd9ca4d19e9393877d2c44b70f89acb', 'ccd:mainnet', 'eip155:8453', 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp'],
     network_names: ['Concordium', 'Base', 'Solana'],
     uptime_24h: 99.8,
   },
@@ -205,10 +205,10 @@ function registerWalletStandardDiscovery() {
 }
 
 function getNetworkDisplayName(chain) {
-  const c = String(chain || '').trim();
-  if (c === 'ccd:mainnet') return 'Concordium Mainnet';
-  if (c === 'ccd:testnet') return 'Concordium Testnet';
-  if (SOLANA_CHAIN_NAMES[c]) return SOLANA_CHAIN_NAMES[c];
+  const c = String(chain || '').trim().toLowerCase();
+  if (c === 'ccd:mainnet' || c === 'ccd:9dd9ca4d19e9393877d2c44b70f89acb') return 'Concordium Mainnet';
+  if (c === 'ccd:testnet' || c === 'ccd:4221332d34e1694168c2a0c0b3fd0f27') return 'Concordium Testnet';
+  if (SOLANA_CHAIN_NAMES[chain]) return SOLANA_CHAIN_NAMES[chain];
   if (c.startsWith('solana:')) return 'Solana';
   const evmMatch = c.match(/^eip155:(\d+)$/);
   if (evmMatch) {

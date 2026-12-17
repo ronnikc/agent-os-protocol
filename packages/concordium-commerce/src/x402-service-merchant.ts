@@ -217,6 +217,7 @@ export interface X402QuoteResponse {
   accepts: Array<{
     scheme: string;
     network: string;
+    networkCaip2?: string;
     networkName: string;
     asset: string;
     amountDisplay: string;
@@ -457,11 +458,30 @@ export const X402_SERVICE_TEMPLATES: X402ServiceTemplate[] = [
   },
 ];
 
+export const CONCORDIUM_MAINNET_CAIP2 = 'ccd:9dd9ca4d19e9393877d2c44b70f89acb';
+export const CONCORDIUM_TESTNET_CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
+
+/**
+ * Converts an internal/alias merchant chain string to the normative x402 / CAIP-2 genesis identifier
+ * (`ccd:9dd9ca4d19e9393877d2c44b70f89acb` for Concordium Mainnet, `ccd:4221332d34e1694168c2a0c0b3fd0f27`
+ * for Concordium Testnet).
+ */
+export function toSpecCaip2Network(chain: string): string {
+  const norm = normalizeMerchantChain(chain);
+  if (norm === 'ccd:mainnet') return CONCORDIUM_MAINNET_CAIP2;
+  if (norm === 'ccd:testnet') return CONCORDIUM_TESTNET_CAIP2;
+  return norm;
+}
+
 export function normalizeMerchantChain(chain: string): string {
   const c = String(chain || '').trim().toLowerCase();
   if (c === 'solana:mainnet' || c === 'solana') return 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp';
-  if (c === 'concordium' || c === 'concordium:mainnet') return 'ccd:mainnet';
-  if (c === 'concordium:testnet') return 'ccd:testnet';
+  if (c === 'concordium' || c === 'concordium:mainnet' || c === 'ccd:mainnet' || c === CONCORDIUM_MAINNET_CAIP2) {
+    return 'ccd:mainnet';
+  }
+  if (c === 'concordium:testnet' || c === 'ccd:testnet' || c === CONCORDIUM_TESTNET_CAIP2) {
+    return 'ccd:testnet';
+  }
   if (c === 'ethereum' || c === 'eth') return 'eip155:1';
   if (c === 'bnb' || c === 'bsc') return 'eip155:56';
   if (c === 'base') return 'eip155:8453';
@@ -2721,6 +2741,7 @@ export class X402ServiceMarketplaceStore {
         return {
           scheme: r.scheme,
           network: r.chain,
+          networkCaip2: toSpecCaip2Network(r.chain),
           networkName: r.networkName,
           asset: r.asset,
           amountDisplay: r.amountDisplay,
@@ -3755,7 +3776,16 @@ export class X402ServiceMarketplaceStore {
         agent_did: s.agentDid,
         publisher_did: s.publisherDid,
         min_price_usd: Math.min(...s.paymentRails.map((r) => r.amountUsdEstimate)),
-        networks_caip2: [...new Set(s.paymentRails.map((r) => r.chain))],
+        // Emit normative x402 / CAIP-2 genesis IDs first (e.g. ccd:9dd9ca4d19e9393877d2c44b70f89acb)
+        // alongside backwards-compatible aliases (ccd:mainnet) so agents using either form match directly.
+        networks_caip2: [
+          ...new Set(
+            s.paymentRails.flatMap((r) => {
+              const specId = toSpecCaip2Network(r.chain);
+              return specId !== r.chain ? [specId, r.chain] : [r.chain];
+            }),
+          ),
+        ],
         network_names: [...new Set(s.paymentRails.map((r) => r.networkName))],
         uptime_24h: 100,
       })),
