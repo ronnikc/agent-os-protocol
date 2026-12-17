@@ -599,15 +599,17 @@ export interface X402ResolvedExecutionTarget {
   providerScopeFingerprint: string;
 }
 
-function normalizeCasePreservingBaseUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim().replace(/\/$/, '');
+function appendEndpointPathToBaseUrl(rawBaseUrl: string, suffixPath: string): string {
+  const trimmed = rawBaseUrl.trim();
+  const cleanSuffix = suffixPath.startsWith('/') ? suffixPath : `/${suffixPath}`;
   try {
     const parsed = new URL(trimmed);
     // RFC 3986: scheme and host are case-insensitive; pathname and query are strictly case-sensitive!
+    // Append operation path strictly to pathname BEFORE serializing the original query string.
     const normPath = parsed.pathname.replace(/\/$/, '');
-    return `${parsed.protocol}//${parsed.host}${normPath}${parsed.search}`;
+    return `${parsed.protocol}//${parsed.host}${normPath}${cleanSuffix}${parsed.search}`;
   } catch {
-    return trimmed;
+    return `${trimmed.replace(/\/$/, '')}${cleanSuffix}`;
   }
 }
 
@@ -690,37 +692,36 @@ export function resolveX402ExecutionTarget(
   let operation: X402ApiTransportOperation;
   let requestUrl: string;
   if (isImageTask && provider.includes('openai')) {
-    const base = normalizeCasePreservingBaseUrl(resolvedKey.baseUrl || 'https://api.openai.com/v1');
     operation = 'openai:images/generations';
-    requestUrl = `${base}/images/generations`;
+    requestUrl = appendEndpointPathToBaseUrl(resolvedKey.baseUrl || 'https://api.openai.com/v1', '/images/generations');
   } else if (isImageTask && provider.includes('gemini')) {
-    const base = normalizeCasePreservingBaseUrl(resolvedKey.baseUrl || 'https://generativelanguage.googleapis.com/v1beta');
+    const geminiBase = resolvedKey.baseUrl || 'https://generativelanguage.googleapis.com/v1beta';
     if (/imagen/i.test(model)) {
       operation = 'gemini:predict';
-      requestUrl = `${base}/models/${encodeURIComponent(model)}:predict`;
+      requestUrl = appendEndpointPathToBaseUrl(geminiBase, `/models/${encodeURIComponent(model)}:predict`);
     } else {
       operation = 'gemini:image-generateContent';
-      requestUrl = `${base}/models/${encodeURIComponent(model)}:generateContent`;
+      requestUrl = appendEndpointPathToBaseUrl(geminiBase, `/models/${encodeURIComponent(model)}:generateContent`);
     }
   } else if (provider.includes('anthropic')) {
-    const base = normalizeCasePreservingBaseUrl(resolvedKey.baseUrl || 'https://api.anthropic.com/v1');
     operation = 'anthropic:messages';
-    requestUrl = `${base}/messages`;
+    requestUrl = appendEndpointPathToBaseUrl(resolvedKey.baseUrl || 'https://api.anthropic.com/v1', '/messages');
   } else if (provider.includes('gemini')) {
-    const base = normalizeCasePreservingBaseUrl(resolvedKey.baseUrl || 'https://generativelanguage.googleapis.com/v1beta');
     operation = 'gemini:text-generateContent';
-    requestUrl = `${base}/models/${encodeURIComponent(model)}:generateContent`;
-  } else {
-    const base = normalizeCasePreservingBaseUrl(
-      resolvedKey.baseUrl ||
-        (provider.includes('openrouter')
-          ? 'https://openrouter.ai/api/v1'
-          : provider.includes('ollama')
-            ? 'http://127.0.0.1:11434/v1'
-            : 'https://api.openai.com/v1'),
+    requestUrl = appendEndpointPathToBaseUrl(
+      resolvedKey.baseUrl || 'https://generativelanguage.googleapis.com/v1beta',
+      `/models/${encodeURIComponent(model)}:generateContent`,
     );
+  } else {
+    const compatBase =
+      resolvedKey.baseUrl ||
+      (provider.includes('openrouter')
+        ? 'https://openrouter.ai/api/v1'
+        : provider.includes('ollama')
+          ? 'http://127.0.0.1:11434/v1'
+          : 'https://api.openai.com/v1');
     operation = 'openai-compat:chat/completions';
-    requestUrl = `${base}/chat/completions`;
+    requestUrl = appendEndpointPathToBaseUrl(compatBase, '/chat/completions');
   }
 
   const keyScope = String(resolvedKey.scope || '').trim();
@@ -950,15 +951,21 @@ export async function executeX402Service(params: {
     try {
       const safeUrl = target.mcpTarget.url;
       const toolName = target.mcpTarget.toolName;
+      const hybridMcpOpKey = idempotencyKey ? `${idempotencyKey}:mcp` : undefined;
       const rpcRes = await fetcher(safeUrl, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', Accept: 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          Accept: 'application/json',
+          ...(hybridMcpOpKey ? { 'Idempotency-Key': hybridMcpOpKey, 'X-Idempotency-Key': hybridMcpOpKey } : {}),
+        },
         body: JSON.stringify({
           jsonrpc: '2.0',
-          id: `x402_hyb_${Date.now()}`,
+          id: hybridMcpOpKey || `x402_hyb_${Date.now()}`,
           method: 'tools/call',
           params: { name: toolName, arguments: input },
         }),
+        signal,
       });
       if (rpcRes.ok) {
         const rpcJson = await rpcRes.json().catch(() => ({}));
@@ -3363,6 +3370,8 @@ export class X402ServiceMarketplaceStore {
       attemptClaimId: string;
       fallbackOperationKey: string;
       serviceSupportsIdempotency?: boolean;
+      /** True when execution spans multiple independent upstream stages (e.g. hybrid MCP + AI API) without per-stage checkpoints. */
+      multiStageExecution?: boolean;
       providerScopeFingerprint?: string;
       requestedProviderJobId?: string;
     },
@@ -3407,9 +3416,13 @@ export class X402ServiceMarketplaceStore {
         typeof existing.providerScopeFingerprint === 'string' && existing.providerScopeFingerprint.trim().length > 0
           ? existing.providerScopeFingerprint.trim()
           : undefined;
-      // API hardening: retries require an explicit, non-empty original scope matching the current target.
+      // API hardening: retries require an explicit, non-empty original scope matching the current target,
+      // AND single-stage proven retry safety (multi-stage hybrid MCP+API jobs require reconciliation rather
+      // than replaying uncheckpointed prior-stage side effects).
       const scopeMatchesOriginal = Boolean(incomingScope && existingScope && incomingScope === existingScope);
+      const isMultiStage = opts.multiStageExecution === true;
       const explicitSafeRetry =
+        !isMultiStage &&
         opts.serviceSupportsIdempotency === true &&
         existing.providerSupportsIdempotency === true &&
         hasDurableOriginalKey &&
@@ -3449,7 +3462,7 @@ export class X402ServiceMarketplaceStore {
       const operationKey = hasDurableOriginalKey ? existing.providerOperationKey! : opts.fallbackOperationKey;
       const nextRev = (existing.providerRevision ?? 0) + 1;
       const effectiveOriginalIdempotency = neverDispatched
-        ? opts.serviceSupportsIdempotency === true
+        ? !isMultiStage && opts.serviceSupportsIdempotency === true
         : true;
       const effectiveScope = neverDispatched ? incomingScope : existingScope;
       const claimed: X402PendingDeliveryRecord = {

@@ -2392,10 +2392,13 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         // Resolve the effective execution target ONCE and share it between scope fingerprinting and
         // outbound transport so destination URL case, model precedence, connector order & account match 100%!
         const resolvedExecTarget = resolveX402ExecutionTarget(svc, resolvedKey);
+        const isMultiStageHybrid =
+          resolvedExecTarget.kind === 'hybrid-api-and-mcp' && Boolean(resolvedExecTarget.mcpTarget);
         const claimRes = x402Store.claimPendingProviderDispatch(svc.slug, providerLookup, {
           attemptClaimId: candidateClaimId,
           fallbackOperationKey,
           serviceSupportsIdempotency: svc.providerSupportsIdempotency,
+          multiStageExecution: isMultiStageHybrid,
           providerScopeFingerprint: resolvedExecTarget.providerScopeFingerprint,
           requestedProviderJobId: headerProviderJobId || undefined,
         });

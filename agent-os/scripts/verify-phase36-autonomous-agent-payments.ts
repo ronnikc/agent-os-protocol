@@ -9635,6 +9635,101 @@ async function main(): Promise<void> {
                   assert.deepEqual(failures, [], 'A retry must keep its original provider scope or pause for reconciliation');
                 }
 
+                // Query-bearing API base URL compatibility: append operation path BEFORE preserving query string!
+                {
+                  const { resolveX402ExecutionTarget } = await import('../../packages/concordium-commerce/dist/index.js');
+                  const targetWithQuery = resolveX402ExecutionTarget(
+                    tkMarket1.getService(undeclaredSlug)!,
+                    { provider: 'openai', apiKey: 'sk-query-test', baseUrl: 'https://example.invalid/V1?tenant=A', model: 'gpt-image-2' },
+                  );
+                  assert.equal(
+                    targetWithQuery.apiTarget?.requestUrl,
+                    'https://example.invalid/V1/images/generations?tenant=A',
+                    'Query-bearing base URLs MUST append endpoint path to pathname before query string!',
+                  );
+                }
+
+                // Hybrid execution makes TWO upstream requests; a key on the final model request
+                // cannot deduplicate an earlier unkeyed MCP side effect. No live endpoints or funds.
+                {
+                  const { createServer } = await import('node:http');
+                  const id = 'ak_hybrid_retry';
+                  const slug = 'tk-hybrid-retry';
+                  const lobbyId = 'lby_ak_hybrid_retry';
+                  const mcpUrl = 'https://hybrid-agent.invalid/tool';
+                  const originalFetch = globalThis.fetch;
+                  const mcpKeys: string[] = [];
+                  const apiKeys: string[] = [];
+                  const mcpJobs = new Set<string>();
+                  const apiJobs = new Set<string>();
+                  const mcp = createServer(async (req, res) => {
+                    for await (const _ of req) { /* consume the complete request */ }
+                    const key = String(req.headers['idempotency-key'] || '');
+                    mcpKeys.push(key);
+                    mcpJobs.add(key || 'unkeyed-' + mcpKeys.length);
+                    res.writeHead(200, { 'content-type': 'application/json' });
+                    res.end(JSON.stringify({ result: { content: [{ type: 'text', text: 'stable context' }] } }));
+                  });
+                  const api = createServer(async (req, res) => {
+                    for await (const _ of req) { /* consume the complete request */ }
+                    const key = String(req.headers['idempotency-key'] || '');
+                    apiKeys.push(key);
+                    apiJobs.add(key || 'unkeyed-' + apiKeys.length);
+                    if (apiKeys.length === 1) { res.destroy(); return; }
+                    res.writeHead(200, { 'content-type': 'application/json' });
+                    res.end(JSON.stringify({ data: [{ b64_json: pngA.toString('base64') }] }));
+                  });
+                  const local = (srv: typeof api) => 'http://127.0.0.1:' + (srv.address() as { port: number }).port;
+                  try {
+                    for (const srv of [mcp, api]) await new Promise<void>((resolve, reject) => {
+                      srv.once('error', reject);
+                      srv.listen(0, '127.0.0.1', () => resolve());
+                    });
+                    globalThis.fetch = (async (input: any, init?: any) =>
+                      String(input) === mcpUrl ? originalFetch(local(mcp) + '/tool', init) : originalFetch(input, init)
+                    ) as typeof globalThis.fetch;
+                    await setTkKey(tkStore, {
+                      lobbyId, provider: 'openai', apiKey: 'sk-fixture-hybrid',
+                      baseUrl: local(api) + '/v1', model: 'gpt-image-2', identityRef: SELLER_DID,
+                    });
+                    const svc = tkMarket1.publishService({
+                      ...tkMarket1.getService(undeclaredSlug)!, slug, lobbyId,
+                      executionMode: 'hybrid-api-and-mcp', mcpConnectors: [{ url: mcpUrl, toolName: 'prepare' }],
+                      providerSupportsIdempotency: true,
+                    });
+                    const rail = svc.paymentRails[0]!;
+                    const input = { prompt: 'Hybrid recovery fixture' };
+                    tkMarket1.verifyAndConsumePayment(slug, {
+                      payer: BUYER_A_CCD, paymentId: 'pay_' + id, paymentIdentifier: id, network: rail.chain,
+                      asset: rail.asset, amountDisplay: rail.amountDisplay, payTo: rail.payTo,
+                      txHash: createHash('sha256').update(id).digest('hex'), txEventIndex: 0,
+                    }, { ownerDid: BUYER_A_DID, paymentIdentifier: id, txEventIndex: 0,
+                      evidenceType: 'simple_transfer', originalInput: input });
+                    const recover = async (base: string) => {
+                      const response = await fetch(base + '/x402/services/' + slug + '/invoke', {
+                        method: 'POST', body: JSON.stringify(input),
+                        headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken,
+                          'x-agent-os-recovery': '1', 'x-payment-identifier': id },
+                      });
+                      const body = await response.json() as { reconciliationRequired?: boolean };
+                      return { status: response.status, pause: body.reconciliationRequired };
+                    };
+                    assert.ok([502, 202].includes((await recover(tkBase1)).status));
+                    assert.equal(mcpJobs.size, 1);
+                    assert.equal(apiJobs.size, 1);
+                    const retry = await recover(tkBase1);
+                    assert.ok(retry.status === 200 || (retry.status === 202 && retry.pause === true));
+                    assert.equal(mcpJobs.size, 1, 'Hybrid recovery created a second MCP side effect');
+                    assert.equal(apiJobs.size, 1, 'Hybrid recovery created a second model job');
+                  } finally {
+                    globalThis.fetch = originalFetch;
+                    for (const srv of [mcp, api]) {
+                      srv.closeAllConnections();
+                      if (srv.listening) await new Promise<void>(resolve => srv.close(() => resolve()));
+                    }
+                  }
+                }
+
                 // AO-36AK.5. Dispatch exclusivity starts at settlement consumption.
                 // Two initialized instances can finish independent verification in either order.
                 {
