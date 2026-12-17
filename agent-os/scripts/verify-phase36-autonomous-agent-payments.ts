@@ -9329,8 +9329,11 @@ async function main(): Promise<void> {
           const leaseOrdersPath = join(leaseDir, 'orders.sqlite');
           const leaseLedgerPath = join(leaseDir, 'ledger.sqlite');
           const leaseTasksPath = join(leaseDir, 'tasks.json');
-          const leaseEng1 = new AuthoritativeOrderEngine({ persistPath: leaseOrdersPath, requireCryptographicVerification: false });
-          const leaseEng2 = new AuthoritativeOrderEngine({ persistPath: leaseOrdersPath, requireCryptographicVerification: false });
+          // 3a controls lease time only. Later expiry and fencing tests use wall time.
+          let heartbeatClock: number | undefined;
+          const leaseNow = () => heartbeatClock ?? Date.now();
+          const leaseEng1 = new AuthoritativeOrderEngine({ persistPath: leaseOrdersPath, requireCryptographicVerification: false, nowMs: leaseNow });
+          const leaseEng2 = new AuthoritativeOrderEngine({ persistPath: leaseOrdersPath, requireCryptographicVerification: false, nowMs: leaseNow });
           const leaseW1 = new HostedTreasuryWorker({ enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: leaseLedgerPath });
           const leaseW2 = new HostedTreasuryWorker({ enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: leaseLedgerPath });
           try {
@@ -9382,21 +9385,26 @@ async function main(): Promise<void> {
               quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
             });
 
-            // 3a) Heartbeat extends a 180ms lease during a 340ms job so runner 2 CANNOT steal it!
+            // 3a) Hold the provider open until a second SQLite reader observes the real heartbeat.
             let slowCalls = 0;
-            let midJobOrderId = '';
+            let acceptSlowJob!: (orderId: string) => void;
+            const slowAccepted = new Promise<string>((resolve) => { acceptSlowJob = resolve; });
+            let releaseSlowJob!: () => void;
+            const slowGate = new Promise<void>((resolve) => { releaseSlowJob = resolve; });
+            heartbeatClock = Date.now();
             const r1 = new HostedTaskRunner({
               orderEngine: leaseEng1,
               hostedTreasuryWorker: leaseW1,
               persistPath: leaseTasksPath,
+              nowMs: leaseNow,
               deliveryLeaseMs: 180,
               deliveryHeartbeatMs: 50,
               resolveServiceQuote: quoteFn,
               fulfillInternalService: async ({ order, recordProviderJob }) => {
                 slowCalls += 1;
-                midJobOrderId = order.orderId;
                 await recordProviderJob?.('job_slow_1');
-                await new Promise((r) => setTimeout(r, 340));
+                acceptSlowJob(order.orderId);
+                await slowGate;
                 return { artifactBytes: pngA, contentType: 'image/png', sellerDid: order.quote.sellerDid, providerJobId: 'job_slow_1' };
               },
             });
@@ -9409,12 +9417,46 @@ async function main(): Promise<void> {
               intentId: 'ak_slow_1',
             });
             const slowPromise = r1.executeTask(tSlow.taskId);
-            await new Promise((r) => setTimeout(r, 230));
-            assert.ok(midJobOrderId, 'Slow job should have started');
-            const midOrd = leaseEng2.getOrderStatus(midJobOrderId);
-            assert.ok(midOrd?.deliveryClaim?.renewedAt, 'Heartbeat MUST have renewed deliveryClaim.renewedAt');
-            const stealTry = await leaseEng2.tryClaimDelivery(midJobOrderId, 'rogue_stealer', 180);
-            assert.equal(stealTry.claimed, false, 'Active heartbeated lease MUST block takeover past original lease window');
+            let startTimer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              const midJobOrderId = await Promise.race([
+                slowAccepted,
+                slowPromise.then((task) => { throw new Error('Provider did not start: ' + task.status); }),
+                new Promise<never>((_, reject) => {
+                  startTimer = setTimeout(() => reject(new Error('Provider start timed out')), 10_000);
+                }),
+              ]);
+              clearTimeout(startTimer);
+              const readClaim = () => leaseEng2.getOrderStatus(midJobOrderId)?.deliveryClaim;
+              const first = readClaim();
+              assert.ok(first);
+              assert.equal(first.providerJobId, 'job_slow_1');
+              const originalExpiry = Date.parse(first.leaseExpiresAt);
+              assert.equal(originalExpiry, Date.parse(first.claimedAt) + 180);
+
+              // Advancing test time cannot renew a claim. The live timer must extend it in SQLite.
+              heartbeatClock = Date.parse(first.claimedAt) + 50;
+              const deadline = Date.now() + 5_000;
+              let renewed = readClaim();
+              while (renewed && Date.parse(renewed.leaseExpiresAt) <= originalExpiry && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 10));
+                renewed = readClaim();
+              }
+              assert.ok(renewed?.renewedAt, 'Heartbeat MUST have renewed deliveryClaim.renewedAt');
+              assert.equal(renewed.claimId, first.claimId);
+              assert.equal(renewed.claimEpoch, first.claimEpoch);
+              assert.equal(Date.parse(renewed.renewedAt), heartbeatClock);
+              assert.equal(Date.parse(renewed.leaseExpiresAt), heartbeatClock + 180);
+
+              heartbeatClock = originalExpiry + 1;
+              const stealTry = await leaseEng2.tryClaimDelivery(midJobOrderId, 'rogue_stealer', 180);
+              assert.equal(stealTry.claimed, false, 'Active heartbeat MUST block takeover past original expiry');
+              assert.equal(stealTry.existingClaimId, first.claimId);
+            } finally {
+              clearTimeout(startTimer);
+              releaseSlowJob();
+              try { await slowPromise; } finally { heartbeatClock = undefined; }
+            }
             const slowDone = await slowPromise;
             assert.equal(slowDone.status, 'delivered');
             assert.equal(slowCalls, 1, 'Heartbeat renewal must keep upstream execution strictly single-run');
