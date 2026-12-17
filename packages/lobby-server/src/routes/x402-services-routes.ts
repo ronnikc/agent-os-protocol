@@ -2379,32 +2379,52 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       };
 
       try {
+        // Re-read the latest transactional disk state BEFORE dispatch so a long-lived worker
+        // immediately sees another worker's `in_flight` / `accepted_pending` / `fulfilled` claim!
+        x402Store.syncFromDisk();
+        const alreadyWonBeforeDispatch = x402Store.getFulfilledOrder(svc.slug, providerLookup);
+        if (alreadyWonBeforeDispatch) {
+          replyWithWinningFulfilled(alreadyWonBeforeDispatch);
+          return true;
+        }
         const existingPendingBeforeExec = x402Store.getPendingDeliveryByLookup(svc.slug, providerLookup);
+        // Server-owned opaque per-purchase operation key (NEVER inherit raw client paymentIdentifier/header
+        // verbatim so two buyers with colliding local IDs ALWAYS get distinct upstream keys!).
         const stableProviderOpKey =
           existingPendingBeforeExec?.providerOperationKey ||
-          headerIdempotencyKey ||
-          consumed.paymentIdentifier ||
-          `prov_${paidOrderId || consumed.paymentId}`;
+          `pop_${createHash('sha256')
+            .update(
+              `${svc.slug}|${consumed.paymentId}|${paidOrderId || ''}|${paidOwnerDid || consumed.payer}|${consumed.txHash}|${consumed.txEventIndex ?? 0}`,
+            )
+            .digest('hex')
+            .slice(0, 32)}`;
         const existingRemoteProviderJobId =
           existingPendingBeforeExec?.providerJobId || headerProviderJobId || undefined;
-        // For providers without status lookup or contractual idempotency, if an earlier worker died
-        // mid-flight without returning a remote job handle, preserve the uncertain state for
-        // reconciliation (HTTP 202 `reconciliationRequired: true`) instead of issuing a blind duplicate call!
-        const prevWasUncertainNonIdempotent =
-          svc.providerSupportsIdempotency === false &&
-          !existingRemoteProviderJobId &&
-          (existingPendingBeforeExec?.providerStatus === 'in_flight' ||
-            existingPendingBeforeExec?.providerStatus === 'uncertain_interrupted');
-        if (prevWasUncertainNonIdempotent) {
+        // Conservative duplicate-submission guard:
+        // If a prior attempt ALREADY dispatched (`in_flight` / `accepted_pending` / `uncertain_interrupted`),
+        // ONLY re-submit automatically when the service explicitly declares an idempotent retry contract
+        // (`providerSupportsIdempotency === true`). Undeclared (`undefined`) and `false` capabilities
+        // preserve the uncertain/accepted state and return HTTP 202 `reconciliationRequired: true`!
+        const providerExplicitlyIdempotent =
+          svc.providerSupportsIdempotency === true && existingPendingBeforeExec?.providerSupportsIdempotency !== false;
+        const prevWasDispatched =
+          existingPendingBeforeExec?.providerStatus === 'in_flight' ||
+          existingPendingBeforeExec?.providerStatus === 'accepted_pending' ||
+          existingPendingBeforeExec?.providerStatus === 'uncertain_interrupted';
+        if (prevWasDispatched && !providerExplicitlyIdempotent) {
           x402Store.updatePendingProviderState(svc.slug, providerLookup, {
-            providerStatus: 'uncertain_interrupted',
-            providerSupportsIdempotency: false,
+            providerOperationKey: stableProviderOpKey,
+            providerStatus:
+              existingPendingBeforeExec?.providerStatus === 'accepted_pending'
+                ? 'accepted_pending'
+                : 'uncertain_interrupted',
             error:
-              'Previous provider invocation was interrupted before publication without a remote job handle; preserving uncertain state for reconciliation.',
+              'Previous provider submission is already in flight or accepted without a declared idempotent retry contract; preserving state for reconciliation.',
           });
           res.writeHead(202, {
             'content-type': 'application/json; charset=utf-8',
             'access-control-allow-origin': '*',
+            ...(existingRemoteProviderJobId ? { 'x-provider-job-id': existingRemoteProviderJobId } : {}),
             'retry-after': '15',
           });
           res.end(
@@ -2412,9 +2432,12 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
               ok: true,
               status: 'delivery_pending',
               reconciliationRequired: true,
+              ...(existingRemoteProviderJobId
+                ? { jobId: existingRemoteProviderJobId, providerJobId: existingRemoteProviderJobId }
+                : {}),
               orderRef: lobbyTask?.task_id || paidOrderId || consumed.paymentId,
               detail:
-                'Previous provider invocation was interrupted without a remote job handle on a non-idempotent provider; preserving uncertain state for reconciliation before any re-invocation.',
+                'Previous provider submission is already in flight or accepted without a declared idempotent retry contract; preserving state for reconciliation instead of submitting a duplicate job.',
             }),
           );
           return true;
@@ -2444,6 +2467,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         if (cancelOnClose) {
           req.once('aborted', onReqAborted);
           res.once('close', onReqAborted);
+          req.socket?.once('close', onReqAborted);
         }
 
         const execResult = await executeX402Service({
@@ -2458,19 +2482,19 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             x402Store.updatePendingProviderState(svc.slug, providerLookup, {
               providerJobId: jobId,
               providerStatus: 'accepted_pending',
-              providerSupportsIdempotency: true,
             });
           },
         }).finally(() => {
           if (cancelOnClose) {
             req.off('aborted', onReqAborted);
             res.off('close', onReqAborted);
+            req.socket?.off('close', onReqAborted);
           }
         });
 
         // First-class async pending response from upstream provider (HTTP 202 Accepted):
-        // Persist provider-issued job handle, NEVER record a delivered receipt or private artifact,
-        // and return HTTP 202 so the caller retries under the original payment!
+        // Persist provider-issued job handle (if any) WITHOUT fabricating idempotency support,
+        // NEVER record a delivered receipt or private artifact, and return HTTP 202!
         if (execResult.pending) {
           // Anti-stale-write check: if another worker ALREADY fulfilled while this worker got a late 202,
           // return the winning fulfilled result verbatim and NEVER downgrade to pending!
@@ -2484,7 +2508,6 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           x402Store.updatePendingProviderState(svc.slug, providerLookup, {
             ...(acceptedJobId ? { providerJobId: acceptedJobId } : {}),
             providerStatus: 'accepted_pending',
-            providerSupportsIdempotency: true,
             error: execResult.detail || 'Upstream provider accepted async job; delivery still pending.',
           });
           res.writeHead(202, {
@@ -2671,6 +2694,10 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           settlementKind: parsedPayment.settlementKind,
           internalPaymentId: parsedPayment.internalPaymentId,
           originalInput: executionInput,
+          providerStatus:
+            svc.providerSupportsIdempotency === false || /CALLER_CANCELLED|AbortError/i.test(errMsg)
+              ? 'uncertain_interrupted'
+              : 'failed_retryable',
           error: errMsg,
           recordedAt: new Date().toISOString(),
         });

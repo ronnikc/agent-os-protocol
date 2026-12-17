@@ -562,9 +562,9 @@ export async function executeX402Service(params: {
   const parseRetryAfter = (hdr: string | null): number | undefined => {
     if (!hdr) return undefined;
     const t = hdr.trim();
-    if (/^\d+$/.test(t)) return Math.max(0, Math.min(300, Number(t)));
+    if (/^\d+$/.test(t)) return Math.max(0, Math.min(86_400, Number(t)));
     const parsed = Date.parse(t);
-    if (Number.isFinite(parsed)) return Math.max(0, Math.min(300, Math.ceil((parsed - Date.now()) / 1000)));
+    if (Number.isFinite(parsed)) return Math.max(0, Math.min(86_400, Math.ceil((parsed - Date.now()) / 1000)));
     return undefined;
   };
   const upstreamOpHeaders: Record<string, string> = {
@@ -1540,8 +1540,10 @@ export interface X402PendingDeliveryRecord {
   /** Provider-issued remote job handle returned by upstream provider. */
   providerJobId?: string;
   /** Durable upstream provider execution state for crash/takeover reconciliation. */
-  providerStatus?: 'not_started' | 'in_flight' | 'accepted_pending' | 'uncertain_interrupted' | 'fulfilled';
-  /** Whether the upstream provider acknowledged idempotency or a remote job handle. */
+  providerStatus?: 'not_started' | 'in_flight' | 'accepted_pending' | 'uncertain_interrupted' | 'failed_retryable' | 'fulfilled';
+  /** Monotonic revision counter for pending provider state so long-lived workers always refresh newer disk claims. */
+  providerRevision?: number;
+  /** Whether the upstream provider declares contractual idempotency / safe status lookup. */
   providerSupportsIdempotency?: boolean;
   providerAttemptClaimId?: string;
   providerAttemptStartedAt?: string;
@@ -1762,21 +1764,53 @@ export class X402ServiceMarketplaceStore {
         }
       }
       if (raw.pendingDeliveries && typeof raw.pendingDeliveries === 'object') {
+        const statusRank = (s: X402PendingDeliveryRecord['providerStatus']): number => {
+          switch (s) {
+            case 'fulfilled':
+              return 5;
+            case 'uncertain_interrupted':
+              return 4;
+            case 'accepted_pending':
+              return 3;
+            case 'in_flight':
+              return 2;
+            case 'failed_retryable':
+              return 1;
+            default:
+              return 0;
+          }
+        };
         for (const [k, v] of Object.entries(raw.pendingDeliveries)) {
           if (
-            v &&
-            typeof v.txHash === 'string' &&
-            !this.fulfilledOrders.has(k) &&
-            !this.getFulfilledOrder(v.slug, {
+            !v ||
+            typeof v.txHash !== 'string' ||
+            this.fulfilledOrders.has(k) ||
+            this.getFulfilledOrder(v.slug, {
               paymentIdentifier: v.paymentIdentifier,
               txHash: v.txHash,
               txEventIndex: v.txEventIndex,
               network: v.network ?? v.paidRail?.chain,
               ownerScope: v.ownerDid || v.payer,
-            }) &&
-            !this.pendingDeliveries.has(k)
+            })
           ) {
+            continue;
+          }
+          const local = this.pendingDeliveries.get(k);
+          if (!local) {
             this.pendingDeliveries.set(k, v);
+          } else {
+            const diskRev = v.providerRevision ?? 0;
+            const localRev = local.providerRevision ?? 0;
+            const diskRank = statusRank(v.providerStatus);
+            const localRank = statusRank(local.providerStatus);
+            const diskIsNewer =
+              diskRev > localRev ||
+              (diskRev === localRev && diskRank > localRank) ||
+              (diskRev === localRev && diskRank === localRank && Boolean(v.providerJobId) && !local.providerJobId) ||
+              (diskRev === localRev && diskRank === localRank && (v.attemptCount ?? 0) > (local.attemptCount ?? 0));
+            if (diskIsNewer) {
+              this.pendingDeliveries.set(k, v);
+            }
           }
         }
       }
@@ -2200,6 +2234,17 @@ export class X402ServiceMarketplaceStore {
         }
         replayKeys.push(txLevelKey);
         txReplayKeysToCheck.push(legacyBareKey, `${txBase}#0`);
+        // Reverse check: if ANY parsed event index (`tx:<chain>:<normTx>#<n>`) was already consumed,
+        // refuse aggregate `tx_balance_delta` reuse on the same transaction!
+        if (!payment.dryRun) {
+          for (const existingKey of this.usedPaymentKeys) {
+            if (existingKey.startsWith(`${txBase}#`)) {
+              throw new Error(
+                `${X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED}: Payment "${existingKey}" was already consumed by the Pay-Once Idempotency Ledger (aggregate balance-delta cannot reuse a transaction with consumed events).`,
+              );
+            }
+          }
+        }
       } else {
         const eventReplayKey = `${txBase}#${effectiveEventIndex}`;
         if (!options?.deferEventReplayUntilVerified || txEventIndex !== undefined) {
@@ -2295,6 +2340,14 @@ export class X402ServiceMarketplaceStore {
             internalPaymentId: pendingJob?.internalPaymentId ?? payment.internalPaymentId,
             paidRail: structuredClone(validated.rail),
             originalInput: pendingJob?.originalInput ? structuredClone(pendingJob.originalInput) : undefined,
+            // Server-owned opaque per-purchase operation key persisted atomically with payment consumption
+            // (strictly separate from caller's local `paymentIdentifier` so two buyers never collide upstream!).
+            providerOperationKey: `pop_${randomBytes(16).toString('hex')}`,
+            providerStatus: 'not_started',
+            providerRevision: 0,
+            ...(svc.providerSupportsIdempotency !== undefined
+              ? { providerSupportsIdempotency: svc.providerSupportsIdempotency }
+              : {}),
             attemptCount: 0,
             error: 'Payment consumed; fulfillment pending.',
             recordedAt: nowIso,
@@ -2677,6 +2730,7 @@ export class X402ServiceMarketplaceStore {
       ...patch,
       providerJobId: patch.providerJobId || existing.providerJobId,
       providerOperationKey: patch.providerOperationKey || existing.providerOperationKey,
+      providerRevision: (existing.providerRevision ?? 0) + 1,
     };
     this.pendingDeliveries.set(key, updated);
     this.saveToDisk();
@@ -2768,6 +2822,8 @@ export class X402ServiceMarketplaceStore {
     this.pendingDeliveries.set(key, {
       ...prev,
       ...record,
+      providerOperationKey: prev?.providerOperationKey || record.providerOperationKey || `pop_${randomBytes(16).toString('hex')}`,
+      providerRevision: Math.max(prev?.providerRevision ?? 0, record.providerRevision ?? 0) + (prev ? 1 : 0),
       originalInput: prev?.originalInput ?? record.originalInput,
       attemptCount: (prev?.attemptCount ?? 0) + 1,
     });

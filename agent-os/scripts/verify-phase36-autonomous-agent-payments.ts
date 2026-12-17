@@ -6857,6 +6857,7 @@ async function main(): Promise<void> {
       const pngBSha = createHash('sha256').update(pngB).digest('hex');
 
       let akProviderCalls = 0;
+      const akUpstreamKeys: string[] = [];
       let akAccepted!: () => void;
       let akRelease!: () => void;
       const firstAccepted = new Promise<void>((resolve) => { akAccepted = resolve; });
@@ -6866,6 +6867,7 @@ async function main(): Promise<void> {
         for await (const c of req) chunks.push(c as Buffer);
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { prompt?: string };
         akProviderCalls += 1;
+        akUpstreamKeys.push(String(req.headers['idempotency-key'] ?? req.headers['x-idempotency-key'] ?? '').trim());
         if (akProviderCalls === 1) {
           akAccepted();
           await firstMayFinish;
@@ -7304,6 +7306,10 @@ async function main(): Promise<void> {
           const payBodyB = (await payResB.json()) as { ok: boolean; output: { sha256: string } };
           assert.equal(payBodyB.ok, true);
           assert.equal(payBodyB.output.sha256, pngBSha);
+          // The two owners deliberately used the same client identifier with different paid orders.
+          assert.equal(akUpstreamKeys.length, 2);
+          assert.ok(akUpstreamKeys[0] && akUpstreamKeys[1], 'Both paid invocations need provider keys');
+          assert.notEqual(akUpstreamKeys[0], akUpstreamKeys[1], 'One seller must send different provider keys for different paid orders');
 
           // Conflicting x-payment-identifier vs x-payment body AND mismatched canonical network MUST fail closed (403) for BOTH Buyer A & Buyer B!
           for (const [label, tok, hdr, ordId, intPayId, ownerDid] of [
@@ -8775,13 +8781,42 @@ async function main(): Promise<void> {
             tkReleaseP = new Promise<void>((r) => { tkReleaseFirst = r; });
           };
           let nonIdemCalls = 0;
+          let undeclaredCapCalls = 0;
+          let leaseCancelUpstreamAccepted!: () => void;
+          let leaseCancelUpstreamClosed!: () => void;
+          const leaseCancelAcceptedP = new Promise<void>((r) => { leaseCancelUpstreamAccepted = r; });
+          const leaseCancelClosedP = new Promise<void>((r) => { leaseCancelUpstreamClosed = r; });
           const tkProvSrv = (await import('node:http')).createServer(async (req, res) => {
             const chunks: Buffer[] = [];
             for await (const c of req) chunks.push(c as Buffer);
             const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { prompt?: string };
             const idem = String(req.headers['idempotency-key'] || req.headers['x-idempotency-key'] || '').trim();
+            if (String(body.prompt || '').includes('LEASE_CANCEL_PROBE')) {
+              res.once('close', () => {
+                if (!res.writableEnded) leaseCancelUpstreamClosed();
+              });
+              leaseCancelUpstreamAccepted();
+              // Hold open until upstream caller aborts via lease-bound cancellation!
+              await Promise.race([leaseCancelClosedP, new Promise((r) => setTimeout(r, 5000))]);
+              if (!res.destroyed && !res.writableEnded) {
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ data: [{ b64_json: pngA.toString('base64') }] }));
+              }
+              return;
+            }
+            if (String(body.prompt || '').includes('UNDECLARED_CAP')) {
+              undeclaredCapCalls += 1;
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ data: [{ b64_json: pngA.toString('base64') }] }));
+              return;
+            }
             if (String(body.prompt || '').includes('NON_IDEM')) {
               nonIdemCalls += 1;
+              if (String(body.prompt || '').includes('NON_IDEM_ACCEPTED')) {
+                res.writeHead(202, { 'content-type': 'application/json', 'retry-after': '0' });
+                res.end(JSON.stringify({ status: 'delivery_pending' }));
+                return;
+              }
               res.writeHead(200, { 'content-type': 'application/json' });
               res.end(JSON.stringify({ data: [{ b64_json: pngA.toString('base64') }] }));
               return;
@@ -9112,6 +9147,157 @@ async function main(): Promise<void> {
               assert.equal(nonIdemBody.status, 'delivery_pending');
               assert.equal(nonIdemBody.reconciliationRequired, true);
               assert.equal(nonIdemCalls, 0, 'Non-idempotent uncertain state MUST NOT fire a blind duplicate provider call!');
+
+              // The provider accepts work, but returns neither a job handle nor a safe polling method.
+              {
+                const warmedId = 'op_non_idem_warm';
+                const acceptedId = 'op_non_idem_accepted';
+                const acceptedSlug = 'tk-non-idem-service';
+                const freshStore = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                // A long-lived worker loaded this purchase before another worker started it.
+                freshStore.recordPendingDelivery({
+                  slug: acceptedSlug, txHash: '9b'.repeat(32), paymentId: 'pay_warm', txEventIndex: 0,
+                  paymentIdentifier: warmedId, payer: BUYER_A_CCD, ownerDid: BUYER_A_DID,
+                  network: 'ccd:testnet', asset: 'CCD', amountDisplay: '2',
+                  paidRail: freshStore.getService(acceptedSlug)!.paymentRails[0],
+                  originalInput: { prompt: 'NON_IDEM warm worker' },
+                  providerStatus: 'not_started', providerSupportsIdempotency: false,
+                  error: 'Queued', recordedAt: new Date().toISOString(),
+                });
+                const warmedLookup = { paymentIdentifier: warmedId, ownerScope: BUYER_A_DID };
+                tkMarket2.syncFromDisk();
+                assert.equal(tkMarket2.getPendingDeliveryByLookup(acceptedSlug, warmedLookup)?.providerStatus, 'not_started');
+                freshStore.updatePendingProviderState(acceptedSlug, warmedLookup, {
+                  providerStatus: 'in_flight', providerAttemptClaimId: 'active_worker',
+                  providerAttemptStartedAt: new Date().toISOString(),
+                });
+                const reopened = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                assert.equal(reopened.getPendingDeliveryByLookup(acceptedSlug, warmedLookup)?.providerStatus, 'in_flight');
+                tkMarket2.syncFromDisk();
+                assert.equal(tkMarket2.getPendingDeliveryByLookup(acceptedSlug, warmedLookup)?.providerStatus, 'in_flight',
+                  'An older queued snapshot must not hide a durable, already running provider job');
+
+                freshStore.recordPendingDelivery({
+                  slug: acceptedSlug, txHash: '9a'.repeat(32), paymentId: 'pay_no_handle', txEventIndex: 0,
+                  paymentIdentifier: acceptedId, payer: BUYER_A_CCD, ownerDid: BUYER_A_DID,
+                  network: 'ccd:testnet', asset: 'CCD', amountDisplay: '2',
+                  paidRail: freshStore.getService(acceptedSlug)!.paymentRails[0],
+                  originalInput: { prompt: 'NON_IDEM_ACCEPTED' },
+                  providerStatus: 'not_started', providerSupportsIdempotency: false,
+                  error: 'Paid before first invocation', recordedAt: new Date().toISOString(),
+                });
+                const resume = async (base: string) => {
+                  const resp = await fetch(base + '/x402/services/' + acceptedSlug + '/invoke', {
+                    method: 'POST',
+                    headers: {
+                      'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken,
+                      'x-agent-os-recovery': '1', 'x-payment-identifier': acceptedId,
+                    },
+                    body: JSON.stringify({ prompt: 'NON_IDEM_ACCEPTED' }),
+                  });
+                  const result = (await resp.json()) as { status?: string; reconciliationRequired?: boolean };
+                  assert.equal(resp.status, 202);
+                  assert.equal(result.status, 'delivery_pending');
+                  return result;
+                };
+                await resume(tkBase1);
+                assert.equal(nonIdemCalls, 1);
+                const held = await resume(tkBase2);
+                assert.equal(nonIdemCalls, 1, 'An accepted job without safe lookup must never be submitted twice');
+                assert.equal(held.reconciliationRequired, true);
+                const after = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                const ctx = { paymentIdentifier: acceptedId, ownerScope: BUYER_A_DID };
+                assert.equal(after.getFulfilledOrder(acceptedSlug, ctx), undefined);
+                assert.ok(after.getPendingDeliveryByLookup(acceptedSlug, ctx));
+
+                // Undeclared capability (`providerSupportsIdempotency` omitted/undefined) MUST be treated conservatively after an uncertain in_flight submission!
+                const undeclaredSlug = 'tk-undeclared-cap-svc';
+                tkMarket1.publishService({
+                  slug: undeclaredSlug,
+                  title: 'Undeclared Capability Service',
+                  description: 'No explicit providerSupportsIdempotency declared',
+                  category: 'image-avatars',
+                  outputType: 'image/png',
+                  agentDid: 'did:ccd:testnet:agent:tk-undeclared',
+                  agentName: 'TK Undeclared',
+                  publisherDid: SELLER_DID,
+                  lobbyId: tkLobbyId,
+                  executionMode: 'lobby-api',
+                  provider: 'openai',
+                  modelId: 'gpt-image-2',
+                  backendReady: true,
+                  buyerRequirements: { notInEmbargo: false, requiredFacts: [] },
+                  paymentRails: [
+                    { chain: 'ccd:testnet', networkName: 'Concordium Testnet', asset: 'CCD', amountDisplay: '2', amountUsdEstimate: 0.01, payTo: SELLER_CCD, scheme: 'x402-concordium' },
+                  ],
+                });
+                const undeclaredId = 'op_undeclared_inflight';
+                tkMarket1.recordPendingDelivery({
+                  slug: undeclaredSlug, txHash: '9c'.repeat(32), paymentId: 'pay_undeclared', txEventIndex: 0,
+                  paymentIdentifier: undeclaredId, payer: BUYER_A_CCD, ownerDid: BUYER_A_DID,
+                  network: 'ccd:testnet', asset: 'CCD', amountDisplay: '2',
+                  paidRail: tkMarket1.getService(undeclaredSlug)!.paymentRails[0],
+                  originalInput: { prompt: 'UNDECLARED_CAP interrupted' },
+                  providerStatus: 'in_flight',
+                  error: 'Worker died mid-flight', recordedAt: new Date().toISOString(),
+                });
+                tkMarket2.syncFromDisk();
+                const undeclaredRes = await fetch(`${tkBase2}/x402/services/${undeclaredSlug}/invoke`, {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    Authorization: `Bearer ${buyerAToken}`,
+                    'x-agent-os-recovery': '1',
+                    'x-payment-identifier': undeclaredId,
+                  },
+                  body: JSON.stringify({ prompt: 'UNDECLARED_CAP interrupted' }),
+                });
+                assert.equal(undeclaredRes.status, 202, 'Undeclared provider capability MUST fail conservatively to HTTP 202 after interrupted in_flight!');
+                const undeclaredBody = (await undeclaredRes.json()) as { status?: string; reconciliationRequired?: boolean };
+                assert.equal(undeclaredBody.status, 'delivery_pending');
+                assert.equal(undeclaredBody.reconciliationRequired, true);
+                assert.equal(undeclaredCapCalls, 0, 'Undeclared capability MUST NOT re-invoke provider blindly after uncertain submission!');
+
+                // Lease-bound cancellation (`x-agent-os-cancel-on-close: 1`, wired by production `server.ts` when `signal` is set):
+                // Aborting after provider acceptance MUST close the upstream provider connection and record ZERO receipts!
+                const cancelId = 'op_lease_cancel_probe';
+                tkMarket1.recordPendingDelivery({
+                  slug: undeclaredSlug, txHash: '9d'.repeat(32), paymentId: 'pay_lease_cancel', txEventIndex: 0,
+                  paymentIdentifier: cancelId, payer: BUYER_A_CCD, ownerDid: BUYER_A_DID,
+                  network: 'ccd:testnet', asset: 'CCD', amountDisplay: '2',
+                  paidRail: tkMarket1.getService(undeclaredSlug)!.paymentRails[0],
+                  originalInput: { prompt: 'LEASE_CANCEL_PROBE' },
+                  providerStatus: 'not_started',
+                  error: 'Queued', recordedAt: new Date().toISOString(),
+                });
+                const leaseAbort = new AbortController();
+                const cancelReqP = fetch(`${tkBase1}/x402/services/${undeclaredSlug}/invoke`, {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    Authorization: `Bearer ${buyerAToken}`,
+                    'x-agent-os-recovery': '1',
+                    'x-payment-identifier': cancelId,
+                    'x-agent-os-cancel-on-close': '1',
+                  },
+                  body: JSON.stringify({ prompt: 'LEASE_CANCEL_PROBE' }),
+                  signal: leaseAbort.signal,
+                }).catch((e) => (e as { name?: string })?.name ?? 'aborted');
+                await leaseCancelAcceptedP;
+                leaseAbort.abort();
+                await cancelReqP;
+                await Promise.race([
+                  leaseCancelClosedP,
+                  new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Upstream provider connection did not close on lease cancellation!')), 5000)),
+                ]);
+                await new Promise((r) => setTimeout(r, 80));
+                const afterCancel = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                assert.equal(afterCancel.listReceipts(undeclaredSlug).length, 0, 'Lease-cancelled provider request MUST produce ZERO receipts!');
+                assert.equal(
+                  afterCancel.getFulfilledOrder(undeclaredSlug, { paymentIdentifier: cancelId, ownerScope: BUYER_A_DID }),
+                  undefined,
+                );
+              }
             } finally {
               tkReleaseFirst();
               await tkSrv1.close();
@@ -9341,6 +9527,30 @@ async function main(): Promise<void> {
           assert.equal(parsedSol0.verifiedEventIndex, 0);
           assert.equal(parsedSol1.verifiedEvidenceType, 'parsed_instruction');
           assert.equal(parsedSol1.verifiedEventIndex, 1);
+          // Reverse check: consuming parsed instruction #1 MUST block subsequent aggregate `tx_balance_delta` reuse of the same tx!
+          const solStore = new X402ServiceMarketplaceStore({ seedDefaults: false });
+          solStore.publishService({
+            slug: 'sol-rev-svc',
+            title: 'Solana Reverse Check',
+            description: 'Tests parsed #1 -> aggregate tx_balance_delta rejection',
+            publisherDid: SELLER_DID,
+            paymentRails: [solRail],
+          });
+          solStore.verifyAndConsumePayment(
+            'sol-rev-svc',
+            { network: solRail.chain, asset: 'SOL', payTo: solPayTo, amountDisplay: '0.1', txHash: solSigParsed, txEventIndex: 1, payer: solPayer },
+            { txEventIndex: 1, evidenceType: 'parsed_instruction' },
+          );
+          assert.throws(
+            () =>
+              solStore.validatePaymentHeader(
+                'sol-rev-svc',
+                { network: solRail.chain, asset: 'SOL', payTo: solPayTo, amountDisplay: '0.1', txHash: solSigParsed, payer: solPayer },
+                { evidenceType: 'tx_balance_delta' },
+              ),
+            /PAYMENT_REPLAY_DETECTED/,
+            'Aggregate tx_balance_delta MUST be rejected when a parsed nonzero event index on the same tx was already consumed!',
+          );
 
           // (c) Conflicting flat vs extension paymentIdentifier MUST be flagged & rejected!
           const conflictingHdr = Buffer.from(

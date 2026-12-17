@@ -1045,10 +1045,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const parseRetryAfterSeconds = (hdr: string | null): number | undefined => {
           if (!hdr) return undefined;
           const trimmed = hdr.trim();
-          if (/^\d+$/.test(trimmed)) return Math.max(0, Math.min(300, Number(trimmed)));
+          if (/^\d+$/.test(trimmed)) return Math.max(0, Math.min(86_400, Number(trimmed)));
           const parsedDate = Date.parse(trimmed);
           if (Number.isFinite(parsedDate)) {
-            return Math.max(0, Math.min(300, Math.ceil((parsedDate - Date.now()) / 1000)));
+            return Math.max(0, Math.min(86_400, Math.ceil((parsedDate - Date.now()) / 1000)));
           }
           return undefined;
         };
@@ -1070,6 +1070,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           'x-payment': paymentHdr,
           'x-payment-identifier': stableOpId,
           'x-idempotency-key': stableOpId,
+          ...(signal ? { 'x-agent-os-cancel-on-close': '1' } : {}),
           authorization: `Bearer ${issueSessionToken(order.ownerDid, 'seller-studio')}`,
         };
         if (isRecoveryRetry || existingProviderJobId) {
@@ -1281,10 +1282,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const parseExtRetryAfter = (hdr: string | null): number | undefined => {
           if (!hdr) return undefined;
           const trimmed = hdr.trim();
-          if (/^\d+$/.test(trimmed)) return Math.max(0, Math.min(300, Number(trimmed)));
+          if (/^\d+$/.test(trimmed)) return Math.max(0, Math.min(86_400, Number(trimmed)));
           const parsedDate = Date.parse(trimmed);
           if (Number.isFinite(parsedDate)) {
-            return Math.max(0, Math.min(300, Math.ceil((parsedDate - Date.now()) / 1000)));
+            return Math.max(0, Math.min(86_400, Math.ceil((parsedDate - Date.now()) / 1000)));
           }
           return undefined;
         };

@@ -2589,7 +2589,7 @@ export class HostedTaskRunner {
         const nowMs = this.nowFn();
         const retrySec =
           typeof fulfilled.retryAfterSeconds === 'number' && Number.isFinite(fulfilled.retryAfterSeconds)
-            ? Math.max(0, Math.min(300, Math.floor(fulfilled.retryAfterSeconds)))
+            ? Math.max(0, Math.min(86_400, Math.floor(fulfilled.retryAfterSeconds)))
             : 5;
         task.status = 'paid_retrieving';
         task.nextRetryAfterIso = new Date(nowMs + retrySec * 1000).toISOString();
