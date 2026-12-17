@@ -9,6 +9,7 @@ import {
 import { executeLivePaidX402Service, sendConcordiumDepositWithMemo } from '/shared/x402-wallet-pay.js?v=5.0.0-d1';
 import {
   bindGlobalDevicePasskey,
+  clearSellerSessionToken,
   ensureSellerAuthToken,
   initMobileNavToggle,
   isWebAuthnSupported,
@@ -17,7 +18,7 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=5.0.0-rc1';
+} from '/shared/wallet-session.js?v=5.0.0-sec2';
 
 const $ = (id) => document.getElementById(id);
 
@@ -4034,18 +4035,20 @@ function initLauncher() {
 
     let token = account ? readSellerSessionToken(account) : '';
     let res = await fetch(url, { ...options, headers: buildHeaders(token) });
-    if (res.status === 401 && allowInteractiveSignIn && account && getConcordiumProvider() && !launcherState.isDemoIdentity) {
+    if (res.status === 401) {
       const errData = await res.clone().json().catch(() => ({}));
-      if (
+      const isAuthErr =
         errData?.code === 'OWNER_AUTH_REQUIRED' ||
         errData?.code === 'SELLER_AUTH_REQUIRED' ||
-        errData?.code === 'SELLER_AUTH_INVALID'
-      ) {
+        errData?.code === 'SELLER_AUTH_INVALID';
+      if (isAuthErr && token) clearSellerSessionToken();
+      if (isAuthErr && allowInteractiveSignIn && account && getConcordiumProvider() && !launcherState.isDemoIdentity) {
         token = await ensureSellerAuthToken({
           lobbyOrigin: LOBBY_API_BASE,
           account,
           network: railNet,
           purposeLabel: 'Spend Control Authority',
+          forceRefresh: true,
           onStatus: (msg) => {
             if (statusEl) {
               statusEl.style.color = 'var(--color-cyan)';
