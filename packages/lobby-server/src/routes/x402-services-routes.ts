@@ -2364,14 +2364,17 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         return true;
       }
 
-      // Resolve seller's encrypted Lobby API key BEFORE consuming payment (fail-closed — never charge for an unconfigured service!)
+      // Resolve seller's encrypted Lobby API key BEFORE consuming payment (fail-closed — never charge for an unconfigured service!).
+      // Note: Explicit read-only recovery (`x-agent-os-recovery: 1`) of an ALREADY-FULFILLED purchase must still succeed
+      // even if the seller's API key is temporarily offline; provider readiness is enforced before any new payment admission
+      // or pending provider dispatch!
       const resolvedKey = svc.lobbyId
         ? await resolveProviderKey(store, svc.lobbyId, svc.provider, svc.agentRoleId).catch(() => null)
         : null;
       const hasLiveExecutionBackend =
         (svc.executionMode === 'mcp-tool' && Array.isArray(svc.mcpConnectors) && svc.mcpConnectors.length > 0) ||
         Boolean(resolvedKey?.apiKey);
-      if (!hasLiveExecutionBackend) {
+      const replyProviderKeyMissing = (): true => {
         json(
           {
             ok: false,
@@ -2381,6 +2384,29 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           503,
         );
         return true;
+      };
+      const replyPendingProviderKeyMissing = (pendingRec: {
+        paymentIdentifier?: string;
+        orderId?: string;
+        txHash?: string;
+      }): true => {
+        json(
+          {
+            ok: false,
+            pendingDelivery: true,
+            retryable: true,
+            code: X402_MERCHANT_ERROR_CODES.PROVIDER_KEY_MISSING,
+            ...(pendingRec.paymentIdentifier ? { paymentIdentifier: pendingRec.paymentIdentifier } : {}),
+            ...(pendingRec.orderId ? { orderId: pendingRec.orderId } : {}),
+            ...(pendingRec.txHash ? { txHash: pendingRec.txHash } : {}),
+            error: `Service "${svc.slug}" provider key is temporarily unavailable; your paid pending order is preserved for recovery once the seller key is restored without charging again or dispatching to an unconfigured provider.`,
+          },
+          503,
+        );
+        return true;
+      };
+      if (!hasLiveExecutionBackend && !isExplicitRecoveryReq) {
+        return replyProviderKeyMissing();
       }
 
       // 0. Full Buyer ZKP eligibility gate (covers minAge, euResident, AND notInEmbargo/requiredFacts before payment!)
@@ -2691,6 +2717,9 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           if (!hostedPendingDigestCheck.ok) {
             return replyRequestTermsMismatch(hostedPendingDigestCheck);
           }
+          if (!hasLiveExecutionBackend) {
+            return replyPendingProviderKeyMissing(existingHostedPending);
+          }
           const lockKey = buildX402PaymentRecoveryKey(svc.slug, {
             paymentIdentifier: existingHostedPending.paymentIdentifier ?? parsedPayment.paymentIdentifier,
             txHash: syntheticTxKey,
@@ -2723,6 +2752,9 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         }
 
         if (!resumedHostedPending) {
+          if (!hasLiveExecutionBackend) {
+            return replyProviderKeyMissing();
+          }
           const initialLockKey = buildX402PaymentRecoveryKey(svc.slug, hostedLookup);
           if (X402_IN_FLIGHT_PENDING_RECOVERIES.has(initialLockKey)) {
             json(
@@ -2959,6 +2991,9 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
               if (!directPendingDigestCheck.ok) {
                 return replyRequestTermsMismatch(directPendingDigestCheck);
               }
+              if (!hasLiveExecutionBackend) {
+                return replyPendingProviderKeyMissing(pending);
+              }
               const lockKey = buildX402PaymentRecoveryKey(svc.slug, {
                 paymentIdentifier: pending.paymentIdentifier ?? parsedPayment.paymentIdentifier,
                 txHash: pending.txHash,
@@ -3116,8 +3151,11 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             return true;
           }
 
-          // 3. Atomically lock replay keys (keyed strictly by verifier-proven `verifiedEventIndex`!)
-          // AND persist the durable pending fulfillment job (original paid terms + input)!
+          // 3. Require live execution backend before admitting a new unfulfilled payment, then atomically
+          // lock replay keys (keyed strictly by verifier-proven `verifiedEventIndex`!) and persist pending job.
+          if (!hasLiveExecutionBackend) {
+            return replyProviderKeyMissing();
+          }
           const initialDirectLockKey = buildX402PaymentRecoveryKey(svc.slug, {
             paymentIdentifier: parsedPayment.paymentIdentifier,
             txHash: verifiedOnChain.txHash,

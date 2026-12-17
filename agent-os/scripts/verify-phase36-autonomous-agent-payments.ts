@@ -8979,6 +8979,273 @@ async function main(): Promise<void> {
               internalPaymentId: internalPayA.internalPaymentId,
             });
             const failures: string[] = [];
+
+            // Active listing with seller API key temporarily offline:
+            // 1. Existing fulfilled purchase: authenticated recovery succeeds (200 + exact private PNG).
+            // 2. New purchase: fails closed (503 PROVIDER_KEY_MISSING) without consuming payment.
+            // 3. Pending purchase: preserves reconciliation (503, pendingDelivery: true) without provider execution.
+            // 4. Foreign buyer: receives identical opaque 404 (and invalid auth receives 401).
+            // 5. Restored seller key: normal operation resumes (pending completes + fulfilled recovers) without duplicate charges.
+            const pendingOfflinePayId = 'pi_offline_key_pending_1';
+            const pendingOfflineTx = 'e8'.repeat(32);
+            const activeSvcRail = akMarket2.getService(slug)!.paymentRails[0];
+            akMarket2.recordPendingDelivery({
+              slug,
+              txHash: pendingOfflineTx,
+              paymentId: 'pay_offline_key_pending_1',
+              paymentIdentifier: pendingOfflinePayId,
+              txEventIndex: 0,
+              ownerDid: BUYER_A_DID,
+              payer: BUYER_A_CCD,
+              network: 'ccd:testnet',
+              asset: 'CCD',
+              amountDisplay: '5',
+              paidRail: activeSvcRail,
+              originalInput: { prompt: 'Pending avatar while seller key offline', style: 'Nordic' },
+              providerStatus: 'not_started',
+              attemptCount: 0,
+              error: 'awaiting provider dispatch while seller key offline',
+              recordedAt: new Date().toISOString(),
+            });
+            const pendingOfflinePaymentHdr = encodeX402PaymentHeader({
+              paymentId: 'pay_offline_key_pending_1',
+              paymentIdentifier: pendingOfflinePayId,
+              txEventIndex: 0,
+              network: 'ccd:testnet',
+              asset: 'CCD',
+              payTo: SELLER_CCD,
+              amountAtomic: '5000000',
+              decimals: 6,
+              payer: BUYER_A_CCD,
+              txHash: pendingOfflineTx,
+              settlementKind: 'direct_onchain',
+            });
+            const origConsumeOffline = akMarket2.verifyAndConsumePayment.bind(akMarket2);
+            let offlineConsumeCalls = 0;
+            akMarket2.verifyAndConsumePayment = (...args) => {
+              offlineConsumeCalls += 1;
+              return origConsumeOffline(...args);
+            };
+            const keylessStore = new InMemoryLobbyStore(join(akDir, 'keyless-lobby.json'), true);
+            const keylessWorker = new HostedTreasuryWorker({
+              enabled: true,
+              network: 'ccd:testnet',
+              treasuryAddress: hostedTreasury,
+              persistPath: akLedgerPath,
+            });
+            const keylessSrv = await startLobbyServer({
+              port: 0,
+              store: keylessStore,
+              x402ServiceMarketplace: akMarket2,
+              hostedTreasuryWorker: keylessWorker,
+              devicePairingStore: akPairing,
+            });
+            try {
+              const keylessBase = `http://127.0.0.1:${keylessSrv.port}`;
+              // Case 1: Existing fulfilled purchase recovers cleanly (200 + exact private PNG) across all 3 modes
+              for (const hdrMode of ['identifier', 'x-payment', 'payment-signature'] as const) {
+                const recRes = await fetch(keylessBase + '/x402/services/' + slug + '/invoke', {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    authorization: 'Bearer ' + buyerAToken,
+                    'x-agent-os-recovery': '1',
+                    'x-payment-identifier': hostedPayId,
+                    ...(hdrMode === 'identifier' ? {} : { [hdrMode]: payment }),
+                  },
+                  body: '{}',
+                });
+                assert.equal(recRes.status, 200, `Fulfilled hosted recovery (${hdrMode}) must return 200 while seller key is offline`);
+                const recJson = (await recRes.json()) as typeof aRecBody & {
+                  output: typeof aRecBody.output & { privateArtifactId?: string };
+                };
+                assert.equal(recJson.recoveredExisting, true);
+                assert.equal(recJson.output.sha256, pngASha);
+                assert.ok(recJson.output.privateAccessToken);
+                assert.ok(recJson.output.privateArtifactId);
+                const dlRes = await fetch(
+                  keylessBase + '/x402/artifacts/' + encodeURIComponent(recJson.output.privateArtifactId),
+                  { headers: { authorization: 'Bearer ' + recJson.output.privateAccessToken } },
+                );
+                assert.equal(dlRes.status, 200);
+                assert.equal(createHash('sha256').update(Buffer.from(await dlRes.arrayBuffer())).digest('hex'), pngASha);
+              }
+
+              // Case 2: New non-recovery purchase fails closed (503) without consuming payment
+              const freshPaymentHdr = encodeX402PaymentHeader({
+                paymentId: 'pay_offline_key_new_1',
+                paymentIdentifier: 'pi_offline_key_new_1',
+                txEventIndex: 0,
+                network: 'ccd:testnet',
+                asset: 'CCD',
+                payTo: SELLER_CCD,
+                amountAtomic: '5000000',
+                decimals: 6,
+                payer: BUYER_A_CCD,
+                txHash: 'e9'.repeat(32),
+                settlementKind: 'direct_onchain',
+              });
+              const newExecRes = await fetch(keylessBase + '/x402/services/' + slug + '/invoke', {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  authorization: 'Bearer ' + buyerAToken,
+                  'x-payment': freshPaymentHdr,
+                },
+                body: JSON.stringify({ prompt: 'New paid call while seller key is offline' }),
+              });
+              assert.equal(newExecRes.status, 503, 'New execution while seller key is offline MUST return 503');
+              const newExecJson = (await newExecRes.json()) as { code?: string };
+              assert.equal(newExecJson.code, 'X402_SERVICE_PROVIDER_KEY_MISSING');
+              assert.equal(offlineConsumeCalls, 0, 'New purchase while seller key is offline MUST NOT consume payment');
+
+              // Case 3: Pending purchase preserves reconciliation without unauthorized provider execution
+              for (const pendMode of ['identifier', 'x-payment', 'payment-signature'] as const) {
+                const pendRes = await fetch(keylessBase + '/x402/services/' + slug + '/invoke', {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    authorization: 'Bearer ' + buyerAToken,
+                    'x-agent-os-recovery': '1',
+                    'x-payment-identifier': pendingOfflinePayId,
+                    ...(pendMode === 'identifier' ? {} : { [pendMode]: pendingOfflinePaymentHdr }),
+                  },
+                  body: '{}',
+                });
+                assert.equal(pendRes.status, 503, `Pending recovery (${pendMode}) while seller key offline MUST return 503`);
+                const pendJson = (await pendRes.json()) as { ok?: boolean; pendingDelivery?: boolean; code?: string };
+                assert.equal(pendJson.ok, false);
+                assert.equal(pendJson.pendingDelivery, true);
+                assert.equal(pendJson.code, 'X402_SERVICE_PROVIDER_KEY_MISSING');
+              }
+              assert.ok(
+                akMarket2.getPendingDeliveryByLookup(slug, { paymentIdentifier: pendingOfflinePayId, ownerScope: BUYER_A_DID }),
+                'Pending purchase record must remain preserved while seller key is offline',
+              );
+
+              // Case 4: Foreign buyer receives identical opaque 404 (fulfilled, pending, unknown), invalid auth gets 401, changed terms gets 409
+              const unauthOffline = await fetch(keylessBase + '/x402/services/' + slug + '/invoke', {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  authorization: 'Bearer invalid-token',
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': hostedPayId,
+                  'x-payment': payment,
+                },
+                body: '{}',
+              });
+              assert.equal(unauthOffline.status, 401, 'Invalid auth on offline-key recovery MUST return 401');
+
+              const foreignStatusBodies: Array<{ status: number; body: string }> = [];
+              for (const probe of [
+                { id: hostedPayId, hdr: payment },
+                { id: pendingOfflinePayId, hdr: pendingOfflinePaymentHdr },
+                { id: 'pi_offline_key_unknown_999', hdr: undefined },
+              ]) {
+                const fRes = await fetch(keylessBase + '/x402/services/' + slug + '/invoke', {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    authorization: 'Bearer ' + buyerBToken,
+                    'x-agent-os-recovery': '1',
+                    'x-payment-identifier': probe.id,
+                    ...(probe.hdr ? { 'x-payment': probe.hdr } : {}),
+                  },
+                  body: '{}',
+                });
+                foreignStatusBodies.push({ status: fRes.status, body: await fRes.text() });
+              }
+              assert.equal(foreignStatusBodies[0].status, 404, 'Foreign buyer on fulfilled offline-key recovery MUST get 404');
+              assert.equal(foreignStatusBodies[1].status, 404, 'Foreign buyer on pending offline-key recovery MUST get 404');
+              assert.equal(foreignStatusBodies[2].status, 404, 'Foreign buyer on unknown offline-key recovery MUST get 404');
+              assert.equal(foreignStatusBodies[0].body, foreignStatusBodies[2].body, 'Foreign fulfilled vs unknown must be opaque');
+              assert.equal(foreignStatusBodies[1].body, foreignStatusBodies[2].body, 'Foreign pending vs unknown must be opaque');
+
+              const mismatchTermsOffline = await fetch(keylessBase + '/x402/services/' + slug + '/invoke', {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  authorization: 'Bearer ' + buyerAToken,
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': hostedPayId,
+                  'x-payment': payment,
+                },
+                body: JSON.stringify({ prompt: 'Tampered prompt during offline-key recovery' }),
+              });
+              assert.equal(mismatchTermsOffline.status, 409, 'Changed terms on offline-key recovery MUST return 409');
+
+              const wrongPaymentRef = encodeX402PaymentHeader({
+                paymentIdentifier: hostedPayId,
+                network: 'ccd:testnet',
+                asset: 'CCD',
+                payTo: SELLER_CCD,
+                amountAtomic: '5000000',
+                decimals: 6,
+                payer: BUYER_A_DID,
+                settlementKind: 'hosted_allowance_payable',
+                orderId: ordA.orderId,
+                internalPaymentId: 'hpay_wrong_ref_999',
+              });
+              const wrongRefOffline = await fetch(keylessBase + '/x402/services/' + slug + '/invoke', {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  authorization: 'Bearer ' + buyerAToken,
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': hostedPayId,
+                  'x-payment': wrongPaymentRef,
+                },
+                body: '{}',
+              });
+              assert.equal(wrongRefOffline.status, 404, 'Unverified hosted internalPaymentId on offline-key recovery MUST return opaque 404');
+              assert.equal(akProviderCalls, beforeCalls, 'Offline-key recovery checks must trigger zero provider calls');
+              assert.equal(offlineConsumeCalls, 0, 'Offline-key recovery checks must trigger zero payment admissions');
+              assert.equal(akWorker2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, beforeBalance);
+            } finally {
+              await keylessSrv.close();
+            }
+
+            // Case 5: Restored seller key (back on akLobby2 with configured key) -> pending purchase resumes & completes,
+            // and fulfilled purchase still recovers, both with ZERO duplicate payment admissions or charges!
+            const restoredPendingRes = await fetch(base2 + '/x402/services/' + slug + '/invoke', {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                authorization: 'Bearer ' + buyerAToken,
+                'x-agent-os-recovery': '1',
+                'x-payment-identifier': pendingOfflinePayId,
+                'x-payment': pendingOfflinePaymentHdr,
+              },
+              body: '{}',
+            });
+            assert.equal(restoredPendingRes.status, 200, 'Pending purchase must resume and complete once seller key is restored');
+            const restoredPendingJson = (await restoredPendingRes.json()) as {
+              ok?: boolean;
+              output?: { privateAccessToken?: string; privateArtifactId?: string; sha256?: string };
+            };
+            assert.equal(restoredPendingJson.ok, true);
+            assert.ok(restoredPendingJson.output?.privateAccessToken);
+            assert.equal(offlineConsumeCalls, 0, 'Resuming pending purchase after key restoration MUST NOT consume payment again');
+            assert.equal(akProviderCalls, beforeCalls + 1, 'Pending purchase should invoke provider exactly once after key restoration');
+            const restoredFulfilledRes = await fetch(base2 + '/x402/services/' + slug + '/invoke', {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                authorization: 'Bearer ' + buyerAToken,
+                'x-agent-os-recovery': '1',
+                'x-payment-identifier': hostedPayId,
+                'x-payment': payment,
+              },
+              body: '{}',
+            });
+            assert.equal(restoredFulfilledRes.status, 200, 'Fulfilled purchase must still recover cleanly after key restoration');
+            assert.equal(akProviderCalls, beforeCalls + 1, 'Fulfilled recovery after key restoration MUST NOT invoke provider');
+            assert.equal(offlineConsumeCalls, 0, 'Zero duplicate payment admissions after seller key restoration');
+            assert.equal(akWorker2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, beforeBalance);
+            akMarket2.verifyAndConsumePayment = origConsumeOffline;
+            const afterRestoreCalls = akProviderCalls;
+
             akMarket2.updateServiceStatus(slug, moderator, 'quarantined', { isAdmin: true });
             for (const state of ['quarantined', 'deleted'] as const) {
               if (state === 'deleted') akMarket2.deleteService(slug, moderator, { isAdmin: true });
@@ -8995,7 +9262,7 @@ async function main(): Promise<void> {
                   body: '{}',
                 });
                 const data = (await response.json()) as typeof aRecBody;
-                assert.equal(akProviderCalls, beforeCalls, label + ' called the provider');
+                assert.equal(akProviderCalls, afterRestoreCalls, label + ' called the provider');
                 assert.equal(akWorker2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, beforeBalance, label);
                 if (response.status !== 200) {
                   failures.push(label + ' got ' + response.status);
