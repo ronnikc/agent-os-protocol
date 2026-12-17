@@ -1894,7 +1894,7 @@ async function main(): Promise<void> {
       const expEng1 = new AuthoritativeOrderEngine({ persistPath: expPath, storageBackend: backendMode, nowMs: () => clock });
       await expEng1.registerOrUpdatePolicy(
         makeSignedPolicy(
-          { budgetId: 'bdg_exp_commit', version: 1, expiresAt: new Date(clock + 24 * 3600_000).toISOString() },
+          { budgetId: 'bdg_exp_commit', version: 1, issuedAt: new Date(clock).toISOString(), expiresAt: new Date(clock + 24 * 3600_000).toISOString() },
           {
             maxPerOrderAtomic: '2000000',
             maxDailyAtomic: '2000000',
@@ -2358,6 +2358,43 @@ async function main(): Promise<void> {
       txHash: '5'.repeat(64),
       finalizedBlockHeight: 55_670_000n,
       finalized: true,
+    });
+
+    // Seed active service & seller key for AO-36V's live `settle-internal` verification
+    const prbLobbyId = 'lby_prb_seller';
+    const { setProviderKey: setPrbProviderKey } = await import('../../packages/lobby-server/src/providers/key-custody.js');
+    await setPrbProviderKey(prbStore, {
+      lobbyId: prbLobbyId,
+      provider: 'openai',
+      apiKey: 'sk-test-prb-key-123456',
+      model: 'gpt-image-1',
+      identityRef: SELLER_DID,
+    });
+    prbX402.publishService({
+      slug: 'my-avatar-studio',
+      title: 'PR B Avatar Studio',
+      description: 'Hosted internal settlement test listing',
+      category: 'image-avatars',
+      outputType: 'image/png',
+      agentDid: 'did:ccd:testnet:agent:prb-avatar',
+      agentName: 'PR B Artist',
+      publisherDid: SELLER_DID,
+      lobbyId: prbLobbyId,
+      executionMode: 'lobby-api',
+      provider: 'openai',
+      modelId: 'gpt-image-1',
+      backendReady: true,
+      paymentRails: [
+        {
+          chain: 'ccd:testnet',
+          networkName: 'Concordium Testnet',
+          asset: 'CCD',
+          amountDisplay: '2',
+          amountUsdEstimate: 0.01,
+          payTo: SELLER_CCD,
+          scheme: 'x402-concordium',
+        },
+      ],
     });
 
     // Store one private artifact to verify HEADER-ONLY enforcement (`?token=` MUST return 403!)
@@ -6305,7 +6342,7 @@ async function main(): Promise<void> {
       for (const scenario of [
         'sequential-control', 'same-intent', 'distinct-intents', 'missing-file', 'wrong-digest',
         'lost-claim', 'expired-claim', 'current-claim-control', 'cross-runner-stop-during-quote',
-        'legacy-rollback-safety',
+        'legacy-rollback-safety', 'repair-reconciliation',
       ] as const) {
         const dir = mkdtempSync(join(tmpDir, 'ai-' + scenario + '-'));
         const orderFile = join(dir, 'orders.sqlite');
@@ -6359,6 +6396,9 @@ async function main(): Promise<void> {
               },
               fulfillInternalService: async () => {
                 providerCalls++;
+                if (offline && scenario === 'repair-reconciliation') {
+                  return { status: 'pending' as const, reconciliationRequired: true, detail: 'ARTIFACT_RECOVERY_REQUIRED' };
+                }
                 if (offline) throw new Error('Provider offline in claim fixture');
                 return { artifactBytes: bytes, contentType: 'application/json', sellerDid: SELLER_DID };
               },
@@ -6501,6 +6541,84 @@ async function main(): Promise<void> {
               await assert.rejects(commit, /claim|lease/i, 'Expired or released claim must not finalize delivery');
               assert.equal(b.getOrderStatus(orderId)?.status, 'paid_delivery_pending');
             }
+          } else if (scenario === 'repair-reconciliation') {
+            // An already-delivered order has a missing local file. The merchant returns
+            // the same typed pending result as HTTP 202 ARTIFACT_RECOVERY_REQUIRED.
+            const original = first.getPrivateArtifactForOwner(task.taskId, OWNER_DID);
+            assert.ok(original);
+            rmSync(join(dir, 'hosted-artifacts', task.taskId + '.' + original.sha256 + '.bin'));
+            const restored = start(b, wb);
+            now += 1_000;
+            offline = true;
+            const callsAtStart = providerCalls;
+            const originalAttempts = paid.deliveryAttempts ?? 0;
+            const paused = await restored.retryTaskDelivery(task.taskId, OWNER_DID);
+            const restarted = start(a, wa);
+            for (let tick = 0; tick < 6; tick++) {
+              now += 301_000;
+              await restarted.tickDueTasks();
+            }
+            const afterTicks = restarted.getTaskForOwner(task.taskId, OWNER_DID);
+            assert.ok(afterTicks);
+            const observed = {
+              paused: Boolean(paused.reconciliationRequired),
+              scheduled: Boolean(paused.nextRetryAfterIso),
+              pausedAfterRestart: Boolean(afterTicks.reconciliationRequired),
+              repairCalls: providerCalls - callsAtStart,
+              addedAttempts: (afterTicks.deliveryAttempts ?? 0) - originalAttempts,
+              repairFailures: afterTicks.repairFailureCount ?? 0,
+              refundEligible: Boolean(afterTicks.refundEligible),
+            };
+            assert.equal(a.getOrderStatus(orderId)?.status, 'delivered');
+            await assert.rejects(
+              () => restarted.resolveUnrecoverableTaskRefund(task.taskId, OWNER_DID),
+              /REFUND_DENIED_ALREADY_DELIVERED/,
+            );
+            // Once matching bytes are back, the buyer can explicitly retry without paying again.
+            offline = false;
+            now += 1_000;
+            const repaired = await restarted.retryTaskDelivery(task.taskId, OWNER_DID);
+            assert.equal(repaired.status, 'delivered');
+            assert.equal(Boolean(repaired.reconciliationRequired), false);
+            assert.equal(Boolean(repaired.refundEligible), false);
+            assert.ok(restarted.getPrivateArtifactForOwner(task.taskId, OWNER_DID)?.bytes.equals(bytes));
+            assert.equal(usage(), 1);
+            assert.equal(wa.ledger.getOwnerBalances(OWNER_DID).availableAtomic, '18000000');
+            assert.equal(wa.ledger.getSellerPayableAtomic(SELLER_DID), '2000000');
+            assert.equal(wa.ledger.verifyLedgerConservation().balanced, true);
+            assert.deepEqual(observed, {
+              paused: true, scheduled: false, pausedAfterRestart: true, repairCalls: 1,
+              addedAttempts: 0, repairFailures: 0, refundEligible: false,
+            }, 'Manual reconciliation must pause repairs without counting delivery failures or suggesting a refund');
+            // Verify stale-counter consistency & local-copy pause clearing:
+            // Even if a previously saved task record carries stale failure counters and reconciliationRequired: true
+            // for an already-delivered order, public refundEligible MUST stay false, and restoring via an existing
+            // valid local copy MUST clear reconciliationRequired without calling the merchant.
+            const staleTaskFile = join(dir, 'tasks-store', 'tasks', task.taskId + '.json');
+            const staleJson = JSON.parse(readFileSync(staleTaskFile, 'utf8'));
+            now += 1_000;
+            writeFileSync(
+              staleTaskFile,
+              JSON.stringify({
+                ...staleJson,
+                status: 'paid_retrieving',
+                reconciliationRequired: true,
+                repairFailureCount: 5,
+                deliveryAttempts: 6,
+                refundEligible: true,
+                updatedAt: new Date(now).toISOString(),
+              }),
+            );
+            const staleReader = start(b, wb);
+            const staleView = staleReader.getTaskForOwner(task.taskId, OWNER_DID);
+            assert.equal(Boolean(staleView?.refundEligible), false, 'Authoritative delivered order must never advertise refundEligible even with stale counters');
+            assert.equal(Boolean(staleView?.reconciliationRequired), true);
+            const callsBeforeLocalSync = providerCalls;
+            const localCleared = await staleReader.retryTaskDelivery(task.taskId, OWNER_DID);
+            assert.equal(localCleared.status, 'delivered');
+            assert.equal(Boolean(localCleared.reconciliationRequired), false, 'Valid local copy must clear reconciliationRequired pause');
+            assert.equal(Boolean(localCleared.refundEligible), false);
+            assert.equal(providerCalls, callsBeforeLocalSync, 'Valid local copy sync must not call merchant');
           } else if (scenario === 'missing-file' || scenario === 'wrong-digest') {
             const before = first.getPrivateArtifactForOwner(task.taskId, OWNER_DID);
             assert.ok(before);
@@ -8882,6 +9000,318 @@ async function main(): Promise<void> {
               else process.env.AGENT_OS_ENV = prevProdDed;
             }
           }
+
+          // The production hosted worker sends both a payment header and the local identifier.
+          // Reuse the existing settled order and verify that moderation preserves delivery.
+          {
+            const { FIXED_PLATFORM_ADMIN_MAINNET_DID: moderator } =
+              await import('../../packages/lobby-server/src/auth/platform-admin.js');
+            const slug = 'ak-avatar-service';
+            const beforeCalls = akProviderCalls;
+            const beforeBalance = akWorker2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic;
+            const payment = encodeX402PaymentHeader({
+              paymentIdentifier: hostedPayId, network: 'ccd:testnet', asset: 'CCD',
+              payTo: SELLER_CCD, amountAtomic: '5000000', decimals: 6, payer: BUYER_A_DID,
+              settlementKind: 'hosted_allowance_payable', orderId: ordA.orderId,
+              internalPaymentId: internalPayA.internalPaymentId,
+            });
+            const failures: string[] = [];
+
+            // Active listing with seller API key temporarily offline:
+            // 1. Existing fulfilled purchase: authenticated recovery succeeds (200 + exact private PNG).
+            // 2. New purchase: fails closed (503 PROVIDER_KEY_MISSING) without consuming payment.
+            // 3. Pending purchase: preserves reconciliation (503, pendingDelivery: true) without provider execution.
+            // 4. Foreign buyer: receives identical opaque 404 (and invalid auth receives 401).
+            // 5. Restored seller key: normal operation resumes (pending completes + fulfilled recovers) without duplicate charges.
+            const pendingOfflinePayId = 'pi_offline_key_pending_1';
+            const pendingOfflineTx = 'e8'.repeat(32);
+            const activeSvcRail = akMarket2.getService(slug)!.paymentRails[0];
+            akMarket2.recordPendingDelivery({
+              slug,
+              txHash: pendingOfflineTx,
+              paymentId: 'pay_offline_key_pending_1',
+              paymentIdentifier: pendingOfflinePayId,
+              txEventIndex: 0,
+              ownerDid: BUYER_A_DID,
+              payer: BUYER_A_CCD,
+              network: 'ccd:testnet',
+              asset: 'CCD',
+              amountDisplay: '5',
+              paidRail: activeSvcRail,
+              originalInput: { prompt: 'Pending avatar while seller key offline', style: 'Nordic' },
+              providerStatus: 'not_started',
+              attemptCount: 0,
+              error: 'awaiting provider dispatch while seller key offline',
+              recordedAt: new Date().toISOString(),
+            });
+            const pendingOfflinePaymentHdr = encodeX402PaymentHeader({
+              paymentId: 'pay_offline_key_pending_1',
+              paymentIdentifier: pendingOfflinePayId,
+              txEventIndex: 0,
+              network: 'ccd:testnet',
+              asset: 'CCD',
+              payTo: SELLER_CCD,
+              amountAtomic: '5000000',
+              decimals: 6,
+              payer: BUYER_A_CCD,
+              txHash: pendingOfflineTx,
+              settlementKind: 'direct_onchain',
+            });
+            const origConsumeOffline = akMarket2.verifyAndConsumePayment.bind(akMarket2);
+            let offlineConsumeCalls = 0;
+            akMarket2.verifyAndConsumePayment = (...args) => {
+              offlineConsumeCalls += 1;
+              return origConsumeOffline(...args);
+            };
+            const keylessStore = new InMemoryLobbyStore(join(akDir, 'keyless-lobby.json'), true);
+            const keylessWorker = new HostedTreasuryWorker({
+              enabled: true,
+              network: 'ccd:testnet',
+              treasuryAddress: hostedTreasury,
+              persistPath: akLedgerPath,
+            });
+            const keylessSrv = await startLobbyServer({
+              port: 0,
+              store: keylessStore,
+              x402ServiceMarketplace: akMarket2,
+              hostedTreasuryWorker: keylessWorker,
+              devicePairingStore: akPairing,
+            });
+            try {
+              const keylessBase = `http://127.0.0.1:${keylessSrv.port}`;
+              // Case 1: Existing fulfilled purchase recovers cleanly (200 + exact private PNG) across all 3 modes
+              for (const hdrMode of ['identifier', 'x-payment', 'payment-signature'] as const) {
+                const recRes = await fetch(keylessBase + '/x402/services/' + slug + '/invoke', {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    authorization: 'Bearer ' + buyerAToken,
+                    'x-agent-os-recovery': '1',
+                    'x-payment-identifier': hostedPayId,
+                    ...(hdrMode === 'identifier' ? {} : { [hdrMode]: payment }),
+                  },
+                  body: '{}',
+                });
+                assert.equal(recRes.status, 200, `Fulfilled hosted recovery (${hdrMode}) must return 200 while seller key is offline`);
+                const recJson = (await recRes.json()) as typeof aRecBody & {
+                  output: typeof aRecBody.output & { privateArtifactId?: string };
+                };
+                assert.equal(recJson.recoveredExisting, true);
+                assert.equal(recJson.output.sha256, pngASha);
+                assert.ok(recJson.output.privateAccessToken);
+                assert.ok(recJson.output.privateArtifactId);
+                const dlRes = await fetch(
+                  keylessBase + '/x402/artifacts/' + encodeURIComponent(recJson.output.privateArtifactId),
+                  { headers: { authorization: 'Bearer ' + recJson.output.privateAccessToken } },
+                );
+                assert.equal(dlRes.status, 200);
+                assert.equal(createHash('sha256').update(Buffer.from(await dlRes.arrayBuffer())).digest('hex'), pngASha);
+              }
+
+              // Case 2: New non-recovery purchase fails closed (503) without consuming payment
+              const freshPaymentHdr = encodeX402PaymentHeader({
+                paymentId: 'pay_offline_key_new_1',
+                paymentIdentifier: 'pi_offline_key_new_1',
+                txEventIndex: 0,
+                network: 'ccd:testnet',
+                asset: 'CCD',
+                payTo: SELLER_CCD,
+                amountAtomic: '5000000',
+                decimals: 6,
+                payer: BUYER_A_CCD,
+                txHash: 'e9'.repeat(32),
+                settlementKind: 'direct_onchain',
+              });
+              const newExecRes = await fetch(keylessBase + '/x402/services/' + slug + '/invoke', {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  authorization: 'Bearer ' + buyerAToken,
+                  'x-payment': freshPaymentHdr,
+                },
+                body: JSON.stringify({ prompt: 'New paid call while seller key is offline' }),
+              });
+              assert.equal(newExecRes.status, 503, 'New execution while seller key is offline MUST return 503');
+              const newExecJson = (await newExecRes.json()) as { code?: string };
+              assert.equal(newExecJson.code, 'X402_SERVICE_PROVIDER_KEY_MISSING');
+              assert.equal(offlineConsumeCalls, 0, 'New purchase while seller key is offline MUST NOT consume payment');
+
+              // Case 3: Pending purchase preserves reconciliation without unauthorized provider execution
+              for (const pendMode of ['identifier', 'x-payment', 'payment-signature'] as const) {
+                const pendRes = await fetch(keylessBase + '/x402/services/' + slug + '/invoke', {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    authorization: 'Bearer ' + buyerAToken,
+                    'x-agent-os-recovery': '1',
+                    'x-payment-identifier': pendingOfflinePayId,
+                    ...(pendMode === 'identifier' ? {} : { [pendMode]: pendingOfflinePaymentHdr }),
+                  },
+                  body: '{}',
+                });
+                assert.equal(pendRes.status, 503, `Pending recovery (${pendMode}) while seller key offline MUST return 503`);
+                const pendJson = (await pendRes.json()) as { ok?: boolean; pendingDelivery?: boolean; code?: string };
+                assert.equal(pendJson.ok, false);
+                assert.equal(pendJson.pendingDelivery, true);
+                assert.equal(pendJson.code, 'X402_SERVICE_PROVIDER_KEY_MISSING');
+              }
+              assert.ok(
+                akMarket2.getPendingDeliveryByLookup(slug, { paymentIdentifier: pendingOfflinePayId, ownerScope: BUYER_A_DID }),
+                'Pending purchase record must remain preserved while seller key is offline',
+              );
+
+              // Case 4: Foreign buyer receives identical opaque 404 (fulfilled, pending, unknown), invalid auth gets 401, changed terms gets 409
+              const unauthOffline = await fetch(keylessBase + '/x402/services/' + slug + '/invoke', {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  authorization: 'Bearer invalid-token',
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': hostedPayId,
+                  'x-payment': payment,
+                },
+                body: '{}',
+              });
+              assert.equal(unauthOffline.status, 401, 'Invalid auth on offline-key recovery MUST return 401');
+
+              const foreignStatusBodies: Array<{ status: number; body: string }> = [];
+              for (const probe of [
+                { id: hostedPayId, hdr: payment },
+                { id: pendingOfflinePayId, hdr: pendingOfflinePaymentHdr },
+                { id: 'pi_offline_key_unknown_999', hdr: undefined },
+              ]) {
+                const fRes = await fetch(keylessBase + '/x402/services/' + slug + '/invoke', {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json',
+                    authorization: 'Bearer ' + buyerBToken,
+                    'x-agent-os-recovery': '1',
+                    'x-payment-identifier': probe.id,
+                    ...(probe.hdr ? { 'x-payment': probe.hdr } : {}),
+                  },
+                  body: '{}',
+                });
+                foreignStatusBodies.push({ status: fRes.status, body: await fRes.text() });
+              }
+              assert.equal(foreignStatusBodies[0].status, 404, 'Foreign buyer on fulfilled offline-key recovery MUST get 404');
+              assert.equal(foreignStatusBodies[1].status, 404, 'Foreign buyer on pending offline-key recovery MUST get 404');
+              assert.equal(foreignStatusBodies[2].status, 404, 'Foreign buyer on unknown offline-key recovery MUST get 404');
+              assert.equal(foreignStatusBodies[0].body, foreignStatusBodies[2].body, 'Foreign fulfilled vs unknown must be opaque');
+              assert.equal(foreignStatusBodies[1].body, foreignStatusBodies[2].body, 'Foreign pending vs unknown must be opaque');
+
+              const mismatchTermsOffline = await fetch(keylessBase + '/x402/services/' + slug + '/invoke', {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  authorization: 'Bearer ' + buyerAToken,
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': hostedPayId,
+                  'x-payment': payment,
+                },
+                body: JSON.stringify({ prompt: 'Tampered prompt during offline-key recovery' }),
+              });
+              assert.equal(mismatchTermsOffline.status, 409, 'Changed terms on offline-key recovery MUST return 409');
+
+              const wrongPaymentRef = encodeX402PaymentHeader({
+                paymentIdentifier: hostedPayId,
+                network: 'ccd:testnet',
+                asset: 'CCD',
+                payTo: SELLER_CCD,
+                amountAtomic: '5000000',
+                decimals: 6,
+                payer: BUYER_A_DID,
+                settlementKind: 'hosted_allowance_payable',
+                orderId: ordA.orderId,
+                internalPaymentId: 'hpay_wrong_ref_999',
+              });
+              const wrongRefOffline = await fetch(keylessBase + '/x402/services/' + slug + '/invoke', {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  authorization: 'Bearer ' + buyerAToken,
+                  'x-agent-os-recovery': '1',
+                  'x-payment-identifier': hostedPayId,
+                  'x-payment': wrongPaymentRef,
+                },
+                body: '{}',
+              });
+              assert.equal(wrongRefOffline.status, 404, 'Unverified hosted internalPaymentId on offline-key recovery MUST return opaque 404');
+              assert.equal(akProviderCalls, beforeCalls, 'Offline-key recovery checks must trigger zero provider calls');
+              assert.equal(offlineConsumeCalls, 0, 'Offline-key recovery checks must trigger zero payment admissions');
+              assert.equal(akWorker2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, beforeBalance);
+            } finally {
+              await keylessSrv.close();
+            }
+
+            // Case 5: Restored seller key (back on akLobby2 with configured key) -> pending purchase resumes & completes,
+            // and fulfilled purchase still recovers, both with ZERO duplicate payment admissions or charges!
+            const restoredPendingRes = await fetch(base2 + '/x402/services/' + slug + '/invoke', {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                authorization: 'Bearer ' + buyerAToken,
+                'x-agent-os-recovery': '1',
+                'x-payment-identifier': pendingOfflinePayId,
+                'x-payment': pendingOfflinePaymentHdr,
+              },
+              body: '{}',
+            });
+            assert.equal(restoredPendingRes.status, 200, 'Pending purchase must resume and complete once seller key is restored');
+            const restoredPendingJson = (await restoredPendingRes.json()) as {
+              ok?: boolean;
+              output?: { privateAccessToken?: string; privateArtifactId?: string; sha256?: string };
+            };
+            assert.equal(restoredPendingJson.ok, true);
+            assert.ok(restoredPendingJson.output?.privateAccessToken);
+            assert.equal(offlineConsumeCalls, 0, 'Resuming pending purchase after key restoration MUST NOT consume payment again');
+            assert.equal(akProviderCalls, beforeCalls + 1, 'Pending purchase should invoke provider exactly once after key restoration');
+            const restoredFulfilledRes = await fetch(base2 + '/x402/services/' + slug + '/invoke', {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                authorization: 'Bearer ' + buyerAToken,
+                'x-agent-os-recovery': '1',
+                'x-payment-identifier': hostedPayId,
+                'x-payment': payment,
+              },
+              body: '{}',
+            });
+            assert.equal(restoredFulfilledRes.status, 200, 'Fulfilled purchase must still recover cleanly after key restoration');
+            assert.equal(akProviderCalls, beforeCalls + 1, 'Fulfilled recovery after key restoration MUST NOT invoke provider');
+            assert.equal(offlineConsumeCalls, 0, 'Zero duplicate payment admissions after seller key restoration');
+            assert.equal(akWorker2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, beforeBalance);
+            akMarket2.verifyAndConsumePayment = origConsumeOffline;
+            const afterRestoreCalls = akProviderCalls;
+
+            akMarket2.updateServiceStatus(slug, moderator, 'quarantined', { isAdmin: true });
+            for (const state of ['quarantined', 'deleted'] as const) {
+              if (state === 'deleted') akMarket2.deleteService(slug, moderator, { isAdmin: true });
+              for (const includePayment of [false, true]) {
+                const label = state + (includePayment ? ' hosted with X-PAYMENT' : ' hosted identifier');
+                const response = await fetch(base2 + '/x402/services/' + slug + '/invoke', {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json', authorization: 'Bearer ' + buyerAToken,
+                    'x-agent-os-recovery': '1', 'x-payment-identifier': hostedPayId,
+                    'x-idempotency-key': hostedPayId,
+                    ...(includePayment ? { 'x-payment': payment } : {}),
+                  },
+                  body: '{}',
+                });
+                const data = (await response.json()) as typeof aRecBody;
+                assert.equal(akProviderCalls, afterRestoreCalls, label + ' called the provider');
+                assert.equal(akWorker2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, beforeBalance, label);
+                if (response.status !== 200) {
+                  failures.push(label + ' got ' + response.status);
+                  continue;
+                }
+                assert.equal(data.recoveredExisting, true, label);
+                assert.ok(data.output.privateAccessToken, label);
+                assert.equal(data.output.sha256, pngASha, label);
+              }
+            }
+            assert.deepEqual(failures, [], 'Hosted buyer must retain access to the existing PNG');
+          }
         } finally {
           await akLobby2.close();
           akWorker2.close();
@@ -9390,6 +9820,434 @@ async function main(): Promise<void> {
                   finalized: true,
                 });
 
+                // AO-36AK.3. Test the website debit boundary, before seeding any paid orders.
+                // The listing is still active and backendReady. Only the lobby key is unavailable.
+                {
+                  const guardDir = mkdtempSync(join(prodCbDir, 'offline-hosted-'));
+                  const guardWorker = new HostedTreasuryWorker({
+                    enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: prodLedgerPath,
+                  });
+                  process.env.AGENT_OS_HOSTED_TASKS_PATH = join(guardDir, 'tasks.json');
+                  try {
+                    const guard = await startLobbyServer({
+                      port: 0,
+                      store: new InMemoryLobbyStore(join(guardDir, 'empty-lobby.json'), true),
+                      x402ServiceMarketplace: prodMarket1,
+                      hostedTreasuryWorker: guardWorker,
+                    });
+                    try {
+                      const before = prodWSeed.ledger.getOwnerBalances(BUYER_A_DID);
+                      assert.equal(before.availableAtomic, '30000000');
+                      assert.equal(prodMarket1.getService('prod-cb-service')?.status, 'active');
+                      assert.equal(prodMarket1.getService('prod-cb-service')?.backendReady, true);
+                      const response = await fetch('http://127.0.0.1:' + guard.port + '/api/v1/hosted-tasks', {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken },
+                        body: JSON.stringify({
+                          serviceSlug: 'prod-cb-service', budgetId: prodPol.budgetId, agentDid: prodPol.agentDid,
+                          prompt: 'One private avatar', intentId: 'offline-web-first-sale', awaitCompletion: true,
+                        }),
+                      });
+                      const body = (await response.json()) as {
+                        code?: string; error?: string; task?: { status: string; statusDetail?: string };
+                      };
+                      const after = prodWSeed.ledger.getOwnerBalances(BUYER_A_DID);
+                      const summary = prodSeedEng.getBudgetSummary(prodPol.budgetId);
+                      assert.deepEqual({
+                        available: after.availableAtomic, held: after.heldAtomic,
+                        payable: prodWSeed.ledger.getSellerPayableAtomic(SELLER_DID),
+                        committed: summary?.budget.distinctCommittedOrders, holds: summary?.openHolds.orderCount,
+                        providerCalls: prodInternalUpstreamCalls,
+                      }, {
+                        available: before.availableAtomic, held: before.heldAtomic, payable: '0',
+                        committed: 0, holds: 0, providerCalls: 0,
+                      }, 'An offline seller must not consume buyer funds or a Spend Control allowance');
+                      assert.ok([201, 400, 503].includes(response.status), String(response.status));
+                      assert.ok(!['paid_retrieving', 'delivered', 'verifying_payment'].includes(body.task?.status ?? ''));
+                      assert.match([body.code, body.error, body.task?.statusDetail].join(' '), /provider|offline|unavailable|key missing/i);
+
+                      // Guard 2: Separate `settle-internal` endpoint MUST also fail closed with zero debit
+                      // and immediately release the pre-submit Spend Control reservation when the seller key is offline!
+                      const offlineResv = await prodSeedEng.requestOrderReservation({
+                        budgetId: prodPol.budgetId,
+                        idempotencyKey: 'offline_settle_internal_1',
+                        requestDigest: 'offline_settle_internal_req_1',
+                        buyerAgentDid: prodPol.agentDid,
+                        connectorId: 'direct-api',
+                        fundingSource: 'hosted_balance',
+                        quote: {
+                          network: 'ccd:testnet',
+                          assetId: 'CCD',
+                          purchaseAtomic: '2000000',
+                          feeAssetId: 'CCD',
+                          buyerFeeAtomic: '0',
+                          sellerDid: SELLER_DID,
+                          sellerOrigin: 'http://127.0.0.1',
+                          serviceSlug: 'prod-cb-service',
+                          payeeAddress: SELLER_CCD,
+                          operation: 'x402-pay',
+                          quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+                        },
+                        payerAvailableAssetAtomic: 30_000_000n,
+                        payerAvailableFeeAtomic: 30_000_000n,
+                      });
+                      assert.equal(offlineResv.ok, true);
+                      assert.equal(prodSeedEng.getBudgetSummary(prodPol.budgetId)?.openHolds.orderCount, 1);
+                      const offlineSettleRes = await fetch(
+                        `http://127.0.0.1:${guard.port}/api/v1/hosted-balance/orders/${encodeURIComponent(offlineResv.order!.orderId)}/settle-internal`,
+                        {
+                          method: 'POST',
+                          headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken },
+                          body: '{}',
+                        },
+                      );
+                      assert.equal(offlineSettleRes.status, 503, 'settle-internal MUST return 503 when seller key is offline');
+                      const offlineSettleJson = (await offlineSettleRes.json()) as { ok?: boolean; code?: string };
+                      assert.equal(offlineSettleJson.ok, false);
+                      assert.equal(offlineSettleJson.code, 'X402_SERVICE_PROVIDER_KEY_MISSING');
+                      assert.equal(prodSeedEng.getOrderStatus(offlineResv.order!.orderId)?.status, 'failed_before_submit');
+                      assert.equal(prodSeedEng.getBudgetSummary(prodPol.budgetId)?.openHolds.orderCount, 0, 'Offline settle-internal must release Spend Control hold immediately');
+                      assert.equal(prodWSeed.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, before.availableAtomic);
+                      assert.equal(prodWSeed.ledger.getSellerPayableAtomic(SELLER_DID), '0');
+
+                      // Guard 3: `settle-internal` MUST also fail closed (410) when listing is quarantined (even with key online!)
+                      const { FIXED_PLATFORM_ADMIN_MAINNET_DID: qAdminDid } =
+                        await import('../../packages/lobby-server/src/auth/platform-admin.js');
+                      prodMarket1.publishService({
+                        slug: 'prod-cb-quarantine-guard',
+                        title: 'Quarantine Guard Service',
+                        description: 'Tests settle-internal refusal on quarantined listing',
+                        category: 'image-avatars',
+                        outputType: 'image/png',
+                        agentDid: 'did:ccd:testnet:agent:prod-cb-qguard',
+                        agentName: 'QGuard',
+                        publisherDid: SELLER_DID,
+                        lobbyId: prodLobbyId,
+                        executionMode: 'lobby-api',
+                        provider: 'openai',
+                        modelId: 'gpt-image-2',
+                        backendReady: true,
+                        paymentRails: [
+                          {
+                            chain: 'ccd:testnet',
+                            networkName: 'Concordium Testnet',
+                            asset: 'CCD',
+                            amountDisplay: '2',
+                            amountUsdEstimate: 0.01,
+                            payTo: SELLER_CCD,
+                            scheme: 'x402-concordium',
+                          },
+                        ],
+                      });
+                      prodMarket1.updateServiceStatus('prod-cb-quarantine-guard', qAdminDid, 'quarantined', {
+                        isAdmin: true,
+                        reason: 'Guard test quarantine',
+                      });
+                      const qResv = await prodSeedEng.requestOrderReservation({
+                        budgetId: prodPol.budgetId,
+                        idempotencyKey: 'quarantine_settle_internal_1',
+                        requestDigest: 'quarantine_settle_internal_req_1',
+                        buyerAgentDid: prodPol.agentDid,
+                        connectorId: 'direct-api',
+                        fundingSource: 'hosted_balance',
+                        quote: {
+                          network: 'ccd:testnet',
+                          assetId: 'CCD',
+                          purchaseAtomic: '2000000',
+                          feeAssetId: 'CCD',
+                          buyerFeeAtomic: '0',
+                          sellerDid: SELLER_DID,
+                          sellerOrigin: 'http://127.0.0.1',
+                          serviceSlug: 'prod-cb-quarantine-guard',
+                          payeeAddress: SELLER_CCD,
+                          operation: 'x402-pay',
+                          quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+                        },
+                        payerAvailableAssetAtomic: 30_000_000n,
+                        payerAvailableFeeAtomic: 30_000_000n,
+                      });
+                      assert.equal(qResv.ok, true);
+                      const keyedGuardWorker = new HostedTreasuryWorker({
+                        enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: prodLedgerPath,
+                      });
+                      const keyedGuardSrv = await startLobbyServer({
+                        port: 0,
+                        store: prodStore,
+                        x402ServiceMarketplace: prodMarket1,
+                        hostedTreasuryWorker: keyedGuardWorker,
+                      });
+                      try {
+                        const qSettleRes = await fetch(
+                          `http://127.0.0.1:${keyedGuardSrv.port}/api/v1/hosted-balance/orders/${encodeURIComponent(qResv.order!.orderId)}/settle-internal`,
+                          {
+                            method: 'POST',
+                            headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken },
+                            body: '{}',
+                          },
+                        );
+                        assert.equal(qSettleRes.status, 410, 'settle-internal MUST return 410 when listing is quarantined');
+                        const qSettleJson = (await qSettleRes.json()) as { ok?: boolean; code?: string };
+                        assert.equal(qSettleJson.ok, false);
+                        assert.equal(qSettleJson.code, 'X402_SERVICE_QUARANTINED');
+                        assert.equal(prodSeedEng.getOrderStatus(qResv.order!.orderId)?.status, 'failed_before_submit');
+                        assert.equal(prodSeedEng.getBudgetSummary(prodPol.budgetId)?.openHolds.orderCount, 0);
+                        assert.equal(prodWSeed.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, before.availableAtomic);
+                        assert.equal(prodWSeed.ledger.getSellerPayableAtomic(SELLER_DID), '0');
+
+                        // Guard 4: Approved website task MUST immediately release its Spend Control allowance slot
+                        // when the seller key goes offline before submission (never leaving a hold stuck until expiry!)
+                        const apprPol = makeSignedPolicy(
+                          {
+                            policyId: 'pol_prod_cb_appr_guard',
+                            budgetId: 'bdg_prod_cb_appr_guard',
+                            ownerDid: BUYER_A_DID,
+                            network: 'ccd:testnet',
+                            payerAddress: hostedTreasury,
+                            fundingSource: 'hosted_balance',
+                            sellerScope: { mode: 'explicit_any_verified' },
+                            serviceScope: { mode: 'explicit_any_for_seller' },
+                          },
+                          {
+                            maxPerOrderAtomic: '5000000',
+                            maxDailyAtomic: '10000000',
+                            autoApproveMaxAtomic: '1000000', // 1 CCD < 2 CCD service price -> requires owner approval!
+                            maxBuyerFeeAtomic: '1000000',
+                          },
+                        );
+                        await prodSeedEng.registerOrUpdatePolicy(apprPol);
+                        const createApprRes = await fetch(`http://127.0.0.1:${keyedGuardSrv.port}/api/v1/hosted-tasks`, {
+                          method: 'POST',
+                          headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken },
+                          body: JSON.stringify({
+                            serviceSlug: 'prod-cb-service',
+                            budgetId: apprPol.budgetId,
+                            agentDid: apprPol.agentDid,
+                            prompt: 'Approved task before seller key outage',
+                            intentId: 'approved-before-offline-guard',
+                            awaitCompletion: true,
+                          }),
+                        });
+                        assert.equal(createApprRes.status, 201);
+                        const createApprJson = (await createApprRes.json()) as {
+                          task?: { taskId: string; status: string; orderId?: string };
+                        };
+                        assert.equal(createApprJson.task?.status, 'waiting_approval');
+                        const apprOrderId = createApprJson.task!.orderId!;
+                        assert.ok(apprOrderId);
+                        assert.equal(prodSeedEng.getOrderStatus(apprOrderId)?.status, 'approval_pending');
+
+                        // Owner approves the order (status -> authorized, still holding 1 allowance slot!)
+                        const apprOrdRec = prodSeedEng.getOrderStatus(apprOrderId);
+                        assert.ok(apprOrdRec?.approvalChallenge?.challengeId);
+                        const apprDecision = await prodSeedEng.resolveOwnerApproval({
+                          orderId: apprOrderId,
+                          decision: 'approve',
+                          evidence: {
+                            challengeId: apprOrdRec!.approvalChallenge!.challengeId,
+                            signerDid: BUYER_A_DID,
+                            scheme: 'concordium-ed25519',
+                            signature: 'sig_owner_approved_guard',
+                            signedAt: new Date().toISOString(),
+                            originChannel: 'owner_desktop_ui',
+                          },
+                          payerAvailableAssetAtomic: 30_000_000n,
+                          payerAvailableFeeAtomic: 30_000_000n,
+                        });
+                        assert.equal(apprDecision.ok, true);
+                        assert.equal(prodSeedEng.getOrderStatus(apprOrderId)?.status, 'reserved');
+                        assert.equal(prodSeedEng.getBudgetSummary(apprPol.budgetId)?.openHolds.orderCount, 1);
+
+                        // Now seller key is offline (execute the approved task against `guard` which has empty-lobby.json):
+                        const runApprOfflineRes = await fetch(`http://127.0.0.1:${guard.port}/api/v1/hosted-tasks`, {
+                          method: 'POST',
+                          headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken },
+                          body: JSON.stringify({
+                            serviceSlug: 'prod-cb-service',
+                            budgetId: apprPol.budgetId,
+                            agentDid: apprPol.agentDid,
+                            prompt: 'Approved task before seller key outage',
+                            intentId: 'approved-before-offline-guard',
+                            awaitCompletion: true,
+                          }),
+                        });
+                        assert.equal(runApprOfflineRes.status, 201);
+                        const runApprOfflineJson = (await runApprOfflineRes.json()) as {
+                          task?: { status: string; statusDetail?: string };
+                        };
+                        assert.equal(runApprOfflineJson.task?.status, 'failed');
+                        assert.equal(
+                          prodSeedEng.getOrderStatus(apprOrderId)?.status,
+                          'failed_before_submit',
+                          'Approved task failing on offline seller key MUST transition order to failed_before_submit',
+                        );
+                        assert.equal(
+                          prodSeedEng.getBudgetSummary(apprPol.budgetId)?.openHolds.orderCount,
+                          0,
+                          'Approved task failing on offline seller key MUST release Spend Control allowance slot immediately!',
+                        );
+                        assert.equal(prodSeedEng.getBudgetSummary(apprPol.budgetId)?.budget.distinctCommittedOrders, 0);
+                        assert.equal(prodWSeed.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, before.availableAtomic);
+                        assert.equal(prodWSeed.ledger.getOwnerBalances(BUYER_A_DID).heldAtomic, '0');
+                        assert.equal(prodWSeed.ledger.getSellerPayableAtomic(SELLER_DID), '0');
+                      } finally {
+                        await keyedGuardSrv.close();
+                        keyedGuardWorker.close();
+                      }
+                    } finally {
+                      await guard.close();
+                    }
+                  } finally {
+                    process.env.AGENT_OS_HOSTED_TASKS_PATH = prodTasksPath;
+                    guardWorker.close();
+                  }
+                }
+
+                // AO-36AK.3. The seller can edit a listing while a buyer is confirming a quote.
+                // No funds have moved yet. These cases must never use paid-recovery repricing rules.
+                {
+                  const failures: string[] = [];
+                  for (const path of ['website', 'internal'] as const) {
+                    for (const change of ['price', 'payee', 'missing', 'malformed', 'oneMicroUp', 'oneMicroDown', 'leadingDot', 'exponent'] as const) {
+                      const label = path + '-' + change;
+                      const d = mkdtempSync(join(prodCbDir, 'terms-' + label + '-'));
+                      const snapshot = join(d, 'market.json');
+                      const market = new X402ServiceMarketplaceStore({ persistPath: snapshot, seedDefaults: false });
+                      const listing = {
+                        slug: 'terms-test', title: 'Terms fixture', description: 'Test change before payment',
+                        publisherDid: SELLER_DID, lobbyId: prodLobbyId, provider: 'openai' as const,
+                        executionMode: 'lobby-api' as const, modelId: 'gpt-image-2', backendReady: true,
+                        outputType: 'image/png' as const, buyerRequirements: { notInEmbargo: false, requiredFacts: [] },
+                        paymentRails: [{ chain: 'ccd:testnet', asset: 'CCD', amountDisplay: '2', payTo: SELLER_CCD }],
+                      };
+                      const original = market.publishService(listing);
+                      const ordersFile = join(d, 'orders.sqlite');
+                      const orders = new AuthoritativeOrderEngine({ persistPath: ordersFile, requireCryptographicVerification: false });
+                      const worker = new HostedTreasuryWorker({
+                        enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: join(d, 'ledger.sqlite'),
+                      });
+                      process.env.AGENT_OS_ORDER_ENGINE_PATH = ordersFile;
+                      process.env.AGENT_OS_HOSTED_TASKS_PATH = join(d, 'tasks.json');
+                      try {
+                        const pol = makeSignedPolicy({
+                          policyId: 'pol_terms', budgetId: 'bdg_terms', ownerDid: BUYER_A_DID,
+                          ownerAccountAddress: BUYER_A_CCD, payerAddress: hostedTreasury, fundingSource: 'hosted_balance',
+                          approvalMode: 'ask_every_time', network: 'ccd:testnet',
+                          sellerScope: { mode: 'explicit_any_verified' }, serviceScope: { mode: 'explicit_any_for_seller' },
+                        }, { autoApproveMaxAtomic: null });
+                        await orders.registerOrUpdatePolicy(pol);
+                        worker.ledger.registerDepositBinding(BUYER_A_DID, BUYER_A_CCD);
+                        worker.ledger.creditFinalizedDeposit({
+                          ownerDid: BUYER_A_DID, senderAddress: BUYER_A_CCD, recipientAddress: hostedTreasury,
+                          amountAtomic: '20000000', txHash: 'cd'.repeat(32), finalizedBlockHeight: 55_700_051n, finalized: true,
+                        });
+                        const srv = await startLobbyServer({
+                          port: 0, store: prodStore, x402ServiceMarketplace: market, hostedTreasuryWorker: worker,
+                        });
+                        try {
+                          const post = async (url: string, body: object) => fetch('http://127.0.0.1:' + srv.port + url, {
+                            method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + buyerAToken },
+                            body: JSON.stringify(body),
+                          });
+                          const task = {
+                            serviceSlug: original.slug, budgetId: pol.budgetId, agentDid: pol.agentDid,
+                            intentId: 'terms-' + label, prompt: 'One private avatar', awaitCompletion: true,
+                          };
+                          const first = await post('/api/v1/hosted-tasks', task);
+                          assert.equal(first.status, 201);
+                          const pending = (await first.json()) as { task: { orderId: string; status: string } };
+                          assert.equal(pending.task.status, 'waiting_approval');
+                          const id = pending.task.orderId;
+                          const approved = await orders.resolveOwnerApproval({
+                            orderId: id, decision: 'approve',
+                            evidence: {
+                              challengeId: orders.getOrderStatus(id)!.approvalChallenge!.challengeId,
+                              signerDid: BUYER_A_DID, scheme: 'concordium-ed25519', signature: 'sig_terms_fixture',
+                              signedAt: new Date().toISOString(), originChannel: 'owner_desktop_ui',
+                            },
+                            payerAvailableAssetAtomic: 20_000_000n, payerAvailableFeeAtomic: 20_000_000n,
+                          });
+                          assert.equal(approved.order?.status, 'reserved');
+                          assert.equal(approved.order?.quote.purchaseAtomic, '2000000');
+                          assert.equal(approved.order?.quote.payeeAddress, SELLER_CCD);
+                          const callsBefore = prodInternalUpstreamCalls;
+                          if (change === 'missing') rmSync(snapshot);
+                          else if (change === 'malformed') writeFileSync(snapshot, '{', 'utf8');
+                          else if (change === 'leadingDot' || change === 'exponent') {
+                            // Existing snapshots may contain positive Number()-compatible seller prices
+                            // even after future publication validation is tightened. Exercise the reader.
+                            const saved = JSON.parse(readFileSync(snapshot, 'utf8')) as {
+                              services: Array<{ slug: string; paymentRails: Array<{ amountDisplay: string }> }>;
+                            };
+                            const rail = saved.services.find((s) => s.slug === original.slug)?.paymentRails[0];
+                            assert.ok(rail, 'Expected the original CCD rail in the persisted marketplace');
+                            rail.amountDisplay = change === 'leadingDot' ? '.5' : '3e0';
+                            writeFileSync(snapshot, JSON.stringify(saved), 'utf8');
+                          } else market.publishService({
+                            ...listing, mode: 'edit', expectedRevision: original.revision, requireExpectedRevision: true,
+                            confirmPayeeChange: true,
+                            paymentRails: [{
+                              chain: 'ccd:testnet', asset: 'CCD',
+                              amountDisplay: change === 'price' ? '3'
+                                : change === 'oneMicroUp' ? '2.000001'
+                                : change === 'oneMicroDown' ? '1.999999' : '2',
+                              payTo: change === 'payee' ? BUYER_B_CCD : SELLER_CCD,
+                            }],
+                          });
+                          const response = path === 'website'
+                            ? await post('/api/v1/hosted-tasks', task)
+                            : await post('/api/v1/hosted-balance/orders/' + encodeURIComponent(id) + '/settle-internal', {});
+                          const result = (await response.json()) as { ok?: boolean; task?: { status?: string } };
+                          assert.ok(!JSON.stringify(result).includes('market.json'), label + ' exposed the marketplace path');
+                          const order = orders.getOrderStatus(id);
+                          const balance = worker.ledger.getOwnerBalances(BUYER_A_DID);
+                          const summary = orders.getBudgetSummary(pol.budgetId);
+                          const refused = path === 'website' && response.status === 201
+                            ? result.task?.status === 'failed'
+                            : [400, 404, 409, 410, 503].includes(response.status) && result.ok === false;
+                          if (!refused || !order || order.submissionAttempt || order.settlement || order.reservationActive ||
+                              summary?.openHolds.orderCount !== 0 || summary?.budget.distinctCommittedOrders !== 0 ||
+                              balance.availableAtomic !== '20000000' || balance.heldAtomic !== '0' ||
+                              worker.ledger.getSellerPayableAtomic(SELLER_DID) !== '0' ||
+                              worker.ledger.findInternalOrderPayment(id) || prodInternalUpstreamCalls !== callsBefore) {
+                            failures.push(label + ' HTTP ' + response.status + ' ' + order?.status +
+                              ' openHolds=' + summary?.openHolds.orderCount + ' available=' + balance.availableAtomic);
+                          }
+                        } finally {
+                          await srv.close();
+                        }
+                      } finally {
+                        process.env.AGENT_OS_ORDER_ENGINE_PATH = prodOrderPath;
+                        process.env.AGENT_OS_HOSTED_TASKS_PATH = prodTasksPath;
+                        worker.close();
+                        orders.close();
+                      }
+                    }
+                  }
+                  assert.deepEqual(failures, [], 'Refuse stale or unverifiable terms before first payment');
+                  // Publication validation must reject non-canonical decimal formats & over-precision CCD amounts
+                  const pubCheckStore = new X402ServiceMarketplaceStore({ seedDefaults: false });
+                  for (const badAmt of ['.5', '3e0', '0.0000001']) {
+                    assert.throws(
+                      () =>
+                        pubCheckStore.publishService({
+                          slug: 'bad-amt-check',
+                          title: 'Bad Amount Check',
+                          description: 'Rejects unsupported decimal representation',
+                          publisherDid: SELLER_DID,
+                          lobbyId: prodLobbyId,
+                          provider: 'openai',
+                          executionMode: 'lobby-api',
+                          modelId: 'gpt-image-2',
+                          backendReady: true,
+                          outputType: 'image/png',
+                          paymentRails: [{ chain: 'ccd:testnet', asset: 'CCD', amountDisplay: badAmt, payTo: SELLER_CCD }],
+                        }),
+                      /X402_PAYMENT_INVALID/,
+                      `publishService must reject unsupported CCD amount "${badAmt}"`,
+                    );
+                  }
+                }
+
                 // Seed 5 settled orders (internal PNG, internal JSON 202->200, external PNG x2, external JSON 202->200)
                 // with matching persisted tasks in `paid_retrieving`, then execute them strictly via `server.ts`'s REAL
                 // production `HostedTaskRunner` HTTP endpoints!
@@ -9677,6 +10535,52 @@ async function main(): Promise<void> {
                 });
                 try {
                   const pBase2 = `http://127.0.0.1:${prodSrv2.port}`;
+
+                  // AO-36AK.3. A provider already accepted this paid job. An explicit offline-key
+                  // pending envelope carries no new evidence of a failed fulfillment attempt.
+                  // The existing 202 -> 200 control below verifies reuse of the original job.
+                  {
+                    const savedFetch = globalThis.fetch;
+                    let polls = 0;
+                    const balance = prodW2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic;
+                    globalThis.fetch = (async (input: any, init?: any) => {
+                      const target = typeof input === 'string' ? input : input instanceof URL ? input.href : String(input?.url || '');
+                      if (!target.includes('/x402/services/prod-cb-json-202/invoke')) return savedFetch(input, init);
+                      polls += 1;
+                      return new Response(JSON.stringify({
+                        ok: false, code: 'X402_SERVICE_PROVIDER_KEY_MISSING', pendingDelivery: true,
+                        retryable: true, orderId: intJson202Seed.orderId, error: 'Provider key temporarily unavailable.',
+                      }), { status: 503, headers: { 'content-type': 'application/json' } });
+                    }) as typeof globalThis.fetch;
+                    try {
+                      const actionUrl = pBase2 + '/api/v1/hosted-tasks/' + encodeURIComponent(intJson202Seed.taskId) + '/retry-delivery';
+                      for (let i = 0; i < 5; i++) {
+                        const response = await fetch(actionUrl, {
+                          method: 'POST', headers: { Authorization: 'Bearer ' + buyerAToken },
+                        });
+                        assert.equal(response.status, 200);
+                        const { task } = (await response.json()) as {
+                          task: {
+                            status: string; providerJobId?: string; hasPrivateArtifact?: boolean;
+                            deliveryAttempts?: number; refundEligible?: boolean; nextRetryAfterIso?: string;
+                            reconciliationRequired?: boolean;
+                          };
+                        };
+                        assert.equal(task.status, 'paid_retrieving');
+                        assert.equal(task.providerJobId, 'int_json_202_job');
+                        assert.equal(task.hasPrivateArtifact, false);
+                        if (i === 4) {
+                          assert.equal(Boolean(task.refundEligible), false, 'Pending key outage alone must not unlock a refund');
+                          assert.equal(task.deliveryAttempts ?? 0, 0, 'No qualifying provider failure occurred');
+                          assert.ok(task.nextRetryAfterIso || task.reconciliationRequired, 'Retain a recovery path');
+                        }
+                      }
+                      assert.ok(polls > 0, 'The offline-key response must reach the internal delivery adapter');
+                      assert.equal(prodW2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, balance);
+                    } finally {
+                      globalThis.fetch = savedFetch;
+                    }
+                  }
 
                   // AO-36AK.3. A manual reconciliation flag stops polling without authorizing a refund.
                   // Keep both existing ordinary 202 -> 200 controls and reuse their settled orders.

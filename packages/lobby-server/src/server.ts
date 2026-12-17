@@ -918,6 +918,57 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     })();
     return [...(options.verifiedExternalCatalog ?? []), ...envEntries];
   };
+  const checkInternalServiceReadyForHostedDebit = async (
+    serviceSlug: string,
+  ): Promise<
+    | { ok: true; svc: NonNullable<ReturnType<typeof x402ServiceMarketplace.getService>> }
+    | { ok: false; status: number; code: string; error: string }
+  > => {
+    try {
+      x402ServiceMarketplace.syncFromDisk({ strict: true });
+    } catch {
+      // Never disclose internal filesystem paths to buyers; fail closed with a recoverable error!
+      return {
+        ok: false,
+        status: 503,
+        code: 'X402_MARKETPLACE_UNAVAILABLE',
+        error: `X402_MARKETPLACE_UNAVAILABLE: Service "${serviceSlug}" marketplace terms could not be verified right now; no hosted funds or Spend Control allowance were consumed. Please retry shortly.`,
+      };
+    }
+    const svc = x402ServiceMarketplace.getService(serviceSlug);
+    if (!svc) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'X402_SERVICE_NOT_FOUND',
+        error: `X402_SERVICE_NOT_FOUND: Service "${serviceSlug}" is unavailable or removed; no hosted funds or Spend Control allowance were consumed.`,
+      };
+    }
+    if (svc.status === 'quarantined' || svc.status === 'paused') {
+      const isQuarantined = svc.status === 'quarantined';
+      return {
+        ok: false,
+        status: isQuarantined ? 410 : 503,
+        code: isQuarantined ? 'X402_SERVICE_QUARANTINED' : 'X402_SERVICE_UNAVAILABLE',
+        error: `${isQuarantined ? 'X402_SERVICE_QUARANTINED' : 'X402_SERVICE_UNAVAILABLE'}: Service "${svc.slug}" is currently ${svc.status} and unavailable for hosted settlement; no hosted funds or Spend Control allowance were consumed.`,
+      };
+    }
+    const resolvedSellerKey = svc.lobbyId
+      ? await resolveProviderKey(store, svc.lobbyId, svc.provider, svc.agentRoleId).catch(() => null)
+      : null;
+    const hasLiveSellerBackend =
+      (svc.executionMode === 'mcp-tool' && Array.isArray(svc.mcpConnectors) && svc.mcpConnectors.length > 0) ||
+      Boolean(resolvedSellerKey?.apiKey);
+    if (!hasLiveSellerBackend) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'X402_SERVICE_PROVIDER_KEY_MISSING',
+        error: `X402_SERVICE_PROVIDER_KEY_MISSING: Service "${svc.slug}" provider key is currently unavailable; no hosted funds or Spend Control allowance were consumed.`,
+      };
+    }
+    return { ok: true, svc };
+  };
   const hostedTaskRunner =
     options.hostedTaskRunner ??
     new HostedTaskRunner({
@@ -1000,12 +1051,29 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             expectedContentType: expectedExtContentType,
           };
         }
-        const svc = x402ServiceMarketplace.getService(serviceSlug);
-        if (!svc) return null;
+        const ready = await checkInternalServiceReadyForHostedDebit(serviceSlug);
+        if (!ready.ok) {
+          if (ready.code === 'X402_SERVICE_NOT_FOUND') return null;
+          throw new Error(ready.error);
+        }
+        const svc = ready.svc;
         const rail = svc.paymentRails.find(
           (r) => r.chain.toLowerCase() === network.toLowerCase() && r.asset.toUpperCase() === 'CCD',
         );
         if (!rail) return null;
+        let quotedPurchaseAtomic: string;
+        try {
+          const fracLen = String(rail.amountDisplay || '').trim().split('.')[1]?.length ?? 0;
+          const parsedAtomic = decimalToBaseUnits(rail.amountDisplay, 6);
+          if (fracLen > 6 || parsedAtomic <= 0n) {
+            throw new Error('Non-positive or over-precision CCD amount.');
+          }
+          quotedPurchaseAtomic = parsedAtomic.toString();
+        } catch {
+          throw new Error(
+            `X402_MARKETPLACE_UNAVAILABLE: Service "${svc.slug}" live price format could not be verified; no hosted funds or Spend Control allowance were consumed.`,
+          );
+        }
         return {
           route: 'internal_payable',
           serviceSlug: svc.slug,
@@ -1015,7 +1083,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           network,
           assetId: rail.asset.toUpperCase(),
           feeAssetId: 'CCD',
-          purchaseAtomic: decimalToBaseUnits(rail.amountDisplay, 6).toString(),
+          purchaseAtomic: quotedPurchaseAtomic,
           buyerFeeAtomic: '0',
           feePayer: 'operator',
           payeeAddress: rail.payTo,
@@ -1115,6 +1183,22 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             detail: invReconciliationRequired
               ? `Paid (order ${order.orderId}), provider job "${invAcceptedJobId || existingProviderJobId || 'unconfirmed'}" requires reconciliation (another retry will not re-create the job); check verified status or contact support with order ${order.orderId}.`
               : `Internal merchant accepted async job "${invAcceptedJobId || stableOpId}" (HTTP 202); delivery still pending.`,
+          };
+        }
+        if (
+          invRes.status === 503 &&
+          invData?.pendingDelivery === true &&
+          invData?.code === 'X402_SERVICE_PROVIDER_KEY_MISSING'
+        ) {
+          if (invAcceptedJobId) await recordProviderJob?.(invAcceptedJobId);
+          return {
+            status: 'pending',
+            providerJobId: invAcceptedJobId || existingProviderJobId,
+            retryAfterSeconds: invRetryAfter ?? 30,
+            ...(invReconciliationRequired ? { reconciliationRequired: true } : {}),
+            detail:
+              invData?.error ||
+              `Paid (order ${order.orderId}), seller provider key is temporarily unavailable; keeping paid order pending retry without counting a failed provider attempt.`,
           };
         }
         if (invRes.status !== 200 || !invData?.ok) {
@@ -4447,6 +4531,75 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         }
         if (!hostedTreasuryWorker.isEnabled) {
           return json({ ok: false, code: 'HOSTED_PILOT_DISABLED', error: 'Hosted Mainnet Balance is disabled.' }, 400);
+        }
+        // Fail closed before debiting or marking submitted if the target internal service is quarantined,
+        // paused, removed, missing its live seller API key, or changed its live payment terms (price/payee/seller)
+        // after order reservation — and immediately release any open pre-submit hold!
+        if (ord.status === 'reserved' || ord.status === 'authorized' || ord.status === 'approval_pending') {
+          const ready = await checkInternalServiceReadyForHostedDebit(ord.quote.serviceSlug);
+          if (!ready.ok) {
+            await orderEngine.markFailedBeforeSubmit(ord.orderId, ready.error).catch(() => {});
+            try {
+              hostedTreasuryWorker.ledger.releaseHostedOrderHold(ord.orderId);
+            } catch {
+              // ignore if no hosted hold existed
+            }
+            return json({ ok: false, code: ready.code, error: ready.error }, ready.status);
+          }
+          const liveRail = ready.svc.paymentRails.find(
+            (r) =>
+              r.chain.toLowerCase() === ord.quote.network.toLowerCase() &&
+              r.asset.toUpperCase() === ord.quote.assetId.toUpperCase(),
+          );
+          let liveAmountAtomic: string | null = null;
+          let livePriceUnreadable = false;
+          if (liveRail) {
+            try {
+              const fracLen = String(liveRail.amountDisplay || '').trim().split('.')[1]?.length ?? 0;
+              const parsedAtomic = decimalToBaseUnits(liveRail.amountDisplay, 6);
+              if (fracLen > 6 || parsedAtomic <= 0n) {
+                livePriceUnreadable = true;
+              } else {
+                liveAmountAtomic = parsedAtomic.toString();
+              }
+            } catch {
+              livePriceUnreadable = true;
+            }
+          }
+          if (livePriceUnreadable) {
+            const unreadableErr =
+              `X402_MARKETPLACE_UNAVAILABLE: Live price format for "${ready.svc.slug}" could not be verified; no hosted funds or Spend Control allowance were consumed.`;
+            await orderEngine.markFailedBeforeSubmit(ord.orderId, unreadableErr).catch(() => {});
+            try {
+              hostedTreasuryWorker.ledger.releaseHostedOrderHold(ord.orderId);
+            } catch {
+              // ignore if no hosted hold existed
+            }
+            return json({ ok: false, code: 'X402_MARKETPLACE_UNAVAILABLE', error: unreadableErr }, 503);
+          }
+          const isCcdNet = ord.quote.network.toLowerCase().startsWith('ccd:');
+          const payeeMatches =
+            Boolean(liveRail) &&
+            (isCcdNet
+              ? liveRail!.payTo.trim() === ord.quote.payeeAddress.trim()
+              : liveRail!.payTo.trim().toLowerCase() === ord.quote.payeeAddress.trim().toLowerCase());
+          const termsMatch =
+            Boolean(liveRail) &&
+            ready.svc.slug === ord.quote.serviceSlug &&
+            liveAmountAtomic === ord.quote.purchaseAtomic &&
+            payeeMatches &&
+            ready.svc.publisherDid === ord.quote.sellerDid;
+          if (!termsMatch) {
+            const mismatchErr =
+              `QUOTE_TERMS_CHANGED: Live payment terms for "${ready.svc.slug}" changed after order reservation (price, payee, or seller no longer matches approved quote); no hosted funds or Spend Control allowance were consumed.`;
+            await orderEngine.markFailedBeforeSubmit(ord.orderId, mismatchErr).catch(() => {});
+            try {
+              hostedTreasuryWorker.ledger.releaseHostedOrderHold(ord.orderId);
+            } catch {
+              // ignore if no hosted hold existed
+            }
+            return json({ ok: false, code: 'QUOTE_TERMS_CHANGED', error: mismatchErr }, 409);
+          }
         }
         try {
           await orderEngine.markSubmitted(orderId, { attemptId: `hosted_${orderId}` });
