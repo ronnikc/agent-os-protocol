@@ -1041,10 +1041,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const expectsPng =
           (task.expectedContentType || svc?.outputType || '').toLowerCase().includes('image/png');
         const stableOpId = providerIdempotencyKey || order.idempotencyKey || internalPaymentId;
-        // Persist provider operation key BEFORE invoking so a crash/takeover reconciles the same job!
-        if (!existingProviderJobId) {
-          await recordProviderJob?.(stableOpId);
-        }
+        // Keep local operation key (`stableOpId`) strictly separate from provider-issued `providerJobId`!
+        const parseRetryAfterSeconds = (hdr: string | null): number | undefined => {
+          if (!hdr) return undefined;
+          const trimmed = hdr.trim();
+          if (/^\d+$/.test(trimmed)) return Math.max(0, Math.min(300, Number(trimmed)));
+          const parsedDate = Date.parse(trimmed);
+          if (Number.isFinite(parsedDate)) {
+            return Math.max(0, Math.min(300, Math.ceil((parsedDate - Date.now()) / 1000)));
+          }
+          return undefined;
+        };
         const paymentHdr = encodeX402PaymentHeader({
           paymentIdentifier: stableOpId,
           settlementKind: 'hosted_allowance_payable',
@@ -1084,9 +1091,46 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           }),
           signal: combinedSignal,
         });
+        const extractAcceptedJobId = (hdrs: Headers, bodyObj?: any): string => {
+          const fromHdr = hdrs.get('x-provider-job-id')?.trim() || '';
+          if (fromHdr) return fromHdr;
+          if (bodyObj && typeof bodyObj === 'object') {
+            const candidate = bodyObj.providerJobId ?? bodyObj.jobId ?? bodyObj.job_id ?? bodyObj.job?.id;
+            if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+          }
+          return '';
+        };
         const invData = (await invRes.json().catch(() => ({}))) as any;
-        if (!invRes.ok || !invData?.ok) {
+        const invAcceptedJobId = extractAcceptedJobId(invRes.headers, invData);
+        const invRetryAfter = parseRetryAfterSeconds(invRes.headers.get('retry-after'));
+        if (invRes.status === 202) {
+          if (invAcceptedJobId) await recordProviderJob?.(invAcceptedJobId);
+          return {
+            status: 'pending',
+            providerJobId: invAcceptedJobId || existingProviderJobId,
+            retryAfterSeconds: invRetryAfter,
+            detail: `Internal merchant accepted async job "${invAcceptedJobId || stableOpId}" (HTTP 202); delivery still pending.`,
+          };
+        }
+        if (invRes.status !== 200 || !invData?.ok) {
+          if (invAcceptedJobId) await recordProviderJob?.(invAcceptedJobId);
           throw new Error(invData?.error || `Internal service fulfillment failed (HTTP ${invRes.status}).`);
+        }
+        // Documented internal pending envelope (explicit `delivery_pending`/`paid_delivery_pending` without output/artifact).
+        const invStatusNorm = typeof invData.status === 'string' ? invData.status.trim().toLowerCase() : '';
+        if (
+          (invStatusNorm === 'delivery_pending' || invStatusNorm === 'paid_delivery_pending') &&
+          !invData.output &&
+          !invData.artifactUrl &&
+          !invData.privateArtifactUrl
+        ) {
+          if (invAcceptedJobId) await recordProviderJob?.(invAcceptedJobId);
+          return {
+            status: 'pending',
+            providerJobId: invAcceptedJobId || existingProviderJobId,
+            retryAfterSeconds: invRetryAfter,
+            detail: `Internal merchant returned "${invStatusNorm}" for job "${invAcceptedJobId || stableOpId}"; awaiting final deliverable.`,
+          };
         }
         // Bug #3 fix: Read actual nested `invData.output.*` fields returned by `/x402/services/:slug/invoke`!
         const outObj = invData.output && typeof invData.output === 'object' ? invData.output : {};
@@ -1120,7 +1164,15 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             headers: artTok ? { Authorization: `Bearer ${artTok}` } : {},
             signal: artSignal,
           });
-          if (!artRes.ok) {
+          if (artRes.status === 202) {
+            return {
+              status: 'pending',
+              providerJobId: invAcceptedJobId || existingProviderJobId,
+              retryAfterSeconds: parseRetryAfterSeconds(artRes.headers.get('retry-after')),
+              detail: 'Private artifact retrieval returned HTTP 202; keeping paid order pending delivery retry.',
+            };
+          }
+          if (artRes.status !== 200) {
             if (expectsPng) {
               throw new Error(
                 `Private PNG artifact retrieval failed (HTTP ${artRes.status}); keeping paid order in retryable delivery state.`,
@@ -1226,24 +1278,62 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           body: JSON.stringify({ prompt: task.prompt, agentName: task.agentName, style: task.style }),
           signal: combinedSignal,
         });
-        const acceptedJobId =
-          res.headers.get('x-provider-job-id')?.trim() ||
-          res.headers.get('x-agent-os-order-id')?.trim() ||
-          '';
-        if (acceptedJobId) {
-          await recordProviderJob?.(acceptedJobId);
-        }
-        if (!res.ok) {
-          const errText = await res.text().catch(() => '');
-          throw new Error(`External merchant returned HTTP ${res.status}: ${errText.slice(0, 200)}`);
-        }
+        const parseExtRetryAfter = (hdr: string | null): number | undefined => {
+          if (!hdr) return undefined;
+          const trimmed = hdr.trim();
+          if (/^\d+$/.test(trimmed)) return Math.max(0, Math.min(300, Number(trimmed)));
+          const parsedDate = Date.parse(trimmed);
+          if (Number.isFinite(parsedDate)) {
+            return Math.max(0, Math.min(300, Math.ceil((parsedDate - Date.now()) / 1000)));
+          }
+          return undefined;
+        };
+        const headerJobId = res.headers.get('x-provider-job-id')?.trim() || '';
         const ct = res.headers.get('content-type') || 'application/json';
+        // Branch on HTTP 202 FIRST before consuming artifact bytes as a deliverable!
+        if (res.status === 202) {
+          let pendingBody: any = null;
+          if (ct.toLowerCase().includes('json')) {
+            pendingBody = await res.json().catch(() => null);
+          } else {
+            await res.arrayBuffer().catch(() => undefined);
+          }
+          const bodyJobId =
+            pendingBody && typeof pendingBody === 'object'
+              ? String(
+                  pendingBody.providerJobId ??
+                    pendingBody.jobId ??
+                    pendingBody.job_id ??
+                    pendingBody.job?.id ??
+                    '',
+                ).trim()
+              : '';
+          const acceptedJobId = headerJobId || bodyJobId;
+          if (acceptedJobId) {
+            await recordProviderJob?.(acceptedJobId);
+          }
+          return {
+            status: 'pending',
+            providerJobId: acceptedJobId || existingProviderJobId,
+            retryAfterSeconds: parseExtRetryAfter(res.headers.get('retry-after')),
+            detail: `External merchant accepted async job "${acceptedJobId || stableOpId}" (HTTP 202); delivery still pending.`,
+          };
+        }
         const bytes = Buffer.from(await res.arrayBuffer());
+        if (res.status !== 200) {
+          if (headerJobId) {
+            await recordProviderJob?.(headerJobId);
+          }
+          throw new Error(`External merchant returned HTTP ${res.status}: ${bytes.toString('utf8').slice(0, 200)}`);
+        }
+        if (headerJobId) {
+          await recordProviderJob?.(headerJobId);
+        }
         return {
           artifactBytes: bytes,
           contentType: ct,
           sellerDid: order.quote.sellerDid,
-          ...(acceptedJobId ? { providerJobId: acceptedJobId } : {}),
+          ...(headerJobId ? { providerJobId: headerJobId } : {}),
         };
       },
     });

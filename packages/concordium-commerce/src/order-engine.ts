@@ -2656,10 +2656,25 @@ export class AuthoritativeOrderEngine {
   /**
    * Synchronous Phase 2 helper completing `'refund_pending'` -> `'refunded'` once a durable
    * `refundSettlementRef` (internal ledger journal `entryId` or finalized on-chain `refundTxHash`) exists.
+   * For external `direct_onchain` orders, requires verified finalized transfer evidence matching the
+   * original order's amount, asset, recipient, and network before promoting to terminal `'refunded'`.
    */
   completeRefundSync(
     orderId: string,
-    input: { caseId?: string; refundSettlementRef: string; refundTxHash?: string; refundedAt?: string },
+    input: {
+      caseId?: string;
+      refundSettlementRef: string;
+      refundTxHash?: string;
+      refundedAt?: string;
+      verifiedEvidence?: {
+        source: 'hosted_ledger_journal' | 'onchain_finalized_tx';
+        amountAtomic: string;
+        assetId: string;
+        network: string;
+        recipientAddress?: string;
+        ownerDid?: string;
+      };
+    },
   ): AuthoritativeOrderRecord {
     const cleanRef = String(input.refundSettlementRef || '').trim();
     if (!cleanRef) {
@@ -2675,6 +2690,52 @@ export class AuthoritativeOrderEngine {
         throw new Error(
           `${ORDER_ENGINE_ERROR_CODES.INVALID_STATE_TRANSITION}: Cannot complete refund in status "${order.status}".`,
         );
+      }
+      const expectedAtomic = BigInt(
+        order.refund?.refundedAtomic || order.settlement?.actualPurchaseAtomic || order.quote.purchaseAtomic,
+      );
+      const isExternalOnchain = (order.refund?.settlementKind || order.settlement?.kind) === 'direct_onchain';
+      if (isExternalOnchain) {
+        if (!input.verifiedEvidence || input.verifiedEvidence.source !== 'onchain_finalized_tx') {
+          throw new Error(
+            'REFUND_EXTERNAL_EVIDENCE_REQUIRED: Completing an external on-chain refund requires verified finalized transfer evidence (amount, asset, recipient, network). Keep support case open until verified.',
+          );
+        }
+      }
+      if (input.verifiedEvidence) {
+        const ev = input.verifiedEvidence;
+        if (BigInt(ev.amountAtomic || '0') < expectedAtomic) {
+          throw new Error(
+            `REFUND_EVIDENCE_MISMATCH: Refund evidence amount ${ev.amountAtomic} is below order refund amount ${expectedAtomic.toString()}.`,
+          );
+        }
+        if (ev.assetId.trim().toUpperCase() !== order.quote.assetId.trim().toUpperCase()) {
+          throw new Error(
+            `REFUND_EVIDENCE_MISMATCH: Refund evidence asset "${ev.assetId}" does not match order asset "${order.quote.assetId}".`,
+          );
+        }
+        if (ev.network.trim().toLowerCase() !== order.quote.network.trim().toLowerCase()) {
+          throw new Error(
+            `REFUND_EVIDENCE_MISMATCH: Refund evidence network "${ev.network}" does not match order network "${order.quote.network}".`,
+          );
+        }
+        if (isExternalOnchain) {
+          const evRecip = (ev.recipientAddress || '').trim();
+          const budgetPolicyOwnerAddr = this.backend.loadBudget(order.budgetId)?.policy.ownerAccountAddress;
+          const didTailAddr = order.ownerDid.includes(':') ? order.ownerDid.split(':').pop() : '';
+          const expectedRecips = [budgetPolicyOwnerAddr, order.payerAddress, didTailAddr]
+            .map((a) => String(a || '').trim())
+            .filter(Boolean);
+          if (!evRecip || (expectedRecips.length > 0 && !expectedRecips.includes(evRecip))) {
+            throw new Error(
+              `REFUND_EVIDENCE_MISMATCH: External refund recipient "${evRecip}" does not match original buyer/payer account.`,
+            );
+          }
+        } else if (ev.ownerDid && ev.ownerDid !== order.ownerDid) {
+          throw new Error(
+            `REFUND_EVIDENCE_MISMATCH: Hosted refund owner "${ev.ownerDid}" does not match order owner "${order.ownerDid}".`,
+          );
+        }
       }
       const nowIso = input.refundedAt || new Date(this.nowFn()).toISOString();
       order.status = 'refunded';
@@ -2704,7 +2765,20 @@ export class AuthoritativeOrderEngine {
 
   async completeRefund(
     orderId: string,
-    input: { caseId?: string; refundSettlementRef: string; refundTxHash?: string; refundedAt?: string },
+    input: {
+      caseId?: string;
+      refundSettlementRef: string;
+      refundTxHash?: string;
+      refundedAt?: string;
+      verifiedEvidence?: {
+        source: 'hosted_ledger_journal' | 'onchain_finalized_tx';
+        amountAtomic: string;
+        assetId: string;
+        network: string;
+        recipientAddress?: string;
+        ownerDid?: string;
+      };
+    },
   ): Promise<AuthoritativeOrderRecord> {
     return this.withLock(() => this.completeRefundSync(orderId, input));
   }
@@ -2725,6 +2799,14 @@ export class AuthoritativeOrderEngine {
       refundIdempotencyKey?: string;
       refundSettlementRef?: string;
       refundTxHash?: string;
+      verifiedEvidence?: {
+        source: 'hosted_ledger_journal' | 'onchain_finalized_tx';
+        amountAtomic: string;
+        assetId: string;
+        network: string;
+        recipientAddress?: string;
+        ownerDid?: string;
+      };
     },
   ): Promise<AuthoritativeOrderRecord> {
     return this.withImmediateTx(() => {
@@ -2751,23 +2833,51 @@ export class AuthoritativeOrderEngine {
       }
       const nowIso = new Date(this.nowFn()).toISOString();
       const settlementRef = input.refundSettlementRef?.trim() || input.refundTxHash?.trim() || '';
-      const hasSettlementEvidence = Boolean(settlementRef);
-      // Never promote an order to terminal `refunded` without a durable settlement reference
-      // (internal ledger journal `entryId` or finalized on-chain `refundTxHash`); remain `refund_pending`
-      // until settlement evidence is confirmed!
-      order.status = hasSettlementEvidence ? 'refunded' : 'refund_pending';
+      const isExternalOnchain = order.settlement?.kind === 'direct_onchain';
+      let hasVerifiedSettlementEvidence = Boolean(settlementRef);
+      if (isExternalOnchain && hasVerifiedSettlementEvidence) {
+        // For external on-chain refunds, a non-empty string alone is NOT proof of settlement!
+        // Require verified finalized transfer evidence matching order amount/asset/network/recipient;
+        // if absent, keep `refund_pending` (support case open) until verified!
+        const ev = input.verifiedEvidence;
+        if (!ev || ev.source !== 'onchain_finalized_tx') {
+          hasVerifiedSettlementEvidence = false;
+        } else {
+          const expectedAtomic = BigInt(input.refundedAtomic || order.settlement?.actualPurchaseAtomic || order.quote.purchaseAtomic);
+          const evRecip = (ev.recipientAddress || '').trim();
+          const budgetPolicyOwnerAddr = this.backend.loadBudget(order.budgetId)?.policy.ownerAccountAddress;
+          const didTailAddr = order.ownerDid.includes(':') ? order.ownerDid.split(':').pop() : '';
+          const expectedRecips = [budgetPolicyOwnerAddr, order.payerAddress, didTailAddr]
+            .map((a) => String(a || '').trim())
+            .filter(Boolean);
+          if (
+            BigInt(ev.amountAtomic || '0') < expectedAtomic ||
+            ev.assetId.trim().toUpperCase() !== order.quote.assetId.trim().toUpperCase() ||
+            ev.network.trim().toLowerCase() !== order.quote.network.trim().toLowerCase() ||
+            !evRecip ||
+            (expectedRecips.length > 0 && !expectedRecips.includes(evRecip))
+          ) {
+            throw new Error(
+              `REFUND_EVIDENCE_MISMATCH: External refund transfer evidence does not match original order "${orderId}".`,
+            );
+          }
+        }
+      }
+      // Never promote an order to terminal `refunded` without verified settlement evidence;
+      // remain `refund_pending` (support case open) until settlement evidence is confirmed!
+      order.status = hasVerifiedSettlementEvidence ? 'refunded' : 'refund_pending';
       order.reservationActive = false;
       order.delivery = undefined;
       order.deliveryClaim = undefined;
       order.refund = {
-        status: hasSettlementEvidence ? 'completed' : 'pending',
+        status: hasVerifiedSettlementEvidence ? 'completed' : 'pending',
         caseId: input.caseId,
         refundedAtomic: input.refundedAtomic,
         initiatedAt: order.refund?.initiatedAt || nowIso,
-        refundedAt: hasSettlementEvidence ? nowIso : '',
+        refundedAt: hasVerifiedSettlementEvidence ? nowIso : '',
         refundIdempotencyKey: input.refundIdempotencyKey || order.refund?.refundIdempotencyKey || `ref_${order.orderId}`,
-        ...(settlementRef ? { refundSettlementRef: settlementRef } : {}),
-        ...(input.refundTxHash ? { refundTxHash: input.refundTxHash } : {}),
+        ...(hasVerifiedSettlementEvidence && settlementRef ? { refundSettlementRef: settlementRef } : {}),
+        ...(hasVerifiedSettlementEvidence && input.refundTxHash ? { refundTxHash: input.refundTxHash } : {}),
         reason: input.reason,
         ownerDid: order.ownerDid,
         sellerDid: order.quote.sellerDid,

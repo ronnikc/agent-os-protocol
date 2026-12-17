@@ -596,6 +596,7 @@ export {
   X402_ONCHAIN_VERIFY_ERROR_CODES,
   decimalToBaseUnits,
   verifyX402PaymentOnChain,
+  type X402OnChainEvidenceType,
   type X402OnChainVerifier,
   type X402OnChainVerifyParams,
   type X402OnChainVerifyResult,

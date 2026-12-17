@@ -30,6 +30,7 @@ import {
   buildX402PaymentRecoveryKey,
   executeX402Service,
   getLiveX402SpotPrices,
+  normalizeMerchantChain,
   normalizeX402TxHashForChain,
   parseX402PaymentHeader,
   verifyX402PaymentOnChain,
@@ -211,11 +212,20 @@ export interface X402ServicesRouteContext {
   json: (data: unknown, status?: number) => void;
 }
 
-const X402_IN_FLIGHT_PENDING_RECOVERIES = new Set<string>();
+const X402_IN_FLIGHT_BY_STORE = new WeakMap<X402ServiceMarketplaceStore, Set<string>>();
+function getInFlightPendingRecoveries(x402Store: X402ServiceMarketplaceStore): Set<string> {
+  let set = X402_IN_FLIGHT_BY_STORE.get(x402Store);
+  if (!set) {
+    set = new Set<string>();
+    X402_IN_FLIGHT_BY_STORE.set(x402Store, set);
+  }
+  return set;
+}
 
 export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): Promise<boolean> {
   const { path, url, req, res, store, x402Store, orderEngine, devicePairingStore, publicOrigin, accountInfoSource, readBody, json } = ctx;
   const verifyOnChain: X402OnChainVerifier = ctx.verifyPaymentOnChain ?? verifyX402PaymentOnChain;
+  const X402_IN_FLIGHT_PENDING_RECOVERIES = getInFlightPendingRecoveries(x402Store);
 
   // 1. Standard /.well-known/x402.json AND Apache-proxied /x402/directory.json discovery feeds
   if ((path === '/.well-known/x402.json' || path === '/x402/directory.json') && req.method === 'GET') {
@@ -1287,11 +1297,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         if (supplied.ownerDid && rec.ownerDid && rec.ownerDid !== supplied.ownerDid) {
           return { ok: false, reason: 'Supplied owner does not match stored purchase owner.' };
         }
+        if (supplied.network && rec.network) {
+          const suppliedCanonNet = normalizeMerchantChain(supplied.network);
+          const recCanonNet = normalizeMerchantChain(rec.network);
+          if (suppliedCanonNet !== recCanonNet) {
+            return {
+              ok: false,
+              reason: `Supplied network "${suppliedCanonNet}" does not match stored purchase network "${recCanonNet}".`,
+            };
+          }
+        }
         if (supplied.orderId && rec.orderId && rec.orderId !== supplied.orderId) {
           return { ok: false, reason: 'Supplied orderId does not match stored purchase orderId.' };
         }
         if (supplied.txHash && rec.txHash) {
-          const net = supplied.network || rec.network;
+          const net = rec.network || supplied.network;
           if (normalizeX402TxHashForChain(net, supplied.txHash) !== normalizeX402TxHashForChain(net, rec.txHash)) {
             return { ok: false, reason: 'Supplied txHash/settlement reference does not match stored purchase.' };
           }
@@ -1312,6 +1332,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         }
         return { ok: true };
       };
+
+      // Sync multi-worker durable marketplace store before resolving recovery or consuming payments.
+      x402Store.syncFromDisk();
+
+      const headerIdempotencyKey =
+        typeof req.headers['x-idempotency-key'] === 'string' ? req.headers['x-idempotency-key'].trim() : '';
+      const headerProviderJobId =
+        typeof req.headers['x-provider-job-id'] === 'string' ? req.headers['x-provider-job-id'].trim() : '';
 
       let parsedPayment: X402ParsedPaymentHeader | null = null;
       if (!rawPaymentHeader && isExplicitRecoveryReq && headerPaymentIdentifier) {
@@ -1468,8 +1496,32 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         return true;
       } else {
         parsedPayment = parseX402PaymentHeader(rawPaymentHeader);
-        if (parsedPayment && headerPaymentIdentifier && !parsedPayment.paymentIdentifier) {
-          parsedPayment.paymentIdentifier = headerPaymentIdentifier;
+        if (parsedPayment?.paymentIdentifierConflict) {
+          json(
+            {
+              ok: false,
+              code: isExplicitRecoveryReq ? 'RECOVERY_REFERENCE_MISMATCH' : X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID,
+              error: parsedPayment.paymentIdentifierConflictDetail || 'Conflicting payment identifiers supplied in payment header.',
+            },
+            isExplicitRecoveryReq ? 403 : 400,
+          );
+          return true;
+        }
+        if (parsedPayment && headerPaymentIdentifier) {
+          if (parsedPayment.paymentIdentifier && parsedPayment.paymentIdentifier !== headerPaymentIdentifier) {
+            json(
+              {
+                ok: false,
+                code: isExplicitRecoveryReq ? 'RECOVERY_REFERENCE_MISMATCH' : X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID,
+                error: `Supplied x-payment-identifier header ("${headerPaymentIdentifier}") disagrees with payment header identifier ("${parsedPayment.paymentIdentifier}").`,
+              },
+              isExplicitRecoveryReq ? 403 : 400,
+            );
+            return true;
+          }
+          if (!parsedPayment.paymentIdentifier) {
+            parsedPayment.paymentIdentifier = headerPaymentIdentifier;
+          }
         }
       }
       if (!parsedPayment) {
@@ -2205,6 +2257,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
                 orderId: paidOrderId,
                 paymentIdentifier: parsedPayment.paymentIdentifier,
                 txEventIndex: verifiedEventIndex,
+                evidenceType: verifiedOnChain.verifiedEvidenceType,
                 settlementKind: parsedPayment.settlementKind,
                 internalPaymentId: parsedPayment.internalPaymentId,
                 originalInput: executionInput,
@@ -2270,12 +2323,133 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       }
 
       try {
+        const providerLookup = {
+          paymentIdentifier: consumed.paymentIdentifier,
+          txHash: consumed.txHash,
+          txEventIndex: consumed.txEventIndex,
+          network: consumed.rail.chain,
+          ownerScope: paidOwnerDid || consumed.payer,
+        };
+        const existingPendingBeforeExec = x402Store.getPendingDeliveryByLookup(svc.slug, providerLookup);
+        const stableProviderOpKey =
+          existingPendingBeforeExec?.providerOperationKey ||
+          headerIdempotencyKey ||
+          consumed.paymentIdentifier ||
+          `prov_${paidOrderId || consumed.paymentId}`;
+        const existingRemoteProviderJobId =
+          existingPendingBeforeExec?.providerJobId || headerProviderJobId || undefined;
+        // For providers without status lookup or contractual idempotency, if an earlier worker died
+        // mid-flight without returning a remote job handle, preserve the uncertain state for
+        // reconciliation (HTTP 202 `reconciliationRequired: true`) instead of issuing a blind duplicate call!
+        const prevWasUncertainNonIdempotent =
+          svc.providerSupportsIdempotency === false &&
+          !existingRemoteProviderJobId &&
+          (existingPendingBeforeExec?.providerStatus === 'in_flight' ||
+            existingPendingBeforeExec?.providerStatus === 'uncertain_interrupted');
+        if (prevWasUncertainNonIdempotent) {
+          x402Store.updatePendingProviderState(svc.slug, providerLookup, {
+            providerStatus: 'uncertain_interrupted',
+            providerSupportsIdempotency: false,
+            error:
+              'Previous provider invocation was interrupted before publication without a remote job handle; preserving uncertain state for reconciliation.',
+          });
+          res.writeHead(202, {
+            'content-type': 'application/json; charset=utf-8',
+            'access-control-allow-origin': '*',
+            'retry-after': '15',
+          });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              status: 'delivery_pending',
+              reconciliationRequired: true,
+              orderRef: lobbyTask?.task_id || paidOrderId || consumed.paymentId,
+              detail:
+                'Previous provider invocation was interrupted without a remote job handle on a non-idempotent provider; preserving uncertain state for reconciliation before any re-invocation.',
+            }),
+          );
+          return true;
+        }
+        const providerAttemptClaimId = `pclaim_${process.pid}_${randomBytes(6).toString('hex')}`;
+        x402Store.updatePendingProviderState(svc.slug, providerLookup, {
+          providerOperationKey: stableProviderOpKey,
+          ...(existingRemoteProviderJobId ? { providerJobId: existingRemoteProviderJobId } : {}),
+          providerStatus: 'in_flight',
+          ...(svc.providerSupportsIdempotency !== undefined
+            ? { providerSupportsIdempotency: svc.providerSupportsIdempotency }
+            : {}),
+          providerAttemptClaimId,
+          providerAttemptStartedAt: new Date().toISOString(),
+        });
+
+        // Propagate outbound cancellation when caller explicitly requests lease-bound cancellation (`x-agent-os-cancel-on-close: 1`).
+        const providerAbortController = new AbortController();
+        const cancelOnClose =
+          typeof req.headers['x-agent-os-cancel-on-close'] === 'string' &&
+          req.headers['x-agent-os-cancel-on-close'].trim() === '1';
+        const onReqAborted = () => {
+          if (cancelOnClose && !res.writableEnded) {
+            providerAbortController.abort(new Error('CALLER_CANCELLED_PROVIDER_EXECUTION'));
+          }
+        };
+        if (cancelOnClose) {
+          req.once('aborted', onReqAborted);
+          res.once('close', onReqAborted);
+        }
+
         const execResult = await executeX402Service({
           service: svc,
           input: executionInput,
           resolvedKey,
           dryRun: false,
+          idempotencyKey: stableProviderOpKey,
+          providerJobId: existingRemoteProviderJobId,
+          signal: cancelOnClose ? providerAbortController.signal : undefined,
+          onProviderAccepted: (jobId) => {
+            x402Store.updatePendingProviderState(svc.slug, providerLookup, {
+              providerJobId: jobId,
+              providerStatus: 'accepted_pending',
+              providerSupportsIdempotency: true,
+            });
+          },
+        }).finally(() => {
+          if (cancelOnClose) {
+            req.off('aborted', onReqAborted);
+            res.off('close', onReqAborted);
+          }
         });
+
+        // First-class async pending response from upstream provider (HTTP 202 Accepted):
+        // Persist provider-issued job handle, NEVER record a delivered receipt or private artifact,
+        // and return HTTP 202 so the caller retries under the original payment!
+        if (execResult.pending) {
+          const acceptedJobId = execResult.providerJobId || existingRemoteProviderJobId;
+          x402Store.updatePendingProviderState(svc.slug, providerLookup, {
+            ...(acceptedJobId ? { providerJobId: acceptedJobId } : {}),
+            providerStatus: 'accepted_pending',
+            providerSupportsIdempotency: true,
+            error: execResult.detail || 'Upstream provider accepted async job; delivery still pending.',
+          });
+          res.writeHead(202, {
+            'content-type': 'application/json; charset=utf-8',
+            'access-control-allow-origin': '*',
+            ...(acceptedJobId ? { 'x-provider-job-id': acceptedJobId } : {}),
+            ...(execResult.retryAfterSeconds !== undefined
+              ? { 'retry-after': String(execResult.retryAfterSeconds) }
+              : {}),
+          });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              status: 'delivery_pending',
+              ...(acceptedJobId ? { jobId: acceptedJobId, providerJobId: acceptedJobId } : {}),
+              orderRef: lobbyTask?.task_id || paidOrderId || consumed.paymentId,
+              detail: execResult.detail || 'Upstream provider accepted async job; delivery still pending.',
+            }),
+          );
+          return true;
+        }
+
         let artifactUrl: string | undefined;
         let privateArtifactId: string | undefined;
         let privateAccessToken: string | undefined;
@@ -2296,6 +2470,104 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         }
         const deliveredAt = new Date().toISOString();
         const receiptId = `rcpt_${Date.now().toString(36)}_${randomBytes(6).toString('hex')}`;
+
+        const receipt: X402DeliveryReceipt = {
+          schema: 'agent-os-x402-delivery-receipt/v1',
+          receiptId,
+          serviceSlug: svc.slug,
+          agentDid: svc.agentDid,
+          publisherDid: svc.publisherDid,
+          paymentId: consumed.paymentId,
+          network: consumed.rail.chain,
+          asset: consumed.rail.asset,
+          amountDisplay: consumed.rail.amountDisplay,
+          payTo: consumed.rail.payTo,
+          payer: consumed.payer,
+          txHash: consumed.txHash,
+          blockHash: verifiedOnChainBlockHash,
+          verifiedOnChain: verifiedOnChainFlag,
+          lobbyTaskId: lobbyTask?.task_id,
+          settlementMode: svc.settlementMode,
+          dryRun: false,
+          outputContentType: execResult.contentType,
+          outputSha256,
+          // Never store private expiring token URLs on public receipts!
+          artifactUrl: undefined,
+          deliveredAt,
+        };
+        const commitResult = x402Store.recordFulfilledOrder({
+          slug: svc.slug,
+          txHash: consumed.txHash,
+          paymentId: consumed.paymentId,
+          ...(consumed.paymentIdentifier ? { paymentIdentifier: consumed.paymentIdentifier } : {}),
+          ...(consumed.txEventIndex !== undefined ? { txEventIndex: consumed.txEventIndex } : {}),
+          ...(paidOwnerDid ? { ownerDid: paidOwnerDid } : {}),
+          ...(paidOrderId ? { orderId: paidOrderId } : {}),
+          payer: consumed.payer,
+          orderRef,
+          contentType: execResult.contentType,
+          text: execResult.contentType.startsWith('image/') ? undefined : execResult.text,
+          privateArtifactId,
+          sha256: outputSha256,
+          providerUsed: execResult.providerUsed,
+          modelUsed: execResult.modelUsed,
+          liveModelExecuted: execResult.liveModelExecuted,
+          receipt,
+          fulfilledAt: deliveredAt,
+        });
+        if (!commitResult.committed) {
+          // Another worker already committed the winning fulfilled digest — return the winning
+          // record verbatim with ZERO stale write!
+          const winning = commitResult.record;
+          let winUrl: string | undefined;
+          let winToken: string | undefined;
+          let winExpiresAt: string | undefined;
+          if (winning.privateArtifactId) {
+            const reissued = x402Store.reissuePrivateArtifactAccessToken(winning.privateArtifactId);
+            if (reissued) {
+              winToken = reissued.accessToken;
+              winExpiresAt = reissued.artifact.accessExpiresAt;
+              winUrl = `${publicOrigin}/x402/artifacts/${reissued.artifact.id}`;
+            }
+          }
+          json(
+            {
+              ok: true,
+              dryRun: false,
+              recoveredExisting: true,
+              orderRef: winning.orderRef,
+              output: {
+                contentType: winning.contentType,
+                text: winning.text,
+                artifactId: winning.privateArtifactId,
+                isPrivate: true,
+                artifactUrl: winUrl,
+                privateArtifactId: winning.privateArtifactId,
+                privateAccessToken: winToken,
+                privateDelivery: true,
+                sha256: winning.sha256,
+                delivery: winning.privateArtifactId
+                  ? {
+                      isPrivate: true,
+                      artifactId: winning.privateArtifactId,
+                      sha256: winning.sha256,
+                      contentType: winning.contentType,
+                      retrievalPath: `/x402/artifacts/${winning.privateArtifactId}`,
+                      authMethod: 'Authorization: Bearer <privateAccessToken>',
+                      expiresAt: winExpiresAt,
+                    }
+                  : undefined,
+                providerUsed: winning.providerUsed,
+                modelUsed: winning.modelUsed,
+                liveModelExecuted: winning.liveModelExecuted,
+              },
+              deliveryReceipt: winning.receipt,
+            },
+            200,
+          );
+          return true;
+        }
+        x402Store.recordReceipt(receipt);
 
         if (lobbyTask && targetLobby) {
           try {
@@ -2328,57 +2600,12 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             // Do not fail buyer delivery if Lobby audit write encounters an error
           }
         }
-
-        const receipt: X402DeliveryReceipt = {
-          schema: 'agent-os-x402-delivery-receipt/v1',
-          receiptId,
-          serviceSlug: svc.slug,
-          agentDid: svc.agentDid,
-          publisherDid: svc.publisherDid,
-          paymentId: consumed.paymentId,
-          network: consumed.rail.chain,
-          asset: consumed.rail.asset,
-          amountDisplay: consumed.rail.amountDisplay,
-          payTo: consumed.rail.payTo,
-          payer: consumed.payer,
-          txHash: consumed.txHash,
-          blockHash: verifiedOnChainBlockHash,
-          verifiedOnChain: verifiedOnChainFlag,
-          lobbyTaskId: lobbyTask?.task_id,
-          settlementMode: svc.settlementMode,
-          dryRun: false,
-          outputContentType: execResult.contentType,
-          outputSha256,
-          // Never store private expiring token URLs on public receipts!
-          artifactUrl: undefined,
-          deliveredAt,
-        };
-        x402Store.recordReceipt(receipt);
-        x402Store.recordFulfilledOrder({
-          slug: svc.slug,
-          txHash: consumed.txHash,
-          paymentId: consumed.paymentId,
-          ...(consumed.paymentIdentifier ? { paymentIdentifier: consumed.paymentIdentifier } : {}),
-          ...(consumed.txEventIndex !== undefined ? { txEventIndex: consumed.txEventIndex } : {}),
-          ...(paidOwnerDid ? { ownerDid: paidOwnerDid } : {}),
-          ...(paidOrderId ? { orderId: paidOrderId } : {}),
-          payer: consumed.payer,
-          orderRef,
-          contentType: execResult.contentType,
-          text: execResult.contentType.startsWith('image/') ? undefined : execResult.text,
-          privateArtifactId,
-          sha256: outputSha256,
-          providerUsed: execResult.providerUsed,
-          modelUsed: execResult.modelUsed,
-          liveModelExecuted: execResult.liveModelExecuted,
-          receipt,
-          fulfilledAt: deliveredAt,
-        });
         json(
           {
             ok: true,
             dryRun: false,
             ...(recoveredPendingDelivery ? { recoveredPendingDelivery: true } : {}),
+            ...(execResult.providerJobId ? { providerJobId: execResult.providerJobId } : {}),
             orderRef,
             output: {
               contentType: execResult.contentType,

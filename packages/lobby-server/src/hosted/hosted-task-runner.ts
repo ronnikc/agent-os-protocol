@@ -147,6 +147,7 @@ export interface HostedServiceQuoteResolution {
 }
 
 export interface HostedTaskFulfillmentOutput {
+  status?: 'fulfilled';
   artifactBytes: Buffer;
   contentType: string;
   sellerDid: string;
@@ -155,6 +156,17 @@ export interface HostedTaskFulfillmentOutput {
   /** Optional upstream async provider job ID returned by the fulfillment handler. */
   providerJobId?: string;
 }
+
+export interface HostedTaskFulfillmentPending {
+  status: 'pending';
+  /** Provider-issued job handle (distinct from local `providerIdempotencyKey`). */
+  providerJobId?: string;
+  /** Optional Retry-After delay in seconds from the merchant's HTTP 202 response. */
+  retryAfterSeconds?: number;
+  detail?: string;
+}
+
+export type HostedTaskFulfillmentResult = HostedTaskFulfillmentOutput | HostedTaskFulfillmentPending;
 
 export interface HostedTaskRunnerOptions {
   orderEngine: AuthoritativeOrderEngine;
@@ -180,7 +192,7 @@ export interface HostedTaskRunnerOptions {
     existingProviderJobId?: string;
     recordProviderJob?: (providerJobId: string) => Promise<void>;
     signal?: AbortSignal;
-  }) => Promise<HostedTaskFulfillmentOutput>;
+  }) => Promise<HostedTaskFulfillmentResult>;
   fulfillExternalService?: (input: {
     task: HostedTaskRecord;
     order: AuthoritativeOrderRecord;
@@ -192,7 +204,7 @@ export interface HostedTaskRunnerOptions {
     existingProviderJobId?: string;
     recordProviderJob?: (providerJobId: string) => Promise<void>;
     signal?: AbortSignal;
-  }) => Promise<HostedTaskFulfillmentOutput>;
+  }) => Promise<HostedTaskFulfillmentResult>;
   nowMs?: () => number;
 }
 
@@ -1521,6 +1533,9 @@ export class HostedTaskRunner {
                 task,
                 order: existingOrd,
                 payoutTxHash: task.payoutTxHash || existingOrd.settlement?.txHash || '',
+                isRecoveryRetry: true,
+                providerIdempotencyKey: existingOrd.providerIdempotencyKey || `prov_${existingOrd.orderId}`,
+                existingProviderJobId: existingOrd.providerJobId || task.providerJobId,
               })
             : null
           : await this.fulfillInternalService({
@@ -1528,8 +1543,10 @@ export class HostedTaskRunner {
               order: existingOrd,
               internalPaymentId: task.internalPaymentId || existingOrd.settlement?.internalPaymentId || `hpay_${existingOrd.orderId}`,
               isRecoveryRetry: true,
+              providerIdempotencyKey: existingOrd.providerIdempotencyKey || `prov_${existingOrd.orderId}`,
+              existingProviderJobId: existingOrd.providerJobId || task.providerJobId,
             });
-      if (recovered && createHash('sha256').update(recovered.artifactBytes).digest('hex') === winningSha.toLowerCase()) {
+      if (recovered && recovered.status !== 'pending' && createHash('sha256').update(recovered.artifactBytes).digest('hex') === winningSha.toLowerCase()) {
         const stagedRep = this.stageAttemptArtifact(task.taskId, `repair_${randomUUID().slice(0, 8)}`, recovered.artifactBytes);
         this.publishDigestArtifact(task.taskId, winningSha, stagedRep.attemptPath, recovered.artifactBytes);
         task.status = 'delivered';
@@ -2513,13 +2530,12 @@ export class HostedTaskRunner {
         existingProviderJobId ||
         claimEpoch > 1,
     );
-    task.deliveryAttempts = (task.deliveryAttempts ?? 0) + 1;
     task.updatedAt = new Date(this.nowFn()).toISOString();
     this.persistTask(task);
 
     let attemptTmpPath: string | null = null;
     try {
-      const fulfilled =
+      const fulfilled: HostedTaskFulfillmentResult =
         task.settlementRoute === 'external_onchain'
           ? this.fulfillExternalService
             ? await this.fulfillExternalService({
@@ -2557,6 +2573,33 @@ export class HostedTaskRunner {
 
       if (fulfilled.providerJobId && fulfilled.providerJobId !== task.providerJobId) {
         await recordProviderJob(fulfilled.providerJobId);
+      }
+
+      // First-class pending outcome (e.g. HTTP 202 Accepted / async provider job still running):
+      // Keep `paid_retrieving`, do NOT commit a receipt or private artifact, do NOT increment the
+      // failure counter (`deliveryAttempts`), and do NOT create refund eligibility from a normal pending poll!
+      if (fulfilled.status === 'pending') {
+        const freshPending = this.orderEngine.getOrderStatus(order.orderId);
+        if (freshPending?.status === 'refunded' || freshPending?.status === 'refund_pending') {
+          this.removeRefundedArtifactBytes(task.taskId, order.orderId);
+          task.privateRetrievalToken = undefined;
+          this.reconcileDurableOrderRefundIfNeeded(task);
+          return toPublicTask(task);
+        }
+        const nowMs = this.nowFn();
+        const retrySec =
+          typeof fulfilled.retryAfterSeconds === 'number' && Number.isFinite(fulfilled.retryAfterSeconds)
+            ? Math.max(0, Math.min(300, Math.floor(fulfilled.retryAfterSeconds)))
+            : 5;
+        task.status = 'paid_retrieving';
+        task.nextRetryAfterIso = new Date(nowMs + retrySec * 1000).toISOString();
+        task.refundEligible = false;
+        task.statusDetail =
+          fulfilled.detail ||
+          `Paid (order ${order.orderId}), merchant job "${fulfilled.providerJobId || task.providerJobId || providerIdempotencyKey}" is still processing — next check in ${retrySec}s.`;
+        task.updatedAt = new Date(nowMs).toISOString();
+        this.persistTask(task);
+        return this.toPublicTaskVerified(task);
       }
 
       // CRITICAL PRE-PUBLISH CHECK: Re-read authoritative order state & ledger refund status BEFORE writing
@@ -2667,8 +2710,9 @@ export class HostedTaskRunner {
         }
       }
       // Keep status in `paid_retrieving` with exponential backoff (15s -> 30s -> 60s -> 120s -> 300s)
-      // and halt runaway background retries after 5 attempts while surfacing `refundEligible: true`!
-      const attempts = task.deliveryAttempts ?? 1;
+      // and halt runaway background retries after 5 failed attempts while surfacing `refundEligible: true`!
+      task.deliveryAttempts = (task.deliveryAttempts ?? 0) + 1;
+      const attempts = task.deliveryAttempts;
       const maxAutoRetries = 5;
       const backoffMs = Math.min(300_000, 15_000 * 2 ** Math.max(0, attempts - 1));
       const nowMs = this.nowFn();

@@ -23,7 +23,14 @@ export const X402_ONCHAIN_VERIFY_ERROR_CODES = {
   UNSUPPORTED_ASSET: 'X402_PAYMENT_UNSUPPORTED_ASSET',
   EVENT_INDEX_MISMATCH: 'X402_PAYMENT_EVENT_INDEX_MISMATCH',
   AMBIGUOUS_BATCH_EVENT: 'X402_PAYMENT_AMBIGUOUS_BATCH_EVENT',
+  TX_LEVEL_ONLY: 'X402_PAYMENT_TX_LEVEL_ONLY',
 } as const;
+
+export type X402OnChainEvidenceType =
+  | 'simple_transfer'
+  | 'event_log'
+  | 'parsed_instruction'
+  | 'tx_balance_delta';
 
 export interface X402OnChainVerifyResult {
   ok: true;
@@ -33,9 +40,11 @@ export interface X402OnChainVerifyResult {
   sender: string;
   recipient: string;
   amountAtomic: string;
-  /** Authoritative verifier-proven on-chain payment event index (`0` for single-transfer txs, exact `logIndex` / instruction index for batch txs). */
+  /** Authoritative verifier-proven on-chain payment event index (`0` for single-transfer/tx-level txs, exact `logIndex` / instruction index for batch txs). */
   verifiedEventIndex: number;
-  /** Canonical per-event replay identifier (`<network>:<txHash>#<verifiedEventIndex>`). */
+  /** Distinguishes exact event/instruction proof from aggregate transaction-level balance-delta evidence. */
+  verifiedEvidenceType?: X402OnChainEvidenceType;
+  /** Canonical per-event replay identifier (`<network>:<txHash>#<verifiedEventIndex>` or `#tx` for tx-level balance delta). */
   paymentEventKey?: string;
   blockHash?: string;
   blockTimeMs?: number;
@@ -239,6 +248,7 @@ async function verifyConcordiumOnChain(params: X402OnChainVerifyParams): Promise
     recipient: rail.payTo,
     amountAtomic: actualMicroCcd.toString(),
     verifiedEventIndex: 0,
+    verifiedEvidenceType: 'simple_transfer',
     paymentEventKey: `${rail.chain}:${txHash}#0`,
     blockHash: matched.blockHash || sub.blockHashes?.[0],
     blockTimeMs,
@@ -340,6 +350,7 @@ async function verifyEvmOnChain(params: X402OnChainVerifyParams): Promise<X402On
       recipient: rail.payTo,
       amountAtomic: actualWei.toString(),
       verifiedEventIndex: 0,
+      verifiedEvidenceType: 'simple_transfer',
       paymentEventKey: `${rail.chain}:${txHash}#0`,
       blockHash: receipt.blockHash,
       verifiedAt: new Date(nowMs).toISOString(),
@@ -408,6 +419,7 @@ async function verifyEvmOnChain(params: X402OnChainVerifyParams): Promise<X402On
     recipient: rail.payTo,
     amountAtomic: matchedTransfer.amount.toString(),
     verifiedEventIndex: matchedTransfer.eventIndex,
+    verifiedEvidenceType: 'event_log',
     paymentEventKey: `${rail.chain}:${txHash}#${matchedTransfer.eventIndex}`,
     blockHash: receipt.blockHash,
     verifiedAt: new Date(nowMs).toISOString(),
@@ -513,6 +525,7 @@ async function verifySolanaOnChain(params: X402OnChainVerifyParams): Promise<X40
         recipient: rail.payTo,
         amountAtomic: chosen.amount.toString(),
         verifiedEventIndex: chosen.eventIndex,
+        verifiedEvidenceType: 'parsed_instruction',
         paymentEventKey: `${rail.chain}:${sig}#${chosen.eventIndex}`,
         blockTimeMs: tx.blockTime * 1000,
         verifiedAt: new Date(nowMs).toISOString(),
@@ -521,7 +534,7 @@ async function verifySolanaOnChain(params: X402OnChainVerifyParams): Promise<X40
 
     if (payment.txEventIndex !== undefined && payment.txEventIndex !== 0) {
       throw new Error(
-        `${X402_ONCHAIN_VERIFY_ERROR_CODES.EVENT_INDEX_MISMATCH}: Solana SOL tx "${sig}" has no parsed transfer instruction at txEventIndex=${payment.txEventIndex}.`,
+        `${X402_ONCHAIN_VERIFY_ERROR_CODES.TX_LEVEL_ONLY}: Solana SOL tx "${sig}" has only aggregate balance-delta evidence (no parsed instruction at txEventIndex=${payment.txEventIndex}).`,
       );
     }
     const idx = keys.indexOf(rail.payTo);
@@ -541,7 +554,8 @@ async function verifySolanaOnChain(params: X402OnChainVerifyParams): Promise<X40
       recipient: rail.payTo,
       amountAtomic: delta.toString(),
       verifiedEventIndex: 0,
-      paymentEventKey: `${rail.chain}:${sig}#0`,
+      verifiedEvidenceType: 'tx_balance_delta',
+      paymentEventKey: `${rail.chain}:${sig}#tx`,
       blockTimeMs: tx.blockTime * 1000,
       verifiedAt: new Date(nowMs).toISOString(),
     };
@@ -599,6 +613,7 @@ async function verifySolanaOnChain(params: X402OnChainVerifyParams): Promise<X40
         recipient: rail.payTo,
         amountAtomic: chosen.amount.toString(),
         verifiedEventIndex: chosen.eventIndex,
+        verifiedEvidenceType: 'parsed_instruction',
         paymentEventKey: `${rail.chain}:${sig}#${chosen.eventIndex}`,
         blockTimeMs: tx.blockTime * 1000,
         verifiedAt: new Date(nowMs).toISOString(),
@@ -607,7 +622,7 @@ async function verifySolanaOnChain(params: X402OnChainVerifyParams): Promise<X40
 
     if (payment.txEventIndex !== undefined && payment.txEventIndex !== 0) {
       throw new Error(
-        `${X402_ONCHAIN_VERIFY_ERROR_CODES.EVENT_INDEX_MISMATCH}: Solana USDC tx "${sig}" has no parsed transfer instruction at txEventIndex=${payment.txEventIndex}.`,
+        `${X402_ONCHAIN_VERIFY_ERROR_CODES.TX_LEVEL_ONLY}: Solana USDC tx "${sig}" has only aggregate token-balance-delta evidence (no parsed instruction at txEventIndex=${payment.txEventIndex}).`,
       );
     }
     const matchesRecipient = (b: { accountIndex?: number; owner?: string; mint?: string }) =>
@@ -628,7 +643,8 @@ async function verifySolanaOnChain(params: X402OnChainVerifyParams): Promise<X40
       recipient: rail.payTo,
       amountAtomic: delta.toString(),
       verifiedEventIndex: 0,
-      paymentEventKey: `${rail.chain}:${sig}#0`,
+      verifiedEvidenceType: 'tx_balance_delta',
+      paymentEventKey: `${rail.chain}:${sig}#tx`,
       blockTimeMs: tx.blockTime * 1000,
       verifiedAt: new Date(nowMs).toISOString(),
     };

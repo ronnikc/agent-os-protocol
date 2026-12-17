@@ -112,6 +112,8 @@ export interface X402ServiceListing {
   status: 'active' | 'paused';
   verified: boolean;
   backendReady: boolean;
+  /** When false, an interrupted in-flight attempt without a provider job handle is preserved as uncertain for reconciliation instead of blindly re-invoking. */
+  providerSupportsIdempotency?: boolean;
   invocationsCount: number;
   createdAt: string;
   updatedAt: string;
@@ -142,6 +144,7 @@ export interface PublishX402ServiceInput {
   sampleInput?: Record<string, unknown>;
   status?: 'active' | 'paused';
   backendReady?: boolean;
+  providerSupportsIdempotency?: boolean;
 }
 
 export interface X402ServiceFilter {
@@ -199,6 +202,9 @@ export interface X402ParsedPaymentHeader {
   paymentId?: string;
   /** Client-known pre-payment identifier (e.g. scheme nonce / idempotency ID) established before settlement. */
   paymentIdentifier?: string;
+  /** Set true if multiple identifier fields (e.g. flat `paymentIdentifier` vs `extensions["payment-identifier"].info.id`) disagreed. */
+  paymentIdentifierConflict?: boolean;
+  paymentIdentifierConflictDetail?: string;
   /** Optional zero-based transfer/event index when multiple payments settle inside one batch transaction. */
   txEventIndex?: number;
   network: string;
@@ -257,6 +263,12 @@ export interface X402StoredArtifact {
 
 export interface X402ExecutionResult {
   ok: true;
+  /** True when the upstream provider accepted async work (HTTP 202) and final bytes are not ready yet. */
+  pending?: boolean;
+  /** Provider-issued job handle returned by the upstream provider (never fabricated from local op key). */
+  providerJobId?: string;
+  retryAfterSeconds?: number;
+  detail?: string;
   contentType: 'image/png' | 'image/svg+xml' | 'text/markdown' | 'application/json';
   text?: string;
   json?: Record<string, unknown>;
@@ -535,9 +547,56 @@ export async function executeX402Service(params: {
   resolvedKey: ServiceProviderKey | null;
   dryRun?: boolean;
   fetchImpl?: typeof fetch;
+  /** Stable per-order local operation / idempotency key forwarded to upstream providers. */
+  idempotencyKey?: string;
+  /** Provider-issued remote job handle for status/reconciliation across restarts. */
+  providerJobId?: string;
+  /** Optional cancellation signal propagated to outbound provider HTTP requests. */
+  signal?: AbortSignal;
+  /** Callback invoked as soon as the upstream provider returns a provider-issued job handle. */
+  onProviderAccepted?: (providerJobId: string) => void | Promise<void>;
 }): Promise<X402ExecutionResult> {
-  const { service, input, resolvedKey, dryRun = false } = params;
+  const { service, input, resolvedKey, dryRun = false, idempotencyKey, providerJobId, signal, onProviderAccepted } = params;
   const fetcher = params.fetchImpl ?? fetch;
+
+  const parseRetryAfter = (hdr: string | null): number | undefined => {
+    if (!hdr) return undefined;
+    const t = hdr.trim();
+    if (/^\d+$/.test(t)) return Math.max(0, Math.min(300, Number(t)));
+    const parsed = Date.parse(t);
+    if (Number.isFinite(parsed)) return Math.max(0, Math.min(300, Math.ceil((parsed - Date.now()) / 1000)));
+    return undefined;
+  };
+  const upstreamOpHeaders: Record<string, string> = {
+    ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey, 'X-Idempotency-Key': idempotencyKey } : {}),
+    ...(providerJobId ? { 'X-Provider-Job-Id': providerJobId } : {}),
+  };
+  const handleUpstreamPending202 = async (
+    res: Response,
+    providerUsed: string,
+    modelUsed: string,
+    fallbackContentType: X402ExecutionResult['contentType'],
+  ): Promise<X402ExecutionResult> => {
+    const hdrJob = res.headers.get('x-provider-job-id')?.trim() || '';
+    const bodyObj = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    const bodyJob =
+      bodyObj && typeof bodyObj === 'object'
+        ? String(bodyObj.providerJobId ?? bodyObj.jobId ?? bodyObj.job_id ?? '').trim()
+        : '';
+    const acceptedJob = hdrJob || bodyJob || providerJobId || undefined;
+    if (acceptedJob) await onProviderAccepted?.(acceptedJob);
+    return {
+      ok: true,
+      pending: true,
+      ...(acceptedJob ? { providerJobId: acceptedJob } : {}),
+      retryAfterSeconds: parseRetryAfter(res.headers.get('retry-after')),
+      detail: `Upstream provider ${providerUsed}/${modelUsed} accepted async job${acceptedJob ? ` "${acceptedJob}"` : ''} (HTTP 202).`,
+      contentType: fallbackContentType,
+      providerUsed,
+      modelUsed,
+      liveModelExecuted: true,
+    };
+  };
 
   const skillPreamble = service.attachedSkills.length > 0
     ? `\nAttached Agent OS Skills: ${service.attachedSkills.join(', ')}.`
@@ -557,17 +616,23 @@ export async function executeX402Service(params: {
     const toolName = primaryMcp.toolName || service.slug;
     const rpcRes = await fetcher(safeUrl, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', Accept: 'application/json' },
+      headers: { 'content-type': 'application/json', Accept: 'application/json', ...upstreamOpHeaders },
       body: JSON.stringify({
         jsonrpc: '2.0',
-        id: `x402_${Date.now()}`,
+        id: idempotencyKey || `x402_${Date.now()}`,
         method: 'tools/call',
         params: { name: toolName, arguments: input },
       }),
+      signal,
     });
+    if (rpcRes.status === 202) {
+      return handleUpstreamPending202(rpcRes, 'mcp-streamable-http', `${safeUrl}#${toolName}`, 'application/json');
+    }
     if (!rpcRes.ok) {
       throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: MCP server ${safeUrl} returned HTTP ${rpcRes.status}`);
     }
+    const mcpJobId = rpcRes.headers.get('x-provider-job-id')?.trim() || undefined;
+    if (mcpJobId) await onProviderAccepted?.(mcpJobId);
     const rpcBody = (await rpcRes.json()) as {
       result?: { content?: Array<{ type?: string; text?: string; data?: string; mimeType?: string }>; structuredContent?: Record<string, unknown> };
       error?: { message?: string };
@@ -584,6 +649,7 @@ export async function executeX402Service(params: {
         providerUsed: 'mcp-streamable-http',
         modelUsed: `${safeUrl}#${toolName}`,
         liveModelExecuted: true,
+        ...(mcpJobId ? { providerJobId: mcpJobId } : {}),
       };
     }
     const textPart = rpcBody.result?.content?.map((c) => c.text || '').filter(Boolean).join('\n').trim();
@@ -595,6 +661,7 @@ export async function executeX402Service(params: {
       providerUsed: 'mcp-streamable-http',
       modelUsed: `${safeUrl}#${toolName}`,
       liveModelExecuted: true,
+      ...(mcpJobId ? { providerJobId: mcpJobId } : {}),
     };
   }
 
@@ -697,9 +764,16 @@ export async function executeX402Service(params: {
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${resolvedKey.apiKey}`,
+        ...upstreamOpHeaders,
       },
       body: JSON.stringify(bodyPayload),
+      signal,
     });
+    if (res.status === 202) {
+      return handleUpstreamPending202(res, 'openai', model, 'image/png');
+    }
+    const upstreamJobId = res.headers.get('x-provider-job-id')?.trim() || undefined;
+    if (upstreamJobId) await onProviderAccepted?.(upstreamJobId);
     if (!res.ok) {
       const errBody = await res.text().catch(() => '');
       const errHint = errBody.replace(/sk-[A-Za-z0-9_-]+/g, '[redacted]').slice(0, 260);
@@ -715,12 +789,13 @@ export async function executeX402Service(params: {
         providerUsed: 'openai',
         modelUsed: model,
         liveModelExecuted: true,
+        ...(upstreamJobId ? { providerJobId: upstreamJobId } : {}),
       };
     }
     const imgUrl = json?.data?.[0]?.url;
     if (imgUrl) {
       const safeImgUrl = assertSafeCommerceHttpsUrl(imgUrl);
-      const imgRes = await fetcher(safeImgUrl);
+      const imgRes = await fetcher(safeImgUrl, { signal });
       const buf = Buffer.from(await imgRes.arrayBuffer());
       return {
         ok: true,
@@ -729,6 +804,7 @@ export async function executeX402Service(params: {
         providerUsed: 'openai',
         modelUsed: model,
         liveModelExecuted: true,
+        ...(upstreamJobId ? { providerJobId: upstreamJobId } : {}),
       };
     }
     throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: OpenAI returned no image payload`);
@@ -743,12 +819,19 @@ export async function executeX402Service(params: {
         headers: {
           'content-type': 'application/json',
           'x-goog-api-key': resolvedKey.apiKey,
+          ...upstreamOpHeaders,
         },
         body: JSON.stringify({
           instances: [{ prompt: fullPrompt }],
           parameters: { sampleCount: 1, aspectRatio: '1:1' },
         }),
+        signal,
       });
+      if (res.status === 202) {
+        return handleUpstreamPending202(res, 'gemini', model, 'image/png');
+      }
+      const upstreamJobId = res.headers.get('x-provider-job-id')?.trim() || undefined;
+      if (upstreamJobId) await onProviderAccepted?.(upstreamJobId);
       if (!res.ok) {
         throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: Gemini Imagen HTTP ${res.status}`);
       }
@@ -762,6 +845,7 @@ export async function executeX402Service(params: {
         providerUsed: 'gemini',
         modelUsed: model,
         liveModelExecuted: true,
+        ...(upstreamJobId ? { providerJobId: upstreamJobId } : {}),
       };
     }
     const res = await fetcher(`${base}/models/${encodeURIComponent(model)}:generateContent`, {
@@ -769,12 +853,19 @@ export async function executeX402Service(params: {
       headers: {
         'content-type': 'application/json',
         'x-goog-api-key': resolvedKey.apiKey,
+        ...upstreamOpHeaders,
       },
       body: JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
         generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
       }),
+      signal,
     });
+    if (res.status === 202) {
+      return handleUpstreamPending202(res, 'gemini', model, 'image/png');
+    }
+    const upstreamJobId = res.headers.get('x-provider-job-id')?.trim() || undefined;
+    if (upstreamJobId) await onProviderAccepted?.(upstreamJobId);
     if (!res.ok) {
       throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: Gemini image generateContent HTTP ${res.status}`);
     }
@@ -792,6 +883,7 @@ export async function executeX402Service(params: {
       providerUsed: 'gemini',
       modelUsed: model,
       liveModelExecuted: true,
+      ...(upstreamJobId ? { providerJobId: upstreamJobId } : {}),
     };
   }
 
@@ -804,6 +896,7 @@ export async function executeX402Service(params: {
         'content-type': 'application/json',
         'x-api-key': resolvedKey.apiKey,
         'anthropic-version': '2023-06-01',
+        ...upstreamOpHeaders,
       },
       body: JSON.stringify({
         model,
@@ -811,11 +904,25 @@ export async function executeX402Service(params: {
         system: systemPrompt,
         messages: [{ role: 'user', content: userPrompt }],
       }),
+      signal,
     });
+    if (res.status === 202) {
+      return handleUpstreamPending202(res, 'anthropic', model, 'text/markdown');
+    }
+    const upstreamJobId = res.headers.get('x-provider-job-id')?.trim() || undefined;
+    if (upstreamJobId) await onProviderAccepted?.(upstreamJobId);
     if (!res.ok) throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: Anthropic HTTP ${res.status}`);
     const json = (await res.json()) as { content?: Array<{ text?: string }> };
     const text = json?.content?.map((c) => c.text || '').join('\n').trim() || '';
-    return { ok: true, contentType: 'text/markdown', text, providerUsed: 'anthropic', modelUsed: model, liveModelExecuted: true };
+    return {
+      ok: true,
+      contentType: 'text/markdown',
+      text,
+      providerUsed: 'anthropic',
+      modelUsed: model,
+      liveModelExecuted: true,
+      ...(upstreamJobId ? { providerJobId: upstreamJobId } : {}),
+    };
   }
 
   if (provider.includes('gemini')) {
@@ -825,18 +932,33 @@ export async function executeX402Service(params: {
       headers: {
         'content-type': 'application/json',
         'x-goog-api-key': resolvedKey.apiKey,
+        ...upstreamOpHeaders,
       },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
       }),
+      signal,
     });
+    if (res.status === 202) {
+      return handleUpstreamPending202(res, 'gemini', model, 'text/markdown');
+    }
+    const upstreamJobId = res.headers.get('x-provider-job-id')?.trim() || undefined;
+    if (upstreamJobId) await onProviderAccepted?.(upstreamJobId);
     if (!res.ok) throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: Gemini HTTP ${res.status}`);
     const json = (await res.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
     };
     const text = json?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('\n').trim() || '';
-    return { ok: true, contentType: 'text/markdown', text, providerUsed: 'gemini', modelUsed: model, liveModelExecuted: true };
+    return {
+      ok: true,
+      contentType: 'text/markdown',
+      text,
+      providerUsed: 'gemini',
+      modelUsed: model,
+      liveModelExecuted: true,
+      ...(upstreamJobId ? { providerJobId: upstreamJobId } : {}),
+    };
   }
 
   // OpenAI-compatible (OpenAI, OpenRouter, Ollama)
@@ -853,6 +975,7 @@ export async function executeX402Service(params: {
     headers: {
       'content-type': 'application/json',
       authorization: `Bearer ${resolvedKey.apiKey}`,
+      ...upstreamOpHeaders,
     },
     body: JSON.stringify({
       model,
@@ -861,11 +984,25 @@ export async function executeX402Service(params: {
         { role: 'user', content: userPrompt },
       ],
     }),
+    signal,
   });
+  if (res.status === 202) {
+    return handleUpstreamPending202(res, provider, model, service.outputType === 'application/json' ? 'application/json' : 'text/markdown');
+  }
+  const upstreamJobId = res.headers.get('x-provider-job-id')?.trim() || undefined;
+  if (upstreamJobId) await onProviderAccepted?.(upstreamJobId);
   if (!res.ok) throw new Error(`${X402_MERCHANT_ERROR_CODES.EXECUTION_FAILED}: OpenAI-compatible HTTP ${res.status}`);
   const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
   const text = json?.choices?.[0]?.message?.content?.trim() || '';
-  return { ok: true, contentType: 'text/markdown', text, providerUsed: provider, modelUsed: model, liveModelExecuted: true };
+  return {
+    ok: true,
+    contentType: service.outputType === 'application/json' ? 'application/json' : 'text/markdown',
+    text,
+    providerUsed: provider,
+    modelUsed: model,
+    liveModelExecuted: true,
+    ...(upstreamJobId ? { providerJobId: upstreamJobId } : {}),
+  };
 }
 
 export function decimalsForX402Asset(asset: string, network?: string): number {
@@ -1117,16 +1254,25 @@ export function parseX402PaymentHeader(rawHeader: string | undefined | null): X4
           | { info?: { id?: unknown } }
           | undefined
       )?.info?.id;
-      const rawPaymentIdentifier =
-        typeof parsed.paymentIdentifier === 'string' && parsed.paymentIdentifier.trim()
-          ? parsed.paymentIdentifier.trim()
-          : typeof extPaymentIdRaw === 'string' && extPaymentIdRaw.trim()
-            ? extPaymentIdRaw.trim()
-            : typeof parsed.paymentNonce === 'string' && parsed.paymentNonce.trim()
-              ? parsed.paymentNonce.trim()
-              : typeof parsed.authorizationNonce === 'string' && parsed.authorizationNonce.trim()
-                ? parsed.authorizationNonce.trim()
-                : undefined;
+      const suppliedIds: Array<{ field: string; value: string }> = [];
+      if (typeof parsed.paymentIdentifier === 'string' && parsed.paymentIdentifier.trim()) {
+        suppliedIds.push({ field: 'paymentIdentifier', value: parsed.paymentIdentifier.trim() });
+      }
+      if (typeof extPaymentIdRaw === 'string' && extPaymentIdRaw.trim()) {
+        suppliedIds.push({ field: 'extensions.payment-identifier.info.id', value: extPaymentIdRaw.trim() });
+      }
+      if (typeof parsed.paymentNonce === 'string' && parsed.paymentNonce.trim()) {
+        suppliedIds.push({ field: 'paymentNonce', value: parsed.paymentNonce.trim() });
+      }
+      if (typeof parsed.authorizationNonce === 'string' && parsed.authorizationNonce.trim()) {
+        suppliedIds.push({ field: 'authorizationNonce', value: parsed.authorizationNonce.trim() });
+      }
+      const distinctIds = [...new Set(suppliedIds.map((s) => s.value))];
+      const paymentIdentifierConflict = distinctIds.length > 1;
+      const paymentIdentifierConflictDetail = paymentIdentifierConflict
+        ? `Conflicting payment identifiers supplied in x-payment header: ${suppliedIds.map((s) => `${s.field}="${s.value}"`).join(' vs ')}.`
+        : undefined;
+      const rawPaymentIdentifier = suppliedIds[0]?.value;
       const rawTxEventIndex =
         typeof parsed.txEventIndex === 'number' && Number.isInteger(parsed.txEventIndex) && parsed.txEventIndex >= 0
           ? parsed.txEventIndex
@@ -1134,6 +1280,9 @@ export function parseX402PaymentHeader(rawHeader: string | undefined | null): X4
       return {
         paymentId: typeof parsed.paymentId === 'string' ? parsed.paymentId.trim() : undefined,
         ...(rawPaymentIdentifier ? { paymentIdentifier: rawPaymentIdentifier } : {}),
+        ...(paymentIdentifierConflict
+          ? { paymentIdentifierConflict: true, paymentIdentifierConflictDetail }
+          : {}),
         ...(rawTxEventIndex !== undefined ? { txEventIndex: rawTxEventIndex } : {}),
         network,
         asset,
@@ -1386,6 +1535,16 @@ export interface X402PendingDeliveryRecord {
   paidRail?: X402PaymentRail;
   /** Original paid invocation payload persisted so recovery executes the EXACT original job (never allowing prompt substitution). */
   originalInput?: Record<string, unknown>;
+  /** Local stable operation / idempotency key sent to upstream provider (distinct from `providerJobId`). */
+  providerOperationKey?: string;
+  /** Provider-issued remote job handle returned by upstream provider. */
+  providerJobId?: string;
+  /** Durable upstream provider execution state for crash/takeover reconciliation. */
+  providerStatus?: 'not_started' | 'in_flight' | 'accepted_pending' | 'uncertain_interrupted' | 'fulfilled';
+  /** Whether the upstream provider acknowledged idempotency or a remote job handle. */
+  providerSupportsIdempotency?: boolean;
+  providerAttemptClaimId?: string;
+  providerAttemptStartedAt?: string;
   attemptCount?: number;
   error: string;
   recordedAt: string;
@@ -1468,6 +1627,8 @@ function normalizeBuyerRequirementsForQuote(raw?: X402BuyerZkpRequirements): X40
 export class X402ServiceMarketplaceStore {
   private readonly services = new Map<string, X402ServiceListing>();
   private readonly usedPaymentKeys = new Set<string>();
+  /** Legacy multi-entry `:id:` transaction keys requiring operator reconciliation before further unverified reuse. */
+  private readonly legacyAmbiguousTxKeys = new Set<string>();
   private readonly receipts: X402DeliveryReceipt[] = [];
   private readonly artifacts = new Map<string, X402StoredArtifact>();
   private readonly fulfilledOrders = new Map<string, X402FulfilledOrderRecord>();
@@ -1484,6 +1645,69 @@ export class X402ServiceMarketplaceStore {
     this.loadFromDisk();
   }
 
+  /** Returns legacy ambiguous tx keys (`tx:<chain>:<normHash>`) flagged during store upgrade for operator reconciliation. */
+  getLegacyAmbiguousTransactions(): string[] {
+    return [...this.legacyAmbiguousTxKeys];
+  }
+
+  /** Synchronizes durable replay keys, fulfilled orders, and pending deliveries from disk (multi-worker coordination). */
+  syncFromDisk(): void {
+    this.loadFromDisk();
+  }
+
+  private migrateLegacyUsedPaymentKeys(): void {
+    // Legacy 06e3350 stores could save `tx:<chain>:<hash>:id:<legacyId>` keys.
+    // Unambiguous single-event records map once to `tx:<chain>:<normHash>#0` so consumed settlements
+    // stay consumed across upgrade while independently proven unused events (#1, #2, ...) remain available.
+    // Multiple distinct `:id:` entries for the same tx without event indices are flagged for reconciliation.
+    const legacyByTx = new Map<string, Set<string>>();
+    for (const key of [...this.usedPaymentKeys]) {
+      const m = /^tx:([^:]+:[^:]+):([^:]+):id:(.+)$/.exec(key);
+      if (!m) continue;
+      const chain = m[1]!;
+      const rawHash = m[2]!;
+      const legacyId = m[3]!;
+      const normHash = normalizeX402TxHashForChain(chain, rawHash);
+      const txBase = `tx:${chain}:${normHash}`;
+      let ids = legacyByTx.get(txBase);
+      if (!ids) {
+        ids = new Set<string>();
+        legacyByTx.set(txBase, ids);
+      }
+      ids.add(legacyId);
+    }
+    for (const [txBase, ids] of legacyByTx.entries()) {
+      const parts = txBase.split(':');
+      const chain = `${parts[1]}:${parts[2]}`;
+      const normHash = parts.slice(3).join(':');
+      // Check matching fulfilled/pending records to see if event indices were explicitly recorded.
+      const matchedIndices = new Set<number>();
+      let sawUnindexed = false;
+      for (const rec of this.fulfilledOrders.values()) {
+        if (normalizeX402TxHashForChain(rec.receipt.network || chain, rec.txHash) !== normHash) continue;
+        if (rec.txEventIndex !== undefined) matchedIndices.add(rec.txEventIndex);
+        else sawUnindexed = true;
+      }
+      for (const rec of this.pendingDeliveries.values()) {
+        if (normalizeX402TxHashForChain(rec.network || chain, rec.txHash) !== normHash) continue;
+        if (rec.txEventIndex !== undefined) matchedIndices.add(rec.txEventIndex);
+        else sawUnindexed = true;
+      }
+      if (ids.size === 1) {
+        const targetIdx = matchedIndices.size === 1 ? [...matchedIndices][0]! : 0;
+        this.usedPaymentKeys.add(`${txBase}#${targetIdx}`);
+      } else if (!sawUnindexed && matchedIndices.size >= ids.size) {
+        for (const idx of matchedIndices) {
+          this.usedPaymentKeys.add(`${txBase}#${idx}`);
+        }
+      } else {
+        // Ambiguous legacy history: multiple `:id:` suffixes on one tx without proven event indices!
+        this.usedPaymentKeys.add(`${txBase}#0`);
+        this.legacyAmbiguousTxKeys.add(txBase);
+      }
+    }
+  }
+
   private loadFromDisk(): void {
     if (!this.persistPath || !existsSync(this.persistPath)) return;
     try {
@@ -1497,18 +1721,29 @@ export class X402ServiceMarketplaceStore {
         for (const k of raw.usedPaymentKeys) this.usedPaymentKeys.add(String(k));
       }
       if (Array.isArray(raw.receipts)) {
-        this.receipts.push(...raw.receipts);
+        const existingReceiptIds = new Set(this.receipts.map((r) => r.receiptId));
+        for (const r of raw.receipts) {
+          if (r && typeof r.receiptId === 'string' && !existingReceiptIds.has(r.receiptId)) {
+            this.receipts.push(r);
+            existingReceiptIds.add(r.receiptId);
+          }
+        }
       }
       if (raw.fulfilledOrders && typeof raw.fulfilledOrders === 'object') {
         for (const [k, v] of Object.entries(raw.fulfilledOrders)) {
-          if (v && typeof v.txHash === 'string') this.fulfilledOrders.set(k, v);
+          if (v && typeof v.txHash === 'string' && !this.fulfilledOrders.has(k)) {
+            this.fulfilledOrders.set(k, v);
+          }
         }
       }
       if (raw.pendingDeliveries && typeof raw.pendingDeliveries === 'object') {
         for (const [k, v] of Object.entries(raw.pendingDeliveries)) {
-          if (v && typeof v.txHash === 'string') this.pendingDeliveries.set(k, v);
+          if (v && typeof v.txHash === 'string' && !this.fulfilledOrders.has(k)) {
+            this.pendingDeliveries.set(k, v);
+          }
         }
       }
+      this.migrateLegacyUsedPaymentKeys();
     } catch {
       // ignore corrupt or unreadable cache file; keep in-memory defaults
     }
@@ -1631,6 +1866,11 @@ export class X402ServiceMarketplaceStore {
       backendReady: typeof input.backendReady === 'boolean'
         ? input.backendReady
         : (executionMode === 'mcp-tool' && normalizedMcpConnectors.length > 0),
+      ...(typeof input.providerSupportsIdempotency === 'boolean'
+        ? { providerSupportsIdempotency: input.providerSupportsIdempotency }
+        : existing?.providerSupportsIdempotency !== undefined
+          ? { providerSupportsIdempotency: existing.providerSupportsIdempotency }
+          : {}),
       invocationsCount: existing?.invocationsCount ?? 0,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -1837,11 +2077,21 @@ export class X402ServiceMarketplaceStore {
   validatePaymentHeader(
     slug: string,
     payment: X402ParsedPaymentHeader,
-    options?: { deferEventReplayUntilVerified?: boolean; ownerScope?: string },
+    options?: {
+      deferEventReplayUntilVerified?: boolean;
+      ownerScope?: string;
+      evidenceType?: 'event_log' | 'parsed_instruction' | 'simple_transfer' | 'tx_balance_delta';
+    },
   ): { rail: X402PaymentRail; paymentId: string; txHash: string; payer: string; replayKeys: string[] } {
     const svc = this.getService(slug);
     if (!svc) throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".`);
     if (svc.status !== 'active') throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_PAUSED}: Service "${slug}" is paused.`);
+
+    if (payment.paymentIdentifierConflict) {
+      throw new Error(
+        `${X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID}: ${payment.paymentIdentifierConflictDetail || 'Conflicting payment identifiers supplied in payment header.'}`,
+      );
+    }
 
     const rail = svc.paymentRails.find(
       (r) =>
@@ -1882,21 +2132,40 @@ export class X402ServiceMarketplaceStore {
       replayKeys.push(ownerScope ? `id:${slug}:${ownerScope}:${paymentIdentifier}` : `id:${slug}:${paymentIdentifier}`);
     }
     // SECURITY INVARIANT: On-chain transaction replay protection MUST be scoped strictly by the
-    // verifier-proven on-chain event index (`tx:<chain>:<normTxHash>#<eventIndex>`), NEVER by an
+    // verifier-proven on-chain event index (`tx:<chain>:<normTxHash>#<eventIndex>`), OR tx-level
+    // `tx:<chain>:<normTxHash>#tx` when only aggregate balance-delta evidence exists — NEVER by an
     // arbitrary caller-chosen `paymentIdentifier`! Case is preserved for Solana Base58 signatures.
     const effectiveEventIndex = txEventIndex ?? 0;
     const txReplayKeysToCheck: string[] = [];
     if (txHash) {
       const normTx = normalizeX402TxHashForChain(rail.chain, txHash);
-      const eventReplayKey = `tx:${rail.chain}:${normTx}#${effectiveEventIndex}`;
-      const legacyBareKey = `tx:${rail.chain}:${normTx}`;
-      if (!options?.deferEventReplayUntilVerified || txEventIndex !== undefined) {
-        replayKeys.push(eventReplayKey);
-        if (effectiveEventIndex === 0) {
-          txReplayKeysToCheck.push(legacyBareKey);
+      const txBase = `tx:${rail.chain}:${normTx}`;
+      if (this.legacyAmbiguousTxKeys.has(txBase)) {
+        throw new Error(
+          `${X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED}: LEGACY_AMBIGUOUS_SETTLEMENT_RECONCILIATION_REQUIRED for "${txBase}" (multiple legacy unindexed settlements recorded; operator reconciliation required).`,
+        );
+      }
+      const txLevelKey = `${txBase}#tx`;
+      const legacyBareKey = txBase;
+      if (options?.evidenceType === 'tx_balance_delta') {
+        if (txEventIndex !== undefined && txEventIndex > 0) {
+          throw new Error(
+            `${X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID}: X402_PAYMENT_TX_LEVEL_ONLY — aggregate balance-delta evidence cannot verify batch txEventIndex=${txEventIndex}.`,
+          );
         }
+        replayKeys.push(txLevelKey);
+        txReplayKeysToCheck.push(legacyBareKey, `${txBase}#0`);
       } else {
-        txReplayKeysToCheck.push(legacyBareKey);
+        const eventReplayKey = `${txBase}#${effectiveEventIndex}`;
+        if (!options?.deferEventReplayUntilVerified || txEventIndex !== undefined) {
+          replayKeys.push(eventReplayKey);
+          txReplayKeysToCheck.push(txLevelKey);
+          if (effectiveEventIndex === 0) {
+            txReplayKeysToCheck.push(legacyBareKey);
+          }
+        } else {
+          txReplayKeysToCheck.push(legacyBareKey, txLevelKey);
+        }
       }
     }
 
@@ -1927,6 +2196,7 @@ export class X402ServiceMarketplaceStore {
       orderId?: string;
       paymentIdentifier?: string;
       txEventIndex?: number;
+      evidenceType?: 'event_log' | 'parsed_instruction' | 'simple_transfer' | 'tx_balance_delta';
       settlementKind?: string;
       internalPaymentId?: string;
       originalInput?: Record<string, unknown>;
@@ -1940,7 +2210,10 @@ export class X402ServiceMarketplaceStore {
     txEventIndex?: number;
   } {
     const ownerScope = (pendingJob?.ownerDid || payment.payer || '').trim() || undefined;
-    const validated = this.validatePaymentHeader(slug, payment, { ownerScope });
+    const validated = this.validatePaymentHeader(slug, payment, {
+      ownerScope,
+      evidenceType: pendingJob?.evidenceType,
+    });
     const svc = this.getService(slug)!;
     const effectivePaymentIdentifier = pendingJob?.paymentIdentifier?.trim() || payment.paymentIdentifier?.trim() || undefined;
     const effectiveTxEventIndex =
@@ -2277,7 +2550,12 @@ export class X402ServiceMarketplaceStore {
     return undefined;
   }
 
-  recordFulfilledOrder(record: X402FulfilledOrderRecord): void {
+  /**
+   * Commits a fulfilled order record with cross-worker anti-stale-write fencing:
+   * reloads from disk first, and NEVER overwrites an already-committed winning digest!
+   */
+  recordFulfilledOrder(record: X402FulfilledOrderRecord): { committed: boolean; record: X402FulfilledOrderRecord } {
+    this.syncFromDisk();
     const recOwner = record.ownerDid || record.payer;
     const key = buildX402PaymentRecoveryKey(record.slug, {
       paymentIdentifier: record.paymentIdentifier,
@@ -2286,6 +2564,11 @@ export class X402ServiceMarketplaceStore {
       network: record.receipt.network,
       ownerScope: recOwner,
     });
+    const existing = this.fulfilledOrders.get(key);
+    if (existing) {
+      // Another worker already won delivery for this paid order — refuse stale overwrite!
+      return { committed: false, record: existing };
+    }
     this.fulfilledOrders.set(key, record);
     this.pendingDeliveries.delete(key);
     const recTxNorm = normalizeX402TxHashForChain(record.receipt.network, record.txHash);
@@ -2305,6 +2588,45 @@ export class X402ServiceMarketplaceStore {
       }
     }
     this.saveToDisk();
+    return { committed: true, record };
+  }
+
+  /** Persists upstream provider operation key / job handle / status on an active pending delivery record. */
+  updatePendingProviderState(
+    slug: string,
+    lookup: X402PaymentRecoveryLookup,
+    patch: Partial<
+      Pick<
+        X402PendingDeliveryRecord,
+        | 'providerOperationKey'
+        | 'providerJobId'
+        | 'providerStatus'
+        | 'providerSupportsIdempotency'
+        | 'providerAttemptClaimId'
+        | 'providerAttemptStartedAt'
+        | 'error'
+      >
+    >,
+  ): X402PendingDeliveryRecord | undefined {
+    this.syncFromDisk();
+    const existing = this.getPendingDeliveryByLookup(slug, lookup);
+    if (!existing) return undefined;
+    const key = buildX402PaymentRecoveryKey(existing.slug, {
+      paymentIdentifier: existing.paymentIdentifier,
+      txHash: existing.txHash,
+      txEventIndex: existing.txEventIndex,
+      network: existing.network ?? existing.paidRail?.chain,
+      ownerScope: existing.ownerDid || existing.payer,
+    });
+    const updated: X402PendingDeliveryRecord = {
+      ...existing,
+      ...patch,
+      providerJobId: patch.providerJobId || existing.providerJobId,
+      providerOperationKey: patch.providerOperationKey || existing.providerOperationKey,
+    };
+    this.pendingDeliveries.set(key, updated);
+    this.saveToDisk();
+    return updated;
   }
 
   getFulfilledOrder(slug: string, lookup: X402PaymentRecoveryLookup): X402FulfilledOrderRecord | undefined {
