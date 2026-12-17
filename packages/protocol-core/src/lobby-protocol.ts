@@ -228,7 +228,7 @@ export interface LobbyRequest {
 // ── Lobby Session (top-level lobby state persisted in MongoDB) ──
 
 /** Status of the lobby itself. */
-export type LobbyStatus = 'active' | 'paused' | 'closed';
+export type LobbyStatus = 'active' | 'paused' | 'quarantined' | 'closed';
 
 /** Lobby visibility — controls who may join (charter §10/§19). */
 export type LobbyVisibility =
@@ -270,6 +270,12 @@ export interface LobbySession {
   updated_at: string;
   /** ID of the human who created the lobby. */
   created_by: string;
+  /** ISO timestamp when quarantined by platform admin (if status === 'quarantined'). */
+  quarantined_at?: string;
+  /** Canonical DID of the platform admin who quarantined the lobby. */
+  quarantined_by?: string;
+  /** Optional reason recorded when quarantined by platform admin. */
+  quarantine_reason?: string;
 }
 
 // ── WebSocket Protocol Messages (relay ↔ lobby coordinator) ──

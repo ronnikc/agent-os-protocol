@@ -98,8 +98,10 @@ async function canSellerAccessLobby(
   lobby: LobbySession,
   equivalents: Set<string>,
   requireManager = false,
+  allowQuarantined = false,
 ): Promise<{ allowed: boolean; role: string }> {
   if (lobby.status === 'closed') return { allowed: false, role: 'none' };
+  if (lobby.status === 'quarantined' && !allowQuarantined) return { allowed: false, role: 'none' };
   if (lobby.created_by && equivalents.has(lobby.created_by)) {
     return { allowed: true, role: 'owner' };
   }
@@ -127,7 +129,11 @@ async function summarizeSellerLobby(store: LobbyStore, lobby: LobbySession, role
     visibility: lobby.visibility || 'public',
     status: lobby.status,
     role,
+    createdBy: lobby.created_by,
     createdAt: lobby.created_at,
+    ...(lobby.quarantined_at ? { quarantinedAt: lobby.quarantined_at } : {}),
+    ...(lobby.quarantined_by ? { quarantinedBy: lobby.quarantined_by } : {}),
+    ...(lobby.quarantine_reason ? { quarantineReason: lobby.quarantine_reason } : {}),
     configuredProviders,
     providerKeys: keys.map((k) => ({
       provider: k.provider,
@@ -532,7 +538,8 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       return true;
     }
     const ownerRaw = url.searchParams.get('owner') || url.searchParams.get('publisherDid') || '';
-    if (ownerRaw && !doesClaimedDidMatchPrincipal(ownerRaw, auth.principal)) {
+    const adminScopeAll = url.searchParams.get('scope') === 'all' && auth.principal.isPlatformAdmin;
+    if (!adminScopeAll && ownerRaw && !doesClaimedDidMatchPrincipal(ownerRaw, auth.principal)) {
       json({ ok: false, code: 'SELLER_AUTH_MISMATCH', error: 'Signed Seller wallet session does not match the requested owner identity or network.' }, 403);
       return true;
     }
@@ -540,17 +547,32 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     const allLobbies = await store.listLobbies();
     const accessible: Array<Awaited<ReturnType<typeof summarizeSellerLobby>>> = [];
     for (const lobby of allLobbies) {
-      const access = await canSellerAccessLobby(store, lobby, equivalents, false);
+      if (lobby.status === 'closed') continue;
+      const access = await canSellerAccessLobby(store, lobby, equivalents, false, auth.principal.isPlatformAdmin);
       if (access.allowed) {
         accessible.push(await summarizeSellerLobby(store, lobby, access.role));
+      } else if (adminScopeAll) {
+        accessible.push(await summarizeSellerLobby(store, lobby, 'platform_admin'));
       }
     }
     accessible.sort((a, b) => {
+      if (a.status === 'quarantined' && b.status !== 'quarantined') return 1;
+      if (b.status === 'quarantined' && a.status !== 'quarantined') return -1;
       if (a.configuredProviders.length > 0 && b.configuredProviders.length === 0) return -1;
       if (b.configuredProviders.length > 0 && a.configuredProviders.length === 0) return 1;
       return String(b.createdAt).localeCompare(String(a.createdAt));
     });
-    json({ ok: true, owner: auth.principal.canonicalDid, count: accessible.length, lobbies: accessible }, 200);
+    json(
+      {
+        ok: true,
+        owner: auth.principal.canonicalDid,
+        isPlatformAdmin: auth.principal.isPlatformAdmin,
+        scope: adminScopeAll ? 'all' : 'owner',
+        count: accessible.length,
+        lobbies: accessible,
+      },
+      200,
+    );
     return true;
   }
 
@@ -769,6 +791,10 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       json({ ok: false, error: `Lobby "${lobbyId}" not found.` }, 404);
       return true;
     }
+    if (lobby.status === 'quarantined' || lobby.status === 'closed') {
+      json({ ok: false, code: 'LOBBY_QUARANTINED', error: `Lobby "${lobbyId}" is ${lobby.status} and cannot accept AI provider keys.` }, 410);
+      return true;
+    }
     const access = await canSellerAccessLobby(store, lobby, buildNetworkBoundPrincipalEquivalents(auth.principal), true);
     if (!access.allowed) {
       json({ ok: false, error: 'Only the Lobby owner or admin can bind an AI provider key to this Lobby.' }, 403);
@@ -806,6 +832,123 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     } catch (err) {
       json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400);
     }
+    return true;
+  }
+
+  // 2d. Seller & Fixed Platform Admin Lobby Moderation (PATCH quarantine/restore · DELETE permanent removal)
+  const sellerLobbyItemMatch = path.match(/^\/api\/v1\/marketplace\/seller-lobbies\/([^/]+)$/);
+  if (sellerLobbyItemMatch && req.method === 'PATCH') {
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+      return true;
+    }
+    const lobbyId = decodeURIComponent(sellerLobbyItemMatch[1]);
+    const lobby = await store.getLobby(lobbyId);
+    if (!lobby) {
+      json({ ok: false, code: 'LOBBY_NOT_FOUND', error: `Lobby "${lobbyId}" not found.` }, 404);
+      return true;
+    }
+    const body = await readBody(req);
+    const rawStatus = String(body.status || '').trim();
+    if (rawStatus !== 'active' && rawStatus !== 'paused' && rawStatus !== 'quarantined') {
+      json({ ok: false, error: 'status must be "active", "paused", or "quarantined".' }, 400);
+      return true;
+    }
+    const isAdmin = auth.principal.isPlatformAdmin;
+    if ((rawStatus === 'quarantined' || lobby.status === 'quarantined') && !isAdmin) {
+      json(
+        {
+          ok: false,
+          code: 'PLATFORM_ADMIN_REQUIRED',
+          error: 'Only the fixed mainnet Platform Admin wallet may quarantine or lift quarantine on a Lobby.',
+        },
+        403,
+      );
+      return true;
+    }
+    const equivalents = buildNetworkBoundPrincipalEquivalents(auth.principal);
+    const access = await canSellerAccessLobby(store, lobby, equivalents, true, isAdmin);
+    if (!isAdmin && !access.allowed) {
+      json({ ok: false, code: 'LOBBY_FORBIDDEN', error: 'Only the Lobby owner or fixed Platform Admin may update this Lobby.' }, 403);
+      return true;
+    }
+    const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 300) : undefined;
+    const now = new Date().toISOString();
+    const patch: Partial<LobbySession> =
+      rawStatus === 'quarantined'
+        ? {
+            status: 'quarantined',
+            quarantined_at: now,
+            quarantined_by: auth.principal.canonicalDid,
+            quarantine_reason: reason || 'Quarantined by platform admin',
+          }
+        : {
+            status: rawStatus,
+            quarantined_at: undefined,
+            quarantined_by: undefined,
+            quarantine_reason: undefined,
+          };
+    const updated = await store.updateLobby(lobbyId, patch);
+    if (!updated) {
+      json({ ok: false, code: 'LOBBY_NOT_FOUND', error: `Lobby "${lobbyId}" not found.` }, 404);
+      return true;
+    }
+    const summary = await summarizeSellerLobby(store, updated, access.allowed ? access.role : 'platform_admin');
+    json(
+      {
+        ok: true,
+        lobby: summary,
+        actedAsAdmin: isAdmin && (!access.allowed || rawStatus === 'quarantined' || lobby.status === 'quarantined'),
+      },
+      200,
+    );
+    return true;
+  }
+
+  if (sellerLobbyItemMatch && req.method === 'DELETE') {
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+      return true;
+    }
+    const lobbyId = decodeURIComponent(sellerLobbyItemMatch[1]);
+    const lobby = await store.getLobby(lobbyId);
+    if (!lobby) {
+      json({ ok: false, code: 'LOBBY_NOT_FOUND', error: `Lobby "${lobbyId}" not found.` }, 404);
+      return true;
+    }
+    const isAdmin = auth.principal.isPlatformAdmin;
+    if (lobby.status === 'quarantined' && !isAdmin) {
+      json(
+        {
+          ok: false,
+          code: 'PLATFORM_ADMIN_REQUIRED',
+          error: 'Only the fixed mainnet Platform Admin wallet may delete a quarantined Lobby.',
+        },
+        403,
+      );
+      return true;
+    }
+    const equivalents = buildNetworkBoundPrincipalEquivalents(auth.principal);
+    const access = await canSellerAccessLobby(store, lobby, equivalents, true, isAdmin);
+    if (!isAdmin && !access.allowed) {
+      json({ ok: false, code: 'LOBBY_FORBIDDEN', error: 'Only the Lobby owner or fixed Platform Admin may delete this Lobby.' }, 403);
+      return true;
+    }
+    const deleted = await store.deleteLobby(lobbyId);
+    if (!deleted) {
+      json({ ok: false, code: 'LOBBY_NOT_FOUND', error: `Lobby "${lobbyId}" not found.` }, 404);
+      return true;
+    }
+    json(
+      {
+        ok: true,
+        deleted: lobbyId,
+        actedAsAdmin: isAdmin && (!access.allowed || lobby.status === 'quarantined'),
+      },
+      200,
+    );
     return true;
   }
 

@@ -182,6 +182,17 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     }
   }
 
+  override async deleteLobby(lobbyId: string): Promise<boolean> {
+    const ok = await super.deleteLobby(lobbyId);
+    if (!this.closed && ok) {
+      this.db.prepare('DELETE FROM messages WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM tasks WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM events WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM lobby_requests WHERE lobby_id = ?').run(lobbyId);
+    }
+    return ok;
+  }
+
   override async appendMessage(lobbyId: string, message: LobbyMessage): Promise<void> {
     await super.appendMessage(lobbyId, message);
     if (this.closed) return;

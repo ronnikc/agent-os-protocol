@@ -30,6 +30,8 @@ import {
 } from '@agent-os-protocol/concordium-commerce';
 import { startLobbyServer } from '../../packages/lobby-server/src/server.js';
 import { InMemoryLobbyStore } from '../../packages/lobby-server/src/store.js';
+import { SqliteLobbyStore } from '../../packages/lobby-server/src/sqlite-store.js';
+import { resolveProviderKey } from '../../packages/lobby-server/src/providers/key-custody.js';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
 
 const ROOT = resolve(process.cwd());
@@ -954,7 +956,164 @@ async function main(): Promise<void> {
     });
     assert.equal(stringBoolEdit.status, 400, 'Non-boolean confirmPayeeChange string MUST be rejected with 400');
 
-    console.log('  [PASS] AO-35B, AO-35C, AO-35G & AO-35H Live HTTP 402 Quotes, P0 Seller Publish Auth, Fixed Single-Admin Policy, Quarantine/Delete & Marketplace Package Unpublish');
+    // H11. Fixed Platform Admin Lobby Quarantine, Restore & Permanent Delete (Seller Studio API + Lobby API + Key Custody Cutoff + SQLite WAL persistence)
+    const strangerLobbyCreateRes = await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+      body: JSON.stringify({
+        name: 'stranger-shadow-lobby',
+        visibility: 'private',
+        provider: 'openai',
+        apiKey: 'sk-proj-strangerShadowKey0123456789abcdef',
+      }),
+    });
+    assert.equal(strangerLobbyCreateRes.status, 201);
+    const strangerLobbyBody = (await strangerLobbyCreateRes.json()) as { ok: boolean; lobby: { lobbyId: string } };
+    const strangerLobbyId = strangerLobbyBody.lobby.lobbyId;
+    assert.ok(await resolveProviderKey(store, strangerLobbyId, 'openai'), 'Active lobby key should resolve before quarantine');
+
+    // Non-admin (stranger or testnet same-address wallet) CANNOT use ?scope=all to inspect foreign private lobbies, CANNOT quarantine, CANNOT delete foreign lobbies!
+    const testnetAdminToken = issueSessionToken(`did:ccd:testnet:${SAMPLE_CCD_ADDR}`, 'seller-studio');
+    const testnetAllLobbies = (await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies?scope=all`, {
+      headers: { authorization: `Bearer ${testnetAdminToken}` },
+    }).then((r) => r.json())) as { ok: boolean; isPlatformAdmin: boolean; lobbies: Array<{ lobbyId: string }> };
+    assert.equal(testnetAllLobbies.isPlatformAdmin, false, 'Testnet session MUST NOT hold fixed mainnet platform admin role');
+    assert.ok(!testnetAllLobbies.lobbies.some((l) => l.lobbyId === strangerLobbyId), 'Testnet same-address wallet MUST NOT see foreign private lobbies');
+    assert.equal(
+      (await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(strangerLobbyId)}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+        body: JSON.stringify({ status: 'quarantined' }),
+      })).status,
+      403,
+      'Non-admin owner MUST NOT quarantine even their own lobby',
+    );
+    assert.equal(
+      (await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(strangerLobbyId)}`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${testnetAdminToken}` },
+      })).status,
+      403,
+      'Testnet same-address wallet MUST NOT delete foreign lobby',
+    );
+
+    // Fixed mainnet Platform Admin lists ?scope=all and sees stranger's private lobby with role='platform_admin'
+    const adminAllLobbies = (await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies?scope=all`, {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    }).then((r) => r.json())) as { ok: boolean; isPlatformAdmin: boolean; lobbies: Array<{ lobbyId: string; role: string; status: string }> };
+    assert.equal(adminAllLobbies.ok, true);
+    assert.equal(adminAllLobbies.isPlatformAdmin, true);
+    const seenForeign = adminAllLobbies.lobbies.find((l) => l.lobbyId === strangerLobbyId);
+    assert.ok(seenForeign && seenForeign.role === 'platform_admin', 'Fixed Platform Admin MUST see foreign private lobbies under ?scope=all');
+
+    // Fixed Platform Admin quarantines stranger's lobby -> immediately cuts off resolveProviderKey, blocks key binding (410), blocks owner lift/delete (403), hides from public list!
+    const adminQuarantineLobbyRes = await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(strangerLobbyId)}`, {
+      method: 'PATCH',
+      headers: ownerAuthHeaders,
+      body: JSON.stringify({ status: 'quarantined', reason: 'Exploit probe shadow lobby quarantined' }),
+    });
+    assert.equal(adminQuarantineLobbyRes.status, 200);
+    const qLobbyData = (await adminQuarantineLobbyRes.json()) as { ok: boolean; actedAsAdmin: boolean; lobby: { status: string; quarantineReason?: string } };
+    assert.equal(qLobbyData.actedAsAdmin, true);
+    assert.equal(qLobbyData.lobby.status, 'quarantined');
+    assert.equal(await resolveProviderKey(store, strangerLobbyId, 'openai'), null, 'Quarantined lobby MUST immediately stop resolving AI provider keys');
+    assert.equal(
+      (await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(strangerLobbyId)}/provider-key`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+        body: JSON.stringify({ provider: 'openai', apiKey: 'sk-proj-blockedKey0123456789abcdef' }),
+      })).status,
+      410,
+      'Quarantined lobby MUST refuse new provider key binding with 410',
+    );
+    assert.equal(
+      (await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(strangerLobbyId)}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+        body: JSON.stringify({ status: 'active' }),
+      })).status,
+      403,
+      'Owner MUST NOT un-quarantine their own quarantined lobby via seller-lobbies PATCH',
+    );
+    assert.equal(
+      (await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(strangerLobbyId)}`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${strangerToken}` },
+      })).status,
+      403,
+      'Owner MUST NOT delete their own quarantined lobby without platform admin role',
+    );
+    const strangerLobbyScopedTok = issueSessionToken(strangerDid, strangerLobbyId);
+    assert.equal(
+      (await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies/${encodeURIComponent(strangerLobbyId)}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerLobbyScopedTok}` },
+        body: JSON.stringify({ status: 'active' }),
+      })).status,
+      403,
+      'Owner MUST NOT un-quarantine their own quarantined lobby via /api/v1/agent-lobby/lobbies/:id PATCH',
+    );
+
+    // Fixed Platform Admin lifts quarantine -> key resolution resumes cleanly
+    const adminRestoreLobbyRes = await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(strangerLobbyId)}`, {
+      method: 'PATCH',
+      headers: ownerAuthHeaders,
+      body: JSON.stringify({ status: 'active' }),
+    });
+    assert.equal(adminRestoreLobbyRes.status, 200);
+    assert.ok(await resolveProviderKey(store, strangerLobbyId, 'openai'), 'Restoring lobby from quarantine must restore AI key resolution');
+
+    // Fixed Platform Admin permanently deletes stranger's lobby -> scrubs lobby, keys, and members cleanly!
+    const adminDeleteLobbyRes = await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(strangerLobbyId)}`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    assert.equal(adminDeleteLobbyRes.status, 200);
+    assert.equal(((await adminDeleteLobbyRes.json()) as { deleted: string }).deleted, strangerLobbyId);
+    assert.equal(await store.getLobby(strangerLobbyId), undefined);
+    assert.equal((await store.listProviderKeys(strangerLobbyId)).length, 0);
+    assert.equal((await store.listMembers(strangerLobbyId)).length, 0);
+    assert.equal(await resolveProviderKey(store, strangerLobbyId, 'openai'), null);
+
+    // SQLite WAL persistence check: deleteLobby scrubs kv_snapshots + indexed messages/tasks/events across close & reopen!
+    const sqliteTmpDir = mkdtempSync(join(tmpdir(), 'agent-os-p35-sqlite-lobby-'));
+    try {
+      const sqliteDbPath = join(sqliteTmpDir, 'lobby.sqlite');
+      const sq1 = new SqliteLobbyStore(sqliteDbPath);
+      const nowIso = new Date().toISOString();
+      await sq1.createLobby({
+        lobby_id: 'lby_sqlite_del_1',
+        org_id: 'seller-studio',
+        name: 'SQLite Delete Test Lobby',
+        status: 'active',
+        visibility: 'private',
+        connected_agent_ids: [],
+        message_seq: 1,
+        created_at: nowIso,
+        updated_at: nowIso,
+        created_by: strangerDid,
+      });
+      await sq1.appendMessage('lby_sqlite_del_1', {
+        message_id: 'msg_del_1',
+        lobby_id: 'lby_sqlite_del_1',
+        room_id: 'general',
+        seq: 1,
+        from_agent_id: 'agent_1',
+        to_agent_id: 'all',
+        content: 'to be scrubbed',
+        created_at: nowIso,
+      } as any);
+      assert.equal(await sq1.deleteLobby('lby_sqlite_del_1'), true);
+      sq1.close();
+      const sq2 = new SqliteLobbyStore(sqliteDbPath);
+      assert.equal(await sq2.getLobby('lby_sqlite_del_1'), undefined, 'Deleted lobby MUST remain gone after SQLite reopen');
+      assert.equal((await sq2.listMessages('lby_sqlite_del_1')).length, 0, 'Deleted lobby messages MUST remain scrubbed after SQLite reopen');
+      sq2.close();
+    } finally {
+      rmSync(sqliteTmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+
+    console.log('  [PASS] AO-35B, AO-35C, AO-35G & AO-35H Live HTTP 402 Quotes, P0 Seller Publish Auth, Fixed Single-Admin Policy, Service/Lobby Quarantine & Delete, and Marketplace Package Unpublish');
   } finally {
     await lobby.close();
   }
@@ -1853,6 +2012,9 @@ async function main(): Promise<void> {
     'rail-base-on',
     'rail-sol-on',
     'btn-publish-service',
+    'btn-admin-all-lobbies',
+    'btn-admin-quarantine-lobby',
+    'btn-delete-seller-lobby',
   ]) {
     assert.ok(svcHtml.includes(`id="${id}"`), `/services/index.html missing #${id}`);
   }

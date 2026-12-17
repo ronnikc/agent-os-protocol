@@ -112,6 +112,7 @@ const state = {
   editingRevision: null,
   editingPayTos: '',
   isPlatformAdmin: false,
+  adminShowAllLobbies: false,
   spotPrices: { source: 'stablecoin-par-only', pricesUsd: { USDC: 1, USDT: 1, USDR: 1 } },
   liveModelsCache: new Map(),
   chainFilter: 'all',
@@ -211,6 +212,7 @@ async function refreshAdminSessionRole(interactive = false) {
     refreshGlobalIdentityBar();
     if (prev !== state.isPlatformAdmin) {
       renderServicesGrid();
+      updateSellerLobbyReadiness();
     }
     return state.isPlatformAdmin;
   } catch {
@@ -1308,8 +1310,9 @@ async function loadSellerLobbies(preferredLobbyId = '', interactive = false) {
     readinessEl.textContent = 'Loading Swarm Lobbies accessible by your Concordium Wallet…';
   }
   try {
+    const scopeParam = state.isPlatformAdmin && state.adminShowAllLobbies ? '&scope=all' : '';
     const res = await sellerAuthorizedFetch(
-      `${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies?owner=${encodeURIComponent(did)}`,
+      `${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies?owner=${encodeURIComponent(did)}${scopeParam}`,
       {},
       readinessEl,
       interactive,
@@ -1319,6 +1322,7 @@ async function loadSellerLobbies(preferredLobbyId = '', interactive = false) {
       state.sellerLobbies = [];
       selectEl.innerHTML = '<option value="">Sign in with Concordium Wallet ("Refresh Lobbies") to load your Lobbies</option>';
       if (bindBtn) bindBtn.disabled = true;
+      updateSellerLobbyReadiness();
       if (readinessEl) {
         readinessEl.style.color = '#fde68a';
         readinessEl.textContent = 'Wallet signature session required to load your private Swarm Lobbies. Click "Refresh Lobbies" to sign in.';
@@ -1326,6 +1330,11 @@ async function loadSellerLobbies(preferredLobbyId = '', interactive = false) {
       return;
     }
     if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    if (typeof data.isPlatformAdmin === 'boolean' && data.isPlatformAdmin !== state.isPlatformAdmin) {
+      state.isPlatformAdmin = data.isPlatformAdmin;
+      refreshGlobalIdentityBar();
+      renderServicesGrid();
+    }
     const lobbies = Array.isArray(data.lobbies) ? data.lobbies : [];
     state.sellerLobbies = lobbies;
 
@@ -1347,13 +1356,19 @@ async function loadSellerLobbies(preferredLobbyId = '', interactive = false) {
         const providersText = Array.isArray(l.configuredProviders) && l.configuredProviders.length > 0
           ? `✓ Keys: ${l.configuredProviders.join(', ')}`
           : 'No AI Key Yet';
-        opt.textContent = `${l.name} (${l.visibility === 'private' ? 'Private' : 'Public'}) — ${providersText}`;
+        const statusPrefix = l.status === 'quarantined' ? '[QUARANTINED] ' : l.status === 'paused' ? '[PAUSED] ' : '';
+        const foreignTag = l.role === 'platform_admin' && l.createdBy
+          ? ` · Owner: ${String(l.createdBy).slice(-10)}`
+          : '';
+        opt.textContent = `${statusPrefix}${l.name} (${l.visibility === 'private' ? 'Private' : 'Public'}${foreignTag}) — ${providersText}`;
         selectEl.appendChild(opt);
       }
       const wantedProvider = ($('seller-provider')?.value || 'openai').toLowerCase();
+      const activeLobbies = lobbies.filter((l) => l.status !== 'quarantined');
       const autoPick =
         (currentVal && lobbies.some((l) => l.lobbyId === currentVal) ? currentVal : '') ||
-        lobbies.find((l) => (l.configuredProviders || []).includes(wantedProvider))?.lobbyId ||
+        activeLobbies.find((l) => (l.configuredProviders || []).includes(wantedProvider))?.lobbyId ||
+        activeLobbies[0]?.lobbyId ||
         lobbies[0].lobbyId;
       selectEl.value = autoPick;
     }
@@ -1363,6 +1378,7 @@ async function loadSellerLobbies(preferredLobbyId = '', interactive = false) {
     state.sellerLobbies = [];
     selectEl.innerHTML = '<option value="">Could not load Lobbies — click "+ Create New Lobby" or Refresh</option>';
     if (bindBtn) bindBtn.disabled = true;
+    updateSellerLobbyReadiness();
     if (readinessEl) {
       readinessEl.style.color = '#fca5a5';
       readinessEl.textContent = `Could not load Lobbies: ${err instanceof Error ? err.message : String(err)}`;
@@ -1374,14 +1390,41 @@ function updateSellerLobbyReadiness() {
   const selectEl = $('seller-lobby-select');
   const readinessEl = $('seller-lobby-readiness');
   const bindBtn = $('btn-open-bind-key');
+  const allLobbiesBtn = $('btn-admin-all-lobbies');
+  const quarantineBtn = $('btn-admin-quarantine-lobby');
+  const deleteBtn = $('btn-delete-seller-lobby');
   if (!selectEl || !readinessEl) return;
 
   const lobbyId = selectEl.value || '';
   const execMode = $('seller-execution-mode')?.value || 'hybrid-api-and-mcp';
   const provider = ($('seller-provider')?.value || 'openai').toLowerCase();
   const lobby = state.sellerLobbies.find((l) => l.lobbyId === lobbyId) || null;
-  if (bindBtn) bindBtn.disabled = !lobby;
+  const isQuarantined = lobby?.status === 'quarantined';
+  if (bindBtn) bindBtn.disabled = !lobby || isQuarantined || lobby?.role === 'platform_admin';
 
+  if (allLobbiesBtn) {
+    allLobbiesBtn.hidden = !state.isPlatformAdmin;
+    allLobbiesBtn.textContent = state.adminShowAllLobbies ? 'Admin: Showing All Lobbies' : 'Admin: Show All Lobbies';
+  }
+  if (quarantineBtn) {
+    quarantineBtn.hidden = !state.isPlatformAdmin;
+    quarantineBtn.disabled = !lobby;
+    quarantineBtn.textContent = isQuarantined ? 'Admin: Lift Quarantine' : 'Admin: Quarantine Lobby';
+  }
+  if (deleteBtn) {
+    const canDelete = Boolean(lobby && (state.isPlatformAdmin || (lobby.role === 'owner' && !isQuarantined)));
+    deleteBtn.hidden = !canDelete;
+    deleteBtn.disabled = !canDelete;
+    deleteBtn.textContent = state.isPlatformAdmin && (lobby?.role === 'platform_admin' || isQuarantined)
+      ? 'Admin: Delete Lobby'
+      : 'Delete Lobby';
+  }
+
+  if (lobby && isQuarantined) {
+    readinessEl.style.color = '#fca5a5';
+    readinessEl.textContent = `⚠ Lobby "${lobby.name}" is QUARANTINED (${lobby.quarantineReason || 'Platform Admin action'}) — blocked from live x402 execution and AI key resolution. Use "Admin: Lift Quarantine" or "Admin: Delete Lobby" above.`;
+    return;
+  }
   if (execMode === 'mcp-tool') {
     readinessEl.style.color = '#86efac';
     readinessEl.textContent = '✓ Direct MCP Server Tool mode selected — no Lobby AI key required (attach a public HTTPS MCP server URL in Step 2).';
@@ -1404,6 +1447,77 @@ function updateSellerLobbyReadiness() {
       : '';
     readinessEl.style.color = '#fde68a';
     readinessEl.textContent = `"${lobby.name}" does not have a "${provider}" key yet${others}. Click "+ Add / Update AI Key" to seal one now.`;
+  }
+}
+
+async function toggleQuarantineSelectedLobby() {
+  const selectEl = $('seller-lobby-select');
+  const readinessEl = $('seller-lobby-readiness');
+  const lobby = state.sellerLobbies.find((l) => l.lobbyId === (selectEl?.value || ''));
+  if (!lobby || !state.isPlatformAdmin) return;
+  const nextStatus = lobby.status === 'quarantined' ? 'active' : 'quarantined';
+  const promptMsg = nextStatus === 'quarantined'
+    ? `Quarantine Lobby "${lobby.name}"? This immediately disables all sealed AI keys in this Lobby and blocks new x402 invocations while preserving existing buyer receipts.`
+    : `Lift quarantine on Lobby "${lobby.name}" and restore it to active?`;
+  if (!window.confirm(promptMsg)) return;
+  try {
+    const res = await sellerAuthorizedFetch(
+      `${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(lobby.lobbyId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          status: nextStatus,
+          reason: nextStatus === 'quarantined' ? 'Quarantined by platform admin' : 'Quarantine lifted by platform admin',
+        }),
+      },
+      readinessEl,
+      true,
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    await loadSellerLobbies(lobby.lobbyId, false);
+    if (readinessEl) {
+      readinessEl.style.color = nextStatus === 'quarantined' ? '#fde68a' : '#86efac';
+      readinessEl.textContent = nextStatus === 'quarantined'
+        ? `✓ Lobby "${lobby.name}" quarantined.`
+        : `✓ Quarantine lifted on Lobby "${lobby.name}".`;
+    }
+  } catch (err) {
+    if (readinessEl) {
+      readinessEl.style.color = '#fca5a5';
+      readinessEl.textContent = `Lobby moderation failed: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+}
+
+async function deleteSelectedLobby() {
+  const selectEl = $('seller-lobby-select');
+  const readinessEl = $('seller-lobby-readiness');
+  const lobby = state.sellerLobbies.find((l) => l.lobbyId === (selectEl?.value || ''));
+  if (!lobby) return;
+  if (!window.confirm(`Permanently DELETE Lobby "${lobby.name}" (${lobby.lobbyId}) and scrub all sealed AI provider keys, members, and messages? This cannot be undone.`)) {
+    return;
+  }
+  try {
+    const res = await sellerAuthorizedFetch(
+      `${LOBBY_ORIGIN}/api/v1/marketplace/seller-lobbies/${encodeURIComponent(lobby.lobbyId)}`,
+      { method: 'DELETE' },
+      readinessEl,
+      true,
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    await loadSellerLobbies('', false);
+    if (readinessEl) {
+      readinessEl.style.color = '#86efac';
+      readinessEl.textContent = `✓ Lobby "${lobby.name}" permanently deleted.`;
+    }
+  } catch (err) {
+    if (readinessEl) {
+      readinessEl.style.color = '#fca5a5';
+      readinessEl.textContent = `Delete Lobby failed: ${err instanceof Error ? err.message : String(err)}`;
+    }
   }
 }
 
@@ -1828,6 +1942,12 @@ function initServicesPage() {
     $(id)?.addEventListener('change', updateSellerRailUsdHints);
   }
   $('btn-refresh-seller-lobbies')?.addEventListener('click', () => { void loadSellerLobbies('', true); });
+  $('btn-admin-all-lobbies')?.addEventListener('click', () => {
+    state.adminShowAllLobbies = !state.adminShowAllLobbies;
+    void loadSellerLobbies('', true);
+  });
+  $('btn-admin-quarantine-lobby')?.addEventListener('click', () => { void toggleQuarantineSelectedLobby(); });
+  $('btn-delete-seller-lobby')?.addEventListener('click', () => { void deleteSelectedLobby(); });
   $('btn-open-create-lobby')?.addEventListener('click', openCreateLobbyModal);
   $('btn-close-create-lobby')?.addEventListener('click', closeCreateLobbyModal);
   $('btn-cancel-create-lobby')?.addEventListener('click', closeCreateLobbyModal);
