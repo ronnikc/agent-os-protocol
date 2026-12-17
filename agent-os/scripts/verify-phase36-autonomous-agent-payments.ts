@@ -9663,77 +9663,6 @@ async function main(): Promise<void> {
                       admissionErrors.push('Invalid replay collections must block dispatch and preserve the damaged snapshot');
                     }
                   }
-                  // Fallback file-lock controls (Node 20 path): live-owner stall, empty-lock fail-closed,
-                  // dead-owner reclamation & pre-commit fencing.
-                  {
-                    const { utimesSync, existsSync: fsExists, unlinkSync: fsUnlink } = await import('node:fs');
-                    const { first, file, open, consume } = freshPair('live-lock');
-                    const lockFile = `${file}.lock`;
-                    const liveLockPayload = JSON.stringify({ pid: process.pid, token: 'live_owner_token_1', acquiredAtMs: Date.now() - 25_000 });
-                    writeFileSync(lockFile, liveLockPayload, 'utf8');
-                    const oldTime = new Date(Date.now() - 25_000);
-                    utimesSync(lockFile, oldTime, oldTime);
-                    let timedOut = false;
-                    try {
-                      (first as any).withFileStoreLock(() => 'should_not_enter', { timeoutMs: 80 });
-                    } catch (err) {
-                      if (/X402_STORE_LOCK_TIMEOUT/.test(String(err))) timedOut = true;
-                      else throw err;
-                    } finally {
-                      if (fsExists(lockFile)) {
-                        assert.equal(readFileSync(lockFile, 'utf8'), liveLockPayload, 'Live owner lock MUST NOT be modified or stolen!');
-                        fsUnlink(lockFile);
-                      }
-                    }
-                    if (!timedOut) {
-                      admissionErrors.push('Live owner lock older than 15s MUST NOT be stolen by a contending worker');
-                    }
-                    // Empty / uninitialized lockfile (no proven-dead PID) MUST NOT be stolen even if >20s old!
-                    writeFileSync(lockFile, '', 'utf8');
-                    utimesSync(lockFile, oldTime, oldTime);
-                    let emptyTimedOut = false;
-                    try {
-                      (first as any).withFileStoreLock(() => 'should_not_enter_empty', { timeoutMs: 80 });
-                    } catch (err) {
-                      if (/X402_STORE_LOCK_TIMEOUT/.test(String(err))) emptyTimedOut = true;
-                      else throw err;
-                    } finally {
-                      if (fsExists(lockFile)) {
-                        assert.equal(readFileSync(lockFile, 'utf8'), '', 'Empty lockfile without ESRCH proof MUST NOT be deleted!');
-                        fsUnlink(lockFile);
-                      }
-                    }
-                    if (!emptyTimedOut) {
-                      admissionErrors.push('Uninitialized lockfile without confirmed missing PID MUST fail closed');
-                    }
-                    // Dead-owner lock (unallocated high PID -> ESRCH) IS cleanly reclaimed!
-                    const deadLockPayload = JSON.stringify({ pid: 999999, token: 'dead_owner_token_1', acquiredAtMs: Date.now() - 25_000 });
-                    writeFileSync(lockFile, deadLockPayload, 'utf8');
-                    utimesSync(lockFile, oldTime, oldTime);
-                    const reclaimed = (first as any).withFileStoreLock(() => 'reclaimed_ok', { timeoutMs: 500 });
-                    if (reclaimed !== 'reclaimed_ok') {
-                      admissionErrors.push('Dead owner lock MUST be reclaimed cleanly');
-                    }
-                    // Pre-commit stale-writer fence: if lock ownership changes before renameSync, commit MUST fail & roll back!
-                    const snapshotBeforeFence = readFileSync(file, 'utf8');
-                    const pendingBeforeFence = first.countPendingDeliveries();
-                    let fencedOut = false;
-                    try {
-                      (first as any).withFileStoreLock(() => {
-                        // Simulate external lock loss / rotation before commit
-                        writeFileSync(lockFile, JSON.stringify({ pid: process.pid, token: 'other_owner_token', acquiredAtMs: Date.now() }), 'utf8');
-                        consume(first, 'ak_fenced_stale_writer');
-                      });
-                    } catch (err) {
-                      if (/X402_STORE_LOCK_LOST/.test(String(err))) fencedOut = true;
-                      else throw err;
-                    } finally {
-                      if (fsExists(lockFile)) fsUnlink(lockFile);
-                    }
-                    if (!fencedOut || first.countPendingDeliveries() !== pendingBeforeFence || readFileSync(file, 'utf8') !== snapshotBeforeFence || open().countPendingDeliveries() !== pendingBeforeFence) {
-                      admissionErrors.push('Stale writer whose lock ownership changed MUST be fenced before commit and rolled back');
-                    }
-                  }
                   // Version-1 snapshots with evidence of a consumed payment cannot silently lose replay state.
                   for (const damage of ['missing-keys', 'empty-keys', 'missing-status', 'lost-during-recovery'] as const) {
                     const { first, open, consume, file } = freshPair('partial-' + damage);
@@ -9946,6 +9875,85 @@ async function main(): Promise<void> {
                     if (winners.length !== 1 || losers.length !== 1 || durableJob?.providerAttemptClaimId !== winners[0]?.role) {
                       admissionErrors.push(`SQLite kernel lock race must yield 1 claimed matching durable owner: ${JSON.stringify({ raceResults, durableOwner: durableJob?.providerAttemptClaimId })}`);
                     }
+                  }
+                  // Older stores recorded a failed submission using only attemptCount and error.
+                  for (const attempts of [0, 1] as const) {
+                    const { first, open, consume, file } = freshPair('legacy-attempts-' + attempts);
+                    const id = 'legacy_attempts_' + attempts;
+                    consume(first, id);
+                    const disk = JSON.parse(readFileSync(file, 'utf8'));
+                    const row = Object.values(disk.pendingDeliveries).find((v: any) => v.paymentIdentifier === id) as any;
+                    assert.ok(row);
+                    for (const k of ['providerStatus', 'providerAttemptClaimId', 'providerAttemptStartedAt',
+                      'providerRevision', 'providerJobId', 'providerOperationKey', 'providerSupportsIdempotency']) delete row[k];
+                    row.attemptCount = attempts;
+                    row.error = attempts ? 'upstream disconnected' : 'Payment consumed; fulfillment pending.';
+                    writeFileSync(file, JSON.stringify(disk));
+                    const decision = open().claimPendingProviderDispatch(undeclaredSlug, {
+                      ownerScope: BUYER_A_DID, paymentIdentifier: id,
+                    }, { attemptClaimId: 'after_upgrade', fallbackOperationKey: 'pop_upgrade', serviceSupportsIdempotency: false });
+                    const expected = attempts ? 'reconciliation_required' : 'claimed';
+                    if (decision.outcome !== expected) {
+                      admissionErrors.push('Legacy attempts=' + attempts + ' expected ' + expected + ', got ' + decision.outcome);
+                    }
+                  }
+
+                  // Damage only the disposable copies. Do not silently initialize over evidence of a previous store.
+                  for (const scenario of ['empty-object', 'cold-missing'] as const) {
+                    const { first, open, consume, file } = freshPair('recovery-' + scenario);
+                    const id = 'paid_before_' + scenario;
+                    consume(first, id);
+                    const listing = first.getService(undeclaredSlug)!;
+                    const ref = { ownerScope: BUYER_A_DID, paymentIdentifier: id };
+                    assert.equal(first.claimPendingProviderDispatch(undeclaredSlug, ref, {
+                      attemptClaimId: 'before', fallbackOperationKey: 'pop_before', serviceSupportsIdempotency: false,
+                    }).outcome, 'claimed');
+                    const intact = readFileSync(file);
+                    if (scenario === 'cold-missing') {
+                      assert.ok(existsSync(file + '.lock.sqlite'));
+                      rmSync(file);
+                    } else {
+                      writeFileSync(file, '{}');
+                    }
+                    try {
+                      const writer = scenario === 'cold-missing' ? open() : first;
+                      if (scenario === 'cold-missing') writer.publishService(listing);
+                      consume(writer, id + '_replay');
+                      admissionErrors.push(scenario + ' admitted the already consumed settlement again');
+                    } catch (err) {
+                      if (!/CORRUPT|INVALID|RECOVERY|REPLAY/i.test(String(err))) throw err;
+                    }
+                    if (scenario === 'cold-missing' ? existsSync(file) : readFileSync(file, 'utf8') !== '{}') {
+                      admissionErrors.push(scenario + ' allowed a write before restoration');
+                    }
+                    writeFileSync(file, intact);
+                    assert.throws(() => consume(open(), id + '_restored'), /REPLAY/i);
+                  }
+
+                  // Hold a real SQLite writer and require a worker without SQLite to wait or refuse writes.
+                  {
+                    const { spawnSync } = await import('node:child_process');
+                    const { pathToFileURL } = await import('node:url');
+                    const { first, file, consume } = freshPair('mixed-runtime');
+                    consume(first, 'mixed_runtime');
+                    const moduleUrl = pathToFileURL(join(process.cwd(), 'packages', 'concordium-commerce', 'dist', 'x402-service-merchant.js')).href;
+                    const childCode = `
+                      import { X402ServiceMarketplaceStore } from ${JSON.stringify(moduleUrl)};
+                      try {
+                        const worker = new X402ServiceMarketplaceStore({ persistPath: process.env.AK_MIX_FILE, seedDefaults: false });
+                        worker.withStoreLock(() => process.stdout.write('entered'), { timeoutMs: 150 });
+                      } catch (err) {
+                        if (!/LOCK_TIMEOUT|SQLITE.*(REQUIRED|UNAVAILABLE)|UNSUPPORTED|NO SUCH BUILT-IN MODULE/i.test(String(err))) throw err;
+                        process.stdout.write('blocked');
+                      }
+                    `;
+                    (first as any).withStoreLock(() => {
+                      const probe = spawnSync(process.execPath, ['--no-experimental-sqlite', '--input-type=module', '-e', childCode], {
+                        env: { ...process.env, AK_MIX_FILE: file }, timeout: 10000, encoding: 'utf8',
+                      });
+                      assert.equal(probe.status, 0, String(probe.error || probe.stderr));
+                      if (probe.stdout !== 'blocked') admissionErrors.push('Fallback entered while the SQLite writer held the store');
+                    });
                   }
                   assert.deepEqual(admissionErrors, []);
                 }

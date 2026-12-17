@@ -19,13 +19,14 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { assertSafeCommerceHttpsUrl } from './commerce-mcp-server.js';
 
 interface MerchantSqliteStatementLike {
   run(...params: unknown[]): unknown;
+  get(...params: unknown[]): Record<string, unknown> | undefined;
 }
 
 interface MerchantSqliteDatabaseLike {
@@ -1671,8 +1672,7 @@ export class X402ServiceMarketplaceStore {
   private lockDepth = 0;
   private storeNeedsRecovery = false;
   private hasObservedPersistedSnapshot = false;
-  private activeLockPath: string | null = null;
-  private activeLockToken: string | null = null;
+  private snapshotCommittedInCurrentTx = false;
 
   constructor(options?: { persistPath?: string; seedDefaults?: boolean }) {
     this.persistPath = options?.persistPath;
@@ -1718,37 +1718,20 @@ export class X402ServiceMarketplaceStore {
     for (const [k, v] of snap.pendingDeliveries) this.pendingDeliveries.set(k, v);
   }
 
-  private assertStoreLockOwnership(lockPath: string, expectedToken: string): void {
-    let raw = '';
-    try {
-      raw = readFileSync(lockPath, 'utf8').trim();
-    } catch {
-      throw new Error(`X402_STORE_LOCK_LOST: Exclusive marketplace lock "${lockPath}" is no longer present.`);
-    }
-    let parsed: { pid?: unknown; token?: unknown } | null = null;
-    try {
-      parsed = raw ? (JSON.parse(raw) as { pid?: unknown; token?: unknown }) : null;
-    } catch {
-      parsed = null;
-    }
-    if (!parsed || parsed.pid !== process.pid || parsed.token !== expectedToken) {
-      throw new Error(`X402_STORE_LOCK_LOST: Lost exclusive ownership of marketplace lock "${lockPath}".`);
-    }
-  }
-
   /**
-   * Acquires an exclusive cross-process transaction lock around durable state transitions:
-   *  - Primary (Node 22+): OS-kernel-enforced SQLite `BEGIN IMMEDIATE` transaction on
-   *    `<persistPath>.lock.sqlite` (`node:sqlite` `DatabaseSync`). The OS kernel owns the byte-range
-   *    lock for the lifetime of the file descriptor and automatically releases it on process crash /
-   *    `SIGKILL`, eliminating lock-reclamation TOCTOU, stale-PID races, and paused-rename races.
-   *  - Fallback (Node 20 without `node:sqlite`): atomic `linkSync`-published lockfile with
-   *    `ESRCH`-only death checks and pre-commit ownership verification.
+   * Acquires a single common OS-kernel-enforced SQLite `BEGIN IMMEDIATE` transaction lock on
+   * `<persistPath>.lock.sqlite` (`node:sqlite` `DatabaseSync`, required for Node >=22.13.0) around
+   * all persistent state transitions.
    *
-   * Transactional rollback & recovery:
-   *  - If `fn()` or `saveToDisk()` throws, live in-memory maps roll back to the pre-transaction snapshot
-   *    and attempt an authoritative disk reload; if authoritative recovery fails (or a previously committed
-   *    snapshot disappears), `storeNeedsRecovery` stays `true` until a valid snapshot is restored.
+   * Single-authority locking & crash safety:
+   *  - Persistent stores refuse to fall back to a separate file lock when `node:sqlite` is unavailable
+   *    (`X402_STORE_SQLITE_REQUIRED`), preventing mixed-runtime writers from entering concurrently.
+   *  - The OS kernel owns the SQLite byte-range lock for the lifetime of the file descriptor and
+   *    automatically releases it on process exit / `SIGKILL`, eliminating lock-reclamation TOCTOU,
+   *    stale-PID races, and paused-rename races.
+   *  - Durable snapshot certification (`store_meta.snapshot_committed = 1`) is persisted inside the
+   *    SQLite sidecar ONLY once a JSON snapshot has been committed/observed, preventing a cold restart
+   *    from silently initializing an empty ledger if the JSON snapshot disappears.
    *  - Always released in `finally` strictly BEFORE any remote provider network I/O!
    */
   private withStoreLock<T>(fn: () => T, opts?: { timeoutMs?: number }): T {
@@ -1766,10 +1749,12 @@ export class X402ServiceMarketplaceStore {
       }
     }
     const sqliteMod = loadMerchantNodeSqlite();
-    if (sqliteMod) {
-      return this.withSqliteStoreLock(sqliteMod, fn, opts);
+    if (!sqliteMod) {
+      throw new Error(
+        `X402_STORE_SQLITE_REQUIRED: Persistent marketplace store "${this.persistPath}" requires built-in node:sqlite (Node >=22.13.0) for cross-process locking; refusing unsafe fallback lock.`,
+      );
     }
-    return this.withFileStoreLock(fn, opts);
+    return this.withSqliteStoreLock(sqliteMod, fn, opts);
   }
 
   private rollbackAfterLockError(
@@ -1821,16 +1806,35 @@ export class X402ServiceMarketplaceStore {
         }
       }
       db.exec('CREATE TABLE IF NOT EXISTS tx_lock (id INTEGER PRIMARY KEY CHECK (id = 1), seq INTEGER NOT NULL, updated_at TEXT NOT NULL);');
+      db.exec('CREATE TABLE IF NOT EXISTS store_meta (id INTEGER PRIMARY KEY CHECK (id = 1), snapshot_committed INTEGER NOT NULL, last_commit_at TEXT NOT NULL);');
+      const metaRow = db.prepare('SELECT snapshot_committed FROM store_meta WHERE id = 1').get();
+      const durablyInitialized = Number(metaRow?.snapshot_committed ?? 0) === 1;
+      if (durablyInitialized) {
+        this.hasObservedPersistedSnapshot = true;
+      }
       const snap = this.captureInMemorySnapshot();
+      this.snapshotCommittedInCurrentTx = false;
       this.lockDepth += 1;
       try {
+        if ((durablyInitialized || this.hasObservedPersistedSnapshot || this.storeNeedsRecovery) && !existsSync(this.persistPath!)) {
+          this.storeNeedsRecovery = true;
+          throw new Error(
+            `X402_STORE_RECOVERY_REQUIRED: Previously committed marketplace snapshot "${this.persistPath}" is missing on disk; restore the snapshot before accepting writes.`,
+          );
+        }
         if (this.storeNeedsRecovery) {
           this.loadFromDisk({ throwOnError: true, authoritative: true });
         }
         const result = fn();
+        const nowIso = new Date().toISOString();
         db.prepare(
           'INSERT INTO tx_lock (id, seq, updated_at) VALUES (1, 1, ?) ON CONFLICT(id) DO UPDATE SET seq = seq + 1, updated_at = excluded.updated_at',
-        ).run(new Date().toISOString());
+        ).run(nowIso);
+        if (this.snapshotCommittedInCurrentTx) {
+          db.prepare(
+            'INSERT INTO store_meta (id, snapshot_committed, last_commit_at) VALUES (1, 1, ?) ON CONFLICT(id) DO UPDATE SET snapshot_committed = 1, last_commit_at = excluded.last_commit_at',
+          ).run(nowIso);
+        }
         db.exec('COMMIT;');
         inTx = false;
         return result;
@@ -1844,6 +1848,7 @@ export class X402ServiceMarketplaceStore {
         this.rollbackAfterLockError(snap);
         throw err;
       } finally {
+        this.snapshotCommittedInCurrentTx = false;
         this.lockDepth -= 1;
       }
     } finally {
@@ -1855,100 +1860,6 @@ export class X402ServiceMarketplaceStore {
       try {
         db.close();
       } catch {}
-    }
-  }
-
-  private withFileStoreLock<T>(fn: () => T, opts?: { timeoutMs?: number }): T {
-    const dir = dirname(this.persistPath!);
-    mkdirSync(dir, { recursive: true });
-    const lockPath = `${this.persistPath!}.lock`;
-    const lockToken = `${process.pid}:${Date.now()}:${randomBytes(8).toString('hex')}`;
-    const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
-    const timeoutMs = Math.max(50, opts?.timeoutMs ?? 5_000);
-    const deadline = Date.now() + timeoutMs;
-    const isProcessConfirmedDead = (pid: number): boolean => {
-      if (!Number.isInteger(pid) || pid <= 0) return false;
-      try {
-        process.kill(pid, 0);
-        return false;
-      } catch (e: any) {
-        return e?.code === 'ESRCH';
-      }
-    };
-    let acquired = false;
-    while (!acquired) {
-      const stagePath = `${lockPath}.${process.pid}.${randomBytes(6).toString('hex')}.init`;
-      const payload = JSON.stringify({ pid: process.pid, token: lockToken, acquiredAtMs: Date.now() });
-      try {
-        writeFileSync(stagePath, payload, { encoding: 'utf8', mode: 0o600 });
-        linkSync(stagePath, lockPath);
-        acquired = true;
-      } catch (err: any) {
-        if (err?.code !== 'EEXIST') throw err;
-        try {
-          const st = statSync(lockPath);
-          const ageMs = Date.now() - st.mtimeMs;
-          let meta: { pid?: number; token?: string } | null = null;
-          try {
-            const rawMeta = readFileSync(lockPath, 'utf8').trim();
-            if (rawMeta) meta = JSON.parse(rawMeta) as { pid?: number; token?: string };
-          } catch {
-            meta = null;
-          }
-          if (meta && typeof meta.pid === 'number' && Number.isInteger(meta.pid) && meta.pid > 0) {
-            if (isProcessConfirmedDead(meta.pid) && ageMs > 50) {
-              try {
-                const verifyRaw = readFileSync(lockPath, 'utf8').trim();
-                const verifyMeta = verifyRaw ? (JSON.parse(verifyRaw) as { token?: string }) : null;
-                if (verifyMeta?.token === meta.token) {
-                  unlinkSync(lockPath);
-                }
-              } catch {
-                // lock already rotated or disappeared
-              }
-              continue;
-            }
-          }
-        } catch {
-          continue;
-        }
-        if (Date.now() >= deadline) {
-          throw new Error(`X402_STORE_LOCK_TIMEOUT: Storage lock "${lockPath}" is busy (retryable).`);
-        }
-        Atomics.wait(sleepBuf, 0, 0, 5);
-      } finally {
-        try {
-          unlinkSync(stagePath);
-        } catch {}
-      }
-    }
-
-    const snap = this.captureInMemorySnapshot();
-    this.lockDepth += 1;
-    this.activeLockPath = lockPath;
-    this.activeLockToken = lockToken;
-    try {
-      this.assertStoreLockOwnership(lockPath, lockToken);
-      if (this.storeNeedsRecovery) {
-        this.loadFromDisk({ throwOnError: true, authoritative: true });
-      }
-      return fn();
-    } catch (err) {
-      this.rollbackAfterLockError(snap);
-      throw err;
-    } finally {
-      this.activeLockPath = null;
-      this.activeLockToken = null;
-      this.lockDepth -= 1;
-      try {
-        const curRaw = readFileSync(lockPath, 'utf8').trim();
-        const curMeta = curRaw ? (JSON.parse(curRaw) as { token?: string }) : null;
-        if (curMeta?.token === lockToken) {
-          unlinkSync(lockPath);
-        }
-      } catch {
-        // never blindly unlink a successor's lock
-      }
     }
   }
 
@@ -2041,20 +1952,19 @@ export class X402ServiceMarketplaceStore {
     if (!isPlainObj(parsed)) {
       throw new Error('Invalid marketplace store snapshot schema: JSON root must be a plain object.');
     }
-    if (parsed.version !== undefined && parsed.version !== 1) {
-      throw new Error(`Invalid marketplace store snapshot schema: unsupported version "${String(parsed.version)}".`);
+    if (parsed.version !== 1) {
+      throw new Error(`Invalid marketplace store snapshot schema: missing or unsupported version "${String(parsed.version)}".`);
     }
-    // Current-format (version 1) snapshots MUST include authoritative `services`, `usedPaymentKeys`, and `receipts`.
-    if (parsed.version === 1) {
-      if (parsed.services === undefined) {
-        throw new Error('Invalid marketplace store snapshot schema: version 1 snapshot is missing required "services" array.');
-      }
-      if (parsed.usedPaymentKeys === undefined) {
-        throw new Error('Invalid marketplace store snapshot schema: version 1 snapshot is missing required "usedPaymentKeys" array.');
-      }
-      if (parsed.receipts === undefined) {
-        throw new Error('Invalid marketplace store snapshot schema: version 1 snapshot is missing required "receipts" array.');
-      }
+    // Every supported v1 snapshot MUST include authoritative `services`, `usedPaymentKeys`, and `receipts`.
+    // Reject unrecognized or stripped roots (such as `{}`) without clearing replay history or modifying disk.
+    if (parsed.services === undefined) {
+      throw new Error('Invalid marketplace store snapshot schema: version 1 snapshot is missing required "services" array.');
+    }
+    if (parsed.usedPaymentKeys === undefined) {
+      throw new Error('Invalid marketplace store snapshot schema: version 1 snapshot is missing required "usedPaymentKeys" array.');
+    }
+    if (parsed.receipts === undefined) {
+      throw new Error('Invalid marketplace store snapshot schema: version 1 snapshot is missing required "receipts" array.');
     }
     if (parsed.services !== undefined) {
       if (!Array.isArray(parsed.services)) {
@@ -2229,6 +2139,9 @@ export class X402ServiceMarketplaceStore {
       }
       this.migrateLegacyUsedPaymentKeys();
       this.hasObservedPersistedSnapshot = true;
+      if (this.lockDepth > 0) {
+        this.snapshotCommittedInCurrentTx = true;
+      }
       if (opts?.authoritative) {
         this.storeNeedsRecovery = false;
       }
@@ -2270,10 +2183,6 @@ export class X402ServiceMarketplaceStore {
       const tmp = `${this.persistPath!}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
       try {
         writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-        // Fence stale writers immediately before atomic publication!
-        if (this.activeLockPath && this.activeLockToken) {
-          this.assertStoreLockOwnership(this.activeLockPath, this.activeLockToken);
-        }
       } catch (err) {
         try {
           unlinkSync(tmp);
@@ -2283,11 +2192,9 @@ export class X402ServiceMarketplaceStore {
       const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
       for (let attempt = 0; attempt < 8; attempt++) {
         try {
-          if (this.activeLockPath && this.activeLockToken) {
-            this.assertStoreLockOwnership(this.activeLockPath, this.activeLockToken);
-          }
           renameSync(tmp, this.persistPath!);
           this.hasObservedPersistedSnapshot = true;
+          this.snapshotCommittedInCurrentTx = true;
           this.storeNeedsRecovery = false;
           return;
         } catch (err: any) {
@@ -3275,6 +3182,7 @@ export class X402ServiceMarketplaceStore {
         Boolean(existing.providerAttemptClaimId) ||
         Boolean(existing.providerAttemptStartedAt) ||
         Boolean(existing.providerJobId) ||
+        (typeof existing.attemptCount === 'number' && existing.attemptCount > 0) ||
         (typeof existing.providerRevision === 'number' && existing.providerRevision > 0);
       const neverDispatched =
         (existing.providerStatus === undefined || existing.providerStatus === 'not_started') &&
