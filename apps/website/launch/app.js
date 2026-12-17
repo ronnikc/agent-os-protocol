@@ -5744,6 +5744,12 @@ function initLauncher() {
         pendingRec.providerJobId = acceptedJobId;
         savePendingDedicatedIntent(pendingRec);
       }
+      if (invData?.reconciliationRequired) {
+        const refLabel = order?.orderId || invData?.orderRef || finalTxHash.slice(0, 12);
+        throw new Error(
+          `Payment finalized (order ${refLabel}), but the provider job${acceptedJobId ? ` (${acceptedJobId})` : ''} requires manual reconciliation — clicking Retry again will not re-create the job. Check verified job status or contact support with order reference ${refLabel}.`,
+        );
+      }
       throw new Error(
         `Payment finalized (${finalTxHash.slice(0, 12)}…) and merchant accepted async job${acceptedJobId ? ` (${acceptedJobId})` : ''}; delivery still pending. Click Resume / Retry Delivery without paying again.`,
       );

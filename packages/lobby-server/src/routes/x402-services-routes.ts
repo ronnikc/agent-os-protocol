@@ -2378,53 +2378,32 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         );
       };
 
+      let activeAttemptClaimId: string | undefined;
       try {
-        // Re-read the latest transactional disk state BEFORE dispatch so a long-lived worker
-        // immediately sees another worker's `in_flight` / `accepted_pending` / `fulfilled` claim!
-        x402Store.syncFromDisk();
-        const alreadyWonBeforeDispatch = x402Store.getFulfilledOrder(svc.slug, providerLookup);
-        if (alreadyWonBeforeDispatch) {
-          replyWithWinningFulfilled(alreadyWonBeforeDispatch);
+        // Single authoritative transactional dispatch admission & claim shared across all workers/processes!
+        const fallbackOperationKey = `pop_${createHash('sha256')
+          .update(
+            `${svc.slug}|${consumed.paymentId}|${paidOrderId || ''}|${paidOwnerDid || consumed.payer}|${consumed.txHash}|${consumed.txEventIndex ?? 0}`,
+          )
+          .digest('hex')
+          .slice(0, 32)}`;
+        const candidateClaimId = `pclaim_${process.pid}_${randomBytes(6).toString('hex')}`;
+        const claimRes = x402Store.claimPendingProviderDispatch(svc.slug, providerLookup, {
+          attemptClaimId: candidateClaimId,
+          fallbackOperationKey,
+          serviceSupportsIdempotency: svc.providerSupportsIdempotency,
+          requestedProviderJobId: headerProviderJobId || undefined,
+        });
+        if (claimRes.outcome === 'already_fulfilled') {
+          replyWithWinningFulfilled(claimRes.fulfilled);
           return true;
         }
-        const existingPendingBeforeExec = x402Store.getPendingDeliveryByLookup(svc.slug, providerLookup);
-        // Server-owned opaque per-purchase operation key (NEVER inherit raw client paymentIdentifier/header
-        // verbatim so two buyers with colliding local IDs ALWAYS get distinct upstream keys!).
-        const stableProviderOpKey =
-          existingPendingBeforeExec?.providerOperationKey ||
-          `pop_${createHash('sha256')
-            .update(
-              `${svc.slug}|${consumed.paymentId}|${paidOrderId || ''}|${paidOwnerDid || consumed.payer}|${consumed.txHash}|${consumed.txEventIndex ?? 0}`,
-            )
-            .digest('hex')
-            .slice(0, 32)}`;
-        const existingRemoteProviderJobId =
-          existingPendingBeforeExec?.providerJobId || headerProviderJobId || undefined;
-        // Conservative duplicate-submission guard:
-        // If a prior attempt ALREADY dispatched (`in_flight` / `accepted_pending` / `uncertain_interrupted`),
-        // ONLY re-submit automatically when the service explicitly declares an idempotent retry contract
-        // (`providerSupportsIdempotency === true`). Undeclared (`undefined`) and `false` capabilities
-        // preserve the uncertain/accepted state and return HTTP 202 `reconciliationRequired: true`!
-        const providerExplicitlyIdempotent =
-          svc.providerSupportsIdempotency === true && existingPendingBeforeExec?.providerSupportsIdempotency !== false;
-        const prevWasDispatched =
-          existingPendingBeforeExec?.providerStatus === 'in_flight' ||
-          existingPendingBeforeExec?.providerStatus === 'accepted_pending' ||
-          existingPendingBeforeExec?.providerStatus === 'uncertain_interrupted';
-        if (prevWasDispatched && !providerExplicitlyIdempotent) {
-          x402Store.updatePendingProviderState(svc.slug, providerLookup, {
-            providerOperationKey: stableProviderOpKey,
-            providerStatus:
-              existingPendingBeforeExec?.providerStatus === 'accepted_pending'
-                ? 'accepted_pending'
-                : 'uncertain_interrupted',
-            error:
-              'Previous provider submission is already in flight or accepted without a declared idempotent retry contract; preserving state for reconciliation.',
-          });
+        if (claimRes.outcome === 'reconciliation_required') {
+          const recJobId = claimRes.pending.providerJobId || headerProviderJobId || undefined;
           res.writeHead(202, {
             'content-type': 'application/json; charset=utf-8',
             'access-control-allow-origin': '*',
-            ...(existingRemoteProviderJobId ? { 'x-provider-job-id': existingRemoteProviderJobId } : {}),
+            ...(recJobId ? { 'x-provider-job-id': recJobId } : {}),
             'retry-after': '15',
           });
           res.end(
@@ -2432,27 +2411,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
               ok: true,
               status: 'delivery_pending',
               reconciliationRequired: true,
-              ...(existingRemoteProviderJobId
-                ? { jobId: existingRemoteProviderJobId, providerJobId: existingRemoteProviderJobId }
-                : {}),
+              ...(recJobId ? { jobId: recJobId, providerJobId: recJobId } : {}),
               orderRef: lobbyTask?.task_id || paidOrderId || consumed.paymentId,
               detail:
-                'Previous provider submission is already in flight or accepted without a declared idempotent retry contract; preserving state for reconciliation instead of submitting a duplicate job.',
+                'Previous provider submission is already in flight, accepted, or uncertain without a declared idempotent retry contract; preserving state for reconciliation instead of submitting a duplicate job.',
             }),
           );
           return true;
         }
-        const providerAttemptClaimId = `pclaim_${process.pid}_${randomBytes(6).toString('hex')}`;
-        x402Store.updatePendingProviderState(svc.slug, providerLookup, {
-          providerOperationKey: stableProviderOpKey,
-          ...(existingRemoteProviderJobId ? { providerJobId: existingRemoteProviderJobId } : {}),
-          providerStatus: 'in_flight',
-          ...(svc.providerSupportsIdempotency !== undefined
-            ? { providerSupportsIdempotency: svc.providerSupportsIdempotency }
-            : {}),
-          providerAttemptClaimId,
-          providerAttemptStartedAt: new Date().toISOString(),
-        });
+        const stableProviderOpKey =
+          claimRes.outcome === 'claimed' ? claimRes.operationKey : fallbackOperationKey;
+        const existingRemoteProviderJobId =
+          claimRes.outcome === 'claimed'
+            ? claimRes.pending.providerJobId || headerProviderJobId || undefined
+            : headerProviderJobId || undefined;
+        activeAttemptClaimId = claimRes.outcome === 'claimed' ? claimRes.attemptClaimId : candidateClaimId;
 
         // Propagate outbound cancellation when caller explicitly requests lease-bound cancellation (`x-agent-os-cancel-on-close: 1`).
         const providerAbortController = new AbortController();
@@ -2479,10 +2452,12 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           providerJobId: existingRemoteProviderJobId,
           signal: cancelOnClose ? providerAbortController.signal : undefined,
           onProviderAccepted: (jobId) => {
-            x402Store.updatePendingProviderState(svc.slug, providerLookup, {
-              providerJobId: jobId,
-              providerStatus: 'accepted_pending',
-            });
+            x402Store.updatePendingProviderState(
+              svc.slug,
+              providerLookup,
+              { providerJobId: jobId },
+              { expectedAttemptClaimId: activeAttemptClaimId },
+            );
           },
         }).finally(() => {
           if (cancelOnClose) {
@@ -2505,11 +2480,16 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             return true;
           }
           const acceptedJobId = execResult.providerJobId || existingRemoteProviderJobId;
-          x402Store.updatePendingProviderState(svc.slug, providerLookup, {
-            ...(acceptedJobId ? { providerJobId: acceptedJobId } : {}),
-            providerStatus: 'accepted_pending',
-            error: execResult.detail || 'Upstream provider accepted async job; delivery still pending.',
-          });
+          x402Store.updatePendingProviderState(
+            svc.slug,
+            providerLookup,
+            {
+              ...(acceptedJobId ? { providerJobId: acceptedJobId } : {}),
+              providerStatus: 'accepted_pending',
+              error: execResult.detail || 'Upstream provider accepted async job; delivery still pending.',
+            },
+            { expectedAttemptClaimId: activeAttemptClaimId },
+          );
           res.writeHead(202, {
             'content-type': 'application/json; charset=utf-8',
             'access-control-allow-origin': '*',
@@ -2679,37 +2659,35 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           replyWithWinningFulfilled(alreadyWonOnErr);
           return true;
         }
-        // Only treat an error as `failed_retryable` when contractual idempotency is declared (`true`)
-        // OR capability is not `false` AND the upstream provider returned a definite HTTP error
-        // response (400/401/403/404/422/429/500/502/503). Any mid-flight connection close, socket drop,
-        // timeout, 504, or abort on an undeclared or non-idempotent provider MUST be recorded as
-        // `uncertain_interrupted` so restarts never issue a blind second creation request!
-        const providerReturnedDefiniteHttpRejection = /\bHTTP\s+(400|401|403|404|422|429|500|502|503)\b/.test(errMsg);
+        // Unified conservative post-dispatch failure rule:
+        // Only classify as `failed_retryable` when contractual idempotency is explicitly declared (`true`).
+        // Undeclared (`undefined`) and `false` providers ALWAYS record `uncertain_interrupted` after
+        // dispatch (preserving any `providerJobId` already persisted from headers) so restarts never
+        // issue a blind second creation request!
         const nextProviderStatus: 'failed_retryable' | 'uncertain_interrupted' =
-          svc.providerSupportsIdempotency === true
-            ? 'failed_retryable'
-            : svc.providerSupportsIdempotency !== false && providerReturnedDefiniteHttpRejection
-              ? 'failed_retryable'
-              : 'uncertain_interrupted';
-        const pendingRes = x402Store.recordPendingDelivery({
-          slug: svc.slug,
-          txHash: consumed!.txHash,
-          paymentId: consumed!.paymentId,
-          ...(consumed!.paymentIdentifier ? { paymentIdentifier: consumed!.paymentIdentifier } : {}),
-          ...(consumed!.txEventIndex !== undefined ? { txEventIndex: consumed!.txEventIndex } : {}),
-          payer: consumed!.payer,
-          ownerDid: paidOwnerDid,
-          orderId: paidOrderId,
-          network: consumed!.rail.chain,
-          asset: consumed!.rail.asset,
-          amountDisplay: consumed!.rail.amountDisplay,
-          settlementKind: parsedPayment.settlementKind,
-          internalPaymentId: parsedPayment.internalPaymentId,
-          originalInput: executionInput,
-          providerStatus: nextProviderStatus,
-          error: errMsg,
-          recordedAt: new Date().toISOString(),
-        });
+          svc.providerSupportsIdempotency === true ? 'failed_retryable' : 'uncertain_interrupted';
+        const pendingRes = x402Store.recordPendingDelivery(
+          {
+            slug: svc.slug,
+            txHash: consumed!.txHash,
+            paymentId: consumed!.paymentId,
+            ...(consumed!.paymentIdentifier ? { paymentIdentifier: consumed!.paymentIdentifier } : {}),
+            ...(consumed!.txEventIndex !== undefined ? { txEventIndex: consumed!.txEventIndex } : {}),
+            payer: consumed!.payer,
+            ownerDid: paidOwnerDid,
+            orderId: paidOrderId,
+            network: consumed!.rail.chain,
+            asset: consumed!.rail.asset,
+            amountDisplay: consumed!.rail.amountDisplay,
+            settlementKind: parsedPayment.settlementKind,
+            internalPaymentId: parsedPayment.internalPaymentId,
+            originalInput: executionInput,
+            providerStatus: nextProviderStatus,
+            error: errMsg,
+            recordedAt: new Date().toISOString(),
+          },
+          { expectedAttemptClaimId: activeAttemptClaimId },
+        );
         if (!pendingRes.recorded && pendingRes.alreadyFulfilled) {
           replyWithWinningFulfilled(pendingRes.alreadyFulfilled);
           return true;

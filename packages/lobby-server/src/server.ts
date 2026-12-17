@@ -1104,13 +1104,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const invData = (await invRes.json().catch(() => ({}))) as any;
         const invAcceptedJobId = extractAcceptedJobId(invRes.headers, invData);
         const invRetryAfter = parseRetryAfterSeconds(invRes.headers.get('retry-after'));
+        const invReconciliationRequired = Boolean(invData?.reconciliationRequired);
         if (invRes.status === 202) {
           if (invAcceptedJobId) await recordProviderJob?.(invAcceptedJobId);
           return {
             status: 'pending',
             providerJobId: invAcceptedJobId || existingProviderJobId,
             retryAfterSeconds: invRetryAfter,
-            detail: `Internal merchant accepted async job "${invAcceptedJobId || stableOpId}" (HTTP 202); delivery still pending.`,
+            ...(invReconciliationRequired ? { reconciliationRequired: true } : {}),
+            detail: invReconciliationRequired
+              ? `Paid (order ${order.orderId}), provider job "${invAcceptedJobId || existingProviderJobId || 'unconfirmed'}" requires reconciliation (another retry will not re-create the job); check verified status or contact support with order ${order.orderId}.`
+              : `Internal merchant accepted async job "${invAcceptedJobId || stableOpId}" (HTTP 202); delivery still pending.`,
           };
         }
         if (invRes.status !== 200 || !invData?.ok) {
@@ -1130,7 +1134,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             status: 'pending',
             providerJobId: invAcceptedJobId || existingProviderJobId,
             retryAfterSeconds: invRetryAfter,
-            detail: `Internal merchant returned "${invStatusNorm}" for job "${invAcceptedJobId || stableOpId}"; awaiting final deliverable.`,
+            ...(invReconciliationRequired ? { reconciliationRequired: true } : {}),
+            detail: invReconciliationRequired
+              ? `Paid (order ${order.orderId}), provider job requires reconciliation — another retry will not re-create the job; check verified status or contact support with order ${order.orderId}.`
+              : `Internal merchant returned "${invStatusNorm}" for job "${invAcceptedJobId || stableOpId}"; awaiting final deliverable.`,
           };
         }
         // Bug #3 fix: Read actual nested `invData.output.*` fields returned by `/x402/services/:slug/invoke`!

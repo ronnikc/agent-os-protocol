@@ -111,6 +111,8 @@ export interface HostedTaskRecord {
   refundSettlementRef?: string;
   /** Upstream async provider job ID persisted for takeover reconciliation. */
   providerJobId?: string;
+  /** True when the provider state requires explicit operator/status reconciliation rather than blind re-submission. */
+  reconciliationRequired?: boolean;
   assetId?: string;
   deliveryContentType?: string;
   expectedContentType?: string;
@@ -163,6 +165,8 @@ export interface HostedTaskFulfillmentPending {
   providerJobId?: string;
   /** Optional Retry-After delay in seconds from the merchant's HTTP 202 response. */
   retryAfterSeconds?: number;
+  /** True when the merchant cannot safely re-create the job and requires status/support reconciliation. */
+  reconciliationRequired?: boolean;
   detail?: string;
 }
 
@@ -2592,11 +2596,21 @@ export class HostedTaskRunner {
             ? Math.max(0, Math.min(86_400, Math.floor(fulfilled.retryAfterSeconds)))
             : 5;
         task.status = 'paid_retrieving';
-        task.nextRetryAfterIso = new Date(nowMs + retrySec * 1000).toISOString();
-        task.refundEligible = false;
-        task.statusDetail =
-          fulfilled.detail ||
-          `Paid (order ${order.orderId}), merchant job "${fulfilled.providerJobId || task.providerJobId || providerIdempotencyKey}" is still processing — next check in ${retrySec}s.`;
+        if (fulfilled.reconciliationRequired) {
+          task.reconciliationRequired = true;
+          task.nextRetryAfterIso = undefined;
+          task.refundEligible = true;
+          task.statusDetail =
+            fulfilled.detail ||
+            `Paid (order ${order.orderId}), provider job "${fulfilled.providerJobId || task.providerJobId || providerIdempotencyKey}" requires reconciliation — another retry click will not re-create the job; check verified job status or open a support/refund case.`;
+        } else {
+          task.reconciliationRequired = false;
+          task.nextRetryAfterIso = new Date(nowMs + retrySec * 1000).toISOString();
+          task.refundEligible = false;
+          task.statusDetail =
+            fulfilled.detail ||
+            `Paid (order ${order.orderId}), merchant job "${fulfilled.providerJobId || task.providerJobId || providerIdempotencyKey}" is still processing — next check in ${retrySec}s.`;
+        }
         task.updatedAt = new Date(nowMs).toISOString();
         this.persistTask(task);
         return this.toPublicTaskVerified(task);

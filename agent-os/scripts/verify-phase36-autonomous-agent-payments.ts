@@ -4173,11 +4173,13 @@ async function main(): Promise<void> {
       let providerCalls = 0;
       let providerShouldFail = true;
       let lastProviderPrompt = '';
+      const safeRetryKeys: string[] = [];
       const flakyImgSrv = (await import('node:http')).createServer(async (req, res) => {
         const chunks: Buffer[] = [];
         for await (const c of req) chunks.push(c as Buffer);
         const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { prompt?: string };
         providerCalls += 1;
+        safeRetryKeys.push(String(req.headers['idempotency-key'] || '').trim());
         lastProviderPrompt = String(parsed.prompt || '');
         if (providerShouldFail) {
           providerShouldFail = false;
@@ -4226,6 +4228,8 @@ async function main(): Promise<void> {
         executionMode: 'lobby-api',
         provider: 'openai',
         modelId: 'gpt-image-1',
+        // This controlled provider guarantees retry under one operation key.
+        providerSupportsIdempotency: true,
         paymentRails: [
           {
             chain: 'ccd:testnet',
@@ -4470,6 +4474,8 @@ async function main(): Promise<void> {
         assert.equal(recInvJson.recoveredPendingDelivery, true);
         assert.equal(recInvJson.output?.sha256, largePngSha);
         assert.equal(providerCalls, 2);
+        assert.ok(safeRetryKeys[0]);
+        assert.equal(safeRetryKeys[1], safeRetryKeys[0], 'Safe retries must reuse the original operation key');
         assert.ok(lastProviderPrompt.includes('ORIGINAL PAID PROMPT'), 'P0-3: Pending recovery MUST execute original persisted prompt!');
         assert.ok(!lastProviderPrompt.includes('ATTEMPTED PROMPT SUBSTITUTION'), 'P0-3: Recovery MUST ignore substituted prompt!');
 
@@ -8782,6 +8788,7 @@ async function main(): Promise<void> {
           };
           let nonIdemCalls = 0;
           let undeclaredCapCalls = 0;
+          const dispatchCalls = new Map<string, number>();
           let leaseCancelUpstreamAccepted!: () => void;
           let leaseCancelUpstreamClosed!: () => void;
           const leaseCancelAcceptedP = new Promise<void>((r) => { leaseCancelUpstreamAccepted = r; });
@@ -8791,6 +8798,29 @@ async function main(): Promise<void> {
             for await (const c of req) chunks.push(c as Buffer);
             const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { prompt?: string };
             const idem = String(req.headers['idempotency-key'] || req.headers['x-idempotency-key'] || '').trim();
+            // The provider has read the complete request. A missing reply says nothing about execution.
+            const dispatchKind = String(body.prompt || '').match(/DISPATCH_(DROP|TRUNCATED|JOB503|LEGACY|RACE)/)?.[1];
+            if (dispatchKind) {
+              const count = (dispatchCalls.get(dispatchKind) ?? 0) + 1;
+              dispatchCalls.set(dispatchKind, count);
+              if (count === 1 && dispatchKind === 'DROP') {
+                res.destroy();
+                return;
+              }
+              if (count === 1 && dispatchKind === 'TRUNCATED') {
+                res.writeHead(200, { 'content-type': 'application/json', 'x-provider-job-id': 'job-partial' });
+                res.end('{"data":[');
+                return;
+              }
+              if (count === 1 && dispatchKind === 'JOB503') {
+                res.writeHead(503, { 'content-type': 'application/json', 'x-provider-job-id': 'job-503' });
+                res.end(JSON.stringify({ error: 'Accepted, result unavailable' }));
+                return;
+              }
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ data: [{ b64_json: pngA.toString('base64') }] }));
+              return;
+            }
             if (String(body.prompt || '').includes('LEASE_CANCEL_PROBE')) {
               res.once('close', () => {
                 if (!res.writableEnded) leaseCancelUpstreamClosed();
@@ -9350,6 +9380,146 @@ async function main(): Promise<void> {
                   afterCancel.getFulfilledOrder(undeclaredSlug, { paymentIdentifier: cancelId, ownerScope: BUYER_A_DID }),
                   undefined,
                 );
+
+                // Each case starts with a paid job. Reopen the persisted store before judging outcomes.
+                const dispatchFailures: string[] = [];
+                for (const [kind, byte] of [
+                  ['DROP', 'a1'], ['TRUNCATED', 'a2'], ['JOB503', 'a3'], ['LEGACY', 'a4'], ['RACE', 'a5'],
+                ] as const) {
+                  const paymentIdentifier = 'dispatch_' + kind;
+                  const lookup = { paymentIdentifier, ownerScope: BUYER_A_DID };
+                  const openMarket = () => new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                  const seed = openMarket();
+                  seed.recordPendingDelivery({
+                    slug: undeclaredSlug, txHash: byte.repeat(32), paymentId: 'pay_' + paymentIdentifier,
+                    txEventIndex: 0, paymentIdentifier, ownerDid: BUYER_A_DID, payer: BUYER_A_CCD,
+                    network: 'ccd:testnet', asset: 'CCD', amountDisplay: '2',
+                    paidRail: seed.getService(undeclaredSlug)!.paymentRails[0],
+                    originalInput: { prompt: 'DISPATCH_' + kind },
+                    providerStatus: kind === 'LEGACY' ? 'failed_retryable' : 'not_started',
+                    error: kind === 'LEGACY' ? 'fetch failed' : 'Paid, awaiting provider',
+                    recordedAt: new Date().toISOString(),
+                  });
+                  const recover = async (base: string) => {
+                    const response = await fetch(base + '/x402/services/' + undeclaredSlug + '/invoke', {
+                      method: 'POST',
+                      headers: {
+                        'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken,
+                        'x-agent-os-recovery': '1', 'x-payment-identifier': paymentIdentifier,
+                      },
+                      body: JSON.stringify({ prompt: 'DISPATCH_' + kind }),
+                    });
+                    const body = (await response.json()) as { reconciliationRequired?: boolean; status?: string };
+                    return { code: response.status, ...body };
+                  };
+                  const originalClaim = tkMarket2.claimPendingProviderDispatch;
+                  let raced = false;
+                  try {
+                    if (kind === 'RACE') {
+                      // Replay the interleaving right at the atomic dispatch claim entry!
+                      tkMarket2.claimPendingProviderDispatch = function (slug, ref, opts) {
+                        if (!raced && ref.paymentIdentifier === paymentIdentifier) {
+                          raced = true;
+                          const winner = openMarket().updatePendingProviderState(slug, ref, {
+                            providerStatus: 'accepted_pending', providerAttemptClaimId: 'first_worker',
+                            providerAttemptStartedAt: new Date().toISOString(), providerJobId: 'winner_job',
+                          });
+                          assert.equal(winner?.providerJobId, 'winner_job');
+                        }
+                        return originalClaim.call(this, slug, ref, opts);
+                      };
+                    } else if (kind !== 'LEGACY') {
+                      const first = await recover(tkBase1);
+                      assert.ok(first.code === 502 || first.code === 202, 'First response must preserve paid state');
+                      assert.equal(dispatchCalls.get(kind), 1);
+                    }
+                    const result = await recover(tkBase2);
+                    const disk = openMarket();
+                    if (kind === 'RACE') assert.ok(raced, 'Competing claim was not exercised');
+                    const expected = kind === 'LEGACY' || kind === 'RACE' ? 0 : 1;
+                    assert.equal(dispatchCalls.get(kind) ?? 0, expected, 'Recovery issued an unsafe provider creation');
+                    assert.equal(result.code, 202);
+                    assert.equal(result.status, 'delivery_pending');
+                    assert.equal(result.reconciliationRequired, true);
+                    assert.equal(disk.getFulfilledOrder(undeclaredSlug, lookup), undefined);
+                    const pending = disk.getPendingDeliveryByLookup(undeclaredSlug, lookup);
+                    assert.ok(pending);
+                    if (kind === 'RACE') assert.equal(pending.providerJobId, 'winner_job');
+                    if (kind === 'JOB503') assert.equal(pending.providerJobId, 'job-503');
+                    if (kind === 'TRUNCATED') assert.equal(pending.providerJobId, 'job-partial');
+                  } catch (error) {
+                    dispatchFailures.push(kind + ' ' + String(error));
+                  } finally {
+                    tkMarket2.claimPendingProviderDispatch = originalClaim;
+                  }
+                }
+                assert.deepEqual(dispatchFailures, [], 'Paid provider dispatch must be single-use unless retry safety is established');
+
+                // Real two-process concurrent dispatch claim control:
+                // Spawn TWO independent Node processes racing simultaneously on `claimPendingProviderDispatch`
+                // against the EXACT SAME persisted marketplace file -> strictly ONE wins `claimed`, ONE gets `reconciliation_required`!
+                {
+                  const { spawn } = await import('node:child_process');
+                  const { pathToFileURL } = await import('node:url');
+                  const twoProcId = 'dispatch_two_proc_race';
+                  const seedTwo = new X402ServiceMarketplaceStore({ persistPath: tkMarketPath, seedDefaults: false });
+                  seedTwo.recordPendingDelivery({
+                    slug: undeclaredSlug, txHash: 'a6'.repeat(32), paymentId: 'pay_two_proc',
+                    txEventIndex: 0, paymentIdentifier: twoProcId, ownerDid: BUYER_A_DID, payer: BUYER_A_CCD,
+                    network: 'ccd:testnet', asset: 'CCD', amountDisplay: '2',
+                    paidRail: seedTwo.getService(undeclaredSlug)!.paymentRails[0],
+                    originalInput: { prompt: 'TWO_PROC_RACE' },
+                    providerStatus: 'not_started',
+                    error: 'Paid, awaiting provider',
+                    recordedAt: new Date().toISOString(),
+                  });
+                  const commerceDistUrl = pathToFileURL(
+                    join(process.cwd(), 'packages', 'concordium-commerce', 'dist', 'index.js'),
+                  ).href;
+                  const workerCode = `
+                    import { X402ServiceMarketplaceStore } from ${JSON.stringify(commerceDistUrl)};
+                    const store = new X402ServiceMarketplaceStore({ persistPath: process.env.TK_MARKET_PATH, seedDefaults: false });
+                    const res = store.claimPendingProviderDispatch(
+                      process.env.TK_SLUG,
+                      { paymentIdentifier: process.env.TK_PAY_ID, ownerScope: process.env.TK_OWNER },
+                      { attemptClaimId: process.env.TK_CLAIM_ID, fallbackOperationKey: 'pop_fallback_' + process.env.TK_CLAIM_ID },
+                    );
+                    process.stdout.write(JSON.stringify({ outcome: res.outcome, claimId: process.env.TK_CLAIM_ID }));
+                  `;
+                  const runWorker = (claimId: string) =>
+                    new Promise<{ outcome: string; claimId: string }>((resolve, reject) => {
+                      const child = spawn(process.execPath, ['--input-type=module', '-e', workerCode], {
+                        env: {
+                          ...process.env,
+                          TK_MARKET_PATH: tkMarketPath,
+                          TK_SLUG: undeclaredSlug,
+                          TK_PAY_ID: twoProcId,
+                          TK_OWNER: BUYER_A_DID,
+                          TK_CLAIM_ID: claimId,
+                        },
+                        stdio: ['ignore', 'pipe', 'pipe'],
+                      });
+                      let out = '';
+                      let errOut = '';
+                      child.stdout.on('data', (d) => (out += String(d)));
+                      child.stderr.on('data', (d) => (errOut += String(d)));
+                      child.on('exit', (code) => {
+                        if (code !== 0) return reject(new Error(`Worker ${claimId} exited ${code}: ${errOut}`));
+                        try {
+                          resolve(JSON.parse(out.trim()));
+                        } catch (e) {
+                          reject(new Error(`Worker ${claimId} bad JSON "${out}": ${String(e)}`));
+                        }
+                      });
+                    });
+                  const [r1, r2] = await Promise.all([runWorker('proc_claim_1'), runWorker('proc_claim_2')]);
+                  const outcomes = [r1.outcome, r2.outcome].sort();
+                  assert.deepEqual(
+                    outcomes,
+                    ['claimed', 'reconciliation_required'],
+                    `Two independent OS processes racing on the same paid job MUST yield strictly one winner and one reconciliation_required (got: ${JSON.stringify(outcomes)})`,
+                  );
+                }
               }
             } finally {
               tkReleaseFirst();

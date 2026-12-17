@@ -19,7 +19,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { assertSafeCommerceHttpsUrl } from './commerce-mcp-server.js';
 
@@ -1636,6 +1636,7 @@ export class X402ServiceMarketplaceStore {
   private readonly fulfilledOrders = new Map<string, X402FulfilledOrderRecord>();
   private readonly pendingDeliveries = new Map<string, X402PendingDeliveryRecord>();
   private readonly persistPath?: string;
+  private lockDepth = 0;
 
   constructor(options?: { persistPath?: string; seedDefaults?: boolean }) {
     this.persistPath = options?.persistPath;
@@ -1645,6 +1646,64 @@ export class X402ServiceMarketplaceStore {
       }
     }
     this.loadFromDisk();
+  }
+
+  /**
+   * Acquires an exclusive cross-process file lock (`<persistPath>.lock` via atomic O_CREAT|O_EXCL)
+   * around durable state transitions. Always released in `finally` strictly BEFORE any network I/O!
+   */
+  private withStoreLock<T>(fn: () => T): T {
+    if (!this.persistPath || this.lockDepth > 0) {
+      this.lockDepth += 1;
+      try {
+        return fn();
+      } finally {
+        this.lockDepth -= 1;
+      }
+    }
+    const dir = dirname(this.persistPath);
+    mkdirSync(dir, { recursive: true });
+    const lockPath = `${this.persistPath}.lock`;
+    const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+    const deadline = Date.now() + 5_000;
+    let fd: number | null = null;
+    while (fd === null) {
+      try {
+        fd = openSync(lockPath, 'wx', 0o600);
+      } catch (err: any) {
+        if (err?.code !== 'EEXIST') throw err;
+        try {
+          const st = statSync(lockPath);
+          if (Date.now() - st.mtimeMs > 15_000) {
+            try {
+              unlinkSync(lockPath);
+            } catch {
+              // another worker may have reclaimed it
+            }
+            continue;
+          }
+        } catch {
+          // lock just disappeared — retry immediately
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          throw new Error(`X402_STORE_LOCK_TIMEOUT: Timed out acquiring store lock "${lockPath}".`);
+        }
+        Atomics.wait(sleepBuf, 0, 0, 5);
+      }
+    }
+    this.lockDepth += 1;
+    try {
+      return fn();
+    } finally {
+      this.lockDepth -= 1;
+      try {
+        closeSync(fd);
+      } catch {}
+      try {
+        unlinkSync(lockPath);
+      } catch {}
+    }
   }
 
   /** Returns legacy ambiguous tx keys (`tx:<chain>:<normHash>`) flagged during store upgrade for operator reconciliation. */
@@ -1822,27 +1881,44 @@ export class X402ServiceMarketplaceStore {
 
   private saveToDisk(opts?: { skipPreSync?: boolean }): void {
     if (!this.persistPath) return;
-    if (!opts?.skipPreSync) {
-      // Strictly monotonic merge from disk BEFORE persisting so a stale worker can NEVER
-      // clobber fulfilled orders, receipts, or replay keys committed by another worker!
-      this.syncFromDisk();
-    }
-    for (const [fk, fv] of this.fulfilledOrders.entries()) {
-      this.prunePendingForFulfilled(fv, fk);
-    }
-    mkdirSync(dirname(this.persistPath), { recursive: true });
-    const data: PersistedMarketplaceData = {
-      version: 1,
-      services: [...this.services.values()],
-      // Never silently truncate replay keys or durable receipts!
-      usedPaymentKeys: [...this.usedPaymentKeys],
-      receipts: [...this.receipts],
-      fulfilledOrders: Object.fromEntries(this.fulfilledOrders.entries()),
-      pendingDeliveries: Object.fromEntries(this.pendingDeliveries.entries()),
-    };
-    const tmp = `${this.persistPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-    writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-    renameSync(tmp, this.persistPath);
+    this.withStoreLock(() => {
+      if (!opts?.skipPreSync) {
+        // Strictly monotonic merge from disk BEFORE persisting so a stale worker can NEVER
+        // clobber fulfilled orders, receipts, or replay keys committed by another worker!
+        this.loadFromDisk();
+      }
+      for (const [fk, fv] of this.fulfilledOrders.entries()) {
+        this.prunePendingForFulfilled(fv, fk);
+      }
+      mkdirSync(dirname(this.persistPath!), { recursive: true });
+      const data: PersistedMarketplaceData = {
+        version: 1,
+        services: [...this.services.values()],
+        // Never silently truncate replay keys or durable receipts!
+        usedPaymentKeys: [...this.usedPaymentKeys],
+        receipts: [...this.receipts],
+        fulfilledOrders: Object.fromEntries(this.fulfilledOrders.entries()),
+        pendingDeliveries: Object.fromEntries(this.pendingDeliveries.entries()),
+      };
+      const tmp = `${this.persistPath!}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+      writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+      const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+      for (let attempt = 0; attempt < 8; attempt++) {
+        try {
+          renameSync(tmp, this.persistPath!);
+          return;
+        } catch (err: any) {
+          if ((err?.code === 'EPERM' || err?.code === 'EACCES') && attempt < 7) {
+            Atomics.wait(sleepBuf, 0, 0, 5);
+            continue;
+          }
+          try {
+            unlinkSync(tmp);
+          } catch {}
+          throw err;
+        }
+      }
+    });
   }
 
   publishService(input: PublishX402ServiceInput): X402ServiceListing {
@@ -2651,43 +2727,124 @@ export class X402ServiceMarketplaceStore {
 
   /**
    * Commits a fulfilled order record with cross-worker anti-stale-write fencing:
-   * reloads from disk first, and NEVER overwrites an already-committed winning digest!
+   * reloads from disk under exclusive lock first, and NEVER overwrites an already-committed winning digest!
    */
   recordFulfilledOrder(record: X402FulfilledOrderRecord): { committed: boolean; record: X402FulfilledOrderRecord } {
-    this.syncFromDisk();
-    const recOwner = record.ownerDid || record.payer;
-    const key = buildX402PaymentRecoveryKey(record.slug, {
-      paymentIdentifier: record.paymentIdentifier,
-      txHash: record.txHash,
-      txEventIndex: record.txEventIndex,
-      network: record.receipt.network,
-      ownerScope: recOwner,
-    });
-    const existing = this.fulfilledOrders.get(key);
-    if (existing) {
-      // Another worker already won delivery for this paid order — refuse stale overwrite!
-      return { committed: false, record: existing };
-    }
-    this.fulfilledOrders.set(key, record);
-    this.pendingDeliveries.delete(key);
-    const recTxNorm = normalizeX402TxHashForChain(record.receipt.network, record.txHash);
-    // Clean any legacy or alternate-key pending entry for the EXACT SAME owner + payment
-    for (const [pk, pv] of this.pendingDeliveries.entries()) {
-      if (pv.slug !== record.slug) continue;
-      const pvOwner = pv.ownerDid || pv.payer;
-      if (record.paymentIdentifier && pv.paymentIdentifier === record.paymentIdentifier && pvOwner === recOwner) {
-        this.pendingDeliveries.delete(pk);
-      } else if (
-        !record.paymentIdentifier &&
-        !pv.paymentIdentifier &&
-        normalizeX402TxHashForChain(pv.network ?? record.receipt.network, pv.txHash) === recTxNorm &&
-        (pv.txEventIndex ?? 0) === (record.txEventIndex ?? 0)
-      ) {
-        this.pendingDeliveries.delete(pk);
+    return this.withStoreLock(() => {
+      this.loadFromDisk();
+      const recOwner = record.ownerDid || record.payer;
+      const key = buildX402PaymentRecoveryKey(record.slug, {
+        paymentIdentifier: record.paymentIdentifier,
+        txHash: record.txHash,
+        txEventIndex: record.txEventIndex,
+        network: record.receipt.network,
+        ownerScope: recOwner,
+      });
+      const existing = this.fulfilledOrders.get(key);
+      if (existing) {
+        // Another worker already won delivery for this paid order — refuse stale overwrite!
+        return { committed: false, record: existing };
       }
-    }
-    this.saveToDisk();
-    return { committed: true, record };
+      this.fulfilledOrders.set(key, record);
+      this.prunePendingForFulfilled(record, key);
+      this.saveToDisk({ skipPreSync: true });
+      return { committed: true, record };
+    });
+  }
+
+  /**
+   * Single authoritative transactional dispatch admission & claim gate shared by all workers/processes:
+   * 1) Re-reads authoritative terminal result, pending revision, current attempt, and retry contract under lock.
+   * 2) Returns winning receipt immediately if already fulfilled.
+   * 3) Enforces unified conservative retry eligibility ONCE: any previously dispatched job (`in_flight`,
+   *    `accepted_pending`, `uncertain_interrupted`, or legacy `failed_retryable`) without an explicitly
+   *    declared idempotent retry contract returns `reconciliation_required` with zero duplicate dispatch.
+   * 4) Otherwise atomically claims the job (`in_flight`, `attemptClaimId`, bumped `providerRevision`,
+   *    server-owned `providerOperationKey`), persists to disk, and releases lock BEFORE any network I/O!
+   */
+  claimPendingProviderDispatch(
+    slug: string,
+    lookup: X402PaymentRecoveryLookup,
+    opts: {
+      attemptClaimId: string;
+      fallbackOperationKey: string;
+      serviceSupportsIdempotency?: boolean;
+      requestedProviderJobId?: string;
+    },
+  ):
+    | { outcome: 'already_fulfilled'; fulfilled: X402FulfilledOrderRecord }
+    | { outcome: 'reconciliation_required'; pending: X402PendingDeliveryRecord }
+    | { outcome: 'claimed'; pending: X402PendingDeliveryRecord; operationKey: string; attemptClaimId: string; revision: number }
+    | { outcome: 'not_found' } {
+    return this.withStoreLock(() => {
+      this.loadFromDisk();
+      const fulfilled = this.getFulfilledOrder(slug, lookup);
+      if (fulfilled) {
+        return { outcome: 'already_fulfilled', fulfilled: structuredClone(fulfilled) };
+      }
+      const existing = this.getPendingDeliveryByLookup(slug, lookup);
+      if (!existing) {
+        return { outcome: 'not_found' };
+      }
+      const key = buildX402PaymentRecoveryKey(existing.slug, {
+        paymentIdentifier: existing.paymentIdentifier,
+        txHash: existing.txHash,
+        txEventIndex: existing.txEventIndex,
+        network: existing.network ?? existing.paidRail?.chain,
+        ownerScope: existing.ownerDid || existing.payer,
+      });
+      if (this.fulfilledOrders.has(key)) {
+        const win = this.fulfilledOrders.get(key)!;
+        this.prunePendingForFulfilled(win, key);
+        return { outcome: 'already_fulfilled', fulfilled: structuredClone(win) };
+      }
+      const explicitSafeRetry =
+        opts.serviceSupportsIdempotency === true && existing.providerSupportsIdempotency !== false;
+      const neverDispatched =
+        existing.providerStatus === undefined || existing.providerStatus === 'not_started';
+      if (!neverDispatched && !explicitSafeRetry) {
+        const updated: X402PendingDeliveryRecord = {
+          ...existing,
+          providerOperationKey: existing.providerOperationKey || opts.fallbackOperationKey,
+          ...(existing.providerJobId || opts.requestedProviderJobId
+            ? { providerJobId: existing.providerJobId || opts.requestedProviderJobId }
+            : {}),
+          providerStatus:
+            existing.providerStatus === 'accepted_pending' ? 'accepted_pending' : 'uncertain_interrupted',
+          providerRevision: (existing.providerRevision ?? 0) + 1,
+          error:
+            'Previous provider submission is already in flight, accepted, or uncertain without a declared idempotent retry contract; preserving state for reconciliation.',
+        };
+        this.pendingDeliveries.set(key, updated);
+        this.saveToDisk({ skipPreSync: true });
+        return { outcome: 'reconciliation_required', pending: structuredClone(updated) };
+      }
+      const operationKey = existing.providerOperationKey || opts.fallbackOperationKey;
+      const nextRev = (existing.providerRevision ?? 0) + 1;
+      const claimed: X402PendingDeliveryRecord = {
+        ...existing,
+        providerOperationKey: operationKey,
+        ...(existing.providerJobId || opts.requestedProviderJobId
+          ? { providerJobId: existing.providerJobId || opts.requestedProviderJobId }
+          : {}),
+        providerStatus: 'in_flight',
+        ...(opts.serviceSupportsIdempotency !== undefined
+          ? { providerSupportsIdempotency: opts.serviceSupportsIdempotency }
+          : {}),
+        providerAttemptClaimId: opts.attemptClaimId,
+        providerAttemptStartedAt: new Date().toISOString(),
+        providerRevision: nextRev,
+      };
+      this.pendingDeliveries.set(key, claimed);
+      this.saveToDisk({ skipPreSync: true });
+      return {
+        outcome: 'claimed',
+        pending: structuredClone(claimed),
+        operationKey,
+        attemptClaimId: opts.attemptClaimId,
+        revision: nextRev,
+      };
+    });
   }
 
   /** Persists upstream provider operation key / job handle / status on an active pending delivery record. */
@@ -2706,35 +2863,46 @@ export class X402ServiceMarketplaceStore {
         | 'error'
       >
     >,
+    opts?: { expectedAttemptClaimId?: string },
   ): X402PendingDeliveryRecord | undefined {
-    this.syncFromDisk();
-    if (this.getFulfilledOrder(slug, lookup)) {
-      // Another worker already fulfilled this order — refuse stale pending-state mutation!
-      return undefined;
-    }
-    const existing = this.getPendingDeliveryByLookup(slug, lookup);
-    if (!existing) return undefined;
-    const key = buildX402PaymentRecoveryKey(existing.slug, {
-      paymentIdentifier: existing.paymentIdentifier,
-      txHash: existing.txHash,
-      txEventIndex: existing.txEventIndex,
-      network: existing.network ?? existing.paidRail?.chain,
-      ownerScope: existing.ownerDid || existing.payer,
+    return this.withStoreLock(() => {
+      this.loadFromDisk();
+      if (this.getFulfilledOrder(slug, lookup)) {
+        // Another worker already fulfilled this order — refuse stale pending-state mutation!
+        return undefined;
+      }
+      const existing = this.getPendingDeliveryByLookup(slug, lookup);
+      if (!existing) return undefined;
+      if (
+        opts?.expectedAttemptClaimId &&
+        existing.providerAttemptClaimId &&
+        existing.providerAttemptClaimId !== opts.expectedAttemptClaimId
+      ) {
+        // Stale attempt no longer owns this pending job — refuse clobbering newer attempt metadata!
+        return undefined;
+      }
+      const key = buildX402PaymentRecoveryKey(existing.slug, {
+        paymentIdentifier: existing.paymentIdentifier,
+        txHash: existing.txHash,
+        txEventIndex: existing.txEventIndex,
+        network: existing.network ?? existing.paidRail?.chain,
+        ownerScope: existing.ownerDid || existing.payer,
+      });
+      if (this.fulfilledOrders.has(key)) {
+        this.pendingDeliveries.delete(key);
+        return undefined;
+      }
+      const updated: X402PendingDeliveryRecord = {
+        ...existing,
+        ...patch,
+        providerJobId: patch.providerJobId || existing.providerJobId,
+        providerOperationKey: patch.providerOperationKey || existing.providerOperationKey,
+        providerRevision: (existing.providerRevision ?? 0) + 1,
+      };
+      this.pendingDeliveries.set(key, updated);
+      this.saveToDisk({ skipPreSync: true });
+      return updated;
     });
-    if (this.fulfilledOrders.has(key)) {
-      this.pendingDeliveries.delete(key);
-      return undefined;
-    }
-    const updated: X402PendingDeliveryRecord = {
-      ...existing,
-      ...patch,
-      providerJobId: patch.providerJobId || existing.providerJobId,
-      providerOperationKey: patch.providerOperationKey || existing.providerOperationKey,
-      providerRevision: (existing.providerRevision ?? 0) + 1,
-    };
-    this.pendingDeliveries.set(key, updated);
-    this.saveToDisk();
-    return updated;
   }
 
   getFulfilledOrder(slug: string, lookup: X402PaymentRecoveryLookup): X402FulfilledOrderRecord | undefined {
@@ -2802,33 +2970,47 @@ export class X402ServiceMarketplaceStore {
     return this.getFulfilledOrder(slug, { txHash });
   }
 
-  recordPendingDelivery(record: X402PendingDeliveryRecord): { recorded: boolean; alreadyFulfilled?: X402FulfilledOrderRecord } {
-    this.syncFromDisk();
-    const lookup: X402PaymentRecoveryLookup = {
-      paymentIdentifier: record.paymentIdentifier,
-      txHash: record.txHash,
-      txEventIndex: record.txEventIndex,
-      network: record.network ?? record.paidRail?.chain,
-      ownerScope: record.ownerDid || record.payer,
-    };
-    const key = buildX402PaymentRecoveryKey(record.slug, lookup);
-    const alreadyFulfilled = this.fulfilledOrders.get(key) ?? this.getFulfilledOrder(record.slug, lookup);
-    if (alreadyFulfilled) {
-      // NEVER let a late worker error resurrect a pending delivery or clobber a winning fulfilled order & receipt!
-      this.prunePendingForFulfilled(alreadyFulfilled, key);
-      return { recorded: false, alreadyFulfilled };
-    }
-    const prev = this.pendingDeliveries.get(key);
-    this.pendingDeliveries.set(key, {
-      ...prev,
-      ...record,
-      providerOperationKey: prev?.providerOperationKey || record.providerOperationKey || `pop_${randomBytes(16).toString('hex')}`,
-      providerRevision: Math.max(prev?.providerRevision ?? 0, record.providerRevision ?? 0) + (prev ? 1 : 0),
-      originalInput: prev?.originalInput ?? record.originalInput,
-      attemptCount: (prev?.attemptCount ?? 0) + 1,
+  recordPendingDelivery(
+    record: X402PendingDeliveryRecord,
+    opts?: { expectedAttemptClaimId?: string },
+  ): { recorded: boolean; alreadyFulfilled?: X402FulfilledOrderRecord } {
+    return this.withStoreLock(() => {
+      this.loadFromDisk();
+      const lookup: X402PaymentRecoveryLookup = {
+        paymentIdentifier: record.paymentIdentifier,
+        txHash: record.txHash,
+        txEventIndex: record.txEventIndex,
+        network: record.network ?? record.paidRail?.chain,
+        ownerScope: record.ownerDid || record.payer,
+      };
+      const key = buildX402PaymentRecoveryKey(record.slug, lookup);
+      const alreadyFulfilled = this.fulfilledOrders.get(key) ?? this.getFulfilledOrder(record.slug, lookup);
+      if (alreadyFulfilled) {
+        // NEVER let a late worker error resurrect a pending delivery or clobber a winning fulfilled order & receipt!
+        this.prunePendingForFulfilled(alreadyFulfilled, key);
+        return { recorded: false, alreadyFulfilled };
+      }
+      const prev = this.pendingDeliveries.get(key);
+      if (
+        opts?.expectedAttemptClaimId &&
+        prev?.providerAttemptClaimId &&
+        prev.providerAttemptClaimId !== opts.expectedAttemptClaimId
+      ) {
+        // Another attempt now owns this pending job — refuse stale attempt error overwrite!
+        return { recorded: false };
+      }
+      this.pendingDeliveries.set(key, {
+        ...prev,
+        ...record,
+        providerJobId: record.providerJobId || prev?.providerJobId,
+        providerOperationKey: prev?.providerOperationKey || record.providerOperationKey || `pop_${randomBytes(16).toString('hex')}`,
+        providerRevision: Math.max(prev?.providerRevision ?? 0, record.providerRevision ?? 0) + (prev ? 1 : 0),
+        originalInput: prev?.originalInput ?? record.originalInput,
+        attemptCount: (prev?.attemptCount ?? 0) + 1,
+      });
+      this.saveToDisk({ skipPreSync: true });
+      return { recorded: true };
     });
-    this.saveToDisk();
-    return { recorded: true };
   }
 
   getPendingDeliveryByLookup(slug: string, lookup: X402PaymentRecoveryLookup): X402PendingDeliveryRecord | undefined {
@@ -2892,11 +3074,13 @@ export class X402ServiceMarketplaceStore {
   }
 
   recordReceipt(receipt: X402DeliveryReceipt): void {
-    this.syncFromDisk();
-    if (!this.receipts.some((r) => r.receiptId === receipt.receiptId)) {
-      this.receipts.push(receipt);
-    }
-    this.saveToDisk();
+    this.withStoreLock(() => {
+      this.loadFromDisk();
+      if (!this.receipts.some((r) => r.receiptId === receipt.receiptId)) {
+        this.receipts.push(receipt);
+      }
+      this.saveToDisk({ skipPreSync: true });
+    });
   }
 
   listReceipts(slug?: string, limit = 50): X402DeliveryReceipt[] {
