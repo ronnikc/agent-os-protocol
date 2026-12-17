@@ -2,8 +2,8 @@ Title: Concordium Wallet Integration
 Keywords: concordium, wallet, browser-wallet, web-sdk, ccd, balance, account-transaction, sponsored-transaction, cis-3, did-ccd, wallet-handoff, decision-sign, decision-receipt
 Agents: frontend, backend, api, infrastructure, identity, commerce-payments
 When to use: Connect browser apps to Concordium wallets to read balances, sign non-custodial approval receipts, and submit regular or sponsored transactions.
-Version: 1.2.0
-Last updated: 2026-12-15
+Version: 1.3.0
+Last updated: 2026-12-17
 
 Integrate a Concordium browser wallet the right way: detect the provider, read balances without NaN, and build **real SDK-typed** transaction payloads so `sendTransaction` serializes correctly. Encodes the hard-won failure modes from the Agent OS lobby wallet work (NaN balance, `A.mod is not a function`, gas paid by the user instead of the sponsor). Keys never leave the wallet — the app only ever assembles payloads and calls the wallet to sign.
 
@@ -118,6 +118,9 @@ output:
 - Balance is coerced via `toMicroCcd()` (or `.microCcdAmount`) and can never render `NaN`; an unreachable source degrades to "balance unavailable".
 - The loaded `@concordium/web-sdk` major version matches the connected wallet.
 - No private key, seed, or signed transaction is ever read, stored, or logged by the app.
+- Global wallet/passkey session persists cleanly across `/launch/`, `/services/`, and `/marketplace/` without forcing repeated wallet reconnects on each portal.
+- Paid x402 flows verify finalized on-chain transfer events (`verifiedEventIndex` + `verifiedEvidenceType` via `verifyX402PaymentOnChain()`) rather than trusting wallet UI summaries (e.g. self-transfers showing `0.00 CCD` net transfer) or unverified `txHash` strings.
+- Dedicated self-custody vaults run strictly on the isolated origin (`wallet.agent-os-protocol.com`, zero third-party CDNs, strict CSP/COOP, 29-byte Concordium alias rejection, mandatory `GRANT_REQUIRED` + PoP before signing, verified via `require_wallet_deploy: true` before release).
 - The exact payload (contract, entrypoint, hex, energy) is logged before submit for rejection diagnosis.
 
 ## Chain Metadata
@@ -142,3 +145,6 @@ chain_metadata:
 - Balance renders `NaN` → the source returned a structured amount; coerce with `toMicroCcd()` instead of `Number()`.
 - `sendTransaction` rejected by the user → surface a cancel state, do not retry automatically.
 - Contract rejects the Update on-chain → this is a parameter/precondition failure, not a wallet bug; hand off to `agent-registry-minting` error handling with the logged payload.
+- Self-transfer displays `0.00 CCD` net amount in Concordium Browser Wallet UI while emitting `Transferred X CCD` event → expected wallet display for sender===recipient; server-side x402 verification MUST inspect finalized chain events (`verifiedEventIndex`, `verifiedEvidenceType`) and reject unfinalized or mismatched amounts.
+- Wallet reconnect prompted repeatedly across `/launch/`, `/services/`, and `/marketplace/` → restore the shared global wallet/passkey session before triggering a new `connect()` prompt.
+- Dedicated agent signer wallet matches owner's 29-byte Concordium account alias → reject fail-closed (`PAYER_IS_OWNER_ACCOUNT`) and require an independent funded account.
