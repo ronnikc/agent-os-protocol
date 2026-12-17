@@ -2040,7 +2040,8 @@ async function main(): Promise<void> {
   assert.ok(mktJs.includes('ensureLobbySessionToken') && mktJs.includes('/api/v1/marketplace/search'));
 
   assert.ok(websiteServerTs.includes("urlPath === '/services'") && websiteServerTs.includes("urlPath === '/marketplace'") && websiteServerTs.includes("urlPath === '/launch'"));
-  assert.ok(walletSessionJs.includes('silentReconnectWallets') && walletSessionJs.includes('bindGlobalDevicePasskey') && walletSessionJs.includes('ensureSellerAuthToken') && walletSessionJs.includes('ensureLobbySessionToken'));
+  assert.ok(walletSessionJs.includes('silentReconnectWallets') && walletSessionJs.includes('bindGlobalDevicePasskey') && walletSessionJs.includes('ensureSellerAuthToken') && walletSessionJs.includes('ensureLobbySessionToken') && walletSessionJs.includes('clearSellerSessionToken') && walletSessionJs.includes('forceRefresh'));
+  assert.ok(svcJs.includes('clearSellerSessionToken') && svcJs.includes('forceRefresh: true'));
   assert.ok(panelMktJs.includes('mkt-modal-pane-x402') && panelMktJs.includes('/api/v1/marketplace/services'));
   assert.ok(launchHtml.includes('id="btn-open-mcp-help"') && launchHtml.includes('id="mcp-connect-help-modal"') && launchHtml.includes('id="btn-copy-claude-mcp-url"') && launchHtml.includes('id="btn-launch-passkey"'));
   assert.ok(launchHtml.includes('id="agent-avatar-file"') && launchHtml.includes('id="agent-avatar-url"') && launchHtml.includes('id="agent-avatar-preview-img"'));

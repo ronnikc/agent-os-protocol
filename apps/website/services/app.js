@@ -9,6 +9,7 @@
 import { buildExplorerTxUrl, executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=5.0.0-rc1';
 import {
   bindGlobalDevicePasskey,
+  clearSellerSessionToken,
   ensureSellerAuthToken,
   initMobileNavToggle,
   isWebAuthnSupported,
@@ -17,7 +18,7 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=5.0.0-rc1';
+} from '/shared/wallet-session.js?v=5.0.0-sec2';
 
 const CUSTOM_LOBBY_PARAM = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('lobby') : null;
 const LOBBY_ORIGIN = (() => {
@@ -177,12 +178,18 @@ async function sellerAuthorizedFetch(url, options = {}, statusEl = null, interac
 
   let token = readSellerSessionToken(account);
   let res = await fetch(url, { ...options, headers: buildHeaders(token) });
-  if (res.status === 401 && interactive && account && window.concordium) {
+  if (res.status === 401) {
     const errData = await res.clone().json().catch(() => ({}));
-    if (errData?.code === 'SELLER_AUTH_REQUIRED' || errData?.code === 'SELLER_AUTH_INVALID') {
+    const isAuthErr = errData?.code === 'SELLER_AUTH_REQUIRED' || errData?.code === 'SELLER_AUTH_INVALID';
+    if (isAuthErr && token) {
+      // Evict stale/rotated server session token immediately so subsequent attempts re-sign cleanly.
+      clearSellerSessionToken();
+    }
+    if (isAuthErr && interactive && account && window.concordium) {
       token = await ensureSellerAuthToken({
         lobbyOrigin: LOBBY_ORIGIN,
         account,
+        forceRefresh: true,
         onStatus: (msg) => {
           if (statusEl) statusEl.textContent = msg;
         },
@@ -1679,8 +1686,14 @@ async function connectSellerConcordium() {
     if ($('btn-seller-connect-ccd')) $('btn-seller-connect-ccd').textContent = `✓ Concordium: ${addr.slice(0, 6)}…${addr.slice(-4)}`;
     refreshGlobalIdentityBar();
     if (statusEl) statusEl.textContent = `✓ Connected Concordium Mainnet wallet ${addr.slice(0, 8)}…${addr.slice(-6)} — requesting free wallet session sign-in…`;
-    await refreshAdminSessionRole(true);
+    const isAdmin = await refreshAdminSessionRole(true);
     await Promise.all([loadSellerLobbies('', true), renderMyPublishedServices(true)]);
+    if (statusEl) {
+      const signedIn = Boolean(readSellerSessionToken(addr));
+      statusEl.textContent = signedIn
+        ? `✓ Signed in with Concordium Mainnet wallet ${addr.slice(0, 8)}…${addr.slice(-6)}${isAdmin ? ' (★ Platform Admin)' : ''}.`
+        : `Connected Concordium Mainnet wallet ${addr.slice(0, 8)}…${addr.slice(-6)} — click "Refresh Lobbies" to approve the free 1-time wallet session signature.`;
+    }
   } catch (err) {
     if (statusEl) statusEl.textContent = `Concordium connect failed: ${err instanceof Error ? err.message : String(err)}`;
   }

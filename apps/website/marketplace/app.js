@@ -10,6 +10,7 @@
 
 import {
   bindGlobalDevicePasskey,
+  clearSellerSessionToken,
   ensureLobbySessionToken,
   ensureSellerAuthToken,
   initMobileNavToggle,
@@ -20,7 +21,7 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=4.7.0-v5';
+} from '/shared/wallet-session.js?v=5.0.0-sec2';
 
 const CUSTOM_LOBBY_PARAM = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('lobby') : null;
 const LOBBY_ORIGIN = (() => {
@@ -141,12 +142,15 @@ async function marketplaceAuthorizedFetch(url, options = {}, statusEl = null, in
   });
   let token = readSellerSessionToken(account);
   let res = await fetch(url, { ...options, headers: buildHeaders(token) });
-  if (res.status === 401 && interactive && account && window.concordium) {
+  if (res.status === 401) {
     const errData = await res.clone().json().catch(() => ({}));
-    if (errData?.code === 'SELLER_AUTH_REQUIRED' || errData?.code === 'SELLER_AUTH_INVALID') {
+    const isAuthErr = errData?.code === 'SELLER_AUTH_REQUIRED' || errData?.code === 'SELLER_AUTH_INVALID';
+    if (isAuthErr && token) clearSellerSessionToken();
+    if (isAuthErr && interactive && account && window.concordium) {
       token = await ensureSellerAuthToken({
         lobbyOrigin: LOBBY_ORIGIN,
         account,
+        forceRefresh: true,
         onStatus: (msg) => {
           if (statusEl) statusEl.textContent = msg;
         },

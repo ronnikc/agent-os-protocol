@@ -68,6 +68,12 @@ export function saveSellerSessionToken({ account, token, identityRef }) {
   } catch {}
 }
 
+export function clearSellerSessionToken() {
+  try {
+    sessionStorage.removeItem(SELLER_SESSION_STORAGE_KEY);
+  } catch {}
+}
+
 function withTimeout(promise, ms = 1500) {
   return Promise.race([
     Promise.resolve(promise),
@@ -252,17 +258,32 @@ export async function unlockGlobalDevicePasskey() {
   return saved;
 }
 
+const inFlightSellerAuth = new Map();
+
 /**
  * Ensures the browser has a valid 24h cryptographically signed Concordium Seller Session token
  * (`Authorization: Bearer <token>`), signing a short single-use challenge once via Concordium Wallet.
+ * Pass `forceRefresh: true` after a 401 `SELLER_AUTH_INVALID` response (e.g. server restart) so
+ * stale `sessionStorage` tokens are evicted and re-signed instead of looping forever.
  */
-export async function ensureSellerAuthToken({ lobbyOrigin, account, network = 'mainnet', purposeLabel = 'Seller Studio & Spend Control', onStatus }) {
+export async function ensureSellerAuthToken({
+  lobbyOrigin,
+  account,
+  network = 'mainnet',
+  purposeLabel = 'Seller Studio & Spend Control',
+  forceRefresh = false,
+  onStatus,
+}) {
   const cleanAccount = String(account || '').replace(/^did:ccd:(?:mainnet|testnet):/, '').trim();
   if (!cleanAccount) throw new Error('Connect your Concordium Wallet first.');
   const cleanNetwork = network === 'testnet' || network === 'ccd:testnet' ? 'testnet' : 'mainnet';
 
-  const cached = readSellerSessionToken(cleanAccount);
-  if (cached) return cached;
+  if (forceRefresh) {
+    clearSellerSessionToken();
+  } else {
+    const cached = readSellerSessionToken(cleanAccount);
+    if (cached) return cached;
+  }
 
   const ccd = window.concordium;
   if (!ccd || typeof ccd.signMessage !== 'function') {
@@ -270,45 +291,65 @@ export async function ensureSellerAuthToken({ lobbyOrigin, account, network = 'm
   }
 
   const cleanOrigin = String(lobbyOrigin || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
-  onStatus?.(`Requesting 1-time Concordium signature challenge for ${purposeLabel} (valid 24h)…`);
-  const chRes = await fetch(`${cleanOrigin}/api/v1/marketplace/seller-auth/challenge`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ account: cleanAccount, network: cleanNetwork }),
-  });
-  const chData = await chRes.json().catch(() => ({}));
-  if (!chRes.ok || !chData?.ok || !chData?.challenge) {
-    throw new Error(chData?.error || `Could not create owner auth challenge (HTTP ${chRes.status})`);
-  }
+  const dedupKey = `${cleanOrigin}|${cleanNetwork}|${cleanAccount}`;
+  const existing = inFlightSellerAuth.get(dedupKey);
+  if (existing) return existing;
 
-  onStatus?.(`Approve the 1-time free signature in Concordium Wallet to unlock ${purposeLabel} (24h session)…`);
-  const signature = await ccd.signMessage(cleanAccount, chData.challenge);
-  if (!signature) throw new Error('Concordium wallet signature was cancelled.');
+  const run = (async () => {
+    onStatus?.(`Requesting 1-time Concordium signature challenge for ${purposeLabel} (valid 24h)…`);
+    const chRes = await fetch(`${cleanOrigin}/api/v1/marketplace/seller-auth/challenge`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ account: cleanAccount, network: cleanNetwork }),
+    });
+    const chData = await chRes.json().catch(() => ({}));
+    if (!chRes.ok || !chData?.ok || !chData?.challenge) {
+      throw new Error(chData?.error || `Could not create owner auth challenge (HTTP ${chRes.status})`);
+    }
 
-  const verRes = await fetch(`${cleanOrigin}/api/v1/marketplace/seller-auth/verify`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
+    onStatus?.(`Approve the 1-time free signature in Concordium Wallet to unlock ${purposeLabel} (24h session)…`);
+    const signature = await ccd.signMessage(cleanAccount, chData.challenge);
+    if (!signature) throw new Error('Concordium wallet signature was cancelled.');
+
+    const verRes = await fetch(`${cleanOrigin}/api/v1/marketplace/seller-auth/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        account: cleanAccount,
+        challengeId: chData.challengeId,
+        sessionId: chData.sessionId,
+        signature,
+      }),
+    });
+    const verData = await verRes.json().catch(() => ({}));
+    if (!verRes.ok || !verData?.ok || !verData?.token) {
+      throw new Error(verData?.error || 'Concordium wallet signature verification failed.');
+    }
+
+    saveSellerSessionToken({
       account: cleanAccount,
-      challengeId: chData.challengeId,
-      sessionId: chData.sessionId,
-      signature,
-    }),
-  });
-  const verData = await verRes.json().catch(() => ({}));
-  if (!verRes.ok || !verData?.ok || !verData?.token) {
-    throw new Error(verData?.error || 'Concordium wallet signature verification failed.');
-  }
+      token: verData.token,
+      identityRef: verData.identityRef || `did:ccd:${cleanNetwork}:${cleanAccount}`,
+    });
+    return verData.token;
+  })();
 
-  saveSellerSessionToken({
-    account: cleanAccount,
-    token: verData.token,
-    identityRef: verData.identityRef || `did:ccd:${cleanNetwork}:${cleanAccount}`,
-  });
-  return verData.token;
+  inFlightSellerAuth.set(dedupKey, run);
+  try {
+    return await run;
+  } finally {
+    inFlightSellerAuth.delete(dedupKey);
+  }
 }
 
 const LOBBY_SESSION_STORAGE_PREFIX = 'agent_os_lobby_session_v1:';
+
+export function clearLobbySessionToken(lobbyId) {
+  if (!lobbyId) return;
+  try {
+    sessionStorage.removeItem(`${LOBBY_SESSION_STORAGE_PREFIX}${lobbyId}`);
+  } catch {}
+}
 
 export function readLobbySessionToken(lobbyId, account) {
   if (!lobbyId) return '';
