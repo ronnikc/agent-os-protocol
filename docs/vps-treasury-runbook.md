@@ -85,8 +85,10 @@ Verify concurrent SQLite WAL/SHM read-write access as BOTH `agentos-payout` and 
 set -euo pipefail
 DISP_DB="/var/lib/agent-os-hosted-ledger/.wal-concurrency-test.sqlite"
 sudo rm -f "${DISP_DB}" "${DISP_DB}-wal" "${DISP_DB}-shm"
+# SQLite creates new files as 0644 & ~umask (at most 0640), so pre-create the test DB as 0660 like the real ones
+sudo install -o agentos-payout -g agentos-ledger -m 0660 /dev/null "${DISP_DB}"
 
-# Writer 1 (agentos-payout, umask 0007 -> 0660 agentos-payout:agentos-ledger) holds open connection while Writer 2 (<LOBBY_PM2_USER>) commits & reads
+# Writer 1 (agentos-payout, pre-created 0660 agentos-payout:agentos-ledger) holds open connection while Writer 2 (<LOBBY_PM2_USER>) commits & reads
 sudo -u agentos-payout bash -c 'umask 0007; /usr/local/bin/node -e "
   const { DatabaseSync } = require(\"node:sqlite\");
   const db = new DatabaseSync(process.argv[1]);
@@ -210,7 +212,13 @@ AGENT_OS_TREASURY_READINESS_FILE=/run/agent-os-payout/readiness.json
 ```
 
 **One authoritative order store & synchronized backup/migration:** Both `lobby-server` and `agentos-payout` MUST point to the exact same `AGENT_OS_ORDER_ENGINE_PATH` (`/var/lib/agent-os-hosted-ledger/spend-control-orders.sqlite`) and `AGENT_OS_HOSTED_LEDGER_PATH` (`/var/lib/agent-os-hosted-ledger/hosted-allowance-ledger.sqlite`).
-- **Fresh installation:** Ensure `/var/lib/agent-os-hosted-ledger` is `2770 agentos-payout:agentos-ledger` (setgid) and `agent-os-payout-worker.service` runs with `UMask=0007` so both databases and their recreated `-wal`/`-shm` files remain `0660` group-writable by both `agentos-payout` and `<LOBBY_PM2_USER>` after cold start (while `/run/agent-os-payout/readiness.json` is explicitly `chmod 0640`).
+- **Fresh installation:** Ensure `/var/lib/agent-os-hosted-ledger` is `2770 agentos-payout:agentos-ledger` (setgid). SQLite always creates new database files as `0644 & ~umask` (at most `0640`, so the group can only read), whatever the service `UMask`, and copies that mode onto its `-wal`/`-shm` files. The payout worker and lobby therefore pre-create a missing database in a setgid directory as `0660` and add group read/write to existing ones they own (`ensureSharedSqliteFile`). On releases before that fix, pre-create both databases before first start:
+  ```bash
+  for f in hosted-allowance-ledger.sqlite spend-control-orders.sqlite; do
+    sudo install -o agentos-payout -g agentos-ledger -m 0660 /dev/null /var/lib/agent-os-hosted-ledger/$f
+  done
+  ```
+  `/run/agent-os-payout/readiness.json` stays explicitly `0640`.
 - **Migrating existing databases:** Stop `lobby-server` and `agent-os-payout-worker` first, back up BOTH `spend-control-orders.sqlite` AND any existing `hosted-allowance-ledger.sqlite` via `sqlite3 <src> ".backup <dst>"` (never raw `cp` on an active WAL DB), set `chown agentos-payout:agentos-ledger` + `chmod 0660`, then start both services.
 - **Disaster-recovery backups:** Always snapshot BOTH `/var/lib/agent-os-hosted-ledger/hosted-allowance-ledger.sqlite` and `/var/lib/agent-os-hosted-ledger/spend-control-orders.sqlite` **together with** `/var/lib/agent-os-treasury/payout-journal.json` (consistent point-in-time backup) so payouts, order reservations, and signer replay journals never diverge.
 

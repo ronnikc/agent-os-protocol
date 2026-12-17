@@ -48,6 +48,7 @@ import {
   type SpendOrderQuoteForDecision,
 } from './spend-control-policy.js';
 import { validatePngImageBytes } from './png-validator.js';
+import { ensureSharedSqliteFile } from './shared-sqlite-file.js';
 
 interface SqliteStatementLike {
   run(...params: unknown[]): unknown;
@@ -84,6 +85,8 @@ function loadNodeSqliteModule(): { DatabaseSync: new (path: string) => DatabaseS
 function tryOpenOrderEngineDb(dbPath: string): { available: false; db: null } | { available: true; db: DatabaseSyncLike } {
   const mod = loadNodeSqliteModule();
   if (!mod) return { available: false, db: null };
+  // Shared setgid ledger dir: make the file group-writable before SQLite creates it as 0640.
+  ensureSharedSqliteFile(dbPath);
   // Never silently swallow a real database-open/corruption error when node:sqlite IS available!
   return { available: true, db: new mod.DatabaseSync(dbPath) };
 }
