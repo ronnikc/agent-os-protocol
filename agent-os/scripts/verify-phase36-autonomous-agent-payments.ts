@@ -10107,7 +10107,7 @@ async function main(): Promise<void> {
                 {
                   const failures: string[] = [];
                   for (const path of ['website', 'internal'] as const) {
-                    for (const change of ['price', 'payee', 'missing', 'malformed'] as const) {
+                    for (const change of ['price', 'payee', 'missing', 'malformed', 'oneMicroUp', 'oneMicroDown', 'leadingDot', 'exponent'] as const) {
                       const label = path + '-' + change;
                       const d = mkdtempSync(join(prodCbDir, 'terms-' + label + '-'));
                       const snapshot = join(d, 'market.json');
@@ -10172,12 +10172,24 @@ async function main(): Promise<void> {
                           const callsBefore = prodInternalUpstreamCalls;
                           if (change === 'missing') rmSync(snapshot);
                           else if (change === 'malformed') writeFileSync(snapshot, '{', 'utf8');
-                          else market.publishService({
+                          else if (change === 'leadingDot' || change === 'exponent') {
+                            // Existing snapshots may contain positive Number()-compatible seller prices
+                            // even after future publication validation is tightened. Exercise the reader.
+                            const saved = JSON.parse(readFileSync(snapshot, 'utf8')) as {
+                              services: Array<{ slug: string; paymentRails: Array<{ amountDisplay: string }> }>;
+                            };
+                            const rail = saved.services.find((s) => s.slug === original.slug)?.paymentRails[0];
+                            assert.ok(rail, 'Expected the original CCD rail in the persisted marketplace');
+                            rail.amountDisplay = change === 'leadingDot' ? '.5' : '3e0';
+                            writeFileSync(snapshot, JSON.stringify(saved), 'utf8');
+                          } else market.publishService({
                             ...listing, mode: 'edit', expectedRevision: original.revision, requireExpectedRevision: true,
                             confirmPayeeChange: true,
                             paymentRails: [{
                               chain: 'ccd:testnet', asset: 'CCD',
-                              amountDisplay: change === 'price' ? '3' : '2',
+                              amountDisplay: change === 'price' ? '3'
+                                : change === 'oneMicroUp' ? '2.000001'
+                                : change === 'oneMicroDown' ? '1.999999' : '2',
                               payTo: change === 'payee' ? BUYER_B_CCD : SELLER_CCD,
                             }],
                           });
@@ -10185,6 +10197,7 @@ async function main(): Promise<void> {
                             ? await post('/api/v1/hosted-tasks', task)
                             : await post('/api/v1/hosted-balance/orders/' + encodeURIComponent(id) + '/settle-internal', {});
                           const result = (await response.json()) as { ok?: boolean; task?: { status?: string } };
+                          assert.ok(!JSON.stringify(result).includes('market.json'), label + ' exposed the marketplace path');
                           const order = orders.getOrderStatus(id);
                           const balance = worker.ledger.getOwnerBalances(BUYER_A_DID);
                           const summary = orders.getBudgetSummary(pol.budgetId);
@@ -10196,7 +10209,8 @@ async function main(): Promise<void> {
                               balance.availableAtomic !== '20000000' || balance.heldAtomic !== '0' ||
                               worker.ledger.getSellerPayableAtomic(SELLER_DID) !== '0' ||
                               worker.ledger.findInternalOrderPayment(id) || prodInternalUpstreamCalls !== callsBefore) {
-                            failures.push(label + ' HTTP ' + response.status + ' ' + order?.status + ' available=' + balance.availableAtomic);
+                            failures.push(label + ' HTTP ' + response.status + ' ' + order?.status +
+                              ' openHolds=' + summary?.openHolds.orderCount + ' available=' + balance.availableAtomic);
                           }
                         } finally {
                           await srv.close();
@@ -10210,6 +10224,28 @@ async function main(): Promise<void> {
                     }
                   }
                   assert.deepEqual(failures, [], 'Refuse stale or unverifiable terms before first payment');
+                  // Publication validation must reject non-canonical decimal formats & over-precision CCD amounts
+                  const pubCheckStore = new X402ServiceMarketplaceStore({ seedDefaults: false });
+                  for (const badAmt of ['.5', '3e0', '0.0000001']) {
+                    assert.throws(
+                      () =>
+                        pubCheckStore.publishService({
+                          slug: 'bad-amt-check',
+                          title: 'Bad Amount Check',
+                          description: 'Rejects unsupported decimal representation',
+                          publisherDid: SELLER_DID,
+                          lobbyId: prodLobbyId,
+                          provider: 'openai',
+                          executionMode: 'lobby-api',
+                          modelId: 'gpt-image-2',
+                          backendReady: true,
+                          outputType: 'image/png',
+                          paymentRails: [{ chain: 'ccd:testnet', asset: 'CCD', amountDisplay: badAmt, payTo: SELLER_CCD }],
+                        }),
+                      /X402_PAYMENT_INVALID/,
+                      `publishService must reject unsupported CCD amount "${badAmt}"`,
+                    );
+                  }
                 }
 
                 // Seed 5 settled orders (internal PNG, internal JSON 202->200, external PNG x2, external JSON 202->200)

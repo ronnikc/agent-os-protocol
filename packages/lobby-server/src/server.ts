@@ -1061,6 +1061,19 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           (r) => r.chain.toLowerCase() === network.toLowerCase() && r.asset.toUpperCase() === 'CCD',
         );
         if (!rail) return null;
+        let quotedPurchaseAtomic: string;
+        try {
+          const fracLen = String(rail.amountDisplay || '').trim().split('.')[1]?.length ?? 0;
+          const parsedAtomic = decimalToBaseUnits(rail.amountDisplay, 6);
+          if (fracLen > 6 || parsedAtomic <= 0n) {
+            throw new Error('Non-positive or over-precision CCD amount.');
+          }
+          quotedPurchaseAtomic = parsedAtomic.toString();
+        } catch {
+          throw new Error(
+            `X402_MARKETPLACE_UNAVAILABLE: Service "${svc.slug}" live price format could not be verified; no hosted funds or Spend Control allowance were consumed.`,
+          );
+        }
         return {
           route: 'internal_payable',
           serviceSlug: svc.slug,
@@ -1070,7 +1083,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           network,
           assetId: rail.asset.toUpperCase(),
           feeAssetId: 'CCD',
-          purchaseAtomic: decimalToBaseUnits(rail.amountDisplay, 6).toString(),
+          purchaseAtomic: quotedPurchaseAtomic,
           buyerFeeAtomic: '0',
           feePayer: 'operator',
           payeeAddress: rail.payTo,
@@ -4538,7 +4551,32 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               r.chain.toLowerCase() === ord.quote.network.toLowerCase() &&
               r.asset.toUpperCase() === ord.quote.assetId.toUpperCase(),
           );
-          const liveAmountAtomic = liveRail ? decimalToBaseUnits(liveRail.amountDisplay, 6).toString() : null;
+          let liveAmountAtomic: string | null = null;
+          let livePriceUnreadable = false;
+          if (liveRail) {
+            try {
+              const fracLen = String(liveRail.amountDisplay || '').trim().split('.')[1]?.length ?? 0;
+              const parsedAtomic = decimalToBaseUnits(liveRail.amountDisplay, 6);
+              if (fracLen > 6 || parsedAtomic <= 0n) {
+                livePriceUnreadable = true;
+              } else {
+                liveAmountAtomic = parsedAtomic.toString();
+              }
+            } catch {
+              livePriceUnreadable = true;
+            }
+          }
+          if (livePriceUnreadable) {
+            const unreadableErr =
+              `X402_MARKETPLACE_UNAVAILABLE: Live price format for "${ready.svc.slug}" could not be verified; no hosted funds or Spend Control allowance were consumed.`;
+            await orderEngine.markFailedBeforeSubmit(ord.orderId, unreadableErr).catch(() => {});
+            try {
+              hostedTreasuryWorker.ledger.releaseHostedOrderHold(ord.orderId);
+            } catch {
+              // ignore if no hosted hold existed
+            }
+            return json({ ok: false, code: 'X402_MARKETPLACE_UNAVAILABLE', error: unreadableErr }, 503);
+          }
           const isCcdNet = ord.quote.network.toLowerCase().startsWith('ccd:');
           const payeeMatches =
             Boolean(liveRail) &&

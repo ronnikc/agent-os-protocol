@@ -2912,6 +2912,20 @@ export class X402ServiceMarketplaceStore {
         );
       }
       const amountDisplay = String(r.amountDisplay || '').trim();
+      if (!/^\d+(?:\.\d+)?$/.test(amountDisplay)) {
+        throw new Error(
+          `${X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID}: Payment amount "${amountDisplay}" for ${chain} must be a canonical positive base-10 decimal (e.g. "2" or "0.5", without exponents or leading dots).`,
+        );
+      }
+      const assetNorm = String(r.asset || meta?.defaultAsset || 'USDC').trim().toUpperCase();
+      if ((chain === 'ccd:mainnet' || chain === 'ccd:testnet') && assetNorm === 'CCD') {
+        const [intPart, fracPart = ''] = amountDisplay.split('.');
+        if (fracPart.length > 6 || BigInt(intPart + fracPart.padEnd(6, '0')) <= 0n) {
+          throw new Error(
+            `${X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID}: Concordium CCD amount "${amountDisplay}" must be > 0 microCCD with at most 6 decimal places.`,
+          );
+        }
+      }
       const parsedAmt = Number(amountDisplay);
       if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
         throw new Error(`${X402_MERCHANT_ERROR_CODES.PAYMENT_INVALID}: Payment amount must be > 0 for ${chain}.`);
@@ -2919,7 +2933,7 @@ export class X402ServiceMarketplaceStore {
       return {
         chain,
         networkName: r.networkName || meta?.networkName || chain,
-        asset: String(r.asset || meta?.defaultAsset || 'USDC').trim().toUpperCase(),
+        asset: assetNorm,
         amountDisplay,
         amountUsdEstimate:
           typeof r.amountUsdEstimate === 'number' && Number.isFinite(r.amountUsdEstimate) && r.amountUsdEstimate > 0
