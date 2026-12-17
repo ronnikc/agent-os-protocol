@@ -1002,6 +1002,22 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         }
         const svc = x402ServiceMarketplace.getService(serviceSlug);
         if (!svc) return null;
+        if (svc.status === 'quarantined' || svc.status === 'paused') {
+          throw new Error(
+            `X402_SERVICE_UNAVAILABLE: Service "${svc.slug}" is currently ${svc.status} and unavailable for new hosted purchases.`,
+          );
+        }
+        const resolvedSellerKey = svc.lobbyId
+          ? await resolveProviderKey(store, svc.lobbyId, svc.provider, svc.agentRoleId).catch(() => null)
+          : null;
+        const hasLiveSellerBackend =
+          (svc.executionMode === 'mcp-tool' && Array.isArray(svc.mcpConnectors) && svc.mcpConnectors.length > 0) ||
+          Boolean(resolvedSellerKey?.apiKey);
+        if (!hasLiveSellerBackend) {
+          throw new Error(
+            `X402_SERVICE_PROVIDER_KEY_MISSING: Service "${svc.slug}" provider key is currently unavailable; no hosted funds or Spend Control allowance were consumed.`,
+          );
+        }
         const rail = svc.paymentRails.find(
           (r) => r.chain.toLowerCase() === network.toLowerCase() && r.asset.toUpperCase() === 'CCD',
         );
@@ -1115,6 +1131,22 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             detail: invReconciliationRequired
               ? `Paid (order ${order.orderId}), provider job "${invAcceptedJobId || existingProviderJobId || 'unconfirmed'}" requires reconciliation (another retry will not re-create the job); check verified status or contact support with order ${order.orderId}.`
               : `Internal merchant accepted async job "${invAcceptedJobId || stableOpId}" (HTTP 202); delivery still pending.`,
+          };
+        }
+        if (
+          invRes.status === 503 &&
+          invData?.pendingDelivery === true &&
+          invData?.code === 'X402_SERVICE_PROVIDER_KEY_MISSING'
+        ) {
+          if (invAcceptedJobId) await recordProviderJob?.(invAcceptedJobId);
+          return {
+            status: 'pending',
+            providerJobId: invAcceptedJobId || existingProviderJobId,
+            retryAfterSeconds: invRetryAfter ?? 30,
+            ...(invReconciliationRequired ? { reconciliationRequired: true } : {}),
+            detail:
+              invData?.error ||
+              `Paid (order ${order.orderId}), seller provider key is temporarily unavailable; keeping paid order pending retry without counting a failed provider attempt.`,
           };
         }
         if (invRes.status !== 200 || !invData?.ok) {

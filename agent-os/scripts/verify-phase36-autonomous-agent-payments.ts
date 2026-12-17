@@ -9783,6 +9783,60 @@ async function main(): Promise<void> {
                   finalized: true,
                 });
 
+                // AO-36AK.3. Test the website debit boundary, before seeding any paid orders.
+                // The listing is still active and backendReady. Only the lobby key is unavailable.
+                {
+                  const guardDir = mkdtempSync(join(prodCbDir, 'offline-hosted-'));
+                  const guardWorker = new HostedTreasuryWorker({
+                    enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: prodLedgerPath,
+                  });
+                  process.env.AGENT_OS_HOSTED_TASKS_PATH = join(guardDir, 'tasks.json');
+                  try {
+                    const guard = await startLobbyServer({
+                      port: 0,
+                      store: new InMemoryLobbyStore(join(guardDir, 'empty-lobby.json'), true),
+                      x402ServiceMarketplace: prodMarket1,
+                      hostedTreasuryWorker: guardWorker,
+                    });
+                    try {
+                      const before = prodWSeed.ledger.getOwnerBalances(BUYER_A_DID);
+                      assert.equal(before.availableAtomic, '30000000');
+                      assert.equal(prodMarket1.getService('prod-cb-service')?.status, 'active');
+                      assert.equal(prodMarket1.getService('prod-cb-service')?.backendReady, true);
+                      const response = await fetch('http://127.0.0.1:' + guard.port + '/api/v1/hosted-tasks', {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + buyerAToken },
+                        body: JSON.stringify({
+                          serviceSlug: 'prod-cb-service', budgetId: prodPol.budgetId, agentDid: prodPol.agentDid,
+                          prompt: 'One private avatar', intentId: 'offline-web-first-sale', awaitCompletion: true,
+                        }),
+                      });
+                      const body = (await response.json()) as {
+                        code?: string; error?: string; task?: { status: string; statusDetail?: string };
+                      };
+                      const after = prodWSeed.ledger.getOwnerBalances(BUYER_A_DID);
+                      const summary = prodSeedEng.getBudgetSummary(prodPol.budgetId);
+                      assert.deepEqual({
+                        available: after.availableAtomic, held: after.heldAtomic,
+                        payable: prodWSeed.ledger.getSellerPayableAtomic(SELLER_DID),
+                        committed: summary?.budget.distinctCommittedOrders, holds: summary?.openHolds.orderCount,
+                        providerCalls: prodInternalUpstreamCalls,
+                      }, {
+                        available: before.availableAtomic, held: before.heldAtomic, payable: '0',
+                        committed: 0, holds: 0, providerCalls: 0,
+                      }, 'An offline seller must not consume buyer funds or a Spend Control allowance');
+                      assert.ok([201, 400, 503].includes(response.status), String(response.status));
+                      assert.ok(!['paid_retrieving', 'delivered', 'verifying_payment'].includes(body.task?.status ?? ''));
+                      assert.match([body.code, body.error, body.task?.statusDetail].join(' '), /provider|offline|unavailable|key missing/i);
+                    } finally {
+                      await guard.close();
+                    }
+                  } finally {
+                    process.env.AGENT_OS_HOSTED_TASKS_PATH = prodTasksPath;
+                    guardWorker.close();
+                  }
+                }
+
                 // Seed 5 settled orders (internal PNG, internal JSON 202->200, external PNG x2, external JSON 202->200)
                 // with matching persisted tasks in `paid_retrieving`, then execute them strictly via `server.ts`'s REAL
                 // production `HostedTaskRunner` HTTP endpoints!
@@ -10070,6 +10124,52 @@ async function main(): Promise<void> {
                 });
                 try {
                   const pBase2 = `http://127.0.0.1:${prodSrv2.port}`;
+
+                  // AO-36AK.3. A provider already accepted this paid job. An explicit offline-key
+                  // pending envelope carries no new evidence of a failed fulfillment attempt.
+                  // The existing 202 -> 200 control below verifies reuse of the original job.
+                  {
+                    const savedFetch = globalThis.fetch;
+                    let polls = 0;
+                    const balance = prodW2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic;
+                    globalThis.fetch = (async (input: any, init?: any) => {
+                      const target = typeof input === 'string' ? input : input instanceof URL ? input.href : String(input?.url || '');
+                      if (!target.includes('/x402/services/prod-cb-json-202/invoke')) return savedFetch(input, init);
+                      polls += 1;
+                      return new Response(JSON.stringify({
+                        ok: false, code: 'X402_SERVICE_PROVIDER_KEY_MISSING', pendingDelivery: true,
+                        retryable: true, orderId: intJson202Seed.orderId, error: 'Provider key temporarily unavailable.',
+                      }), { status: 503, headers: { 'content-type': 'application/json' } });
+                    }) as typeof globalThis.fetch;
+                    try {
+                      const actionUrl = pBase2 + '/api/v1/hosted-tasks/' + encodeURIComponent(intJson202Seed.taskId) + '/retry-delivery';
+                      for (let i = 0; i < 5; i++) {
+                        const response = await fetch(actionUrl, {
+                          method: 'POST', headers: { Authorization: 'Bearer ' + buyerAToken },
+                        });
+                        assert.equal(response.status, 200);
+                        const { task } = (await response.json()) as {
+                          task: {
+                            status: string; providerJobId?: string; hasPrivateArtifact?: boolean;
+                            deliveryAttempts?: number; refundEligible?: boolean; nextRetryAfterIso?: string;
+                            reconciliationRequired?: boolean;
+                          };
+                        };
+                        assert.equal(task.status, 'paid_retrieving');
+                        assert.equal(task.providerJobId, 'int_json_202_job');
+                        assert.equal(task.hasPrivateArtifact, false);
+                        if (i === 4) {
+                          assert.equal(Boolean(task.refundEligible), false, 'Pending key outage alone must not unlock a refund');
+                          assert.equal(task.deliveryAttempts ?? 0, 0, 'No qualifying provider failure occurred');
+                          assert.ok(task.nextRetryAfterIso || task.reconciliationRequired, 'Retain a recovery path');
+                        }
+                      }
+                      assert.ok(polls > 0, 'The offline-key response must reach the internal delivery adapter');
+                      assert.equal(prodW2.ledger.getOwnerBalances(BUYER_A_DID).availableAtomic, balance);
+                    } finally {
+                      globalThis.fetch = savedFetch;
+                    }
+                  }
 
                   // AO-36AK.3. A manual reconciliation flag stops polling without authorizing a refund.
                   // Keep both existing ordinary 202 -> 200 controls and reuse their settled orders.
