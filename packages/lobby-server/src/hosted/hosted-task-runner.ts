@@ -2200,9 +2200,9 @@ export class HostedTaskRunner {
       throw new Error(`DELIVERY_IN_PROGRESS: Delivery retry is already running for task "${taskId}".`);
     }
     const ord = this.orderEngine.getOrderStatus(task.orderId);
-    if (ord?.status === 'refunded') {
+    if (ord?.status === 'refunded' || ord?.status === 'refund_pending') {
       this.reconcileDurableOrderRefundIfNeeded(task);
-      throw new Error(`ORDER_ALREADY_REFUNDED: Order "${task.orderId}" was already refunded.`);
+      throw new Error(`ORDER_ALREADY_REFUNDED: Order "${task.orderId}" is already refunded or refund_pending.`);
     }
     if (!ord || (ord.status !== 'paid_delivery_pending' && ord.status !== 'settled' && ord.status !== 'delivered')) {
       throw new Error(`Order "${task.orderId}" is not settled yet (status=${ord?.status ?? 'missing'}).`);
@@ -2214,7 +2214,7 @@ export class HostedTaskRunner {
       }
       return await this.repairOrSyncDeliveredTask(task, ord);
     }
-    return this.completeDeliveryForSettledOrder(task, ord);
+    return this.completeDeliveryForSettledOrder(task, ord, { forceRecoveryRetry: true });
   }
 
   /**
@@ -2423,6 +2423,7 @@ export class HostedTaskRunner {
   private async completeDeliveryForSettledOrder(
     task: HostedTaskRecord,
     order: AuthoritativeOrderRecord,
+    opts?: { forceRecoveryRetry?: boolean },
   ): Promise<PublicHostedTaskRecord> {
     if (this.deliveringTaskIds.has(task.taskId)) {
       return toPublicTask(task);
@@ -2501,10 +2502,17 @@ export class HostedTaskRunner {
     }, this.deliveryHeartbeatMs);
     heartbeatTimer.unref?.();
 
+    const wasAlreadyPendingRetrieval = task.status === 'paid_retrieving';
     this.deliveringTaskIds.add(task.taskId);
     task.status = 'paid_retrieving';
     task.statusDetail = 'Payment confirmed — retrieving and validating your private deliverable…';
-    const isRecoveryRetry = Boolean((task.deliveryAttempts ?? 0) > 0 || existingProviderJobId);
+    const isRecoveryRetry = Boolean(
+      opts?.forceRecoveryRetry ||
+        wasAlreadyPendingRetrieval ||
+        (task.deliveryAttempts ?? 0) > 0 ||
+        existingProviderJobId ||
+        claimEpoch > 1,
+    );
     task.deliveryAttempts = (task.deliveryAttempts ?? 0) + 1;
     task.updatedAt = new Date(this.nowFn()).toISOString();
     this.persistTask(task);

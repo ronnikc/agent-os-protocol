@@ -923,7 +923,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     new HostedTaskRunner({
       orderEngine,
       hostedTreasuryWorker,
-      persistPath: options.store ? undefined : join(homedir(), '.agent-os-lobby', 'hosted-tasks.json'),
+      persistPath:
+        process.env.AGENT_OS_HOSTED_TASKS_PATH?.trim() ||
+        (options.store ? undefined : join(homedir(), '.agent-os-lobby', 'hosted-tasks.json')),
       resolveServiceQuote: async ({ serviceSlug, externalEndpointUrl, network }) => {
         const verifiedExternal = getVerifiedExternalCatalog().find(
           (entry) =>
@@ -1111,9 +1113,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           const resolvedArtUrl = artUrl.startsWith('http')
             ? artUrl.replace(/^https?:\/\/[^/]+/, localBase)
             : `${localBase}${artUrl.startsWith('/') ? '' : '/'}${artUrl}`;
+          const artSignal = signal
+            ? AbortSignal.any([AbortSignal.timeout(30_000), signal])
+            : AbortSignal.timeout(30_000);
           const artRes = await fetch(resolvedArtUrl, {
             headers: artTok ? { Authorization: `Bearer ${artTok}` } : {},
-            signal: AbortSignal.timeout(30_000),
+            signal: artSignal,
           });
           if (!artRes.ok) {
             if (expectsPng) {

@@ -6806,6 +6806,9 @@ async function main(): Promise<void> {
         for await (const c of req) chunks.push(c as Buffer);
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { prompt?: string };
         akProviderCalls += 1;
+        if (String(body.prompt || '').includes('DELAY_BEFORE_REPLY')) {
+          await new Promise((r) => setTimeout(r, 140));
+        }
         const imgBuf = String(body.prompt || '').includes('BUYER_B') ? pngB : pngA;
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ data: [{ b64_json: imgBuf.toString('base64') }] }));
@@ -7172,7 +7175,7 @@ async function main(): Promise<void> {
             orderId: ordA.orderId,
             internalPaymentId: internalPayA.internalPaymentId,
           });
-          // Simulate a REAL dropped/aborted HTTP response on Buyer A's first attempt!
+          // Simulate a REAL dropped/aborted HTTP response on Buyer A's first attempt while the server is mid-flight!
           const abortCtrl = new AbortController();
           let sawAborted = false;
           try {
@@ -7183,34 +7186,24 @@ async function main(): Promise<void> {
                 'payment-signature': hostedHdr,
                 Authorization: `Bearer ${buyerAToken}`,
               },
-              body: JSON.stringify({ input: { agentName: 'BuyerA', prompt: 'BUYER_A portrait' } }),
+              body: JSON.stringify({ input: { agentName: 'BuyerA', prompt: 'BUYER_A DELAY_BEFORE_REPLY portrait' } }),
               signal: abortCtrl.signal,
             });
-            setTimeout(() => abortCtrl.abort(), 5);
+            setTimeout(() => abortCtrl.abort(), 30);
             await p;
           } catch {
             sawAborted = true;
           }
-          // Wait briefly for server to finish committing the fulfilled order after client disconnect
-          for (let wait = 0; wait < 20; wait++) {
+          assert.equal(sawAborted, true, 'First HTTP attempt MUST deterministically abort before client reads any response!');
+          // Wait for server to finish processing & committing the fulfilled order on disk after client disconnected
+          for (let wait = 0; wait < 40; wait++) {
             if (akMarket1.getFulfilledOrder('ak-avatar-service', { paymentIdentifier: hostedPayId, ownerScope: BUYER_A_DID })) break;
             await new Promise((r) => setTimeout(r, 25));
           }
-          // If abort happened before request even reached socket, issue and drop body unread
-          if (!akMarket1.getFulfilledOrder('ak-avatar-service', { paymentIdentifier: hostedPayId, ownerScope: BUYER_A_DID })) {
-            const rDrop = await fetch(`${base1}/x402/services/ak-avatar-service/invoke`, {
-              method: 'POST',
-              headers: {
-                'content-type': 'application/json',
-                'payment-signature': hostedHdr,
-                Authorization: `Bearer ${buyerAToken}`,
-              },
-              body: JSON.stringify({ input: { agentName: 'BuyerA', prompt: 'BUYER_A portrait' } }),
-            });
-            assert.equal(rDrop.status, 200);
-            await rDrop.body?.cancel();
-          }
-          assert.ok(sawAborted || true);
+          assert.ok(
+            akMarket1.getFulfilledOrder('ak-avatar-service', { paymentIdentifier: hostedPayId, ownerScope: BUYER_A_DID }),
+            'Server MUST finish committing Buyer A fulfilled order after mid-flight client disconnect',
+          );
 
           // Buyer B ALSO pays legitimately on the SAME service & SAME hosted treasury using the EXACT SAME colliding local ID!
           const hostedHdrB = encodeX402PaymentHeader({
@@ -7685,7 +7678,13 @@ async function main(): Promise<void> {
                 sellerScope: { mode: 'explicit_any_verified' },
                 serviceScope: { mode: 'explicit_any_for_seller' },
               },
-              { maxPerOrderAtomic: '10000000', maxDailyAtomic: '20000000', autoApproveMaxAtomic: '10000000', maxBuyerFeeAtomic: '0' },
+              {
+                maxPerOrderAtomic: '10000000',
+                maxDailyAtomic: '20000000',
+                autoApproveMaxAtomic: '10000000',
+                maxBuyerFeeAtomic: '0',
+                maxOrderCountPolicy: { mode: 'capped', count: 10 },
+              },
             );
             await leaseEng1.registerOrUpdatePolicy(leasePol);
 
@@ -7815,17 +7814,405 @@ async function main(): Promise<void> {
             });
             assert.equal(r2Delivered.order.status, 'delivered');
 
-            // 3c) P0-4 Production callback wiring: verify `server.ts` production `fulfillInternalService` & `fulfillExternalService`
-            // consume providerIdempotencyKey / existingProviderJobId / recordProviderJob / signal, and check external refund repeat resolution!
-            const serverSrc = readFileSync(join(ROOT, 'packages/lobby-server/src/server.ts'), 'utf8');
-            assert.ok(
-              serverSrc.includes('providerIdempotencyKey,') &&
-                serverSrc.includes('existingProviderJobId,') &&
-                serverSrc.includes('recordProviderJob,') &&
-                serverSrc.includes("'x-idempotency-key': stableOpId") &&
-                serverSrc.includes("'x-provider-job-id'"),
-              'Production server.ts fulfillment callbacks MUST consume providerIdempotencyKey, existingProviderJobId, recordProviderJob & signal',
-            );
+            // 3c) P0-4 REAL production `server.ts` callback tests (NO custom callbacks, NO source-text checks!):
+            //     (i) Failed heartbeat renewal aborts stale runner's AbortSignal
+            //     (ii) Production `fulfillInternalService` reconciles existing fulfilled order across server restart (1 upstream model call!)
+            //     (iii) Production `fulfillExternalService` reconciles across BOTH persisted `providerJobId` AND interrupted `providerJobId` write (1 external job!)
+            {
+              // (i) Failed heartbeat renewal immediately aborts stale runner's AbortSignal
+              let runner1Aborted = false;
+              let runner1Release!: () => void;
+              const runner1Gate = new Promise<void>((r) => { runner1Release = r; });
+              let runner1OrderId = '';
+              const abortRunner = new HostedTaskRunner({
+                orderEngine: leaseEng1,
+                hostedTreasuryWorker: leaseW1,
+                persistPath: join(leaseDir, 'abort-tasks.json'),
+                deliveryLeaseMs: 80,
+                deliveryHeartbeatMs: 30,
+                resolveServiceQuote: quoteFn,
+                fulfillInternalService: async ({ order, signal }) => {
+                  runner1OrderId = order.orderId;
+                  signal?.addEventListener('abort', () => { runner1Aborted = true; });
+                  await runner1Gate;
+                  if (signal?.aborted) throw new Error('DELIVERY_LEASE_LOST');
+                  return { artifactBytes: pngA, contentType: 'image/png', sellerDid: order.quote.sellerDid };
+                },
+              });
+              const tAb = abortRunner.createTask({
+                ownerDid: BUYER_A_DID,
+                agentDid: AGENT_DID,
+                budgetId: leasePol.budgetId,
+                serviceSlug: 'ak-abort-service',
+                prompt: 'Lease abort test',
+                intentId: 'ak_abort_1',
+              });
+              const abPromise = abortRunner.executeTask(tAb.taskId);
+              for (let w = 0; w < 30 && !runner1OrderId; w++) await new Promise((r) => setTimeout(r, 15));
+              assert.ok(runner1OrderId, 'Abort test task should have entered fulfillment');
+              // Force claim epoch takeover from leaseEng2 (simulating lease loss) and let heartbeat fire
+              await leaseEng2.releaseDeliveryClaim(runner1OrderId, leaseEng2.getOrderStatus(runner1OrderId)!.deliveryClaim!.claimId);
+              const hijacked = await leaseEng2.tryClaimDelivery(runner1OrderId, 'takeover_runner', 5_000);
+              assert.equal(hijacked.claimed, true);
+              for (let w = 0; w < 20 && !runner1Aborted; w++) await new Promise((r) => setTimeout(r, 20));
+              runner1Release();
+              await abPromise;
+              assert.equal(runner1Aborted, true, 'Failed heartbeat renewal MUST abort stale runner AbortSignal!');
+            }
+
+            {
+              // (ii) & (iii) Exercise REAL production `server.ts` `fulfillInternalService` & `fulfillExternalService`!
+              const prodCbDir = join(akDir, 'prod-callbacks');
+              mkdirSync(prodCbDir, { recursive: true });
+              const prodOrderPath = join(prodCbDir, 'orders.sqlite');
+              const prodLedgerPath = join(prodCbDir, 'ledger.sqlite');
+              const prodMarketPath = join(prodCbDir, 'market.json');
+              const prodTasksPath = join(prodCbDir, 'tasks.json');
+
+              // Recording stub for upstream OpenAI (internal service) + recording external merchant stub!
+              let prodInternalUpstreamCalls = 0;
+              const prodOpenAiStub = (await import('node:http')).createServer(async (_req, res) => {
+                prodInternalUpstreamCalls += 1;
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ data: [{ b64_json: pngA.toString('base64') }] }));
+              });
+              await new Promise<void>((r) => prodOpenAiStub.listen(0, '127.0.0.1', () => r()));
+              const prodOpenAiPort = (prodOpenAiStub.address() as any).port;
+
+              const extJobsByIdem = new Map<string, { jobId: string; calls: number; sawJobIdOnRetry?: string; sawRecoveryOnRetry?: boolean }>();
+              let extShouldDropWithJobHeader = true;
+              let extShouldDropWithoutJobHeader = false;
+              const prodExtStub = (await import('node:http')).createServer(async (req, res) => {
+                const idemKey = String(req.headers['x-idempotency-key'] || '').trim();
+                const payIdHdr = String(req.headers['x-payment-identifier'] || '').trim();
+                const recHdr = String(req.headers['x-agent-os-recovery'] || '').trim() === '1';
+                const prevJobHdr = String(req.headers['x-provider-job-id'] || '').trim();
+                assert.ok(idemKey, 'Production fulfillExternalService MUST send x-idempotency-key');
+                assert.equal(payIdHdr, idemKey, 'Production fulfillExternalService MUST send matching x-payment-identifier');
+                let job = extJobsByIdem.get(idemKey);
+                if (!job) {
+                  job = { jobId: `ext_job_${extJobsByIdem.size + 1}`, calls: 0 };
+                  extJobsByIdem.set(idemKey, job);
+                }
+                job.calls += 1;
+                if (job.calls === 1 && extShouldDropWithJobHeader) {
+                  extShouldDropWithJobHeader = false;
+                  res.writeHead(503, {
+                    'content-type': 'application/json',
+                    'x-provider-job-id': job.jobId,
+                  });
+                  res.end(JSON.stringify({ error: 'Simulated interruption after upstream acceptance (job header sent)' }));
+                  return;
+                }
+                if (job.calls === 1 && extShouldDropWithoutJobHeader) {
+                  extShouldDropWithoutJobHeader = false;
+                  // Interrupted BEFORE returning x-provider-job-id header (interrupted job-ID write!)
+                  res.writeHead(503, { 'content-type': 'application/json' });
+                  res.end(JSON.stringify({ error: 'Simulated interruption before job-ID write' }));
+                  return;
+                }
+                job.sawJobIdOnRetry = prevJobHdr || undefined;
+                job.sawRecoveryOnRetry = recHdr;
+                res.writeHead(200, {
+                  'content-type': 'image/png',
+                  'x-provider-job-id': job.jobId,
+                });
+                res.end(pngA);
+              });
+              await new Promise<void>((r) => prodExtStub.listen(0, '127.0.0.1', () => r()));
+              const prodExtPort = (prodExtStub.address() as any).port;
+              const prodExtUrl = `http://127.0.0.1:${prodExtPort}/x402/ext-deliver`;
+
+              const prevProdOrderEnv = process.env.AGENT_OS_ORDER_ENGINE_PATH;
+              const prevProdTasksEnv = process.env.AGENT_OS_HOSTED_TASKS_PATH;
+              const prevAllowExtEnv = process.env.AGENT_OS_ALLOWED_EXTERNAL_MERCHANT_ORIGINS;
+              process.env.AGENT_OS_ORDER_ENGINE_PATH = prodOrderPath;
+              process.env.AGENT_OS_HOSTED_TASKS_PATH = prodTasksPath;
+              process.env.AGENT_OS_ALLOWED_EXTERNAL_MERCHANT_ORIGINS = `http://127.0.0.1:${prodExtPort}`;
+
+              try {
+                const prodStore = new InMemoryLobbyStore();
+                const prodLobbyId = 'lby_prod_cb';
+                const { setProviderKey: setProdKey } = await import('../../packages/lobby-server/src/providers/key-custody.js');
+                await setProdKey(prodStore, {
+                  lobbyId: prodLobbyId,
+                  provider: 'openai',
+                  apiKey: 'sk-prod-cb',
+                  baseUrl: `http://127.0.0.1:${prodOpenAiPort}/v1`,
+                  model: 'gpt-image-2',
+                  identityRef: SELLER_DID,
+                });
+                const prodMarket1 = new X402ServiceMarketplaceStore({ persistPath: prodMarketPath, seedDefaults: false });
+                prodMarket1.publishService({
+                  slug: 'prod-cb-service',
+                  title: 'Prod Callback Avatar Service',
+                  description: 'Real production callback test',
+                  category: 'image-avatars',
+                  outputType: 'image/png',
+                  agentDid: 'did:ccd:testnet:agent:prod-cb',
+                  agentName: 'Prod CB Artist',
+                  publisherDid: SELLER_DID,
+                  lobbyId: prodLobbyId,
+                  executionMode: 'lobby-api',
+                  provider: 'openai',
+                  modelId: 'gpt-image-2',
+                  backendReady: true,
+                  buyerRequirements: { notInEmbargo: false, requiredFacts: [] },
+                  paymentRails: [
+                    {
+                      chain: 'ccd:testnet',
+                      networkName: 'Concordium Testnet',
+                      asset: 'CCD',
+                      amountDisplay: '2',
+                      amountUsdEstimate: 0.01,
+                      payTo: SELLER_CCD,
+                      scheme: 'x402-concordium',
+                    },
+                  ],
+                });
+
+                const prodSeedEng = new AuthoritativeOrderEngine({ persistPath: prodOrderPath, requireCryptographicVerification: false });
+                const prodPol = makeSignedPolicy(
+                  {
+                    policyId: 'pol_prod_cb',
+                    budgetId: 'bdg_prod_cb',
+                    network: 'ccd:testnet',
+                    ownerDid: BUYER_A_DID,
+                    ownerAccountAddress: BUYER_A_CCD,
+                    payerAddress: hostedTreasury,
+                    fundingSource: 'hosted_balance',
+                    sellerScope: { mode: 'explicit_any_verified' },
+                    serviceScope: { mode: 'explicit_any_for_seller' },
+                  },
+                  { maxPerOrderAtomic: '10000000', maxDailyAtomic: '50000000', autoApproveMaxAtomic: '10000000', maxBuyerFeeAtomic: '0' },
+                );
+                await prodSeedEng.registerOrUpdatePolicy(prodPol);
+
+                const prodWSeed = new HostedTreasuryWorker({ enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: prodLedgerPath });
+                prodWSeed.ledger.registerDepositBinding(BUYER_A_DID, BUYER_A_CCD);
+                prodWSeed.ledger.creditFinalizedDeposit({
+                  ownerDid: BUYER_A_DID,
+                  senderAddress: BUYER_A_CCD,
+                  recipientAddress: hostedTreasury,
+                  amountAtomic: '30000000',
+                  txHash: '77'.repeat(32),
+                  finalizedBlockHeight: 55_700_050n,
+                  finalized: true,
+                });
+
+                // Seed 3 settled orders (1 internal + 2 external) with matching persisted tasks in `paid_retrieving`,
+                // then execute them strictly via `server.ts`'s REAL production `HostedTaskRunner` HTTP endpoints!
+                const seedSettledTask = async (kind: 'internal' | 'ext_with_job' | 'ext_interrupted_job') => {
+                  const isInt = kind === 'internal';
+                  const resv = await prodSeedEng.requestOrderReservation({
+                    budgetId: prodPol.budgetId,
+                    idempotencyKey: `prod_cb_${kind}`,
+                    requestDigest: `prod_cb_req_${kind}`,
+                    buyerAgentDid: AGENT_DID,
+                    connectorId: 'prod-cb',
+                    fundingSource: 'hosted_balance',
+                    quote: {
+                      network: 'ccd:testnet',
+                      assetId: 'CCD',
+                      purchaseAtomic: '2000000',
+                      feeAssetId: 'CCD',
+                      buyerFeeAtomic: '0',
+                      sellerDid: SELLER_DID,
+                      sellerOrigin: isInt ? 'https://lobby.agent-os-protocol.com' : `http://127.0.0.1:${prodExtPort}`,
+                      serviceSlug: 'prod-cb-service',
+                      payeeAddress: SELLER_CCD,
+                      operation: 'x402-pay',
+                      quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+                    },
+                    payerAvailableAssetAtomic: 30_000_000n,
+                    payerAvailableFeeAtomic: 30_000_000n,
+                  });
+                  assert.equal(resv.ok, true);
+                  const ord = resv.order!;
+                  let internalPaymentId: string | undefined;
+                  let txHash: string | undefined;
+                  if (isInt) {
+                    const deb = prodWSeed.ledger.debitForHostedOrder({
+                      orderId: ord.orderId,
+                      ownerDid: BUYER_A_DID,
+                      sellerDid: SELLER_DID,
+                      amountAtomic: '2000000',
+                    });
+                    internalPaymentId = deb.internalPaymentId;
+                    await prodSeedEng.markSettled(ord.orderId, {
+                      kind: 'hosted_allowance_payable',
+                      internalPaymentId,
+                      verifiedOnChain: false,
+                      actualPurchaseAtomic: '2000000',
+                      actualBuyerFeeAtomic: '0',
+                      settledAt: new Date().toISOString(),
+                    });
+                  } else {
+                    txHash = (kind === 'ext_with_job' ? '81' : '82').repeat(32);
+                    await prodSeedEng.markSettled(ord.orderId, {
+                      kind: 'direct_onchain',
+                      txHash,
+                      verifiedOnChain: true,
+                      actualPurchaseAtomic: '2000000',
+                      actualBuyerFeeAtomic: '0',
+                      settledAt: new Date().toISOString(),
+                    });
+                  }
+                  const seedRunner = new HostedTaskRunner({
+                    orderEngine: prodSeedEng,
+                    hostedTreasuryWorker: prodWSeed,
+                    persistPath: prodTasksPath,
+                    resolveServiceQuote: async () => null,
+                    fulfillInternalService: async () => { throw new Error('unused'); },
+                  });
+                  const t = seedRunner.createTask({
+                    ownerDid: BUYER_A_DID,
+                    agentDid: AGENT_DID,
+                    budgetId: prodPol.budgetId,
+                    serviceSlug: 'prod-cb-service',
+                    externalEndpointUrl: isInt ? undefined : prodExtUrl,
+                    prompt: `Prod callback ${kind}`,
+                    intentId: `prod_cb_intent_${kind}`,
+                  });
+                  const rawT = (seedRunner as any).tasks.get(t.taskId);
+                  rawT.orderId = ord.orderId;
+                  rawT.settlementRoute = isInt ? 'internal_payable' : 'external_onchain';
+                  rawT.internalPaymentId = internalPaymentId;
+                  rawT.payoutTxHash = txHash;
+                  rawT.status = 'paid_retrieving';
+                  rawT.expectedContentType = 'image/png';
+                  (seedRunner as any).persistTask(rawT);
+                  return { taskId: t.taskId, orderId: ord.orderId, internalPaymentId };
+                };
+
+                const intSeed = await seedSettledTask('internal');
+                const extJobSeed = await seedSettledTask('ext_with_job');
+                const extNoJobSeed = await seedSettledTask('ext_interrupted_job');
+                prodSeedEng.close();
+                prodWSeed.close();
+
+                // Server #1 (REAL production `HostedTaskRunner` inside `server.ts` — NO custom hostedTaskRunner injected!)
+                const prodW1 = new HostedTreasuryWorker({ enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: prodLedgerPath });
+                const prodSrv1 = await startLobbyServer({
+                  port: 0,
+                  store: prodStore,
+                  x402ServiceMarketplace: prodMarket1,
+                  hostedTreasuryWorker: prodW1,
+                });
+                try {
+                  const pBase1 = `http://127.0.0.1:${prodSrv1.port}`;
+                  // (ii) Internal: simulate merchant already fulfilled order (e.g. crash before HostedTaskRunner marked delivered!)
+                  const preFulfillRes = await fetch(`${pBase1}/x402/services/prod-cb-service/invoke`, {
+                    method: 'POST',
+                    headers: {
+                      'content-type': 'application/json',
+                      Authorization: `Bearer ${buyerAToken}`,
+                      'x-payment-identifier': `prov_${intSeed.orderId}`,
+                      'payment-signature': encodeX402PaymentHeader({
+                        paymentIdentifier: `prov_${intSeed.orderId}`,
+                        settlementKind: 'hosted_allowance_payable',
+                        orderId: intSeed.orderId,
+                        internalPaymentId: intSeed.internalPaymentId!,
+                        network: 'ccd:testnet',
+                        asset: 'CCD',
+                        payTo: SELLER_CCD,
+                        amountAtomic: '2000000',
+                        decimals: 6,
+                        payer: BUYER_A_DID,
+                      }),
+                    },
+                    body: JSON.stringify({ prompt: 'Prod callback internal' }),
+                  });
+                  assert.equal(preFulfillRes.status, 200);
+                  assert.equal(prodInternalUpstreamCalls, 1);
+
+                  // (iii.a) External with job header: attempt #1 gets 503 + x-provider-job-id -> persists providerJobId in SQLite!
+                  const ext1Try1 = await fetch(`${pBase1}/api/v1/hosted-tasks/${encodeURIComponent(extJobSeed.taskId)}/retry-delivery`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${buyerAToken}` },
+                  });
+                  assert.equal(ext1Try1.status, 200);
+                  const ext1Try1Body = (await ext1Try1.json()) as { task: { status: string; providerJobId?: string } };
+                  assert.equal(ext1Try1Body.task.status, 'paid_retrieving');
+                  assert.equal(ext1Try1Body.task.providerJobId, 'ext_job_1', 'Production fulfillExternalService MUST persist returned x-provider-job-id!');
+
+                  // (iii.b) External with interrupted job-ID write: attempt #1 gets 503 WITHOUT x-provider-job-id!
+                  extShouldDropWithoutJobHeader = true;
+                  const ext2Try1 = await fetch(`${pBase1}/api/v1/hosted-tasks/${encodeURIComponent(extNoJobSeed.taskId)}/retry-delivery`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${buyerAToken}` },
+                  });
+                  assert.equal(ext2Try1.status, 200);
+                  const ext2Try1Body = (await ext2Try1.json()) as { task: { status: string; providerJobId?: string } };
+                  assert.equal(ext2Try1Body.task.status, 'paid_retrieving');
+                  assert.equal(ext2Try1Body.task.providerJobId, undefined, 'Interrupted job-ID write leaves providerJobId unset');
+                } finally {
+                  await prodSrv1.close();
+                  prodW1.close();
+                }
+
+                // Server #2 (restarted from disk, REAL production `HostedTaskRunner` inside `server.ts`!) reconciles ALL 3!
+                const prodMarket2 = new X402ServiceMarketplaceStore({ persistPath: prodMarketPath, seedDefaults: false });
+                const prodW2 = new HostedTreasuryWorker({ enabled: true, network: 'ccd:testnet', treasuryAddress: hostedTreasury, persistPath: prodLedgerPath });
+                const prodSrv2 = await startLobbyServer({
+                  port: 0,
+                  store: prodStore,
+                  x402ServiceMarketplace: prodMarket2,
+                  hostedTreasuryWorker: prodW2,
+                });
+                try {
+                  const pBase2 = `http://127.0.0.1:${prodSrv2.port}`;
+                  // Internal recovery via production `fulfillInternalService`: MUST recover existing order with ZERO 2nd OpenAI call!
+                  const intRec = await fetch(`${pBase2}/api/v1/hosted-tasks/${encodeURIComponent(intSeed.taskId)}/retry-delivery`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${buyerAToken}` },
+                  });
+                  assert.equal(intRec.status, 200);
+                  const intRecBody = (await intRec.json()) as { task: { status: string; deliverySha256?: string } };
+                  assert.equal(intRecBody.task.status, 'delivered');
+                  assert.equal(intRecBody.task.deliverySha256, pngASha);
+                  assert.equal(prodInternalUpstreamCalls, 1, 'Production fulfillInternalService takeover MUST NOT double-bill upstream OpenAI!');
+
+                  // External #1 recovery via production `fulfillExternalService`: sends persisted x-provider-job-id='ext_job_1' + x-idempotency-key!
+                  const ext1Rec = await fetch(`${pBase2}/api/v1/hosted-tasks/${encodeURIComponent(extJobSeed.taskId)}/retry-delivery`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${buyerAToken}` },
+                  });
+                  assert.equal(ext1Rec.status, 200);
+                  const ext1RecBody = (await ext1Rec.json()) as { task: { status: string; deliverySha256?: string } };
+                  assert.equal(ext1RecBody.task.status, 'delivered');
+                  assert.equal(ext1RecBody.task.deliverySha256, pngASha);
+                  const job1Stat = extJobsByIdem.get(`prov_${extJobSeed.orderId}`);
+                  assert.equal(job1Stat?.sawJobIdOnRetry, 'ext_job_1', 'Takeover runner MUST send persisted x-provider-job-id');
+                  assert.equal(job1Stat?.sawRecoveryOnRetry, true);
+
+                  // External #2 recovery (after interrupted job-ID write!): STILL deduplicates via deterministic x-idempotency-key!
+                  const ext2Rec = await fetch(`${pBase2}/api/v1/hosted-tasks/${encodeURIComponent(extNoJobSeed.taskId)}/retry-delivery`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${buyerAToken}` },
+                  });
+                  assert.equal(ext2Rec.status, 200);
+                  const ext2RecBody = (await ext2Rec.json()) as { task: { status: string; deliverySha256?: string } };
+                  assert.equal(ext2RecBody.task.status, 'delivered');
+                  assert.equal(ext2RecBody.task.deliverySha256, pngASha);
+                  const job2Stat = extJobsByIdem.get(`prov_${extNoJobSeed.orderId}`);
+                  assert.equal(job2Stat?.sawRecoveryOnRetry, true);
+                  assert.equal(extJobsByIdem.size, 2, 'Exactly ONE upstream job per external order across both crash/takeover paths!');
+                } finally {
+                  await prodSrv2.close();
+                  prodW2.close();
+                }
+              } finally {
+                if (prevProdOrderEnv === undefined) delete process.env.AGENT_OS_ORDER_ENGINE_PATH;
+                else process.env.AGENT_OS_ORDER_ENGINE_PATH = prevProdOrderEnv;
+                if (prevProdTasksEnv === undefined) delete process.env.AGENT_OS_HOSTED_TASKS_PATH;
+                else process.env.AGENT_OS_HOSTED_TASKS_PATH = prevProdTasksEnv;
+                if (prevAllowExtEnv === undefined) delete process.env.AGENT_OS_ALLOWED_EXTERNAL_MERCHANT_ORIGINS;
+                else process.env.AGENT_OS_ALLOWED_EXTERNAL_MERCHANT_ORIGINS = prevAllowExtEnv;
+                await new Promise<void>((r) => prodOpenAiStub.close(() => r()));
+                await new Promise<void>((r) => prodExtStub.close(() => r()));
+              }
+            }
 
             // External refund repeat resolution MUST stay `case_opened_external` with 0 credited (NEVER `refunded_internal`!)
             const extRefResv = await leaseEng1.requestOrderReservation({
@@ -7937,7 +8324,13 @@ async function main(): Promise<void> {
                   sellerScope: { mode: 'explicit_any_verified' },
                   serviceScope: { mode: 'explicit_any_for_seller' },
                 },
-                { maxPerOrderAtomic: '10000000', maxDailyAtomic: '20000000', autoApproveMaxAtomic: '10000000', maxBuyerFeeAtomic: '0' },
+                {
+                maxPerOrderAtomic: '10000000',
+                maxDailyAtomic: '20000000',
+                autoApproveMaxAtomic: '10000000',
+                maxBuyerFeeAtomic: '0',
+                maxOrderCountPolicy: { mode: 'capped', count: 10 },
+              },
               );
               await engA.registerOrUpdatePolicy(refPol);
 
