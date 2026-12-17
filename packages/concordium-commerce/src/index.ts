@@ -551,6 +551,8 @@ export {
   type X402ListStats,
 } from './commerce-mcp-server.js';
 export {
+  CONCORDIUM_MAINNET_CAIP2,
+  CONCORDIUM_TESTNET_CAIP2,
   SUPPORTED_X402_MERCHANT_CHAINS,
   X402_MERCHANT_ERROR_CODES,
   X402_SERVICE_TEMPLATES,
@@ -569,6 +571,7 @@ export {
   renderDeterministicAvatarSvg,
   resolveX402ExecutionTarget,
   slugifyServiceName,
+  toSpecCaip2Network,
   validatePaymentAddressForChain,
   type BuildX402PaymentHeaderInput,
   type ParsedQuotedX402Rail,

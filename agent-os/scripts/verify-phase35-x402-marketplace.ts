@@ -272,14 +272,23 @@ async function main(): Promise<void> {
     const dirAfter = (await (await fetch(`${baseUrl}/x402/directory.json`)).json()) as { services: Array<{ slug: string; networks_caip2: string[] }> };
     assert.equal(dirAfter.services.length, 1);
     assert.equal(dirAfter.services[0].slug, 'agent-avatar-studio');
+    assert.ok(
+      dirAfter.services[0].networks_caip2.includes('ccd:9dd9ca4d19e9393877d2c44b70f89acb'),
+      'directory.json MUST advertise normative Concordium Mainnet CAIP-2 genesis ID!',
+    );
+    assert.ok(
+      dirAfter.services[0].networks_caip2.includes('ccd:mainnet'),
+      'directory.json MUST retain backwards-compatible ccd:mainnet alias alongside CAIP-2 genesis ID!',
+    );
 
-    // Pay-Once Replay Refusal (409) verified directly on store
+    // Pay-Once Replay Refusal (409) verified directly on store — including CAIP-2 genesis <-> ccd:mainnet interop!
     const replayStore = new X402ServiceMarketplaceStore({ seedDefaults: true });
     const replayQuote = replayStore.buildHttp402Quote('agent-avatar-studio', baseUrl);
     const firstCcd = replayQuote.accepts.find((a) => a.network === 'ccd:mainnet')!;
+    assert.equal(firstCcd.networkCaip2, 'ccd:9dd9ca4d19e9393877d2c44b70f89acb');
     const payObj = {
       paymentId: replayQuote.paymentId,
-      network: firstCcd.network,
+      network: 'ccd:9dd9ca4d19e9393877d2c44b70f89acb',
       asset: firstCcd.asset,
       payTo: firstCcd.payTo,
       amountDisplay: firstCcd.amountDisplay,
@@ -287,6 +296,11 @@ async function main(): Promise<void> {
       txHash: 'a'.repeat(64),
     };
     replayStore.verifyAndConsumePayment('agent-avatar-studio', payObj);
+    assert.throws(
+      () => replayStore.verifyAndConsumePayment('agent-avatar-studio', { ...payObj, network: 'ccd:mainnet', paymentId: 'x402_alt_id' }),
+      /X402_PAYMENT_REPLAY_DETECTED/,
+      'Replaying the same Concordium txHash under ccd:mainnet after ccd:9dd9ca4d19e9393877d2c44b70f89acb MUST be rejected!',
+    );
     assert.throws(
       () => replayStore.verifyAndConsumePayment('agent-avatar-studio', payObj),
       new RegExp(X402_MERCHANT_ERROR_CODES.PAYMENT_REPLAY_DETECTED),
