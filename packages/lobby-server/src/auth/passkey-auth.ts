@@ -157,6 +157,9 @@ export async function createPasskeyRegisterChallenge(
   await store.savePasskeyChallenge(record);
   const existing = await store.listPasskeyCredentialsByOwner(input.principal.canonicalDid);
   const shortAddr = `${input.principal.address.slice(0, 8)}...${input.principal.address.slice(-6)}`;
+  // WebAuthn §5.4.3 requires user.id <= 64 bytes (did:ccd:mainnet:<50-char> is 66 bytes in UTF-8!).
+  // Use a deterministic 32-byte SHA-256 opaque handle derived from the canonical DID.
+  const userHandle = createHash('sha256').update(input.principal.canonicalDid, 'utf-8').digest().toString('base64url');
   return {
     ok: true,
     challengeId: record.id,
@@ -164,7 +167,7 @@ export async function createPasskeyRegisterChallenge(
     rpId: rp.rpId,
     rpName: 'Agent OS Protocol',
     user: {
-      id: Buffer.from(input.principal.canonicalDid, 'utf-8').toString('base64url'),
+      id: userHandle,
       name: input.principal.canonicalDid,
       displayName: `Agent OS (${shortAddr})`,
     },

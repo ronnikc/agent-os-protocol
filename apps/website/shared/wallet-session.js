@@ -255,7 +255,7 @@ export async function bindGlobalDevicePasskey({
       challenge: base64UrlToBytes(chData.challenge),
       rp: { name: chData.rpName || 'Agent OS Protocol', id: chData.rpId || window.location.hostname },
       user: {
-        id: base64UrlToBytes(chData.user.id),
+        id: base64UrlToBytes(chData.user.id).slice(0, 64),
         name: chData.user.name || canonicalDid,
         displayName: label || chData.user.displayName || 'Agent OS Passkey',
       },

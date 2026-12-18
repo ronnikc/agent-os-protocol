@@ -1158,9 +1158,11 @@ async function main(): Promise<void> {
       body: JSON.stringify({}),
     });
     assert.equal(regChRes.status, 200);
-    const regChData = (await regChRes.json()) as { ok: boolean; challengeId: string; challenge: string; rpId: string };
+    const regChData = (await regChRes.json()) as { ok: boolean; challengeId: string; challenge: string; rpId: string; user: { id: string } };
     assert.equal(regChData.ok, true);
     assert.equal(regChData.rpId, 'agent-os-protocol.com');
+    const regUserIdBytes = Buffer.from(regChData.user.id, 'base64url');
+    assert.equal(regUserIdBytes.byteLength, 32, 'WebAuthn user.id MUST be <= 64 bytes (32-byte SHA-256 handle)');
 
     const regClientData = Buffer.from(
       JSON.stringify({ type: 'webauthn.create', challenge: regChData.challenge, origin: 'https://agent-os-protocol.com' }),
@@ -2294,6 +2296,9 @@ async function main(): Promise<void> {
   assert.ok(lobbyHtml.includes('id="lobby-x402-services-strip"') && lobbyHtml.includes('<details class="market-legacy" hidden>'));
   assert.ok(lobbyHtml.includes('id="lobby-management-card"') && lobbyHtml.includes('id="btn-lobby-passkey"') && lobbyHtml.includes('id="btn-lobby-quarantine"') && lobbyHtml.includes('id="btn-lobby-delete"'));
   assert.ok(lobbyAppJs.includes('signInLobbyWithPasskey') && lobbyAppJs.includes('toggleQuarantineActiveLobby') && lobbyAppJs.includes('deleteActiveLobby'));
+  const walletSignerHtml = readFileSync(join(ROOT, 'apps/wallet-signer/public/index.html'), 'utf8');
+  const walletSignerFavicon = readFileSync(join(ROOT, 'apps/wallet-signer/public/favicon.svg'), 'utf8');
+  assert.ok(walletSignerHtml.includes('href="/favicon.svg"') && walletSignerFavicon.includes('<svg'), 'wallet.agent-os-protocol.com must serve matching SVG favicon');
   console.log('  [PASS] AO-35D & AO-35E Standalone /services/, /marketplace/ & /launch/ Alignment, Top Menu Links, Global Passkey/Wallet Session, Lobby Unified Strip & Panel Marketplace');
 
   console.log('\nPhase 35 verification passed cleanly.\n');
