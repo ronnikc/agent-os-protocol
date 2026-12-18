@@ -917,6 +917,28 @@ export async function initSelectedMarketplacePackBanner({
     }
     const resolvedPublisher = pkgPublisher || manifestPublisher;
     const resolvedSha256 = String(manifest.artifactSha256 || '').trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(resolvedSha256)) {
+      return {
+        ok: false,
+        title: `Missing or Invalid Artifact Digest for "${rawSlug}"`,
+        detail: 'Live registry manifest is missing a valid SHA-256 artifact digest. No fields were modified.',
+      };
+    }
+    const resolvedTitle = String(manifest.title || rawSlug);
+    const resolvedKind = String(manifest.kind || 'skill-pack');
+    const resolvedDescription = String(manifest.description || '');
+    const livePack = {
+      slug: rawSlug,
+      packageId: manifestPackageId,
+      title: resolvedTitle,
+      version: manifestVersion,
+      kind: resolvedKind,
+      description: resolvedDescription,
+      publisherDid: resolvedPublisher,
+      artifactSha256: resolvedSha256,
+      revoked: false,
+      manifest,
+    };
     if (pinned) {
       if (pinned.publisherDid && resolvedPublisher !== pinned.publisherDid) {
         return {
@@ -925,45 +947,47 @@ export async function initSelectedMarketplacePackBanner({
           detail: 'Live registry publisher no longer matches the reviewed pack. No fields were modified.',
         };
       }
-      if (pinned.artifactSha256 && resolvedSha256 !== pinned.artifactSha256) {
+      if (resolvedSha256 !== pinned.artifactSha256) {
         return {
           ok: false,
           title: `Pack Digest Changed for "${rawSlug}"`,
           detail: 'Live registry artifact digest changed after initial review. Reload and re-verify before applying.',
         };
       }
+      if (
+        resolvedTitle !== pinned.title ||
+        resolvedDescription !== pinned.description ||
+        resolvedKind !== pinned.kind
+      ) {
+        return {
+          ok: false,
+          reviewChanged: true,
+          updatedPack: livePack,
+          title: `Pack Instructions Updated for "${resolvedTitle}" (v${manifestVersion}) — Fresh Confirmation Required`,
+          detail: `Reviewed text changed since this banner loaded. New instructions: ${resolvedDescription || '(empty)'} — Publisher: ${resolvedPublisher}. Review the updated text above and click Confirm again to prefill.`,
+        };
+      }
     }
     return {
       ok: true,
-      pack: {
-        slug: rawSlug,
-        packageId: manifestPackageId,
-        title: String(manifest.title || rawSlug),
-        version: manifestVersion,
-        kind: String(manifest.kind || 'skill-pack'),
-        description: String(manifest.description || ''),
-        publisherDid: resolvedPublisher,
-        artifactSha256: resolvedSha256,
-        revoked: false,
-        manifest,
-      },
+      pack: livePack,
     };
   };
 
+  let currentBanner = null;
   const renderBanner = ({ title, detail, isError = false, pack = null }) => {
-    let banner = document.getElementById('aos-selected-pack-banner');
-    if (!banner) {
-      banner = document.createElement('section');
-      banner.id = 'aos-selected-pack-banner';
-      banner.setAttribute('role', 'status');
-      banner.style.cssText =
-        'margin:12px auto 16px;max-width:1160px;padding:12px 16px;border-radius:12px;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;';
-      anchor.insertBefore(banner, anchor.firstChild);
-    }
+    const existingBanner = currentBanner || document.getElementById('aos-selected-pack-banner');
+    if (existingBanner) existingBanner.remove();
+    const banner = document.createElement('section');
+    currentBanner = banner;
+    banner.id = 'aos-selected-pack-banner';
+    banner.setAttribute('role', 'status');
+    banner.style.cssText =
+      'margin:12px auto 16px;max-width:1160px;padding:12px 16px;border-radius:12px;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;';
+    anchor.insertBefore(banner, anchor.firstChild);
     banner.style.background = isError ? 'rgba(127,29,29,0.28)' : 'rgba(0,229,212,0.08)';
     banner.style.border = isError ? '1px solid rgba(248,113,113,0.45)' : '1px solid rgba(0,229,212,0.4)';
     banner.style.color = isError ? '#fecaca' : '#e2e8f0';
-    banner.textContent = '';
 
     const textCol = document.createElement('div');
     textCol.style.flex = '1 1 260px';
@@ -995,12 +1019,16 @@ export async function initSelectedMarketplacePackBanner({
             publisherDid: pack.publisherDid,
             version: pack.version,
             artifactSha256: pack.artifactSha256,
+            kind: pack.kind,
+            title: pack.title,
+            description: pack.description,
           });
           if (!liveCheck.ok) {
             renderBanner({
               title: liveCheck.title,
               detail: liveCheck.detail,
-              isError: true,
+              isError: !liveCheck.reviewChanged,
+              pack: liveCheck.reviewChanged ? liveCheck.updatedPack : null,
             });
             return;
           }

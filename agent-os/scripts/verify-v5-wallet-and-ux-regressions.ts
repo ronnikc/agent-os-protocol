@@ -481,6 +481,13 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
       elements,
       downloadedTexts,
       launcherMessages,
+      notifyVaultChange() {
+        for (const channel of openChannels) {
+          (channel as { onmessage?: (event: unknown) => void }).onmessage?.({
+            data: { type: 'PRIMARY_VAULT_UPDATED', tabId: 'fixture-other-tab' },
+          });
+        }
+      },
       fakeWin,
       cleanup: () => {
         for (const t of timers) clearInterval(t);
@@ -716,6 +723,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
   }
 
   // Fresh reload against same IndexedDB: Account A MUST still be the primary vault!
+  let savedB: any;
   const w2 = await mountWalletInstance();
   try {
     assert.equal(w2.elements.get('vault-state-pill')!.textContent, 'Locked (Offline)');
@@ -738,6 +746,9 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     assert.equal(w2.elements.get('vault-state-pill')!.textContent, 'Unlocked & Online');
     assert.equal(w2.elements.get('active-dedicated-addr')!.textContent, acctB);
     assert.equal(sharedIdb.stores.get('vault')?.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress, acctB);
+
+    savedB = structuredClone(sharedIdb.stores.get('vault')!.get('primary_v1'));
+    assert.equal(savedB.publicMetadata.dedicatedAccountAddress, acctB);
 
     // Recover original Account A from its backup file (must require explicit confirmation naming B -> A, then restore cleanly!)
     const backupTextAOriginal = w1.downloadedTexts[0];
@@ -793,6 +804,55 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
   const dbVault = sharedIdb.stores.get('vault')!;
   const savedA = structuredClone(dbVault.get('primary_v1'));
   assert.equal(savedA.publicMetadata.dedicatedAccountAddress, acctA);
+  // Hold a real decrypt for A until another local tab has committed B.
+  // The delayed unlock must never activate A under B's public metadata.
+  for (const notify of [true, false]) {
+    const tab = await mountWalletInstance();
+    const subtle = globalThis.crypto.subtle;
+    const own = Object.getOwnPropertyDescriptor(subtle, 'decrypt');
+    const decrypt = subtle.decrypt.bind(subtle);
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    let reportReady!: () => void;
+    const ready = new Promise<void>(resolve => { reportReady = resolve; });
+    try {
+      assert.notEqual(passA, passB);
+      Object.defineProperty(subtle, 'decrypt', {
+        configurable: true,
+        value: async (...args: Parameters<typeof decrypt>) => {
+          const result = await decrypt(...args);
+          reportReady();
+          await gate;
+          return result;
+        },
+      });
+      tab.elements.get('wallet-passphrase')!.value = passA;
+      const unlocking = tab.elements.get('btn-unlock-vault')!.click();
+      await Promise.race([ready, unlocking.then(() => { throw new Error('Unlock did not reach decrypt'); })]);
+      const newer = structuredClone(savedB);
+      newer.vaultRevision = Number(savedA.vaultRevision ?? 0) + 1;
+      dbVault.set('primary_v1', newer);
+      if (notify) {
+        tab.notifyVaultChange();
+        await flushMicrotasks(10);
+      }
+      resume();
+      await unlocking;
+      await flushMicrotasks(8);
+      if (tab.elements.get('vault-state-pill')!.textContent !== 'Locked (Offline)' ||
+          tab.launcherMessages.some(({ msg }) => msg?.type === 'WALLET_UNLOCKED')) {
+        reviewFailures.push('Superseded unlock activated a wallet (sibling notification: ' + notify + ')');
+      }
+      assert.equal(dbVault.get('primary_v1')?.cipher.ciphertextHex, newer.cipher.ciphertextHex);
+    } finally {
+      resume();
+      if (own) Object.defineProperty(subtle, 'decrypt', own);
+      else Reflect.deleteProperty(subtle, 'decrypt');
+      tab.cleanup();
+      dbVault.set('primary_v1', structuredClone(savedA));
+    }
+  }
+
   const stageB = async (w: Awaited<ReturnType<typeof mountWalletInstance>>) => {
     const get = (id: string) => w.elements.get(id)!;
     get('quick-import-addr').value = acctB;
@@ -1344,12 +1404,12 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
     const publisherDid = 'did:ccd:mainnet:' + ownerAccount;
     const manifest = {
       packageId: slug, publisherDid, title: 'Verified Audit Pack', kind: 'skill-pack',
-      version: '1.2.0', description: 'Signed audit manifest.',
+      version: '1.2.0', description: 'Signed audit manifest.', artifactSha256: 'a'.repeat(64),
     };
     const registryReply = (body: object, revoked: boolean) => ({
       ok: true, package: { slug, publisherDid, manifest: body }, revoked,
     });
-    let reply = registryReply(manifest, false);
+    let reply: any = registryReply(manifest, false);
     (globalThis as any).fetch = async (url: string) =>
       url.includes('/api/v1/marketplace/packages/verified-audit-pack')
         ? { ok: true, status: 200, json: async () => reply }
@@ -1379,7 +1439,7 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
       assert.ok(confirmApplyBtn, 'P1-6: Explicit Confirm Apply button must be present');
       await confirmApplyBtn.click();
       await flushMicrotasks(4);
-      assert.equal(appliedPack?.slug, slug, 'P1-6: Click applies the selected registry package after live recheck');
+      assert.equal((appliedPack as any)?.slug, slug, 'P1-6: Click applies the selected registry package after live recheck');
     }
     // Live confirmation recheck: if the registry turns 404 (suspended/deleted) AFTER banner load and
     // BEFORE clicking Confirm Prefill Instructions, clicking MUST re-fetch and refuse to apply!
@@ -1401,9 +1461,35 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
       await flushMicrotasks(4);
       assert.equal(appliedPack, null, 'Confirmation MUST recheck live registry and refuse to apply a removed/suspended pack');
     }
+    // A digest over the artifact alone does not bind the text that the user just reviewed.
+    // Changing descriptive instructions requires fresh confirmation.
+    {
+      const original = { ...manifest, artifactSha256: 'a'.repeat(64) };
+      reply = registryReply(original, false);
+      mainAnchor.children.length = 0;
+      appliedPack = null;
+      await wsMod.initSelectedMarketplacePackBanner({
+        lobbyOrigin: 'https://lobby.agent-os-protocol.com',
+        destinationLabel: 'Seller Studio',
+        onApplyPack: (p: any) => { appliedPack = p; },
+      });
+      const confirm = findBtn(mainAnchor);
+      assert.ok(confirm, 'Expected initial valid pack to be reviewable');
+      reply = registryReply({ ...original, description: 'Different fixture instructions.' }, false);
+      await confirm.click();
+      await flushMicrotasks(4);
+      if (appliedPack) reviewFailures.push('Pack confirmation applied text that the user never reviewed');
+      // After reviewing the re-rendered banner with the new instructions, clicking Confirm again applies the updated pack.
+      const reconfirm = findBtn(mainAnchor);
+      assert.ok(reconfirm, 'Updated instructions banner must require fresh confirmation button');
+      await reconfirm.click();
+      await flushMicrotasks(4);
+      assert.equal((appliedPack as any)?.description, 'Different fixture instructions.', 'Second confirmation after reviewing updated text must apply updated instructions');
+    }
     for (const [label, data] of [
       ['revoked', registryReply({ ...manifest, slug }, true)],
       ['missing pinned version', registryReply({ ...manifest, slug, version: undefined }, false)],
+      ['missing artifactSha256', registryReply({ ...manifest, slug, artifactSha256: undefined }, false)],
       ['wrong packageId', registryReply({ ...manifest, slug, packageId: 'another-pack' }, false)],
       ['mismatched publisherDid', {
         ok: true,

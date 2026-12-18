@@ -52,6 +52,8 @@ const state = {
   pairingChallenge: '',
   envelope: null,
   unlockedPayload: null,
+  unlockedVaultRevision: '',
+  activeUnlockOpId: 0,
   passphraseInRam: '',
   stagedCandidate: null,
   pendingRestoreCandidate: null,
@@ -190,8 +192,10 @@ function clearSensitiveUiState() {
 
 function lockWalletSession(reason = 'Locked by owner') {
   state.sessionEpoch += 1;
+  state.activeUnlockOpId += 1;
   invalidatePendingCandidates();
   state.unlockedPayload = null;
+  state.unlockedVaultRevision = '';
   state.passphraseInRam = '';
   state.sessionExpiresAtSec = 0;
   revokeSessionGrants();
@@ -644,9 +648,14 @@ async function pollIdentityCodeUriAndSeal(codeUri, ipId) {
     state.envelope = cas.currentStored;
     await idbPut(PENDING_IP_KEY, null);
     if (opEpoch !== state.sessionEpoch || !state.unlockedPayload) {
+      state.unlockedPayload = null;
+      state.unlockedVaultRevision = '';
+      state.passphraseInRam = '';
+      revokeSessionGrants();
       renderStateUi();
       return false;
     }
+    state.unlockedVaultRevision = vaultRevisionKey(state.envelope);
     state.pendingIpSession = null;
     setStatus('account-status', `✓ Concordium Identity Object (IP #${resolvedIpId}) sealed locally! Click "Deploy Finalized On-Chain Account" to complete.`);
     renderStateUi();
@@ -834,19 +843,58 @@ $('btn-create-vault')?.addEventListener('click', async () => {
 
 $('btn-unlock-vault')?.addEventListener('click', async () => {
   const opEpoch = state.sessionEpoch;
+  const unlockOpId = ++state.activeUnlockOpId;
   const pass = $('wallet-passphrase')?.value || '';
   const latestStored = await idbGet(VAULT_KEY);
-  if (opEpoch !== state.sessionEpoch) return;
+  if (opEpoch !== state.sessionEpoch || unlockOpId !== state.activeUnlockOpId) return;
   state.envelope = latestStored;
-  if (!state.envelope) return setStatus('setup-status', 'No local vault found. Create a new wallet or restore a backup.', true);
+  if (!latestStored) return setStatus('setup-status', 'No local vault found. Create a new wallet or restore a backup.', true);
   if (!pass) return setStatus('setup-status', 'Enter your vault passphrase to unlock.', true);
+  const targetEnvelope = latestStored;
+  const targetRev = vaultRevisionKey(targetEnvelope);
   try {
-    const payload = await unsealIsolatedVaultEnvelope(state.envelope, pass);
-    if (opEpoch !== state.sessionEpoch) return;
+    const payload = await unsealIsolatedVaultEnvelope(targetEnvelope, pass);
+    if (opEpoch !== state.sessionEpoch || unlockOpId !== state.activeUnlockOpId) {
+      const liveAfterCancel = await idbGet(VAULT_KEY).catch(() => state.envelope);
+      state.envelope = liveAfterCancel;
+      state.unlockedPayload = null;
+      state.unlockedVaultRevision = '';
+      state.passphraseInRam = '';
+      revokeSessionGrants();
+      renderStateUi();
+      return;
+    }
+    // Always re-read IndexedDB directly after decrypting so a sibling-tab vault replacement
+    // (even if BroadcastChannel notification was missed or delayed) can NEVER mix Vault A's
+    // decrypted payload with Vault B's public metadata!
+    const liveStored = await idbGet(VAULT_KEY);
+    if (
+      opEpoch !== state.sessionEpoch ||
+      unlockOpId !== state.activeUnlockOpId ||
+      !liveStored ||
+      vaultRevisionKey(liveStored) !== targetRev
+    ) {
+      state.envelope = liveStored;
+      state.unlockedPayload = null;
+      state.unlockedVaultRevision = '';
+      state.passphraseInRam = '';
+      state.sessionExpiresAtSec = 0;
+      revokeSessionGrants();
+      clearSensitiveUiState();
+      setStatus(
+        'setup-status',
+        'Saved local vault changed while unlocking. Re-enter your passphrase to unlock the current vault.',
+        true,
+      );
+      renderStateUi();
+      return;
+    }
     invalidatePendingCandidates();
     // Always revoke any intervening/prior signing grants before activating a newly unlocked session!
     revokeSessionGrants();
+    state.envelope = liveStored;
     state.unlockedPayload = payload;
+    state.unlockedVaultRevision = targetRev;
     state.passphraseInRam = pass;
     state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
     // Always clear sensitive inputs immediately after successful unlock (prevents same-tab re-unlock after Lock)!
@@ -963,6 +1011,7 @@ async function commitRestoredVault(cand, opEpoch) {
   // If Lock or Cancel won while awaiting persistence, retain the durable committed vault and stay LOCKED!
   if (!isRestoreStillAuthorized()) {
     state.unlockedPayload = null;
+    state.unlockedVaultRevision = '';
     state.passphraseInRam = '';
     state.stagedCandidate = null;
     state.pendingRestoreCandidate = null;
@@ -971,6 +1020,7 @@ async function commitRestoredVault(cand, opEpoch) {
     return;
   }
   state.unlockedPayload = cand.unlockedPayload;
+  state.unlockedVaultRevision = vaultRevisionKey(committedEnv);
   state.passphraseInRam = cand.passphraseInRam;
   state.stagedCandidate = null;
   state.pendingRestoreCandidate = null;
@@ -1213,6 +1263,7 @@ $('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
     // Recheck lock/cancel state AFTER awaiting persistence: if Lock won after commit, keep durable copy and remain LOCKED!
     if (!isStillAuthorized()) {
       state.unlockedPayload = null;
+      state.unlockedVaultRevision = '';
       state.passphraseInRam = '';
       state.stagedCandidate = null;
       revokeSessionGrants();
@@ -1223,6 +1274,7 @@ $('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
       prevAddr && prevAddr !== committedEnv.publicMetadata.dedicatedAccountAddress,
     ) || isStagedReplacement;
     state.unlockedPayload = activePayload;
+    state.unlockedVaultRevision = vaultRevisionKey(committedEnv);
     state.passphraseInRam = activePass;
     state.stagedCandidate = null;
     state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
@@ -1318,6 +1370,7 @@ $('btn-verify-backup')?.addEventListener('click', async () => {
     // Recheck lock/cancel state AFTER awaiting persistence: if Lock won after commit, keep durable copy and remain LOCKED!
     if (!isStillAuthorized()) {
       state.unlockedPayload = null;
+      state.unlockedVaultRevision = '';
       state.passphraseInRam = '';
       state.stagedCandidate = null;
       revokeSessionGrants();
@@ -1325,6 +1378,7 @@ $('btn-verify-backup')?.addEventListener('click', async () => {
       return;
     }
     state.unlockedPayload = activePayload;
+    state.unlockedVaultRevision = vaultRevisionKey(committedEnv);
     state.passphraseInRam = activePass;
     state.stagedCandidate = null;
     state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
@@ -1516,9 +1570,14 @@ $('btn-deploy-account')?.addEventListener('click', async () => {
     }
     state.envelope = cas.currentStored;
     if (opEpoch !== state.sessionEpoch || !state.unlockedPayload) {
+      state.unlockedPayload = null;
+      state.unlockedVaultRevision = '';
+      state.passphraseInRam = '';
+      revokeSessionGrants();
       renderStateUi();
       return;
     }
+    state.unlockedVaultRevision = vaultRevisionKey(state.envelope);
     setStatus('account-status', `✓ Finalized on-chain dedicated account ${derivedAddress} confirmed! You can now prove control to /launch/.`);
     renderStateUi();
   } catch (err) {
@@ -2067,7 +2126,9 @@ window.addEventListener('message', async (event) => {
     }
     const assertLiveVaultRevisionMatches = async () => {
       const liveEnv = await idbGet(VAULT_KEY);
-      if (vaultRevisionKey(liveEnv) !== vaultRevisionKey(state.envelope)) {
+      const liveRev = vaultRevisionKey(liveEnv);
+      const envRev = vaultRevisionKey(state.envelope);
+      if (!state.unlockedVaultRevision || liveRev !== envRev || liveRev !== state.unlockedVaultRevision) {
         state.envelope = liveEnv;
         lockWalletSession('Saved local vault changed in another tab');
         setStatus('setup-status', 'Saved local vault was updated in another tab. Re-unlock the current vault to continue.', true);
@@ -2187,6 +2248,10 @@ try {
         const prevRev = vaultRevisionKey(state.envelope);
         const liveRev = vaultRevisionKey(latest);
         if (prevRev === liveRev) return;
+        // Always invalidate any in-flight unlock or pending operation on sibling vault commits,
+        // even while this tab is still locked!
+        state.activeUnlockOpId += 1;
+        state.sessionEpoch += 1;
         state.envelope = latest;
         if (state.unlockedPayload) {
           // Lock any active tab whose unlocked vault revision was superseded by another tab!
