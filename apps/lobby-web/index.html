@@ -21,7 +21,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=marketplace-quotes">
+<link rel="stylesheet" href="styles.css?v=5.0.0-admin1">
 </head>
 <body>
 
@@ -81,6 +81,7 @@
         <option value="walletconnect">WalletConnect Mobile QR</option>
       </select>
       <button class="btn btn-secondary btn-sm" id="btn-connect-wallet" style="white-space:nowrap;">Connect Wallet</button>
+      <button class="btn btn-secondary btn-sm" id="btn-lobby-passkey" type="button" style="white-space:nowrap;">Passkey Sign-In</button>
     </div>
     <span class="status-pill connected" id="lobby-status-pill">
       <span class="status-dot"></span>Lobbies: <span id="lobby-count">—</span>
@@ -180,8 +181,28 @@
     </div>
   </div>
 
-  <!-- Center Column: Connected Agent Roster -->
+  <!-- Center Column: Selected Lobby Management + Connected Agent Roster -->
   <div class="grid-col flex-col flex-span-2">
+    <!-- Selected Lobby Management & Moderation -->
+    <div class="card" id="lobby-management-card" style="margin-bottom: 12px;">
+      <div class="card-header flex-row">
+        <h2 class="card-title">Selected Lobby Management</h2>
+        <span class="badge" id="lobby-manage-role-badge">Not signed in</span>
+      </div>
+      <div style="padding: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 12px;">
+        <div id="lobby-manage-summary" style="color: var(--text-muted); line-height: 1.5;">
+          Select a lobby from the left list to inspect or manage it.
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-manage-wallet-signin">Sign In with Concordium Wallet</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-manage-passkey-signin">Sign In with Passkey</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-lobby-quarantine" style="display:none; border-color: rgba(251,191,36,0.55); color: #fde68a;">Admin: Quarantine Lobby</button>
+          <button type="button" class="btn btn-danger btn-sm" id="btn-lobby-delete" style="display:none;">Delete Lobby</button>
+        </div>
+        <div id="lobby-manage-status" role="status" style="font-size: 11px; color: var(--color-cyan); min-height: 14px;"></div>
+      </div>
+    </div>
+
     <!-- Agent Roster -->
     <div class="card flex-grow">
       <div class="card-header flex-row">
@@ -455,6 +476,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=marketplace-quotes"></script>
+  <script src="app.js?v=5.0.0-admin1"></script>
 </body>
 </html>

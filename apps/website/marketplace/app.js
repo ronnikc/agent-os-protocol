@@ -21,7 +21,7 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=5.0.0-sec2';
+} from '/shared/wallet-session.js?v=5.0.0-sec3';
 
 const CUSTOM_LOBBY_PARAM = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('lobby') : null;
 const LOBBY_ORIGIN = (() => {
@@ -211,32 +211,54 @@ async function connectConcordiumWallet() {
 
 async function handlePasskeyAction() {
   const statusEl = $('mkt-workspace-status');
+  const setStatus = (msg) => {
+    if (statusEl) statusEl.textContent = msg;
+  };
   try {
     const saved = readGlobalWalletSession();
-    if (saved.passkeyCredentialId && !state.concordiumAddress) {
-      const unlocked = await unlockGlobalDevicePasskey();
-      if (unlocked.concordiumAddress) {
-        state.concordiumAddress = unlocked.concordiumAddress;
-        state.concordiumDid = unlocked.concordiumDid || `did:ccd:mainnet:${unlocked.concordiumAddress}`;
+    const currentAddr = state.concordiumAddress || saved.concordiumAddress || '';
+    const hasActiveSession = Boolean(currentAddr && readSellerSessionToken(currentAddr));
+    if ((saved.passkeyCredentialId || !currentAddr) && !hasActiveSession) {
+      try {
+        const unlocked = await unlockGlobalDevicePasskey({
+          lobbyOrigin: LOBBY_ORIGIN,
+          account: currentAddr,
+          onStatus: setStatus,
+        });
+        if (unlocked.concordiumAddress) {
+          state.concordiumAddress = unlocked.concordiumAddress;
+          state.concordiumDid = unlocked.concordiumDid || `did:ccd:mainnet:${unlocked.concordiumAddress}`;
+        }
+        state.isPlatformAdmin = Boolean(unlocked.isPlatformAdmin);
+        refreshIdentityBar();
+        setStatus(`✓ Signed in with server-verified Device Passkey${state.isPlatformAdmin ? ' (★ Platform Admin)' : ''}!`);
+        await loadUserWorkspaces('', false);
+        return;
+      } catch (unlockErr) {
+        if (unlockErr?.code !== 'PASSKEY_NOT_REGISTERED') throw unlockErr;
+        if (!currentAddr) {
+          setStatus('No server-registered Passkey found yet. Connect your Concordium Wallet once first, then click "Passkey Sign-In / Bind".');
+          return;
+        }
+        setStatus('Upgrading your saved Passkey to server-verified sign-in — approve 1 Concordium Wallet signature once…');
       }
-      refreshIdentityBar();
-      if (statusEl) statusEl.textContent = '✓ Unlocked your Agent OS wallet profile with Device Passkey!';
-      await loadUserWorkspaces();
-      return;
     }
-    if (!state.concordiumAddress) {
-      if (statusEl) statusEl.textContent = 'Connect your Concordium Wallet once first, then click "Passkey Sign-In / Bind" for 1-tap Face ID / Windows Hello unlock.';
+    if (!currentAddr) {
+      setStatus('Connect your Concordium Wallet once first, then click "Passkey Sign-In / Bind" for 1-tap Face ID / Windows Hello sign-in.');
       return;
     }
     await bindGlobalDevicePasskey({
-      concordiumAddress: state.concordiumAddress,
-      concordiumDid: state.concordiumDid,
+      concordiumAddress: currentAddr,
+      concordiumDid: state.concordiumDid || `did:ccd:mainnet:${currentAddr}`,
+      lobbyOrigin: LOBBY_ORIGIN,
       label: 'Agent OS Global Passkey',
+      onStatus: setStatus,
     });
+    await refreshAdminRole(false);
     refreshIdentityBar();
-    if (statusEl) statusEl.textContent = '✓ Device Passkey bound! Returning visits across /launch/, /services/ & /marketplace/ unlock in 1 tap.';
+    setStatus('✓ Server-verified Device Passkey bound! Returning visits across /launch/, /services/, /marketplace/ & Lobby sign in with 1 tap.');
   } catch (err) {
-    if (statusEl) statusEl.textContent = `Passkey action cancelled or unavailable: ${err instanceof Error ? err.message : String(err)}`;
+    setStatus(`Passkey action cancelled or unavailable: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 

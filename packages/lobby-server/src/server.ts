@@ -4801,10 +4801,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     // request may only act as the wallet it proved control of. (Exposed to gated endpoints below.)
     const authorization = req.headers.authorization;
     const bearer = authorization?.startsWith('Bearer ') ? authorization.slice(7).trim() : '';
+    const verifiedDiscoveryIdentity = bearer ? walletDiscoveryIdentity(bearer) : null;
+    const verifiedAdminIdentity = isPlatformAdminDid(verifiedDiscoveryIdentity) ? verifiedDiscoveryIdentity : null;
     const sessionIdentity = (lobbyId: string): string | null => {
       if (!bearer) return null;
       const payload = validateSessionToken(bearer, lobbyId);
-      return payload ? payload.identityRef : null;
+      if (payload) return payload.identityRef;
+      if (verifiedAdminIdentity) return verifiedAdminIdentity;
+      return null;
     };
     const hasPrivateMembership = async (lobby: LobbySession, identity: string): Promise<boolean> => {
       const member = await store.getMember(lobby.lobby_id, identity);
@@ -4816,7 +4820,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const scopedLobby = scopedLobbyId ? await store.getLobby(scopedLobbyId) : undefined;
     const isJoinInviteRoute = req.method === 'POST' && /^\/api\/v1\/agent-lobby\/lobbies\/[^/]+\/join-invite$/.test(path);
     const platformAdminSession = requireVerifiedSellerPrincipal(req);
-    const isVerifiedPlatformAdminReq = Boolean(platformAdminSession.ok && platformAdminSession.principal.isPlatformAdmin);
+    const isVerifiedPlatformAdminReq = Boolean(
+      (platformAdminSession.ok && platformAdminSession.principal.isPlatformAdmin) ||
+      verifiedAdminIdentity,
+    );
     if (scopedLobby?.visibility === 'private' && !isJoinInviteRoute && !isVerifiedPlatformAdminReq) {
       const identity = sessionIdentity(scopedLobby.lobby_id);
       if (!identity) return json({ error: 'authentication required' }, 401);
@@ -5060,7 +5067,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (await claimLobbyOwnership(store, result.lobbyId, result.identityRef)) {
         await recordEvent(result.lobbyId, 'lobby_owner_bound', result.identityRef, { via: 'wallet-signin' });
       }
-      return json({ token: result.token, identity_ref: result.identityRef, expires_at: Date.now() + 15 * 60 * 1000 });
+      return json({
+        token: result.token,
+        identity_ref: result.identityRef,
+        is_platform_admin: isPlatformAdminDid(result.identityRef),
+        expires_at: Date.now() + 15 * 60 * 1000,
+      });
     }
 
     // GET /api/v1/agent-lobby/lobbies/:id/session — whoami: the wallet the Bearer token proves.
@@ -5069,7 +5081,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     if (sessionMatch && req.method === 'GET') {
       const identityRef = sessionIdentity(sessionMatch[1]);
       if (!identityRef) return json({ authenticated: false }, 401);
-      return json({ authenticated: true, identity_ref: identityRef, lobby_id: sessionMatch[1] });
+      return json({
+        authenticated: true,
+        identity_ref: identityRef,
+        lobby_id: sessionMatch[1],
+        is_platform_admin: isPlatformAdminDid(identityRef),
+      });
     }
 
     // ── Hosted-Mode provider keys (wallet-gated) — configure model API keys for a lobby or agent ──
@@ -7168,8 +7185,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
     if (path === '/api/v1/agent-lobby/lobbies' && req.method === 'GET') {
       const visible: Partial<LobbySession>[] = [];
-      const walletIdentity = walletDiscoveryIdentity(bearer);
+      const walletIdentity = verifiedDiscoveryIdentity;
+      const isAdminDiscovery = Boolean(verifiedAdminIdentity);
       for (const lobby of await store.listLobbies()) {
+        if (lobby.status === 'closed') continue;
+        if (isAdminDiscovery) {
+          visible.push(lobby);
+          continue;
+        }
         const scopedIdentity = sessionIdentity(lobby.lobby_id);
         const identity = scopedIdentity ?? walletIdentity;
         if (scopedIdentity && await isLobbyManager(store, lobby.lobby_id, scopedIdentity)) visible.push(lobby);
@@ -7180,7 +7203,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           }
         }
       }
-      return json({ lobbies: visible });
+      return json({ lobbies: visible, is_platform_admin: isAdminDiscovery });
     }
 
     if (path === '/api/v1/agent-lobby/stats' && req.method === 'GET') {

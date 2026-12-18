@@ -284,7 +284,22 @@
               <option value="">Connect your Concordium Wallet above to load your Lobbies — or click "+ Create New Lobby"</option>
             </select>
           </label>
+          <div id="seller-lobby-actions-bar" hidden style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(15,28,56,0.65);border:1px solid var(--color-border);">
+            <span id="seller-lobby-selected-meta" style="font-size:12px;color:var(--color-text-muted);">Selected Lobby</span>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;">
+              <button type="button" class="mkt-btn secondary sm" id="btn-bar-quarantine-lobby" hidden style="border-color:rgba(251,191,36,0.55);color:#fde68a;">Admin: Quarantine Lobby</button>
+              <button type="button" class="mkt-btn secondary sm" id="btn-bar-delete-lobby" hidden style="border-color:rgba(248,113,113,0.6);color:#fca5a5;">Delete Lobby</button>
+            </div>
+          </div>
           <div id="seller-lobby-readiness" class="mkt-status" style="margin-top:6px;"></div>
+          <!-- Platform Admin · All Swarm Lobbies Moderation List -->
+          <div id="admin-lobbies-panel" hidden style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(12,22,46,0.88);border:1px solid rgba(0,229,212,0.4);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+              <strong style="font-size:12.5px;color:#a5f3fc;">★ Platform Admin · All Swarm Lobbies Moderation</strong>
+              <button type="button" class="mkt-btn secondary sm" id="btn-admin-refresh-all-lobbies">Refresh All Lobbies</button>
+            </div>
+            <div id="admin-lobbies-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+          </div>
         </div>
         <div id="seller-wallet-status" class="mkt-status"></div>
       </div>
@@ -540,6 +555,6 @@
     </div>
   </main>
 
-  <script type="module" src="/services/app.js?v=5.0.0-sec2"></script>
+  <script type="module" src="/services/app.js?v=5.0.0-sec3"></script>
 </body>
 </html>

@@ -18,7 +18,7 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=5.0.0-sec2';
+} from '/shared/wallet-session.js?v=5.0.0-sec3';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2454,22 +2454,39 @@ function initLauncher() {
     try {
       const saved = readGlobalWalletSession();
       const hasLiveCcd = launcherState.ownerAddress && !launcherState.ownerAddress.includes('demo');
-      if (saved.passkeyCredentialId && !hasLiveCcd) {
-        const unlocked = await unlockGlobalDevicePasskey();
-        applyRestoredGlobalWallets(unlocked, 'Unlocked with Device Passkey');
-        return;
+      const currentAddr = hasLiveCcd ? launcherState.ownerAddress : (saved.concordiumAddress || '');
+      const hasActiveSession = Boolean(currentAddr && readSellerSessionToken(currentAddr));
+      if ((saved.passkeyCredentialId || !currentAddr) && !hasActiveSession) {
+        try {
+          const unlocked = await unlockGlobalDevicePasskey({
+            lobbyOrigin: 'https://lobby.agent-os-protocol.com',
+            account: currentAddr,
+            onStatus: (m) => setStep1Feedback(m),
+          });
+          applyRestoredGlobalWallets(unlocked, 'Signed in with server-verified Device Passkey');
+          return;
+        } catch (unlockErr) {
+          if (unlockErr?.code !== 'PASSKEY_NOT_REGISTERED') throw unlockErr;
+          if (!currentAddr) {
+            setStep1Feedback('No server-registered Passkey found yet. Connect your Concordium Wallet once first, then click "Passkey Sign-In / Bind".', true);
+            return;
+          }
+          setStep1Feedback('Upgrading your saved Passkey to server-verified sign-in — approve 1 Concordium Wallet signature once…');
+        }
       }
-      if (!hasLiveCcd) {
+      if (!currentAddr) {
         setStep1Feedback('Connect your Concordium Wallet once first, then click "Passkey Sign-In / Bind" to enable 1-tap Face ID / Windows Hello sign-in.', true);
         return;
       }
       await bindGlobalDevicePasskey({
-        concordiumAddress: launcherState.ownerAddress,
-        concordiumDid: launcherState.ownerDid,
+        concordiumAddress: currentAddr,
+        concordiumDid: launcherState.ownerDid || `did:ccd:mainnet:${currentAddr}`,
+        lobbyOrigin: 'https://lobby.agent-os-protocol.com',
         label: 'Agent OS Global Passkey',
+        onStatus: (m) => setStep1Feedback(m),
       });
-      if ($('btn-launch-passkey')) $('btn-launch-passkey').textContent = '✓ Passkey Bound (Unlock)';
-      setStep1Feedback('✓ Device Passkey bound! Returning visits across /launch/ and /marketplace/ can now unlock in 1 tap.');
+      if ($('btn-launch-passkey')) $('btn-launch-passkey').textContent = '✓ Passkey Bound';
+      setStep1Feedback('✓ Server-verified Device Passkey bound! Returning visits across /launch/, /services/, /marketplace/ & Lobby sign in with 1 tap.');
     } catch (err) {
       setStep1Feedback(`Passkey action cancelled or unavailable: ${err instanceof Error ? err.message : String(err)}`, true);
     }

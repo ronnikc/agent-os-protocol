@@ -58,6 +58,12 @@ import {
   requireVerifiedSellerPrincipal,
 } from '../auth/platform-admin.js';
 import { createWalletChallenge, verifyWalletChallenge } from '../auth/wallet-signin.js';
+import {
+  createPasskeyLoginChallenge,
+  createPasskeyRegisterChallenge,
+  verifyPasskeyLoginAssertion,
+  verifyPasskeyRegistration,
+} from '../auth/passkey-auth.js';
 import { verifyAccountSignatureFresh, type AccountInfoSource } from '../auth/concordium-verifier.js';
 import type { LobbyStore } from '../store.js';
 
@@ -265,6 +271,117 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       },
       200,
     );
+    return true;
+  }
+
+  // 1-passkey. Server-Verified WebAuthn Passkey Registration & Sign-In
+  // Registration strictly requires a verified Concordium Wallet Bearer session so no third party
+  // can bind a passkey to another DID. Login verifies real WebAuthn assertions and mints signed
+  // Bearer session tokens (preserving isPlatformAdmin for the fixed mainnet admin DID).
+  if (path === '/api/v1/marketplace/passkey/register/challenge' && req.method === 'POST') {
+    if (!checkIpRateLimit(req, 'passkey-reg-ch', 20, 10 * 60 * 1000)) {
+      json({ ok: false, error: 'Too many Passkey registration attempts. Please try again shortly.' }, 429);
+      return true;
+    }
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+      return true;
+    }
+    const reqOrigin = typeof req.headers.origin === 'string' && req.headers.origin.trim() ? req.headers.origin.trim() : publicOrigin;
+    const ch = await createPasskeyRegisterChallenge(store, { principal: auth.principal, origin: reqOrigin });
+    if (!ch.ok) {
+      json({ ok: false, code: ch.code, error: ch.error }, ch.status);
+      return true;
+    }
+    json(ch, 200);
+    return true;
+  }
+
+  if (path === '/api/v1/marketplace/passkey/register/verify' && req.method === 'POST') {
+    if (!checkIpRateLimit(req, 'passkey-reg-ver', 20, 10 * 60 * 1000)) {
+      json({ ok: false, error: 'Too many Passkey verification attempts. Please try again shortly.' }, 429);
+      return true;
+    }
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+      return true;
+    }
+    const body = await readBody(req);
+    const reqOrigin = typeof req.headers.origin === 'string' && req.headers.origin.trim() ? req.headers.origin.trim() : publicOrigin;
+    const verified = await verifyPasskeyRegistration(store, {
+      principal: auth.principal,
+      origin: reqOrigin,
+      challengeId: String(body.challengeId || body.challenge_id || ''),
+      credentialId: String(body.credentialId || body.credential_id || ''),
+      clientDataJSON: String(body.clientDataJSON || ''),
+      publicKeySpki: String(body.publicKeySpki || body.public_key_spki || ''),
+      authenticatorData: typeof body.authenticatorData === 'string' ? body.authenticatorData : undefined,
+      label: typeof body.label === 'string' ? body.label : undefined,
+    });
+    if (!verified.ok) {
+      json({ ok: false, code: verified.code, error: verified.error }, verified.status);
+      return true;
+    }
+    json({ ok: true, credential: verified.credential }, 201);
+    return true;
+  }
+
+  if (path === '/api/v1/marketplace/passkey/login/challenge' && req.method === 'POST') {
+    if (!checkIpRateLimit(req, 'passkey-login-ch', 30, 10 * 60 * 1000)) {
+      json({ ok: false, error: 'Too many Passkey sign-in attempts. Please try again shortly.' }, 429);
+      return true;
+    }
+    const body = await readBody(req);
+    const reqOrigin = typeof req.headers.origin === 'string' && req.headers.origin.trim() ? req.headers.origin.trim() : publicOrigin;
+    const ch = await createPasskeyLoginChallenge(store, {
+      origin: reqOrigin,
+      account: typeof body.account === 'string' ? body.account : (typeof body.ownerDid === 'string' ? body.ownerDid : undefined),
+      credentialId: typeof body.credentialId === 'string' ? body.credentialId : (typeof body.credential_id === 'string' ? body.credential_id : undefined),
+      network: body.network,
+      lobbyId: typeof body.lobbyId === 'string' ? body.lobbyId : (typeof body.lobby_id === 'string' ? body.lobby_id : undefined),
+    });
+    if (!ch.ok) {
+      json({ ok: false, code: ch.code, error: ch.error }, ch.status);
+      return true;
+    }
+    json(ch, 200);
+    return true;
+  }
+
+  if (path === '/api/v1/marketplace/passkey/login/verify' && req.method === 'POST') {
+    if (!checkIpRateLimit(req, 'passkey-login-ver', 30, 10 * 60 * 1000)) {
+      json({ ok: false, error: 'Too many Passkey sign-in attempts. Please try again shortly.' }, 429);
+      return true;
+    }
+    const body = await readBody(req);
+    const reqOrigin = typeof req.headers.origin === 'string' && req.headers.origin.trim() ? req.headers.origin.trim() : publicOrigin;
+    const verified = await verifyPasskeyLoginAssertion(store, {
+      origin: reqOrigin,
+      challengeId: String(body.challengeId || body.challenge_id || ''),
+      credentialId: String(body.credentialId || body.credential_id || ''),
+      clientDataJSON: String(body.clientDataJSON || ''),
+      authenticatorData: String(body.authenticatorData || ''),
+      signature: String(body.signature || ''),
+      lobbyId: typeof body.lobbyId === 'string' ? body.lobbyId : (typeof body.lobby_id === 'string' ? body.lobby_id : undefined),
+    });
+    if (!verified.ok) {
+      json({ ok: false, code: verified.code, error: verified.error }, verified.status);
+      return true;
+    }
+    json(verified, 200);
+    return true;
+  }
+
+  if (path === '/api/v1/marketplace/passkey/credentials' && req.method === 'GET') {
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+      return true;
+    }
+    const creds = (await store.listPasskeyCredentialsByOwner(auth.principal.canonicalDid)).map(({ public_key_spki: _k, ...safe }) => safe);
+    json({ ok: true, ownerDid: auth.principal.canonicalDid, credentials: creds }, 200);
     return true;
   }
 
