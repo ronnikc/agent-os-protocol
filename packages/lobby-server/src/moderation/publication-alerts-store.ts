@@ -526,39 +526,48 @@ export class PublicationAlertsStore {
 
   private initializeOrVerify(): void {
     // Serialize first-time initialization across concurrent workers so a second worker
-    // never mistakes an in-progress first boot for an incomplete markerless restore.
+    // never mistakes an in-progress first boot for an incomplete markerless restore,
+    // and keep directory preparation + lock acquisition inside the filesystem error boundary.
     const initLockPath = `${this.dbPath}.init-lock`;
     let acquiredInitLock = false;
-    if (!existsSync(this.sentinelPath) && !existsSync(this.dbPath)) {
-      mkdirSync(dirname(this.dbPath), { recursive: true });
-      const lockDeadline = Date.now() + 2_000;
-      while (Date.now() < lockDeadline) {
-        try {
-          const fd = openSync(initLockPath, 'wx');
+    let opened: SqliteAlertsDb | null = null;
+
+    try {
+      let sentinelExists = existsSync(this.sentinelPath);
+      let dbExists = existsSync(this.dbPath);
+
+      if (!sentinelExists && !dbExists) {
+        mkdirSync(dirname(this.dbPath), { recursive: true });
+        const lockDeadline = Date.now() + 2_000;
+        while (Date.now() < lockDeadline) {
           try {
-            writeSync(fd, JSON.stringify({ pid: process.pid, ts: this.nowIso() }), null, 'utf8');
-          } finally {
-            closeSync(fd);
+            const fd = openSync(initLockPath, 'wx');
+            try {
+              writeSync(fd, JSON.stringify({ pid: process.pid, ts: this.nowIso() }), null, 'utf8');
+            } finally {
+              closeSync(fd);
+            }
+            acquiredInitLock = true;
+            break;
+          } catch (err: any) {
+            if (err?.code !== 'EEXIST') {
+              throw err;
+            }
+            if (existsSync(this.sentinelPath)) break;
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
           }
-          acquiredInitLock = true;
-          break;
-        } catch (err: any) {
-          if (err?.code !== 'EEXIST') break;
-          if (existsSync(this.sentinelPath)) break;
+        }
+      } else if (!sentinelExists && existsSync(initLockPath)) {
+        // Another worker is actively running first boot; wait briefly for its sentinel.
+        const waitDeadline = Date.now() + 2_000;
+        while (Date.now() < waitDeadline && existsSync(initLockPath) && !existsSync(this.sentinelPath)) {
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
         }
       }
-    } else if (!existsSync(this.sentinelPath) && existsSync(initLockPath)) {
-      // Another worker is actively running first boot; wait briefly for its sentinel.
-      const waitDeadline = Date.now() + 2_000;
-      while (Date.now() < waitDeadline && existsSync(initLockPath) && !existsSync(this.sentinelPath)) {
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-      }
-    }
 
-    try {
-      const sentinelExists = existsSync(this.sentinelPath);
-      const dbExists = existsSync(this.dbPath);
+      // Re-read both files after lock/wait so a completed peer boot opens through validation.
+      sentinelExists = existsSync(this.sentinelPath);
+      dbExists = existsSync(this.dbPath);
 
       if (sentinelExists && !dbExists) {
         this.unavailableError = 'ALERTS_STORE_UNAVAILABLE: Previously initialized alerts database is missing.';
@@ -571,6 +580,15 @@ export class PublicationAlertsStore {
         // partially restored) as a fresh first boot, and NEVER run DDL or write `.initialized`.
         this.unavailableError =
           'ALERTS_STORE_UNAVAILABLE: Pre-existing alerts database is missing its .initialized sentinel; require a matched restore or verified repair.';
+        this.db = null;
+        return;
+      }
+
+      if (!sentinelExists && !dbExists && !acquiredInitLock) {
+        // CRITICAL (P1): Timeout or lock contention never confers first-boot ownership.
+        // Return retryable unavailable without touching the live owner's lock or database path.
+        this.unavailableError =
+          'ALERTS_STORE_UNAVAILABLE: Alerts store first-boot initialization is owned by another worker; retry shortly.';
         this.db = null;
         return;
       }
@@ -596,16 +614,14 @@ export class PublicationAlertsStore {
         }
       }
 
-      let opened: SqliteAlertsDb | null = null;
-      try {
-        const mod = requireNodeModule('node:sqlite') as { DatabaseSync: new (p: string) => SqliteAlertsDb };
-        if (!sentinelExists) {
-          mkdirSync(dirname(this.dbPath), { recursive: true });
-        } else if (statSync(this.dbPath).size === 0) {
-          throw new Error('ALERTS_STORE_UNAVAILABLE: Previously initialized alerts database file is empty.');
-        }
-        opened = new mod.DatabaseSync(this.dbPath);
-        opened.exec('PRAGMA busy_timeout = 2000;');
+      const mod = requireNodeModule('node:sqlite') as { DatabaseSync: new (p: string) => SqliteAlertsDb };
+      if (!sentinelExists) {
+        mkdirSync(dirname(this.dbPath), { recursive: true });
+      } else if (statSync(this.dbPath).size === 0) {
+        throw new Error('ALERTS_STORE_UNAVAILABLE: Previously initialized alerts database file is empty.');
+      }
+      opened = new mod.DatabaseSync(this.dbPath);
+      opened.exec('PRAGMA busy_timeout = 2000;');
 
         if (sentinelExists) {
           // CRITICAL (P1.6): Validate required tables, storeId, and supported schema_version
@@ -835,22 +851,21 @@ export class PublicationAlertsStore {
           renameSync(tmpSentinel, this.sentinelPath);
         }
 
-        tryRestrictFilePermissions(this.dbPath);
+      tryRestrictFilePermissions(this.dbPath);
 
-        this.db = opened;
-        this.storeId = expectedStoreId;
-        this.unavailableError = null;
-      } catch (err: any) {
-        if (opened) {
-          try {
-            opened.close();
-          } catch {
-            // ignore
-          }
+      this.db = opened;
+      this.storeId = expectedStoreId;
+      this.unavailableError = null;
+    } catch (err: any) {
+      if (opened) {
+        try {
+          opened.close();
+        } catch {
+          // ignore
         }
-        this.db = null;
-        this.unavailableError = `ALERTS_STORE_UNAVAILABLE: ${String(err?.message || 'Unable to open alerts SQLite store.')}`;
       }
+      this.db = null;
+      this.unavailableError = `ALERTS_STORE_UNAVAILABLE: ${String(err?.message || 'Unable to open alerts SQLite store.')}`;
     } finally {
       if (acquiredInitLock) {
         try {

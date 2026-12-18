@@ -1007,6 +1007,231 @@ async function run(): Promise<void> {
       assert.deepEqual(failures, [], '5c publication alert review');
     }
 
+    // 5d. First-boot ownership and error isolation, plus cursor ownership on a filter change.
+    {
+      const failures: string[] = [];
+      const { writeFileSync } = await import('node:fs');
+      const opts = { signingSecret, destinationUrl: '', nowMs: clock };
+
+      // Disposable fixture representing a live first writer paused before creating SQLite.
+      // Match the current file-lock protocol. A timeout does not confer ownership.
+      const path = join(tmpDir, 'paused-first-writer.sqlite');
+      const lock = path + '.init-lock';
+      const owner = JSON.stringify({ pid: process.pid, ts: new Date().toISOString() });
+      writeFileSync(lock, owner, { flag: 'wx' });
+      try {
+        const waiting = new PublicationAlertsStore({ ...opts, dbPath: path });
+        try {
+          if (waiting.isAvailable() || existsSync(path) || existsSync(path + '.initialized')) {
+            failures.push('contender initialized while the live first-writer lock was held');
+          }
+          assert.equal(readFileSync(lock, 'utf8'), owner, 'contender must leave the owner lock intact');
+        } finally { waiting.close(); }
+      } finally { unlinkSync(lock); }
+      const afterRelease = new PublicationAlertsStore({ ...opts, dbPath: path });
+      try { assert.ok(afterRelease.isAvailable(), 'normal boot after release'); }
+      finally { afterRelease.close(); }
+
+      // Exercise an I/O failure portably, without relying on chmod or the current user.
+      const badParent = join(tmpDir, 'file-in-place-of-alerts-directory');
+      writeFileSync(badParent, 'fixture', { flag: 'wx' });
+      let badStore: PublicationAlertsStore | undefined;
+      try {
+        badStore = new PublicationAlertsStore({ ...opts, dbPath: join(badParent, 'alerts.sqlite') });
+        if (badStore.isAvailable()) failures.push('alerts directory failure was reported as available');
+      } catch {
+        failures.push('alerts directory failure escaped initialization into lobby startup');
+      } finally { badStore?.close(); }
+      assert.equal(readFileSync(badParent, 'utf8'), 'fixture');
+
+      // Keep an Open page visible while the first Resolved page is loading.
+      // The Open cursor must not be used for Resolved, even on a quick Load More click.
+      const js = readFileSync('apps/website/shared/admin-security-inbox.js', 'utf8');
+      const scriptUrl = 'data:text/javascript;base64,' + Buffer.from(js).toString('base64');
+      const { createAdminSecurityInboxController } = await import(scriptUrl);
+      const callbacks = new Map<string, () => void>();
+      const button = (key: string) => ({
+        getAttribute: () => key,
+        addEventListener: (_: string, cb: () => void) => callbacks.set(key, cb),
+      });
+      const mount = {
+        innerHTML: '', hidden: true,
+        querySelector: (sel: string) => button(sel),
+        querySelectorAll: (sel: string) => sel === '[data-inbox-filter]' ? [button('resolved')] : [],
+      };
+      let finish!: () => void;
+      const delayed = new Promise<void>(resolve => { finish = resolve; });
+      const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
+      let crossed = false;
+      let resolvedQueries = 0;
+      const ctl = createAdminSecurityInboxController({
+        mountEl: mount, lobbyOrigin: 'https://inbox.invalid',
+        authorizedFetch: async (url: string) => {
+          const params = new URL(url).searchParams;
+          if (params.get('status') === 'resolved') {
+            resolvedQueries++;
+            if (params.has('cursor')) crossed = true;
+            else await delayed;
+            return Response.json({ ok: true, alerts: [], nextCursor: null, unresolvedCount: 2 });
+          }
+          return Response.json({ ok: true, nextCursor: '123:case_open', unresolvedCount: 2,
+            alerts: [{ caseId: 'case_open', status: 'open', severity: 'high', ruleId: 'R1' }] });
+        },
+      });
+      ctl.setAdmin(true);
+      await nextTurn();
+      callbacks.get('#btn-admin-inbox-toggle')!();
+      await nextTurn();
+      assert.ok(mount.innerHTML.includes('case_open') && mount.innerHTML.includes('btn-admin-inbox-load-more'));
+      callbacks.get('resolved')!();
+      const more = /<button[^>]*id="btn-admin-inbox-load-more"[^>]*>/.exec(mount.innerHTML)?.[0];
+      if (more && !/\b(?:disabled|hidden)\b/.test(more)) callbacks.get('#btn-admin-inbox-load-more')?.();
+      await nextTurn();
+      finish();
+      await nextTurn();
+      assert.ok(resolvedQueries > 0, 'new status filter was actually requested');
+      if (crossed) failures.push('Open cursor sent with Resolved request');
+      if (mount.innerHTML.includes('case_open')) failures.push('Open item survived a successful empty Resolved result');
+      ctl.setAdmin(false);
+      assert.deepEqual(failures, [], '5d first boot and cursor ownership');
+    }
+
+    // 5e. Clean concurrent first-boot (4 workers) + normal 50->51 Open pagination verification.
+    {
+      const { spawn } = await import('node:child_process');
+      const concurrentPath = join(tmpDir, 'concurrent-first-boot.sqlite');
+      const workerCode = `
+        import { PublicationAlertsStore } from './packages/lobby-server/dist/moderation/publication-alerts-store.js';
+        const store = new PublicationAlertsStore({
+          dbPath: process.env.ALERTS_DB_PATH,
+          signingSecret: process.env.ALERTS_SECRET,
+          destinationUrl: '',
+          flushIntervalMs: 0,
+          retentionIntervalMs: 0,
+        });
+        try {
+          if (!store.isAvailable()) {
+            process.stderr.write('UNAVAILABLE:' + (store.getUnavailableError() || '') + '\\n');
+            process.exit(2);
+          }
+          const idx = process.env.WORKER_IDX;
+          const res = store.recordEvent({
+            eventType: 'pub.listing.blocked_suspended_publisher',
+            outcome: 'denied',
+            reasonCode: 'PUBLISHER_SUSPENDED',
+            verifiedActorDid: 'did:ccd:mainnet:4ConcurrentBootActor11111111111111111111111111' + idx,
+            resourceKind: 'x402_service',
+            resourceId: 'svc-boot-' + idx,
+            serverRequestId: 'req-boot-' + idx,
+            routeGroup: 'x402_service_create',
+          });
+          if (!res?.event) {
+            process.stderr.write('RECORD_FAIL:' + JSON.stringify(res) + '\\n');
+            process.exit(3);
+          }
+        } finally {
+          store.close();
+        }
+      `;
+      await Promise.all(
+        [0, 1, 2, 3].map(
+          (idx) =>
+            new Promise<void>((resolve, reject) => {
+              const child = spawn(process.execPath, ['--input-type=module', '-e', workerCode], {
+                env: {
+                  ...process.env,
+                  ALERTS_DB_PATH: concurrentPath,
+                  ALERTS_SECRET: signingSecret,
+                  WORKER_IDX: String(idx),
+                },
+                stdio: ['ignore', 'pipe', 'pipe'],
+              });
+              let stderr = '';
+              child.stderr.on('data', (chunk) => {
+                stderr += String(chunk);
+              });
+              child.on('error', reject);
+              child.on('exit', (code) => {
+                if (code === 0) resolve();
+                else reject(new Error(`concurrent worker ${idx} exited ${code}: ${stderr.trim()}`));
+              });
+            }),
+        ),
+      );
+      const reopened = new PublicationAlertsStore({
+        dbPath: concurrentPath,
+        signingSecret,
+        destinationUrl: '',
+        flushIntervalMs: 0,
+        retentionIntervalMs: 0,
+      });
+      try {
+        assert.ok(reopened.isAvailable(), 'concurrently booted store must reopen cleanly');
+        assert.ok(existsSync(concurrentPath + '.initialized'), 'sentinel must exist after concurrent boot');
+        assert.ok(!existsSync(concurrentPath + '.init-lock'), 'init-lock must be released after concurrent boot');
+      } finally {
+        reopened.close();
+      }
+      const { DatabaseSync: ConcurrentInspectDb } = await import('node:sqlite');
+      const inspectBoot = new ConcurrentInspectDb(concurrentPath, { readOnly: true });
+      try {
+        const countRow = inspectBoot.prepare('SELECT COUNT(*) AS n FROM alert_events').get() as { n: number };
+        assert.equal(Number(countRow.n), 4, 'all 4 concurrent worker events must survive cold reopen');
+      } finally {
+        inspectBoot.close();
+      }
+
+      // Normal Open pagination must still load 50 cases on page 1 and append the 51st on Load More.
+      const js = readFileSync('apps/website/shared/admin-security-inbox.js', 'utf8');
+      const scriptUrl = 'data:text/javascript;base64,' + Buffer.from(js).toString('base64');
+      const { createAdminSecurityInboxController } = await import(scriptUrl);
+      const callbacks = new Map<string, () => void>();
+      const btn = (key: string) => ({
+        getAttribute: () => key,
+        addEventListener: (_: string, cb: () => void) => callbacks.set(key, cb),
+      });
+      const mount = {
+        innerHTML: '',
+        hidden: true,
+        querySelector: (sel: string) => btn(sel),
+        querySelectorAll: () => [],
+      };
+      const page1 = Array.from({ length: 50 }, (_, i) => ({
+        caseId: `case_open_${String(i + 1).padStart(2, '0')}`,
+        status: 'open',
+        severity: 'high',
+        ruleId: 'R1',
+      }));
+      const page2 = [{ caseId: 'case_open_51', status: 'open', severity: 'high', ruleId: 'R1' }];
+      const seenCursors: Array<string | null> = [];
+      const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+      const ctl = createAdminSecurityInboxController({
+        mountEl: mount,
+        lobbyOrigin: 'https://inbox.invalid',
+        authorizedFetch: async (url: string) => {
+          const cursor = new URL(url).searchParams.get('cursor');
+          seenCursors.push(cursor);
+          if (cursor === 'cursor_page_2') {
+            return Response.json({ ok: true, alerts: page2, nextCursor: null, unresolvedCount: 51 });
+          }
+          return Response.json({ ok: true, alerts: page1, nextCursor: 'cursor_page_2', unresolvedCount: 51 });
+        },
+      });
+      ctl.setAdmin(true);
+      await nextTurn();
+      callbacks.get('#btn-admin-inbox-toggle')!();
+      await nextTurn();
+      assert.ok(mount.innerHTML.includes('case_open_01') && mount.innerHTML.includes('case_open_50'));
+      assert.ok(!mount.innerHTML.includes('case_open_51'));
+      assert.ok(mount.innerHTML.includes('btn-admin-inbox-load-more'));
+      callbacks.get('#btn-admin-inbox-load-more')!();
+      await nextTurn();
+      assert.ok(seenCursors.includes('cursor_page_2'), 'Load More must request page 2 with matching Open cursor');
+      assert.ok(mount.innerHTML.includes('case_open_01') && mount.innerHTML.includes('case_open_51'), 'all 51 Open cases must be visible');
+      assert.ok(!mount.innerHTML.includes('btn-admin-inbox-load-more'), 'Load More must hide once nextCursor is null');
+      ctl.setAdmin(false);
+    }
+
     // ── 6. Live HTTP End-to-End Admin Inbox RBAC & Route-Level Denial Ingestion ──
     const liveAlertsPath = join(tmpDir, 'live-http-alerts.sqlite');
     const liveModPath = join(tmpDir, 'live-http-mod.sqlite');

@@ -38,6 +38,9 @@ export function createAdminSecurityInboxController(options) {
   let isAdmin = false;
   let isOpen = false;
   let statusFilter = 'open';
+  let displayedFilter = null;
+  let displayedCursor = null;
+  let isReplacing = false;
   let loadState = 'idle'; // 'idle' | 'loading' | 'ready' | 'unavailable' | 'stale'
   let hasLoadedOnce = false;
   let lastLoadedAt = null;
@@ -128,9 +131,11 @@ export function createAdminSecurityInboxController(options) {
     const alertsHtml =
       loadState === 'unavailable' && !hasLoadedOnce
         ? ''
-        : (lastData.alerts || []).length === 0
-          ? `<div style="padding:14px;border-radius:10px;background:rgba(4,10,24,0.75);border:1px solid rgba(148,163,184,0.18);font-size:12.5px;color:#94a3b8;">No security alert cases match filter <code>${escapeHtml(statusFilter)}</code>.</div>`
-          : lastData.alerts
+        : isReplacing && loading && (lastData.alerts || []).length === 0
+          ? `<div style="padding:14px;border-radius:10px;background:rgba(4,10,24,0.75);border:1px solid rgba(148,163,184,0.18);font-size:12.5px;color:#94a3b8;">Loading security alert cases for filter <code>${escapeHtml(statusFilter)}</code>…</div>`
+          : (lastData.alerts || []).length === 0
+            ? `<div style="padding:14px;border-radius:10px;background:rgba(4,10,24,0.75);border:1px solid rgba(148,163,184,0.18);font-size:12.5px;color:#94a3b8;">No security alert cases match filter <code>${escapeHtml(statusFilter)}</code>.</div>`
+            : lastData.alerts
               .map((c) => {
                 const actorLabel = escapeHtml(c.verifiedActorMasked || 'unattributed');
                 const validTargetDid =
@@ -170,10 +175,15 @@ export function createAdminSecurityInboxController(options) {
               })
               .join('');
 
-    const loadMoreHtml =
-      lastData.nextCursor && loadState !== 'unavailable'
-        ? `<div style="display:flex;justify-content:center;padding-top:4px;"><button type="button" class="mkt-btn secondary sm" id="btn-admin-inbox-load-more">Load More Cases</button></div>`
-        : '';
+    const canLoadMore =
+      Boolean(displayedCursor) &&
+      displayedFilter === statusFilter &&
+      !isReplacing &&
+      !loading &&
+      loadState !== 'unavailable';
+    const loadMoreHtml = canLoadMore
+      ? `<div style="display:flex;justify-content:center;padding-top:4px;"><button type="button" class="mkt-btn secondary sm" id="btn-admin-inbox-load-more">Load More Cases</button></div>`
+      : '';
 
     mountEl.innerHTML = `
       <div id="admin-security-inbox" style="margin:0 0 16px 0;padding:14px 16px;border-radius:14px;background:rgba(7,15,32,0.92);border:1px solid rgba(0,229,212,0.34);">
@@ -224,11 +234,19 @@ export function createAdminSecurityInboxController(options) {
       void refresh(true);
     });
     mountEl.querySelector('#btn-admin-inbox-load-more')?.addEventListener('click', () => {
-      if (lastData.nextCursor) void refresh(false, lastData.nextCursor);
+      if (isReplacing || loading || !displayedCursor || displayedFilter !== statusFilter) return;
+      void refresh(false, displayedCursor, displayedFilter);
     });
     mountEl.querySelectorAll('[data-inbox-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        statusFilter = btn.getAttribute('data-inbox-filter') || 'open';
+        const nextFilter = btn.getAttribute('data-inbox-filter') || 'open';
+        if (nextFilter !== statusFilter) {
+          statusFilter = nextFilter;
+          lastData = { ...lastData, alerts: [], nextCursor: null };
+          displayedFilter = null;
+          displayedCursor = null;
+        }
+        isReplacing = true;
         impactGen += 1;
         impactPreviewHtml = '';
         void refresh(false);
@@ -251,23 +269,40 @@ export function createAdminSecurityInboxController(options) {
     });
   }
 
-  async function refresh(interactive = false, appendCursor = null) {
+  async function refresh(interactive = false, appendCursor = null, appendFilter = null) {
     if (!isAdmin) return;
+    const isAppend = Boolean(appendCursor);
+    if (isAppend) {
+      const expectedFilter = appendFilter ?? displayedFilter;
+      if (
+        isReplacing ||
+        loading ||
+        !displayedCursor ||
+        appendCursor !== displayedCursor ||
+        expectedFilter !== statusFilter ||
+        displayedFilter !== statusFilter
+      ) {
+        return;
+      }
+    } else {
+      isReplacing = true;
+    }
     const myGen = ++requestGen;
     const myFilter = statusFilter;
+    const myCursor = isAppend ? appendCursor : null;
     loading = true;
     if (!hasLoadedOnce) loadState = 'loading';
     render();
     try {
       const params = new URLSearchParams();
       if (myFilter && myFilter !== 'all') params.set('status', myFilter);
-      if (appendCursor) params.set('cursor', appendCursor);
+      if (myCursor) params.set('cursor', myCursor);
       const qs = params.toString() ? `?${params.toString()}` : '';
       const res = await authorizedFetch(`${lobbyOrigin}/api/v1/marketplace/admin/alerts${qs}`, {}, null, interactive);
       const data = await res.json().catch(() => ({}));
       if (myGen !== requestGen || !isAdmin || myFilter !== statusFilter) return;
       if (res.ok && data?.ok) {
-        if (appendCursor && Array.isArray(lastData.alerts)) {
+        if (isAppend && displayedFilter === myFilter && Array.isArray(lastData.alerts)) {
           const seen = new Set(lastData.alerts.map((a) => a.caseId));
           const merged = [...lastData.alerts];
           for (const item of data.alerts || []) {
@@ -280,6 +315,8 @@ export function createAdminSecurityInboxController(options) {
         } else {
           lastData = data;
         }
+        displayedFilter = myFilter;
+        displayedCursor = typeof data.nextCursor === 'string' && data.nextCursor.trim() ? data.nextCursor : null;
         hasLoadedOnce = true;
         lastLoadedAt = new Date().toISOString();
         lastErrorMessage = '';
@@ -287,16 +324,23 @@ export function createAdminSecurityInboxController(options) {
       } else {
         lastErrorMessage = data?.error || data?.code || `HTTP ${res.status}`;
         loadState = hasLoadedOnce ? 'stale' : 'unavailable';
+        if (!isAppend) {
+          displayedCursor = null;
+        }
         setStatus(`Security inbox refresh failed: ${lastErrorMessage}`);
       }
     } catch (err) {
       if (myGen !== requestGen || !isAdmin || myFilter !== statusFilter) return;
       lastErrorMessage = err instanceof Error ? err.message : String(err);
       loadState = hasLoadedOnce ? 'stale' : 'unavailable';
+      if (!isAppend) {
+        displayedCursor = null;
+      }
       setStatus(`Security inbox refresh failed: ${lastErrorMessage}`);
     } finally {
       if (myGen === requestGen) {
         loading = false;
+        isReplacing = false;
         render();
       }
     }
@@ -408,6 +452,9 @@ export function createAdminSecurityInboxController(options) {
         requestGen += 1;
         impactGen += 1;
         isOpen = false;
+        displayedFilter = null;
+        displayedCursor = null;
+        isReplacing = false;
         loadState = 'idle';
         hasLoadedOnce = false;
         lastLoadedAt = null;
