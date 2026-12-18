@@ -1130,8 +1130,8 @@ export function computeAdultUpperBoundYyyymmddUtc(referenceDate: Date): string {
   return `${yyyy}${mm}${dd}`;
 }
 
-function isValidAdultComparisonBoundYyyymmdd(raw: string): boolean {
-  if (!/^\d{8}$/.test(raw)) return false;
+function isValidAdultComparisonBoundYyyymmdd(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !/^\d{8}$/.test(raw)) return false;
   const month = Number(raw.slice(4, 6));
   const day = Number(raw.slice(6, 8));
   if (month < 1 || month > 12 || day < 1) return false;

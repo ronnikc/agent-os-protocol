@@ -381,6 +381,29 @@ async function run(): Promise<void> {
   assert.equal(extraNarrowerStmt.valid, false, 'Extra narrower statement alongside valid statements MUST be rejected');
   if (!extraNarrowerStmt.valid) assert.equal(extraNarrowerStmt.code, BUYER_PROOF_INVALID_CODE);
 
+  // A malformed JSON number in a statement must give a typed refusal, never a thrown TypeError.
+  const invalidBound = await verifyConcordiumBuyerProofEnvelope({
+    requirements: parsed.info,
+    paymentNetwork: 'eip155:8453',
+    payerAddress: mixedCaseBaseAddr,
+    resourceOrigin: 'https://api.example.com',
+    proofInfo: v2ProofInfo,
+    referenceDate: fixedUtc,
+    chainVerifier: async () => ({
+      presentationValid: true,
+      credentialActive: true,
+      accountOrCis8Bound: true,
+      credentialIdentityProviderIndex: 0,
+      verifiedStatements: buildConcordiumBuyerProofStatements(parsed.info.facts, fixedUtc).map(stmt =>
+        stmt.type === 'AttributeInRange' && stmt.attributeTag === 'dob'
+          ? { ...stmt, upper: Number(stmt.upper) as unknown as string }
+          : stmt,
+      ),
+    }),
+  });
+  assert.equal(invalidBound.valid, false, 'Numeric DOB upper boundary must fail closed');
+  if (!invalidBound.valid) assert.equal(invalidBound.code, BUYER_PROOF_INVALID_CODE);
+
   // With chainVerifier passing all on-chain checks + exact verifiedStatements -> valid: true & chainVerified: true
   const verifiedOnChain = await verifyConcordiumBuyerProofEnvelope({
     requirements: parsed.info,
