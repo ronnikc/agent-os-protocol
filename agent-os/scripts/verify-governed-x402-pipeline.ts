@@ -482,7 +482,7 @@ async function run(): Promise<void> {
         const other = new PayOnceIdempotencyLedger({ filePath });
         const first = other.reservePayable(invoice);
         assert.ok(first.ok);
-        other.markSettled(first.idempotencyKey, txHash);
+        other.markSettled(first.idempotencyKey, txHash, first.reservationToken);
         const duplicate = warm.reservePayable(invoice);
         const saved = new PayOnceIdempotencyLedger({ filePath }).listRecords();
         if (duplicate.ok || duplicate.code !== 'PAYABLE_ALREADY_PAID' ||
@@ -498,8 +498,8 @@ async function run(): Promise<void> {
         const b = new PayOnceIdempotencyLedger({ filePath });
         const second = b.reservePayable({ ...invoice, invoiceId: idB });
         assert.ok(second.ok);
-        b.markSettled(second.idempotencyKey, 'b'.repeat(64));
-        a.markSettled(first.idempotencyKey, txHash);
+        b.markSettled(second.idempotencyKey, 'b'.repeat(64), second.reservationToken);
+        a.markSettled(first.idempotencyKey, txHash, first.reservationToken);
         const saved = new PayOnceIdempotencyLedger({ filePath }).listRecords();
         if (saved.length !== 2 || !saved.every(r => r.status === 'settled') ||
             !saved.some(r => r.invoiceId === idB && r.txHash === 'b'.repeat(64)) ||
@@ -509,9 +509,139 @@ async function run(): Promise<void> {
       }
       assert.deepEqual(failures, [], 'pay-once overlap and cold retry');
 
+      const { readFileSync, writeFileSync } = await import('node:fs');
+      // A duplicate or a stale handle must not control another attempt. In
+      // particular, cleanup by key alone must never forget an uncertain send.
+      {
+        const issues: string[] = [];
+        const check = (condition: boolean, label: string) => { if (!condition) issues.push(label); };
+        const filePath = join(dir, 'ownership.json');
+        const open = () => new PayOnceIdempotencyLedger({ filePath });
+        const a = open();
+        const b = open();
+        const first = a.reservePayable(invoice);
+        assert.ok(first.ok);
+        const key = first.idempotencyKey;
+        const duplicate = b.reservePayable(invoice);
+        assert.ok(!duplicate.ok);
+        check(!duplicate.existing.reservationToken, 'duplicate includes the owner token');
+        check(!b.listRecords()[0]?.reservationToken, 'public listing includes the owner token');
+        assert.ok(a.releaseUnsentReservation(key, first.reservationToken));
+        const next = b.reservePayable(invoice);
+        assert.ok(next.ok);
+        check(!a.releaseUnsentReservation(key, first.reservationToken), 'stale token released new attempt');
+        check(a.markSettled(key, 'stale', first.reservationToken) === null, 'stale token changed new attempt');
+        check(a.markSettled(key, 'unowned') === null, 'key-only settlement accepted');
+        check(b.markSettled(key, txHash, next.reservationToken)?.txHash === txHash, 'owner hash lost');
+        check(!open().releaseUnsentReservation(key, next.reservationToken), 'settled row released');
+
+        const other = a.reservePayable({ ...invoice, invoiceId: idB });
+        assert.ok(other.ok);
+        check(!b.releaseUnsentReservation(other.idempotencyKey), 'key-only release accepted before send');
+        check(a.releaseUnsentReservation(other.idempotencyKey, other.reservationToken), 'owner cannot release unsent');
+
+        // Simulate a pre-upgrade reserved row. Its sending status is unknown.
+        const oldFile = join(dir, 'legacy.json');
+        const old = new PayOnceIdempotencyLedger({ filePath: oldFile }).reservePayable(invoice);
+        assert.ok(old.ok);
+        const legacy = JSON.parse(readFileSync(oldFile, 'utf8'));
+        delete legacy.records[key].reservationToken;
+        writeFileSync(oldFile, JSON.stringify(legacy));
+        const legacyLedger = new PayOnceIdempotencyLedger({ filePath: oldFile });
+        check(!legacyLedger.releaseUnsentReservation(key, next.reservationToken), 'legacy reservation released');
+        check(!legacyLedger.reservePayable(invoice).ok, 'legacy reservation reclaimed');
+
+        // Use an ordinary signed approval without a buyer-proof requirement.
+        const approved = {
+          ...base, payableId, decisionReceipt: hybridReceipt,
+          paymentRequired: { ...paymentRequired, extensions: {} },
+        };
+        for (const mode of ['key-only', 'owner-after-send', 'blank-hash'] as const) {
+          const path = join(dir, mode + '.json');
+          const reopen = () => new PayOnceIdempotencyLedger({ filePath: path });
+          let sends = 0;
+          let token: string | undefined;
+          class TrackingLedger extends PayOnceIdempotencyLedger {
+            override reservePayable(value: Parameters<PayOnceIdempotencyLedger['reservePayable']>[0]) {
+              const result = super.reservePayable(value);
+              if (result.ok) token = result.reservationToken;
+              return result;
+            }
+          }
+          const attempt = await payGovernedX402({
+            ...approved, payOnceLedger: new TrackingLedger({ filePath: path }),
+            settlePayment: async () => {
+              sends++;
+              if (mode === 'blank-hash') return { ok: true, txHash: '' };
+              throw new Error('simulated lost response');
+            },
+          }).catch((err: unknown) => {
+            if (err instanceof Error && err.message === 'simulated lost response') return null;
+            throw err;
+          });
+          assert.equal(sends, 1);
+          assert.ok(token);
+          if (mode === 'blank-hash') {
+            check(attempt !== null && !attempt.ok && attempt.stage === 'settlement', 'blank hash reported success');
+          }
+          try {
+            const peer = reopen();
+            const cancelled = mode === 'owner-after-send'
+              ? peer.releaseUnsentReservation(key, token)
+              : peer.releaseUnsentReservation(key);
+            check(!cancelled, mode + ': released after dispatch');
+            const retry = await payGovernedX402({
+              ...approved, payOnceLedger: reopen(),
+              settlePayment: async () => { sends++; return { ok: true, txHash }; },
+            });
+            check(!retry.ok && retry.code === 'PAYABLE_ALREADY_PAID' && sends === 1, mode + ': repeated send');
+            check(reopen().reservePayable({ ...invoice, invoiceId: idB }).ok, mode + ': unrelated invoice stopped');
+          } catch (err) {
+            if (!(err instanceof Error && err.message.includes('PAY_ONCE_LEDGER_CORRUPT'))) throw err;
+            issues.push(mode + ': previously readable ledger became corrupt');
+          }
+        }
+
+        // A cancellation and a fresh attempt can supersede this call before dispatch.
+        // Confirm ownership at the last safe point, then leave the new attempt untouched.
+        {
+          const path = join(dir, 'superseded.json');
+          const peer = new PayOnceIdempotencyLedger({ filePath: path });
+          class SupersededLedger extends PayOnceIdempotencyLedger {
+            override reservePayable(value: Parameters<PayOnceIdempotencyLedger['reservePayable']>[0]) {
+              const held = super.reservePayable(value);
+              assert.ok(held.ok);
+              assert.ok(peer.releaseUnsentReservation(held.idempotencyKey, held.reservationToken));
+              assert.ok(peer.reservePayable(value).ok);
+              return held;
+            }
+          }
+          let sends = 0;
+          const result = await payGovernedX402({
+            ...approved, payOnceLedger: new SupersededLedger({ filePath: path }),
+            settlePayment: async () => { sends++; return { ok: true, txHash }; },
+          });
+          check(!result.ok && sends === 0, 'superseded attempt dispatched');
+          check(peer.listRecords()[0]?.status === 'reserved', 'replacement reservation lost');
+        }
+
+        const before = readFileSync(filePath, 'utf8');
+        try {
+          const bad = await payGovernedX402({
+            ...base, payableId: '', payOnceLedger: a,
+            settlePayment: async () => { throw new Error('invalid payable reached settlement'); },
+          });
+          check(!bad.ok && bad.stage === 'preflight', 'empty payableId was not rejected at preflight');
+        } catch (err) {
+          if (!(err instanceof Error && err.message.includes('PAY_ONCE_LEDGER_CORRUPT'))) throw err;
+          issues.push('empty payableId corrupted the file');
+        }
+        check(readFileSync(filePath, 'utf8') === before, 'empty payableId changed committed bytes');
+        assert.deepEqual(issues, [], 'PayOnce ownership, uncertain sends and record validity');
+      }
+
       // Separate-process concurrency & fail-closed corruption preservation controls.
       const { spawn, spawnSync } = await import('node:child_process');
-      const { readFileSync, writeFileSync } = await import('node:fs');
       {
         const xprocFile = join(dir, 'xproc-overlap.json');
         const ledgerA = new PayOnceIdempotencyLedger({ filePath: xprocFile });

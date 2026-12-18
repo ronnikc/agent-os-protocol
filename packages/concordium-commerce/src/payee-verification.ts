@@ -26,6 +26,7 @@ import {
   readFileSync,
   renameSync,
   unlinkSync,
+  writeFileSync,
   writeSync,
 } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -732,6 +733,8 @@ export interface PayOnceLedgerRecord extends PayOnceReservationInput {
   settledAt?: string;
   txHash?: string;
   reservationToken?: string;
+  /** Persisted before dispatch. A reserved row with this flag may already have been paid. */
+  settlementStarted?: true;
 }
 
 export type PayOnceReserveResult =
@@ -747,8 +750,15 @@ function sleepPayOnceSyncMs(ms: number): void {
   Atomics.wait(PAY_ONCE_LOCK_SLEEP_BUF, 0, 0, ms);
 }
 
-function cloneLedgerRecord(rec: PayOnceLedgerRecord): PayOnceLedgerRecord {
-  return { ...rec };
+// Only the successful reserve result conveys authority to mutate this attempt.
+function publicLedgerRecord(rec: PayOnceLedgerRecord): PayOnceLedgerRecord {
+  const { reservationToken: _token, ...view } = rec;
+  return view;
+}
+
+export function validPayOnceTerms(input: PayOnceReservationInput): boolean {
+  return [input.invoiceId, input.network, input.payTo, input.asset, input.amount]
+    .every(value => typeof value === 'string' && value.trim().length > 0);
 }
 
 function parseAuthoritativePayOnceRecords(raw: string, filePath: string): Map<string, PayOnceLedgerRecord> {
@@ -803,6 +813,9 @@ function parseAuthoritativePayOnceRecords(raw: string, filePath: string): Map<st
     if (rec.reservationToken !== undefined && typeof rec.reservationToken !== 'string') {
       throw new Error(`PAY_ONCE_LEDGER_CORRUPT: Invalid reservationToken for key "${key}" in ledger "${filePath}".`);
     }
+    if (rec.settlementStarted !== undefined && rec.settlementStarted !== true) {
+      throw new Error(`PAY_ONCE_LEDGER_CORRUPT: Invalid settlementStarted flag for key "${key}" in ledger "${filePath}".`);
+    }
     out.set(key, {
       idempotencyKey: key,
       invoiceId: rec.invoiceId,
@@ -812,6 +825,7 @@ function parseAuthoritativePayOnceRecords(raw: string, filePath: string): Map<st
       amount: rec.amount,
       status: rec.status,
       reservedAt: rec.reservedAt,
+      ...(rec.settlementStarted === true ? { settlementStarted: true as const } : {}),
       ...(typeof rec.settledAt === 'string' ? { settledAt: rec.settledAt } : {}),
       ...(typeof rec.txHash === 'string' ? { txHash: rec.txHash } : {}),
       ...(typeof rec.reservationToken === 'string' ? { reservationToken: rec.reservationToken } : {}),
@@ -858,7 +872,7 @@ export class PayOnceIdempotencyLedger {
   private syncLocalCache(source: Map<string, PayOnceLedgerRecord>): void {
     this.records.clear();
     for (const [k, v] of source.entries()) {
-      this.records.set(k, cloneLedgerRecord(v));
+      this.records.set(k, { ...v });
     }
   }
 
@@ -933,7 +947,7 @@ export class PayOnceIdempotencyLedger {
       const fd = openSync(tmpPath, 'wx');
       createdTmp = true;
       try {
-        writeSync(fd, serialized, null, 'utf8');
+        writeFileSync(fd, serialized, 'utf8');
         fsyncSync(fd);
       } finally {
         closeSync(fd);
@@ -982,6 +996,9 @@ export class PayOnceIdempotencyLedger {
   }
 
   public reservePayable(input: PayOnceReservationInput): PayOnceReserveResult {
+    if (!validPayOnceTerms(input)) {
+      throw new Error('PAY_ONCE_INVALID_TERMS: Expected nonempty invoice, network, payee, asset and amount.');
+    }
     const idempotencyKey = computePayOnceIdempotencyKey(input);
     return this.mutateAuthoritative<PayOnceReserveResult>((records) => {
       const existing = records.get(idempotencyKey);
@@ -992,7 +1009,7 @@ export class PayOnceIdempotencyLedger {
             ok: false,
             code: PAYABLE_ALREADY_PAID_CODE,
             idempotencyKey,
-            existing: cloneLedgerRecord(existing),
+            existing: publicLedgerRecord(existing),
             error: `Invoice '${input.invoiceId}' for ${input.payTo} (${input.amount} ${input.asset}) is already ${existing.status}${existing.txHash ? ` (tx ${existing.txHash})` : ''}.`,
           },
         };
@@ -1000,7 +1017,11 @@ export class PayOnceIdempotencyLedger {
 
       const reservationToken = randomUUID();
       const record: PayOnceLedgerRecord = {
-        ...input,
+        invoiceId: input.invoiceId,
+        network: input.network,
+        payTo: input.payTo,
+        asset: input.asset,
+        amount: input.amount,
         idempotencyKey,
         status: 'reserved',
         reservedAt: new Date().toISOString(),
@@ -1009,11 +1030,32 @@ export class PayOnceIdempotencyLedger {
       records.set(idempotencyKey, record);
       return {
         dirty: true,
-        result: { ok: true, idempotencyKey, record: cloneLedgerRecord(record), reservationToken },
+        result: { ok: true, idempotencyKey, record: publicLedgerRecord(record), reservationToken },
       };
     });
   }
 
+  // The original key-only API is retained for in-memory ledgers. A durable
+  // pre-upgrade row with no token has unknown ownership and must be reconciled.
+  private ownsReservation(rec: PayOnceLedgerRecord, token?: string): boolean {
+    if (!this.filePath && token === undefined) return true;
+    return !!rec.reservationToken && rec.reservationToken === token;
+  }
+
+  /** Persist the start of settlement and release the lock before invoking the settlement callback. */
+  public beginSettlement(idempotencyKey: string, reservationToken: string): boolean {
+    return this.mutateAuthoritative<boolean>((records) => {
+      const rec = records.get(idempotencyKey);
+      if (!rec || rec.status !== 'reserved' || rec.settlementStarted ||
+          !reservationToken || !this.ownsReservation(rec, reservationToken)) {
+        return { dirty: false, result: false };
+      }
+      records.set(idempotencyKey, { ...rec, settlementStarted: true });
+      return { dirty: true, result: true };
+    });
+  }
+
+  /** File-backed callers must pass the token returned by their successful reserve. */
   public markSettled(
     idempotencyKey: string,
     txHash: string,
@@ -1026,37 +1068,28 @@ export class PayOnceIdempotencyLedger {
       }
       if (rec.status === 'settled') {
         // Preserve already-committed settlement txHash and timestamp immutably.
-        return { dirty: false, result: cloneLedgerRecord(rec) };
+        return { dirty: false, result: publicLedgerRecord(rec) };
       }
-      if (
-        reservationToken !== undefined &&
-        rec.reservationToken !== undefined &&
-        rec.reservationToken !== reservationToken
-      ) {
+      if (!this.ownsReservation(rec, reservationToken) || typeof txHash !== 'string' || !txHash.trim()) {
         return { dirty: false, result: null };
       }
       const updated: PayOnceLedgerRecord = {
-        ...rec,
+        ...publicLedgerRecord(rec),
         status: 'settled',
         txHash,
         settledAt: new Date().toISOString(),
       };
       records.set(idempotencyKey, updated);
-      return { dirty: true, result: cloneLedgerRecord(updated) };
+      return { dirty: true, result: publicLedgerRecord(updated) };
     });
   }
 
+  /** Only a pre-dispatch reservation can be released. Durable callers must supply their token. */
   public releaseUnsentReservation(idempotencyKey: string, reservationToken?: string): boolean {
     return this.mutateAuthoritative<boolean>((records) => {
       const rec = records.get(idempotencyKey);
-      if (!rec || rec.status === 'settled') {
-        return { dirty: false, result: false };
-      }
-      if (
-        reservationToken !== undefined &&
-        rec.reservationToken !== undefined &&
-        rec.reservationToken !== reservationToken
-      ) {
+      if (!rec || rec.status !== 'reserved' || rec.settlementStarted ||
+          !this.ownsReservation(rec, reservationToken)) {
         return { dirty: false, result: false };
       }
       records.delete(idempotencyKey);
@@ -1066,7 +1099,7 @@ export class PayOnceIdempotencyLedger {
 
   public listRecords(): PayOnceLedgerRecord[] {
     if (!this.filePath) {
-      return Array.from(this.records.values(), cloneLedgerRecord);
+      return Array.from(this.records.values(), publicLedgerRecord);
     }
     if (!existsSync(this.filePath) && !existsSync(`${this.filePath}.lock`)) {
       this.records.clear();
@@ -1075,7 +1108,7 @@ export class PayOnceIdempotencyLedger {
     return this.withFileLock(() => {
       const diskRecords = this.readAuthoritativeRecordsLocked();
       this.syncLocalCache(diskRecords);
-      return Array.from(diskRecords.values(), cloneLedgerRecord);
+      return Array.from(diskRecords.values(), publicLedgerRecord);
     });
   }
 }

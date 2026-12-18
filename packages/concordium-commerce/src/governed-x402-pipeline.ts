@@ -32,6 +32,7 @@ import {
 import {
   evaluatePayeeVerificationGate,
   PayOnceIdempotencyLedger,
+  validPayOnceTerms,
   type PayeeVerificationProvider,
   type PayeeVerificationVerdict,
 } from './payee-verification.js';
@@ -159,6 +160,17 @@ export async function payGovernedX402(
     };
   }
 
+  const payable = {
+    invoiceId: input.payableId, payTo: quote.payTo, network: input.chosenNetwork,
+    asset: quote.asset, amount: quote.amount,
+  };
+  if (input.payOnceLedger && !validPayOnceTerms(payable)) {
+    return {
+      ok: false, stage: 'preflight', code: 'PAY_ONCE_INVALID_TERMS',
+      reason: 'A PayOnce payment requires a nonempty invoice, network, payee, asset and amount.',
+    };
+  }
+
   const buyerReqParsed = parseBuyerRequirementsFrom402(input.paymentRequired, {
     resourceUrl: input.resourceUrl,
     allowLoopbackHttp: input.allowLoopbackHttp,
@@ -218,13 +230,7 @@ export async function payGovernedX402(
   let reservedIdempotencyKey: string | undefined;
   let reservedToken: string | undefined;
   if (ledger) {
-    const resv = ledger.reservePayable({
-      invoiceId: input.payableId,
-      payTo: quote.payTo,
-      network: input.chosenNetwork,
-      asset: quote.asset,
-      amount: quote.amount,
-    });
+    const resv = ledger.reservePayable(payable);
     if (!resv.ok) {
       return {
         ok: false,
@@ -352,6 +358,14 @@ export async function payGovernedX402(
   }
 
   // Stage 5: Settlement execution
+  if (ledger && (!reservedIdempotencyKey || !reservedToken ||
+      !ledger.beginSettlement(reservedIdempotencyKey, reservedToken))) {
+    return {
+      ok: false, stage: 'settlement', code: 'PAY_ONCE_RESERVATION_LOST',
+      reason: 'Unable to confirm ownership of the reservation. No payment was submitted.',
+      termsDigest,
+    };
+  }
   settlementStarted = true;
   const settlement = await input.settlePayment({
     paymentPayload,
@@ -369,7 +383,14 @@ export async function payGovernedX402(
   }
 
   if (ledger && reservedIdempotencyKey) {
-    ledger.markSettled(reservedIdempotencyKey, settlement.txHash, reservedToken);
+    const saved = ledger.markSettled(reservedIdempotencyKey, settlement.txHash, reservedToken);
+    if (!saved || saved.txHash !== settlement.txHash) {
+      return {
+        ok: false, stage: 'settlement', code: 'PAY_ONCE_RECONCILIATION_REQUIRED',
+        reason: 'Settlement may have completed. Reconcile the transaction before attempting another payment.',
+        termsDigest,
+      };
+    }
   }
 
   // Stage 6: Optional Fizzl fizzl-fzdl-v1 Merkle delivery proof & Jev verdict verification

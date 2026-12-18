@@ -940,6 +940,8 @@ export interface PayOnceUnsignedContractUpdate {
 
 export interface PayOnceBuildUpdateResult {
   allowed: boolean;
+  /** Local only, non-enumerable. Retain this handle outside the unsigned update. */
+  readonly localReservation?: Readonly<{ idempotencyKey: string; reservationToken: string }>;
   update?: PayOnceUnsignedContractUpdate;
   code?:
     | 'APPROVAL_REQUIRED'
@@ -1202,29 +1204,12 @@ export function buildPayOncePayCcdUpdate(input: BuildPayOncePayCcdInput): PayOnc
   const target = resolveContractTarget(vop.network, input.contractOverride);
   const payableIdStr = BigInt(input.payableId).toString();
 
-  if (input.idempotencyLedger) {
-    const existing = input.idempotencyLedger.reservePayable({
-      network: target.network,
-      invoiceId: `payonce:${target.formatted}:${seller}:${payableIdStr}`,
-      payTo: vop.payee,
-      asset: 'CCD',
-      amount: amountBig.toString(),
-    });
-    if (!existing.ok) {
-      return {
-        allowed: false,
-        code: PAYABLE_ALREADY_PAID_CODE,
-        error: existing.error,
-      };
-    }
-  }
-
   const parameterHex = encodePayOncePayCcdParams({
     seller,
     payableId: payableIdStr,
   });
 
-  return {
+  const result: PayOnceBuildUpdateResult = {
     allowed: true,
     ...(termsDigest ? { termsDigest } : {}),
     ...(receiptDigest ? { receiptDigest } : {}),
@@ -1253,6 +1238,32 @@ export function buildPayOncePayCcdUpdate(input: BuildPayOncePayCcdInput): PayOnc
       },
     },
   };
+
+  if (input.idempotencyLedger) {
+    const existing = input.idempotencyLedger.reservePayable({
+      network: target.network,
+      invoiceId: `payonce:${target.formatted}:${seller}:${payableIdStr}`,
+      payTo: vop.payee,
+      asset: 'CCD',
+      amount: amountBig.toString(),
+    });
+    if (!existing.ok) {
+      return {
+        allowed: false,
+        code: PAYABLE_ALREADY_PAID_CODE,
+        error: existing.error,
+      };
+    }
+    // Never send the local ownership token to a signer or relay.
+    Object.defineProperty(result, 'localReservation', {
+      enumerable: false,
+      value: Object.freeze({
+        idempotencyKey: existing.idempotencyKey,
+        reservationToken: existing.reservationToken,
+      }),
+    });
+  }
+  return result;
 }
 
 // ============================================================================
