@@ -294,6 +294,133 @@ async function run(): Promise<void> {
   });
   assert.equal(structCheck.structureValid, true);
 
+  // #4767: a missing selector in accepted[] never removes the proof's own version.
+  // Use JSON round-trips to exercise the wire shape, not only TypeScript's 1 | 2 union.
+  {
+    const entry1 = parsed.info.accepted.find(e => e.binding === 'payer-account')!;
+    const entry2 = parsed.info.accepted.find(e => e.binding === 'origin+payer')!;
+    const unpinned1 = { ...entry1 };
+    const unpinned2 = { ...entry2 };
+    delete unpinned1.version;
+    delete unpinned2.version;
+    const proof1 = (v1Attached.paymentPayload.extensions?.[
+      X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY
+    ] as { info: unknown }).info;
+    const versionCheck = (
+      accepted: typeof parsed.info.accepted,
+      info: unknown,
+      isCcd = false,
+    ) => validateConcordiumBuyerProofEnvelopeStructure({
+      requirements: { facts: parsed.info.facts, accepted },
+      paymentNetwork: isCcd ? CONCORDIUM_MAINNET_GENESIS_CAIP2 : 'eip155:8453',
+      payerAddress: isCcd ? acct : mixedCaseBaseAddr,
+      resourceOrigin: 'https://api.example.com',
+      proofInfo: JSON.parse(JSON.stringify(info)),
+      referenceDate: fixedUtc,
+    });
+    assert.equal(versionCheck([unpinned1], proof1, true).structureValid, true);
+    assert.equal(versionCheck([unpinned2], v2ProofInfo).structureValid, true);
+    assert.equal(versionCheck([{ ...entry2, version: 1 }], v2ProofInfo).structureValid, false);
+    assert.equal(versionCheck([{ ...entry1, version: 2 }], proof1, true).structureValid, false);
+    for (const httpStatus of [402, 503]) {
+      const reason = 'payment_signature_invalid';
+      const classified = classifyX402BuyerProofHttpResponse({
+        httpStatus, paymentRequiredError: reason,
+        responseBodyText: JSON.stringify({ x402Version: 2, error: reason }),
+      });
+      assert.equal(classified?.kind, httpStatus === 402 ? 'payment_required' : 'service_unavailable');
+    }
+    const failures: string[] = [];
+    for (const version of [undefined, null, 0, '2', 3]) {
+      const check = versionCheck([unpinned2], { ...v2ProofInfo, version });
+      if (check.structureValid || check.code !== BUYER_PROOF_INVALID_CODE) {
+        failures.push('unexpected proof version ' + (version === undefined ? 'omitted' : JSON.stringify(version)));
+      }
+    }
+    const future = versionCheck([{ ...entry2, version: 3 }], { ...v2ProofInfo, version: 3 });
+    if (future.structureValid || future.code !== BUYER_PROOF_INVALID_CODE) {
+      failures.push('unsupported version even when both fields agree');
+    }
+    // The draft permits v2 on any CAIP-2 network, including the same CCD rail as v1.
+    const alternative = { ...unpinned2, networks: [CONCORDIUM_MAINNET_GENESIS_CAIP2] };
+    for (const choices of [[alternative, unpinned1], [unpinned1, alternative]]) {
+      const result = versionCheck(choices, proof1, true);
+      if (!result.structureValid || result.matchedEntry.binding !== 'payer-account') {
+        failures.push('v1 CCD selection with ' + choices[0]!.binding + ' listed first');
+      }
+    }
+    // A buyer should ask its wallet for a proof only after selecting a supported profile.
+    for (const includeV2 of [false, true]) {
+      const accepted = [{ ...entry2, version: 3 }, ...(includeV2 ? [entry2] : [])];
+      const requested: Array<number | undefined> = [];
+      const result = await attachBuyerProofToPaymentPayload({
+        paymentRequired: {
+          ...multiNetwork402,
+          extensions: {
+            [X402_BUYER_REQUIREMENTS_EXTENSION_KEY]: { info: { facts: parsed.info.facts, accepted } },
+          },
+        },
+        paymentPayload: { x402Version: 2, accepted: { network: 'eip155:8453' } },
+        resourceUrl: 'https://api.example.com/v1/age-gated-data',
+        trustedLinkableOrigins: ['https://api.example.com'],
+        payerAddress: mixedCaseBaseAddr,
+        referenceDate: fixedUtc,
+        proofProvider: req => {
+          requested.push(req.acceptedEntry.version);
+          return req.acceptedEntry.version === 2 ? v2ProofInfo! : null;
+        },
+      });
+      if (includeV2) {
+        if (!result.ok || !result.attached || result.matchedEntry?.version !== 2 ||
+            requested.length !== 1 || requested[0] !== 2) {
+          failures.push('buyer should select supported v2 after a future version');
+        }
+      } else if (result.ok || requested.length !== 0) {
+        failures.push('no supported version should mean no wallet request');
+      }
+    }
+    assert.deepEqual(failures, [], '#4767 proof-version negotiation');
+
+    // Full verifier MUST reject structurally unsupported versions BEFORE invoking chainVerifier (0 chain calls)
+    // and MUST never report payerControlProven=true for origin+payer!
+    let chainCallsOnBadVersions = 0;
+    for (const badVersion of [undefined, null, 0, '2', 3]) {
+      const chainRes = await verifyConcordiumBuyerProofEnvelope({
+        requirements: { facts: parsed.info.facts, accepted: [unpinned2] },
+        paymentNetwork: 'eip155:8453',
+        payerAddress: mixedCaseBaseAddr,
+        resourceOrigin: 'https://api.example.com',
+        proofInfo: JSON.parse(JSON.stringify({ ...v2ProofInfo, version: badVersion })),
+        referenceDate: fixedUtc,
+        chainVerifier: () => {
+          chainCallsOnBadVersions += 1;
+          return { valid: true };
+        },
+      });
+      assert.equal(chainRes.valid, false);
+      assert.equal(chainRes.code, BUYER_PROOF_INVALID_CODE);
+    }
+    const agreedFutureChainRes = await verifyConcordiumBuyerProofEnvelope({
+      requirements: { facts: parsed.info.facts, accepted: [{ ...entry2, version: 3 }] },
+      paymentNetwork: 'eip155:8453',
+      payerAddress: mixedCaseBaseAddr,
+      resourceOrigin: 'https://api.example.com',
+      proofInfo: JSON.parse(JSON.stringify({ ...v2ProofInfo, version: 3 })),
+      referenceDate: fixedUtc,
+      chainVerifier: () => {
+        chainCallsOnBadVersions += 1;
+        return { valid: true };
+      },
+    });
+    assert.equal(agreedFutureChainRes.valid, false);
+    assert.equal(agreedFutureChainRes.code, BUYER_PROOF_INVALID_CODE);
+    assert.equal(
+      chainCallsOnBadVersions,
+      0,
+      'Structurally unsupported proof versions must fail closed with zero chainVerifier calls',
+    );
+  }
+
   // Without chainVerifier, verifyConcordiumBuyerProofEnvelope MUST fail closed!
   const missingChainVerifier = await verifyConcordiumBuyerProofEnvelope({
     requirements: parsed.info,
