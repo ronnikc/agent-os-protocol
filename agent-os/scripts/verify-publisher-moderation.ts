@@ -35,9 +35,10 @@ import {
 } from '../../packages/lobby-server/src/moderation/publisher-moderation-store.js';
 import { publishMarketplacePackage } from './marketplace-cli.js';
 import { readFileSync, copyFileSync, existsSync, mkdtempSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import * as ccdSdk from '@concordium/web-sdk';
 import {
   InMemoryLobbyStore,
@@ -1016,6 +1017,178 @@ async function main(): Promise<void> {
             restored.revokeArtifactSha256('3'.repeat(64));
             if (restored.getExportHealth().commitSeq !== 3 || sample(dst).commitSeq !== 3) {
               reviewFailures.push('Matched JSON restore did not advance generation 2 to 3');
+            }
+          }
+
+          // A staged backup must survive final publication. The test uses only this
+          // suite's disposable directory. Restore the synchronous fs hook before awaiting.
+          {
+            const { createRequire, syncBuiltinESMExports } = await import('node:module');
+            const fsForTest = createRequire(join(tmpDir, 'backup-test.cjs'))('node:fs') as {
+              renameSync: (from: string, to: string) => void;
+            };
+            const origRename = fsForTest.renameSync;
+            const variants = ['.initialized', ''] as const;
+            for (const [i, suffix] of variants.entries()) {
+              const sourceId = 'publication-interrupt-src-' + i;
+              const destId = 'publication-interrupt-dst-' + i;
+              const src = registry(sourceId);
+              const dest = file(destId);
+              src.revokeArtifactSha256('1'.repeat(64));
+              assert.equal(src.createConsistentBackup(dest).commitSeq, 1);
+              assert.deepEqual(registry(destId).getRevocationList().revokedArtifactSha256s, ['1'.repeat(64)]);
+              src.revokeArtifactSha256('2'.repeat(64));
+              let failed = false;
+              let injected = false;
+              fsForTest.renameSync = (from, to) => {
+                if (to === dest + suffix) {
+                  injected = true;
+                  throw Object.assign(new Error('Synthetic publication fault'), { code: 'EIO' });
+                }
+                origRename(from, to);
+              };
+              try {
+                syncBuiltinESMExports();
+                src.createConsistentBackup(dest);
+              } catch {
+                // Refusing an existing destination before mutation is also safe.
+                failed = true;
+              } finally {
+                fsForTest.renameSync = origRename;
+                syncBuiltinESMExports();
+              }
+              try {
+                const after = registry(destId);
+                const ids = after.getRevocationList().revokedArtifactSha256s;
+                const expected = failed ? 1 : 2;
+                assert.equal(after.getExportHealth().commitSeq, expected);
+                assert.deepEqual(ids, ['1'.repeat(64), '2'.repeat(64)].slice(0, expected));
+              } catch (e) {
+                reviewFailures.push('Backup replacement ' + i + ' (injected=' + injected + ') lost the last readable generation: ' + String(e));
+              }
+              assert.equal(registry(sourceId).getRevocationList().revokedArtifactSha256s.length, 2);
+            }
+
+            // Force a peer backup of generation 3 to the SAME destination while the
+            // generation 2 publisher is between its SQLite and JSON renames.
+            const sourceId = 'publication-concurrent-src';
+            const destId = 'publication-concurrent-dst';
+            const src = registry(sourceId);
+            const dest = file(destId);
+            src.revokeArtifactSha256('1'.repeat(64));
+            src.revokeArtifactSha256('2'.repeat(64));
+            let peerEntered = false;
+            let completed = 0;
+            fsForTest.renameSync = (from, to) => {
+              origRename(from, to);
+              if (to !== dest + '.lock.sqlite' || peerEntered) return;
+              peerEntered = true;
+              const peer = registry(sourceId);
+              peer.revokeArtifactSha256('3'.repeat(64));
+              try {
+                peer.createConsistentBackup(dest);
+                completed++;
+              } catch {
+                // A reserved or immutable destination may reject the second writer.
+              }
+            };
+            try {
+              syncBuiltinESMExports();
+              src.createConsistentBackup(dest);
+              completed++;
+            } finally {
+              fsForTest.renameSync = origRename;
+              syncBuiltinESMExports();
+            }
+            try {
+              const restored = registry(destId);
+              const ids = restored.getRevocationList().revokedArtifactSha256s;
+              const generation = restored.getExportHealth().commitSeq;
+              assert.equal(generation, completed === 2 ? 3 : 2);
+              assert.deepEqual(ids, ['1', '2', '3'].slice(0, generation).map(x => x.repeat(64)));
+            } catch (e) {
+              reviewFailures.push('Backup publication overlap (' + completed + ' successful calls) produced an inconsistent destination: ' + String(e));
+            }
+            assert.equal(registry(sourceId).getRevocationList().revokedArtifactSha256s.length, peerEntered ? 3 : 2);
+
+            // Real child-exit mid-publication control: a child process exits abruptly right
+            // after publishing the SQLite file to a fresh destination. Verify the interrupted
+            // destination stays distinguishable (reservation present, no completion marker),
+            // refuses open & reuse, backup selection ignores it and picks the prior completed
+            // gen-1 backup, and a subsequent fresh gen-2 backup completes and becomes latest.
+            {
+              const childSrcId = 'publication-child-exit-src';
+              const childSrc = registry(childSrcId);
+              childSrc.revokeArtifactSha256('1'.repeat(64));
+              const destGen1 = file('publication-child-exit-gen1');
+              assert.equal(childSrc.createConsistentBackup(destGen1).commitSeq, 1);
+              assert.equal(LiveMarketplaceRegistry.isCompletedBackup(destGen1), true);
+              childSrc.revokeArtifactSha256('2'.repeat(64));
+
+              const destInterrupted = file('publication-child-exit-gen2-interrupted');
+              const registryModuleUrl = pathToFileURL(
+                resolve('packages/lobby-server/dist/routes/marketplace-registry-routes.js'),
+              ).href;
+              const childScriptPath = join(tmpDir, 'backup-child-exit.mjs');
+              writeFileSync(
+                childScriptPath,
+                [
+                  "import { createRequire, syncBuiltinESMExports } from 'node:module';",
+                  "const req = createRequire(import.meta.url);",
+                  "const fsCjs = req('node:fs');",
+                  "const origRename = fsCjs.renameSync;",
+                  `const srcPath = ${JSON.stringify(file(childSrcId))};`,
+                  `const dstPath = ${JSON.stringify(destInterrupted)};`,
+                  "fsCjs.renameSync = (from, to) => {",
+                  "  origRename(from, to);",
+                  "  if (to === dstPath + '.lock.sqlite') process.exit(99);",
+                  "};",
+                  "syncBuiltinESMExports();",
+                  `const { LiveMarketplaceRegistry } = await import(${JSON.stringify(registryModuleUrl)});`,
+                  "const r = new LiveMarketplaceRegistry({ persistPath: srcPath });",
+                  "r.createConsistentBackup(dstPath);",
+                ].join('\n'),
+                'utf8',
+              );
+              const childRes = spawnSync(process.execPath, [childScriptPath], {
+                encoding: 'utf8',
+                timeout: 15_000,
+              });
+              assert.equal(childRes.status, 99, `Child should exit 99 mid-publication (stderr=${childRes.stderr})`);
+              assert.equal(existsSync(`${destInterrupted}.backup-reservation`), true, 'Interrupted backup must retain reservation marker');
+              assert.equal(existsSync(`${destInterrupted}.backup-complete`), false, 'Interrupted backup must not carry completion marker');
+              assert.equal(LiveMarketplaceRegistry.isCompletedBackup(destInterrupted), false);
+              assert.equal(
+                LiveMarketplaceRegistry.selectLatestCompletedBackup([destGen1, destInterrupted])?.persistPath,
+                destGen1,
+                'Backup selection must ignore interrupted destination and keep prior completed gen-1 backup',
+              );
+              assert.throws(
+                () => new LiveMarketplaceRegistry({ persistPath: destInterrupted }).getRevocationList(),
+                /MARKETPLACE_REGISTRY_UNAVAILABLE/,
+                'Interrupted backup destination must fail closed on read',
+              );
+              assert.throws(
+                () => new LiveMarketplaceRegistry({ persistPath: destInterrupted }).syncFromDisk({ strict: true }),
+                /MARKETPLACE_REGISTRY_UNAVAILABLE/,
+                'Interrupted backup destination must fail closed on strict syncFromDisk',
+              );
+              assert.throws(
+                () => childSrc.createConsistentBackup(destInterrupted),
+                /BACKUP_DESTINATION_CONFLICT/,
+                'Interrupted backup destination must refuse reuse',
+              );
+              // Prior gen-1 backup and source remain 100% readable and intact
+              assert.deepEqual(registry('publication-child-exit-gen1').getRevocationList().revokedArtifactSha256s, ['1'.repeat(64)]);
+              assert.equal(registry(childSrcId).getRevocationList().revokedArtifactSha256s.length, 2);
+
+              // Fresh gen-2 backup completes cleanly and becomes latest selected backup
+              const destGen2 = file('publication-child-exit-gen2-clean');
+              assert.equal(childSrc.createConsistentBackup(destGen2).commitSeq, 2);
+              assert.equal(LiveMarketplaceRegistry.isCompletedBackup(destGen2), true);
+              const latest = LiveMarketplaceRegistry.selectLatestCompletedBackup([destGen1, destInterrupted, destGen2]);
+              assert.equal(latest?.persistPath, destGen2);
+              assert.equal(latest?.commitSeq, 2);
             }
           }
 

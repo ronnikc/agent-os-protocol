@@ -28,9 +28,12 @@ import {
   type KeyObject,
 } from 'node:crypto';
 import {
+  closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -38,6 +41,7 @@ import {
   statSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -736,7 +740,15 @@ export class LiveMarketplaceRegistry {
   }
 
   private assertBackupPathsDisjoint(srcBase: string, destBase: string): void {
-    const variants = ['', '.initialized', '.lock.sqlite', '.lock.sqlite-wal', '.lock.sqlite-shm'];
+    const variants = [
+      '',
+      '.initialized',
+      '.lock.sqlite',
+      '.lock.sqlite-wal',
+      '.lock.sqlite-shm',
+      '.backup-reservation',
+      '.backup-complete',
+    ];
     const canonicalizePath = (p: string): string => {
       const abs = resolve(p);
       let resolved = abs;
@@ -785,11 +797,101 @@ export class LiveMarketplaceRegistry {
   }
 
   /**
-   * Creates a self-consistent, WAL-consistent online SQLite backup (`VACUUM INTO`) in a fresh
-   * staging directory. Derives sentinel, derived JSON export, and returned metadata strictly from
-   * the completed destination SQLite snapshot (never mixing live source sidecars across concurrent
-   * writes), validates the staged backup before publishing, and refuses any destination aliasing
-   * the source before modifying any files.
+   * Returns true only when `destPersistPath` carries a valid `.backup-complete` manifest,
+   * has no lingering `.backup-reservation` marker, and has its published SQLite + sentinel
+   * (plus JSON export when `pendingExportSeq === 0`) present on disk.
+   */
+  static isCompletedBackup(destPersistPath: string): boolean {
+    if (!destPersistPath || !destPersistPath.trim()) return false;
+    const reservePath = `${destPersistPath}.backup-reservation`;
+    const completePath = `${destPersistPath}.backup-complete`;
+    if (existsSync(reservePath) || !existsSync(completePath)) return false;
+    try {
+      const raw = readFileSync(completePath, 'utf8').trim();
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (
+        !isPlainRecord(parsed) ||
+        parsed.schemaVersion !== 1 ||
+        typeof parsed.storeId !== 'string' ||
+        !parsed.storeId.trim() ||
+        typeof parsed.commitSeq !== 'number' ||
+        !Number.isInteger(parsed.commitSeq) ||
+        parsed.commitSeq <= 0 ||
+        typeof parsed.pendingExportSeq !== 'number' ||
+        !Number.isInteger(parsed.pendingExportSeq) ||
+        parsed.pendingExportSeq < 0 ||
+        typeof parsed.snapshotSha256 !== 'string' ||
+        !/^[a-f0-9]{64}$/i.test(parsed.snapshotSha256) ||
+        typeof parsed.completedAt !== 'string' ||
+        !parsed.completedAt.trim()
+      ) {
+        return false;
+      }
+      if (!existsSync(`${destPersistPath}.lock.sqlite`) || !existsSync(`${destPersistPath}.initialized`)) {
+        return false;
+      }
+      if (parsed.pendingExportSeq === 0 && !existsSync(destPersistPath)) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Selects the highest-generation completed backup from `candidates`, ignoring any
+   * incomplete, reserved, or corrupted backup destinations.
+   */
+  static selectLatestCompletedBackup(candidates: string[]): {
+    persistPath: string;
+    storeId: string;
+    commitSeq: number;
+    pendingExportSeq: number;
+    snapshotSha256: string;
+    completedAt: string;
+  } | null {
+    let best: {
+      persistPath: string;
+      storeId: string;
+      commitSeq: number;
+      pendingExportSeq: number;
+      snapshotSha256: string;
+      completedAt: string;
+    } | null = null;
+    for (const candidate of candidates) {
+      if (!LiveMarketplaceRegistry.isCompletedBackup(candidate)) continue;
+      try {
+        const parsed = JSON.parse(readFileSync(`${candidate}.backup-complete`, 'utf8')) as Record<string, unknown>;
+        const entry = {
+          persistPath: candidate,
+          storeId: String(parsed.storeId).trim(),
+          commitSeq: Number(parsed.commitSeq),
+          pendingExportSeq: Number(parsed.pendingExportSeq),
+          snapshotSha256: String(parsed.snapshotSha256).trim().toLowerCase(),
+          completedAt: String(parsed.completedAt).trim(),
+        };
+        if (!best || entry.commitSeq > best.commitSeq) {
+          best = entry;
+        }
+      } catch {
+        // Ignore unreadable completion manifests
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Creates a self-consistent, WAL-consistent online SQLite backup (`VACUUM INTO`) into a fresh,
+   * immutable destination protected by an atomic cross-process reservation (`O_CREAT | O_EXCL`).
+   *
+   * Refuses any destination aliasing the source or reusing an existing backup/registry path before
+   * mutating any files (preserving all earlier backups intact). Derives sentinel, derived JSON
+   * export, and completion manifest strictly from the completed staged SQLite snapshot, validates
+   * the staged copy, publishes under the exclusive reservation, verifies the reopened final
+   * destination against the staged snapshot, writes `.backup-complete` last, and releases the
+   * reservation only on clean completion (leaving interrupted reservations distinguishable from
+   * completed backups).
    */
   createConsistentBackup(destPersistPath: string): {
     storeId: string;
@@ -805,6 +907,44 @@ export class LiveMarketplaceRegistry {
     // Reject source/destination alias or overlap BEFORE touching any filesystem path!
     this.assertBackupPathsDisjoint(this.persistPath, destPersistPath);
 
+    const pathExistsOrSymlink = (p: string): boolean => {
+      try {
+        lstatSync(p);
+        return true;
+      } catch (err: any) {
+        if (err?.code === 'ENOENT') return false;
+        return true;
+      }
+    };
+
+    const destLockDb = `${destPersistPath}.lock.sqlite`;
+    const destSentinel = `${destPersistPath}.initialized`;
+    const destReservePath = `${destPersistPath}.backup-reservation`;
+    const destCompletePath = `${destPersistPath}.backup-complete`;
+    const destComponents = [
+      destPersistPath,
+      destSentinel,
+      destLockDb,
+      `${destLockDb}-wal`,
+      `${destLockDb}-shm`,
+      destCompletePath,
+    ];
+
+    // Pre-check destination freshness before writing even a reservation file so existing
+    // backups or live registries are never touched.
+    if (pathExistsOrSymlink(destReservePath)) {
+      throw new Error(
+        'BACKUP_DESTINATION_CONFLICT: Backup destination is already reserved or incomplete. Choose a fresh destination path.',
+      );
+    }
+    for (const component of destComponents) {
+      if (pathExistsOrSymlink(component)) {
+        throw new Error(
+          'BACKUP_DESTINATION_EXISTS: Backup destination already exists. Use a fresh immutable destination path to preserve prior backups.',
+        );
+      }
+    }
+
     const sourceSentinel = this.readValidatedSentinel();
     const sourceMeta = this.readLockDbMeta();
     if (!sourceSentinel || !sourceMeta || sourceMeta.commitSeq <= 0 || sourceMeta.storeId !== sourceSentinel.storeId) {
@@ -813,12 +953,53 @@ export class LiveMarketplaceRegistry {
 
     const destDir = dirname(resolve(destPersistPath));
     mkdirSync(destDir, { recursive: true });
-    const stageDir = mkdtempSync(join(destDir, '.aos-mkt-backup-stage-'));
-    const stageBase = join(stageDir, 'staged.json');
-    const stageDb = `${stageBase}.lock.sqlite`;
-    const stageSentinel = `${stageBase}.initialized`;
+
+    // Atomically reserve the fresh destination across processes (`O_CREAT | O_EXCL`).
+    let reservedByUs = false;
+    try {
+      const fd = openSync(destReservePath, 'wx');
+      try {
+        const meta = JSON.stringify({
+          schemaVersion: 1,
+          pid: process.pid,
+          reservedAt: new Date().toISOString(),
+        });
+        writeSync(fd, meta, null, 'utf8');
+      } finally {
+        closeSync(fd);
+      }
+      reservedByUs = true;
+    } catch (err: any) {
+      if (err?.code === 'EEXIST') {
+        throw new Error(
+          'BACKUP_DESTINATION_CONFLICT: Backup destination is already reserved by another backup operation.',
+        );
+      }
+      throw new Error(
+        `MARKETPLACE_REGISTRY_UNAVAILABLE: Unable to reserve backup destination (${err?.code || 'IO_ERROR'}).`,
+      );
+    }
+
+    let stageDir: string | null = null;
+    let publicationStarted = false;
+    let publicationCompleted = false;
 
     try {
+      // Re-verify every destination component under the exclusive reservation.
+      for (const component of destComponents) {
+        if (pathExistsOrSymlink(component)) {
+          throw new Error(
+            'BACKUP_DESTINATION_EXISTS: Backup destination already exists. Use a fresh immutable destination path to preserve prior backups.',
+          );
+        }
+      }
+
+      stageDir = mkdtempSync(join(destDir, '.aos-mkt-backup-stage-'));
+      const stageBase = join(stageDir, 'staged.json');
+      const stageDb = `${stageBase}.lock.sqlite`;
+      const stageSentinel = `${stageBase}.initialized`;
+      const stageComplete = `${stageBase}.backup-complete`;
+
       // 1. Atomic WAL-consistent SQLite online backup into isolated staging directory
       let srcDb: SqliteLockDbLike | null = null;
       try {
@@ -898,7 +1079,7 @@ export class LiveMarketplaceRegistry {
       if (actualSha !== copiedSnapshotSha) {
         throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Staged backup snapshot digest verification failed.');
       }
-      const parsedCopied = JSON.parse(copiedSnapshotJson) as Record<string, unknown>;
+      const parsedCopied = JSON.parse(copiedSnapshotJson) as PersistedMarketplaceRegistrySnapshot;
       if (
         !isPlainRecord(parsedCopied) ||
         parsedCopied.storeId !== copiedStoreId ||
@@ -907,7 +1088,7 @@ export class LiveMarketplaceRegistry {
         throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Staged backup payload does not match committed metadata.');
       }
 
-      // 3. Write matched sentinel & derived JSON (when clean) strictly from `stageDb`'s generation
+      // 3. Write matched sentinel, derived JSON (when clean), and completion manifest strictly from `stageDb`
       const stagedSentinelObj: RegistryInitSentinel = {
         schemaVersion: 1,
         storeId: copiedStoreId,
@@ -918,9 +1099,17 @@ export class LiveMarketplaceRegistry {
       if (copiedPendingSeq === 0) {
         writeFileSync(stageBase, copiedSnapshotJson, 'utf8');
       }
+      const completeManifest = {
+        schemaVersion: 1,
+        storeId: copiedStoreId,
+        commitSeq: copiedCommitSeq,
+        pendingExportSeq: copiedPendingSeq,
+        snapshotSha256: copiedSnapshotSha,
+        completedAt: new Date().toISOString(),
+      };
+      writeFileSync(stageComplete, JSON.stringify(completeManifest, null, 2), 'utf8');
 
       // 4. Verify the staged backup opens & passes full integrity validation before touching destination!
-      //    When `copiedPendingSeq > 0`, validate read-only without mutating `stageDb`'s pending marker.
       if (copiedPendingSeq === 0) {
         const verifyStage = new LiveMarketplaceRegistry({ persistPath: stageBase });
         try {
@@ -929,33 +1118,116 @@ export class LiveMarketplaceRegistry {
           verifyStage.close();
         }
       } else {
-        const checkParsed = JSON.parse(copiedSnapshotJson) as PersistedMarketplaceRegistrySnapshot;
-        if (checkParsed.schema !== 'agent-os-marketplace-registry/v1' || !Array.isArray(checkParsed.listings)) {
+        if (parsedCopied.schema !== 'agent-os-marketplace-registry/v1' || !Array.isArray(parsedCopied.listings)) {
           throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Staged backup snapshot schema is invalid.');
         }
-        for (const listing of checkParsed.listings) {
+        for (const listing of parsedCopied.listings) {
           const artSha = createHash('sha256').update(listing.artifactContent, 'utf8').digest('hex');
           if (artSha !== listing.manifest.artifactSha256.trim().toLowerCase()) {
             throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Staged backup artifact digest mismatch.');
           }
-          const proofs = checkParsed.proofsByListingId?.[listing.listingId] ?? [];
+          const proofs = parsedCopied.proofsByListingId?.[listing.listingId] ?? [];
           validatePersistedListingReputation(listing, proofs);
         }
       }
 
-      // 5. Publish validated staged backup into destination cleanly
-      const destLockDb = `${destPersistPath}.lock.sqlite`;
-      const destSentinel = `${destPersistPath}.initialized`;
-      for (const staleSidecar of [`${destLockDb}-wal`, `${destLockDb}-shm`]) {
-        if (existsSync(staleSidecar)) unlinkSync(staleSidecar);
-      }
+      // 5. Publish validated staged backup into the reserved fresh destination (never touching prior backups).
+      publicationStarted = true;
       renameSync(stageDb, destLockDb);
       renameSync(stageSentinel, destSentinel);
       if (copiedPendingSeq === 0) {
         renameSync(stageBase, destPersistPath);
-      } else if (existsSync(destPersistPath)) {
-        unlinkSync(destPersistPath);
       }
+
+      // 6. Verify published destination files on disk match the verified staged snapshot BEFORE marking complete.
+      let publishedDb: SqliteLockDbLike | null = null;
+      try {
+        publishedDb = openKernelLockSqlite(destLockDb, 500, { skipSchemaInit: true });
+        if (!publishedDb) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Published backup SQLite snapshot cannot be reopened.');
+        }
+        const pubMeta = publishedDb.prepare('SELECT store_id, commit_seq FROM registry_lock_meta WHERE id = 1').get();
+        const pubSnap = publishedDb
+          .prepare('SELECT store_id, commit_seq, snapshot_sha256, snapshot_json FROM registry_snapshot WHERE id = 1')
+          .get();
+        if (
+          !pubMeta ||
+          typeof pubMeta.store_id !== 'string' ||
+          pubMeta.store_id.trim() !== copiedStoreId ||
+          pubMeta.commit_seq !== copiedCommitSeq ||
+          !pubSnap ||
+          typeof pubSnap.store_id !== 'string' ||
+          pubSnap.store_id.trim() !== copiedStoreId ||
+          pubSnap.commit_seq !== copiedCommitSeq ||
+          typeof pubSnap.snapshot_sha256 !== 'string' ||
+          pubSnap.snapshot_sha256.trim().toLowerCase() !== copiedSnapshotSha ||
+          pubSnap.snapshot_json !== copiedSnapshotJson
+        ) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Published backup SQLite contents do not match staged snapshot.');
+        }
+      } finally {
+        if (publishedDb) {
+          try {
+            publishedDb.close();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      const pubSentinelParsed = JSON.parse(readFileSync(destSentinel, 'utf8')) as Record<string, unknown>;
+      if (
+        !isPlainRecord(pubSentinelParsed) ||
+        pubSentinelParsed.storeId !== copiedStoreId ||
+        (copiedPendingSeq === 0 && pubSentinelParsed.exportedSeq !== copiedCommitSeq)
+      ) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Published backup sentinel does not match staged snapshot.');
+      }
+      if (copiedPendingSeq === 0) {
+        const pubJsonRaw = readFileSync(destPersistPath, 'utf8');
+        const pubJsonSha = createHash('sha256').update(pubJsonRaw, 'utf8').digest('hex');
+        if (pubJsonSha !== copiedSnapshotSha || pubJsonRaw !== copiedSnapshotJson) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Published backup JSON does not match staged snapshot.');
+        }
+      }
+
+      // 7. Publish completion marker LAST, then reopen via LiveMarketplaceRegistry to confirm full cold restore.
+      renameSync(stageComplete, destCompletePath);
+      if (copiedPendingSeq === 0) {
+        const verifyFinal = new LiveMarketplaceRegistry({ persistPath: destPersistPath });
+        try {
+          verifyFinal.syncFromDisk({ strict: true });
+          const finalHealth = verifyFinal.getExportHealth();
+          const finalRevocations = verifyFinal.getRevocationList();
+          const expectedArtRev = [...(parsedCopied.revokedArtifactSha256s || [])].sort();
+          const actualArtRev = [...finalRevocations.revokedArtifactSha256s].sort();
+          const expectedPubRev = [...(parsedCopied.revokedPublisherDids || [])].sort();
+          const actualPubRev = [...finalRevocations.revokedPublisherDids].sort();
+          const expectedSlugs = (parsedCopied.listings || []).map((l) => `${l.slug}:${l.listingId}:${l.revision}`).sort();
+          const actualSlugs = Array.from(verifyFinal.listings.values())
+            .map((l) => `${l.slug}:${l.listingId}:${l.revision}`)
+            .sort();
+          if (
+            verifyFinal.storeId !== copiedStoreId ||
+            finalHealth.commitSeq !== copiedCommitSeq ||
+            JSON.stringify(actualArtRev) !== JSON.stringify(expectedArtRev) ||
+            JSON.stringify(actualPubRev) !== JSON.stringify(expectedPubRev) ||
+            JSON.stringify(actualSlugs) !== JSON.stringify(expectedSlugs)
+          ) {
+            throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Final backup cold-restore verification failed.');
+          }
+        } catch (err) {
+          try {
+            if (existsSync(destCompletePath)) unlinkSync(destCompletePath);
+          } catch {
+            // ignore
+          }
+          throw err;
+        } finally {
+          verifyFinal.close();
+        }
+      }
+
+      publicationCompleted = true;
 
       return {
         storeId: copiedStoreId,
@@ -963,10 +1235,22 @@ export class LiveMarketplaceRegistry {
         pendingExportSeq: copiedPendingSeq,
       };
     } finally {
-      try {
-        rmSync(stageDir, { recursive: true, force: true });
-      } catch {
-        // ignore staging cleanup error
+      if (stageDir) {
+        try {
+          rmSync(stageDir, { recursive: true, force: true });
+        } catch {
+          // ignore staging cleanup error
+        }
+      }
+      // Remove our reservation only when publication never mutated the destination OR completed cleanly.
+      // Interrupted mid-publication reservations are left intact so incomplete destinations stay
+      // distinguishable from completed backups and refuse silent reuse.
+      if (reservedByUs && (!publicationStarted || publicationCompleted)) {
+        try {
+          if (existsSync(destReservePath)) unlinkSync(destReservePath);
+        } catch {
+          // ignore reservation cleanup error
+        }
       }
     }
   }
@@ -1328,6 +1612,9 @@ export class LiveMarketplaceRegistry {
    */
   syncFromDisk(_opts?: { strict?: boolean }): void {
     if (!this.persistPath) return;
+    if (existsSync(`${this.persistPath}.backup-reservation`) && !existsSync(`${this.persistPath}.backup-complete`)) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Incomplete backup destination cannot be opened.');
+    }
     const sentinel = this.readValidatedSentinel();
     const dbMeta = this.readLockDbMeta();
     const fileExists = existsSync(this.persistPath);
