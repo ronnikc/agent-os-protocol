@@ -107,6 +107,8 @@
     "agent-os/scripts/pay-cli.ts",
     "agent-os/scripts/verify-phase35-x402-marketplace.ts",
     "agent-os/scripts/verify-phase36-autonomous-agent-payments.ts",
+    "agent-os/scripts/x402-recovery-observations.ts",
+    "agent-os/scripts/verify-x402-delivery-recovery-vectors.ts",
     "agent-os/scripts/verify-publisher-moderation.ts",
     "agent-os/scripts/verify-publication-alerts.ts",
     "agent-os/scripts/verify-pr-d2-isolated-wallet-signer.ts",
