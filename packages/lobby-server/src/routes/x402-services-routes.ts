@@ -29,6 +29,7 @@ import {
   applySpotPricesToRails,
   buildX402PaymentRecoveryKey,
   computeCanonicalX402RequestDigest,
+  computeX402ServiceTermsDigest,
   executeX402Service,
   getLiveX402SpotPrices,
   normalizeMerchantChain,
@@ -66,6 +67,7 @@ import {
 } from '../auth/passkey-auth.js';
 import { verifyAccountSignatureFresh, type AccountInfoSource } from '../auth/concordium-verifier.js';
 import type { LobbyStore } from '../store.js';
+import type { PublisherModerationStore } from '../moderation/publisher-moderation-store.js';
 
 const CONCORDIUM_BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{40,60}$/;
 const DANGEROUS_SVG_RE = /<script\b|<foreignObject\b|<iframe\b|<object\b|<embed\b|\bon[a-z]+\s*=|javascript:|data\s*:\s*text\/html/i;
@@ -167,6 +169,8 @@ export interface X402ServicesRouteContext {
   accountInfoSource?: AccountInfoSource;
   /** Optional custom on-chain payment verifier (defaults to live fail-closed `verifyX402PaymentOnChain`). */
   verifyPaymentOnChain?: X402OnChainVerifier;
+  /** Optional durable SQLite publisher moderation store (live cross-process suspension & denied-attempt audit). */
+  moderationStore?: PublisherModerationStore;
   readBody: (req: IncomingMessage) => Promise<Record<string, unknown>>;
   json: (data: unknown, status?: number) => void;
 }
@@ -182,14 +186,50 @@ function getInFlightPendingRecoveries(x402Store: X402ServiceMarketplaceStore): S
 }
 
 export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): Promise<boolean> {
-  const { path, url, req, res, store, x402Store, orderEngine, devicePairingStore, publicOrigin, accountInfoSource, readBody, json } = ctx;
+  const { path, url, req, res, store, x402Store, orderEngine, devicePairingStore, publicOrigin, accountInfoSource, moderationStore, readBody, json } = ctx;
   const verifyOnChain: X402OnChainVerifier = ctx.verifyPaymentOnChain ?? verifyX402PaymentOnChain;
   const X402_IN_FLIGHT_PENDING_RECOVERIES = getInFlightPendingRecoveries(x402Store);
+  const callerCorrelationId =
+    typeof req.headers['x-request-id'] === 'string' && req.headers['x-request-id'].trim()
+      ? req.headers['x-request-id'].trim().slice(0, 128)
+      : undefined;
+
+  const ensureModerationStoreAvailable = (): boolean => {
+    if (!moderationStore || moderationStore.isAvailable()) return true;
+    json(
+      {
+        ok: false,
+        code: X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE,
+        error:
+          moderationStore.getUnavailableError() ||
+          `${X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE}: Publisher moderation store is unavailable.`,
+      },
+      503,
+    );
+    return false;
+  };
 
   // 1. Standard /.well-known/x402.json AND Apache-proxied /x402/directory.json discovery feeds
   if ((path === '/.well-known/x402.json' || path === '/x402/directory.json') && req.method === 'GET') {
+    if (!ensureModerationStoreAvailable()) return true;
     const spot = await getLiveX402SpotPrices().catch(() => null);
-    const manifest = x402Store.buildWellKnownX402Manifest(publicOrigin);
+    let manifest: Record<string, unknown>;
+    try {
+      manifest = x402Store.buildWellKnownX402Manifest(publicOrigin);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      json(
+        {
+          ok: false,
+          code: msg.includes(X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE)
+            ? X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE
+            : 'MARKETPLACE_UNAVAILABLE',
+          error: msg,
+        },
+        503,
+      );
+      return true;
+    }
     if (spot && Array.isArray(manifest.services)) {
       manifest.services = (manifest.services as Array<Record<string, unknown>>).map((entry) => {
         const svc = x402Store.getService(String(entry.slug || ''));
@@ -900,8 +940,51 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     const body = await readBody(req);
     const claimedOwner = String(body.ownerDid || body.publisherDid || body.owner || '').trim();
     if (claimedOwner && !doesClaimedDidMatchPrincipal(claimedOwner, auth.principal)) {
+      moderationStore?.recordDeniedAttempt({
+        operation: 'x402.lobby.provider_key',
+        reasonCode: 'SELLER_AUTH_MISMATCH',
+        actorDid: auth.principal.canonicalDid,
+        targetDid: claimedOwner,
+        claimedDid: claimedOwner,
+        resourceId: lobbyId,
+        correlationId: callerCorrelationId,
+      });
       json({ ok: false, code: 'SELLER_AUTH_MISMATCH', error: 'Signed Seller wallet session does not match the requested owner DID or network.' }, 403);
       return true;
+    }
+    if (moderationStore) {
+      const mod = moderationStore.checkPublisher(auth.principal.canonicalDid);
+      if (mod.unavailable) {
+        json(
+          {
+            ok: false,
+            code: X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE,
+            error: mod.error || `${X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE}: Publisher moderation store is unavailable.`,
+          },
+          503,
+        );
+        return true;
+      }
+      if (mod.suspended) {
+        moderationStore.recordDeniedAttempt({
+          operation: 'x402.lobby.provider_key',
+          reasonCode: X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED,
+          actorDid: auth.principal.canonicalDid,
+          targetDid: auth.principal.canonicalDid,
+          resourceId: lobbyId,
+          correlationId: callerCorrelationId,
+        });
+        json(
+          {
+            ok: false,
+            code: X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED,
+            appealRef: mod.appealRef,
+            error: 'PUBLISHER_SUSPENDED: Your publisher account is currently suspended from binding AI provider keys for paid services.',
+          },
+          403,
+        );
+        return true;
+      }
     }
     const lobby = await store.getLobby(lobbyId);
     if (!lobby) {
@@ -914,6 +997,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     }
     const access = await canSellerAccessLobby(store, lobby, buildNetworkBoundPrincipalEquivalents(auth.principal), true);
     if (!access.allowed) {
+      moderationStore?.recordDeniedAttempt({
+        operation: 'x402.lobby.provider_key',
+        reasonCode: 'LOBBY_BINDING_FORBIDDEN',
+        actorDid: auth.principal.canonicalDid,
+        targetDid: lobby.created_by,
+        resourceId: lobbyId,
+        correlationId: callerCorrelationId,
+      });
       json({ ok: false, error: 'Only the Lobby owner or admin can bind an AI provider key to this Lobby.' }, 403);
       return true;
     }
@@ -1137,12 +1228,23 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
 
     const mySlugs = new Set(mine.map((s) => s.slug));
     const pendingOrRecoveryOrders = x402Store.countPendingDeliveries(mySlugs);
+    const selfModeration = moderationStore ? moderationStore.checkPublisher(auth.principal.canonicalDid) : null;
 
     json(
       {
         ok: true,
         publisherDid: auth.principal.canonicalDid,
         isPlatformAdmin: auth.principal.isPlatformAdmin,
+        ...(selfModeration && !selfModeration.unavailable && selfModeration.suspended
+          ? {
+              publisherModeration: {
+                status: 'suspended',
+                appealRef: selfModeration.appealRef,
+                effectiveAt: selfModeration.effectiveAt,
+                nextReviewAt: selfModeration.nextReviewAt,
+              },
+            }
+          : {}),
         scope: adminScopeAll ? 'all' : 'owner',
         spotSource: spot?.source || 'stablecoin-par-only',
         summary: {
@@ -1167,27 +1269,65 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
 
   // 3. Catalog list & publish (/api/v1/marketplace/services)
   if (path === '/api/v1/marketplace/services' && req.method === 'GET') {
+    if (!ensureModerationStoreAvailable()) return true;
     const maxPriceRaw = url.searchParams.get('maxPriceUsd');
     const maxPriceUsd = maxPriceRaw !== null && maxPriceRaw !== '' ? Number(maxPriceRaw) : undefined;
     const chainsParam = url.searchParams.get('chains');
     const wantQuarantined = url.searchParams.get('includeQuarantined') === '1';
     const maybeAdminAuth = wantQuarantined ? requireVerifiedSellerPrincipal(req) : null;
     const allowQuarantined = Boolean(wantQuarantined && maybeAdminAuth?.ok && maybeAdminAuth.principal.isPlatformAdmin);
-    const services = x402Store
-      .listServices({
-        query: url.searchParams.get('q') ?? url.searchParams.get('query') ?? undefined,
-        category: url.searchParams.get('category') ?? undefined,
-        chain: url.searchParams.get('chain') ?? undefined,
-        chains: chainsParam ? chainsParam.split(',').map((c) => c.trim()).filter(Boolean) : undefined,
-        maxPriceUsd: Number.isFinite(maxPriceUsd) ? maxPriceUsd : undefined,
-        publisherDid: url.searchParams.get('publisherDid') ?? undefined,
-        activeOnly: url.searchParams.get('includePaused') !== '1' && !allowQuarantined,
-        limit: Number(url.searchParams.get('limit') ?? 50),
-      })
-      .filter((s) => allowQuarantined || s.status !== 'quarantined');
+    let services;
+    let allActive;
+    try {
+      const includePaused = url.searchParams.get('includePaused') === '1';
+      const limitParam = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') ?? 50)));
+      const rawServices = x402Store
+        .listServices({
+          query: url.searchParams.get('q') ?? url.searchParams.get('query') ?? undefined,
+          category: url.searchParams.get('category') ?? undefined,
+          chain: url.searchParams.get('chain') ?? undefined,
+          chains: chainsParam ? chainsParam.split(',').map((c) => c.trim()).filter(Boolean) : undefined,
+          maxPriceUsd: Number.isFinite(maxPriceUsd) ? maxPriceUsd : undefined,
+          publisherDid: url.searchParams.get('publisherDid') ?? undefined,
+          activeOnly: !includePaused && !allowQuarantined,
+          limit: includePaused && !allowQuarantined ? 1000 : limitParam,
+        })
+        .filter((s) => {
+          if (allowQuarantined) return true;
+          if (s.status === 'quarantined') return false;
+          if (moderationStore) {
+            const mod = moderationStore.checkPublisher(s.publisherDid);
+            if (mod.unavailable) throw new Error(X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE);
+            if (mod.suspended) return false;
+            const offerMod = moderationStore.isOfferApprovedForListing(
+          s.publisherDid,
+          'service',
+          s.slug,
+          s.revision ?? 1,
+          s.listingId,
+          computeX402ServiceTermsDigest(s),
+        );
+            if (offerMod.unavailable) throw new Error(X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE);
+            if (!offerMod.allowed) return false;
+          }
+          return true;
+        });
+      services = rawServices.slice(0, limitParam);
+      allActive = x402Store.listServices({ activeOnly: true, limit: 100 });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      json(
+        {
+          ok: false,
+          code: X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE,
+          error: msg,
+        },
+        503,
+      );
+      return true;
+    }
     const spot = await getLiveX402SpotPrices().catch(() => null);
     const enrichedServices = spot ? services.map((s) => applySpotPricesToListing(s, spot)) : services;
-    const allActive = x402Store.listServices({ activeOnly: true, limit: 100 });
     const liveReady = allActive.filter((s) => s.backendReady);
     const concordiumCount = liveReady.filter((s) => s.paymentRails.some((r) => r.chain.startsWith('ccd:'))).length;
     json({
@@ -1227,6 +1367,15 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       const input = body as unknown as PublishX402ServiceInput;
       // Reject any claimed publisherDid that does not match the verified principal on the EXACT same network.
       if (input.publisherDid && !doesClaimedDidMatchPrincipal(String(input.publisherDid), auth.principal)) {
+        moderationStore?.recordDeniedAttempt({
+          operation: `x402.service.${opts.mode}`,
+          reasonCode: 'SELLER_AUTH_MISMATCH',
+          actorDid: auth.principal.canonicalDid,
+          targetDid: String(input.publisherDid).trim(),
+          claimedDid: String(input.publisherDid).trim(),
+          resourceId: String(opts.forcedSlug ?? input.slug ?? '').trim() || undefined,
+          correlationId: callerCorrelationId,
+        });
         json(
           {
             ok: false,
@@ -1250,6 +1399,42 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           400,
         );
         return;
+      }
+
+      // Check publisher suspension BEFORE expensive spot-price / lobby work (and again inside publishService at the mutation boundary).
+      if (moderationStore) {
+        const preMod = moderationStore.checkPublisher(auth.principal.canonicalDid);
+        if (preMod.unavailable) {
+          json(
+            {
+              ok: false,
+              code: X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE,
+              error: preMod.error || `${X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE}: Publisher moderation store is unavailable.`,
+            },
+            503,
+          );
+          return;
+        }
+        if (preMod.suspended) {
+          moderationStore.recordDeniedAttempt({
+            operation: `x402.service.${opts.mode}`,
+            reasonCode: X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED,
+            actorDid: auth.principal.canonicalDid,
+            targetDid: auth.principal.canonicalDid,
+            resourceId: canonicalSlug,
+            correlationId: callerCorrelationId,
+          });
+          json(
+            {
+              ok: false,
+              code: X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED,
+              appealRef: preMod.appealRef,
+              error: 'PUBLISHER_SUSPENDED: Your publisher account is currently suspended from creating or editing paid services.',
+            },
+            403,
+          );
+          return;
+        }
       }
 
       const existingSvc = x402Store.getService(canonicalSlug);
@@ -1277,6 +1462,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           return;
         }
         if (existingSvc.publisherDid !== auth.principal.canonicalDid) {
+          moderationStore?.recordDeniedAttempt({
+            operation: 'x402.service.edit',
+            reasonCode: 'FOREIGN_SERVICE_EDIT_FORBIDDEN',
+            actorDid: auth.principal.canonicalDid,
+            targetDid: existingSvc.publisherDid,
+            resourceId: existingSvc.slug,
+            correlationId: callerCorrelationId,
+          });
           json(
             {
               ok: false,
@@ -1309,6 +1502,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           true,
         );
         if (!lobbyAccess.allowed) {
+          moderationStore?.recordDeniedAttempt({
+            operation: `x402.service.${opts.mode}`,
+            reasonCode: 'LOBBY_BINDING_FORBIDDEN',
+            actorDid: auth.principal.canonicalDid,
+            targetDid: targetLobby.created_by,
+            resourceId: effectiveLobbyId,
+            correlationId: callerCorrelationId,
+          });
           json({ ok: false, error: 'Cross-lobby key binding denied: only the owner or admin of this Swarm Lobby can bind a paid service to its API keys.' }, 403);
           return;
         }
@@ -1386,32 +1587,51 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const code =
-        msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_SLUG_CONFLICT)
-          ? X402_MERCHANT_ERROR_CODES.SERVICE_SLUG_CONFLICT
-          : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_REVISION_CONFLICT)
-            ? X402_MERCHANT_ERROR_CODES.SERVICE_REVISION_CONFLICT
-            : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_REVISION_REQUIRED)
-              ? X402_MERCHANT_ERROR_CODES.SERVICE_REVISION_REQUIRED
-              : msg.includes(X402_MERCHANT_ERROR_CODES.PAYEE_CHANGE_CONFIRMATION_REQUIRED)
-                ? X402_MERCHANT_ERROR_CODES.PAYEE_CHANGE_CONFIRMATION_REQUIRED
-                : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND)
-                  ? X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND
-                  : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED)
-                    ? X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED
-                    : msg.includes(X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED)
-                      ? X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED
-                      : undefined;
+        msg.includes(X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE)
+          ? X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE
+          : msg.includes(X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED)
+            ? X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED
+            : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_SLUG_CONFLICT)
+              ? X402_MERCHANT_ERROR_CODES.SERVICE_SLUG_CONFLICT
+              : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_REVISION_CONFLICT)
+                ? X402_MERCHANT_ERROR_CODES.SERVICE_REVISION_CONFLICT
+                : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_REVISION_REQUIRED)
+                  ? X402_MERCHANT_ERROR_CODES.SERVICE_REVISION_REQUIRED
+                  : msg.includes(X402_MERCHANT_ERROR_CODES.PAYEE_CHANGE_CONFIRMATION_REQUIRED)
+                    ? X402_MERCHANT_ERROR_CODES.PAYEE_CHANGE_CONFIRMATION_REQUIRED
+                    : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND)
+                      ? X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND
+                      : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED)
+                        ? X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED
+                        : msg.includes(X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED)
+                          ? X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED
+                          : undefined;
+      if (code === X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED) {
+        const mod = moderationStore?.checkPublisher(auth.principal.canonicalDid);
+        moderationStore?.recordDeniedAttempt({
+          operation: `x402.service.${opts.mode}`,
+          reasonCode: X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED,
+          actorDid: auth.principal.canonicalDid,
+          targetDid: auth.principal.canonicalDid,
+          resourceId: String(opts.forcedSlug ?? (body as Record<string, unknown>).slug ?? '').trim() || undefined,
+          correlationId: callerCorrelationId,
+        });
+        json({ ok: false, code, appealRef: mod?.appealRef, error: msg }, 403);
+        return;
+      }
       const status =
-        code === X402_MERCHANT_ERROR_CODES.SERVICE_SLUG_CONFLICT ||
-        code === X402_MERCHANT_ERROR_CODES.SERVICE_REVISION_CONFLICT ||
-        code === X402_MERCHANT_ERROR_CODES.PAYEE_CHANGE_CONFIRMATION_REQUIRED
-          ? 409
-          : code === X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND
-            ? 404
-            : code === X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED ||
-                code === X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED
-              ? 403
-              : 400;
+        code === X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE
+          ? 503
+          : code === X402_MERCHANT_ERROR_CODES.SERVICE_SLUG_CONFLICT ||
+              code === X402_MERCHANT_ERROR_CODES.SERVICE_REVISION_CONFLICT ||
+              code === X402_MERCHANT_ERROR_CODES.PAYEE_CHANGE_CONFIRMATION_REQUIRED
+            ? 409
+            : code === X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND
+              ? 404
+              : code === X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED ||
+                  code === X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED
+                ? 403
+                : 400;
       json({ ok: false, ...(code ? { code } : {}), error: msg }, status);
     }
   };
@@ -1451,6 +1671,15 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       try {
         const claimedDid = String(body.publisherDid || '').trim();
         if (!auth.principal.isPlatformAdmin && claimedDid && !doesClaimedDidMatchPrincipal(claimedDid, auth.principal)) {
+          moderationStore?.recordDeniedAttempt({
+            operation: 'x402.service.status',
+            reasonCode: 'SELLER_AUTH_MISMATCH',
+            actorDid: auth.principal.canonicalDid,
+            targetDid: claimedDid,
+            claimedDid,
+            resourceId: slug,
+            correlationId: callerCorrelationId,
+          });
           json({ ok: false, code: 'SELLER_AUTH_MISMATCH', error: 'Signed Seller wallet session does not match the requested publisher DID or network.' }, 403);
           return true;
         }
@@ -1468,6 +1697,31 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         json({ ok: true, service: updated, actedAsAdmin: auth.principal.isPlatformAdmin && updated.publisherDid !== auth.principal.canonicalDid }, 200);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes(X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE)) {
+          json({ ok: false, code: X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE, error: msg }, 503);
+          return true;
+        }
+        if (msg.includes(X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED)) {
+          const mod = moderationStore?.checkPublisher(auth.principal.canonicalDid);
+          moderationStore?.recordDeniedAttempt({
+            operation: 'x402.service.status',
+            reasonCode: X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED,
+            actorDid: auth.principal.canonicalDid,
+            targetDid: auth.principal.canonicalDid,
+            resourceId: slug,
+            correlationId: callerCorrelationId,
+          });
+          json(
+            {
+              ok: false,
+              code: X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED,
+              appealRef: mod?.appealRef,
+              error: msg,
+            },
+            403,
+          );
+          return true;
+        }
         const status = msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND)
           ? 404
           : msg.includes(X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED)
@@ -1548,6 +1802,67 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         return true;
       }
     }
+    if (moderationStore) {
+      const pubMod = moderationStore.checkPublisher(svc.publisherDid);
+      if (pubMod.unavailable) {
+        json(
+          {
+            ok: false,
+            code: X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE,
+            error: pubMod.error || `${X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE}: Publisher moderation store is unavailable.`,
+          },
+          503,
+        );
+        return true;
+      }
+      if (pubMod.suspended) {
+        const maybeAdmin = requireVerifiedSellerPrincipal(req);
+        if (!maybeAdmin.ok || !maybeAdmin.principal.isPlatformAdmin) {
+          json(
+            {
+              ok: false,
+              code: X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND,
+              error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Service "${slug}" is currently unavailable.`,
+            },
+            404,
+          );
+          return true;
+        }
+      }
+      const offerMod = moderationStore.isOfferApprovedForListing(
+        svc.publisherDid,
+        'service',
+        svc.slug,
+        svc.revision ?? 1,
+        svc.listingId,
+        computeX402ServiceTermsDigest(svc),
+      );
+      if (offerMod.unavailable) {
+        json(
+          {
+            ok: false,
+            code: X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE,
+            error: 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.',
+          },
+          503,
+        );
+        return true;
+      }
+      if (!offerMod.allowed) {
+        const maybeAdmin = requireVerifiedSellerPrincipal(req);
+        if (!maybeAdmin.ok || !maybeAdmin.principal.isPlatformAdmin) {
+          json(
+            {
+              ok: false,
+              code: X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND,
+              error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Service "${slug}" is currently unavailable.`,
+            },
+            404,
+          );
+          return true;
+        }
+      }
+    }
     json(
       {
         ok: true,
@@ -1592,6 +1907,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         res.end(JSON.stringify(quote));
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes(X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE)) {
+          json({ ok: false, code: X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE, error: msg }, 503);
+          return true;
+        }
+        if (msg.includes(X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED)) {
+          json({ ok: false, code: 'SERVICE_UNAVAILABLE', error: `Service "${slug}" is currently unavailable.` }, 410);
+          return true;
+        }
         const status = msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED)
           ? 410
           : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND)
@@ -1686,6 +2009,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           quote = x402Store.buildHttp402Quote(svc.slug, publicOrigin);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes(X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE)) {
+            json({ ok: false, code: X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE, error: msg }, 503);
+            return true;
+          }
+          if (msg.includes(X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED)) {
+            json({ ok: false, code: 'SERVICE_UNAVAILABLE', error: `Service "${svc.slug}" is currently unavailable.` }, 410);
+            return true;
+          }
           const status = msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED) ? 410 : 400;
           json({ ok: false, error: msg }, status);
           return true;
@@ -2312,20 +2643,28 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           return replyRequestTermsMismatch(pendingDigestCheck);
         }
         // Preserve reconciliation / refund path for paid pending deliveries when the listing is
-        // quarantined or deleted, without re-dispatching to the provider or admitting any new payment.
-        if (!svc || svc.status === 'quarantined') {
+        // quarantined, deleted, or its publisher is suspended (or moderation store is unavailable),
+        // without re-dispatching to the provider or admitting any new payment.
+        const idPendingPubMod = svc && moderationStore ? moderationStore.checkPublisher(svc.publisherDid) : { suspended: false, unavailable: false };
+        if (!svc || svc.status === 'quarantined' || idPendingPubMod.suspended || idPendingPubMod.unavailable) {
           json(
             {
               ok: false,
               pendingDelivery: true,
               reconciliationRequired: true,
-              quarantined: true,
-              code: X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED,
+              refundEligible: false,
+              ...(!svc || svc.status === 'quarantined' ? { quarantined: true } : {}),
+              code:
+                !svc || svc.status === 'quarantined'
+                  ? X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED
+                  : idPendingPubMod.unavailable
+                    ? X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE
+                    : 'SERVICE_UNAVAILABLE',
               paymentIdentifier: pendingById.paymentIdentifier ?? headerPaymentIdentifier,
               orderId: pendingById.orderId,
               txHash: pendingById.txHash,
               error:
-                'This service is quarantined or removed; your paid pending order is preserved for operator reconciliation or refund without further provider dispatch.',
+                'This service is currently unavailable; your paid pending order is preserved for operator reconciliation without further provider dispatch.',
             },
             202,
           );
@@ -2356,6 +2695,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           quote = x402Store.buildHttp402Quote(svc.slug, publicOrigin);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes(X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE)) {
+            json({ ok: false, code: X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE, error: msg }, 503);
+            return true;
+          }
+          if (msg.includes(X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED)) {
+            json({ ok: false, code: 'SERVICE_UNAVAILABLE', error: `Service "${svc.slug}" is currently unavailable.` }, 410);
+            return true;
+          }
           const status = msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED) ? 410 : 400;
           json({ ok: false, error: msg }, status);
           return true;
@@ -2415,15 +2762,28 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         );
         return true;
       }
-      // Moderated listing (quarantined or deleted) gate:
+      // Moderated listing (quarantined, deleted, suspended publisher, or unavailable moderation store) gate:
       // 1. If this is an explicit buyer recovery request (`x-agent-os-recovery: 1`) carrying a payment header
       //    (`X-PAYMENT` or `PAYMENT-SIGNATURE`, as sent by first-party hosted workers and dedicated Launch wallets),
       //    run a strictly read-only recovery check BEFORE blocking new execution: authenticate, enforce ownership &
       //    budget entitlement, validate every supplied reference/network/settlement binding and non-empty request
       //    digest against durable purchase evidence, and either reissue private artifact access (200) or pause for
       //    reconciliation (202). NEVER fall through to payment admission, key resolution, or provider dispatch!
-      // 2. For all non-recovery invocations on deleted/quarantined services, fail closed with 404/410.
-      if (!svc || svc.status === 'quarantined') {
+      // 2. For all non-recovery invocations on moderated/unavailable services, fail closed with 404/410/503.
+      const payPubMod = svc && moderationStore ? moderationStore.checkPublisher(svc.publisherDid) : { suspended: false, unavailable: false };
+      const payOfferMod =
+        svc && moderationStore && !payPubMod.suspended && !payPubMod.unavailable
+          ? moderationStore.isOfferApprovedForListing(
+            svc.publisherDid,
+            'service',
+            svc.slug,
+            svc.revision ?? 1,
+            svc.listingId,
+            computeX402ServiceTermsDigest(svc),
+          )
+          : { allowed: true, unavailable: false };
+      const payModBlocked = payPubMod.suspended || payPubMod.unavailable || payOfferMod.unavailable || !payOfferMod.allowed;
+      if (!svc || svc.status === 'quarantined' || payModBlocked) {
         if (isExplicitRecoveryReq) {
           const effPayId = parsedPayment.paymentIdentifier || headerPaymentIdentifier || undefined;
           const isHostedMod = parsedPayment.settlementKind === 'hosted_allowance_payable';
@@ -2594,13 +2954,19 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
                 ok: false,
                 pendingDelivery: true,
                 reconciliationRequired: true,
-                quarantined: true,
-                code: X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED,
+                refundEligible: false,
+                ...(!svc || svc.status === 'quarantined' ? { quarantined: true } : {}),
+                code:
+                  !svc || svc.status === 'quarantined'
+                    ? X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED
+                    : payPubMod.unavailable
+                      ? X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE
+                      : 'SERVICE_UNAVAILABLE',
                 paymentIdentifier: pendingMod.paymentIdentifier ?? effPayId,
                 orderId: pendingMod.orderId,
                 txHash: pendingMod.txHash,
                 error:
-                  'This service is quarantined or removed; your paid pending order is preserved for operator reconciliation or refund without further provider dispatch.',
+                  'This service is currently unavailable; your paid pending order is preserved for operator reconciliation without further provider dispatch.',
               },
               202,
             );
@@ -2611,6 +2977,28 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         }
         if (!svc) {
           json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".` }, 404);
+          return true;
+        }
+        if (payPubMod.unavailable || payOfferMod.unavailable) {
+          json(
+            {
+              ok: false,
+              code: X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE,
+              error: 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.',
+            },
+            503,
+          );
+          return true;
+        }
+        if ((payPubMod.suspended || !payOfferMod.allowed) && svc.status !== 'quarantined') {
+          json(
+            {
+              ok: false,
+              code: 'SERVICE_UNAVAILABLE',
+              error: `Service "${svc.slug}" is currently unavailable for new invocations.`,
+            },
+            410,
+          );
           return true;
         }
         json(
@@ -3540,6 +3928,30 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         const resolvedExecTarget = resolveX402ExecutionTarget(svc, resolvedKey);
         const isMultiStageHybrid =
           resolvedExecTarget.kind === 'hybrid-api-and-mcp' && Boolean(resolvedExecTarget.mcpTarget);
+        // Revalidate live publisher moderation state right before provider dispatch claim (handles cross-process suspension races
+        // that committed while async payment verification was in flight): preserve paid order without dispatching to provider!
+        if (moderationStore) {
+          const dispatchMod = moderationStore.checkPublisher(svc.publisherDid);
+          if (dispatchMod.suspended || dispatchMod.unavailable) {
+            json(
+              {
+                ok: false,
+                pendingDelivery: true,
+                reconciliationRequired: true,
+                refundEligible: false,
+                code: dispatchMod.unavailable
+                  ? X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE
+                  : 'SERVICE_UNAVAILABLE',
+                ...(parsedPayment.paymentIdentifier ? { paymentIdentifier: parsedPayment.paymentIdentifier } : {}),
+                orderRef: lobbyTask?.task_id || paidOrderId || consumed.paymentId,
+                error:
+                  'Service became unavailable before provider dispatch; your settled payment is preserved for operator reconciliation without invoking the provider.',
+              },
+              202,
+            );
+            return true;
+          }
+        }
         const claimRes = x402Store.claimPendingProviderDispatch(svc.slug, providerLookup, {
           attemptClaimId: candidateClaimId,
           fallbackOperationKey,

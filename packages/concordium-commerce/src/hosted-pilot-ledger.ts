@@ -958,6 +958,84 @@ export class HostedAllowancePilotLedger {
   }
 
   /**
+   * Read-only lookup for an already-committed internal hosted order debit.
+   * Lets callers distinguish reconciling an existing debit from creating a first payable.
+   */
+  getCommittedOrderDebit(orderId: string): { entry: HostedJournalEntry; internalPaymentId: string } | null {
+    const cleanId = String(orderId || '').trim();
+    if (!cleanId) return null;
+    const state = this.backend.readSnapshot();
+    const already = state.committedInternalOrders[cleanId];
+    if (already) {
+      const prevEntry = state.journal.find((e) => e.entryId === already.entryId);
+      if (prevEntry) {
+        return { entry: structuredClone(prevEntry), internalPaymentId: already.internalPaymentId };
+      }
+    }
+    const existingByRef = state.journal.find(
+      (e) => e.kind === 'order_payable_commit' && e.referenceId.startsWith(`${cleanId}:`),
+    );
+    if (existingByRef) {
+      return {
+        entry: structuredClone(existingByRef),
+        internalPaymentId: existingByRef.referenceId.slice(cleanId.length + 1),
+      };
+    }
+    return null;
+  }
+
+  /**
+   * Returns a cloned snapshot of an order's hosted hold record (active, committed, or released), if any.
+   */
+  getOrderHold(orderId: string): HostedOrderHoldRecord | null {
+    const cleanId = String(orderId || '').trim();
+    if (!cleanId) return null;
+    const state = this.backend.readSnapshot();
+    const hold = state.orderHolds[cleanId];
+    return hold ? structuredClone(hold) : null;
+  }
+
+  /**
+   * Verifies that an existing committed internal debit journal entry matches the exact expected
+   * `(orderId, ownerDid, sellerDid, amountAtomic)` — preventing reconciliation of a mismatched
+   * journal entry while allowing legitimate reconciliation even when a budget is frozen or revoked.
+   */
+  verifyCommittedOrderDebitMatch(
+    debit: { entry: HostedJournalEntry; internalPaymentId: string },
+    expected: { orderId: string; ownerDid: string; sellerDid: string; amountAtomic: string },
+  ): boolean {
+    if (!debit || !debit.entry || debit.entry.kind !== 'order_payable_commit') return false;
+    if (debit.entry.referenceId !== `${expected.orderId}:${debit.internalPaymentId}`) return false;
+    const expectedAmt = BigInt(expected.amountAtomic);
+    if (expectedAmt <= 0n) return false;
+    const sellerCredits = debit.entry.legs.filter(
+      (l) => l.direction === 'credit' && l.account === `seller_payable:${expected.sellerDid}`,
+    );
+    if (sellerCredits.length !== 1 || sellerCredits[0].amountAtomic !== expected.amountAtomic) {
+      return false;
+    }
+    const holdDebit = debit.entry.legs.find(
+      (l) => l.direction === 'debit' && l.account === `order_hold:${expected.orderId}`,
+    );
+    const directOwnerDebit = debit.entry.legs.find(
+      (l) => l.direction === 'debit' && l.account === `user_available:${expected.ownerDid}`,
+    );
+    if (holdDebit) {
+      const hold = this.getOrderHold(expected.orderId);
+      if (hold && hold.ownerDid !== expected.ownerDid) return false;
+      const refundCredits = debit.entry.legs.filter(
+        (l) => l.direction === 'credit' && l.account.startsWith('user_available:'),
+      );
+      if (refundCredits.some((l) => l.account !== `user_available:${expected.ownerDid}`)) return false;
+      return BigInt(holdDebit.amountAtomic) >= expectedAmt;
+    }
+    if (directOwnerDebit) {
+      return directOwnerDebit.amountAtomic === expected.amountAtomic;
+    }
+    return false;
+  }
+
+  /**
    * Commits an internal hosted allowance payable (`verifiedOnChain: false`) to an Agent OS merchant.
    * Strictly idempotent by `orderId`: replays return the original `{ entry, internalPaymentId }` with ZERO double-debit!
    * Uses an active `order_hold:<orderId>` if present (refunding any unused fee reserve cleanly!),
@@ -992,6 +1070,26 @@ export class HostedAllowancePilotLedger {
         return { entry: structuredClone(existingByRef), internalPaymentId: prevPaymentId };
       }
 
+      // Cross-route mutual exclusion inside the ledger transaction:
+      // Refuse creating an internal payable if this order already has a non-cancelled external payout
+      // record or an `order_external_payout` journal entry!
+      const conflictingExtPayout =
+        state.externalPayouts[`ext_${input.orderId}`] ??
+        Object.values(state.externalPayouts).find((p) => p.orderId === input.orderId);
+      if (conflictingExtPayout && conflictingExtPayout.status !== 'cancelled') {
+        throw new Error(
+          `HOSTED_PILOT_CONFLICTING_SETTLEMENT: Order ${input.orderId} already has external payout "${conflictingExtPayout.payoutId}" (status: ${conflictingExtPayout.status}); refusing internal debit.`,
+        );
+      }
+      const conflictingExtJournal = state.journal.find(
+        (e) => e.kind === 'order_external_payout' && e.referenceId.startsWith(`${input.orderId}:`),
+      );
+      if (conflictingExtJournal) {
+        throw new Error(
+          `HOSTED_PILOT_CONFLICTING_SETTLEMENT: Order ${input.orderId} already has external payout journal entry "${conflictingExtJournal.entryId}"; refusing internal debit.`,
+        );
+      }
+
       const internalPaymentId = `hpay_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
       const hold = state.orderHolds[input.orderId];
       if (hold && hold.status === 'active') {
@@ -1021,6 +1119,12 @@ export class HostedAllowancePilotLedger {
       if (hold && hold.status === 'committed') {
         throw new Error(
           `${HOSTED_PILOT_ERROR_CODES.INVALID_STATE}: Hold for order ${input.orderId} is already committed to another settlement.`,
+        );
+      }
+      // Distinguish intentional single-step purchases (no prior orderHold row) from an order whose hold was already released!
+      if (hold && hold.status === 'released') {
+        throw new Error(
+          `HOSTED_PILOT_HOLD_RELEASED: Hold for order ${input.orderId} was already released; refusing fallback debit from available funds.`,
         );
       }
 
@@ -1647,6 +1751,24 @@ export class HostedAllowancePilotLedger {
           existing.maxBuyerFeeAtomic = input.maxBuyerFeeAtomic;
         }
         return structuredClone(existing);
+      }
+      // Reciprocal cross-route mutual exclusion inside the ledger transaction:
+      // Refuse queueing an external payout if this order already committed an internal debit
+      // OR if its explicit hosted order hold was already released!
+      const committedInternal = state.committedInternalOrders[input.orderId];
+      const existingInternalJournal = state.journal.find(
+        (e) => e.kind === 'order_payable_commit' && e.referenceId.startsWith(`${input.orderId}:`),
+      );
+      if (committedInternal || existingInternalJournal) {
+        throw new Error(
+          `HOSTED_PILOT_CONFLICTING_SETTLEMENT: Order ${input.orderId} already has a committed internal debit; refusing external payout queue.`,
+        );
+      }
+      const hold = state.orderHolds[input.orderId];
+      if (hold && hold.status === 'released') {
+        throw new Error(
+          `HOSTED_PILOT_HOLD_RELEASED: Hold for order ${input.orderId} was already released; refusing external payout queue.`,
+        );
       }
       const rec: HostedExternalPayoutRecord = {
         payoutId,

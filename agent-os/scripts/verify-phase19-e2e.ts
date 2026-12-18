@@ -14,6 +14,8 @@
 
 import assert from 'node:assert/strict';
 import { createHash, createHmac, generateKeyPairSync } from 'node:crypto';
+import { AccountAddress } from '@concordium/web-sdk';
+import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
 import {
   buildDecisionReceiptPayload,
   computeRequestTermsDigest,
@@ -89,7 +91,8 @@ async function main(): Promise<void> {
 
   const metrics = new AgentOsMetricsRegistry();
   const syncBlobStore = new E2eeSyncBlobStore();
-  const verifiedPubDid = 'did:ccd:mainnet:cred:phase19-publisher';
+  const verifiedPubDid = `did:ccd:mainnet:${AccountAddress.fromBuffer(new Uint8Array(32).fill(0x4d).buffer).address}`;
+  const verifiedPubToken = issueSessionToken(verifiedPubDid, 'seller-studio');
   const marketplaceRegistry = new LiveMarketplaceRegistry({
     verifyPublisherIdentity: ({ publisherDid }) => publisherDid === verifiedPubDid,
   });
@@ -292,7 +295,7 @@ async function main(): Promise<void> {
         privateKey: pubKp.privateKey,
       });
 
-      // Anonymous publish blocked
+      // Anonymous publish blocked fail-closed (401 unauthenticated on HTTP + 403 non-did:ccd: on registry)
       const blockedPub = await fetch(`${baseUrl}/api/v1/marketplace/publish`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -302,13 +305,23 @@ async function main(): Promise<void> {
           artifactContent: SAMPLE_SKILL_MD,
         }),
       });
-      assert.equal(blockedPub.status, 403);
-      assert.equal(((await blockedPub.json()) as { code: string }).code, PUBLISHER_IDENTITY_REQUIRED_CODE);
+      assert.equal(blockedPub.status, 401);
+      const directAnon = await marketplaceRegistry.publish({
+        publisherDid: 'did:key:anonymous',
+        manifest: { ...manifest, publisherDid: 'did:key:anonymous' },
+        artifactContent: SAMPLE_SKILL_MD,
+      });
+      assert.equal(directAnon.status, 403);
+      assert.equal(directAnon.code, PUBLISHER_IDENTITY_REQUIRED_CODE);
 
-      // Verified `did:ccd:` publish succeeds
+      // Verified authenticated `did:ccd:` publish succeeds
       const okPub = await fetch(`${baseUrl}/api/v1/marketplace/publish`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Agent-OS-Publisher-Did': verifiedPubDid },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${verifiedPubToken}`,
+          'X-Agent-OS-Publisher-Did': verifiedPubDid,
+        },
         body: JSON.stringify({ manifest, artifactContent: SAMPLE_SKILL_MD }),
       });
       assert.equal(okPub.status, 201);
