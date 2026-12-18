@@ -40,6 +40,8 @@ export * from './routes/sync-routes.js';
 export * from './routes/marketplace-registry-routes.js';
 export * from './moderation/publisher-moderation-store.js';
 export * from './moderation/publisher-moderation-routes.js';
+export * from './moderation/publication-alerts-store.js';
+export * from './moderation/publication-alerts-routes.js';
 export * from './org-policy-distributor.js';
 export * from './saas-multitenancy.js';
 export * from './saas-billing.js';

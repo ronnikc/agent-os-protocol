@@ -40,6 +40,7 @@ import {
   type ApprovedOfferRevisionSpec,
   type ModerationActionAuthPayload,
 } from './publisher-moderation-store.js';
+import type { PublicationAlertsStore } from './publication-alerts-store.js';
 
 export interface PublisherModerationRouteDeps {
   req: IncomingMessage;
@@ -49,6 +50,7 @@ export interface PublisherModerationRouteDeps {
   readBody: (req: IncomingMessage) => Promise<Record<string, unknown>>;
   json: (data: unknown, status?: number) => void;
   moderationStore: PublisherModerationStore;
+  alertsStore?: PublicationAlertsStore;
   x402Store: X402ServiceMarketplaceStore;
   marketplaceRegistry: LiveMarketplaceRegistry;
   lobbyStore: LobbyStore;
@@ -313,7 +315,7 @@ async function computePublisherImpact(
 export async function handlePublisherModerationAdminRoutes(
   deps: PublisherModerationRouteDeps,
 ): Promise<boolean> {
-  const { req, res, url, path, readBody, json, moderationStore } = deps;
+  const { req, res, url, path, readBody, json, moderationStore, alertsStore } = deps;
   const isModerationAdminRoute =
     path === '/api/v1/marketplace/admin/publishers/impact' ||
     path === '/api/v1/marketplace/admin/publishers/suspend' ||
@@ -326,9 +328,26 @@ export async function handlePublisherModerationAdminRoutes(
 
   res.setHeader('Cache-Control', 'no-store');
   const correlationId = getCallerCorrelationId(req);
+  const sourceIp = typeof req.socket?.remoteAddress === 'string' ? req.socket.remoteAddress : null;
+  const xff = req.headers['x-forwarded-for'];
+  const forwardedFor = typeof xff === 'string' ? xff : Array.isArray(xff) ? xff.join(',') : null;
 
   const auth = requireVerifiedSellerPrincipal(req);
   if (!auth.ok) {
+    if (auth.status === 401) {
+      alertsStore?.recordEventSafe({
+        eventType: 'pub.auth.unauthenticated_denied',
+        outcome: 'denied',
+        reasonCode: auth.code,
+        resourceKind: 'admin',
+        resourceId: path,
+        httpMethod: req.method || 'POST',
+        routeGroup: 'admin.moderation',
+        correlationId,
+        sourceIp,
+        forwardedFor,
+      });
+    }
     json({ ok: false, code: auth.code, error: auth.error }, auth.status);
     return true;
   }
@@ -352,6 +371,16 @@ export async function handlePublisherModerationAdminRoutes(
   }
 
   if (!moderationStore.isAvailable()) {
+    alertsStore?.recordEventSafe({
+      eventType: 'pub.infra.store_unavailable',
+      outcome: 'unavailable',
+      reasonCode: 'MODERATION_STORE_UNAVAILABLE',
+      resourceKind: 'store',
+      resourceId: 'publisher-moderation',
+      httpMethod: req.method || 'POST',
+      routeGroup: 'admin.moderation',
+      correlationId,
+    });
     json(
       {
         ok: false,
@@ -514,6 +543,20 @@ export async function handlePublisherModerationAdminRoutes(
       json(decision, decision.status);
       return true;
     }
+    alertsStore?.recordEventSafe({
+      eventType: action === 'suspend' ? 'mod.decision.suspended' : 'mod.decision.reinstated',
+      outcome: 'committed',
+      reasonCode: decision.reasonCode || (action === 'suspend' ? 'PUBLISHER_SUSPENDED' : 'PUBLISHER_REINSTATED'),
+      verifiedActorDid: auth.principal.canonicalDid,
+      targetPublisherDid: decision.targetDid,
+      resourceKind: 'admin',
+      resourceId: decision.targetDid,
+      revision: decision.revision,
+      decisionId: decision.decisionId,
+      httpMethod: 'POST',
+      routeGroup: `admin.publishers.${action}`,
+      correlationId,
+    });
     const impact = await computePublisherImpact(decision.targetDid, deps);
     json({ ...decision, impact }, 200);
     return true;
@@ -708,6 +751,20 @@ export async function handlePublisherModerationAdminRoutes(
       json(approved, approved.status);
       return true;
     }
+    alertsStore?.recordEventSafe({
+      eventType: 'mod.decision.offer_approved',
+      outcome: 'committed',
+      reasonCode: reasonCode || 'OFFER_APPROVED',
+      verifiedActorDid: auth.principal.canonicalDid,
+      targetPublisherDid: resolved.canonicalDid,
+      resourceKind: kind === 'service' ? 'service' : 'package',
+      resourceId: slug,
+      revision: offerRevision,
+      decisionId: approved.decisionId,
+      httpMethod: 'POST',
+      routeGroup: 'admin.publishers.approve_offer',
+      correlationId,
+    });
     json(approved, 200);
     return true;
   }

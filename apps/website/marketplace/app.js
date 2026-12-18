@@ -23,6 +23,7 @@ import {
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
 } from '/shared/wallet-session.js?v=5.0.0-ux2';
+import { createAdminSecurityInboxController } from '/shared/admin-security-inbox.js?v=5.0.0-alerts1';
 
 const CUSTOM_LOBBY_PARAM = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('lobby') : null;
 const LOBBY_ORIGIN = (() => {
@@ -139,6 +140,25 @@ function refreshIdentityBar() {
       passBtn.textContent = '✓ Signed In (Passkey)';
     }
   }
+  getAdminSecurityInbox()?.setAdmin(state.isPlatformAdmin);
+}
+
+let adminSecurityInbox = null;
+function getAdminSecurityInbox() {
+  if (!adminSecurityInbox && typeof document !== 'undefined') {
+    const mountEl = $('admin-security-inbox-mount');
+    if (mountEl) {
+      adminSecurityInbox = createAdminSecurityInboxController({
+        mountEl,
+        lobbyOrigin: LOBBY_ORIGIN,
+        authorizedFetch: marketplaceAuthorizedFetch,
+        onStatus: (msg) => {
+          if ($('mkt-workspace-status')) $('mkt-workspace-status').textContent = msg;
+        },
+      });
+    }
+  }
+  return adminSecurityInbox;
 }
 
 async function marketplaceAuthorizedFetch(url, options = {}, statusEl = null, interactive = true) {

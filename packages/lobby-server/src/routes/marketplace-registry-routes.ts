@@ -52,6 +52,7 @@ import {
 } from '../auth/platform-admin.js';
 import type { PublisherModerationPolicy } from '@agent-os-protocol/concordium-commerce';
 import type { PublisherModerationStore } from '../moderation/publisher-moderation-store.js';
+import type { PublicationAlertsStore } from '../moderation/publication-alerts-store.js';
 import {
   canonicalDecisionJson,
   computeProofBackedReputation,
@@ -3234,6 +3235,7 @@ export interface MarketplaceRegistryRouteContext {
   req: IncomingMessage;
   registry: LiveMarketplaceRegistry;
   moderationStore?: PublisherModerationStore;
+  alertsStore?: PublicationAlertsStore;
   readBody: (req: IncomingMessage) => Promise<Record<string, any>>;
   json: (data: unknown, status?: number) => void;
 }
@@ -3245,12 +3247,16 @@ export interface MarketplaceRegistryRouteContext {
 export async function handleMarketplaceRegistryRoutes(
   ctx: MarketplaceRegistryRouteContext,
 ): Promise<boolean> {
-  const { path, url, req, registry, moderationStore, readBody, json } = ctx;
+  const { path, url, req, registry, moderationStore, alertsStore, readBody, json } = ctx;
   if (!path.startsWith('/api/v1/marketplace')) return false;
+  const serverRequestId = randomUUID();
   const correlationId =
     typeof req.headers['x-request-id'] === 'string' && req.headers['x-request-id'].trim()
       ? req.headers['x-request-id'].trim().slice(0, 128)
       : undefined;
+  const sourceIp = typeof req.socket?.remoteAddress === 'string' ? req.socket.remoteAddress : null;
+  const rawXff = req.headers['x-forwarded-for'];
+  const forwardedFor = typeof rawXff === 'string' ? rawXff : Array.isArray(rawXff) ? rawXff.join(',') : null;
 
   if (path === '/api/v1/marketplace/search' && req.method === 'GET') {
     if (moderationStore && !moderationStore.isAvailable()) {
@@ -3348,6 +3354,21 @@ export async function handleMarketplaceRegistryRoutes(
   if (pkgMatch && ((req.method === 'DELETE' && !pkgMatch[2]) || (req.method === 'POST' && pkgMatch[2] === 'unpublish'))) {
     const auth = requireVerifiedSellerPrincipal(req);
     if (!auth.ok) {
+      if (auth.status === 401) {
+        alertsStore?.recordEventSafe({
+          eventType: 'pub.auth.unauthenticated_denied',
+          outcome: 'denied',
+          reasonCode: auth.code,
+          resourceKind: 'package',
+          resourceId: 'publish',
+          httpMethod: 'POST',
+          routeGroup: 'marketplace.package.publish',
+          serverRequestId,
+          correlationId,
+          sourceIp,
+          forwardedFor,
+        });
+      }
       json({ ok: false, code: auth.code, error: auth.error }, auth.status);
       return true;
     }
@@ -3373,6 +3394,21 @@ export async function handleMarketplaceRegistryRoutes(
     // Public package publication ALWAYS requires verified seller authentication regardless of NODE_ENV / AGENT_OS_ENV.
     const auth = requireVerifiedSellerPrincipal(req);
     if (!auth.ok) {
+      if (auth.status === 401) {
+        alertsStore?.recordEventSafe({
+          eventType: 'pub.auth.unauthenticated_denied',
+          outcome: 'denied',
+          reasonCode: auth.code,
+          resourceKind: 'package',
+          resourceId: 'publish',
+          httpMethod: 'POST',
+          routeGroup: 'marketplace.package.publish',
+          serverRequestId,
+          correlationId,
+          sourceIp,
+          forwardedFor,
+        });
+      }
       json({ ok: false, code: auth.code, error: auth.error }, auth.status);
       return true;
     }
@@ -3408,6 +3444,22 @@ export async function handleMarketplaceRegistryRoutes(
         resourceId: pkgSlug,
         correlationId,
       });
+      alertsStore?.recordEventSafe({
+        eventType: 'pub.authz.foreign_publisher_claim',
+        outcome: 'denied',
+        reasonCode: 'SELLER_AUTH_MISMATCH',
+        verifiedActorDid: auth.principal.canonicalDid,
+        claimedPublisherDid: claimedDid || undefined,
+        targetPublisherDid: claimedDid || undefined,
+        resourceKind: 'package',
+        resourceId: pkgSlug,
+        httpMethod: 'POST',
+        routeGroup: 'marketplace.package.publish',
+        serverRequestId,
+        correlationId,
+        sourceIp,
+        forwardedFor,
+      });
       json(
         {
           ok: false,
@@ -3421,6 +3473,17 @@ export async function handleMarketplaceRegistryRoutes(
     if (moderationStore) {
       const mod = moderationStore.checkPublisher(auth.principal.canonicalDid);
       if (mod.unavailable) {
+        alertsStore?.recordEventSafe({
+          eventType: 'pub.infra.store_unavailable',
+          outcome: 'unavailable',
+          reasonCode: 'MODERATION_STORE_UNAVAILABLE',
+          resourceKind: 'store',
+          resourceId: 'publisher-moderation',
+          httpMethod: 'POST',
+          routeGroup: 'marketplace.package.publish',
+          serverRequestId,
+          correlationId,
+        });
         json(
           {
             ok: false,
@@ -3439,6 +3502,21 @@ export async function handleMarketplaceRegistryRoutes(
           targetDid: auth.principal.canonicalDid,
           resourceId: pkgSlug,
           correlationId,
+        });
+        alertsStore?.recordEventSafe({
+          eventType: 'pub.authz.suspended_write_attempt',
+          outcome: 'denied',
+          reasonCode: 'PUBLISHER_SUSPENDED',
+          verifiedActorDid: auth.principal.canonicalDid,
+          targetPublisherDid: auth.principal.canonicalDid,
+          resourceKind: 'package',
+          resourceId: pkgSlug,
+          httpMethod: 'POST',
+          routeGroup: 'marketplace.package.publish',
+          serverRequestId,
+          correlationId,
+          sourceIp,
+          forwardedFor,
         });
         json(
           {
@@ -3473,6 +3551,21 @@ export async function handleMarketplaceRegistryRoutes(
         targetDid: auth.principal.canonicalDid,
         resourceId: pkgSlug,
         correlationId,
+      });
+      alertsStore?.recordEventSafe({
+        eventType: 'pub.authz.suspended_write_attempt',
+        outcome: 'denied',
+        reasonCode: 'PUBLISHER_SUSPENDED',
+        verifiedActorDid: auth.principal.canonicalDid,
+        targetPublisherDid: auth.principal.canonicalDid,
+        resourceKind: 'package',
+        resourceId: pkgSlug,
+        httpMethod: 'POST',
+        routeGroup: 'marketplace.package.publish',
+        serverRequestId,
+        correlationId,
+        sourceIp,
+        forwardedFor,
       });
     }
     json(result, result.status);

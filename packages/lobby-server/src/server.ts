@@ -189,6 +189,8 @@ import {
   resolveCanonicalPublisherKey,
 } from './moderation/publisher-moderation-store.js';
 import { handlePublisherModerationAdminRoutes } from './moderation/publisher-moderation-routes.js';
+import { PublicationAlertsStore } from './moderation/publication-alerts-store.js';
+import { handlePublicationAlertsAdminRoutes } from './moderation/publication-alerts-routes.js';
 import {
   handleFleetPolicyRoutes,
   OrgPolicyDistributor,
@@ -664,6 +666,10 @@ export interface LobbyServerOptions {
   moderationStore?: PublisherModerationStore;
   /** Optional SQLite path for the durable publisher moderation store. */
   moderationDbPath?: string;
+  /** Optional durable SQLite publication alerts & admin security inbox store (PR B). */
+  alertsStore?: PublicationAlertsStore;
+  /** Optional SQLite path for the durable publication alerts store. */
+  alertsDbPath?: string;
   /** Optional Signed Org Fleet Policy Distributor (Phase 20 / AO-20C). */
   orgPolicyDistributor?: OrgPolicyDistributor;
   /** Optional single-use device pairing store (tests may inject an isolated instance). */
@@ -721,6 +727,7 @@ export interface RunningLobbyServer {
   store: LobbyStore;
   httpServer: Server;
   moderationStore: PublisherModerationStore;
+  alertsStore: PublicationAlertsStore;
   close(): Promise<void>;
 }
 
@@ -766,6 +773,23 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         return new PublisherModerationStore({ dbPath: join(ephemeralModerationDir, 'publisher-moderation.sqlite') });
       }
       return new PublisherModerationStore();
+    })();
+  const ownsAlertsStore = !options.alertsStore;
+  const alertsStore =
+    options.alertsStore ??
+    (() => {
+      const configuredPath =
+        options.alertsDbPath?.trim() || process.env.AGENT_OS_ALERTS_DB_PATH?.trim();
+      if (configuredPath) {
+        return new PublicationAlertsStore({ dbPath: configuredPath });
+      }
+      if (options.store && !isProduction()) {
+        if (!ephemeralModerationDir) {
+          ephemeralModerationDir = mkdtempSync(join(tmpdir(), 'agent-os-moderation-'));
+        }
+        return new PublicationAlertsStore({ dbPath: join(ephemeralModerationDir, 'publication-alerts.sqlite') });
+      }
+      return new PublicationAlertsStore();
     })();
   const prevX402ModerationPolicy = x402ServiceMarketplace.getPublisherModerationPolicy();
   const prevRegistryModerationPolicy = marketplaceRegistry.getModerationPolicy();
@@ -5621,6 +5645,20 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
     if (await handleSyncRoutes({ path, url, req, syncStore: syncBlobStore, readBody, json })) return;
     if (
+      await handlePublicationAlertsAdminRoutes({
+        req,
+        res,
+        url,
+        path,
+        readBody,
+        json,
+        alertsStore,
+        lobbyStore: store,
+      })
+    ) {
+      return;
+    }
+    if (
       await handlePublisherModerationAdminRoutes({
         req,
         res,
@@ -5629,6 +5667,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         readBody,
         json,
         moderationStore,
+        alertsStore,
         x402Store: x402ServiceMarketplace,
         marketplaceRegistry,
         lobbyStore: store,
@@ -5652,6 +5691,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         accountInfoSource,
         verifyPaymentOnChain: options.verifyX402PaymentOnChain,
         moderationStore,
+        alertsStore,
         readBody,
         json,
       })
@@ -5665,6 +5705,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         req,
         registry: marketplaceRegistry,
         moderationStore,
+        alertsStore,
         readBody,
         json,
       })
@@ -9792,6 +9833,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     store,
     httpServer,
     moderationStore,
+    alertsStore,
     close: () =>
       new Promise<void>((resolve, reject) => {
         clearInterval(sweeper);
@@ -9813,6 +9855,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               marketplaceRegistry.setModerationPolicy(prevRegistryModerationPolicy);
             }
             if (ownsModerationStore) moderationStore.close();
+            if (ownsAlertsStore) alertsStore.close();
             if (ephemeralModerationDir) {
               try {
                 rmSync(ephemeralModerationDir, { recursive: true, force: true });
