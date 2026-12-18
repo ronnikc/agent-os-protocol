@@ -117,6 +117,10 @@ export interface ClaimedProofOwner {
   listingId: string;
   publisherDid: string;
   artifactSha256: string;
+  packageId?: string;
+  buyerDid?: string;
+  /** True when established via an authoritative `recordVerifiedPurchase` ledger entry. */
+  verifiedPurchase?: boolean;
 }
 
 export interface ReputationProofBinding {
@@ -127,6 +131,14 @@ export interface ReputationProofBinding {
   requireExplicitListingBinding?: boolean;
   /** Require `proof.signedTerms` matching `buyerDecisionReceipt.payload.terms_digest` and target binding. */
   requireSignedTerms?: boolean;
+  /**
+   * Require EVERY proof to be cryptographically attributed to this listing via EITHER:
+   *  1. An authoritative recorded purchase in `claimedProofOwners` (`escrow:<id>` with `verifiedPurchase: true`)
+   *     matching the exact `(listingId, publisherDid, packageId, artifactSha256, buyerDid)` tuple, OR
+   *  2. A verified `proof.signedTerms` preimage hashing to `buyerDecisionReceipt.payload.terms_digest`
+   *     and binding `(packageId, artifactSha256, listingId, publisherDid)`.
+   */
+  requireVerifiedAttribution?: boolean;
   /** Authoritative prior attributions keyed by `escrow:<id>`, `proof:<id>`, or `receipt:<digest>`. */
   claimedProofOwners?: ReadonlyMap<string, ClaimedProofOwner>;
 }
@@ -185,6 +197,7 @@ export async function computeProofBackedReputation(
   const expectedListingId = binding?.listingId?.trim();
   const requireExplicit = Boolean(binding?.requireExplicitListingBinding);
   const requireSignedTerms = Boolean(binding?.requireSignedTerms);
+  const requireVerifiedAttribution = Boolean(binding?.requireVerifiedAttribution);
   const claimedProofOwners = binding?.claimedProofOwners;
 
   for (const proof of proofs) {
@@ -281,6 +294,7 @@ export async function computeProofBackedReputation(
       rejectedProofs.push({ proofId: proof.proofId, reason: 'RECEIPT_ESCROW_MISMATCH' });
       continue;
     }
+    let hasVerifiedSignedTerms = false;
     if (proof.signedTerms !== undefined || requireSignedTerms) {
       if (!proof.signedTerms || typeof proof.signedTerms !== 'object') {
         rejectedProofs.push({ proofId: proof.proofId, reason: 'MISSING_SIGNED_TERMS' });
@@ -320,7 +334,12 @@ export async function computeProofBackedReputation(
         rejectedProofs.push({ proofId: proof.proofId, reason: 'SIGNED_TERMS_LISTING_MISMATCH' });
         continue;
       }
+      hasVerifiedSignedTerms = Boolean(
+        (!expectedPublisher || termsPublisher === expectedPublisher) &&
+          (!expectedListingId || termsListingId === expectedListingId),
+      );
     }
+    let hasVerifiedRecordedPurchase = false;
     if (claimedProofOwners && claimedProofOwners.size > 0) {
       const receiptDigest = computeReputationProofReceiptDigest(proof.buyerDecisionReceipt);
       const ownerMatches = (owner: ClaimedProofOwner | undefined): boolean => {
@@ -328,6 +347,8 @@ export async function computeProofBackedReputation(
         if (expectedListingId && owner.listingId !== expectedListingId) return false;
         if (expectedPublisher && owner.publisherDid !== expectedPublisher) return false;
         if (expectedSha && owner.artifactSha256.trim().toLowerCase() !== expectedSha) return false;
+        if (owner.packageId && owner.packageId !== packageId) return false;
+        if (owner.buyerDid && owner.buyerDid !== proof.buyerDid.trim()) return false;
         return true;
       };
       const escrowOwner = claimedProofOwners.get(`escrow:${proof.escrowId.trim()}`);
@@ -337,6 +358,19 @@ export async function computeProofBackedReputation(
         rejectedProofs.push({ proofId: proof.proofId, reason: 'PROOF_BOUND_TO_OTHER_LISTING' });
         continue;
       }
+      if (
+        escrowOwner &&
+        escrowOwner.verifiedPurchase === true &&
+        ownerMatches(escrowOwner) &&
+        (!expectedListingId || escrowOwner.listingId === expectedListingId) &&
+        (!expectedPublisher || escrowOwner.publisherDid === expectedPublisher)
+      ) {
+        hasVerifiedRecordedPurchase = true;
+      }
+    }
+    if (requireVerifiedAttribution && !hasVerifiedSignedTerms && !hasVerifiedRecordedPurchase) {
+      rejectedProofs.push({ proofId: proof.proofId, reason: 'MISSING_VERIFIED_PURCHASE_OR_SIGNED_TERMS' });
+      continue;
     }
 
     const receiptCheck = await verifyDecisionReceipt(proof.buyerDecisionReceipt);

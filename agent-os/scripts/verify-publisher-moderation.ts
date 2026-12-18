@@ -489,7 +489,9 @@ async function main(): Promise<void> {
 
           // A verified decision belongs to a specific artifact and publisher.
           const ratings = registry('ratings');
-          assert.equal((await ratings.publish(first)).ok, true);
+          const ratingsPub = await ratings.publish(first);
+          assert.equal(ratingsPub.ok, true);
+          assert(ratingsPub.listing);
           const buyerKey = generateKeyPairSync('ed25519');
           const voter = 'did:ccd:mainnet:cred:verified-buyer-1';
           const nowIso = new Date().toISOString();
@@ -511,6 +513,14 @@ async function main(): Promise<void> {
             },
             recordedAt: nowIso,
           };
+          ratings.recordVerifiedPurchase({
+            listingId: ratingsPub.listing.listingId,
+            publisherDid: sellerAMainnetDid,
+            packageId: slug,
+            artifactSha256: pkgManifestA.artifactSha256,
+            buyerDid: voter,
+            escrowId: rating.escrowId,
+          });
           assert.equal((await ratings.addReputationProof(slug, rating)).reputation?.verifiedBuyerCount, 1);
           assert.equal(ratings.unpublishPackage(slug, sellerAMainnetDid, { revokeArtifact: true }).ok, true);
           const replacement = await registry('ratings').publish(second);
@@ -550,16 +560,17 @@ async function main(): Promise<void> {
               const pair = generateKeyPairSync('ed25519');
               const buyerDid = 'did:ccd:mainnet:cred:buyer-' + uid;
               const escrowId = 'escrow-' + uid;
+              const signedTerms = {
+                title: 'Verify a synthetic skill', category: 'marketplace',
+                terms: { packageId: slug, artifactSha256: pkgManifestA.artifactSha256,
+                  listingId, publisherDid: sellerAMainnetDid },
+              };
               return {
-                ...rating, listingId, publisherDid: sellerAMainnetDid, buyerDid, escrowId,
+                ...rating, listingId, publisherDid: sellerAMainnetDid, signedTerms, buyerDid, escrowId,
                 proofId: 'proof-' + uid, verdict: { ...rating.verdict, verdictId: 'verd-' + uid, taskId: escrowId },
                 buyerDecisionReceipt: signDecisionReceiptEd25519(buildDecisionReceiptPayload({
                   request_id: escrowId, lobby_id: 'lobby-marketplace', decision: 'approved',
-                  agent_id: slug, terms_digest: computeRequestTermsDigest({
-                    title: 'Verify a synthetic skill', category: 'marketplace',
-                    terms: { packageId: slug, artifactSha256: pkgManifestA.artifactSha256,
-                      listingId, publisherDid: sellerAMainnetDid },
-                  }),
+                  agent_id: slug, terms_digest: computeRequestTermsDigest(signedTerms),
                   decided_by: buyerDid, decided_at: nowIso,
                 }), { ...pair, signerId: buyerDid }),
               };
@@ -589,6 +600,10 @@ async function main(): Promise<void> {
             const original = registry(label);
             const published = await original.publish(first);
             assert(published.ok && published.listing);
+            original.recordVerifiedPurchase({
+              listingId: published.listing.listingId, publisherDid: sellerAMainnetDid, packageId: slug,
+              artifactSha256: pkgManifestA.artifactSha256, buyerDid: voter, escrowId: rating.escrowId,
+            });
             assert.equal((await original.addReputationProof(slug, rating)).ok, true);
             assert.equal(original.unpublishPackage(slug, sellerAMainnetDid, { revokeArtifact: false }).ok, true);
             const next = registry(label);
@@ -610,6 +625,10 @@ async function main(): Promise<void> {
             const editor = registry(label);
             const original = await editor.publish(first);
             assert(original.ok && original.listing);
+            editor.recordVerifiedPurchase({
+              listingId: original.listing.listingId, publisherDid: sellerAMainnetDid, packageId: slug,
+              artifactSha256: pkgManifestA.artifactSha256, buyerDid: voter, escrowId: rating.escrowId,
+            });
             assert.equal((await editor.addReputationProof(slug, rating)).ok, true);
             const update = editor.publish(first);
             const removed = registry(label).unpublishPackage(slug, sellerAMainnetDid, { revokeArtifact: false });
@@ -641,7 +660,13 @@ async function main(): Promise<void> {
           // Only damage temporary files. A validated restore or explicit fail-closed response is safe.
           for (const fault of ['no-store-id', 'altered-artifact', 'missing-proofs', 'missing-sentinel']) {
             const source = registry(fault);
-            assert.equal((await source.publish(first)).ok, true);
+            const faultPub = await source.publish(first);
+            assert.equal(faultPub.ok, true);
+            assert(faultPub.listing);
+            source.recordVerifiedPurchase({
+              listingId: faultPub.listing.listingId, publisherDid: sellerAMainnetDid, packageId: slug,
+              artifactSha256: pkgManifestA.artifactSha256, buyerDid: voter, escrowId: rating.escrowId,
+            });
             assert.equal((await source.addReputationProof(slug, rating)).ok, true);
             const snap = sample(fault);
             if (fault === 'no-store-id') delete snap.storeId;
@@ -664,6 +689,91 @@ async function main(): Promise<void> {
               }
             } catch (err) { assert.match(String(err), /MARKETPLACE_REGISTRY_UNAVAILABLE/); }
             if (inconsistent) reviewFailures.push(fault + ': inconsistent package snapshot served after restart');
+          }
+
+          // A review is submitted after a package changes hands. Use the original
+          // signed receipt without modifying it. Only the current UI context is new.
+          for (const path of ['add', 'publish'] as const) {
+            const label = 'delayed-rating-' + path;
+            const original = registry(label);
+            const start = await original.publish(first);
+            assert(start.ok && start.listing);
+            assert.equal(original.unpublishPackage(slug, sellerAMainnetDid, { revokeArtifact: false }).ok, true);
+            const next = await registry(label).publish(bSame);
+            assert(next.ok && next.listing);
+            assert.notEqual(next.listing.listingId, start.listing.listingId);
+            const currentContext = { ...rating, listingId: next.listing.listingId, publisherDid: sellerBMainnetDid };
+            // No receipt preimage or recorded purchase binds this buyer to the replacement.
+            const res = path === 'add'
+              ? await registry(label).addReputationProof(slug, currentContext)
+              : await registry(label).publish({ ...bSame, reputationProofs: [currentContext] });
+            const readback = registry(label).getPackage(slug);
+            assert(readback);
+            if (res.ok || readback.listing.reputation.verifiedBuyerCount !== 0) {
+              reviewFailures.push(label + ': unassigned historical receipt counted for a replacement');
+            }
+          }
+
+          // Retries must preserve the identity and indexes of an already recorded purchase.
+          {
+            const label = 'purchase-identity';
+            const posted = await registry(label).publish(first);
+            assert(posted.ok && posted.listing);
+            const listingId = posted.listing.listingId;
+            const purchase = {
+              listingId, publisherDid: sellerAMainnetDid, packageId: slug,
+              artifactSha256: pkgManifestA.artifactSha256, escrowId: rating.escrowId, buyerDid: voter,
+            };
+            registry(label).recordVerifiedPurchase(purchase);
+            const accepted = await registry(label).addReputationProof(slug, {
+              ...rating, listingId, publisherDid: sellerAMainnetDid,
+            });
+            assert.equal(accepted.ok, true);
+            const attribution = () => sample(label).proofAttributions['escrow:' + rating.escrowId];
+            const before = attribution();
+            assert.equal(before.proofId, rating.proofId);
+            assert(before.receiptDigest);
+            registry(label).recordVerifiedPurchase(purchase);
+            const retry = attribution();
+            if (retry.proofId !== before.proofId || retry.receiptDigest !== before.receiptDigest) {
+              reviewFailures.push('Identical purchase retry discarded the escrow-to-review links');
+            }
+            try {
+              registry(label).recordVerifiedPurchase({ ...purchase, buyerDid: 'did:ccd:mainnet:cred:second-buyer' });
+            } catch { /* Explicit conflict is permitted. */ }
+            if (attribution().buyerDid !== voter) reviewFailures.push('Conflicting purchase changed the recorded buyer');
+          }
+
+          // Storage fault only. Fail the final SQLite COMMIT before it runs. An
+          // acknowledged failure must not expose a new listing after reopening.
+          for (const mode of ['initial', 'update'] as const) {
+            const label = 'sqlite-final-commit-' + mode;
+            if (mode === 'update') assert.equal((await registry(label).publish(first)).ok, true);
+            const prior = registry(label).getPackage(slug)?.listing.revision;
+            const writer = registry(label);
+            const seam = writer as unknown as { ensureLockDb(): { exec: (sql: string) => unknown } };
+            const db = seam.ensureLockDb();
+            const exec = db.exec.bind(db);
+            let injected = false;
+            db.exec = (sql: string) => {
+              if (!injected && sql.trim().toUpperCase() === 'COMMIT') {
+                injected = true;
+                throw new Error('synthetic SQLite COMMIT failure');
+              }
+              return exec(sql);
+            };
+            const response = await writer.publish(first);
+            assert.equal(injected, true, 'Update the test hook if the commit boundary changes');
+            if (response.ok) {
+              assert.equal(registry(label).getPackage(slug)?.listing.revision, (prior ?? 0) + 1);
+            } else {
+              try {
+                const observed = registry(label).getPackage(slug)?.listing.revision;
+                if (observed !== prior) reviewFailures.push(label + ': failed request exposed a new revision');
+              } catch (e) {
+                assert.match(String(e), /MARKETPLACE_REGISTRY_UNAVAILABLE/);
+              }
+            }
           }
 
           // Simulate age at the old JSON commit boundary. Only an acknowledged write must survive.
@@ -888,7 +998,7 @@ async function main(): Promise<void> {
             assert.equal(dupBRes.ok, false, 'Duplicate review for Seller B must be rejected');
             assert.equal(registry(attrLabel).getPackage(slug)?.listing.reputation.verifiedBuyerCount, 1);
 
-            // Legacy proofsBySlug migration: unattributable legacy reviews are archived rather than attached!
+            // Legacy proofsBySlug migration (pre-SQLite JSON + sentinel upgrade): unattributable legacy reviews are archived rather than attached!
             const legacyFile = file('legacy-slug-archive');
             const legacyReg = registry('legacy-slug-archive');
             const legacyPub = await legacyReg.publish(first);
@@ -897,6 +1007,9 @@ async function main(): Promise<void> {
             delete legacySnap.proofsByListingId;
             legacySnap.proofsBySlug = { [slug]: [rating] };
             writeFileSync(legacyFile, JSON.stringify(legacySnap), 'utf8');
+            if (existsSync(`${legacyFile}.lock.sqlite`)) unlinkSync(`${legacyFile}.lock.sqlite`);
+            if (existsSync(`${legacyFile}.lock.sqlite-wal`)) unlinkSync(`${legacyFile}.lock.sqlite-wal`);
+            if (existsSync(`${legacyFile}.lock.sqlite-shm`)) unlinkSync(`${legacyFile}.lock.sqlite-shm`);
             const migrated = registry('legacy-slug-archive');
             assert.equal(
               migrated.getPackage(slug)?.listing.reputation.verifiedBuyerCount,

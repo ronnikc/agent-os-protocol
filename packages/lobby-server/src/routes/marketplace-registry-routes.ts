@@ -141,6 +141,8 @@ export interface ProofAttributionRecord {
   escrowId: string;
   proofId?: string;
   receiptDigest?: string;
+  /** True when established via an authoritative `recordVerifiedPurchase` ledger entry. */
+  verifiedPurchase?: boolean;
   recordedAt: string;
 }
 
@@ -182,24 +184,48 @@ interface SqliteLockDbLike {
 
 const requireNodeModule = createRequire(import.meta.url);
 
-function openKernelLockSqlite(dbPath: string, busyTimeoutMs: number): SqliteLockDbLike | null {
+function openKernelLockSqlite(
+  dbPath: string,
+  busyTimeoutMs: number,
+  options?: { skipSchemaInit?: boolean },
+): SqliteLockDbLike | null {
+  let db: SqliteLockDbLike | null = null;
   try {
     const mod = requireNodeModule('node:sqlite') as { DatabaseSync: new (p: string) => SqliteLockDbLike };
     mkdirSync(dirname(dbPath), { recursive: true });
-    const db = new mod.DatabaseSync(dbPath);
-    db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
-      PRAGMA busy_timeout = ${Math.max(100, Math.min(30_000, Math.floor(busyTimeoutMs)))};
-      CREATE TABLE IF NOT EXISTS registry_lock_meta (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        store_id TEXT NOT NULL,
-        commit_seq INTEGER NOT NULL DEFAULT 0,
-        updated_at TEXT NOT NULL
-      );
-    `);
+    db = new mod.DatabaseSync(dbPath);
+    if (options?.skipSchemaInit) {
+      db.exec(`PRAGMA busy_timeout = ${Math.max(100, Math.min(30_000, Math.floor(busyTimeoutMs)))};`);
+    } else {
+      db.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = FULL;
+        PRAGMA busy_timeout = ${Math.max(100, Math.min(30_000, Math.floor(busyTimeoutMs)))};
+        CREATE TABLE IF NOT EXISTS registry_lock_meta (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          store_id TEXT NOT NULL,
+          commit_seq INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS registry_snapshot (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          store_id TEXT NOT NULL,
+          commit_seq INTEGER NOT NULL,
+          snapshot_sha256 TEXT NOT NULL,
+          snapshot_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+      `);
+    }
     return db;
   } catch (err: any) {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // ignore close error
+      }
+    }
     const code = String(err?.code || '');
     const msg = String(err?.message || '');
     if (
@@ -209,7 +235,7 @@ function openKernelLockSqlite(dbPath: string, busyTimeoutMs: number): SqliteLock
     ) {
       return null;
     }
-    throw err;
+    throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry is busy or locked; retry shortly.');
   }
 }
 
@@ -358,6 +384,11 @@ export class LiveMarketplaceRegistry {
   private lockDb: SqliteLockDbLike | null = null;
   private lockDepth = 0;
   private storeId: string | null = null;
+  private pendingJsonExport: {
+    serialized: string;
+    effectiveStoreId: string;
+    createdNewSentinel: boolean;
+  } | null = null;
 
   constructor(options: LiveMarketplaceRegistryOptions = {}) {
     this.verifyPublisherIdentity = options.verifyPublisherIdentity;
@@ -416,16 +447,48 @@ export class LiveMarketplaceRegistry {
     return this.lockDb;
   }
 
+  private writeJsonExportAtomic(serialized: string): void {
+    if (!this.persistPath) return;
+    mkdirSync(dirname(this.persistPath), { recursive: true });
+    const tmpPath = `${this.persistPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+    try {
+      writeFileSync(tmpPath, serialized, 'utf8');
+      let renamed = false;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        try {
+          renameSync(tmpPath, this.persistPath);
+          renamed = true;
+          break;
+        } catch {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        }
+      }
+      if (!renamed) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Atomic marketplace package registry export failed.');
+      }
+    } catch (err) {
+      try {
+        if (existsSync(tmpPath)) unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup error
+      }
+      throw err;
+    }
+  }
+
   /**
    * Acquires a kernel-enforced SQLite `BEGIN IMMEDIATE` write lock on `${persistPath}.lock.sqlite`.
-   * Unlike age-based `.lock` files, the OS kernel holds lock ownership for the ENTIRE lifetime of
-   * a live writer (even across arbitrarily long pauses) and releases it immediately upon process exit.
+   * SQLite `COMMIT` is the single authoritative commit point: the snapshot, store identity, and
+   * generation commit atomically inside SQLite first, and the JSON file export is atomically
+   * written ONLY after `COMMIT` succeeds. A failed `COMMIT` rolls back cleanly without exposing
+   * any new revision on disk.
    */
   private withKernelLock<T>(fn: () => T): T {
     if (!this.persistPath) return fn();
     const isOuter = this.lockDepth === 0;
     const db = isOuter ? this.ensureLockDb() : this.lockDb!;
     if (isOuter) {
+      this.pendingJsonExport = null;
       try {
         db.exec('BEGIN IMMEDIATE');
       } catch {
@@ -438,14 +501,36 @@ export class LiveMarketplaceRegistry {
       const res = fn();
       if (isOuter) {
         db.exec('COMMIT');
+        const pending = this.pendingJsonExport;
+        this.pendingJsonExport = null;
+        if (pending) {
+          this.writeJsonExportAtomic(pending.serialized);
+          this.storeId = pending.effectiveStoreId;
+        }
       }
       return res;
     } catch (err) {
       if (isOuter) {
+        const pending = this.pendingJsonExport;
+        this.pendingJsonExport = null;
         try {
           db.exec('ROLLBACK');
         } catch {
           // ignore rollback error
+        }
+        // If an initial commit rolled back before any snapshot file existed, remove the newly
+        // created sentinel so a failed initial commit leaves zero visible state on cold restart.
+        if (
+          pending?.createdNewSentinel &&
+          this.sentinelPath &&
+          existsSync(this.sentinelPath) &&
+          !existsSync(this.persistPath)
+        ) {
+          try {
+            unlinkSync(this.sentinelPath);
+          } catch {
+            // ignore cleanup error
+          }
         }
       }
       throw err;
@@ -516,17 +601,35 @@ export class LiveMarketplaceRegistry {
     }
   }
 
-  private readLockDbMeta(): { storeId: string; commitSeq: number } | null {
+  private readLockDbMeta(): { storeId: string; commitSeq: number; snapshotSha256?: string } | null {
     if (!this.lockDbPath) return null;
+    const queryDb = (db: SqliteLockDbLike): { storeId: string; commitSeq: number; snapshotSha256?: string } | null => {
+      const row = db
+        .prepare('SELECT store_id, commit_seq FROM registry_lock_meta WHERE id = 1')
+        .get();
+      if (!row || typeof row.store_id !== 'string' || typeof row.commit_seq !== 'number') {
+        return null;
+      }
+      let snapshotSha256: string | undefined;
+      try {
+        const snapRow = db
+          .prepare('SELECT snapshot_sha256 FROM registry_snapshot WHERE id = 1')
+          .get();
+        if (snapRow && typeof snapRow.snapshot_sha256 === 'string' && snapRow.snapshot_sha256.trim()) {
+          snapshotSha256 = snapRow.snapshot_sha256.trim().toLowerCase();
+        }
+      } catch {
+        // Older lock DB without registry_snapshot table
+      }
+      return {
+        storeId: row.store_id.trim(),
+        commitSeq: row.commit_seq,
+        ...(snapshotSha256 ? { snapshotSha256 } : {}),
+      };
+    };
     if (this.lockDb) {
       try {
-        const row = this.lockDb
-          .prepare('SELECT store_id, commit_seq FROM registry_lock_meta WHERE id = 1')
-          .get();
-        if (row && typeof row.store_id === 'string' && typeof row.commit_seq === 'number') {
-          return { storeId: row.store_id.trim(), commitSeq: row.commit_seq };
-        }
-        return null;
+        return queryDb(this.lockDb);
       } catch {
         throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Registry lock metadata is unreadable.');
       }
@@ -534,16 +637,13 @@ export class LiveMarketplaceRegistry {
     if (!existsSync(this.lockDbPath)) return null;
     let tempDb: SqliteLockDbLike | null = null;
     try {
-      tempDb = openKernelLockSqlite(this.lockDbPath, 500);
+      tempDb = openKernelLockSqlite(this.lockDbPath, 500, { skipSchemaInit: true });
       if (!tempDb) return null;
-      const row = tempDb
-        .prepare('SELECT store_id, commit_seq FROM registry_lock_meta WHERE id = 1')
-        .get();
-      if (row && typeof row.store_id === 'string' && typeof row.commit_seq === 'number') {
-        return { storeId: row.store_id.trim(), commitSeq: row.commit_seq };
+      return queryDb(tempDb);
+    } catch (err: any) {
+      if (String(err?.message || '').includes('no such table')) {
+        return null;
       }
-      return null;
-    } catch {
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Registry lock metadata is unreadable.');
     } finally {
       if (tempDb) {
@@ -593,6 +693,9 @@ export class LiveMarketplaceRegistry {
         listingId: rec.listingId,
         publisherDid: rec.publisherDid,
         artifactSha256: rec.artifactSha256.trim().toLowerCase(),
+        packageId: rec.packageId,
+        buyerDid: rec.buyerDid,
+        ...(rec.verifiedPurchase === true ? { verifiedPurchase: true } : {}),
       };
       addOwner(key, owner);
       if (rec.escrowId) addOwner(`escrow:${rec.escrowId.trim()}`, owner);
@@ -612,6 +715,8 @@ export class LiveMarketplaceRegistry {
             listingId: p.listingId?.trim() || lid,
             publisherDid: p.publisherDid?.trim() || live?.publisherDid || '',
             artifactSha256: (p.artifactSha256 || live?.manifest.artifactSha256 || '').trim().toLowerCase(),
+            ...(p.packageId?.trim() ? { packageId: p.packageId.trim() } : {}),
+            ...(p.buyerDid?.trim() ? { buyerDid: p.buyerDid.trim() } : {}),
           };
           if (p.escrowId?.trim()) addOwner(`escrow:${p.escrowId.trim()}`, owner);
           if (p.proofId?.trim()) addOwner(`proof:${p.proofId.trim()}`, owner);
@@ -631,6 +736,9 @@ export class LiveMarketplaceRegistry {
     listing: Pick<HostedMarketplaceListing, 'listingId' | 'publisherDid' | 'slug' | 'manifest'>,
     proof: VerifiedReputationProof,
   ): void {
+    const escrowId = proof.escrowId.trim();
+    const escrowKey = `escrow:${escrowId}`;
+    const prior = this.proofAttributions.get(escrowKey);
     const receiptDigest = computeReputationProofReceiptDigest(proof.buyerDecisionReceipt);
     const rec: ProofAttributionRecord = {
       listingId: listing.listingId,
@@ -638,12 +746,13 @@ export class LiveMarketplaceRegistry {
       packageId: listing.slug,
       artifactSha256: listing.manifest.artifactSha256.trim().toLowerCase(),
       buyerDid: proof.buyerDid.trim(),
-      escrowId: proof.escrowId.trim(),
+      escrowId,
       proofId: proof.proofId.trim(),
       receiptDigest,
-      recordedAt: proof.recordedAt || new Date().toISOString(),
+      ...(prior?.verifiedPurchase === true ? { verifiedPurchase: true } : {}),
+      recordedAt: prior?.recordedAt || proof.recordedAt || new Date().toISOString(),
     };
-    this.proofAttributions.set(`escrow:${rec.escrowId}`, rec);
+    this.proofAttributions.set(escrowKey, rec);
     if (rec.proofId) this.proofAttributions.set(`proof:${rec.proofId}`, rec);
     this.proofAttributions.set(`receipt:${receiptDigest}`, rec);
   }
@@ -651,7 +760,11 @@ export class LiveMarketplaceRegistry {
   /**
    * Durably records an authoritative settled purchase for a listing incarnation so later
    * reputation proofs for `escrowId` are cryptographically anchored to that exact listing,
-   * publisher, buyer, and artifact SHA-256.
+   * publisher, package, buyer, and artifact SHA-256.
+   *
+   * Strictly idempotent for identical 6-tuples (preserving the original timestamp and any
+   * attached review `proofId` / `receiptDigest` links across all three indexes) and fail-closed
+   * (`ESCROW_ATTRIBUTION_CONFLICT`) on any mismatch in buyer, package, listing, publisher, or artifact.
    */
   recordVerifiedPurchase(record: {
     listingId: string;
@@ -662,25 +775,55 @@ export class LiveMarketplaceRegistry {
     escrowId: string;
     recordedAt?: string;
   }): void {
+    const listingId = record.listingId.trim();
+    const publisherDid = record.publisherDid.trim();
+    const packageId = record.packageId.trim();
+    const artifactSha256 = record.artifactSha256.trim().toLowerCase();
+    const buyerDid = record.buyerDid.trim();
+    const escrowId = record.escrowId.trim();
+    if (!listingId || !publisherDid || !packageId || !buyerDid || !escrowId || !/^[a-f0-9]{64}$/.test(artifactSha256)) {
+      throw new Error('INVALID_PURCHASE_RECORD: All purchase attribution fields and 64-hex artifactSha256 are required.');
+    }
     this.withKernelLock(() => {
       this.syncFromDisk();
-      const escrowKey = `escrow:${record.escrowId.trim()}`;
+      const escrowKey = `escrow:${escrowId}`;
       const existing = this.proofAttributions.get(escrowKey);
-      if (
-        existing &&
-        (existing.listingId !== record.listingId.trim() ||
-          existing.publisherDid !== record.publisherDid.trim() ||
-          existing.artifactSha256.toLowerCase() !== record.artifactSha256.trim().toLowerCase())
-      ) {
-        throw new Error(`ESCROW_ATTRIBUTION_CONFLICT: Escrow '${record.escrowId}' is already bound to another listing.`);
+      if (existing) {
+        const matchesTuple =
+          existing.listingId === listingId &&
+          existing.publisherDid === publisherDid &&
+          existing.packageId === packageId &&
+          existing.artifactSha256.trim().toLowerCase() === artifactSha256 &&
+          existing.buyerDid === buyerDid &&
+          existing.escrowId === escrowId;
+        if (!matchesTuple) {
+          throw new Error(
+            `ESCROW_ATTRIBUTION_CONFLICT: Escrow '${escrowId}' is already bound to a different purchase tuple.`,
+          );
+        }
+        // Identical retry is a strict no-op when already marked as a verified purchase,
+        // preserving recordedAt, proofId, receiptDigest, and all three indexes intact.
+        if (existing.verifiedPurchase === true) {
+          return;
+        }
+        const upgraded: ProofAttributionRecord = {
+          ...existing,
+          verifiedPurchase: true,
+        };
+        this.proofAttributions.set(escrowKey, upgraded);
+        if (upgraded.proofId) this.proofAttributions.set(`proof:${upgraded.proofId}`, upgraded);
+        if (upgraded.receiptDigest) this.proofAttributions.set(`receipt:${upgraded.receiptDigest}`, upgraded);
+        this.saveToDisk();
+        return;
       }
       this.proofAttributions.set(escrowKey, {
-        listingId: record.listingId.trim(),
-        publisherDid: record.publisherDid.trim(),
-        packageId: record.packageId.trim(),
-        artifactSha256: record.artifactSha256.trim().toLowerCase(),
-        buyerDid: record.buyerDid.trim(),
-        escrowId: record.escrowId.trim(),
+        listingId,
+        publisherDid,
+        packageId,
+        artifactSha256,
+        buyerDid,
+        escrowId,
+        verifiedPurchase: true,
         recordedAt: record.recordedAt || new Date().toISOString(),
       });
       this.saveToDisk();
@@ -707,12 +850,13 @@ export class LiveMarketplaceRegistry {
       this.clearInMemoryState();
       return;
     }
-    let raw: string;
+    let rawExact: string;
     try {
-      raw = readFileSync(this.persistPath, 'utf8').trim();
+      rawExact = readFileSync(this.persistPath, 'utf8');
     } catch {
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storage is unreadable.');
     }
+    const raw = rawExact.trim();
     if (!raw) {
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted marketplace package registry snapshot is empty.');
     }
@@ -738,8 +882,16 @@ export class LiveMarketplaceRegistry {
     if (snapStoreId !== sentinel.storeId) {
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storeId does not match initialization sentinel.');
     }
-    if (dbMeta && dbMeta.commitSeq > 0 && dbMeta.storeId !== snapStoreId) {
-      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storeId does not match lock metadata.');
+    if (dbMeta && dbMeta.commitSeq > 0) {
+      if (dbMeta.storeId !== snapStoreId) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storeId does not match lock metadata.');
+      }
+      if (dbMeta.snapshotSha256) {
+        const diskSha = createHash('sha256').update(rawExact, 'utf8').digest('hex');
+        if (diskSha !== dbMeta.snapshotSha256) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted JSON snapshot digest does not match committed SQLite generation.');
+        }
+      }
     }
     if (!Array.isArray(parsed.listings)) {
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted listings collection is invalid.');
@@ -981,49 +1133,51 @@ export class LiveMarketplaceRegistry {
       revocationsUpdatedAt: this.revocationsUpdatedAt,
     };
     const serialized = JSON.stringify(snapshot, null, 2);
-    const tmpPath = `${this.persistPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-    try {
-      writeFileSync(tmpPath, serialized, 'utf8');
-      // Establish durable initialization sentinel BEFORE exposing the snapshot file so any
-      // initialization write failure leaves zero readable package state on disk.
-      if (!existingSentinel) {
-        this.writeSentinelAtomic({
-          schemaVersion: 1,
-          storeId: effectiveStoreId,
-          initializedAt: nowIso,
-        });
-      }
-      if (this.lockDb) {
-        this.lockDb
-          .prepare(
-            `INSERT INTO registry_lock_meta(id, store_id, commit_seq, updated_at)
-             VALUES (1, ?, 1, ?)
-             ON CONFLICT(id) DO UPDATE SET store_id = excluded.store_id, commit_seq = commit_seq + 1, updated_at = excluded.updated_at`,
-          )
-          .run(effectiveStoreId, nowIso);
-      }
-      let renamed = false;
-      for (let attempt = 0; attempt < 5; attempt += 1) {
-        try {
-          renameSync(tmpPath, this.persistPath);
-          renamed = true;
-          break;
-        } catch {
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-        }
-      }
-      if (!renamed) {
-        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Atomic marketplace package registry commit failed.');
-      }
-      this.storeId = effectiveStoreId;
-    } catch (err) {
-      try {
-        if (existsSync(tmpPath)) unlinkSync(tmpPath);
-      } catch {
-        // ignore cleanup error
-      }
-      throw err;
+    const snapshotSha256 = createHash('sha256').update(serialized, 'utf8').digest('hex');
+    // Establish durable initialization sentinel BEFORE SQLite COMMIT so any initialization
+    // write failure rolls back cleanly and leaves zero readable package state on disk.
+    if (!existingSentinel) {
+      this.writeSentinelAtomic({
+        schemaVersion: 1,
+        storeId: effectiveStoreId,
+        initializedAt: nowIso,
+      });
     }
+    if (this.lockDb) {
+      this.lockDb
+        .prepare(
+          `INSERT INTO registry_lock_meta(id, store_id, commit_seq, updated_at)
+           VALUES (1, ?, 1, ?)
+           ON CONFLICT(id) DO UPDATE SET store_id = excluded.store_id, commit_seq = commit_seq + 1, updated_at = excluded.updated_at`,
+        )
+        .run(effectiveStoreId, nowIso);
+      const seqRow = this.lockDb
+        .prepare('SELECT commit_seq FROM registry_lock_meta WHERE id = 1')
+        .get();
+      const nextCommitSeq = typeof seqRow?.commit_seq === 'number' ? seqRow.commit_seq : 1;
+      this.lockDb
+        .prepare(
+          `INSERT INTO registry_snapshot(id, store_id, commit_seq, snapshot_sha256, snapshot_json, updated_at)
+           VALUES (1, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             store_id = excluded.store_id,
+             commit_seq = excluded.commit_seq,
+             snapshot_sha256 = excluded.snapshot_sha256,
+             snapshot_json = excluded.snapshot_json,
+             updated_at = excluded.updated_at`,
+        )
+        .run(effectiveStoreId, nextCommitSeq, snapshotSha256, serialized, nowIso);
+      // Defer atomic JSON export until AFTER SQLite COMMIT succeeds inside withKernelLock()!
+      this.pendingJsonExport = {
+        serialized,
+        effectiveStoreId,
+        createdNewSentinel: !existingSentinel,
+      };
+      return;
+    }
+    // Fallback when invoked without an active SQLite lockDb (non-persisted / direct unit seam):
+    this.writeJsonExportAtomic(serialized);
+    this.storeId = effectiveStoreId;
   }
 
   private buildInMemoryRevocationList(): PublisherRevocationList {
@@ -1301,6 +1455,7 @@ export class LiveMarketplaceRegistry {
         publisherDid: effectiveDid,
         listingId: baseState?.listingId,
         requireExplicitListingBinding: rawIncomingProofs.length > 0,
+        requireVerifiedAttribution: rawIncomingProofs.length > 0,
         claimedProofOwners: preClaimedOwners,
       };
 
@@ -1468,13 +1623,16 @@ export class LiveMarketplaceRegistry {
               };
             }
 
-            // Re-verify inside the lock that no incoming proof was concurrently claimed by another listing!
+            // Re-verify inside the lock that EVERY incoming proof satisfies the full attribution tuple
+            // (listingId, publisherDid, packageId, artifactSha256, buyerDid, escrowId) and was not
+            // concurrently claimed by another listing!
             const liveClaimedOwners = this.buildClaimedProofOwners();
             const listingId = existing?.listingId || `pkg_${randomUUID()}`;
             for (const p of validatedIncomingProofs) {
               const receiptDigest = computeReputationProofReceiptDigest(p.buyerDecisionReceipt);
+              const escrowOwner = liveClaimedOwners.get(`escrow:${p.escrowId.trim()}`);
               const conflicting = [
-                liveClaimedOwners.get(`escrow:${p.escrowId.trim()}`),
+                escrowOwner,
                 liveClaimedOwners.get(`proof:${p.proofId.trim()}`),
                 liveClaimedOwners.get(`receipt:${receiptDigest}`),
               ].find(
@@ -1482,7 +1640,9 @@ export class LiveMarketplaceRegistry {
                   owner &&
                   (owner.listingId !== listingId ||
                     owner.publisherDid !== effectiveDid ||
-                    owner.artifactSha256.toLowerCase() !== targetSha),
+                    owner.artifactSha256.toLowerCase() !== targetSha ||
+                    (owner.packageId && owner.packageId !== slug) ||
+                    (owner.buyerDid && owner.buyerDid !== p.buyerDid.trim())),
               );
               if (conflicting) {
                 return {
@@ -1492,6 +1652,26 @@ export class LiveMarketplaceRegistry {
                     ok: false,
                     code: 'REPUTATION_PROOF_REJECTED',
                     error: 'Reputation proof rejected (PROOF_BOUND_TO_OTHER_LISTING).',
+                  },
+                };
+              }
+              const hasLiveRecordedPurchase = Boolean(
+                escrowOwner &&
+                  escrowOwner.verifiedPurchase === true &&
+                  escrowOwner.listingId === listingId &&
+                  escrowOwner.publisherDid === effectiveDid &&
+                  escrowOwner.artifactSha256.toLowerCase() === targetSha &&
+                  (!escrowOwner.packageId || escrowOwner.packageId === slug) &&
+                  (!escrowOwner.buyerDid || escrowOwner.buyerDid === p.buyerDid.trim()),
+              );
+              if (!hasLiveRecordedPurchase && !p.signedTerms) {
+                return {
+                  kind: 'done',
+                  result: {
+                    status: 400,
+                    ok: false,
+                    code: 'REPUTATION_PROOF_REJECTED',
+                    error: 'Reputation proof rejected (MISSING_VERIFIED_PURCHASE_OR_SIGNED_TERMS).',
                   },
                 };
               }
@@ -1618,12 +1798,14 @@ export class LiveMarketplaceRegistry {
     }
 
     // Verify the incoming proof strictly against THIS listing's `(listingId, publisherDid, artifactSha256)`
-    // and all previously attributed escrows/proofs/receipts before touching any kernel lock or disk snapshot!
+    // AND require authoritative purchase attribution (recorded purchase or verified signedTerms)
+    // before touching any kernel lock or disk snapshot!
     const singleBinding: ReputationProofBinding = {
       artifactSha256: targetSnapshot.artifactSha256,
       publisherDid: targetSnapshot.publisherDid,
       listingId: targetSnapshot.listingId,
       requireExplicitListingBinding: targetSnapshot.requireExplicitBinding,
+      requireVerifiedAttribution: true,
       claimedProofOwners: targetSnapshot.claimedProofOwners,
     };
     const singleVerdict = await computeProofBackedReputation(slug, [proof], singleBinding);
@@ -1689,11 +1871,13 @@ export class LiveMarketplaceRegistry {
               },
             };
           }
-          // Re-verify inside the lock that this escrow/proof/receipt was not concurrently claimed by another listing!
+          // Re-verify inside the lock that this escrow/proof/receipt satisfies the full attribution tuple
+          // and was not concurrently claimed by another listing!
           const liveClaimedOwners = this.buildClaimedProofOwners();
           const receiptDigest = computeReputationProofReceiptDigest(boundProof.buyerDecisionReceipt);
+          const escrowOwner = liveClaimedOwners.get(`escrow:${boundProof.escrowId.trim()}`);
           const conflicting = [
-            liveClaimedOwners.get(`escrow:${boundProof.escrowId.trim()}`),
+            escrowOwner,
             liveClaimedOwners.get(`proof:${boundProof.proofId.trim()}`),
             liveClaimedOwners.get(`receipt:${receiptDigest}`),
           ].find(
@@ -1701,7 +1885,9 @@ export class LiveMarketplaceRegistry {
               owner &&
               (owner.listingId !== liveListing.listingId ||
                 owner.publisherDid !== liveListing.publisherDid ||
-                owner.artifactSha256.toLowerCase() !== targetSnapshot.artifactSha256),
+                owner.artifactSha256.toLowerCase() !== targetSnapshot.artifactSha256 ||
+                (owner.packageId && owner.packageId !== slug) ||
+                (owner.buyerDid && owner.buyerDid !== boundProof.buyerDid.trim())),
           );
           if (conflicting) {
             return {
@@ -1710,6 +1896,25 @@ export class LiveMarketplaceRegistry {
                 status: 400,
                 ok: false,
                 error: 'Reputation proof rejected (PROOF_BOUND_TO_OTHER_LISTING).',
+              },
+            };
+          }
+          const hasLiveRecordedPurchase = Boolean(
+            escrowOwner &&
+              escrowOwner.verifiedPurchase === true &&
+              escrowOwner.listingId === liveListing.listingId &&
+              escrowOwner.publisherDid === liveListing.publisherDid &&
+              escrowOwner.artifactSha256.toLowerCase() === targetSnapshot.artifactSha256 &&
+              (!escrowOwner.packageId || escrowOwner.packageId === slug) &&
+              (!escrowOwner.buyerDid || escrowOwner.buyerDid === boundProof.buyerDid.trim()),
+          );
+          if (!hasLiveRecordedPurchase && !boundProof.signedTerms) {
+            return {
+              kind: 'done',
+              result: {
+                status: 400,
+                ok: false,
+                error: 'Reputation proof rejected (MISSING_VERIFIED_PURCHASE_OR_SIGNED_TERMS).',
               },
             };
           }

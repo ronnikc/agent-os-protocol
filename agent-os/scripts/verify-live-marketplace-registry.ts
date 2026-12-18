@@ -251,12 +251,20 @@ async function main(): Promise<void> {
       assert.equal(cliRes.ok, true);
 
       // Attach a cryptographically verified proof-backed reputation proof to Beta so Beta outranks Alpha
+      const betaListingId = registry.getPackage('zero-trust-ci-guard')?.listing.listingId;
+      assert.ok(betaListingId, 'Published Beta listing must expose a durable listingId');
       const buyerKey = generateKeyPairSync('ed25519');
-      const termsDigest = computeRequestTermsDigest({
+      const signedTerms = {
         title: 'Install zero-trust-ci-guard',
         category: 'marketplace',
-        terms: { packageId: 'zero-trust-ci-guard', artifactSha256: manifestBeta.artifactSha256 },
-      });
+        terms: {
+          packageId: 'zero-trust-ci-guard',
+          artifactSha256: manifestBeta.artifactSha256,
+          listingId: betaListingId,
+          publisherDid: verifiedPublisherB,
+        },
+      };
+      const termsDigest = computeRequestTermsDigest(signedTerms);
       const receiptPayload = buildDecisionReceiptPayload({
         request_id: 'escrow-beta-1',
         lobby_id: 'lobby-marketplace',
@@ -276,6 +284,9 @@ async function main(): Promise<void> {
         proofId: 'proof-beta-1',
         packageId: 'zero-trust-ci-guard',
         artifactSha256: manifestBeta.artifactSha256,
+        listingId: betaListingId,
+        publisherDid: verifiedPublisherB,
+        signedTerms,
         buyerDid: 'did:ccd:mainnet:cred:verified-buyer-1',
         escrowId: 'escrow-beta-1',
         escrowState: 'released',
