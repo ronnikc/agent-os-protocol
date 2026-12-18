@@ -850,6 +850,55 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     }
   }
 
+  // Delayed failure of unlock A must not clear the newer successful unlock B.
+  {
+    const tab = await mountWalletInstance();
+    const subtle = globalThis.crypto.subtle;
+    const own = Object.getOwnPropertyDescriptor(subtle, 'decrypt');
+    const decrypt = subtle.decrypt.bind(subtle);
+    let resume!: () => void;
+    let signal!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    const started = new Promise<void>(resolve => { signal = resolve; });
+    let calls = 0;
+    try {
+      Object.defineProperty(subtle, 'decrypt', {
+        configurable: true,
+        value: async (...args: Parameters<typeof decrypt>) => {
+          const first = ++calls === 1;
+          if (first) { signal(); await gate; }
+          return decrypt(...args);
+        },
+      });
+      tab.elements.get('wallet-passphrase')!.value = passA + '-wrong';
+      const unlock = tab.elements.get('btn-unlock-vault')!;
+      const first = unlock.click();
+      await Promise.race([started, first.then(() => { throw new Error('Expected pending unlock'); })]);
+      tab.elements.get('wallet-passphrase')!.value = passA;
+      const second = unlock.click();
+      await second;
+      const status = async () => (await tab.fakeWin.dispatchMessage({
+        channel: 'agent-os-wallet-signer/v1', requestId: 'superseded-error', type: 'GET_STATUS',
+      }))?.payload?.unlocked;
+      assert.equal(await status(), true, 'Newer correct unlock must succeed first');
+      const activeMessage = tab.elements.get('setup-status')!.textContent;
+      resume();
+      await first;
+      await flushMicrotasks(8);
+      assert.equal(tab.elements.get('vault-state-pill')!.textContent, 'Unlocked & Online');
+      if (await status() !== true) reviewFailures.push('Late wrong-password error cleared newer unlocked state');
+      if (tab.elements.get('setup-status')!.textContent !== activeMessage) {
+        reviewFailures.push('Late wrong-password error replaced newer success message');
+      }
+      assert.equal(dbVault.get('primary_v1')?.cipher.ciphertextHex, savedA.cipher.ciphertextHex);
+    } finally {
+      resume();
+      if (own) Object.defineProperty(subtle, 'decrypt', own);
+      else Reflect.deleteProperty(subtle, 'decrypt');
+      tab.cleanup();
+    }
+  }
+
   // Hold a real decrypt for A until another local tab has committed B.
   // The delayed unlock must never activate A under B's public metadata.
   for (const notify of [true, false]) {

@@ -922,7 +922,7 @@ $('btn-unlock-vault')?.addEventListener('click', async () => {
         });
     }
   } catch (err) {
-    if (opEpoch !== state.sessionEpoch) return;
+    if (opEpoch !== state.sessionEpoch || unlockOpId !== state.activeUnlockOpId) return;
     // Ensure failed unlock keeps wallet strictly locked and grants cleared
     state.unlockedPayload = null;
     state.passphraseInRam = '';
