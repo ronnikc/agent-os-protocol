@@ -1118,8 +1118,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       (isCcdNet
         ? liveRail!.payTo.trim() === quote.payeeAddress.trim()
         : liveRail!.payTo.trim().toLowerCase() === quote.payeeAddress.trim().toLowerCase());
-    const listingIdMatches = !quote.serviceListingId || svc.listingId === quote.serviceListingId;
-    const digestMatches = !quote.serviceTermsDigest || computeX402ServiceTermsDigest(svc) === quote.serviceTermsDigest;
+    // Require explicit server-bound listing incarnation ID and material offer terms digest
+    // before any first debit — never infer historical buyer consent from absent legacy fields!
+    const listingIdMatches = Boolean(quote.serviceListingId) && svc.listingId === quote.serviceListingId;
+    const digestMatches =
+      Boolean(quote.serviceTermsDigest) && computeX402ServiceTermsDigest(svc) === quote.serviceTermsDigest;
     const termsMatch =
       Boolean(liveRail) &&
       svc.slug === quote.serviceSlug &&
@@ -1132,8 +1135,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return {
         ok: false,
         status: 409,
-        code: 'QUOTE_TERMS_CHANGED',
-        error: `QUOTE_TERMS_CHANGED: Live offer terms or listing incarnation for "${svc.slug}" changed after order reservation; a fresh quote and any required owner approval are needed before debit.`,
+        code: !quote.serviceListingId || !quote.serviceTermsDigest ? 'QUOTE_LISTING_EVIDENCE_MISSING' : 'QUOTE_TERMS_CHANGED',
+        error:
+          !quote.serviceListingId || !quote.serviceTermsDigest
+            ? `QUOTE_LISTING_EVIDENCE_MISSING: Reservation for "${svc.slug}" lacks original listing identity/terms evidence; re-quote unsubmitted orders or reconcile uncertain submissions without inferring consent from the current listing.`
+            : `QUOTE_TERMS_CHANGED: Live offer terms or listing incarnation for "${svc.slug}" changed after order reservation; a fresh quote and any required owner approval are needed before debit.`,
       };
     }
     return { ok: true };
@@ -1367,18 +1373,39 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
                 'Live offer terms or listing incarnation changed at commit boundary; uncertain hold preserved without creating a seller payable.',
             };
           }
-          const debited = hostedTreasuryWorker.ledger.debitForHostedOrder({
-            ownerDid: ownerAuth.order.ownerDid,
-            sellerDid: ownerAuth.order.quote.sellerDid,
-            orderId: ownerAuth.order.orderId,
-            amountAtomic: ownerAuth.order.quote.purchaseAtomic,
-          });
-          return {
-            ok: true as const,
-            internalPaymentId: debited.internalPaymentId,
-            reconciledExistingDebit: false,
-            entryCreatedAt: debited.entry.createdAt,
-          };
+          try {
+            const debited = hostedTreasuryWorker.ledger.debitForHostedOrder({
+              ownerDid: ownerAuth.order.ownerDid,
+              sellerDid: ownerAuth.order.quote.sellerDid,
+              orderId: ownerAuth.order.orderId,
+              amountAtomic: ownerAuth.order.quote.purchaseAtomic,
+            });
+            return {
+              ok: true as const,
+              internalPaymentId: debited.internalPaymentId,
+              reconciledExistingDebit: false,
+              entryCreatedAt: debited.entry.createdAt,
+            };
+          } catch (err: any) {
+            const msg = err instanceof Error ? err.message : String(err);
+            const isConflict =
+              msg.includes('HOSTED_PILOT_CONFLICTING_SETTLEMENT') ||
+              msg.includes('HOSTED_PILOT_HOLD_RELEASED') ||
+              msg.includes('HOSTED_PILOT_INVALID_STATE');
+            if (isConflict) {
+              return {
+                ok: false as const,
+                status: 202,
+                reconciliationRequired: true,
+                code: msg.includes('HOSTED_PILOT_HOLD_RELEASED')
+                  ? 'HOSTED_ORDER_HOLD_RELEASED'
+                  : 'CONFLICTING_SETTLEMENT_ROUTE',
+                error:
+                  'Order has conflicting external payout or released-hold ledger state; paused for operator reconciliation without creating a seller payable or charging available funds.',
+              };
+            }
+            throw err;
+          }
         });
       },
       { operation: 'hosted.first_debit', resourceId: liveOrd.quote.serviceSlug, operationKey: `hosted_debit:${liveOrd.orderId}` },

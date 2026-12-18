@@ -28,10 +28,13 @@ import {
   type KeyObject,
 } from 'node:crypto';
 import {
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -185,82 +188,141 @@ export class LiveMarketplaceRegistry {
       this.revocationPrivateKey = privateKey;
       this.revocationPublicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
     }
-    if (this.persistPath) {
-      this.syncFromDisk();
+    if (this.persistPath && existsSync(this.persistPath)) {
+      try {
+        this.syncFromDisk({ strict: true });
+      } catch {
+        // Preserve damaged file on disk; subsequent reads/writes fail closed via strict syncFromDisk().
+      }
     }
   }
 
-  /** Reloads listings, listingIds, monotonic slugGenerations, proofs, and revocations from `persistPath` when configured. */
-  syncFromDisk(opts?: { strict?: boolean }): void {
+  /**
+   * Acquires a cross-process exclusive OS lockfile (`O_CREAT | O_EXCL`) around registry disk reads/writes
+   * so concurrent workers cannot clobber ownership, deletions, revocations, or reputation updates.
+   */
+  private withFileLock<T>(fn: () => T): T {
+    if (!this.persistPath) return fn();
+    mkdirSync(dirname(this.persistPath), { recursive: true });
+    const lockPath = `${this.persistPath}.lock`;
+    const deadline = Date.now() + 5_000;
+    let lockFd: number | null = null;
+    while (lockFd === null) {
+      try {
+        lockFd = openSync(lockPath, 'wx');
+      } catch (err: any) {
+        if (err?.code !== 'EEXIST') {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry lock could not be acquired.');
+        }
+        try {
+          const st = statSync(lockPath);
+          if (Date.now() - st.mtimeMs > 15_000) {
+            unlinkSync(lockPath);
+            continue;
+          }
+        } catch {
+          // Lock disappeared concurrently; retry immediately.
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry lock timed out.');
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      }
+    }
+    try {
+      return fn();
+    } finally {
+      try {
+        closeSync(lockFd);
+      } catch {
+        // ignore
+      }
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  /**
+   * Strictly reloads listings, listingIds, monotonic slugGenerations, proofs, and revocations
+   * from `persistPath`. If the persisted file exists and is empty, truncated, or malformed,
+   * ALWAYS fails closed (`MARKETPLACE_REGISTRY_UNAVAILABLE`) without leaking filesystem paths
+   * and NEVER overwrites the damaged file.
+   */
+  syncFromDisk(_opts?: { strict?: boolean }): void {
     if (!this.persistPath) return;
     if (!existsSync(this.persistPath)) {
       return;
     }
+    let raw: string;
     try {
-      const raw = readFileSync(this.persistPath, 'utf8').trim();
-      if (!raw) {
-        if (opts?.strict) {
-          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted marketplace registry file is empty.');
-        }
-        return;
+      raw = readFileSync(this.persistPath, 'utf8').trim();
+    } catch {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storage is unreadable.');
+    }
+    if (!raw) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted marketplace package registry snapshot is empty.');
+    }
+    let parsed: Partial<PersistedMarketplaceRegistrySnapshot>;
+    try {
+      parsed = JSON.parse(raw) as Partial<PersistedMarketplaceRegistrySnapshot>;
+    } catch {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted marketplace package registry snapshot is corrupted.');
+    }
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.listings)) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted marketplace package registry snapshot is malformed.');
+    }
+    this.listings.clear();
+    for (const item of parsed.listings) {
+      if (item && typeof item.slug === 'string' && item.slug.trim()) {
+        const rev = Number.isInteger(item.revision) && item.revision >= 1 ? item.revision : 1;
+        const listingId =
+          typeof item.listingId === 'string' && item.listingId.trim() ? item.listingId.trim() : `pkg_${randomUUID()}`;
+        this.listings.set(item.slug, { ...item, revision: rev, listingId });
       }
-      const parsed = JSON.parse(raw) as Partial<PersistedMarketplaceRegistrySnapshot>;
-      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.listings)) {
-        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted marketplace registry JSON is malformed.');
-      }
-      this.listings.clear();
-      for (const item of parsed.listings) {
-        if (item && typeof item.slug === 'string' && item.slug.trim()) {
-          const rev = Number.isInteger(item.revision) && item.revision >= 1 ? item.revision : 1;
-          const listingId =
-            typeof item.listingId === 'string' && item.listingId.trim() ? item.listingId.trim() : `pkg_${randomUUID()}`;
-          this.listings.set(item.slug, { ...item, revision: rev, listingId });
-        }
-      }
-      this.slugGenerations.clear();
-      if (parsed.slugGenerations && typeof parsed.slugGenerations === 'object') {
-        for (const [slug, gen] of Object.entries(parsed.slugGenerations)) {
-          if (typeof gen === 'number' && Number.isInteger(gen) && gen >= 0) {
-            this.slugGenerations.set(slug, gen);
-          }
-        }
-      }
-      for (const [slug, item] of this.listings.entries()) {
-        this.slugGenerations.set(slug, Math.max(this.slugGenerations.get(slug) ?? 0, item.revision));
-      }
-      this.proofsBySlug.clear();
-      if (parsed.proofsBySlug && typeof parsed.proofsBySlug === 'object') {
-        for (const [slug, proofs] of Object.entries(parsed.proofsBySlug)) {
-          if (Array.isArray(proofs)) {
-            this.proofsBySlug.set(slug, proofs);
-          }
+    }
+    this.slugGenerations.clear();
+    if (parsed.slugGenerations && typeof parsed.slugGenerations === 'object') {
+      for (const [slug, gen] of Object.entries(parsed.slugGenerations)) {
+        if (typeof gen === 'number' && Number.isInteger(gen) && gen >= 0) {
+          this.slugGenerations.set(slug, gen);
         }
       }
-      this.revokedPublisherDids.clear();
-      if (Array.isArray(parsed.revokedPublisherDids)) {
-        for (const did of parsed.revokedPublisherDids) {
-          if (typeof did === 'string' && did.trim()) this.revokedPublisherDids.add(did.trim());
+    }
+    for (const [slug, item] of this.listings.entries()) {
+      this.slugGenerations.set(slug, Math.max(this.slugGenerations.get(slug) ?? 0, item.revision));
+    }
+    this.proofsBySlug.clear();
+    if (parsed.proofsBySlug && typeof parsed.proofsBySlug === 'object') {
+      for (const [slug, proofs] of Object.entries(parsed.proofsBySlug)) {
+        if (Array.isArray(proofs)) {
+          this.proofsBySlug.set(slug, proofs);
         }
       }
-      this.revokedArtifactSha256s.clear();
-      if (Array.isArray(parsed.revokedArtifactSha256s)) {
-        for (const sha of parsed.revokedArtifactSha256s) {
-          if (typeof sha === 'string' && sha.trim()) this.revokedArtifactSha256s.add(sha.trim().toLowerCase());
-        }
+    }
+    this.revokedPublisherDids.clear();
+    if (Array.isArray(parsed.revokedPublisherDids)) {
+      for (const did of parsed.revokedPublisherDids) {
+        if (typeof did === 'string' && did.trim()) this.revokedPublisherDids.add(did.trim());
       }
-      this.activePublisherKeys.clear();
-      if (parsed.activePublisherKeys && typeof parsed.activePublisherKeys === 'object') {
-        for (const [did, pem] of Object.entries(parsed.activePublisherKeys)) {
-          if (typeof pem === 'string') this.activePublisherKeys.set(did, pem);
-        }
+    }
+    this.revokedArtifactSha256s.clear();
+    if (Array.isArray(parsed.revokedArtifactSha256s)) {
+      for (const sha of parsed.revokedArtifactSha256s) {
+        if (typeof sha === 'string' && sha.trim()) this.revokedArtifactSha256s.add(sha.trim().toLowerCase());
       }
-      if (typeof parsed.revocationsUpdatedAt === 'string' && parsed.revocationsUpdatedAt.trim()) {
-        this.revocationsUpdatedAt = parsed.revocationsUpdatedAt;
+    }
+    this.activePublisherKeys.clear();
+    if (parsed.activePublisherKeys && typeof parsed.activePublisherKeys === 'object') {
+      for (const [did, pem] of Object.entries(parsed.activePublisherKeys)) {
+        if (typeof pem === 'string') this.activePublisherKeys.set(did, pem);
       }
-    } catch (err) {
-      if (opts?.strict) {
-        throw err;
-      }
+    }
+    if (typeof parsed.revocationsUpdatedAt === 'string' && parsed.revocationsUpdatedAt.trim()) {
+      this.revocationsUpdatedAt = parsed.revocationsUpdatedAt;
     }
   }
 
@@ -279,15 +341,23 @@ export class LiveMarketplaceRegistry {
     };
     const tmpPath = `${this.persistPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
     writeFileSync(tmpPath, JSON.stringify(snapshot, null, 2), 'utf8');
-    try {
-      renameSync(tmpPath, this.persistPath);
-    } catch {
-      writeFileSync(this.persistPath, JSON.stringify(snapshot, null, 2), 'utf8');
+    let renamed = false;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        renameSync(tmpPath, this.persistPath);
+        renamed = true;
+        break;
+      } catch {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+    }
+    if (!renamed) {
       try {
         unlinkSync(tmpPath);
       } catch {
         // ignore cleanup error
       }
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Atomic marketplace package registry commit failed.');
     }
   }
 
@@ -317,24 +387,30 @@ export class LiveMarketplaceRegistry {
   }
 
   revokePublisher(publisherDid: string): void {
-    this.syncFromDisk();
-    this.revokedPublisherDids.add(publisherDid.trim());
-    this.revocationsUpdatedAt = new Date().toISOString();
-    this.saveToDisk();
+    this.withFileLock(() => {
+      this.syncFromDisk();
+      this.revokedPublisherDids.add(publisherDid.trim());
+      this.revocationsUpdatedAt = new Date().toISOString();
+      this.saveToDisk();
+    });
   }
 
   revokeArtifactSha256(sha256: string): void {
-    this.syncFromDisk();
-    this.revokedArtifactSha256s.add(sha256.trim().toLowerCase());
-    this.revocationsUpdatedAt = new Date().toISOString();
-    this.saveToDisk();
+    this.withFileLock(() => {
+      this.syncFromDisk();
+      this.revokedArtifactSha256s.add(sha256.trim().toLowerCase());
+      this.revocationsUpdatedAt = new Date().toISOString();
+      this.saveToDisk();
+    });
   }
 
   setActivePublisherKey(publisherDid: string, publicKeyPem: string): void {
-    this.syncFromDisk();
-    this.activePublisherKeys.set(publisherDid.trim(), publicKeyPem.trim());
-    this.revocationsUpdatedAt = new Date().toISOString();
-    this.saveToDisk();
+    this.withFileLock(() => {
+      this.syncFromDisk();
+      this.activePublisherKeys.set(publisherDid.trim(), publicKeyPem.trim());
+      this.revocationsUpdatedAt = new Date().toISOString();
+      this.saveToDisk();
+    });
   }
 
   setModerationPolicy(policy: PublisherModerationPolicy | null): void {
@@ -447,10 +523,21 @@ export class LiveMarketplaceRegistry {
     }
 
     // 2. Cryptographic signature, SHA-256 digest, revocation list & static safety verification
+    let preRevocationList: PublisherRevocationList;
+    try {
+      preRevocationList = this.getRevocationList();
+    } catch {
+      return {
+        status: 503,
+        ok: false,
+        code: 'MARKETPLACE_REGISTRY_UNAVAILABLE',
+        error: 'MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storage is currently unavailable.',
+      };
+    }
     const verifyRes = verifyMarketplacePackageWithRevocation(
       input.manifest,
       input.artifactContent,
-      this.getRevocationList(),
+      preRevocationList,
       { minSafetyScore: this.minSafetyScore },
     );
 
@@ -474,14 +561,14 @@ export class LiveMarketplaceRegistry {
       };
     }
 
-    const existingProofs = this.proofsBySlug.get(slug) ?? [];
-    const mergedProofs = input.reputationProofs?.length
-      ? [...existingProofs, ...input.reputationProofs]
-      : existingProofs;
-    this.proofsBySlug.set(slug, mergedProofs);
+    // Do NOT mutate `this.proofsBySlug` before ownership, moderation, and revocation checks succeed inside the lock!
+    const existingProofsPre = this.proofsBySlug.get(slug) ?? [];
+    const candidateProofs = input.reputationProofs?.length
+      ? [...existingProofsPre, ...input.reputationProofs]
+      : existingProofsPre;
+    const reputation = await computeProofBackedReputation(slug, candidateProofs);
 
-    const reputation = await computeProofBackedReputation(slug, mergedProofs);
-    // Serialize live moderation revalidation & local commit atomically under moderation SQLite lock!
+    // Serialize live moderation revalidation, strict disk reload, ownership check, revocation check, & atomic commit!
     const commitListing = (postMod: { suspended: boolean; unavailable?: boolean; appealRef?: string; error?: string }) => {
       if (postMod.unavailable) {
         return {
@@ -500,33 +587,75 @@ export class LiveMarketplaceRegistry {
           error: 'PUBLISHER_SUSPENDED: Publisher account is currently suspended from publishing or updating packages.',
         };
       }
-      this.syncFromDisk();
-      const now = new Date().toISOString();
-      const existing = this.listings.get(slug);
-      const prevHigh = Math.max(existing?.revision ?? 0, this.slugGenerations.get(slug) ?? 0);
-      const nextRevision = prevHigh + 1;
-      const listingId = existing?.listingId || `pkg_${randomUUID()}`;
-      this.slugGenerations.set(slug, nextRevision);
-      const listing: HostedMarketplaceListing = {
-        listingId,
-        slug,
-        revision: nextRevision,
-        manifest: input.manifest,
-        artifactContent: input.artifactContent,
-        publishedAt: existing?.publishedAt ?? now,
-        updatedAt: now,
-        publisherDid: effectiveDid,
-        safetyScore: verifyRes.safetyReport.safetyScore,
-        reputation,
-      };
-      this.listings.set(slug, listing);
-      this.saveToDisk();
-      return {
-        status: 201,
-        ok: true,
-        code: 'PACKAGE_PUBLISHED',
-        listing,
-      };
+      try {
+        return this.withFileLock(() => {
+          this.syncFromDisk();
+          // Re-verify revocations against freshest persisted state inside lock!
+          const liveSha = input.manifest.artifactSha256.toLowerCase();
+          if (this.revokedPublisherDids.has(effectiveDid)) {
+            return {
+              status: 403,
+              ok: false,
+              code: 'PUBLISHER_REVOKED',
+              error: 'PUBLISHER_REVOKED: Publisher DID is revoked.',
+            };
+          }
+          if (this.revokedArtifactSha256s.has(liveSha)) {
+            return {
+              status: 403,
+              ok: false,
+              code: 'ARTIFACT_REVOKED',
+              error: 'ARTIFACT_REVOKED: Package artifact SHA-256 is revoked.',
+            };
+          }
+          const now = new Date().toISOString();
+          const existing = this.listings.get(slug);
+          // P0 Ownership check: a different publisher MUST NEVER overwrite an existing package under the same slug!
+          if (existing && existing.publisherDid !== effectiveDid) {
+            return {
+              status: 403,
+              ok: false,
+              code: 'PACKAGE_OWNERSHIP_CONFLICT',
+              error: `Package '${slug}' is already owned by another verified publisher.`,
+            };
+          }
+          const prevHigh = Math.max(existing?.revision ?? 0, this.slugGenerations.get(slug) ?? 0);
+          const nextRevision = prevHigh + 1;
+          const listingId = existing?.listingId || `pkg_${randomUUID()}`;
+          this.slugGenerations.set(slug, nextRevision);
+          const mergedProofsLive = input.reputationProofs?.length
+            ? [...(this.proofsBySlug.get(slug) ?? []), ...input.reputationProofs]
+            : (this.proofsBySlug.get(slug) ?? []);
+          this.proofsBySlug.set(slug, mergedProofsLive);
+          const listing: HostedMarketplaceListing = {
+            listingId,
+            slug,
+            revision: nextRevision,
+            manifest: input.manifest,
+            artifactContent: input.artifactContent,
+            publishedAt: existing?.publishedAt ?? now,
+            updatedAt: now,
+            publisherDid: effectiveDid,
+            safetyScore: verifyRes.safetyReport.safetyScore,
+            reputation,
+          };
+          this.listings.set(slug, listing);
+          this.saveToDisk();
+          return {
+            status: 201,
+            ok: true,
+            code: 'PACKAGE_PUBLISHED',
+            listing,
+          };
+        });
+      } catch {
+        return {
+          status: 503,
+          ok: false,
+          code: 'MARKETPLACE_REGISTRY_UNAVAILABLE',
+          error: 'MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storage is currently unavailable.',
+        };
+      }
     };
     if (this.moderationPolicy && typeof this.moderationPolicy.withSerializedCheck === 'function') {
       return this.moderationPolicy.withSerializedCheck(
@@ -547,19 +676,105 @@ export class LiveMarketplaceRegistry {
     reputation?: ProofBackedReputationSummary;
     error?: string;
   }> {
-    this.syncFromDisk();
-    const listing = this.listings.get(slug);
-    if (!listing) {
-      return { status: 404, ok: false, error: `Package '${slug}' not found.` };
+    let targetSnapshot: {
+      listingId: string;
+      revision: number;
+      publisherDid: string;
+      artifactSha256: string;
+      baseProofs: VerifiedReputationProof[];
+    };
+    try {
+      this.syncFromDisk();
+      const listing = this.listings.get(slug);
+      if (!listing) {
+        return { status: 404, ok: false, error: `Package '${slug}' not found.` };
+      }
+      targetSnapshot = {
+        listingId: listing.listingId,
+        revision: listing.revision,
+        publisherDid: listing.publisherDid,
+        artifactSha256: listing.manifest.artifactSha256.toLowerCase(),
+        baseProofs: [...(this.proofsBySlug.get(slug) ?? [])],
+      };
+    } catch {
+      return {
+        status: 503,
+        ok: false,
+        error: 'MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storage is currently unavailable.',
+      };
     }
-    const existing = this.proofsBySlug.get(slug) ?? [];
-    const next = [...existing, proof];
-    const reputation = await computeProofBackedReputation(slug, next);
-    this.proofsBySlug.set(slug, next);
-    listing.reputation = reputation;
-    listing.updatedAt = new Date().toISOString();
-    this.saveToDisk();
-    return { status: 200, ok: true, reputation };
+
+    // Verify the incoming proof itself before touching any lock or disk snapshot!
+    const singleVerdict = await computeProofBackedReputation(slug, [proof]);
+    if (singleVerdict.rejectedProofs.length > 0 || singleVerdict.verifiedBuyerCount === 0) {
+      return {
+        status: 400,
+        ok: false,
+        error: `Reputation proof rejected (${singleVerdict.rejectedProofs[0]?.reason ?? 'INVALID_PROOF'}).`,
+      };
+    }
+
+    let baseProofs = targetSnapshot.baseProofs;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const candidateProofs = [...baseProofs, proof];
+      const reputation = await computeProofBackedReputation(slug, candidateProofs);
+      try {
+        const outcome = this.withFileLock<
+          | { kind: 'done'; result: { status: number; ok: boolean; reputation?: ProofBackedReputationSummary; error?: string } }
+          | { kind: 'retry'; freshProofs: VerifiedReputationProof[] }
+        >(() => {
+          this.syncFromDisk();
+          const liveListing = this.listings.get(slug);
+          if (
+            !liveListing ||
+            liveListing.listingId !== targetSnapshot.listingId ||
+            liveListing.revision !== targetSnapshot.revision ||
+            liveListing.publisherDid !== targetSnapshot.publisherDid ||
+            liveListing.manifest.artifactSha256.toLowerCase() !== targetSnapshot.artifactSha256
+          ) {
+            return {
+              kind: 'done',
+              result: {
+                status: 409,
+                ok: false,
+                error: `Package '${slug}' was removed or updated before reputation proof committed; stale update discarded.`,
+              },
+            };
+          }
+          if (
+            this.revokedPublisherDids.has(liveListing.publisherDid) ||
+            this.revokedArtifactSha256s.has(targetSnapshot.artifactSha256)
+          ) {
+            return {
+              kind: 'done',
+              result: {
+                status: 409,
+                ok: false,
+                error: `Package '${slug}' or its publisher was revoked before reputation proof committed; stale update discarded.`,
+              },
+            };
+          }
+          const liveProofs = this.proofsBySlug.get(slug) ?? [];
+          if (liveProofs.length !== baseProofs.length) {
+            return { kind: 'retry', freshProofs: [...liveProofs] };
+          }
+          this.proofsBySlug.set(slug, candidateProofs);
+          liveListing.reputation = reputation;
+          liveListing.updatedAt = new Date().toISOString();
+          this.saveToDisk();
+          return { kind: 'done', result: { status: 200, ok: true, reputation } };
+        });
+        if (outcome.kind === 'done') return outcome.result;
+        baseProofs = outcome.freshProofs;
+      } catch {
+        return {
+          status: 503,
+          ok: false,
+          error: 'MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storage is currently unavailable.',
+        };
+      }
+    }
+    return { status: 409, ok: false, error: `Concurrent reputation updates conflicted on '${slug}'; please retry.` };
   }
 
   getPackage(
@@ -609,38 +824,49 @@ export class LiveMarketplaceRegistry {
     actorDid: string,
     opts?: { isAdmin?: boolean; revokeArtifact?: boolean },
   ): { status: number; ok: boolean; code: string; deleted?: string; revokedArtifactSha256?: string; error?: string } {
-    this.syncFromDisk();
-    const listing = this.listings.get(slug);
-    if (!listing) {
-      return { status: 404, ok: false, code: 'PACKAGE_NOT_FOUND', error: `Package '${slug}' not found.` };
-    }
-    const cleanActor = String(actorDid || '').trim();
-    const isOwner = listing.publisherDid === cleanActor;
-    const isAdmin = Boolean(opts?.isAdmin);
-    if (!isOwner && !isAdmin) {
+    try {
+      return this.withFileLock(() => {
+        this.syncFromDisk();
+        const listing = this.listings.get(slug);
+        if (!listing) {
+          return { status: 404, ok: false, code: 'PACKAGE_NOT_FOUND', error: `Package '${slug}' not found.` };
+        }
+        const cleanActor = String(actorDid || '').trim();
+        const isOwner = listing.publisherDid === cleanActor;
+        const isAdmin = Boolean(opts?.isAdmin);
+        if (!isOwner && !isAdmin) {
+          return {
+            status: 403,
+            ok: false,
+            code: PUBLISHER_IDENTITY_REQUIRED_CODE,
+            error: `Only publisher '${listing.publisherDid}' or a verified platform admin can unpublish/delete '${slug}'.`,
+          };
+        }
+        this.slugGenerations.set(slug, Math.max(this.slugGenerations.get(slug) ?? 0, listing.revision));
+        this.listings.delete(slug);
+        let revokedSha: string | undefined;
+        if (opts?.revokeArtifact && listing.manifest.artifactSha256) {
+          revokedSha = listing.manifest.artifactSha256.toLowerCase();
+          this.revokedArtifactSha256s.add(revokedSha);
+          this.revocationsUpdatedAt = new Date().toISOString();
+        }
+        this.saveToDisk();
+        return {
+          status: 200,
+          ok: true,
+          code: 'PACKAGE_UNPUBLISHED',
+          deleted: slug,
+          ...(revokedSha ? { revokedArtifactSha256: revokedSha } : {}),
+        };
+      });
+    } catch {
       return {
-        status: 403,
+        status: 503,
         ok: false,
-        code: PUBLISHER_IDENTITY_REQUIRED_CODE,
-        error: `Only publisher '${listing.publisherDid}' or a verified platform admin can unpublish/delete '${slug}'.`,
+        code: 'MARKETPLACE_REGISTRY_UNAVAILABLE',
+        error: 'MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storage is currently unavailable.',
       };
     }
-    this.slugGenerations.set(slug, Math.max(this.slugGenerations.get(slug) ?? 0, listing.revision));
-    this.listings.delete(slug);
-    let revokedSha: string | undefined;
-    if (opts?.revokeArtifact && listing.manifest.artifactSha256) {
-      revokedSha = listing.manifest.artifactSha256.toLowerCase();
-      this.revokedArtifactSha256s.add(revokedSha);
-      this.revocationsUpdatedAt = new Date().toISOString();
-    }
-    this.saveToDisk();
-    return {
-      status: 200,
-      ok: true,
-      code: 'PACKAGE_UNPUBLISHED',
-      deleted: slug,
-      ...(revokedSha ? { revokedArtifactSha256: revokedSha } : {}),
-    };
   }
 
   search(params: {
@@ -756,16 +982,35 @@ export async function handleMarketplaceRegistryRoutes(
       json({ ok: true, count: items.length, packages: items });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const isRegUnavailable = msg.includes('MARKETPLACE_REGISTRY_UNAVAILABLE');
+      const isModUnavailable = msg.includes('MODERATION_STORE_UNAVAILABLE');
       json(
-        { ok: false, code: 'MODERATION_STORE_UNAVAILABLE', error: msg },
-        msg.includes('MODERATION_STORE_UNAVAILABLE') ? 503 : 500,
+        {
+          ok: false,
+          code: isRegUnavailable ? 'MARKETPLACE_REGISTRY_UNAVAILABLE' : 'MODERATION_STORE_UNAVAILABLE',
+          error: isRegUnavailable
+            ? 'MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storage is currently unavailable.'
+            : msg,
+        },
+        isRegUnavailable || isModUnavailable ? 503 : 500,
       );
     }
     return true;
   }
 
   if (path === '/api/v1/marketplace/revocations' && req.method === 'GET') {
-    json({ ok: true, ...registry.getSignedRevocationList() });
+    try {
+      json({ ok: true, ...registry.getSignedRevocationList() });
+    } catch {
+      json(
+        {
+          ok: false,
+          code: 'MARKETPLACE_REGISTRY_UNAVAILABLE',
+          error: 'MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storage is currently unavailable.',
+        },
+        503,
+      );
+    }
     return true;
   }
 
@@ -792,9 +1037,17 @@ export async function handleMarketplaceRegistryRoutes(
       json({ ok: true, package: found.listing, revoked: found.revoked });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const isRegUnavailable = msg.includes('MARKETPLACE_REGISTRY_UNAVAILABLE');
+      const isModUnavailable = msg.includes('MODERATION_STORE_UNAVAILABLE');
       json(
-        { ok: false, code: 'MODERATION_STORE_UNAVAILABLE', error: msg },
-        msg.includes('MODERATION_STORE_UNAVAILABLE') ? 503 : 500,
+        {
+          ok: false,
+          code: isRegUnavailable ? 'MARKETPLACE_REGISTRY_UNAVAILABLE' : 'MODERATION_STORE_UNAVAILABLE',
+          error: isRegUnavailable
+            ? 'MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storage is currently unavailable.'
+            : msg,
+        },
+        isRegUnavailable || isModUnavailable ? 503 : 500,
       );
     }
     return true;

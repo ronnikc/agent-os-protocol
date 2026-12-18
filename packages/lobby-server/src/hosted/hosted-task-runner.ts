@@ -2027,9 +2027,14 @@ export class HostedTaskRunner {
         const payeeMatches = isCcdNetwork
           ? order.quote.payeeAddress.trim() === quote.payeeAddress.trim()
           : order.quote.payeeAddress.trim().toLowerCase() === quote.payeeAddress.trim().toLowerCase();
-        const listingIdentityMatches =
-          (!order.quote.serviceListingId || order.quote.serviceListingId === quote.serviceListingId) &&
-          (!order.quote.serviceTermsDigest || order.quote.serviceTermsDigest === quote.serviceTermsDigest);
+        const requiresListingBinding = Boolean(quote.serviceListingId || quote.serviceTermsDigest);
+        const listingIdentityMatches = requiresListingBinding
+          ? Boolean(order.quote.serviceListingId) &&
+            order.quote.serviceListingId === quote.serviceListingId &&
+            Boolean(order.quote.serviceTermsDigest) &&
+            order.quote.serviceTermsDigest === quote.serviceTermsDigest
+          : (!order.quote.serviceListingId || order.quote.serviceListingId === quote.serviceListingId) &&
+            (!order.quote.serviceTermsDigest || order.quote.serviceTermsDigest === quote.serviceTermsDigest);
         const quoteTermsMatch =
           order.quote.serviceSlug === quote.serviceSlug &&
           order.quote.purchaseAtomic === quote.purchaseAtomic &&
@@ -2234,13 +2239,29 @@ export class HostedTaskRunner {
                 if (!ownerAuth.ok) {
                   return { ok: false as const, error: ownerAuth.error };
                 }
-                const debited = this.hostedTreasuryWorker.ledger.debitForHostedOrder({
-                  ownerDid: ownerAuth.order.ownerDid,
-                  sellerDid: ownerAuth.order.quote.sellerDid,
-                  orderId: ownerAuth.order.orderId,
-                  amountAtomic: ownerAuth.order.quote.purchaseAtomic,
-                });
-                return { ok: true as const, internalPaymentId: debited.internalPaymentId };
+                try {
+                  const debited = this.hostedTreasuryWorker.ledger.debitForHostedOrder({
+                    ownerDid: ownerAuth.order.ownerDid,
+                    sellerDid: ownerAuth.order.quote.sellerDid,
+                    orderId: ownerAuth.order.orderId,
+                    amountAtomic: ownerAuth.order.quote.purchaseAtomic,
+                  });
+                  return { ok: true as const, internalPaymentId: debited.internalPaymentId };
+                } catch (err: any) {
+                  const msg = err instanceof Error ? err.message : String(err);
+                  if (
+                    msg.includes('HOSTED_PILOT_CONFLICTING_SETTLEMENT') ||
+                    msg.includes('HOSTED_PILOT_HOLD_RELEASED') ||
+                    msg.includes('HOSTED_PILOT_INVALID_STATE')
+                  ) {
+                    return {
+                      ok: false as const,
+                      error:
+                        'Order has conflicting external payout or released-hold ledger state; paused for operator reconciliation without creating a seller payable.',
+                    };
+                  }
+                  throw err;
+                }
               });
               if (!serializedFallback.ok) {
                 saveStatus(

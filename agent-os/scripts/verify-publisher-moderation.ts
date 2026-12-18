@@ -34,7 +34,7 @@ import {
   buildModerationActionAuthMessage,
 } from '../../packages/lobby-server/src/moderation/publisher-moderation-store.js';
 import { publishMarketplacePackage } from './marketplace-cli.js';
-import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync, copyFileSync, existsSync, mkdtempSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -409,6 +409,67 @@ async function main(): Promise<void> {
         artifactContent: pkgArtifactA,
         privateKey: pkgKeyA.privateKey,
       });
+
+      // Independent local regression: two registry instances share one real persistent store.
+      // Publishers are synthetic. No tokens, wallet or external operations are used here.
+      {
+        const mod = new PublisherModerationStore({ dbPath: join(tmpDir, 'registry-review.sqlite') });
+        try {
+          const registry = (id: string) => new LiveMarketplaceRegistry({
+            persistPath: join(tmpDir, 'review-' + id + '.json'), moderationPolicy: mod,
+          });
+          const first = { publisherDid: sellerAMainnetDid, manifest: pkgManifestA, artifactContent: pkgArtifactA };
+          const slug = pkgManifestA.packageId;
+          const regA = registry('ownership');
+          assert.equal((await regA.publish(first)).ok, true);
+          const contentB = pkgArtifactA.replace('Seller A', 'Seller B');
+          const { manifest: signedB } = signMarketplaceManifest({
+            packageId: slug, kind: 'skill', version: '1.0.0', title: 'Seller B Verified Pack',
+            description: 'Synthetic test skill pack for Seller B.', publisherDid: sellerBMainnetDid,
+            artifactContent: contentB, privateKey: generateKeyPairSync('ed25519').privateKey,
+          });
+          const second = { publisherDid: sellerBMainnetDid, manifest: signedB, artifactContent: contentB };
+          assert.equal((await registry('own-control').publish(second)).ok, true, 'B is a valid standalone publisher');
+          const collision = await registry('ownership').publish(second);
+          const reloaded = registry('ownership').getPackage(slug);
+          if (collision.ok || reloaded?.listing.publisherDid !== sellerAMainnetDid ||
+              reloaded?.listing.manifest.artifactSha256 !== pkgManifestA.artifactSha256) {
+            reviewFailures.push('A second signed publisher replaced an existing package belonging to A');
+          }
+
+          const writer = registry('concurrent');
+          const worker = registry('concurrent');
+          assert.equal((await writer.publish(first)).ok, true);
+          // Even a rejected reputation vote must not write an outdated copy of the whole registry.
+          const pending = worker.addReputationProof(slug, {
+            proofId: 'non-counting-review-fixture', packageId: 'unrelated-pack',
+          } as Parameters<LiveMarketplaceRegistry['addReputationProof']>[1]);
+          const deletion = writer.unpublishPackage(slug, sellerAMainnetDid, { revokeArtifact: true });
+          assert.equal(deletion.ok, true);
+          const deletionVisible = () => {
+            const fresh = registry('concurrent');
+            return !fresh.getPackage(slug, { includeSuspended: true }) &&
+              fresh.getRevocationList().revokedArtifactSha256s.includes(pkgManifestA.artifactSha256);
+          };
+          assert(deletionVisible(), 'Delete and revocation must be committed before pending update resumes');
+          await pending;
+          if (!deletionVisible()) reviewFailures.push('A stale package reputation update undid deletion or revocation');
+
+          // Fault injection only. Exercise the configured JSON backend after an unreadable snapshot.
+          const initial = registry('damage');
+          assert.equal((await initial.publish(first)).ok, true);
+          const damaged = join(tmpDir, 'review-damage.json');
+          writeFileSync(damaged, '{', 'utf8');
+          let successAfterDamage = false;
+          try { successAfterDamage = (await registry('damage').publish(first)).ok; }
+          catch { /* Refusing startup or a write is acceptable. Check the original file below. */ }
+          if (successAfterDamage || readFileSync(damaged, 'utf8') !== '{') {
+            reviewFailures.push('Cold publication overwrote a damaged package registry');
+          }
+        } finally {
+          mod.close();
+        }
+      }
 
       const origNodeEnv = process.env.NODE_ENV;
       const origAosEnv = process.env.AGENT_OS_ENV;
@@ -2434,7 +2495,7 @@ async function main(): Promise<void> {
         });
         const accBase = `http://127.0.0.1:${accSrv.port}`;
         try {
-          const reserveAccOrder = async (budgetId: string, idem: string, quoteTtlMs = 600_000) => {
+          const reserveAccOrder = async (budgetId: string, idem: string, quoteTtlMs = 600_000, live = accOriginalSvc) => {
             const r = await fetch(`${accBase}/api/v1/spend-control/orders/reserve`, {
               method: 'POST',
               headers: { 'content-type': 'application/json', authorization: `Bearer ${buyer1Tok}` },
@@ -2459,8 +2520,8 @@ async function main(): Promise<void> {
             });
             assert.equal(r.status, 200, `reserve ${idem} must succeed`);
             const j = (await r.json()) as { order: { orderId: string; quote: { serviceListingId?: string; serviceTermsDigest?: string } } };
-            assert.equal(j.order.quote.serviceListingId, accOriginalSvc.listingId, 'Server must bind authoritative serviceListingId on reserve');
-            assert.equal(j.order.quote.serviceTermsDigest, computeX402ServiceTermsDigest(accOriginalSvc), 'Server must bind authoritative serviceTermsDigest on reserve');
+            assert.equal(j.order.quote.serviceListingId, live.listingId, 'Server must bind authoritative serviceListingId on reserve');
+            assert.equal(j.order.quote.serviceTermsDigest, computeX402ServiceTermsDigest(live), 'Server must bind authoritative serviceTermsDigest on reserve');
             accWorker.ledger.reserveHostedOrderHold({
               ownerDid: buyer1MainnetDid,
               orderId: j.order.orderId,
@@ -2563,6 +2624,30 @@ async function main(): Promise<void> {
           assert.equal(((await expQuoteRes.json()) as any).code, 'QUOTE_EXPIRED');
           assert.equal(accWorker.ledger.getCommittedOrderDebit(expQuoteOrdId), null);
 
+          // Recreate the pre-upgrade order shape without inventing a listing ID for historical data.
+          const upgradeBudget = makeAccPolicy('bdg_acc_upgrade_unbound', 1);
+          await accEngine.registerOrUpdatePolicy(upgradeBudget);
+          const available = BigInt(accWorker.ledger.getOwnerBalances(buyer1MainnetDid).availableAtomic);
+          const oldQuote = await accEngine.requestOrderReservation({
+            budgetId: upgradeBudget.budgetId, idempotencyKey: 'acc_upgrade_old_quote',
+            requestDigest: 'req_acc_upgrade_old_quote', buyerAgentDid: upgradeBudget.agentDid,
+            connectorId: 'owner-ui', fundingSource: 'hosted_balance',
+            payerAvailableAssetAtomic: available, payerAvailableFeeAtomic: available,
+            quote: {
+              network: 'ccd:mainnet', assetId: 'CCD', feeAssetId: 'CCD', operation: 'x402-pay',
+              purchaseAtomic: '1000000', buyerFeeAtomic: '0', sellerDid: sellerAMainnetDid,
+              sellerOrigin: accBase, serviceSlug: 'acc-live-svc', payeeAddress: sellerA.address,
+              quoteExpiresAt: new Date(fakeNowMs + 600_000).toISOString(),
+            },
+          });
+          assert(oldQuote.ok && oldQuote.order);
+          const oldId = oldQuote.order.orderId;
+          accWorker.ledger.reserveHostedOrderHold({
+            ownerDid: buyer1MainnetDid, orderId: oldId, purchaseAtomic: '1000000',
+            feeReserveAtomic: '0', feePayer: 'operator',
+          });
+          await accEngine.markSubmitted(oldId, { attemptId: 'att_acc_legacy' });
+
           // D. Buyer-intent binding: delete + recreate service with SAME slug, price, network, asset, payee,
           //    but DIFFERENT lobby and title MUST fail closed on first debit (requiring fresh quote)!
           const buyerSwapOrdId = await reserveAccOrder(bdgBuyerSwap.budgetId, 'acc_buyer_swap_1', 600_000);
@@ -2596,6 +2681,88 @@ async function main(): Promise<void> {
           assert.equal(((await buyerSwapRes.json()) as any).code, 'QUOTE_TERMS_CHANGED');
           assert.equal(accWorker.ledger.getCommittedOrderDebit(buyerSwapOrdId), null, 'Zero debit after listing swap');
           assert.equal(accWorker.ledger.getSellerPayableAtomic(sellerAMainnetDid), payBeforeB1, 'Zero seller payable after listing swap');
+          const oldBefore = accWorker.ledger.getOwnerBalances(buyer1MainnetDid);
+          const oldResp = await fetch(accBase + '/api/v1/hosted-balance/orders/' + encodeURIComponent(oldId) + '/settle-internal', {
+            method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + buyer1Tok }, body: '{}',
+          });
+          await oldResp.text();
+          const oldAfter = accWorker.ledger.getOwnerBalances(buyer1MainnetDid);
+          if (![202, 409].includes(oldResp.status) || accWorker.ledger.getCommittedOrderDebit(oldId) ||
+              oldAfter.availableAtomic !== oldBefore.availableAtomic || oldAfter.heldAtomic !== oldBefore.heldAtomic) {
+            reviewFailures.push('An upgraded unbound order paid a replacement listing');
+          }
+
+          // A marker in the order database is not the only place to look for external settlement.
+          // Inject a separate ledger state without sending or signing a transaction.
+          for (const stage of ['pending', 'broadcasting', 'released'] as const) {
+            const policy = makeAccPolicy('bdg_acc_split_' + stage, 1);
+            await accEngine.registerOrUpdatePolicy(policy);
+            const id = await reserveAccOrder(policy.budgetId, 'acc_split_' + stage, 600_000, recreatedSvc);
+            await accEngine.markSubmitted(id, { attemptId: 'att_split_' + stage });
+            const ledger = accWorker.ledger;
+            if (stage === 'released') {
+              ledger.releaseHostedOrderHold(id);
+            } else {
+              const ext = ledger.queueExternalMerchantPayout({
+                orderId: id, ownerDid: buyer1MainnetDid, destinationAddress: sellerA.address,
+                amountAtomic: '1000000', reservedFeeAtomic: '0', feePayer: 'operator',
+              });
+              if (stage === 'broadcasting') {
+                ledger.markExternalPayoutBroadcast(ext.payoutId, { nonce: '1', payoutTxHash: 'a'.repeat(64) });
+              }
+            }
+            const before = ledger.getOwnerBalances(buyer1MainnetDid);
+            const due = ledger.getSellerPayableAtomic(sellerAMainnetDid);
+            const result = await fetch(accBase + '/api/v1/hosted-balance/orders/' + encodeURIComponent(id) + '/settle-internal', {
+              method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + buyer1Tok }, body: '{}',
+            });
+            await result.text();
+            const after = ledger.getOwnerBalances(buyer1MainnetDid);
+            if (![202, 409].includes(result.status) || ledger.getCommittedOrderDebit(id) ||
+                after.availableAtomic !== before.availableAtomic || before.heldAtomic !== after.heldAtomic ||
+                due !== ledger.getSellerPayableAtomic(sellerAMainnetDid)) {
+              reviewFailures.push('Internal settlement created a payable or changed funds with ledger state ' + stage);
+            }
+            if (stage === 'released') {
+              assert.throws(
+                () =>
+                  ledger.queueExternalMerchantPayout({
+                    orderId: id,
+                    ownerDid: buyer1MainnetDid,
+                    destinationAddress: sellerA.address,
+                    amountAtomic: '1000000',
+                    reservedFeeAtomic: '0',
+                    feePayer: 'operator',
+                  }),
+                /HOSTED_PILOT_HOLD_RELEASED/,
+                'Reciprocal guard: queueExternalMerchantPayout must refuse released hold',
+              );
+            }
+          }
+          // Reciprocal guard: queueing an external payout on an order that already committed an internal debit MUST fail!
+          const recipPolicy = makeAccPolicy('bdg_acc_recip_ext', 1);
+          await accEngine.registerOrUpdatePolicy(recipPolicy);
+          const recipOrdId = await reserveAccOrder(recipPolicy.budgetId, 'acc_recip_ext_1', 600_000, recreatedSvc);
+          await accEngine.markSubmitted(recipOrdId, { attemptId: 'att_recip_ext_1' });
+          accWorker.ledger.debitForHostedOrder({
+            ownerDid: buyer1MainnetDid,
+            sellerDid: sellerAMainnetDid,
+            orderId: recipOrdId,
+            amountAtomic: '1000000',
+          });
+          assert.throws(
+            () =>
+              accWorker.ledger.queueExternalMerchantPayout({
+                orderId: recipOrdId,
+                ownerDid: buyer1MainnetDid,
+                destinationAddress: sellerA.address,
+                amountAtomic: '1000000',
+                reservedFeeAtomic: '0',
+                feePayer: 'operator',
+              }),
+            /HOSTED_PILOT_CONFLICTING_SETTLEMENT/,
+            'Reciprocal guard: queueExternalMerchantPayout must refuse order with committed internal debit',
+          );
         } finally {
           if (prevOrderEnv === undefined) delete process.env.AGENT_OS_ORDER_ENGINE_PATH;
           else process.env.AGENT_OS_ORDER_ENGINE_PATH = prevOrderEnv;
