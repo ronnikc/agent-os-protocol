@@ -44,7 +44,9 @@ import {
   LiveMarketplaceRegistry,
   startLobbyServer,
 } from '@agent-os/lobby-server';
+import { computeMarketplacePackageTermsDigest } from '../../packages/lobby-server/src/routes/marketplace-registry-routes.js';
 import { HostedTreasuryWorker } from '../../packages/lobby-server/src/hosted/hosted-treasury-worker.js';
+import { HostedTaskRunner } from '../../packages/lobby-server/src/hosted/hosted-task-runner.js';
 import {
   FIXED_PLATFORM_ADMIN_MAINNET_DID,
   FIXED_PLATFORM_ADMIN_WALLET_ADDRESS,
@@ -52,9 +54,11 @@ import {
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
 import { signMarketplaceManifest } from '@agent-os-protocol/protocol-core';
 import {
+  AuthoritativeOrderEngine,
   SPEND_CONTROL_POLICY_SCHEMA,
   X402ServiceMarketplaceStore,
   computeSpendControlPolicyDigest,
+  computeX402ServiceTermsDigest,
   encodeX402PaymentHeader,
   type SignedSpendControlPolicy,
   type SpendControlPolicyPayload,
@@ -271,6 +275,8 @@ async function main(): Promise<void> {
       offerKind?: 'service' | 'package';
       offerSlug?: string;
       offerRevision?: number;
+      offerInstanceId?: string;
+      offerTermsDigest?: string;
       nonce?: string;
       expiresAt?: string;
     }) => {
@@ -287,6 +293,8 @@ async function main(): Promise<void> {
         offerKind: params.offerKind,
         offerSlug: params.offerSlug,
         offerRevision: params.offerRevision,
+        offerInstanceId: params.offerInstanceId,
+        offerTermsDigest: params.offerTermsDigest,
         nonce,
         expiresAt,
       });
@@ -309,12 +317,14 @@ async function main(): Promise<void> {
 
     const moderationDbPath = join(tmpDir, 'publisher-moderation.sqlite');
     const servicesPersistPath = join(tmpDir, 'x402-services.json');
+    const registryPersistPath = join(tmpDir, 'marketplace-registry.json');
     const hostedLedgerPath = join(tmpDir, 'hosted-pilot-ledger.sqlite');
 
     const verifiedPubs = new Set([sellerAMainnetDid, sellerAAliasMainnetDid, sellerBMainnetDid]);
     const lobbyStore1 = new InMemoryLobbyStore(join(tmpDir, 'lobby-store-1.json'), true);
     const x402Store1 = new X402ServiceMarketplaceStore({ persistPath: servicesPersistPath, seedDefaults: false });
     const registry1 = new LiveMarketplaceRegistry({
+      persistPath: registryPersistPath,
       verifyPublisherIdentity: ({ publisherDid }) => verifiedPubs.has(publisherDid),
     });
     const hostedTreasuryWorker = new HostedTreasuryWorker({
@@ -1427,8 +1437,100 @@ async function main(): Promise<void> {
       const resvBeforeReview = await reserveOrder('idem_before_offer_review', 'svc-seller-a-live', sellerAMainnetDid, sellerA.address);
       assert.equal(resvBeforeReview.status, 410, 'Order reservation MUST fail closed 410 while offer awaits post-reinstatement review');
 
-      // Explicitly approve svc-seller-a-live (exact revision) -> ONLY that service becomes visible!
-      const svcRev = x402Store1.getService('svc-seller-a-live')?.revision ?? 1;
+      // Explicitly approve svc-seller-a-live (exact revision + instanceId + termsDigest bound in signed actionAuth)
+      const liveSvcA = x402Store1.getService('svc-seller-a-live');
+      assert.ok(liveSvcA, 'svc-seller-a-live must exist');
+      const svcRev = liveSvcA.revision ?? 1;
+      const svcInstanceId = liveSvcA.listingId;
+      const svcTermsDigest = computeX402ServiceTermsDigest(liveSvcA);
+      // Missing offerInstanceId / offerTermsDigest MUST be rejected with 400 INVALID_INPUT!
+      const missingTermsApprove = await fetch(`${base1}/api/v1/marketplace/admin/publishers/approve-offer`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
+        body: JSON.stringify({
+          targetDid: sellerAMainnetDid,
+          kind: 'service',
+          slug: 'svc-seller-a-live',
+          offerRevision: svcRev,
+          expectedPublisherRevision: 2,
+          idempotencyKey: 'idem_approve_svc_a_missing_terms',
+          reasonCode: 'offer_reviewed',
+          caseRef: 'CASE-2026-001',
+          confirmTargetDid: sellerAMainnetDid,
+          actionAuth: await signAdminActionAuth({
+            action: 'approve_offer',
+            targetDid: sellerAMainnetDid,
+            expectedRevision: 2,
+            caseRef: 'CASE-2026-001',
+            reasonCode: 'offer_reviewed',
+            offerKind: 'service',
+            offerSlug: 'svc-seller-a-live',
+            offerRevision: svcRev,
+          }),
+        }),
+      });
+      assert.equal(missingTermsApprove.status, 400, 'approve-offer MUST reject requests missing offerInstanceId / offerTermsDigest');
+      // Mismatched offerTermsDigest MUST fail closed with 409 OFFER_REVISION_MISMATCH!
+      const badDigestApprove = await fetch(`${base1}/api/v1/marketplace/admin/publishers/approve-offer`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
+        body: JSON.stringify({
+          targetDid: sellerAMainnetDid,
+          kind: 'service',
+          slug: 'svc-seller-a-live',
+          offerRevision: svcRev,
+          offerInstanceId: svcInstanceId,
+          offerTermsDigest: '0'.repeat(64),
+          expectedPublisherRevision: 2,
+          idempotencyKey: 'idem_approve_svc_a_bad_digest',
+          reasonCode: 'offer_reviewed',
+          caseRef: 'CASE-2026-001',
+          confirmTargetDid: sellerAMainnetDid,
+          actionAuth: await signAdminActionAuth({
+            action: 'approve_offer',
+            targetDid: sellerAMainnetDid,
+            expectedRevision: 2,
+            caseRef: 'CASE-2026-001',
+            reasonCode: 'offer_reviewed',
+            offerKind: 'service',
+            offerSlug: 'svc-seller-a-live',
+            offerRevision: svcRev,
+            offerInstanceId: svcInstanceId,
+            offerTermsDigest: '0'.repeat(64),
+          }),
+        }),
+      });
+      assert.equal(badDigestApprove.status, 409, 'approve-offer MUST reject mismatched offerTermsDigest with 409');
+      // Revision-only signature (body includes live values, signature omits them) MUST be rejected!
+      const revOnlySigApprove = await fetch(`${base1}/api/v1/marketplace/admin/publishers/approve-offer`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
+        body: JSON.stringify({
+          targetDid: sellerAMainnetDid,
+          kind: 'service',
+          slug: 'svc-seller-a-live',
+          offerRevision: svcRev,
+          offerInstanceId: svcInstanceId,
+          offerTermsDigest: svcTermsDigest,
+          expectedPublisherRevision: 2,
+          idempotencyKey: 'idem_approve_svc_a_rev_only_sig',
+          reasonCode: 'offer_reviewed',
+          caseRef: 'CASE-2026-001',
+          confirmTargetDid: sellerAMainnetDid,
+          actionAuth: await signAdminActionAuth({
+            action: 'approve_offer',
+            targetDid: sellerAMainnetDid,
+            expectedRevision: 2,
+            caseRef: 'CASE-2026-001',
+            reasonCode: 'offer_reviewed',
+            offerKind: 'service',
+            offerSlug: 'svc-seller-a-live',
+            offerRevision: svcRev,
+          }),
+        }),
+      });
+      assert.equal(revOnlySigApprove.status, 403, 'approve-offer MUST reject revision-only admin signatures that did not sign instanceId & termsDigest');
+
       const approveSvcAuth = await signAdminActionAuth({
         action: 'approve_offer',
         targetDid: sellerAMainnetDid,
@@ -1438,6 +1540,8 @@ async function main(): Promise<void> {
         offerKind: 'service',
         offerSlug: 'svc-seller-a-live',
         offerRevision: svcRev,
+        offerInstanceId: svcInstanceId,
+        offerTermsDigest: svcTermsDigest,
       });
       const approveSvcRes = await fetch(`${base1}/api/v1/marketplace/admin/publishers/approve-offer`, {
         method: 'POST',
@@ -1447,6 +1551,8 @@ async function main(): Promise<void> {
           kind: 'service',
           slug: 'svc-seller-a-live',
           offerRevision: svcRev,
+          offerInstanceId: svcInstanceId,
+          offerTermsDigest: svcTermsDigest,
           expectedPublisherRevision: 2,
           idempotencyKey: 'idem_approve_svc_a_1',
           reasonCode: 'offer_reviewed',
@@ -1482,7 +1588,66 @@ async function main(): Promise<void> {
         reviewFailures.push('A failed-before-submit retry must never create an internal payment or change balances');
       }
 
-      // Explicitly approve seller-a-pack (revision 1) -> package becomes visible again (temporary suspension did NOT revoke keys!)
+      // The seller is eligible again. Both original submitted orders are still unpaid.
+      // A submission marker is not proof of a debit and a recorded chain hash needs reconciliation.
+      const postAsTestBuyer = async (path: string) => {
+        const response = await fetch(base1 + path, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: 'Bearer ' + buyer1Tok },
+          body: '{}',
+        });
+        await response.text();
+        return response.status;
+      };
+      const assertNoNewSettlement = async (orderId: string, label: string) => {
+        assert.equal(hostedLedger.getCommittedOrderDebit(orderId), null, label + ' needs an unpaid order');
+        const before = hostedLedger.getOwnerBalances(buyer1MainnetDid);
+        const due = hostedLedger.getSellerPayableAtomic(sellerAMainnetDid);
+        const status = await postAsTestBuyer('/api/v1/hosted-balance/orders/' + encodeURIComponent(orderId) + '/settle-internal');
+        const after = hostedLedger.getOwnerBalances(buyer1MainnetDid);
+        if (![202, 403, 409, 423].includes(status) || hostedLedger.getCommittedOrderDebit(orderId) ||
+            before.heldAtomic !== after.heldAtomic || before.availableAtomic !== after.availableAtomic ||
+            due !== hostedLedger.getSellerPayableAtomic(sellerAMainnetDid)) {
+          reviewFailures.push(label + ' must preserve the uncertain hold without a first internal debit (HTTP ' + status + ')');
+        }
+      };
+      const policyPath = '/api/v1/spend-control/budgets/' + encodeURIComponent(budgetPolicy.budgetId);
+      assert.equal(await postAsTestBuyer(policyPath + '/freeze'), 200);
+      try {
+        await assertNoNewSettlement(interruptedId, 'Owner freeze after submit');
+      } finally {
+        assert.equal(await postAsTestBuyer(policyPath + '/unfreeze'), 200);
+      }
+      await assertNoNewSettlement(preSuspOrd2.orderId, 'Submitted order with unresolved transaction hash');
+
+      // Control for the opposite direction. Model the local journal commit before freeze
+      // with the same synthetic amount as the original reservation. Recovery remains free.
+      const recordedDebit = hostedLedger.debitForHostedOrder({
+        ownerDid: buyer1MainnetDid, sellerDid: sellerAMainnetDid, orderId: interruptedId,
+        amountAtomic: '1000000',
+      });
+      const committedBuyer = hostedLedger.getOwnerBalances(buyer1MainnetDid);
+      const committedPayable = hostedLedger.getSellerPayableAtomic(sellerAMainnetDid);
+      assert.equal(await postAsTestBuyer(policyPath + '/freeze'), 200);
+      try {
+        for (let retry = 0; retry < 2; retry++) {
+          assert.equal(await postAsTestBuyer('/api/v1/hosted-balance/orders/' + encodeURIComponent(interruptedId) + '/settle-internal'),
+            200, 'A freeze must allow reconciliation of an existing matching debit');
+          assert.equal(hostedLedger.getCommittedOrderDebit(interruptedId)?.internalPaymentId, recordedDebit.internalPaymentId);
+          assert.equal(hostedLedger.getSellerPayableAtomic(sellerAMainnetDid), committedPayable);
+          const reconciledBuyer = hostedLedger.getOwnerBalances(buyer1MainnetDid);
+          assert.equal(reconciledBuyer.heldAtomic, committedBuyer.heldAtomic);
+          assert.equal(reconciledBuyer.availableAtomic, committedBuyer.availableAtomic);
+        }
+      } finally {
+        assert.equal(await postAsTestBuyer(policyPath + '/unfreeze'), 200);
+      }
+
+      // Explicitly approve seller-a-pack (revision 1 + instanceId + termsDigest) -> package becomes visible again (temporary suspension did NOT revoke keys!)
+      const livePkgA = registry1.getPackage('seller-a-pack', { includeSuspended: true });
+      assert.ok(livePkgA, 'seller-a-pack must exist in registry');
+      const pkgInstanceId = livePkgA.listing.listingId;
+      const pkgTermsDigest = computeMarketplacePackageTermsDigest(livePkgA.listing);
       const approvePkgAuth = await signAdminActionAuth({
         action: 'approve_offer',
         targetDid: sellerAMainnetDid,
@@ -1492,6 +1657,8 @@ async function main(): Promise<void> {
         offerKind: 'package',
         offerSlug: 'seller-a-pack',
         offerRevision: 1,
+        offerInstanceId: pkgInstanceId,
+        offerTermsDigest: pkgTermsDigest,
       });
       const approvePkgRes = await fetch(`${base1}/api/v1/marketplace/admin/publishers/approve-offer`, {
         method: 'POST',
@@ -1501,6 +1668,8 @@ async function main(): Promise<void> {
           kind: 'package',
           slug: 'seller-a-pack',
           offerRevision: 1,
+          offerInstanceId: pkgInstanceId,
+          offerTermsDigest: pkgTermsDigest,
           expectedPublisherRevision: 2,
           idempotencyKey: 'idem_approve_pkg_a_1',
           reasonCode: 'offer_reviewed',
@@ -1514,15 +1683,30 @@ async function main(): Promise<void> {
       assert.equal(pkgDetailAfter.status, 200, 'Approved reinstated publisher package must be visible again without permanent key revocation');
 
       // Package delete + recreate under the same slug MUST allocate a higher monotonic revision + new listingId
-      // and MUST NOT inherit the deleted package's prior approval!
+      // across workers & restarts and MUST NOT inherit the deleted package's prior approval!
       const unpubPkg = registry1.unpublishPackage('seller-a-pack', sellerAMainnetDid);
       assert.equal(unpubPkg.ok, true);
-      const repubPkgRes = await fetch(`${base1}/api/v1/marketplace/publish`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${sellerATok}` },
-        body: JSON.stringify({ manifest: pkgManifestA, artifactContent: pkgArtifactA }),
+      // Verify a fresh Worker B registry reloading from disk sees persisted slugGenerations and allocates revision 2!
+      const registryRestarted = new LiveMarketplaceRegistry({
+        persistPath: registryPersistPath,
+        verifyPublisherIdentity: ({ publisherDid }) => verifiedPubs.has(publisherDid),
       });
-      assert.equal(repubPkgRes.status, 201);
+      const repubViaWorkerB = await registryRestarted.publish({
+        publisherDid: sellerAMainnetDid,
+        manifest: pkgManifestA,
+        artifactContent: pkgArtifactA,
+      });
+      assert.equal(repubViaWorkerB.status, 201);
+      assert.equal(
+        repubViaWorkerB.listing?.revision,
+        2,
+        'Restarted/sibling registry worker MUST persist slugGenerations across restarts and allocate revision 2 (never reusing 1)',
+      );
+      assert.notEqual(
+        repubViaWorkerB.listing?.listingId,
+        pkgInstanceId,
+        'Recreated package after unpublish MUST receive a fresh listingId',
+      );
       assert.equal(
         (await fetch(`${base1}/api/v1/marketplace/packages/seller-a-pack`)).status,
         404,
@@ -1539,6 +1723,8 @@ async function main(): Promise<void> {
         offerKind: 'service',
         offerSlug: 'svc-does-not-exist',
         offerRevision: 1,
+        offerInstanceId: 'svc_nonexistent_1',
+        offerTermsDigest: '1'.repeat(64),
       });
       const missingOfferRes = await fetch(`${base1}/api/v1/marketplace/admin/publishers/approve-offer`, {
         method: 'POST',
@@ -1548,6 +1734,8 @@ async function main(): Promise<void> {
           kind: 'service',
           slug: 'svc-does-not-exist',
           offerRevision: 1,
+          offerInstanceId: 'svc_nonexistent_1',
+          offerTermsDigest: '1'.repeat(64),
           expectedPublisherRevision: 2,
           idempotencyKey: 'idem_approve_missing_1',
           reasonCode: 'offer_reviewed',
@@ -1558,6 +1746,8 @@ async function main(): Promise<void> {
       });
       assert.equal(missingOfferRes.status, 404, 'approve-offer MUST reject non-existent offers with 404');
 
+      const liveSvcB = x402Store1.getService('svc-seller-b-live');
+      assert.ok(liveSvcB, 'svc-seller-b-live must exist');
       const foreignOfferAuth = await signAdminActionAuth({
         action: 'approve_offer',
         targetDid: sellerAMainnetDid,
@@ -1567,6 +1757,8 @@ async function main(): Promise<void> {
         offerKind: 'service',
         offerSlug: 'svc-seller-b-live',
         offerRevision: 1,
+        offerInstanceId: liveSvcB.listingId,
+        offerTermsDigest: computeX402ServiceTermsDigest(liveSvcB),
       });
       const foreignOfferRes = await fetch(`${base1}/api/v1/marketplace/admin/publishers/approve-offer`, {
         method: 'POST',
@@ -1576,6 +1768,8 @@ async function main(): Promise<void> {
           kind: 'service',
           slug: 'svc-seller-b-live',
           offerRevision: 1,
+          offerInstanceId: liveSvcB.listingId,
+          offerTermsDigest: computeX402ServiceTermsDigest(liveSvcB),
           expectedPublisherRevision: 2,
           idempotencyKey: 'idem_approve_foreign_1',
           reasonCode: 'offer_reviewed',
@@ -1922,6 +2116,498 @@ async function main(): Promise<void> {
       } finally {
         parentStore.close();
       }
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. PR #655 Acceptance Suite:
+    //   A) Cross-worker package review on Worker A -> approval on Worker B with replaced
+    //      content at the same slug & numeric revision MUST fail closed (409)!
+    //   B) Independent writer freezing/revoking budget DURING final seller readiness lookup
+    //      on BOTH `/settle-internal` AND production `HostedTaskRunner` (wired guard)
+    //      MUST create ZERO debits, ZERO payables, ZERO provider calls, and preserve holds!
+    //   C) Policy replacement (v1 -> v2) and expired quote (injected clock +601s vs 600s)
+    //      after submit MUST block first debit while preserving uncertain holds!
+    //   D) Buyer-intent binding: delete + recreate service with SAME slug, price, network,
+    //      asset, payee, but DIFFERENT lobby & title MUST block first debit and require
+    //      a fresh quote!
+    // -------------------------------------------------------------------------
+    {
+      const accDir = mkdtempSync(join(tmpDir, 'acc-655-'));
+      // (A) Cross-worker package approval with same slug & revision 1 but different content on Worker B:
+      {
+        const cwModDb = join(accDir, 'cw-mod.sqlite');
+        const cwKeyPair = generateKeyPairSync('ed25519');
+        const cwArtifactA = [
+          '---',
+          'schema_version: "1.1.0"',
+          'name: "cw-pack"',
+          'title: "Worker A Safe Pack"',
+          'description: "Reviewed on Worker A."',
+          'category: "Testing"',
+          '---',
+          '# Worker A Pack',
+          'Clean markdown content reviewed on Worker A.',
+        ].join('\n');
+        const { manifest: cwManifestA } = signMarketplaceManifest({
+          packageId: 'cw-pack',
+          kind: 'skill',
+          version: '1.0.0',
+          title: 'Worker A Safe Pack',
+          description: 'Reviewed on Worker A.',
+          publisherDid: sellerAMainnetDid,
+          artifactContent: cwArtifactA,
+          privateKey: cwKeyPair.privateKey,
+        });
+        const cwArtifactB = [
+          '---',
+          'schema_version: "1.1.0"',
+          'name: "cw-pack"',
+          'title: "Worker B Swapped Pack"',
+          'description: "Different content at same slug and revision 1."',
+          'category: "Testing"',
+          '---',
+          '# Worker B Swapped Pack',
+          'Different body on Worker B at revision 1.',
+        ].join('\n');
+        const { manifest: cwManifestB } = signMarketplaceManifest({
+          packageId: 'cw-pack',
+          kind: 'skill',
+          version: '1.0.0',
+          title: 'Worker B Swapped Pack',
+          description: 'Different content at same slug and revision 1.',
+          publisherDid: sellerAMainnetDid,
+          artifactContent: cwArtifactB,
+          privateKey: cwKeyPair.privateKey,
+        });
+
+        const cwRegA = new LiveMarketplaceRegistry({
+          persistPath: join(accDir, 'cw-reg-a.json'),
+          verifyPublisherIdentity: ({ publisherDid }) => publisherDid === sellerAMainnetDid,
+        });
+        const cwRegB = new LiveMarketplaceRegistry({
+          persistPath: join(accDir, 'cw-reg-b.json'),
+          verifyPublisherIdentity: ({ publisherDid }) => publisherDid === sellerAMainnetDid,
+        });
+        const pubA = await cwRegA.publish({ publisherDid: sellerAMainnetDid, manifest: cwManifestA, artifactContent: cwArtifactA });
+        const pubB = await cwRegB.publish({ publisherDid: sellerAMainnetDid, manifest: cwManifestB, artifactContent: cwArtifactB });
+        assert.equal(pubA.ok && pubA.listing?.revision === 1, true);
+        assert.equal(pubB.ok && pubB.listing?.revision === 1, true);
+        assert.notEqual(pubA.listing!.listingId, pubB.listing!.listingId);
+
+        const cwModStore = new PublisherModerationStore({ dbPath: cwModDb });
+        assert.equal(
+          cwModStore.suspendPublisher({
+            actorDid: adminMainnetDid,
+            targetDid: sellerAMainnetDid,
+            confirmTargetDid: sellerAMainnetDid,
+            expectedRevision: 0,
+            idempotencyKey: 'cw_susp_1',
+            reasonCode: 'review_cw',
+            caseRef: 'CASE-CW-1',
+          }).ok,
+          true,
+        );
+        assert.equal(
+          cwModStore.reinstatePublisher({
+            actorDid: adminMainnetDid,
+            targetDid: sellerAMainnetDid,
+            confirmTargetDid: sellerAMainnetDid,
+            expectedRevision: 1,
+            idempotencyKey: 'cw_rein_1',
+            reasonCode: 'review_cw_done',
+            caseRef: 'CASE-CW-1',
+          }).ok,
+          true,
+        );
+        cwModStore.close();
+
+        const cwSrvB = await startLobbyServer({
+          port: 0,
+          store: new InMemoryLobbyStore(join(accDir, 'cw-lobby-b.json'), true),
+          x402ServiceMarketplace: new X402ServiceMarketplaceStore({ seedDefaults: false }),
+          marketplaceRegistry: cwRegB,
+          moderationDbPath: cwModDb,
+          accountInfoSource: adminAccountInfoSource,
+        });
+        try {
+          const reviewedDigestA = computeMarketplacePackageTermsDigest(pubA.listing!);
+          const reviewedInstA = pubA.listing!.listingId;
+          const cwAuth = await signAdminActionAuth({
+            action: 'approve_offer',
+            targetDid: sellerAMainnetDid,
+            expectedRevision: 2,
+            caseRef: 'CASE-CW-1',
+            reasonCode: 'cw_approve',
+            offerKind: 'package',
+            offerSlug: 'cw-pack',
+            offerRevision: 1,
+            offerInstanceId: reviewedInstA,
+            offerTermsDigest: reviewedDigestA,
+          });
+          const cwApproveRes = await fetch(`http://127.0.0.1:${cwSrvB.port}/api/v1/marketplace/admin/publishers/approve-offer`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
+            body: JSON.stringify({
+              targetDid: sellerAMainnetDid,
+              kind: 'package',
+              slug: 'cw-pack',
+              offerRevision: 1,
+              offerInstanceId: reviewedInstA,
+              offerTermsDigest: reviewedDigestA,
+              expectedPublisherRevision: 2,
+              idempotencyKey: 'cw_approve_mismatch_1',
+              reasonCode: 'cw_approve',
+              caseRef: 'CASE-CW-1',
+              confirmTargetDid: sellerAMainnetDid,
+              actionAuth: cwAuth,
+            }),
+          });
+          assert.equal(
+            cwApproveRes.status,
+            409,
+            'Reviewing package on Worker A and approving against Worker B with different content at same slug/revision MUST fail closed 409',
+          );
+          const cwPkgCheck = await fetch(`http://127.0.0.1:${cwSrvB.port}/api/v1/marketplace/packages/cw-pack`);
+          assert.equal(cwPkgCheck.status, 404, 'Unapproved swapped package on Worker B MUST remain hidden');
+        } finally {
+          await cwSrvB.close();
+        }
+      }
+
+      // (B) + (C) + (D): First-debit owner control (concurrent independent writer freeze/revocation,
+      //     policy replacement, injected-clock quote expiry, buyer-intent delete+recreate swap):
+      {
+        let fakeNowMs = Date.now();
+        const accOrdersPath = join(accDir, 'acc-orders.sqlite');
+        const accLedgerPath = join(accDir, 'acc-ledger.sqlite');
+        const accServicesPath = join(accDir, 'acc-services.json');
+        const accModPath = join(accDir, 'acc-mod.sqlite');
+        const accLobbyStore = new InMemoryLobbyStore(join(accDir, 'acc-lobby.json'), true);
+        const accLobbyA = 'lby_acc_seller_a';
+        const accLobbyB = 'lby_acc_seller_b';
+        const { setProviderKey } = await import('../../packages/lobby-server/src/providers/key-custody.js');
+        for (const [lid, name] of [
+          [accLobbyA, 'Seller Lobby A'],
+          [accLobbyB, 'Seller Lobby B'],
+        ] as const) {
+          await accLobbyStore.createLobby({
+            lobby_id: lid,
+            org_id: `org_${lid}`,
+            name,
+            status: 'active',
+            visibility: 'private',
+            join_policy: 'none',
+            connected_agent_ids: [],
+            message_seq: 0,
+            created_at: new Date(fakeNowMs).toISOString(),
+            updated_at: new Date(fakeNowMs).toISOString(),
+            created_by: sellerAMainnetDid,
+          });
+          await setProviderKey(accLobbyStore, {
+            lobbyId: lid,
+            provider: 'openai',
+            apiKey: 'sk-acc-synthetic-key-1234',
+            identityRef: sellerAMainnetDid,
+          });
+        }
+
+        const accX402 = new X402ServiceMarketplaceStore({ persistPath: accServicesPath, seedDefaults: false });
+        const accOriginalSvc = accX402.publishService({
+          slug: 'acc-live-svc',
+          title: 'Original Verified Service',
+          description: 'Original buyer-reviewed service',
+          publisherDid: sellerAMainnetDid,
+          lobbyId: accLobbyA,
+          provider: 'openai',
+          executionMode: 'lobby-api',
+          modelId: 'gpt-5-mini',
+          backendReady: true,
+          status: 'active',
+          outputType: 'text/markdown',
+          paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: sellerA.address }],
+        });
+
+        const accEngine = new AuthoritativeOrderEngine({
+          persistPath: accOrdersPath,
+          nowMs: () => fakeNowMs,
+          requireCryptographicVerification: false,
+        });
+        const accIndependentWriter = new AuthoritativeOrderEngine({
+          persistPath: accOrdersPath,
+          nowMs: () => fakeNowMs,
+          requireCryptographicVerification: false,
+        });
+        const accWorker = new HostedTreasuryWorker({
+          enabled: true,
+          network: 'ccd:mainnet',
+          treasuryAddress: treasuryAddr.address,
+          persistPath: accLedgerPath,
+          storageBackend: 'sqlite',
+        });
+        accWorker.ledger.creditFinalizedDeposit({
+          ownerDid: buyer1MainnetDid,
+          senderAddress: buyer1.address,
+          recipientAddress: treasuryAddr.address,
+          amountAtomic: '50000000',
+          txHash: 'e'.repeat(64),
+          finalizedBlockHeight: 55_770_001n,
+          finalized: true,
+        });
+
+        const makeAccPolicy = (budgetId: string, version: number, maxPerOrderAtomic = '5000000'): SignedSpendControlPolicy => {
+          const payload: SpendControlPolicyPayload = {
+            schema: SPEND_CONTROL_POLICY_SCHEMA,
+            policyId: `pol_${budgetId}_v${version}`,
+            budgetId,
+            version,
+            ownerDid: buyer1MainnetDid,
+            ownerAccountAddress: buyer1.address,
+            agentDid: `did:ccd:mainnet:agent:${budgetId}`,
+            network: 'ccd:mainnet',
+            payerAddress: treasuryAddr.address,
+            fundingSource: 'hosted_balance',
+            bindingNonce: '0',
+            asset: { assetId: 'CCD', symbol: 'CCD', decimals: 6 },
+            feeAsset: { assetId: 'CCD', symbol: 'CCD', decimals: 6 },
+            approvalMode: 'auto_within_limits',
+            limits: {
+              maxPerOrderAtomic,
+              maxDailyAtomic: '20000000',
+              dailyResetTz: 'UTC',
+              maxTotalPolicy: { mode: 'unlimited' },
+              maxOrderCountPolicy: { mode: 'unlimited' },
+              maxBuyerFeeAtomic: '0',
+              autoApproveMaxAtomic: maxPerOrderAtomic,
+              usdLimits: { enabled: false },
+            },
+            sellerScope: { mode: 'explicit_any_verified' },
+            serviceScope: { mode: 'explicit_any_for_seller' },
+            allowedOperations: ['x402-pay'],
+            issuedAt: new Date(fakeNowMs - 60_000).toISOString(),
+            expiresAt: new Date(fakeNowMs + 86_400_000).toISOString(),
+          };
+          return {
+            ...payload,
+            policyDigest: computeSpendControlPolicyDigest(payload),
+            ownerSignature: {
+              scheme: 'concordium-ed25519',
+              signerRef: buyer1MainnetDid,
+              signature: `sig_${budgetId}_v${version}`,
+              signedAt: new Date(fakeNowMs).toISOString(),
+            },
+          };
+        };
+
+        const bdgFreezeRace = makeAccPolicy('bdg_acc_freeze_race', 1);
+        const bdgRevokeRace = makeAccPolicy('bdg_acc_revoke_race', 1);
+        const bdgPolicySwap = makeAccPolicy('bdg_acc_policy_swap', 1);
+        const bdgQuoteExp = makeAccPolicy('bdg_acc_quote_exp', 1);
+        const bdgBuyerSwap = makeAccPolicy('bdg_acc_buyer_swap', 1);
+        for (const p of [bdgFreezeRace, bdgRevokeRace, bdgPolicySwap, bdgQuoteExp, bdgBuyerSwap]) {
+          await accEngine.registerOrUpdatePolicy(p);
+        }
+
+        // Hook `getProviderKey` on `accLobbyStore` so we deterministically fire an independent-writer
+        // SQLite freeze/revocation RIGHT DURING the final async seller-readiness lookup!
+        let onNextReadinessLookup: (() => Promise<void>) | null = null;
+        const origGetProviderKey = accLobbyStore.getProviderKey.bind(accLobbyStore);
+        accLobbyStore.getProviderKey = async (lobbyId: string, provider: string) => {
+          const res = await origGetProviderKey(lobbyId, provider);
+          if (onNextReadinessLookup) {
+            const hook = onNextReadinessLookup;
+            onNextReadinessLookup = null;
+            await hook();
+          }
+          return res;
+        };
+
+        const prevOrderEnv = process.env.AGENT_OS_ORDER_ENGINE_PATH;
+        const prevTasksEnv = process.env.AGENT_OS_HOSTED_TASKS_PATH;
+        const accSrv = await startLobbyServer({
+          port: 0,
+          store: accLobbyStore,
+          x402ServiceMarketplace: accX402,
+          moderationDbPath: accModPath,
+          orderEngine: accEngine,
+          hostedTreasuryWorker: accWorker,
+          accountInfoSource: adminAccountInfoSource,
+        });
+        const accBase = `http://127.0.0.1:${accSrv.port}`;
+        try {
+          const reserveAccOrder = async (budgetId: string, idem: string, quoteTtlMs = 600_000) => {
+            const r = await fetch(`${accBase}/api/v1/spend-control/orders/reserve`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', authorization: `Bearer ${buyer1Tok}` },
+              body: JSON.stringify({
+                budgetId,
+                idempotencyKey: idem,
+                requestDigest: `req_${idem}`,
+                quote: {
+                  network: 'ccd:mainnet',
+                  assetId: 'CCD',
+                  purchaseAtomic: '1000000',
+                  feeAssetId: 'CCD',
+                  buyerFeeAtomic: '0',
+                  sellerDid: sellerAMainnetDid,
+                  sellerOrigin: accBase,
+                  serviceSlug: 'acc-live-svc',
+                  payeeAddress: sellerA.address,
+                  operation: 'x402-pay',
+                  quoteExpiresAt: new Date(fakeNowMs + quoteTtlMs).toISOString(),
+                },
+              }),
+            });
+            assert.equal(r.status, 200, `reserve ${idem} must succeed`);
+            const j = (await r.json()) as { order: { orderId: string; quote: { serviceListingId?: string; serviceTermsDigest?: string } } };
+            assert.equal(j.order.quote.serviceListingId, accOriginalSvc.listingId, 'Server must bind authoritative serviceListingId on reserve');
+            assert.equal(j.order.quote.serviceTermsDigest, computeX402ServiceTermsDigest(accOriginalSvc), 'Server must bind authoritative serviceTermsDigest on reserve');
+            accWorker.ledger.reserveHostedOrderHold({
+              ownerDid: buyer1MainnetDid,
+              orderId: j.order.orderId,
+              purchaseAtomic: '1000000',
+              feeReserveAtomic: '0',
+              feePayer: 'operator',
+            });
+            return j.order.orderId;
+          };
+
+          // B1. Independent writer freezes budget DURING final readiness lookup on `/settle-internal`:
+          const freezeOrdId = await reserveAccOrder(bdgFreezeRace.budgetId, 'acc_freeze_race_1');
+          await accEngine.markSubmitted(freezeOrdId, { attemptId: 'att_freeze_race_1' });
+          onNextReadinessLookup = async () => {
+            await accIndependentWriter.freezeBudget(bdgFreezeRace.budgetId, 'Independent process owner freeze during readiness');
+          };
+          const payBeforeB1 = accWorker.ledger.getSellerPayableAtomic(sellerAMainnetDid);
+          const balBeforeB1 = accWorker.ledger.getOwnerBalances(buyer1MainnetDid);
+          const freezeRaceRes = await fetch(`${accBase}/api/v1/hosted-balance/orders/${encodeURIComponent(freezeOrdId)}/settle-internal`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${buyer1Tok}` },
+            body: '{}',
+          });
+          assert.equal(freezeRaceRes.status, 202, 'Independent-writer freeze during readiness on /settle-internal MUST pause with 202');
+          assert.equal(accWorker.ledger.getCommittedOrderDebit(freezeOrdId), null, 'Zero journal debit when frozen during readiness');
+          assert.equal(accWorker.ledger.getSellerPayableAtomic(sellerAMainnetDid), payBeforeB1, 'Zero seller payable delta');
+          assert.equal(accWorker.ledger.getOwnerBalances(buyer1MainnetDid).heldAtomic, balBeforeB1.heldAtomic, 'Uncertain hold preserved');
+
+          // B2. Independent writer revokes policy DURING final readiness lookup on `/settle-internal`:
+          const revokeOrdId = await reserveAccOrder(bdgRevokeRace.budgetId, 'acc_revoke_race_1');
+          await accEngine.markSubmitted(revokeOrdId, { attemptId: 'att_revoke_race_1' });
+          onNextReadinessLookup = async () => {
+            await accIndependentWriter.revokeBudget(bdgRevokeRace.budgetId);
+          };
+          const revokeRaceRes = await fetch(`${accBase}/api/v1/hosted-balance/orders/${encodeURIComponent(revokeOrdId)}/settle-internal`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${buyer1Tok}` },
+            body: '{}',
+          });
+          assert.equal(revokeRaceRes.status, 202, 'Independent-writer revocation during readiness on /settle-internal MUST pause with 202');
+          assert.equal(accWorker.ledger.getCommittedOrderDebit(revokeOrdId), null, 'Zero journal debit when revoked during readiness');
+          assert.equal(accWorker.ledger.getSellerPayableAtomic(sellerAMainnetDid), payBeforeB1, 'Zero seller payable delta after revocation');
+
+          // B3. Independent writer freezes budget DURING final readiness lookup on production HostedTaskRunner (`/api/v1/hosted-tasks`)!
+          const bdgRunnerFreeze = makeAccPolicy('bdg_acc_runner_freeze', 1);
+          await accEngine.registerOrUpdatePolicy(bdgRunnerFreeze);
+          let readinessCount = 0;
+          accLobbyStore.getProviderKey = async (lobbyId: string, provider: string) => {
+            const res = await origGetProviderKey(lobbyId, provider);
+            readinessCount += 1;
+            // 1st lookup = resolveServiceQuote, 2nd lookup = checkBeforeHostedCommit, 3rd lookup = commitGuardedInternalFirstDebit!
+            if (readinessCount === 3) {
+              await accIndependentWriter.freezeBudget(bdgRunnerFreeze.budgetId, 'Independent process freeze during runner final readiness');
+            }
+            return res;
+          };
+          const runnerFreezeRes = await fetch(`${accBase}/api/v1/hosted-tasks`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${buyer1Tok}` },
+            body: JSON.stringify({
+              budgetId: bdgRunnerFreeze.budgetId,
+              agentDid: bdgRunnerFreeze.agentDid,
+              serviceSlug: 'acc-live-svc',
+              prompt: 'Synthetic runner freeze race test',
+              intentId: 'acc_runner_freeze_race_1',
+              awaitCompletion: true,
+            }),
+          });
+          accLobbyStore.getProviderKey = origGetProviderKey;
+          assert.equal(runnerFreezeRes.status, 201);
+          const runnerFreezeJson = (await runnerFreezeRes.json()) as { task: { status: string; orderId?: string } };
+          assert.equal(runnerFreezeJson.task.status, 'paused', 'Production HostedTaskRunner MUST pause when independent writer freezes during final readiness');
+          assert.ok(runnerFreezeJson.task.orderId);
+          assert.equal(accWorker.ledger.getCommittedOrderDebit(runnerFreezeJson.task.orderId!), null, 'Production HostedTaskRunner MUST create zero journal debit when frozen');
+          assert.equal(accWorker.ledger.getSellerPayableAtomic(sellerAMainnetDid), payBeforeB1, 'Production HostedTaskRunner MUST create zero seller payable');
+
+          // C1. Policy replacement (v1 -> v2) after submit MUST block first debit:
+          const swapPolOrdId = await reserveAccOrder(bdgPolicySwap.budgetId, 'acc_pol_swap_1');
+          await accEngine.markSubmitted(swapPolOrdId, { attemptId: 'att_pol_swap_1' });
+          await accIndependentWriter.registerOrUpdatePolicy(makeAccPolicy(bdgPolicySwap.budgetId, 2, '4000000'));
+          const swapPolRes = await fetch(`${accBase}/api/v1/hosted-balance/orders/${encodeURIComponent(swapPolOrdId)}/settle-internal`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${buyer1Tok}` },
+            body: '{}',
+          });
+          assert.equal(swapPolRes.status, 202, 'Policy replacement after submit MUST pause first debit with 202');
+          assert.equal(((await swapPolRes.json()) as any).code, 'SPEND_POLICY_SUPERSEDED');
+          assert.equal(accWorker.ledger.getCommittedOrderDebit(swapPolOrdId), null);
+
+          // C2. Clock advanced 601 seconds against a 600-second quote after submit MUST block first debit:
+          const expQuoteOrdId = await reserveAccOrder(bdgQuoteExp.budgetId, 'acc_quote_exp_1', 600_000);
+          await accEngine.markSubmitted(expQuoteOrdId, { attemptId: 'att_quote_exp_1' });
+          fakeNowMs += 601_000;
+          const expQuoteRes = await fetch(`${accBase}/api/v1/hosted-balance/orders/${encodeURIComponent(expQuoteOrdId)}/settle-internal`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${buyer1Tok}` },
+            body: '{}',
+          });
+          assert.equal(expQuoteRes.status, 202, 'Expired quote after submit (+601s vs 600s) MUST pause first debit with 202');
+          assert.equal(((await expQuoteRes.json()) as any).code, 'QUOTE_EXPIRED');
+          assert.equal(accWorker.ledger.getCommittedOrderDebit(expQuoteOrdId), null);
+
+          // D. Buyer-intent binding: delete + recreate service with SAME slug, price, network, asset, payee,
+          //    but DIFFERENT lobby and title MUST fail closed on first debit (requiring fresh quote)!
+          const buyerSwapOrdId = await reserveAccOrder(bdgBuyerSwap.budgetId, 'acc_buyer_swap_1', 600_000);
+          await accEngine.markSubmitted(buyerSwapOrdId, { attemptId: 'att_buyer_swap_1' });
+          accX402.deleteService('acc-live-svc', sellerAMainnetDid);
+          const recreatedSvc = accX402.publishService({
+            slug: 'acc-live-svc',
+            title: 'Swapped Title Different Offer',
+            description: 'Recreated offer with same price/payee but different lobby & title',
+            publisherDid: sellerAMainnetDid,
+            lobbyId: accLobbyB,
+            provider: 'openai',
+            executionMode: 'lobby-api',
+            modelId: 'gpt-5-mini',
+            backendReady: true,
+            status: 'active',
+            outputType: 'text/markdown',
+            paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: sellerA.address }],
+          });
+          assert.notEqual(recreatedSvc.listingId, accOriginalSvc.listingId);
+          const buyerSwapRes = await fetch(`${accBase}/api/v1/hosted-balance/orders/${encodeURIComponent(buyerSwapOrdId)}/settle-internal`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${buyer1Tok}` },
+            body: '{}',
+          });
+          assert.equal(
+            buyerSwapRes.status,
+            202,
+            'Delete + recreate with same price/payee but different lobby/title MUST block first debit',
+          );
+          assert.equal(((await buyerSwapRes.json()) as any).code, 'QUOTE_TERMS_CHANGED');
+          assert.equal(accWorker.ledger.getCommittedOrderDebit(buyerSwapOrdId), null, 'Zero debit after listing swap');
+          assert.equal(accWorker.ledger.getSellerPayableAtomic(sellerAMainnetDid), payBeforeB1, 'Zero seller payable after listing swap');
+        } finally {
+          if (prevOrderEnv === undefined) delete process.env.AGENT_OS_ORDER_ENGINE_PATH;
+          else process.env.AGENT_OS_ORDER_ENGINE_PATH = prevOrderEnv;
+          if (prevTasksEnv === undefined) delete process.env.AGENT_OS_HOSTED_TASKS_PATH;
+          else process.env.AGENT_OS_HOSTED_TASKS_PATH = prevTasksEnv;
+          await accSrv.close();
+          accIndependentWriter.close();
+          accEngine.close();
+          accWorker.close();
+        }
+      }
+      console.log('  [PASS] PR #655 Acceptance: cross-worker package approval binding, concurrent freeze/revocation during readiness (handler + runner), policy replacement, quote expiry, and buyer-intent delete+recreate swap all verified');
     }
 
     assert.deepEqual(reviewFailures, [], 'Publisher moderation boundary checks');

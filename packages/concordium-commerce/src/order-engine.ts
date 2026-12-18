@@ -1050,6 +1050,8 @@ export function computeCanonicalOrderTermsDigest(input: {
     sellerDid: input.quote.sellerDid,
     sellerOrigin: input.quote.sellerOrigin,
     serviceSlug: input.quote.serviceSlug,
+    ...(input.quote.serviceListingId ? { serviceListingId: input.quote.serviceListingId } : {}),
+    ...(input.quote.serviceTermsDigest ? { serviceTermsDigest: input.quote.serviceTermsDigest } : {}),
     payeeAddress: input.quote.payeeAddress,
     operation: input.quote.operation,
   });
@@ -1123,6 +1125,195 @@ export class AuthoritativeOrderEngine {
 
   private async withImmediateTx<T>(fn: () => T): Promise<T> {
     return this.withLock(() => this.backend.runImmediateTx(fn));
+  }
+
+  /**
+   * Synchronous cross-process serialized authorization boundary (`BEGIN IMMEDIATE` on order-engine SQLite
+   * or exclusive OS lockfile) for committing a FIRST hosted internal debit AFTER asynchronous seller
+   * readiness work has completed.
+   *
+   * Canonical lock order across stores (zero network I/O inside any transaction!):
+   *   moderation SQLite (`BEGIN IMMEDIATE`) -> order-engine SQLite (`BEGIN IMMEDIATE`) -> hosted ledger SQLite (`runTx`).
+   *
+   * Re-reads live persisted order & budget state directly from storage and refuses a new internal debit
+   * (preserving any uncertain hold for operator reconciliation) whenever:
+   *  - Order is missing, not `hosted_balance`, not in `submitted|recovery_pending`, or lacks an active reservation hold.
+   *  - Unresolved on-chain / external payout evidence (`submissionAttempt.txHash` or `settlement.txHash`) is present.
+   *  - Owner's Spend Control budget is missing, wrong owner/funding source, `frozen`, or `revoked`.
+   *  - Policy was replaced (`policyId`, `policyVersion`, `policyDigest`, `payerAddress`, `agentDid`, or live binding changed).
+   *  - Explicit owner approval was required (`approvalChallenge`) and is not `'approved'` with recorded evidence.
+   *  - Policy expiry (`budget.policy.expiresAt <= now`) or quote expiry (`order.quote.quoteExpiresAt <= now`) has elapsed.
+   */
+  withSerializedFirstDebitAuthorization<T>(
+    orderId: string,
+    fn: (
+      auth:
+        | { ok: true; order: AuthoritativeOrderRecord; budget: AuthoritativeBudgetState }
+        | { ok: false; status: number; reconciliationRequired: boolean; code: string; error: string },
+    ) => T,
+    liveChecks?: { liveBindingNonce?: string; livePayerAddress?: string },
+  ): T {
+    return this.backend.runImmediateTx(() => {
+      const now = this.nowFn();
+      const order = this.loadOrderRow(orderId);
+      if (!order) {
+        return fn({
+          ok: false,
+          status: 404,
+          reconciliationRequired: false,
+          code: ORDER_ENGINE_ERROR_CODES.ORDER_NOT_FOUND,
+          error: `Order "${orderId}" not found.`,
+        });
+      }
+      if (order.fundingSource !== 'hosted_balance') {
+        return fn({
+          ok: false,
+          status: 409,
+          reconciliationRequired: false,
+          code: 'FUNDING_SOURCE_MISMATCH',
+          error: `Order "${orderId}" is bound to "${order.fundingSource}", not hosted_balance.`,
+        });
+      }
+      if (order.status !== 'submitted' && order.status !== 'recovery_pending') {
+        return fn({
+          ok: false,
+          status: 409,
+          reconciliationRequired: false,
+          code: 'ORDER_NOT_ELIGIBLE_FOR_DEBIT',
+          error: `Order "${order.orderId}" is in status "${order.status}" and cannot create a first hosted debit.`,
+        });
+      }
+      if (!order.reservationActive) {
+        return fn({
+          ok: false,
+          status: 409,
+          reconciliationRequired: true,
+          code: 'ORDER_HOLD_INACTIVE',
+          error: `Order "${order.orderId}" has no active Spend Control reservation hold; refusing first internal debit.`,
+        });
+      }
+      // Unresolved chain / external payout evidence MUST preserve the uncertain hold and route to reconciliation!
+      const unresolvedTxHash = String(order.submissionAttempt?.txHash || order.settlement?.txHash || '').trim();
+      if (unresolvedTxHash) {
+        return fn({
+          ok: false,
+          status: 202,
+          reconciliationRequired: true,
+          code: 'UNRESOLVED_CHAIN_EVIDENCE',
+          error:
+            `Order "${order.orderId}" already recorded transaction evidence (${unresolvedTxHash.slice(0, 12)}…); ` +
+            'preserving uncertain hold for reconciliation without creating a new internal debit.',
+        });
+      }
+      // Explicit owner approval requirement must be honored before any first debit!
+      if (order.approvalChallenge) {
+        if (
+          !order.approvalChallenge.consumed ||
+          order.decisionActor !== 'owner_explicit_approval' ||
+          !order.ownerApprovalEvidence ||
+          order.ownerApprovalEvidence.challengeId !== order.approvalChallenge.challengeId
+        ) {
+          return fn({
+            ok: false,
+            status: 202,
+            reconciliationRequired: true,
+            code: 'ORDER_APPROVAL_REQUIRED',
+            error: `Order "${order.orderId}" lacks valid owner approval; preserving uncertain hold without creating a new internal debit.`,
+          });
+        }
+      }
+      const budget = this.loadBudgetRow(order.budgetId);
+      if (!budget || budget.policy.ownerDid !== order.ownerDid) {
+        return fn({
+          ok: false,
+          status: 202,
+          reconciliationRequired: true,
+          code: SPEND_CONTROL_ERROR_CODES.POLICY_MISSING,
+          error: `Spend Control budget "${order.budgetId}" is missing or no longer owned by order owner; preserving uncertain hold without creating a new internal debit.`,
+        });
+      }
+      if ((budget.policy.fundingSource ?? 'dedicated_payer') !== 'hosted_balance') {
+        return fn({
+          ok: false,
+          status: 202,
+          reconciliationRequired: true,
+          code: 'FUNDING_SOURCE_MISMATCH',
+          error: `Spend Control budget "${order.budgetId}" is no longer configured for hosted_balance; preserving uncertain hold without creating a new internal debit.`,
+        });
+      }
+      if (budget.frozen || budget.revoked) {
+        return fn({
+          ok: false,
+          status: 202,
+          reconciliationRequired: true,
+          code: SPEND_CONTROL_ERROR_CODES.POLICY_FROZEN,
+          error: budget.revoked
+            ? 'Spend Control policy was revoked before first debit; uncertain hold preserved for reconciliation without creating a seller payable.'
+            : 'Spend Control budget was frozen before first debit; uncertain hold preserved for reconciliation without creating a seller payable.',
+        });
+      }
+      if (
+        order.policyId !== budget.policy.policyId ||
+        order.policyVersion !== budget.policy.version ||
+        order.policyDigest !== budget.policy.policyDigest ||
+        order.payerAddress !== budget.policy.payerAddress ||
+        order.buyerAgentDid !== budget.policy.agentDid
+      ) {
+        return fn({
+          ok: false,
+          status: 202,
+          reconciliationRequired: true,
+          code: SPEND_CONTROL_ERROR_CODES.POLICY_SUPERSEDED,
+          error: `Spend Control policy or binding changed (order v${order.policyVersion} vs live v${budget.policy.version}); uncertain hold preserved without creating a new internal debit.`,
+        });
+      }
+      if (liveChecks?.liveBindingNonce !== undefined && liveChecks.liveBindingNonce !== budget.policy.bindingNonce) {
+        return fn({
+          ok: false,
+          status: 202,
+          reconciliationRequired: true,
+          code: SPEND_CONTROL_ERROR_CODES.PAYER_BINDING_MISMATCH,
+          error: 'Finalized binding nonce rotated before first debit; uncertain hold preserved without creating a new internal debit.',
+        });
+      }
+      if (liveChecks?.livePayerAddress !== undefined && liveChecks.livePayerAddress !== budget.policy.payerAddress) {
+        return fn({
+          ok: false,
+          status: 202,
+          reconciliationRequired: true,
+          code: SPEND_CONTROL_ERROR_CODES.PAYER_BINDING_MISMATCH,
+          error: 'Payer address changed before first debit; uncertain hold preserved without creating a new internal debit.',
+        });
+      }
+      if (!Number.isFinite(Date.parse(budget.policy.expiresAt)) || Date.parse(budget.policy.expiresAt) <= now) {
+        return fn({
+          ok: false,
+          status: 202,
+          reconciliationRequired: true,
+          code: SPEND_CONTROL_ERROR_CODES.POLICY_EXPIRED,
+          error: 'Spend Control policy expired before first debit; uncertain hold preserved without creating a new internal debit.',
+        });
+      }
+      if (!Number.isFinite(Date.parse(order.quote.quoteExpiresAt)) || Date.parse(order.quote.quoteExpiresAt) <= now) {
+        return fn({
+          ok: false,
+          status: 202,
+          reconciliationRequired: true,
+          code: 'QUOTE_EXPIRED',
+          error: 'Merchant quote expired before first debit; uncertain hold preserved without creating a new internal debit.',
+        });
+      }
+      if (order.reservedPurchaseAtomic !== order.quote.purchaseAtomic || BigInt(order.reservedPurchaseAtomic || '0') <= 0n) {
+        return fn({
+          ok: false,
+          status: 202,
+          reconciliationRequired: true,
+          code: 'ORDER_HOLD_MISMATCH',
+          error: 'Reserved purchase hold no longer matches quoted amount; uncertain hold preserved without creating a new internal debit.',
+        });
+      }
+      return fn({ ok: true, order: structuredClone(order), budget: structuredClone(budget) });
+    });
   }
 
   private loadBudgetRow(budgetId: string): AuthoritativeBudgetState | null {

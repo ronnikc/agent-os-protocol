@@ -204,6 +204,10 @@ export interface SpendOrderQuoteForDecision {
   sellerDid: string;
   sellerOrigin: string;
   serviceSlug: string;
+  /** Optional server-resolved marketplace listing incarnation ID (prevents delete+recreate swap before debit). */
+  serviceListingId?: string;
+  /** Optional server-resolved SHA-256 digest of material service offer terms at quote time. */
+  serviceTermsDigest?: string;
   payeeAddress: string;
   operation: string;
   quoteExpiresAt: string;

@@ -134,6 +134,10 @@ export interface HostedServiceQuoteResolution {
   route: 'internal_payable' | 'external_onchain';
   serviceSlug: string;
   serviceName: string;
+  /** Optional server-resolved marketplace listing incarnation ID bound at quote time. */
+  serviceListingId?: string;
+  /** Optional server-resolved SHA-256 digest of material service offer terms bound at quote time. */
+  serviceTermsDigest?: string;
   sellerDid: string;
   sellerOrigin: string;
   network: ConcordiumChainNetwork;
@@ -1967,6 +1971,8 @@ export class HostedTaskRunner {
           connectorId: 'website-hosted-runner',
           quote: {
             serviceSlug: quote.serviceSlug,
+            ...(quote.serviceListingId ? { serviceListingId: quote.serviceListingId } : {}),
+            ...(quote.serviceTermsDigest ? { serviceTermsDigest: quote.serviceTermsDigest } : {}),
             sellerDid: quote.sellerDid,
             sellerOrigin: quote.sellerOrigin,
             network: quote.network,
@@ -2021,13 +2027,17 @@ export class HostedTaskRunner {
         const payeeMatches = isCcdNetwork
           ? order.quote.payeeAddress.trim() === quote.payeeAddress.trim()
           : order.quote.payeeAddress.trim().toLowerCase() === quote.payeeAddress.trim().toLowerCase();
+        const listingIdentityMatches =
+          (!order.quote.serviceListingId || order.quote.serviceListingId === quote.serviceListingId) &&
+          (!order.quote.serviceTermsDigest || order.quote.serviceTermsDigest === quote.serviceTermsDigest);
         const quoteTermsMatch =
           order.quote.serviceSlug === quote.serviceSlug &&
           order.quote.purchaseAtomic === quote.purchaseAtomic &&
           payeeMatches &&
           order.quote.sellerDid === quote.sellerDid &&
           order.quote.assetId.toUpperCase() === quote.assetId.toUpperCase() &&
-          order.quote.network.toLowerCase() === quote.network.toLowerCase();
+          order.quote.network.toLowerCase() === quote.network.toLowerCase() &&
+          listingIdentityMatches;
         if (!quoteTermsMatch) {
           const mismatchMsg =
             `QUOTE_TERMS_CHANGED: Live payment terms for "${quote.serviceSlug}" changed after order reservation (price, payee, or seller no longer matches approved quote); no hosted funds or Spend Control allowance were consumed.`;
@@ -2173,23 +2183,75 @@ export class HostedTaskRunner {
             }
             internalPaymentId = guarded.internalPaymentId;
           } else {
-            if (this.checkBeforeHostedCommit) {
-              const postSubmitCheck = await this.checkBeforeHostedCommit({ task, order, quote });
-              if (!postSubmitCheck.ok) {
+            const activeOrder = order;
+            const existingFallbackDebit = this.hostedTreasuryWorker.ledger.getCommittedOrderDebit(activeOrder.orderId);
+            if (existingFallbackDebit) {
+              if (
+                !this.hostedTreasuryWorker.ledger.verifyCommittedOrderDebitMatch(existingFallbackDebit, {
+                  orderId: activeOrder.orderId,
+                  ownerDid: activeOrder.ownerDid,
+                  sellerDid: activeOrder.quote.sellerDid,
+                  amountAtomic: activeOrder.quote.purchaseAtomic,
+                })
+              ) {
                 saveStatus(
                   'paused',
-                  'Order was blocked after submission marker before first debit; uncertain hold preserved for reconciliation without creating a seller payable.',
+                  'Committed debit journal entry does not match order owner, seller, or amount; uncertain hold preserved for reconciliation.',
                 );
                 return this.toPublicTaskVerified(task);
               }
+              internalPaymentId = existingFallbackDebit.internalPaymentId;
+            } else {
+              if (this.checkBeforeHostedCommit) {
+                const postSubmitCheck = await this.checkBeforeHostedCommit({ task, order: activeOrder, quote });
+                if (!postSubmitCheck.ok) {
+                  saveStatus(
+                    'paused',
+                    'Order was blocked after submission marker before first debit; uncertain hold preserved for reconciliation without creating a seller payable.',
+                  );
+                  return this.toPublicTaskVerified(task);
+                }
+              }
+              const serializedFallback = this.orderEngine.withSerializedFirstDebitAuthorization(activeOrder.orderId, (ownerAuth) => {
+                const recheckDebit = this.hostedTreasuryWorker.ledger.getCommittedOrderDebit(activeOrder.orderId);
+                if (recheckDebit) {
+                  if (
+                    !this.hostedTreasuryWorker.ledger.verifyCommittedOrderDebitMatch(recheckDebit, {
+                      orderId: activeOrder.orderId,
+                      ownerDid: activeOrder.ownerDid,
+                      sellerDid: activeOrder.quote.sellerDid,
+                      amountAtomic: activeOrder.quote.purchaseAtomic,
+                    })
+                  ) {
+                    return {
+                      ok: false as const,
+                      error:
+                        'Committed debit journal entry does not match order owner, seller, or amount; uncertain hold preserved for reconciliation.',
+                    };
+                  }
+                  return { ok: true as const, internalPaymentId: recheckDebit.internalPaymentId };
+                }
+                if (!ownerAuth.ok) {
+                  return { ok: false as const, error: ownerAuth.error };
+                }
+                const debited = this.hostedTreasuryWorker.ledger.debitForHostedOrder({
+                  ownerDid: ownerAuth.order.ownerDid,
+                  sellerDid: ownerAuth.order.quote.sellerDid,
+                  orderId: ownerAuth.order.orderId,
+                  amountAtomic: ownerAuth.order.quote.purchaseAtomic,
+                });
+                return { ok: true as const, internalPaymentId: debited.internalPaymentId };
+              });
+              if (!serializedFallback.ok) {
+                saveStatus(
+                  'paused',
+                  serializedFallback.error ||
+                    'Order was blocked before first debit; uncertain hold preserved for reconciliation without creating a seller payable.',
+                );
+                return this.toPublicTaskVerified(task);
+              }
+              internalPaymentId = serializedFallback.internalPaymentId;
             }
-            const debited = this.hostedTreasuryWorker.ledger.debitForHostedOrder({
-              ownerDid: task.ownerDid,
-              sellerDid: order.quote.sellerDid,
-              orderId: order.orderId,
-              amountAtomic: order.quote.purchaseAtomic,
-            });
-            internalPaymentId = debited.internalPaymentId;
           }
         }
         saveStatus('verifying_payment', 'Settling hosted balance with verified Agent OS merchant…');

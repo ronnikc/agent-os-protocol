@@ -27,6 +27,15 @@ import {
   verify as cryptoVerify,
   type KeyObject,
 } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname } from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import {
   doesClaimedDidMatchPrincipal,
@@ -115,6 +124,19 @@ export interface LiveMarketplaceRegistryOptions {
   minSafetyScore?: number;
   /** Optional durable publisher moderation policy (reversibly hides suspended publishers without revoking keys). */
   moderationPolicy?: PublisherModerationPolicy;
+  /** Optional durable JSON snapshot path so listings, listingIds, and slugGenerations persist across workers & restarts. */
+  persistPath?: string;
+}
+
+interface PersistedMarketplaceRegistrySnapshot {
+  schema: 'agent-os-marketplace-registry/v1';
+  listings: HostedMarketplaceListing[];
+  slugGenerations: Record<string, number>;
+  proofsBySlug: Record<string, VerifiedReputationProof[]>;
+  revokedPublisherDids: string[];
+  revokedArtifactSha256s: string[];
+  activePublisherKeys: Record<string, string>;
+  revocationsUpdatedAt: string;
 }
 
 export function verifySignedRevocationList(envelope: SignedRevocationListEnvelope): boolean {
@@ -145,11 +167,13 @@ export class LiveMarketplaceRegistry {
   private readonly revocationPublicKeyPem: string;
   private revocationsUpdatedAt: string = new Date().toISOString();
   private moderationPolicy: PublisherModerationPolicy | null = null;
+  private readonly persistPath?: string;
 
   constructor(options: LiveMarketplaceRegistryOptions = {}) {
     this.verifyPublisherIdentity = options.verifyPublisherIdentity;
     this.minSafetyScore = options.minSafetyScore ?? 70;
     this.moderationPolicy = options.moderationPolicy ?? null;
+    this.persistPath = options.persistPath?.trim() || undefined;
     if (options.revocationSignerPrivateKeyPem) {
       this.revocationPrivateKey = createPrivateKey(options.revocationSignerPrivateKeyPem);
       const pub = options.revocationSignerPublicKeyPem
@@ -161,9 +185,114 @@ export class LiveMarketplaceRegistry {
       this.revocationPrivateKey = privateKey;
       this.revocationPublicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
     }
+    if (this.persistPath) {
+      this.syncFromDisk();
+    }
+  }
+
+  /** Reloads listings, listingIds, monotonic slugGenerations, proofs, and revocations from `persistPath` when configured. */
+  syncFromDisk(opts?: { strict?: boolean }): void {
+    if (!this.persistPath) return;
+    if (!existsSync(this.persistPath)) {
+      return;
+    }
+    try {
+      const raw = readFileSync(this.persistPath, 'utf8').trim();
+      if (!raw) {
+        if (opts?.strict) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted marketplace registry file is empty.');
+        }
+        return;
+      }
+      const parsed = JSON.parse(raw) as Partial<PersistedMarketplaceRegistrySnapshot>;
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.listings)) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted marketplace registry JSON is malformed.');
+      }
+      this.listings.clear();
+      for (const item of parsed.listings) {
+        if (item && typeof item.slug === 'string' && item.slug.trim()) {
+          const rev = Number.isInteger(item.revision) && item.revision >= 1 ? item.revision : 1;
+          const listingId =
+            typeof item.listingId === 'string' && item.listingId.trim() ? item.listingId.trim() : `pkg_${randomUUID()}`;
+          this.listings.set(item.slug, { ...item, revision: rev, listingId });
+        }
+      }
+      this.slugGenerations.clear();
+      if (parsed.slugGenerations && typeof parsed.slugGenerations === 'object') {
+        for (const [slug, gen] of Object.entries(parsed.slugGenerations)) {
+          if (typeof gen === 'number' && Number.isInteger(gen) && gen >= 0) {
+            this.slugGenerations.set(slug, gen);
+          }
+        }
+      }
+      for (const [slug, item] of this.listings.entries()) {
+        this.slugGenerations.set(slug, Math.max(this.slugGenerations.get(slug) ?? 0, item.revision));
+      }
+      this.proofsBySlug.clear();
+      if (parsed.proofsBySlug && typeof parsed.proofsBySlug === 'object') {
+        for (const [slug, proofs] of Object.entries(parsed.proofsBySlug)) {
+          if (Array.isArray(proofs)) {
+            this.proofsBySlug.set(slug, proofs);
+          }
+        }
+      }
+      this.revokedPublisherDids.clear();
+      if (Array.isArray(parsed.revokedPublisherDids)) {
+        for (const did of parsed.revokedPublisherDids) {
+          if (typeof did === 'string' && did.trim()) this.revokedPublisherDids.add(did.trim());
+        }
+      }
+      this.revokedArtifactSha256s.clear();
+      if (Array.isArray(parsed.revokedArtifactSha256s)) {
+        for (const sha of parsed.revokedArtifactSha256s) {
+          if (typeof sha === 'string' && sha.trim()) this.revokedArtifactSha256s.add(sha.trim().toLowerCase());
+        }
+      }
+      this.activePublisherKeys.clear();
+      if (parsed.activePublisherKeys && typeof parsed.activePublisherKeys === 'object') {
+        for (const [did, pem] of Object.entries(parsed.activePublisherKeys)) {
+          if (typeof pem === 'string') this.activePublisherKeys.set(did, pem);
+        }
+      }
+      if (typeof parsed.revocationsUpdatedAt === 'string' && parsed.revocationsUpdatedAt.trim()) {
+        this.revocationsUpdatedAt = parsed.revocationsUpdatedAt;
+      }
+    } catch (err) {
+      if (opts?.strict) {
+        throw err;
+      }
+    }
+  }
+
+  private saveToDisk(): void {
+    if (!this.persistPath) return;
+    mkdirSync(dirname(this.persistPath), { recursive: true });
+    const snapshot: PersistedMarketplaceRegistrySnapshot = {
+      schema: 'agent-os-marketplace-registry/v1',
+      listings: [...this.listings.values()],
+      slugGenerations: Object.fromEntries(this.slugGenerations.entries()),
+      proofsBySlug: Object.fromEntries(this.proofsBySlug.entries()),
+      revokedPublisherDids: [...this.revokedPublisherDids].sort(),
+      revokedArtifactSha256s: [...this.revokedArtifactSha256s].sort(),
+      activePublisherKeys: Object.fromEntries(this.activePublisherKeys.entries()),
+      revocationsUpdatedAt: this.revocationsUpdatedAt,
+    };
+    const tmpPath = `${this.persistPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+    writeFileSync(tmpPath, JSON.stringify(snapshot, null, 2), 'utf8');
+    try {
+      renameSync(tmpPath, this.persistPath);
+    } catch {
+      writeFileSync(this.persistPath, JSON.stringify(snapshot, null, 2), 'utf8');
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup error
+      }
+    }
   }
 
   getRevocationList(): PublisherRevocationList {
+    this.syncFromDisk();
     return {
       revokedPublisherDids: [...this.revokedPublisherDids].sort(),
       revokedArtifactSha256s: [...this.revokedArtifactSha256s].sort(),
@@ -188,18 +317,24 @@ export class LiveMarketplaceRegistry {
   }
 
   revokePublisher(publisherDid: string): void {
+    this.syncFromDisk();
     this.revokedPublisherDids.add(publisherDid.trim());
     this.revocationsUpdatedAt = new Date().toISOString();
+    this.saveToDisk();
   }
 
   revokeArtifactSha256(sha256: string): void {
+    this.syncFromDisk();
     this.revokedArtifactSha256s.add(sha256.trim().toLowerCase());
     this.revocationsUpdatedAt = new Date().toISOString();
+    this.saveToDisk();
   }
 
   setActivePublisherKey(publisherDid: string, publicKeyPem: string): void {
+    this.syncFromDisk();
     this.activePublisherKeys.set(publisherDid.trim(), publicKeyPem.trim());
     this.revocationsUpdatedAt = new Date().toISOString();
+    this.saveToDisk();
   }
 
   setModerationPolicy(policy: PublisherModerationPolicy | null): void {
@@ -365,6 +500,7 @@ export class LiveMarketplaceRegistry {
           error: 'PUBLISHER_SUSPENDED: Publisher account is currently suspended from publishing or updating packages.',
         };
       }
+      this.syncFromDisk();
       const now = new Date().toISOString();
       const existing = this.listings.get(slug);
       const prevHigh = Math.max(existing?.revision ?? 0, this.slugGenerations.get(slug) ?? 0);
@@ -384,6 +520,7 @@ export class LiveMarketplaceRegistry {
         reputation,
       };
       this.listings.set(slug, listing);
+      this.saveToDisk();
       return {
         status: 201,
         ok: true,
@@ -410,6 +547,7 @@ export class LiveMarketplaceRegistry {
     reputation?: ProofBackedReputationSummary;
     error?: string;
   }> {
+    this.syncFromDisk();
     const listing = this.listings.get(slug);
     if (!listing) {
       return { status: 404, ok: false, error: `Package '${slug}' not found.` };
@@ -420,6 +558,7 @@ export class LiveMarketplaceRegistry {
     this.proofsBySlug.set(slug, next);
     listing.reputation = reputation;
     listing.updatedAt = new Date().toISOString();
+    this.saveToDisk();
     return { status: 200, ok: true, reputation };
   }
 
@@ -427,6 +566,7 @@ export class LiveMarketplaceRegistry {
     slug: string,
     opts?: { includeSuspended?: boolean },
   ): { listing: HostedMarketplaceListing; revoked: boolean } | undefined {
+    this.syncFromDisk();
     const listing = this.listings.get(slug);
     if (!listing) return undefined;
     if (!opts?.includeSuspended) {
@@ -469,6 +609,7 @@ export class LiveMarketplaceRegistry {
     actorDid: string,
     opts?: { isAdmin?: boolean; revokeArtifact?: boolean },
   ): { status: number; ok: boolean; code: string; deleted?: string; revokedArtifactSha256?: string; error?: string } {
+    this.syncFromDisk();
     const listing = this.listings.get(slug);
     if (!listing) {
       return { status: 404, ok: false, code: 'PACKAGE_NOT_FOUND', error: `Package '${slug}' not found.` };
@@ -489,8 +630,10 @@ export class LiveMarketplaceRegistry {
     let revokedSha: string | undefined;
     if (opts?.revokeArtifact && listing.manifest.artifactSha256) {
       revokedSha = listing.manifest.artifactSha256.toLowerCase();
-      this.revokeArtifactSha256(revokedSha);
+      this.revokedArtifactSha256s.add(revokedSha);
+      this.revocationsUpdatedAt = new Date().toISOString();
     }
+    this.saveToDisk();
     return {
       status: 200,
       ok: true,
@@ -507,6 +650,7 @@ export class LiveMarketplaceRegistry {
     includeRevoked?: boolean;
     includeSuspended?: boolean;
   } = {}): Array<Omit<HostedMarketplaceListing, 'artifactContent'> & { revoked: boolean }> {
+    this.syncFromDisk();
     const q = (params.q || '').trim().toLowerCase();
     const kind = (params.kind || '').trim().toLowerCase();
     const publisher = (params.publisher || '').trim().toLowerCase();

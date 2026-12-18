@@ -263,8 +263,8 @@ export function buildModerationActionAuthMessage(p: ModerationActionAuthPayload)
     lines.push(`offerKind=${p.offerKind ?? ''}`);
     lines.push(`offerSlug=${p.offerSlug ?? ''}`);
     lines.push(`offerRevision=${p.offerRevision ?? ''}`);
-    if (p.offerInstanceId) lines.push(`offerInstanceId=${p.offerInstanceId}`);
-    if (p.offerTermsDigest) lines.push(`offerTermsDigest=${p.offerTermsDigest}`);
+    lines.push(`offerInstanceId=${p.offerInstanceId ?? ''}`);
+    lines.push(`offerTermsDigest=${p.offerTermsDigest ?? ''}`);
   }
   lines.push(`nonce=${p.nonce}`);
   lines.push(`expiresAt=${p.expiresAt}`);

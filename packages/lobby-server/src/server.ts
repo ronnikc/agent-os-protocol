@@ -658,6 +658,8 @@ export interface LobbyServerOptions {
   /** Optional Live Hosted Signed Marketplace Registry (Phase 19 / AO-19D). */
   marketplaceRegistry?: LiveMarketplaceRegistry;
   x402ServiceMarketplace?: X402ServiceMarketplaceStore;
+  /** Optional AuthoritativeOrderEngine (tests may inject a shared SQLite engine with a custom clock). */
+  orderEngine?: AuthoritativeOrderEngine;
   /** Optional durable SQLite publisher moderation store (tests may inject a shared instance across processes). */
   moderationStore?: PublisherModerationStore;
   /** Optional SQLite path for the durable publisher moderation store. */
@@ -736,7 +738,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const store = resolvedStore.store;
   const metricsRegistry = options.metricsRegistry ?? new AgentOsMetricsRegistry();
   const syncBlobStore = options.syncBlobStore ?? new E2eeSyncBlobStore();
-  const marketplaceRegistry = options.marketplaceRegistry ?? new LiveMarketplaceRegistry();
+  const marketplaceRegistry =
+    options.marketplaceRegistry ??
+    new LiveMarketplaceRegistry({
+      persistPath:
+        process.env.AGENT_OS_MARKETPLACE_REGISTRY_PATH?.trim() ||
+        (options.store ? undefined : join(homedir(), '.agent-os-lobby', 'marketplace-registry.json')),
+    });
   const x402ServiceMarketplace =
     options.x402ServiceMarketplace ??
     new X402ServiceMarketplaceStore({
@@ -780,22 +788,25 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     process.env.AGENT_OS_ORDER_ENGINE_PATH?.trim() ||
     (options.store ? undefined : join(homedir(), '.agent-os-lobby', 'spend-control-orders.sqlite'));
   const orderDeliveredArtifactsMemory = new Map<string, Buffer>();
-  const orderEngine = new AuthoritativeOrderEngine({
-    persistPath: orderEnginePath,
-    requireCryptographicVerification: isProduction(),
-    verifyOwnerPolicySignature: isProduction()
-      ? async (policy) => {
-          const net = policy.network === 'ccd:testnet' ? 'testnet' : 'mainnet';
-          const msg = buildSpendControlPolicySigningMessage(policy);
-          return verifyAccountSignatureFresh(
-            msg,
-            policy.ownerAccountAddress,
-            parseWalletSignatureForVerify(policy.ownerSignature.signature),
-            net,
-            accountInfoSource,
-          );
-        }
-      : undefined,
+  const ownsOrderEngine = !options.orderEngine;
+  const orderEngine =
+    options.orderEngine ??
+    new AuthoritativeOrderEngine({
+      persistPath: orderEnginePath,
+      requireCryptographicVerification: isProduction(),
+      verifyOwnerPolicySignature: isProduction()
+        ? async (policy) => {
+            const net = policy.network === 'ccd:testnet' ? 'testnet' : 'mainnet';
+            const msg = buildSpendControlPolicySigningMessage(policy);
+            return verifyAccountSignatureFresh(
+              msg,
+              policy.ownerAccountAddress,
+              parseWalletSignatureForVerify(policy.ownerSignature.signature),
+              net,
+              accountInfoSource,
+            );
+          }
+        : undefined,
     verifyOwnerApprovalEvidence: isProduction()
       ? async (challenge, evidence, policy, decision) => {
           const net = policy.network === 'ccd:testnet' ? 'testnet' : 'mainnet';
@@ -1057,10 +1068,21 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   /**
    * Single shared live-terms comparator used by BOTH pre-submit validation and the final
    * serialized first-debit commit boundary across `/settle-internal` and `HostedTaskRunner`.
+   * Checks monetary fields AND (when bound on the reservation quote) the server-resolved
+   * listing incarnation ID and material offer terms digest.
    */
   const verifyLiveServiceTermsMatchOrderQuote = (
     svc: NonNullable<ReturnType<typeof x402ServiceMarketplace.getService>>,
-    quote: { serviceSlug: string; sellerDid: string; network: string; assetId: string; purchaseAtomic: string; payeeAddress: string },
+    quote: {
+      serviceSlug: string;
+      serviceListingId?: string;
+      serviceTermsDigest?: string;
+      sellerDid: string;
+      network: string;
+      assetId: string;
+      purchaseAtomic: string;
+      payeeAddress: string;
+    },
   ): { ok: true } | { ok: false; status: number; code: string; error: string } => {
     const liveRail = svc.paymentRails.find(
       (r) =>
@@ -1096,18 +1118,22 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       (isCcdNet
         ? liveRail!.payTo.trim() === quote.payeeAddress.trim()
         : liveRail!.payTo.trim().toLowerCase() === quote.payeeAddress.trim().toLowerCase());
+    const listingIdMatches = !quote.serviceListingId || svc.listingId === quote.serviceListingId;
+    const digestMatches = !quote.serviceTermsDigest || computeX402ServiceTermsDigest(svc) === quote.serviceTermsDigest;
     const termsMatch =
       Boolean(liveRail) &&
       svc.slug === quote.serviceSlug &&
       liveAmountAtomic === quote.purchaseAtomic &&
       payeeMatches &&
-      svc.publisherDid === quote.sellerDid;
+      svc.publisherDid === quote.sellerDid &&
+      listingIdMatches &&
+      digestMatches;
     if (!termsMatch) {
       return {
         ok: false,
         status: 409,
         code: 'QUOTE_TERMS_CHANGED',
-        error: `QUOTE_TERMS_CHANGED: Live payment terms for "${svc.slug}" changed after order reservation (price, payee, or seller no longer matches approved quote); no hosted funds or Spend Control allowance were consumed.`,
+        error: `QUOTE_TERMS_CHANGED: Live offer terms or listing incarnation for "${svc.slug}" changed after order reservation; a fresh quote and any required owner approval are needed before debit.`,
       };
     }
     return { ok: true };
@@ -1117,15 +1143,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
    * Single shared guarded first-debit commit boundary shared by BOTH
    * `POST /api/v1/hosted-balance/orders/:orderId/settle-internal` AND `HostedTaskRunner`.
    *
-   * 1. Reconciles an already-committed ledger debit cleanly without another charge.
+   * 1. Reconciles an already-committed matching ledger debit FIRST (verifying order, owner,
+   *    seller, and amount), including while the budget is frozen or revoked.
    * 2. Rejects any terminal, unapproved, or unsupported order state before touching the ledger.
-   * 3. Checks async seller readiness (e.g., lobby provider key) outside the SQLite write lock.
-   * 4. Inside `moderationStore.withSerializedCheck` (`BEGIN IMMEDIATE`), re-verifies:
-   *    - live moderation status (neither unavailable nor suspended),
-   *    - live service existence, active status, publisher ownership,
-   *    - exact offer revision + listing incarnation + terms digest approval,
-   *    - exact price/payee/asset/network match against the approved order quote,
-   *    ONLY THEN committing the first `debitForHostedOrder` payable.
+   * 3. Checks async seller readiness (e.g., lobby provider key) outside the SQLite write locks.
+   * 4. Acquires locks in strict canonical order (zero network I/O inside any lock!):
+   *      moderation SQLite (`BEGIN IMMEDIATE`)
+   *        -> order-engine SQLite (`BEGIN IMMEDIATE`, `withSerializedFirstDebitAuthorization`)
+   *          -> hosted ledger SQLite (`debitForHostedOrder`)
+   *    Re-verifying BOTH live publisher moderation / offer approval / live listing terms AND
+   *    live owner Spend Control authority (freeze, revocation, policy version/digest/binding,
+   *    owner approval, policy/quote expiry, active hold, zero unresolved txHash) atomically!
    */
   const commitGuardedInternalFirstDebit = async (
     orderId: string,
@@ -1133,18 +1161,36 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     | { ok: true; internalPaymentId: string; reconciledExistingDebit: boolean; entryCreatedAt?: string }
     | { ok: false; status: number; reconciliationRequired: boolean; code: string; error: string }
   > => {
+    const liveOrd = orderEngine.getOrderStatus(orderId);
+    if (!liveOrd) {
+      return { ok: false, status: 404, reconciliationRequired: false, code: 'ORDER_NOT_FOUND', error: 'Order not found.' };
+    }
     const existingDebit = hostedTreasuryWorker.ledger.getCommittedOrderDebit(orderId);
     if (existingDebit) {
+      if (
+        !hostedTreasuryWorker.ledger.verifyCommittedOrderDebitMatch(existingDebit, {
+          orderId: liveOrd.orderId,
+          ownerDid: liveOrd.ownerDid,
+          sellerDid: liveOrd.quote.sellerDid,
+          amountAtomic: liveOrd.quote.purchaseAtomic,
+        })
+      ) {
+        return {
+          ok: false,
+          status: 409,
+          reconciliationRequired: true,
+          code: 'COMMITTED_DEBIT_MISMATCH',
+          error:
+            `Committed ledger debit for order "${liveOrd.orderId}" does not match expected owner, seller, or amount; ` +
+            'refusing reconciliation and refusing to create a second debit.',
+        };
+      }
       return {
         ok: true,
         internalPaymentId: existingDebit.internalPaymentId,
         reconciledExistingDebit: true,
         entryCreatedAt: existingDebit.entry.createdAt,
       };
-    }
-    const liveOrd = orderEngine.getOrderStatus(orderId);
-    if (!liveOrd) {
-      return { ok: false, status: 404, reconciliationRequired: false, code: 'ORDER_NOT_FOUND', error: 'Order not found.' };
     }
     if (liveOrd.status !== 'submitted' && liveOrd.status !== 'recovery_pending') {
       return {
@@ -1155,7 +1201,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         error: `Order "${liveOrd.orderId}" is in status "${liveOrd.status}" and cannot create a first hosted debit.`,
       };
     }
-    // Async seller readiness check (includes lobby key custody lookup) outside the SQLite write lock:
+    // Async seller readiness check (includes lobby key custody lookup) outside the SQLite write locks:
     const asyncReady = await checkInternalServiceReadyForHostedDebit(liveOrd.quote.serviceSlug);
     if (!asyncReady.ok) {
       return {
@@ -1175,15 +1221,36 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         reconciliationRequired: true,
         code: asyncTerms.code,
         error:
-          'Order has a prior submission marker with no committed debit and live payment terms changed; uncertain hold preserved for operator reconciliation without creating a seller payable.',
+          'Order has a prior submission marker with no committed debit and live offer terms changed; uncertain hold preserved for operator reconciliation without creating a seller payable.',
       };
     }
-    // Final synchronous local commit boundary serialized against concurrent publisher suspension (`BEGIN IMMEDIATE`):
+    // Final synchronous local commit boundary serialized in strict canonical lock order:
+    //   1. moderationStore SQLite (`BEGIN IMMEDIATE`)
+    //   2. orderEngine SQLite (`BEGIN IMMEDIATE`) — re-reads live owner freeze/revocation/policy/expiry/txHash
+    //   3. hostedTreasuryWorker.ledger SQLite (`runTx`) — commits first debit ONLY if all guards hold!
     return moderationStore.withSerializedCheck(
       liveOrd.quote.sellerDid,
       (modCheck) => {
         const insideExisting = hostedTreasuryWorker.ledger.getCommittedOrderDebit(liveOrd.orderId);
         if (insideExisting) {
+          if (
+            !hostedTreasuryWorker.ledger.verifyCommittedOrderDebitMatch(insideExisting, {
+              orderId: liveOrd.orderId,
+              ownerDid: liveOrd.ownerDid,
+              sellerDid: liveOrd.quote.sellerDid,
+              amountAtomic: liveOrd.quote.purchaseAtomic,
+            })
+          ) {
+            return {
+              ok: false as const,
+              status: 409,
+              reconciliationRequired: true,
+              code: 'COMMITTED_DEBIT_MISMATCH',
+              error:
+                `Committed ledger debit for order "${liveOrd.orderId}" does not match expected owner, seller, or amount; ` +
+                'refusing reconciliation and refusing to create a second debit.',
+            };
+          }
           return {
             ok: true as const,
             internalPaymentId: insideExisting.internalPaymentId,
@@ -1252,29 +1319,67 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               : 'Service offer revision is not approved for sale; uncertain hold preserved without creating a seller payable.',
           };
         }
-        const liveTerms = verifyLiveServiceTermsMatchOrderQuote(liveSvc, liveOrd.quote);
-        if (!liveTerms.ok) {
+        return orderEngine.withSerializedFirstDebitAuthorization(liveOrd.orderId, (ownerAuth) => {
+          const finalExisting = hostedTreasuryWorker.ledger.getCommittedOrderDebit(liveOrd.orderId);
+          if (finalExisting) {
+            if (
+              !hostedTreasuryWorker.ledger.verifyCommittedOrderDebitMatch(finalExisting, {
+                orderId: liveOrd.orderId,
+                ownerDid: liveOrd.ownerDid,
+                sellerDid: liveOrd.quote.sellerDid,
+                amountAtomic: liveOrd.quote.purchaseAtomic,
+              })
+            ) {
+              return {
+                ok: false as const,
+                status: 409,
+                reconciliationRequired: true,
+                code: 'COMMITTED_DEBIT_MISMATCH',
+                error:
+                  `Committed ledger debit for order "${liveOrd.orderId}" does not match expected owner, seller, or amount; ` +
+                  'refusing reconciliation and refusing to create a second debit.',
+              };
+            }
+            return {
+              ok: true as const,
+              internalPaymentId: finalExisting.internalPaymentId,
+              reconciledExistingDebit: true,
+              entryCreatedAt: finalExisting.entry.createdAt,
+            };
+          }
+          if (!ownerAuth.ok) {
+            return {
+              ok: false as const,
+              status: ownerAuth.status,
+              reconciliationRequired: ownerAuth.reconciliationRequired,
+              code: ownerAuth.code,
+              error: ownerAuth.error,
+            };
+          }
+          const liveTerms = verifyLiveServiceTermsMatchOrderQuote(liveSvc, ownerAuth.order.quote);
+          if (!liveTerms.ok) {
+            return {
+              ok: false as const,
+              status: 202,
+              reconciliationRequired: true,
+              code: liveTerms.code,
+              error:
+                'Live offer terms or listing incarnation changed at commit boundary; uncertain hold preserved without creating a seller payable.',
+            };
+          }
+          const debited = hostedTreasuryWorker.ledger.debitForHostedOrder({
+            ownerDid: ownerAuth.order.ownerDid,
+            sellerDid: ownerAuth.order.quote.sellerDid,
+            orderId: ownerAuth.order.orderId,
+            amountAtomic: ownerAuth.order.quote.purchaseAtomic,
+          });
           return {
-            ok: false as const,
-            status: 202,
-            reconciliationRequired: true,
-            code: liveTerms.code,
-            error:
-              'Live payment terms changed at commit boundary; uncertain hold preserved without creating a seller payable.',
+            ok: true as const,
+            internalPaymentId: debited.internalPaymentId,
+            reconciledExistingDebit: false,
+            entryCreatedAt: debited.entry.createdAt,
           };
-        }
-        const debited = hostedTreasuryWorker.ledger.debitForHostedOrder({
-          ownerDid: liveOrd.ownerDid,
-          sellerDid: liveOrd.quote.sellerDid,
-          orderId: liveOrd.orderId,
-          amountAtomic: liveOrd.quote.purchaseAtomic,
         });
-        return {
-          ok: true as const,
-          internalPaymentId: debited.internalPaymentId,
-          reconciledExistingDebit: false,
-          entryCreatedAt: debited.entry.createdAt,
-        };
       },
       { operation: 'hosted.first_debit', resourceId: liveOrd.quote.serviceSlug, operationKey: `hosted_debit:${liveOrd.orderId}` },
     );
@@ -1388,6 +1493,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           route: 'internal_payable',
           serviceSlug: svc.slug,
           serviceName: svc.title,
+          serviceListingId: svc.listingId,
+          serviceTermsDigest: computeX402ServiceTermsDigest(svc),
           sellerDid: svc.publisherDid,
           sellerOrigin: process.env.AGENT_OS_AGENT_CARD_ORIGIN || 'https://lobby.agent-os-protocol.com',
           network,
@@ -3726,6 +3833,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           quoteOrigin.toLowerCase() === 'https://lobby.agent-os-protocol.com' ||
           quoteOrigin.toLowerCase().startsWith('http://127.0.0.1') ||
           quoteOrigin.toLowerCase().startsWith('http://localhost');
+        let resolvedInternalSvc: ReturnType<typeof x402ServiceMarketplace.getService> | undefined;
         if (quoteSlug && isLocalOrigin) {
           try {
             x402ServiceMarketplace.syncFromDisk();
@@ -3734,6 +3842,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           }
           const authoritativeSvc = x402ServiceMarketplace.getService(quoteSlug);
           if (authoritativeSvc) {
+            resolvedInternalSvc = authoritativeSvc;
             const authMod = moderationStore.checkPublisher(authoritativeSvc.publisherDid);
             if (authMod.unavailable) {
               return json({ ok: false, code: 'MODERATION_STORE_UNAVAILABLE', error: authMod.error }, 503);
@@ -3787,6 +3896,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             );
           }
         }
+        const quoteForReservation =
+          quoteObj && resolvedInternalSvc
+            ? {
+                ...quoteObj,
+                serviceListingId: resolvedInternalSvc.listingId,
+                serviceTermsDigest: computeX402ServiceTermsDigest(resolvedInternalSvc),
+              }
+            : quoteObj
+              ? { ...quoteObj, serviceListingId: undefined, serviceTermsDigest: undefined }
+              : body.quote;
         const resv = await orderEngine.requestOrderReservation({
           budgetId,
           idempotencyKey: String(body.idempotencyKey ?? ''),
@@ -3796,7 +3915,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           requestDigest: String(body.requestDigest ?? ''),
           buyerAgentDid: String(body.buyerAgentDid ?? existing.budget.policy.agentDid),
           connectorId: pairedDevice ? `paired:${pairedDevice.deviceId}` : String(body.connectorId ?? 'owner-ui'),
-          quote: body.quote as any,
+          quote: quoteForReservation as any,
           payerAvailableAssetAtomic: availAsset,
           payerAvailableFeeAtomic: availFee,
           alreadyHeldOrderIds,
@@ -5035,9 +5154,29 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           return json({ ok: false, code: 'HOSTED_PILOT_DISABLED', error: 'Hosted Mainnet Balance is disabled.' }, 400);
         }
         // 1. Look up an already-committed debit journal entry FIRST:
-        //    Reconcile a matching completed debit cleanly without creating another charge!
+        //    Verify order, owner, seller, and amount match before reconciling cleanly (even while frozen/revoked)!
         const existingDebit = hostedTreasuryWorker.ledger.getCommittedOrderDebit(ord.orderId);
         if (existingDebit) {
+          if (
+            !hostedTreasuryWorker.ledger.verifyCommittedOrderDebitMatch(existingDebit, {
+              orderId: ord.orderId,
+              ownerDid: ord.ownerDid,
+              sellerDid: ord.quote.sellerDid,
+              amountAtomic: ord.quote.purchaseAtomic,
+            })
+          ) {
+            return json(
+              {
+                ok: false,
+                reconciliationRequired: true,
+                code: 'COMMITTED_DEBIT_MISMATCH',
+                error:
+                  `Committed ledger debit for order "${ord.orderId}" does not match expected owner, seller, or amount; ` +
+                  'refusing reconciliation and refusing to create a second debit.',
+              },
+              409,
+            );
+          }
           try {
             const settled = await orderEngine.markSettled(orderId, {
               kind: 'hosted_allowance_payable',
@@ -9638,7 +9777,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           try {
             if (store instanceof SqliteLobbyStore) store.close();
             else if (store instanceof InMemoryLobbyStore) store.flushPendingWrites();
-            orderEngine.close();
+            if (ownsOrderEngine) orderEngine.close();
             hostedTreasuryWorker.close();
             if (x402ServiceMarketplace.getPublisherModerationPolicy() === moderationStore) {
               x402ServiceMarketplace.setPublisherModerationPolicy(prevX402ModerationPolicy);

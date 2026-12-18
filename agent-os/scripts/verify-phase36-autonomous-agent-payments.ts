@@ -13025,6 +13025,88 @@ async function main(): Promise<void> {
         assert.equal(alWorker.ledger.getOwnerBalances(OWNER_DID).heldAtomic, '2000000');
         assert.equal(alEngine.getBudgetSummary('bdg_al_hosted')?.openHolds.purchaseAtomic, '2000000');
         assert.equal(providerDispatches, 0, 'No fulfillment callback during suspension');
+
+        // Third case: production `commitInternalFirstDebit` callback with an independent writer
+        // freezing the budget during the final async readiness lookup -> ZERO debit, ZERO payable, ZERO dispatch!
+        const alIndependent = new AuthoritativeOrderEngine({
+          persistPath: join(alDir, 'orders.sqlite'),
+          requireCryptographicVerification: false,
+        });
+        try {
+          alEngine.markSubmitted = originalSubmit;
+          await alEngine.registerOrUpdatePolicy(
+            makeSignedPolicy({
+              policyId: 'pol_al_prod_cb',
+              budgetId: 'bdg_al_prod_cb',
+              fundingSource: 'hosted_balance',
+              payerAddress: PAYER_CCD,
+              sellerScope: { mode: 'explicit_any_verified' },
+              serviceScope: { mode: 'explicit_any_for_seller' },
+            }),
+          );
+          const prodCbRunner = new HostedTaskRunner({
+            orderEngine: alEngine,
+            hostedTreasuryWorker: alWorker,
+            persistPath: join(alDir, 'prod-cb', 'tasks.json'),
+            resolveServiceQuote: async ({ serviceSlug }) => ({
+              route: 'internal_payable',
+              serviceSlug,
+              serviceName: 'Prod Callback Freeze Race Fixture',
+              sellerDid: SELLER_DID,
+              sellerOrigin: 'https://lobby.agent-os-protocol.com',
+              network: 'ccd:testnet',
+              assetId: 'CCD',
+              feeAssetId: 'CCD',
+              purchaseAtomic: '1000000',
+              buyerFeeAtomic: '0',
+              feePayer: 'operator',
+              payeeAddress: SELLER_CCD,
+              quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+            }),
+            commitInternalFirstDebit: async ({ order }) => {
+              // Simulate an independent process committing an owner freeze during async seller readiness!
+              await alIndependent.freezeBudget('bdg_al_prod_cb', 'Independent writer freeze during final readiness');
+              return alEngine.withSerializedFirstDebitAuthorization(order.orderId, (ownerAuth) => {
+                if (!ownerAuth.ok) {
+                  return {
+                    ok: false as const,
+                    status: ownerAuth.status,
+                    reconciliationRequired: ownerAuth.reconciliationRequired,
+                    code: ownerAuth.code,
+                    error: ownerAuth.error,
+                  };
+                }
+                const deb = alWorker.ledger.debitForHostedOrder({
+                  ownerDid: ownerAuth.order.ownerDid,
+                  sellerDid: ownerAuth.order.quote.sellerDid,
+                  orderId: ownerAuth.order.orderId,
+                  amountAtomic: ownerAuth.order.quote.purchaseAtomic,
+                });
+                return { ok: true as const, internalPaymentId: deb.internalPaymentId, reconciledExistingDebit: false };
+              });
+            },
+            fulfillInternalService: async () => {
+              providerDispatches += 1;
+              return { status: 'pending', reconciliationRequired: true };
+            },
+          });
+          const prodTask = prodCbRunner.createTask({
+            ownerDid: OWNER_DID,
+            agentDid: AGENT_DID,
+            budgetId: 'bdg_al_prod_cb',
+            serviceSlug: 'prod-cb-freeze-race',
+            prompt: 'synthetic prod callback freeze test',
+            intentId: 'fixture-prod-cb-freeze',
+          });
+          const prodPaused = await prodCbRunner.executeTask(prodTask.taskId);
+          assert.equal(prodPaused.status, 'paused', 'Production commitInternalFirstDebit MUST pause on concurrent owner freeze');
+          assert.ok(prodPaused.orderId);
+          assert.equal(alWorker.ledger.getCommittedOrderDebit(prodPaused.orderId), null, 'Zero debit on production callback freeze race');
+          assert.equal(alWorker.ledger.getSellerPayableAtomic(SELLER_DID), '0', 'Zero seller payable on production callback freeze race');
+          assert.equal(providerDispatches, 0, 'Zero fulfillment dispatch on production callback freeze race');
+        } finally {
+          alIndependent.close();
+        }
       } finally {
         alWorker.close();
         alEngine.close();

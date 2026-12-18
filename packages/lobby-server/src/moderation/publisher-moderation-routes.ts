@@ -546,8 +546,23 @@ export async function handlePublisherModerationAdminRoutes(
       return true;
     }
 
+    const requestedInstanceId = typeof body.offerInstanceId === 'string' ? body.offerInstanceId.trim() : '';
+    const requestedTermsDigest = typeof body.offerTermsDigest === 'string' ? body.offerTermsDigest.trim().toLowerCase() : '';
+    if (!requestedInstanceId || !/^[a-f0-9]{64}$/.test(requestedTermsDigest)) {
+      json(
+        {
+          ok: false,
+          code: 'INVALID_INPUT',
+          error:
+            'offerInstanceId (non-empty listing incarnation ID) and offerTermsDigest (64-hex SHA-256) are required and must be bound into the signed actionAuth.',
+        },
+        400,
+      );
+      return true;
+    }
+
     // Verify the target offer CURRENTLY EXISTS, belongs to the canonical target publisher,
-    // and matches `offerRevision` (binding its durable incarnation ID & reviewed terms digest)!
+    // and matches `offerRevision`, `offerInstanceId`, AND `offerTermsDigest`!
     let liveOfferInstanceId: string | undefined;
     let liveOfferTermsDigest: string | undefined;
     if (kind === 'service') {
@@ -581,6 +596,12 @@ export async function handlePublisherModerationAdminRoutes(
       liveOfferInstanceId = liveSvc.listingId;
       liveOfferTermsDigest = computeX402ServiceTermsDigest(liveSvc);
     } else {
+      try {
+        deps.marketplaceRegistry.syncFromDisk({ strict: true });
+      } catch {
+        json({ ok: false, code: 'MARKETPLACE_REGISTRY_UNAVAILABLE', error: 'Marketplace package registry store is currently unavailable.' }, 503);
+        return true;
+      }
       const livePkg = deps.marketplaceRegistry.getPackage(slug, { includeSuspended: true });
       if (!livePkg) {
         json({ ok: false, code: 'OFFER_NOT_FOUND', error: `Package "${slug}" does not currently exist.` }, 404);
@@ -605,13 +626,11 @@ export async function handlePublisherModerationAdminRoutes(
       liveOfferInstanceId = livePkg.listing.listingId;
       liveOfferTermsDigest = computeMarketplacePackageTermsDigest(livePkg.listing);
     }
-    const requestedInstanceId = typeof body.offerInstanceId === 'string' && body.offerInstanceId.trim() ? body.offerInstanceId.trim() : undefined;
-    const requestedTermsDigest = typeof body.offerTermsDigest === 'string' && body.offerTermsDigest.trim() ? body.offerTermsDigest.trim() : undefined;
-    if (requestedInstanceId && liveOfferInstanceId && requestedInstanceId !== liveOfferInstanceId) {
+    if (!liveOfferInstanceId || requestedInstanceId !== liveOfferInstanceId) {
       json({ ok: false, code: 'OFFER_REVISION_MISMATCH', error: 'offerInstanceId does not match the current live listing incarnation.' }, 409);
       return true;
     }
-    if (requestedTermsDigest && liveOfferTermsDigest && requestedTermsDigest !== liveOfferTermsDigest) {
+    if (!liveOfferTermsDigest || requestedTermsDigest !== liveOfferTermsDigest) {
       json({ ok: false, code: 'OFFER_REVISION_MISMATCH', error: 'offerTermsDigest does not match the current live listing terms.' }, 409);
       return true;
     }
@@ -659,8 +678,8 @@ export async function handlePublisherModerationAdminRoutes(
         offerKind: kind,
         offerSlug: slug,
         offerRevision,
-        ...(requestedInstanceId ? { offerInstanceId: requestedInstanceId } : {}),
-        ...(requestedTermsDigest ? { offerTermsDigest: requestedTermsDigest } : {}),
+        offerInstanceId: requestedInstanceId,
+        offerTermsDigest: requestedTermsDigest,
       },
       deps.accountInfoSource,
     );

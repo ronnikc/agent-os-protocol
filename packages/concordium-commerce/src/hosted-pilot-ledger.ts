@@ -985,6 +985,57 @@ export class HostedAllowancePilotLedger {
   }
 
   /**
+   * Returns a cloned snapshot of an order's hosted hold record (active, committed, or released), if any.
+   */
+  getOrderHold(orderId: string): HostedOrderHoldRecord | null {
+    const cleanId = String(orderId || '').trim();
+    if (!cleanId) return null;
+    const state = this.backend.readSnapshot();
+    const hold = state.orderHolds[cleanId];
+    return hold ? structuredClone(hold) : null;
+  }
+
+  /**
+   * Verifies that an existing committed internal debit journal entry matches the exact expected
+   * `(orderId, ownerDid, sellerDid, amountAtomic)` — preventing reconciliation of a mismatched
+   * journal entry while allowing legitimate reconciliation even when a budget is frozen or revoked.
+   */
+  verifyCommittedOrderDebitMatch(
+    debit: { entry: HostedJournalEntry; internalPaymentId: string },
+    expected: { orderId: string; ownerDid: string; sellerDid: string; amountAtomic: string },
+  ): boolean {
+    if (!debit || !debit.entry || debit.entry.kind !== 'order_payable_commit') return false;
+    if (debit.entry.referenceId !== `${expected.orderId}:${debit.internalPaymentId}`) return false;
+    const expectedAmt = BigInt(expected.amountAtomic);
+    if (expectedAmt <= 0n) return false;
+    const sellerCredits = debit.entry.legs.filter(
+      (l) => l.direction === 'credit' && l.account === `seller_payable:${expected.sellerDid}`,
+    );
+    if (sellerCredits.length !== 1 || sellerCredits[0].amountAtomic !== expected.amountAtomic) {
+      return false;
+    }
+    const holdDebit = debit.entry.legs.find(
+      (l) => l.direction === 'debit' && l.account === `order_hold:${expected.orderId}`,
+    );
+    const directOwnerDebit = debit.entry.legs.find(
+      (l) => l.direction === 'debit' && l.account === `user_available:${expected.ownerDid}`,
+    );
+    if (holdDebit) {
+      const hold = this.getOrderHold(expected.orderId);
+      if (hold && hold.ownerDid !== expected.ownerDid) return false;
+      const refundCredits = debit.entry.legs.filter(
+        (l) => l.direction === 'credit' && l.account.startsWith('user_available:'),
+      );
+      if (refundCredits.some((l) => l.account !== `user_available:${expected.ownerDid}`)) return false;
+      return BigInt(holdDebit.amountAtomic) >= expectedAmt;
+    }
+    if (directOwnerDebit) {
+      return directOwnerDebit.amountAtomic === expected.amountAtomic;
+    }
+    return false;
+  }
+
+  /**
    * Commits an internal hosted allowance payable (`verifiedOnChain: false`) to an Agent OS merchant.
    * Strictly idempotent by `orderId`: replays return the original `{ entry, internalPaymentId }` with ZERO double-debit!
    * Uses an active `order_hold:<orderId>` if present (refunding any unused fee reserve cleanly!),
