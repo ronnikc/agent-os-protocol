@@ -1067,8 +1067,9 @@ export class LiveMarketplaceRegistry {
    * Selects the highest-generation verified completed backup from `candidates`, ignoring any
    * incomplete, reserved, damaged, or wrong-store destinations. Surfaces all skipped candidates
    * and any skipped equal/higher generations on the returned object so operators can inspect
-   * degraded newer generations before restoring an older copy. Returns `null` if none qualify
-   * (or if verified candidates span multiple distinct stores without `expectedStoreId`).
+   * degraded newer generations before restoring an older copy. Returns `null` if none qualify,
+   * if verified candidates span multiple distinct stores without `expectedStoreId`, or if two
+   * verified candidates at the highest generation have divergent snapshot digests.
    */
   static selectLatestCompletedBackup(
     candidates: string[],
@@ -1103,6 +1104,10 @@ export class LiveMarketplaceRegistry {
       if (entry.commitSeq > best.commitSeq) {
         best = entry;
       }
+    }
+
+    if (valid.some((v) => v.commitSeq === best.commitSeq && v.snapshotSha256 !== best.snapshotSha256)) {
+      return null;
     }
 
     const skippedHigherGenerations = skippedCandidates.filter(

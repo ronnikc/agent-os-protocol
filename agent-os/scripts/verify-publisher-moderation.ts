@@ -1330,6 +1330,80 @@ async function main(): Promise<void> {
               assert.equal(pendingPick?.persistPath, pendingGen2);
               assert.equal(pendingPick?.commitSeq, 2);
               assert.equal(pendingPick?.pendingExportSeq, 2);
+
+              // Restore the earlier clean generation into a separate working directory.
+              // A new legitimate write on each history can produce the same store and
+              // sequence with different revocations. No component is damaged.
+              const copyRegistryImage = (from: string, to: string): void => {
+                for (const suffix of ['.initialized', '.lock.sqlite', '']) {
+                  if (existsSync(from + suffix)) copyFileSync(from + suffix, to + suffix);
+                }
+              };
+              const forkLabel = 'backup-restore-divergence';
+              copyRegistryImage(destGen1, file(forkLabel));
+              const restoredCopy = registry(forkLabel);
+              const competing = file('backup-restored-different-gen2');
+              const duplicate = file('backup-identical-gen2');
+              try {
+                assert.deepEqual(restoredCopy.getRevocationList().revokedArtifactSha256s, ['1'.repeat(64)]);
+                restoredCopy.revokeArtifactSha256('3'.repeat(64));
+                const competingMeta = restoredCopy.createConsistentBackup(competing);
+                assert.equal(competingMeta.commitSeq, 2);
+                assert.equal(competingMeta.storeId, latest!.storeId);
+                assert.deepEqual(restoredCopy.getRevocationList().revokedArtifactSha256s,
+                  ['1'.repeat(64), '3'.repeat(64)]);
+                assert.deepEqual(childSrc.getRevocationList().revokedArtifactSha256s,
+                  ['1'.repeat(64), '2'.repeat(64)]);
+                childSrc.createConsistentBackup(duplicate);
+              } finally {
+                restoredCopy.close();
+              }
+              const selectOpts = { expectedStoreId: latest!.storeId };
+              const different = LiveMarketplaceRegistry.selectLatestCompletedBackup([competing], selectOpts);
+              assert.ok(different);
+              assert.notEqual(different.snapshotSha256, latest!.snapshotSha256);
+              const same = LiveMarketplaceRegistry.selectLatestCompletedBackup([duplicate], selectOpts);
+              assert.equal(same?.snapshotSha256, latest!.snapshotSha256);
+              for (const order of [[destGen2, competing], [competing, destGen2]]) {
+                for (const options of [undefined, selectOpts]) {
+                  const pick = LiveMarketplaceRegistry.selectLatestCompletedBackup([destGen1, ...order], options);
+                  if (pick !== null) {
+                    reviewFailures.push('Ambiguous generation 2 selected by input order (' +
+                      (order[0] === destGen2 ? 'original' : 'restored') + ' first, ' +
+                      (options ? 'pinned' : 'unpinned') + ')');
+                  }
+                }
+              }
+              // Equal hashes remain interchangeable. An older valid copy must never
+              // win over two equivalent, independently produced backups at the top.
+              for (const order of [[destGen2, duplicate], [duplicate, destGen2]]) {
+                const pick = LiveMarketplaceRegistry.selectLatestCompletedBackup([destGen1, ...order], selectOpts);
+                assert.equal(pick?.commitSeq, 2);
+                assert.equal(pick?.snapshotSha256, latest!.snapshotSha256);
+              }
+
+              // A pending backup restores into a working copy. Keep the backup pristine
+              // so a repeat selection can still find the same committed generation.
+              const pendingWorkId = 'backup-pending-working-copy';
+              copyRegistryImage(pendingGen2, file(pendingWorkId));
+              const workingCopy = registry(pendingWorkId);
+              try {
+                assert.deepEqual(workingCopy.getRevocationList().revokedArtifactSha256s,
+                  ['4'.repeat(64), '5'.repeat(64)]);
+                assert.equal(workingCopy.getExportHealth().pendingExportSeq, 0);
+                const repaired = file('backup-equivalent-repaired-gen2');
+                assert.equal(workingCopy.createConsistentBackup(repaired).pendingExportSeq, 0);
+                const equivalent = LiveMarketplaceRegistry.selectLatestCompletedBackup([pendingGen2, repaired]);
+                assert.equal(equivalent?.snapshotSha256, pendingPick!.snapshotSha256);
+                assert.equal(equivalent?.skippedCandidates.length, 0);
+                workingCopy.revokeArtifactSha256('6'.repeat(64));
+                assert.equal(workingCopy.getExportHealth().commitSeq, 3);
+              } finally {
+                workingCopy.close();
+              }
+              assert.equal(existsSync(pendingGen2), false);
+              assert.equal(LiveMarketplaceRegistry.selectLatestCompletedBackup([pendingGen1, pendingGen2])
+                ?.snapshotSha256, pendingPick!.snapshotSha256);
             }
           }
 
