@@ -556,20 +556,20 @@
 
         <!-- Unified Spend Control & Dual-Funding Controls (v5.0.0) -->
         <div class="launch-row" style="margin-bottom:10px;">
-          <label class="launch-field">Spend Control Mode (Single Source of Authority)
+          <label class="launch-field">Spend Control Mode
             <select id="spend-approval-mode">
-              <option value="browse_only" selected>Browse Only (Spending Off · Manual Wallet Checkout Available)</option>
-              <option value="ask_every_time">Ask Every Time (Owner Approves Every Autonomous Order)</option>
-              <option value="auto_within_limits">Auto Within Limits (Autonomous Spending Within Your Caps)</option>
+              <option value="browse_only" selected>Browse Only (Spending Off)</option>
+              <option value="ask_every_time">Ask Every Time (Approve Each Order)</option>
+              <option value="auto_within_limits">Auto Within Limits</option>
             </select>
           </label>
-          <label class="launch-field">Autonomous Funding Source (Non-Custodial vs Operator Custody)
+          <label class="launch-field">Funding Source
             <select id="spend-funding-source">
-              <option value="dedicated_payer" selected>Dedicated Mainnet Payer (Non-Custodial · Key Stays in Your Local Vault)</option>
-              <option value="hosted_balance">Hosted Mainnet Balance (Operator Custody · Self-Service Treasury)</option>
+              <option value="dedicated_payer" selected>Dedicated Mainnet Payer (Non-Custodial)</option>
+              <option value="hosted_balance">Hosted Mainnet Balance (Operator Custody)</option>
             </select>
           </label>
-          <label class="launch-field">Budget Network &amp; Asset
+          <label class="launch-field">Network &amp; Asset
             <select id="spend-asset-rail">
               <option value="ccd:mainnet|CCD|6">Concordium Mainnet · CCD</option>
               <option value="ccd:testnet|CCD|6">Concordium Testnet · CCD (Sandbox)</option>
@@ -579,11 +579,11 @@
         </div>
 
         <div class="launch-row" style="margin-bottom:10px;">
-          <label class="launch-field" id="dedicated-payer-field-wrap">Dedicated Concordium Agent Payer Address (Non-Custodial · Distinct from Main Owner Wallet)
-            <input id="spend-dedicated-payer" placeholder="Optional for Browse Only — create/connect isolated agent wallet below or paste separate 50-char CCD account" maxlength="56" />
+          <label class="launch-field" id="dedicated-payer-field-wrap">Dedicated Agent Wallet Address (Separate from Owner)
+            <input id="spend-dedicated-payer" placeholder="Connect isolated wallet below or paste separate 50-char CCD address" maxlength="56" />
           </label>
           <div class="launch-field" style="justify-content:center;font-size:11.5px;color:#cbd5e1;padding:8px 10px;border-radius:8px;background:rgba(5,11,24,0.65);border:1px solid var(--color-border);" id="funding-custody-banner">
-            <strong>Non-Custodial Dedicated Payer:</strong> Your dedicated payer key stays strictly on your device inside the isolated signing origin (<code>wallet.agent-os-protocol.com</code>) or local vault. Manual 1-order browser wallet checkout also works anytime in Browse Only ($0) mode.
+            <strong>Non-Custodial:</strong> Signing key stays on your device inside <code>wallet.agent-os-protocol.com</code>.
           </div>
         </div>
 
@@ -591,20 +591,20 @@
         <div id="dedicated-web-wallet-panel" style="padding:12px 14px;border-radius:10px;background:rgba(8,18,38,0.82);border:1px solid rgba(0,229,212,0.34);margin-bottom:12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
             <div>
-              <strong style="font-size:13px;color:var(--color-text);">My Dedicated Wallet (Isolated Self-Custody Web Signer · <code>wallet.agent-os-protocol.com</code>)</strong>
+              <strong style="font-size:13px;color:var(--color-text);">My Dedicated Wallet (<code>wallet.agent-os-protocol.com</code>)</strong>
               <div style="font-size:11.5px;color:#cbd5e1;margin-top:2px;">
-                Keep the signing key on your device. Create or connect a separate verified Concordium account in the isolated signing origin, verify backup, and fund with your chosen amount. If the wallet tab locks or closes, spending stops safely and offers <strong>Reconnect Wallet</strong>.
+                Self-custody signing key stays on your device. If locked or closed, spending pauses safely until you reconnect.
               </div>
             </div>
             <span class="launch-pill" id="dedicated-signer-status-pill">Wallet offline</span>
           </div>
           <div class="launch-actions" style="margin:0 0 8px 0;">
-            <button type="button" class="launch-btn sm" id="btn-open-dedicated-create">Create Agent Wallet (Isolated Signer) →</button>
-            <button type="button" class="launch-btn secondary sm" id="btn-open-dedicated-reconnect">Connect / Reconnect My Agent Wallet</button>
+            <button type="button" class="launch-btn sm" id="btn-open-dedicated-create">Create / Connect Agent Wallet →</button>
+            <button type="button" class="launch-btn secondary sm" id="btn-open-dedicated-reconnect">Reconnect Agent Wallet</button>
           </div>
           <div class="launch-row" style="margin-bottom:6px;align-items:end;">
-            <label class="launch-field">Fund Verified Dedicated Wallet from Connected Owner Wallet (CCD · Optional)
-              <input id="dedicated-fund-amount" type="number" min="0" step="any" value="" placeholder="Enter your chosen CCD amount" />
+            <label class="launch-field">Fund Dedicated Wallet (CCD)
+              <input id="dedicated-fund-amount" type="number" min="0" step="any" value="" placeholder="Enter CCD amount" />
             </label>
             <div class="launch-actions" style="margin:0;">
               <button type="button" class="launch-btn secondary sm" id="btn-fund-dedicated-wallet">Send CCD to Dedicated Wallet →</button>
@@ -676,47 +676,47 @@
         </div>
         <div id="spend-policy-feedback" role="status" style="font-size:12px;color:var(--color-cyan);margin-bottom:10px;"></div>
         <div class="launch-row">
-          <label class="launch-field">Max Per Order (CCD / Asset Units · 0 = Spending Off)
-            <input id="cap-per-tx" type="number" min="0" step="any" value="0" placeholder="Enter your limit" />
+          <label class="launch-field">Max Per Order (0 = Off)
+            <input id="cap-per-tx" type="number" min="0" step="any" value="0" placeholder="Enter limit" />
           </label>
-          <label class="launch-field">Max Per Day (UTC Reset · 0 = Spending Off)
-            <input id="cap-per-day" type="number" min="0" step="any" value="0" placeholder="Enter your daily cap" />
+          <label class="launch-field">Max Per Day (UTC · 0 = Off)
+            <input id="cap-per-day" type="number" min="0" step="any" value="0" placeholder="Enter daily cap" />
           </label>
-          <label class="launch-field">Auto-Approve Up To (0 = Ask Every Time)
+          <label class="launch-field">Auto-Approve Up To (0 = Ask)
             <input id="cap-auto-max" type="number" min="0" step="any" value="0" placeholder="0 = ask every time" />
           </label>
         </div>
         <div class="launch-row">
-          <label class="launch-field">Max Lifetime Total (Enter a cap OR explicitly check Unlimited)
+          <label class="launch-field">Max Lifetime Total
             <div style="display:flex;gap:8px;align-items:center;">
-              <input id="cap-total" type="number" min="0" step="any" value="" placeholder="Enter cap or check Unlimited" />
+              <input id="cap-total" type="number" min="0" step="any" value="" placeholder="Cap or Unlimited" />
               <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:11.5px;color:#cbd5e1;"><input type="checkbox" id="cap-total-unlimited" /> Unlimited</label>
             </div>
           </label>
-          <label class="launch-field">Max Orders Count (Enter a cap OR explicitly check Unlimited)
+          <label class="launch-field">Max Orders Count
             <div style="display:flex;gap:8px;align-items:center;">
-              <input id="cap-max-orders" type="number" min="0" step="1" value="" placeholder="Enter count or check Unlimited" />
+              <input id="cap-max-orders" type="number" min="0" step="1" value="" placeholder="Count or Unlimited" />
               <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:11.5px;color:#cbd5e1;"><input type="checkbox" id="cap-orders-unlimited" /> Unlimited</label>
             </div>
           </label>
-          <label class="launch-field">Max Buyer Network Fee (CCD · 0 = Sponsored/Fee-Free Only)
+          <label class="launch-field">Max Network Fee (CCD)
             <input id="cap-max-fee" type="number" min="0" step="any" value="0" placeholder="0 = fee-free only" />
           </label>
         </div>
         <div class="launch-row">
-          <label class="launch-field">Seller Scope Policy (Empty allowlist grants zero paid scope)
+          <label class="launch-field">Seller Scope
             <select id="spend-seller-scope">
-              <option value="allowlist" selected>Allowlist Only (Trusted Stores Below)</option>
-              <option value="explicit_any_verified">Any Verified Merchant (Explicit Consent)</option>
+              <option value="allowlist" selected>Allowlist Only (Below)</option>
+              <option value="explicit_any_verified">Any Verified Merchant</option>
             </select>
           </label>
-          <label class="launch-field">Service Scope Policy (Explicit owner choice — no silent wildcards)
+          <label class="launch-field">Service Scope
             <select id="spend-service-scope">
-              <option value="allowlist" selected>Specific Service Slugs Only (Below)</option>
-              <option value="explicit_any_for_seller">Any Service From Allowed Sellers (Explicit Consent)</option>
+              <option value="allowlist" selected>Specific Service Slugs (Below)</option>
+              <option value="explicit_any_for_seller">Any Service From Allowed Sellers</option>
             </select>
           </label>
-          <label class="launch-field">Policy Authorization Expiry (Explicit choice · edits keep current deadline)
+          <label class="launch-field">Policy Expiry
             <select id="spend-expiry-days">
               <option value="" selected>Select expiry…</option>
               <option value="keep" id="spend-expiry-keep-opt" hidden>Keep current expiry</option>
@@ -726,14 +726,14 @@
               <option value="custom">Custom date &amp; time…</option>
             </select>
             <input id="spend-expiry-custom" type="datetime-local" hidden style="margin-top:6px;" />
-            <div id="spend-expiry-preview" style="font-size:11px;color:#94a3b8;margin-top:4px;">Choose an explicit expiry before signing (local time &amp; UTC shown).</div>
+            <div id="spend-expiry-preview" style="font-size:11px;color:#94a3b8;margin-top:4px;">Select an expiry before signing.</div>
           </label>
         </div>
         <div class="launch-row">
-          <label class="launch-field">Trusted Stores &amp; Sellers (comma-separated DIDs, origins, or seller|payee pairs)
+          <label class="launch-field">Trusted Stores &amp; Sellers
             <input id="allowed-sellers" placeholder="e.g. https://lobby.agent-os-protocol.com, x402-doctor.fizzl.eu" />
           </label>
-          <label class="launch-field">Allowed Service Slugs (required when Service Scope is Specific Service Slugs)
+          <label class="launch-field">Allowed Service Slugs
             <input id="allowed-services" placeholder="e.g. my-avatar-studio, fizzl-doctor" />
           </label>
         </div>
@@ -1210,6 +1210,6 @@
     </div>
   </main>
 
-  <script type="module" src="/launch/app.js?v=5.0.0-sec4"></script>
+  <script type="module" src="/launch/app.js?v=5.0.0-ux1"></script>
 </body>
 </html>

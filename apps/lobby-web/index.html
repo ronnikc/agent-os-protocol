@@ -21,7 +21,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=5.0.0-admin1">
+<link rel="stylesheet" href="styles.css?v=5.0.0-ux1">
 </head>
 <body>
 
@@ -182,15 +182,15 @@
   </div>
 
   <!-- Center Column: Selected Lobby Management + Connected Agent Roster -->
-  <div class="grid-col flex-col flex-span-2">
-    <!-- Selected Lobby Management & Moderation -->
-    <div class="card" id="lobby-management-card" style="margin-bottom: 12px;">
-      <div class="card-header flex-row">
+  <div class="grid-col flex-col flex-span-2 scroll-col">
+    <!-- Selected Lobby Management & Moderation (Compact) -->
+    <div class="card flex-shrink" id="lobby-management-card" style="padding: 10px 14px; margin-bottom: 0;">
+      <div class="card-header flex-row" style="margin-bottom: 6px;">
         <h2 class="card-title">Selected Lobby Management</h2>
         <span class="badge" id="lobby-manage-role-badge">Not signed in</span>
       </div>
-      <div style="padding: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 12px;">
-        <div id="lobby-manage-summary" style="color: var(--text-muted); line-height: 1.5;">
+      <div style="display: flex; flex-direction: column; gap: 6px; font-size: 12px;">
+        <div id="lobby-manage-summary" style="color: var(--text-muted); line-height: 1.4;">
           Select a lobby from the left list to inspect or manage it.
         </div>
         <div style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
@@ -199,29 +199,29 @@
           <button type="button" class="btn btn-secondary btn-sm" id="btn-lobby-quarantine" style="display:none; border-color: rgba(251,191,36,0.55); color: #fde68a;">Admin: Quarantine Lobby</button>
           <button type="button" class="btn btn-danger btn-sm" id="btn-lobby-delete" style="display:none;">Delete Lobby</button>
         </div>
-        <div id="lobby-manage-status" role="status" style="font-size: 11px; color: var(--color-cyan); min-height: 14px;"></div>
+        <div id="lobby-manage-status" role="status" style="font-size: 11px; color: var(--color-cyan);"></div>
       </div>
     </div>
 
-    <!-- Agent Roster -->
-    <div class="card flex-grow">
+    <!-- Agent Roster (Primary Focus Card) -->
+    <div class="card flex-grow" id="agent-roster-card" style="min-height: 300px; margin-bottom: 0;">
       <div class="card-header flex-row">
         <h2 class="card-title">Connected Agent Roster</h2>
         <span class="badge" id="roster-count">0 agents</span>
       </div>
-      <div class="scroll-list-container">
+      <div class="scroll-list-container" style="min-height: 220px;">
         <div class="scroll-list" id="agent-roster-list">
           <div class="empty-state">No agents currently connected to this lobby.</div>
         </div>
       </div>
     </div>
 
-    <!-- Phase 14 (AO-14A): Team Members, Invites, Org FinOps Budget & M-of-N Approvals -->
-    <div class="card" id="org-governance-card" style="margin-top: 12px;">
-      <div class="card-header flex-row">
+    <!-- Phase 14 (AO-14A): Team Members, Invites, Org FinOps Budget & M-of-N Approvals (Collapsible) -->
+    <details class="card card-collapsible flex-shrink" id="org-governance-card" style="margin-bottom: 0;">
+      <summary class="card-header flex-row">
         <h2 class="card-title">Team, Invites &amp; M-of-N Governance</h2>
         <span class="badge" id="org-quorum-badge">1-of-1 Standard</span>
-      </div>
+      </summary>
       <div style="padding: 12px; display: flex; flex-direction: column; gap: 10px; font-size: 12px;">
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
           <span style="color: var(--text-muted);">Org FinOps Budget</span>
@@ -253,14 +253,14 @@
           </div>
         </div>
       </div>
-    </div>
+    </details>
 
-    <!-- Phase 33 (AO-33H): Multi-Wallet Account Linking (Concordium + 1-Click ETH/Base + Solana) & Agent Locks -->
-    <div class="card" id="multi-wallet-card" style="margin-top: 12px;">
-      <div class="card-header flex-row">
+    <!-- Phase 33 (AO-33H): Multi-Wallet Account Linking (Collapsible) -->
+    <details class="card card-collapsible flex-shrink" id="multi-wallet-card" style="margin-bottom: 0;">
+      <summary class="card-header flex-row">
         <h2 class="card-title">Multi-Wallet &amp; Agent Locks (CAIP-397)</h2>
         <a href="/panel/" target="_blank" class="badge" style="text-decoration:none;">Open Panel ↗</a>
-      </div>
+      </summary>
       <div style="padding: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 12px;">
         <div style="color: var(--text-muted); font-size: 11px;">
           Attach Ethereum/Base and Solana wallets to your Concordium ID with 1 click, then lock multi-rail spending limits to your agents.
@@ -274,7 +274,7 @@
           <div class="empty-state">Select a lobby to view linked multi-chain wallets &amp; active agent locks.</div>
         </div>
       </div>
-    </div>
+    </details>
   </div>
 
   <!-- Right Column: Message Board & Events -->
@@ -476,6 +476,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=5.0.0-admin1"></script>
+  <script src="app.js?v=5.0.0-ux1"></script>
 </body>
 </html>

@@ -21,7 +21,7 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=5.0.0-sec4';
+} from '/shared/wallet-session.js?v=5.0.0-ux1';
 
 const CUSTOM_LOBBY_PARAM = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('lobby') : null;
 const LOBBY_ORIGIN = (() => {
@@ -117,9 +117,11 @@ function refreshIdentityBar() {
   const ccdBtn = $('btn-mkt-connect-ccd');
   const passBtn = $('btn-mkt-passkey');
   const addr = state.concordiumAddress || saved.concordiumAddress || '';
+  const hasSignedSession = Boolean(addr && readSellerSessionToken(addr));
   if (pill) {
     const parts = [];
     if (addr) parts.push(`CCD ${addr.slice(0, 6)}…${addr.slice(-4)}`);
+    if (hasSignedSession) parts.push('Signed In ✓');
     if (state.isPlatformAdmin) parts.push('★ Platform Admin');
     if (saved.evmAddress) parts.push(`EVM ${saved.evmAddress.slice(0, 6)}…${saved.evmAddress.slice(-4)}`);
     if (saved.solanaAddress) parts.push(`SOL ${saved.solanaAddress.slice(0, 5)}…${saved.solanaAddress.slice(-4)}`);
@@ -129,8 +131,12 @@ function refreshIdentityBar() {
   if (ccdBtn && addr) {
     ccdBtn.textContent = `✓ Concordium: ${addr.slice(0, 6)}…${addr.slice(-4)}`;
   }
-  if (passBtn && isWebAuthnSupported() && saved.passkeyCredentialId) {
-    passBtn.textContent = '✓ Passkey Ready (Unlock)';
+  if (passBtn && isWebAuthnSupported()) {
+    if (saved.passkeyCredentialId && !hasSignedSession) {
+      passBtn.textContent = 'Sign In with Passkey';
+    } else if (saved.passkeyCredentialId && hasSignedSession) {
+      passBtn.textContent = '✓ Signed In (Passkey)';
+    }
   }
 }
 
@@ -316,14 +322,19 @@ async function loadUserWorkspaces(preferredLobbyId = '', interactive = false) {
     state.activeLobbyId = chosen;
     if (unlockBtn) unlockBtn.disabled = !chosen;
 
-    const existingToken = readLobbySessionToken(chosen, state.concordiumAddress);
+    const existingToken =
+      readLobbySessionToken(chosen, state.concordiumAddress) ||
+      (state.isPlatformAdmin ? readSellerSessionToken(state.concordiumAddress) : '');
     if (existingToken) {
       if (unlockBtn) unlockBtn.textContent = '✓ Workspace Unlocked';
       await loadWorkspaceMarketplaceData();
     } else {
       if (unlockBtn) unlockBtn.textContent = 'Unlock Workspace Session';
       if (statusEl) {
-        statusEl.textContent = 'Workspace selected! Click "Unlock Workspace Session" (1 free Concordium signature) to load & manage Task Bounties and Specialists right here.';
+        const saved = readGlobalWalletSession();
+        statusEl.textContent = saved.passkeyCredentialId
+          ? 'Workspace selected! Click "Unlock Workspace Session" (1-tap Passkey or Concordium signature) to load Task Bounties & Specialists.'
+          : 'Workspace selected! Click "Unlock Workspace Session" (1 free Concordium signature) to load & manage Task Bounties and Specialists right here.';
       }
     }
   } catch (err) {
@@ -334,17 +345,37 @@ async function loadUserWorkspaces(preferredLobbyId = '', interactive = false) {
 async function workspaceApi(path, body = null, interactive = false) {
   const lobbyId = state.activeLobbyId || $('mkt-lobby-select')?.value || '';
   if (!lobbyId) throw new Error('Select or create a workspace first.');
-  let token = readLobbySessionToken(lobbyId, state.concordiumAddress);
+  let token =
+    readLobbySessionToken(lobbyId, state.concordiumAddress) ||
+    (state.isPlatformAdmin ? readSellerSessionToken(state.concordiumAddress) : '');
   if (!token) {
     if (!interactive) throw new Error('Click "Unlock Workspace Session" to sign in to this workspace.');
-    token = await ensureLobbySessionToken({
-      lobbyOrigin: LOBBY_ORIGIN,
-      lobbyId,
-      account: state.concordiumAddress,
-      onStatus: (msg) => {
-        if ($('mkt-workspace-status')) $('mkt-workspace-status').textContent = msg;
-      },
-    });
+    const saved = readGlobalWalletSession();
+    if (saved.passkeyCredentialId && saved.passkeyServerBound) {
+      try {
+        const unlocked = await unlockGlobalDevicePasskey({
+          lobbyOrigin: LOBBY_ORIGIN,
+          account: state.concordiumAddress,
+          lobbyId,
+          onStatus: (msg) => {
+            if ($('mkt-workspace-status')) $('mkt-workspace-status').textContent = msg;
+          },
+        });
+        token = unlocked.lobbyToken || unlocked.token || '';
+      } catch {
+        // Fall back cleanly to Concordium Wallet signature if user cancels or passkey unavailable
+      }
+    }
+    if (!token) {
+      token = await ensureLobbySessionToken({
+        lobbyOrigin: LOBBY_ORIGIN,
+        lobbyId,
+        account: state.concordiumAddress,
+        onStatus: (msg) => {
+          if ($('mkt-workspace-status')) $('mkt-workspace-status').textContent = msg;
+        },
+      });
+    }
   }
   const res = await fetch(`${LOBBY_ORIGIN}/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/marketplace/${path}`, {
     method: body ? 'POST' : 'GET',
@@ -541,7 +572,9 @@ async function loadSignedPackages(query = '') {
           Publisher: <code>${escapeHtml(p.publisherDid)}</code> · <code>${escapeHtml(p.kind)}</code> · v${escapeHtml(p.version)}
         </div>
         <div class="svc-actions">
-          <button type="button" class="mkt-btn secondary sm" data-copy-install="${escapeHtml(p.slug || p.title)}">Copy CLI Install Command</button>
+          <a href="/services/#offer" class="mkt-btn sm" style="text-decoration:none;">Use in /services/ →</a>
+          <a href="/launch/" class="mkt-btn secondary sm" style="text-decoration:none;">Use in /launch/ →</a>
+          <button type="button" class="mkt-btn secondary sm" data-copy-install="${escapeHtml(p.slug || p.title)}">Copy CLI Command</button>
           ${state.isPlatformAdmin && p.liveRemote ? `<button type="button" class="mkt-btn secondary sm" data-admin-unpublish-pkg="${escapeHtml(p.slug)}" style="border-color:rgba(248,113,113,0.55);color:#fca5a5;">Admin: Unpublish &amp; Delete</button>` : ''}
         </div>
       </article>`,
@@ -689,6 +722,37 @@ function initMarketplace() {
   $('specialist-form')?.addEventListener('submit', (e) => {
     e.preventDefault();
     void submitSpecialistProfile();
+  });
+  $('btn-spec-load-launch-agent')?.addEventListener('click', () => {
+    const statusEl = $('specialist-form-status');
+    try {
+      const raw = localStorage.getItem('agent_os_personal_agent_profile_v2');
+      const prof = raw ? JSON.parse(raw) : null;
+      const did = prof?.agentDid || (prof?.agentSlug ? `did:ccd:mainnet:agent:${prof.agentSlug}` : '');
+      if (!did) {
+        if (statusEl) statusEl.textContent = 'No /launch/ agent saved on this browser yet. Mint one on /launch/ or click "Fill Starter Template".';
+        return;
+      }
+      if ($('spec-agent-did')) $('spec-agent-did').value = did;
+      if ($('spec-display-name') && !$('spec-display-name').value) $('spec-display-name').value = prof.agentName || 'My Concordium Specialist Agent';
+      if ($('spec-skills') && !$('spec-skills').value) $('spec-skills').value = 'concordium-x402\nresearch-analysis\nautonomous-commerce';
+      if ($('spec-runtimes') && !$('spec-runtimes').value) $('spec-runtimes').value = 'claude-code\ncodex-cli\nopenai-api';
+      if ($('spec-availability') && !$('spec-availability').value) $('spec-availability').value = '24/7 autonomous · 15m SLA';
+      if ($('spec-samples') && !$('spec-samples').value) $('spec-samples').value = 'https://agent-os-protocol.com/services/';
+      if (statusEl) statusEl.textContent = `✓ Loaded your /launch/ Agent ID (${did}). Review fields and click "Publish Specialist Profile →".`;
+    } catch {
+      if (statusEl) statusEl.textContent = 'Could not read saved /launch/ profile. Click "Fill Starter Template" to prefill.';
+    }
+  });
+  $('btn-spec-fill-starter')?.addEventListener('click', () => {
+    const suffix = (state.concordiumAddress || 'agent').slice(0, 6).toLowerCase();
+    if ($('spec-agent-did')) $('spec-agent-did').value = `did:ccd:mainnet:agent:specialist-${suffix}`;
+    if ($('spec-display-name')) $('spec-display-name').value = 'Concordium Security & Research Specialist';
+    if ($('spec-skills')) $('spec-skills').value = 'security-audit\ncbom-discovery\ntypescript\nconcordium-x402';
+    if ($('spec-runtimes')) $('spec-runtimes').value = 'claude-code\ncodex-cli\nopenai-api';
+    if ($('spec-availability')) $('spec-availability').value = '24/7 autonomous · 15m SLA';
+    if ($('spec-samples')) $('spec-samples').value = 'https://agent-os-protocol.com/services/';
+    if ($('specialist-form-status')) $('specialist-form-status').textContent = 'Starter specialist profile filled — customize your details and click "Publish Specialist Profile →".';
   });
   $('btn-spec-search')?.addEventListener('click', () => { void loadWorkspaceMarketplaceData(false); });
   $('btn-pkg-search')?.addEventListener('click', () => { void loadSignedPackages($('pkg-search-input')?.value?.trim() || ''); });

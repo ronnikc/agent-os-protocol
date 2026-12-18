@@ -139,6 +139,7 @@ function getConfirmedIdentityForSession() {
 
 function renderStateUi() {
   const pill = $('vault-state-pill');
+  const secSetup = $('section-setup');
   const secBackup = $('section-backup');
   const secAccount = $('section-account');
   const secActive = $('section-active');
@@ -149,6 +150,7 @@ function renderStateUi() {
       pill.textContent = state.envelope ? 'Locked (Offline)' : 'Not Created';
       pill.className = 'pill warn';
     }
+    if (secSetup) secSetup.hidden = false;
     if (secBackup) secBackup.hidden = true;
     if (secAccount) secAccount.hidden = true;
     if (secActive) secActive.hidden = true;
@@ -160,6 +162,7 @@ function renderStateUi() {
       pill.textContent = meta?.recoveryMode === 'encrypted_backup_only' ? 'Post-Import Backup Required' : 'Backup Required';
       pill.className = 'pill warn';
     }
+    if (secSetup) secSetup.hidden = true;
     if (secBackup) secBackup.hidden = false;
     if (secAccount) secAccount.hidden = true;
     if (secActive) secActive.hidden = true;
@@ -169,6 +172,7 @@ function renderStateUi() {
 
   if (meta.accountStatus !== 'confirmed' || !meta.dedicatedAccountAddress) {
     if (pill) { pill.textContent = 'Account Setup Needed'; pill.className = 'pill warn'; }
+    if (secSetup) secSetup.hidden = true;
     if (secBackup) secBackup.hidden = true;
     if (secAccount) secAccount.hidden = false;
     if (secActive) secActive.hidden = true;
@@ -182,6 +186,7 @@ function renderStateUi() {
   }
 
   if (pill) { pill.textContent = 'Unlocked & Online'; pill.className = 'pill ok'; }
+  if (secSetup) secSetup.hidden = true;
   if (secBackup) secBackup.hidden = true;
   if (secAccount) secAccount.hidden = true;
   if (secActive) secActive.hidden = false;
@@ -865,6 +870,157 @@ $('btn-deploy-account')?.addEventListener('click', async () => {
   } catch (err) {
     setStatus('account-status', err instanceof Error ? err.message : String(err), true);
   }
+});
+
+// Parse Concordium Browser/Desktop Wallet .export JSON (or simple { address, signingKey } JSON) locally in-browser
+function extractConcordiumExportJson(rawText) {
+  const parsed = JSON.parse(rawText);
+  const root = parsed?.value && typeof parsed.value === 'object' ? parsed.value : parsed;
+  const address = String(root?.address || root?.accountAddress || '').trim();
+  let signKey = String(root?.signingKey || root?.signKey || root?.signingKeyHex || '').trim();
+  if (!signKey && root?.accountKeys?.keys) {
+    const credKeys = Object.values(root.accountKeys.keys);
+    for (const ck of credKeys) {
+      const inner = ck?.keys ? Object.values(ck.keys) : [];
+      for (const kp of inner) {
+        if (kp?.signKey) { signKey = String(kp.signKey).trim(); break; }
+      }
+      if (signKey) break;
+    }
+  }
+  return { address, signKey: signKey.toLowerCase().replace(/^0x/, '') };
+}
+
+function wireConcordiumExportPicker(fileInputId, addrInputId, keyInputId, statusTargetId) {
+  $(fileInputId)?.addEventListener('change', async (e) => {
+    const file = e.target?.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const { address, signKey } = extractConcordiumExportJson(text);
+      if (address && $(addrInputId)) $(addrInputId).value = address;
+      if (signKey && $(keyInputId)) $(keyInputId).value = signKey;
+      if (!address || !/^[0-9a-f]{64}$/.test(signKey)) {
+        setStatus(statusTargetId, 'Loaded JSON file, but could not find both Concordium address and 64-hex signing key. Check fields and paste manually if needed.', true);
+      } else {
+        setStatus(statusTargetId, `✓ Parsed Concordium export for ${address.slice(0, 10)}…${address.slice(-6)} locally. Click Verify & Seal below.`);
+      }
+    } catch (err) {
+      setStatus(statusTargetId, `Could not parse .export JSON: ${err instanceof Error ? err.message : String(err)}`, true);
+    }
+  });
+}
+
+wireConcordiumExportPicker('quick-import-export-file', 'quick-import-addr', 'quick-import-key', 'setup-status');
+wireConcordiumExportPicker('import-concordium-export-file', 'import-dedicated-addr', 'import-dedicated-key', 'account-status');
+
+$('btn-open-quick-import')?.addEventListener('click', () => {
+  const p = $('quick-import-panel');
+  if (p) p.hidden = !p.hidden;
+});
+
+$('btn-toggle-setup-panel')?.addEventListener('click', () => {
+  const secSetup = $('section-setup');
+  if (secSetup) secSetup.hidden = !secSetup.hidden;
+});
+
+// Direct 1-step existing Concordium account seal (zero throwaway 24-word vault needed!)
+$('btn-quick-import-seal')?.addEventListener('click', async () => {
+  const pass1 = $('wallet-passphrase')?.value || '';
+  const pass2 = $('wallet-passphrase-confirm')?.value || '';
+  const net = $('wallet-network')?.value || 'ccd:mainnet';
+  const ownerAddr = ($('wallet-owner-address')?.value || '').trim();
+  const addr = ($('quick-import-addr')?.value || '').trim();
+  const keyHex = ($('quick-import-key')?.value || '').trim().toLowerCase().replace(/^0x/, '');
+  if (pass1.length < 12) return setStatus('setup-status', 'Enter a vault unlock passphrase (at least 12 characters) above first.', true);
+  if (pass1 !== pass2) return setStatus('setup-status', 'Passphrases do not match.', true);
+  if (!ownerAddr) return setStatus('setup-status', 'Verified owner Concordium address is required before binding a dedicated payer.', true);
+  if (!/^[0-9a-f]{64}$/.test(keyHex)) return setStatus('setup-status', 'Dedicated signing key must be 64 hex chars (or load a Concordium .export JSON file above).', true);
+  try {
+    sdk.AccountAddress.fromBase58(ownerAddr);
+    sdk.AccountAddress.fromBase58(addr);
+    assertDedicatedDistinctFromOwner(sdk, ownerAddr, addr);
+
+    setStatus('setup-status', 'Deriving public key and verifying against finalized on-chain 1/1 credentials…');
+    const derivedPubHex = bytesToHex(await sdk.getEd25519PublicKeyAsync(hexToBytes(keyHex)));
+    const challengeNonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+    const proof = await buildProofOfControlSignature(sdk, {
+      signingKeyHex: keyHex,
+      network: net,
+      dedicatedAddress: addr,
+      challengeNonce,
+    });
+    const verifyRes = await fetch(`${state.lobbyOrigin}/api/v1/spend-control/dedicated-payer/verify-proof`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        network: net,
+        ownerAccountAddress: ownerAddr,
+        dedicatedAccountAddress: addr,
+        challengeNonce,
+        publicKeyHex: derivedPubHex,
+        signature: proof.signature,
+      }),
+    });
+    const verifyJson = await verifyRes.json().catch(() => ({}));
+    if (!verifyRes.ok || !verifyJson?.ok || !verifyJson?.verified) {
+      throw new Error(verifyJson?.error || `On-chain credential verification failed (HTTP ${verifyRes.status}).`);
+    }
+    const patched = prepareImportedDedicatedKeyVaultPatch({
+      unlockedPayload: { network: net, identityObjects: {} },
+      publicMetadata: { network: net, ownerAccountAddress: ownerAddr },
+      ownerAccountAddress: ownerAddr,
+      dedicatedAccountAddress: addr,
+      importedKeyHex: keyHex,
+      derivedPublicKeyHex: derivedPubHex,
+    });
+    const env = await sealIsolatedVaultEnvelope({
+      plaintextPayload: patched.plaintextPayload,
+      passphrase: pass1,
+      publicMetadata: patched.publicMetadata,
+    });
+    await idbPut(VAULT_KEY, env);
+    state.envelope = env;
+    state.unlockedPayload = patched.plaintextPayload;
+    state.passphraseInRam = pass1;
+    state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
+    state.postImportBackupDownloaded = false;
+    if ($('quick-import-key')) $('quick-import-key').value = '';
+    setStatus('backup-status', `✓ Verified finalized ${net} 1/1 key for ${addr.slice(0, 12)}…! Complete the 3-step encrypted backup verification below.`);
+    renderStateUi();
+  } catch (err) {
+    setStatus('setup-status', err instanceof Error ? err.message : String(err), true);
+  }
+});
+
+// Enhance numeric inputs on wallet-signer with dark-background cyan-arrow steppers
+document.querySelectorAll('input[type="number"]').forEach((input) => {
+  if (input.closest('.aos-num-wrap')) return;
+  const wrap = document.createElement('span');
+  wrap.className = 'aos-num-wrap';
+  input.parentNode?.insertBefore(wrap, input);
+  wrap.appendChild(input);
+  const steppers = document.createElement('span');
+  steppers.className = 'aos-num-steppers';
+  const bump = (dir) => {
+    if (input.disabled || input.readOnly) return;
+    const cur = Number.isFinite(Number(input.value)) && input.value !== '' ? Number(input.value) : 0;
+    const next = Math.max(0, Math.round((cur + dir) * 1_000_000) / 1_000_000);
+    input.value = String(next);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  for (const [label, symbol, dir] of [['Increase value', '▲', 1], ['Decrease value', '▼', -1]]) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'aos-num-step-btn';
+    btn.setAttribute('aria-label', label);
+    btn.tabIndex = -1;
+    btn.textContent = symbol;
+    btn.addEventListener('click', () => bump(dir));
+    steppers.appendChild(btn);
+  }
+  wrap.appendChild(steppers);
 });
 
 // W2 & W5: On-chain 1/1 key verification on import + clear unrelated mnemonic + require fresh post-import encrypted backup!

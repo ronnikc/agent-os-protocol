@@ -18,7 +18,7 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=5.0.0-sec4';
+} from '/shared/wallet-session.js?v=5.0.0-ux1';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2442,7 +2442,8 @@ function initLauncher() {
   void silentReconnectWallets().then((session) => {
     const passBtn = $('btn-launch-passkey');
     if (passBtn && isWebAuthnSupported() && session.passkeyCredentialId) {
-      passBtn.textContent = '✓ Unlock with Passkey';
+      const hasTok = Boolean(session.concordiumAddress && readSellerSessionToken(session.concordiumAddress));
+      passBtn.textContent = hasTok ? '✓ Signed In (Passkey)' : 'Sign In with Passkey';
     }
     if (session.concordiumAddress || session.evmAddress || session.solanaAddress) {
       applyRestoredGlobalWallets(session, 'Auto-connected saved wallet session');

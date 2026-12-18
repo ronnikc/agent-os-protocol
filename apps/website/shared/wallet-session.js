@@ -575,6 +575,11 @@ export async function ensureLobbySessionToken({ lobbyOrigin, lobbyId, account, o
   if (!ccd || typeof ccd.signMessage !== 'function') {
     throw new Error('Concordium Browser Wallet is required to sign the free Lobby Marketplace login challenge.');
   }
+  // Wake the Concordium browser extension channel cleanly before signMessage so Chrome does not
+  // abort with "message channel closed before a response was received" on fresh tabs.
+  if (typeof ccd.connect === 'function') {
+    try { await ccd.connect(); } catch {}
+  }
 
   const cleanOrigin = String(lobbyOrigin || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
   onStatus?.('Requesting Concordium wallet sign-in challenge for this Lobby…');
@@ -617,10 +622,134 @@ export async function ensureLobbySessionToken({ lobbyOrigin, lobbyId, account, o
 }
 
 /**
+ * Replaces ugly native browser white-background numeric spin buttons with sleek dark-background,
+ * cyan-arrow stepper controls matching the Agent OS dark glassmorphic design system.
+ */
+export function enhanceDarkNumberInputs(root = document) {
+  if (typeof document === 'undefined') return;
+  if (!document.getElementById('aos-dark-number-stepper-css')) {
+    const style = document.createElement('style');
+    style.id = 'aos-dark-number-stepper-css';
+    style.textContent = `
+      html { color-scheme: dark; }
+      input[type="number"]::-webkit-inner-spin-button,
+      input[type="number"]::-webkit-outer-spin-button {
+        -webkit-appearance: none;
+        margin: 0;
+      }
+      input[type="number"] {
+        -moz-appearance: textfield;
+        appearance: textfield;
+        color-scheme: dark;
+      }
+      .aos-num-wrap {
+        position: relative;
+        display: flex;
+        align-items: stretch;
+        width: 100%;
+        min-width: 0;
+      }
+      .aos-num-wrap > input[type="number"] {
+        padding-right: 34px !important;
+        width: 100%;
+        min-width: 0;
+      }
+      .aos-num-steppers {
+        position: absolute;
+        right: 3px;
+        top: 3px;
+        bottom: 3px;
+        width: 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        z-index: 2;
+      }
+      .aos-num-step-btn {
+        flex: 1 1 50%;
+        padding: 0;
+        margin: 0;
+        border: 1px solid rgba(0, 229, 212, 0.25);
+        border-radius: 4px;
+        background: #030816;
+        color: #00e5d4;
+        font-size: 8px;
+        line-height: 1;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+      }
+      .aos-num-step-btn:hover {
+        background: rgba(0, 229, 212, 0.16);
+        border-color: rgba(0, 229, 212, 0.72);
+        color: #a5f3fc;
+      }
+      .aos-num-step-btn:active {
+        background: rgba(0, 229, 212, 0.28);
+      }
+    `;
+    document.head.appendChild(style);
+  }
+  const inputs = root.querySelectorAll('input[type="number"]');
+  inputs.forEach((input) => {
+    if (input.dataset.aosNumEnhanced === '1' || input.closest('.aos-num-wrap')) return;
+    input.dataset.aosNumEnhanced = '1';
+    const wrap = document.createElement('span');
+    wrap.className = 'aos-num-wrap';
+    input.parentNode?.insertBefore(wrap, input);
+    wrap.appendChild(input);
+
+    const steppers = document.createElement('span');
+    steppers.className = 'aos-num-steppers';
+
+    const bump = (dir) => {
+      if (input.disabled || input.readOnly) return;
+      const rawStep = input.getAttribute('step');
+      const stepNum = rawStep && rawStep !== 'any' && Number.isFinite(Number(rawStep)) && Number(rawStep) > 0
+        ? Number(rawStep)
+        : 1;
+      const cur = Number.isFinite(Number(input.value)) && input.value !== '' ? Number(input.value) : 0;
+      const minVal = input.getAttribute('min') !== null && input.getAttribute('min') !== '' ? Number(input.getAttribute('min')) : -Infinity;
+      const maxVal = input.getAttribute('max') !== null && input.getAttribute('max') !== '' ? Number(input.getAttribute('max')) : Infinity;
+      let next = cur + dir * stepNum;
+      if (next < minVal) next = minVal;
+      if (next > maxVal) next = maxVal;
+      next = Math.round(next * 1_000_000) / 1_000_000;
+      input.value = String(next);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+
+    const up = document.createElement('button');
+    up.type = 'button';
+    up.className = 'aos-num-step-btn';
+    up.setAttribute('aria-label', 'Increase value');
+    up.tabIndex = -1;
+    up.textContent = '▲';
+    up.addEventListener('click', () => bump(1));
+
+    const down = document.createElement('button');
+    down.type = 'button';
+    down.className = 'aos-num-step-btn';
+    down.setAttribute('aria-label', 'Decrease value');
+    down.tabIndex = -1;
+    down.textContent = '▼';
+    down.addEventListener('click', () => bump(-1));
+
+    steppers.appendChild(up);
+    steppers.appendChild(down);
+    wrap.appendChild(steppers);
+  });
+}
+
+/**
  * Wires the responsive hamburger toggle button (`.mobile-menu-toggle`) on standalone pages
- * (`/launch/`, `/services/`, `/marketplace/`).
+ * (`/launch/`, `/services/`, `/marketplace/`) and upgrades native number spinners to dark/cyan steppers.
  */
 export function initMobileNavToggle() {
+  enhanceDarkNumberInputs();
   const toggle = document.querySelector('.mobile-menu-toggle');
   const nav = document.getElementById('primary-nav');
   if (!toggle || !nav) return;

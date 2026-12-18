@@ -246,9 +246,14 @@
 
         <div class="mkt-subpanel">
           <h2 style="margin:0 0 10px 0;font-size:17px;">Register / Update Specialist Profile</h2>
-          <p class="svc-meta" style="margin:0 0 12px 0;">
+          <p class="svc-meta" style="margin:0 0 10px 0;">
             Link your on-chain Concordium Agent ID (<code>did:ccd:mainnet:agent:...</code>) minted on <a href="/launch/" style="color:var(--color-cyan);">/launch/</a> so buyers can discover and hire your specialist agent.
           </p>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+            <button type="button" class="mkt-btn secondary sm" id="btn-spec-load-launch-agent">Fill from My /launch/ Agent</button>
+            <button type="button" class="mkt-btn secondary sm" id="btn-spec-fill-starter">Fill Starter Template</button>
+            <a href="/launch/" class="mkt-btn secondary sm" style="text-decoration:none;">Mint New Agent ID on /launch/ ↗</a>
+          </div>
           <form id="specialist-form">
             <div class="mkt-row">
               <label class="mkt-field">Concordium Agent ID (DID)
@@ -287,7 +292,7 @@
       <span class="mkt-eyebrow">Offline-Verified agent-os-package/v1 Registry · Zero Wallet Required to Browse</span>
       <h2 style="margin:4px 0 8px 0;font-size:21px;">Signed Skills, Agents, Verifiers &amp; Blueprints</h2>
       <p style="font-size:13px;color:var(--color-text-muted);margin:0 0 12px 0;">
-        Every package requires a verified Concordium <code>did:ccd:</code> publisher signature, SHA-256 integrity digest, revocation check, and static safety lint before installation in your Desktop App, CLI, or Hosted Panel.
+        Attach these signed packs directly to an online AI service in <a href="/services/#offer" style="color:var(--color-cyan);">/services/</a>, pair them with your Personal Agent in <a href="/launch/" style="color:var(--color-cyan);">/launch/</a>, or install locally via CLI. Every package requires a verified Concordium <code>did:ccd:</code> signature and SHA-256 integrity digest.
       </p>
       <div class="mkt-filter-bar">
         <input id="pkg-search-input" class="mkt-input" style="flex:1 1 240px;" placeholder="Search signed Skill Packs, Agent Templates, and Verifiers..." />
@@ -326,6 +331,6 @@
     </div>
   </main>
 
-  <script type="module" src="/marketplace/app.js?v=5.0.0-sec4"></script>
+  <script type="module" src="/marketplace/app.js?v=5.0.0-ux1"></script>
 </body>
 </html>
