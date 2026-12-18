@@ -389,6 +389,235 @@ async function run(): Promise<void> {
     }
   }
 
+  // Distinct invoices may share a durable ledger. Ending A's proof prompt must
+  // preserve B's completed or uncertain settlement across a cold reopen.
+  {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = mkdtempSync(join(tmpdir(), 'aos-payonce-overlap-'));
+    const failures: string[] = [];
+    try {
+      type Input = Parameters<typeof payGovernedX402>[0];
+      const idB = payableId + '-B';
+      const digestB = computeRequestTermsDigest({
+        title: 'Governed x402 payment (' + idB + ')', category: 'payment',
+        terms: { payableId: idB, resourceUrl, network: 'eip155:8453', payTo,
+          asset: 'USDC', amount: '10000', amountUsd: 10 },
+      });
+      const receiptB = await attachPqCosignature(
+        signDecisionReceiptEd25519(buildDecisionReceiptPayload({
+          request_id: 'req-p27-x402-B', lobby_id: 'lobby-p27', decision: 'approved',
+          agent_id: 'agent-commerce', terms_digest: digestB, decided_by: 'operator-p27',
+          decided_at: '2026-12-12T00:00:00.000Z',
+        }), { privateKey, publicKey, signerId: 'operator-p27' }),
+        { provider: mlProvider, privateKey: mlKp.secretKey, publicKeyBase64Url: mlKp.publicKeyBase64Url },
+      );
+      const base = {
+        resourceUrl, payerAddress, chosenNetwork: 'eip155:8453', amountUsd: 10, paymentRequired,
+        trustedPublicKeys: [publicKey.export({ type: 'spki', format: 'pem' }).toString()],
+        requireTrustedSigner: true, requirePostQuantum: true,
+        pqProviders: { 'ML-DSA-65': mlProvider }, trustedPqKeyHashes: [mlKp.publicKeySha256],
+        trustedLinkableOrigins: [new URL(resourceUrl).origin],
+      };
+      for (const shared of [true, false]) {
+        for (const lost of [false, true]) {
+          const label = (shared ? 'same-instance' : 'two-instances') + (lost ? '-lost' : '-settled');
+          const filePath = join(dir, label + '.json');
+          const open = () => new PayOnceIdempotencyLedger({ filePath });
+          const ledgerA = open();
+          let callsB = 0;
+          const b: Input = {
+            ...base, payableId: idB, decisionReceipt: receiptB,
+            buyerProofProvider: req => ({
+              type: CONCORDIUM_BUYER_PROOF_INFO_TYPE, version: 2,
+              network: req.concordiumNetwork, origin: req.resourceOrigin,
+              payer: { network: req.paymentNetwork, address: req.payerAddress.toLowerCase() },
+              presentation: {
+                presentationContext: req.challenge,
+                verifiableCredential: [{ id: 'did:ccd:mainnet:cred:p27' }],
+              },
+            }),
+            settlePayment: async () => {
+              callsB++;
+              if (lost && callsB === 1) throw new Error('simulated lost B response');
+              return { ok: true, txHash };
+            },
+          };
+          const states = () => open().listRecords().map(r => r.invoiceId + '/' + r.status).sort();
+          const expectedB = idB + (lost ? '/reserved' : '/settled');
+          // Run B inside the async wallet callback to enforce the order without sleeps.
+          const a = await payGovernedX402({
+            ...base, payableId, decisionReceipt: hybridReceipt, payOnceLedger: ledgerA,
+            buyerProofProvider: async () => {
+              assert.deepEqual(states(), [payableId + '/reserved']);
+              const resultB = await payGovernedX402({ ...b, payOnceLedger: shared ? ledgerA : open() })
+                .catch((e: unknown) => {
+                  if (lost && e instanceof Error && e.message === 'simulated lost B response') return null;
+                  throw e;
+                });
+              assert.equal(resultB === null ? 'lost' : resultB.stage, lost ? 'lost' : 'completed');
+              assert.equal(callsB, 1);
+              assert.deepEqual(states(), [payableId + '/reserved', expectedB].sort());
+              return null;
+            },
+            settlePayment: async () => { throw new Error('cancelled A reached settlement'); },
+          });
+          assert.ok(!a.ok && a.stage === 'buyer_proof');
+          const after = states();
+          const again = await payGovernedX402({ ...b, payOnceLedger: open() });
+          if (after.length !== 1 || after[0] !== expectedB ||
+              again.ok || again.code !== 'PAYABLE_ALREADY_PAID' || callsB !== 1) {
+            failures.push(label + ' after=' + JSON.stringify(after) + ' B retry=' +
+              (again.ok ? 'ok' : again.code) + ' B settlement calls=' + callsB);
+          }
+        }
+      }
+      // Older behavior at the same persistence boundary. Correctness must
+      // cover reserve and markSettled too, even if a handle was already open.
+      const invoice = { invoiceId: payableId, payTo, network: 'eip155:8453', asset: 'USDC', amount: '10000' };
+      {
+        const filePath = join(dir, 'warm-reserve.json');
+        const warm = new PayOnceIdempotencyLedger({ filePath });
+        const other = new PayOnceIdempotencyLedger({ filePath });
+        const first = other.reservePayable(invoice);
+        assert.ok(first.ok);
+        other.markSettled(first.idempotencyKey, txHash);
+        const duplicate = warm.reservePayable(invoice);
+        const saved = new PayOnceIdempotencyLedger({ filePath }).listRecords();
+        if (duplicate.ok || duplicate.code !== 'PAYABLE_ALREADY_PAID' ||
+            saved.length !== 1 || saved[0]?.status !== 'settled' || saved[0]?.txHash !== txHash) {
+          failures.push('warm-reserve failed to preserve existing settlement');
+        }
+      }
+      {
+        const filePath = join(dir, 'warm-mark.json');
+        const a = new PayOnceIdempotencyLedger({ filePath });
+        const first = a.reservePayable(invoice);
+        assert.ok(first.ok);
+        const b = new PayOnceIdempotencyLedger({ filePath });
+        const second = b.reservePayable({ ...invoice, invoiceId: idB });
+        assert.ok(second.ok);
+        b.markSettled(second.idempotencyKey, 'b'.repeat(64));
+        a.markSettled(first.idempotencyKey, txHash);
+        const saved = new PayOnceIdempotencyLedger({ filePath }).listRecords();
+        if (saved.length !== 2 || !saved.every(r => r.status === 'settled') ||
+            !saved.some(r => r.invoiceId === idB && r.txHash === 'b'.repeat(64)) ||
+            !saved.some(r => r.invoiceId === payableId && r.txHash === txHash)) {
+          failures.push('warm-mark lost a separate settlement');
+        }
+      }
+      assert.deepEqual(failures, [], 'pay-once overlap and cold retry');
+
+      // Separate-process concurrency & fail-closed corruption preservation controls.
+      const { spawn, spawnSync } = await import('node:child_process');
+      const { readFileSync, writeFileSync } = await import('node:fs');
+      {
+        const xprocFile = join(dir, 'xproc-overlap.json');
+        const ledgerA = new PayOnceIdempotencyLedger({ filePath: xprocFile });
+        const aResv = ledgerA.reservePayable(invoice);
+        assert.ok(aResv.ok, 'parent reserves A');
+        // Separate child process reserves & settles B against the same ledger file.
+        const childSettle = spawnSync(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `
+            import assert from 'node:assert/strict';
+            import { PayOnceIdempotencyLedger } from './packages/concordium-commerce/dist/payee-verification.js';
+            const ledger = new PayOnceIdempotencyLedger({ filePath: process.env.LEDGER_FILE });
+            const r = ledger.reservePayable({
+              invoiceId: process.env.INV_B,
+              payTo: process.env.PAY_TO,
+              network: 'eip155:8453',
+              asset: 'USDC',
+              amount: '10000',
+            });
+            assert.equal(r.ok, true);
+            const settled = ledger.markSettled(r.idempotencyKey, 'c'.repeat(64), r.reservationToken);
+            assert.equal(settled?.status, 'settled');
+            `,
+          ],
+          {
+            env: { ...process.env, LEDGER_FILE: xprocFile, INV_B: idB, PAY_TO: payTo },
+            encoding: 'utf8',
+            timeout: 30000,
+          },
+        );
+        if (childSettle.error) throw childSettle.error;
+        assert.equal(childSettle.status, 0, childSettle.stderr);
+        // Parent cancels A: must remove A and preserve child's settled B.
+        assert.equal(ledgerA.releaseUnsentReservation(aResv.idempotencyKey, aResv.reservationToken), true);
+        const afterChild = new PayOnceIdempotencyLedger({ filePath: xprocFile }).listRecords();
+        assert.equal(afterChild.length, 1);
+        assert.equal(afterChild[0]?.invoiceId, idB);
+        assert.equal(afterChild[0]?.status, 'settled');
+        assert.equal(afterChild[0]?.txHash, 'c'.repeat(64));
+      }
+      {
+        // Four separate processes compete for the SAME invoice: exactly 1 acquires reservation.
+        const raceFile = join(dir, 'xproc-race.json');
+        const workerCode = `
+          import { PayOnceIdempotencyLedger } from './packages/concordium-commerce/dist/payee-verification.js';
+          const ledger = new PayOnceIdempotencyLedger({ filePath: process.env.LEDGER_FILE });
+          const r = ledger.reservePayable({
+            invoiceId: 'inv-race-same',
+            payTo: process.env.PAY_TO,
+            network: 'eip155:8453',
+            asset: 'USDC',
+            amount: '10000',
+          });
+          if (r.ok) {
+            ledger.markSettled(r.idempotencyKey, 'd'.repeat(64), r.reservationToken);
+            process.stdout.write('WON\\n');
+          } else if (r.code === 'PAYABLE_ALREADY_PAID') {
+            process.stdout.write('BLOCKED\\n');
+          } else {
+            process.stderr.write('UNEXPECTED:' + JSON.stringify(r) + '\\n');
+            process.exit(2);
+          }
+        `;
+        const outcomes = await Promise.all(
+          [0, 1, 2, 3].map(
+            () =>
+              new Promise<string>((resolveOutcome, rejectOutcome) => {
+                const child = spawn(process.execPath, ['--input-type=module', '-e', workerCode], {
+                  env: { ...process.env, LEDGER_FILE: raceFile, PAY_TO: payTo },
+                  stdio: ['ignore', 'pipe', 'pipe'],
+                });
+                let stdout = '';
+                let stderr = '';
+                child.stdout.on('data', (c) => { stdout += String(c); });
+                child.stderr.on('data', (c) => { stderr += String(c); });
+                child.on('error', rejectOutcome);
+                child.on('exit', (code) => {
+                  if (code === 0) resolveOutcome(stdout.trim());
+                  else rejectOutcome(new Error(`race worker exited ${code}: ${stderr.trim()}`));
+                });
+              }),
+          ),
+        );
+        assert.equal(outcomes.filter((o) => o === 'WON').length, 1, `expected exactly 1 winner, got ${JSON.stringify(outcomes)}`);
+        assert.equal(outcomes.filter((o) => o === 'BLOCKED').length, 3, `expected 3 blocked, got ${JSON.stringify(outcomes)}`);
+        const raceSaved = new PayOnceIdempotencyLedger({ filePath: raceFile }).listRecords();
+        assert.equal(raceSaved.length, 1);
+        assert.equal(raceSaved[0]?.status, 'settled');
+        assert.equal(raceSaved[0]?.txHash, 'd'.repeat(64));
+      }
+      {
+        // Corrupt ledger file must fail closed on read/write and preserve original bytes untouched.
+        const corruptFile = join(dir, 'corrupt-ledger.json');
+        const garbage = '{"schemaVersion":"1.0","records": CORRUPTED';
+        writeFileSync(corruptFile, garbage, 'utf8');
+        assert.throws(() => new PayOnceIdempotencyLedger({ filePath: corruptFile }), /PAY_ONCE_LEDGER_CORRUPT/);
+        assert.equal(readFileSync(corruptFile, 'utf8'), garbage, 'corrupt ledger bytes must be preserved untouched');
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
   // 2. Full 6-stage pass (Hybrid PQ receipt + Seller Badge + VoP MATCH + Buyer Proof v2 + Fizzl Delivery + Jev)
   const okRes = await payGovernedX402({
     resourceUrl,

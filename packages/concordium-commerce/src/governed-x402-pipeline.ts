@@ -216,6 +216,7 @@ export async function payGovernedX402(
 
   const ledger = input.payOnceLedger;
   let reservedIdempotencyKey: string | undefined;
+  let reservedToken: string | undefined;
   if (ledger) {
     const resv = ledger.reservePayable({
       invoiceId: input.payableId,
@@ -233,6 +234,7 @@ export async function payGovernedX402(
       };
     }
     reservedIdempotencyKey = resv.idempotencyKey;
+    reservedToken = resv.reservationToken;
   }
 
   // Guard stages 4 & 4b so any pre-settlement refusal or exception releases ONLY the reservation
@@ -367,7 +369,7 @@ export async function payGovernedX402(
   }
 
   if (ledger && reservedIdempotencyKey) {
-    ledger.markSettled(reservedIdempotencyKey, settlement.txHash);
+    ledger.markSettled(reservedIdempotencyKey, settlement.txHash, reservedToken);
   }
 
   // Stage 6: Optional Fizzl fizzl-fzdl-v1 Merkle delivery proof & Jev verdict verification
@@ -435,7 +437,7 @@ export async function payGovernedX402(
   };
   } finally {
     if (!settlementStarted && ledger && reservedIdempotencyKey) {
-      ledger.releaseUnsentReservation(reservedIdempotencyKey);
+      ledger.releaseUnsentReservation(reservedIdempotencyKey, reservedToken);
     }
   }
 }
