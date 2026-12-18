@@ -45,6 +45,8 @@ export function createAdminSecurityInboxController(options) {
   let lastData = { alerts: [], openCount: 0, unresolvedCount: 0, nextCursor: null, deliveryHealth: null };
   let impactPreviewHtml = '';
   let loading = false;
+  let requestGen = 0;
+  let impactGen = 0;
 
   function setStatus(msg) {
     if (typeof onStatus === 'function') onStatus(msg);
@@ -227,6 +229,8 @@ export function createAdminSecurityInboxController(options) {
     mountEl.querySelectorAll('[data-inbox-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
         statusFilter = btn.getAttribute('data-inbox-filter') || 'open';
+        impactGen += 1;
+        impactPreviewHtml = '';
         void refresh(false);
       });
     });
@@ -249,16 +253,19 @@ export function createAdminSecurityInboxController(options) {
 
   async function refresh(interactive = false, appendCursor = null) {
     if (!isAdmin) return;
+    const myGen = ++requestGen;
+    const myFilter = statusFilter;
     loading = true;
     if (!hasLoadedOnce) loadState = 'loading';
     render();
     try {
       const params = new URLSearchParams();
-      if (statusFilter && statusFilter !== 'all') params.set('status', statusFilter);
+      if (myFilter && myFilter !== 'all') params.set('status', myFilter);
       if (appendCursor) params.set('cursor', appendCursor);
       const qs = params.toString() ? `?${params.toString()}` : '';
       const res = await authorizedFetch(`${lobbyOrigin}/api/v1/marketplace/admin/alerts${qs}`, {}, null, interactive);
       const data = await res.json().catch(() => ({}));
+      if (myGen !== requestGen || !isAdmin || myFilter !== statusFilter) return;
       if (res.ok && data?.ok) {
         if (appendCursor && Array.isArray(lastData.alerts)) {
           const seen = new Set(lastData.alerts.map((a) => a.caseId));
@@ -283,12 +290,15 @@ export function createAdminSecurityInboxController(options) {
         setStatus(`Security inbox refresh failed: ${lastErrorMessage}`);
       }
     } catch (err) {
+      if (myGen !== requestGen || !isAdmin || myFilter !== statusFilter) return;
       lastErrorMessage = err instanceof Error ? err.message : String(err);
       loadState = hasLoadedOnce ? 'stale' : 'unavailable';
       setStatus(`Security inbox refresh failed: ${lastErrorMessage}`);
     } finally {
-      loading = false;
-      render();
+      if (myGen === requestGen) {
+        loading = false;
+        render();
+      }
     }
   }
 
@@ -342,6 +352,7 @@ export function createAdminSecurityInboxController(options) {
   }
 
   async function previewImpact(targetDid) {
+    const myImpactGen = ++impactGen;
     impactPreviewHtml = '';
     try {
       const res = await authorizedFetch(
@@ -355,6 +366,7 @@ export function createAdminSecurityInboxController(options) {
         true,
       );
       const data = await res.json().catch(() => ({}));
+      if (myImpactGen !== impactGen || !isAdmin) return;
       if (!res.ok || !data?.ok) throw new Error(data?.error || data?.code || `HTTP ${res.status}`);
       const status = String(data.status ?? data.moderation?.status ?? 'unknown');
       const revision = Number(data.revision ?? data.moderation?.revision ?? 0);
@@ -376,6 +388,7 @@ export function createAdminSecurityInboxController(options) {
       `;
       render();
     } catch (err) {
+      if (myImpactGen !== impactGen || !isAdmin) return;
       const errMsg = err instanceof Error ? err.message : String(err);
       impactPreviewHtml = `
         <div style="padding:12px;border-radius:10px;background:rgba(127,29,29,0.32);border:1px solid rgba(248,113,113,0.5);font-size:12px;color:#fecaca;">
@@ -392,12 +405,15 @@ export function createAdminSecurityInboxController(options) {
       const changed = isAdmin !== Boolean(nextIsAdmin);
       isAdmin = Boolean(nextIsAdmin);
       if (!isAdmin) {
+        requestGen += 1;
+        impactGen += 1;
         isOpen = false;
         loadState = 'idle';
         hasLoadedOnce = false;
         lastLoadedAt = null;
         lastErrorMessage = '';
         impactPreviewHtml = '';
+        loading = false;
         lastData = { alerts: [], openCount: 0, unresolvedCount: 0, nextCursor: null, deliveryHealth: null };
       }
       render();

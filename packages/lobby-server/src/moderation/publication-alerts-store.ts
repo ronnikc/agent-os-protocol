@@ -22,7 +22,7 @@
  */
 
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, chmodSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
@@ -525,244 +525,283 @@ export class PublicationAlertsStore {
   }
 
   private initializeOrVerify(): void {
-    const sentinelExists = existsSync(this.sentinelPath);
-    const dbExists = existsSync(this.dbPath);
-
-    if (sentinelExists && !dbExists) {
-      this.unavailableError = 'ALERTS_STORE_UNAVAILABLE: Previously initialized alerts database is missing.';
-      this.db = null;
-      return;
+    // Serialize first-time initialization across concurrent workers so a second worker
+    // never mistakes an in-progress first boot for an incomplete markerless restore.
+    const initLockPath = `${this.dbPath}.init-lock`;
+    let acquiredInitLock = false;
+    if (!existsSync(this.sentinelPath) && !existsSync(this.dbPath)) {
+      mkdirSync(dirname(this.dbPath), { recursive: true });
+      const lockDeadline = Date.now() + 2_000;
+      while (Date.now() < lockDeadline) {
+        try {
+          const fd = openSync(initLockPath, 'wx');
+          try {
+            writeSync(fd, JSON.stringify({ pid: process.pid, ts: this.nowIso() }), null, 'utf8');
+          } finally {
+            closeSync(fd);
+          }
+          acquiredInitLock = true;
+          break;
+        } catch (err: any) {
+          if (err?.code !== 'EEXIST') break;
+          if (existsSync(this.sentinelPath)) break;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        }
+      }
+    } else if (!existsSync(this.sentinelPath) && existsSync(initLockPath)) {
+      // Another worker is actively running first boot; wait briefly for its sentinel.
+      const waitDeadline = Date.now() + 2_000;
+      while (Date.now() < waitDeadline && existsSync(initLockPath) && !existsSync(this.sentinelPath)) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
     }
 
-    let expectedStoreId: string | null = null;
-    if (sentinelExists) {
-      try {
-        const parsed = JSON.parse(readFileSync(this.sentinelPath, 'utf8')) as Record<string, unknown>;
-        if (
-          parsed?.schemaVersion !== ALERT_SCHEMA_VERSION ||
-          typeof parsed.storeId !== 'string' ||
-          !parsed.storeId.trim()
-        ) {
-          this.unavailableError = 'ALERTS_STORE_UNAVAILABLE: Alerts initialization sentinel is corrupted.';
-          this.db = null;
-          return;
-        }
-        expectedStoreId = parsed.storeId.trim();
-      } catch {
-        this.unavailableError = 'ALERTS_STORE_UNAVAILABLE: Alerts initialization sentinel is unreadable.';
+    try {
+      const sentinelExists = existsSync(this.sentinelPath);
+      const dbExists = existsSync(this.dbPath);
+
+      if (sentinelExists && !dbExists) {
+        this.unavailableError = 'ALERTS_STORE_UNAVAILABLE: Previously initialized alerts database is missing.';
         this.db = null;
         return;
       }
-    }
 
-    let opened: SqliteAlertsDb | null = null;
-    try {
-      const mod = requireNodeModule('node:sqlite') as { DatabaseSync: new (p: string) => SqliteAlertsDb };
-      if (!sentinelExists) {
-        mkdirSync(dirname(this.dbPath), { recursive: true });
+      if (!sentinelExists && dbExists) {
+        // CRITICAL (P1.2): Never certify a pre-existing markerless DB file (zero-byte or
+        // partially restored) as a fresh first boot, and NEVER run DDL or write `.initialized`.
+        this.unavailableError =
+          'ALERTS_STORE_UNAVAILABLE: Pre-existing alerts database is missing its .initialized sentinel; require a matched restore or verified repair.';
+        this.db = null;
+        return;
       }
-      opened = new mod.DatabaseSync(this.dbPath);
-      opened.exec('PRAGMA busy_timeout = 2000;');
 
+      let expectedStoreId: string | null = null;
       if (sentinelExists) {
-        // CRITICAL (P1.6): Validate required tables, storeId, and supported schema_version
-        // BEFORE running ANY DDL so damaged/incomplete restores fail closed without recreating tables!
-        const existingTables = new Set(
-          opened
-            .prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)
-            .all()
-            .map((r) => String(r.name)),
-        );
-        const missingTables = REQUIRED_ALERTS_TABLES.filter((t) => !existingTables.has(t));
-        if (missingTables.length > 0) {
-          throw new Error(
-            `ALERTS_STORE_UNAVAILABLE: Restored alerts database is missing required table(s): ${missingTables.join(', ')}.`,
-          );
-        }
-
-        const meta = opened
-          .prepare('SELECT schema_version, store_id FROM alerts_store_meta WHERE id = 1')
-          .get();
-        if (!meta) {
-          throw new Error('ALERTS_STORE_UNAVAILABLE: Alerts database metadata missing after prior initialization.');
-        }
-        const dbSchemaVersion = Number(meta.schema_version);
-        if (!Number.isInteger(dbSchemaVersion) || dbSchemaVersion !== ALERT_SCHEMA_VERSION) {
-          throw new Error(
-            `ALERTS_STORE_UNAVAILABLE: Unsupported alerts schema version (${String(meta.schema_version)}).`,
-          );
-        }
-        const dbStoreId = typeof meta.store_id === 'string' ? meta.store_id.trim() : '';
-        if (!dbStoreId || dbStoreId !== expectedStoreId) {
-          throw new Error('ALERTS_STORE_UNAVAILABLE: Alerts database storeId does not match initialization sentinel.');
-        }
-
-        opened.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
-        // Additive column migrations strictly on verified schema v1 stores
-        opened.exec('BEGIN IMMEDIATE');
         try {
-          this.ensureColumnExists(opened, 'alerts_store_meta', 'source_bucket_key', 'TEXT');
-          this.ensureColumnExists(opened, 'alert_events', 'verified_actor_did', 'TEXT');
-          this.ensureColumnExists(opened, 'alert_cases', 'verified_actor_did', 'TEXT');
-          this.ensureColumnExists(opened, 'alert_cases', 'resolved_after_seq', 'INTEGER NOT NULL DEFAULT 0');
-          this.ensureColumnExists(opened, 'alert_delivery_queue', 'claim_id', 'TEXT');
-          this.ensureColumnExists(opened, 'alert_delivery_queue', 'claimed_at_ms', 'INTEGER');
-          this.ensureColumnExists(opened, 'alert_delivery_queue', 'claim_expires_at_ms', 'INTEGER');
+          const parsed = JSON.parse(readFileSync(this.sentinelPath, 'utf8')) as Record<string, unknown>;
+          if (
+            parsed?.schemaVersion !== ALERT_SCHEMA_VERSION ||
+            typeof parsed.storeId !== 'string' ||
+            !parsed.storeId.trim()
+          ) {
+            this.unavailableError = 'ALERTS_STORE_UNAVAILABLE: Alerts initialization sentinel is corrupted.';
+            this.db = null;
+            return;
+          }
+          expectedStoreId = parsed.storeId.trim();
+        } catch {
+          this.unavailableError = 'ALERTS_STORE_UNAVAILABLE: Alerts initialization sentinel is unreadable.';
+          this.db = null;
+          return;
+        }
+      }
 
-          const metaKeyRow = opened.prepare('SELECT source_bucket_key FROM alerts_store_meta WHERE id = 1').get();
-          let persistedBucketKey =
-            typeof metaKeyRow?.source_bucket_key === 'string' && metaKeyRow.source_bucket_key.trim()
-              ? metaKeyRow.source_bucket_key.trim()
-              : null;
-          if (!persistedBucketKey) {
-            persistedBucketKey = this.explicitSourceBucketKey || randomBytes(32).toString('hex');
+      let opened: SqliteAlertsDb | null = null;
+      try {
+        const mod = requireNodeModule('node:sqlite') as { DatabaseSync: new (p: string) => SqliteAlertsDb };
+        if (!sentinelExists) {
+          mkdirSync(dirname(this.dbPath), { recursive: true });
+        } else if (statSync(this.dbPath).size === 0) {
+          throw new Error('ALERTS_STORE_UNAVAILABLE: Previously initialized alerts database file is empty.');
+        }
+        opened = new mod.DatabaseSync(this.dbPath);
+        opened.exec('PRAGMA busy_timeout = 2000;');
+
+        if (sentinelExists) {
+          // CRITICAL (P1.6): Validate required tables, storeId, and supported schema_version
+          // BEFORE running ANY DDL so damaged/incomplete restores fail closed without recreating tables!
+          const existingTables = new Set(
             opened
-              .prepare('UPDATE alerts_store_meta SET source_bucket_key = ? WHERE id = 1')
-              .run(persistedBucketKey);
+              .prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+              .all()
+              .map((r) => String(r.name)),
+          );
+          const missingTables = REQUIRED_ALERTS_TABLES.filter((t) => !existingTables.has(t));
+          if (missingTables.length > 0) {
+            throw new Error(
+              `ALERTS_STORE_UNAVAILABLE: Restored alerts database is missing required table(s): ${missingTables.join(', ')}.`,
+            );
           }
-          this.sourceBucketKey = this.explicitSourceBucketKey || persistedBucketKey;
-          opened.exec('COMMIT');
-        } catch (err) {
-          try {
-            opened.exec('ROLLBACK');
-          } catch {
-            // ignore
-          }
-          throw err;
-        }
-      } else {
-        // Fresh first-time initialization
-        opened.exec(`
-          PRAGMA journal_mode = WAL;
-          PRAGMA synchronous = FULL;
-          PRAGMA busy_timeout = 2000;
-          CREATE TABLE IF NOT EXISTS alerts_store_meta (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            schema_version INTEGER NOT NULL,
-            store_id TEXT NOT NULL,
-            source_bucket_key TEXT NOT NULL,
-            created_at TEXT NOT NULL
-          );
-          CREATE TABLE IF NOT EXISTS alert_events (
-            seq INTEGER PRIMARY KEY AUTOINCREMENT,
-            server_event_id TEXT NOT NULL UNIQUE,
-            occurred_at TEXT NOT NULL,
-            occurred_at_ms INTEGER NOT NULL,
-            event_type TEXT NOT NULL,
-            outcome TEXT NOT NULL,
-            reason_code TEXT NOT NULL,
-            verified_actor_key TEXT,
-            verified_actor_did TEXT,
-            verified_actor_masked TEXT NOT NULL,
-            verified_network TEXT,
-            claimed_publisher_ref TEXT,
-            claimed_unverified INTEGER NOT NULL DEFAULT 0,
-            target_publisher_ref TEXT,
-            resource_kind TEXT NOT NULL,
-            resource_id TEXT,
-            revision INTEGER,
-            route_group TEXT,
-            operation_fingerprint TEXT NOT NULL,
-            server_request_id TEXT,
-            server_idempotency_key TEXT,
-            case_id TEXT,
-            decision_id TEXT,
-            correlation_id TEXT,
-            source_bucket_hash TEXT,
-            evidence_confidence TEXT NOT NULL
-          );
-          CREATE INDEX IF NOT EXISTS idx_alert_events_type_actor_time
-            ON alert_events(event_type, verified_actor_key, occurred_at_ms);
-          CREATE INDEX IF NOT EXISTS idx_alert_events_type_bucket_time
-            ON alert_events(event_type, route_group, source_bucket_hash, occurred_at_ms);
-          CREATE INDEX IF NOT EXISTS idx_alert_events_case_seq
-            ON alert_events(case_id, seq);
-          CREATE INDEX IF NOT EXISTS idx_alert_events_req
-            ON alert_events(server_request_id);
-          CREATE INDEX IF NOT EXISTS idx_alert_events_idem
-            ON alert_events(event_type, server_idempotency_key, operation_fingerprint, occurred_at_ms);
 
-          CREATE TABLE IF NOT EXISTS alert_cases (
-            case_id TEXT PRIMARY KEY,
-            rule_id TEXT NOT NULL,
-            grouping_key TEXT NOT NULL UNIQUE,
-            severity TEXT NOT NULL,
-            status TEXT NOT NULL,
-            verified_actor_key TEXT,
-            verified_actor_did TEXT,
-            verified_actor_masked TEXT NOT NULL,
-            verified_network TEXT,
-            source_bucket_hash TEXT,
-            evidence_confidence TEXT NOT NULL,
-            first_seen_at TEXT NOT NULL,
-            last_seen_at TEXT NOT NULL,
-            last_seen_at_ms INTEGER NOT NULL,
-            event_count INTEGER NOT NULL DEFAULT 1,
-            distinct_targets_json TEXT NOT NULL DEFAULT '[]',
-            latest_reason_code TEXT NOT NULL,
-            latest_event_type TEXT NOT NULL,
-            last_notified_at TEXT,
-            last_notified_at_ms INTEGER,
-            last_notified_severity TEXT,
-            notification_count INTEGER NOT NULL DEFAULT 0,
-            reopen_count INTEGER NOT NULL DEFAULT 0,
-            resolved_after_seq INTEGER NOT NULL DEFAULT 0,
-            owner_did TEXT,
-            resolution_code TEXT,
-            preservation_hold INTEGER NOT NULL DEFAULT 0,
-            hold_owner TEXT,
-            hold_review_at TEXT,
-            hold_release_criteria TEXT,
-            hold_updated_at TEXT,
-            updated_at TEXT NOT NULL,
-            revision INTEGER NOT NULL DEFAULT 1
-          );
-          CREATE INDEX IF NOT EXISTS idx_alert_cases_status_seen
-            ON alert_cases(status, last_seen_at_ms DESC, case_id DESC);
-
-          CREATE TABLE IF NOT EXISTS alert_delivery_queue (
-            delivery_id TEXT PRIMARY KEY,
-            alert_id TEXT NOT NULL,
-            case_id TEXT NOT NULL,
-            dedup_key TEXT NOT NULL UNIQUE,
-            rule_id TEXT NOT NULL,
-            severity TEXT NOT NULL,
-            payload_json TEXT NOT NULL,
-            status TEXT NOT NULL,
-            attempts INTEGER NOT NULL DEFAULT 0,
-            max_attempts INTEGER NOT NULL,
-            next_attempt_at TEXT NOT NULL,
-            next_attempt_at_ms INTEGER NOT NULL,
-            claim_id TEXT,
-            claimed_at_ms INTEGER,
-            claim_expires_at_ms INTEGER,
-            last_error_code TEXT,
-            created_at TEXT NOT NULL,
-            created_at_ms INTEGER NOT NULL,
-            updated_at TEXT NOT NULL,
-            delivered_at TEXT
-          );
-          CREATE INDEX IF NOT EXISTS idx_alert_delivery_status_next
-            ON alert_delivery_queue(status, next_attempt_at_ms);
-
-          CREATE TABLE IF NOT EXISTS alert_audit_log (
-            seq INTEGER PRIMARY KEY AUTOINCREMENT,
-            audit_id TEXT NOT NULL UNIQUE,
-            occurred_at TEXT NOT NULL,
-            actor_did TEXT NOT NULL,
-            action TEXT NOT NULL,
-            case_id TEXT,
-            correlation_id TEXT,
-            details_json TEXT NOT NULL
-          );
-        `);
-
-        opened.exec('BEGIN IMMEDIATE');
-        try {
           const meta = opened
-            .prepare('SELECT schema_version, store_id, source_bucket_key FROM alerts_store_meta WHERE id = 1')
+            .prepare('SELECT schema_version, store_id FROM alerts_store_meta WHERE id = 1')
             .get();
           if (!meta) {
+            throw new Error('ALERTS_STORE_UNAVAILABLE: Alerts database metadata missing after prior initialization.');
+          }
+          const dbSchemaVersion = Number(meta.schema_version);
+          if (!Number.isInteger(dbSchemaVersion) || dbSchemaVersion !== ALERT_SCHEMA_VERSION) {
+            throw new Error(
+              `ALERTS_STORE_UNAVAILABLE: Unsupported alerts schema version (${String(meta.schema_version)}).`,
+            );
+          }
+          const dbStoreId = typeof meta.store_id === 'string' ? meta.store_id.trim() : '';
+          if (!dbStoreId || dbStoreId !== expectedStoreId) {
+            throw new Error('ALERTS_STORE_UNAVAILABLE: Alerts database storeId does not match initialization sentinel.');
+          }
+
+          opened.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
+          // Additive column migrations strictly on verified schema v1 stores
+          opened.exec('BEGIN IMMEDIATE');
+          try {
+            this.ensureColumnExists(opened, 'alerts_store_meta', 'source_bucket_key', 'TEXT');
+            this.ensureColumnExists(opened, 'alert_events', 'verified_actor_did', 'TEXT');
+            this.ensureColumnExists(opened, 'alert_cases', 'verified_actor_did', 'TEXT');
+            this.ensureColumnExists(opened, 'alert_cases', 'resolved_after_seq', 'INTEGER NOT NULL DEFAULT 0');
+            this.ensureColumnExists(opened, 'alert_delivery_queue', 'claim_id', 'TEXT');
+            this.ensureColumnExists(opened, 'alert_delivery_queue', 'claimed_at_ms', 'INTEGER');
+            this.ensureColumnExists(opened, 'alert_delivery_queue', 'claim_expires_at_ms', 'INTEGER');
+
+            const metaKeyRow = opened.prepare('SELECT source_bucket_key FROM alerts_store_meta WHERE id = 1').get();
+            let persistedBucketKey =
+              typeof metaKeyRow?.source_bucket_key === 'string' && metaKeyRow.source_bucket_key.trim()
+                ? metaKeyRow.source_bucket_key.trim()
+                : null;
+            if (!persistedBucketKey) {
+              persistedBucketKey = this.explicitSourceBucketKey || randomBytes(32).toString('hex');
+              opened
+                .prepare('UPDATE alerts_store_meta SET source_bucket_key = ? WHERE id = 1')
+                .run(persistedBucketKey);
+            }
+            this.sourceBucketKey = this.explicitSourceBucketKey || persistedBucketKey;
+            opened.exec('COMMIT');
+          } catch (err) {
+            try {
+              opened.exec('ROLLBACK');
+            } catch {
+              // ignore
+            }
+            throw err;
+          }
+        } else {
+          // Truly absent store: fresh first-time initialization
+          opened.exec(`
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = FULL;
+            PRAGMA busy_timeout = 2000;
+            CREATE TABLE IF NOT EXISTS alerts_store_meta (
+              id INTEGER PRIMARY KEY CHECK (id = 1),
+              schema_version INTEGER NOT NULL,
+              store_id TEXT NOT NULL,
+              source_bucket_key TEXT NOT NULL,
+              created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS alert_events (
+              seq INTEGER PRIMARY KEY AUTOINCREMENT,
+              server_event_id TEXT NOT NULL UNIQUE,
+              occurred_at TEXT NOT NULL,
+              occurred_at_ms INTEGER NOT NULL,
+              event_type TEXT NOT NULL,
+              outcome TEXT NOT NULL,
+              reason_code TEXT NOT NULL,
+              verified_actor_key TEXT,
+              verified_actor_did TEXT,
+              verified_actor_masked TEXT NOT NULL,
+              verified_network TEXT,
+              claimed_publisher_ref TEXT,
+              claimed_unverified INTEGER NOT NULL DEFAULT 0,
+              target_publisher_ref TEXT,
+              resource_kind TEXT NOT NULL,
+              resource_id TEXT,
+              revision INTEGER,
+              route_group TEXT,
+              operation_fingerprint TEXT NOT NULL,
+              server_request_id TEXT,
+              server_idempotency_key TEXT,
+              case_id TEXT,
+              decision_id TEXT,
+              correlation_id TEXT,
+              source_bucket_hash TEXT,
+              evidence_confidence TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_alert_events_type_actor_time
+              ON alert_events(event_type, verified_actor_key, occurred_at_ms);
+            CREATE INDEX IF NOT EXISTS idx_alert_events_type_bucket_time
+              ON alert_events(event_type, route_group, source_bucket_hash, occurred_at_ms);
+            CREATE INDEX IF NOT EXISTS idx_alert_events_case_seq
+              ON alert_events(case_id, seq);
+            CREATE INDEX IF NOT EXISTS idx_alert_events_req
+              ON alert_events(server_request_id);
+            CREATE INDEX IF NOT EXISTS idx_alert_events_idem
+              ON alert_events(event_type, server_idempotency_key, operation_fingerprint, occurred_at_ms);
+
+            CREATE TABLE IF NOT EXISTS alert_cases (
+              case_id TEXT PRIMARY KEY,
+              rule_id TEXT NOT NULL,
+              grouping_key TEXT NOT NULL UNIQUE,
+              severity TEXT NOT NULL,
+              status TEXT NOT NULL,
+              verified_actor_key TEXT,
+              verified_actor_did TEXT,
+              verified_actor_masked TEXT NOT NULL,
+              verified_network TEXT,
+              source_bucket_hash TEXT,
+              evidence_confidence TEXT NOT NULL,
+              first_seen_at TEXT NOT NULL,
+              last_seen_at TEXT NOT NULL,
+              last_seen_at_ms INTEGER NOT NULL,
+              event_count INTEGER NOT NULL DEFAULT 1,
+              distinct_targets_json TEXT NOT NULL DEFAULT '[]',
+              latest_reason_code TEXT NOT NULL,
+              latest_event_type TEXT NOT NULL,
+              last_notified_at TEXT,
+              last_notified_at_ms INTEGER,
+              last_notified_severity TEXT,
+              notification_count INTEGER NOT NULL DEFAULT 0,
+              reopen_count INTEGER NOT NULL DEFAULT 0,
+              resolved_after_seq INTEGER NOT NULL DEFAULT 0,
+              owner_did TEXT,
+              resolution_code TEXT,
+              preservation_hold INTEGER NOT NULL DEFAULT 0,
+              hold_owner TEXT,
+              hold_review_at TEXT,
+              hold_release_criteria TEXT,
+              hold_updated_at TEXT,
+              updated_at TEXT NOT NULL,
+              revision INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE INDEX IF NOT EXISTS idx_alert_cases_status_seen
+              ON alert_cases(status, last_seen_at_ms DESC, case_id DESC);
+
+            CREATE TABLE IF NOT EXISTS alert_delivery_queue (
+              delivery_id TEXT PRIMARY KEY,
+              alert_id TEXT NOT NULL,
+              case_id TEXT NOT NULL,
+              dedup_key TEXT NOT NULL UNIQUE,
+              rule_id TEXT NOT NULL,
+              severity TEXT NOT NULL,
+              payload_json TEXT NOT NULL,
+              status TEXT NOT NULL,
+              attempts INTEGER NOT NULL DEFAULT 0,
+              max_attempts INTEGER NOT NULL,
+              next_attempt_at TEXT NOT NULL,
+              next_attempt_at_ms INTEGER NOT NULL,
+              claim_id TEXT,
+              claimed_at_ms INTEGER,
+              claim_expires_at_ms INTEGER,
+              last_error_code TEXT,
+              created_at TEXT NOT NULL,
+              created_at_ms INTEGER NOT NULL,
+              updated_at TEXT NOT NULL,
+              delivered_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_alert_delivery_status_next
+              ON alert_delivery_queue(status, next_attempt_at_ms);
+
+            CREATE TABLE IF NOT EXISTS alert_audit_log (
+              seq INTEGER PRIMARY KEY AUTOINCREMENT,
+              audit_id TEXT NOT NULL UNIQUE,
+              occurred_at TEXT NOT NULL,
+              actor_did TEXT NOT NULL,
+              action TEXT NOT NULL,
+              case_id TEXT,
+              correlation_id TEXT,
+              details_json TEXT NOT NULL
+            );
+          `);
+
+          opened.exec('BEGIN IMMEDIATE');
+          try {
             const newStoreId = `alerts_${randomUUID()}`;
             const newBucketKey = this.explicitSourceBucketKey || randomBytes(32).toString('hex');
             opened
@@ -772,63 +811,54 @@ export class PublicationAlertsStore {
               .run(ALERT_SCHEMA_VERSION, newStoreId, newBucketKey, this.nowIso());
             expectedStoreId = newStoreId;
             this.sourceBucketKey = newBucketKey;
-          } else {
-            const dbSchemaVersion = Number(meta.schema_version);
-            if (!Number.isInteger(dbSchemaVersion) || dbSchemaVersion !== ALERT_SCHEMA_VERSION) {
-              throw new Error(
-                `ALERTS_STORE_UNAVAILABLE: Unsupported alerts schema version (${String(meta.schema_version)}).`,
-              );
+            opened.exec('COMMIT');
+          } catch (err) {
+            try {
+              opened.exec('ROLLBACK');
+            } catch {
+              // ignore
             }
-            const dbStoreId = typeof meta.store_id === 'string' ? meta.store_id.trim() : '';
-            if (!dbStoreId) {
-              throw new Error('ALERTS_STORE_UNAVAILABLE: Alerts database storeId is missing.');
-            }
-            expectedStoreId = dbStoreId;
-            const persistedKey =
-              typeof meta.source_bucket_key === 'string' && meta.source_bucket_key.trim()
-                ? meta.source_bucket_key.trim()
-                : null;
-            this.sourceBucketKey = this.explicitSourceBucketKey || persistedKey || randomBytes(32).toString('hex');
+            throw err;
           }
-          opened.exec('COMMIT');
-        } catch (err) {
+
+          const tmpSentinel = `${this.sentinelPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+          writeFileSync(
+            tmpSentinel,
+            JSON.stringify(
+              { schemaVersion: ALERT_SCHEMA_VERSION, storeId: expectedStoreId, initializedAt: this.nowIso() },
+              null,
+              2,
+            ),
+            'utf8',
+          );
+          tryRestrictFilePermissions(tmpSentinel);
+          renameSync(tmpSentinel, this.sentinelPath);
+        }
+
+        tryRestrictFilePermissions(this.dbPath);
+
+        this.db = opened;
+        this.storeId = expectedStoreId;
+        this.unavailableError = null;
+      } catch (err: any) {
+        if (opened) {
           try {
-            opened.exec('ROLLBACK');
+            opened.close();
           } catch {
             // ignore
           }
-          throw err;
         }
-
-        const tmpSentinel = `${this.sentinelPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-        writeFileSync(
-          tmpSentinel,
-          JSON.stringify(
-            { schemaVersion: ALERT_SCHEMA_VERSION, storeId: expectedStoreId, initializedAt: this.nowIso() },
-            null,
-            2,
-          ),
-          'utf8',
-        );
-        tryRestrictFilePermissions(tmpSentinel);
-        renameSync(tmpSentinel, this.sentinelPath);
+        this.db = null;
+        this.unavailableError = `ALERTS_STORE_UNAVAILABLE: ${String(err?.message || 'Unable to open alerts SQLite store.')}`;
       }
-
-      tryRestrictFilePermissions(this.dbPath);
-
-      this.db = opened;
-      this.storeId = expectedStoreId;
-      this.unavailableError = null;
-    } catch (err: any) {
-      if (opened) {
+    } finally {
+      if (acquiredInitLock) {
         try {
-          opened.close();
+          if (existsSync(initLockPath)) unlinkSync(initLockPath);
         } catch {
           // ignore
         }
       }
-      this.db = null;
-      this.unavailableError = `ALERTS_STORE_UNAVAILABLE: ${String(err?.message || 'Unable to open alerts SQLite store.')}`;
     }
   }
 
@@ -1604,10 +1634,10 @@ export class PublicationAlertsStore {
   }
 
   /**
-   * Asynchronously flushes due pending/retrying/expired-claim alert deliveries using
-   * atomic SQLite delivery claiming (`BEGIN IMMEDIATE` committed BEFORE network I/O) and
-   * conditional claim-bound completion so concurrent flushers never duplicate live attempts
-   * and stale completions never revert a delivered row back to retrying.
+   * Asynchronously flushes up to `limit` due pending/retrying/expired-claim alert deliveries.
+   * Claims ONE due row in a short SQLite `BEGIN IMMEDIATE` transaction immediately before
+   * starting its network I/O (so later rows in a slow batch never lose their lease before
+   * being sent) and commits completion conditionally bound to `claim_id`.
    */
   async flushDeliveryQueue(options?: {
     adapter?: AlertNotificationAdapter;
@@ -1628,47 +1658,51 @@ export class PublicationAlertsStore {
       return { attempted: 0, delivered: 0, retrying: 0, deadLettered: 0, staleIgnored: 0 };
     }
 
-    const now = this.nowMs();
-    const nowIso = new Date(now).toISOString();
-    const claimExpiresAtMs = now + this.rules.deliveryClaimLeaseMs;
     const limit = Math.max(1, Math.min(100, Math.floor(options?.limit ?? 25)));
-
-    // Phase 1: Atomically claim due deliveries (including expired-lease crash recoveries) inside SQLite
-    const claimed: Array<{ item: AlertDeliveryRecord; claimId: string }> = this.withImmediateTx((db) => {
-      const dueRows = db
-        .prepare(
-          `SELECT * FROM alert_delivery_queue
-           WHERE (status IN ('pending', 'retrying') AND next_attempt_at_ms <= ? AND (claim_id IS NULL OR claim_expires_at_ms <= ?))
-              OR (status = 'in_flight' AND claim_expires_at_ms <= ?)
-           ORDER BY created_at_ms ASC LIMIT ?`,
-        )
-        .all(now, now, now, limit);
-
-      const out: Array<{ item: AlertDeliveryRecord; claimId: string }> = [];
-      const claimStmt = db.prepare(
-        `UPDATE alert_delivery_queue
-         SET status = 'in_flight', claim_id = ?, claimed_at_ms = ?, claim_expires_at_ms = ?, updated_at = ?
-         WHERE delivery_id = ?`,
-      );
-      for (const row of dueRows) {
-        const deliveryId = String(row.delivery_id);
-        const claimId = `clm_${randomUUID()}`;
-        claimStmt.run(claimId, now, claimExpiresAtMs, nowIso, deliveryId);
-        const claimedRow = db.prepare('SELECT * FROM alert_delivery_queue WHERE delivery_id = ?').get(deliveryId)!;
-        out.push({ item: this.rowToDelivery(claimedRow), claimId });
-      }
-      return out;
-    });
-
+    const attemptedIds = new Set<string>();
     let attempted = 0;
     let delivered = 0;
     let retrying = 0;
     let deadLettered = 0;
     let staleIgnored = 0;
 
-    // Phase 2 & 3: Perform network I/O outside any SQLite lock, then commit completion strictly bound to `claimId`
-    for (const { item, claimId } of claimed) {
+    for (let step = 0; step < limit; step += 1) {
+      if (!this.isAvailable()) break;
+
+      // Phase 1: Claim ONE due delivery immediately before starting its network I/O
+      const claimed = this.withImmediateTx((db): { item: AlertDeliveryRecord; claimId: string } | null => {
+        const now = this.nowMs();
+        const nowIso = new Date(now).toISOString();
+        const claimExpiresAtMs = now + this.rules.deliveryClaimLeaseMs;
+        const dueRows = db
+          .prepare(
+            `SELECT * FROM alert_delivery_queue
+             WHERE (status IN ('pending', 'retrying') AND next_attempt_at_ms <= ? AND (claim_id IS NULL OR claim_expires_at_ms <= ?))
+                OR (status = 'in_flight' AND claim_expires_at_ms <= ?)
+             ORDER BY created_at_ms ASC LIMIT ?`,
+          )
+          .all(now, now, now, attemptedIds.size + 1);
+
+        const nextRow = dueRows.find((r) => !attemptedIds.has(String(r.delivery_id)));
+        if (!nextRow) return null;
+
+        const deliveryId = String(nextRow.delivery_id);
+        const claimId = `clm_${randomUUID()}`;
+        db.prepare(
+          `UPDATE alert_delivery_queue
+           SET status = 'in_flight', claim_id = ?, claimed_at_ms = ?, claim_expires_at_ms = ?, updated_at = ?
+           WHERE delivery_id = ?`,
+        ).run(claimId, now, claimExpiresAtMs, nowIso, deliveryId);
+        const claimedRow = db.prepare('SELECT * FROM alert_delivery_queue WHERE delivery_id = ?').get(deliveryId)!;
+        return { item: this.rowToDelivery(claimedRow), claimId };
+      });
+
+      if (!claimed) break;
+      const { item, claimId } = claimed;
+      attemptedIds.add(item.deliveryId);
       attempted += 1;
+
+      // Phase 2: Perform network I/O outside any SQLite lock
       const payloadJson = JSON.stringify(buildAllowlistedNotificationPayload(item.payload));
       const signatureHeader = this.signNotificationPayload(payloadJson);
       let outcome: { ok: boolean; status?: number; errorCode?: string };
@@ -1685,10 +1719,9 @@ export class PublicationAlertsStore {
         outcome = { ok: false, errorCode: sanitizeCode(err?.code || err?.name, 'ADAPTER_ERROR') };
       }
 
-      if (!this.isAvailable()) {
-        break;
-      }
+      if (!this.isAvailable()) break;
 
+      // Phase 3: Commit completion strictly bound to `claimId`
       const finishedAtMs = this.nowMs();
       const finishedAtIso = new Date(finishedAtMs).toISOString();
 
@@ -2188,8 +2221,11 @@ export class PublicationAlertsStore {
   }
 
   /**
-   * Executes scheduled retention expiry across unheld events and unheld resolved cases,
-   * strictly preserving all cases and events covered by an active preservation hold (`preservation_hold = 1`).
+   * Executes scheduled retention expiry across unheld events and unheld resolved cases
+   * (anchored to each case's `last_seen_at_ms` latest activity timestamp), atomically retiring
+   * all delivery queue entries for purged unheld cases so outbound delivery never sends an alert
+   * referencing a deleted case, while strictly preserving all cases, events, and queue records
+   * covered by an active preservation hold (`preservation_hold = 1`).
    */
   runRetentionSweep(options: {
     eventRetentionMs: number;
@@ -2199,6 +2235,7 @@ export class PublicationAlertsStore {
   }): {
     deletedEvents: number;
     deletedResolvedCases: number;
+    retiredDeliveries: number;
     preservedHeldCases: number;
     preservedHeldEvents: number;
   } {
@@ -2223,8 +2260,10 @@ export class PublicationAlertsStore {
         .all(caseCutoffMs)
         .map((r) => String(r.case_id));
 
+      let retiredDeliveries = 0;
       for (const cid of expiredCases) {
-        db.prepare(`DELETE FROM alert_delivery_queue WHERE case_id = ? AND status = 'delivered'`).run(cid);
+        const delQ = db.prepare('DELETE FROM alert_delivery_queue WHERE case_id = ?').run(cid);
+        retiredDeliveries += Number(delQ.changes || 0);
         db.prepare('DELETE FROM alert_cases WHERE case_id = ?').run(cid);
       }
 
@@ -2239,6 +2278,7 @@ export class PublicationAlertsStore {
       const summary = {
         deletedEvents: Number(delEventsRes.changes || 0),
         deletedResolvedCases: expiredCases.length,
+        retiredDeliveries,
         preservedHeldCases: Number(heldCasesRow?.cnt || 0),
         preservedHeldEvents: Number(heldEventsRow?.cnt || 0),
       };

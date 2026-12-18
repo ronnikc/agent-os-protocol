@@ -860,6 +860,153 @@ async function run(): Promise<void> {
       console.log('  [PASS] 5b. Automatic background dispatcher, stale-claim recovery, dead-letter requeue & secret-rotation continuity verified');
     }
 
+    // 5c. Cross-worker batches, retention, incomplete restore and out-of-order inbox reads.
+    {
+      const failures: string[] = [];
+      const expect = (ok: boolean, name: string) => { if (!ok) failures.push(name); };
+      const eventFor = (resourceId: string) => ({
+        eventType: 'pub.infra.store_unavailable' as const, outcome: 'unavailable' as const,
+        reasonCode: 'MODERATION_STORE_UNAVAILABLE', resourceKind: 'store' as const, resourceId,
+      });
+      let tick = Date.parse('2026-12-18T14:00:00Z');
+      const config = { signingSecret, destinationUrl: mockDestUrl, nowMs: () => tick };
+      for (const latency of [100, 6_250]) {
+        const path = join(tmpDir, 'batch-' + latency + '.sqlite');
+        const a = new PublicationAlertsStore({ ...config, dbPath: path });
+        const b = new PublicationAlertsStore({ ...config, dbPath: path });
+        try {
+          for (let i = 0; i < 7; i++) {
+            a.recordEvent(eventFor('batch-' + i));
+            tick += 1;
+          }
+          const contacted = new Set<string>();
+          const finishedElsewhere = new Set<string>();
+          const late: string[] = [];
+          let serial = 0;
+          await a.flushDeliveryQueue({ adapter: async ({ deliveryId }) => {
+            if (finishedElsewhere.has(deliveryId)) late.push(deliveryId);
+            contacted.add(deliveryId);
+            if (++serial <= 5) tick += latency;
+            if (serial === 5) {
+              // No individual request takes 8s, but the serial batch can exceed the 30s lease.
+              await b.flushDeliveryQueue({ adapter: async ({ deliveryId: peerId }) => {
+                contacted.add(peerId);
+                finishedElsewhere.add(peerId);
+                return { ok: true, status: 204 };
+              } });
+            }
+            return { ok: true, status: 204 };
+          } });
+          // Also valid if a worker handles one row per flush.
+          for (let i = 0; i < 7 && b.getDeliveryHealth().deliveredCount < 7; i++) {
+            await b.flushDeliveryQueue({ adapter: async ({ deliveryId }) => {
+              contacted.add(deliveryId);
+              return { ok: true, status: 204 };
+            } });
+          }
+          assert.equal(contacted.size, 7);
+          assert.equal(b.getDeliveryHealth().deliveredCount, 7);
+          expect(late.length === 0, 'previous worker sent ' + late.length +
+            ' notifications after peer COMMIT at simulated latency ' + latency + 'ms');
+        } finally { a.close(); b.close(); }
+      }
+
+      // Restore fault injected only into this newly-created, closed test database.
+      const { DatabaseSync: FixtureDb } = await import('node:sqlite');
+      const damagedPath = join(tmpDir, 'partial-restore.sqlite');
+      const before = new PublicationAlertsStore({ ...config, dbPath: damagedPath });
+      try { before.recordEvent(eventFor('restore')); } finally { before.close(); }
+      unlinkSync(damagedPath + '.initialized');
+      const damaged = new FixtureDb(damagedPath);
+      try { damaged.exec('DROP TABLE alert_events'); } finally { damaged.close(); }
+      const probe = new PublicationAlertsStore({ ...config, dbPath: damagedPath });
+      try { expect(!probe.isAvailable(), 'incomplete pre-existing DB was treated as first boot'); }
+      finally { probe.close(); }
+      const inspect = new FixtureDb(damagedPath, { readOnly: true });
+      try {
+        expect(!inspect.prepare("SELECT 1 FROM sqlite_master WHERE name='alert_events'").get(),
+          'startup recreated missing evidence on partial restore');
+        expect(!existsSync(damagedPath + '.initialized'), 'startup certified incomplete restore');
+      } finally { inspect.close(); }
+
+      // An expired inbox-only case cannot later issue a live alert referencing a deleted case.
+      const inboxPath = join(tmpDir, 'inbox-only-retention.sqlite');
+      const inboxOnly = new PublicationAlertsStore({ ...config, dbPath: inboxPath, destinationUrl: '' });
+      let pageData: ReturnType<PublicationAlertsStore['listAlerts']>;
+      try {
+        const entry = inboxOnly.recordEvent(eventFor('inbox-only'));
+        assert.ok(entry.alertCase);
+        pageData = inboxOnly.listAlerts({ status: 'open' });
+        assert.ok(inboxOnly.resolveAlert(entry.alertCase.caseId, adminMainnetDid).ok);
+        const day = 86_400_000;
+        tick += 91 * day;
+        inboxOnly.runRetentionSweep({ eventRetentionMs: 30 * day, resolvedCaseRetentionMs: 90 * day });
+      } finally { inboxOnly.close(); }
+      const enabled = new PublicationAlertsStore({ ...config, dbPath: inboxPath });
+      try {
+        const orphaned: string[] = [];
+        await enabled.flushDeliveryQueue({ adapter: async ({ payload }) => {
+          if (!enabled.getCase(payload.caseId)) orphaned.push(payload.caseId);
+          return { ok: true, status: 204 };
+        } });
+        expect(!orphaned.length, 'notification was sent for an already purged case');
+      } finally { enabled.close(); }
+
+      // A late response for Open must not replace a newer Resolved result.
+      const js = readFileSync('apps/website/shared/admin-security-inbox.js', 'utf8');
+      const scriptUrl = 'data:text/javascript;base64,' + Buffer.from(js).toString('base64');
+      const { createAdminSecurityInboxController } = await import(scriptUrl);
+      const callbacks = new Map<string, () => void>();
+      function button(key: string) {
+        return { getAttribute: () => key,
+          addEventListener: (_: string, cb: () => void) => callbacks.set(key, cb) };
+      }
+      const el = {
+        innerHTML: '', hidden: true,
+        querySelector: (sel: string) => sel === '#btn-admin-inbox-toggle' ? button('toggle') : null,
+        querySelectorAll: (sel: string) => sel === '[data-inbox-filter]' ? ['open', 'resolved'].map(button) : [],
+      };
+      let resume!: () => void;
+      const gate = new Promise<void>(resolve => { resume = resolve; });
+      let holdOpen = false;
+      const controller = createAdminSecurityInboxController({
+        mountEl: el, lobbyOrigin: 'https://inbox.invalid',
+        authorizedFetch: async (url: string) => {
+          const status = new URL(url).searchParams.get('status');
+          if (holdOpen && status === 'open') await gate;
+          return Response.json({ ok: true, ...pageData, alerts: status === 'resolved' ? [] : pageData.alerts });
+        },
+      });
+      const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
+      controller.setAdmin(true);
+      await nextTurn();
+      callbacks.get('toggle')!();
+      await nextTurn();
+      const caseId = pageData.alerts[0]!.caseId;
+      assert.ok(el.innerHTML.includes(caseId), 'open case should render initially');
+      holdOpen = true;
+      callbacks.get('open')!();
+      callbacks.get('resolved')!();
+      await nextTurn();
+      assert.ok(!el.innerHTML.includes(caseId), 'resolved page has no results');
+      resume();
+      await nextTurn();
+      expect(!el.innerHTML.includes(caseId), 'late Open response displaced the current Resolved page');
+      // Markerless zero-byte pre-existing DB file must also fail closed without writing .initialized
+      const zeroBytePath = join(tmpDir, 'zero-byte-markerless.sqlite');
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(zeroBytePath, '', 'utf8');
+      const zeroProbe = new PublicationAlertsStore({ ...config, dbPath: zeroBytePath });
+      try {
+        expect(!zeroProbe.isAvailable(), 'markerless zero-byte DB file must fail closed');
+        expect(!existsSync(zeroBytePath + '.initialized'), 'markerless zero-byte DB must not be certified');
+      } finally {
+        zeroProbe.close();
+      }
+
+      assert.deepEqual(failures, [], '5c publication alert review');
+    }
+
     // ── 6. Live HTTP End-to-End Admin Inbox RBAC & Route-Level Denial Ingestion ──
     const liveAlertsPath = join(tmpDir, 'live-http-alerts.sqlite');
     const liveModPath = join(tmpDir, 'live-http-mod.sqlite');
