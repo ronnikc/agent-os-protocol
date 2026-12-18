@@ -804,6 +804,52 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
   const dbVault = sharedIdb.stores.get('vault')!;
   const savedA = structuredClone(dbVault.get('primary_v1'));
   assert.equal(savedA.publicMetadata.dedicatedAccountAddress, acctA);
+  // If two unlocks overlap, an older completion must never clear the newer session.
+  {
+    const tab = await mountWalletInstance();
+    const subtle = globalThis.crypto.subtle;
+    const own = Object.getOwnPropertyDescriptor(subtle, 'decrypt');
+    const decrypt = subtle.decrypt.bind(subtle);
+    let resume!: () => void;
+    let signal!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    const started = new Promise<void>(resolve => { signal = resolve; });
+    let calls = 0;
+    try {
+      Object.defineProperty(subtle, 'decrypt', {
+        configurable: true,
+        value: async (...args: Parameters<typeof decrypt>) => {
+          const first = ++calls === 1;
+          const result = await decrypt(...args);
+          if (first) { signal(); await gate; }
+          return result;
+        },
+      });
+      tab.elements.get('wallet-passphrase')!.value = passA;
+      const unlock = tab.elements.get('btn-unlock-vault')!;
+      const first = unlock.click();
+      await Promise.race([started, first.then(() => { throw new Error('Expected pending unlock'); })]);
+      const second = unlock.click();
+      // If two decrypts start, finish the newer request first. A disabled click is also fine.
+      await second;
+      if (calls > 1) {
+        assert.equal(tab.elements.get('vault-state-pill')!.textContent, 'Unlocked & Online');
+      }
+      resume();
+      await Promise.all([first, second]);
+      await flushMicrotasks(8);
+      if (tab.elements.get('vault-state-pill')!.textContent !== 'Unlocked & Online') {
+        reviewFailures.push('Overlapping valid unlocks left the unchanged vault offline');
+      }
+      assert.equal(dbVault.get('primary_v1')?.cipher.ciphertextHex, savedA.cipher.ciphertextHex);
+    } finally {
+      resume();
+      if (own) Object.defineProperty(subtle, 'decrypt', own);
+      else Reflect.deleteProperty(subtle, 'decrypt');
+      tab.cleanup();
+    }
+  }
+
   // Hold a real decrypt for A until another local tab has committed B.
   // The delayed unlock must never activate A under B's public metadata.
   for (const notify of [true, false]) {
@@ -1485,6 +1531,44 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
       await reconfirm.click();
       await flushMicrotasks(4);
       assert.equal((appliedPack as any)?.description, 'Different fixture instructions.', 'Second confirmation after reviewing updated text must apply updated instructions');
+    }
+    // Late registry responses must not silently modify fields or resurrect a dismissed banner.
+    for (const changed of [false, true]) {
+      const normalFetch = globalThis.fetch;
+      reply = registryReply(manifest, false);
+      appliedPack = null;
+      mainAnchor.children.length = 0;
+      await wsMod.initSelectedMarketplacePackBanner({
+        lobbyOrigin: 'https://lobby.agent-os-protocol.com',
+        destinationLabel: 'Seller Studio',
+        onApplyPack: (p: any) => { appliedPack = p; },
+      });
+      const confirm = findBtn(mainAnchor);
+      assert.ok(confirm);
+      const dismiss = confirm.parentNode?.children.find(c => c.textContent === 'Dismiss');
+      assert.ok(dismiss);
+      let release!: () => void;
+      const gate = new Promise<void>(r => { release = r; });
+      (globalThis as any).fetch = async () => {
+        await gate;
+        return { ok: true, status: 200, json: async () => reply };
+      };
+      try {
+        const applying = confirm.click();
+        await flushMicrotasks(4);
+        const cancellable = !dismiss.disabled && !dismiss.hidden;
+        if (cancellable) await dismiss.click();
+        if (changed) reply = registryReply({ ...manifest, title: 'New revision' }, false);
+        release();
+        await applying;
+        await flushMicrotasks(4);
+        if (cancellable && (appliedPack || findBtn(mainAnchor))) {
+          reviewFailures.push('A dismissed pack ' + (changed ? 'returned for review' : 'prefilled instructions'));
+        }
+      } finally {
+        release();
+        globalThis.fetch = normalFetch;
+      }
     }
     for (const [label, data] of [
       ['revoked', registryReply({ ...manifest, slug }, true)],

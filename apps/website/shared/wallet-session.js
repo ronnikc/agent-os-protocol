@@ -975,7 +975,9 @@ export async function initSelectedMarketplacePackBanner({
   };
 
   let currentBanner = null;
+  let bannerGeneration = 0;
   const renderBanner = ({ title, detail, isError = false, pack = null }) => {
+    const thisGen = ++bannerGeneration;
     const existingBanner = currentBanner || document.getElementById('aos-selected-pack-banner');
     if (existingBanner) existingBanner.remove();
     const banner = document.createElement('section');
@@ -1012,6 +1014,7 @@ export async function initSelectedMarketplacePackBanner({
       applyBtn.style.cssText =
         'cursor:pointer;border:none;border-radius:8px;padding:7px 12px;font-size:12.5px;font-weight:700;background:#00e5d4;color:#021014;';
       applyBtn.addEventListener('click', async () => {
+        if (thisGen !== bannerGeneration) return;
         applyBtn.disabled = true;
         applyBtn.textContent = 'Re-verifying live registry…';
         try {
@@ -1023,6 +1026,8 @@ export async function initSelectedMarketplacePackBanner({
             title: pack.title,
             description: pack.description,
           });
+          // Dismissing or superseding the banner cancels the in-flight confirmation cleanly!
+          if (thisGen !== bannerGeneration) return;
           if (!liveCheck.ok) {
             renderBanner({
               title: liveCheck.title,
@@ -1036,6 +1041,7 @@ export async function initSelectedMarketplacePackBanner({
           applyBtn.textContent = '✓ Instructions Prefilled';
           sub.textContent = `Prefilled instructions from verified pack "${liveCheck.pack.title}" (${liveCheck.pack.slug} v${liveCheck.pack.version}). No binary artifact was attached and no Spend Control fields were changed.`;
         } catch {
+          if (thisGen !== bannerGeneration) return;
           renderBanner({
             title: `Could Not Re-Verify Pack "${rawSlug}"`,
             detail: 'Live registry recheck failed at confirmation time. No fields were modified.',
@@ -1051,6 +1057,8 @@ export async function initSelectedMarketplacePackBanner({
     dismissBtn.style.cssText =
       'cursor:pointer;border:1px solid rgba(148,163,184,0.35);border-radius:8px;padding:6px 10px;font-size:12px;background:rgba(15,23,42,0.85);color:#e2e8f0;';
     dismissBtn.addEventListener('click', () => {
+      bannerGeneration += 1;
+      currentBanner = null;
       banner.remove();
     });
     actions.appendChild(dismissBtn);

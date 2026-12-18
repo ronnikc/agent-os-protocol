@@ -854,26 +854,19 @@ $('btn-unlock-vault')?.addEventListener('click', async () => {
   const targetRev = vaultRevisionKey(targetEnvelope);
   try {
     const payload = await unsealIsolatedVaultEnvelope(targetEnvelope, pass);
+    // If a newer unlock, Lock, or sibling-tab commit superseded this operation, exit quietly
+    // WITHOUT clobbering the newer session state, grants, or UI!
     if (opEpoch !== state.sessionEpoch || unlockOpId !== state.activeUnlockOpId) {
-      const liveAfterCancel = await idbGet(VAULT_KEY).catch(() => state.envelope);
-      state.envelope = liveAfterCancel;
-      state.unlockedPayload = null;
-      state.unlockedVaultRevision = '';
-      state.passphraseInRam = '';
-      revokeSessionGrants();
-      renderStateUi();
       return;
     }
     // Always re-read IndexedDB directly after decrypting so a sibling-tab vault replacement
     // (even if BroadcastChannel notification was missed or delayed) can NEVER mix Vault A's
     // decrypted payload with Vault B's public metadata!
     const liveStored = await idbGet(VAULT_KEY);
-    if (
-      opEpoch !== state.sessionEpoch ||
-      unlockOpId !== state.activeUnlockOpId ||
-      !liveStored ||
-      vaultRevisionKey(liveStored) !== targetRev
-    ) {
+    if (opEpoch !== state.sessionEpoch || unlockOpId !== state.activeUnlockOpId) {
+      return;
+    }
+    if (!liveStored || vaultRevisionKey(liveStored) !== targetRev) {
       state.envelope = liveStored;
       state.unlockedPayload = null;
       state.unlockedVaultRevision = '';
