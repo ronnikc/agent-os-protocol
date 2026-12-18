@@ -379,6 +379,50 @@ async function run(): Promise<void> {
         failures.push('no supported version should mean no wallet request');
       }
     }
+    // #4767 alternative v2 offers for the same payment network. The synthetic buyer
+    // has only an origin+payer proof. The seller explicitly accepts that profile.
+    const keyOnly = { ...entry2, binding: 'payer-key' as const };
+    const testnetEntry = { ...entry2, issuers: { network: 'testnet' } };
+    const alternatives: Array<[string, typeof parsed.info.accepted, boolean]> = [
+      ['origin only', [entry2], true],
+      ['key only', [keyOnly], false],
+      ['origin then key', [entry2, keyOnly], true],
+      ['key then origin', [keyOnly, entry2], true],
+      ['issuer main then test', [entry2, testnetEntry], true],
+      ['issuer test then main', [testnetEntry, entry2], true],
+      ['issuer test only', [testnetEntry], false],
+    ];
+    for (const [label, alternativesForV2, expected] of alternatives) {
+      const result = versionCheck(alternativesForV2, v2ProofInfo);
+      if (result.structureValid !== expected ||
+          (result.structureValid && result.matchedEntry.binding !== 'origin+payer')) {
+        failures.push('v2 verifier ' + label);
+      }
+    }
+    for (const [label, offers, expected] of alternatives.slice(0, 4)) {
+      let asks = 0;
+      const response = await attachBuyerProofToPaymentPayload({
+        paymentRequired: {
+          ...multiNetwork402,
+          extensions: {
+            [X402_BUYER_REQUIREMENTS_EXTENSION_KEY]: { info: { facts: parsed.info.facts, accepted: offers } },
+          },
+        },
+        paymentPayload: { x402Version: 2, accepted: { network: 'eip155:8453' } },
+        resourceUrl: 'https://api.example.com/v1/age-gated-data',
+        trustedLinkableOrigins: ['https://api.example.com'],
+        payerAddress: mixedCaseBaseAddr,
+        referenceDate: fixedUtc,
+        proofProvider: req => {
+          asks += 1;
+          return req.acceptedEntry.binding === 'origin+payer' ? v2ProofInfo! : null;
+        },
+      });
+      if (expected ? (!response.ok || !response.attached || asks !== 1 ||
+            response.matchedEntry?.binding !== 'origin+payer') : (response.ok || asks !== 0)) {
+        failures.push('v2 buyer ' + label);
+      }
+    }
     assert.deepEqual(failures, [], '#4767 proof-version negotiation');
 
     // Full verifier MUST reject structurally unsupported versions BEFORE invoking chainVerifier (0 chain calls)
@@ -394,7 +438,7 @@ async function run(): Promise<void> {
         referenceDate: fixedUtc,
         chainVerifier: () => {
           chainCallsOnBadVersions += 1;
-          return { valid: true };
+          throw new Error('Unexpected chainVerifier invocation on structurally invalid proof version');
         },
       });
       assert.equal(chainRes.valid, false);
@@ -409,7 +453,7 @@ async function run(): Promise<void> {
       referenceDate: fixedUtc,
       chainVerifier: () => {
         chainCallsOnBadVersions += 1;
-        return { valid: true };
+        throw new Error('Unexpected chainVerifier invocation on unsupported proof version');
       },
     });
     assert.equal(agreedFutureChainRes.valid, false);

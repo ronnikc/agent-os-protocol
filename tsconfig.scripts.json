@@ -109,6 +109,7 @@
     "agent-os/scripts/verify-phase36-autonomous-agent-payments.ts",
     "agent-os/scripts/verify-pr-d2-isolated-wallet-signer.ts",
     "agent-os/scripts/verify-v5-wallet-and-ux-regressions.ts",
+    "agent-os/scripts/verify-x402-buyer-requirements.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }

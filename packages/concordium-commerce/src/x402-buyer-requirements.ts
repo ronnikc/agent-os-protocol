@@ -1321,7 +1321,12 @@ export function verifyConcordiumBuyerProofStatementsCoverFacts(
 export function resolveConcordiumAcceptedProfile(
   entry: X402AcceptedBuyerProof,
   paymentNetwork: string,
-  options: { proofVersion?: number } = {},
+  options: {
+    proofVersion?: number;
+    proofNetwork?: 'mainnet' | 'testnet';
+    hasPayerKey?: boolean;
+    issuerIdentityProviderIndex?: number;
+  } = {},
 ): { version: 1 | 2; binding: 'payer-account' | 'origin+payer' | 'payer-key' } | null {
   if (entry.proof !== X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY) return null;
   if (entry.networks && entry.networks.length > 0 && !entry.networks.includes(paymentNetwork)) {
@@ -1341,6 +1346,9 @@ export function resolveConcordiumAcceptedProfile(
     supportedVersion = 1;
     binding = 'payer-account';
   } else if (entry.binding === 'origin+payer' || entry.binding === 'payer-key') {
+    if (entry.binding === 'payer-key' && options.hasPayerKey === false) {
+      return null;
+    }
     supportedVersion = 2;
     binding = entry.binding;
   } else {
@@ -1353,19 +1361,36 @@ export function resolveConcordiumAcceptedProfile(
   if (options.proofVersion !== undefined && options.proofVersion !== supportedVersion) {
     return null;
   }
+  if (options.proofNetwork !== undefined && typeof entry.issuers?.network === 'string') {
+    const reqIssuerNet = normalizeConcordiumBuyerProofNetwork(entry.issuers.network);
+    if (reqIssuerNet && reqIssuerNet !== options.proofNetwork) {
+      return null;
+    }
+  }
+  if (
+    typeof options.issuerIdentityProviderIndex === 'number' &&
+    Array.isArray(entry.issuers?.identityProviders) &&
+    !entry.issuers.identityProviders.includes(options.issuerIdentityProviderIndex)
+  ) {
+    return null;
+  }
 
   return { version: supportedVersion, binding };
 }
 
 /**
  * Selects the best matching `accepted` entry for a chosen `accepts` CAIP-2 payment network.
- * Skips unsupported Concordium proof versions or incompatible binding/network entries while
- * keeping generic parsing/selection forwards-compatible for non-Concordium proof types.
+ * Skips unsupported Concordium proof versions or incompatible binding/network/key/issuer entries
+ * while keeping generic parsing/selection forwards-compatible for non-Concordium proof types.
  */
 export function selectAcceptedBuyerProof(
   requirements: X402BuyerRequirementsInfo,
   paymentNetwork: string,
-  options: { preferredProof?: string } = {},
+  options: {
+    preferredProof?: string;
+    hasPayerKey?: boolean;
+    proofNetwork?: 'mainnet' | 'testnet';
+  } = {},
 ): X402AcceptedBuyerProof | null {
   const preferred = options.preferredProof ?? X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY;
   const matching = requirements.accepted.filter((entry) => {
@@ -1373,7 +1398,12 @@ export function selectAcceptedBuyerProof(
       return false;
     }
     if (entry.proof === X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY) {
-      return resolveConcordiumAcceptedProfile(entry, paymentNetwork) !== null;
+      return (
+        resolveConcordiumAcceptedProfile(entry, paymentNetwork, {
+          hasPayerKey: options.hasPayerKey,
+          proofNetwork: options.proofNetwork,
+        }) !== null
+      );
     }
     return true;
   });
@@ -1469,8 +1499,13 @@ export async function attachBuyerProofToPaymentPayload(
 
   const matched = selectAcceptedBuyerProof(parsed.info, paymentNetwork, {
     preferredProof: X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY,
+    hasPayerKey: Boolean(input.payerKey),
   });
-  const profile = matched ? resolveConcordiumAcceptedProfile(matched, paymentNetwork) : null;
+  const profile = matched
+    ? resolveConcordiumAcceptedProfile(matched, paymentNetwork, {
+        hasPayerKey: Boolean(input.payerKey),
+      })
+    : null;
   if (!matched || !profile) {
     return {
       ok: false,
@@ -1673,9 +1708,28 @@ export function validateConcordiumBuyerProofEnvelopeStructure(params: {
     };
   }
   const proofVersion: 1 | 2 = rawVersion;
+  const proofNetwork =
+    proofInfo.network === 'mainnet' || proofInfo.network === 'testnet' ? proofInfo.network : undefined;
+  if (!proofNetwork) {
+    return {
+      structureValid: false,
+      code: BUYER_PROOF_INVALID_CODE,
+      reason: `Unsupported or missing concordium-buyer-proof network: ${String((proofInfo as unknown as Record<string, unknown>).network)}`,
+    };
+  }
+  const hasPayerKey =
+    proofVersion === 2
+      ? Boolean((proofInfo as ConcordiumBuyerProofV2Info).payer?.key)
+      : undefined;
 
   const candidates = params.requirements.accepted.filter(
-    (entry) => resolveConcordiumAcceptedProfile(entry, params.paymentNetwork, { proofVersion }) !== null,
+    (entry) =>
+      resolveConcordiumAcceptedProfile(entry, params.paymentNetwork, {
+        proofVersion,
+        proofNetwork,
+        hasPayerKey,
+        issuerIdentityProviderIndex: params.issuerIdentityProviderIndex,
+      }) !== null,
   );
 
   if (candidates.length === 0) {
