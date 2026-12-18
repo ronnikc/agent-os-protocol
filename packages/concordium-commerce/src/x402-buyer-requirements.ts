@@ -1306,17 +1306,109 @@ export function verifyConcordiumBuyerProofStatementsCoverFacts(
 }
 
 /**
+ * Single Concordium-specific profile compatibility check shared by buyer-side selection and
+ * verifier-side candidate matching.
+ *
+ * Rules per x402-foundation/x402#4767:
+ *  - Only numeric versions `1` and `2` are locally supported for `concordium-buyer-proof`.
+ *  - `version: 1` is permitted ONLY with `binding: "payer-account"` on a Concordium payment
+ *    network matching any declared `issuers.network`.
+ *  - `version: 2` is permitted ONLY with `binding: "origin+payer"` or `binding: "payer-key"`.
+ *  - When `entry.version` is omitted, any locally supported version compatible with the entry's
+ *    binding and `paymentNetwork` is permitted; when `entry.version` is explicit, it must match
+ *    the resolved/presented numeric version exactly.
+ */
+export function resolveConcordiumAcceptedProfile(
+  entry: X402AcceptedBuyerProof,
+  paymentNetwork: string,
+  options: {
+    proofVersion?: number;
+    proofNetwork?: 'mainnet' | 'testnet';
+    hasPayerKey?: boolean;
+    issuerIdentityProviderIndex?: number;
+  } = {},
+): { version: 1 | 2; binding: 'payer-account' | 'origin+payer' | 'payer-key' } | null {
+  if (entry.proof !== X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY) return null;
+  if (entry.networks && entry.networks.length > 0 && !entry.networks.includes(paymentNetwork)) {
+    return null;
+  }
+
+  let supportedVersion: 1 | 2;
+  let binding: 'payer-account' | 'origin+payer' | 'payer-key';
+
+  if (entry.binding === 'payer-account') {
+    const paymentCcdNet = normalizeConcordiumBuyerProofNetwork(paymentNetwork);
+    if (!paymentCcdNet) return null;
+    if (options.proofNetwork !== undefined && options.proofNetwork !== paymentCcdNet) {
+      return null;
+    }
+    if (typeof entry.issuers?.network === 'string') {
+      const reqIssuerNet = normalizeConcordiumBuyerProofNetwork(entry.issuers.network);
+      if (reqIssuerNet && reqIssuerNet !== paymentCcdNet) return null;
+    }
+    supportedVersion = 1;
+    binding = 'payer-account';
+  } else if (entry.binding === 'origin+payer' || entry.binding === 'payer-key') {
+    if (entry.binding === 'payer-key' && options.hasPayerKey === false) {
+      return null;
+    }
+    supportedVersion = 2;
+    binding = entry.binding;
+  } else {
+    return null;
+  }
+
+  if (entry.version !== undefined && entry.version !== supportedVersion) {
+    return null;
+  }
+  if (options.proofVersion !== undefined && options.proofVersion !== supportedVersion) {
+    return null;
+  }
+  if (options.proofNetwork !== undefined && typeof entry.issuers?.network === 'string') {
+    const reqIssuerNet = normalizeConcordiumBuyerProofNetwork(entry.issuers.network);
+    if (reqIssuerNet && reqIssuerNet !== options.proofNetwork) {
+      return null;
+    }
+  }
+  if (
+    typeof options.issuerIdentityProviderIndex === 'number' &&
+    Array.isArray(entry.issuers?.identityProviders) &&
+    !entry.issuers.identityProviders.includes(options.issuerIdentityProviderIndex)
+  ) {
+    return null;
+  }
+
+  return { version: supportedVersion, binding };
+}
+
+/**
  * Selects the best matching `accepted` entry for a chosen `accepts` CAIP-2 payment network.
+ * Skips unsupported Concordium proof versions or incompatible binding/network/key/issuer entries
+ * while keeping generic parsing/selection forwards-compatible for non-Concordium proof types.
  */
 export function selectAcceptedBuyerProof(
   requirements: X402BuyerRequirementsInfo,
   paymentNetwork: string,
-  options: { preferredProof?: string } = {},
+  options: {
+    preferredProof?: string;
+    hasPayerKey?: boolean;
+    proofNetwork?: 'mainnet' | 'testnet';
+    issuerIdentityProviderIndex?: number;
+  } = {},
 ): X402AcceptedBuyerProof | null {
   const preferred = options.preferredProof ?? X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY;
   const matching = requirements.accepted.filter((entry) => {
-    if (entry.networks && entry.networks.length > 0) {
-      return entry.networks.includes(paymentNetwork);
+    if (entry.networks && entry.networks.length > 0 && !entry.networks.includes(paymentNetwork)) {
+      return false;
+    }
+    if (entry.proof === X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY) {
+      return (
+        resolveConcordiumAcceptedProfile(entry, paymentNetwork, {
+          hasPayerKey: options.hasPayerKey,
+          proofNetwork: options.proofNetwork,
+          issuerIdentityProviderIndex: options.issuerIdentityProviderIndex,
+        }) !== null
+      );
     }
     return true;
   });
@@ -1346,6 +1438,10 @@ export interface AttachBuyerProofInput {
   payerAddress: string;
   /** Optional external payer key required when the matched `accepted` entry uses `binding: "payer-key"`. */
   payerKey?: ConcordiumBuyerProofPayerKey;
+  /** Optional local wallet capability hint describing the available Concordium credential network. */
+  proofNetwork?: 'mainnet' | 'testnet';
+  /** Optional local wallet capability hint describing the available Concordium identity provider index. */
+  issuerIdentityProviderIndex?: number;
   /** Callback resolving a cached or wallet-generated `concordium-buyer-proof` presentation. */
   proofProvider: ConcordiumBuyerProofProvider;
   /**
@@ -1412,12 +1508,22 @@ export async function attachBuyerProofToPaymentPayload(
 
   const matched = selectAcceptedBuyerProof(parsed.info, paymentNetwork, {
     preferredProof: X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY,
+    hasPayerKey: Boolean(input.payerKey),
+    proofNetwork: input.proofNetwork,
+    issuerIdentityProviderIndex: input.issuerIdentityProviderIndex,
   });
-  if (!matched || matched.proof !== X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY) {
+  const profile = matched
+    ? resolveConcordiumAcceptedProfile(matched, paymentNetwork, {
+        hasPayerKey: Boolean(input.payerKey),
+        proofNetwork: input.proofNetwork,
+        issuerIdentityProviderIndex: input.issuerIdentityProviderIndex,
+      })
+    : null;
+  if (!matched || !profile) {
     return {
       ok: false,
       code: BUYER_PROOF_REQUIRED_CODE,
-      reason: `No accepted concordium-buyer-proof entry matches payment network "${paymentNetwork}".`,
+      reason: `No supported concordium-buyer-proof entry matches payment network "${paymentNetwork}".`,
     };
   }
 
@@ -1437,15 +1543,17 @@ export async function attachBuyerProofToPaymentPayload(
     };
   }
 
-  const issuerNetwork =
+  const explicitIssuerNetwork =
     typeof matched.issuers?.network === 'string'
       ? normalizeConcordiumBuyerProofNetwork(matched.issuers.network)
-      : normalizeConcordiumBuyerProofNetwork(paymentNetwork);
-  const concordiumNetwork = issuerNetwork ?? 'mainnet';
-
-  const isV1 =
-    matched.binding === 'payer-account' ||
-    (matched.version === 1 && normalizeConcordiumBuyerProofNetwork(paymentNetwork) !== null);
+      : null;
+  const paymentCcdNetwork = normalizeConcordiumBuyerProofNetwork(paymentNetwork);
+  const isV1 = profile.version === 1;
+  // Use explicit seller issuer network or v1-required Concordium rail first; when a v2 offer leaves
+  // issuers.network open, honor the compatible local wallet hint before defaulting to mainnet.
+  const concordiumNetwork = isV1
+    ? (explicitIssuerNetwork ?? paymentCcdNetwork ?? 'mainnet')
+    : (explicitIssuerNetwork ?? input.proofNetwork ?? paymentCcdNetwork ?? 'mainnet');
 
   if (matched.binding === 'payer-key' && !input.payerKey) {
     return {
@@ -1588,7 +1696,12 @@ export function validateConcordiumBuyerProofEnvelopeStructure(params: {
   issuerIdentityProviderIndex?: number;
   referenceDate?: Date;
 }):
-  | { structureValid: true; matchedEntry: X402AcceptedBuyerProof; expectedChallenge: string }
+  | {
+      structureValid: true;
+      matchedEntry: X402AcceptedBuyerProof;
+      matchingEntries: X402AcceptedBuyerProof[];
+      expectedChallenge: string;
+    }
   | { structureValid: false; code: string; reason: string; missingFacts?: X402BuyerRequirementFact[] } {
   if (!params.proofInfo) {
     return {
@@ -1606,20 +1719,46 @@ export function validateConcordiumBuyerProofEnvelopeStructure(params: {
     };
   }
 
-  const candidates = params.requirements.accepted.filter((entry) => {
-    if (entry.proof !== X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY) return false;
-    if (entry.version !== undefined && entry.version !== proofInfo.version) return false;
-    if (entry.networks && entry.networks.length > 0 && !entry.networks.includes(params.paymentNetwork)) {
-      return false;
-    }
-    return true;
-  });
+  const rawVersion = (proofInfo as unknown as Record<string, unknown>).version;
+  if (rawVersion !== 1 && rawVersion !== 2) {
+    return {
+      structureValid: false,
+      code: BUYER_PROOF_INVALID_CODE,
+      reason: `Unsupported or missing concordium-buyer-proof version: ${
+        rawVersion === undefined ? 'omitted' : JSON.stringify(rawVersion)
+      }. Only numeric versions 1 and 2 are supported.`,
+    };
+  }
+  const proofVersion: 1 | 2 = rawVersion;
+  const proofNetwork =
+    proofInfo.network === 'mainnet' || proofInfo.network === 'testnet' ? proofInfo.network : undefined;
+  if (!proofNetwork) {
+    return {
+      structureValid: false,
+      code: BUYER_PROOF_INVALID_CODE,
+      reason: `Unsupported or missing concordium-buyer-proof network: ${String((proofInfo as unknown as Record<string, unknown>).network)}`,
+    };
+  }
+  const hasPayerKey =
+    proofVersion === 2
+      ? Boolean((proofInfo as ConcordiumBuyerProofV2Info).payer?.key)
+      : undefined;
+
+  const candidates = params.requirements.accepted.filter(
+    (entry) =>
+      resolveConcordiumAcceptedProfile(entry, params.paymentNetwork, {
+        proofVersion,
+        proofNetwork,
+        hasPayerKey,
+        issuerIdentityProviderIndex: params.issuerIdentityProviderIndex,
+      }) !== null,
+  );
 
   if (candidates.length === 0) {
     return {
       structureValid: false,
       code: BUYER_PROOF_INVALID_CODE,
-      reason: `No accepted entry permits concordium-buyer-proof v${proofInfo.version} on ${params.paymentNetwork}.`,
+      reason: `No accepted entry permits concordium-buyer-proof v${proofVersion} on ${params.paymentNetwork}.`,
     };
   }
 
@@ -1653,7 +1792,7 @@ export function validateConcordiumBuyerProofEnvelopeStructure(params: {
 
   // Recompute normative v1 or v2 challenge and verify binding
   let expectedChallenge: string;
-  if (proofInfo.version === 1) {
+  if (proofVersion === 1) {
     if (matchedEntry.binding !== 'payer-account') {
       return {
         structureValid: false,
@@ -1661,22 +1800,23 @@ export function validateConcordiumBuyerProofEnvelopeStructure(params: {
         reason: `concordium-buyer-proof v1 only supports binding="payer-account", not "${matchedEntry.binding}".`,
       };
     }
+    const v1Proof = proofInfo as ConcordiumBuyerProofV1Info;
     const payNetNorm = normalizeConcordiumBuyerProofNetwork(params.paymentNetwork);
-    if (!payNetNorm || payNetNorm !== proofInfo.network) {
+    if (!payNetNorm || payNetNorm !== v1Proof.network) {
       return {
         structureValid: false,
         code: BUYER_PROOF_INVALID_CODE,
         reason: 'v1 proof network must match the Concordium payment network.',
       };
     }
-    if (proofInfo.account !== params.payerAddress) {
+    if (v1Proof.account !== params.payerAddress) {
       return {
         structureValid: false,
         code: BUYER_PROOF_INVALID_CODE,
         reason: 'v1 proof account does not match the paying Concordium account.',
       };
     }
-    expectedChallenge = computeConcordiumBuyerProofChallengeV1(proofInfo.network, proofInfo.account);
+    expectedChallenge = computeConcordiumBuyerProofChallengeV1(v1Proof.network, v1Proof.account);
   } else {
     if (matchedEntry.binding !== 'origin+payer' && matchedEntry.binding !== 'payer-key') {
       return {
@@ -1685,8 +1825,9 @@ export function validateConcordiumBuyerProofEnvelopeStructure(params: {
         reason: `concordium-buyer-proof v2 requires binding "origin+payer" or "payer-key", not "${matchedEntry.binding}".`,
       };
     }
+    const v2Proof = proofInfo as ConcordiumBuyerProofV2Info;
     const expectedOrigin = new URL(params.resourceOrigin).origin.toLowerCase();
-    const proofOrigin = new URL(proofInfo.origin).origin.toLowerCase();
+    const proofOrigin = new URL(v2Proof.origin).origin.toLowerCase();
     if (proofOrigin !== expectedOrigin) {
       return {
         structureValid: false,
@@ -1696,23 +1837,23 @@ export function validateConcordiumBuyerProofEnvelopeStructure(params: {
     }
     const isEip155 = params.paymentNetwork.toLowerCase().startsWith('eip155:');
     const normExpectedPayer = isEip155 ? params.payerAddress.toLowerCase() : params.payerAddress;
-    const normProofPayer = isEip155 ? proofInfo.payer.address.toLowerCase() : proofInfo.payer.address;
-    if (proofInfo.payer.network !== params.paymentNetwork || normProofPayer !== normExpectedPayer) {
+    const normProofPayer = isEip155 ? v2Proof.payer.address.toLowerCase() : v2Proof.payer.address;
+    if (v2Proof.payer.network !== params.paymentNetwork || normProofPayer !== normExpectedPayer) {
       return {
         structureValid: false,
         code: BUYER_PROOF_INVALID_CODE,
         reason: 'v2 proof payer.network or payer.address does not match the payment.',
       };
     }
-    if (matchedEntry.binding === 'payer-key' || proofInfo.payer.key !== undefined) {
-      if (!proofInfo.payer.key) {
+    if (matchedEntry.binding === 'payer-key' || v2Proof.payer.key !== undefined) {
+      if (!v2Proof.payer.key) {
         return {
           structureValid: false,
           code: BUYER_PROOF_INVALID_CODE,
           reason: 'binding="payer-key" requires payer.key for key derivation and CIS-8 verification.',
         };
       }
-      const derived = derivePayerAddressFromBuyerProofKey(params.paymentNetwork, proofInfo.payer.key);
+      const derived = derivePayerAddressFromBuyerProofKey(params.paymentNetwork, v2Proof.payer.key);
       if (!derived.ok) {
         return {
           structureValid: false,
@@ -1729,7 +1870,7 @@ export function validateConcordiumBuyerProofEnvelopeStructure(params: {
       }
     }
     expectedChallenge = computeConcordiumBuyerProofChallengeV2({
-      network: proofInfo.network,
+      network: v2Proof.network,
       origin: expectedOrigin,
       payerNetwork: params.paymentNetwork,
       payerAddress: normExpectedPayer,
@@ -1774,7 +1915,7 @@ export function validateConcordiumBuyerProofEnvelopeStructure(params: {
     }
   }
 
-  return { structureValid: true, matchedEntry, expectedChallenge };
+  return { structureValid: true, matchedEntry, matchingEntries: candidates, expectedChallenge };
 }
 
 /**
@@ -1927,59 +2068,99 @@ export async function verifyConcordiumBuyerProofEnvelope(params: {
     };
   }
 
-  const requiredIdps = structural.matchedEntry.issuers?.identityProviders;
-  if (Array.isArray(requiredIdps) && requiredIdps.length > 0) {
-    if (
-      typeof chainRes.credentialIdentityProviderIndex !== 'number' ||
-      !requiredIdps.includes(chainRes.credentialIdentityProviderIndex)
-    ) {
-      return {
-        valid: false,
-        code: BUYER_PROOF_INVALID_CODE,
-        reason: `Verified credential identityProvider (${String(chainRes.credentialIdentityProviderIndex ?? 'missing')}) is not in accepted issuers.identityProviders.`,
-      };
+  // Match the verified issuer & assurance against complete, otherwise equivalent candidates
+  // (preserving exact binding, verifier role, and issuer network — never combining fields across
+  // entries, retrying failed cryptography, or downgrading payer control).
+  const baseEntry = structural.matchedEntry;
+  const baseIssuerNet =
+    typeof baseEntry.issuers?.network === 'string'
+      ? normalizeConcordiumBuyerProofNetwork(baseEntry.issuers.network)
+      : null;
+  const equivalentCandidates = structural.matchingEntries.filter((cand) => {
+    if (cand.binding !== baseEntry.binding) return false;
+    if (cand.verifier !== baseEntry.verifier) return false;
+    const candIssuerNet =
+      typeof cand.issuers?.network === 'string'
+        ? normalizeConcordiumBuyerProofNetwork(cand.issuers.network)
+        : null;
+    if (baseIssuerNet !== null && candIssuerNet !== null && candIssuerNet !== baseIssuerNet) {
+      return false;
     }
+    return true;
+  });
+
+  let selectedEntry: X402AcceptedBuyerProof | null = null;
+  let selectedAssurance: X402BuyerProofMinimumLevel | undefined;
+  let lastFailure: { code: string; reason: string } | null = null;
+
+  for (const candidate of equivalentCandidates) {
+    const requiredIdps = candidate.issuers?.identityProviders;
+    if (Array.isArray(requiredIdps) && requiredIdps.length > 0) {
+      if (
+        typeof chainRes.credentialIdentityProviderIndex !== 'number' ||
+        !requiredIdps.includes(chainRes.credentialIdentityProviderIndex)
+      ) {
+        lastFailure = {
+          code: BUYER_PROOF_INVALID_CODE,
+          reason: `Verified credential identityProvider (${String(chainRes.credentialIdentityProviderIndex ?? 'missing')}) is not in accepted issuers.identityProviders.`,
+        };
+        continue;
+      }
+    }
+
+    const candidateAssurance =
+      chainRes.issuerAssurance ??
+      params.resolveIssuerAssurance?.({
+        matchedEntry: candidate,
+        proofInfo: params.proofInfo!,
+        credentialIdentityProviderIndex: chainRes.credentialIdentityProviderIndex,
+      }) ??
+      undefined;
+
+    if (candidate.minimumLevel) {
+      const assuranceCheck = evaluateAssuranceMinimumLevel(
+        candidate.minimumLevel,
+        candidateAssurance,
+        params.assuranceFrameworkScales,
+      );
+      if (!assuranceCheck.ok) {
+        lastFailure = {
+          code: assuranceCheck.code,
+          reason: assuranceCheck.reason,
+        };
+        continue;
+      }
+    }
+
+    selectedEntry = candidate;
+    selectedAssurance = candidateAssurance;
+    break;
   }
 
-  const resolvedAssurance =
-    chainRes.issuerAssurance ??
-    params.resolveIssuerAssurance?.({
-      matchedEntry: structural.matchedEntry,
-      proofInfo: params.proofInfo!,
-      credentialIdentityProviderIndex: chainRes.credentialIdentityProviderIndex,
-    }) ??
-    undefined;
-
-  if (structural.matchedEntry.minimumLevel) {
-    const assuranceCheck = evaluateAssuranceMinimumLevel(
-      structural.matchedEntry.minimumLevel,
-      resolvedAssurance,
-      params.assuranceFrameworkScales,
-    );
-    if (!assuranceCheck.ok) {
-      return {
-        valid: false,
-        code: assuranceCheck.code,
-        reason: assuranceCheck.reason,
-      };
-    }
+  if (!selectedEntry) {
+    return {
+      valid: false,
+      code: lastFailure?.code ?? BUYER_PROOF_INVALID_CODE,
+      reason:
+        lastFailure?.reason ??
+        `Verified credential identityProvider (${String(chainRes.credentialIdentityProviderIndex ?? 'missing')}) does not satisfy any accepted entry.`,
+    };
   }
 
   const payerControlProven =
-    structural.matchedEntry.binding === 'payer-account' ||
-    structural.matchedEntry.binding === 'payer-key';
+    selectedEntry.binding === 'payer-account' || selectedEntry.binding === 'payer-key';
 
   return {
     valid: true,
     chainVerified: true,
-    matchedEntry: structural.matchedEntry,
+    matchedEntry: selectedEntry,
     expectedChallenge: structural.expectedChallenge,
     payerControlProven,
     verifiedStatements: authoritativeStatements,
     ...(typeof chainRes.credentialIdentityProviderIndex === 'number'
       ? { credentialIdentityProviderIndex: chainRes.credentialIdentityProviderIndex }
       : {}),
-    ...(resolvedAssurance ? { issuerAssurance: resolvedAssurance } : {}),
+    ...(selectedAssurance ? { issuerAssurance: selectedAssurance } : {}),
   };
 }
 

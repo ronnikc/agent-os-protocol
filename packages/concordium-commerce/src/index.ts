@@ -381,6 +381,7 @@ export {
   parseBuyerRequirementsFrom402,
   parseHttpRetryAfterSeconds,
   parseStrictYyyymmddUtc,
+  resolveConcordiumAcceptedProfile,
   selectAcceptedBuyerProof,
   validateBuyerProofChallengeUrl,
   validateConcordiumBuyerProofEnvelopeStructure,
