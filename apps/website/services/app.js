@@ -18,7 +18,7 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=5.0.0-sec4';
+} from '/shared/wallet-session.js?v=5.0.0-ux1';
 
 const CUSTOM_LOBBY_PARAM = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('lobby') : null;
 const LOBBY_ORIGIN = (() => {
