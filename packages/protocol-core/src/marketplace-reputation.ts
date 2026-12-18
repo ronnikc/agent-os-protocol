@@ -94,12 +94,22 @@ export interface VerifiedReputationProof {
   proofId: string;
   packageId: string;
   artifactSha256: string;
+  /** Optional durable listing incarnation ID bound to this proof. */
+  listingId?: string;
+  /** Optional verified publisher DID bound to this proof. */
+  publisherDid?: string;
   buyerDid: string;
   escrowId: string;
   escrowState: 'released' | 'settled_by_arbitration' | 'refunded';
   verdict: VerificationVerdict;
   buyerDecisionReceipt: DecisionReceipt;
   recordedAt: string;
+}
+
+export interface ReputationProofBinding {
+  artifactSha256?: string;
+  publisherDid?: string;
+  listingId?: string;
 }
 
 export interface RejectedReputationProof {
@@ -132,6 +142,7 @@ export interface ProofBackedReputationSummary {
 export async function computeProofBackedReputation(
   packageId: string,
   proofs: VerifiedReputationProof[],
+  binding?: ReputationProofBinding,
 ): Promise<ProofBackedReputationSummary> {
   const seenBuyers = new Set<string>();
   const seenEscrows = new Set<string>();
@@ -140,13 +151,52 @@ export async function computeProofBackedReputation(
   let passedVerdicts = 0;
   let failedVerdicts = 0;
 
+  const expectedSha = binding?.artifactSha256?.trim().toLowerCase();
+  const expectedPublisher = binding?.publisherDid?.trim();
+  const expectedListingId = binding?.listingId?.trim();
+
   for (const proof of proofs) {
+    if (!proof || typeof proof !== 'object') {
+      rejectedProofs.push({ proofId: 'unknown', reason: 'INVALID_PROOF_OBJECT' });
+      continue;
+    }
     if (proof.packageId !== packageId) {
       rejectedProofs.push({ proofId: proof.proofId, reason: 'PACKAGE_ID_MISMATCH' });
       continue;
     }
     if (!proof.buyerDid?.trim() || !proof.escrowId?.trim()) {
       rejectedProofs.push({ proofId: proof.proofId, reason: 'MISSING_BUYER_OR_ESCROW_ID' });
+      continue;
+    }
+    const proofSha = typeof proof.artifactSha256 === 'string' ? proof.artifactSha256.trim().toLowerCase() : '';
+    if (!/^[a-f0-9]{64}$/.test(proofSha)) {
+      rejectedProofs.push({ proofId: proof.proofId, reason: 'INVALID_ARTIFACT_SHA256' });
+      continue;
+    }
+    if (expectedSha && proofSha !== expectedSha) {
+      rejectedProofs.push({ proofId: proof.proofId, reason: 'ARTIFACT_SHA256_MISMATCH' });
+      continue;
+    }
+    if (expectedPublisher && proof.publisherDid && proof.publisherDid.trim() !== expectedPublisher) {
+      rejectedProofs.push({ proofId: proof.proofId, reason: 'PUBLISHER_DID_MISMATCH' });
+      continue;
+    }
+    if (expectedListingId && proof.listingId && proof.listingId.trim() !== expectedListingId) {
+      rejectedProofs.push({ proofId: proof.proofId, reason: 'LISTING_ID_MISMATCH' });
+      continue;
+    }
+    if (!proof.verdict || typeof proof.verdict.passed !== 'boolean') {
+      rejectedProofs.push({ proofId: proof.proofId, reason: 'INVALID_VERDICT' });
+      continue;
+    }
+    const verdictSha =
+      typeof proof.verdict.artifactSha256 === 'string' ? proof.verdict.artifactSha256.trim().toLowerCase() : '';
+    if (verdictSha && verdictSha !== proofSha) {
+      rejectedProofs.push({ proofId: proof.proofId, reason: 'VERDICT_ARTIFACT_MISMATCH' });
+      continue;
+    }
+    if (expectedSha && verdictSha && verdictSha !== expectedSha) {
+      rejectedProofs.push({ proofId: proof.proofId, reason: 'VERDICT_ARTIFACT_MISMATCH' });
       continue;
     }
     if (seenEscrows.has(proof.escrowId)) {
@@ -157,8 +207,22 @@ export async function computeProofBackedReputation(
       rejectedProofs.push({ proofId: proof.proofId, reason: 'DUPLICATE_BUYER_SYBIL_BLOCKED' });
       continue;
     }
-    if (proof.buyerDecisionReceipt.payload.decided_by !== proof.buyerDid) {
+    if (!proof.buyerDecisionReceipt?.payload || proof.buyerDecisionReceipt.payload.decided_by !== proof.buyerDid) {
       rejectedProofs.push({ proofId: proof.proofId, reason: 'SIGNER_BUYER_DID_MISMATCH' });
+      continue;
+    }
+    if (
+      proof.buyerDecisionReceipt.payload.agent_id &&
+      proof.buyerDecisionReceipt.payload.agent_id !== packageId
+    ) {
+      rejectedProofs.push({ proofId: proof.proofId, reason: 'RECEIPT_PACKAGE_MISMATCH' });
+      continue;
+    }
+    if (
+      proof.buyerDecisionReceipt.payload.request_id &&
+      proof.buyerDecisionReceipt.payload.request_id !== proof.escrowId
+    ) {
+      rejectedProofs.push({ proofId: proof.proofId, reason: 'RECEIPT_ESCROW_MISMATCH' });
       continue;
     }
 

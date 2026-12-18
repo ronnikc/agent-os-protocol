@@ -34,7 +34,7 @@ import {
   buildModerationActionAuthMessage,
 } from '../../packages/lobby-server/src/moderation/publisher-moderation-store.js';
 import { publishMarketplacePackage } from './marketplace-cli.js';
-import { readFileSync, copyFileSync, existsSync, mkdtempSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync, copyFileSync, existsSync, mkdtempSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -52,7 +52,12 @@ import {
   FIXED_PLATFORM_ADMIN_WALLET_ADDRESS,
 } from '../../packages/lobby-server/src/auth/platform-admin.js';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
-import { signMarketplaceManifest } from '@agent-os-protocol/protocol-core';
+import {
+  buildDecisionReceiptPayload,
+  computeRequestTermsDigest,
+  signDecisionReceiptEd25519,
+  signMarketplaceManifest,
+} from '@agent-os-protocol/protocol-core';
 import {
   AuthoritativeOrderEngine,
   SPEND_CONTROL_POLICY_SCHEMA,
@@ -465,6 +470,229 @@ async function main(): Promise<void> {
           catch { /* Refusing startup or a write is acceptable. Check the original file below. */ }
           if (successAfterDamage || readFileSync(damaged, 'utf8') !== '{') {
             reviewFailures.push('Cold publication overwrote a damaged package registry');
+          }
+
+          const file = (label: string) => join(tmpDir, 'review-' + label + '.json');
+          // A signing-key update can coincide with asynchronous reputation verification.
+          const rotA = registry('rotation');
+          const rotB = registry('rotation');
+          const nextKey = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
+          rotB.setActivePublisherKey(sellerAMainnetDid, pkgManifestA.signature.publicKeyPem!);
+          const pendingPublish = rotA.publish(first);
+          rotB.setActivePublisherKey(sellerAMainnetDid, nextKey);
+          const afterRotation = await pendingPublish;
+          const staleRetry = await rotB.publish(first);
+          assert.equal(staleRetry.code, 'PUBLISHER_KEY_ROTATED_MISMATCH');
+          if (afterRotation.ok || registry('rotation').getPackage(slug)) {
+            reviewFailures.push('Signing-key rotation did not stop an in-flight stale publication');
+          }
+
+          // A verified decision belongs to a specific artifact and publisher.
+          const ratings = registry('ratings');
+          assert.equal((await ratings.publish(first)).ok, true);
+          const buyerKey = generateKeyPairSync('ed25519');
+          const voter = 'did:ccd:mainnet:cred:verified-buyer-1';
+          const nowIso = new Date().toISOString();
+          const buyerDecisionReceipt = signDecisionReceiptEd25519(buildDecisionReceiptPayload({
+            request_id: 'escrow-test-1', lobby_id: 'lobby-marketplace', decision: 'approved',
+            agent_id: slug, terms_digest: computeRequestTermsDigest({
+              title: 'Verify a synthetic skill', category: 'marketplace',
+              terms: { packageId: slug, artifactSha256: pkgManifestA.artifactSha256 },
+            }),
+            decided_by: voter, decided_at: nowIso,
+          }), { privateKey: buyerKey.privateKey, publicKey: buyerKey.publicKey, signerId: voter });
+          const rating: Parameters<LiveMarketplaceRegistry['addReputationProof']>[1] = {
+            proofId: 'proof-review-1', packageId: slug, artifactSha256: pkgManifestA.artifactSha256,
+            buyerDid: voter, escrowId: 'escrow-test-1', escrowState: 'released', buyerDecisionReceipt,
+            verdict: {
+              verdictId: 'verd_review_1', taskId: 'escrow-test-1', verifierId: 'post-install-deterministic',
+              kind: 'json-schema', passed: true, artifactSha256: pkgManifestA.artifactSha256,
+              summary: 'Synthetic checks passed', executedAt: nowIso, durationMs: 14,
+            },
+            recordedAt: nowIso,
+          };
+          assert.equal((await ratings.addReputationProof(slug, rating)).reputation?.verifiedBuyerCount, 1);
+          assert.equal(ratings.unpublishPackage(slug, sellerAMainnetDid, { revokeArtifact: true }).ok, true);
+          const replacement = await registry('ratings').publish(second);
+          if (replacement.ok) {
+            const fresh = registry('ratings').getPackage(slug);
+            assert(fresh);
+            if (fresh.listing.reputation.verifiedBuyerCount !== 0 || fresh.listing.reputation.trustScore !== 0) {
+              reviewFailures.push('Recreated package inherited the previous owner rating');
+            }
+            const oldReview = await ratings.addReputationProof(slug, rating);
+            if (oldReview.ok || registry('ratings').getPackage(slug)?.listing.reputation.verifiedBuyerCount !== 0) {
+              reviewFailures.push('Reputation API counted or accepted a proof for the prior artifact');
+            }
+          }
+
+          // Reject a proof about a different artifact through both supported ingestion paths.
+          const singlePath = registry('rating-ingest');
+          assert.equal((await singlePath.publish(second)).ok, true);
+          const wrongArtifact = await singlePath.addReputationProof(slug, rating);
+          if (wrongArtifact.ok || registry('rating-ingest').getPackage(slug)?.listing.reputation.verifiedBuyerCount !== 0) {
+            reviewFailures.push('A mismatched artifact rating was accepted on an unrelated clean listing');
+          }
+          const bulk = await registry('rating-bulk').publish({ ...second, reputationProofs: [rating] });
+          if (bulk.ok && bulk.listing?.reputation.verifiedBuyerCount !== 0) {
+            reviewFailures.push('Publication counted a mismatched artifact rating supplied with a package');
+          }
+
+          // Simulate age at the old JSON commit boundary. Only an acknowledged write must survive.
+          // Adapt this test seam if saveToDisk is removed when changing storage engines.
+          const owner = registry('lock');
+          const peer = registry('lock');
+          const peerDigest = 'c'.repeat(64);
+          const ownerDigest = 'b'.repeat(64);
+          owner.revokeArtifactSha256('a'.repeat(64));
+          const io = owner as unknown as { saveToDisk: () => void };
+          const save = io.saveToDisk;
+          let acknowledged = false;
+          let entered = false;
+          io.saveToDisk = () => {
+            entered = true;
+            const lockFile = file('lock') + '.lock';
+            const past = new Date(Date.now() - 30_000);
+            if (existsSync(lockFile)) utimesSync(lockFile, past, past);
+            try {
+              peer.revokeArtifactSha256(peerDigest);
+              acknowledged = true;
+            } catch (err) {
+              if (!/BUSY|LOCK|UNAVAILABLE|timeout/i.test(String(err))) throw err;
+            }
+            save.call(owner);
+          };
+          try {
+            owner.revokeArtifactSha256(ownerDigest);
+          } finally {
+            io.saveToDisk = save;
+          }
+          assert(entered, 'Expected controlled commit interleaving');
+          const durable = registry('lock').getRevocationList().revokedArtifactSha256s;
+          assert(durable.includes(ownerDigest));
+          if (acknowledged && !durable.includes(peerDigest)) {
+            reviewFailures.push('A live writer overwrote an acknowledged revocation after lock aging');
+          }
+
+          // Damaged or missing persistent data must be preserved for restoration.
+          for (const fault of ['bad-revocations', 'missing-file', 'wrong-schema']) {
+            const before = registry(fault);
+            assert.equal((await before.publish(first)).ok, true);
+            assert.equal(before.unpublishPackage(slug, sellerAMainnetDid, { revokeArtifact: true }).ok, true);
+            const f = file(fault);
+            const disk = JSON.parse(readFileSync(f, 'utf8'));
+            if (fault === 'missing-file') unlinkSync(f);
+            else {
+              if (fault === 'bad-revocations') disk.revokedArtifactSha256s = {};
+              else disk.schema = 'unknown-registry-format';
+              writeFileSync(f, JSON.stringify(disk));
+            }
+            const original = existsSync(f) ? readFileSync(f, 'utf8') : undefined;
+            let refused = false;
+            try {
+              const attempt = await registry(fault).publish(fault === 'wrong-schema' ? second : first);
+              refused = attempt.status === 503;
+            } catch (err) {
+              refused = String(err).includes('MARKETPLACE_REGISTRY_UNAVAILABLE');
+            }
+            if (!refused || (existsSync(f) ? readFileSync(f, 'utf8') : undefined) !== original) {
+              reviewFailures.push('Registry accepted or rewrote damaged storage: ' + fault);
+            }
+          }
+          // Positive control: publishing with the rotated replacement signing key succeeds cleanly!
+          const nextKeyPair = generateKeyPairSync('ed25519');
+          const nextKeyPem = nextKeyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+          rotB.setActivePublisherKey(sellerAMainnetDid, nextKeyPem);
+          const { manifest: rotatedManifest } = signMarketplaceManifest({
+            packageId: slug,
+            kind: 'skill',
+            version: '1.0.1',
+            title: 'Seller A Rotated Key Pack',
+            description: 'Signed with active rotated key.',
+            publisherDid: sellerAMainnetDid,
+            artifactContent: pkgArtifactA,
+            privateKey: nextKeyPair.privateKey,
+          });
+          const rotatedPublish = await rotB.publish({
+            publisherDid: sellerAMainnetDid,
+            manifest: rotatedManifest,
+            artifactContent: pkgArtifactA,
+          });
+          assert.equal(rotatedPublish.ok, true, 'Publishing with the active replacement signing key must succeed');
+          assert.equal(rotatedPublish.status, 201);
+
+          // Matched backup restoration (snapshot + initialization sentinel) preserves revocations; mismatched storeId fails closed!
+          {
+            const srcFile = file('backup-src');
+            const dstFile = file('backup-restored');
+            const srcReg = registry('backup-src');
+            assert.equal((await srcReg.publish(first)).ok, true);
+            assert.equal(srcReg.unpublishPackage(slug, sellerAMainnetDid, { revokeArtifact: true }).ok, true);
+            copyFileSync(srcFile, dstFile);
+            copyFileSync(`${srcFile}.initialized`, `${dstFile}.initialized`);
+            const restoredReg = registry('backup-restored');
+            assert.equal(
+              restoredReg.getRevocationList().revokedArtifactSha256s.includes(pkgManifestA.artifactSha256),
+              true,
+              'Matched backup restoration (snapshot + sentinel) must preserve revocations',
+            );
+            // Corrupt sentinel storeId -> must fail closed!
+            writeFileSync(
+              `${dstFile}.initialized`,
+              JSON.stringify({ schemaVersion: 1, storeId: 'wrong-store-id', initializedAt: new Date().toISOString() }),
+              'utf8',
+            );
+            assert.throws(
+              () => registry('backup-restored').getRevocationList(),
+              /MARKETPLACE_REGISTRY_UNAVAILABLE/,
+              'Mismatched sentinel storeId must fail closed',
+            );
+          }
+
+          // Cross-process kernel lock test: killed child releases SQLite lock immediately without waiting for age expiry!
+          {
+            const procLockFile = file('proc-kill-lock');
+            const procLockDb = `${procLockFile}.lock.sqlite`;
+            const procReady = join(tmpDir, 'proc-lock-ready.flag');
+            const holderScript = [
+              `const { DatabaseSync } = require('node:sqlite');`,
+              `const { writeFileSync } = require('node:fs');`,
+              `const db = new DatabaseSync(${JSON.stringify(procLockDb)});`,
+              `db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');`,
+              `db.exec('CREATE TABLE IF NOT EXISTS registry_lock_meta (id INTEGER PRIMARY KEY CHECK (id = 1), store_id TEXT NOT NULL, commit_seq INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);');`,
+              `db.exec('BEGIN IMMEDIATE;');`,
+              `writeFileSync(${JSON.stringify(procReady)}, 'locked', 'utf8');`,
+              `setInterval(() => {}, 1000);`,
+            ].join(' ');
+            const holder = spawn(process.execPath, ['-e', holderScript], { stdio: 'ignore' });
+            try {
+              const waitEnd = Date.now() + 5_000;
+              while (!existsSync(procReady) && Date.now() < waitEnd) {
+                await new Promise((r) => setTimeout(r, 20));
+              }
+              assert.equal(existsSync(procReady), true, 'Child lock holder must acquire kernel SQLite lock');
+              // While live child holds kernel lock, peer mutation MUST fail closed (busy/unavailable) rather than stealing lock!
+              assert.throws(
+                () => registry('proc-kill-lock').revokeArtifactSha256('d'.repeat(64)),
+                /MARKETPLACE_REGISTRY_UNAVAILABLE/,
+                'Live child holding kernel SQLite lock must block peer write instead of stealing lock',
+              );
+              // Terminate child process -> OS kernel immediately releases lock so peer succeeds cleanly!
+              holder.kill('SIGKILL');
+              await new Promise<void>((resolve) => holder.once('close', () => resolve()));
+              registry('proc-kill-lock').revokeArtifactSha256('e'.repeat(64));
+              assert.equal(
+                registry('proc-kill-lock').getRevocationList().revokedArtifactSha256s.includes('e'.repeat(64)),
+                true,
+                'After child process termination, kernel releases SQLite lock and peer commits cleanly',
+              );
+            } finally {
+              try {
+                holder.kill('SIGKILL');
+              } catch {
+                // ignore
+              }
+            }
           }
         } finally {
           mod.close();

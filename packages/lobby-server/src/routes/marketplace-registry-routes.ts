@@ -28,16 +28,14 @@ import {
   type KeyObject,
 } from 'node:crypto';
 import {
-  closeSync,
   existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
   renameSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import {
@@ -133,13 +131,71 @@ export interface LiveMarketplaceRegistryOptions {
 
 interface PersistedMarketplaceRegistrySnapshot {
   schema: 'agent-os-marketplace-registry/v1';
+  storeId?: string;
   listings: HostedMarketplaceListing[];
   slugGenerations: Record<string, number>;
-  proofsBySlug: Record<string, VerifiedReputationProof[]>;
+  /** Active proofs scoped strictly by durable listingId (never reused across replacements!). */
+  proofsByListingId?: Record<string, VerifiedReputationProof[]>;
+  /** Archived historical proofs for deleted/superseded listings (retained separately, never inherited). */
+  archivedProofsByListingId?: Record<string, VerifiedReputationProof[]>;
+  /** Legacy compatibility map (never used to inherit proofs onto new listings). */
+  proofsBySlug?: Record<string, VerifiedReputationProof[]>;
   revokedPublisherDids: string[];
   revokedArtifactSha256s: string[];
   activePublisherKeys: Record<string, string>;
   revocationsUpdatedAt: string;
+}
+
+interface RegistryInitSentinel {
+  schemaVersion: 1;
+  storeId: string;
+  initializedAt: string;
+}
+
+interface SqliteLockDbLike {
+  exec(sql: string): void;
+  prepare(sql: string): {
+    run(...params: unknown[]): unknown;
+    get(...params: unknown[]): Record<string, unknown> | undefined;
+  };
+  close(): void;
+}
+
+const requireNodeModule = createRequire(import.meta.url);
+
+function openKernelLockSqlite(dbPath: string, busyTimeoutMs: number): SqliteLockDbLike | null {
+  try {
+    const mod = requireNodeModule('node:sqlite') as { DatabaseSync: new (p: string) => SqliteLockDbLike };
+    mkdirSync(dirname(dbPath), { recursive: true });
+    const db = new mod.DatabaseSync(dbPath);
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
+      PRAGMA busy_timeout = ${Math.max(100, Math.min(30_000, Math.floor(busyTimeoutMs)))};
+      CREATE TABLE IF NOT EXISTS registry_lock_meta (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        store_id TEXT NOT NULL,
+        commit_seq INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      );
+    `);
+    return db;
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || '');
+    if (
+      code === 'ERR_UNKNOWN_BUILTIN_MODULE' ||
+      code === 'MODULE_NOT_FOUND' ||
+      msg.includes('No such built-in module: node:sqlite')
+    ) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 }
 
 export function verifySignedRevocationList(envelope: SignedRevocationListEnvelope): boolean {
@@ -160,7 +216,10 @@ export class LiveMarketplaceRegistry {
   private readonly listings = new Map<string, HostedMarketplaceListing>();
   /** Monotonic high-water revision per slug so unpublish + recreate NEVER reuses a previously approved revision. */
   private readonly slugGenerations = new Map<string, number>();
-  private readonly proofsBySlug = new Map<string, VerifiedReputationProof[]>();
+  /** Active reputation proofs strictly scoped by durable `listingId` (never by slug alone). */
+  private readonly proofsByListingId = new Map<string, VerifiedReputationProof[]>();
+  /** Historical reputation proofs retained separately for deleted/superseded listings. */
+  private readonly archivedProofsByListingId = new Map<string, VerifiedReputationProof[]>();
   private readonly revokedPublisherDids = new Set<string>();
   private readonly revokedArtifactSha256s = new Set<string>();
   private readonly activePublisherKeys = new Map<string, string>();
@@ -171,12 +230,19 @@ export class LiveMarketplaceRegistry {
   private revocationsUpdatedAt: string = new Date().toISOString();
   private moderationPolicy: PublisherModerationPolicy | null = null;
   private readonly persistPath?: string;
+  private readonly sentinelPath?: string;
+  private readonly lockDbPath?: string;
+  private lockDb: SqliteLockDbLike | null = null;
+  private lockDepth = 0;
+  private storeId: string | null = null;
 
   constructor(options: LiveMarketplaceRegistryOptions = {}) {
     this.verifyPublisherIdentity = options.verifyPublisherIdentity;
     this.minSafetyScore = options.minSafetyScore ?? 70;
     this.moderationPolicy = options.moderationPolicy ?? null;
     this.persistPath = options.persistPath?.trim() || undefined;
+    this.sentinelPath = this.persistPath ? `${this.persistPath}.initialized` : undefined;
+    this.lockDbPath = this.persistPath ? `${this.persistPath}.lock.sqlite` : undefined;
     if (options.revocationSignerPrivateKeyPem) {
       this.revocationPrivateKey = createPrivateKey(options.revocationSignerPrivateKeyPem);
       const pub = options.revocationSignerPublicKeyPem
@@ -188,73 +254,155 @@ export class LiveMarketplaceRegistry {
       this.revocationPrivateKey = privateKey;
       this.revocationPublicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
     }
-    if (this.persistPath && existsSync(this.persistPath)) {
+    if (this.persistPath && (existsSync(this.persistPath) || (this.sentinelPath && existsSync(this.sentinelPath)))) {
       try {
         this.syncFromDisk({ strict: true });
       } catch {
-        // Preserve damaged file on disk; subsequent reads/writes fail closed via strict syncFromDisk().
+        // Preserve damaged/missing state on disk; subsequent reads/writes fail closed via strict syncFromDisk().
       }
     }
   }
 
+  close(): void {
+    if (this.lockDb) {
+      try {
+        this.lockDb.close();
+      } catch {
+        // ignore
+      }
+      this.lockDb = null;
+    }
+  }
+
+  private ensureLockDb(): SqliteLockDbLike {
+    if (!this.lockDbPath) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Registry persistence path not configured.');
+    }
+    if (!this.lockDb) {
+      const opened = openKernelLockSqlite(this.lockDbPath, 1_500);
+      if (!opened) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Kernel SQLite locking is unavailable in this runtime.');
+      }
+      this.lockDb = opened;
+    }
+    return this.lockDb;
+  }
+
   /**
-   * Acquires a cross-process exclusive OS lockfile (`O_CREAT | O_EXCL`) around registry disk reads/writes
-   * so concurrent workers cannot clobber ownership, deletions, revocations, or reputation updates.
+   * Acquires a kernel-enforced SQLite `BEGIN IMMEDIATE` write lock on `${persistPath}.lock.sqlite`.
+   * Unlike age-based `.lock` files, the OS kernel holds lock ownership for the ENTIRE lifetime of
+   * a live writer (even across arbitrarily long pauses) and releases it immediately upon process exit.
    */
-  private withFileLock<T>(fn: () => T): T {
+  private withKernelLock<T>(fn: () => T): T {
     if (!this.persistPath) return fn();
-    mkdirSync(dirname(this.persistPath), { recursive: true });
-    const lockPath = `${this.persistPath}.lock`;
-    const deadline = Date.now() + 5_000;
-    let lockFd: number | null = null;
-    while (lockFd === null) {
+    const isOuter = this.lockDepth === 0;
+    const db = isOuter ? this.ensureLockDb() : this.lockDb!;
+    if (isOuter) {
       try {
-        lockFd = openSync(lockPath, 'wx');
-      } catch (err: any) {
-        if (err?.code !== 'EEXIST') {
-          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry lock could not be acquired.');
-        }
-        try {
-          const st = statSync(lockPath);
-          if (Date.now() - st.mtimeMs > 15_000) {
-            unlinkSync(lockPath);
-            continue;
-          }
-        } catch {
-          // Lock disappeared concurrently; retry immediately.
-          continue;
-        }
-        if (Date.now() >= deadline) {
-          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry lock timed out.');
-        }
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+        db.exec('BEGIN IMMEDIATE');
+      } catch {
+        this.close();
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry is busy or locked; retry shortly.');
       }
     }
+    this.lockDepth += 1;
     try {
-      return fn();
-    } finally {
-      try {
-        closeSync(lockFd);
-      } catch {
-        // ignore
+      const res = fn();
+      if (isOuter) {
+        db.exec('COMMIT');
       }
-      try {
-        unlinkSync(lockPath);
-      } catch {
-        // ignore
+      return res;
+    } catch (err) {
+      if (isOuter) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore rollback error
+        }
+      }
+      throw err;
+    } finally {
+      this.lockDepth -= 1;
+      if (isOuter) {
+        this.close();
       }
     }
   }
 
+  private readValidatedSentinel(): RegistryInitSentinel | null {
+    if (!this.sentinelPath || !existsSync(this.sentinelPath)) return null;
+    let raw: string;
+    try {
+      raw = readFileSync(this.sentinelPath, 'utf8').trim();
+    } catch {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Registry initialization sentinel is unreadable.');
+    }
+    if (!raw) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Registry initialization sentinel is empty.');
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Registry initialization sentinel is corrupted.');
+    }
+    if (
+      !isPlainRecord(parsed) ||
+      parsed.schemaVersion !== 1 ||
+      typeof parsed.storeId !== 'string' ||
+      !parsed.storeId.trim() ||
+      typeof parsed.initializedAt !== 'string' ||
+      !parsed.initializedAt.trim()
+    ) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Registry initialization sentinel is malformed.');
+    }
+    return {
+      schemaVersion: 1,
+      storeId: parsed.storeId.trim(),
+      initializedAt: parsed.initializedAt.trim(),
+    };
+  }
+
+  private writeSentinelAtomic(sentinel: RegistryInitSentinel): void {
+    if (!this.sentinelPath) return;
+    mkdirSync(dirname(this.sentinelPath), { recursive: true });
+    const tmp = `${this.sentinelPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+    writeFileSync(tmp, JSON.stringify(sentinel, null, 2), 'utf8');
+    let renamed = false;
+    for (let i = 0; i < 5; i += 1) {
+      try {
+        renameSync(tmp, this.sentinelPath);
+        renamed = true;
+        break;
+      } catch {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+    }
+    if (!renamed) {
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // ignore
+      }
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Atomic registry sentinel commit failed.');
+    }
+  }
+
   /**
-   * Strictly reloads listings, listingIds, monotonic slugGenerations, proofs, and revocations
-   * from `persistPath`. If the persisted file exists and is empty, truncated, or malformed,
-   * ALWAYS fails closed (`MARKETPLACE_REGISTRY_UNAVAILABLE`) without leaking filesystem paths
-   * and NEVER overwrites the damaged file.
+   * Strictly validates the ENTIRE persisted snapshot (including durable initialization sentinel,
+   * schema version, storeId match, revocations arrays, generations, listings, and proofs) into
+   * temporary local collections BEFORE replacing any live in-memory state.
+   * Any missing-after-init, truncated, or malformed snapshot throws `MARKETPLACE_REGISTRY_UNAVAILABLE`
+   * without leaking filesystem paths and NEVER overwrites disk evidence.
    */
   syncFromDisk(_opts?: { strict?: boolean }): void {
     if (!this.persistPath) return;
-    if (!existsSync(this.persistPath)) {
+    const sentinel = this.readValidatedSentinel();
+    const fileExists = existsSync(this.persistPath);
+    if (!fileExists) {
+      if (sentinel || this.storeId) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Initialized marketplace package registry snapshot is missing.');
+      }
       return;
     }
     let raw: string;
@@ -266,74 +414,175 @@ export class LiveMarketplaceRegistry {
     if (!raw) {
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted marketplace package registry snapshot is empty.');
     }
-    let parsed: Partial<PersistedMarketplaceRegistrySnapshot>;
+    let parsed: unknown;
     try {
-      parsed = JSON.parse(raw) as Partial<PersistedMarketplaceRegistrySnapshot>;
+      parsed = JSON.parse(raw);
     } catch {
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted marketplace package registry snapshot is corrupted.');
     }
-    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.listings)) {
+    if (!isPlainRecord(parsed)) {
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted marketplace package registry snapshot is malformed.');
     }
-    this.listings.clear();
+    if (parsed.schema !== 'agent-os-marketplace-registry/v1') {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Unsupported marketplace package registry snapshot schema.');
+    }
+    const snapStoreId = typeof parsed.storeId === 'string' && parsed.storeId.trim() ? parsed.storeId.trim() : null;
+    if (sentinel && snapStoreId && snapStoreId !== sentinel.storeId) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storeId does not match initialization sentinel.');
+    }
+    if (!Array.isArray(parsed.listings)) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted listings collection is invalid.');
+    }
+    if (!isPlainRecord(parsed.slugGenerations)) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted slugGenerations collection is invalid.');
+    }
+    if (!Array.isArray(parsed.revokedPublisherDids)) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted revokedPublisherDids collection is invalid.');
+    }
+    if (!Array.isArray(parsed.revokedArtifactSha256s)) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted revokedArtifactSha256s collection is invalid.');
+    }
+    if (!isPlainRecord(parsed.activePublisherKeys)) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted activePublisherKeys collection is invalid.');
+    }
+    if (typeof parsed.revocationsUpdatedAt !== 'string' || !parsed.revocationsUpdatedAt.trim()) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted revocationsUpdatedAt timestamp is invalid.');
+    }
+    if (parsed.proofsByListingId !== undefined && !isPlainRecord(parsed.proofsByListingId)) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted proofsByListingId collection is invalid.');
+    }
+    if (parsed.archivedProofsByListingId !== undefined && !isPlainRecord(parsed.archivedProofsByListingId)) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted archivedProofsByListingId collection is invalid.');
+    }
+    if (parsed.proofsBySlug !== undefined && !isPlainRecord(parsed.proofsBySlug)) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted proofsBySlug collection is invalid.');
+    }
+
+    const nextListings = new Map<string, HostedMarketplaceListing>();
     for (const item of parsed.listings) {
-      if (item && typeof item.slug === 'string' && item.slug.trim()) {
-        const rev = Number.isInteger(item.revision) && item.revision >= 1 ? item.revision : 1;
-        const listingId =
-          typeof item.listingId === 'string' && item.listingId.trim() ? item.listingId.trim() : `pkg_${randomUUID()}`;
-        this.listings.set(item.slug, { ...item, revision: rev, listingId });
+      if (
+        !isPlainRecord(item) ||
+        typeof item.slug !== 'string' ||
+        !item.slug.trim() ||
+        typeof item.listingId !== 'string' ||
+        !item.listingId.trim() ||
+        typeof item.publisherDid !== 'string' ||
+        !item.publisherDid.trim() ||
+        !Number.isInteger(item.revision) ||
+        (item.revision as number) < 1 ||
+        !isPlainRecord(item.manifest) ||
+        typeof item.manifest.artifactSha256 !== 'string' ||
+        !/^[a-f0-9]{64}$/i.test(item.manifest.artifactSha256)
+      ) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted listing entry is malformed.');
       }
+      nextListings.set(item.slug, item as unknown as HostedMarketplaceListing);
     }
-    this.slugGenerations.clear();
-    if (parsed.slugGenerations && typeof parsed.slugGenerations === 'object') {
-      for (const [slug, gen] of Object.entries(parsed.slugGenerations)) {
-        if (typeof gen === 'number' && Number.isInteger(gen) && gen >= 0) {
-          this.slugGenerations.set(slug, gen);
+
+    const nextSlugGenerations = new Map<string, number>();
+    for (const [slug, gen] of Object.entries(parsed.slugGenerations)) {
+      if (typeof gen !== 'number' || !Number.isInteger(gen) || gen < 0) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted slugGenerations entry is invalid.');
+      }
+      nextSlugGenerations.set(slug, gen);
+    }
+    for (const [slug, item] of nextListings.entries()) {
+      nextSlugGenerations.set(slug, Math.max(nextSlugGenerations.get(slug) ?? 0, item.revision));
+    }
+
+    const nextRevokedDids = new Set<string>();
+    for (const did of parsed.revokedPublisherDids) {
+      if (typeof did !== 'string' || !did.trim()) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted revokedPublisherDids entry is invalid.');
+      }
+      nextRevokedDids.add(did.trim());
+    }
+
+    const nextRevokedShas = new Set<string>();
+    for (const sha of parsed.revokedArtifactSha256s) {
+      if (typeof sha !== 'string' || !/^[a-f0-9]{64}$/i.test(sha.trim())) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted revokedArtifactSha256s entry is invalid.');
+      }
+      nextRevokedShas.add(sha.trim().toLowerCase());
+    }
+
+    const nextActiveKeys = new Map<string, string>();
+    for (const [did, pem] of Object.entries(parsed.activePublisherKeys)) {
+      if (typeof pem !== 'string' || !pem.trim()) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted activePublisherKeys entry is invalid.');
+      }
+      nextActiveKeys.set(did, pem);
+    }
+
+    const nextProofsByListingId = new Map<string, VerifiedReputationProof[]>();
+    if (isPlainRecord(parsed.proofsByListingId)) {
+      for (const [lid, proofs] of Object.entries(parsed.proofsByListingId)) {
+        if (!Array.isArray(proofs)) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted proofsByListingId entry is invalid.');
         }
+        nextProofsByListingId.set(lid, proofs as VerifiedReputationProof[]);
       }
-    }
-    for (const [slug, item] of this.listings.entries()) {
-      this.slugGenerations.set(slug, Math.max(this.slugGenerations.get(slug) ?? 0, item.revision));
-    }
-    this.proofsBySlug.clear();
-    if (parsed.proofsBySlug && typeof parsed.proofsBySlug === 'object') {
+    } else if (isPlainRecord(parsed.proofsBySlug)) {
+      // One-time safe migration of legacy slug-keyed proofs: attach ONLY to a currently live listing
+      // whose artifactSha256 matches the proof's artifactSha256 (never inheriting onto a different artifact!).
       for (const [slug, proofs] of Object.entries(parsed.proofsBySlug)) {
-        if (Array.isArray(proofs)) {
-          this.proofsBySlug.set(slug, proofs);
+        if (!Array.isArray(proofs)) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted proofsBySlug entry is invalid.');
+        }
+        const live = nextListings.get(slug);
+        if (live) {
+          const liveSha = live.manifest.artifactSha256.toLowerCase();
+          const matching = (proofs as VerifiedReputationProof[]).filter(
+            (p) => typeof p?.artifactSha256 === 'string' && p.artifactSha256.trim().toLowerCase() === liveSha,
+          );
+          if (matching.length > 0) nextProofsByListingId.set(live.listingId, matching);
         }
       }
     }
+
+    const nextArchivedProofs = new Map<string, VerifiedReputationProof[]>();
+    if (isPlainRecord(parsed.archivedProofsByListingId)) {
+      for (const [lid, proofs] of Object.entries(parsed.archivedProofsByListingId)) {
+        if (!Array.isArray(proofs)) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted archivedProofsByListingId entry is invalid.');
+        }
+        nextArchivedProofs.set(lid, proofs as VerifiedReputationProof[]);
+      }
+    }
+
+    // All checks passed -> atomically swap live in-memory collections!
+    this.listings.clear();
+    for (const [k, v] of nextListings.entries()) this.listings.set(k, v);
+    this.slugGenerations.clear();
+    for (const [k, v] of nextSlugGenerations.entries()) this.slugGenerations.set(k, v);
     this.revokedPublisherDids.clear();
-    if (Array.isArray(parsed.revokedPublisherDids)) {
-      for (const did of parsed.revokedPublisherDids) {
-        if (typeof did === 'string' && did.trim()) this.revokedPublisherDids.add(did.trim());
-      }
-    }
+    for (const v of nextRevokedDids) this.revokedPublisherDids.add(v);
     this.revokedArtifactSha256s.clear();
-    if (Array.isArray(parsed.revokedArtifactSha256s)) {
-      for (const sha of parsed.revokedArtifactSha256s) {
-        if (typeof sha === 'string' && sha.trim()) this.revokedArtifactSha256s.add(sha.trim().toLowerCase());
-      }
-    }
+    for (const v of nextRevokedShas) this.revokedArtifactSha256s.add(v);
     this.activePublisherKeys.clear();
-    if (parsed.activePublisherKeys && typeof parsed.activePublisherKeys === 'object') {
-      for (const [did, pem] of Object.entries(parsed.activePublisherKeys)) {
-        if (typeof pem === 'string') this.activePublisherKeys.set(did, pem);
-      }
-    }
-    if (typeof parsed.revocationsUpdatedAt === 'string' && parsed.revocationsUpdatedAt.trim()) {
-      this.revocationsUpdatedAt = parsed.revocationsUpdatedAt;
-    }
+    for (const [k, v] of nextActiveKeys.entries()) this.activePublisherKeys.set(k, v);
+    this.proofsByListingId.clear();
+    for (const [k, v] of nextProofsByListingId.entries()) this.proofsByListingId.set(k, v);
+    this.archivedProofsByListingId.clear();
+    for (const [k, v] of nextArchivedProofs.entries()) this.archivedProofsByListingId.set(k, v);
+    this.revocationsUpdatedAt = parsed.revocationsUpdatedAt;
+    this.storeId = sentinel?.storeId ?? snapStoreId ?? this.storeId;
   }
 
   private saveToDisk(): void {
     if (!this.persistPath) return;
     mkdirSync(dirname(this.persistPath), { recursive: true });
+    const existingSentinel = this.readValidatedSentinel();
+    const effectiveStoreId = existingSentinel?.storeId ?? this.storeId ?? `mktreg_${randomUUID()}`;
+    this.storeId = effectiveStoreId;
+    const nowIso = new Date().toISOString();
     const snapshot: PersistedMarketplaceRegistrySnapshot = {
       schema: 'agent-os-marketplace-registry/v1',
+      storeId: effectiveStoreId,
       listings: [...this.listings.values()],
       slugGenerations: Object.fromEntries(this.slugGenerations.entries()),
-      proofsBySlug: Object.fromEntries(this.proofsBySlug.entries()),
+      proofsByListingId: Object.fromEntries(this.proofsByListingId.entries()),
+      archivedProofsByListingId: Object.fromEntries(this.archivedProofsByListingId.entries()),
       revokedPublisherDids: [...this.revokedPublisherDids].sort(),
       revokedArtifactSha256s: [...this.revokedArtifactSha256s].sort(),
       activePublisherKeys: Object.fromEntries(this.activePublisherKeys.entries()),
@@ -359,16 +608,36 @@ export class LiveMarketplaceRegistry {
       }
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Atomic marketplace package registry commit failed.');
     }
+    if (!existingSentinel) {
+      this.writeSentinelAtomic({
+        schemaVersion: 1,
+        storeId: effectiveStoreId,
+        initializedAt: nowIso,
+      });
+    }
+    if (this.lockDb) {
+      this.lockDb
+        .prepare(
+          `INSERT INTO registry_lock_meta(id, store_id, commit_seq, updated_at)
+           VALUES (1, ?, 1, ?)
+           ON CONFLICT(id) DO UPDATE SET store_id = excluded.store_id, commit_seq = commit_seq + 1, updated_at = excluded.updated_at`,
+        )
+        .run(effectiveStoreId, nowIso);
+    }
   }
 
-  getRevocationList(): PublisherRevocationList {
-    this.syncFromDisk();
+  private buildInMemoryRevocationList(): PublisherRevocationList {
     return {
       revokedPublisherDids: [...this.revokedPublisherDids].sort(),
       revokedArtifactSha256s: [...this.revokedArtifactSha256s].sort(),
       activePublisherKeys: Object.fromEntries(this.activePublisherKeys.entries()),
       updatedAt: this.revocationsUpdatedAt,
     };
+  }
+
+  getRevocationList(): PublisherRevocationList {
+    this.syncFromDisk();
+    return this.buildInMemoryRevocationList();
   }
 
   getSignedRevocationList(): SignedRevocationListEnvelope {
@@ -387,7 +656,7 @@ export class LiveMarketplaceRegistry {
   }
 
   revokePublisher(publisherDid: string): void {
-    this.withFileLock(() => {
+    this.withKernelLock(() => {
       this.syncFromDisk();
       this.revokedPublisherDids.add(publisherDid.trim());
       this.revocationsUpdatedAt = new Date().toISOString();
@@ -396,7 +665,7 @@ export class LiveMarketplaceRegistry {
   }
 
   revokeArtifactSha256(sha256: string): void {
-    this.withFileLock(() => {
+    this.withKernelLock(() => {
       this.syncFromDisk();
       this.revokedArtifactSha256s.add(sha256.trim().toLowerCase());
       this.revocationsUpdatedAt = new Date().toISOString();
@@ -405,7 +674,7 @@ export class LiveMarketplaceRegistry {
   }
 
   setActivePublisherKey(publisherDid: string, publicKeyPem: string): void {
-    this.withFileLock(() => {
+    this.withKernelLock(() => {
       this.syncFromDisk();
       this.activePublisherKeys.set(publisherDid.trim(), publicKeyPem.trim());
       this.revocationsUpdatedAt = new Date().toISOString();
@@ -561,14 +830,38 @@ export class LiveMarketplaceRegistry {
       };
     }
 
-    // Do NOT mutate `this.proofsBySlug` before ownership, moderation, and revocation checks succeed inside the lock!
-    const existingProofsPre = this.proofsBySlug.get(slug) ?? [];
-    const candidateProofs = input.reputationProofs?.length
-      ? [...existingProofsPre, ...input.reputationProofs]
-      : existingProofsPre;
-    const reputation = await computeProofBackedReputation(slug, candidateProofs);
+    // Scope candidate reputation proofs strictly to this exact artifact SHA-256 & publisher DID
+    // (and ONLY existing proofs for the SAME live listing incarnation + same artifact, NEVER inheriting from deleted listings!).
+    const targetSha = input.manifest.artifactSha256.trim().toLowerCase();
+    const existingPre = this.listings.get(slug);
+    const sameIncarnationProofs =
+      existingPre &&
+      existingPre.publisherDid === effectiveDid &&
+      existingPre.manifest.artifactSha256.trim().toLowerCase() === targetSha
+        ? (this.proofsByListingId.get(existingPre.listingId) ?? [])
+        : [];
+    const incomingMatchingProofs: VerifiedReputationProof[] = [];
+    if (Array.isArray(input.reputationProofs) && input.reputationProofs.length > 0) {
+      for (const p of input.reputationProofs) {
+        const singleCheck = await computeProofBackedReputation(slug, [p], {
+          artifactSha256: targetSha,
+          publisherDid: effectiveDid,
+          listingId: existingPre && existingPre.publisherDid === effectiveDid ? existingPre.listingId : undefined,
+        });
+        if (singleCheck.rejectedProofs.length === 0 && singleCheck.verifiedBuyerCount === 1) {
+          incomingMatchingProofs.push(p);
+        }
+      }
+    }
+    const candidateProofs = [...sameIncarnationProofs, ...incomingMatchingProofs];
+    const reputation = await computeProofBackedReputation(slug, candidateProofs, {
+      artifactSha256: targetSha,
+      publisherDid: effectiveDid,
+      listingId: existingPre && existingPre.publisherDid === effectiveDid ? existingPre.listingId : undefined,
+    });
 
-    // Serialize live moderation revalidation, strict disk reload, ownership check, revocation check, & atomic commit!
+    // Serialize live moderation revalidation, kernel SQLite lock, strict disk reload,
+    // FULL revocation + active signing key re-verification, ownership check, & atomic commit!
     const commitListing = (postMod: { suspended: boolean; unavailable?: boolean; appealRef?: string; error?: string }) => {
       if (postMod.unavailable) {
         return {
@@ -588,24 +881,22 @@ export class LiveMarketplaceRegistry {
         };
       }
       try {
-        return this.withFileLock(() => {
+        return this.withKernelLock(() => {
           this.syncFromDisk();
-          // Re-verify revocations against freshest persisted state inside lock!
-          const liveSha = input.manifest.artifactSha256.toLowerCase();
-          if (this.revokedPublisherDids.has(effectiveDid)) {
+          // Re-run FULL manifest + revocation + activePublisherKeys verification inside the serialized commit lock!
+          const commitVerify = verifyMarketplacePackageWithRevocation(
+            input.manifest,
+            input.artifactContent,
+            this.buildInMemoryRevocationList(),
+            { minSafetyScore: this.minSafetyScore },
+          );
+          if (!commitVerify.valid) {
             return {
               status: 403,
               ok: false,
-              code: 'PUBLISHER_REVOKED',
-              error: 'PUBLISHER_REVOKED: Publisher DID is revoked.',
-            };
-          }
-          if (this.revokedArtifactSha256s.has(liveSha)) {
-            return {
-              status: 403,
-              ok: false,
-              code: 'ARTIFACT_REVOKED',
-              error: 'ARTIFACT_REVOKED: Package artifact SHA-256 is revoked.',
+              code: commitVerify.code ?? 'MARKETPLACE_VERIFICATION_FAILED',
+              errors: commitVerify.errors,
+              error: commitVerify.errors.join('; '),
             };
           }
           const now = new Date().toISOString();
@@ -623,10 +914,22 @@ export class LiveMarketplaceRegistry {
           const nextRevision = prevHigh + 1;
           const listingId = existing?.listingId || `pkg_${randomUUID()}`;
           this.slugGenerations.set(slug, nextRevision);
-          const mergedProofsLive = input.reputationProofs?.length
-            ? [...(this.proofsBySlug.get(slug) ?? []), ...input.reputationProofs]
-            : (this.proofsBySlug.get(slug) ?? []);
-          this.proofsBySlug.set(slug, mergedProofsLive);
+          // If the same publisher replaced the artifact digest, archive prior artifact proofs cleanly so new artifact starts clean!
+          let scopedProofs: VerifiedReputationProof[];
+          if (existing && existing.manifest.artifactSha256.trim().toLowerCase() !== targetSha) {
+            const oldProofs = this.proofsByListingId.get(existing.listingId) ?? [];
+            if (oldProofs.length > 0) {
+              const prevArch = this.archivedProofsByListingId.get(existing.listingId) ?? [];
+              this.archivedProofsByListingId.set(existing.listingId, [...prevArch, ...oldProofs]);
+            }
+            scopedProofs = [...incomingMatchingProofs];
+          } else if (existing) {
+            scopedProofs = [...(this.proofsByListingId.get(existing.listingId) ?? []), ...incomingMatchingProofs];
+          } else {
+            // Brand new listing incarnation NEVER inherits proofs from any prior deleted listing!
+            scopedProofs = [...incomingMatchingProofs];
+          }
+          this.proofsByListingId.set(listingId, scopedProofs);
           const listing: HostedMarketplaceListing = {
             listingId,
             slug,
@@ -636,7 +939,7 @@ export class LiveMarketplaceRegistry {
             publishedAt: existing?.publishedAt ?? now,
             updatedAt: now,
             publisherDid: effectiveDid,
-            safetyScore: verifyRes.safetyReport.safetyScore,
+            safetyScore: commitVerify.safetyReport.safetyScore,
             reputation,
           };
           this.listings.set(slug, listing);
@@ -693,8 +996,8 @@ export class LiveMarketplaceRegistry {
         listingId: listing.listingId,
         revision: listing.revision,
         publisherDid: listing.publisherDid,
-        artifactSha256: listing.manifest.artifactSha256.toLowerCase(),
-        baseProofs: [...(this.proofsBySlug.get(slug) ?? [])],
+        artifactSha256: listing.manifest.artifactSha256.trim().toLowerCase(),
+        baseProofs: [...(this.proofsByListingId.get(listing.listingId) ?? [])],
       };
     } catch {
       return {
@@ -704,8 +1007,14 @@ export class LiveMarketplaceRegistry {
       };
     }
 
-    // Verify the incoming proof itself before touching any lock or disk snapshot!
-    const singleVerdict = await computeProofBackedReputation(slug, [proof]);
+    // Verify the incoming proof strictly against THIS listing's `(listingId, publisherDid, artifactSha256)`
+    // before touching any kernel lock or disk snapshot!
+    const proofBinding = {
+      artifactSha256: targetSnapshot.artifactSha256,
+      publisherDid: targetSnapshot.publisherDid,
+      listingId: targetSnapshot.listingId,
+    };
+    const singleVerdict = await computeProofBackedReputation(slug, [proof], proofBinding);
     if (singleVerdict.rejectedProofs.length > 0 || singleVerdict.verifiedBuyerCount === 0) {
       return {
         status: 400,
@@ -714,12 +1023,18 @@ export class LiveMarketplaceRegistry {
       };
     }
 
+    const boundProof: VerifiedReputationProof = {
+      ...proof,
+      listingId: targetSnapshot.listingId,
+      publisherDid: targetSnapshot.publisherDid,
+    };
+
     let baseProofs = targetSnapshot.baseProofs;
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const candidateProofs = [...baseProofs, proof];
-      const reputation = await computeProofBackedReputation(slug, candidateProofs);
+      const candidateProofs = [...baseProofs, boundProof];
+      const reputation = await computeProofBackedReputation(slug, candidateProofs, proofBinding);
       try {
-        const outcome = this.withFileLock<
+        const outcome = this.withKernelLock<
           | { kind: 'done'; result: { status: number; ok: boolean; reputation?: ProofBackedReputationSummary; error?: string } }
           | { kind: 'retry'; freshProofs: VerifiedReputationProof[] }
         >(() => {
@@ -730,7 +1045,7 @@ export class LiveMarketplaceRegistry {
             liveListing.listingId !== targetSnapshot.listingId ||
             liveListing.revision !== targetSnapshot.revision ||
             liveListing.publisherDid !== targetSnapshot.publisherDid ||
-            liveListing.manifest.artifactSha256.toLowerCase() !== targetSnapshot.artifactSha256
+            liveListing.manifest.artifactSha256.trim().toLowerCase() !== targetSnapshot.artifactSha256
           ) {
             return {
               kind: 'done',
@@ -754,11 +1069,21 @@ export class LiveMarketplaceRegistry {
               },
             };
           }
-          const liveProofs = this.proofsBySlug.get(slug) ?? [];
+          const liveProofs = this.proofsByListingId.get(liveListing.listingId) ?? [];
           if (liveProofs.length !== baseProofs.length) {
             return { kind: 'retry', freshProofs: [...liveProofs] };
           }
-          this.proofsBySlug.set(slug, candidateProofs);
+          if (reputation.rejectedProofs.some((r) => r.proofId === boundProof.proofId)) {
+            return {
+              kind: 'done',
+              result: {
+                status: 400,
+                ok: false,
+                error: `Reputation proof rejected (${reputation.rejectedProofs.find((r) => r.proofId === boundProof.proofId)?.reason ?? 'INVALID_PROOF'}).`,
+              },
+            };
+          }
+          this.proofsByListingId.set(liveListing.listingId, candidateProofs);
           liveListing.reputation = reputation;
           liveListing.updatedAt = new Date().toISOString();
           this.saveToDisk();
@@ -825,7 +1150,7 @@ export class LiveMarketplaceRegistry {
     opts?: { isAdmin?: boolean; revokeArtifact?: boolean },
   ): { status: number; ok: boolean; code: string; deleted?: string; revokedArtifactSha256?: string; error?: string } {
     try {
-      return this.withFileLock(() => {
+      return this.withKernelLock(() => {
         this.syncFromDisk();
         const listing = this.listings.get(slug);
         if (!listing) {
@@ -843,6 +1168,13 @@ export class LiveMarketplaceRegistry {
           };
         }
         this.slugGenerations.set(slug, Math.max(this.slugGenerations.get(slug) ?? 0, listing.revision));
+        // Archive historical proofs under the deleted listingId so a future replacement NEVER inherits them!
+        const existingProofs = this.proofsByListingId.get(listing.listingId);
+        if (existingProofs && existingProofs.length > 0) {
+          const prevArch = this.archivedProofsByListingId.get(listing.listingId) ?? [];
+          this.archivedProofsByListingId.set(listing.listingId, [...prevArch, ...existingProofs]);
+          this.proofsByListingId.delete(listing.listingId);
+        }
         this.listings.delete(slug);
         let revokedSha: string | undefined;
         if (opts?.revokeArtifact && listing.manifest.artifactSha256) {
