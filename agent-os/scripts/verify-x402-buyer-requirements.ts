@@ -22,21 +22,28 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   attachBuyerProofToPaymentPayload,
   buildConcordiumBuyerProofStatements,
+  buildX402BuyerProofVerifierUnavailable503,
   BUYER_PROOF_CHAIN_VERIFIER_REQUIRED_CODE,
   BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE,
   BUYER_PROOF_INVALID_CODE,
   BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED_CODE,
+  BUYER_PROOF_REQUIRED_CODE,
+  BUYER_PROOF_VERIFIER_UNAVAILABLE_CODE,
+  classifyX402BuyerProofHttpResponse,
   computeConcordiumBuyerProofChallengeV1,
   computeConcordiumBuyerProofChallengeV2,
   CONCORDIUM_BUYER_PROOF_INFO_TYPE,
   CONCORDIUM_MAINNET_GENESIS_CAIP2,
   derivePayerAddressFromBuyerProofKey,
   evaluateAssuranceMinimumLevel,
+  fetchBuyerProofRequestChallenge,
+  inspectX402Endpoint,
   isValidRfc3339DateTime,
   parseBuyerRequirementsFrom402,
   validateConcordiumBuyerProofEnvelopeStructure,
@@ -334,8 +341,8 @@ async function run(): Promise<void> {
   assert.equal(revokedCred.valid, false);
   if (!revokedCred.valid) assert.equal(revokedCred.code, BUYER_PROOF_INVALID_CODE);
 
-  // With chainVerifier passing all 4 on-chain checks -> valid: true & chainVerified: true
-  const verifiedOnChain = await verifyConcordiumBuyerProofEnvelope({
+  // Missing verified statement evidence (neither chainVerifier.verifiedStatements nor extractedStatements) MUST fail closed!
+  const missingStmtEvidence = await verifyConcordiumBuyerProofEnvelope({
     requirements: parsed.info,
     paymentNetwork: 'eip155:8453',
     payerAddress: mixedCaseBaseAddr,
@@ -349,8 +356,79 @@ async function run(): Promise<void> {
       credentialIdentityProviderIndex: 0,
     }),
   });
+  assert.equal(missingStmtEvidence.valid, false, 'Must fail closed when verified ZKP statements are absent');
+  if (!missingStmtEvidence.valid) assert.equal(missingStmtEvidence.code, BUYER_PROOF_INVALID_CODE);
+
+  // Extra narrower statement alongside a valid statement MUST fail closed (prevents over-disclosure)!
+  const extraNarrowerStmt = await verifyConcordiumBuyerProofEnvelope({
+    requirements: parsed.info,
+    paymentNetwork: 'eip155:8453',
+    payerAddress: mixedCaseBaseAddr,
+    resourceOrigin: 'https://api.example.com',
+    proofInfo: v2ProofInfo,
+    referenceDate: fixedUtc,
+    chainVerifier: async () => ({
+      presentationValid: true,
+      credentialActive: true,
+      accountOrCis8Bound: true,
+      credentialIdentityProviderIndex: 0,
+      verifiedStatements: [
+        ...buildConcordiumBuyerProofStatements(parsed.info.facts, fixedUtc),
+        { type: 'AttributeInRange', attributeTag: 'dob', lower: '19900101', upper: '19950101' },
+      ],
+    }),
+  });
+  assert.equal(extraNarrowerStmt.valid, false, 'Extra narrower statement alongside valid statements MUST be rejected');
+  if (!extraNarrowerStmt.valid) assert.equal(extraNarrowerStmt.code, BUYER_PROOF_INVALID_CODE);
+
+  // A malformed JSON number in a statement must give a typed refusal, never a thrown TypeError.
+  const invalidBound = await verifyConcordiumBuyerProofEnvelope({
+    requirements: parsed.info,
+    paymentNetwork: 'eip155:8453',
+    payerAddress: mixedCaseBaseAddr,
+    resourceOrigin: 'https://api.example.com',
+    proofInfo: v2ProofInfo,
+    referenceDate: fixedUtc,
+    chainVerifier: async () => ({
+      presentationValid: true,
+      credentialActive: true,
+      accountOrCis8Bound: true,
+      credentialIdentityProviderIndex: 0,
+      verifiedStatements: buildConcordiumBuyerProofStatements(parsed.info.facts, fixedUtc).map(stmt =>
+        stmt.type === 'AttributeInRange' && stmt.attributeTag === 'dob'
+          ? { ...stmt, upper: Number(stmt.upper) as unknown as string }
+          : stmt,
+      ),
+    }),
+  });
+  assert.equal(invalidBound.valid, false, 'Numeric DOB upper boundary must fail closed');
+  if (!invalidBound.valid) assert.equal(invalidBound.code, BUYER_PROOF_INVALID_CODE);
+
+  // With chainVerifier passing all on-chain checks + exact verifiedStatements -> valid: true & chainVerified: true
+  const verifiedOnChain = await verifyConcordiumBuyerProofEnvelope({
+    requirements: parsed.info,
+    paymentNetwork: 'eip155:8453',
+    payerAddress: mixedCaseBaseAddr,
+    resourceOrigin: 'https://api.example.com',
+    proofInfo: v2ProofInfo,
+    referenceDate: fixedUtc,
+    chainVerifier: async () => ({
+      presentationValid: true,
+      credentialActive: true,
+      accountOrCis8Bound: true,
+      credentialIdentityProviderIndex: 0,
+      verifiedStatements: buildConcordiumBuyerProofStatements(parsed.info.facts, fixedUtc),
+    }),
+  });
   assert.equal(verifiedOnChain.valid, true);
-  if (verifiedOnChain.valid) assert.equal(verifiedOnChain.chainVerified, true);
+  if (verifiedOnChain.valid) {
+    assert.equal(verifiedOnChain.chainVerified, true);
+    assert.equal(
+      verifiedOnChain.payerControlProven,
+      false,
+      'origin+payer is person-vouching-for-address and MUST NOT be reported as proof of address control',
+    );
+  }
 
   // 8. PR #4767 schema alignment: minimumLevel { framework, level } + strict challenge XOR (url vs value+expiresAt)
   const validMinLevelAndInline = parseBuyerRequirementsFrom402({
@@ -715,35 +793,93 @@ async function run(): Promise<void> {
       accountOrCis8Bound: true,
       credentialIdentityProviderIndex: 0,
       issuerAssurance: { framework: 'eidas', level: 'high' },
+      verifiedStatements: buildConcordiumBuyerProofStatements([...evmPayerKeyReq.facts]),
     }),
   });
   assert.equal(highAssurancePass.valid, true);
+  if (highAssurancePass.valid) {
+    assert.equal(highAssurancePass.payerControlProven, true, 'payer-key binding proves cryptographic address control');
+  }
 
-  // 12. EU-27 vs NO/CH & UTC payment-day rollover vectors
+  // 12. Exact #4767 (afc2325) privacy-preserving EU-27 / embargo / UTC 31-day date & leap-day checks
   const utcRolloverDate = new Date(fixturePack.countryAndUtcFacts.utcRolloverReferenceIso);
+  const eu27Codes = [
+    'AT', 'BE', 'BG', 'CY', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'HU',
+    'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PL', 'PT', 'RO', 'SE', 'SI', 'SK',
+  ];
+  // Separate country-membership knowledge from permitted statement shape:
   for (const okCountry of fixturePack.countryAndUtcFacts.euResidenceAccepted) {
-    const res = verifyConcordiumBuyerProofStatementsCoverFacts(
+    assert.equal(eu27Codes.includes(okCountry), true, `EU-27 membership table must contain ${okCountry}`);
+    // A singleton subset MUST be rejected to protect buyer privacy against country over-disclosure!
+    const singletonRes = verifyConcordiumBuyerProofStatementsCoverFacts(
       [{ type: 'AttributeInSet', attributeTag: 'countryOfResidence', set: [okCountry] }],
       ['eu-residence'],
       utcRolloverDate,
     );
-    assert.equal(res.ok, true, `EU-27 member ${okCountry} should satisfy eu-residence`);
+    assert.equal(singletonRes.ok, false, `Narrower singleton EU set [${okCountry}] must be rejected`);
   }
   for (const badCountry of fixturePack.countryAndUtcFacts.euResidenceRejected) {
-    const res = verifyConcordiumBuyerProofStatementsCoverFacts(
-      [{ type: 'AttributeInSet', attributeTag: 'countryOfResidence', set: [badCountry] }],
+    assert.equal(eu27Codes.includes(badCountry), false, `Non-EU-27 country ${badCountry} must NOT be in EU-27`);
+    const extraRes = verifyConcordiumBuyerProofStatementsCoverFacts(
+      [{ type: 'AttributeInSet', attributeTag: 'countryOfResidence', set: [...eu27Codes, badCountry] }],
       ['eu-residence'],
       utcRolloverDate,
     );
-    assert.equal(res.ok, false, `Non-EU-27 country ${badCountry} must NOT satisfy eu-residence`);
+    assert.equal(extraRes.ok, false, `EU-27 plus non-member ${badCountry} must be rejected`);
   }
+  // Exact 27-code set (reordered) passes; subset, duplicate replacing a code, and EEA addition fail:
+  for (const [fact, attributeTag] of [
+    ['eu-residence', 'countryOfResidence'],
+    ['eu-nationality', 'nationality'],
+  ] as const) {
+    assert.equal(
+      verifyConcordiumBuyerProofStatementsCoverFacts(
+        [{ type: 'AttributeInSet', attributeTag, set: [...eu27Codes].reverse() }],
+        [fact],
+        utcRolloverDate,
+      ).ok,
+      true,
+    );
+    assert.equal(
+      verifyConcordiumBuyerProofStatementsCoverFacts(
+        [{ type: 'AttributeInSet', attributeTag, set: [...eu27Codes.slice(1), eu27Codes[1]] }],
+        [fact],
+        utcRolloverDate,
+      ).ok,
+      false,
+    );
+  }
+  // Exact embargo set (CU, IR, KP) on BOTH nationality and countryOfResidence:
+  assert.equal(
+    verifyConcordiumBuyerProofStatementsCoverFacts(
+      [
+        { type: 'AttributeNotInSet', attributeTag: 'nationality', set: ['KP', 'CU', 'IR'] },
+        { type: 'AttributeNotInSet', attributeTag: 'countryOfResidence', set: ['IR', 'KP', 'CU'] },
+      ],
+      ['outside-embargo'],
+      utcRolloverDate,
+    ).ok,
+    true,
+  );
+  assert.equal(
+    verifyConcordiumBuyerProofStatementsCoverFacts(
+      [
+        { type: 'AttributeNotInSet', attributeTag: 'nationality', set: ['CU', 'IR', 'KP', 'AU'] },
+        { type: 'AttributeNotInSet', attributeTag: 'countryOfResidence', set: ['CU', 'IR', 'KP'] },
+      ],
+      ['outside-embargo'],
+      utcRolloverDate,
+    ).ok,
+    false,
+  );
+  // Exact date bounds (18000101 lower, 99991231 upper, 31-day window, leap-day calendar validity):
   assert.equal(
     verifyConcordiumBuyerProofStatementsCoverFacts(
       [
         {
           type: 'AttributeInRange',
           attributeTag: 'dob',
-          lower: '19000101',
+          lower: '18000101',
           upper: fixturePack.countryAndUtcFacts.expectedAdultUpperYyyymmdd,
         },
         {
@@ -765,6 +901,22 @@ async function run(): Promise<void> {
           type: 'AttributeInRange',
           attributeTag: 'dob',
           lower: '19000101',
+          upper: fixturePack.countryAndUtcFacts.expectedAdultUpperYyyymmdd,
+        },
+      ],
+      ['adult'],
+      utcRolloverDate,
+    ).ok,
+    false,
+    'Old lower bound 19000101 must be rejected under afc2325',
+  );
+  assert.equal(
+    verifyConcordiumBuyerProofStatementsCoverFacts(
+      [
+        {
+          type: 'AttributeInRange',
+          attributeTag: 'dob',
+          lower: '18000101',
           upper: fixturePack.countryAndUtcFacts.rejectedAdultUpperYyyymmdd,
         },
       ],
@@ -773,14 +925,395 @@ async function run(): Promise<void> {
     ).ok,
     false,
   );
+  const leapUpper = buildConcordiumBuyerProofStatements(['adult'], new Date('2028-02-29T00:00:00Z'))[0];
+  assert.equal(leapUpper.type, 'AttributeInRange');
+  if (leapUpper.type === 'AttributeInRange') {
+    assert.equal(leapUpper.lower, '18000101');
+    assert.equal(leapUpper.upper, '20100301', 'UTC 2028-02-29 exclusive upper bound A(2028-02-29) must be 20100301');
+    assert.ok('20100228' < leapUpper.upper && '20100301' >= leapUpper.upper);
+  }
+  // Full 19e9bde adult UTC boundary matrix (exclusive upper A(D) = (D + 1 UTC day) - 18y) + Feb 27 negative leap-day control:
+  const adultWindowCases: Array<[string, string, string, string]> = [
+    ['2026-02-27', '20080128', '20080228', '20080127'],
+    ['2026-02-28', '20080129', '20080301', '20080128'],
+    ['2026-03-01', '20080130', '20080302', '20080129'],
+    ['2026-12-18', '20081118', '20081219', '20081117'],
+    ['2028-02-28', '20100129', '20100229', '20100128'],
+    ['2028-02-29', '20100130', '20100301', '20100129'],
+    ['2028-03-01', '20100131', '20100302', '20100130'],
+    ['2028-03-30', '20100229', '20100331', '20100228'],
+  ];
+  for (const [day, minUpper, maxUpper, staleUpper] of adultWindowCases) {
+    const ref = new Date(`${day}T23:59:59Z`);
+    const builtAdult = buildConcordiumBuyerProofStatements(['adult'], ref)[0];
+    assert.equal(builtAdult.type, 'AttributeInRange');
+    if (builtAdult.type === 'AttributeInRange') {
+      assert.equal(builtAdult.lower, '18000101');
+      assert.equal(builtAdult.upper, maxUpper, `Builder adult upper for ${day}`);
+    }
+    assert.equal(
+      verifyConcordiumBuyerProofStatementsCoverFacts(
+        [{ type: 'AttributeInRange', attributeTag: 'dob', lower: '18000101', upper: minUpper }],
+        ['adult'],
+        ref,
+      ).ok,
+      true,
+      `Minimum allowed adult upper ${minUpper} on ${day}`,
+    );
+    assert.equal(
+      verifyConcordiumBuyerProofStatementsCoverFacts(
+        [{ type: 'AttributeInRange', attributeTag: 'dob', lower: '18000101', upper: maxUpper }],
+        ['adult'],
+        ref,
+      ).ok,
+      true,
+      `Maximum allowed adult upper ${maxUpper} on ${day}`,
+    );
+    assert.equal(
+      verifyConcordiumBuyerProofStatementsCoverFacts(
+        [{ type: 'AttributeInRange', attributeTag: 'dob', lower: '18000101', upper: staleUpper }],
+        ['adult'],
+        ref,
+      ).ok,
+      false,
+      `Stale adult upper ${staleUpper} on ${day} must be rejected`,
+    );
+  }
+  // Feb 29, 2008 birthday: excluded on 2026-02-27 (upper 20080228), included on 2026-02-28 (upper 20080301)
+  const feb27Upper = (buildConcordiumBuyerProofStatements(['adult'], new Date('2026-02-27T12:00:00Z'))[0] as any).upper;
+  const feb28Upper = (buildConcordiumBuyerProofStatements(['adult'], new Date('2026-02-28T12:00:00Z'))[0] as any).upper;
+  assert.equal('20080229' < feb27Upper, false, '2008-02-29 must be excluded on 2026-02-27');
+  assert.equal('20080229' < feb28Upper, true, '2008-02-29 must be included on 2026-02-28');
+  // Timezone offset must resolve UTC day BEFORE adding 1 day (2026-12-19T01:00:00+07:00 == 2026-12-18T18:00:00Z -> 20081219)
+  assert.equal(
+    (buildConcordiumBuyerProofStatements(['adult'], new Date('2026-12-19T01:00:00+07:00'))[0] as any).upper,
+    '20081219',
+  );
+  // Strict raw country-code comparison (no trim/uppercase normalization):
+  for (const fact of ['outside-embargo', 'eu-nationality', 'eu-residence'] as const) {
+    const ref = new Date('2026-12-18T00:00:00Z');
+    const canonicalReversed = buildConcordiumBuyerProofStatements([fact], ref).map((s) =>
+      s.type === 'AttributeInSet' || s.type === 'AttributeNotInSet' ? { ...s, set: [...s.set].reverse() } : s,
+    );
+    assert.equal(verifyConcordiumBuyerProofStatementsCoverFacts(canonicalReversed, [fact], ref).ok, true);
+    const lowered = canonicalReversed.map((s) =>
+      s.type === 'AttributeInSet' || s.type === 'AttributeNotInSet'
+        ? { ...s, set: [s.set[0].toLowerCase(), ...s.set.slice(1)] }
+        : s,
+    );
+    assert.equal(verifyConcordiumBuyerProofStatementsCoverFacts(lowered, [fact], ref).ok, false, `${fact} must reject lowercase country code`);
+    const padded = canonicalReversed.map((s) =>
+      s.type === 'AttributeInSet' || s.type === 'AttributeNotInSet'
+        ? { ...s, set: [`${s.set[0]} `, ...s.set.slice(1)] }
+        : s,
+    );
+    assert.equal(verifyConcordiumBuyerProofStatementsCoverFacts(padded, [fact], ref).ok, false, `${fact} must reject whitespace-padded country code`);
+  }
+
+  // 13. Same-origin challenge.url binding for BOTH seller & facilitator + transport redirect refusal
+  const facUrl = 'https://facilitator.example';
+  for (const who of ['seller', 'facilitator'] as const) {
+    const parseCh = (url: string, opts?: { facilitatorUrl?: string }) =>
+      parseBuyerRequirementsFrom402(
+        {
+          x402Version: 2,
+          resource: { url: 'https://seller.example/data' },
+          extensions: {
+            [X402_BUYER_REQUIREMENTS_EXTENSION_KEY]: {
+              info: {
+                facts: ['adult'],
+                accepted: [{ proof: 'example-request-proof', binding: 'request', verifier: who, challenge: { url } }],
+              },
+            },
+          },
+        },
+        { resourceUrl: 'https://seller.example/data', ...opts },
+      );
+    assert.equal(parseCh('https://seller.example:443/proof').valid, true);
+    assert.equal(parseCh('https://seller.example:8443/proof').valid, false);
+    assert.equal(parseCh(`${facUrl}/proof`).valid, false);
+    assert.equal(parseCh('https://seller.example/proof', { facilitatorUrl: facUrl }).valid, true);
+    assert.equal(parseCh(`${facUrl}/proof`, { facilitatorUrl: facUrl }).valid, false);
+    assert.equal(parseCh('http://seller.example/proof').valid, false);
+  }
+
+  // 14. Live HTTP wire-response tests: challenge redirect refusal, 402 required/invalid reasons,
+  //     503 buyer_proof_verifier_unavailable vs generic 503, and outside-embargo-only service lifecycle!
+  let sellerSettlements = 0;
+  let sellerDispatches = 0;
+  let sellerOutage = false;
+  const embargoReqInfo = {
+    facts: ['outside-embargo'] as const,
+    accepted: [
+      {
+        proof: 'concordium-buyer-proof',
+        version: 1,
+        binding: 'payer-account' as const,
+        verifier: 'facilitator' as const,
+        networks: [CONCORDIUM_MAINNET_GENESIS_CAIP2],
+        issuers: { network: 'mainnet', identityProviders: [0, 1] },
+      },
+    ],
+  };
+  const encodePaymentReqHeader = (obj: Record<string, unknown>): string =>
+    Buffer.from(JSON.stringify(obj), 'utf8').toString('base64');
+
+  let lastChallengePostBody: unknown = null;
+  let lastChallengeMethod: string | undefined;
+  const wireServer = createServer(async (req, res) => {
+    const port = (wireServer.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
+    const urlPath = req.url || '/';
+    if (urlPath === '/challenge-ok') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ value: 'nonce-123456', expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+      return;
+    }
+    if (urlPath === '/challenge-post-only') {
+      let raw = '';
+      for await (const chunk of req) raw += chunk.toString();
+      lastChallengeMethod = req.method;
+      if (req.method !== 'POST') {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      if (!/^application\/json(?:;|$)/i.test(String(req.headers['content-type'] || ''))) {
+        res.writeHead(415);
+        res.end();
+        return;
+      }
+      lastChallengePostBody = JSON.parse(raw);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ value: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+      return;
+    }
+    if (urlPath === '/challenge-redirect') {
+      res.writeHead(302, { location: 'https://evil.example/steal-challenge' });
+      res.end();
+      return;
+    }
+    const baseQuote = {
+      x402Version: 2,
+      resource: { url: `${base}${urlPath}` },
+      accepts: [
+        {
+          scheme: 'exact',
+          network: CONCORDIUM_MAINNET_GENESIS_CAIP2,
+          amount: '1000000',
+          asset: 'CCD',
+          payTo: '3HFbRLEGSVUsebprTBmTvpdbTkHg4ncutEYWf4EEaQfgQae9v3',
+          maxTimeoutSeconds: 120,
+          extra: { feePayer: '4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H' },
+        },
+      ],
+      extensions: {
+        [X402_BUYER_REQUIREMENTS_EXTENSION_KEY]: { info: embargoReqInfo },
+      },
+    };
+    if (urlPath === '/quote-ordinary') {
+      res.writeHead(402, { 'PAYMENT-REQUIRED': encodePaymentReqHeader(baseQuote) });
+      res.end();
+      return;
+    }
+    if (urlPath === '/quote-proof-required-missing-ext') {
+      const { extensions: _omitted, ...withoutExt } = baseQuote;
+      res.writeHead(402, {
+        'PAYMENT-REQUIRED': encodePaymentReqHeader({ ...withoutExt, error: BUYER_PROOF_REQUIRED_CODE }),
+      });
+      res.end();
+      return;
+    }
+    if (urlPath === '/quote-proof-required') {
+      res.writeHead(402, {
+        'PAYMENT-REQUIRED': encodePaymentReqHeader({ ...baseQuote, error: BUYER_PROOF_REQUIRED_CODE }),
+      });
+      res.end();
+      return;
+    }
+    if (urlPath === '/quote-proof-invalid') {
+      res.writeHead(402, {
+        'PAYMENT-REQUIRED': encodePaymentReqHeader({ ...baseQuote, error: BUYER_PROOF_INVALID_CODE }),
+      });
+      res.end();
+      return;
+    }
+    if (urlPath === '/outage-verifier') {
+      const r503 = buildX402BuyerProofVerifierUnavailable503(30);
+      res.writeHead(r503.status, r503.headers);
+      res.end(JSON.stringify(r503.body));
+      return;
+    }
+    if (urlPath === '/outage-generic') {
+      res.writeHead(503, { 'content-type': 'application/json', 'retry-after': '15' });
+      res.end(JSON.stringify({ error: 'upstream_maintenance' }));
+      return;
+    }
+    if (urlPath === '/embargo-only') {
+      const proofHdr = String(req.headers['x-test-proof'] || '');
+      if (!proofHdr) {
+        res.writeHead(402, {
+          'PAYMENT-REQUIRED': encodePaymentReqHeader({ ...baseQuote, error: BUYER_PROOF_REQUIRED_CODE }),
+        });
+        res.end();
+        return;
+      }
+      if (proofHdr === 'invalid') {
+        res.writeHead(402, {
+          'PAYMENT-REQUIRED': encodePaymentReqHeader({ ...baseQuote, error: BUYER_PROOF_INVALID_CODE }),
+        });
+        res.end();
+        return;
+      }
+      if (sellerOutage) {
+        const r503 = buildX402BuyerProofVerifierUnavailable503(30);
+        res.writeHead(r503.status, r503.headers);
+        res.end(JSON.stringify(r503.body));
+        return;
+      }
+      sellerSettlements += 1;
+      sellerDispatches += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, delivered: 'embargo-only-result' }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((r) => wireServer.listen(0, '127.0.0.1', () => r()));
+  const wirePort = (wireServer.address() as { port: number }).port;
+  const wireBase = `http://127.0.0.1:${wirePort}`;
+  try {
+    // Transport-boundary challenge fetch: POST with exact selectedPaymentRequirements (both seller & facilitator),
+    // multi-offer refusal without selection, and 302 cross-origin redirect fail-closed!
+    const selectedOffer = {
+      scheme: 'exact',
+      network: CONCORDIUM_MAINNET_GENESIS_CAIP2,
+      amount: '2000000',
+      asset: 'CCD',
+      payTo: '3HFbRLEGSVUsebprTBmTvpdbTkHg4ncutEYWf4EEaQfgQae9v3',
+      maxTimeoutSeconds: 120,
+      extra: { feePayer: '4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H' },
+    };
+    for (const role of ['seller', 'facilitator'] as const) {
+      lastChallengeMethod = undefined;
+      lastChallengePostBody = null;
+      const chPost = await fetchBuyerProofRequestChallenge(`${wireBase}/challenge-post-only`, {
+        verifier: role,
+        resourceUrl: `${wireBase}/embargo-only`,
+        allowLoopbackHttp: true,
+        selectedPaymentRequirements: selectedOffer,
+      });
+      assert.equal(chPost.ok, true, `POST challenge fetch must succeed for verifier=${role}`);
+      assert.equal(lastChallengeMethod, 'POST');
+      assert.deepEqual(lastChallengePostBody, selectedOffer);
+    }
+    const chMissingChoice = await fetchBuyerProofRequestChallenge(`${wireBase}/challenge-post-only`, {
+      verifier: 'seller',
+      resourceUrl: `${wireBase}/embargo-only`,
+      allowLoopbackHttp: true,
+      availableOffersCount: 2,
+    });
+    assert.equal(chMissingChoice.ok, false, 'Multi-offer challenge fetch without selectedPaymentRequirements must fail closed');
+    const chOk = await fetchBuyerProofRequestChallenge(`${wireBase}/challenge-ok`, {
+      verifier: 'facilitator',
+      resourceUrl: `${wireBase}/embargo-only`,
+      allowLoopbackHttp: true,
+    });
+    assert.equal(chOk.ok, true);
+    const chRedir = await fetchBuyerProofRequestChallenge(`${wireBase}/challenge-redirect`, {
+      verifier: 'facilitator',
+      resourceUrl: `${wireBase}/embargo-only`,
+      allowLoopbackHttp: true,
+    });
+    assert.equal(chRedir.ok, false, 'Cross-origin redirect on challenge.url MUST be rejected at transport boundary');
+    if (!chRedir.ok) assert.equal(chRedir.code, BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE);
+
+    // Preflight wire classification: ordinary 402 vs buyer_proof_required vs buyer_proof_invalid vs missing-extension vs 503
+    const pOrdinary = await inspectX402Endpoint(`${wireBase}/quote-ordinary`, { allowLoopbackHttp: true });
+    assert.equal(pOrdinary.httpStatus, 402);
+    assert.equal(pOrdinary.safeToPay, true);
+    assert.equal(pOrdinary.buyerProofError, undefined);
+
+    const pRequired = await inspectX402Endpoint(`${wireBase}/quote-proof-required`, { allowLoopbackHttp: true });
+    assert.equal(pRequired.httpStatus, 402);
+    assert.equal(pRequired.quotes.some((q) => q.valid), true);
+    assert.equal(pRequired.safeToPay, false, 'Explicit buyer_proof_required must report safeToPay: false');
+    assert.equal(pRequired.buyerProofError, BUYER_PROOF_REQUIRED_CODE);
+    assert.equal(pRequired.buyerProofAction, 'attach_proof');
+    assert.equal(pRequired.errorReason, BUYER_PROOF_REQUIRED_CODE);
+
+    const pMissingExt = await inspectX402Endpoint(`${wireBase}/quote-proof-required-missing-ext`, { allowLoopbackHttp: true });
+    assert.equal(pMissingExt.httpStatus, 402);
+    assert.equal(pMissingExt.safeToPay, false);
+    assert.ok(pMissingExt.issues.length > 0, '402 buyer_proof_required without repeated buyer-requirements extension must report a protocol issue');
+
+    const pInvalid = await inspectX402Endpoint(`${wireBase}/quote-proof-invalid`, { allowLoopbackHttp: true });
+    assert.equal(pInvalid.httpStatus, 402);
+    assert.equal(pInvalid.buyerProofError, BUYER_PROOF_INVALID_CODE);
+    assert.equal(pInvalid.buyerProofAction, 'do_not_resubmit_invalid_proof');
+    assert.equal(pInvalid.safeToPay, false);
+    assert.notEqual(pRequired.buyerProofAction, pInvalid.buyerProofAction, '402 required vs invalid must be distinct');
+
+    const pVerifOut = await inspectX402Endpoint(`${wireBase}/outage-verifier`, { allowLoopbackHttp: true });
+    assert.equal(pVerifOut.httpStatus, 503);
+    assert.equal(pVerifOut.buyerProofError, BUYER_PROOF_VERIFIER_UNAVAILABLE_CODE);
+    assert.equal(pVerifOut.buyerProofAction, 'retry_later_preserving_proof');
+    assert.equal(pVerifOut.retryAfterSeconds, 30);
+    assert.equal(pVerifOut.safeToPay, false);
+
+    const pGenOut = await inspectX402Endpoint(`${wireBase}/outage-generic`, { allowLoopbackHttp: true });
+    assert.equal(pGenOut.httpStatus, 503);
+    assert.equal(pGenOut.buyerProofError, undefined, 'Generic 503 MUST NOT be misclassified as buyer_proof_verifier_unavailable');
+    assert.equal(pGenOut.buyerProofAction, 'retry_service_unavailable');
+    assert.equal(pGenOut.retryAfterSeconds, 15);
+    assert.equal(pGenOut.safeToPay, false);
+
+    // outside-embargo-only service: zero settlements/dispatches on missing, invalid, and 503 outage; 1 completion after recovery!
+    const rMissing = await inspectX402Endpoint(`${wireBase}/embargo-only`, { allowLoopbackHttp: true });
+    assert.equal(rMissing.buyerProofError, BUYER_PROOF_REQUIRED_CODE);
+    const rBad = await inspectX402Endpoint(`${wireBase}/embargo-only`, {
+      allowLoopbackHttp: true,
+      headers: { 'x-test-proof': 'invalid' },
+    });
+    assert.equal(rBad.buyerProofError, BUYER_PROOF_INVALID_CODE);
+    sellerOutage = true;
+    const rOutage = await inspectX402Endpoint(`${wireBase}/embargo-only`, {
+      allowLoopbackHttp: true,
+      headers: { 'x-test-proof': 'valid-embargo-proof' },
+    });
+    assert.equal(rOutage.buyerProofError, BUYER_PROOF_VERIFIER_UNAVAILABLE_CODE);
+    assert.equal(rOutage.retryAfterSeconds, 30);
+    assert.equal(sellerSettlements, 0, 'Zero settlements on proof refusal or verifier outage');
+    assert.equal(sellerDispatches, 0, 'Zero provider dispatches on proof refusal or verifier outage');
+
+    // Recover verifier & retry preserving still-valid proof -> single completion!
+    sellerOutage = false;
+    const recoveredHttp = await fetch(`${wireBase}/embargo-only`, {
+      headers: { 'x-test-proof': 'valid-embargo-proof' },
+    });
+    assert.equal(recoveredHttp.status, 200);
+    assert.equal(sellerSettlements, 1);
+    assert.equal(sellerDispatches, 1);
+    assert.equal(
+      classifyX402BuyerProofHttpResponse({
+        httpStatus: 503,
+        responseBodyText: JSON.stringify({ x402Version: 2, error: 'buyer_proof_verifier_unavailable' }),
+        retryAfterHeader: '30',
+      })?.preserveProof,
+      true,
+    );
+  } finally {
+    await new Promise<void>((r) => wireServer.close(() => r()));
+  }
 
   console.log('\n=== x402 buyer-requirements & concordium-buyer-proof Verification (x402#4182 / #4767) ===');
   console.log('  [PASS] Multi-network 402 buyer-requirements parsing & strict 5-fact vocabulary guard');
   console.log('  [PASS] Normative v1 (payer-account) & v2 (Base eip155:8453 / Solana) SHA-256 challenges + shared JSON fixtures');
-  console.log('  [PASS] All 5 facts -> UTC Concordium AtomicStatementV2 mapping, EU-27 vs NO/CH & UTC rollover');
-  console.log('  [PASS] SSRF challenge.url guard & linkability consent guard (BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED)');
-  console.log('  [PASS] Fail-closed chainVerifier requirement (BUYER_PROOF_CHAIN_VERIFIER_REQUIRED) & structural-only separation');
-  console.log('  [PASS] PR #4767 strict RFC 3339 date-time, secp256k1-uncompressed/ed25519 payer.key derivation & minimumLevel assurance\n');
+  console.log('  [PASS] Exact afc2325 privacy-preserving sets (EU-27, embargo), 18000101/99991231 31-day bounds & leap-day calendar validity');
+  console.log('  [PASS] Resource-origin challenge.url binding for seller & facilitator + transport redirect refusal');
+  console.log('  [PASS] Fail-closed chainVerifier + verifiedStatements evidence requirement & anti-over-disclosure rejection');
+  console.log('  [PASS] Wire-level 402 (buyer_proof_required vs buyer_proof_invalid) & 503 (buyer_proof_verifier_unavailable vs generic) preflight classification\n');
 }
 
 run().catch((err) => {
