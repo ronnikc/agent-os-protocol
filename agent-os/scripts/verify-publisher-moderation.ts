@@ -776,6 +776,139 @@ async function main(): Promise<void> {
             }
           }
 
+          // SQLite COMMIT succeeded. Losing only the derived JSON export should not
+          // change the response to a failed publication or strand the committed revision.
+          // Simulated storage errors only, confined to this registry's temporary files.
+          for (const phase of ['initial', 'update'] as const) {
+            const label = 'postcommit-export-' + phase;
+            const before = phase === 'initial' ? 0 : 1;
+            if (before) assert.equal((await registry(label).publish(first)).ok, true);
+            const writer = registry(label);
+            const hook = writer as unknown as { writeJsonExportAtomic: (text: string) => void };
+            const original = hook.writeJsonExportAtomic;
+            assert.equal(typeof original, 'function', 'Adapt export hook when changing storage provider');
+            let injected = false;
+            hook.writeJsonExportAtomic = () => {
+              injected = true;
+              throw new Error('Simulated export interruption after SQLite commit');
+            };
+            const response = await writer.publish(first).finally(() => {
+              hook.writeJsonExportAtomic = original;
+            });
+            assert.equal(injected, true);
+            const db = new DatabaseSync(file(label) + '.lock.sqlite', { readOnly: true });
+            try {
+              const row = db.prepare(
+                'SELECT store_id, commit_seq, snapshot_sha256, snapshot_json FROM registry_snapshot WHERE id = 1',
+              ).get();
+              assert(row && typeof row.snapshot_json === 'string');
+              const stored = JSON.parse(row.snapshot_json);
+              assert.equal(row.store_id, stored.storeId);
+              assert.equal(row.commit_seq, before + 1);
+              assert.equal(createHash('sha256').update(row.snapshot_json).digest('hex'), row.snapshot_sha256);
+              assert.equal(stored.listings[0].revision, before + 1);
+            } finally {
+              db.close();
+            }
+            if (!response.ok || response.listing?.revision !== before + 1) {
+              reviewFailures.push(label + ': committed revision reported as HTTP ' + response.status);
+            }
+            try {
+              const fresh = registry(label);
+              const restored = fresh.getPackage(slug);
+              if (restored?.listing.revision !== before + 1) {
+                reviewFailures.push(label + ': cold reader missed the SQLite revision');
+              }
+              const next = await fresh.publish(first);
+              if (!next.ok || next.listing?.revision !== before + 2) {
+                reviewFailures.push(label + ': subsequent write failed or used a stale revision');
+              }
+            } catch (err) {
+              assert.match(String(err), /MARKETPLACE_REGISTRY_UNAVAILABLE/);
+              reviewFailures.push(label + ': cold registry unavailable with valid committed SQLite snapshot');
+            }
+          }
+
+          // Additional post-commit recovery controls:
+          // 1) Overlapping reader between SQLite COMMIT and JSON export succeeds cleanly (no transient 503).
+          // 2) Interrupted export (2 revocations in SQLite, 1 in JSON, pending_export_seq=2) recovers both
+          //    revocations via cold reader AND via WAL-consistent SQLite online backup (`createConsistentBackup`),
+          //    and advances cleanly by 1 on the next write.
+          // 3) Stale JSON-only restore (older JSON commitSeq paired with newer sentinel exportedSeq) fails closed.
+          {
+            const rev1 = '1'.repeat(64);
+            const rev2 = '2'.repeat(64);
+            const rev3 = '3'.repeat(64);
+
+            // (1) Overlapping reader strictly between SQLite COMMIT and JSON export
+            const overlapLabel = 'postcommit-overlap-reader';
+            const rOverlap = registry(overlapLabel);
+            rOverlap.revokeArtifactSha256(rev1);
+            let overlappingSawBoth = false;
+            const overlapHook = rOverlap as unknown as { writeJsonExportAtomic: (text: string) => void };
+            const realOverlapExport = overlapHook.writeJsonExportAtomic;
+            overlapHook.writeJsonExportAtomic = (text: string) => {
+              const midRead = registry(overlapLabel).getRevocationList().revokedArtifactSha256s;
+              overlappingSawBoth = midRead.includes(rev1) && midRead.includes(rev2);
+              realOverlapExport.call(rOverlap, text);
+            };
+            try {
+              rOverlap.revokeArtifactSha256(rev2);
+            } finally {
+              overlapHook.writeJsonExportAtomic = realOverlapExport;
+            }
+            assert.equal(overlappingSawBoth, true, 'Overlapping reader between SQLite COMMIT and export must see both revocations');
+
+            // (2) Abrupt writer exit between SQLite COMMIT and JSON export + online SQLite backup recovery
+            const exitLabel = 'postcommit-writer-exit';
+            const rExit = registry(exitLabel);
+            rExit.revokeArtifactSha256(rev1);
+            const exitHook = rExit as unknown as { writeJsonExportAtomic: (text: string) => void };
+            const realExitExport = exitHook.writeJsonExportAtomic;
+            exitHook.writeJsonExportAtomic = () => {
+              throw new Error('Simulated abrupt exit between SQLite COMMIT and JSON export');
+            };
+            try {
+              rExit.revokeArtifactSha256(rev2);
+            } finally {
+              exitHook.writeJsonExportAtomic = realExitExport;
+            }
+            // Confirm on-disk JSON is still stale (1 revocation) while SQLite has pendingExportSeq=2 (2 revocations)
+            assert.deepEqual(sample(exitLabel).revokedArtifactSha256s, [rev1]);
+            assert.equal(rExit.getExportHealth().pendingExportSeq, 2);
+
+            // Online SQLite backup taken during the interrupted state captures BOTH revocations & recovers cleanly!
+            const backupDest = file('postcommit-online-backup-restore');
+            const backupMeta = rExit.createConsistentBackup(backupDest);
+            assert.equal(backupMeta.commitSeq, 2);
+            assert.equal(backupMeta.pendingExportSeq, 2);
+            const restoredFromOnlineBackup = registry('postcommit-online-backup-restore');
+            const restoredRevs = restoredFromOnlineBackup.getRevocationList().revokedArtifactSha256s;
+            assert.equal(restoredRevs.includes(rev1) && restoredRevs.includes(rev2), true, 'Online SQLite backup must recover both revocations even if source was interrupted mid-export');
+            assert.equal(restoredFromOnlineBackup.getExportHealth().pendingExportSeq, 0, 'Cold recovery must clear pending export');
+            // Subsequent write on recovered backup advances generation by exactly 1
+            restoredFromOnlineBackup.revokeArtifactSha256(rev3);
+            assert.equal(restoredFromOnlineBackup.getExportHealth().commitSeq, 3);
+
+            // Cold reader on the original interrupted store also recovers both revocations & repairs JSON
+            const coldRecovered = registry(exitLabel);
+            const coldRevs = coldRecovered.getRevocationList().revokedArtifactSha256s;
+            assert.equal(coldRevs.includes(rev1) && coldRevs.includes(rev2), true);
+            assert.equal(coldRecovered.getExportHealth().pendingExportSeq, 0);
+
+            // (3) Stale JSON-only restore (JSON commitSeq=1 paired with sentinel exportedSeq=3) fails closed!
+            const staleJsonPath = file('stale-json-only-restore');
+            const freshSnap = JSON.parse(readFileSync(backupDest, 'utf8'));
+            freshSnap.commitSeq = 1;
+            writeFileSync(staleJsonPath, JSON.stringify(freshSnap, null, 2), 'utf8');
+            copyFileSync(`${backupDest}.initialized`, `${staleJsonPath}.initialized`);
+            assert.throws(
+              () => registry('stale-json-only-restore').getRevocationList(),
+              /MARKETPLACE_REGISTRY_UNAVAILABLE/,
+              'Stale JSON-only restore with older commitSeq than sentinel exportedSeq must fail closed',
+            );
+          }
+
           // Simulate age at the old JSON commit boundary. Only an acknowledged write must survive.
           // Adapt this test seam if saveToDisk is removed when changing storage engines.
           const owner = registry('lock');
