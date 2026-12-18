@@ -116,7 +116,7 @@ const state = {
   editingPayTos: '',
   isPlatformAdmin: false,
   adminShowAllLobbies: false,
-  spotPrices: { source: 'stablecoin-par-only', pricesUsd: { USDC: 1, USDT: 1, USDR: 1 } },
+  spotPrices: { source: 'stablecoin-par-only', pricesUsd: { USDC: 1, USDT: 1 } },
   liveModelsCache: new Map(),
   chainFilter: 'all',
   activeDrawerService: null,
@@ -1981,7 +1981,7 @@ async function publishSellerService() {
     const liveUnit = Number(state.spotPrices?.pricesUsd?.[asset]);
     const usdEst = Number.isFinite(liveUnit) && liveUnit > 0
       ? Number((num * liveUnit).toFixed(num * liveUnit < 0.1 ? 6 : 4))
-      : (asset === 'USDC' || asset === 'USDT' || asset === 'USDR' ? num : undefined);
+      : (asset === 'USDC' || asset === 'USDT' ? num : undefined);
     rails.push({ chain, asset, amountDisplay, amountUsdEstimate: usdEst, payTo });
   };
 
