@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>News &amp; Releases | Agent OS Protocol</title>
-  <meta name="description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v5.0.0.">
+  <meta name="description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v5.0.1.">
   <link rel="canonical" href="https://agent-os-protocol.com/news/">
   <link rel="alternate" type="application/rss+xml" title="Agent OS Protocol — Release News" href="https://agent-os-protocol.com/news/rss.xml">
   <meta property="og:site_name" content="Agent OS Protocol">
@@ -12,7 +12,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://agent-os-protocol.com/news/">
   <meta property="og:title" content="News &amp; Releases — Agent OS Protocol">
-  <meta property="og:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v5.0.0.">
+  <meta property="og:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v5.0.1.">
   <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta property="og:image:type" content="image/jpeg">
@@ -21,7 +21,7 @@
   <meta property="og:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="News &amp; Releases — Agent OS Protocol">
-  <meta name="twitter:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v5.0.0.">
+  <meta name="twitter:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v5.0.1.">
   <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta name="twitter:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -98,9 +98,9 @@
       <div class="hero-glow"></div>
       <span class="news-eyebrow">Release News &amp; Engineering Chronicle</span>
       <h1>Agent OS Protocol News</h1>
-      <p class="news-hero-lead">Release announcements and technical retrospectives covering every shipped milestone from <strong>v1.0.0</strong> through <strong>v5.0.0</strong>.</p>
+      <p class="news-hero-lead">Release announcements and technical retrospectives covering every shipped milestone from <strong>v1.0.0</strong> through <strong>v5.0.1</strong>.</p>
       <div class="news-hero-actions">
-        <a href="/news/v5.0.0.html" class="btn-primary">Read Latest: v5.0.0 →</a>
+        <a href="/news/v5.0.1.html" class="btn-primary">Read Latest: v5.0.1 →</a>
         <a href="/news/rss.xml" class="btn-secondary">RSS Feed (XML)</a>
         <a href="https://github.com/ronnikc/agent-os-protocol/releases" class="btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
       </div>
@@ -108,25 +108,25 @@
 
     <section class="news-featured glass-panel" aria-labelledby="featured-release-title">
       <div class="news-card-meta">
-        <span class="news-version-pill featured">Latest · v5.0.0</span>
-        <span class="news-phase-pill">Phases 35–36 — Autonomous Agent Payments, Owner-Signed Spend Control, Isolated Browser Wallet (wallet.agent-os-protocol.com), Pay-Per-Call x402 AI Services, Durable Marketplace Governance &amp; x402 #4767/#4774 Alignment</span>
+        <span class="news-version-pill featured">Latest · v5.0.1</span>
+        <span class="news-phase-pill">Patch Release — Strict RFC 7493 I-JSON Noncharacter Rejection, Graceful HTTP 413 Wire Flushing, Depegged USDR Removal, Unlaunched EURQ Hiding &amp; Operator Custody Alignment</span>
         <time datetime="2026-12-19">December 19, 2026</time>
-        <span class="news-read-time">4 min read</span>
+        <span class="news-read-time">2 min read</span>
       </div>
-      <h2 id="featured-release-title"><a href="/news/v5.0.0.html">Agent OS Protocol v5.0.0: Authoritative Spend Control, Isolated Browser Agent Wallet, Live x402 AI Services Marketplace, Durable Security Governance &amp; x402 #4767/#4774 Alignment</a></h2>
-      <p class="news-featured-summary">v5.0.0 is our landmark major release for accountable autonomous agent commerce: introduces owner-signed Spend Control (Browse-Only $0 default, zero preset caps, explicit scopes &amp; expiry) backed by a crash-safe SQLite WAL AuthoritativeOrderEngine and Ed25519 paired-device PoP (agent-os pay); launches the isolated wallet.agent-os-protocol.com non-custodial browser signer plus an optional self-hosted Operator-Custody Hosted Balance + isolated Treasury Signer daemon (disabled by default on the public host — public spending is strictly non-custodial); ships live pay-per-call x402 AI Services (/services/) and standalone /marketplace/ with private SHA-256 verified delivery recovery (x402#4774); adds durable SQLite Publisher Suspension and advisory R1–R4 Publication Alerts with a shared Admin Security Inbox; aligns fully with x402 Foundation #4767 (order-independent wallet capability selection across v1/v2 versions, assurance levels, issuers &amp; networks) and cross-process locked PayOnceIdempotencyLedger; and completes the 134 x 134 x 28 specialist roster.</p>
+      <h2 id="featured-release-title"><a href="/news/v5.0.1.html">Agent OS Protocol v5.0.1: Strict RFC 7493 Noncharacter Rejection, Complete HTTP 413 Wire Flushing, USDR Removal &amp; Clear Non-Custodial / Operator Custody Disclosure</a></h2>
+      <p class="news-featured-summary">v5.0.1 is a targeted security and accuracy patch on top of v5.0.0: rejects all 66 RFC 7493 Unicode noncharacters in x402 invocation payloads before settlement or provider dispatch, flushes complete HTTP 413 BODY_TOO_LARGE JSON responses cleanly with graceful TCP closure across Windows and Linux, removes depegged USDR (including hardcoded $1 par-peg fallbacks) and hides unlaunched EURQ from Concordium mainnet selectors, and aligns public copy around strictly non-custodial public spending vs self-hosted Operator Custody.</p>
       <div class="news-card-footer">
-        <div class="skills-tags"><span>v5.0.0</span><span>Major Release</span><span>Spend Control</span><span>Agent Wallet</span><span>x402</span><span>Concordium</span><span>Marketplace</span><span>Security</span><span>Delivery Recovery</span></div>
-        <a class="news-read-more" href="/news/v5.0.0.html">Read full announcement →</a>
+        <div class="skills-tags"><span>v5.0.1</span><span>Patch Release</span><span>x402</span><span>RFC 7493</span><span>HTTP 413</span><span>Security</span><span>Concordium</span></div>
+        <a class="news-read-more" href="/news/v5.0.1.html">Read full announcement →</a>
       </div>
     </section>
 
     <section class="news-archive" aria-labelledby="news-archive-title">
       <div class="news-archive-header">
-        <h2 id="news-archive-title" class="section-title" style="margin-bottom: 12px;">All Releases (v1.0.0 – v5.0.0)</h2>
+        <h2 id="news-archive-title" class="section-title" style="margin-bottom: 12px;">All Releases (v1.0.0 – v5.0.1)</h2>
         <div class="skills-toolbar" style="margin-bottom: 24px;">
           <div class="roster-filters" style="margin-bottom: 0;">
-            <button class="news-filter-btn active" data-category="all" aria-pressed="true">All (42)</button>
+            <button class="news-filter-btn active" data-category="all" aria-pressed="true">All (43)</button>
             <button class="news-filter-btn" data-category="milestones" aria-pressed="false">Major Milestones (9)</button>
             <button class="news-filter-btn" data-category="governance" aria-pressed="false">Governance &amp; Security (15)</button>
             <button class="news-filter-btn" data-category="desktop" aria-pressed="false">Desktop &amp; Local AI (5)</button>
@@ -134,12 +134,25 @@
           </div>
           <div class="skills-search-wrap">
             <input type="search" id="news-search" class="skills-search-input" placeholder="Search releases by version, phase, or feature..." aria-label="Search release posts" />
-            <span id="news-visible-count" class="skills-count-meta" aria-live="polite">Showing 41 archive releases</span>
+            <span id="news-visible-count" class="skills-count-meta" aria-live="polite">Showing 42 archive releases</span>
           </div>
         </div>
       </div>
 
       <div class="news-grid" id="news-grid">
+        <article class="news-card glass-panel" data-category="major" data-search="5.0.0 phases 35–36 — autonomous agent payments, owner-signed spend control, isolated browser wallet (wallet.agent-os-protocol.com), pay-per-call x402 ai services, durable marketplace governance &amp; x402 #4767/#4774 alignment agent os protocol v5.0.0: authoritative spend control, isolated browser agent wallet, live x402 ai services marketplace, durable security governance &amp; x402 #4767/#4774 alignment v5.0.0 is our landmark major release for accountable autonomous agent commerce: introduces owner-signed spend control (browse-only $0 default, zero preset caps, explicit scopes &amp; expiry) backed by a crash-safe sqlite wal authoritativeorderengine and ed25519 paired-device pop (agent-os pay); launches the isolated wallet.agent-os-protocol.com non-custodial browser signer plus an optional self-hosted operator-custody hosted balance + isolated treasury signer daemon (disabled by default on the public host — public spending is strictly non-custodial); ships live pay-per-call x402 ai services (/services/) and standalone /marketplace/ with private sha-256 verified delivery recovery (x402#4774); adds durable sqlite publisher suspension and advisory r1–r4 publication alerts with a shared admin security inbox; aligns fully with x402 foundation #4767 (order-independent wallet capability selection across v1/v2 versions, assurance levels, issuers &amp; networks) and cross-process locked payonceidempotencyledger; and completes the 134 x 134 x 28 specialist roster. v5.0.0 major release spend control agent wallet x402 concordium marketplace security delivery recovery">
+          <div class="news-card-meta">
+            <span class="news-version-pill">v5.0.0</span>
+            <span class="news-phase-pill">Phases 35–36 — Autonomous Agent Payments, Owner-Signed Spend Control, Isolated Browser Wallet (wallet.agent-os-protocol.com), Pay-Per-Call x402 AI Services, Durable Marketplace Governance &amp; x402 #4767/#4774 Alignment</span>
+            <time datetime="2026-12-19">December 19, 2026</time>
+          </div>
+          <h3><a href="/news/v5.0.0.html">Agent OS Protocol v5.0.0: Authoritative Spend Control, Isolated Browser Agent Wallet, Live x402 AI Services Marketplace, Durable Security Governance &amp; x402 #4767/#4774 Alignment</a></h3>
+          <p>v5.0.0 is our landmark major release for accountable autonomous agent commerce: introduces owner-signed Spend Control (Browse-Only $0 default, zero preset caps, explicit scopes &amp; expiry) backed by a crash-safe SQLite WAL AuthoritativeOrderEngine and Ed25519 paired-device PoP (agent-os pay); launches the isolated wallet.agent-os-protocol.com non-custodial browser signer plus an optional self-hosted Operator-Custody Hosted Balance + isolated Treasury Signer daemon (disabled by default on the public host — public spending is strictly non-custodial); ships live pay-per-call x402 AI Services (/services/) and standalone /marketplace/ with private SHA-256 verified delivery recovery (x402#4774); adds durable SQLite Publisher Suspension and advisory R1–R4 Publication Alerts with a shared Admin Security Inbox; aligns fully with x402 Foundation #4767 (order-independent wallet capability selection across v1/v2 versions, assurance levels, issuers &amp; networks) and cross-process locked PayOnceIdempotencyLedger; and completes the 134 x 134 x 28 specialist roster.</p>
+          <div class="news-card-footer">
+            <div class="skills-tags"><span>v5.0.0</span><span>Major Release</span><span>Spend Control</span><span>Agent Wallet</span></div>
+            <a class="news-read-more" href="/news/v5.0.0.html">Read release notes →</a>
+          </div>
+        </article>
         <article class="news-card glass-panel" data-category="minor" data-search="4.6.0 t3-inspired thread workbench, hosted commerce mcp (/mcp/commerce), live x402-list discovery, consumer /launch/ shopping chat, 1-step mobile wizard &amp; universal walletconnect v2 (700+ wallets) agent os protocol v4.6.0: consumer shopping chat in /launch/, hosted commerce mcp for claude &amp; chatgpt, live x402-list discovery, t3 thread workbench &amp; universal walletconnect v2 (700+ wallets) v4.6.0 turns /launch/ into a consumer-grade personal ai shopping experience on desktop and mobile while bringing agent os governance directly into claude desktop, chatgpt apps, and codex: ships a t3-inspired thread workbench (parallel 2-4 model worktree compare, diff-to-pr, 4 governance-bounded permission modes), hosted streamable-http &amp; stdio agent os commerce mcp (post /mcp/commerce + claude .mcpb + chatgpt/codex connectors + dual-rail fiat/x402 checkout router), live x402-list.com discovery (1,800+ payment-ready services), in-browser shopping chat with spend meter &amp; instant freeze, 2-step gasless &lt;10082,0&gt; concordium agent registry minting, a 1-step-at-a-time mobile wizard, universal walletconnect v2 qr &amp; deep-links for concordium mobile + 700+ evm/solana wallets, and the 128 x 128 x 26 roster expansion. v4.6.0 shopping agent mcp claude chatgpt x402 walletconnect concordium thread workbench">
           <div class="news-card-meta">
             <span class="news-version-pill">v4.6.0</span>

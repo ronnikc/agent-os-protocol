@@ -8,6 +8,20 @@
     <language>en-us</language>
     <lastBuildDate>Sat, 19 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v5.0.1: Strict RFC 7493 Noncharacter Rejection, Complete HTTP 413 Wire Flushing, USDR Removal &amp; Clear Non-Custodial / Operator Custody Disclosure</title>
+      <link>https://agent-os-protocol.com/news/v5.0.1.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v5.0.1.html</guid>
+      <pubDate>Sat, 19 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v5.0.1 is a targeted security and accuracy patch on top of v5.0.0: rejects all 66 RFC 7493 Unicode noncharacters in x402 invocation payloads before settlement or provider dispatch, flushes complete HTTP 413 BODY_TOO_LARGE JSON responses cleanly with graceful TCP closure across Windows and Linux, removes depegged USDR (including hardcoded $1 par-peg fallbacks) and hides unlaunched EURQ from Concordium mainnet selectors, and aligns public copy around strictly non-custodial public spending vs self-hosted Operator Custody. Strict pre-settlement request validation and deterministic HTTP 413 wire responses prevent cross-platform client ambiguity on oversized or malformed paid invocations, while removing dead tokens and labeling custody boundaries clearly protects both sellers and buyers.</description>
+      <category>v5.0.1</category>
+      <category>Patch Release</category>
+      <category>x402</category>
+      <category>RFC 7493</category>
+      <category>HTTP 413</category>
+      <category>Security</category>
+      <category>Concordium</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v5.0.0: Authoritative Spend Control, Isolated Browser Agent Wallet, Live x402 AI Services Marketplace, Durable Security Governance &amp; x402 #4767/#4774 Alignment</title>
       <link>https://agent-os-protocol.com/news/v5.0.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v5.0.0.html</guid>

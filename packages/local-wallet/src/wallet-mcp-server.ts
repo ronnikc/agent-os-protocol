@@ -109,7 +109,7 @@ export class AgentWalletMcpServer {
         id,
         result: {
           protocolVersion: '2025-03-26',
-          serverInfo: { name: 'agent-os-wallet-mcp', version: '5.0.0' },
+          serverInfo: { name: 'agent-os-wallet-mcp', version: '5.0.1' },
           capabilities: { tools: {} },
         },
       };
@@ -210,7 +210,7 @@ export class AgentWalletMcpServer {
       return {
         ok: false,
         code: 'MODEL_APPROVAL_FORBIDDEN',
-        error: `Tool "${name}" was removed from LLM-callable MCP tools in v5.0.0. Owner approvals, revocations, and fund sweeps must be executed exclusively via an authenticated human Spend Control UI with fresh owner signature or Passkey assertion.`,
+        error: `Tool "${name}" was removed from LLM-callable MCP tools in v5.0.1. Owner approvals, revocations, and fund sweeps must be executed exclusively via an authenticated human Spend Control UI with fresh owner signature or Passkey assertion.`,
       };
     }
 

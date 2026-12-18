@@ -25,7 +25,7 @@ import type { WalletConnectPairingBridge } from './walletconnect-bridge.js';
 
 export const AGENT_OS_CWP_PROVIDER_INFO: CwpProviderInfoPayload = {
   name: 'agent-os',
-  version: '5.0.0',
+  version: '5.0.1',
   rdns: 'com.agent-os-protocol.wallet',
   capabilities: [
     'info',
@@ -362,13 +362,13 @@ export async function handleCwpCliInvocation(
       };
     }
 
-    // Security invariant (v5.0.0): Require a real unlocked signer before authorizing/signing.
+    // Security invariant (v5.0.1): Require a real unlocked signer before authorizing/signing.
     // Never synthesize fake signatures or synthetic local tx hashes!
     if (!ctx.vault || !ctx.vault.getStatus().initialized || ctx.vault.getStatus().locked) {
       return errResponse(
         CWP_EXIT_CODES.NOT_CONNECTED,
         'SIGNER_UNAVAILABLE',
-        'Unlocked Concordium vault signer is required for live CWP signing (simulated signatures removed in v5.0.0).',
+        'Unlocked Concordium vault signer is required for live CWP signing (simulated signatures removed in v5.0.1).',
       );
     }
 
@@ -376,7 +376,7 @@ export async function handleCwpCliInvocation(
       return errResponse(
         CWP_EXIT_CODES.UNSUPPORTED,
         'BROADCAST_UNAVAILABLE',
-        'Real chain broadcast adapter is not configured on this CWP provider (synthetic transaction hashes removed in v5.0.0).',
+        'Real chain broadcast adapter is not configured on this CWP provider (synthetic transaction hashes removed in v5.0.1).',
       );
     }
 
