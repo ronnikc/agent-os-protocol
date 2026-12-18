@@ -135,6 +135,19 @@ export async function handlePublicationAlertsAdminRoutes(deps: PublicationAlerts
     return true;
   }
 
+  // POST /api/v1/marketplace/admin/alerts/deliveries/:deliveryId/requeue — deliberate dead-letter replay
+  const requeueMatch = path.match(/^\/api\/v1\/marketplace\/admin\/alerts\/deliveries\/([^/]+)\/requeue$/);
+  if (requeueMatch && req.method === 'POST') {
+    const deliveryId = decodeURIComponent(requeueMatch[1] || '').trim();
+    try {
+      const result = alertsStore.requeueDeadLetter(deliveryId, auth.principal.canonicalDid, correlationId);
+      json(result, result.ok ? 200 : result.status);
+    } catch {
+      json({ ok: false, code: 'ALERTS_STORE_UNAVAILABLE', error: PUBLIC_ALERTS_UNAVAILABLE_MSG }, 503);
+    }
+    return true;
+  }
+
   // GET /api/v1/marketplace/admin/alerts — cursor-paginated filterable inbox + open count + delivery health
   if (path === '/api/v1/marketplace/admin/alerts' && req.method === 'GET') {
     const rawStatus = url.searchParams.get('status')?.trim();

@@ -670,6 +670,8 @@ export interface LobbyServerOptions {
   alertsStore?: PublicationAlertsStore;
   /** Optional SQLite path for the durable publication alerts store. */
   alertsDbPath?: string;
+  /** Whether the server sits behind a trusted reverse proxy that sets X-Forwarded-For (default false). */
+  trustProxy?: boolean;
   /** Optional Signed Org Fleet Policy Distributor (Phase 20 / AO-20C). */
   orgPolicyDistributor?: OrgPolicyDistributor;
   /** Optional single-use device pairing store (tests may inject an isolated instance). */
@@ -780,17 +782,26 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     (() => {
       const configuredPath =
         options.alertsDbPath?.trim() || process.env.AGENT_OS_ALERTS_DB_PATH?.trim();
+      const alertOpts = {
+        ...(options.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}),
+      };
       if (configuredPath) {
-        return new PublicationAlertsStore({ dbPath: configuredPath });
+        return new PublicationAlertsStore({ dbPath: configuredPath, ...alertOpts });
       }
       if (options.store && !isProduction()) {
         if (!ephemeralModerationDir) {
           ephemeralModerationDir = mkdtempSync(join(tmpdir(), 'agent-os-moderation-'));
         }
-        return new PublicationAlertsStore({ dbPath: join(ephemeralModerationDir, 'publication-alerts.sqlite') });
+        return new PublicationAlertsStore({
+          dbPath: join(ephemeralModerationDir, 'publication-alerts.sqlite'),
+          ...alertOpts,
+        });
       }
-      return new PublicationAlertsStore();
+      return new PublicationAlertsStore(alertOpts);
     })();
+  if (alertsStore.isAvailable()) {
+    alertsStore.startBackgroundLoops();
+  }
   const prevX402ModerationPolicy = x402ServiceMarketplace.getPublisherModerationPolicy();
   const prevRegistryModerationPolicy = marketplaceRegistry.getModerationPolicy();
   x402ServiceMarketplace.setPublisherModerationPolicy(moderationStore);
@@ -9842,8 +9853,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         hosted.close();
         hostedTaskRunner.stopBackgroundLoop();
         for (const s of sockets.values()) s.terminate();
-        wss.close(() => httpServer.close(() => {
+        wss.close(() => httpServer.close(async () => {
           try {
+            await alertsStore.stopBackgroundLoops();
             if (store instanceof SqliteLobbyStore) store.close();
             else if (store instanceof InMemoryLobbyStore) store.flushPendingWrites();
             if (ownsOrderEngine) orderEngine.close();

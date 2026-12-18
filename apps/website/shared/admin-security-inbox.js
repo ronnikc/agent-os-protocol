@@ -7,10 +7,14 @@
  *
  * Non-negotiable UX & security guarantees:
  *  - Hidden completely unless verified `isPlatformAdmin === true`.
- *  - Uses `authorizedFetch` backed by the verified fixed mainnet admin session.
+ *  - Separates loading, unavailable (503/network error), stale (prior data + failed refresh),
+ *    inbox-only (`destinationConfigured === false`), and healthy states cleanly — never
+ *    reporting "0 Open Alerts" or "Delivery Queue: Healthy" when the store is unavailable.
+ *  - Uses verified original `verifiedActorDid` (never `ccd29:` grouping keys) for read-only
+ *    impact previews, reads top-level `status`/`revision` + `incompleteReads`, and clears
+ *    stale previews on error.
  *  - Separates case workflow (`Acknowledge`, `Investigate`, `Preservation Hold`, `Resolve`)
- *    from publisher moderation (`Inspect Impact` / deliberate wallet-signed Suspend & Reinstate).
- *  - Explicitly warns that resolving an inbox case NEVER lifts a publisher suspension.
+ *    from publisher moderation; resolving a case NEVER lifts a publisher suspension.
  */
 
 function escapeHtml(raw) {
@@ -34,12 +38,65 @@ export function createAdminSecurityInboxController(options) {
   let isAdmin = false;
   let isOpen = false;
   let statusFilter = 'open';
-  let lastData = { alerts: [], openCount: 0, deliveryHealth: null };
+  let loadState = 'idle'; // 'idle' | 'loading' | 'ready' | 'unavailable' | 'stale'
+  let hasLoadedOnce = false;
+  let lastLoadedAt = null;
+  let lastErrorMessage = '';
+  let lastData = { alerts: [], openCount: 0, unresolvedCount: 0, nextCursor: null, deliveryHealth: null };
   let impactPreviewHtml = '';
   let loading = false;
 
   function setStatus(msg) {
     if (typeof onStatus === 'function') onStatus(msg);
+  }
+
+  function renderBadges() {
+    if (loadState === 'unavailable') {
+      return {
+        countBadge: `<span class="svc-badge" style="background:rgba(239,68,68,0.18);border-color:rgba(248,113,113,0.55);color:#fecaca;">Inbox Unavailable</span>`,
+        healthBadge: `<span class="svc-badge" style="background:rgba(239,68,68,0.18);border-color:rgba(248,113,113,0.55);color:#fecaca;">Delivery Queue: Unavailable</span>`,
+      };
+    }
+    if (!hasLoadedOnce) {
+      return {
+        countBadge: `<span class="svc-badge">Loading alerts…</span>`,
+        healthBadge: `<span class="svc-badge">Delivery Queue: Checking…</span>`,
+      };
+    }
+
+    const unresolved = Number(lastData.unresolvedCount ?? lastData.openCount ?? 0);
+    const countBadge =
+      loadState === 'stale'
+        ? `<span class="svc-badge" style="background:rgba(245,158,11,0.18);border-color:rgba(251,191,36,0.55);color:#fde68a;">${unresolved} Unresolved (Stale)</span>`
+        : `<span class="svc-badge" style="${unresolved > 0 ? 'background:rgba(245,158,11,0.18);border-color:rgba(251,191,36,0.5);color:#fde68a;' : ''}">${unresolved} Unresolved</span>`;
+
+    if (loadState === 'stale') {
+      return {
+        countBadge,
+        healthBadge: `<span class="svc-badge" style="background:rgba(245,158,11,0.18);border-color:rgba(251,191,36,0.55);color:#fde68a;">Delivery Queue: Stale</span>`,
+      };
+    }
+
+    const dh = lastData.deliveryHealth || null;
+    if (!dh) {
+      return {
+        countBadge,
+        healthBadge: `<span class="svc-badge">Delivery Queue: Unknown</span>`,
+      };
+    }
+    const backlogCount = Number(dh.pendingCount || 0) + Number(dh.retryingCount || 0) + Number(dh.inFlightCount || 0);
+    const deadLetterCount = Number(dh.deadLetterCount || 0);
+    let healthBadge;
+    if (!dh.destinationConfigured) {
+      healthBadge = `<span class="svc-badge">Inbox-Only (Outbound Disabled)</span>`;
+    } else if (deadLetterCount > 0) {
+      healthBadge = `<span class="svc-badge" style="background:rgba(239,68,68,0.18);border-color:rgba(248,113,113,0.5);color:#fecaca;">Delivery Dead-Letter: ${deadLetterCount}</span>`;
+    } else if (backlogCount > 0) {
+      healthBadge = `<span class="svc-badge" style="background:rgba(245,158,11,0.16);border-color:rgba(251,191,36,0.45);color:#fde68a;">Delivery Queue: ${backlogCount} pending</span>`;
+    } else {
+      healthBadge = `<span class="svc-badge ccd">Delivery Queue: Healthy</span>`;
+    }
+    return { countBadge, healthBadge };
   }
 
   function render() {
@@ -51,10 +108,7 @@ export function createAdminSecurityInboxController(options) {
     }
     mountEl.hidden = false;
 
-    const openCount = Number(lastData.openCount || 0);
-    const dh = lastData.deliveryHealth || null;
-    const backlogCount = dh ? Number(dh.pendingCount || 0) + Number(dh.retryingCount || 0) : 0;
-    const deadLetterCount = dh ? Number(dh.deadLetterCount || 0) : 0;
+    const { countBadge, healthBadge } = renderBadges();
 
     const severityStyle = (sev) => {
       if (sev === 'critical') return 'background:rgba(239,68,68,0.18);border-color:rgba(248,113,113,0.55);color:#fecaca;';
@@ -62,59 +116,69 @@ export function createAdminSecurityInboxController(options) {
       return 'background:rgba(56,189,248,0.14);border-color:rgba(56,189,248,0.45);color:#bae6fd;';
     };
 
-    const healthBadge =
-      deadLetterCount > 0
-        ? `<span class="svc-badge" style="background:rgba(239,68,68,0.18);border-color:rgba(248,113,113,0.5);color:#fecaca;">Delivery Dead-Letter: ${deadLetterCount}</span>`
-        : backlogCount > 0
-          ? `<span class="svc-badge" style="background:rgba(245,158,11,0.16);border-color:rgba(251,191,36,0.45);color:#fde68a;">Delivery Queue: ${backlogCount} pending</span>`
-          : `<span class="svc-badge ccd">Delivery Queue: Healthy</span>`;
+    const bannerHtml =
+      loadState === 'unavailable'
+        ? `<div style="padding:10px 12px;border-radius:10px;background:rgba(127,29,29,0.32);border:1px solid rgba(248,113,113,0.5);font-size:12px;color:#fecaca;">Security alerts store unavailable: ${escapeHtml(lastErrorMessage || 'HTTP 503')}. Moderation containment remains active; retry refresh once service recovers.</div>`
+        : loadState === 'stale'
+          ? `<div style="padding:10px 12px;border-radius:10px;background:rgba(120,53,15,0.32);border:1px solid rgba(251,191,36,0.5);font-size:12px;color:#fde68a;">Showing stale inbox data (last synced ${escapeHtml(formatUtc(lastLoadedAt))}) — refresh failed: ${escapeHtml(lastErrorMessage || 'request error')}.</div>`
+          : '';
 
     const alertsHtml =
-      (lastData.alerts || []).length === 0
-        ? `<div style="padding:14px;border-radius:10px;background:rgba(4,10,24,0.75);border:1px solid rgba(148,163,184,0.18);font-size:12.5px;color:#94a3b8;">No security alert cases match filter <code>${escapeHtml(statusFilter)}</code>.</div>`
-        : lastData.alerts
-            .map((c) => {
-              const actorLabel = escapeHtml(c.verifiedActorMasked || 'unattributed');
-              const canImpact = Boolean(c.verifiedActorKey && c.verifiedNetwork);
-              const holdBadge = c.preservationHold
-                ? `<span class="svc-badge" style="background:rgba(168,85,247,0.18);border-color:rgba(192,132,252,0.5);color:#e9d5ff;">Preservation Hold</span>`
-                : '';
-              return `
-                <div style="padding:14px;border-radius:12px;background:rgba(4,10,24,0.88);border:1px solid rgba(0,229,212,0.22);display:flex;flex-direction:column;gap:8px;">
-                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                      <span class="svc-badge" style="${severityStyle(c.severity)}">${escapeHtml(String(c.severity || '').toUpperCase())}</span>
-                      <span class="svc-badge">${escapeHtml(c.ruleId)}</span>
-                      <span class="svc-badge">${escapeHtml(c.status)}</span>
-                      ${holdBadge}
-                      <strong style="font-size:13px;color:#e2e8f0;">${escapeHtml(c.caseId)}</strong>
+      loadState === 'unavailable' && !hasLoadedOnce
+        ? ''
+        : (lastData.alerts || []).length === 0
+          ? `<div style="padding:14px;border-radius:10px;background:rgba(4,10,24,0.75);border:1px solid rgba(148,163,184,0.18);font-size:12.5px;color:#94a3b8;">No security alert cases match filter <code>${escapeHtml(statusFilter)}</code>.</div>`
+          : lastData.alerts
+              .map((c) => {
+                const actorLabel = escapeHtml(c.verifiedActorMasked || 'unattributed');
+                const validTargetDid =
+                  typeof c.verifiedActorDid === 'string' && /^did:ccd:(?:mainnet|testnet):[1-9A-HJ-NP-Za-km-z]+$/.test(c.verifiedActorDid)
+                    ? c.verifiedActorDid
+                    : null;
+                const holdBadge = c.preservationHold
+                  ? `<span class="svc-badge" style="background:rgba(168,85,247,0.18);border-color:rgba(192,132,252,0.5);color:#e9d5ff;">Preservation Hold</span>`
+                  : '';
+                return `
+                  <div style="padding:14px;border-radius:12px;background:rgba(4,10,24,0.88);border:1px solid rgba(0,229,212,0.22);display:flex;flex-direction:column;gap:8px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <span class="svc-badge" style="${severityStyle(c.severity)}">${escapeHtml(String(c.severity || '').toUpperCase())}</span>
+                        <span class="svc-badge">${escapeHtml(c.ruleId)}</span>
+                        <span class="svc-badge">${escapeHtml(c.status)}</span>
+                        ${holdBadge}
+                        <strong style="font-size:13px;color:#e2e8f0;">${escapeHtml(c.caseId)}</strong>
+                      </div>
+                      <span style="font-size:11.5px;color:#94a3b8;">Count: <strong style="color:#e2e8f0;">${Number(c.eventCount || 0)}</strong> · Targets: <strong style="color:#e2e8f0;">${Number(c.affectedTargetCount || 0)}</strong></span>
                     </div>
-                    <span style="font-size:11.5px;color:#94a3b8;">Count: <strong style="color:#e2e8f0;">${Number(c.eventCount || 0)}</strong> · Targets: <strong style="color:#e2e8f0;">${Number(c.affectedTargetCount || 0)}</strong></span>
+                    <div style="font-size:12px;color:#cbd5e1;line-height:1.5;">
+                      Actor: <code>${actorLabel}</code> · Confidence: <code>${escapeHtml(c.evidenceConfidence)}</code> · Reason: <code>${escapeHtml(c.latestReasonCode)}</code><br/>
+                      First seen: <span>${escapeHtml(formatUtc(c.firstSeenAt))}</span> · Last seen: <span>${escapeHtml(formatUtc(c.lastSeenAt))}</span>
+                      ${c.ownerDid ? ` · Owner: <code>${escapeHtml(c.ownerDid)}</code>` : ''}
+                      ${c.preservationHold && c.holdReviewAt ? `<br/>Hold review: <span>${escapeHtml(formatUtc(c.holdReviewAt))}</span> (${escapeHtml(c.holdReleaseCriteria || '')})` : ''}
+                    </div>
+                    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding-top:4px;border-top:1px solid rgba(148,163,184,0.14);">
+                      <button type="button" class="mkt-btn secondary sm" data-inbox-action="acknowledge" data-case-id="${escapeHtml(c.caseId)}">Acknowledge</button>
+                      <button type="button" class="mkt-btn secondary sm" data-inbox-action="investigate" data-case-id="${escapeHtml(c.caseId)}">Investigate</button>
+                      <button type="button" class="mkt-btn secondary sm" data-inbox-action="${c.preservationHold ? 'hold_release' : 'hold_set'}" data-case-id="${escapeHtml(c.caseId)}">${c.preservationHold ? 'Release Hold' : 'Preservation Hold'}</button>
+                      <button type="button" class="mkt-btn secondary sm" data-inbox-action="resolve" data-case-id="${escapeHtml(c.caseId)}" title="Closes inbox case only — never lifts a publisher suspension">Resolve Case</button>
+                      ${validTargetDid ? `<button type="button" class="mkt-btn sm" data-inbox-impact="${escapeHtml(validTargetDid)}">Inspect Impact (Suspend / Reinstate)</button>` : ''}
+                    </div>
                   </div>
-                  <div style="font-size:12px;color:#cbd5e1;line-height:1.5;">
-                    Actor: <code>${actorLabel}</code> · Confidence: <code>${escapeHtml(c.evidenceConfidence)}</code> · Reason: <code>${escapeHtml(c.latestReasonCode)}</code><br/>
-                    First seen: <span>${escapeHtml(formatUtc(c.firstSeenAt))}</span> · Last seen: <span>${escapeHtml(formatUtc(c.lastSeenAt))}</span>
-                    ${c.ownerDid ? ` · Owner: <code>${escapeHtml(c.ownerDid)}</code>` : ''}
-                    ${c.preservationHold && c.holdReviewAt ? `<br/>Hold review: <span>${escapeHtml(formatUtc(c.holdReviewAt))}</span> (${escapeHtml(c.holdReleaseCriteria || '')})` : ''}
-                  </div>
-                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding-top:4px;border-top:1px solid rgba(148,163,184,0.14);">
-                    <button type="button" class="mkt-btn secondary sm" data-inbox-action="acknowledge" data-case-id="${escapeHtml(c.caseId)}">Acknowledge</button>
-                    <button type="button" class="mkt-btn secondary sm" data-inbox-action="investigate" data-case-id="${escapeHtml(c.caseId)}">Investigate</button>
-                    <button type="button" class="mkt-btn secondary sm" data-inbox-action="${c.preservationHold ? 'hold_release' : 'hold_set'}" data-case-id="${escapeHtml(c.caseId)}">${c.preservationHold ? 'Release Hold' : 'Preservation Hold'}</button>
-                    <button type="button" class="mkt-btn secondary sm" data-inbox-action="resolve" data-case-id="${escapeHtml(c.caseId)}" title="Closes inbox case only — never lifts a publisher suspension">Resolve Case</button>
-                    ${canImpact ? `<button type="button" class="mkt-btn sm" data-inbox-impact="${escapeHtml(c.verifiedActorKey)}">Inspect Impact (Suspend / Reinstate)</button>` : ''}
-                  </div>
-                </div>
-              `;
-            })
-            .join('');
+                `;
+              })
+              .join('');
+
+    const loadMoreHtml =
+      lastData.nextCursor && loadState !== 'unavailable'
+        ? `<div style="display:flex;justify-content:center;padding-top:4px;"><button type="button" class="mkt-btn secondary sm" id="btn-admin-inbox-load-more">Load More Cases</button></div>`
+        : '';
 
     mountEl.innerHTML = `
       <div id="admin-security-inbox" style="margin:0 0 16px 0;padding:14px 16px;border-radius:14px;background:rgba(7,15,32,0.92);border:1px solid rgba(0,229,212,0.34);">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <strong style="font-size:13.5px;color:#a5f3fc;">★ Admin Security Inbox</strong>
-            <span class="svc-badge" style="${openCount > 0 ? 'background:rgba(245,158,11,0.18);border-color:rgba(251,191,36,0.5);color:#fde68a;' : ''}">${openCount} Open Alert${openCount === 1 ? '' : 's'}</span>
+            ${countBadge}
             ${healthBadge}
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -122,10 +186,12 @@ export function createAdminSecurityInboxController(options) {
             <button type="button" class="mkt-btn sm" id="btn-admin-inbox-toggle">${isOpen ? 'Hide Inbox' : 'Open Inbox'}</button>
           </div>
         </div>
+        ${!isOpen && bannerHtml ? `<div style="margin-top:10px;">${bannerHtml}</div>` : ''}
         ${
           isOpen
             ? `
           <div style="margin-top:12px;padding-top:12px;border-top:1px solid rgba(148,163,184,0.18);display:flex;flex-direction:column;gap:10px;">
+            ${bannerHtml}
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:#94a3b8;">
               <span>Alerts trigger human review only — no rule automatically suspends a seller, and resolving a case never lifts an active suspension.</span>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -138,6 +204,7 @@ export function createAdminSecurityInboxController(options) {
               </div>
             </div>
             <div style="display:flex;flex-direction:column;gap:10px;">${alertsHtml}</div>
+            ${loadMoreHtml}
             ${impactPreviewHtml}
           </div>
         `
@@ -153,6 +220,9 @@ export function createAdminSecurityInboxController(options) {
     });
     mountEl.querySelector('#btn-admin-inbox-refresh')?.addEventListener('click', () => {
       void refresh(true);
+    });
+    mountEl.querySelector('#btn-admin-inbox-load-more')?.addEventListener('click', () => {
+      if (lastData.nextCursor) void refresh(false, lastData.nextCursor);
     });
     mountEl.querySelectorAll('[data-inbox-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -170,28 +240,52 @@ export function createAdminSecurityInboxController(options) {
     });
     mountEl.querySelectorAll('[data-inbox-impact]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const actorKey = btn.getAttribute('data-inbox-impact');
-        if (!actorKey) return;
-        await previewImpact(actorKey);
+        const targetDid = btn.getAttribute('data-inbox-impact');
+        if (!targetDid) return;
+        await previewImpact(targetDid);
       });
     });
   }
 
-  async function refresh(interactive = false) {
+  async function refresh(interactive = false, appendCursor = null) {
     if (!isAdmin) return;
     loading = true;
+    if (!hasLoadedOnce) loadState = 'loading';
     render();
     try {
-      const qs = statusFilter && statusFilter !== 'all' ? `?status=${encodeURIComponent(statusFilter)}` : '';
+      const params = new URLSearchParams();
+      if (statusFilter && statusFilter !== 'all') params.set('status', statusFilter);
+      if (appendCursor) params.set('cursor', appendCursor);
+      const qs = params.toString() ? `?${params.toString()}` : '';
       const res = await authorizedFetch(`${lobbyOrigin}/api/v1/marketplace/admin/alerts${qs}`, {}, null, interactive);
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.ok) {
-        lastData = data;
+        if (appendCursor && Array.isArray(lastData.alerts)) {
+          const seen = new Set(lastData.alerts.map((a) => a.caseId));
+          const merged = [...lastData.alerts];
+          for (const item of data.alerts || []) {
+            if (!seen.has(item.caseId)) {
+              seen.add(item.caseId);
+              merged.push(item);
+            }
+          }
+          lastData = { ...data, alerts: merged };
+        } else {
+          lastData = data;
+        }
+        hasLoadedOnce = true;
+        lastLoadedAt = new Date().toISOString();
+        lastErrorMessage = '';
+        loadState = 'ready';
       } else {
-        setStatus(`Security inbox refresh failed: ${data?.error || `HTTP ${res.status}`}`);
+        lastErrorMessage = data?.error || data?.code || `HTTP ${res.status}`;
+        loadState = hasLoadedOnce ? 'stale' : 'unavailable';
+        setStatus(`Security inbox refresh failed: ${lastErrorMessage}`);
       }
     } catch (err) {
-      setStatus(`Security inbox refresh failed: ${err instanceof Error ? err.message : String(err)}`);
+      lastErrorMessage = err instanceof Error ? err.message : String(err);
+      loadState = hasLoadedOnce ? 'stale' : 'unavailable';
+      setStatus(`Security inbox refresh failed: ${lastErrorMessage}`);
     } finally {
       loading = false;
       render();
@@ -247,9 +341,8 @@ export function createAdminSecurityInboxController(options) {
     }
   }
 
-  async function previewImpact(actorKey) {
-    // actorKey format: ccd:mainnet:<canonicalAccount> -> targetDid: did:<actorKey>
-    const targetDid = actorKey.startsWith('did:') ? actorKey : `did:${actorKey}`;
+  async function previewImpact(targetDid) {
+    impactPreviewHtml = '';
     try {
       const res = await authorizedFetch(
         `${lobbyOrigin}/api/v1/marketplace/admin/publishers/impact`,
@@ -262,22 +355,35 @@ export function createAdminSecurityInboxController(options) {
         true,
       );
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-      const status = data.moderation?.status || 'active';
+      if (!res.ok || !data?.ok) throw new Error(data?.error || data?.code || `HTTP ${res.status}`);
+      const status = String(data.status ?? data.moderation?.status ?? 'unknown');
+      const revision = Number(data.revision ?? data.moderation?.revision ?? 0);
       const svcCount = Array.isArray(data.impact?.services) ? data.impact.services.length : 0;
       const pkgCount = Array.isArray(data.impact?.packages) ? data.impact.packages.length : 0;
       const ordCount = Number(data.impact?.outstandingOrders || 0);
+      const incompleteReads = Array.isArray(data.impact?.incompleteReads) ? data.impact.incompleteReads : [];
+      const incompleteHtml =
+        incompleteReads.length > 0
+          ? `<br/><span style="color:#fde68a;">⚠ Incomplete read sources: <code>${escapeHtml(incompleteReads.join(', '))}</code></span>`
+          : '';
       impactPreviewHtml = `
         <div style="padding:12px;border-radius:10px;background:rgba(15,23,42,0.92);border:1px solid rgba(56,189,248,0.4);font-size:12px;color:#cbd5e1;">
           <strong>Publisher Impact Preview (${escapeHtml(data.targetDid || targetDid)})</strong><br/>
-          Moderation Status: <code>${escapeHtml(status)}</code> (rev ${Number(data.moderation?.revision || 0)}) ·
-          Services: <strong>${svcCount}</strong> · Packages: <strong>${pkgCount}</strong> · Outstanding Orders: <strong>${ordCount}</strong><br/>
+          Moderation Status: <code>${escapeHtml(status)}</code> (rev ${revision}) ·
+          Services: <strong>${svcCount}</strong> · Packages: <strong>${pkgCount}</strong> · Outstanding Orders: <strong>${ordCount}</strong>${incompleteHtml}<br/>
           <span style="color:#94a3b8;">Deliberate Suspend / Reinstate actions require a fresh Concordium wallet signature bound to this exact revision &amp; case reference.</span>
         </div>
       `;
       render();
     } catch (err) {
-      setStatus(`Impact preview failed: ${err instanceof Error ? err.message : String(err)}`);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      impactPreviewHtml = `
+        <div style="padding:12px;border-radius:10px;background:rgba(127,29,29,0.32);border:1px solid rgba(248,113,113,0.5);font-size:12px;color:#fecaca;">
+          Impact preview unavailable for <code>${escapeHtml(targetDid)}</code>: ${escapeHtml(errMsg)}
+        </div>
+      `;
+      setStatus(`Impact preview failed: ${errMsg}`);
+      render();
     }
   }
 
@@ -287,8 +393,12 @@ export function createAdminSecurityInboxController(options) {
       isAdmin = Boolean(nextIsAdmin);
       if (!isAdmin) {
         isOpen = false;
+        loadState = 'idle';
+        hasLoadedOnce = false;
+        lastLoadedAt = null;
+        lastErrorMessage = '';
         impactPreviewHtml = '';
-        lastData = { alerts: [], openCount: 0, deliveryHealth: null };
+        lastData = { alerts: [], openCount: 0, unresolvedCount: 0, nextCursor: null, deliveryHealth: null };
       }
       render();
       if (isAdmin && changed) {

@@ -515,6 +515,351 @@ async function run(): Promise<void> {
     assert.equal(brokenReopen.isAvailable(), false, 'Missing initialized alerts DB must fail closed');
     brokenReopen.close();
 
+    // PR B independent regressions. Synthetic stores, fake clock and local adapters only.
+    {
+      const failed: string[] = [];
+      const check = (ok: boolean, name: string) => { if (!ok) failed.push(name); };
+      const { DatabaseSync } = await import('node:sqlite');
+      const createEvent = (n: number) => ({
+        eventType: 'pub.authz.foreign_publisher_claim' as const,
+        outcome: 'denied' as const, reasonCode: 'SELLER_AUTH_MISMATCH',
+        resourceKind: 'service' as const, resourceId: 'fixture-' + n,
+        routeGroup: 'x402.service.create', verifiedActorDid: sellerADid,
+      });
+      const outage = {
+        eventType: 'pub.infra.store_unavailable' as const, outcome: 'unavailable' as const,
+        reasonCode: 'MODERATION_STORE_UNAVAILABLE', resourceKind: 'store' as const,
+        resourceId: 'publisher-moderation', routeGroup: 'admin.moderation',
+      };
+      const config = {
+        dbPath: join(tmpDir, 'two-flushers.sqlite'), destinationUrl: mockDestUrl,
+        signingSecret, nowMs: clock,
+      };
+      const writer = new PublicationAlertsStore(config);
+      const peer = new PublicationAlertsStore(config);
+      try {
+        assert.ok(writer.recordEvent(outage).queuedDelivery);
+        const ids: string[] = [];
+        let release!: () => void;
+        let entered!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const started = new Promise<void>(resolve => { entered = resolve; });
+        const first = writer.flushDeliveryQueue({ adapter: async ({ deliveryId }) => {
+          ids.push(deliveryId);
+          entered();
+          await gate;
+          return { ok: false, status: 503 };
+        } });
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(Error('timed out awaiting overlapping flushes')), 10_000);
+        });
+        try {
+          await Promise.race([started, first.then(() => { throw Error('first adapter did not run'); }), deadline]);
+          await Promise.race([deadline, peer.flushDeliveryQueue({ adapter: async ({ deliveryId }) => {
+            ids.push(deliveryId);
+            return { ok: true, status: 204 };
+          } })]);
+        } finally {
+          if (timeout) clearTimeout(timeout);
+          release();
+          await first;
+        }
+        check(ids.length === 1, 'concurrent flushers must dispatch one live attempt');
+        const items = writer.listDeliveryQueue();
+        check(items.length === 1 && items[0]?.status === 'retrying' && !items[0]?.deliveredAt,
+          'a pending retry cannot have a successful delivery timestamp');
+        advanceMs(60_000);
+        await peer.flushDeliveryQueue({ adapter: async ({ deliveryId }) => {
+          ids.push(deliveryId);
+          return { ok: true, status: 204 };
+        } });
+        check(ids.length === 2 && new Set(ids).size === 1 && peer.getDeliveryHealth().deliveredCount === 1,
+          'only one retry after backoff, retaining delivery identity');
+      } finally { writer.close(); peer.close(); }
+
+      const cases = new PublicationAlertsStore({ ...config, dbPath: join(tmpDir, 'case-boundary.sqlite') });
+      try {
+        for (let i = 0; i < 3; i++) cases.recordEvent(createEvent(i));
+        const initial = cases.listAlerts({ status: 'open' });
+        const firstCase = initial.alerts[0]!;
+        const id = firstCase.caseId;
+        assert.ok(cases.resolveAlert(id, adminMainnetDid).ok);
+        advanceMs(1);
+        cases.recordEvent(createEvent(3));
+        advanceMs(1);
+        cases.recordEvent(createEvent(4));
+        advanceMs(1);
+        assert.ok(cases.setPreservationHold(id, adminMainnetDid, {
+          active: true, reviewAt: new Date(clock() + 86_400_000).toISOString(),
+          releaseCriteria: 'Synthetic retention check',
+        }).ok);
+        advanceMs(1);
+        cases.recordEvent(createEvent(5));
+        const again = cases.getCase(id);
+        check(again?.status === 'open' && again.reopenCount === 1 && again.preservationHold,
+          'hold metadata edit must not reset the post-resolution counter');
+        check(cases.listCaseEvents(id).length === 6, 'reopened case must link all six events');
+
+        // Exercise the actual shared JS controller with a tiny DOM and fetch double.
+        const source = readFileSync('apps/website/shared/admin-security-inbox.js', 'utf8');
+        const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
+        const { createAdminSecurityInboxController } = await import(moduleUrl);
+        let click: (() => Promise<void>) | undefined;
+        let sent = '';
+        let offline = false;
+        const mount = {
+          hidden: true, innerHTML: '',
+          querySelector: (_sel: string) => null,
+          querySelectorAll(sel: string) {
+            const actor = /data-inbox-impact="([^"]+)"/.exec(this.innerHTML)?.[1];
+            if (sel !== '[data-inbox-impact]' || !actor) return [];
+            return [{
+              getAttribute: () => actor,
+              addEventListener: (_event: string, cb: () => Promise<void>) => { click = cb; },
+            }];
+          },
+        };
+        const ctl = createAdminSecurityInboxController({
+          mountEl: mount, lobbyOrigin: 'https://inbox.invalid',
+          authorizedFetch: async (url: string, opts: { body?: string }) => {
+            if (offline) return Response.json({ ok: false, code: 'ALERTS_STORE_UNAVAILABLE' }, { status: 503 });
+            if (!url.endsWith('/impact')) return Response.json({ ok: true, ...initial });
+            sent = JSON.parse(opts.body || '{}').targetDid;
+            return Response.json({ ok: true, targetDid: sellerADid, status: 'suspended',
+              revision: 7, impact: { services: [], packages: [], outstandingOrders: 0 } });
+          },
+        });
+        let toggle: (() => void) | undefined;
+        Object.assign(mount, { querySelector: (sel: string) => sel === '#btn-admin-inbox-toggle'
+          ? { addEventListener: (_e: string, cb: () => void) => { toggle = cb; } } : null });
+        ctl.setAdmin(true);
+        await ctl.refresh();
+        toggle?.();
+        await ctl.refresh();
+        assert.ok(click, 'verified actor needs an impact action');
+        await click();
+        check(sent === sellerADid, 'impact requires the verified seller DID, never a ccd29 grouping key');
+        check(mount.innerHTML.includes('suspended') && mount.innerHTML.includes('rev 7'),
+          'impact should render top-level status and revision');
+        ctl.setAdmin(false);
+        offline = true;
+        ctl.setAdmin(true);
+        await ctl.refresh();
+        check(!mount.innerHTML.includes('Delivery Queue: Healthy'), '503 cannot be shown as healthy');
+      } finally { cases.close(); }
+
+      if (!process.env.AGENT_OS_ALERT_SIGNING_SECRET?.trim()) {
+        const r3Config = { dbPath: join(tmpDir, 'r3-restart.sqlite'), nowMs: clock, destinationUrl: '' };
+        const sourceEvent = { eventType: 'pub.auth.unauthenticated_denied' as const, outcome: 'denied' as const,
+          resourceKind: 'service' as const, reasonCode: 'SELLER_AUTH_REQUIRED',
+          routeGroup: 'x402.service.create', sourceIp: '192.0.2.3' };
+        const head = new PublicationAlertsStore(r3Config);
+        try { for (let i = 0; i < 19; i++) head.recordEvent(sourceEvent); } finally { head.close(); }
+        const tail = new PublicationAlertsStore(r3Config);
+        try {
+          check(tail.recordEvent(sourceEvent).alertCase?.ruleId === 'R3',
+            'inbox-only restart must preserve 19 + 1 events in the same source bucket');
+        } finally { tail.close(); }
+      }
+
+      for (const kind of ['version', 'missing-events'] as const) {
+        const path = join(tmpDir, 'restore-' + kind + '.sqlite');
+        const original = new PublicationAlertsStore({ dbPath: path, signingSecret });
+        try { original.recordEvent(outage); } finally { original.close(); }
+        // Induce damage only in a disposable fixture after a clean shutdown.
+        const fixtureDb = new DatabaseSync(path);
+        try {
+          fixtureDb.exec(kind === 'version'
+            ? 'UPDATE alerts_store_meta SET schema_version = 999'
+            : 'DROP TABLE alert_events');
+        } finally { fixtureDb.close(); }
+        const reopened = new PublicationAlertsStore({ dbPath: path, signingSecret });
+        try { check(!reopened.isAvailable(), 'reject invalid restored store: ' + kind); }
+        finally { reopened.close(); }
+        if (kind === 'missing-events') {
+          const inspect = new DatabaseSync(path, { readOnly: true });
+          try {
+            check(!inspect.prepare("SELECT name FROM sqlite_master WHERE name='alert_events'").get(),
+              'do not silently recreate a missing evidence table');
+          } finally { inspect.close(); }
+        }
+      }
+      assert.deepEqual(failed, [], 'PR B alert delivery, lifecycle, inbox and restore regressions');
+    }
+
+    // ── 5b. Lifecycle-Managed Background Dispatcher, Stale Claim Recovery, Dead-Letter Requeue & Secret Rotation ──
+    {
+      // Require explicit signingSecret whenever outbound destinationUrl is enabled
+      assert.throws(
+        () => new PublicationAlertsStore({ dbPath: join(tmpDir, 'no-secret.sqlite'), destinationUrl: mockDestUrl, signingSecret: '' }),
+        /INVALID_ALERT_SIGNING_SECRET/,
+        'Outbound delivery destination must require a verifiable signingSecret',
+      );
+
+      // Rotating outbound signingSecret across restart preserves stable persisted sourceBucketKey (R3)
+      const rotPath = join(tmpDir, 'secret-rotation.sqlite');
+      const r3Ev = {
+        eventType: 'pub.auth.unauthenticated_denied' as const,
+        outcome: 'denied' as const,
+        reasonCode: 'SELLER_AUTH_REQUIRED',
+        resourceKind: 'service' as const,
+        routeGroup: 'x402.service.create',
+        sourceIp: '198.51.100.42',
+      };
+      const rot1 = new PublicationAlertsStore({ dbPath: rotPath, destinationUrl: mockDestUrl, signingSecret: 'secret-v1', nowMs: clock });
+      try {
+        for (let i = 0; i < 19; i++) rot1.recordEvent(r3Ev);
+      } finally {
+        rot1.close();
+      }
+      const rot2 = new PublicationAlertsStore({ dbPath: rotPath, destinationUrl: mockDestUrl, signingSecret: 'secret-v2-rotated', nowMs: clock });
+      try {
+        assert.equal(rot2.recordEvent(r3Ev).alertCase?.ruleId, 'R3', 'Rotating outbound signingSecret must not break R3 source-bucket grouping');
+      } finally {
+        rot2.close();
+      }
+
+      // Expired claim lease crash recovery + stale completion ignored (never reverts delivered -> retrying)
+      const leasePath = join(tmpDir, 'lease-recovery.sqlite');
+      const leaseA = new PublicationAlertsStore({
+        dbPath: leasePath,
+        destinationUrl: mockDestUrl,
+        signingSecret,
+        nowMs: clock,
+        rules: { deliveryClaimLeaseMs: 5_000 },
+      });
+      const leaseB = new PublicationAlertsStore({
+        dbPath: leasePath,
+        destinationUrl: mockDestUrl,
+        signingSecret,
+        nowMs: clock,
+        rules: { deliveryClaimLeaseMs: 5_000 },
+      });
+      try {
+        const q = leaseA.recordEvent({
+          eventType: 'pub.infra.store_unavailable',
+          outcome: 'unavailable',
+          reasonCode: 'MODERATION_STORE_UNAVAILABLE',
+          resourceKind: 'store',
+          resourceId: 'lease-test',
+        });
+        assert.ok(q.queuedDelivery);
+        const origDeliveryId = q.queuedDelivery.deliveryId;
+        let releaseStale!: () => void;
+        let enteredStale!: () => void;
+        const staleGate = new Promise<void>((r) => { releaseStale = r; });
+        const staleEntered = new Promise<void>((r) => { enteredStale = r; });
+        const staleFlush = leaseA.flushDeliveryQueue({
+          adapter: async () => {
+            enteredStale();
+            await staleGate;
+            return { ok: false, status: 503 };
+          },
+        });
+        await staleEntered;
+        // Advance clock past claim lease -> leaseB reclaims the same deliveryId and delivers cleanly!
+        advanceMs(6_000);
+        let reclaimedId = '';
+        const peerRes = await leaseB.flushDeliveryQueue({
+          adapter: async ({ deliveryId }) => {
+            reclaimedId = deliveryId;
+            return { ok: true, status: 204 };
+          },
+        });
+        assert.equal(peerRes.delivered, 1);
+        assert.equal(reclaimedId, origDeliveryId, 'Expired claim recovery must preserve deliveryId');
+        // Now stale worker finishes with 503 -> MUST be ignored and NEVER revert delivered -> retrying!
+        releaseStale();
+        const staleRes = await staleFlush;
+        assert.equal(staleRes.staleIgnored, 1);
+        const finalRow = leaseB.listDeliveryQueue()[0]!;
+        assert.equal(finalRow.status, 'delivered');
+        assert.ok(finalRow.deliveredAt);
+      } finally {
+        leaseA.close();
+        leaseB.close();
+      }
+
+      // Deliberate dead-letter requeue replays with the exact same deliveryId
+      const dlqPath = join(tmpDir, 'dlq-requeue.sqlite');
+      const dlqStore = new PublicationAlertsStore({
+        dbPath: dlqPath,
+        destinationUrl: mockDestUrl,
+        signingSecret,
+        nowMs: clock,
+        rules: { maxDeliveryAttempts: 1 },
+      });
+      try {
+        const queued = dlqStore.recordEvent({
+          eventType: 'pub.infra.store_unavailable',
+          outcome: 'unavailable',
+          reasonCode: 'MODERATION_STORE_UNAVAILABLE',
+          resourceKind: 'store',
+          resourceId: 'dlq-test',
+        }).queuedDelivery!;
+        await dlqStore.flushDeliveryQueue({ adapter: async () => ({ ok: false, status: 500 }) });
+        assert.equal(dlqStore.getDeliveryHealth().deadLetterCount, 1);
+        const reqRes = dlqStore.requeueDeadLetter(queued.deliveryId, adminMainnetDid);
+        assert.equal(reqRes.ok, true);
+        let replayedId = '';
+        const replayFlush = await dlqStore.flushDeliveryQueue({
+          adapter: async ({ deliveryId }) => {
+            replayedId = deliveryId;
+            return { ok: true, status: 200 };
+          },
+        });
+        assert.equal(replayFlush.delivered, 1);
+        assert.equal(replayedId, queued.deliveryId, 'Dead-letter requeue must preserve original deliveryId');
+      } finally {
+        dlqStore.close();
+      }
+
+      // Lifecycle-managed automatic background dispatcher & retention sweep via startLobbyServer()
+      const autoDelivered: string[] = [];
+      const autoAlerts = new PublicationAlertsStore({
+        dbPath: join(tmpDir, 'auto-worker.sqlite'),
+        destinationUrl: mockDestUrl,
+        signingSecret,
+        flushIntervalMs: 25,
+        retentionIntervalMs: 25,
+        eventRetentionMs: 1_000,
+        resolvedCaseRetentionMs: 1_000,
+        nowMs: clock,
+        deliveryAdapter: async ({ deliveryId }) => {
+          autoDelivered.push(deliveryId);
+          return { ok: true, status: 200 };
+        },
+      });
+      const autoServer = await startLobbyServer({
+        port: 0,
+        store: new InMemoryLobbyStore(),
+        alertsStore: autoAlerts,
+      });
+      try {
+        assert.equal(autoAlerts.getDeliveryHealth().dispatcherRunning, true);
+        assert.equal(autoAlerts.getDeliveryHealth().retentionRunning, true);
+        autoAlerts.recordEvent({
+          eventType: 'pub.infra.store_unavailable',
+          outcome: 'unavailable',
+          reasonCode: 'MODERATION_STORE_UNAVAILABLE',
+          resourceKind: 'store',
+          resourceId: 'auto-dispatch-test',
+        });
+        // Wait briefly for automatic background dispatch + DB commit (ZERO manual flush calls!)
+        for (let i = 0; i < 40 && autoAlerts.getDeliveryHealth().deliveredCount === 0; i++) {
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        assert.equal(autoDelivered.length, 1, 'Background dispatcher must deliver configured alerts automatically');
+        assert.equal(autoAlerts.getDeliveryHealth().deliveredCount, 1);
+      } finally {
+        await autoServer.close();
+        assert.equal(autoAlerts.getDeliveryHealth().dispatcherRunning, false, 'Background dispatcher must stop cleanly before close');
+        autoAlerts.close();
+      }
+      console.log('  [PASS] 5b. Automatic background dispatcher, stale-claim recovery, dead-letter requeue & secret-rotation continuity verified');
+    }
+
     // ── 6. Live HTTP End-to-End Admin Inbox RBAC & Route-Level Denial Ingestion ──
     const liveAlertsPath = join(tmpDir, 'live-http-alerts.sqlite');
     const liveModPath = join(tmpDir, 'live-http-mod.sqlite');
@@ -522,6 +867,8 @@ async function run(): Promise<void> {
       dbPath: liveAlertsPath,
       signingSecret,
       destinationUrl: mockDestUrl,
+      flushIntervalMs: 0,
+      retentionIntervalMs: 0,
     });
     const liveModStore = new PublisherModerationStore({ dbPath: liveModPath });
     const server = await startLobbyServer({

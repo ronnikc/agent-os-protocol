@@ -14,11 +14,15 @@
  *  - Caller-supplied `X-Request-Id` is recorded strictly as untrusted correlation metadata
  *    and is NEVER used to collapse distinct denied operations.
  *  - Cross-process durable SQLite (`BEGIN IMMEDIATE` + WAL + `.initialized` sentinel)
- *    preserves counters, open cases, preservation holds, and delivery queues across restarts.
+ *    preserves counters, open cases, preservation holds, stable source-bucket keys,
+ *    and serialized delivery leases across restarts and workers.
+ *  - Previously initialized databases are strictly validated (sentinel, storeId,
+ *    supported schema_version, and required tables) BEFORE any DDL runs so damaged or
+ *    incomplete restores fail closed without recreating missing evidence tables.
  */
 
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
@@ -28,6 +32,14 @@ export const ALERT_RULES_CONFIG_VERSION = 1 as const;
 export const ALERT_SCHEMA_VERSION = 1 as const;
 export const PUBLIC_ALERTS_UNAVAILABLE_MSG =
   'Security alerts store is temporarily unavailable; moderation containment remains enforced.';
+
+const REQUIRED_ALERTS_TABLES = [
+  'alerts_store_meta',
+  'alert_events',
+  'alert_cases',
+  'alert_delivery_queue',
+  'alert_audit_log',
+] as const;
 
 export type PublicationAlertEventType =
   | 'pub.authz.foreign_publisher_claim'
@@ -64,6 +76,7 @@ export interface AlertRulesConfig {
   maxDeliveryAttempts: number;
   baseBackoffMs: number;
   maxBackoffMs: number;
+  deliveryClaimLeaseMs: number;
 }
 
 export const DEFAULT_ALERT_RULES_CONFIG: Readonly<AlertRulesConfig> = Object.freeze({
@@ -80,6 +93,7 @@ export const DEFAULT_ALERT_RULES_CONFIG: Readonly<AlertRulesConfig> = Object.fre
   maxDeliveryAttempts: 5,
   baseBackoffMs: 10_000,
   maxBackoffMs: 10 * 60_000,
+  deliveryClaimLeaseMs: 30_000,
 });
 
 export interface RecordPublicationAlertEventInput {
@@ -117,6 +131,7 @@ export interface StoredPublicationAlertEvent {
   outcome: PublicationAlertOutcome;
   reasonCode: string;
   verifiedActorKey: string | null;
+  verifiedActorDid: string | null;
   verifiedActorMasked: string;
   verifiedNetwork: 'ccd:mainnet' | 'ccd:testnet' | null;
   claimedPublisherRef: string | null;
@@ -139,7 +154,10 @@ export interface PublicationAlertCaseRecord {
   groupingKey: string;
   severity: PublicationAlertSeverity;
   status: PublicationAlertCaseStatus;
+  /** Canonical alias-grouping key (`ccd:<net>:ccd29:<hex>`). Never pass directly as a DID. */
   verifiedActorKey: string | null;
+  /** Verified original network-bound DID (admin-only inbox view; never emitted in outbound notifications). */
+  verifiedActorDid: string | null;
   verifiedActorMasked: string;
   verifiedNetwork: 'ccd:mainnet' | 'ccd:testnet' | null;
   sourceBucketHash: string | null;
@@ -155,6 +173,7 @@ export interface PublicationAlertCaseRecord {
   lastNotifiedSeverity: PublicationAlertSeverity | null;
   notificationCount: number;
   reopenCount: number;
+  resolvedAfterSeq: number;
   ownerDid: string | null;
   resolutionCode: string | null;
   preservationHold: boolean;
@@ -188,10 +207,12 @@ export interface AlertDeliveryRecord {
   ruleId: PublicationAlertRuleId;
   severity: PublicationAlertSeverity;
   payload: UrgentAlertNotificationPayload;
-  status: 'pending' | 'retrying' | 'delivered' | 'dead_letter';
+  status: 'pending' | 'in_flight' | 'retrying' | 'delivered' | 'dead_letter';
   attempts: number;
   maxAttempts: number;
   nextAttemptAt: string;
+  claimId: string | null;
+  claimExpiresAt: string | null;
   lastErrorCode: string | null;
   createdAt: string;
   updatedAt: string;
@@ -200,12 +221,15 @@ export interface AlertDeliveryRecord {
 
 export interface AlertDeliveryHealthSummary {
   pendingCount: number;
+  inFlightCount: number;
   retryingCount: number;
   deadLetterCount: number;
   deliveredCount: number;
   oldestPendingAgeMs: number;
   lastErrorCode: string | null;
   destinationConfigured: boolean;
+  dispatcherRunning: boolean;
+  retentionRunning: boolean;
 }
 
 export type AlertNotificationAdapter = (args: {
@@ -222,8 +246,10 @@ export interface PublicationAlertsStoreOptions {
   dbPath?: string;
   /** Operator-configurable detection & cooldown rules. */
   rules?: Partial<AlertRulesConfig>;
-  /** Host-managed secret for source-bucket HMAC and outbound notification signing. */
+  /** Host-managed signing secret required when `destinationUrl` is enabled. */
   signingSecret?: string;
+  /** Optional explicit deployment-wide HMAC key for source bucketing (defaults to persisted store key). */
+  sourceBucketKey?: string;
   /** Whether to trust `X-Forwarded-For` (default false — ignore untrusted proxy headers). */
   trustProxy?: boolean;
   /** Fixed host-configured approved notification destination URL (HTTPS or loopback for tests). */
@@ -232,6 +258,14 @@ export interface PublicationAlertsStoreOptions {
   adminInboxUrl?: string;
   /** Optional custom delivery adapter (defaults to signed HTTPS fetch when destinationUrl is configured). */
   deliveryAdapter?: AlertNotificationAdapter;
+  /** Background delivery flush interval in ms (0 disables scheduled flushing; default 5000 when destination configured). */
+  flushIntervalMs?: number;
+  /** Background retention sweep interval in ms (0 disables scheduled sweep; default 3600000). */
+  retentionIntervalMs?: number;
+  /** Event retention window in ms for scheduled sweep (default 30 days). */
+  eventRetentionMs?: number;
+  /** Resolved case retention window in ms for scheduled sweep (default 90 days). */
+  resolvedCaseRetentionMs?: number;
   /** Injectable deterministic clock for testing (defaults to `Date.now`). */
   nowMs?: () => number;
 }
@@ -310,7 +344,6 @@ export function computeKeyedSourceBucket(
     effectiveIp = remoteIp.trim();
   }
   if (!effectiveIp) effectiveIp = 'unknown-source';
-  // Normalize IPv4-mapped IPv6 addresses
   effectiveIp = effectiveIp.replace(/^::ffff:/i, '').slice(0, 64);
   return `src_${createHmac('sha256', hmacSecret).update(`source-bucket:v1:${effectiveIp}`, 'utf8').digest('hex').slice(0, 24)}`;
 }
@@ -372,6 +405,12 @@ function tryRestrictFilePermissions(filePath: string): void {
   }
 }
 
+function parsePositiveIntEnv(raw: string | undefined, fallback: number): number {
+  if (!raw || !raw.trim()) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
 export class PublicationAlertsStore {
   readonly dbPath: string;
   readonly sentinelPath: string;
@@ -379,12 +418,22 @@ export class PublicationAlertsStore {
   readonly trustProxy: boolean;
   readonly destinationUrl: string | null;
   readonly adminInboxUrl: string;
-  private readonly signingSecret: string;
+  readonly flushIntervalMs: number;
+  readonly retentionIntervalMs: number;
+  readonly eventRetentionMs: number;
+  readonly resolvedCaseRetentionMs: number;
+  private readonly outboundSigningSecret: string | null;
+  private readonly explicitSourceBucketKey: string | null;
+  private sourceBucketKey: string | null = null;
   private readonly deliveryAdapter: AlertNotificationAdapter;
   private readonly nowMs: () => number;
   private db: SqliteAlertsDb | null = null;
   private storeId: string | null = null;
   private unavailableError: string | null = null;
+  private flushTimer: ReturnType<typeof setInterval> | null = null;
+  private retentionTimer: ReturnType<typeof setInterval> | null = null;
+  private activeFlushPromise: Promise<unknown> | null = null;
+  private stopped = false;
 
   constructor(options: PublicationAlertsStoreOptions = {}) {
     this.dbPath = options.dbPath?.trim() || defaultPublicationAlertsDbPath();
@@ -394,18 +443,45 @@ export class PublicationAlertsStore {
       ...(options.rules ?? {}),
       version: ALERT_RULES_CONFIG_VERSION,
     });
-    this.trustProxy = Boolean(options.trustProxy);
+    this.trustProxy = options.trustProxy ?? process.env.AGENT_OS_TRUST_PROXY === '1';
     this.destinationUrl = validateAlertDestinationUrl(
-      options.destinationUrl ?? process.env.AGENT_OS_ALERT_DESTINATION_URL ?? null,
+      options.destinationUrl !== undefined
+        ? options.destinationUrl
+        : (process.env.AGENT_OS_ALERT_DESTINATION_URL ?? null),
     );
     this.adminInboxUrl =
       options.adminInboxUrl?.trim() ||
       process.env.AGENT_OS_ADMIN_INBOX_URL?.trim() ||
       'https://agent-os-protocol.com/services/#admin-security-inbox';
-    this.signingSecret =
+    this.outboundSigningSecret =
       options.signingSecret?.trim() ||
       process.env.AGENT_OS_ALERT_SIGNING_SECRET?.trim() ||
-      randomBytes(32).toString('hex');
+      null;
+    if (this.destinationUrl && !this.outboundSigningSecret) {
+      throw new Error(
+        'INVALID_ALERT_SIGNING_SECRET: Outbound alert delivery requires an explicit signingSecret (or AGENT_OS_ALERT_SIGNING_SECRET).',
+      );
+    }
+    this.explicitSourceBucketKey =
+      options.sourceBucketKey?.trim() ||
+      process.env.AGENT_OS_ALERT_SOURCE_BUCKET_KEY?.trim() ||
+      null;
+    this.flushIntervalMs =
+      options.flushIntervalMs !== undefined
+        ? Math.max(0, Math.floor(options.flushIntervalMs))
+        : parsePositiveIntEnv(process.env.AGENT_OS_ALERT_FLUSH_INTERVAL_MS, 5_000);
+    this.retentionIntervalMs =
+      options.retentionIntervalMs !== undefined
+        ? Math.max(0, Math.floor(options.retentionIntervalMs))
+        : parsePositiveIntEnv(process.env.AGENT_OS_ALERT_RETENTION_INTERVAL_MS, 60 * 60_000);
+    this.eventRetentionMs =
+      options.eventRetentionMs !== undefined
+        ? Math.max(0, Math.floor(options.eventRetentionMs))
+        : parsePositiveIntEnv(process.env.AGENT_OS_ALERT_EVENT_RETENTION_MS, 30 * 24 * 60 * 60_000);
+    this.resolvedCaseRetentionMs =
+      options.resolvedCaseRetentionMs !== undefined
+        ? Math.max(0, Math.floor(options.resolvedCaseRetentionMs))
+        : parsePositiveIntEnv(process.env.AGENT_OS_ALERT_CASE_RETENTION_MS, 90 * 24 * 60 * 60_000);
     this.nowMs = options.nowMs ?? (() => Date.now());
     this.deliveryAdapter =
       options.deliveryAdapter ??
@@ -441,6 +517,13 @@ export class PublicationAlertsStore {
     return new Date(this.nowMs()).toISOString();
   }
 
+  private ensureColumnExists(db: SqliteAlertsDb, table: string, column: string, definitionSql: string): void {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+    if (!cols.some((c) => String(c.name) === column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definitionSql}`);
+    }
+  }
+
   private initializeOrVerify(): void {
     const sentinelExists = existsSync(this.sentinelPath);
     const dbExists = existsSync(this.dbPath);
@@ -455,7 +538,11 @@ export class PublicationAlertsStore {
     if (sentinelExists) {
       try {
         const parsed = JSON.parse(readFileSync(this.sentinelPath, 'utf8')) as Record<string, unknown>;
-        if (parsed?.schemaVersion !== ALERT_SCHEMA_VERSION || typeof parsed.storeId !== 'string' || !parsed.storeId.trim()) {
+        if (
+          parsed?.schemaVersion !== ALERT_SCHEMA_VERSION ||
+          typeof parsed.storeId !== 'string' ||
+          !parsed.storeId.trim()
+        ) {
           this.unavailableError = 'ALERTS_STORE_UNAVAILABLE: Alerts initialization sentinel is corrupted.';
           this.db = null;
           return;
@@ -471,165 +558,262 @@ export class PublicationAlertsStore {
     let opened: SqliteAlertsDb | null = null;
     try {
       const mod = requireNodeModule('node:sqlite') as { DatabaseSync: new (p: string) => SqliteAlertsDb };
-      mkdirSync(dirname(this.dbPath), { recursive: true });
-      opened = new mod.DatabaseSync(this.dbPath);
-      opened.exec(`
-        PRAGMA journal_mode = WAL;
-        PRAGMA synchronous = FULL;
-        PRAGMA busy_timeout = 2000;
-        CREATE TABLE IF NOT EXISTS alerts_store_meta (
-          id INTEGER PRIMARY KEY CHECK (id = 1),
-          schema_version INTEGER NOT NULL,
-          store_id TEXT NOT NULL,
-          created_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS alert_events (
-          seq INTEGER PRIMARY KEY AUTOINCREMENT,
-          server_event_id TEXT NOT NULL UNIQUE,
-          occurred_at TEXT NOT NULL,
-          occurred_at_ms INTEGER NOT NULL,
-          event_type TEXT NOT NULL,
-          outcome TEXT NOT NULL,
-          reason_code TEXT NOT NULL,
-          verified_actor_key TEXT,
-          verified_actor_masked TEXT NOT NULL,
-          verified_network TEXT,
-          claimed_publisher_ref TEXT,
-          claimed_unverified INTEGER NOT NULL DEFAULT 0,
-          target_publisher_ref TEXT,
-          resource_kind TEXT NOT NULL,
-          resource_id TEXT,
-          revision INTEGER,
-          route_group TEXT,
-          operation_fingerprint TEXT NOT NULL,
-          server_request_id TEXT,
-          server_idempotency_key TEXT,
-          case_id TEXT,
-          decision_id TEXT,
-          correlation_id TEXT,
-          source_bucket_hash TEXT,
-          evidence_confidence TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_alert_events_type_actor_time
-          ON alert_events(event_type, verified_actor_key, occurred_at_ms);
-        CREATE INDEX IF NOT EXISTS idx_alert_events_type_bucket_time
-          ON alert_events(event_type, route_group, source_bucket_hash, occurred_at_ms);
-        CREATE INDEX IF NOT EXISTS idx_alert_events_case_seq
-          ON alert_events(case_id, seq);
-        CREATE INDEX IF NOT EXISTS idx_alert_events_req
-          ON alert_events(server_request_id);
-        CREATE INDEX IF NOT EXISTS idx_alert_events_idem
-          ON alert_events(event_type, server_idempotency_key, operation_fingerprint, occurred_at_ms);
-
-        CREATE TABLE IF NOT EXISTS alert_cases (
-          case_id TEXT PRIMARY KEY,
-          rule_id TEXT NOT NULL,
-          grouping_key TEXT NOT NULL UNIQUE,
-          severity TEXT NOT NULL,
-          status TEXT NOT NULL,
-          verified_actor_key TEXT,
-          verified_actor_masked TEXT NOT NULL,
-          verified_network TEXT,
-          source_bucket_hash TEXT,
-          evidence_confidence TEXT NOT NULL,
-          first_seen_at TEXT NOT NULL,
-          last_seen_at TEXT NOT NULL,
-          last_seen_at_ms INTEGER NOT NULL,
-          event_count INTEGER NOT NULL DEFAULT 1,
-          distinct_targets_json TEXT NOT NULL DEFAULT '[]',
-          latest_reason_code TEXT NOT NULL,
-          latest_event_type TEXT NOT NULL,
-          last_notified_at TEXT,
-          last_notified_at_ms INTEGER,
-          last_notified_severity TEXT,
-          notification_count INTEGER NOT NULL DEFAULT 0,
-          reopen_count INTEGER NOT NULL DEFAULT 0,
-          owner_did TEXT,
-          resolution_code TEXT,
-          preservation_hold INTEGER NOT NULL DEFAULT 0,
-          hold_owner TEXT,
-          hold_review_at TEXT,
-          hold_release_criteria TEXT,
-          hold_updated_at TEXT,
-          updated_at TEXT NOT NULL,
-          revision INTEGER NOT NULL DEFAULT 1
-        );
-        CREATE INDEX IF NOT EXISTS idx_alert_cases_status_seen
-          ON alert_cases(status, last_seen_at_ms DESC, case_id DESC);
-
-        CREATE TABLE IF NOT EXISTS alert_delivery_queue (
-          delivery_id TEXT PRIMARY KEY,
-          alert_id TEXT NOT NULL,
-          case_id TEXT NOT NULL,
-          dedup_key TEXT NOT NULL UNIQUE,
-          rule_id TEXT NOT NULL,
-          severity TEXT NOT NULL,
-          payload_json TEXT NOT NULL,
-          status TEXT NOT NULL,
-          attempts INTEGER NOT NULL DEFAULT 0,
-          max_attempts INTEGER NOT NULL,
-          next_attempt_at TEXT NOT NULL,
-          next_attempt_at_ms INTEGER NOT NULL,
-          last_error_code TEXT,
-          created_at TEXT NOT NULL,
-          created_at_ms INTEGER NOT NULL,
-          updated_at TEXT NOT NULL,
-          delivered_at TEXT
-        );
-        CREATE INDEX IF NOT EXISTS idx_alert_delivery_status_next
-          ON alert_delivery_queue(status, next_attempt_at_ms);
-
-        CREATE TABLE IF NOT EXISTS alert_audit_log (
-          seq INTEGER PRIMARY KEY AUTOINCREMENT,
-          audit_id TEXT NOT NULL UNIQUE,
-          occurred_at TEXT NOT NULL,
-          actor_did TEXT NOT NULL,
-          action TEXT NOT NULL,
-          case_id TEXT,
-          correlation_id TEXT,
-          details_json TEXT NOT NULL
-        );
-      `);
-
-      opened.exec('BEGIN IMMEDIATE');
-      try {
-        const meta = opened.prepare('SELECT schema_version, store_id FROM alerts_store_meta WHERE id = 1').get();
-        if (!meta) {
-          if (expectedStoreId) {
-            throw new Error('ALERTS_STORE_UNAVAILABLE: Alerts database metadata missing after prior initialization.');
-          }
-          const newStoreId = `alerts_${randomUUID()}`;
-          opened
-            .prepare('INSERT INTO alerts_store_meta (id, schema_version, store_id, created_at) VALUES (1, ?, ?, ?)')
-            .run(ALERT_SCHEMA_VERSION, newStoreId, this.nowIso());
-          expectedStoreId = newStoreId;
-        } else {
-          const dbStoreId = typeof meta.store_id === 'string' ? meta.store_id.trim() : '';
-          if (!dbStoreId || (expectedStoreId && dbStoreId !== expectedStoreId)) {
-            throw new Error('ALERTS_STORE_UNAVAILABLE: Alerts database storeId does not match initialization sentinel.');
-          }
-          expectedStoreId = dbStoreId;
-        }
-        opened.exec('COMMIT');
-      } catch (err) {
-        try {
-          opened.exec('ROLLBACK');
-        } catch {
-          // ignore
-        }
-        throw err;
-      }
-
       if (!sentinelExists) {
+        mkdirSync(dirname(this.dbPath), { recursive: true });
+      }
+      opened = new mod.DatabaseSync(this.dbPath);
+      opened.exec('PRAGMA busy_timeout = 2000;');
+
+      if (sentinelExists) {
+        // CRITICAL (P1.6): Validate required tables, storeId, and supported schema_version
+        // BEFORE running ANY DDL so damaged/incomplete restores fail closed without recreating tables!
+        const existingTables = new Set(
+          opened
+            .prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+            .all()
+            .map((r) => String(r.name)),
+        );
+        const missingTables = REQUIRED_ALERTS_TABLES.filter((t) => !existingTables.has(t));
+        if (missingTables.length > 0) {
+          throw new Error(
+            `ALERTS_STORE_UNAVAILABLE: Restored alerts database is missing required table(s): ${missingTables.join(', ')}.`,
+          );
+        }
+
+        const meta = opened
+          .prepare('SELECT schema_version, store_id FROM alerts_store_meta WHERE id = 1')
+          .get();
+        if (!meta) {
+          throw new Error('ALERTS_STORE_UNAVAILABLE: Alerts database metadata missing after prior initialization.');
+        }
+        const dbSchemaVersion = Number(meta.schema_version);
+        if (!Number.isInteger(dbSchemaVersion) || dbSchemaVersion !== ALERT_SCHEMA_VERSION) {
+          throw new Error(
+            `ALERTS_STORE_UNAVAILABLE: Unsupported alerts schema version (${String(meta.schema_version)}).`,
+          );
+        }
+        const dbStoreId = typeof meta.store_id === 'string' ? meta.store_id.trim() : '';
+        if (!dbStoreId || dbStoreId !== expectedStoreId) {
+          throw new Error('ALERTS_STORE_UNAVAILABLE: Alerts database storeId does not match initialization sentinel.');
+        }
+
+        opened.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
+        // Additive column migrations strictly on verified schema v1 stores
+        opened.exec('BEGIN IMMEDIATE');
+        try {
+          this.ensureColumnExists(opened, 'alerts_store_meta', 'source_bucket_key', 'TEXT');
+          this.ensureColumnExists(opened, 'alert_events', 'verified_actor_did', 'TEXT');
+          this.ensureColumnExists(opened, 'alert_cases', 'verified_actor_did', 'TEXT');
+          this.ensureColumnExists(opened, 'alert_cases', 'resolved_after_seq', 'INTEGER NOT NULL DEFAULT 0');
+          this.ensureColumnExists(opened, 'alert_delivery_queue', 'claim_id', 'TEXT');
+          this.ensureColumnExists(opened, 'alert_delivery_queue', 'claimed_at_ms', 'INTEGER');
+          this.ensureColumnExists(opened, 'alert_delivery_queue', 'claim_expires_at_ms', 'INTEGER');
+
+          const metaKeyRow = opened.prepare('SELECT source_bucket_key FROM alerts_store_meta WHERE id = 1').get();
+          let persistedBucketKey =
+            typeof metaKeyRow?.source_bucket_key === 'string' && metaKeyRow.source_bucket_key.trim()
+              ? metaKeyRow.source_bucket_key.trim()
+              : null;
+          if (!persistedBucketKey) {
+            persistedBucketKey = this.explicitSourceBucketKey || randomBytes(32).toString('hex');
+            opened
+              .prepare('UPDATE alerts_store_meta SET source_bucket_key = ? WHERE id = 1')
+              .run(persistedBucketKey);
+          }
+          this.sourceBucketKey = this.explicitSourceBucketKey || persistedBucketKey;
+          opened.exec('COMMIT');
+        } catch (err) {
+          try {
+            opened.exec('ROLLBACK');
+          } catch {
+            // ignore
+          }
+          throw err;
+        }
+      } else {
+        // Fresh first-time initialization
+        opened.exec(`
+          PRAGMA journal_mode = WAL;
+          PRAGMA synchronous = FULL;
+          PRAGMA busy_timeout = 2000;
+          CREATE TABLE IF NOT EXISTS alerts_store_meta (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            schema_version INTEGER NOT NULL,
+            store_id TEXT NOT NULL,
+            source_bucket_key TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS alert_events (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            server_event_id TEXT NOT NULL UNIQUE,
+            occurred_at TEXT NOT NULL,
+            occurred_at_ms INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            reason_code TEXT NOT NULL,
+            verified_actor_key TEXT,
+            verified_actor_did TEXT,
+            verified_actor_masked TEXT NOT NULL,
+            verified_network TEXT,
+            claimed_publisher_ref TEXT,
+            claimed_unverified INTEGER NOT NULL DEFAULT 0,
+            target_publisher_ref TEXT,
+            resource_kind TEXT NOT NULL,
+            resource_id TEXT,
+            revision INTEGER,
+            route_group TEXT,
+            operation_fingerprint TEXT NOT NULL,
+            server_request_id TEXT,
+            server_idempotency_key TEXT,
+            case_id TEXT,
+            decision_id TEXT,
+            correlation_id TEXT,
+            source_bucket_hash TEXT,
+            evidence_confidence TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_alert_events_type_actor_time
+            ON alert_events(event_type, verified_actor_key, occurred_at_ms);
+          CREATE INDEX IF NOT EXISTS idx_alert_events_type_bucket_time
+            ON alert_events(event_type, route_group, source_bucket_hash, occurred_at_ms);
+          CREATE INDEX IF NOT EXISTS idx_alert_events_case_seq
+            ON alert_events(case_id, seq);
+          CREATE INDEX IF NOT EXISTS idx_alert_events_req
+            ON alert_events(server_request_id);
+          CREATE INDEX IF NOT EXISTS idx_alert_events_idem
+            ON alert_events(event_type, server_idempotency_key, operation_fingerprint, occurred_at_ms);
+
+          CREATE TABLE IF NOT EXISTS alert_cases (
+            case_id TEXT PRIMARY KEY,
+            rule_id TEXT NOT NULL,
+            grouping_key TEXT NOT NULL UNIQUE,
+            severity TEXT NOT NULL,
+            status TEXT NOT NULL,
+            verified_actor_key TEXT,
+            verified_actor_did TEXT,
+            verified_actor_masked TEXT NOT NULL,
+            verified_network TEXT,
+            source_bucket_hash TEXT,
+            evidence_confidence TEXT NOT NULL,
+            first_seen_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            last_seen_at_ms INTEGER NOT NULL,
+            event_count INTEGER NOT NULL DEFAULT 1,
+            distinct_targets_json TEXT NOT NULL DEFAULT '[]',
+            latest_reason_code TEXT NOT NULL,
+            latest_event_type TEXT NOT NULL,
+            last_notified_at TEXT,
+            last_notified_at_ms INTEGER,
+            last_notified_severity TEXT,
+            notification_count INTEGER NOT NULL DEFAULT 0,
+            reopen_count INTEGER NOT NULL DEFAULT 0,
+            resolved_after_seq INTEGER NOT NULL DEFAULT 0,
+            owner_did TEXT,
+            resolution_code TEXT,
+            preservation_hold INTEGER NOT NULL DEFAULT 0,
+            hold_owner TEXT,
+            hold_review_at TEXT,
+            hold_release_criteria TEXT,
+            hold_updated_at TEXT,
+            updated_at TEXT NOT NULL,
+            revision INTEGER NOT NULL DEFAULT 1
+          );
+          CREATE INDEX IF NOT EXISTS idx_alert_cases_status_seen
+            ON alert_cases(status, last_seen_at_ms DESC, case_id DESC);
+
+          CREATE TABLE IF NOT EXISTS alert_delivery_queue (
+            delivery_id TEXT PRIMARY KEY,
+            alert_id TEXT NOT NULL,
+            case_id TEXT NOT NULL,
+            dedup_key TEXT NOT NULL UNIQUE,
+            rule_id TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            status TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL,
+            next_attempt_at TEXT NOT NULL,
+            next_attempt_at_ms INTEGER NOT NULL,
+            claim_id TEXT,
+            claimed_at_ms INTEGER,
+            claim_expires_at_ms INTEGER,
+            last_error_code TEXT,
+            created_at TEXT NOT NULL,
+            created_at_ms INTEGER NOT NULL,
+            updated_at TEXT NOT NULL,
+            delivered_at TEXT
+          );
+          CREATE INDEX IF NOT EXISTS idx_alert_delivery_status_next
+            ON alert_delivery_queue(status, next_attempt_at_ms);
+
+          CREATE TABLE IF NOT EXISTS alert_audit_log (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            audit_id TEXT NOT NULL UNIQUE,
+            occurred_at TEXT NOT NULL,
+            actor_did TEXT NOT NULL,
+            action TEXT NOT NULL,
+            case_id TEXT,
+            correlation_id TEXT,
+            details_json TEXT NOT NULL
+          );
+        `);
+
+        opened.exec('BEGIN IMMEDIATE');
+        try {
+          const meta = opened
+            .prepare('SELECT schema_version, store_id, source_bucket_key FROM alerts_store_meta WHERE id = 1')
+            .get();
+          if (!meta) {
+            const newStoreId = `alerts_${randomUUID()}`;
+            const newBucketKey = this.explicitSourceBucketKey || randomBytes(32).toString('hex');
+            opened
+              .prepare(
+                'INSERT INTO alerts_store_meta (id, schema_version, store_id, source_bucket_key, created_at) VALUES (1, ?, ?, ?, ?)',
+              )
+              .run(ALERT_SCHEMA_VERSION, newStoreId, newBucketKey, this.nowIso());
+            expectedStoreId = newStoreId;
+            this.sourceBucketKey = newBucketKey;
+          } else {
+            const dbSchemaVersion = Number(meta.schema_version);
+            if (!Number.isInteger(dbSchemaVersion) || dbSchemaVersion !== ALERT_SCHEMA_VERSION) {
+              throw new Error(
+                `ALERTS_STORE_UNAVAILABLE: Unsupported alerts schema version (${String(meta.schema_version)}).`,
+              );
+            }
+            const dbStoreId = typeof meta.store_id === 'string' ? meta.store_id.trim() : '';
+            if (!dbStoreId) {
+              throw new Error('ALERTS_STORE_UNAVAILABLE: Alerts database storeId is missing.');
+            }
+            expectedStoreId = dbStoreId;
+            const persistedKey =
+              typeof meta.source_bucket_key === 'string' && meta.source_bucket_key.trim()
+                ? meta.source_bucket_key.trim()
+                : null;
+            this.sourceBucketKey = this.explicitSourceBucketKey || persistedKey || randomBytes(32).toString('hex');
+          }
+          opened.exec('COMMIT');
+        } catch (err) {
+          try {
+            opened.exec('ROLLBACK');
+          } catch {
+            // ignore
+          }
+          throw err;
+        }
+
         const tmpSentinel = `${this.sentinelPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
         writeFileSync(
           tmpSentinel,
-          JSON.stringify({ schemaVersion: ALERT_SCHEMA_VERSION, storeId: expectedStoreId, initializedAt: this.nowIso() }, null, 2),
+          JSON.stringify(
+            { schemaVersion: ALERT_SCHEMA_VERSION, storeId: expectedStoreId, initializedAt: this.nowIso() },
+            null,
+            2,
+          ),
           'utf8',
         );
         tryRestrictFilePermissions(tmpSentinel);
         renameSync(tmpSentinel, this.sentinelPath);
       }
+
       tryRestrictFilePermissions(this.dbPath);
 
       this.db = opened;
@@ -648,7 +832,85 @@ export class PublicationAlertsStore {
     }
   }
 
+  /**
+   * Starts lifecycle-managed background delivery dispatcher (when `destinationUrl` is configured
+   * and `flushIntervalMs > 0`) and scheduled retention sweep (when `retentionIntervalMs > 0`).
+   * Timers are unref'd so standalone CLI processes never hang, and `stopBackgroundLoops()` waits
+   * for any in-flight flush before closing SQLite.
+   */
+  startBackgroundLoops(): void {
+    this.stopped = false;
+    if (this.destinationUrl && this.flushIntervalMs > 0 && !this.flushTimer) {
+      const tickFlush = () => {
+        if (this.stopped || !this.isAvailable() || this.activeFlushPromise) return;
+        const p = this.flushDeliveryQueue()
+          .catch(() => undefined)
+          .finally(() => {
+            if (this.activeFlushPromise === p) this.activeFlushPromise = null;
+          });
+        this.activeFlushPromise = p;
+      };
+      this.flushTimer = setInterval(tickFlush, this.flushIntervalMs);
+      this.flushTimer.unref?.();
+    }
+    if (this.retentionIntervalMs > 0 && !this.retentionTimer) {
+      const tickRetention = () => {
+        if (this.stopped || !this.isAvailable()) return;
+        try {
+          this.runRetentionSweep({
+            eventRetentionMs: this.eventRetentionMs,
+            resolvedCaseRetentionMs: this.resolvedCaseRetentionMs,
+          });
+        } catch {
+          // Non-fatal scheduled sweep error
+        }
+      };
+      this.retentionTimer = setInterval(tickRetention, this.retentionIntervalMs);
+      this.retentionTimer.unref?.();
+    }
+  }
+
+  async stopBackgroundLoops(): Promise<void> {
+    this.stopped = true;
+    if (this.flushTimer) {
+      clearInterval(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (this.retentionTimer) {
+      clearInterval(this.retentionTimer);
+      this.retentionTimer = null;
+    }
+    if (this.activeFlushPromise) {
+      try {
+        await this.activeFlushPromise;
+      } catch {
+        // ignore
+      }
+      this.activeFlushPromise = null;
+    }
+  }
+
+  /** Triggers an asynchronous background flush immediately when the dispatcher loop is active. */
+  private scheduleImmediateFlushIfRunning(): void {
+    if (this.stopped || !this.flushTimer || !this.destinationUrl || this.activeFlushPromise) return;
+    const p = this.flushDeliveryQueue()
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.activeFlushPromise === p) this.activeFlushPromise = null;
+      });
+    this.activeFlushPromise = p;
+  }
+
   close(): void {
+    this.stopped = true;
+    if (this.flushTimer) {
+      clearInterval(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (this.retentionTimer) {
+      clearInterval(this.retentionTimer);
+      this.retentionTimer = null;
+    }
     if (this.db) {
       try {
         this.db.close();
@@ -706,6 +968,7 @@ export class PublicationAlertsStore {
       outcome: String(row.outcome) as PublicationAlertOutcome,
       reasonCode: String(row.reason_code),
       verifiedActorKey: typeof row.verified_actor_key === 'string' ? row.verified_actor_key : null,
+      verifiedActorDid: typeof row.verified_actor_did === 'string' ? row.verified_actor_did : null,
       verifiedActorMasked: String(row.verified_actor_masked || 'unattributed'),
       verifiedNetwork:
         row.verified_network === 'ccd:mainnet' || row.verified_network === 'ccd:testnet'
@@ -743,6 +1006,7 @@ export class PublicationAlertsStore {
       severity: String(row.severity) as PublicationAlertSeverity,
       status: String(row.status) as PublicationAlertCaseStatus,
       verifiedActorKey: typeof row.verified_actor_key === 'string' ? row.verified_actor_key : null,
+      verifiedActorDid: typeof row.verified_actor_did === 'string' ? row.verified_actor_did : null,
       verifiedActorMasked: String(row.verified_actor_masked || 'unattributed'),
       verifiedNetwork:
         row.verified_network === 'ccd:mainnet' || row.verified_network === 'ccd:testnet'
@@ -766,6 +1030,7 @@ export class PublicationAlertsStore {
           : null,
       notificationCount: Number(row.notification_count),
       reopenCount: Number(row.reopen_count),
+      resolvedAfterSeq: Number(row.resolved_after_seq || 0),
       ownerDid: typeof row.owner_did === 'string' ? row.owner_did : null,
       resolutionCode: typeof row.resolution_code === 'string' ? row.resolution_code : null,
       preservationHold: Number(row.preservation_hold) === 1,
@@ -780,6 +1045,7 @@ export class PublicationAlertsStore {
 
   private rowToDelivery(row: Record<string, unknown>): AlertDeliveryRecord {
     const parsed = JSON.parse(String(row.payload_json)) as UrgentAlertNotificationPayload;
+    const expMs = typeof row.claim_expires_at_ms === 'number' ? row.claim_expires_at_ms : null;
     return {
       deliveryId: String(row.delivery_id),
       alertId: String(row.alert_id),
@@ -791,6 +1057,8 @@ export class PublicationAlertsStore {
       attempts: Number(row.attempts),
       maxAttempts: Number(row.max_attempts),
       nextAttemptAt: String(row.next_attempt_at),
+      claimId: typeof row.claim_id === 'string' ? row.claim_id : null,
+      claimExpiresAt: expMs !== null ? new Date(expMs).toISOString() : null,
       lastErrorCode: typeof row.last_error_code === 'string' ? row.last_error_code : null,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
@@ -828,10 +1096,11 @@ export class PublicationAlertsStore {
     const serverRequestId = clampBoundedString(input.serverRequestId, 128);
     const serverIdempotencyKey = clampBoundedString(input.serverIdempotencyKey, 160);
 
-    // Attribution: ONLY verified authenticated principal may populate verifiedActorKey.
+    // Attribution: ONLY verified authenticated principal may populate verifiedActorKey / verifiedActorDid.
     // Unauthenticated events (`pub.auth.unauthenticated_denied`) & infra faults (`pub.infra.store_unavailable`)
     // MUST NEVER be attributed to a claimed publisher DID.
     let verifiedActorKey: string | null = null;
+    let verifiedActorDid: string | null = null;
     let verifiedNetwork: 'ccd:mainnet' | 'ccd:testnet' | null = null;
     let verifiedActorMasked = 'unattributed';
     if (
@@ -844,10 +1113,12 @@ export class PublicationAlertsStore {
       if (resolved) {
         const caipNet = `ccd:${resolved.network}` as 'ccd:mainnet' | 'ccd:testnet';
         verifiedActorKey = `${caipNet}:${resolved.accountKey}`;
+        verifiedActorDid = resolved.canonicalDid;
         verifiedNetwork = caipNet;
         verifiedActorMasked = maskActorReference(resolved.canonicalDid);
       } else {
         verifiedActorKey = clampBoundedString(input.verifiedActorDid, 160);
+        verifiedActorDid = verifiedActorKey;
         verifiedActorMasked = maskActorReference(verifiedActorKey);
       }
     }
@@ -859,11 +1130,13 @@ export class PublicationAlertsStore {
     );
     const targetPublisherRef = clampBoundedString(input.targetPublisherDid, 160);
 
+    // Use the stable persisted deployment `sourceBucketKey` (independent of outbound signingSecret rotation!)
+    const bucketSecret = this.sourceBucketKey || this.explicitSourceBucketKey || 'unavailable';
     const sourceBucketHash =
       input.sourceIp || input.forwardedFor
-        ? computeKeyedSourceBucket(input.sourceIp, input.forwardedFor, this.trustProxy, this.signingSecret)
+        ? computeKeyedSourceBucket(input.sourceIp, input.forwardedFor, this.trustProxy, bucketSecret)
         : eventType === 'pub.auth.unauthenticated_denied'
-          ? computeKeyedSourceBucket(null, null, false, this.signingSecret)
+          ? computeKeyedSourceBucket(null, null, false, bucketSecret)
           : null;
 
     const evidenceConfidence: PublicationAlertConfidence = R4_EVENT_TYPES.has(eventType)
@@ -872,9 +1145,6 @@ export class PublicationAlertsStore {
         ? 'verified_actor'
         : 'unattributed_source';
 
-    // Server-derived operation fingerprint: NEVER incorporates untrusted caller `correlationId` (`X-Request-Id`).
-    // When no verified `serverIdempotencyKey` is present, each server event gets a unique slot so callers
-    // cannot suppress alert counting by reusing headers or retrying distinct denied targets.
     const serverEventId = `evt_${randomUUID()}`;
     const fingerprintSlot = serverIdempotencyKey || serverRequestId || serverEventId;
     const operationFingerprint = createHash('sha256')
@@ -894,7 +1164,7 @@ export class PublicationAlertsStore {
       )
       .digest('hex');
 
-    return this.withImmediateTx((db) => {
+    const result = this.withImmediateTx((db) => {
       // 1. Single-request deduplication across route + store layers (`serverRequestId`)
       if (serverRequestId) {
         const existingByReq = db
@@ -942,12 +1212,12 @@ export class PublicationAlertsStore {
       db.prepare(
         `INSERT INTO alert_events (
           server_event_id, occurred_at, occurred_at_ms, event_type, outcome, reason_code,
-          verified_actor_key, verified_actor_masked, verified_network,
+          verified_actor_key, verified_actor_did, verified_actor_masked, verified_network,
           claimed_publisher_ref, claimed_unverified, target_publisher_ref,
           resource_kind, resource_id, revision, route_group,
           operation_fingerprint, server_request_id, server_idempotency_key,
           case_id, decision_id, correlation_id, source_bucket_hash, evidence_confidence
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
       ).run(
         serverEventId,
         nowIso,
@@ -956,6 +1226,7 @@ export class PublicationAlertsStore {
         input.outcome,
         reasonCode,
         verifiedActorKey,
+        verifiedActorDid,
         verifiedActorMasked,
         verifiedNetwork,
         claimedPublisherRef,
@@ -974,7 +1245,7 @@ export class PublicationAlertsStore {
         evidenceConfidence,
       );
 
-      // 4. Evaluate rule thresholds (only R1/R2/R3/R4 can open or update cases — never benign/moderation/audit events!)
+      // 4. Evaluate rule thresholds using dedicated `resolved_after_seq` boundary (P1.4)
       let matchedRule: {
         ruleId: PublicationAlertRuleId;
         groupingKey: string;
@@ -995,11 +1266,10 @@ export class PublicationAlertsStore {
         const groupingKey = `R1:${verifiedNetwork || 'unknown'}:${verifiedActorKey}`;
         const existingCase = db.prepare('SELECT * FROM alert_cases WHERE grouping_key = ?').get(groupingKey);
         const alreadyOpen = existingCase && String(existingCase.status) !== 'resolved';
-        // If resolved earlier, only count events AFTER the resolution update so a single stray old event
-        // doesn't immediately reopen without fresh qualifying attempts; a fresh qualifying burst reopens.
+        const resolvedAfterSeq = Number(existingCase?.resolved_after_seq || 0);
         const relevantRows =
           existingCase && String(existingCase.status) === 'resolved'
-            ? rows.filter((r) => Number(r.occurred_at_ms) > Date.parse(String(existingCase.updated_at)))
+            ? rows.filter((r) => Number(r.seq) > resolvedAfterSeq)
             : rows;
         if (alreadyOpen || relevantRows.length >= this.rules.r1Threshold) {
           matchedRule = {
@@ -1022,9 +1292,10 @@ export class PublicationAlertsStore {
         const groupingKey = `R2:${verifiedNetwork || 'unknown'}:${verifiedActorKey}`;
         const existingCase = db.prepare('SELECT * FROM alert_cases WHERE grouping_key = ?').get(groupingKey);
         const alreadyOpen = existingCase && String(existingCase.status) !== 'resolved';
+        const resolvedAfterSeq = Number(existingCase?.resolved_after_seq || 0);
         const relevantRows =
           existingCase && String(existingCase.status) === 'resolved'
-            ? rows.filter((r) => Number(r.occurred_at_ms) > Date.parse(String(existingCase.updated_at)))
+            ? rows.filter((r) => Number(r.seq) > resolvedAfterSeq)
             : rows;
         if (alreadyOpen || relevantRows.length >= this.rules.r2Threshold) {
           matchedRule = {
@@ -1047,9 +1318,10 @@ export class PublicationAlertsStore {
         const groupingKey = `R3:${routeGroup}:${sourceBucketHash}`;
         const existingCase = db.prepare('SELECT * FROM alert_cases WHERE grouping_key = ?').get(groupingKey);
         const alreadyOpen = existingCase && String(existingCase.status) !== 'resolved';
+        const resolvedAfterSeq = Number(existingCase?.resolved_after_seq || 0);
         const relevantRows =
           existingCase && String(existingCase.status) === 'resolved'
-            ? rows.filter((r) => Number(r.occurred_at_ms) > Date.parse(String(existingCase.updated_at)))
+            ? rows.filter((r) => Number(r.seq) > resolvedAfterSeq)
             : rows;
         if (alreadyOpen || relevantRows.length >= this.rules.r3Threshold) {
           matchedRule = {
@@ -1103,18 +1375,20 @@ export class PublicationAlertsStore {
           db.prepare(
             `INSERT INTO alert_cases (
               case_id, rule_id, grouping_key, severity, status,
-              verified_actor_key, verified_actor_masked, verified_network, source_bucket_hash, evidence_confidence,
+              verified_actor_key, verified_actor_did, verified_actor_masked, verified_network,
+              source_bucket_hash, evidence_confidence,
               first_seen_at, last_seen_at, last_seen_at_ms, event_count, distinct_targets_json,
               latest_reason_code, latest_event_type,
               last_notified_at, last_notified_at_ms, last_notified_severity, notification_count, reopen_count,
-              updated_at, revision
-            ) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, 1)`,
+              resolved_after_seq, updated_at, revision
+            ) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0, ?, 1)`,
           ).run(
             caseId,
             matchedRule.ruleId,
             matchedRule.groupingKey,
             matchedRule.severity,
             verifiedActorKey,
+            verifiedActorDid,
             verifiedActorMasked,
             verifiedNetwork,
             sourceBucketHash,
@@ -1132,7 +1406,6 @@ export class PublicationAlertsStore {
             nowIso,
           );
 
-          // Link all triggering window events to this case
           const linkStmt = db.prepare('UPDATE alert_events SET case_id = ? WHERE server_event_id = ?');
           for (const wRow of matchedRule.windowEvents) {
             linkStmt.run(caseId, String(wRow.server_event_id));
@@ -1175,6 +1448,7 @@ export class PublicationAlertsStore {
             `UPDATE alert_cases SET
               severity = ?,
               status = ?,
+              verified_actor_did = COALESCE(verified_actor_did, ?),
               last_seen_at = ?,
               last_seen_at_ms = ?,
               event_count = ?,
@@ -1193,6 +1467,7 @@ export class PublicationAlertsStore {
           ).run(
             nextSeverity,
             nextStatus,
+            verifiedActorDid,
             nowIso,
             now,
             nextEventCount,
@@ -1221,7 +1496,11 @@ export class PublicationAlertsStore {
           const updatedRow = db.prepare('SELECT * FROM alert_cases WHERE case_id = ?').get(prev.caseId)!;
           alertCase = this.rowToCase(updatedRow);
           if (shouldNotify) {
-            const triggerKind = wasResolved ? `reopen${nextReopenCount}` : escalated ? `esc_${nextSeverity}` : `cool_${Math.floor(now / Math.max(1, this.rules.cooldownMs))}`;
+            const triggerKind = wasResolved
+              ? `reopen${nextReopenCount}`
+              : escalated
+                ? `esc_${nextSeverity}`
+                : `cool_${Math.floor(now / Math.max(1, this.rules.cooldownMs))}`;
             queuedDelivery = this.enqueueNotificationTx(
               db,
               alertCase,
@@ -1241,6 +1520,11 @@ export class PublicationAlertsStore {
         queuedDelivery,
       };
     });
+
+    if (result.queuedDelivery) {
+      this.scheduleImmediateFlushIfRunning();
+    }
+    return result;
   }
 
   /** Safe fire-and-forget wrapper used by HTTP routes so logging faults never block containment. */
@@ -1288,8 +1572,9 @@ export class PublicationAlertsStore {
       `INSERT INTO alert_delivery_queue (
         delivery_id, alert_id, case_id, dedup_key, rule_id, severity, payload_json,
         status, attempts, max_attempts, next_attempt_at, next_attempt_at_ms,
+        claim_id, claimed_at_ms, claim_expires_at_ms,
         last_error_code, created_at, created_at_ms, updated_at, delivered_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, NULL, ?, ?, ?, NULL)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, ?, NULL)`,
     ).run(
       deliveryId,
       alertId,
@@ -1312,12 +1597,17 @@ export class PublicationAlertsStore {
 
   /** Computes the HMAC-SHA256 signature header for an outbound alert notification JSON payload. */
   signNotificationPayload(payloadJson: string): string {
-    return `sha256=${createHmac('sha256', this.signingSecret).update(payloadJson, 'utf8').digest('hex')}`;
+    if (!this.outboundSigningSecret) {
+      throw new Error('INVALID_ALERT_SIGNING_SECRET: Cannot sign outbound notification without signingSecret.');
+    }
+    return `sha256=${createHmac('sha256', this.outboundSigningSecret).update(payloadJson, 'utf8').digest('hex')}`;
   }
 
   /**
-   * Asynchronously flushes due pending/retrying alert deliveries with exponential backoff
-   * and transitions permanently failing items to `dead_letter`. Never throws on destination outages.
+   * Asynchronously flushes due pending/retrying/expired-claim alert deliveries using
+   * atomic SQLite delivery claiming (`BEGIN IMMEDIATE` committed BEFORE network I/O) and
+   * conditional claim-bound completion so concurrent flushers never duplicate live attempts
+   * and stale completions never revert a delivered row back to retrying.
    */
   async flushDeliveryQueue(options?: {
     adapter?: AlertNotificationAdapter;
@@ -1328,32 +1618,56 @@ export class PublicationAlertsStore {
     delivered: number;
     retrying: number;
     deadLettered: number;
+    staleIgnored: number;
   }> {
-    const destUrl = validateAlertDestinationUrl(options?.destinationUrl ?? this.destinationUrl);
+    const destUrl = validateAlertDestinationUrl(
+      options?.destinationUrl !== undefined ? options.destinationUrl : this.destinationUrl,
+    );
     const adapter = options?.adapter ?? this.deliveryAdapter;
-    if (!destUrl) {
-      return { attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 };
+    if (!destUrl || !this.outboundSigningSecret) {
+      return { attempted: 0, delivered: 0, retrying: 0, deadLettered: 0, staleIgnored: 0 };
     }
 
     const now = this.nowMs();
+    const nowIso = new Date(now).toISOString();
+    const claimExpiresAtMs = now + this.rules.deliveryClaimLeaseMs;
     const limit = Math.max(1, Math.min(100, Math.floor(options?.limit ?? 25)));
-    const due = this.withImmediateTx((db) =>
-      db
+
+    // Phase 1: Atomically claim due deliveries (including expired-lease crash recoveries) inside SQLite
+    const claimed: Array<{ item: AlertDeliveryRecord; claimId: string }> = this.withImmediateTx((db) => {
+      const dueRows = db
         .prepare(
           `SELECT * FROM alert_delivery_queue
-           WHERE status IN ('pending', 'retrying') AND next_attempt_at_ms <= ?
+           WHERE (status IN ('pending', 'retrying') AND next_attempt_at_ms <= ? AND (claim_id IS NULL OR claim_expires_at_ms <= ?))
+              OR (status = 'in_flight' AND claim_expires_at_ms <= ?)
            ORDER BY created_at_ms ASC LIMIT ?`,
         )
-        .all(now, limit)
-        .map((row) => this.rowToDelivery(row)),
-    );
+        .all(now, now, now, limit);
+
+      const out: Array<{ item: AlertDeliveryRecord; claimId: string }> = [];
+      const claimStmt = db.prepare(
+        `UPDATE alert_delivery_queue
+         SET status = 'in_flight', claim_id = ?, claimed_at_ms = ?, claim_expires_at_ms = ?, updated_at = ?
+         WHERE delivery_id = ?`,
+      );
+      for (const row of dueRows) {
+        const deliveryId = String(row.delivery_id);
+        const claimId = `clm_${randomUUID()}`;
+        claimStmt.run(claimId, now, claimExpiresAtMs, nowIso, deliveryId);
+        const claimedRow = db.prepare('SELECT * FROM alert_delivery_queue WHERE delivery_id = ?').get(deliveryId)!;
+        out.push({ item: this.rowToDelivery(claimedRow), claimId });
+      }
+      return out;
+    });
 
     let attempted = 0;
     let delivered = 0;
     let retrying = 0;
     let deadLettered = 0;
+    let staleIgnored = 0;
 
-    for (const item of due) {
+    // Phase 2 & 3: Perform network I/O outside any SQLite lock, then commit completion strictly bound to `claimId`
+    for (const { item, claimId } of claimed) {
       attempted += 1;
       const payloadJson = JSON.stringify(buildAllowlistedNotificationPayload(item.payload));
       const signatureHeader = this.signNotificationPayload(payloadJson);
@@ -1371,30 +1685,43 @@ export class PublicationAlertsStore {
         outcome = { ok: false, errorCode: sanitizeCode(err?.code || err?.name, 'ADAPTER_ERROR') };
       }
 
+      if (!this.isAvailable()) {
+        break;
+      }
+
       const finishedAtMs = this.nowMs();
       const finishedAtIso = new Date(finishedAtMs).toISOString();
 
       this.withImmediateTx((db) => {
         const nextAttempts = item.attempts + 1;
         if (outcome.ok) {
-          db.prepare(
-            `UPDATE alert_delivery_queue
-             SET status = 'delivered', attempts = ?, last_error_code = NULL, updated_at = ?, delivered_at = ?
-             WHERE delivery_id = ?`,
-          ).run(nextAttempts, finishedAtIso, finishedAtIso, item.deliveryId);
-          delivered += 1;
+          const res = db
+            .prepare(
+              `UPDATE alert_delivery_queue
+               SET status = 'delivered', attempts = ?, claim_id = NULL, claimed_at_ms = NULL, claim_expires_at_ms = NULL,
+                   last_error_code = NULL, updated_at = ?, delivered_at = ?
+               WHERE delivery_id = ? AND claim_id = ? AND status = 'in_flight'`,
+            )
+            .run(nextAttempts, finishedAtIso, finishedAtIso, item.deliveryId, claimId);
+          if (Number(res.changes || 0) === 1) delivered += 1;
+          else staleIgnored += 1;
         } else if (nextAttempts >= item.maxAttempts) {
-          db.prepare(
-            `UPDATE alert_delivery_queue
-             SET status = 'dead_letter', attempts = ?, last_error_code = ?, updated_at = ?
-             WHERE delivery_id = ?`,
-          ).run(
-            nextAttempts,
-            sanitizeCode(outcome.errorCode || (outcome.status ? `HTTP_${outcome.status}` : ''), 'DELIVERY_FAILED'),
-            finishedAtIso,
-            item.deliveryId,
-          );
-          deadLettered += 1;
+          const res = db
+            .prepare(
+              `UPDATE alert_delivery_queue
+               SET status = 'dead_letter', attempts = ?, claim_id = NULL, claimed_at_ms = NULL, claim_expires_at_ms = NULL,
+                   last_error_code = ?, updated_at = ?, delivered_at = NULL
+               WHERE delivery_id = ? AND claim_id = ? AND status = 'in_flight'`,
+            )
+            .run(
+              nextAttempts,
+              sanitizeCode(outcome.errorCode || (outcome.status ? `HTTP_${outcome.status}` : ''), 'DELIVERY_FAILED'),
+              finishedAtIso,
+              item.deliveryId,
+              claimId,
+            );
+          if (Number(res.changes || 0) === 1) deadLettered += 1;
+          else staleIgnored += 1;
         } else {
           const backoffMs = Math.min(
             this.rules.maxBackoffMs,
@@ -1402,24 +1729,73 @@ export class PublicationAlertsStore {
           );
           const nextAtMs = finishedAtMs + backoffMs;
           const nextAtIso = new Date(nextAtMs).toISOString();
-          db.prepare(
-            `UPDATE alert_delivery_queue
-             SET status = 'retrying', attempts = ?, next_attempt_at = ?, next_attempt_at_ms = ?, last_error_code = ?, updated_at = ?
-             WHERE delivery_id = ?`,
-          ).run(
-            nextAttempts,
-            nextAtIso,
-            nextAtMs,
-            sanitizeCode(outcome.errorCode || (outcome.status ? `HTTP_${outcome.status}` : ''), 'DELIVERY_FAILED'),
-            finishedAtIso,
-            item.deliveryId,
-          );
-          retrying += 1;
+          const res = db
+            .prepare(
+              `UPDATE alert_delivery_queue
+               SET status = 'retrying', attempts = ?, next_attempt_at = ?, next_attempt_at_ms = ?,
+                   claim_id = NULL, claimed_at_ms = NULL, claim_expires_at_ms = NULL,
+                   last_error_code = ?, updated_at = ?, delivered_at = NULL
+               WHERE delivery_id = ? AND claim_id = ? AND status = 'in_flight'`,
+            )
+            .run(
+              nextAttempts,
+              nextAtIso,
+              nextAtMs,
+              sanitizeCode(outcome.errorCode || (outcome.status ? `HTTP_${outcome.status}` : ''), 'DELIVERY_FAILED'),
+              finishedAtIso,
+              item.deliveryId,
+              claimId,
+            );
+          if (Number(res.changes || 0) === 1) retrying += 1;
+          else staleIgnored += 1;
         }
       });
     }
 
-    return { attempted, delivered, retrying, deadLettered };
+    return { attempted, delivered, retrying, deadLettered, staleIgnored };
+  }
+
+  /**
+   * Deliberate operator action to requeue a `dead_letter` notification for replay,
+   * preserving the original `deliveryId` for receiver-side deduplication and recording an audit entry.
+   */
+  requeueDeadLetter(
+    deliveryId: string,
+    actorDid: string,
+    correlationId?: string | null,
+  ): { ok: true; delivery: AlertDeliveryRecord } | { ok: false; status: number; code: string; error: string } {
+    const now = this.nowMs();
+    const nowIso = new Date(now).toISOString();
+    const res = this.withImmediateTx((db) => {
+      const row = db.prepare('SELECT * FROM alert_delivery_queue WHERE delivery_id = ?').get(deliveryId.trim());
+      if (!row) {
+        return { ok: false as const, status: 404, code: 'DELIVERY_NOT_FOUND', error: 'Alert delivery record not found.' };
+      }
+      if (String(row.status) !== 'dead_letter') {
+        return {
+          ok: false as const,
+          status: 409,
+          code: 'DELIVERY_NOT_DEAD_LETTER',
+          error: `Only dead_letter deliveries can be requeued (current status: ${String(row.status)}).`,
+        };
+      }
+      db.prepare(
+        `UPDATE alert_delivery_queue
+         SET status = 'pending', attempts = 0, next_attempt_at = ?, next_attempt_at_ms = ?,
+             claim_id = NULL, claimed_at_ms = NULL, claim_expires_at_ms = NULL,
+             last_error_code = NULL, updated_at = ?, delivered_at = NULL
+         WHERE delivery_id = ?`,
+      ).run(nowIso, now, nowIso, deliveryId.trim());
+      this.recordAuditTx(db, actorDid, 'delivery_requeued', String(row.case_id), correlationId ?? null, {
+        deliveryId: deliveryId.trim(),
+      });
+      const updated = db.prepare('SELECT * FROM alert_delivery_queue WHERE delivery_id = ?').get(deliveryId.trim())!;
+      return { ok: true as const, delivery: this.rowToDelivery(updated) };
+    });
+    if (res.ok) {
+      this.scheduleImmediateFlushIfRunning();
+    }
+    return res;
   }
 
   getDeliveryHealth(): AlertDeliveryHealthSummary {
@@ -1429,6 +1805,7 @@ export class PublicationAlertsStore {
       .prepare('SELECT status, COUNT(*) as cnt FROM alert_delivery_queue GROUP BY status')
       .all();
     let pendingCount = 0;
+    let inFlightCount = 0;
     let retryingCount = 0;
     let deadLetterCount = 0;
     let deliveredCount = 0;
@@ -1436,13 +1813,14 @@ export class PublicationAlertsStore {
       const st = String(row.status);
       const cnt = Number(row.cnt || 0);
       if (st === 'pending') pendingCount = cnt;
+      else if (st === 'in_flight') inFlightCount = cnt;
       else if (st === 'retrying') retryingCount = cnt;
       else if (st === 'dead_letter') deadLetterCount = cnt;
       else if (st === 'delivered') deliveredCount = cnt;
     }
     const oldestRow = db
       .prepare(
-        `SELECT MIN(created_at_ms) as oldest_ms FROM alert_delivery_queue WHERE status IN ('pending', 'retrying')`,
+        `SELECT MIN(created_at_ms) as oldest_ms FROM alert_delivery_queue WHERE status IN ('pending', 'retrying', 'in_flight')`,
       )
       .get();
     const oldestMs = typeof oldestRow?.oldest_ms === 'number' ? oldestRow.oldest_ms : null;
@@ -1454,12 +1832,15 @@ export class PublicationAlertsStore {
       .get();
     return {
       pendingCount,
+      inFlightCount,
       retryingCount,
       deadLetterCount,
       deliveredCount,
       oldestPendingAgeMs: oldestMs !== null ? Math.max(0, now - oldestMs) : 0,
       lastErrorCode: typeof lastErrRow?.last_error_code === 'string' ? lastErrRow.last_error_code : null,
       destinationConfigured: Boolean(this.destinationUrl),
+      dispatcherRunning: Boolean(this.flushTimer),
+      retentionRunning: Boolean(this.retentionTimer),
     };
   }
 
@@ -1507,6 +1888,7 @@ export class PublicationAlertsStore {
     alerts: PublicationAlertCaseRecord[];
     nextCursor: string | null;
     openCount: number;
+    unresolvedCount: number;
     deliveryHealth: AlertDeliveryHealthSummary;
     rulesConfigVersion: typeof ALERT_RULES_CONFIG_VERSION;
   } {
@@ -1534,8 +1916,8 @@ export class PublicationAlertsStore {
     if (options?.actor) {
       const resolved = resolveCanonicalPublisherKey(options.actor);
       const actorKey = resolved ? `ccd:${resolved.network}:${resolved.accountKey}` : options.actor.trim();
-      where.push('(verified_actor_key = ? OR verified_actor_masked = ?)');
-      params.push(actorKey, options.actor.trim());
+      where.push('(verified_actor_key = ? OR verified_actor_did = ? OR verified_actor_masked = ?)');
+      params.push(actorKey, options.actor.trim(), options.actor.trim());
     }
     if (options?.cursor) {
       const parts = options.cursor.split(':');
@@ -1558,10 +1940,10 @@ export class PublicationAlertsStore {
     const nextCursor =
       hasMore && lastRow ? `${Number(lastRow.last_seen_at_ms)}:${String(lastRow.case_id)}` : null;
 
-    const openRow = db
+    const unresolvedRow = db
       .prepare(`SELECT COUNT(*) as cnt FROM alert_cases WHERE status IN ('open', 'acknowledged', 'investigating')`)
       .get();
-    const openCount = Number(openRow?.cnt || 0);
+    const unresolvedCount = Number(unresolvedRow?.cnt || 0);
 
     if (options?.auditActorDid) {
       this.withImmediateTx((txDb) => {
@@ -1577,7 +1959,8 @@ export class PublicationAlertsStore {
     return {
       alerts,
       nextCursor,
-      openCount,
+      openCount: unresolvedCount,
+      unresolvedCount,
       deliveryHealth: this.getDeliveryHealth(),
       rulesConfigVersion: ALERT_RULES_CONFIG_VERSION,
     };
@@ -1699,32 +2082,39 @@ export class PublicationAlertsStore {
   }
 
   /**
-   * Resolves an alert case in the security inbox.
+   * Resolves an alert case in the security inbox and records the dedicated monotonic
+   * `resolved_after_seq` boundary (immune to same-ms clocks and subsequent preservation-hold edits).
    * Deliberately decoupled from publisher moderation: resolving a case NEVER lifts any publisher suspension.
    */
   resolveAlert(
     caseId: string,
     actorDid: string,
     opts?: { resolutionCode?: string | null; correlationId?: string | null },
-  ): { ok: true; alert: PublicationAlertCaseRecord; publisherStatusUnchanged: true } | { ok: false; status: number; code: string; error: string } {
+  ):
+    | { ok: true; alert: PublicationAlertCaseRecord; publisherStatusUnchanged: true }
+    | { ok: false; status: number; code: string; error: string } {
     return this.withImmediateTx((db) => {
       const row = db.prepare('SELECT * FROM alert_cases WHERE case_id = ?').get(caseId.trim());
       if (!row) return { ok: false, status: 404, code: 'ALERT_NOT_FOUND', error: 'Security alert case not found.' };
       const current = this.rowToCase(row);
       const nowIso = this.nowIso();
       const resolutionCode = sanitizeCode(opts?.resolutionCode, 'ADMIN_RESOLVED');
+      const maxSeqRow = db.prepare('SELECT COALESCE(MAX(seq), 0) as max_seq FROM alert_events').get();
+      const resolvedAfterSeq = Number(maxSeqRow?.max_seq || 0);
       db.prepare(
         `UPDATE alert_cases SET
           status = 'resolved',
+          resolved_after_seq = ?,
           owner_did = COALESCE(owner_did, ?),
           resolution_code = ?,
           updated_at = ?,
           revision = revision + 1
          WHERE case_id = ?`,
-      ).run(clampBoundedString(actorDid, 160), resolutionCode, nowIso, current.caseId);
+      ).run(resolvedAfterSeq, clampBoundedString(actorDid, 160), resolutionCode, nowIso, current.caseId);
       this.recordAuditTx(db, actorDid, 'resolve', current.caseId, opts?.correlationId ?? null, {
         previousStatus: current.status,
         resolutionCode,
+        resolvedAfterSeq,
         publisherStatusUnchanged: true,
       });
       const updated = db.prepare('SELECT * FROM alert_cases WHERE case_id = ?').get(current.caseId)!;
@@ -1765,6 +2155,7 @@ export class PublicationAlertsStore {
         const owner = clampBoundedString(opts.holdOwner, 160) || clampBoundedString(actorDid, 160);
         const reviewAt = clampBoundedString(opts.reviewAt, 40);
         const criteria = clampBoundedString(opts.releaseCriteria, 240);
+        // NOTE: Never alters `resolved_after_seq` so post-resolution burst counters remain intact!
         db.prepare(
           `UPDATE alert_cases SET
             preservation_hold = 1,
@@ -1816,7 +2207,6 @@ export class PublicationAlertsStore {
     const caseCutoffMs = now - Math.max(0, options.resolvedCaseRetentionMs);
 
     return this.withImmediateTx((db) => {
-      // Delete expired events that are NOT linked to any held case
       const delEventsRes = db
         .prepare(
           `DELETE FROM alert_events
@@ -1825,7 +2215,6 @@ export class PublicationAlertsStore {
         )
         .run(eventCutoffMs);
 
-      // Delete expired resolved cases that are NOT under preservation hold (and their delivered queue items)
       const expiredCases = db
         .prepare(
           `SELECT case_id FROM alert_cases
