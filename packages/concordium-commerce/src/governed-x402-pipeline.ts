@@ -38,8 +38,10 @@ import {
 import {
   attachBuyerProofToPaymentPayload,
   parseBuyerRequirementsFrom402,
+  type BuyerProofCapabilityPredicate,
   type ConcordiumBuyerProofPayerKey,
   type ConcordiumBuyerProofProvider,
+  type X402BuyerProofMinimumLevel,
   type X402PaymentPayloadLike,
   type X402PaymentRequiredLike,
 } from './x402-buyer-requirements.js';
@@ -75,6 +77,12 @@ export interface GovernedX402PipelineInput {
   proofNetwork?: 'mainnet' | 'testnet';
   /** Optional local wallet capability hint describing the available Concordium identity provider index. */
   issuerIdentityProviderIndex?: number;
+  /** Optional local wallet capability hint listing supported Concordium proof versions. Never serialized. */
+  supportedProofVersions?: readonly (1 | 2)[];
+  /** Optional local wallet capability hint describing the credential assurance level. Never serialized. */
+  issuerAssurance?: X402BuyerProofMinimumLevel;
+  /** Optional local wallet capability predicate evaluated before prompting `buyerProofProvider`. Never serialized. */
+  canSatisfyBuyerProof?: BuyerProofCapabilityPredicate;
   trustedLinkableOrigins?: readonly string[];
   allowLinkableProofDisclosure?: boolean;
   /** Settlement executor receiving the enriched `PaymentPayload` (with buyer-proof & receipt digest). */
@@ -310,6 +318,13 @@ export async function payGovernedX402(
       ...(input.proofNetwork !== undefined ? { proofNetwork: input.proofNetwork } : {}),
       ...(input.issuerIdentityProviderIndex !== undefined
         ? { issuerIdentityProviderIndex: input.issuerIdentityProviderIndex }
+        : {}),
+      ...(input.supportedProofVersions !== undefined
+        ? { supportedProofVersions: input.supportedProofVersions }
+        : {}),
+      ...(input.issuerAssurance !== undefined ? { issuerAssurance: input.issuerAssurance } : {}),
+      ...(input.canSatisfyBuyerProof !== undefined
+        ? { canSatisfyBuyerProof: input.canSatisfyBuyerProof }
         : {}),
       trustedLinkableOrigins: input.trustedLinkableOrigins,
       allowLinkableProofDisclosure: input.allowLinkableProofDisclosure,

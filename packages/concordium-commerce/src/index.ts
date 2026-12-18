@@ -389,6 +389,7 @@ export {
   verifyConcordiumBuyerProofStatementsCoverFacts,
   type AttachBuyerProofInput,
   type AttachBuyerProofResult,
+  type BuyerProofCapabilityPredicate,
   type ConcordiumBuyerProofChainVerificationResult,
   type ConcordiumBuyerProofChainVerifier,
   type ConcordiumBuyerProofInfo,

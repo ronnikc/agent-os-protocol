@@ -215,6 +215,73 @@ async function run(): Promise<void> {
       }
     }
     assert.deepEqual(mismatches, [], 'governed #4767 wallet capability selection');
+
+    // Governed path must also forward issuerAssurance / supportedProofVersions / canSatisfyBuyerProof
+    // without serializing them, and must not prompt or settle when no alternative is satisfiable.
+    const highEntry = {
+      ...m0,
+      minimumLevel: { framework: 'eidas', level: 'high' },
+    };
+    const substantialEntry = {
+      ...m0,
+      minimumLevel: { framework: 'eidas', level: 'substantial' },
+    };
+    const assuranceCases: Array<[string, (typeof highEntry)[], boolean]> = [
+      ['governed substantial wallet, high first', [highEntry, substantialEntry], true],
+      ['governed substantial wallet, substantial first', [substantialEntry, highEntry], true],
+      ['governed substantial wallet, high only', [highEntry], false],
+    ];
+    for (const [label, accepted, eligible] of assuranceCases) {
+      const offer = { info: { facts: ['adult', 'eu-residence'], accepted } };
+      let prompts = 0;
+      let settlements = 0;
+      const result = await payGovernedX402({
+        resourceUrl,
+        payableId,
+        payerAddress,
+        chosenNetwork: 'eip155:8453',
+        amountUsd: 10,
+        paymentRequired: {
+          ...paymentRequired,
+          extensions: { [X402_BUYER_REQUIREMENTS_EXTENSION_KEY]: offer },
+        },
+        decisionReceipt: hybridReceipt,
+        trustedPublicKeys: [publicKey.export({ type: 'spki', format: 'pem' }).toString()],
+        requireTrustedSigner: true,
+        requirePostQuantum: true,
+        pqProviders: { 'ML-DSA-65': mlProvider },
+        trustedPqKeyHashes: [mlKp.publicKeySha256],
+        trustedLinkableOrigins: [new URL(resourceUrl).origin],
+        proofNetwork: 'mainnet',
+        issuerIdentityProviderIndex: 0,
+        supportedProofVersions: [2],
+        issuerAssurance: { framework: 'eidas', level: 'substantial' },
+        canSatisfyBuyerProof: (entry) => entry.minimumLevel?.level !== 'high',
+        buyerProofProvider: (req) => {
+          prompts++;
+          return {
+            type: CONCORDIUM_BUYER_PROOF_INFO_TYPE,
+            version: 2,
+            network: req.concordiumNetwork,
+            origin: req.resourceOrigin,
+            payer: { network: req.paymentNetwork, address: req.payerAddress.toLowerCase() },
+            presentation: {
+              presentationContext: req.challenge,
+              verifiableCredential: [{ id: 'did:ccd:mainnet:cred:substantial' }],
+            },
+          };
+        },
+        settlePayment: async ({ paymentPayload }) => {
+          settlements++;
+          assert.deepEqual(paymentPayload.extensions?.[X402_BUYER_REQUIREMENTS_EXTENSION_KEY], offer);
+          return { ok: true, txHash };
+        },
+      });
+      assert.equal(result.ok, eligible, `${label}: expected ok=${eligible}`);
+      assert.equal(prompts, Number(eligible), `${label}: expected prompts=${Number(eligible)}`);
+      assert.equal(settlements, Number(eligible), `${label}: expected settlements=${Number(eligible)}`);
+      if (!result.ok) assert.equal(result.stage, 'buyer_proof', `${label}: expected buyer_proof failure stage`);
+    }
   }
 
   // 2. Full 6-stage pass (Hybrid PQ receipt + Seller Badge + VoP MATCH + Buyer Proof v2 + Fizzl Delivery + Jev)

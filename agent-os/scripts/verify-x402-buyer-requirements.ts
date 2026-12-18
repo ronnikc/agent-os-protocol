@@ -553,6 +553,64 @@ async function run(): Promise<void> {
       }
     }
 
+    // #4767 at 6a002e8. One payment option, same verifier and issuer, overlapping proof choices.
+    // canSatisfyBuyerProof is a proposed local wallet capability check. Never serialize it.
+    {
+      type Entry = (typeof parsed.info.accepted)[number];
+      const rail = CONCORDIUM_MAINNET_GENESIS_CAIP2;
+      const first: Entry = { ...entry1, verifier: 'seller', issuers: { network: rail, identityProviders: [0] } };
+      const second: Entry = { ...entry2, networks: [rail], verifier: 'seller', issuers: first.issuers };
+      const high: Entry = { ...second, minimumLevel: { framework: 'eidas', level: 'high' } };
+      const substantial: Entry = { ...second, minimumLevel: { framework: 'eidas', level: 'substantial' } };
+      const rows: Array<[string, Entry[], 1 | 2, number]> = [
+        ['v2 wallet, v1 first', [first, second], 2, 1],
+        ['v2 wallet, v2 first', [second, first], 2, 1],
+        ['v1 wallet, v2 first', [second, first], 1, 1],
+        ['v1 wallet, v1 first', [first, second], 1, 1],
+        ['substantial wallet, high first', [high, substantial], 2, 1],
+        ['substantial wallet, substantial first', [substantial, high], 2, 1],
+        ['substantial wallet, high only', [high], 2, 0],
+      ];
+      for (const [label, accepted, supported, expectedPrompts] of rows) {
+        const canSatisfyBuyerProof = (entry: Entry) =>
+          entry.version === supported && (!entry.minimumLevel ||
+            evaluateAssuranceMinimumLevel(entry.minimumLevel, { framework: 'eidas', level: 'substantial' }).ok);
+        const local = { canSatisfyBuyerProof };
+        const info: typeof parsed.info = { facts: parsed.info.facts, accepted };
+        const original: { info: typeof parsed.info } = structuredClone({ info });
+        let prompts = 0;
+        const result = await attachBuyerProofToPaymentPayload({
+          ...local,
+          paymentRequired: {
+            x402Version: 2, resource: multiNetwork402.resource, accepts: [multiNetwork402.accepts![1]!],
+            extensions: { [X402_BUYER_REQUIREMENTS_EXTENSION_KEY]: { info } },
+          },
+          paymentPayload: { x402Version: 2, accepted: { network: rail } },
+          resourceUrl: 'https://api.example.com/v1/age-gated-data',
+          payerAddress: acct, proofNetwork: 'mainnet', issuerIdentityProviderIndex: 0,
+          trustedLinkableOrigins: ['https://api.example.com'], referenceDate: fixedUtc,
+          proofProvider: req => {
+            prompts++;
+            if (!canSatisfyBuyerProof(req.acceptedEntry)) return null;
+            const presentation = {
+              presentationContext: req.challenge,
+              verifiableCredential: [{ id: 'did:ccd:mainnet:cred:fixture' }],
+            };
+            if (supported === 1) return { type: CONCORDIUM_BUYER_PROOF_INFO_TYPE, version: 1,
+              network: req.concordiumNetwork, account: acct, presentation };
+            return { type: CONCORDIUM_BUYER_PROOF_INFO_TYPE, version: 2,
+              network: req.concordiumNetwork, origin: req.resourceOrigin,
+              payer: { network: rail, address: acct }, presentation };
+          },
+        });
+        if (prompts !== expectedPrompts || (expectedPrompts === 0 ? result.ok :
+            !result.ok || !result.attached || !result.matchedEntry || !canSatisfyBuyerProof(result.matchedEntry))) {
+          failures.push('#4767 ' + label + ' prompts=' + prompts + ' attached=' + (result.ok && result.attached));
+        }
+        if (result.ok) assert.deepEqual(result.paymentPayload.extensions?.[X402_BUYER_REQUIREMENTS_EXTENSION_KEY], original);
+      }
+    }
+
     assert.deepEqual(failures, [], '#4767 proof-version negotiation');
 
     // Full verifier MUST reject structurally unsupported versions BEFORE invoking chainVerifier (0 chain calls)

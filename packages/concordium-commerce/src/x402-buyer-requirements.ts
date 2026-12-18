@@ -1326,6 +1326,8 @@ export function resolveConcordiumAcceptedProfile(
     proofNetwork?: 'mainnet' | 'testnet';
     hasPayerKey?: boolean;
     issuerIdentityProviderIndex?: number;
+    supportedProofVersions?: readonly (1 | 2)[];
+    issuerAssurance?: X402BuyerProofMinimumLevel;
   } = {},
 ): { version: 1 | 2; binding: 'payer-account' | 'origin+payer' | 'payer-key' } | null {
   if (entry.proof !== X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY) return null;
@@ -1364,6 +1366,12 @@ export function resolveConcordiumAcceptedProfile(
   if (options.proofVersion !== undefined && options.proofVersion !== supportedVersion) {
     return null;
   }
+  if (
+    options.supportedProofVersions !== undefined &&
+    !options.supportedProofVersions.includes(supportedVersion)
+  ) {
+    return null;
+  }
   if (options.proofNetwork !== undefined && typeof entry.issuers?.network === 'string') {
     const reqIssuerNet = normalizeConcordiumBuyerProofNetwork(entry.issuers.network);
     if (reqIssuerNet && reqIssuerNet !== options.proofNetwork) {
@@ -1377,14 +1385,27 @@ export function resolveConcordiumAcceptedProfile(
   ) {
     return null;
   }
+  if (
+    options.issuerAssurance !== undefined &&
+    entry.minimumLevel &&
+    !evaluateAssuranceMinimumLevel(entry.minimumLevel, options.issuerAssurance).ok
+  ) {
+    return null;
+  }
 
   return { version: supportedVersion, binding };
 }
 
 /**
+ * Local wallet capability predicate evaluated strictly on the buyer side before
+ * selecting an `accepted[]` proof alternative or prompting the wallet. Never serialized.
+ */
+export type BuyerProofCapabilityPredicate = (entry: X402AcceptedBuyerProof) => boolean;
+
+/**
  * Selects the best matching `accepted` entry for a chosen `accepts` CAIP-2 payment network.
- * Skips unsupported Concordium proof versions or incompatible binding/network/key/issuer entries
- * while keeping generic parsing/selection forwards-compatible for non-Concordium proof types.
+ * Skips unsupported Concordium proof versions or incompatible binding/network/key/issuer/assurance
+ * entries while keeping generic parsing/selection forwards-compatible for non-Concordium proof types.
  */
 export function selectAcceptedBuyerProof(
   requirements: X402BuyerRequirementsInfo,
@@ -1394,6 +1415,9 @@ export function selectAcceptedBuyerProof(
     hasPayerKey?: boolean;
     proofNetwork?: 'mainnet' | 'testnet';
     issuerIdentityProviderIndex?: number;
+    supportedProofVersions?: readonly (1 | 2)[];
+    issuerAssurance?: X402BuyerProofMinimumLevel;
+    canSatisfyBuyerProof?: BuyerProofCapabilityPredicate;
   } = {},
 ): X402AcceptedBuyerProof | null {
   const preferred = options.preferredProof ?? X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY;
@@ -1402,13 +1426,20 @@ export function selectAcceptedBuyerProof(
       return false;
     }
     if (entry.proof === X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY) {
-      return (
+      if (
         resolveConcordiumAcceptedProfile(entry, paymentNetwork, {
           hasPayerKey: options.hasPayerKey,
           proofNetwork: options.proofNetwork,
           issuerIdentityProviderIndex: options.issuerIdentityProviderIndex,
-        }) !== null
-      );
+          supportedProofVersions: options.supportedProofVersions,
+          issuerAssurance: options.issuerAssurance,
+        }) === null
+      ) {
+        return false;
+      }
+    }
+    if (options.canSatisfyBuyerProof && !options.canSatisfyBuyerProof(entry)) {
+      return false;
     }
     return true;
   });
@@ -1442,6 +1473,12 @@ export interface AttachBuyerProofInput {
   proofNetwork?: 'mainnet' | 'testnet';
   /** Optional local wallet capability hint describing the available Concordium identity provider index. */
   issuerIdentityProviderIndex?: number;
+  /** Optional local wallet capability hint listing supported Concordium proof versions (e.g. `[2]` or `[1]`). Never serialized. */
+  supportedProofVersions?: readonly (1 | 2)[];
+  /** Optional local wallet capability hint describing the credential assurance level. Never serialized. */
+  issuerAssurance?: X402BuyerProofMinimumLevel;
+  /** Optional local wallet capability predicate evaluated before invoking `proofProvider`. Never serialized. */
+  canSatisfyBuyerProof?: BuyerProofCapabilityPredicate;
   /** Callback resolving a cached or wallet-generated `concordium-buyer-proof` presentation. */
   proofProvider: ConcordiumBuyerProofProvider;
   /**
@@ -1511,12 +1548,17 @@ export async function attachBuyerProofToPaymentPayload(
     hasPayerKey: Boolean(input.payerKey),
     proofNetwork: input.proofNetwork,
     issuerIdentityProviderIndex: input.issuerIdentityProviderIndex,
+    supportedProofVersions: input.supportedProofVersions,
+    issuerAssurance: input.issuerAssurance,
+    canSatisfyBuyerProof: input.canSatisfyBuyerProof,
   });
   const profile = matched
     ? resolveConcordiumAcceptedProfile(matched, paymentNetwork, {
         hasPayerKey: Boolean(input.payerKey),
         proofNetwork: input.proofNetwork,
         issuerIdentityProviderIndex: input.issuerIdentityProviderIndex,
+        supportedProofVersions: input.supportedProofVersions,
+        issuerAssurance: input.issuerAssurance,
       })
     : null;
   if (!matched || !profile) {
