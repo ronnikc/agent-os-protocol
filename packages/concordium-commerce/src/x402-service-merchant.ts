@@ -1840,9 +1840,19 @@ function assertValidIJsonString(s: string, context: string): void {
       if (next < 0xdc00 || next > 0xdfff) {
         throw new Error(`INVALID_IJSON_SURROGATE: Unpaired high UTF-16 surrogate in ${context} at index ${i}.`);
       }
+      const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+      if ((cp & 0xfffe) === 0xfffe) {
+        throw new Error(
+          `INVALID_IJSON_NONCHARACTER: Unicode noncharacter U+${cp.toString(16).toUpperCase()} in ${context} at index ${i} is forbidden by RFC 7493.`,
+        );
+      }
       i += 1;
     } else if (code >= 0xdc00 && code <= 0xdfff) {
       throw new Error(`INVALID_IJSON_SURROGATE: Unpaired low UTF-16 surrogate in ${context} at index ${i}.`);
+    } else if ((code >= 0xfdd0 && code <= 0xfdef) || code === 0xfffe || code === 0xffff) {
+      throw new Error(
+        `INVALID_IJSON_NONCHARACTER: Unicode noncharacter U+${code.toString(16).toUpperCase()} in ${context} at index ${i} is forbidden by RFC 7493.`,
+      );
     }
   }
 }

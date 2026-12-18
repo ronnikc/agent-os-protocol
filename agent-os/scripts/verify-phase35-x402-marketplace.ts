@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes, sign as cryptoSign } from 'node:crypto';
 import * as ccdSdk from '@concordium/web-sdk';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { signMarketplaceManifest } from '@agent-os-protocol/protocol-core';
@@ -23,10 +24,12 @@ import {
   X402_ONCHAIN_VERIFY_ERROR_CODES,
   X402ServiceMarketplaceStore,
   applySpotPricesToRails,
+  computeCanonicalX402RequestDigest,
   computeFactualUsdEstimate,
   decimalToBaseUnits,
   encodeX402PaymentHeader,
   executeX402Service,
+  parseStrictIJsonObject,
   verifyX402PaymentOnChain,
 } from '@agent-os-protocol/concordium-commerce';
 import { startLobbyServer } from '../../packages/lobby-server/src/server.js';
@@ -2430,6 +2433,416 @@ async function main(): Promise<void> {
   const walletSignerFavicon = readFileSync(join(ROOT, 'apps/wallet-signer/public/favicon.svg'), 'utf8');
   assert.ok(walletSignerHtml.includes('href="/favicon.svg"') && walletSignerFavicon.includes('<svg'), 'wallet.agent-os-protocol.com must serve matching SVG favicon');
   console.log('  [PASS] AO-35D & AO-35E Standalone /services/, /marketplace/ & /launch/ Alignment, Top Menu Links, Global Passkey/Wallet Session, Lobby Unified Strip & Panel Marketplace');
+
+  // AO-35L: RFC 7493 I-JSON Unicode noncharacter rejection (literal + escaped + valid neighbours)
+  // and raw-TCP HTTP 413 BODY_TOO_LARGE boundary (exact 1 MiB + fixed Content-Length + chunked)
+  // verifying zero settlement, zero storage mutation, and zero provider dispatch on rejected requests.
+  {
+    const boundaryFailures: string[] = [];
+
+    // 1. Unit-level RFC 7493 I-JSON noncharacters (BMP & astral, literal & JSON-escaped, keys & values)
+    const noncharVectors: Array<{ label: string; rawJson: string }> = [
+      { label: 'literal BMP U+FDD0 value', rawJson: `{"prompt":"bad${String.fromCodePoint(0xfdd0)}val"}` },
+      { label: 'literal BMP U+FDEF key', rawJson: `{"k${String.fromCodePoint(0xfdef)}":"ok"}` },
+      { label: 'literal BMP U+FFFE value', rawJson: `{"prompt":"bad${String.fromCodePoint(0xfffe)}val"}` },
+      { label: 'literal BMP U+FFFF value', rawJson: `{"prompt":"bad${String.fromCodePoint(0xffff)}val"}` },
+      { label: 'literal astral U+1FFFE value', rawJson: `{"prompt":"bad${String.fromCodePoint(0x1fffe)}val"}` },
+      { label: 'literal astral U+1FFFF key', rawJson: `{"k${String.fromCodePoint(0x1ffff)}":"ok"}` },
+      { label: 'literal astral U+10FFFE value', rawJson: `{"prompt":"bad${String.fromCodePoint(0x10fffe)}val"}` },
+      { label: 'literal astral U+10FFFF value', rawJson: `{"prompt":"bad${String.fromCodePoint(0x10ffff)}val"}` },
+      { label: 'escaped BMP \\ufdd0 value', rawJson: '{"prompt":"bad\\ufdd0val"}' },
+      { label: 'escaped BMP \\ufdef key', rawJson: '{"k\\ufdef":"ok"}' },
+      { label: 'escaped BMP \\ufffe value', rawJson: '{"prompt":"bad\\ufffeval"}' },
+      { label: 'escaped BMP \\uffff value', rawJson: '{"prompt":"bad\\uffffval"}' },
+      { label: 'escaped astral \\ud83f\\udffe (U+1FFFE)', rawJson: '{"prompt":"bad\\ud83f\\udffeval"}' },
+      { label: 'escaped astral \\ud83f\\udfff (U+1FFFF)', rawJson: '{"k\\ud83f\\udfff":"ok"}' },
+      { label: 'escaped astral \\udbff\\udffe (U+10FFFE)', rawJson: '{"prompt":"bad\\udbff\\udffeval"}' },
+      { label: 'escaped astral \\udbff\\udfff (U+10FFFF)', rawJson: '{"prompt":"bad\\udbff\\udfffval"}' },
+    ];
+    for (const vec of noncharVectors) {
+      let rejected = false;
+      try {
+        parseStrictIJsonObject(vec.rawJson);
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('INVALID_IJSON_NONCHARACTER')) {
+          rejected = true;
+        }
+      }
+      if (!rejected) {
+        boundaryFailures.push(`parseStrictIJsonObject accepted ${vec.label}`);
+      }
+    }
+    // Canonicalizer must also reject noncharacters passed directly via JS objects
+    for (const cp of [0xfdd0, 0xfdef, 0xfffe, 0xffff, 0x1fffe, 0x1ffff, 0x10fffe, 0x10ffff]) {
+      let rejected = false;
+      try {
+        computeCanonicalX402RequestDigest({ prompt: String.fromCodePoint(cp) });
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('INVALID_IJSON_NONCHARACTER')) {
+          rejected = true;
+        }
+      }
+      if (!rejected) {
+        boundaryFailures.push(`computeCanonicalX402RequestDigest accepted U+${cp.toString(16).toUpperCase()}`);
+      }
+    }
+
+    // Valid neighbouring code points (U+FDCF, U+FDF0, U+FFFD, U+1FFFD, U+10FFFD) MUST pass (literal & escaped)
+    const validNeighbourVectors: Array<{ label: string; rawJson: string }> = [
+      { label: 'literal U+FDCF', rawJson: `{"prompt":"ok${String.fromCodePoint(0xfdcf)}end"}` },
+      { label: 'literal U+FDF0', rawJson: `{"prompt":"ok${String.fromCodePoint(0xfdf0)}end"}` },
+      { label: 'literal U+FFFD', rawJson: `{"prompt":"ok${String.fromCodePoint(0xfffd)}end"}` },
+      { label: 'literal U+1FFFD', rawJson: `{"prompt":"ok${String.fromCodePoint(0x1fffd)}end"}` },
+      { label: 'literal U+10FFFD', rawJson: `{"prompt":"ok${String.fromCodePoint(0x10fffd)}end"}` },
+      { label: 'escaped \\ufdcf', rawJson: '{"prompt":"ok\\ufdcfend"}' },
+      { label: 'escaped \\ufdf0', rawJson: '{"prompt":"ok\\ufdf0end"}' },
+      { label: 'escaped \\ufffd', rawJson: '{"prompt":"ok\\ufffdend"}' },
+      { label: 'escaped \\ud83f\\udffd (U+1FFFD)', rawJson: '{"prompt":"ok\\ud83f\\udffdend"}' },
+      { label: 'escaped \\udbff\\udffd (U+10FFFD)', rawJson: '{"prompt":"ok\\udbff\\udffdend"}' },
+    ];
+    for (const vec of validNeighbourVectors) {
+      try {
+        const parsed = parseStrictIJsonObject(vec.rawJson);
+        assert.equal(parsed.isEmptyBody, false);
+        computeCanonicalX402RequestDigest(parsed.value);
+      } catch (err) {
+        boundaryFailures.push(
+          `valid neighbour ${vec.label} rejected unexpectedly: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    // 2. Live raw-TCP HTTP boundary tests on /x402/services/:slug
+    const rawHttpRoundTrip = (
+      port: number,
+      wirePayload: Buffer,
+    ): Promise<{ status: number; headers: Record<string, string>; bodyText: string; resetError: string | null }> =>
+      new Promise((resolveTrip) => {
+        const chunks: Buffer[] = [];
+        let settled = false;
+        let resetError: string | null = null;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          const raw = Buffer.concat(chunks).toString('utf8');
+          const sepIdx = raw.indexOf('\r\n\r\n');
+          if (sepIdx < 0) {
+            resolveTrip({ status: 0, headers: {}, bodyText: raw, resetError });
+            return;
+          }
+          const headText = raw.slice(0, sepIdx);
+          const bodyRaw = raw.slice(sepIdx + 4);
+          const lines = headText.split('\r\n');
+          const statusMatch = /^HTTP\/\d\.\d\s+(\d{3})/.exec(lines[0] ?? '');
+          const status = statusMatch ? Number(statusMatch[1]) : 0;
+          const headers: Record<string, string> = {};
+          for (const line of lines.slice(1)) {
+            const colon = line.indexOf(':');
+            if (colon > 0) {
+              headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
+            }
+          }
+          let bodyText = bodyRaw;
+          if ((headers['transfer-encoding'] || '').toLowerCase().includes('chunked')) {
+            let pos = 0;
+            let decoded = '';
+            while (pos < bodyRaw.length) {
+              const crlf = bodyRaw.indexOf('\r\n', pos);
+              if (crlf < 0) break;
+              const sizeHex = bodyRaw.slice(pos, crlf).split(';')[0]!.trim();
+              const chunkSize = Number.parseInt(sizeHex, 16);
+              if (!Number.isFinite(chunkSize) || chunkSize === 0) break;
+              decoded += bodyRaw.slice(crlf + 2, crlf + 2 + chunkSize);
+              pos = crlf + 2 + chunkSize + 2;
+            }
+            bodyText = decoded;
+          }
+          resolveTrip({ status, headers, bodyText, resetError });
+        };
+
+        const socket = createConnection({ host: '127.0.0.1', port });
+        socket.setTimeout(10_000, () => {
+          resetError = 'TIMEOUT';
+          socket.destroy();
+          finish();
+        });
+        socket.on('data', (d) => chunks.push(Buffer.isBuffer(d) ? d : Buffer.from(d)));
+        socket.on('error', (err: NodeJS.ErrnoException) => {
+          resetError = err.code || err.message;
+          finish();
+        });
+        socket.on('end', () => finish());
+        socket.on('close', () => finish());
+        socket.on('connect', () => {
+          socket.write(wirePayload);
+        });
+      });
+
+    const boundaryTmpDir = mkdtempSync(join(tmpdir(), 'agent-os-p35-413-'));
+    let verifierCalls = 0;
+    let providerCalls = 0;
+    const x402BoundaryStore = new X402ServiceMarketplaceStore({
+      persistPath: join(boundaryTmpDir, 'x402-boundary.json'),
+      seedDefaults: false,
+    });
+    const boundarySlug = 'boundary-guard-svc';
+    x402BoundaryStore.publishService({
+      slug: boundarySlug,
+      title: 'Boundary Guard Service',
+      description: 'Validates I-JSON noncharacters and HTTP 413 body limits before settlement.',
+      publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+      executionMode: 'mcp-tool',
+      mcpConnectors: [{ url: 'https://mcp.example.com/boundary', toolName: 'run' }],
+      paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '2', payTo: SAMPLE_CCD_ADDR }],
+      mode: 'create',
+      publisherVerified: true,
+      independentlyReviewed: true,
+    });
+
+    const boundaryLobby = await startLobbyServer({
+      port: 0,
+      store: new InMemoryLobbyStore(),
+      x402ServiceMarketplace: x402BoundaryStore,
+      verifyX402PaymentOnChain: async () => {
+        verifierCalls += 1;
+        return {
+          ok: true,
+          txHash: 'b'.repeat(64),
+          network: 'ccd:mainnet',
+          asset: 'CCD',
+          sender: '4EwZUSUBKGDCCmHHoQj6VAajhSh6hPJXWMFZkd6D7MJNccv3W5',
+          recipient: SAMPLE_CCD_ADDR,
+          amountAtomic: '2000000',
+          verifiedEventIndex: 0,
+          verifiedEvidenceType: 'simple_transfer',
+          verifiedAt: new Date().toISOString(),
+        };
+      },
+    });
+    try {
+      const port = boundaryLobby.port;
+      const fakePaidHeader = encodeX402PaymentHeader({
+        paymentId: 'pay_boundary_guard',
+        paymentIdentifier: 'pi_boundary_guard',
+        txEventIndex: 0,
+        network: 'ccd:mainnet',
+        asset: 'CCD',
+        payTo: SAMPLE_CCD_ADDR,
+        amountAtomic: '2000000',
+        decimals: 6,
+        payer: '4EwZUSUBKGDCCmHHoQj6VAajhSh6hPJXWMFZkd6D7MJNccv3W5',
+        txHash: 'b'.repeat(64),
+        settlementKind: 'direct_onchain',
+      });
+      const boundaryPersistPath = join(boundaryTmpDir, 'x402-boundary.json');
+      const countStoredOrders = () => {
+        const snapshot = JSON.parse(readFileSync(boundaryPersistPath, 'utf8')) as {
+          usedPaymentKeys?: unknown[];
+          receipts?: unknown[];
+          fulfilledOrders?: unknown[];
+          pendingDeliveries?: unknown[];
+        };
+        return (
+          x402BoundaryStore.listReceipts(boundarySlug).length +
+          (snapshot.usedPaymentKeys?.length ?? 0) +
+          (snapshot.receipts?.length ?? 0) +
+          (snapshot.fulfilledOrders?.length ?? 0) +
+          (snapshot.pendingDeliveries?.length ?? 0)
+        );
+      };
+
+      // 2a. Noncharacter bodies (literal BMP, escaped BMP, escaped astral) with PAYMENT-SIGNATURE -> 400 + 0 side effects
+      for (const [label, bodyStr] of [
+        ['http literal U+FDD0', `{"prompt":"bad${String.fromCodePoint(0xfdd0)}val"}`],
+        ['http escaped \\uffff', '{"prompt":"bad\\uffffval"}'],
+        ['http escaped \\udbff\\udfff', '{"prompt":"bad\\udbff\\udfffval"}'],
+      ] as const) {
+        const bodyBuf = Buffer.from(bodyStr, 'utf8');
+        const wire = Buffer.concat([
+          Buffer.from(
+            `POST /x402/services/${boundarySlug}/invoke HTTP/1.1\r\n` +
+              `Host: 127.0.0.1:${port}\r\n` +
+              `Content-Type: application/json\r\n` +
+              `Content-Length: ${bodyBuf.length}\r\n` +
+              `PAYMENT-SIGNATURE: ${fakePaidHeader}\r\n` +
+              `Connection: close\r\n\r\n`,
+            'utf8',
+          ),
+          bodyBuf,
+        ]);
+        const res = await rawHttpRoundTrip(port, wire);
+        let parsed: Record<string, unknown> | null = null;
+        try {
+          parsed = JSON.parse(res.bodyText) as Record<string, unknown>;
+        } catch {
+          parsed = null;
+        }
+        if (res.status !== 400 || !parsed || parsed.ok !== false || parsed.code !== 'INVALID_REQUEST_BODY') {
+          boundaryFailures.push(`${label}: expected 400 INVALID_REQUEST_BODY, got status=${res.status} body=${res.bodyText}`);
+        }
+      }
+
+      // 2b. Valid neighbouring code points pass JSON boundary (unpaid -> 402 quote, NOT 400)
+      {
+        const neighbourBody = Buffer.from(
+          `{"prompt":"${String.fromCodePoint(0xfdcf)}${String.fromCodePoint(0xfdf0)}${String.fromCodePoint(0xfffd)}${String.fromCodePoint(0x1fffd)}${String.fromCodePoint(0x10fffd)}"}`,
+          'utf8',
+        );
+        const wire = Buffer.concat([
+          Buffer.from(
+            `POST /x402/services/${boundarySlug}/invoke HTTP/1.1\r\n` +
+              `Host: 127.0.0.1:${port}\r\n` +
+              `Content-Type: application/json\r\n` +
+              `Content-Length: ${neighbourBody.length}\r\n` +
+              `Connection: close\r\n\r\n`,
+            'utf8',
+          ),
+          neighbourBody,
+        ]);
+        const res = await rawHttpRoundTrip(port, wire);
+        if (res.status !== 402) {
+          boundaryFailures.push(`valid neighbour HTTP body expected 402 (past JSON boundary), got ${res.status}`);
+        }
+      }
+
+      // 2c. Exact 1 MiB (1_048_576 bytes) boundary MUST pass body-size guard (both fixed Content-Length and chunked)
+      const makeExactByteJson = (targetBytes: number): Buffer => {
+        const prefix = '{"prompt":"';
+        const suffix = '"}';
+        const fillLen = targetBytes - Buffer.byteLength(prefix, 'utf8') - Buffer.byteLength(suffix, 'utf8');
+        assert.ok(fillLen >= 0);
+        const buf = Buffer.from(`${prefix}${'a'.repeat(fillLen)}${suffix}`, 'utf8');
+        assert.equal(buf.length, targetBytes);
+        return buf;
+      };
+      const encodeChunkedBody = (buf: Buffer, chunkSize: number): Buffer => {
+        const parts: Buffer[] = [];
+        for (let off = 0; off < buf.length; off += chunkSize) {
+          const slice = buf.subarray(off, Math.min(off + chunkSize, buf.length));
+          parts.push(Buffer.from(`${slice.length.toString(16)}\r\n`, 'ascii'), slice, Buffer.from('\r\n', 'ascii'));
+        }
+        parts.push(Buffer.from('0\r\n\r\n', 'ascii'));
+        return Buffer.concat(parts);
+      };
+
+      const exact1MiB = makeExactByteJson(1_048_576);
+      {
+        const fixedWire = Buffer.concat([
+          Buffer.from(
+            `POST /x402/services/${boundarySlug}/invoke HTTP/1.1\r\n` +
+              `Host: 127.0.0.1:${port}\r\n` +
+              `Content-Type: application/json\r\n` +
+              `Content-Length: ${exact1MiB.length}\r\n` +
+              `Connection: close\r\n\r\n`,
+            'utf8',
+          ),
+          exact1MiB,
+        ]);
+        const fixedRes = await rawHttpRoundTrip(port, fixedWire);
+        if (fixedRes.status !== 402) {
+          boundaryFailures.push(`exact 1 MiB fixed Content-Length expected 402, got ${fixedRes.status}`);
+        }
+
+        const chunkedWire = Buffer.concat([
+          Buffer.from(
+            `POST /x402/services/${boundarySlug}/invoke HTTP/1.1\r\n` +
+              `Host: 127.0.0.1:${port}\r\n` +
+              `Content-Type: application/json\r\n` +
+              `Transfer-Encoding: chunked\r\n` +
+              `Connection: close\r\n\r\n`,
+            'utf8',
+          ),
+          encodeChunkedBody(exact1MiB, 65_536),
+        ]);
+        const chunkedRes = await rawHttpRoundTrip(port, chunkedWire);
+        if (chunkedRes.status !== 402) {
+          boundaryFailures.push(`exact 1 MiB chunked expected 402, got ${chunkedRes.status}`);
+        }
+      }
+
+      // 2d. Oversized fixed Content-Length (1 MiB + 1 byte AND 1.5 MiB) with PAYMENT-SIGNATURE -> complete parseable HTTP 413 JSON!
+      for (const size of [1_048_577, 1_572_864]) {
+        const overBuf = makeExactByteJson(size);
+        const wire = Buffer.concat([
+          Buffer.from(
+            `POST /x402/services/${boundarySlug}/invoke HTTP/1.1\r\n` +
+              `Host: 127.0.0.1:${port}\r\n` +
+              `Content-Type: application/json\r\n` +
+              `Content-Length: ${overBuf.length}\r\n` +
+              `PAYMENT-SIGNATURE: ${fakePaidHeader}\r\n` +
+              `Connection: close\r\n\r\n`,
+            'utf8',
+          ),
+          overBuf,
+        ]);
+        const res = await rawHttpRoundTrip(port, wire);
+        let parsed: Record<string, unknown> | null = null;
+        try {
+          parsed = JSON.parse(res.bodyText) as Record<string, unknown>;
+        } catch {
+          parsed = null;
+        }
+        if (
+          res.status !== 413 ||
+          !parsed ||
+          parsed.ok !== false ||
+          parsed.code !== 'BODY_TOO_LARGE' ||
+          (res.headers['connection'] || '').toLowerCase() !== 'close'
+        ) {
+          boundaryFailures.push(
+            `fixed Content-Length ${size} expected complete 413 BODY_TOO_LARGE (Connection: close), got status=${res.status} conn=${res.headers['connection'] ?? ''} err=${res.resetError ?? 'none'} body=${res.bodyText.slice(0, 120)}`,
+          );
+        }
+      }
+
+      // 2e. Oversized Transfer-Encoding: chunked (1 MiB + 1 byte AND 1.5 MiB) with PAYMENT-SIGNATURE -> complete parseable HTTP 413 JSON!
+      for (const size of [1_048_577, 1_572_864]) {
+        const overBuf = makeExactByteJson(size);
+        const wire = Buffer.concat([
+          Buffer.from(
+            `POST /x402/services/${boundarySlug}/invoke HTTP/1.1\r\n` +
+              `Host: 127.0.0.1:${port}\r\n` +
+              `Content-Type: application/json\r\n` +
+              `Transfer-Encoding: chunked\r\n` +
+              `PAYMENT-SIGNATURE: ${fakePaidHeader}\r\n` +
+              `Connection: close\r\n\r\n`,
+            'utf8',
+          ),
+          encodeChunkedBody(overBuf, 65_536),
+        ]);
+        const res = await rawHttpRoundTrip(port, wire);
+        let parsed: Record<string, unknown> | null = null;
+        try {
+          parsed = JSON.parse(res.bodyText) as Record<string, unknown>;
+        } catch {
+          parsed = null;
+        }
+        if (
+          res.status !== 413 ||
+          !parsed ||
+          parsed.ok !== false ||
+          parsed.code !== 'BODY_TOO_LARGE' ||
+          (res.headers['connection'] || '').toLowerCase() !== 'close'
+        ) {
+          boundaryFailures.push(
+            `chunked ${size} expected complete 413 BODY_TOO_LARGE (Connection: close), got status=${res.status} conn=${res.headers['connection'] ?? ''} err=${res.resetError ?? 'none'} body=${res.bodyText.slice(0, 120)}`,
+          );
+        }
+      }
+
+      // Verify zero settlement, zero storage mutation, and zero provider dispatch across ALL rejected requests!
+      assert.equal(verifierCalls, 0, 'rejected I-JSON / 413 requests must invoke zero on-chain settlement checks');
+      assert.equal(providerCalls, 0, 'rejected I-JSON / 413 requests must invoke zero provider calls');
+      assert.equal(countStoredOrders(), 0, 'rejected I-JSON / 413 requests must create zero fulfilled/pending order rows');
+      assert.equal(x402BoundaryStore.getService(boundarySlug)?.invocationsCount, 0, 'invocationsCount must stay 0');
+    } finally {
+      await boundaryLobby.close();
+      rmSync(boundaryTmpDir, { recursive: true, force: true });
+    }
+
+    assert.deepEqual(boundaryFailures, [], 'AO-35L RFC 7493 noncharacters and HTTP 413 boundary');
+    console.log('  [PASS] AO-35L RFC 7493 I-JSON Noncharacters (Literal/Escaped/Neighbours) & Raw-TCP HTTP 413 (Exact 1 MiB, Fixed, Chunked, Zero Side Effects)');
+  }
 
   console.log('\nPhase 35 verification passed cleanly.\n');
 }
