@@ -212,6 +212,7 @@ export async function computeProofBackedReputation(
       continue;
     }
     if (
+      binding &&
       proof.buyerDecisionReceipt.payload.agent_id &&
       proof.buyerDecisionReceipt.payload.agent_id !== packageId
     ) {
@@ -219,6 +220,7 @@ export async function computeProofBackedReputation(
       continue;
     }
     if (
+      binding &&
       proof.buyerDecisionReceipt.payload.request_id &&
       proof.buyerDecisionReceipt.payload.request_id !== proof.escrowId
     ) {
