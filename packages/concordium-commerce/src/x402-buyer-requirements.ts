@@ -1390,6 +1390,7 @@ export function selectAcceptedBuyerProof(
     preferredProof?: string;
     hasPayerKey?: boolean;
     proofNetwork?: 'mainnet' | 'testnet';
+    issuerIdentityProviderIndex?: number;
   } = {},
 ): X402AcceptedBuyerProof | null {
   const preferred = options.preferredProof ?? X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY;
@@ -1402,6 +1403,7 @@ export function selectAcceptedBuyerProof(
         resolveConcordiumAcceptedProfile(entry, paymentNetwork, {
           hasPayerKey: options.hasPayerKey,
           proofNetwork: options.proofNetwork,
+          issuerIdentityProviderIndex: options.issuerIdentityProviderIndex,
         }) !== null
       );
     }
@@ -1433,6 +1435,10 @@ export interface AttachBuyerProofInput {
   payerAddress: string;
   /** Optional external payer key required when the matched `accepted` entry uses `binding: "payer-key"`. */
   payerKey?: ConcordiumBuyerProofPayerKey;
+  /** Optional local wallet capability hint describing the available Concordium credential network. */
+  proofNetwork?: 'mainnet' | 'testnet';
+  /** Optional local wallet capability hint describing the available Concordium identity provider index. */
+  issuerIdentityProviderIndex?: number;
   /** Callback resolving a cached or wallet-generated `concordium-buyer-proof` presentation. */
   proofProvider: ConcordiumBuyerProofProvider;
   /**
@@ -1500,10 +1506,14 @@ export async function attachBuyerProofToPaymentPayload(
   const matched = selectAcceptedBuyerProof(parsed.info, paymentNetwork, {
     preferredProof: X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY,
     hasPayerKey: Boolean(input.payerKey),
+    proofNetwork: input.proofNetwork,
+    issuerIdentityProviderIndex: input.issuerIdentityProviderIndex,
   });
   const profile = matched
     ? resolveConcordiumAcceptedProfile(matched, paymentNetwork, {
         hasPayerKey: Boolean(input.payerKey),
+        proofNetwork: input.proofNetwork,
+        issuerIdentityProviderIndex: input.issuerIdentityProviderIndex,
       })
     : null;
   if (!matched || !profile) {
@@ -1679,7 +1689,12 @@ export function validateConcordiumBuyerProofEnvelopeStructure(params: {
   issuerIdentityProviderIndex?: number;
   referenceDate?: Date;
 }):
-  | { structureValid: true; matchedEntry: X402AcceptedBuyerProof; expectedChallenge: string }
+  | {
+      structureValid: true;
+      matchedEntry: X402AcceptedBuyerProof;
+      matchingEntries: X402AcceptedBuyerProof[];
+      expectedChallenge: string;
+    }
   | { structureValid: false; code: string; reason: string; missingFacts?: X402BuyerRequirementFact[] } {
   if (!params.proofInfo) {
     return {
@@ -1893,7 +1908,7 @@ export function validateConcordiumBuyerProofEnvelopeStructure(params: {
     }
   }
 
-  return { structureValid: true, matchedEntry, expectedChallenge };
+  return { structureValid: true, matchedEntry, matchingEntries: candidates, expectedChallenge };
 }
 
 /**
@@ -2046,59 +2061,99 @@ export async function verifyConcordiumBuyerProofEnvelope(params: {
     };
   }
 
-  const requiredIdps = structural.matchedEntry.issuers?.identityProviders;
-  if (Array.isArray(requiredIdps) && requiredIdps.length > 0) {
-    if (
-      typeof chainRes.credentialIdentityProviderIndex !== 'number' ||
-      !requiredIdps.includes(chainRes.credentialIdentityProviderIndex)
-    ) {
-      return {
-        valid: false,
-        code: BUYER_PROOF_INVALID_CODE,
-        reason: `Verified credential identityProvider (${String(chainRes.credentialIdentityProviderIndex ?? 'missing')}) is not in accepted issuers.identityProviders.`,
-      };
+  // Match the verified issuer & assurance against complete, otherwise equivalent candidates
+  // (preserving exact binding, verifier role, and issuer network — never combining fields across
+  // entries, retrying failed cryptography, or downgrading payer control).
+  const baseEntry = structural.matchedEntry;
+  const baseIssuerNet =
+    typeof baseEntry.issuers?.network === 'string'
+      ? normalizeConcordiumBuyerProofNetwork(baseEntry.issuers.network)
+      : null;
+  const equivalentCandidates = structural.matchingEntries.filter((cand) => {
+    if (cand.binding !== baseEntry.binding) return false;
+    if (cand.verifier !== baseEntry.verifier) return false;
+    const candIssuerNet =
+      typeof cand.issuers?.network === 'string'
+        ? normalizeConcordiumBuyerProofNetwork(cand.issuers.network)
+        : null;
+    if (baseIssuerNet !== null && candIssuerNet !== null && candIssuerNet !== baseIssuerNet) {
+      return false;
     }
+    return true;
+  });
+
+  let selectedEntry: X402AcceptedBuyerProof | null = null;
+  let selectedAssurance: X402BuyerProofMinimumLevel | undefined;
+  let lastFailure: { code: string; reason: string } | null = null;
+
+  for (const candidate of equivalentCandidates) {
+    const requiredIdps = candidate.issuers?.identityProviders;
+    if (Array.isArray(requiredIdps) && requiredIdps.length > 0) {
+      if (
+        typeof chainRes.credentialIdentityProviderIndex !== 'number' ||
+        !requiredIdps.includes(chainRes.credentialIdentityProviderIndex)
+      ) {
+        lastFailure = {
+          code: BUYER_PROOF_INVALID_CODE,
+          reason: `Verified credential identityProvider (${String(chainRes.credentialIdentityProviderIndex ?? 'missing')}) is not in accepted issuers.identityProviders.`,
+        };
+        continue;
+      }
+    }
+
+    const candidateAssurance =
+      chainRes.issuerAssurance ??
+      params.resolveIssuerAssurance?.({
+        matchedEntry: candidate,
+        proofInfo: params.proofInfo!,
+        credentialIdentityProviderIndex: chainRes.credentialIdentityProviderIndex,
+      }) ??
+      undefined;
+
+    if (candidate.minimumLevel) {
+      const assuranceCheck = evaluateAssuranceMinimumLevel(
+        candidate.minimumLevel,
+        candidateAssurance,
+        params.assuranceFrameworkScales,
+      );
+      if (!assuranceCheck.ok) {
+        lastFailure = {
+          code: assuranceCheck.code,
+          reason: assuranceCheck.reason,
+        };
+        continue;
+      }
+    }
+
+    selectedEntry = candidate;
+    selectedAssurance = candidateAssurance;
+    break;
   }
 
-  const resolvedAssurance =
-    chainRes.issuerAssurance ??
-    params.resolveIssuerAssurance?.({
-      matchedEntry: structural.matchedEntry,
-      proofInfo: params.proofInfo!,
-      credentialIdentityProviderIndex: chainRes.credentialIdentityProviderIndex,
-    }) ??
-    undefined;
-
-  if (structural.matchedEntry.minimumLevel) {
-    const assuranceCheck = evaluateAssuranceMinimumLevel(
-      structural.matchedEntry.minimumLevel,
-      resolvedAssurance,
-      params.assuranceFrameworkScales,
-    );
-    if (!assuranceCheck.ok) {
-      return {
-        valid: false,
-        code: assuranceCheck.code,
-        reason: assuranceCheck.reason,
-      };
-    }
+  if (!selectedEntry) {
+    return {
+      valid: false,
+      code: lastFailure?.code ?? BUYER_PROOF_INVALID_CODE,
+      reason:
+        lastFailure?.reason ??
+        `Verified credential identityProvider (${String(chainRes.credentialIdentityProviderIndex ?? 'missing')}) does not satisfy any accepted entry.`,
+    };
   }
 
   const payerControlProven =
-    structural.matchedEntry.binding === 'payer-account' ||
-    structural.matchedEntry.binding === 'payer-key';
+    selectedEntry.binding === 'payer-account' || selectedEntry.binding === 'payer-key';
 
   return {
     valid: true,
     chainVerified: true,
-    matchedEntry: structural.matchedEntry,
+    matchedEntry: selectedEntry,
     expectedChallenge: structural.expectedChallenge,
     payerControlProven,
     verifiedStatements: authoritativeStatements,
     ...(typeof chainRes.credentialIdentityProviderIndex === 'number'
       ? { credentialIdentityProviderIndex: chainRes.credentialIdentityProviderIndex }
       : {}),
-    ...(resolvedAssurance ? { issuerAssurance: resolvedAssurance } : {}),
+    ...(selectedAssurance ? { issuerAssurance: selectedAssurance } : {}),
   };
 }
 

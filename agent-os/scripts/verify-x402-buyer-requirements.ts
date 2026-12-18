@@ -423,6 +423,79 @@ async function run(): Promise<void> {
         failures.push('v2 buyer ' + label);
       }
     }
+    // Same v2 binding and rail. The actual credential issuer is known only after
+    // the one chain check. Listing an additional eligible issuer must be order independent.
+    const providerOption = (id: number) => ({
+      ...entry2, issuers: { ...entry2.issuers, identityProviders: [id] },
+    });
+    const choicesByIssuer: Array<[string, typeof parsed.info.accepted, boolean, boolean]> = [
+      ['matching issuer first', [providerOption(0), providerOption(1)], true, true],
+      ['matching issuer second', [providerOption(1), providerOption(0)], true, true],
+      ['unlisted issuer', [providerOption(1)], true, false],
+      ['invalid presentation', [providerOption(1), providerOption(0)], false, false],
+    ];
+    for (const [label, accepted, presentationValid, expected] of choicesByIssuer) {
+      let calls = 0;
+      const verified = await verifyConcordiumBuyerProofEnvelope({
+        requirements: { facts: parsed.info.facts, accepted },
+        paymentNetwork: 'eip155:8453',
+        payerAddress: mixedCaseBaseAddr,
+        resourceOrigin: 'https://api.example.com',
+        proofInfo: v2ProofInfo,
+        referenceDate: fixedUtc,
+        chainVerifier: () => {
+          calls++;
+          return {
+            presentationValid, credentialActive: true, accountOrCis8Bound: true,
+            credentialIdentityProviderIndex: 0,
+            verifiedStatements: buildConcordiumBuyerProofStatements(parsed.info.facts, fixedUtc),
+          };
+        },
+      });
+      assert.equal(calls, 1, 'Never retry verification on a different offer');
+      if (verified.valid !== expected) failures.push('full verifier ' + label);
+      if (verified.valid) {
+        assert.deepEqual(verified.matchedEntry.issuers?.identityProviders, [0]);
+        assert.equal(verified.payerControlProven, false);
+      }
+    }
+
+    // Proposed local wallet capability fields on AttachBuyerProofInput. These
+    // describe the available credential. No extra fields are added to the wire offer.
+    const walletProfile = { proofNetwork: 'mainnet' as const, issuerIdentityProviderIndex: 0 };
+    const walletCases: Array<[string, typeof parsed.info.accepted]> = [
+      ['network mainnet first', [entry2, testnetEntry]],
+      ['network mainnet second', [testnetEntry, entry2]],
+      ['issuer zero first', [providerOption(0), providerOption(1)]],
+      ['issuer zero second', [providerOption(1), providerOption(0)]],
+    ];
+    for (const [label, accepted] of walletCases) {
+      const requests: string[] = [];
+      const result = await attachBuyerProofToPaymentPayload({
+        ...walletProfile,
+        paymentRequired: {
+          ...multiNetwork402,
+          extensions: {
+            [X402_BUYER_REQUIREMENTS_EXTENSION_KEY]: { info: { facts: parsed.info.facts, accepted } },
+          },
+        },
+        paymentPayload: { x402Version: 2, accepted: { network: 'eip155:8453' } },
+        resourceUrl: 'https://api.example.com/v1/age-gated-data',
+        payerAddress: mixedCaseBaseAddr,
+        trustedLinkableOrigins: ['https://api.example.com'],
+        referenceDate: fixedUtc,
+        proofProvider: req => {
+          const allowedIds = req.acceptedEntry.issuers?.identityProviders;
+          const supports = req.concordiumNetwork === 'mainnet' &&
+            (!Array.isArray(allowedIds) || allowedIds.includes(0));
+          requests.push(supports ? 'supported' : 'unavailable');
+          return supports ? v2ProofInfo! : null;
+        },
+      });
+      if (!result.ok || !result.attached || requests.length !== 1 || requests[0] !== 'supported') {
+        failures.push('wallet selection ' + label);
+      }
+    }
     assert.deepEqual(failures, [], '#4767 proof-version negotiation');
 
     // Full verifier MUST reject structurally unsupported versions BEFORE invoking chainVerifier (0 chain calls)
