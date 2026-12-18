@@ -12,13 +12,14 @@ import {
   clearSellerSessionToken,
   ensureSellerAuthToken,
   initMobileNavToggle,
+  initSelectedMarketplacePackBanner,
   isWebAuthnSupported,
   readGlobalWalletSession,
   readSellerSessionToken,
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=5.0.0-ux1';
+} from '/shared/wallet-session.js?v=5.0.0-ux2';
 
 const CUSTOM_LOBBY_PARAM = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('lobby') : null;
 const LOBBY_ORIGIN = (() => {
@@ -2219,6 +2220,24 @@ function initServicesPage() {
   if (window.location.hash === '#offer' || window.location.hash === '#seller' || tabParam === 'seller') {
     switchTab('seller');
   }
+
+  void initSelectedMarketplacePackBanner({
+    lobbyOrigin: LOBBY_ORIGIN,
+    destinationLabel: 'Seller Studio',
+    onApplyPack: (pack) => {
+      switchTab('seller');
+      if ($('seller-title') && !$('seller-title').value.trim()) $('seller-title').value = pack.title;
+      if ($('seller-description') && !$('seller-description').value.trim()) $('seller-description').value = pack.description;
+      if ($('seller-instruction-prompt')) {
+        const prefix = `Reference verified Marketplace pack: ${pack.title} (${pack.slug} v${pack.version}). ${pack.description}`.trim();
+        if (!$('seller-instruction-prompt').value.includes(pack.slug)) {
+          $('seller-instruction-prompt').value = $('seller-instruction-prompt').value.trim()
+            ? `${$('seller-instruction-prompt').value.trim()}\n\n${prefix}`
+            : prefix;
+        }
+      }
+    },
+  });
 }
 
 if (document.readyState === 'loading') {

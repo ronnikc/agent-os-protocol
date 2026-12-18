@@ -639,7 +639,7 @@ select option {
   color: #04121f;
   box-shadow: 0 2px 10px rgba(49, 140, 255, 0.35);
 }
-.header-right { display: flex; align-items: center; gap: 12px; }
+.header-right { display: flex; align-items: center; gap: 10px; min-width: 0; flex-shrink: 1; }
 .wallet-widget {
   display: flex;
   align-items: center;
@@ -648,10 +648,14 @@ select option {
   background: rgba(0, 229, 117, 0.05);
   border: 1px solid rgba(0, 229, 117, 0.18);
   border-radius: 10px;
+  min-width: 0;
+  max-width: 100%;
 }
 .wallet-meta { text-align: left; line-height: 1.25; white-space: nowrap; flex-shrink: 0; }
 .wallet-label { font-size: 10px; font-weight: 600; color: var(--color-text); white-space: nowrap; }
-.wallet-status { font-size: 10px; color: var(--color-text-muted); max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wallet-status { font-size: 10px; color: var(--color-text-muted); max-width: 190px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#remote-signer-provider { width: auto; flex: 0 0 auto; min-width: 155px; max-width: 210px; }
+.wallet-widget .btn { white-space: nowrap; flex-shrink: 0; }
 
 /* Collapsible secondary cards so Connected Agent Roster stays prominent */
 details.card-collapsible { padding: 0; }
@@ -756,10 +760,12 @@ details.card-collapsible[open] > summary.card-header {
   background: rgba(255,255,255,0.05); border-radius: 4px; padding: 2px 8px;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1180px) {
   .header { flex-wrap: wrap; gap: 10px; }
-  .header-nav { order: 3; width: 100%; justify-content: center; }
-  .wallet-status { max-width: 140px; }
+  .header-nav { order: 3; width: 100%; justify-content: center; flex-wrap: wrap; }
+  .header-right { width: 100%; flex-wrap: wrap; justify-content: space-between; min-width: 0; }
+  .wallet-widget { flex-wrap: wrap; max-width: 100%; min-width: 0; }
+  .wallet-status { max-width: 200px; }
 }
 
 @media (max-width: 1200px) {
@@ -788,9 +794,51 @@ details.card-collapsible[open] > summary.card-header {
   }
   .header {
     flex-direction: column;
-    gap: 12px;
-    align-items: flex-start;
-    padding: 16px;
+    gap: 10px;
+    align-items: stretch;
+    padding: 12px;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .header-left { min-width: 0; }
+  .header-left h1 { font-size: 17px; }
+  .nav-tab { padding: 6px 12px; font-size: 12px; }
+  .header-right {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    min-width: 0;
+  }
+  .wallet-widget {
+    flex-wrap: wrap;
+    width: 100%;
+    max-width: 100%;
+    padding: 10px;
+    gap: 8px;
+    box-sizing: border-box;
+  }
+  .wallet-meta {
+    flex: 1 1 calc(100% - 30px);
+    min-width: 0;
+  }
+  .wallet-label { white-space: nowrap; }
+  .wallet-status { max-width: 100%; }
+  #remote-signer-provider {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  #btn-connect-wallet,
+  #btn-lobby-passkey {
+    flex: 1 1 calc(50% - 4px);
+    min-width: 118px;
+    justify-content: center;
+    text-align: center;
+  }
+  #lobby-status-pill {
+    align-self: flex-start;
   }
   .telemetry-grid {
     grid-template-columns: repeat(2, 1fr);

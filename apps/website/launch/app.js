@@ -12,13 +12,14 @@ import {
   clearSellerSessionToken,
   ensureSellerAuthToken,
   initMobileNavToggle,
+  initSelectedMarketplacePackBanner,
   isWebAuthnSupported,
   readGlobalWalletSession,
   readSellerSessionToken,
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=5.0.0-ux1';
+} from '/shared/wallet-session.js?v=5.0.0-ux2';
 
 const $ = (id) => document.getElementById(id);
 
@@ -6441,14 +6442,7 @@ function initLauncher() {
   $('btn-oob-approve')?.addEventListener('click', () => { void submitOobApprovalDecision('approve'); });
   $('btn-oob-reject')?.addEventListener('click', () => { void submitOobApprovalDecision('reject'); });
 
-  // Auto-open Out-of-Band Approval modal when visited via `/launch/?approve=<orderId>`
-  try {
-    const qApprove = new URLSearchParams(window.location.search).get('approve');
-    if (qApprove && qApprove.trim()) {
-      void openOobApprovalModal(qApprove.trim());
-    }
-  } catch {}
-
+  // Install core export/download handlers BEFORE any optional query-driven startup helpers!
   $('btn-download-runner')?.addEventListener('click', () => {
     const cfg = readConfigFromForm();
     const src = generatePersonalAgentRunnerSource(cfg);
@@ -6462,6 +6456,30 @@ function initLauncher() {
     downloadTextFile(`${cfg.agentSlug}.agent-os-launcher.json`, JSON.stringify(bp, null, 2), 'application/json;charset=utf-8');
     logLine(`Downloaded secret-free launcher blueprint "${cfg.agentSlug}.agent-os-launcher.json".`);
   });
+
+  // Auto-open Out-of-Band Approval modal when visited via `/launch/?approve=<orderId>`
+  try {
+    const qApprove = new URLSearchParams(window.location.search).get('approve');
+    if (qApprove && qApprove.trim()) {
+      void openOobApprovalModal(qApprove.trim());
+    }
+  } catch {}
+
+  // Verify and confirm any signed Marketplace pack passed via `/launch/?pack=<slug>&version=<ver>`
+  try {
+    void initSelectedMarketplacePackBanner({
+      lobbyOrigin: LOBBY_API_BASE,
+      destinationLabel: 'Launch Agent',
+      onApplyPack: (pack) => {
+        const inst = $('agent-instructions');
+        if (inst && !inst.value.includes(pack.slug)) {
+          const line = `Reference verified Marketplace pack "${pack.title}" (${pack.slug} v${pack.version}): ${pack.description}`.trim();
+          inst.value = inst.value.trim() ? `${inst.value.trim()}\n\n${line}` : line;
+        }
+        logLine(`Prefilled agent instructions from verified Marketplace pack ${pack.slug} v${pack.version} (Spend Control unchanged).`);
+      },
+    });
+  } catch {}
 }
 
 if (document.readyState === 'loading') {
