@@ -47,10 +47,13 @@ import type { PublisherModerationStore } from '../moderation/publisher-moderatio
 import {
   canonicalDecisionJson,
   computeProofBackedReputation,
+  computeReputationProofReceiptDigest,
   verifyMarketplacePackageWithRevocation,
+  type ClaimedProofOwner,
   type MarketplacePackageKind,
   type ProofBackedReputationSummary,
   type PublisherRevocationList,
+  type ReputationProofBinding,
   type SignedMarketplaceManifest,
   type VerifiedReputationProof,
 } from '@agent-os-protocol/protocol-core';
@@ -129,6 +132,18 @@ export interface LiveMarketplaceRegistryOptions {
   persistPath?: string;
 }
 
+export interface ProofAttributionRecord {
+  listingId: string;
+  publisherDid: string;
+  packageId: string;
+  artifactSha256: string;
+  buyerDid: string;
+  escrowId: string;
+  proofId?: string;
+  receiptDigest?: string;
+  recordedAt: string;
+}
+
 interface PersistedMarketplaceRegistrySnapshot {
   schema: 'agent-os-marketplace-registry/v1';
   storeId?: string;
@@ -138,7 +153,11 @@ interface PersistedMarketplaceRegistrySnapshot {
   proofsByListingId?: Record<string, VerifiedReputationProof[]>;
   /** Archived historical proofs for deleted/superseded listings (retained separately, never inherited). */
   archivedProofsByListingId?: Record<string, VerifiedReputationProof[]>;
-  /** Legacy compatibility map (never used to inherit proofs onto new listings). */
+  /** Immutable attribution index binding escrows, proof IDs, and signed receipts to their original listing. */
+  proofAttributions?: Record<string, ProofAttributionRecord>;
+  /** Retired listing incarnation IDs per slug (prevents unattributed reviews from attaching to replacements). */
+  retiredListingsBySlug?: Record<string, string[]>;
+  /** Legacy compatibility map (unattributable entries are archived, never attached to active listings). */
   proofsBySlug?: Record<string, VerifiedReputationProof[]>;
   revokedPublisherDids: string[];
   revokedArtifactSha256s: string[];
@@ -212,6 +231,106 @@ export function verifySignedRevocationList(envelope: SignedRevocationListEnvelop
   }
 }
 
+function computeProofSetFingerprint(proofs: ReadonlyArray<VerifiedReputationProof>): string {
+  const parts = proofs.map((p) => {
+    const sig = typeof p?.buyerDecisionReceipt?.signature === 'string' ? p.buyerDecisionReceipt.signature : '';
+    return `${String(p?.proofId ?? '')}|${String(p?.escrowId ?? '')}|${String(p?.buyerDid ?? '')}|${String(p?.artifactSha256 ?? '').toLowerCase()}|${sig}`;
+  });
+  return createHash('sha256').update(JSON.stringify(parts), 'utf8').digest('hex');
+}
+
+function validatePersistedListingReputation(
+  listing: HostedMarketplaceListing,
+  storedProofs: VerifiedReputationProof[],
+): void {
+  const rep = listing.reputation as unknown;
+  if (
+    !isPlainRecord(rep) ||
+    rep.packageId !== listing.slug ||
+    typeof rep.verifiedBuyerCount !== 'number' ||
+    !Number.isInteger(rep.verifiedBuyerCount) ||
+    rep.verifiedBuyerCount < 0 ||
+    typeof rep.passedVerdicts !== 'number' ||
+    !Number.isInteger(rep.passedVerdicts) ||
+    rep.passedVerdicts < 0 ||
+    typeof rep.failedVerdicts !== 'number' ||
+    !Number.isInteger(rep.failedVerdicts) ||
+    rep.failedVerdicts < 0 ||
+    rep.verifiedBuyerCount !== rep.passedVerdicts + rep.failedVerdicts ||
+    typeof rep.passRate !== 'number' ||
+    !Number.isFinite(rep.passRate) ||
+    typeof rep.trustScore !== 'number' ||
+    !Number.isFinite(rep.trustScore)
+  ) {
+    throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted listing reputation summary is malformed.');
+  }
+
+  const listingSha = listing.manifest.artifactSha256.trim().toLowerCase();
+  const seenBuyers = new Set<string>();
+  const seenEscrows = new Set<string>();
+  let expectedPassed = 0;
+  let expectedFailed = 0;
+
+  for (const proof of storedProofs) {
+    if (
+      !isPlainRecord(proof) ||
+      proof.packageId !== listing.slug ||
+      typeof proof.buyerDid !== 'string' ||
+      !proof.buyerDid.trim() ||
+      typeof proof.escrowId !== 'string' ||
+      !proof.escrowId.trim() ||
+      typeof proof.artifactSha256 !== 'string' ||
+      proof.artifactSha256.trim().toLowerCase() !== listingSha ||
+      !isPlainRecord(proof.verdict) ||
+      typeof proof.verdict.passed !== 'boolean' ||
+      !isPlainRecord(proof.buyerDecisionReceipt) ||
+      !isPlainRecord(proof.buyerDecisionReceipt.payload) ||
+      proof.buyerDecisionReceipt.payload.decided_by !== proof.buyerDid ||
+      (proof.buyerDecisionReceipt.payload.agent_id && proof.buyerDecisionReceipt.payload.agent_id !== listing.slug) ||
+      (proof.buyerDecisionReceipt.payload.request_id && proof.buyerDecisionReceipt.payload.request_id !== proof.escrowId)
+    ) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted reputation proof is inconsistent with its listing.');
+    }
+    if (typeof proof.listingId === 'string' && proof.listingId.trim() && proof.listingId.trim() !== listing.listingId) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted reputation proof listingId mismatch.');
+    }
+    if (
+      typeof proof.publisherDid === 'string' &&
+      proof.publisherDid.trim() &&
+      proof.publisherDid.trim() !== listing.publisherDid
+    ) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted reputation proof publisherDid mismatch.');
+    }
+    if (seenEscrows.has(proof.escrowId) || seenBuyers.has(proof.buyerDid)) {
+      continue;
+    }
+    seenBuyers.add(proof.buyerDid);
+    seenEscrows.add(proof.escrowId);
+    if (proof.verdict.passed && proof.escrowState !== 'refunded') {
+      expectedPassed += 1;
+    } else {
+      expectedFailed += 1;
+    }
+  }
+
+  const expectedVerified = expectedPassed + expectedFailed;
+  const expectedPassRate = expectedVerified > 0 ? Number((expectedPassed / expectedVerified).toFixed(4)) : 0;
+  const expectedTrustScore =
+    expectedVerified > 0 ? Math.round(((expectedPassed + 1) / (expectedVerified + 2)) * 100) : 0;
+
+  if (
+    rep.verifiedBuyerCount !== expectedVerified ||
+    rep.passedVerdicts !== expectedPassed ||
+    rep.failedVerdicts !== expectedFailed ||
+    rep.passRate !== expectedPassRate ||
+    rep.trustScore !== expectedTrustScore
+  ) {
+    throw new Error(
+      'MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted listing reputation does not match committed proof evidence.',
+    );
+  }
+}
+
 export class LiveMarketplaceRegistry {
   private readonly listings = new Map<string, HostedMarketplaceListing>();
   /** Monotonic high-water revision per slug so unpublish + recreate NEVER reuses a previously approved revision. */
@@ -220,6 +339,10 @@ export class LiveMarketplaceRegistry {
   private readonly proofsByListingId = new Map<string, VerifiedReputationProof[]>();
   /** Historical reputation proofs retained separately for deleted/superseded listings. */
   private readonly archivedProofsByListingId = new Map<string, VerifiedReputationProof[]>();
+  /** Immutable attribution index mapping `escrow:<id>`, `proof:<id>`, and `receipt:<digest>` to original listing. */
+  private readonly proofAttributions = new Map<string, ProofAttributionRecord>();
+  /** Retired listing IDs per slug so replacement incarnations require explicit listing-bound reviews. */
+  private readonly retiredListingsBySlug = new Map<string, Set<string>>();
   private readonly revokedPublisherDids = new Set<string>();
   private readonly revokedArtifactSha256s = new Set<string>();
   private readonly activePublisherKeys = new Map<string, string>();
@@ -254,7 +377,12 @@ export class LiveMarketplaceRegistry {
       this.revocationPrivateKey = privateKey;
       this.revocationPublicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
     }
-    if (this.persistPath && (existsSync(this.persistPath) || (this.sentinelPath && existsSync(this.sentinelPath)))) {
+    if (
+      this.persistPath &&
+      (existsSync(this.persistPath) ||
+        (this.sentinelPath && existsSync(this.sentinelPath)) ||
+        (this.lockDbPath && existsSync(this.lockDbPath)))
+    ) {
       try {
         this.syncFromDisk({ strict: true });
       } catch {
@@ -388,21 +516,195 @@ export class LiveMarketplaceRegistry {
     }
   }
 
+  private readLockDbMeta(): { storeId: string; commitSeq: number } | null {
+    if (!this.lockDbPath) return null;
+    if (this.lockDb) {
+      try {
+        const row = this.lockDb
+          .prepare('SELECT store_id, commit_seq FROM registry_lock_meta WHERE id = 1')
+          .get();
+        if (row && typeof row.store_id === 'string' && typeof row.commit_seq === 'number') {
+          return { storeId: row.store_id.trim(), commitSeq: row.commit_seq };
+        }
+        return null;
+      } catch {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Registry lock metadata is unreadable.');
+      }
+    }
+    if (!existsSync(this.lockDbPath)) return null;
+    let tempDb: SqliteLockDbLike | null = null;
+    try {
+      tempDb = openKernelLockSqlite(this.lockDbPath, 500);
+      if (!tempDb) return null;
+      const row = tempDb
+        .prepare('SELECT store_id, commit_seq FROM registry_lock_meta WHERE id = 1')
+        .get();
+      if (row && typeof row.store_id === 'string' && typeof row.commit_seq === 'number') {
+        return { storeId: row.store_id.trim(), commitSeq: row.commit_seq };
+      }
+      return null;
+    } catch {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Registry lock metadata is unreadable.');
+    } finally {
+      if (tempDb) {
+        try {
+          tempDb.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  private clearInMemoryState(): void {
+    this.listings.clear();
+    this.slugGenerations.clear();
+    this.proofsByListingId.clear();
+    this.archivedProofsByListingId.clear();
+    this.proofAttributions.clear();
+    this.retiredListingsBySlug.clear();
+    this.revokedPublisherDids.clear();
+    this.revokedArtifactSha256s.clear();
+    this.activePublisherKeys.clear();
+  }
+
+  private hasRetiredPriorIncarnation(slug: string, currentListingId?: string): boolean {
+    const retired = this.retiredListingsBySlug.get(slug);
+    if (retired) {
+      for (const lid of retired) {
+        if (!currentListingId || lid !== currentListingId) return true;
+      }
+    }
+    for (const [lid, proofs] of this.archivedProofsByListingId.entries()) {
+      if (lid === currentListingId) continue;
+      if (proofs.some((p) => p?.packageId === slug)) return true;
+    }
+    return false;
+  }
+
+  private buildClaimedProofOwners(): Map<string, ClaimedProofOwner> {
+    const owners = new Map<string, ClaimedProofOwner>();
+    const addOwner = (key: string, owner: ClaimedProofOwner) => {
+      if (!key || owners.has(key)) return;
+      owners.set(key, owner);
+    };
+    for (const [key, rec] of this.proofAttributions.entries()) {
+      const owner: ClaimedProofOwner = {
+        listingId: rec.listingId,
+        publisherDid: rec.publisherDid,
+        artifactSha256: rec.artifactSha256.trim().toLowerCase(),
+      };
+      addOwner(key, owner);
+      if (rec.escrowId) addOwner(`escrow:${rec.escrowId.trim()}`, owner);
+      if (rec.proofId) addOwner(`proof:${rec.proofId.trim()}`, owner);
+      if (rec.receiptDigest) addOwner(`receipt:${rec.receiptDigest.trim()}`, owner);
+    }
+    const listingById = new Map<string, HostedMarketplaceListing>();
+    for (const listing of this.listings.values()) {
+      listingById.set(listing.listingId, listing);
+    }
+    const indexProofMap = (map: Map<string, VerifiedReputationProof[]>) => {
+      for (const [lid, proofs] of map.entries()) {
+        const live = listingById.get(lid);
+        for (const p of proofs) {
+          if (!p || typeof p !== 'object') continue;
+          const owner: ClaimedProofOwner = {
+            listingId: p.listingId?.trim() || lid,
+            publisherDid: p.publisherDid?.trim() || live?.publisherDid || '',
+            artifactSha256: (p.artifactSha256 || live?.manifest.artifactSha256 || '').trim().toLowerCase(),
+          };
+          if (p.escrowId?.trim()) addOwner(`escrow:${p.escrowId.trim()}`, owner);
+          if (p.proofId?.trim()) addOwner(`proof:${p.proofId.trim()}`, owner);
+          if (p.buyerDecisionReceipt?.payload) {
+            const rd = computeReputationProofReceiptDigest(p.buyerDecisionReceipt);
+            addOwner(`receipt:${rd}`, owner);
+          }
+        }
+      }
+    };
+    indexProofMap(this.proofsByListingId);
+    indexProofMap(this.archivedProofsByListingId);
+    return owners;
+  }
+
+  private recordProofAttributionInMemory(
+    listing: Pick<HostedMarketplaceListing, 'listingId' | 'publisherDid' | 'slug' | 'manifest'>,
+    proof: VerifiedReputationProof,
+  ): void {
+    const receiptDigest = computeReputationProofReceiptDigest(proof.buyerDecisionReceipt);
+    const rec: ProofAttributionRecord = {
+      listingId: listing.listingId,
+      publisherDid: listing.publisherDid,
+      packageId: listing.slug,
+      artifactSha256: listing.manifest.artifactSha256.trim().toLowerCase(),
+      buyerDid: proof.buyerDid.trim(),
+      escrowId: proof.escrowId.trim(),
+      proofId: proof.proofId.trim(),
+      receiptDigest,
+      recordedAt: proof.recordedAt || new Date().toISOString(),
+    };
+    this.proofAttributions.set(`escrow:${rec.escrowId}`, rec);
+    if (rec.proofId) this.proofAttributions.set(`proof:${rec.proofId}`, rec);
+    this.proofAttributions.set(`receipt:${receiptDigest}`, rec);
+  }
+
+  /**
+   * Durably records an authoritative settled purchase for a listing incarnation so later
+   * reputation proofs for `escrowId` are cryptographically anchored to that exact listing,
+   * publisher, buyer, and artifact SHA-256.
+   */
+  recordVerifiedPurchase(record: {
+    listingId: string;
+    publisherDid: string;
+    packageId: string;
+    artifactSha256: string;
+    buyerDid: string;
+    escrowId: string;
+    recordedAt?: string;
+  }): void {
+    this.withKernelLock(() => {
+      this.syncFromDisk();
+      const escrowKey = `escrow:${record.escrowId.trim()}`;
+      const existing = this.proofAttributions.get(escrowKey);
+      if (
+        existing &&
+        (existing.listingId !== record.listingId.trim() ||
+          existing.publisherDid !== record.publisherDid.trim() ||
+          existing.artifactSha256.toLowerCase() !== record.artifactSha256.trim().toLowerCase())
+      ) {
+        throw new Error(`ESCROW_ATTRIBUTION_CONFLICT: Escrow '${record.escrowId}' is already bound to another listing.`);
+      }
+      this.proofAttributions.set(escrowKey, {
+        listingId: record.listingId.trim(),
+        publisherDid: record.publisherDid.trim(),
+        packageId: record.packageId.trim(),
+        artifactSha256: record.artifactSha256.trim().toLowerCase(),
+        buyerDid: record.buyerDid.trim(),
+        escrowId: record.escrowId.trim(),
+        recordedAt: record.recordedAt || new Date().toISOString(),
+      });
+      this.saveToDisk();
+    });
+  }
+
   /**
    * Strictly validates the ENTIRE persisted snapshot (including durable initialization sentinel,
-   * schema version, storeId match, revocations arrays, generations, listings, and proofs) into
-   * temporary local collections BEFORE replacing any live in-memory state.
-   * Any missing-after-init, truncated, or malformed snapshot throws `MARKETPLACE_REGISTRY_UNAVAILABLE`
-   * without leaking filesystem paths and NEVER overwrites disk evidence.
+   * lock metadata, schema version, storeId match, revocations arrays, generations, listings,
+   * artifact SHA-256 digests, reputation backing proofs, and attribution tables) into temporary
+   * local collections BEFORE replacing any live in-memory state.
+   * Any missing-after-init, truncated, tampered, or inconsistent snapshot throws
+   * `MARKETPLACE_REGISTRY_UNAVAILABLE` without leaking filesystem paths and NEVER overwrites disk evidence.
    */
   syncFromDisk(_opts?: { strict?: boolean }): void {
     if (!this.persistPath) return;
     const sentinel = this.readValidatedSentinel();
+    const dbMeta = this.readLockDbMeta();
     const fileExists = existsSync(this.persistPath);
     if (!fileExists) {
-      if (sentinel || this.storeId) {
+      if (sentinel || this.storeId || (dbMeta && dbMeta.commitSeq > 0)) {
         throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Initialized marketplace package registry snapshot is missing.');
       }
+      this.clearInMemoryState();
       return;
     }
     let raw: string;
@@ -427,8 +729,17 @@ export class LiveMarketplaceRegistry {
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Unsupported marketplace package registry snapshot schema.');
     }
     const snapStoreId = typeof parsed.storeId === 'string' && parsed.storeId.trim() ? parsed.storeId.trim() : null;
-    if (sentinel && snapStoreId && snapStoreId !== sentinel.storeId) {
+    if (!sentinel) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Initialized marketplace package registry sentinel is missing.');
+    }
+    if (!snapStoreId) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted marketplace package registry snapshot is missing storeId.');
+    }
+    if (snapStoreId !== sentinel.storeId) {
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storeId does not match initialization sentinel.');
+    }
+    if (dbMeta && dbMeta.commitSeq > 0 && dbMeta.storeId !== snapStoreId) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storeId does not match lock metadata.');
     }
     if (!Array.isArray(parsed.listings)) {
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted listings collection is invalid.');
@@ -454,8 +765,17 @@ export class LiveMarketplaceRegistry {
     if (parsed.archivedProofsByListingId !== undefined && !isPlainRecord(parsed.archivedProofsByListingId)) {
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted archivedProofsByListingId collection is invalid.');
     }
+    if (parsed.proofAttributions !== undefined && !isPlainRecord(parsed.proofAttributions)) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted proofAttributions collection is invalid.');
+    }
+    if (parsed.retiredListingsBySlug !== undefined && !isPlainRecord(parsed.retiredListingsBySlug)) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted retiredListingsBySlug collection is invalid.');
+    }
     if (parsed.proofsBySlug !== undefined && !isPlainRecord(parsed.proofsBySlug)) {
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted proofsBySlug collection is invalid.');
+    }
+    if (parsed.proofsByListingId === undefined && parsed.proofsBySlug === undefined) {
+      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted proofsByListingId collection is missing.');
     }
 
     const nextListings = new Map<string, HostedMarketplaceListing>();
@@ -468,13 +788,20 @@ export class LiveMarketplaceRegistry {
         !item.listingId.trim() ||
         typeof item.publisherDid !== 'string' ||
         !item.publisherDid.trim() ||
+        typeof item.artifactContent !== 'string' ||
         !Number.isInteger(item.revision) ||
         (item.revision as number) < 1 ||
         !isPlainRecord(item.manifest) ||
+        item.manifest.packageId !== item.slug ||
+        item.manifest.publisherDid !== item.publisherDid ||
         typeof item.manifest.artifactSha256 !== 'string' ||
         !/^[a-f0-9]{64}$/i.test(item.manifest.artifactSha256)
       ) {
         throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted listing entry is malformed.');
+      }
+      const actualArtifactSha = createHash('sha256').update(item.artifactContent, 'utf8').digest('hex');
+      if (actualArtifactSha !== item.manifest.artifactSha256.trim().toLowerCase()) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted package artifact digest mismatch.');
       }
       nextListings.set(item.slug, item as unknown as HostedMarketplaceListing);
     }
@@ -514,6 +841,16 @@ export class LiveMarketplaceRegistry {
       nextActiveKeys.set(did, pem);
     }
 
+    const nextArchivedProofs = new Map<string, VerifiedReputationProof[]>();
+    if (isPlainRecord(parsed.archivedProofsByListingId)) {
+      for (const [lid, proofs] of Object.entries(parsed.archivedProofsByListingId)) {
+        if (!Array.isArray(proofs)) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted archivedProofsByListingId entry is invalid.');
+        }
+        nextArchivedProofs.set(lid, proofs as VerifiedReputationProof[]);
+      }
+    }
+
     const nextProofsByListingId = new Map<string, VerifiedReputationProof[]>();
     if (isPlainRecord(parsed.proofsByListingId)) {
       for (const [lid, proofs] of Object.entries(parsed.proofsByListingId)) {
@@ -523,30 +860,78 @@ export class LiveMarketplaceRegistry {
         nextProofsByListingId.set(lid, proofs as VerifiedReputationProof[]);
       }
     } else if (isPlainRecord(parsed.proofsBySlug)) {
-      // One-time safe migration of legacy slug-keyed proofs: attach ONLY to a currently live listing
-      // whose artifactSha256 matches the proof's artifactSha256 (never inheriting onto a different artifact!).
+      // Safe migration of legacy slug-keyed proofs: attach ONLY proofs explicitly attributed to the
+      // live listingId + publisherDid + artifactSha256; archive all unattributable legacy proofs!
       for (const [slug, proofs] of Object.entries(parsed.proofsBySlug)) {
         if (!Array.isArray(proofs)) {
           throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted proofsBySlug entry is invalid.');
         }
         const live = nextListings.get(slug);
-        if (live) {
-          const liveSha = live.manifest.artifactSha256.toLowerCase();
-          const matching = (proofs as VerifiedReputationProof[]).filter(
-            (p) => typeof p?.artifactSha256 === 'string' && p.artifactSha256.trim().toLowerCase() === liveSha,
-          );
-          if (matching.length > 0) nextProofsByListingId.set(live.listingId, matching);
+        const liveSha = live?.manifest.artifactSha256.trim().toLowerCase();
+        const matching: VerifiedReputationProof[] = [];
+        const unattributed: VerifiedReputationProof[] = [];
+        for (const p of proofs as VerifiedReputationProof[]) {
+          if (
+            live &&
+            typeof p?.artifactSha256 === 'string' &&
+            p.artifactSha256.trim().toLowerCase() === liveSha &&
+            p.listingId?.trim() === live.listingId &&
+            p.publisherDid?.trim() === live.publisherDid
+          ) {
+            matching.push(p);
+          } else {
+            unattributed.push(p);
+          }
+        }
+        if (live && matching.length > 0) {
+          nextProofsByListingId.set(live.listingId, matching);
+        }
+        if (unattributed.length > 0) {
+          const legacyKey = `legacy:${slug}`;
+          const prev = nextArchivedProofs.get(legacyKey) ?? [];
+          nextArchivedProofs.set(legacyKey, [...prev, ...unattributed]);
         }
       }
     }
 
-    const nextArchivedProofs = new Map<string, VerifiedReputationProof[]>();
-    if (isPlainRecord(parsed.archivedProofsByListingId)) {
-      for (const [lid, proofs] of Object.entries(parsed.archivedProofsByListingId)) {
-        if (!Array.isArray(proofs)) {
-          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted archivedProofsByListingId entry is invalid.');
+    // Verify EVERY persisted listing's displayed reputation exactly matches its committed proofs!
+    for (const listing of nextListings.values()) {
+      const committedProofs = nextProofsByListingId.get(listing.listingId) ?? [];
+      validatePersistedListingReputation(listing, committedProofs);
+    }
+
+    const nextProofAttributions = new Map<string, ProofAttributionRecord>();
+    if (isPlainRecord(parsed.proofAttributions)) {
+      for (const [key, rec] of Object.entries(parsed.proofAttributions)) {
+        if (
+          !isPlainRecord(rec) ||
+          typeof rec.listingId !== 'string' ||
+          !rec.listingId.trim() ||
+          typeof rec.publisherDid !== 'string' ||
+          !rec.publisherDid.trim() ||
+          typeof rec.packageId !== 'string' ||
+          !rec.packageId.trim() ||
+          typeof rec.artifactSha256 !== 'string' ||
+          !/^[a-f0-9]{64}$/i.test(rec.artifactSha256.trim()) ||
+          typeof rec.buyerDid !== 'string' ||
+          !rec.buyerDid.trim() ||
+          typeof rec.escrowId !== 'string' ||
+          !rec.escrowId.trim() ||
+          typeof rec.recordedAt !== 'string'
+        ) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted proofAttributions entry is invalid.');
         }
-        nextArchivedProofs.set(lid, proofs as VerifiedReputationProof[]);
+        nextProofAttributions.set(key, rec as unknown as ProofAttributionRecord);
+      }
+    }
+
+    const nextRetiredBySlug = new Map<string, Set<string>>();
+    if (isPlainRecord(parsed.retiredListingsBySlug)) {
+      for (const [slug, ids] of Object.entries(parsed.retiredListingsBySlug)) {
+        if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string' && id.trim().length > 0)) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Persisted retiredListingsBySlug entry is invalid.');
+        }
+        nextRetiredBySlug.set(slug, new Set(ids.map((id) => id.trim())));
       }
     }
 
@@ -565,8 +950,12 @@ export class LiveMarketplaceRegistry {
     for (const [k, v] of nextProofsByListingId.entries()) this.proofsByListingId.set(k, v);
     this.archivedProofsByListingId.clear();
     for (const [k, v] of nextArchivedProofs.entries()) this.archivedProofsByListingId.set(k, v);
+    this.proofAttributions.clear();
+    for (const [k, v] of nextProofAttributions.entries()) this.proofAttributions.set(k, v);
+    this.retiredListingsBySlug.clear();
+    for (const [k, v] of nextRetiredBySlug.entries()) this.retiredListingsBySlug.set(k, v);
     this.revocationsUpdatedAt = parsed.revocationsUpdatedAt;
-    this.storeId = sentinel?.storeId ?? snapStoreId ?? this.storeId;
+    this.storeId = sentinel.storeId;
   }
 
   private saveToDisk(): void {
@@ -574,7 +963,6 @@ export class LiveMarketplaceRegistry {
     mkdirSync(dirname(this.persistPath), { recursive: true });
     const existingSentinel = this.readValidatedSentinel();
     const effectiveStoreId = existingSentinel?.storeId ?? this.storeId ?? `mktreg_${randomUUID()}`;
-    this.storeId = effectiveStoreId;
     const nowIso = new Date().toISOString();
     const snapshot: PersistedMarketplaceRegistrySnapshot = {
       schema: 'agent-os-marketplace-registry/v1',
@@ -583,46 +971,58 @@ export class LiveMarketplaceRegistry {
       slugGenerations: Object.fromEntries(this.slugGenerations.entries()),
       proofsByListingId: Object.fromEntries(this.proofsByListingId.entries()),
       archivedProofsByListingId: Object.fromEntries(this.archivedProofsByListingId.entries()),
+      proofAttributions: Object.fromEntries(this.proofAttributions.entries()),
+      retiredListingsBySlug: Object.fromEntries(
+        [...this.retiredListingsBySlug.entries()].map(([k, v]) => [k, [...v]]),
+      ),
       revokedPublisherDids: [...this.revokedPublisherDids].sort(),
       revokedArtifactSha256s: [...this.revokedArtifactSha256s].sort(),
       activePublisherKeys: Object.fromEntries(this.activePublisherKeys.entries()),
       revocationsUpdatedAt: this.revocationsUpdatedAt,
     };
+    const serialized = JSON.stringify(snapshot, null, 2);
     const tmpPath = `${this.persistPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-    writeFileSync(tmpPath, JSON.stringify(snapshot, null, 2), 'utf8');
-    let renamed = false;
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      try {
-        renameSync(tmpPath, this.persistPath);
-        renamed = true;
-        break;
-      } catch {
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    try {
+      writeFileSync(tmpPath, serialized, 'utf8');
+      // Establish durable initialization sentinel BEFORE exposing the snapshot file so any
+      // initialization write failure leaves zero readable package state on disk.
+      if (!existingSentinel) {
+        this.writeSentinelAtomic({
+          schemaVersion: 1,
+          storeId: effectiveStoreId,
+          initializedAt: nowIso,
+        });
       }
-    }
-    if (!renamed) {
+      if (this.lockDb) {
+        this.lockDb
+          .prepare(
+            `INSERT INTO registry_lock_meta(id, store_id, commit_seq, updated_at)
+             VALUES (1, ?, 1, ?)
+             ON CONFLICT(id) DO UPDATE SET store_id = excluded.store_id, commit_seq = commit_seq + 1, updated_at = excluded.updated_at`,
+          )
+          .run(effectiveStoreId, nowIso);
+      }
+      let renamed = false;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        try {
+          renameSync(tmpPath, this.persistPath);
+          renamed = true;
+          break;
+        } catch {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        }
+      }
+      if (!renamed) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Atomic marketplace package registry commit failed.');
+      }
+      this.storeId = effectiveStoreId;
+    } catch (err) {
       try {
-        unlinkSync(tmpPath);
+        if (existsSync(tmpPath)) unlinkSync(tmpPath);
       } catch {
         // ignore cleanup error
       }
-      throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Atomic marketplace package registry commit failed.');
-    }
-    if (!existingSentinel) {
-      this.writeSentinelAtomic({
-        schemaVersion: 1,
-        storeId: effectiveStoreId,
-        initializedAt: nowIso,
-      });
-    }
-    if (this.lockDb) {
-      this.lockDb
-        .prepare(
-          `INSERT INTO registry_lock_meta(id, store_id, commit_seq, updated_at)
-           VALUES (1, ?, 1, ?)
-           ON CONFLICT(id) DO UPDATE SET store_id = excluded.store_id, commit_seq = commit_seq + 1, updated_at = excluded.updated_at`,
-        )
-        .run(effectiveStoreId, nowIso);
+      throw err;
     }
   }
 
@@ -830,144 +1230,347 @@ export class LiveMarketplaceRegistry {
       };
     }
 
-    // Scope candidate reputation proofs strictly to this exact artifact SHA-256 & publisher DID
-    // (and ONLY existing proofs for the SAME live listing incarnation + same artifact, NEVER inheriting from deleted listings!).
     const targetSha = input.manifest.artifactSha256.trim().toLowerCase();
+    const rawIncomingProofs = Array.isArray(input.reputationProofs) ? input.reputationProofs : [];
     const existingPre = this.listings.get(slug);
-    const sameIncarnationProofs =
-      existingPre &&
-      existingPre.publisherDid === effectiveDid &&
-      existingPre.manifest.artifactSha256.trim().toLowerCase() === targetSha
-        ? (this.proofsByListingId.get(existingPre.listingId) ?? [])
-        : [];
-    const incomingMatchingProofs: VerifiedReputationProof[] = [];
-    if (Array.isArray(input.reputationProofs) && input.reputationProofs.length > 0) {
-      for (const p of input.reputationProofs) {
-        const singleCheck = await computeProofBackedReputation(slug, [p], {
-          artifactSha256: targetSha,
-          publisherDid: effectiveDid,
-          listingId: existingPre && existingPre.publisherDid === effectiveDid ? existingPre.listingId : undefined,
-        });
-        if (singleCheck.rejectedProofs.length === 0 && singleCheck.verifiedBuyerCount === 1) {
-          incomingMatchingProofs.push(p);
-        }
-      }
+    if (existingPre && existingPre.publisherDid !== effectiveDid) {
+      return {
+        status: 403,
+        ok: false,
+        code: 'PACKAGE_OWNERSHIP_CONFLICT',
+        error: `Package '${slug}' is already owned by another verified publisher.`,
+      };
     }
-    const candidateProofs = [...sameIncarnationProofs, ...incomingMatchingProofs];
-    const reputation = await computeProofBackedReputation(slug, candidateProofs, {
-      artifactSha256: targetSha,
-      publisherDid: effectiveDid,
-      listingId: existingPre && existingPre.publisherDid === effectiveDid ? existingPre.listingId : undefined,
-    });
 
-    // Serialize live moderation revalidation, kernel SQLite lock, strict disk reload,
-    // FULL revocation + active signing key re-verification, ownership check, & atomic commit!
-    const commitListing = (postMod: { suspended: boolean; unavailable?: boolean; appealRef?: string; error?: string }) => {
-      if (postMod.unavailable) {
-        return {
-          status: 503,
-          ok: false,
-          code: 'MODERATION_STORE_UNAVAILABLE',
-          error: 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.',
-        };
-      }
-      if (postMod.suspended) {
-        return {
-          status: 403,
-          ok: false,
-          code: 'PUBLISHER_SUSPENDED',
-          appealRef: postMod.appealRef,
-          error: 'PUBLISHER_SUSPENDED: Publisher account is currently suspended from publishing or updating packages.',
-        };
-      }
-      try {
-        return this.withKernelLock(() => {
-          this.syncFromDisk();
-          // Re-run FULL manifest + revocation + activePublisherKeys verification inside the serialized commit lock!
-          const commitVerify = verifyMarketplacePackageWithRevocation(
-            input.manifest,
-            input.artifactContent,
-            this.buildInMemoryRevocationList(),
-            { minSafetyScore: this.minSafetyScore },
-          );
-          if (!commitVerify.valid) {
-            return {
-              status: 403,
-              ok: false,
-              code: commitVerify.code ?? 'MARKETPLACE_VERIFICATION_FAILED',
-              errors: commitVerify.errors,
-              error: commitVerify.errors.join('; '),
-            };
-          }
-          const now = new Date().toISOString();
-          const existing = this.listings.get(slug);
-          // P0 Ownership check: a different publisher MUST NEVER overwrite an existing package under the same slug!
-          if (existing && existing.publisherDid !== effectiveDid) {
-            return {
-              status: 403,
-              ok: false,
-              code: 'PACKAGE_OWNERSHIP_CONFLICT',
-              error: `Package '${slug}' is already owned by another verified publisher.`,
-            };
-          }
-          const prevHigh = Math.max(existing?.revision ?? 0, this.slugGenerations.get(slug) ?? 0);
-          const nextRevision = prevHigh + 1;
-          const listingId = existing?.listingId || `pkg_${randomUUID()}`;
-          this.slugGenerations.set(slug, nextRevision);
-          // If the same publisher replaced the artifact digest, archive prior artifact proofs cleanly so new artifact starts clean!
-          let scopedProofs: VerifiedReputationProof[];
-          if (existing && existing.manifest.artifactSha256.trim().toLowerCase() !== targetSha) {
-            const oldProofs = this.proofsByListingId.get(existing.listingId) ?? [];
-            if (oldProofs.length > 0) {
-              const prevArch = this.archivedProofsByListingId.get(existing.listingId) ?? [];
-              this.archivedProofsByListingId.set(existing.listingId, [...prevArch, ...oldProofs]);
-            }
-            scopedProofs = [...incomingMatchingProofs];
-          } else if (existing) {
-            scopedProofs = [...(this.proofsByListingId.get(existing.listingId) ?? []), ...incomingMatchingProofs];
-          } else {
-            // Brand new listing incarnation NEVER inherits proofs from any prior deleted listing!
-            scopedProofs = [...incomingMatchingProofs];
-          }
-          this.proofsByListingId.set(listingId, scopedProofs);
-          const listing: HostedMarketplaceListing = {
-            listingId,
-            slug,
-            revision: nextRevision,
-            manifest: input.manifest,
-            artifactContent: input.artifactContent,
-            publishedAt: existing?.publishedAt ?? now,
-            updatedAt: now,
-            publisherDid: effectiveDid,
-            safetyScore: commitVerify.safetyReport.safetyScore,
-            reputation,
-          };
-          this.listings.set(slug, listing);
-          this.saveToDisk();
-          return {
-            status: 201,
-            ok: true,
-            code: 'PACKAGE_PUBLISHED',
-            listing,
-          };
-        });
-      } catch {
-        return {
-          status: 503,
-          ok: false,
-          code: 'MARKETPLACE_REGISTRY_UNAVAILABLE',
-          error: 'MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storage is currently unavailable.',
-        };
-      }
+    type PublishBaseState = {
+      listingId: string;
+      revision: number;
+      publisherDid: string;
+      artifactSha256: string;
+      proofs: VerifiedReputationProof[];
+      proofFingerprint: string;
     };
-    if (this.moderationPolicy && typeof this.moderationPolicy.withSerializedCheck === 'function') {
-      return this.moderationPolicy.withSerializedCheck(
-        effectiveDid,
-        (postMod) => commitListing(postMod),
-        { operation: 'marketplace.package.publish', resourceId: slug },
-      );
+
+    const startedAsEdit = existingPre
+      ? {
+          listingId: existingPre.listingId,
+          publisherDid: existingPre.publisherDid,
+          artifactSha256: existingPre.manifest.artifactSha256.trim().toLowerCase(),
+        }
+      : null;
+
+    let baseState: PublishBaseState | null = existingPre
+      ? {
+          listingId: existingPre.listingId,
+          revision: existingPre.revision,
+          publisherDid: existingPre.publisherDid,
+          artifactSha256: existingPre.manifest.artifactSha256.trim().toLowerCase(),
+          proofs: [...(this.proofsByListingId.get(existingPre.listingId) ?? [])],
+          proofFingerprint: computeProofSetFingerprint(this.proofsByListingId.get(existingPre.listingId) ?? []),
+        }
+      : null;
+
+    type PublishResult = {
+      status: number;
+      ok: boolean;
+      code: string;
+      listing?: HostedMarketplaceListing;
+      appealRef?: string;
+      errors?: string[];
+      error?: string;
+    };
+    type PublishAttemptOutcome =
+      | { kind: 'done'; result: PublishResult }
+      | { kind: 'retry'; freshBase: PublishBaseState };
+
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      // Require the exact same attribution evidence on publish({ reputationProofs }) as on addReputationProof:
+      // a brand-new listing incarnation has no prior listingId and cannot inherit pre-existing buyer reviews.
+      if (rawIncomingProofs.length > 0 && !baseState) {
+        return {
+          status: 400,
+          ok: false,
+          code: 'REPUTATION_PROOF_REJECTED',
+          error: 'Cannot attach buyer reputation proofs while creating a new listing incarnation.',
+        };
+      }
+
+      const preClaimedOwners = this.buildClaimedProofOwners();
+      const proofBinding: ReputationProofBinding = {
+        artifactSha256: targetSha,
+        publisherDid: effectiveDid,
+        listingId: baseState?.listingId,
+        requireExplicitListingBinding: rawIncomingProofs.length > 0,
+        claimedProofOwners: preClaimedOwners,
+      };
+
+      const validatedIncomingProofs: VerifiedReputationProof[] = [];
+      for (const p of rawIncomingProofs) {
+        const singleCheck = await computeProofBackedReputation(slug, [p], proofBinding);
+        if (singleCheck.rejectedProofs.length > 0 || singleCheck.verifiedBuyerCount !== 1) {
+          return {
+            status: 400,
+            ok: false,
+            code: 'REPUTATION_PROOF_REJECTED',
+            error: `Reputation proof rejected (${singleCheck.rejectedProofs[0]?.reason ?? 'INVALID_PROOF'}).`,
+          };
+        }
+        validatedIncomingProofs.push({
+          ...p,
+          listingId: baseState!.listingId,
+          publisherDid: effectiveDid,
+        });
+      }
+
+      const preservedBaseProofs =
+        baseState && baseState.artifactSha256 === targetSha ? baseState.proofs : [];
+      const candidateProofs = [...preservedBaseProofs, ...validatedIncomingProofs];
+      const reputation = await computeProofBackedReputation(slug, candidateProofs, {
+        artifactSha256: targetSha,
+        publisherDid: effectiveDid,
+        listingId: baseState?.listingId,
+        claimedProofOwners: preClaimedOwners,
+      });
+      if (
+        validatedIncomingProofs.some((p) =>
+          reputation.rejectedProofs.some((r) => r.proofId === p.proofId),
+        )
+      ) {
+        const firstBad = validatedIncomingProofs
+          .map((p) => reputation.rejectedProofs.find((r) => r.proofId === p.proofId))
+          .find(Boolean);
+        return {
+          status: 400,
+          ok: false,
+          code: 'REPUTATION_PROOF_REJECTED',
+          error: `Reputation proof rejected (${firstBad?.reason ?? 'INVALID_PROOF'}).`,
+        };
+      }
+
+      // Serialize live moderation revalidation, kernel SQLite lock, strict disk reload,
+      // FULL revocation + active signing key re-verification, ownership check, version check, & atomic commit!
+      const commitListing = (
+        postMod: { suspended: boolean; unavailable?: boolean; appealRef?: string; error?: string },
+      ): PublishAttemptOutcome => {
+        if (postMod.unavailable) {
+          return {
+            kind: 'done',
+            result: {
+              status: 503,
+              ok: false,
+              code: 'MODERATION_STORE_UNAVAILABLE',
+              error: 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.',
+            },
+          };
+        }
+        if (postMod.suspended) {
+          return {
+            kind: 'done',
+            result: {
+              status: 403,
+              ok: false,
+              code: 'PUBLISHER_SUSPENDED',
+              appealRef: postMod.appealRef,
+              error:
+                'PUBLISHER_SUSPENDED: Publisher account is currently suspended from publishing or updating packages.',
+            },
+          };
+        }
+        try {
+          return this.withKernelLock<PublishAttemptOutcome>(() => {
+            this.syncFromDisk();
+            // Re-run FULL manifest + revocation + activePublisherKeys verification inside the serialized commit lock!
+            const commitVerify = verifyMarketplacePackageWithRevocation(
+              input.manifest,
+              input.artifactContent,
+              this.buildInMemoryRevocationList(),
+              { minSafetyScore: this.minSafetyScore },
+            );
+            if (!commitVerify.valid) {
+              return {
+                kind: 'done',
+                result: {
+                  status: 403,
+                  ok: false,
+                  code: commitVerify.code ?? 'MARKETPLACE_VERIFICATION_FAILED',
+                  errors: commitVerify.errors,
+                  error: commitVerify.errors.join('; '),
+                },
+              };
+            }
+            const now = new Date().toISOString();
+            const existing = this.listings.get(slug);
+            // P0 Ownership check: a different publisher MUST NEVER overwrite an existing package under the same slug!
+            if (existing && existing.publisherDid !== effectiveDid) {
+              return {
+                kind: 'done',
+                result: {
+                  status: 403,
+                  ok: false,
+                  code: 'PACKAGE_OWNERSHIP_CONFLICT',
+                  error: `Package '${slug}' is already owned by another verified publisher.`,
+                },
+              };
+            }
+
+            // P1 Concurrency & stale-edit checks:
+            if (startedAsEdit) {
+              if (!existing || existing.listingId !== startedAsEdit.listingId) {
+                return {
+                  kind: 'done',
+                  result: {
+                    status: 409,
+                    ok: false,
+                    code: 'STALE_LISTING_UPDATE',
+                    error: `Package '${slug}' was removed or replaced while this update was in flight; stale update discarded.`,
+                  },
+                };
+              }
+              const liveSha = existing.manifest.artifactSha256.trim().toLowerCase();
+              const liveProofs = this.proofsByListingId.get(existing.listingId) ?? [];
+              const liveProofFingerprint = computeProofSetFingerprint(liveProofs);
+              if (liveSha !== baseState!.artifactSha256) {
+                return {
+                  kind: 'done',
+                  result: {
+                    status: 409,
+                    ok: false,
+                    code: 'STALE_LISTING_UPDATE',
+                    error: `Package '${slug}' artifact changed concurrently; stale update discarded.`,
+                  },
+                };
+              }
+              if (
+                existing.revision !== baseState!.revision ||
+                liveProofFingerprint !== baseState!.proofFingerprint
+              ) {
+                return {
+                  kind: 'retry',
+                  freshBase: {
+                    listingId: existing.listingId,
+                    revision: existing.revision,
+                    publisherDid: existing.publisherDid,
+                    artifactSha256: liveSha,
+                    proofs: [...liveProofs],
+                    proofFingerprint: liveProofFingerprint,
+                  },
+                };
+              }
+            } else if (existing) {
+              return {
+                kind: 'done',
+                result: {
+                  status: 409,
+                  ok: false,
+                  code: 'STALE_LISTING_UPDATE',
+                  error: `Package '${slug}' was concurrently created by another writer; please retry.`,
+                },
+              };
+            }
+
+            // Re-verify inside the lock that no incoming proof was concurrently claimed by another listing!
+            const liveClaimedOwners = this.buildClaimedProofOwners();
+            const listingId = existing?.listingId || `pkg_${randomUUID()}`;
+            for (const p of validatedIncomingProofs) {
+              const receiptDigest = computeReputationProofReceiptDigest(p.buyerDecisionReceipt);
+              const conflicting = [
+                liveClaimedOwners.get(`escrow:${p.escrowId.trim()}`),
+                liveClaimedOwners.get(`proof:${p.proofId.trim()}`),
+                liveClaimedOwners.get(`receipt:${receiptDigest}`),
+              ].find(
+                (owner) =>
+                  owner &&
+                  (owner.listingId !== listingId ||
+                    owner.publisherDid !== effectiveDid ||
+                    owner.artifactSha256.toLowerCase() !== targetSha),
+              );
+              if (conflicting) {
+                return {
+                  kind: 'done',
+                  result: {
+                    status: 400,
+                    ok: false,
+                    code: 'REPUTATION_PROOF_REJECTED',
+                    error: 'Reputation proof rejected (PROOF_BOUND_TO_OTHER_LISTING).',
+                  },
+                };
+              }
+            }
+
+            const prevHigh = Math.max(existing?.revision ?? 0, this.slugGenerations.get(slug) ?? 0);
+            const nextRevision = prevHigh + 1;
+            this.slugGenerations.set(slug, nextRevision);
+            // If the same publisher replaced the artifact digest, archive prior artifact proofs cleanly so new artifact starts clean!
+            if (existing && existing.manifest.artifactSha256.trim().toLowerCase() !== targetSha) {
+              const oldProofs = this.proofsByListingId.get(existing.listingId) ?? [];
+              if (oldProofs.length > 0) {
+                for (const op of oldProofs) {
+                  this.recordProofAttributionInMemory(existing, op);
+                }
+                const prevArch = this.archivedProofsByListingId.get(existing.listingId) ?? [];
+                this.archivedProofsByListingId.set(existing.listingId, [...prevArch, ...oldProofs]);
+              }
+            }
+            this.proofsByListingId.set(listingId, candidateProofs);
+            const listing: HostedMarketplaceListing = {
+              listingId,
+              slug,
+              revision: nextRevision,
+              manifest: input.manifest,
+              artifactContent: input.artifactContent,
+              publishedAt: existing?.publishedAt ?? now,
+              updatedAt: now,
+              publisherDid: effectiveDid,
+              safetyScore: commitVerify.safetyReport.safetyScore,
+              reputation,
+            };
+            for (const p of validatedIncomingProofs) {
+              this.recordProofAttributionInMemory(listing, p);
+            }
+            this.listings.set(slug, listing);
+            this.saveToDisk();
+            return {
+              kind: 'done',
+              result: {
+                status: 201,
+                ok: true,
+                code: 'PACKAGE_PUBLISHED',
+                listing,
+              },
+            };
+          });
+        } catch {
+          return {
+            kind: 'done',
+            result: {
+              status: 503,
+              ok: false,
+              code: 'MARKETPLACE_REGISTRY_UNAVAILABLE',
+              error: 'MARKETPLACE_REGISTRY_UNAVAILABLE: Marketplace package registry storage is currently unavailable.',
+            },
+          };
+        }
+      };
+
+      const outcome =
+        this.moderationPolicy && typeof this.moderationPolicy.withSerializedCheck === 'function'
+          ? this.moderationPolicy.withSerializedCheck(
+              effectiveDid,
+              (postMod) => commitListing(postMod),
+              { operation: 'marketplace.package.publish', resourceId: slug },
+            )
+          : commitListing(this.checkPublisherModeration(effectiveDid));
+
+      if (outcome.kind === 'done') return outcome.result;
+      baseState = outcome.freshBase;
     }
-    return commitListing(this.checkPublisherModeration(effectiveDid));
+
+    return {
+      status: 409,
+      ok: false,
+      code: 'CONCURRENT_PUBLISH_CONFLICT',
+      error: `Concurrent publish updates conflicted on '${slug}'; please retry.`,
+    };
   }
 
   async addReputationProof(
@@ -985,6 +1588,9 @@ export class LiveMarketplaceRegistry {
       publisherDid: string;
       artifactSha256: string;
       baseProofs: VerifiedReputationProof[];
+      baseProofFingerprint: string;
+      requireExplicitBinding: boolean;
+      claimedProofOwners: Map<string, ClaimedProofOwner>;
     };
     try {
       this.syncFromDisk();
@@ -992,12 +1598,16 @@ export class LiveMarketplaceRegistry {
       if (!listing) {
         return { status: 404, ok: false, error: `Package '${slug}' not found.` };
       }
+      const existingProofs = [...(this.proofsByListingId.get(listing.listingId) ?? [])];
       targetSnapshot = {
         listingId: listing.listingId,
         revision: listing.revision,
         publisherDid: listing.publisherDid,
         artifactSha256: listing.manifest.artifactSha256.trim().toLowerCase(),
-        baseProofs: [...(this.proofsByListingId.get(listing.listingId) ?? [])],
+        baseProofs: existingProofs,
+        baseProofFingerprint: computeProofSetFingerprint(existingProofs),
+        requireExplicitBinding: this.hasRetiredPriorIncarnation(slug, listing.listingId),
+        claimedProofOwners: this.buildClaimedProofOwners(),
       };
     } catch {
       return {
@@ -1008,13 +1618,15 @@ export class LiveMarketplaceRegistry {
     }
 
     // Verify the incoming proof strictly against THIS listing's `(listingId, publisherDid, artifactSha256)`
-    // before touching any kernel lock or disk snapshot!
-    const proofBinding = {
+    // and all previously attributed escrows/proofs/receipts before touching any kernel lock or disk snapshot!
+    const singleBinding: ReputationProofBinding = {
       artifactSha256: targetSnapshot.artifactSha256,
       publisherDid: targetSnapshot.publisherDid,
       listingId: targetSnapshot.listingId,
+      requireExplicitListingBinding: targetSnapshot.requireExplicitBinding,
+      claimedProofOwners: targetSnapshot.claimedProofOwners,
     };
-    const singleVerdict = await computeProofBackedReputation(slug, [proof], proofBinding);
+    const singleVerdict = await computeProofBackedReputation(slug, [proof], singleBinding);
     if (singleVerdict.rejectedProofs.length > 0 || singleVerdict.verifiedBuyerCount === 0) {
       return {
         status: 400,
@@ -1029,14 +1641,22 @@ export class LiveMarketplaceRegistry {
       publisherDid: targetSnapshot.publisherDid,
     };
 
+    const aggregateBinding: ReputationProofBinding = {
+      artifactSha256: targetSnapshot.artifactSha256,
+      publisherDid: targetSnapshot.publisherDid,
+      listingId: targetSnapshot.listingId,
+      claimedProofOwners: targetSnapshot.claimedProofOwners,
+    };
+
     let baseProofs = targetSnapshot.baseProofs;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    let baseProofFingerprint = targetSnapshot.baseProofFingerprint;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
       const candidateProofs = [...baseProofs, boundProof];
-      const reputation = await computeProofBackedReputation(slug, candidateProofs, proofBinding);
+      const reputation = await computeProofBackedReputation(slug, candidateProofs, aggregateBinding);
       try {
         const outcome = this.withKernelLock<
           | { kind: 'done'; result: { status: number; ok: boolean; reputation?: ProofBackedReputationSummary; error?: string } }
-          | { kind: 'retry'; freshProofs: VerifiedReputationProof[] }
+          | { kind: 'retry'; freshProofs: VerifiedReputationProof[]; freshFingerprint: string }
         >(() => {
           this.syncFromDisk();
           const liveListing = this.listings.get(slug);
@@ -1069,9 +1689,34 @@ export class LiveMarketplaceRegistry {
               },
             };
           }
+          // Re-verify inside the lock that this escrow/proof/receipt was not concurrently claimed by another listing!
+          const liveClaimedOwners = this.buildClaimedProofOwners();
+          const receiptDigest = computeReputationProofReceiptDigest(boundProof.buyerDecisionReceipt);
+          const conflicting = [
+            liveClaimedOwners.get(`escrow:${boundProof.escrowId.trim()}`),
+            liveClaimedOwners.get(`proof:${boundProof.proofId.trim()}`),
+            liveClaimedOwners.get(`receipt:${receiptDigest}`),
+          ].find(
+            (owner) =>
+              owner &&
+              (owner.listingId !== liveListing.listingId ||
+                owner.publisherDid !== liveListing.publisherDid ||
+                owner.artifactSha256.toLowerCase() !== targetSnapshot.artifactSha256),
+          );
+          if (conflicting) {
+            return {
+              kind: 'done',
+              result: {
+                status: 400,
+                ok: false,
+                error: 'Reputation proof rejected (PROOF_BOUND_TO_OTHER_LISTING).',
+              },
+            };
+          }
           const liveProofs = this.proofsByListingId.get(liveListing.listingId) ?? [];
-          if (liveProofs.length !== baseProofs.length) {
-            return { kind: 'retry', freshProofs: [...liveProofs] };
+          const liveFp = computeProofSetFingerprint(liveProofs);
+          if (liveFp !== baseProofFingerprint) {
+            return { kind: 'retry', freshProofs: [...liveProofs], freshFingerprint: liveFp };
           }
           if (reputation.rejectedProofs.some((r) => r.proofId === boundProof.proofId)) {
             return {
@@ -1084,6 +1729,7 @@ export class LiveMarketplaceRegistry {
             };
           }
           this.proofsByListingId.set(liveListing.listingId, candidateProofs);
+          this.recordProofAttributionInMemory(liveListing, boundProof);
           liveListing.reputation = reputation;
           liveListing.updatedAt = new Date().toISOString();
           this.saveToDisk();
@@ -1091,6 +1737,7 @@ export class LiveMarketplaceRegistry {
         });
         if (outcome.kind === 'done') return outcome.result;
         baseProofs = outcome.freshProofs;
+        baseProofFingerprint = outcome.freshFingerprint;
       } catch {
         return {
           status: 503,
@@ -1168,9 +1815,19 @@ export class LiveMarketplaceRegistry {
           };
         }
         this.slugGenerations.set(slug, Math.max(this.slugGenerations.get(slug) ?? 0, listing.revision));
-        // Archive historical proofs under the deleted listingId so a future replacement NEVER inherits them!
+        let retiredSet = this.retiredListingsBySlug.get(slug);
+        if (!retiredSet) {
+          retiredSet = new Set<string>();
+          this.retiredListingsBySlug.set(slug, retiredSet);
+        }
+        retiredSet.add(listing.listingId);
+        // Archive historical proofs under the deleted listingId AND anchor their attribution so
+        // no replacement listing (even with identical artifact bytes) can ever inherit or replay them!
         const existingProofs = this.proofsByListingId.get(listing.listingId);
         if (existingProofs && existingProofs.length > 0) {
+          for (const p of existingProofs) {
+            this.recordProofAttributionInMemory(listing, p);
+          }
           const prevArch = this.archivedProofsByListingId.get(listing.listingId) ?? [];
           this.archivedProofsByListingId.set(listing.listingId, [...prevArch, ...existingProofs]);
           this.proofsByListingId.delete(listing.listingId);

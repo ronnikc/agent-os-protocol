@@ -10,9 +10,14 @@
  * and settled escrow IDs — unsigned star ratings and Sybil duplicates fail closed.
  */
 
+import { createHash } from 'node:crypto';
 import {
+  canonicalDecisionJson,
+  computeRequestTermsDigest,
+  extractRequestTerms,
   verifyDecisionReceipt,
   type DecisionReceipt,
+  type RequestTermsDigestInput,
 } from './decision-receipts.js';
 import {
   verifyMarketplacePackage,
@@ -98,6 +103,8 @@ export interface VerifiedReputationProof {
   listingId?: string;
   /** Optional verified publisher DID bound to this proof. */
   publisherDid?: string;
+  /** Optional canonical terms preimage signed via `buyerDecisionReceipt.payload.terms_digest`. */
+  signedTerms?: RequestTermsDigestInput;
   buyerDid: string;
   escrowId: string;
   escrowState: 'released' | 'settled_by_arbitration' | 'refunded';
@@ -106,10 +113,32 @@ export interface VerifiedReputationProof {
   recordedAt: string;
 }
 
+export interface ClaimedProofOwner {
+  listingId: string;
+  publisherDid: string;
+  artifactSha256: string;
+}
+
 export interface ReputationProofBinding {
   artifactSha256?: string;
   publisherDid?: string;
   listingId?: string;
+  /** Require explicit matching `proof.listingId` and `proof.publisherDid` fields. */
+  requireExplicitListingBinding?: boolean;
+  /** Require `proof.signedTerms` matching `buyerDecisionReceipt.payload.terms_digest` and target binding. */
+  requireSignedTerms?: boolean;
+  /** Authoritative prior attributions keyed by `escrow:<id>`, `proof:<id>`, or `receipt:<digest>`. */
+  claimedProofOwners?: ReadonlyMap<string, ClaimedProofOwner>;
+}
+
+/** Deterministic SHA-256 fingerprint over a `DecisionReceipt`'s canonical payload + signature. */
+export function computeReputationProofReceiptDigest(receipt: DecisionReceipt): string {
+  return createHash('sha256')
+    .update(
+      `agent-os-reputation-receipt-v1:${canonicalDecisionJson(receipt.payload)}:${String(receipt.signature ?? '')}`,
+      'utf8',
+    )
+    .digest('hex');
 }
 
 export interface RejectedReputationProof {
@@ -154,6 +183,9 @@ export async function computeProofBackedReputation(
   const expectedSha = binding?.artifactSha256?.trim().toLowerCase();
   const expectedPublisher = binding?.publisherDid?.trim();
   const expectedListingId = binding?.listingId?.trim();
+  const requireExplicit = Boolean(binding?.requireExplicitListingBinding);
+  const requireSignedTerms = Boolean(binding?.requireSignedTerms);
+  const claimedProofOwners = binding?.claimedProofOwners;
 
   for (const proof of proofs) {
     if (!proof || typeof proof !== 'object') {
@@ -177,16 +209,34 @@ export async function computeProofBackedReputation(
       rejectedProofs.push({ proofId: proof.proofId, reason: 'ARTIFACT_SHA256_MISMATCH' });
       continue;
     }
-    if (expectedPublisher && proof.publisherDid && proof.publisherDid.trim() !== expectedPublisher) {
-      rejectedProofs.push({ proofId: proof.proofId, reason: 'PUBLISHER_DID_MISMATCH' });
-      continue;
+    const proofPublisher = typeof proof.publisherDid === 'string' ? proof.publisherDid.trim() : '';
+    const proofListingId = typeof proof.listingId === 'string' ? proof.listingId.trim() : '';
+    if (expectedPublisher) {
+      if (proofPublisher && proofPublisher !== expectedPublisher) {
+        rejectedProofs.push({ proofId: proof.proofId, reason: 'PUBLISHER_DID_MISMATCH' });
+        continue;
+      }
+      if (requireExplicit && !proofPublisher) {
+        rejectedProofs.push({ proofId: proof.proofId, reason: 'MISSING_PUBLISHER_DID' });
+        continue;
+      }
     }
-    if (expectedListingId && proof.listingId && proof.listingId.trim() !== expectedListingId) {
-      rejectedProofs.push({ proofId: proof.proofId, reason: 'LISTING_ID_MISMATCH' });
-      continue;
+    if (expectedListingId) {
+      if (proofListingId && proofListingId !== expectedListingId) {
+        rejectedProofs.push({ proofId: proof.proofId, reason: 'LISTING_ID_MISMATCH' });
+        continue;
+      }
+      if (requireExplicit && !proofListingId) {
+        rejectedProofs.push({ proofId: proof.proofId, reason: 'MISSING_LISTING_ID' });
+        continue;
+      }
     }
     if (!proof.verdict || typeof proof.verdict.passed !== 'boolean') {
       rejectedProofs.push({ proofId: proof.proofId, reason: 'INVALID_VERDICT' });
+      continue;
+    }
+    if (binding && proof.verdict.taskId && proof.verdict.taskId !== proof.escrowId) {
+      rejectedProofs.push({ proofId: proof.proofId, reason: 'VERDICT_ESCROW_MISMATCH' });
       continue;
     }
     const verdictSha =
@@ -211,6 +261,10 @@ export async function computeProofBackedReputation(
       rejectedProofs.push({ proofId: proof.proofId, reason: 'SIGNER_BUYER_DID_MISMATCH' });
       continue;
     }
+    if (binding && proof.buyerDecisionReceipt.payload.decision !== 'approved') {
+      rejectedProofs.push({ proofId: proof.proofId, reason: 'RECEIPT_DECISION_NOT_APPROVED' });
+      continue;
+    }
     if (
       binding &&
       proof.buyerDecisionReceipt.payload.agent_id &&
@@ -226,6 +280,63 @@ export async function computeProofBackedReputation(
     ) {
       rejectedProofs.push({ proofId: proof.proofId, reason: 'RECEIPT_ESCROW_MISMATCH' });
       continue;
+    }
+    if (proof.signedTerms !== undefined || requireSignedTerms) {
+      if (!proof.signedTerms || typeof proof.signedTerms !== 'object') {
+        rejectedProofs.push({ proofId: proof.proofId, reason: 'MISSING_SIGNED_TERMS' });
+        continue;
+      }
+      const computedTermsDigest = computeRequestTermsDigest(proof.signedTerms);
+      if (computedTermsDigest !== proof.buyerDecisionReceipt.payload.terms_digest) {
+        rejectedProofs.push({ proofId: proof.proofId, reason: 'SIGNED_TERMS_DIGEST_MISMATCH' });
+        continue;
+      }
+      const structuredTerms = extractRequestTerms(proof.signedTerms);
+      if (!structuredTerms) {
+        rejectedProofs.push({ proofId: proof.proofId, reason: 'SIGNED_TERMS_MISSING_STRUCTURED_TERMS' });
+        continue;
+      }
+      if (structuredTerms.packageId !== packageId) {
+        rejectedProofs.push({ proofId: proof.proofId, reason: 'SIGNED_TERMS_PACKAGE_MISMATCH' });
+        continue;
+      }
+      const termsSha =
+        typeof structuredTerms.artifactSha256 === 'string'
+          ? structuredTerms.artifactSha256.trim().toLowerCase()
+          : '';
+      if (termsSha !== proofSha) {
+        rejectedProofs.push({ proofId: proof.proofId, reason: 'SIGNED_TERMS_ARTIFACT_MISMATCH' });
+        continue;
+      }
+      const termsPublisher =
+        typeof structuredTerms.publisherDid === 'string' ? structuredTerms.publisherDid.trim() : '';
+      if (expectedPublisher && termsPublisher !== expectedPublisher) {
+        rejectedProofs.push({ proofId: proof.proofId, reason: 'SIGNED_TERMS_PUBLISHER_MISMATCH' });
+        continue;
+      }
+      const termsListingId =
+        typeof structuredTerms.listingId === 'string' ? structuredTerms.listingId.trim() : '';
+      if (expectedListingId && termsListingId !== expectedListingId) {
+        rejectedProofs.push({ proofId: proof.proofId, reason: 'SIGNED_TERMS_LISTING_MISMATCH' });
+        continue;
+      }
+    }
+    if (claimedProofOwners && claimedProofOwners.size > 0) {
+      const receiptDigest = computeReputationProofReceiptDigest(proof.buyerDecisionReceipt);
+      const ownerMatches = (owner: ClaimedProofOwner | undefined): boolean => {
+        if (!owner) return true;
+        if (expectedListingId && owner.listingId !== expectedListingId) return false;
+        if (expectedPublisher && owner.publisherDid !== expectedPublisher) return false;
+        if (expectedSha && owner.artifactSha256.trim().toLowerCase() !== expectedSha) return false;
+        return true;
+      };
+      const escrowOwner = claimedProofOwners.get(`escrow:${proof.escrowId.trim()}`);
+      const proofOwner = claimedProofOwners.get(`proof:${proof.proofId.trim()}`);
+      const receiptOwner = claimedProofOwners.get(`receipt:${receiptDigest}`);
+      if (!ownerMatches(escrowOwner) || !ownerMatches(proofOwner) || !ownerMatches(receiptOwner)) {
+        rejectedProofs.push({ proofId: proof.proofId, reason: 'PROOF_BOUND_TO_OTHER_LISTING' });
+        continue;
+      }
     }
 
     const receiptCheck = await verifyDecisionReceipt(proof.buyerDecisionReceipt);

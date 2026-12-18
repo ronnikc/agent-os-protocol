@@ -538,6 +538,134 @@ async function main(): Promise<void> {
             reviewFailures.push('Publication counted a mismatched artifact rating supplied with a package');
           }
 
+          const sample = (label: string) => JSON.parse(readFileSync(file(label), 'utf8'));
+          {
+            // Both authors below have valid receipts for this same live listing. The summary
+            // must reflect the proofs the registry actually commits, even across two writers.
+            const label = 'simultaneous-reviews';
+            const start = await registry(label).publish(first);
+            assert(start.ok && start.listing);
+            const listingId = start.listing.listingId;
+            const makeReview = (uid: string) => {
+              const pair = generateKeyPairSync('ed25519');
+              const buyerDid = 'did:ccd:mainnet:cred:buyer-' + uid;
+              const escrowId = 'escrow-' + uid;
+              return {
+                ...rating, listingId, publisherDid: sellerAMainnetDid, buyerDid, escrowId,
+                proofId: 'proof-' + uid, verdict: { ...rating.verdict, verdictId: 'verd-' + uid, taskId: escrowId },
+                buyerDecisionReceipt: signDecisionReceiptEd25519(buildDecisionReceiptPayload({
+                  request_id: escrowId, lobby_id: 'lobby-marketplace', decision: 'approved',
+                  agent_id: slug, terms_digest: computeRequestTermsDigest({
+                    title: 'Verify a synthetic skill', category: 'marketplace',
+                    terms: { packageId: slug, artifactSha256: pkgManifestA.artifactSha256,
+                      listingId, publisherDid: sellerAMainnetDid },
+                  }),
+                  decided_by: buyerDid, decided_at: nowIso,
+                }), { ...pair, signerId: buyerDid }),
+              };
+            };
+            const a = makeReview('alice');
+            const b = makeReview('bob');
+            const result = await Promise.all([a, b].map(proof =>
+              registry(label).publish({ ...first, reputationProofs: [proof] })));
+            assert(result.some(r => r.ok), 'At least one matching review must commit');
+            const fresh = registry(label).getPackage(slug)?.listing;
+            assert(fresh);
+            const counted = sample(label).proofsByListingId[fresh.listingId]?.length ?? 0;
+            if (counted !== fresh.reputation.verifiedBuyerCount || counted !== result.filter(r => r.ok).length) {
+              reviewFailures.push('The displayed rating disagreed with committed reviews after concurrent publishes');
+            }
+          }
+
+          // An older signed proof is scoped to its original listing, even for identical bytes.
+          const repost = signMarketplaceManifest({
+            packageId: slug, kind: 'skill', version: '1.0.0', title: 'Synthetic package transfer',
+            description: 'Same artifact under a new owner.', publisherDid: sellerBMainnetDid,
+            artifactContent: pkgArtifactA, privateKey: generateKeyPairSync('ed25519').privateKey,
+          }).manifest;
+          const bSame = { publisherDid: sellerBMainnetDid, manifest: repost, artifactContent: pkgArtifactA };
+          for (const route of ['single', 'bulk']) {
+            const label = 'same-asset-' + route;
+            const original = registry(label);
+            const published = await original.publish(first);
+            assert(published.ok && published.listing);
+            assert.equal((await original.addReputationProof(slug, rating)).ok, true);
+            assert.equal(original.unpublishPackage(slug, sellerAMainnetDid, { revokeArtifact: false }).ok, true);
+            const next = registry(label);
+            const nextResult = await next.publish(route === 'bulk' ? { ...bSame, reputationProofs: [rating] } : bSame);
+            if (!nextResult.ok) {
+              // An explicit refusal is safe if the listing has not acquired the rating.
+              assert(!registry(label).getPackage(slug)?.listing.reputation.verifiedBuyerCount);
+              continue;
+            }
+            assert.notEqual(nextResult.listing?.listingId, published.listing.listingId);
+            if (route === 'single') await next.addReputationProof(slug, rating);
+            const listing = registry(label).getPackage(slug)?.listing;
+            if (listing && listing.reputation.verifiedBuyerCount !== 0) {
+              reviewFailures.push(label + ': previous owner rating transferred across listing IDs');
+            }
+          }
+          {
+            const label = 'in-flight-edit';
+            const editor = registry(label);
+            const original = await editor.publish(first);
+            assert(original.ok && original.listing);
+            assert.equal((await editor.addReputationProof(slug, rating)).ok, true);
+            const update = editor.publish(first);
+            const removed = registry(label).unpublishPackage(slug, sellerAMainnetDid, { revokeArtifact: false });
+            assert.equal(removed.ok, true);
+            await update;
+            const listing = registry(label).getPackage(slug)?.listing;
+            if (listing && listing.listingId !== original.listing.listingId && listing.reputation.verifiedBuyerCount !== 0) {
+              reviewFailures.push(label + ': stale reputation survived a concurrent removal');
+            }
+          }
+          {
+            const label = 'first-write-fault';
+            const fresh = registry(label);
+            const io = fresh as unknown as { writeSentinelAtomic: (sentinel: unknown) => void };
+            const real = io.writeSentinelAtomic;
+            assert.equal(typeof real, 'function', 'Adapt the injected I/O fault if storage changes');
+            io.writeSentinelAtomic = () => { throw new Error('Synthetic initialization failure'); };
+            let response: Awaited<ReturnType<typeof fresh.publish>>;
+            try {
+              response = await fresh.publish(first);
+            } finally {
+              io.writeSentinelAtomic = real;
+            }
+            assert.equal(response.status, 503, 'Fault seam must exercise failed first persistence');
+            let visible = false;
+            try { visible = Boolean(registry(label).getPackage(slug)); } catch (err) { assert.match(String(err), /MARKETPLACE_REGISTRY_UNAVAILABLE/); }
+            if (visible) reviewFailures.push(label + ': 503 publication visible on cold restart');
+          }
+          // Only damage temporary files. A validated restore or explicit fail-closed response is safe.
+          for (const fault of ['no-store-id', 'altered-artifact', 'missing-proofs', 'missing-sentinel']) {
+            const source = registry(fault);
+            assert.equal((await source.publish(first)).ok, true);
+            assert.equal((await source.addReputationProof(slug, rating)).ok, true);
+            const snap = sample(fault);
+            if (fault === 'no-store-id') delete snap.storeId;
+            if (fault === 'altered-artifact') snap.listings[0].artifactContent += '\nmissing original bytes';
+            if (fault === 'missing-proofs') delete snap.proofsByListingId;
+            if (fault === 'missing-sentinel') unlinkSync(file(fault)+'.initialized');
+            writeFileSync(file(fault), JSON.stringify(snap));
+            let inconsistent = false;
+            try {
+              const entry = registry(fault).getPackage(slug);
+              if (entry) {
+                const active = sample(fault);
+                const row = entry.listing;
+                const digest = createHash('sha256').update(row.artifactContent, 'utf8').digest('hex');
+                const marker = file(fault) + '.initialized';
+                const markerId = existsSync(marker) ? JSON.parse(readFileSync(marker, 'utf8')).storeId : null;
+                const voters = active.proofsByListingId?.[row.listingId]?.length ?? 0;
+                inconsistent = !markerId || markerId !== active.storeId ||
+                  digest !== row.manifest.artifactSha256 || row.reputation.verifiedBuyerCount > voters;
+              }
+            } catch (err) { assert.match(String(err), /MARKETPLACE_REGISTRY_UNAVAILABLE/); }
+            if (inconsistent) reviewFailures.push(fault + ': inconsistent package snapshot served after restart');
+          }
+
           // Simulate age at the old JSON commit boundary. Only an acknowledged write must survive.
           // Adapt this test seam if saveToDisk is removed when changing storage engines.
           const owner = registry('lock');
@@ -646,6 +774,134 @@ async function main(): Promise<void> {
               () => registry('backup-restored').getRevocationList(),
               /MARKETPLACE_REGISTRY_UNAVAILABLE/,
               'Mismatched sentinel storeId must fail closed',
+            );
+          }
+
+          // Positive & negative proof-attribution controls:
+          // - A new review explicitly bound via signedTerms to Seller B's replacement listing counts exactly once.
+          // - A tampered signedTerms preimage or a purchase anchored via recordVerifiedPurchase to another listing fails closed.
+          // - Unattributable legacy proofsBySlug entries are archived instead of attached to active listings.
+          {
+            const attrLabel = 'attribution-controls';
+            const attrReg = registry(attrLabel);
+            const firstPub = await attrReg.publish(first);
+            assert.equal(firstPub.ok, true);
+            assert(firstPub.listing);
+            // Record an authoritative purchase for Seller A's listing before unpublish (never reviewed on A).
+            attrReg.recordVerifiedPurchase({
+              listingId: firstPub.listing.listingId,
+              publisherDid: sellerAMainnetDid,
+              packageId: slug,
+              artifactSha256: pkgManifestA.artifactSha256,
+              buyerDid: 'did:ccd:mainnet:cred:anchored-buyer',
+              escrowId: 'escrow-anchored-seller-a',
+            });
+            assert.equal(attrReg.unpublishPackage(slug, sellerAMainnetDid, { revokeArtifact: false }).ok, true);
+            const secondPub = await registry(attrLabel).publish(bSame);
+            assert.equal(secondPub.ok, true);
+            assert(secondPub.listing);
+            const lidB = secondPub.listing.listingId;
+
+            // Attempting to replay the anchored Seller A escrow onto Seller B's listing fails closed even with forged outer fields!
+            const anchoredKey = generateKeyPairSync('ed25519');
+            const forgedAnchoredReceipt = signDecisionReceiptEd25519(
+              buildDecisionReceiptPayload({
+                request_id: 'escrow-anchored-seller-a',
+                lobby_id: 'lobby-marketplace',
+                decision: 'approved',
+                agent_id: slug,
+                terms_digest: computeRequestTermsDigest({
+                  title: 'Verify replacement skill',
+                  category: 'marketplace',
+                  terms: {
+                    packageId: slug,
+                    artifactSha256: pkgManifestA.artifactSha256,
+                    listingId: lidB,
+                    publisherDid: sellerBMainnetDid,
+                  },
+                }),
+                decided_by: 'did:ccd:mainnet:cred:anchored-buyer',
+                decided_at: nowIso,
+              }),
+              { ...anchoredKey, signerId: 'did:ccd:mainnet:cred:anchored-buyer' },
+            );
+            const anchoredReplay = await registry(attrLabel).addReputationProof(slug, {
+              ...rating,
+              proofId: 'proof-anchored-replay',
+              listingId: lidB,
+              publisherDid: sellerBMainnetDid,
+              buyerDid: 'did:ccd:mainnet:cred:anchored-buyer',
+              escrowId: 'escrow-anchored-seller-a',
+              verdict: { ...rating.verdict, verdictId: 'verd-anchored', taskId: 'escrow-anchored-seller-a' },
+              buyerDecisionReceipt: forgedAnchoredReceipt,
+            });
+            assert.equal(anchoredReplay.ok, false, 'Purchase anchored to Seller A listing must fail closed on Seller B listing');
+
+            // Genuine matching review for Seller B with cryptographically verified signedTerms counts exactly once!
+            const bBuyerKey = generateKeyPairSync('ed25519');
+            const bBuyerDid = 'did:ccd:mainnet:cred:seller-b-buyer';
+            const bSignedTerms = {
+              title: 'Verify Seller B replacement skill',
+              category: 'marketplace',
+              terms: {
+                packageId: slug,
+                artifactSha256: pkgManifestA.artifactSha256,
+                listingId: lidB,
+                publisherDid: sellerBMainnetDid,
+              },
+            };
+            const bReceipt = signDecisionReceiptEd25519(
+              buildDecisionReceiptPayload({
+                request_id: 'escrow-seller-b-1',
+                lobby_id: 'lobby-marketplace',
+                decision: 'approved',
+                agent_id: slug,
+                terms_digest: computeRequestTermsDigest(bSignedTerms),
+                decided_by: bBuyerDid,
+                decided_at: nowIso,
+              }),
+              { ...bBuyerKey, signerId: bBuyerDid },
+            );
+            const validBProof: Parameters<LiveMarketplaceRegistry['addReputationProof']>[1] = {
+              ...rating,
+              proofId: 'proof-seller-b-1',
+              listingId: lidB,
+              publisherDid: sellerBMainnetDid,
+              signedTerms: bSignedTerms,
+              buyerDid: bBuyerDid,
+              escrowId: 'escrow-seller-b-1',
+              verdict: { ...rating.verdict, verdictId: 'verd-seller-b-1', taskId: 'escrow-seller-b-1' },
+              buyerDecisionReceipt: bReceipt,
+            };
+            // Tampered signedTerms fails closed before counting
+            const tamperedTermsRes = await registry(attrLabel).addReputationProof(slug, {
+              ...validBProof,
+              signedTerms: { ...bSignedTerms, title: 'Tampered title' },
+            });
+            assert.equal(tamperedTermsRes.ok, false, 'Tampered signedTerms digest must be rejected');
+
+            const validBRes = await registry(attrLabel).addReputationProof(slug, validBProof);
+            assert.equal(validBRes.ok, true, 'New matching review for Seller B replacement must succeed');
+            assert.equal(validBRes.reputation?.verifiedBuyerCount, 1);
+            // Re-submitting the same review counts zero additional times (rejected as duplicate)
+            const dupBRes = await registry(attrLabel).addReputationProof(slug, validBProof);
+            assert.equal(dupBRes.ok, false, 'Duplicate review for Seller B must be rejected');
+            assert.equal(registry(attrLabel).getPackage(slug)?.listing.reputation.verifiedBuyerCount, 1);
+
+            // Legacy proofsBySlug migration: unattributable legacy reviews are archived rather than attached!
+            const legacyFile = file('legacy-slug-archive');
+            const legacyReg = registry('legacy-slug-archive');
+            const legacyPub = await legacyReg.publish(first);
+            assert.equal(legacyPub.ok, true);
+            const legacySnap = JSON.parse(readFileSync(legacyFile, 'utf8'));
+            delete legacySnap.proofsByListingId;
+            legacySnap.proofsBySlug = { [slug]: [rating] };
+            writeFileSync(legacyFile, JSON.stringify(legacySnap), 'utf8');
+            const migrated = registry('legacy-slug-archive');
+            assert.equal(
+              migrated.getPackage(slug)?.listing.reputation.verifiedBuyerCount,
+              0,
+              'Unattributable legacy proofsBySlug must not attach to live listings',
             );
           }
 
