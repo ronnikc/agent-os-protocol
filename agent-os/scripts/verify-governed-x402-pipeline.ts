@@ -144,6 +144,79 @@ async function run(): Promise<void> {
   assert.equal(badSeller.ok, false);
   if (!badSeller.ok) assert.equal(badSeller.code, SELLER_BADGE_INVALID_CODE);
 
+  // The governed path must forward the same local wallet capabilities as direct
+  // attachment. These optional inputs never belong in the wire extension.
+  {
+    const makeOffer = (network: 'mainnet' | 'testnet' | undefined, id: number) => ({
+      proof: X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY,
+      version: 2,
+      binding: 'origin+payer',
+      verifier: 'seller',
+      networks: ['eip155:8453'],
+      issuers: { ...(network ? { network } : {}), identityProviders: [id] },
+    });
+    const m0 = makeOffer('mainnet', 0);
+    const m1 = makeOffer('mainnet', 1);
+    const t0 = makeOffer('testnet', 0);
+    const any0 = makeOffer(undefined, 0);
+    const cases: Array<[string, ReturnType<typeof makeOffer>[], 'mainnet' | 'testnet', boolean]> = [
+      ['mainnet first', [m0, t0], 'mainnet', true],
+      ['mainnet second', [t0, m0], 'mainnet', true],
+      ['issuer zero first', [m0, m1], 'mainnet', true],
+      ['issuer zero second', [m1, m0], 'mainnet', true],
+      ['issuer unavailable', [m1], 'mainnet', false],
+      ['network unavailable', [t0], 'mainnet', false],
+      ['testnet wallet, network omitted', [any0], 'testnet', true],
+    ];
+    const mismatches: string[] = [];
+    for (const [label, accepted, proofNetwork, eligible] of cases) {
+      const wallet = { proofNetwork, issuerIdentityProviderIndex: 0 };
+      const offer = { info: { facts: ['adult', 'eu-residence'], accepted } };
+      const seen: string[] = [];
+      let settlements = 0;
+      const result = await payGovernedX402({
+        ...wallet,
+        resourceUrl, payableId, payerAddress,
+        chosenNetwork: 'eip155:8453', amountUsd: 10,
+        paymentRequired: {
+          ...paymentRequired,
+          extensions: { [X402_BUYER_REQUIREMENTS_EXTENSION_KEY]: offer },
+        },
+        decisionReceipt: hybridReceipt,
+        trustedPublicKeys: [publicKey.export({ type: 'spki', format: 'pem' }).toString()],
+        requireTrustedSigner: true, requirePostQuantum: true,
+        pqProviders: { 'ML-DSA-65': mlProvider }, trustedPqKeyHashes: [mlKp.publicKeySha256],
+        trustedLinkableOrigins: [new URL(resourceUrl).origin],
+        buyerProofProvider: req => {
+          const allowed = req.acceptedEntry.issuers?.identityProviders;
+          const id = Array.isArray(allowed) ? allowed[0] : undefined;
+          seen.push(req.concordiumNetwork + '/' + String(id));
+          if (req.concordiumNetwork !== proofNetwork || id !== 0) return null;
+          return {
+            type: CONCORDIUM_BUYER_PROOF_INFO_TYPE, version: 2,
+            network: req.concordiumNetwork, origin: req.resourceOrigin,
+            payer: { network: req.paymentNetwork, address: req.payerAddress.toLowerCase() },
+            presentation: {
+              presentationContext: req.challenge,
+              verifiableCredential: [{ id: 'did:ccd:' + proofNetwork + ':cred:test' }],
+            },
+          };
+        },
+        settlePayment: async ({ paymentPayload }) => {
+          settlements++;
+          assert.deepEqual(paymentPayload.extensions?.[X402_BUYER_REQUIREMENTS_EXTENSION_KEY], offer);
+          return { ok: true, txHash };
+        },
+      });
+      if (result.ok !== eligible || settlements !== Number(eligible) ||
+          seen.length !== Number(eligible) || (eligible && seen[0] !== proofNetwork + '/0') ||
+          (!result.ok && result.stage !== 'buyer_proof')) {
+        mismatches.push(label + ' prompts=' + JSON.stringify(seen) + ' mockSettlements=' + settlements);
+      }
+    }
+    assert.deepEqual(mismatches, [], 'governed #4767 wallet capability selection');
+  }
+
   // 2. Full 6-stage pass (Hybrid PQ receipt + Seller Badge + VoP MATCH + Buyer Proof v2 + Fizzl Delivery + Jev)
   const okRes = await payGovernedX402({
     resourceUrl,

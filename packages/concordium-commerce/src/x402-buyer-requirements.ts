@@ -1540,13 +1540,17 @@ export async function attachBuyerProofToPaymentPayload(
     };
   }
 
-  const issuerNetwork =
+  const explicitIssuerNetwork =
     typeof matched.issuers?.network === 'string'
       ? normalizeConcordiumBuyerProofNetwork(matched.issuers.network)
-      : normalizeConcordiumBuyerProofNetwork(paymentNetwork);
-  const concordiumNetwork = issuerNetwork ?? 'mainnet';
-
+      : null;
+  const paymentCcdNetwork = normalizeConcordiumBuyerProofNetwork(paymentNetwork);
   const isV1 = profile.version === 1;
+  // Use explicit seller issuer network or v1-required Concordium rail first; when a v2 offer leaves
+  // issuers.network open, honor the compatible local wallet hint before defaulting to mainnet.
+  const concordiumNetwork = isV1
+    ? (explicitIssuerNetwork ?? paymentCcdNetwork ?? 'mainnet')
+    : (explicitIssuerNetwork ?? input.proofNetwork ?? paymentCcdNetwork ?? 'mainnet');
 
   if (matched.binding === 'payer-key' && !input.payerKey) {
     return {

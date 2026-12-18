@@ -71,6 +71,10 @@ export interface GovernedX402PipelineInput {
   payOnceLedger?: PayOnceIdempotencyLedger;
   /** Optional `concordium-buyer-proof` provider when the 402 advertises `buyer-requirements`. */
   buyerProofProvider?: ConcordiumBuyerProofProvider;
+  /** Optional local wallet capability hint describing the available Concordium credential network. */
+  proofNetwork?: 'mainnet' | 'testnet';
+  /** Optional local wallet capability hint describing the available Concordium identity provider index. */
+  issuerIdentityProviderIndex?: number;
   trustedLinkableOrigins?: readonly string[];
   allowLinkableProofDisclosure?: boolean;
   /** Settlement executor receiving the enriched `PaymentPayload` (with buyer-proof & receipt digest). */
@@ -303,6 +307,10 @@ export async function payGovernedX402(
       payerAddress: input.payerAddress,
       payerKey: input.payerKey,
       proofProvider: input.buyerProofProvider,
+      ...(input.proofNetwork !== undefined ? { proofNetwork: input.proofNetwork } : {}),
+      ...(input.issuerIdentityProviderIndex !== undefined
+        ? { issuerIdentityProviderIndex: input.issuerIdentityProviderIndex }
+        : {}),
       trustedLinkableOrigins: input.trustedLinkableOrigins,
       allowLinkableProofDisclosure: input.allowLinkableProofDisclosure,
       referenceDate: input.referenceDate,
