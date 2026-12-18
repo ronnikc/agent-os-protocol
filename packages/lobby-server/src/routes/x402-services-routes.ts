@@ -68,6 +68,7 @@ import {
 import { verifyAccountSignatureFresh, type AccountInfoSource } from '../auth/concordium-verifier.js';
 import type { LobbyStore } from '../store.js';
 import type { PublisherModerationStore } from '../moderation/publisher-moderation-store.js';
+import type { PublicationAlertsStore } from '../moderation/publication-alerts-store.js';
 
 const CONCORDIUM_BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{40,60}$/;
 const DANGEROUS_SVG_RE = /<script\b|<foreignObject\b|<iframe\b|<object\b|<embed\b|\bon[a-z]+\s*=|javascript:|data\s*:\s*text\/html/i;
@@ -171,6 +172,8 @@ export interface X402ServicesRouteContext {
   verifyPaymentOnChain?: X402OnChainVerifier;
   /** Optional durable SQLite publisher moderation store (live cross-process suspension & denied-attempt audit). */
   moderationStore?: PublisherModerationStore;
+  /** Optional durable SQLite publication alerts & admin security inbox store (PR B). */
+  alertsStore?: PublicationAlertsStore;
   readBody: (req: IncomingMessage) => Promise<Record<string, unknown>>;
   json: (data: unknown, status?: number) => void;
 }
@@ -186,16 +189,31 @@ function getInFlightPendingRecoveries(x402Store: X402ServiceMarketplaceStore): S
 }
 
 export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): Promise<boolean> {
-  const { path, url, req, res, store, x402Store, orderEngine, devicePairingStore, publicOrigin, accountInfoSource, moderationStore, readBody, json } = ctx;
+  const { path, url, req, res, store, x402Store, orderEngine, devicePairingStore, publicOrigin, accountInfoSource, moderationStore, alertsStore, readBody, json } = ctx;
   const verifyOnChain: X402OnChainVerifier = ctx.verifyPaymentOnChain ?? verifyX402PaymentOnChain;
   const X402_IN_FLIGHT_PENDING_RECOVERIES = getInFlightPendingRecoveries(x402Store);
+  const serverRequestId = randomUUID();
   const callerCorrelationId =
     typeof req.headers['x-request-id'] === 'string' && req.headers['x-request-id'].trim()
       ? req.headers['x-request-id'].trim().slice(0, 128)
       : undefined;
+  const sourceIp = typeof req.socket?.remoteAddress === 'string' ? req.socket.remoteAddress : null;
+  const rawXff = req.headers['x-forwarded-for'];
+  const forwardedFor = typeof rawXff === 'string' ? rawXff : Array.isArray(rawXff) ? rawXff.join(',') : null;
 
   const ensureModerationStoreAvailable = (): boolean => {
     if (!moderationStore || moderationStore.isAvailable()) return true;
+    alertsStore?.recordEventSafe({
+      eventType: 'pub.infra.store_unavailable',
+      outcome: 'unavailable',
+      reasonCode: X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE,
+      resourceKind: 'store',
+      resourceId: 'publisher-moderation',
+      httpMethod: req.method || 'GET',
+      routeGroup: 'x402.services',
+      serverRequestId,
+      correlationId: callerCorrelationId,
+    });
     json(
       {
         ok: false,
@@ -933,6 +951,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
   if (sellerKeyMatch && req.method === 'POST') {
     const auth = requireVerifiedSellerPrincipal(req);
     if (!auth.ok) {
+      if (auth.status === 401) {
+        alertsStore?.recordEventSafe({
+          eventType: 'pub.auth.unauthenticated_denied',
+          outcome: 'denied',
+          reasonCode: auth.code,
+          resourceKind: 'lobby',
+          resourceId: decodeURIComponent(sellerKeyMatch[1] || ''),
+          httpMethod: 'POST',
+          routeGroup: 'x402.lobby.provider_key',
+          serverRequestId,
+          correlationId: callerCorrelationId,
+          sourceIp,
+          forwardedFor,
+        });
+      }
       json({ ok: false, code: auth.code, error: auth.error }, auth.status);
       return true;
     }
@@ -949,12 +982,39 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         resourceId: lobbyId,
         correlationId: callerCorrelationId,
       });
+      alertsStore?.recordEventSafe({
+        eventType: 'pub.authz.foreign_publisher_claim',
+        outcome: 'denied',
+        reasonCode: 'SELLER_AUTH_MISMATCH',
+        verifiedActorDid: auth.principal.canonicalDid,
+        claimedPublisherDid: claimedOwner,
+        targetPublisherDid: claimedOwner,
+        resourceKind: 'lobby',
+        resourceId: lobbyId,
+        httpMethod: 'POST',
+        routeGroup: 'x402.lobby.provider_key',
+        serverRequestId,
+        correlationId: callerCorrelationId,
+        sourceIp,
+        forwardedFor,
+      });
       json({ ok: false, code: 'SELLER_AUTH_MISMATCH', error: 'Signed Seller wallet session does not match the requested owner DID or network.' }, 403);
       return true;
     }
     if (moderationStore) {
       const mod = moderationStore.checkPublisher(auth.principal.canonicalDid);
       if (mod.unavailable) {
+        alertsStore?.recordEventSafe({
+          eventType: 'pub.infra.store_unavailable',
+          outcome: 'unavailable',
+          reasonCode: X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE,
+          resourceKind: 'store',
+          resourceId: 'publisher-moderation',
+          httpMethod: 'POST',
+          routeGroup: 'x402.lobby.provider_key',
+          serverRequestId,
+          correlationId: callerCorrelationId,
+        });
         json(
           {
             ok: false,
@@ -973,6 +1033,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           targetDid: auth.principal.canonicalDid,
           resourceId: lobbyId,
           correlationId: callerCorrelationId,
+        });
+        alertsStore?.recordEventSafe({
+          eventType: 'pub.authz.suspended_write_attempt',
+          outcome: 'denied',
+          reasonCode: X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED,
+          verifiedActorDid: auth.principal.canonicalDid,
+          targetPublisherDid: auth.principal.canonicalDid,
+          resourceKind: 'lobby',
+          resourceId: lobbyId,
+          httpMethod: 'POST',
+          routeGroup: 'x402.lobby.provider_key',
+          serverRequestId,
+          correlationId: callerCorrelationId,
+          sourceIp,
+          forwardedFor,
         });
         json(
           {
@@ -1004,6 +1079,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         targetDid: lobby.created_by,
         resourceId: lobbyId,
         correlationId: callerCorrelationId,
+      });
+      alertsStore?.recordEventSafe({
+        eventType: 'pub.authz.lobby_binding_denied',
+        outcome: 'denied',
+        reasonCode: 'LOBBY_BINDING_FORBIDDEN',
+        verifiedActorDid: auth.principal.canonicalDid,
+        targetPublisherDid: lobby.created_by,
+        resourceKind: 'lobby',
+        resourceId: lobbyId,
+        httpMethod: 'POST',
+        routeGroup: 'x402.lobby.provider_key',
+        serverRequestId,
+        correlationId: callerCorrelationId,
+        sourceIp,
+        forwardedFor,
       });
       json({ ok: false, error: 'Only the Lobby owner or admin can bind an AI provider key to this Lobby.' }, 403);
       return true;
@@ -1359,6 +1449,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
   }): Promise<void> => {
     const auth = requireVerifiedSellerPrincipal(req);
     if (!auth.ok) {
+      if (auth.status === 401) {
+        alertsStore?.recordEventSafe({
+          eventType: 'pub.auth.unauthenticated_denied',
+          outcome: 'denied',
+          reasonCode: auth.code,
+          resourceKind: 'service',
+          resourceId: opts.forcedSlug || 'create',
+          httpMethod: req.method || 'POST',
+          routeGroup: `x402.service.${opts.mode}`,
+          serverRequestId,
+          correlationId: callerCorrelationId,
+          sourceIp,
+          forwardedFor,
+        });
+      }
       json({ ok: false, code: auth.code, error: auth.error }, auth.status);
       return;
     }
@@ -1367,14 +1472,31 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       const input = body as unknown as PublishX402ServiceInput;
       // Reject any claimed publisherDid that does not match the verified principal on the EXACT same network.
       if (input.publisherDid && !doesClaimedDidMatchPrincipal(String(input.publisherDid), auth.principal)) {
+        const resId = String(opts.forcedSlug ?? input.slug ?? '').trim() || undefined;
         moderationStore?.recordDeniedAttempt({
           operation: `x402.service.${opts.mode}`,
           reasonCode: 'SELLER_AUTH_MISMATCH',
           actorDid: auth.principal.canonicalDid,
           targetDid: String(input.publisherDid).trim(),
           claimedDid: String(input.publisherDid).trim(),
-          resourceId: String(opts.forcedSlug ?? input.slug ?? '').trim() || undefined,
+          resourceId: resId,
           correlationId: callerCorrelationId,
+        });
+        alertsStore?.recordEventSafe({
+          eventType: 'pub.authz.foreign_publisher_claim',
+          outcome: 'denied',
+          reasonCode: 'SELLER_AUTH_MISMATCH',
+          verifiedActorDid: auth.principal.canonicalDid,
+          claimedPublisherDid: String(input.publisherDid).trim(),
+          targetPublisherDid: String(input.publisherDid).trim(),
+          resourceKind: 'service',
+          resourceId: resId,
+          httpMethod: req.method || 'POST',
+          routeGroup: `x402.service.${opts.mode}`,
+          serverRequestId,
+          correlationId: callerCorrelationId,
+          sourceIp,
+          forwardedFor,
         });
         json(
           {
@@ -1390,6 +1512,18 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       // Compute the single canonical service slug BEFORE any lookup or authorization decision.
       const canonicalSlug = resolveCanonicalX402ServiceSlug(opts.forcedSlug ?? input.slug, input.title);
       if (!canonicalSlug || canonicalSlug.length < 3) {
+        alertsStore?.recordEventSafe({
+          eventType: 'pub.diag.ordinary_collision',
+          outcome: 'denied',
+          reasonCode: X402_MERCHANT_ERROR_CODES.INVALID_SLUG,
+          verifiedActorDid: auth.principal.canonicalDid,
+          resourceKind: 'service',
+          resourceId: String(opts.forcedSlug ?? input.slug ?? '').trim() || undefined,
+          httpMethod: req.method || 'POST',
+          routeGroup: `x402.service.${opts.mode}`,
+          serverRequestId,
+          correlationId: callerCorrelationId,
+        });
         json(
           {
             ok: false,
@@ -1405,6 +1539,17 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       if (moderationStore) {
         const preMod = moderationStore.checkPublisher(auth.principal.canonicalDid);
         if (preMod.unavailable) {
+          alertsStore?.recordEventSafe({
+            eventType: 'pub.infra.store_unavailable',
+            outcome: 'unavailable',
+            reasonCode: X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE,
+            resourceKind: 'store',
+            resourceId: 'publisher-moderation',
+            httpMethod: req.method || 'POST',
+            routeGroup: `x402.service.${opts.mode}`,
+            serverRequestId,
+            correlationId: callerCorrelationId,
+          });
           json(
             {
               ok: false,
@@ -1424,6 +1569,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             resourceId: canonicalSlug,
             correlationId: callerCorrelationId,
           });
+          alertsStore?.recordEventSafe({
+            eventType: 'pub.authz.suspended_write_attempt',
+            outcome: 'denied',
+            reasonCode: X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED,
+            verifiedActorDid: auth.principal.canonicalDid,
+            targetPublisherDid: auth.principal.canonicalDid,
+            resourceKind: 'service',
+            resourceId: canonicalSlug,
+            httpMethod: req.method || 'POST',
+            routeGroup: `x402.service.${opts.mode}`,
+            serverRequestId,
+            correlationId: callerCorrelationId,
+            sourceIp,
+            forwardedFor,
+          });
           json(
             {
               ok: false,
@@ -1439,6 +1599,18 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
 
       const existingSvc = x402Store.getService(canonicalSlug);
       if (opts.mode === 'create' && existingSvc) {
+        alertsStore?.recordEventSafe({
+          eventType: 'pub.diag.ordinary_collision',
+          outcome: 'denied',
+          reasonCode: X402_MERCHANT_ERROR_CODES.SERVICE_SLUG_CONFLICT,
+          verifiedActorDid: auth.principal.canonicalDid,
+          resourceKind: 'service',
+          resourceId: canonicalSlug,
+          httpMethod: req.method || 'POST',
+          routeGroup: 'x402.service.create',
+          serverRequestId,
+          correlationId: callerCorrelationId,
+        });
         json(
           {
             ok: false,
@@ -1469,6 +1641,22 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             targetDid: existingSvc.publisherDid,
             resourceId: existingSvc.slug,
             correlationId: callerCorrelationId,
+          });
+          alertsStore?.recordEventSafe({
+            eventType: 'pub.authz.foreign_resource_edit',
+            outcome: 'denied',
+            reasonCode: 'FOREIGN_SERVICE_EDIT_FORBIDDEN',
+            verifiedActorDid: auth.principal.canonicalDid,
+            targetPublisherDid: existingSvc.publisherDid,
+            resourceKind: 'service',
+            resourceId: existingSvc.slug,
+            revision: existingSvc.revision ?? 1,
+            httpMethod: req.method || 'PUT',
+            routeGroup: 'x402.service.edit',
+            serverRequestId,
+            correlationId: callerCorrelationId,
+            sourceIp,
+            forwardedFor,
           });
           json(
             {
@@ -1509,6 +1697,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             targetDid: targetLobby.created_by,
             resourceId: effectiveLobbyId,
             correlationId: callerCorrelationId,
+          });
+          alertsStore?.recordEventSafe({
+            eventType: 'pub.authz.lobby_binding_denied',
+            outcome: 'denied',
+            reasonCode: 'LOBBY_BINDING_FORBIDDEN',
+            verifiedActorDid: auth.principal.canonicalDid,
+            targetPublisherDid: targetLobby.created_by,
+            resourceKind: 'lobby',
+            resourceId: effectiveLobbyId,
+            httpMethod: req.method || 'POST',
+            routeGroup: `x402.service.${opts.mode}`,
+            serverRequestId,
+            correlationId: callerCorrelationId,
+            sourceIp,
+            forwardedFor,
           });
           json({ ok: false, error: 'Cross-lobby key binding denied: only the owner or admin of this Swarm Lobby can bind a paid service to its API keys.' }, 403);
           return;
@@ -1608,13 +1811,29 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
                           : undefined;
       if (code === X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED) {
         const mod = moderationStore?.checkPublisher(auth.principal.canonicalDid);
+        const resId = String(opts.forcedSlug ?? (body as Record<string, unknown>).slug ?? '').trim() || undefined;
         moderationStore?.recordDeniedAttempt({
           operation: `x402.service.${opts.mode}`,
           reasonCode: X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED,
           actorDid: auth.principal.canonicalDid,
           targetDid: auth.principal.canonicalDid,
-          resourceId: String(opts.forcedSlug ?? (body as Record<string, unknown>).slug ?? '').trim() || undefined,
+          resourceId: resId,
           correlationId: callerCorrelationId,
+        });
+        alertsStore?.recordEventSafe({
+          eventType: 'pub.authz.suspended_write_attempt',
+          outcome: 'denied',
+          reasonCode: X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED,
+          verifiedActorDid: auth.principal.canonicalDid,
+          targetPublisherDid: auth.principal.canonicalDid,
+          resourceKind: 'service',
+          resourceId: resId,
+          httpMethod: req.method || 'POST',
+          routeGroup: `x402.service.${opts.mode}`,
+          serverRequestId,
+          correlationId: callerCorrelationId,
+          sourceIp,
+          forwardedFor,
         });
         json({ ok: false, code, appealRef: mod?.appealRef, error: msg }, 403);
         return;
@@ -1639,6 +1858,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
   if (path === '/api/v1/marketplace/services' && req.method === 'POST') {
     const auth = requireVerifiedSellerPrincipal(req);
     if (!auth.ok) {
+      if (auth.status === 401) {
+        alertsStore?.recordEventSafe({
+          eventType: 'pub.auth.unauthenticated_denied',
+          outcome: 'denied',
+          reasonCode: auth.code,
+          resourceKind: 'service',
+          resourceId: 'create',
+          httpMethod: 'POST',
+          routeGroup: 'x402.service.create',
+          serverRequestId,
+          correlationId: callerCorrelationId,
+          sourceIp,
+          forwardedFor,
+        });
+      }
       json({ ok: false, code: auth.code, error: auth.error }, auth.status);
       return true;
     }
@@ -1664,6 +1898,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     if (req.method === 'PATCH' && !sub) {
       const auth = requireVerifiedSellerPrincipal(req);
       if (!auth.ok) {
+        if (auth.status === 401) {
+          alertsStore?.recordEventSafe({
+            eventType: 'pub.auth.unauthenticated_denied',
+            outcome: 'denied',
+            reasonCode: auth.code,
+            resourceKind: 'service',
+            resourceId: slug,
+            httpMethod: 'PATCH',
+            routeGroup: 'x402.service.status',
+            serverRequestId,
+            correlationId: callerCorrelationId,
+            sourceIp,
+            forwardedFor,
+          });
+        }
         json({ ok: false, code: auth.code, error: auth.error }, auth.status);
         return true;
       }
@@ -1679,6 +1928,22 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             claimedDid,
             resourceId: slug,
             correlationId: callerCorrelationId,
+          });
+          alertsStore?.recordEventSafe({
+            eventType: 'pub.authz.foreign_publisher_claim',
+            outcome: 'denied',
+            reasonCode: 'SELLER_AUTH_MISMATCH',
+            verifiedActorDid: auth.principal.canonicalDid,
+            claimedPublisherDid: claimedDid,
+            targetPublisherDid: claimedDid,
+            resourceKind: 'service',
+            resourceId: slug,
+            httpMethod: 'PATCH',
+            routeGroup: 'x402.service.status',
+            serverRequestId,
+            correlationId: callerCorrelationId,
+            sourceIp,
+            forwardedFor,
           });
           json({ ok: false, code: 'SELLER_AUTH_MISMATCH', error: 'Signed Seller wallet session does not match the requested publisher DID or network.' }, 403);
           return true;
@@ -1710,6 +1975,21 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             targetDid: auth.principal.canonicalDid,
             resourceId: slug,
             correlationId: callerCorrelationId,
+          });
+          alertsStore?.recordEventSafe({
+            eventType: 'pub.authz.suspended_write_attempt',
+            outcome: 'denied',
+            reasonCode: X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED,
+            verifiedActorDid: auth.principal.canonicalDid,
+            targetPublisherDid: auth.principal.canonicalDid,
+            resourceKind: 'service',
+            resourceId: slug,
+            httpMethod: 'PATCH',
+            routeGroup: 'x402.service.status',
+            serverRequestId,
+            correlationId: callerCorrelationId,
+            sourceIp,
+            forwardedFor,
           });
           json(
             {

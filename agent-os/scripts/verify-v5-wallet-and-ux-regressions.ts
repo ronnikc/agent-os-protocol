@@ -1108,11 +1108,17 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
 // ---------------------------------------------------------------------------
 async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
   const walletSessionPath = join(ROOT, 'apps/website/shared/wallet-session.js');
+  const adminInboxPath = join(ROOT, 'apps/website/shared/admin-security-inbox.js');
   const mktAppSrc = readFileSync(join(ROOT, 'apps/website/marketplace/app.js'), 'utf8');
-  const rewrittenMktSrc = mktAppSrc.replace(
-    "'/shared/wallet-session.js?v=5.0.0-ux2'",
-    JSON.stringify(pathToFileURL(walletSessionPath).href),
-  );
+  const rewrittenMktSrc = mktAppSrc
+    .replace(
+      "'/shared/wallet-session.js?v=5.0.0-ux2'",
+      JSON.stringify(pathToFileURL(walletSessionPath).href),
+    )
+    .replace(
+      "'/shared/admin-security-inbox.js?v=5.0.0-alerts1'",
+      JSON.stringify(pathToFileURL(adminInboxPath).href),
+    );
   const mktModPath = join(tempDir, 'marketplace-app.mjs');
   writeFileSync(mktModPath, rewrittenMktSrc, 'utf8');
 

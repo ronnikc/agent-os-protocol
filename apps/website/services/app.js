@@ -7,6 +7,7 @@
  */
 
 import { buildExplorerTxUrl, executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=5.0.0-rc1';
+import { createAdminSecurityInboxController } from '/shared/admin-security-inbox.js?v=5.0.0-alerts1';
 import {
   bindGlobalDevicePasskey,
   clearSellerSessionToken,
@@ -176,6 +177,25 @@ function refreshGlobalIdentityBar() {
       if (sellerPassBtn) sellerPassBtn.textContent = 'Upgrade Passkey Sign-In';
     }
   }
+  getAdminSecurityInbox()?.setAdmin(state.isPlatformAdmin);
+}
+
+let adminSecurityInbox = null;
+function getAdminSecurityInbox() {
+  if (!adminSecurityInbox && typeof document !== 'undefined') {
+    const mountEl = $('admin-security-inbox-mount');
+    if (mountEl) {
+      adminSecurityInbox = createAdminSecurityInboxController({
+        mountEl,
+        lobbyOrigin: LOBBY_ORIGIN,
+        authorizedFetch: sellerAuthorizedFetch,
+        onStatus: (msg) => {
+          if ($('svc-status')) $('svc-status').textContent = msg;
+        },
+      });
+    }
+  }
+  return adminSecurityInbox;
 }
 
 async function sellerAuthorizedFetch(url, options = {}, statusEl = null, interactive = true) {
