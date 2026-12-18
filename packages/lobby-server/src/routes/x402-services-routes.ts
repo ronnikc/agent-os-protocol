@@ -3970,7 +3970,6 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             'content-type': 'application/json; charset=utf-8',
             'access-control-allow-origin': '*',
             ...(recJobId ? { 'x-provider-job-id': recJobId } : {}),
-            'retry-after': '15',
           });
           res.end(
             JSON.stringify({

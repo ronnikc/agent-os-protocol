@@ -11469,6 +11469,10 @@ async function main(): Promise<void> {
                   const result = (await resp.json()) as { status?: string; reconciliationRequired?: boolean };
                   assert.equal(resp.status, 202);
                   assert.equal(result.status, 'delivery_pending');
+                  // A normal pending job preserves the provider's Retry-After: 0.
+                  // Manual reconciliation must never schedule an automatic retry.
+                  assert.equal(resp.headers.get('retry-after'), result.reconciliationRequired ? null : '0',
+                    '202 response headers must agree with the client action');
                   return result;
                 };
                 await resume(tkBase1);
@@ -11527,6 +11531,8 @@ async function main(): Promise<void> {
                 const undeclaredBody = (await undeclaredRes.json()) as { status?: string; reconciliationRequired?: boolean };
                 assert.equal(undeclaredBody.status, 'delivery_pending');
                 assert.equal(undeclaredBody.reconciliationRequired, true);
+                assert.equal(undeclaredRes.headers.has('retry-after'), false,
+                  'A paused provider job must not advertise a timed retry');
                 assert.equal(undeclaredCapCalls, 0, 'Undeclared capability MUST NOT re-invoke provider blindly after uncertain submission!');
 
                 // Undeclared capability where provider accepts request and closes connection before replying:
@@ -11574,6 +11580,8 @@ async function main(): Promise<void> {
                 const dropBody2 = (await dropAttempt2.json()) as { status?: string; reconciliationRequired?: boolean };
                 assert.equal(dropBody2.status, 'delivery_pending');
                 assert.equal(dropBody2.reconciliationRequired, true);
+                assert.equal(dropAttempt2.headers.has('retry-after'), false,
+                  'A paused recovery after restart must not advertise a timed retry');
                 assert.equal(undeclaredCapCalls, 1, 'Undeclared provider MUST NOT receive a second creation request after connection close!');
 
                 // Lease-bound cancellation (`x-agent-os-cancel-on-close: 1`, wired by production `server.ts` when `signal` is set):
