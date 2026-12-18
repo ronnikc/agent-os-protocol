@@ -12,7 +12,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -1104,16 +1104,253 @@ async function main(): Promise<void> {
         created_at: nowIso,
       } as any);
       assert.equal(await sq1.deleteLobby('lby_sqlite_del_1'), true);
+      await sq1.putPasskeyCredential({
+        credential_id: 'cred_sqlite_persist_1',
+        owner_did: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
+        network: 'mainnet',
+        account: SAMPLE_CCD_ADDR,
+        public_key_spki: 'test_spki',
+        alg: -7,
+        rp_id: 'agent-os-protocol.com',
+        sign_count: 3,
+        label: 'SQLite Passkey',
+        created_at: nowIso,
+      });
       sq1.close();
       const sq2 = new SqliteLobbyStore(sqliteDbPath);
       assert.equal(await sq2.getLobby('lby_sqlite_del_1'), undefined, 'Deleted lobby MUST remain gone after SQLite reopen');
       assert.equal((await sq2.listMessages('lby_sqlite_del_1')).length, 0, 'Deleted lobby messages MUST remain scrubbed after SQLite reopen');
+      const persistedCred = await sq2.getPasskeyCredential('cred_sqlite_persist_1');
+      assert.equal(persistedCred?.owner_did, `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`, 'Passkey credential MUST persist across SQLite reopen');
+      assert.equal(persistedCred?.sign_count, 3);
       sq2.close();
     } finally {
       rmSync(sqliteTmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
 
-    console.log('  [PASS] AO-35B, AO-35C, AO-35G & AO-35H Live HTTP 402 Quotes, P0 Seller Publish Auth, Fixed Single-Admin Policy, Service/Lobby Quarantine & Delete, and Marketplace Package Unpublish');
+    // AO-35K: Server-Verified WebAuthn Passkey Auth (ES256) + Cross-Subdomain RP ID + Platform Admin Cross-Lobby Moderation
+    const unauthPkCh = await fetch(`${baseUrl}/api/v1/marketplace/passkey/register/challenge`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://agent-os-protocol.com' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(unauthPkCh.status, 401, 'Unauthenticated Passkey registration MUST fail closed with 401');
+
+    const adminPkPair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const adminPkSpkiB64u = (adminPkPair.publicKey.export({ type: 'spki', format: 'der' }) as Buffer).toString('base64url');
+    const adminCredId = 'pk_admin_cred_001';
+    const makeAuthData = (rpId: string, signCount: number, flags = 0x05): Buffer => {
+      const rpHash = createHash('sha256').update(rpId, 'utf-8').digest();
+      const buf = Buffer.alloc(37);
+      rpHash.copy(buf, 0);
+      buf[32] = flags;
+      buf.writeUInt32BE(signCount, 33);
+      return buf;
+    };
+
+    const regChRes = await fetch(`${baseUrl}/api/v1/marketplace/passkey/register/challenge`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${ownerToken}`,
+        origin: 'https://agent-os-protocol.com',
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(regChRes.status, 200);
+    const regChData = (await regChRes.json()) as { ok: boolean; challengeId: string; challenge: string; rpId: string };
+    assert.equal(regChData.ok, true);
+    assert.equal(regChData.rpId, 'agent-os-protocol.com');
+
+    const regClientData = Buffer.from(
+      JSON.stringify({ type: 'webauthn.create', challenge: regChData.challenge, origin: 'https://agent-os-protocol.com' }),
+      'utf-8',
+    ).toString('base64url');
+    const regVerRes = await fetch(`${baseUrl}/api/v1/marketplace/passkey/register/verify`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${ownerToken}`,
+        origin: 'https://agent-os-protocol.com',
+      },
+      body: JSON.stringify({
+        challengeId: regChData.challengeId,
+        credentialId: adminCredId,
+        clientDataJSON: regClientData,
+        publicKeySpki: adminPkSpkiB64u,
+        authenticatorData: makeAuthData('agent-os-protocol.com', 0).toString('base64url'),
+        label: 'Admin Test Passkey',
+      }),
+    });
+    assert.equal(regVerRes.status, 201);
+
+    // Stranger cannot hijack/overwrite Admin's credentialId
+    const strangerRegCh = (await (
+      await fetch(`${baseUrl}/api/v1/marketplace/passkey/register/challenge`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}`, origin: 'https://agent-os-protocol.com' },
+        body: JSON.stringify({}),
+      })
+    ).json()) as { challengeId: string; challenge: string };
+    const hijackRes = await fetch(`${baseUrl}/api/v1/marketplace/passkey/register/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}`, origin: 'https://agent-os-protocol.com' },
+      body: JSON.stringify({
+        challengeId: strangerRegCh.challengeId,
+        credentialId: adminCredId,
+        clientDataJSON: Buffer.from(JSON.stringify({ type: 'webauthn.create', challenge: strangerRegCh.challenge, origin: 'https://agent-os-protocol.com' })).toString('base64url'),
+        publicKeySpki: adminPkSpkiB64u,
+      }),
+    });
+    assert.equal(hijackRes.status, 409, 'Stranger MUST NOT overwrite another owner passkey credential');
+
+    // Create a foreign private lobby to test cross-lobby Platform Admin visibility & moderation via Passkey token!
+    const foreignPrivateLobbyId = 'lby_foreign_priv_admin_test';
+    await store.createLobby({
+      lobby_id: foreignPrivateLobbyId,
+      org_id: 'stranger-org',
+      name: 'Foreign Shadow Lobby',
+      status: 'active',
+      visibility: 'private',
+      join_policy: 'allowlisted',
+      allowlist: [strangerDid],
+      connected_agent_ids: [],
+      message_seq: 0,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      created_by: strangerDid,
+    });
+
+    // Cross-subdomain Passkey login from https://lobby.agent-os-protocol.com (shared rpId: agent-os-protocol.com)
+    const loginChRes = await fetch(`${baseUrl}/api/v1/marketplace/passkey/login/challenge`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://lobby.agent-os-protocol.com' },
+      body: JSON.stringify({ account: SAMPLE_CCD_ADDR, credentialId: adminCredId, lobbyId: foreignPrivateLobbyId }),
+    });
+    assert.equal(loginChRes.status, 200);
+    const loginCh = (await loginChRes.json()) as { ok: boolean; challengeId: string; challenge: string; rpId: string };
+    assert.equal(loginCh.rpId, 'agent-os-protocol.com');
+
+    const signAssertion = (challenge: string, origin: string, rpId: string, signCount: number, keyObj = adminPkPair.privateKey) => {
+      const clientDataBuf = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge, origin }), 'utf-8');
+      const authDataBuf = makeAuthData(rpId, signCount);
+      const signed = Buffer.concat([authDataBuf, createHash('sha256').update(clientDataBuf).digest()]);
+      const sig = cryptoSign('sha256', signed, keyObj);
+      return {
+        clientDataJSON: clientDataBuf.toString('base64url'),
+        authenticatorData: authDataBuf.toString('base64url'),
+        signature: sig.toString('base64url'),
+      };
+    };
+
+    // Valid assertion (signCount = 1) -> mints real seller + lobby Bearer tokens with isPlatformAdmin: true
+    const assertion1 = signAssertion(loginCh.challenge, 'https://lobby.agent-os-protocol.com', 'agent-os-protocol.com', 1);
+    const loginVerRes = await fetch(`${baseUrl}/api/v1/marketplace/passkey/login/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://lobby.agent-os-protocol.com' },
+      body: JSON.stringify({
+        challengeId: loginCh.challengeId,
+        credentialId: adminCredId,
+        ...assertion1,
+        lobbyId: foreignPrivateLobbyId,
+      }),
+    });
+    assert.equal(loginVerRes.status, 200);
+    const loginVer = (await loginVerRes.json()) as {
+      ok: boolean;
+      token: string;
+      lobbyToken?: string;
+      isPlatformAdmin: boolean;
+      canonicalDid: string;
+    };
+    assert.equal(loginVer.ok, true);
+    assert.equal(loginVer.isPlatformAdmin, true);
+    assert.equal(loginVer.canonicalDid, `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`);
+    assert.ok(loginVer.token && loginVer.lobbyToken);
+
+    // Challenge replay MUST fail closed (401)
+    const replayRes = await fetch(`${baseUrl}/api/v1/marketplace/passkey/login/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://lobby.agent-os-protocol.com' },
+      body: JSON.stringify({ challengeId: loginCh.challengeId, credentialId: adminCredId, ...assertion1 }),
+    });
+    assert.equal(replayRes.status, 401, 'Replayed Passkey login challenge MUST fail with 401');
+
+    // Non-monotonic signCount regression (1 <= 1) MUST fail closed (401 PASSKEY_SIGN_COUNT_REGRESSION)
+    const loginCh2 = (await (
+      await fetch(`${baseUrl}/api/v1/marketplace/passkey/login/challenge`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'https://agent-os-protocol.com' },
+        body: JSON.stringify({ credentialId: adminCredId }),
+      })
+    ).json()) as { challengeId: string; challenge: string };
+    const staleCounterAssertion = signAssertion(loginCh2.challenge, 'https://agent-os-protocol.com', 'agent-os-protocol.com', 1);
+    const staleCounterRes = await fetch(`${baseUrl}/api/v1/marketplace/passkey/login/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://agent-os-protocol.com' },
+      body: JSON.stringify({ challengeId: loginCh2.challengeId, credentialId: adminCredId, ...staleCounterAssertion }),
+    });
+    assert.equal(staleCounterRes.status, 401, 'Stale signCount MUST be rejected');
+    assert.equal(((await staleCounterRes.json()) as { code?: string }).code, 'PASSKEY_SIGN_COUNT_REGRESSION');
+
+    // Tampered signature MUST fail closed (401)
+    const loginCh3 = (await (
+      await fetch(`${baseUrl}/api/v1/marketplace/passkey/login/challenge`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'https://agent-os-protocol.com' },
+        body: JSON.stringify({ credentialId: adminCredId }),
+      })
+    ).json()) as { challengeId: string; challenge: string };
+    const wrongKey = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const badSigAssertion = signAssertion(loginCh3.challenge, 'https://agent-os-protocol.com', 'agent-os-protocol.com', 2, wrongKey.privateKey);
+    const badSigRes = await fetch(`${baseUrl}/api/v1/marketplace/passkey/login/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://agent-os-protocol.com' },
+      body: JSON.stringify({ challengeId: loginCh3.challengeId, credentialId: adminCredId, ...badSigAssertion }),
+    });
+    assert.equal(badSigRes.status, 401, 'Wrong-key Passkey signature MUST be rejected');
+
+    // Cross-lobby Platform Admin visibility & moderation in /api/v1/agent-lobby/lobbies using Passkey-minted token!
+    const adminLobbyListRes = await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies`, {
+      headers: { authorization: `Bearer ${loginVer.token}` },
+    });
+    assert.equal(adminLobbyListRes.status, 200);
+    const adminLobbyList = (await adminLobbyListRes.json()) as { lobbies: Array<{ lobby_id: string }>; is_platform_admin?: boolean };
+    assert.equal(adminLobbyList.is_platform_admin, true);
+    assert.ok(adminLobbyList.lobbies.some((l) => l.lobby_id === foreignPrivateLobbyId), 'Platform Admin MUST see foreign private lobbies in /api/v1/agent-lobby/lobbies');
+
+    const adminSessionCheck = await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies/${encodeURIComponent(foreignPrivateLobbyId)}/session`, {
+      headers: { authorization: `Bearer ${loginVer.token}` },
+    });
+    assert.equal(adminSessionCheck.status, 200);
+    assert.equal(((await adminSessionCheck.json()) as { is_platform_admin?: boolean }).is_platform_admin, true);
+
+    // Quarantine + Delete foreign private lobby via /api/v1/agent-lobby/lobbies/:id using Passkey-minted token
+    const qForeignRes = await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies/${encodeURIComponent(foreignPrivateLobbyId)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${loginVer.token}` },
+      body: JSON.stringify({ status: 'quarantined', reason: 'Admin Passkey test quarantine' }),
+    });
+    assert.equal(qForeignRes.status, 200);
+    assert.equal((await store.getLobby(foreignPrivateLobbyId))?.status, 'quarantined');
+
+    // Quarantined lobby remains visible to Platform Admin in /api/v1/agent-lobby/lobbies, hidden from unauthenticated callers
+    const anonList = (await (await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies`)).json()) as { lobbies: Array<{ lobby_id: string }> };
+    assert.equal(anonList.lobbies.some((l) => l.lobby_id === foreignPrivateLobbyId), false);
+    const adminListAfterQ = (await (
+      await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies`, { headers: { authorization: `Bearer ${loginVer.token}` } })
+    ).json()) as { lobbies: Array<{ lobby_id: string; status?: string }> };
+    assert.equal(adminListAfterQ.lobbies.find((l) => l.lobby_id === foreignPrivateLobbyId)?.status, 'quarantined');
+
+    // Permanently delete foreign private lobby via /api/v1/agent-lobby/lobbies/:id
+    const delForeignRes = await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies/${encodeURIComponent(foreignPrivateLobbyId)}`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${loginVer.token}` },
+    });
+    assert.equal(delForeignRes.status, 200);
+    assert.equal(await store.getLobby(foreignPrivateLobbyId), undefined);
+
+    console.log('  [PASS] AO-35B, AO-35C, AO-35G, AO-35H & AO-35K Live HTTP 402 Quotes, P0 Seller Publish Auth, Fixed Single-Admin Policy, Server-Verified WebAuthn Passkey Auth, Service/Lobby Quarantine & Delete');
   } finally {
     await lobby.close();
   }
@@ -2015,6 +2252,11 @@ async function main(): Promise<void> {
     'btn-admin-all-lobbies',
     'btn-admin-quarantine-lobby',
     'btn-delete-seller-lobby',
+    'seller-lobby-actions-bar',
+    'btn-bar-quarantine-lobby',
+    'btn-bar-delete-lobby',
+    'admin-lobbies-panel',
+    'admin-lobbies-list',
   ]) {
     assert.ok(svcHtml.includes(`id="${id}"`), `/services/index.html missing #${id}`);
   }
@@ -2040,15 +2282,18 @@ async function main(): Promise<void> {
   assert.ok(mktJs.includes('ensureLobbySessionToken') && mktJs.includes('/api/v1/marketplace/search'));
 
   assert.ok(websiteServerTs.includes("urlPath === '/services'") && websiteServerTs.includes("urlPath === '/marketplace'") && websiteServerTs.includes("urlPath === '/launch'"));
-  assert.ok(walletSessionJs.includes('silentReconnectWallets') && walletSessionJs.includes('bindGlobalDevicePasskey') && walletSessionJs.includes('ensureSellerAuthToken') && walletSessionJs.includes('ensureLobbySessionToken') && walletSessionJs.includes('clearSellerSessionToken') && walletSessionJs.includes('forceRefresh'));
-  assert.ok(svcJs.includes('clearSellerSessionToken') && svcJs.includes('forceRefresh: true'));
+  assert.ok(walletSessionJs.includes('silentReconnectWallets') && walletSessionJs.includes('bindGlobalDevicePasskey') && walletSessionJs.includes('ensureSellerAuthToken') && walletSessionJs.includes('ensureLobbySessionToken') && walletSessionJs.includes('clearSellerSessionToken') && walletSessionJs.includes('forceRefresh') && walletSessionJs.includes('/api/v1/marketplace/passkey/login/verify'));
+  assert.ok(svcJs.includes('clearSellerSessionToken') && svcJs.includes('forceRefresh: true') && svcJs.includes('renderAdminLobbiesPanel'));
   assert.ok(panelMktJs.includes('mkt-modal-pane-x402') && panelMktJs.includes('/api/v1/marketplace/services'));
   assert.ok(launchHtml.includes('id="btn-open-mcp-help"') && launchHtml.includes('id="mcp-connect-help-modal"') && launchHtml.includes('id="btn-copy-claude-mcp-url"') && launchHtml.includes('id="btn-launch-passkey"'));
   assert.ok(launchHtml.includes('id="agent-avatar-file"') && launchHtml.includes('id="agent-avatar-url"') && launchHtml.includes('id="agent-avatar-preview-img"'));
   assert.ok(launchJs.includes('effectiveDid') && launchJs.includes('btn-open-mcp-help') && launchJs.includes('/api/v1/agent-lobby/agent-avatars'));
   assert.ok(launchHtml.includes('id="live-order-composer"') && launchHtml.includes('id="order-input-prompt"') && launchHtml.includes('id="btn-execute-live-order"') && launchHtml.includes('id="btn-order-apply-avatar"'));
   assert.ok(readFileSync(join(ROOT, 'apps/website/shared/x402-wallet-pay.js'), 'utf8').includes('executeLivePaidX402Service'));
+  const lobbyAppJs = readFileSync(join(ROOT, 'apps/lobby-web/app.js'), 'utf8');
   assert.ok(lobbyHtml.includes('id="lobby-x402-services-strip"') && lobbyHtml.includes('<details class="market-legacy" hidden>'));
+  assert.ok(lobbyHtml.includes('id="lobby-management-card"') && lobbyHtml.includes('id="btn-lobby-passkey"') && lobbyHtml.includes('id="btn-lobby-quarantine"') && lobbyHtml.includes('id="btn-lobby-delete"'));
+  assert.ok(lobbyAppJs.includes('signInLobbyWithPasskey') && lobbyAppJs.includes('toggleQuarantineActiveLobby') && lobbyAppJs.includes('deleteActiveLobby'));
   console.log('  [PASS] AO-35D & AO-35E Standalone /services/, /marketplace/ & /launch/ Alignment, Top Menu Links, Global Passkey/Wallet Session, Lobby Unified Strip & Panel Marketplace');
 
   console.log('\nPhase 35 verification passed cleanly.\n');

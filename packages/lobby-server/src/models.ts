@@ -73,6 +73,43 @@ export interface WalletChallenge {
   expires_at: number;
 }
 
+/**
+ * A server-verified WebAuthn Passkey credential bound to a Concordium DID after proving
+ * wallet ownership once. Used to mint real signed Bearer session tokens on returning visits
+ * without re-signing with the Concordium browser wallet.
+ */
+export interface PasskeyCredentialRecord {
+  credential_id: string;
+  owner_did: string;
+  network: 'mainnet' | 'testnet';
+  account: string;
+  /** Base64url-encoded SubjectPublicKeyInfo (DER) public key. */
+  public_key_spki: string;
+  /** COSE algorithm identifier (-7 ES256, -257 RS256, -8 EdDSA). */
+  alg: number;
+  rp_id: string;
+  sign_count: number;
+  label?: string;
+  created_at: string;
+  last_used_at?: string;
+  revoked_at?: string;
+}
+
+/** Single-use, short-lived WebAuthn challenge for Passkey registration or login. */
+export interface PasskeyChallenge {
+  id: string;
+  kind: 'register' | 'login';
+  challenge: string;
+  origin: string;
+  rp_id: string;
+  owner_did?: string;
+  network?: 'mainnet' | 'testnet';
+  account?: string;
+  lobby_id?: string;
+  expected_credential_ids?: string[];
+  expires_at: number;
+}
+
 export interface LobbyIntegration {
   id: string;
   lobby_id: string;

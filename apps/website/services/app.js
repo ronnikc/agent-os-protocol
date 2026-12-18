@@ -18,7 +18,7 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=5.0.0-sec2';
+} from '/shared/wallet-session.js?v=5.0.0-sec3';
 
 const CUSTOM_LOBBY_PARAM = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('lobby') : null;
 const LOBBY_ORIGIN = (() => {
@@ -148,22 +148,32 @@ function refreshGlobalIdentityBar() {
   const sellerPassBtn = $('btn-seller-passkey');
   const did = ($('seller-publisher-did')?.value || saved.concordiumDid || '').trim();
   const addr = did.replace(/^did:ccd:(?:mainnet|testnet):/, '').trim() || saved.concordiumAddress || '';
+  const hasSignedSession = Boolean(addr && readSellerSessionToken(addr));
 
   if (pill) {
     const parts = [];
     if (addr) parts.push(`CCD ${addr.slice(0, 6)}…${addr.slice(-4)}`);
+    if (hasSignedSession) parts.push('Session ✓');
     if (state.isPlatformAdmin) parts.push('★ Platform Admin');
     if (saved.evmAddress) parts.push(`EVM ${saved.evmAddress.slice(0, 6)}…${saved.evmAddress.slice(-4)}`);
     if (saved.solanaAddress) parts.push(`SOL ${saved.solanaAddress.slice(0, 5)}…${saved.solanaAddress.slice(-4)}`);
-    if (saved.passkeyCredentialId) parts.push('Passkey ✓');
+    if (saved.passkeyCredentialId) parts.push(saved.passkeyServerBound ? 'Passkey ✓' : 'Passkey (Upgrade)');
     pill.textContent = parts.length > 0 ? `✓ Connected: ${parts.join(' · ')}` : 'Wallet: Not connected yet';
   }
   if (ccdBtn && addr) {
     ccdBtn.textContent = `✓ Concordium: ${addr.slice(0, 6)}…${addr.slice(-4)}`;
   }
-  if (isWebAuthnSupported() && saved.passkeyCredentialId) {
-    if (passBtn) passBtn.textContent = '✓ Passkey Ready (Unlock)';
-    if (sellerPassBtn) sellerPassBtn.textContent = '✓ Unlock with Passkey';
+  if (isWebAuthnSupported()) {
+    if (saved.passkeyCredentialId && !hasSignedSession) {
+      if (passBtn) passBtn.textContent = 'Sign In with Passkey';
+      if (sellerPassBtn) sellerPassBtn.textContent = 'Sign In with Passkey';
+    } else if (saved.passkeyCredentialId && saved.passkeyServerBound && hasSignedSession) {
+      if (passBtn) passBtn.textContent = '✓ Passkey Bound';
+      if (sellerPassBtn) sellerPassBtn.textContent = '✓ Passkey Bound';
+    } else if (saved.passkeyCredentialId && !saved.passkeyServerBound) {
+      if (passBtn) passBtn.textContent = 'Upgrade Passkey Sign-In';
+      if (sellerPassBtn) sellerPassBtn.textContent = 'Upgrade Passkey Sign-In';
+    }
   }
 }
 
@@ -216,6 +226,9 @@ async function refreshAdminSessionRole(interactive = false) {
     const data = await res.json().catch(() => ({}));
     const prev = state.isPlatformAdmin;
     state.isPlatformAdmin = Boolean(res.ok && data?.ok && data?.isPlatformAdmin);
+    if (state.isPlatformAdmin && !prev) {
+      state.adminShowAllLobbies = true;
+    }
     refreshGlobalIdentityBar();
     if (prev !== state.isPlatformAdmin) {
       renderServicesGrid();
@@ -1332,13 +1345,23 @@ async function loadSellerLobbies(preferredLobbyId = '', interactive = false) {
       updateSellerLobbyReadiness();
       if (readinessEl) {
         readinessEl.style.color = '#fde68a';
-        readinessEl.textContent = 'Wallet signature session required to load your private Swarm Lobbies. Click "Refresh Lobbies" to sign in.';
+        const saved = readGlobalWalletSession();
+        readinessEl.textContent = saved.passkeyCredentialId
+          ? 'Session sign-in required to load private Swarm Lobbies. Click "Sign In with Passkey" (1-tap) or "Refresh Lobbies" (Concordium Wallet).'
+          : 'Wallet signature session required to load your private Swarm Lobbies. Click "Refresh Lobbies" to sign in (or bind a Passkey for 1-tap sign-in).';
       }
       return;
     }
     if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
     if (typeof data.isPlatformAdmin === 'boolean' && data.isPlatformAdmin !== state.isPlatformAdmin) {
       state.isPlatformAdmin = data.isPlatformAdmin;
+      if (state.isPlatformAdmin && !state.adminShowAllLobbies) {
+        state.adminShowAllLobbies = true;
+        refreshGlobalIdentityBar();
+        renderServicesGrid();
+        await loadSellerLobbies(preferredLobbyId, false);
+        return;
+      }
       refreshGlobalIdentityBar();
       renderServicesGrid();
     }
@@ -1427,6 +1450,31 @@ function updateSellerLobbyReadiness() {
       : 'Delete Lobby';
   }
 
+  const actionsBar = $('seller-lobby-actions-bar');
+  const selectedMeta = $('seller-lobby-selected-meta');
+  const barQuarantineBtn = $('btn-bar-quarantine-lobby');
+  const barDeleteBtn = $('btn-bar-delete-lobby');
+  if (actionsBar) {
+    const canManageSelected = Boolean(lobby && (state.isPlatformAdmin || (lobby.role === 'owner' && !isQuarantined)));
+    actionsBar.hidden = !canManageSelected;
+    if (canManageSelected && lobby) {
+      const ownerLabel = lobby.createdBy ? ` · Owner: ${String(lobby.createdBy).slice(-14)}` : '';
+      const statusLabel = String(lobby.status || 'active').toUpperCase();
+      if (selectedMeta) {
+        selectedMeta.textContent = `Selected: ${lobby.name} [${statusLabel}] (${lobby.visibility || 'public'}${ownerLabel})`;
+      }
+      if (barQuarantineBtn) {
+        barQuarantineBtn.hidden = !state.isPlatformAdmin;
+        barQuarantineBtn.textContent = isQuarantined ? 'Admin: Lift Quarantine' : 'Admin: Quarantine Lobby';
+      }
+      if (barDeleteBtn) {
+        barDeleteBtn.hidden = false;
+        barDeleteBtn.textContent = state.isPlatformAdmin ? 'Admin: Delete Lobby' : 'Delete Lobby';
+      }
+    }
+  }
+  renderAdminLobbiesPanel();
+
   if (lobby && isQuarantined) {
     readinessEl.style.color = '#fca5a5';
     readinessEl.textContent = `⚠ Lobby "${lobby.name}" is QUARANTINED (${lobby.quarantineReason || 'Platform Admin action'}) — blocked from live x402 execution and AI key resolution. Use "Admin: Lift Quarantine" or "Admin: Delete Lobby" above.`;
@@ -1457,10 +1505,80 @@ function updateSellerLobbyReadiness() {
   }
 }
 
-async function toggleQuarantineSelectedLobby() {
+function renderAdminLobbiesPanel() {
+  const panel = $('admin-lobbies-panel');
+  const listEl = $('admin-lobbies-list');
+  if (!panel || !listEl) return;
+  if (!state.isPlatformAdmin) {
+    panel.hidden = true;
+    listEl.innerHTML = '';
+    return;
+  }
+  panel.hidden = false;
+  if (!Array.isArray(state.sellerLobbies) || state.sellerLobbies.length === 0) {
+    listEl.innerHTML = '<div style="font-size:12px;color:var(--color-text-muted);">No lobbies loaded yet. Click "Refresh All Lobbies" above.</div>';
+    return;
+  }
+  const selectedId = $('seller-lobby-select')?.value || '';
+  listEl.innerHTML = state.sellerLobbies.map((l) => {
+    const isQuarantined = l.status === 'quarantined';
+    const statusColor = isQuarantined ? '#fca5a5' : l.status === 'paused' ? '#fde68a' : '#86efac';
+    const providers = Array.isArray(l.configuredProviders) && l.configuredProviders.length > 0
+      ? `Keys: ${escapeHtml(l.configuredProviders.join(', '))}`
+      : 'No AI keys';
+    const owner = l.createdBy ? escapeHtml(String(l.createdBy)) : 'unowned';
+    const isSelected = l.lobbyId === selectedId;
+    return `
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border-radius:8px;background:rgba(5,11,24,0.88);border:1px solid ${isQuarantined ? 'rgba(248,113,113,0.5)' : isSelected ? 'rgba(0,229,212,0.5)' : 'var(--color-border)'};">
+        <div style="min-width:220px;flex:1;">
+          <div style="font-size:12.5px;font-weight:600;color:var(--color-text);">
+            ${escapeHtml(l.name)}
+            <span style="margin-left:6px;font-size:11px;font-weight:700;color:${statusColor};">[${escapeHtml(String(l.status || 'active').toUpperCase())}]</span>
+            <span style="margin-left:4px;font-size:11px;color:var(--color-text-muted);">(${escapeHtml(l.visibility || 'public')})</span>
+          </div>
+          <div style="font-size:11px;color:var(--color-text-muted);font-family:'Fira Code',monospace;word-break:break-all;margin-top:2px;">
+            ID: ${escapeHtml(l.lobbyId)} · Owner: ${owner} · ${providers}
+          </div>
+          ${isQuarantined && l.quarantineReason ? `<div style="font-size:11px;color:#fca5a5;margin-top:2px;">Reason: ${escapeHtml(l.quarantineReason)}</div>` : ''}
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          <button type="button" class="mkt-btn secondary sm" data-admin-select-lobby="${escapeHtml(l.lobbyId)}">${isSelected ? 'Selected' : 'Select'}</button>
+          <button type="button" class="mkt-btn secondary sm" data-admin-quarantine-lobby="${escapeHtml(l.lobbyId)}" style="border-color:rgba(251,191,36,0.55);color:#fde68a;">${isQuarantined ? 'Lift Quarantine' : 'Quarantine'}</button>
+          <button type="button" class="mkt-btn secondary sm" data-admin-delete-lobby="${escapeHtml(l.lobbyId)}" style="border-color:rgba(248,113,113,0.6);color:#fca5a5;">Delete</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  listEl.querySelectorAll('[data-admin-select-lobby]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-admin-select-lobby') || '';
+      if ($('seller-lobby-select') && id) {
+        $('seller-lobby-select').value = id;
+        updateSellerLobbyReadiness();
+        void fetchLiveSellerModels('', false);
+      }
+    });
+  });
+  listEl.querySelectorAll('[data-admin-quarantine-lobby]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-admin-quarantine-lobby') || '';
+      if (id) void toggleQuarantineSelectedLobby(id);
+    });
+  });
+  listEl.querySelectorAll('[data-admin-delete-lobby]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-admin-delete-lobby') || '';
+      if (id) void deleteSelectedLobby(id);
+    });
+  });
+}
+
+async function toggleQuarantineSelectedLobby(targetLobbyId = '') {
   const selectEl = $('seller-lobby-select');
   const readinessEl = $('seller-lobby-readiness');
-  const lobby = state.sellerLobbies.find((l) => l.lobbyId === (selectEl?.value || ''));
+  const lobbyId = targetLobbyId || selectEl?.value || '';
+  const lobby = state.sellerLobbies.find((l) => l.lobbyId === lobbyId);
   if (!lobby || !state.isPlatformAdmin) return;
   const nextStatus = lobby.status === 'quarantined' ? 'active' : 'quarantined';
   const promptMsg = nextStatus === 'quarantined'
@@ -1498,10 +1616,11 @@ async function toggleQuarantineSelectedLobby() {
   }
 }
 
-async function deleteSelectedLobby() {
+async function deleteSelectedLobby(targetLobbyId = '') {
   const selectEl = $('seller-lobby-select');
   const readinessEl = $('seller-lobby-readiness');
-  const lobby = state.sellerLobbies.find((l) => l.lobbyId === (selectEl?.value || ''));
+  const lobbyId = targetLobbyId || selectEl?.value || '';
+  const lobby = state.sellerLobbies.find((l) => l.lobbyId === lobbyId);
   if (!lobby) return;
   if (!window.confirm(`Permanently DELETE Lobby "${lobby.name}" (${lobby.lobbyId}) and scrub all sealed AI provider keys, members, and messages? This cannot be undone.`)) {
     return;
@@ -1750,48 +1869,79 @@ async function connectSellerSolana() {
 async function handlePasskeyAction() {
   const statusEl = $('seller-wallet-status');
   const pillEl = $('global-id-status-pill');
+  const setStatus = (msg) => {
+    if (statusEl) statusEl.textContent = msg;
+  };
   try {
     const saved = readGlobalWalletSession();
-    const currentDid = ($('seller-publisher-did')?.value || '').trim();
-    const currentAddr = currentDid.replace(/^did:ccd:(?:mainnet|testnet):/, '').trim();
-    if (saved.passkeyCredentialId && !currentAddr) {
-      const unlocked = await unlockGlobalDevicePasskey();
-      if (unlocked.concordiumAddress) {
-        if ($('seller-publisher-did')) $('seller-publisher-did').value = unlocked.concordiumDid || `did:ccd:mainnet:${unlocked.concordiumAddress}`;
-        if ($('rail-ccd-payto')) $('rail-ccd-payto').value = unlocked.concordiumAddress;
-        if ($('rail-ccd-on')) $('rail-ccd-on').checked = true;
-        if ($('btn-seller-connect-ccd')) $('btn-seller-connect-ccd').textContent = `✓ Concordium: ${unlocked.concordiumAddress.slice(0, 6)}…${unlocked.concordiumAddress.slice(-4)}`;
-      }
-      if (unlocked.evmAddress) {
-        for (const id of ['rail-eth-payto', 'rail-bnb-payto', 'rail-base-payto']) {
-          if ($(id)) $(id).value = unlocked.evmAddress;
+    const currentDid = ($('seller-publisher-did')?.value || saved.concordiumDid || '').trim();
+    const currentAddr = currentDid.replace(/^did:ccd:(?:mainnet|testnet):/, '').trim() || saved.concordiumAddress || '';
+    const hasActiveSession = Boolean(currentAddr && readSellerSessionToken(currentAddr));
+
+    // If we have a saved Passkey (or no active backend session yet), try real server-verified Passkey sign-in first!
+    if ((saved.passkeyCredentialId || !currentAddr) && !hasActiveSession) {
+      try {
+        const unlocked = await unlockGlobalDevicePasskey({
+          lobbyOrigin: LOBBY_ORIGIN,
+          account: currentAddr,
+          onStatus: setStatus,
+        });
+        if (unlocked.concordiumAddress) {
+          if ($('seller-publisher-did')) $('seller-publisher-did').value = unlocked.concordiumDid || `did:ccd:mainnet:${unlocked.concordiumAddress}`;
+          if ($('rail-ccd-payto')) $('rail-ccd-payto').value = unlocked.concordiumAddress;
+          if ($('rail-ccd-on')) $('rail-ccd-on').checked = true;
+          if ($('btn-seller-connect-ccd')) $('btn-seller-connect-ccd').textContent = `✓ Concordium: ${unlocked.concordiumAddress.slice(0, 6)}…${unlocked.concordiumAddress.slice(-4)}`;
         }
-        if ($('btn-seller-connect-evm')) $('btn-seller-connect-evm').textContent = `✓ EVM: ${unlocked.evmAddress.slice(0, 6)}…${unlocked.evmAddress.slice(-4)}`;
+        if (unlocked.evmAddress) {
+          for (const id of ['rail-eth-payto', 'rail-bnb-payto', 'rail-base-payto']) {
+            if ($(id)) $(id).value = unlocked.evmAddress;
+          }
+          if ($('btn-seller-connect-evm')) $('btn-seller-connect-evm').textContent = `✓ EVM: ${unlocked.evmAddress.slice(0, 6)}…${unlocked.evmAddress.slice(-4)}`;
+        }
+        if (unlocked.solanaAddress && $('rail-sol-payto')) {
+          $('rail-sol-payto').value = unlocked.solanaAddress;
+          if ($('btn-seller-connect-sol')) $('btn-seller-connect-sol').textContent = `✓ Solana: ${unlocked.solanaAddress.slice(0, 6)}…${unlocked.solanaAddress.slice(-4)}`;
+        }
+        state.isPlatformAdmin = Boolean(unlocked.isPlatformAdmin);
+        if (state.isPlatformAdmin) state.adminShowAllLobbies = true;
+        refreshGlobalIdentityBar();
+        renderServicesGrid();
+        setStatus(`✓ Signed in with server-verified Device Passkey${state.isPlatformAdmin ? ' (★ Platform Admin)' : ''}!`);
+        await Promise.all([loadSellerLobbies('', false), renderMyPublishedServices(false)]);
+        return;
+      } catch (unlockErr) {
+        if (unlockErr?.code !== 'PASSKEY_NOT_REGISTERED') {
+          throw unlockErr;
+        }
+        if (!currentAddr) {
+          const msg = 'No server-registered Passkey found yet. Connect your Concordium Wallet once first, then click "Passkey Sign-In / Bind" to register your Passkey.';
+          setStatus(msg);
+          if (pillEl) pillEl.textContent = msg;
+          return;
+        }
+        setStatus('Upgrading your saved Passkey to server-verified sign-in — approve 1 Concordium Wallet signature once…');
       }
-      if (unlocked.solanaAddress && $('rail-sol-payto')) {
-        $('rail-sol-payto').value = unlocked.solanaAddress;
-        if ($('btn-seller-connect-sol')) $('btn-seller-connect-sol').textContent = `✓ Solana: ${unlocked.solanaAddress.slice(0, 6)}…${unlocked.solanaAddress.slice(-4)}`;
-      }
-      refreshGlobalIdentityBar();
-      if (statusEl) statusEl.textContent = '✓ Unlocked your saved Agent OS wallet profile with Device Passkey!';
-      await Promise.all([loadSellerLobbies(), renderMyPublishedServices()]);
-      return;
     }
+
     if (!currentAddr) {
-      const msg = 'Connect your Concordium Wallet once first, then click "Passkey Sign-In / Bind" to enable 1-tap Face ID / Windows Hello login.';
-      if (statusEl) statusEl.textContent = msg;
+      const msg = 'Connect your Concordium Wallet once first, then click "Passkey Sign-In / Bind" to enable 1-tap Face ID / Windows Hello sign-in.';
+      setStatus(msg);
       if (pillEl) pillEl.textContent = msg;
       return;
     }
     await bindGlobalDevicePasskey({
       concordiumAddress: currentAddr,
-      concordiumDid: currentDid,
+      concordiumDid: currentDid || `did:ccd:mainnet:${currentAddr}`,
+      lobbyOrigin: LOBBY_ORIGIN,
       label: 'Agent OS Global Passkey',
+      onStatus: setStatus,
     });
+    const isAdmin = await refreshAdminSessionRole(false);
     refreshGlobalIdentityBar();
-    if (statusEl) statusEl.textContent = '✓ Device Passkey bound! Returning visits across /launch/, /services/ & /marketplace/ can now unlock in 1 tap.';
+    setStatus(`✓ Server-verified Device Passkey bound${isAdmin ? ' (★ Platform Admin)' : ''}! Future visits across /launch/, /services/, /marketplace/ & Lobby can now sign in with 1 tap (no wallet signature needed).`);
+    await Promise.all([loadSellerLobbies('', false), renderMyPublishedServices(false)]);
   } catch (err) {
-    if (statusEl) statusEl.textContent = `Passkey action cancelled or unavailable: ${err instanceof Error ? err.message : String(err)}`;
+    setStatus(`Passkey action cancelled or unavailable: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -1961,6 +2111,12 @@ function initServicesPage() {
   });
   $('btn-admin-quarantine-lobby')?.addEventListener('click', () => { void toggleQuarantineSelectedLobby(); });
   $('btn-delete-seller-lobby')?.addEventListener('click', () => { void deleteSelectedLobby(); });
+  $('btn-bar-quarantine-lobby')?.addEventListener('click', () => { void toggleQuarantineSelectedLobby(); });
+  $('btn-bar-delete-lobby')?.addEventListener('click', () => { void deleteSelectedLobby(); });
+  $('btn-admin-refresh-all-lobbies')?.addEventListener('click', () => {
+    state.adminShowAllLobbies = true;
+    void loadSellerLobbies('', true);
+  });
   $('btn-open-create-lobby')?.addEventListener('click', openCreateLobbyModal);
   $('btn-close-create-lobby')?.addEventListener('click', closeCreateLobbyModal);
   $('btn-cancel-create-lobby')?.addEventListener('click', closeCreateLobbyModal);

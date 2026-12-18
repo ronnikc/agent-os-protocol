@@ -174,38 +174,98 @@ function base64UrlToBytes(b64u) {
   return out;
 }
 
+const DEFAULT_LOBBY_ORIGIN = 'https://lobby.agent-os-protocol.com';
+
 export function isWebAuthnSupported() {
   return typeof window !== 'undefined' && Boolean(window.PublicKeyCredential) && Boolean(navigator.credentials?.create);
 }
 
 /**
- * Bind a hardware/platform Device Passkey (Face ID / Touch ID / Windows Hello) to the user's
- * connected Concordium identity so returning visits across `/launch/` and `/marketplace/` unlock in 1 tap.
+ * Bind a server-verified hardware/platform Device Passkey (Face ID / Touch ID / Windows Hello)
+ * to the user's verified Concordium identity so returning visits across `/launch/`, `/services/`,
+ * `/marketplace/`, and `lobby.agent-os-protocol.com` mint a real 24h Bearer session in 1 tap.
  */
-export async function bindGlobalDevicePasskey({ concordiumAddress, concordiumDid, label = 'Agent OS Passkey' }) {
+export async function bindGlobalDevicePasskey({
+  concordiumAddress,
+  concordiumDid,
+  lobbyOrigin = DEFAULT_LOBBY_ORIGIN,
+  network = 'mainnet',
+  label = 'Agent OS Passkey',
+  onStatus,
+}) {
   if (!isWebAuthnSupported()) {
     throw new Error('Passkeys (WebAuthn) are not supported in this browser.');
   }
-  if (!concordiumAddress) {
+  const cleanAccount = String(concordiumAddress || concordiumDid || '')
+    .replace(/^did:ccd:(?:mainnet|testnet):/, '')
+    .trim();
+  if (!cleanAccount) {
     throw new Error('Connect your Concordium Wallet once before binding a Device Passkey.');
   }
-  const challenge = new Uint8Array(32);
-  crypto.getRandomValues(challenge);
-  const userId = new TextEncoder().encode(concordiumDid || `did:ccd:mainnet:${concordiumAddress}`).slice(0, 64);
+  const cleanOrigin = String(lobbyOrigin || DEFAULT_LOBBY_ORIGIN).replace(/\/+$/, '');
+  const cleanNet = network === 'testnet' || String(concordiumDid || '').includes(':testnet:') ? 'testnet' : 'mainnet';
+  const canonicalDid = `did:ccd:${cleanNet}:${cleanAccount}`;
 
+  let bearer = readSellerSessionToken(cleanAccount);
+  if (!bearer) {
+    onStatus?.('Approve 1 free Concordium Wallet signature to verify ownership and bind your Device Passkey…');
+    bearer = await ensureSellerAuthToken({
+      lobbyOrigin: cleanOrigin,
+      account: cleanAccount,
+      network: cleanNet,
+      purposeLabel: 'Device Passkey Binding',
+      onStatus,
+    });
+  }
+  if (!bearer) {
+    throw new Error('Concordium Wallet verification is required once before binding a server-verified Passkey.');
+  }
+
+  onStatus?.('Requesting server Passkey registration challenge…');
+  let chRes = await fetch(`${cleanOrigin}/api/v1/marketplace/passkey/register/challenge`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${bearer}` },
+    body: JSON.stringify({}),
+  });
+  if (chRes.status === 401) {
+    clearSellerSessionToken();
+    bearer = await ensureSellerAuthToken({
+      lobbyOrigin: cleanOrigin,
+      account: cleanAccount,
+      network: cleanNet,
+      purposeLabel: 'Device Passkey Binding',
+      forceRefresh: true,
+      onStatus,
+    });
+    if (!bearer) throw new Error('Concordium Wallet session required to bind Passkey.');
+    chRes = await fetch(`${cleanOrigin}/api/v1/marketplace/passkey/register/challenge`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${bearer}` },
+      body: JSON.stringify({}),
+    });
+  }
+  const chData = await chRes.json().catch(() => ({}));
+  if (!chRes.ok || !chData?.ok || !chData?.challengeId || !chData?.challenge) {
+    throw new Error(chData?.error || `Could not start Passkey registration (HTTP ${chRes.status})`);
+  }
+
+  onStatus?.('Touch Face ID / Touch ID / Windows Hello to create your Agent OS Passkey…');
   const cred = await navigator.credentials.create({
     publicKey: {
-      challenge,
-      rp: { name: 'Agent OS Protocol', id: window.location.hostname },
+      challenge: base64UrlToBytes(chData.challenge),
+      rp: { name: chData.rpName || 'Agent OS Protocol', id: chData.rpId || window.location.hostname },
       user: {
-        id: userId,
-        name: `${concordiumAddress.slice(0, 10)}…${concordiumAddress.slice(-6)}`,
-        displayName: label,
+        id: base64UrlToBytes(chData.user.id),
+        name: chData.user.name || canonicalDid,
+        displayName: label || chData.user.displayName || 'Agent OS Passkey',
       },
       pubKeyCredParams: [
         { type: 'public-key', alg: -7 },
         { type: 'public-key', alg: -257 },
       ],
+      excludeCredentials: Array.isArray(chData.excludeCredentials)
+        ? chData.excludeCredentials.map((c) => ({ type: 'public-key', id: base64UrlToBytes(c.id) }))
+        : [],
       authenticatorSelection: {
         residentKey: 'preferred',
         userVerification: 'preferred',
@@ -213,49 +273,165 @@ export async function bindGlobalDevicePasskey({ concordiumAddress, concordiumDid
       timeout: 60_000,
     },
   });
-  if (!cred || !('rawId' in cred)) {
+  if (!cred || !('rawId' in cred) || !cred.response) {
     throw new Error('Passkey registration was cancelled.');
   }
+  const attResp = cred.response;
+  if (typeof attResp.getPublicKey !== 'function') {
+    throw new Error('This browser does not expose WebAuthn SPKI public keys (getPublicKey). Update your browser or use Concordium Wallet.');
+  }
+  const pubKeyBuf = attResp.getPublicKey();
+  if (!pubKeyBuf) {
+    throw new Error('Browser did not return a Passkey public key for server verification.');
+  }
   const credId = bytesToBase64Url(new Uint8Array(cred.rawId));
+  const clientDataJSON = bytesToBase64Url(new Uint8Array(attResp.clientDataJSON));
+  const publicKeySpki = bytesToBase64Url(new Uint8Array(pubKeyBuf));
+  const authenticatorData = typeof attResp.getAuthenticatorData === 'function'
+    ? bytesToBase64Url(new Uint8Array(attResp.getAuthenticatorData()))
+    : undefined;
+
+  onStatus?.('Verifying and saving Passkey public key on server…');
+  const verRes = await fetch(`${cleanOrigin}/api/v1/marketplace/passkey/register/verify`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${bearer}` },
+    body: JSON.stringify({
+      challengeId: chData.challengeId,
+      credentialId: credId,
+      clientDataJSON,
+      publicKeySpki,
+      ...(authenticatorData ? { authenticatorData } : {}),
+      label,
+    }),
+  });
+  const verData = await verRes.json().catch(() => ({}));
+  if (!verRes.ok || !verData?.ok) {
+    throw new Error(verData?.error || `Server Passkey verification failed (HTTP ${verRes.status})`);
+  }
+
   saveGlobalWalletSession({
-    concordiumAddress,
-    concordiumDid: concordiumDid || `did:ccd:mainnet:${concordiumAddress}`,
+    concordiumAddress: cleanAccount,
+    concordiumDid: canonicalDid,
     passkeyCredentialId: credId,
     passkeyLabel: label,
+    passkeyRpId: chData.rpId || window.location.hostname,
+    passkeyServerBound: true,
     passkeyBoundAt: new Date().toISOString(),
   });
-  return { credentialId: credId, concordiumAddress, concordiumDid: concordiumDid || `did:ccd:mainnet:${concordiumAddress}` };
+  return {
+    credentialId: credId,
+    concordiumAddress: cleanAccount,
+    concordiumDid: canonicalDid,
+    serverBound: true,
+  };
 }
 
 /**
- * Unlock the saved Agent OS global wallet profile using the user's registered Device Passkey.
+ * Authenticate with the server using the user's registered Device Passkey and mint a real
+ * 24h signed Bearer session token (zero Concordium wallet signature prompt required!).
  */
-export async function unlockGlobalDevicePasskey() {
+export async function unlockGlobalDevicePasskey({
+  lobbyOrigin = DEFAULT_LOBBY_ORIGIN,
+  account = '',
+  lobbyId = '',
+  onStatus,
+} = {}) {
   if (!isWebAuthnSupported()) {
     throw new Error('Passkeys (WebAuthn) are not supported in this browser.');
   }
   const saved = readGlobalWalletSession();
-  if (!saved.passkeyCredentialId || !saved.concordiumAddress) {
-    throw new Error('No Device Passkey is bound on this device yet. Connect your Concordium Wallet first, then click "Bind Device Passkey".');
+  const cleanAccount = String(account || saved.concordiumAddress || '')
+    .replace(/^did:ccd:(?:mainnet|testnet):/, '')
+    .trim();
+  const cleanOrigin = String(lobbyOrigin || DEFAULT_LOBBY_ORIGIN).replace(/\/+$/, '');
+
+  onStatus?.('Requesting server Passkey sign-in challenge…');
+  const chRes = await fetch(`${cleanOrigin}/api/v1/marketplace/passkey/login/challenge`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      ...(cleanAccount ? { account: cleanAccount } : {}),
+      ...(saved.passkeyCredentialId ? { credentialId: saved.passkeyCredentialId } : {}),
+      ...(lobbyId ? { lobbyId } : {}),
+    }),
+  });
+  const chData = await chRes.json().catch(() => ({}));
+  if (!chRes.ok || !chData?.ok || !chData?.challengeId || !chData?.challenge) {
+    const err = new Error(chData?.error || `Could not start Passkey sign-in (HTTP ${chRes.status})`);
+    err.code = chData?.code || `HTTP_${chRes.status}`;
+    throw err;
   }
-  const challenge = new Uint8Array(32);
-  crypto.getRandomValues(challenge);
+
+  const allowCredentials = Array.isArray(chData.allowCredentials) && chData.allowCredentials.length > 0
+    ? chData.allowCredentials.map((c) => ({ type: 'public-key', id: base64UrlToBytes(c.id) }))
+    : (saved.passkeyCredentialId ? [{ type: 'public-key', id: base64UrlToBytes(saved.passkeyCredentialId) }] : []);
+
+  onStatus?.('Confirm with Face ID / Touch ID / Windows Hello to sign in…');
   const assertion = await navigator.credentials.get({
     publicKey: {
-      challenge,
-      rpId: window.location.hostname,
-      allowCredentials: [
-        {
-          type: 'public-key',
-          id: base64UrlToBytes(saved.passkeyCredentialId),
-        },
-      ],
+      challenge: base64UrlToBytes(chData.challenge),
+      rpId: chData.rpId || saved.passkeyRpId || window.location.hostname,
+      ...(allowCredentials.length > 0 ? { allowCredentials } : {}),
       userVerification: 'preferred',
       timeout: 60_000,
     },
   });
-  if (!assertion) throw new Error('Passkey verification was cancelled.');
-  return saved;
+  if (!assertion || !('rawId' in assertion) || !assertion.response) {
+    throw new Error('Passkey verification was cancelled.');
+  }
+  const resp = assertion.response;
+  const credentialId = bytesToBase64Url(new Uint8Array(assertion.rawId));
+
+  onStatus?.('Verifying Passkey signature with server…');
+  const verRes = await fetch(`${cleanOrigin}/api/v1/marketplace/passkey/login/verify`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      challengeId: chData.challengeId,
+      credentialId,
+      clientDataJSON: bytesToBase64Url(new Uint8Array(resp.clientDataJSON)),
+      authenticatorData: bytesToBase64Url(new Uint8Array(resp.authenticatorData)),
+      signature: bytesToBase64Url(new Uint8Array(resp.signature)),
+      ...(lobbyId ? { lobbyId } : {}),
+    }),
+  });
+  const verData = await verRes.json().catch(() => ({}));
+  if (!verRes.ok || !verData?.ok || !verData?.token) {
+    const err = new Error(verData?.error || `Passkey sign-in rejected (HTTP ${verRes.status})`);
+    err.code = verData?.code || `HTTP_${verRes.status}`;
+    throw err;
+  }
+
+  const verifiedAddr = String(verData.address || cleanAccount || '');
+  const verifiedDid = String(verData.canonicalDid || verData.identityRef || (verifiedAddr ? `did:ccd:mainnet:${verifiedAddr}` : ''));
+  saveSellerSessionToken({
+    account: verifiedAddr,
+    token: verData.token,
+    identityRef: verifiedDid,
+  });
+  if (verData.lobbyToken && verData.lobbyId) {
+    saveLobbySessionToken({
+      lobbyId: verData.lobbyId,
+      account: verifiedAddr,
+      token: verData.lobbyToken,
+      identityRef: verifiedDid,
+    });
+  }
+  const merged = saveGlobalWalletSession({
+    concordiumAddress: verifiedAddr,
+    concordiumDid: verifiedDid,
+    passkeyCredentialId: credentialId,
+    passkeyRpId: chData.rpId || window.location.hostname,
+    passkeyServerBound: true,
+  });
+  return {
+    ...merged,
+    token: verData.token,
+    lobbyToken: verData.lobbyToken || '',
+    lobbyId: verData.lobbyId || '',
+    isPlatformAdmin: Boolean(verData.isPlatformAdmin),
+    serverVerified: true,
+  };
 }
 
 const inFlightSellerAuth = new Map();

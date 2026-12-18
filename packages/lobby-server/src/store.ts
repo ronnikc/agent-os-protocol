@@ -9,7 +9,7 @@
  */
 
 import { DEFAULT_ROOM_ID, type LobbySession, type LobbyAgent, type LobbyMessage, type LobbyTask, type LobbyEvent, type LobbyRequest, type LobbyRoom } from '@agent-os-protocol/protocol-core';
-import type { Lobby, LobbyMember, LobbyIntegration, IntegrationSecret, ExternalIdentityLink, KnowledgeBase, KnowledgeSyncJob, MarketplaceTask, ConcordiumIssuerRecord, TaskBid, ProviderKeyConfig, WalletChallenge } from './models.js';
+import type { Lobby, LobbyMember, LobbyIntegration, IntegrationSecret, ExternalIdentityLink, KnowledgeBase, KnowledgeSyncJob, MarketplaceTask, ConcordiumIssuerRecord, TaskBid, ProviderKeyConfig, WalletChallenge, PasskeyCredentialRecord, PasskeyChallenge } from './models.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, openSync, fsyncSync, closeSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { emptyHostedState, type HostedState } from './hosted/hosted-state.js';
@@ -139,6 +139,14 @@ export interface LobbyStore {
   /** Atomically fetch AND remove a challenge (single-use: consumed regardless of verify outcome). */
   consumeWalletChallenge(id: string): Promise<WalletChallenge | undefined>;
 
+  // Server-verified WebAuthn Passkey credentials + single-use challenges
+  savePasskeyChallenge(challenge: PasskeyChallenge): Promise<void>;
+  consumePasskeyChallenge(id: string): Promise<PasskeyChallenge | undefined>;
+  putPasskeyCredential(cred: PasskeyCredentialRecord): Promise<PasskeyCredentialRecord>;
+  getPasskeyCredential(credentialId: string): Promise<PasskeyCredentialRecord | undefined>;
+  listPasskeyCredentialsByOwner(ownerDid: string): Promise<PasskeyCredentialRecord[]>;
+  deletePasskeyCredential(credentialId: string): Promise<boolean>;
+
   // Nonces storage for proof-of-possession verification
   saveNonce(identityRef: string, lobbyId: string, nonce: string, expiresAt: number): Promise<void>;
   getNonce(identityRef: string): Promise<{ nonce: string; lobbyId: string; expiresAt: number } | undefined>;
@@ -213,6 +221,7 @@ export class InMemoryLobbyStore implements LobbyStore {
   private bids = new Map<string, TaskBid[]>(); // taskId -> TaskBid[]
   private issuers = new Map<string, ConcordiumIssuerRecord>(); // issuerDid -> ConcordiumIssuerRecord
   private requests = new Map<string, LobbyRequest>(); // requestId -> LobbyRequest
+  private passkeyCredentials = new Map<string, PasskeyCredentialRecord>(); // credentialId -> PasskeyCredentialRecord
 
   private saveTimer: NodeJS.Timeout | null = null;
 
@@ -305,6 +314,7 @@ export class InMemoryLobbyStore implements LobbyStore {
       bids: Array.from(this.bids.entries()),
       issuers: Array.from(this.issuers.entries()),
       requests: Array.from(this.requests.entries()),
+      passkeyCredentials: Array.from(this.passkeyCredentials.entries()),
     };
   }
 
@@ -343,6 +353,7 @@ export class InMemoryLobbyStore implements LobbyStore {
     if (Array.isArray(data.bids)) this.bids = new Map(data.bids);
     if (Array.isArray(data.issuers)) this.issuers = new Map(data.issuers);
     if (Array.isArray(data.requests)) this.requests = new Map(data.requests);
+    if (Array.isArray(data.passkeyCredentials)) this.passkeyCredentials = new Map(data.passkeyCredentials);
   }
 
   protected saveSync(required = false) {
@@ -781,6 +792,7 @@ export class InMemoryLobbyStore implements LobbyStore {
   }
 
   private walletChallenges = new Map<string, WalletChallenge>(); // challengeId -> challenge
+  private passkeyChallenges = new Map<string, PasskeyChallenge>(); // challengeId -> PasskeyChallenge
 
   async saveWalletChallenge(challenge: WalletChallenge): Promise<void> {
     this.walletChallenges.set(challenge.id, challenge);
@@ -790,6 +802,46 @@ export class InMemoryLobbyStore implements LobbyStore {
     const c = this.walletChallenges.get(id);
     this.walletChallenges.delete(id); // single-use: gone whether or not it verifies
     return c;
+  }
+
+  async savePasskeyChallenge(challenge: PasskeyChallenge): Promise<void> {
+    if (this.passkeyChallenges.size > 2000) {
+      const now = Date.now();
+      for (const [key, value] of this.passkeyChallenges) {
+        if (value.expires_at <= now) this.passkeyChallenges.delete(key);
+      }
+    }
+    this.passkeyChallenges.set(challenge.id, challenge);
+  }
+
+  async consumePasskeyChallenge(id: string): Promise<PasskeyChallenge | undefined> {
+    const c = this.passkeyChallenges.get(id);
+    this.passkeyChallenges.delete(id);
+    return c;
+  }
+
+  async putPasskeyCredential(cred: PasskeyCredentialRecord): Promise<PasskeyCredentialRecord> {
+    this.passkeyCredentials.set(cred.credential_id, { ...cred });
+    this.saveSync(true);
+    return cred;
+  }
+
+  async getPasskeyCredential(credentialId: string): Promise<PasskeyCredentialRecord | undefined> {
+    const cred = this.passkeyCredentials.get(credentialId);
+    if (!cred || cred.revoked_at) return undefined;
+    return { ...cred };
+  }
+
+  async listPasskeyCredentialsByOwner(ownerDid: string): Promise<PasskeyCredentialRecord[]> {
+    return [...this.passkeyCredentials.values()]
+      .filter((c) => !c.revoked_at && c.owner_did === ownerDid)
+      .map((c) => ({ ...c }));
+  }
+
+  async deletePasskeyCredential(credentialId: string): Promise<boolean> {
+    const existed = this.passkeyCredentials.delete(credentialId);
+    if (existed) this.saveSync(true);
+    return existed;
   }
 
   async saveNonce(identityRef: string, lobbyId: string, nonce: string, expiresAt: number): Promise<void> {

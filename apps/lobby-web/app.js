@@ -39,8 +39,8 @@ const state = {
     ownerDid: null,
     registeredAgentDid: null
   },
-  // Hosted-Mode wallet session: a Bearer token proving this wallet, scoped to one lobby.
-  session: { token: null, identityRef: null, lobbyId: null },
+  // Hosted-Mode wallet session: a Bearer token proving this wallet, scoped to one lobby (or all lobbies for fixed Platform Admin).
+  session: { token: null, identityRef: null, lobbyId: null, isPlatformAdmin: false },
   stats: {
     connected_users: 0,
     connected_agents: 0,
@@ -318,11 +318,20 @@ function renderLobbies() {
 
   container.innerHTML = state.lobbies.map(lobby => {
     const isActive = lobby.lobby_id === state.activeLobbyId;
+    const isQuarantined = lobby.status === 'quarantined';
+    const statusBadge = isQuarantined
+      ? '<span class="lobby-visibility private" style="background:rgba(248,113,113,0.2);color:#fca5a5;border-color:rgba(248,113,113,0.45);">QUARANTINED</span>'
+      : (lobby.status === 'paused'
+          ? '<span class="lobby-visibility" style="background:rgba(251,191,36,0.16);color:#fde68a;">PAUSED</span>'
+          : '');
     return `
       <div class="lobby-item ${isActive ? 'active' : ''}" onclick="selectLobby('${lobby.lobby_id}')">
         <div class="lobby-item-header">
           <span class="lobby-name">${escapeHtml(lobby.name || 'Swarm Lobby')}</span>
-          <span class="lobby-visibility ${lobby.visibility === 'private' ? 'private' : 'public'}">${escapeHtml(lobby.visibility || 'public')}</span>
+          <span style="display:inline-flex;gap:4px;align-items:center;">
+            ${statusBadge}
+            <span class="lobby-visibility ${lobby.visibility === 'private' ? 'private' : 'public'}">${escapeHtml(lobby.visibility || 'public')}</span>
+          </span>
         </div>
         <div class="lobby-id">ID: ${escapeHtml(lobby.lobby_id)}</div>
       </div>
@@ -516,6 +525,7 @@ window.selectLobby = async function(lobbyId) {
   state.messages = [];
   state.events = [];
   renderLobbies();
+  renderLobbyManagementCard();
   renderRoster();
   renderMessages();
   renderEvents();
@@ -537,6 +547,10 @@ async function pollLobbies() {
   const data = await fetchJson('/api/v1/agent-lobby/lobbies');
   if (token !== state.session.token) return;
   if (data && data.lobbies) {
+    if (typeof data.is_platform_admin === 'boolean' && data.is_platform_admin && !state.session.isPlatformAdmin) {
+      state.session.isPlatformAdmin = true;
+      persistSession();
+    }
     const wasPrivate = state.lobbies.some(lobby => lobby.lobby_id === state.activeLobbyId && lobby.visibility === 'private');
     state.lobbies = data.lobbies;
     if (wasPrivate && !state.lobbies.some(lobby => lobby.lobby_id === state.activeLobbyId)) {
@@ -550,6 +564,7 @@ async function pollLobbies() {
       selectLobby(active.lobby_id);
     } else {
       renderLobbies();
+      renderLobbyManagementCard();
       renderTelemetry();
     }
   }
@@ -614,9 +629,11 @@ async function postJson(url, data) {
 
 // ── Hosted-Mode wallet session ──
 
-/** True when we hold a live session token for the active lobby. */
+/** True when we hold a live session token for the active lobby (or verified Platform Admin across all lobbies). */
 function isSignedIn() {
-  return !!(state.session.token && state.session.lobbyId && state.session.lobbyId === state.activeLobbyId);
+  if (!state.session.token) return false;
+  if (state.session.isPlatformAdmin) return true;
+  return !!(state.session.lobbyId && state.session.lobbyId === state.activeLobbyId);
 }
 
 function lobbySessionHeaders() {
@@ -648,7 +665,7 @@ async function authRequest(method, url, data) {
       body: data ? JSON.stringify(data) : undefined,
     });
     const body = await res.json().catch(() => ({}));
-    if (res.status === 401) { state.session = { token: null, identityRef: null, lobbyId: null }; persistSession(); renderHostedCard(); }
+    if (res.status === 401) { state.session = { token: null, identityRef: null, lobbyId: null, isPlatformAdmin: false }; persistSession(); renderHostedCard(); renderLobbyManagementCard(); }
     return { ok: res.ok, status: res.status, data: body };
   } catch (err) {
     console.error(`auth ${method} ${url} failed:`, err);
@@ -688,10 +705,18 @@ async function signInToLobby() {
     if (!verified?.token) { setStatus('sign-in rejected — wallet signature could not be verified on-chain'); return; }
 
     if (state.wallet.address !== address || state.activeLobbyId !== lobbyId) return;
-    state.session = { token: verified.token, identityRef: verified.identity_ref, lobbyId };
+    state.session = {
+      token: verified.token,
+      identityRef: verified.identity_ref,
+      lobbyId,
+      isPlatformAdmin: Boolean(verified.is_platform_admin),
+    };
     persistSession();
-    setStatus('Signed in. Private lobbies you can access appear below.');
+    setStatus(state.session.isPlatformAdmin
+      ? 'Signed in as ★ Platform Admin. All active & quarantined lobbies appear below.'
+      : 'Signed in. Private lobbies you can access appear below.');
     await pollLobbies();
+    renderLobbyManagementCard();
     renderHostedCard();
   } catch (err) {
     console.error('[Hosted] sign-in failed:', err);
@@ -699,6 +724,230 @@ async function signInToLobby() {
   }
 }
 window.signInToLobby = signInToLobby;
+
+function lobbyBytesToBase64Url(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function lobbyBase64UrlToBytes(b64u) {
+  const s = String(b64u || '').replace(/-/g, '+').replace(/_/g, '/');
+  const padded = s + '==='.slice((s.length + 3) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** 1-tap server-verified WebAuthn Passkey sign-in (works with Passkeys registered on /services/, /marketplace/, or /launch/). */
+async function signInLobbyWithPasskey() {
+  const statusEl = document.getElementById('lobby-manage-status') || document.getElementById('hosted-signin-status');
+  const setStatus = (t) => {
+    if (statusEl) statusEl.textContent = t;
+    const disc = document.getElementById('hosted-signin-status');
+    if (disc && disc !== statusEl) disc.textContent = t;
+  };
+  if (!window.PublicKeyCredential || !navigator.credentials?.get) {
+    setStatus('Passkeys (WebAuthn) are not supported in this browser.');
+    return;
+  }
+  const targetLobbyId = state.activeLobbyId || 'seller-studio';
+  try {
+    setStatus('Requesting Passkey sign-in challenge…');
+    const chRes = await fetch('/api/v1/marketplace/passkey/login/challenge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...(state.wallet.address ? { account: state.wallet.address } : {}),
+        lobbyId: targetLobbyId,
+      }),
+    });
+    const chData = await chRes.json().catch(() => ({}));
+    if (!chRes.ok || !chData?.ok || !chData?.challengeId || !chData?.challenge) {
+      setStatus(chData?.error || 'No Passkey registered yet. Bind your Passkey once in /services/ (Seller Studio) after connecting your Concordium Wallet.');
+      return;
+    }
+    const allowCredentials = Array.isArray(chData.allowCredentials) && chData.allowCredentials.length > 0
+      ? chData.allowCredentials.map(c => ({ type: 'public-key', id: lobbyBase64UrlToBytes(c.id) }))
+      : [];
+    setStatus('Confirm with Face ID / Touch ID / Windows Hello…');
+    const assertion = await navigator.credentials.get({
+      publicKey: {
+        challenge: lobbyBase64UrlToBytes(chData.challenge),
+        rpId: chData.rpId || window.location.hostname,
+        ...(allowCredentials.length > 0 ? { allowCredentials } : {}),
+        userVerification: 'preferred',
+        timeout: 60000,
+      },
+    });
+    if (!assertion || !assertion.rawId || !assertion.response) {
+      setStatus('Passkey sign-in cancelled.');
+      return;
+    }
+    const resp = assertion.response;
+    const credentialId = lobbyBytesToBase64Url(new Uint8Array(assertion.rawId));
+    setStatus('Verifying Passkey signature…');
+    const verRes = await fetch('/api/v1/marketplace/passkey/login/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        challengeId: chData.challengeId,
+        credentialId,
+        clientDataJSON: lobbyBytesToBase64Url(new Uint8Array(resp.clientDataJSON)),
+        authenticatorData: lobbyBytesToBase64Url(new Uint8Array(resp.authenticatorData)),
+        signature: lobbyBytesToBase64Url(new Uint8Array(resp.signature)),
+        lobbyId: targetLobbyId,
+      }),
+    });
+    const verData = await verRes.json().catch(() => ({}));
+    if (!verRes.ok || !verData?.ok || !(verData.lobbyToken || verData.token)) {
+      setStatus(verData?.error || 'Passkey sign-in failed.');
+      return;
+    }
+    state.session = {
+      token: verData.lobbyToken || verData.token,
+      identityRef: verData.canonicalDid || verData.identityRef,
+      lobbyId: verData.lobbyId || targetLobbyId,
+      isPlatformAdmin: Boolean(verData.isPlatformAdmin),
+    };
+    if (verData.address && !state.wallet.address) {
+      state.wallet.connected = true;
+      state.wallet.address = verData.address;
+      updateWalletUI();
+    }
+    persistSession();
+    setStatus(state.session.isPlatformAdmin
+      ? '✓ Signed in with Passkey (★ Platform Admin). You can manage, quarantine, or delete any lobby.'
+      : '✓ Signed in with Passkey!');
+    await pollLobbies();
+    renderLobbyManagementCard();
+    renderHostedCard();
+  } catch (err) {
+    console.error('[Lobby Passkey] sign-in failed:', err);
+    setStatus(`Passkey sign-in cancelled or failed: ${err.message || err}`);
+  }
+}
+window.signInLobbyWithPasskey = signInLobbyWithPasskey;
+
+/** Render Selected Lobby Management & Moderation controls (Quarantine / Restore / Delete). */
+function renderLobbyManagementCard() {
+  const summaryEl = document.getElementById('lobby-manage-summary');
+  const roleBadge = document.getElementById('lobby-manage-role-badge');
+  const walletBtn = document.getElementById('btn-manage-wallet-signin');
+  const passkeyBtn = document.getElementById('btn-manage-passkey-signin');
+  const quarantineBtn = document.getElementById('btn-lobby-quarantine');
+  const deleteBtn = document.getElementById('btn-lobby-delete');
+  if (!summaryEl) return;
+
+  const lobby = state.lobbies.find(l => l.lobby_id === state.activeLobbyId) || null;
+  const signedIn = isSignedIn();
+  const isAdmin = Boolean(state.session.token && state.session.isPlatformAdmin);
+  const isOwner = Boolean(signedIn && lobby && lobby.created_by && state.session.identityRef && (
+    lobby.created_by === state.session.identityRef ||
+    state.session.identityRef.endsWith(':' + lobby.created_by)
+  ));
+
+  if (roleBadge) {
+    if (isAdmin) {
+      roleBadge.textContent = '★ Platform Admin';
+      roleBadge.style.color = '#a5f3fc';
+    } else if (isOwner) {
+      roleBadge.textContent = 'Lobby Owner';
+      roleBadge.style.color = 'var(--color-green)';
+    } else if (signedIn) {
+      roleBadge.textContent = 'Signed In';
+      roleBadge.style.color = 'var(--color-cyan)';
+    } else {
+      roleBadge.textContent = 'Not signed in';
+      roleBadge.style.color = 'var(--text-muted)';
+    }
+  }
+
+  if (walletBtn) walletBtn.style.display = signedIn ? 'none' : '';
+  if (passkeyBtn) passkeyBtn.style.display = signedIn ? 'none' : '';
+
+  if (!lobby) {
+    summaryEl.textContent = 'Select a lobby from the left list to inspect or manage it.';
+    if (quarantineBtn) quarantineBtn.style.display = 'none';
+    if (deleteBtn) deleteBtn.style.display = 'none';
+    return;
+  }
+
+  const isQuarantined = lobby.status === 'quarantined';
+  const statusColor = isQuarantined ? '#fca5a5' : lobby.status === 'paused' ? '#fde68a' : '#86efac';
+  const ownerLine = lobby.created_by ? ` · Owner: <code>${escapeHtml(lobby.created_by)}</code>` : '';
+  const reasonLine = isQuarantined && lobby.quarantine_reason
+    ? `<div style="color:#fca5a5;margin-top:4px;">Quarantine reason: ${escapeHtml(lobby.quarantine_reason)}</div>`
+    : '';
+  summaryEl.innerHTML = `
+    <div>
+      <strong style="color:var(--color-text);">${escapeHtml(lobby.name || 'Swarm Lobby')}</strong>
+      <span style="margin-left:6px;font-weight:700;color:${statusColor};">[${escapeHtml(String(lobby.status || 'active').toUpperCase())}]</span>
+      <span style="margin-left:4px;">(${escapeHtml(lobby.visibility || 'public')})</span>
+    </div>
+    <div style="font-size:11px;margin-top:2px;word-break:break-all;">
+      ID: <code>${escapeHtml(lobby.lobby_id)}</code>${ownerLine}
+    </div>
+    ${reasonLine}
+  `;
+
+  if (quarantineBtn) {
+    quarantineBtn.style.display = isAdmin ? '' : 'none';
+    quarantineBtn.textContent = isQuarantined ? 'Admin: Lift Quarantine' : 'Admin: Quarantine Lobby';
+  }
+  if (deleteBtn) {
+    const canDelete = isAdmin || (isOwner && !isQuarantined);
+    deleteBtn.style.display = canDelete ? '' : 'none';
+    deleteBtn.textContent = isAdmin ? 'Admin: Delete Lobby' : 'Delete Lobby';
+  }
+}
+
+async function toggleQuarantineActiveLobby() {
+  const statusEl = document.getElementById('lobby-manage-status');
+  const lobby = state.lobbies.find(l => l.lobby_id === state.activeLobbyId);
+  if (!lobby || !state.session.isPlatformAdmin) return;
+  const nextStatus = lobby.status === 'quarantined' ? 'active' : 'quarantined';
+  const msg = nextStatus === 'quarantined'
+    ? `Quarantine Lobby "${lobby.name}"? This disconnects active agents, disables its sealed AI keys, and blocks x402 calls while preserving existing buyer receipts.`
+    : `Lift quarantine on Lobby "${lobby.name}" and restore it to active?`;
+  showStyledConfirm(nextStatus === 'quarantined' ? 'Quarantine Lobby' : 'Lift Quarantine', msg, async () => {
+    if (statusEl) statusEl.textContent = nextStatus === 'quarantined' ? 'Quarantining lobby…' : 'Lifting quarantine…';
+    const res = await authRequest('PATCH', `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobby.lobby_id)}`, {
+      status: nextStatus,
+      reason: nextStatus === 'quarantined' ? 'Quarantined by platform admin' : 'Quarantine lifted by platform admin',
+    });
+    if (!res.ok) {
+      if (statusEl) statusEl.textContent = `Moderation failed: ${res.data?.error || 'HTTP ' + res.status}`;
+      return;
+    }
+    if (statusEl) statusEl.textContent = nextStatus === 'quarantined' ? `✓ Quarantined "${lobby.name}".` : `✓ Restored "${lobby.name}" to active.`;
+    await pollLobbies();
+    renderLobbyManagementCard();
+  });
+}
+
+async function deleteActiveLobby() {
+  const statusEl = document.getElementById('lobby-manage-status');
+  const lobby = state.lobbies.find(l => l.lobby_id === state.activeLobbyId);
+  if (!lobby) return;
+  showStyledConfirm(
+    'Delete Lobby Permanently',
+    `Permanently DELETE Lobby "${lobby.name}" (${lobby.lobby_id}) and remove all sealed AI keys, members, and messages? This cannot be undone.`,
+    async () => {
+      if (statusEl) statusEl.textContent = 'Deleting lobby…';
+      const res = await authRequest('DELETE', `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobby.lobby_id)}`);
+      if (!res.ok) {
+        if (statusEl) statusEl.textContent = `Delete failed: ${res.data?.error || 'HTTP ' + res.status}`;
+        return;
+      }
+      if (statusEl) statusEl.textContent = `✓ Permanently deleted "${lobby.name}".`;
+      state.activeLobbyId = null;
+      await pollLobbies();
+      renderLobbyManagementCard();
+    }
+  );
+}
 
 /** Render the Hosted-Mode card: session badge, and (when signed in) provider keys + hosted agents. */
 async function renderHostedCard() {
@@ -1403,6 +1652,23 @@ function init() {
     if (!state.wallet.connected) void window.connectConcordiumWallet();
     else void signInToLobby();
   });
+  document.getElementById('btn-lobby-passkey')?.addEventListener('click', () => {
+    void signInLobbyWithPasskey();
+  });
+  document.getElementById('btn-manage-wallet-signin')?.addEventListener('click', () => {
+    if (!state.wallet.connected) void window.connectConcordiumWallet();
+    else void signInToLobby();
+  });
+  document.getElementById('btn-manage-passkey-signin')?.addEventListener('click', () => {
+    void signInLobbyWithPasskey();
+  });
+  document.getElementById('btn-lobby-quarantine')?.addEventListener('click', () => {
+    void toggleQuarantineActiveLobby();
+  });
+  document.getElementById('btn-lobby-delete')?.addEventListener('click', () => {
+    void deleteActiveLobby();
+  });
+  renderLobbyManagementCard();
   const issueAgentRole = document.getElementById('issue-agent-role');
   if (issueAgentRole) {
     issueAgentRole.innerHTML = AGENT_ROLES.map(r => `<option value="${r.value}">${r.label}</option>`).join('');
