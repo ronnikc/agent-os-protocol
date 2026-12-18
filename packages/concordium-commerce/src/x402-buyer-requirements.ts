@@ -667,6 +667,10 @@ export async function fetchBuyerProofRequestChallenge(
     fetchFn?: typeof fetch;
     timeoutMs?: number;
     referenceDate?: Date;
+    /** Exact selected `PaymentRequirements` offer entry to POST to a request-bound challenge URL (required when multiple offers exist). */
+    selectedPaymentRequirements?: Record<string, unknown>;
+    /** Optional count of entries in `accepts[]` so multi-offer flows fail closed if `selectedPaymentRequirements` is omitted. */
+    availableOffersCount?: number;
   },
 ): Promise<
   | { ok: true; value: string; expiresAt: string }
@@ -680,15 +684,42 @@ export async function fetchBuyerProofRequestChallenge(
   if (!urlCheck.ok) {
     return { ok: false, code: urlCheck.code, reason: urlCheck.reason };
   }
+  if (
+    options.availableOffersCount !== undefined &&
+    options.availableOffersCount > 1 &&
+    options.selectedPaymentRequirements === undefined
+  ) {
+    return {
+      ok: false,
+      code: 'BUYER_PROOF_OFFER_SELECTION_REQUIRED',
+      reason: 'Multiple payment offers were presented; pass selectedPaymentRequirements to fetch a request-bound challenge.',
+    };
+  }
+  const hasSelectedOffer = options.selectedPaymentRequirements !== undefined;
+  if (
+    hasSelectedOffer &&
+    (!options.selectedPaymentRequirements ||
+      typeof options.selectedPaymentRequirements !== 'object' ||
+      Array.isArray(options.selectedPaymentRequirements))
+  ) {
+    return {
+      ok: false,
+      code: 'BUYER_PROOF_INVALID_OFFER_SELECTION',
+      reason: 'selectedPaymentRequirements must be a non-null PaymentRequirements JSON object.',
+    };
+  }
   const fetchImpl = options.fetchFn ?? fetch;
   const timeoutMs = Math.max(100, Math.min(30_000, options.timeoutMs ?? 8_000));
   let res: Response;
   try {
     res = await fetchImpl(urlCheck.url, {
-      method: 'GET',
+      method: hasSelectedOffer ? 'POST' : 'GET',
       redirect: 'manual',
       cache: 'no-store',
-      headers: { accept: 'application/json' },
+      headers: hasSelectedOffer
+        ? { accept: 'application/json', 'content-type': 'application/json' }
+        : { accept: 'application/json' },
+      ...(hasSelectedOffer ? { body: JSON.stringify(options.selectedPaymentRequirements) } : {}),
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
@@ -1071,7 +1102,9 @@ function utcDayMidnight(date: Date): Date {
 
 /**
  * Computes the UTC adult cutoff date `C = D - 18 calendar years`, clamping Feb 29 in a leap year
- * to Feb 28 in the non-leap target year so the result is always a real calendar date.
+ * to Feb 28 in the non-leap target year so the returned `Date` is always a real calendar date.
+ * Note: For Concordium's upper-exclusive `AttributeInRange` `dob` predicate (`19e9bde`), use
+ * {@link computeAdultUpperBoundYyyymmddUtc}.
  */
 export function computeAdultCutoffDateUtc(referenceDate: Date): Date {
   const year = referenceDate.getUTCFullYear() - 18;
@@ -1082,21 +1115,47 @@ export function computeAdultCutoffDateUtc(referenceDate: Date): Date {
   return new Date(Date.UTC(year, month, clampedDay));
 }
 
+/**
+ * Computes the exclusive UTC upper comparison string `A(D)` for the `adult` predicate
+ * per x402-foundation/x402#4767 (`19e9bde`):
+ *  1. Advance UTC calendar day `D` by 1 calendar day (`nextDay = utcDayMidnight(D) + 1 UTC day`).
+ *  2. Subtract 18 from `nextDay.getUTCFullYear()` while preserving `nextDay`'s month and day as
+ *     8 ASCII digits (`YYYYMMDD`) without re-normalizing through a `Date` object (e.g. `2028-02-28` -> `"20100229"`).
+ */
+export function computeAdultUpperBoundYyyymmddUtc(referenceDate: Date): string {
+  const nextUtcDay = new Date(utcDayMidnight(referenceDate).getTime() + MS_PER_UTC_DAY);
+  const yyyy = String(nextUtcDay.getUTCFullYear() - 18).padStart(4, '0');
+  const mm = String(nextUtcDay.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(nextUtcDay.getUTCDate()).padStart(2, '0');
+  return `${yyyy}${mm}${dd}`;
+}
+
+function isValidAdultComparisonBoundYyyymmdd(raw: string): boolean {
+  if (!/^\d{8}$/.test(raw)) return false;
+  const month = Number(raw.slice(4, 6));
+  const day = Number(raw.slice(6, 8));
+  if (month < 1 || month > 12 || day < 1) return false;
+  // Allow Feb 29 as a comparison string in any year (e.g. A(2028-02-28) = "20100229").
+  const maxDayByMonth = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= maxDayByMonth[month];
+}
+
 function hasExactCountryCodeSet(set: readonly string[], expected: ReadonlySet<string>): boolean {
   if (!Array.isArray(set) || set.length !== expected.size) return false;
   const seen = new Set<string>();
   for (const entry of set) {
     if (typeof entry !== 'string') return false;
-    const upper = entry.trim().toUpperCase();
-    if (!expected.has(upper) || seen.has(upper)) return false;
-    seen.add(upper);
+    // Compare raw tokens directly (no trim/uppercase normalization): altering proved tokens
+    // can change what a negative membership proof actually establishes.
+    if (!expected.has(entry) || seen.has(entry)) return false;
+    seen.add(entry);
   }
   return seen.size === expected.size;
 }
 
 /**
  * Maps every normative `buyer-requirements` fact into Concordium `AtomicStatementV2`
- * statements evaluated strictly on the **UTC** calendar day of payment (per x402#4767 `afc2325`).
+ * statements evaluated strictly on the **UTC** calendar day of payment (per x402#4767 `19e9bde`).
  */
 export function buildConcordiumBuyerProofStatements(
   facts: readonly X402BuyerRequirementFact[],
@@ -1104,7 +1163,7 @@ export function buildConcordiumBuyerProofStatements(
 ): ConcordiumZkpAtomicStatement[] {
   const statements: ConcordiumZkpAtomicStatement[] = [];
   const todayUtc = formatUtcYyyymmddDate(utcDayMidnight(referenceDate));
-  const adultCutoffUtc = formatUtcYyyymmddDate(computeAdultCutoffDateUtc(referenceDate));
+  const adultUpperUtc = computeAdultUpperBoundYyyymmddUtc(referenceDate);
 
   for (const fact of facts) {
     switch (fact) {
@@ -1113,7 +1172,7 @@ export function buildConcordiumBuyerProofStatements(
           type: 'AttributeInRange',
           attributeTag: 'dob',
           lower: ADULT_LOWER_BOUND_YYYYMMDD,
-          upper: adultCutoffUtc,
+          upper: adultUpperUtc,
         });
         break;
       case 'eu-residence':
@@ -1160,11 +1219,11 @@ export function buildConcordiumBuyerProofStatements(
 /**
  * Verifies fail-closed that a set of Concordium ZKP statements establishes every required
  * `buyer-requirements` fact on the UTC day of payment using the EXACT privacy-preserving
- * predicates mandated by x402-foundation/x402#4767 (`afc2325`):
- *  - `adult`: `dob` in `[18000101, U]` where `U` is a valid calendar date in `[C - 31d, C]`
- *  - `id-document-valid`: `idDocExpiresAt` in `[L, 99991231]` where `L` is a valid calendar date in `[D, D + 31d]`
- *  - `eu-residence` / `eu-nationality`: exact 27-code EU set (order-independent, no subsets/supersets/duplicates)
- *  - `outside-embargo`: exact `['CU','IR','KP']` on BOTH `nationality` and `countryOfResidence`
+ * predicates mandated by x402-foundation/x402#4767 (`19e9bde`):
+ *  - `adult`: `dob` in `[18000101, U)` where `A(D - 31d) <= U <= A(D)` (8 ASCII digits)
+ *  - `id-document-valid`: `idDocExpiresAt` in `[L, 99991231)` where `L` is a valid calendar date in `[D, D + 31d]`
+ *  - `eu-residence` / `eu-nationality`: exact 27-code canonical EU set (raw tokens, order-independent, no duplicates)
+ *  - `outside-embargo`: exact `['CU','IR','KP']` (raw tokens) on BOTH `nationality` and `countryOfResidence`
  *  - Rejects any extra/narrower statement piggybacking alongside a valid statement (prevents over-disclosure).
  */
 export function verifyConcordiumBuyerProofStatementsCoverFacts(
@@ -1178,17 +1237,14 @@ export function verifyConcordiumBuyerProofStatementsCoverFacts(
   const dayD = utcDayMidnight(referenceDate);
   const dayDMs = dayD.getTime();
   const dayDPlus31Ms = dayDMs + MAX_DATE_WINDOW_DAYS * MS_PER_UTC_DAY;
-  const cutoffC = computeAdultCutoffDateUtc(referenceDate);
-  const cutoffCMs = cutoffC.getTime();
-  const cutoffCMinus31Ms = cutoffCMs - MAX_DATE_WINDOW_DAYS * MS_PER_UTC_DAY;
+  const minAdultUpper = computeAdultUpperBoundYyyymmddUtc(new Date(dayDMs - MAX_DATE_WINDOW_DAYS * MS_PER_UTC_DAY));
+  const maxAdultUpper = computeAdultUpperBoundYyyymmddUtc(dayD);
 
   const matchesExactAdult = (s: ConcordiumZkpAtomicStatement): boolean => {
     if (s.type !== 'AttributeInRange' || s.attributeTag !== 'dob') return false;
     if (s.lower !== ADULT_LOWER_BOUND_YYYYMMDD) return false;
-    const upperDt = parseStrictYyyymmddUtc(s.upper);
-    if (!upperDt) return false;
-    const upperMs = upperDt.getTime();
-    return upperMs >= cutoffCMinus31Ms && upperMs <= cutoffCMs;
+    if (!isValidAdultComparisonBoundYyyymmdd(s.upper)) return false;
+    return s.upper >= minAdultUpper && s.upper <= maxAdultUpper;
   };
   const matchesExactIdDocValid = (s: ConcordiumZkpAtomicStatement): boolean => {
     if (s.type !== 'AttributeInRange' || s.attributeTag !== 'idDocExpiresAt') return false;

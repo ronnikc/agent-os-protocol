@@ -906,7 +906,85 @@ async function run(): Promise<void> {
   assert.equal(leapUpper.type, 'AttributeInRange');
   if (leapUpper.type === 'AttributeInRange') {
     assert.equal(leapUpper.lower, '18000101');
-    assert.equal(leapUpper.upper, '20100228', 'UTC 2028-02-29 adult cutoff must be a real calendar date');
+    assert.equal(leapUpper.upper, '20100301', 'UTC 2028-02-29 exclusive upper bound A(2028-02-29) must be 20100301');
+    assert.ok('20100228' < leapUpper.upper && '20100301' >= leapUpper.upper);
+  }
+  // Full 19e9bde adult UTC boundary matrix (exclusive upper A(D) = (D + 1 UTC day) - 18y) + Feb 27 negative leap-day control:
+  const adultWindowCases: Array<[string, string, string, string]> = [
+    ['2026-02-27', '20080128', '20080228', '20080127'],
+    ['2026-02-28', '20080129', '20080301', '20080128'],
+    ['2026-03-01', '20080130', '20080302', '20080129'],
+    ['2026-12-18', '20081118', '20081219', '20081117'],
+    ['2028-02-28', '20100129', '20100229', '20100128'],
+    ['2028-02-29', '20100130', '20100301', '20100129'],
+    ['2028-03-01', '20100131', '20100302', '20100130'],
+    ['2028-03-30', '20100229', '20100331', '20100228'],
+  ];
+  for (const [day, minUpper, maxUpper, staleUpper] of adultWindowCases) {
+    const ref = new Date(`${day}T23:59:59Z`);
+    const builtAdult = buildConcordiumBuyerProofStatements(['adult'], ref)[0];
+    assert.equal(builtAdult.type, 'AttributeInRange');
+    if (builtAdult.type === 'AttributeInRange') {
+      assert.equal(builtAdult.lower, '18000101');
+      assert.equal(builtAdult.upper, maxUpper, `Builder adult upper for ${day}`);
+    }
+    assert.equal(
+      verifyConcordiumBuyerProofStatementsCoverFacts(
+        [{ type: 'AttributeInRange', attributeTag: 'dob', lower: '18000101', upper: minUpper }],
+        ['adult'],
+        ref,
+      ).ok,
+      true,
+      `Minimum allowed adult upper ${minUpper} on ${day}`,
+    );
+    assert.equal(
+      verifyConcordiumBuyerProofStatementsCoverFacts(
+        [{ type: 'AttributeInRange', attributeTag: 'dob', lower: '18000101', upper: maxUpper }],
+        ['adult'],
+        ref,
+      ).ok,
+      true,
+      `Maximum allowed adult upper ${maxUpper} on ${day}`,
+    );
+    assert.equal(
+      verifyConcordiumBuyerProofStatementsCoverFacts(
+        [{ type: 'AttributeInRange', attributeTag: 'dob', lower: '18000101', upper: staleUpper }],
+        ['adult'],
+        ref,
+      ).ok,
+      false,
+      `Stale adult upper ${staleUpper} on ${day} must be rejected`,
+    );
+  }
+  // Feb 29, 2008 birthday: excluded on 2026-02-27 (upper 20080228), included on 2026-02-28 (upper 20080301)
+  const feb27Upper = (buildConcordiumBuyerProofStatements(['adult'], new Date('2026-02-27T12:00:00Z'))[0] as any).upper;
+  const feb28Upper = (buildConcordiumBuyerProofStatements(['adult'], new Date('2026-02-28T12:00:00Z'))[0] as any).upper;
+  assert.equal('20080229' < feb27Upper, false, '2008-02-29 must be excluded on 2026-02-27');
+  assert.equal('20080229' < feb28Upper, true, '2008-02-29 must be included on 2026-02-28');
+  // Timezone offset must resolve UTC day BEFORE adding 1 day (2026-12-19T01:00:00+07:00 == 2026-12-18T18:00:00Z -> 20081219)
+  assert.equal(
+    (buildConcordiumBuyerProofStatements(['adult'], new Date('2026-12-19T01:00:00+07:00'))[0] as any).upper,
+    '20081219',
+  );
+  // Strict raw country-code comparison (no trim/uppercase normalization):
+  for (const fact of ['outside-embargo', 'eu-nationality', 'eu-residence'] as const) {
+    const ref = new Date('2026-12-18T00:00:00Z');
+    const canonicalReversed = buildConcordiumBuyerProofStatements([fact], ref).map((s) =>
+      s.type === 'AttributeInSet' || s.type === 'AttributeNotInSet' ? { ...s, set: [...s.set].reverse() } : s,
+    );
+    assert.equal(verifyConcordiumBuyerProofStatementsCoverFacts(canonicalReversed, [fact], ref).ok, true);
+    const lowered = canonicalReversed.map((s) =>
+      s.type === 'AttributeInSet' || s.type === 'AttributeNotInSet'
+        ? { ...s, set: [s.set[0].toLowerCase(), ...s.set.slice(1)] }
+        : s,
+    );
+    assert.equal(verifyConcordiumBuyerProofStatementsCoverFacts(lowered, [fact], ref).ok, false, `${fact} must reject lowercase country code`);
+    const padded = canonicalReversed.map((s) =>
+      s.type === 'AttributeInSet' || s.type === 'AttributeNotInSet'
+        ? { ...s, set: [`${s.set[0]} `, ...s.set.slice(1)] }
+        : s,
+    );
+    assert.equal(verifyConcordiumBuyerProofStatementsCoverFacts(padded, [fact], ref).ok, false, `${fact} must reject whitespace-padded country code`);
   }
 
   // 13. Same-origin challenge.url binding for BOTH seller & facilitator + transport redirect refusal
@@ -957,13 +1035,34 @@ async function run(): Promise<void> {
   const encodePaymentReqHeader = (obj: Record<string, unknown>): string =>
     Buffer.from(JSON.stringify(obj), 'utf8').toString('base64');
 
-  const wireServer = createServer((req, res) => {
+  let lastChallengePostBody: unknown = null;
+  let lastChallengeMethod: string | undefined;
+  const wireServer = createServer(async (req, res) => {
     const port = (wireServer.address() as { port: number }).port;
     const base = `http://127.0.0.1:${port}`;
     const urlPath = req.url || '/';
     if (urlPath === '/challenge-ok') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ value: 'nonce-123456', expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+      return;
+    }
+    if (urlPath === '/challenge-post-only') {
+      let raw = '';
+      for await (const chunk of req) raw += chunk.toString();
+      lastChallengeMethod = req.method;
+      if (req.method !== 'POST') {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      if (!/^application\/json(?:;|$)/i.test(String(req.headers['content-type'] || ''))) {
+        res.writeHead(415);
+        res.end();
+        return;
+      }
+      lastChallengePostBody = JSON.parse(raw);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ value: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() }));
       return;
     }
     if (urlPath === '/challenge-redirect') {
@@ -991,6 +1090,14 @@ async function run(): Promise<void> {
     };
     if (urlPath === '/quote-ordinary') {
       res.writeHead(402, { 'PAYMENT-REQUIRED': encodePaymentReqHeader(baseQuote) });
+      res.end();
+      return;
+    }
+    if (urlPath === '/quote-proof-required-missing-ext') {
+      const { extensions: _omitted, ...withoutExt } = baseQuote;
+      res.writeHead(402, {
+        'PAYMENT-REQUIRED': encodePaymentReqHeader({ ...withoutExt, error: BUYER_PROOF_REQUIRED_CODE }),
+      });
       res.end();
       return;
     }
@@ -1054,7 +1161,37 @@ async function run(): Promise<void> {
   const wirePort = (wireServer.address() as { port: number }).port;
   const wireBase = `http://127.0.0.1:${wirePort}`;
   try {
-    // Transport-boundary challenge fetch: 200 succeeds, 302 cross-origin redirect MUST fail closed!
+    // Transport-boundary challenge fetch: POST with exact selectedPaymentRequirements (both seller & facilitator),
+    // multi-offer refusal without selection, and 302 cross-origin redirect fail-closed!
+    const selectedOffer = {
+      scheme: 'exact',
+      network: CONCORDIUM_MAINNET_GENESIS_CAIP2,
+      amount: '2000000',
+      asset: 'CCD',
+      payTo: '3HFbRLEGSVUsebprTBmTvpdbTkHg4ncutEYWf4EEaQfgQae9v3',
+      maxTimeoutSeconds: 120,
+      extra: { feePayer: '4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H' },
+    };
+    for (const role of ['seller', 'facilitator'] as const) {
+      lastChallengeMethod = undefined;
+      lastChallengePostBody = null;
+      const chPost = await fetchBuyerProofRequestChallenge(`${wireBase}/challenge-post-only`, {
+        verifier: role,
+        resourceUrl: `${wireBase}/embargo-only`,
+        allowLoopbackHttp: true,
+        selectedPaymentRequirements: selectedOffer,
+      });
+      assert.equal(chPost.ok, true, `POST challenge fetch must succeed for verifier=${role}`);
+      assert.equal(lastChallengeMethod, 'POST');
+      assert.deepEqual(lastChallengePostBody, selectedOffer);
+    }
+    const chMissingChoice = await fetchBuyerProofRequestChallenge(`${wireBase}/challenge-post-only`, {
+      verifier: 'seller',
+      resourceUrl: `${wireBase}/embargo-only`,
+      allowLoopbackHttp: true,
+      availableOffersCount: 2,
+    });
+    assert.equal(chMissingChoice.ok, false, 'Multi-offer challenge fetch without selectedPaymentRequirements must fail closed');
     const chOk = await fetchBuyerProofRequestChallenge(`${wireBase}/challenge-ok`, {
       verifier: 'facilitator',
       resourceUrl: `${wireBase}/embargo-only`,
@@ -1069,7 +1206,7 @@ async function run(): Promise<void> {
     assert.equal(chRedir.ok, false, 'Cross-origin redirect on challenge.url MUST be rejected at transport boundary');
     if (!chRedir.ok) assert.equal(chRedir.code, BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE);
 
-    // Preflight wire classification: ordinary 402 vs buyer_proof_required vs buyer_proof_invalid vs 503 verifier outage vs generic 503
+    // Preflight wire classification: ordinary 402 vs buyer_proof_required vs buyer_proof_invalid vs missing-extension vs 503
     const pOrdinary = await inspectX402Endpoint(`${wireBase}/quote-ordinary`, { allowLoopbackHttp: true });
     assert.equal(pOrdinary.httpStatus, 402);
     assert.equal(pOrdinary.safeToPay, true);
@@ -1077,9 +1214,16 @@ async function run(): Promise<void> {
 
     const pRequired = await inspectX402Endpoint(`${wireBase}/quote-proof-required`, { allowLoopbackHttp: true });
     assert.equal(pRequired.httpStatus, 402);
+    assert.equal(pRequired.quotes.some((q) => q.valid), true);
+    assert.equal(pRequired.safeToPay, false, 'Explicit buyer_proof_required must report safeToPay: false');
     assert.equal(pRequired.buyerProofError, BUYER_PROOF_REQUIRED_CODE);
     assert.equal(pRequired.buyerProofAction, 'attach_proof');
     assert.equal(pRequired.errorReason, BUYER_PROOF_REQUIRED_CODE);
+
+    const pMissingExt = await inspectX402Endpoint(`${wireBase}/quote-proof-required-missing-ext`, { allowLoopbackHttp: true });
+    assert.equal(pMissingExt.httpStatus, 402);
+    assert.equal(pMissingExt.safeToPay, false);
+    assert.ok(pMissingExt.issues.length > 0, '402 buyer_proof_required without repeated buyer-requirements extension must report a protocol issue');
 
     const pInvalid = await inspectX402Endpoint(`${wireBase}/quote-proof-invalid`, { allowLoopbackHttp: true });
     assert.equal(pInvalid.httpStatus, 402);

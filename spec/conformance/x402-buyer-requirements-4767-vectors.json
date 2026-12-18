@@ -500,8 +500,8 @@
     "euResidenceAccepted": ["DK", "DE", "FR", "SE"],
     "euResidenceRejected": ["NO", "CH", "GB", "US"],
     "utcRolloverReferenceIso": "2026-12-17T00:00:01.000Z",
-    "expectedAdultUpperYyyymmdd": "20081217",
-    "rejectedAdultUpperYyyymmdd": "20081218",
+    "expectedAdultUpperYyyymmdd": "20081218",
+    "rejectedAdultUpperYyyymmdd": "20081219",
     "expectedIdDocLowerYyyymmdd": "20261217",
     "rejectedIdDocLowerYyyymmdd": "20261216"
   }

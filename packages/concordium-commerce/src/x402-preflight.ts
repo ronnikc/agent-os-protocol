@@ -551,14 +551,30 @@ export async function inspectX402Endpoint(
   if (classified402?.kind === 'buyer_proof_required') {
     buyerProofError = 'buyer_proof_required';
     buyerProofAction = 'attach_proof';
+    if (!buyerReqParsed.present) {
+      issues.push(
+        'Server returned 402 error "buyer_proof_required" without repeating the x402 "buyer-requirements" extension.',
+      );
+    }
     warnings.push('Seller refused payment due to missing buyer proof (buyer_proof_required); attach an accepted proof before paying.');
   } else if (classified402?.kind === 'buyer_proof_invalid') {
     buyerProofError = 'buyer_proof_invalid';
     buyerProofAction = 'do_not_resubmit_invalid_proof';
+    if (!buyerReqParsed.present) {
+      issues.push(
+        'Server returned 402 error "buyer_proof_invalid" without repeating the x402 "buyer-requirements" extension.',
+      );
+    }
     issues.push('Seller rejected the submitted buyer proof (buyer_proof_invalid); do NOT blindly resubmit the same proof.');
   }
 
-  const safeToPay = issues.length === 0 && quotes.length > 0 && quotes.some((q) => q.valid);
+  // Keep quote validity separate from payment readiness: an explicit missing/invalid buyer-proof refusal is NOT safeToPay!
+  const safeToPay =
+    issues.length === 0 &&
+    quotes.length > 0 &&
+    quotes.some((q) => q.valid) &&
+    buyerProofError !== 'buyer_proof_required' &&
+    buyerProofError !== 'buyer_proof_invalid';
 
   return {
     url: parsed.href,
